@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  BUDGET_PRESETS,
+  QUOTA_PRESETS,
   SETTINGS_GROUPS,
   SETTINGS_PAGES,
   filterSearchItems,
   filterSettingsNav,
+  parseBudgetUsd,
   parseLocalePref,
+  parseQuotaStopPct,
   parseThemePref,
   rankSearchItems,
   resolveTheme,
@@ -75,7 +79,7 @@ describe("Web Settings model", () => {
   test("defines clean grouped pages with valid group references", () => {
     const groupIds = new Set(SETTINGS_GROUPS.map((g) => g.id));
     expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["General", "Agents and tools", "Connect"]);
-    expect(SETTINGS_PAGES.map((p) => p.id)).toEqual(["appearance", "providers", "skills", "ring", "devices", "home"]);
+    expect(SETTINGS_PAGES.map((p) => p.id)).toEqual(["appearance", "limits", "providers", "skills", "ring", "devices", "home"]);
     for (const p of SETTINGS_PAGES) {
       expect(groupIds.has(p.group)).toBe(true);
     }
@@ -83,7 +87,7 @@ describe("Web Settings model", () => {
 
   test("filterSettingsNav returns all pages with no hits when query is empty", () => {
     const res = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "   ");
-    expect(res.map((m) => m.page.id)).toEqual(["appearance", "providers", "skills", "ring", "devices", "home"]);
+    expect(res.map((m) => m.page.id)).toEqual(["appearance", "limits", "providers", "skills", "ring", "devices", "home"]);
     expect(res.every((m) => m.hits.length === 0)).toBe(true);
   });
 
@@ -191,5 +195,75 @@ describe("Web Settings model", () => {
   test("settingRowSlug produces stable lowercase slugs", () => {
     expect(settingRowSlug("This browser")).toBe("this-browser");
     expect(settingRowSlug("Devices & browser")).toBe("devices-browser");
+  });
+
+  test("parseBudgetUsd and parseQuotaStopPct validate presets, custom values, and off", () => {
+    expect(BUDGET_PRESETS).toEqual(["5", "10", "25", "50"]);
+    expect(QUOTA_PRESETS).toEqual(["50", "75", "80", "90"]);
+
+    expect(parseBudgetUsd("")).toEqual({ ok: true, canonical: "" });
+    expect(parseBudgetUsd("off")).toEqual({ ok: true, canonical: "" });
+    expect(parseBudgetUsd("$10")).toEqual({ ok: true, canonical: "10" });
+    expect(parseBudgetUsd("12.50")).toEqual({ ok: true, canonical: "12.5" });
+    expect(parseBudgetUsd("-5").ok).toBe(false);
+    expect(parseBudgetUsd("abc").ok).toBe(false);
+
+    expect(parseQuotaStopPct("")).toEqual({ ok: true, canonical: "" });
+    expect(parseQuotaStopPct("Off")).toEqual({ ok: true, canonical: "" });
+    expect(parseQuotaStopPct("80%")).toEqual({ ok: true, canonical: "80" });
+    expect(parseQuotaStopPct("100").ok).toBe(false);
+    expect(parseQuotaStopPct("75.5").ok).toBe(false);
+    expect(parseQuotaStopPct("-10").ok).toBe(false);
+  });
+
+  test("semantic search finds Time zone, Streamer mode, Budget, and Quota rows via plain-English synonyms", () => {
+    const rows: SettingsSearchItem[] = [
+      {
+        pageId: "appearance",
+        pageTitle: "Appearance",
+        groupLabel: "General",
+        rowTitle: "Time zone",
+        rowDetail: "Searchable IANA time zone.",
+        rowId: "appearance-timezone",
+      },
+      {
+        pageId: "appearance",
+        pageTitle: "Appearance",
+        groupLabel: "General",
+        rowTitle: "Streamer mode",
+        rowDetail: "Hide personal info while sharing screen.",
+        rowId: "appearance-streamer",
+      },
+      {
+        pageId: "limits",
+        pageTitle: "Limits & budgets",
+        groupLabel: "General",
+        rowTitle: "Default per-task budget (USD)",
+        rowDetail: "Optional spend cap per thread.",
+        rowId: "limits-budget",
+      },
+      {
+        pageId: "limits",
+        pageTitle: "Limits & budgets",
+        groupLabel: "General",
+        rowTitle: "Unattended 5-hour usage stop (%)",
+        rowDetail: "Pause unattended agents.",
+        rowId: "limits-quota-5h",
+      },
+      {
+        pageId: "limits",
+        pageTitle: "Limits & budgets",
+        groupLabel: "General",
+        rowTitle: "Unattended weekly usage stop (%)",
+        rowDetail: "Pause unattended agents.",
+        rowId: "limits-quota-weekly",
+      },
+    ];
+
+    expect(rankSearchItems(rows, "clock")[0]?.item.rowId).toBe("appearance-timezone");
+    expect(rankSearchItems(rows, "obs")[0]?.item.rowId).toBe("appearance-streamer");
+    expect(rankSearchItems(rows, "max cost")[0]?.item.rowId).toBe("limits-budget");
+    expect(rankSearchItems(rows, "five hour reserve")[0]?.item.rowId).toBe("limits-quota-5h");
+    expect(rankSearchItems(rows, "7-day allowance")[0]?.item.rowId).toBe("limits-quota-weekly");
   });
 });
