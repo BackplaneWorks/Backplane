@@ -2110,10 +2110,17 @@ impl Backplane {
     }
     /// Whether the composer's thread chrome (model/plan/context chips and their menus) is drawn for the current view.
     pub(crate) fn thread_chrome_active(&self) -> bool {
-        let has_home = self.data["home"].is_object()
-            || self.project_page.as_deref().is_some_and(|p| crate::screens::projects::find(&self.data, p).is_some());
-        thread_chrome_on(has_home, !string(&self.data["thread"], "id").is_empty())
+        thread_chrome_active_for(&self.data, self.project_page.as_deref())
     }
+}
+
+/// Whether the composer's thread chrome (model/plan/context chips and their menus) is drawn for `data` and `project_page`.
+/// Must match `render()`'s `has_home` check: `data["projectHome"]` is the project home screen, whereas `data["home"]` is
+/// the hub's home-machine status object (which is always present on a running hub).
+pub(crate) fn thread_chrome_active_for(data: &Value, project_page: Option<&str>) -> bool {
+    let has_home = data["projectHome"].is_object()
+        || project_page.is_some_and(|p| crate::screens::projects::find(data, p).is_some());
+    thread_chrome_on(has_home, !string(&data["thread"], "id").is_empty())
 }
 
 /// Whether the bot/swarm page and bar may cover the main column (suppressed while a project page is open).
@@ -2215,5 +2222,72 @@ mod home_tests {
         assert_eq!(crate::screens::planmode::send_button(&planning, false), ("Plan".into(), "input"));
         assert_eq!(crate::screens::planmode::send_button(&Value::Null, false), ("Send".into(), "accent"));
         assert_eq!(crate::screens::planmode::composer_border(&Value::Null), "accent");
+    }
+
+    #[test]
+    fn thread_chrome_active_ignores_home_hub_status_and_allows_model_picker_on_regular_and_bot_threads() {
+        use crate::screens::combo::{menu_enabled, reconcile_open, MenuHeal};
+        use crate::screens::picker::has_picker;
+
+        let home_hub = json!({"kind": "local", "name": "desk", "online": true, "queuedCount": 0});
+        let picker = json!({
+            "providers": [{"value": "@claude", "label": "Claude", "on": true}],
+            "models": [{"value": "opus", "label": "Opus", "on": true}]
+        });
+
+        // Regular thread on a running hub (data["home"] is an object, data["projectHome"] is null)
+        let regular = json!({
+            "home": home_hub,
+            "projectHome": null,
+            "bot": null,
+            "thread": {"id": "t1700000003-8", "provider": "claude", "picker": picker}
+        });
+        assert!(super::thread_chrome_active_for(&regular, None), "data[\"home\"] is hub status, not projectHome");
+        assert!(has_picker(&regular["thread"]));
+        assert!(menu_enabled(&regular["thread"]));
+        assert_eq!(reconcile_open(true, false, super::thread_chrome_active_for(&regular, None), &regular["thread"]), MenuHeal::Keep);
+
+        // Bot chat thread with data["home"] and data["bot"] tab=chat
+        let bot_chat = json!({
+            "home": home_hub,
+            "projectHome": null,
+            "bot": {"kind": "bot", "id": "b1700000003-9", "name": "Pebble", "tab": "chat"},
+            "thread": {"id": "b1700000003-9", "provider": "claude", "picker": picker}
+        });
+        assert!(super::thread_chrome_active_for(&bot_chat, None), "bot chat thread must have active thread chrome");
+        assert!(has_picker(&bot_chat["thread"]));
+        assert!(menu_enabled(&bot_chat["thread"]));
+        assert_eq!(reconcile_open(true, false, super::thread_chrome_active_for(&bot_chat, None), &bot_chat["thread"]), MenuHeal::Keep);
+
+        // Hub-selected projectHome hides thread chrome and closes any open picker
+        let proj_home = json!({
+            "home": home_hub,
+            "projectHome": {"title": "Project", "cards": []},
+            "thread": {"id": "t1700000003-8", "provider": "claude", "picker": picker}
+        });
+        assert!(!super::thread_chrome_active_for(&proj_home, None));
+        assert_eq!(reconcile_open(true, false, super::thread_chrome_active_for(&proj_home, None), &proj_home["thread"]), MenuHeal::Close);
+
+        // Local project_page hides thread chrome when it matches a project in data["projects"]
+        let local_proj = json!({
+            "home": home_hub,
+            "projectHome": null,
+            "projects": [{"id": "p1", "title": "Alpha"}],
+            "thread": {"id": "t1700000003-8", "provider": "claude", "picker": picker}
+        });
+        assert!(!super::thread_chrome_active_for(&local_proj, Some("p1")));
+        assert!(super::thread_chrome_active_for(&local_proj, Some("missing")));
+
+        // Start page / empty no-thread state (#1765): chrome stays off and picker stays closed
+        let empty = json!({"home": home_hub, "projectHome": null, "thread": null});
+        assert!(!super::thread_chrome_active_for(&empty, None));
+        assert!(!menu_enabled(&empty["thread"]));
+        assert_eq!(reconcile_open(true, false, super::thread_chrome_active_for(&empty, None), &empty["thread"]), MenuHeal::Close);
+
+        // Loading thread with no picker/provider (#1765): menu cannot open and stale picker closes
+        let loading = json!({"home": home_hub, "projectHome": null, "thread": {"id": "t1", "loading": true, "entries": []}});
+        assert!(super::thread_chrome_active_for(&loading, None));
+        assert!(!menu_enabled(&loading["thread"]));
+        assert_eq!(reconcile_open(true, false, super::thread_chrome_active_for(&loading, None), &loading["thread"]), MenuHeal::Close);
     }
 }
