@@ -103,14 +103,17 @@ pub struct SettingsUi { pub accounts: bool, pub nav: Vec<(String, String)>, /** 
     /** the row a result led to, lit for `LIT_MS` */ pub lit: Option<(String, String, usize)>, lit_gen: u64, /** where the page was scrolled when the results took its place */ page_at: Option<Point<Pixels>>,
     /** the shortcut whose button was pressed, waiting for the keys typed for it (`recorded`) */ pub rec: Option<String>, /** a chord refused for a shortcut: its id and why, its row's note until the next press */ pub rec_note: Option<(String, String)>,
     /** what the hub refused while Settings was open (a Pair, a Save): said beside the page's title until the next press, page or close */ pub refused: Option<String>,
-    /** the page Settings was on when it shut (`current`): the gear opens it again while the app runs (`reopen`) */ pub left: String }
+    /** the page Settings was on when it shut (`current`): the gear opens it again while the app runs (`reopen`) */ pub left: String,
+    /** Ctrl/Cmd+F or clear pressed: focus the search box on the next frame */ pub focus_search: bool }
 /// A setting the search can find on a page: its label, its note and the hub's plain search words for it (`also`: what it does, what it was called).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Find { pub label: String, pub note: String, pub also: String }
 /// What the search found on a page: a row (its label, which of the page's rows with that label it is, its note), or the page itself (`row` false:
 /// its title or other name matched and none of its rows did; `label` is the page's title).
+/// `rank`: 0 = label prefix, 1 = label contains, 2 = synonym (`also` / page `aka`), 3 = note, 4 = page title/aka only.
+/// `why`: matched synonym phrase when the label itself didn't match (drawn as `matches “…”`).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Found { pub label: String, pub nth: usize, pub note: String, pub row: bool }
+pub struct Found { pub label: String, pub nth: usize, pub note: String, pub row: bool, pub rank: u8, pub why: String }
 /// How long the row a result led to stays lit.
 pub const LIT_MS: u64 = 1500;
 /// How the dialog fits a window of `w` x `h` px: the margin around it, the page list's width, and whether a row's controls go under its words
@@ -336,13 +339,74 @@ pub fn menu_finds(rows: &Value) -> HashMap<String, Vec<Find>> {
 pub fn menu_akas(rows: &Value) -> HashMap<String, Vec<String>> {
     rows.as_array().into_iter().flatten().filter_map(|r| Some((menu_page(r)?, r["aka"].as_str()?.split('\n').filter(|a| !a.trim().is_empty()).map(str::to_string).collect::<Vec<_>>()))).filter(|(_, a)| !a.is_empty()).collect()
 }
-/// The settings of a page the search finds: the rows whose label or note holds what is typed, as written or as this language shows it, or
-/// whose search words (`also`) do, in the page's order; a label the page has twice is found as each of its rows (`nth`). Nothing for an empty search.
+/// Stable lowercase slug for a setting row id (`set-row-<slug>`).
+pub fn row_slug(label: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in label.chars() {
+        if c.is_ascii_alphanumeric() {
+            if dash && !out.is_empty() { out.push('-'); }
+            out.push(c.to_ascii_lowercase());
+            dash = false;
+        } else if !out.is_empty() {
+            dash = true;
+        }
+    }
+    out
+}
+
+/// Split a search query into whitespace-separated lowercase terms.
+fn query_terms(q: &str) -> Vec<String> {
+    q.trim().to_lowercase().split_whitespace().map(str::to_string).collect()
+}
+
+/// The settings of a page the search finds: every whitespace term in `q` must match in the row's label, note, `also` synonyms, or page context,
+/// with at least one term matching the row itself. Ranked: label prefix (0) > label contains (1) > synonym (2) > note (3).
 pub fn hits(finds: &[Find], q: &str) -> Vec<Found> {
-    let q = q.trim().to_lowercase(); if q.is_empty() { return vec![] }
-    let has = |t: &str| !t.is_empty() && (t.to_lowercase().contains(&q) || trs(t).to_lowercase().contains(&q));
-    finds.iter().enumerate().filter(|(_, f)| has(&f.label) || has(&f.note) || f.also.to_lowercase().contains(&q))
-        .map(|(i, f)| Found { label: f.label.clone(), nth: finds[..i].iter().filter(|x| x.label == f.label).count(), note: f.note.clone(), row: true }).collect()
+    hits_in(finds, "", &[], q)
+}
+
+/// Like `hits`, also considering the holding page's title and `aka` names so queries like `"theme dark"` or `"kicad path"` match rows on that page.
+pub fn hits_in(finds: &[Find], page_title: &str, page_akas: &[String], q: &str) -> Vec<Found> {
+    let terms = query_terms(q);
+    if terms.is_empty() { return vec![]; }
+    let q_low = terms.join(" ");
+    let page_ctx = std::iter::once(page_title.to_lowercase())
+        .chain(std::iter::once(trs(page_title).to_lowercase()))
+        .chain(page_akas.iter().flat_map(|a| [a.to_lowercase(), trs(a).to_lowercase()]))
+        .collect::<Vec<_>>().join(" ");
+    finds.iter().enumerate().filter_map(|(i, f)| {
+        let lbl_en = f.label.to_lowercase();
+        let lbl_tr = trs(&f.label).to_lowercase();
+        let also_low = f.also.to_lowercase();
+        let note_en = f.note.to_lowercase();
+        let note_tr = trs(&f.note).to_lowercase();
+        let in_lbl = |t: &str| !lbl_en.is_empty() && (lbl_en.contains(t) || lbl_tr.contains(t));
+        let in_also = |t: &str| !also_low.is_empty() && also_low.contains(t);
+        let in_note = |t: &str| !note_en.is_empty() && (note_en.contains(t) || note_tr.contains(t));
+        let in_page = |t: &str| !page_ctx.is_empty() && page_ctx.contains(t);
+        if !terms.iter().all(|t| in_lbl(t) || in_also(t) || in_note(t) || in_page(t)) { return None; }
+        if !terms.iter().any(|t| in_lbl(t) || in_also(t) || in_note(t)) { return None; }
+        let all_lbl = terms.iter().all(|t| in_lbl(t));
+        let all_syn = terms.iter().all(|t| in_lbl(t) || in_also(t) || in_page(t));
+        let (rank, why) = if all_lbl {
+            let prefix = lbl_en.starts_with(&q_low) || lbl_tr.starts_with(&q_low)
+                || lbl_en.starts_with(&terms[0]) || lbl_tr.starts_with(&terms[0]);
+            (if prefix { 0 } else { 1 }, String::new())
+        } else if all_syn {
+            let why = if also_low.contains(&q_low) {
+                q.trim().to_string()
+            } else {
+                let extra: Vec<&str> = terms.iter().map(String::as_str).filter(|t| !in_lbl(t)).collect();
+                if extra.is_empty() { q.trim().to_string() } else { extra.join(" ") }
+            };
+            (2, why)
+        } else {
+            (3, String::new())
+        };
+        let nth = finds[..i].iter().filter(|x| x.label == f.label).count();
+        Some(Found { label: f.label.clone(), nth, note: f.note.clone(), row: true, rank, why })
+    }).collect()
 }
 /// A line of the nav: a group's name, or a page (`id`: a hub page, or `@keys`, `@hubs`, `@accounts` for the three that are this app's) with
 /// what the search found on it (nothing while nothing is typed).
@@ -350,6 +414,15 @@ pub fn hits(finds: &[Find], q: &str) -> Vec<Found> {
 pub enum NavLine { Head(String), Item { id: String, title: String, hits: Vec<Found> } }
 /// The nav with no hub: the pages that hold this device's rows (`device_section`) and the Hubs page, under the groups the hub would put them in.
 /* i18n-ok: drawn through trs by row_el, nav_title or the title */ pub const LOCAL_PAGES: &[(&str, &str, &str)] = &[("General", "appearance", "Appearance"), ("General", "notifications", "Notifications"), ("General", "@keys", "Keyboard"), ("Connect", "@hubs", "Hubs"), ("System", "privacy", "Privacy")];
+/// Local page aliases for GPUI-owned pages (`@accounts`, `@hubs`, `@keys`) when the hub sends none.
+fn local_akas(id: &str) -> Vec<String> {
+    match id {
+        "@accounts" => /* i18n-ok: search words, never drawn */ ["API key", "Token", "Secret", "Credentials", "Login", "Sign in", "Provider", "Claude", "Codex", "Antigravity", "Grok", "OpenAI"].iter().map(|s| (*s).to_string()).collect(),
+        "@hubs" => /* i18n-ok: search words, never drawn */ ["Remote hub", "Connect", "Server URL", "Proxy", "Address"].iter().map(|s| (*s).to_string()).collect(),
+        "@keys" => /* i18n-ok: search words, never drawn */ ["Shortcuts", "Keybindings", "Hotkeys"].iter().map(|s| (*s).to_string()).collect(),
+        _ => vec![],
+    }
+}
 /// The nav as drawn: the hub's pages in its order under its group names, this app's placed among them: Accounts before Agents, Keyboard before
 /// Mouse and trackpad, Hubs after Machines (a hub without the page they follow, an older one, has them at the end under "This device", with
 /// any page of `LOCAL_PAGES` it does not serve). No hub: `LOCAL_PAGES`. A search keeps every page where it is and says what it found on each: the
@@ -361,11 +434,29 @@ pub fn nav_lines(nav: &[(String, String)], groups: &HashMap<String, String>, fin
     let none: Vec<Find> = Vec::new();
     // this device's rows first, as the page draws them
     let pairs = |id: &str| -> Vec<Find> { device.get(id).unwrap_or(&none).iter().chain(finds.get(id).unwrap_or(&none)).cloned().collect() };
+    let terms = query_terms(q);
+    let q_low = terms.join(" ");
     let mut out: Vec<NavLine> = Vec::new(); let mut last = String::new();
     let mut put = |head: &str, id: &str, title: &str, pairs: &[Find]| {
-        let mut found = hits(pairs, q);
-        let named = !q.trim().is_empty() && (nav_matches(title, q) || nav_matches(&trs(title), q) || akas.get(id).map_or(&[][..], Vec::as_slice).iter().any(|a| nav_matches(a, q) || nav_matches(&trs(a), q)));
-        if found.is_empty() && named { found.push(Found { label: title.to_string(), nth: 0, note: String::new(), row: false }); }
+        let mut page_akas = akas.get(id).cloned().unwrap_or_default();
+        if page_akas.is_empty() { page_akas = local_akas(id); }
+        let mut found = hits_in(pairs, title, &page_akas, q);
+        if found.is_empty() && !terms.is_empty() {
+            let t_en = title.to_lowercase();
+            let t_tr = trs(title).to_lowercase();
+            let in_title = |t: &str| t_en.contains(t) || t_tr.contains(t);
+            let aka_ctx = page_akas.iter().flat_map(|a| [a.to_lowercase(), trs(a).to_lowercase()]).collect::<Vec<_>>().join(" ");
+            if terms.iter().all(|t| in_title(t) || aka_ctx.contains(t)) {
+                let why = if terms.iter().all(|t| in_title(t)) {
+                    String::new()
+                } else if aka_ctx.contains(&q_low) {
+                    q.trim().to_string()
+                } else {
+                    terms.iter().map(String::as_str).filter(|t| !in_title(t)).collect::<Vec<_>>().join(" ")
+                };
+                found.push(Found { label: title.to_string(), nth: 0, note: String::new(), row: false, rank: 4, why });
+            }
+        }
         if last != head { last = head.to_string(); out.push(NavLine::Head(head.to_string())); }
         out.push(NavLine::Item { id: id.to_string(), title: title.to_string(), hits: found });
     };
@@ -384,14 +475,19 @@ pub fn nav_lines(nav: &[(String, String)], groups: &HashMap<String, String>, fin
     for (_, id, title) in LOCAL_PAGES { if !id.starts_with('@') && !has(id) { put(HERE, id, title, &pairs(id)); } }
     out
 }
-/// What the search found, in the nav's order: each page's finds with the page (its id and title). The results the page area lists.
+/// What the search found, sorted by match quality (`rank`: label prefix > label contains > synonym > note > page) while keeping nav order within each tier.
 pub fn found(lines: &[NavLine]) -> Vec<(String, String, Found)> {
-    lines.iter().flat_map(|l| match l { NavLine::Item { id, title, hits } => hits.iter().map(|h| (id.clone(), title.clone(), h.clone())).collect(), _ => vec![] }).collect()
+    let mut out: Vec<(String, String, Found)> = lines.iter().flat_map(|l| match l {
+        NavLine::Item { id, title, hits } => hits.iter().map(|h| (id.clone(), title.clone(), h.clone())).collect(),
+        _ => vec![],
+    }).collect();
+    out.sort_by_key(|(_, _, f)| (f.rank, !f.row));
+    out
 }
 /// The result Enter opens: the first one found.
 pub fn first_found(lines: &[NavLine]) -> Option<(String, String, Found)> { found(lines).into_iter().next() }
 /// Plain words the search also finds this device's rows by, keyed by label (the hub's rows have theirs in `also`).
-/* i18n-ok: search words, never drawn */ const DEVICE_ALSO: &[(&str, &str)] = &[("Language", "locale japanese spanish english"), ("Text size", "font size zoom bigger"), ("Font", "typeface mono"), ("Sidebar width", "narrower wider"), ("Opens on", "start launch"), ("Desktop notifications", "alerts popup"), ("Streamer mode", "hide private recording obs stream"), ("Theme", "dark mode light mode")];
+/* i18n-ok: search words, never drawn */ const DEVICE_ALSO: &[(&str, &str)] = &[("Language", "locale japanese spanish english translate"), ("Text size", "font size scale zoom bigger smaller text"), ("Font", "typeface mono sans font family"), ("Sidebar width", "narrower wider layout panel"), ("Opens on", "start launch startup"), ("Desktop notifications", "alerts popup toast sound"), ("Streamer mode", "hide private recording obs stream redact"), ("Theme", "dark mode light mode colours colors appearance")];
 /// What the search looks through of this device's rows (`device_rows`), by the page that holds them (`device_section`).
 pub fn device_finds(rows: &[Row]) -> HashMap<String, Vec<Find>> {
     let also = |l: &str| DEVICE_ALSO.iter().find(|(k, _)| *k == l).map_or("", |(_, a)| *a).to_string();
@@ -479,7 +575,7 @@ fn sync_nav(this: &mut Backplane, rows: &[Row], cx: &mut Context<Backplane>) {
     if this.screens.settings_ui.search.is_none() {
         let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
         // (popup_open: Up and Down move the results' highlight instead of the caret)
-        input.update(cx, |i, _| { i.set_placeholder(&trs("Search")); i.popup_open = true; });
+        input.update(cx, |i, _| { i.set_placeholder(&trs("Search settings")); i.popup_open = true; });
         cx.observe(&input, |this, input, cx| { let q = input.read(cx).content.to_string(); if q != this.screens.settings_ui.q { searched(this, q); cx.notify(); } }).detach();
         // Enter opens the result highlighted (the first one found unless Up or Down moved it); Up and Down move the highlight
         cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| match ev {
@@ -610,10 +706,21 @@ pub fn row_child(list: &[Row], at: usize, sub: bool, top: usize) -> usize {
     let k = if is_adv(&list[at]) { list.iter().filter(|r| !is_adv(r)).count() + 1 + list[..at].iter().filter(|r| is_adv(r)).count() } else { list[..at].iter().filter(|r| !is_adv(r)).count() };
     1 + sub as usize + top + k
 }
+/// Focus Settings' search input on the next frame (Ctrl/Cmd+F while Settings is open, or after clearing via the × button).
+pub fn focus_search(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    this.screens.settings_ui.focus_search = true;
+    cx.notify();
+}
 /// A pressed result's row, once its page draws it: the fold it is under opened, the row lit for `LIT_MS` (one timer; nothing repaints
 /// meanwhile) and, after this frame has laid the page out, scrolled to (only when it is not wholly in view: then with the row above it at the
 /// top). Until then it waits: the hub's rows arrive after the page is pressed. A row the page does not have once its rows are there is let go.
 pub fn land(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) {
+    if std::mem::take(&mut this.screens.settings_ui.focus_search) && is_open(this) {
+        if let Some(input) = this.screens.settings_ui.search.clone() {
+            window.focus(&input.focus_handle(cx));
+            input.update(cx, |c, cx| c.select_everything(cx));
+        }
+    }
     let Some((page, label, nth)) = this.screens.settings_ui.pending.clone() else { return };
     if !is_open(this) || results_shown(&this.screens.settings_ui) { this.screens.settings_ui.pending = None; return }
     let pr = page_rows(&this.data["settings"], &this.screens.settings_ui, &this.local, &device_rows(&this.local));
@@ -628,7 +735,7 @@ pub fn land(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
         let Some(b) = s.bounds_for_item(ix) else { s.scroll_to_item(ix); cx.notify(); return };
         let (vp, y) = (s.bounds(), s.offset().y);
         if b.top() + y >= vp.top() && b.bottom() + y <= vp.bottom() { return }
-        s.scroll_to_top_of_item(ix - 1); cx.notify();
+        s.scroll_to_top_of_item(ix.saturating_sub(1)); cx.notify();
     });
     cx.spawn(async move |weak, cx| {
         cx.background_executor().timer(std::time::Duration::from_millis(LIT_MS)).await;
@@ -963,9 +1070,19 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     mark_device(&mut dev_rows, &device_rows(&crate::local::Local::default()));
     show_recording(&mut dev_rows, ui.rec.as_deref(), ui.rec_note.as_ref());
     let PageRows { page, on_page, title_now, list, more } = page_rows(settings, ui, local, &dev_rows);
-    // the row a result led to, lit for a moment
+    // the row a result led to, lit for a moment (2px accent rail + raise bg), with stable `set-row-<slug>` element ids
     let lit = ui.lit.as_ref().filter(|(p, _, _)| *p == page && !on_acct && !on_hubs).and_then(|(_, l, n)| nth_row(&list, l, *n));
-    let lit_el = |i: usize, e: AnyElement| if lit == Some(i) { div().mx(px(-8.)).px(px(8.)).bg(c("raise")).child(e).into_any_element() } else { e };
+    let row_id = |i: usize| -> SharedString {
+        let slug = row_slug(&list[i].label);
+        let nth = list[..i].iter().filter(|r| r.label == list[i].label).count();
+        if slug.is_empty() { SharedString::from(format!("set-row-{i}")) }
+        else if nth == 0 { SharedString::from(format!("set-row-{slug}")) }
+        else { SharedString::from(format!("set-row-{slug}-{nth}")) }
+    };
+    let lit_el = |i: usize, e: AnyElement| {
+        let d = div().id(row_id(i));
+        if lit == Some(i) { d.mx(px(-8.)).pl(px(6.)).pr(px(8.)).border_l_2().border_color(c("accent")).bg(c("raise")).child(e).into_any_element() } else { d.child(e).into_any_element() }
+    };
     // the rarely needed rows (`adv`) after a fold line, in their order; ids by index over both, so no two rows share one
     let (main, folded): (Vec<usize>, Vec<usize>) = (0..list.len()).partition(|&i| !is_adv(&list[i]));
     let hubs_rows = super::hubpick::rows_on(hub_list, on_home);
@@ -982,12 +1099,15 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     // the left nav
     let mut nav = div().id("settings-nav").flex().flex_col().gap(px(2.)).p_3().w(px(fit.nav)).flex_shrink_0().min_h_0().overflow_y_scroll().overflow_x_hidden().border_r_1().border_color(c("line"));
     if let Some(input) = &ui.search {
-        let bx = div().flex().items_center().gap_2().px_2().py_1().mb_2().bg(c("raise"));
+        let bx = div().h(crate::scale::tpx(32.)).flex().items_center().gap_2().px_2().mb_2().bg(c("raise")).border_1()
+            .border_color(c(if ui.q.is_empty() { "line" } else { "accent" }))
+            .hover(|s| s.border_color(c(if ui.q.is_empty() { "dim" } else { "accent" })));
         // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only): `set-search`, where a pointer press puts the keys. In the control
         // list too (`art::probe_rect`): a `pointer` step aims only at those, and without it the press went nowhere, the keys were typed
         // into nothing and the scenario's Escape shut Settings
         let bx = if crate::art::rects_on() { bx.relative().child(crate::art::probe_rect("set-search".into())).child(canvas(|_, _, _| (), |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report("set-search", r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { bx };
-        nav = nav.child(bx.child(crate::art::icon("search", 14., c("dim"))).child(div().flex_1().child(input.clone())));
+        let clear = (!ui.q.is_empty()).then(|| div().id("set-search-clear").px_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("text"))).child(crate::art::icon("x", 12., c("dim"))).on_click(cx.listener(|this, _, _, cx| { escape_search(this, cx); focus_search(this, cx); })));
+        nav = nav.child(bx.child(crate::art::icon("search", 14., c("dim"))).child(div().flex_1().min_w_0().child(input.clone())).children(clear));
     }
     let lines = nav_lines(if hub_on { &ui.nav } else { &[] }, &ui.groups, &ui.finds, &ui.akas, &device_finds(&dev_rows), &ui.q);
     // while something is typed every page stays where it is: the ones with nothing found dimmed, the others with how many were found
@@ -1020,8 +1140,18 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     // this app's own pages say where they are kept; a hub page says nothing (its rows are the hub's, under "Every device" beside this device's)
     // what the search found, in place of the page, while it holds something and nothing was opened from it since
     let (shows, res) = (results_shown(ui), found(&lines));
-    let title = if !shows { trs(&title) } else if res.is_empty() { trs("Nothing matches") } else { tf("gpui.settings.found", &[("n", res.len().into())]) };
-    if shows { let mut at: HashMap<&str, usize> = HashMap::new(); els = res.iter().enumerate().map(|(k, (p, t, f))| { let n = at.entry(p.as_str()).or_default(); *n += 1; hit_el(cx, light, k, k == ui.hit.min(res.len().saturating_sub(1)), p, *n - 1, t, f, fit.rows) }).collect(); }
+    let title = if !shows { trs(&title) } else if res.is_empty() { tf("gpui.settings.empty.title", &[("q", ui.q.trim().into())]) } else { tf("gpui.settings.found", &[("n", res.len().into())]) };
+    if shows {
+        if res.is_empty() {
+            els = vec![div().py_6().flex().items_center().gap_3()
+                .child(crate::art::icon("search", 20., c("faint")))
+                .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::t("gpui.settings.empty.hint")))
+                .into_any_element()];
+        } else {
+            let mut at: HashMap<&str, usize> = HashMap::new();
+            els = res.iter().enumerate().map(|(k, (p, t, f))| { let n = at.entry(p.as_str()).or_default(); *n += 1; hit_el(cx, light, k, k == ui.hit.min(res.len().saturating_sub(1)), p, *n - 1, t, f, fit.rows) }).collect();
+        }
+    }
     /* i18n-ok: drawn through trs by row_el, nav_title or the title */ let sub = if shows { None } else if on_hubs { Some("Kept on this computer only. Each hub has its own credential here.") } else if on_acct { Some("Kept in the hub for this machine; sign-ins never leave it.") } else if on_keys { Some("Kept on this computer only. Never sent to the hub, and other devices keep their own.") } else { None };
     let dialog = div().id("settings-dialog").occlude().flex().flex_col().w(px(1040.)).max_w_full().h(px(840.)).max_h_full().border_1().border_color(c("line")).bg(c("bg")).overflow_hidden().on_mouse_down_out(cx.listener(|this, _, _, cx| close(this, cx)))
         .capture_any_mouse_down(cx.listener(|this, _, _, cx| if end_recording(&mut this.screens.settings_ui) { cx.notify() }))
@@ -1046,9 +1176,14 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
 /// `on`: the one Enter opens. A press opens it (`open_hit`). Its rectangle for the e2e drivers: `set-hit:<page>:<n>`, the page's `n`th result.
 fn hit_el(cx: &mut Context<Backplane>, light: bool, k: usize, on: bool, page: &str, n: usize, title: &str, f: &Found, avail: f32) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
+    let why_el = (!f.why.is_empty()).then(|| div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.settings.matches", &[("q", f.why.clone().into())])));
     // (the note's width is set, not left to the flex: gpui cuts a line with "…" only at a width it knows when it first measures it)
     let words = div().flex().flex_col().gap_1()
-        .child(div().flex().items_center().gap(px(GAP)).child(div().flex_1().min_w_0().text_size(crate::scale::tpx(13.)).child(trs(&f.label))).children(f.row.then(|| div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(title)))))
+        .child(div().flex().items_center().gap_2()
+            .child(div().min_w_0().text_size(crate::scale::tpx(13.)).child(trs(&f.label)))
+            .children(why_el)
+            .child(div().flex_1())
+            .children(f.row.then(|| div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(title)))))
         .children((!f.note.is_empty()).then(|| div().w(px(avail)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).truncate().child(trs(&f.note).replace('\n', " "))));
     let d = div().id(SharedString::from(format!("set-hit-{k}"))).mx(px(-8.)).px(px(8.)).cursor_pointer();
     let d = if on { d.bg(c("raise")) } else { d.hover(|s| s.bg(c("panel"))) };
@@ -1320,12 +1455,12 @@ mod tests {
         // a search keeps the whole list, in place, and says how many it found on each page
         for q in ["tailnet", "web", "zzz", "night"] { let l = lines_for(q); assert_eq!(ids(&l), ids(&all), "{q}"); assert_eq!(heads(&l), heads(&all), "{q}"); }
         let fw = lines_for("tailnet");
-        assert_eq!(fw.iter().find_map(|l| match l { NavLine::Item { id, hits, .. } if id == "devices" => Some(hits.clone()), _ => None }).unwrap(), [Found { label: "Browser access".into(), nth: 0, note: "Pair a browser over HTTPS on your tailnet.".into(), row: true }]);
+        assert_eq!(fw.iter().find_map(|l| match l { NavLine::Item { id, hits, .. } if id == "devices" => Some(hits.clone()), _ => None }).unwrap(), [Found { label: "Browser access".into(), nth: 0, note: "Pair a browser over HTTPS on your tailnet.".into(), row: true, rank: 3, why: String::new() }]);
         assert_eq!(hit_ids(&fw), ["devices"]); assert_eq!(first_found(&fw).map(|(p, t, f)| (p, t, f.label)), Some(("devices".into(), "Devices".into(), "Browser access".into())), "Enter opens it");
         assert_eq!(hit_ids(&lines_for("web")), ["appearance", "devices"]); assert_eq!(hit_ids(&lines_for("font")), ["appearance"], "this device's own settings are found on the page that holds them");
-        assert_eq!(found(&lines_for("web")).iter().map(|(p, _, f)| (p.as_str(), f.label.as_str())).collect::<Vec<_>>(), [("appearance", "Theme"), ("devices", "Web UI"), ("devices", "Browser access"), ("devices", "Web address")], "in the nav's order, each page's in its order");
+        assert_eq!(found(&lines_for("web")).iter().map(|(p, _, f)| (p.as_str(), f.label.as_str())).collect::<Vec<_>>(), [("devices", "Web UI"), ("devices", "Web address"), ("devices", "Browser access"), ("appearance", "Theme")], "ranked: label prefix, then synonym, then note");
         // a page found by its title (or another name) and nothing in it: the page itself is the one result
-        assert_eq!(found(&lines_for("VOICE")), [("voice".to_string(), "Voice".to_string(), Found { label: "Voice".into(), nth: 0, note: String::new(), row: false })], "a title, in any case");
+        assert_eq!(found(&lines_for("VOICE")), [("voice".to_string(), "Voice".to_string(), Found { label: "Voice".into(), nth: 0, note: String::new(), row: false, rank: 4, why: String::new() })], "a title, in any case");
         assert_eq!(hit_ids(&lines_for("acc")), ["@accounts", "devices"]);
         assert!(hit_ids(&lines_for("zzz")).is_empty() && first_found(&lines_for("zzz")).is_none());
         // a hub that names no groups (an older one): one list under the hub's name, Accounts before Agents, this app's pages at the end
@@ -1509,5 +1644,43 @@ mod tests {
             assert_eq!(trs("Connect"), "Conectar", "a Connect button elsewhere keeps its verb");
             assert_eq!(group_name("This device"), trs("This device"));
         });
+    }
+    #[test] fn multi_word_and_search_ranks_and_explains_synonym_hits() {
+        let items = [
+            Find { label: "Proxy note".into(), note: "Use a proxy or theme.".into(), also: String::new() },
+            Find { label: "My theme setting".into(), note: String::new(), also: String::new() },
+            Find { label: "Colour".into(), note: String::new(), also: "theme dark mode".into() },
+            Find { label: "Theme".into(), note: "Light or dark.".into(), also: "dark mode".into() },
+        ];
+        // "theme" hits prefix (Theme), contains (My theme setting), synonym (Colour), note (Proxy note) in rank order
+        let ranked = {
+            let nav = vec![("appearance".to_string(), "Appearance".to_string())];
+            let finds = [("appearance".to_string(), items.to_vec())].into_iter().collect();
+            found(&nav_lines(&nav, &HashMap::new(), &finds, &HashMap::new(), &HashMap::new(), "theme"))
+        };
+        assert_eq!(ranked.iter().map(|(_, _, f)| (f.label.as_str(), f.rank)).collect::<Vec<_>>(), [
+            ("Theme", 0),
+            ("My theme setting", 1),
+            ("Colour", 2),
+            ("Proxy note", 3),
+        ]);
+        // multi-word AND over label + also + page
+        let dm = hits(&items, "dark mode");
+        assert_eq!(dm.iter().map(|f| (f.label.as_str(), f.why.as_str())).collect::<Vec<_>>(), [
+            ("Colour", "dark mode"),
+            ("Theme", "dark mode"),
+        ]);
+        let td = hits_in(&items, "Appearance", &["Dark mode".into()], "theme dark");
+        assert!(td.iter().any(|f| f.label == "Theme" && f.why == "dark"));
+        assert!(!hits_in(&items, "Appearance", &[], "theme dark").iter().any(|f| f.label == "Proxy note"), "missing 'dark' drops note-only row");
+        // local @accounts & @hubs semantic hits + goal queries
+        let l = hub_lines("api key");
+        assert!(hit_ids(&l).contains(&"@accounts"));
+        assert!(hit_ids(&hub_lines("font size")).contains(&"appearance"));
+        assert!(hit_ids(&hub_lines("proxy")).contains(&"@hubs"));
+        // stable row slugs
+        assert_eq!(row_slug("Quiet hours"), "quiet-hours");
+        assert_eq!(row_slug("Board 3D"), "board-3d");
+        assert_eq!(row_slug("KiCad / CLI!"), "kicad-cli");
     }
 }

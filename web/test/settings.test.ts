@@ -6,7 +6,9 @@ import {
   filterSettingsNav,
   parseLocalePref,
   parseThemePref,
+  rankSearchItems,
   resolveTheme,
+  settingRowSlug,
   type SettingsSearchItem,
 } from "../src/settings-model";
 
@@ -134,5 +136,60 @@ describe("Web Settings model", () => {
     expect(resolveTheme("auto", undefined)).toBe("dark");
     expect(resolveTheme("light", "dark")).toBe("light");
     expect(resolveTheme("dark", "light")).toBe("dark");
+  });
+
+  test("rankSearchItems orders title prefix > contains > synonym (with why) > detail", () => {
+    const items: SettingsSearchItem[] = [
+      {
+        pageId: "devices",
+        pageTitle: "Devices & browser",
+        groupLabel: "Connect",
+        rowTitle: "Paired devices",
+        rowDetail: "Manage theme sync and devices.",
+        keywords: ["phone"],
+      },
+      {
+        pageId: "appearance",
+        pageTitle: "Appearance",
+        groupLabel: "General",
+        rowTitle: "My theme option",
+        rowDetail: "Custom option.",
+        keywords: [],
+      },
+      {
+        pageId: "appearance",
+        pageTitle: "Appearance",
+        groupLabel: "General",
+        rowTitle: "Appearance colours",
+        rowDetail: "Window colours.",
+        keywords: ["theme", "dark mode"],
+      },
+      {
+        pageId: "appearance",
+        pageTitle: "Appearance",
+        groupLabel: "General",
+        rowTitle: "Theme",
+        rowDetail: "Dark or light.",
+        keywords: ["dark mode"],
+      },
+    ];
+    const ranked = rankSearchItems(items, "theme");
+    expect(ranked.map((r) => [r.item.rowTitle, r.rank, r.why])).toEqual([
+      ["Theme", 0, ""],
+      ["My theme option", 1, ""],
+      ["Appearance colours", 2, "theme"],
+      ["Paired devices", 3, ""],
+    ]);
+
+    const darkMode = rankSearchItems(items, "dark mode");
+    expect(darkMode.map((r) => [r.item.rowTitle, r.rank, r.why])).toEqual([
+      ["Appearance colours", 2, "dark mode"],
+      ["Theme", 2, "dark mode"],
+    ]);
+  });
+
+  test("settingRowSlug produces stable lowercase slugs", () => {
+    expect(settingRowSlug("This browser")).toBe("this-browser");
+    expect(settingRowSlug("Devices & browser")).toBe("devices-browser");
   });
 });

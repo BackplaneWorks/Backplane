@@ -5144,6 +5144,9 @@ budget.reached.text	Estimated spend is {spent}. Autonomous turns are paused unti
 budget.reached.raise	Raise budget to {limit}	予算を {limit} に引き上げる	Subir presupuesto a {limit}
 budget.reached.unlimited	Continue unlimited	無制限で続行	Continuar sin límite
 budget.reached.stop	Stop	停止	Detener
+gpui.settings.matches	matches “{q}”	「{q}」に一致	coincide con «{q}»
+gpui.settings.empty.title	Nothing matches “{q}”	「{q}」に一致する設定がありません	Nada coincide con «{q}»
+gpui.settings.empty.hint	Try a plainer word, like theme, quiet hours, or proxy.	テーマ、おやすみ時間、プロキシなど、身近な言葉で試してみてください。	Prueba con una palabra más simple, como tema, horas de silencio o proxy.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -8256,4 +8259,10 @@ budget.reached.stop	Stop	停止	Detener
 
     /// budget.reached.raise = Raise budget to {limit}
     static func budget_reached_raise(limit: String) -> String { f("budget.reached.raise", ["limit": limit]) }
+
+    /// gpui.settings.matches = matches “{q}”
+    static func gpui_settings_matches(q: String) -> String { f("gpui.settings.matches", ["q": q]) }
+
+    /// gpui.settings.empty.title = Nothing matches “{q}”
+    static func gpui_settings_empty_title(q: String) -> String { f("gpui.settings.empty.title", ["q": q]) }
 }

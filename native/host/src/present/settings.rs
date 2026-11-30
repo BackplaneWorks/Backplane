@@ -22,15 +22,16 @@ pub const GROUPS: &[(&str, &[&str])] = &[("General", &["appearance", "notificati
     ("Workspace", &["cad", "browser", "ordering"]), ("Connect", &["devices", "machines"]), ("System", &["setup", "privacy", "about"])];
 /// Other names a page is found by in a client's search (`aka` on its menu row, one a line): what it was called, or what it holds, before the pages
 /// were regrouped by topic. A page not listed has none.
-const AKA: &[(&str, &[&str])] = &[("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "Alerts"]),
-    ("threads", &["Threads", "Projects and git", "Git", "Worktrees", "Attachments"]),
+const AKA: &[(&str, &[&str])] = &[("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "DND", "Sleep", "Mute", "Alerts"]),
+    ("threads", &["Threads", "Projects and git", "Git", "Worktrees", "Attachments", "Budget", "Spend limit", "Cost cap"]),
     ("agents", &["Writing", "Model", "Provider", "Failover", "Thinking", "Titles and commit messages"]),
+    ("keys", &["API keys", "API key", "Token", "Secret", "Secrets", "Credentials", "Environment variable"]),
     ("skills", &["Custom skills", "SKILL.md", "Bundled skills", "Workflows"]),
-    ("about", &["About", "Network and updates", "Network", "Updates", "Version", "Tailscale", "Licences"]),
-    ("setup", &["Developer", "Import from 0.14", "First run"]), ("devices", &["Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Set up private HTTPS forwarding"]),
-    ("voice", &["Ring", "Dictation", "Microphone", "Speech"]), ("cad", &["KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer"]),
+    ("about", &["About", "Network and updates", "Network", "Updates", "Version", "Tailscale", "Licences", "Proxy", "VPN", "Offline", "Firewall"]),
+    ("setup", &["Developer", "Import from 0.14", "First run"]), ("devices", &["Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Set up private HTTPS forwarding", "Proxy", "LAN", "Network"]),
+    ("voice", &["Ring", "Dictation", "Microphone", "Mic", "Audio", "Speech", "Transcribe"]), ("cad", &["KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer", "PCB", "Schematic", "Board", "EDA"]),
     ("ordering", &["Buy it", "Order", "Prices"]), ("privacy", &["Telemetry", "Anonymous usage"]), ("mouse", &["Zoom", "Pan", "Trackpad", "Scroll"]),
-    ("appearance", &["Theme", "Dark", "Light", "Sidebar", "Thread list"])];
+    ("appearance", &["Theme", "Dark", "Light", "Dark mode", "Light mode", "Font", "Font size", "Scale", "Text size", "Sidebar", "Thread list"])];
 fn aka(id: &str) -> String { AKA.iter().find(|(p, _)| *p == id).map_or(String::new(), |(_, a)| a.join("\n")) }
 /// The pages for a client's command palette (Ctrl+K "phone", "usage"…): id, title and other names (`aka`), in the menu's order. Sent with every
 /// screen (`settingsPages`), so the palette finds a page while Settings is shut.
@@ -1120,21 +1121,26 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
 }
 /// Plain words the Settings search also finds a row by, keyed by its label: what it does, or what it was called (`also` on the menu row). A test holds
 /// that every label here is a row of some page, so none goes stale.
-const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silence mute sleep"), ("Needs me", "approvals questions blocked"), ("Settled", "finished done failed merged"),
+const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silence mute sleep schedule"), ("Needs me", "approvals questions blocked"), ("Settled", "finished done failed merged"),
     ("Everything", "all turns"), ("Urgent asks come through", "urgent night"), ("Time zone", "timezone clock utc"), ("Webhook", "http post hook slack"),
-    ("Theme", "dark mode light mode colours"), ("Thread list", "sidebar projects active"), ("Group projects", "sidebar folders owner"),
+    ("Theme", "dark mode light mode colours colors palette appearance"), ("Thread list", "sidebar projects active"), ("Group projects", "sidebar folders owner"),
     ("Worker grace (minutes)", "settle idle archive"), ("Personal grace (minutes)", "settle archive"), ("Continue after a restart", "resume restart"),
-    ("New threads work in", "worktree branch git local"), ("Largest attachment (MB)", "upload file size limit"), ("Push commits to the remote automatically", "git push auto"),
+    ("New threads work in", "worktree branch git local"), ("Default per-task budget (USD)", "budget spend limit cost cap max cost task budget money dollars tokens unlimited"), ("Largest attachment (MB)", "upload file size limit"), ("Push commits to the remote automatically", "git push auto"),
     ("Keep Backplane's commits off my branch", "git commits refs"), ("Provider", "default agent claude codex"), ("Model", "default model opus fable sonnet effort"),
     ("Show thinking", "reasoning thoughts"), ("Failover order", "fallback usage limit accounts switch"), ("Writing: provider", "titles names commit messages small model"),
-    ("Speech to text", "dictation transcribe whisper"), ("Always on", "hands free listen"), ("Send when I'm done", "end of turn auto send"),
-    ("KiCad", "path kicad-cli install"), ("FreeCAD", "path install mechanical"), ("SolidCraft", "path install step"), ("Mech tab", "mechanical viewer step 3d"),
-    ("Board 3D", "render model"), ("Open designs in", "viewer kicad editor"), ("Plan before routing", "routing plan approve"),
+    ("API keys", "api key token secret credential vault"), ("New key", "api key token secret credential env environment variable"),
+    ("Speech to text", "dictation transcribe whisper voice mic microphone audio"), ("Always on", "hands free listen"), ("Send when I'm done", "end of turn auto send"),
+    ("KiCad", "path kicad-cli install cad pcb schematic board eda"), ("FreeCAD", "path install mechanical cad 3d step"), ("SolidCraft", "path install step cad 3d mechanical"), ("Mech tab", "mechanical viewer step 3d cad solidcraft freecad"),
+    ("Board 3D", "render model cad pcb 3d"), ("Open designs in", "viewer kicad editor cad pcb schematic"), ("Plan before routing", "routing plan approve"),
     ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Ordering", "buy it order boards parts purchase"),
-    ("Price estimates", "buy it quote cost"), ("Add a device", "pair phone qr code link android iphone"), ("Browser access", "web ui https tailscale"),
-    ("Pair a machine", "link computer code"), ("Update channel", "updates version stable beta nightly upgrade"),
+    ("Price estimates", "buy it quote cost"), ("Add a device", "pair phone qr code link android iphone"), ("Browser access", "web ui https tailscale proxy network remote"),
+    ("Pair a machine", "link computer code"), ("Update channel", "updates version stable beta nightly upgrade proxy offline firewall"), ("Pairing link", "network tailscale proxy vpn remote pair"),
     ("Share anonymous usage", "telemetry analytics privacy data"), ("Replay first run", "setup onboarding again"), ("Standing rules", "instructions always")];
-fn also(label: &str) -> &'static str { ALSO.iter().find(|(l, _)| *l == label).map_or("", |(_, a)| *a) }
+fn also(label: &str) -> &'static str {
+    if let Some((_, a)) = ALSO.iter().find(|(l, _)| *l == label) { return a; }
+    if label.starts_with("Tailscale:") { return "network tailnet vpn proxy offline firewall remote"; }
+    ""
+}
 /// What the Settings search looks through for page `id` besides its title, from the rows the page has as things stand (a row the page does not
 /// show now, Install FreeCAD with FreeCAD found, is not found): its rows' labels, one a line (`words`), each of those rows' note on the same line
 /// of `notes` (a note's own line breaks are spaces there) and its plain search words on the same line of `also` (`ALSO`).
@@ -2382,5 +2388,42 @@ mod tests {
         assert_eq!(p.cmds[0]["text"].as_str().unwrap().contains("\"value\":\"10\""), true);
         let off = act("h", &json!({"rid": 1, "drafts": {}}), "task-budget", "off").unwrap();
         assert_eq!(off.cmds[0]["text"].as_str().unwrap().contains("\"value\":\"\""), true);
+    }
+    #[test] fn semantic_goal_queries_match_menu_rows_or_pages() {
+        let menu = view(&st(&[]), &json!({}), &json!({}));
+        let rows = menu["rows"].as_array().unwrap();
+        let matches_query = |q: &str| -> Vec<String> {
+            let terms: Vec<String> = q.trim().to_lowercase().split_whitespace().map(str::to_string).collect();
+            let mut hits = Vec::new();
+            for r in rows {
+                let page_id = s(r, "buttons");
+                let _ = page_id;
+                let id = r["buttons"][0]["value"].as_str().unwrap_or("");
+                let page_ctx = format!("{} {}", s(r, "label"), s(r, "aka").replace('\n', " ")).to_lowercase();
+                let words: Vec<&str> = r["words"].as_str().unwrap_or("").split('\n').collect();
+                let notes: Vec<&str> = r["notes"].as_str().unwrap_or("").split('\n').collect();
+                let alsos: Vec<&str> = r["also"].as_str().unwrap_or("").split('\n').collect();
+                let mut row_hit = false;
+                for (i, w) in words.iter().enumerate() {
+                    if w.is_empty() { continue; }
+                    let row_ctx = format!("{} {} {}", w, notes.get(i).copied().unwrap_or(""), alsos.get(i).copied().unwrap_or("")).to_lowercase();
+                    let full_ctx = format!("{row_ctx} {page_ctx}");
+                    if terms.iter().all(|t| full_ctx.contains(t)) && terms.iter().any(|t| row_ctx.contains(t)) {
+                        hits.push(format!("{id}:{w}"));
+                        row_hit = true;
+                    }
+                }
+                if !row_hit && terms.iter().all(|t| page_ctx.contains(t)) {
+                    hits.push(format!("{id}:<page>"));
+                }
+            }
+            hits
+        };
+        for q in ["dark mode", "api key", "font size", "do not disturb", "sleep", "cad", "voice", "mic", "proxy", "theme dark", "quiet night", "kicad path", "budget", "spend limit", "cost cap", "max cost", "task budget"] {
+            let got = matches_query(q);
+            assert!(!got.is_empty(), "expected semantic settings match for query {q:?}");
+        }
+        assert!(matches_query("spend limit").contains(&"threads:Default per-task budget (USD)".to_string()));
+        assert!(matches_query("cost cap").contains(&"threads:Default per-task budget (USD)".to_string()));
     }
 }

@@ -26,7 +26,14 @@ export interface SettingsSearchItem {
   groupLabel: string;
   rowTitle: string;
   rowDetail: string;
+  rowId?: string;
   keywords?: string[];
+}
+
+export interface SettingsSearchMatch {
+  item: SettingsSearchItem;
+  rank: number;
+  why: string;
 }
 
 export interface SettingsNavMatch {
@@ -47,7 +54,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "Appearance",
     subtitle: "Kept in this browser only. Never sent to the hub.",
     icon: "sun",
-    keywords: ["theme", "dark", "light", "auto", "color", "language", "locale", "english", "espanol", "japanese"],
+    keywords: ["theme", "dark", "light", "dark mode", "light mode", "auto", "color", "font size", "scale", "language", "locale", "english", "espanol", "japanese"],
   },
   {
     id: "providers",
@@ -55,7 +62,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "AI providers",
     subtitle: "Account sign-ins live in the desktop or mobile app.",
     icon: "cpu",
-    keywords: ["accounts", "claude", "codex", "antigravity", "grok", "openai", "anthropic", "signin", "login", "model"],
+    keywords: ["accounts", "api key", "token", "secret", "claude", "codex", "antigravity", "grok", "openai", "anthropic", "signin", "login", "model"],
   },
   {
     id: "skills",
@@ -71,7 +78,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "Ring",
     subtitle: "Voice notes from your Pebble ring. Its webhook is set up in the desktop or mobile app.",
     icon: "mic",
-    keywords: ["pebble", "index", "voice", "note", "notes", "recording", "recordings", "play", "hear", "transcribe", "search"],
+    keywords: ["pebble", "index", "voice", "mic", "microphone", "dictation", "note", "notes", "recording", "recordings", "play", "hear", "transcribe", "search"],
   },
   {
     id: "devices",
@@ -79,7 +86,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "Devices & browser",
     subtitle: "This browser session and paired devices on this hub.",
     icon: "link",
-    keywords: ["sign out", "logout", "session", "cookie", "revoke", "paired", "phone", "browser", "pair"],
+    keywords: ["sign out", "logout", "session", "cookie", "revoke", "paired", "phone", "qr code", "pair phone", "browser", "pair", "proxy", "network"],
   },
   {
     id: "home",
@@ -87,7 +94,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "Home machine",
     subtitle: "Which machine hosts your always-on hub and bots.",
     icon: "globe",
-    keywords: ["host", "boat", "move", "online", "away", "queued", "linked"],
+    keywords: ["host", "boat", "move", "online", "away", "queued", "linked", "proxy", "network", "backup"],
   },
 ];
 
@@ -106,6 +113,14 @@ export function resolveTheme(pref: WebThemePref, hubTheme?: string | null): "dar
   return hubTheme === "light" ? "light" : "dark";
 }
 
+export function settingRowSlug(label: string): string {
+  return label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
 function splitTerms(query: string): string[] {
   return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
 }
@@ -116,22 +131,55 @@ function matchesAllTerms(haystack: string, terms: string[]): boolean {
   return terms.every((term) => low.includes(term));
 }
 
+export function rankSearchItems(
+  items: readonly SettingsSearchItem[],
+  query: string,
+): SettingsSearchMatch[] {
+  const terms = splitTerms(query);
+  if (terms.length === 0) return [];
+  const qLow = terms.join(" ");
+  const out: Array<SettingsSearchMatch & { order: number }> = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const titleLow = item.rowTitle.toLowerCase();
+    const detailLow = item.rowDetail.toLowerCase();
+    const kwLow = (item.keywords ?? []).join(" ").toLowerCase();
+    const pageLow = `${item.pageTitle} ${item.groupLabel}`.toLowerCase();
+
+    const inTitle = (t: string) => titleLow.includes(t);
+    const inKw = (t: string) => kwLow.includes(t);
+    const inDetail = (t: string) => detailLow.includes(t);
+    const inPage = (t: string) => pageLow.includes(t);
+
+    if (!terms.every((t) => inTitle(t) || inKw(t) || inDetail(t) || inPage(t))) continue;
+    if (!terms.some((t) => inTitle(t) || inKw(t) || inDetail(t))) continue;
+
+    let rank = 3;
+    let why = "";
+    if (terms.every(inTitle)) {
+      rank = titleLow.startsWith(qLow) || titleLow.startsWith(terms[0]) ? 0 : 1;
+    } else if (terms.every((t) => inTitle(t) || inKw(t) || inPage(t))) {
+      rank = 2;
+      if (kwLow.includes(qLow)) {
+        why = query.trim();
+      } else {
+        const extra = terms.filter((t) => !inTitle(t));
+        why = extra.length > 0 ? extra.join(" ") : query.trim();
+      }
+    }
+    out.push({ item, rank, why, order: i });
+  }
+
+  out.sort((a, b) => a.rank - b.rank || a.order - b.order);
+  return out.map(({ item, rank, why }) => ({ item, rank, why }));
+}
+
 export function filterSearchItems(
   items: readonly SettingsSearchItem[],
   query: string,
 ): SettingsSearchItem[] {
-  const terms = splitTerms(query);
-  if (terms.length === 0) return [];
-  return items.filter((item) => {
-    const haystack = [
-      item.groupLabel,
-      item.pageTitle,
-      item.rowTitle,
-      item.rowDetail,
-      ...(item.keywords ?? []),
-    ].join(" ");
-    return matchesAllTerms(haystack, terms);
-  });
+  return rankSearchItems(items, query).map((m) => m.item);
 }
 
 export function filterSettingsNav(

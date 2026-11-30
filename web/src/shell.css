@@ -1937,6 +1937,60 @@ body.bp-resizing iframe {
   cursor: pointer;
 }
 .bp-settings-search-open:hover { text-decoration: underline; border-color: transparent; }
+.bp-settings-hit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 8px;
+  margin: 0 -8px;
+  cursor: pointer;
+  color: var(--text);
+}
+.bp-settings-hit-row:hover { background: var(--panel); }
+.bp-settings-hit-row.active { background: var(--raise); }
+.bp-settings-hit-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.bp-settings-hit-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.bp-settings-hit-title {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text);
+}
+.bp-settings-hit-why {
+  font-size: 11px;
+  color: var(--dim);
+}
+.bp-settings-hit-page {
+  font-size: 11px;
+  color: var(--dim);
+  flex-shrink: 0;
+}
+.bp-settings-hit-detail {
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bp-settings-row-lit {
+  border-left-color: var(--accent);
+  background: var(--raise);
+}
 .bp-settings-pane-head {
   padding-bottom: 12px;
   border-bottom: 1px solid var(--line);
@@ -1969,8 +2023,11 @@ body.bp-resizing iframe {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px 0;
+  padding: 12px 0 12px 10px;
+  margin-left: -12px;
+  border-left: 2px solid transparent;
   border-bottom: 1px solid var(--line);
+  transition: background-color 0.4s ease, border-color 0.4s ease;
 }
 .bp-settings-row-info {
   flex: 1;
