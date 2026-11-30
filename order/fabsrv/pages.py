@@ -169,10 +169,34 @@ def _view_url(view, find):
     return "/admin?" + urllib.parse.urlencode({"view": view, **({"find": find} if find else {})})
 
 
-def admin(rows, view="todo", find="", logs=None):
+# what the order list calls each email (mail.py): three to the customer, "new" to us
+MAILS = {"paid": "thanks for your order", "placed": "in production", "shipped": "the tracking number"}
+# the emails a Save can still send, by the order's status now
+MAIL_NEXT = {"paid": ("placed", "shipped"), "placed": ("shipped",), "shipped": ("shipped",)}
+
+
+def _mail_lines(sent):
+    """An order's emails: when each went out, or why it has not yet."""
+    out = []
+    for m in sent:
+        what = "you “new order”" if m["kind"] == "new" else f"“{e(MAILS.get(m['kind'], m['kind']))}”"
+        if m["sent"]:
+            out.append(f"<p class='small muted' style='margin:6px 0 0'>Emailed {what} · {e(_utc(m['sent']))}</p>")
+        else:
+            why = f": {e(m['error'])}" if m["error"] else ""
+            out.append(f"<p class='small bad' style='margin:6px 0 0'>Email {what} not sent yet "
+                       f"({e(m['tries'])} tries, retried for a day){why}</p>")
+    return "".join(out)
+
+
+def admin(rows, view="todo", find="", logs=None, mails=None, mail_on=False):
     """The orders in one view (VIEWS) matching `find`, each with what to order where: its parts,
-    options and costs, the customer's address, the files to download, and its history with Undo."""
+    options and costs, the customer's address, the files to download, its history with Undo, and
+    the emails it got. While an email is still to come an order has a ticked box: saving it placed
+    emails the customer that it is in production, saving it shipped with a tracking number emails
+    them the number."""
     logs = logs or {}
+    mails = mails or {}
     view = view if any(v[0] == view for v in VIEWS) else "todo"
     words = find.lower().split()
     parsed = []
@@ -194,7 +218,9 @@ def admin(rows, view="todo", find="", logs=None):
            ".b-paid{color:var(--warn);border-color:var(--warn)}.b-expired,.b-open{color:var(--muted)}"
            "details{margin-top:8px}summary{cursor:pointer;color:var(--muted);font-size:13px}</style>"
            "<h1>Orders</h1><p class=sub>Place each paid order with the fab using its files and options, then set its status: "
-           "the customer's buy thread follows it. Every change is kept under History, with Undo.</p>",
+           "the customer's buy thread follows it. " + ("While “email the customer” is ticked, placed emails them that it is "
+                                                         "in production, and shipped with a tracking number emails them the number. "
+                                                         if mail_on else "") + "Every change is kept under History, with Undo.</p>",
            f"<form class=find method=get action='/admin'><input type=hidden name=view value='{e(view)}'>"
            f"<input name=find value='{e(find)}' placeholder='Find: name, email, project, order or quote id, tracking, note, country, city'>"
            "<button style='width:auto;padding:6px 16px'>Find</button>"
@@ -229,10 +255,19 @@ def admin(rows, view="todo", find="", logs=None):
             out.append("<p class='muted small'>Stripe sets this one's status: it changes here only if the customer pays.</p>")
         else:
             opts = "".join(f"<option{' selected' if s == o['status'] else ''}>{s}</option>" for s in STATUSES)
+            got = mails.get(o["id"], [])
+            # an email is still to come: this Save sends it unless the box is cleared. An order
+            # already shipped starts with it clear: its number is being added later, maybe much later
+            due = [k for k in MAIL_NEXT.get(o["status"], ()) if not any(m["kind"] == k for m in got)]
+            box = ("<label class=small style='align-self:center;white-space:nowrap' title='"
+                   + e("; ".join({"placed": "placed: in production", "shipped": "shipped with a tracking number: the number"}[k] for k in due))
+                   + f"'><input type=checkbox name=mail value=1{'' if o['status'] == 'shipped' else ' checked'}> email the customer</label>"
+                   if mail_on and o["email"] and due else "")
             out.append(f"<form method=post action='/admin/order/{e(o['id'])}' style='display:flex;gap:8px;margin-top:8px'>"
                        f"<input type=hidden name=back value='{e(back)}'>"
                        f"<select name=status>{opts}</select><input name=tracking placeholder='tracking number' value='{e(o['tracking'])}'>"
-                       f"<input name=note placeholder=note value='{e(o['note'])}' style='flex:1'><button style='width:auto;padding:6px 16px'>Save</button></form>")
+                       f"<input name=note placeholder=note value='{e(o['note'])}' style='flex:1'>{box}"
+                       "<button style='width:auto;padding:6px 16px'>Save</button></form>" + _mail_lines(got))
         hist = logs.get(o["id"], [])
         if hist:
             items = "".join(f"<li>{e(_utc(h['at']))} · {e('you' if h['by'] == 'admin' else h['by'])}: {e(h['status'])} → {e(h['new_status'])}"

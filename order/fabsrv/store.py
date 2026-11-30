@@ -57,6 +57,15 @@ create table if not exists order_log (
   new_status text not null default ''
 );
 create index if not exists order_log_order on order_log(order_id, at);
+create table if not exists mail (
+  order_id text not null references orders(id),
+  kind text not null,                 -- paid | placed: the stage the email tells the customer about
+  queued real not null,
+  sent real,                          -- when the mail server took it; null until then
+  tries integer not null default 0,
+  error text not null default '',     -- why the last try failed
+  primary key (order_id, kind)        -- one email per order and stage, for good
+);
 """
 
 
@@ -206,6 +215,31 @@ def undo(oid):
                   (r["status"], r["tracking"], r["note"], time.time(), oid))
         c.execute("delete from order_log where rowid = ?", (r["rowid"],))
         return True
+
+
+def queue_mail(oid, kind):
+    """Queue a stage's email for an order. False when that stage's was queued before: an order
+    gets each email once, whatever is undone and set again."""
+    with _lock:
+        cur = db().execute("insert or ignore into mail (order_id, kind, queued) values (?,?,?)", (oid, kind, time.time()))
+        return cur.rowcount == 1
+
+
+def unsent_mail(since):
+    """Emails queued after `since` that no mail server has taken yet, oldest first."""
+    return q("select * from mail where sent is null and queued > ? order by queued", since)
+
+
+def mail_tried(oid, kind, sent=None, error=""):
+    q("update mail set tries = tries + 1, sent = ?, error = ? where order_id = ? and kind = ?", sent, error, oid, kind)
+
+
+def mails():
+    """Every order's emails, oldest first, by order id."""
+    out = {}
+    for r in q("select * from mail order by queued"):
+        out.setdefault(r["order_id"], []).append(r)
+    return out
 
 
 def orders(limit=1000):

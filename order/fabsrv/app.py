@@ -10,7 +10,9 @@
     GET  /q/{id}/cancelled              back from Stripe without paying
     GET  /admin                         orders by status (?view=), searched (?find=) (FAB_ADMIN_TOKEN as a cookie or ?k=)
     GET  /admin/files/{id}              a paid quote's files as one zip
-    POST /admin/order/{id}              an order's status, tracking and note (kept in its history)
+    POST /admin/order/{id}              an order's status, tracking and note (kept in its history); with mail=1,
+                                        placed emails the customer that it is in production, and shipped
+                                        with a tracking number emails them the number
     POST /admin/order/{id}/undo         the order list's newest change to it, undone
 
 Every client sends X-Backplane-Install, a random id made once per install;
@@ -29,7 +31,7 @@ import zipfile
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from . import catalog, config, estimate, limits, package, pages, pay, quoting, store, vendor_api
+from . import catalog, config, estimate, limits, mail, package, pages, pay, quoting, store, vendor_api
 
 @contextlib.asynccontextmanager
 async def lifespan(_app):
@@ -262,7 +264,8 @@ async def admin(request: Request, k: str = "", view: str = "todo", find: str = "
     limited("pay", request)
     if not admin_ok(request, k):
         raise HTTPException(404, "not found")
-    resp = HTMLResponse(pages.admin(store.orders(), view=view[:20], find=find[:200], logs=store.logs()))
+    resp = HTMLResponse(pages.admin(store.orders(), view=view[:20], find=find[:200], logs=store.logs(),
+                                    mails=store.mails(), mail_on=mail.on()))
     if k:
         resp.set_cookie("fab_admin", k, httponly=True, secure=config.PUBLIC_URL.startswith("https"), samesite="strict",
                         max_age=7 * 86400)
@@ -300,7 +303,7 @@ async def admin_order(oid: str, request: Request):
     limited("pay", request)
     if not admin_ok(request):
         raise HTTPException(404, "not found")
-    form = await request.form(max_files=0, max_fields=4, max_part_size=4096)
+    form = await request.form(max_files=0, max_fields=5, max_part_size=4096)
     status = str(form.get("status") or "")
     if status not in pages.STATUSES:
         raise HTTPException(400, "bad status")
@@ -309,8 +312,15 @@ async def admin_order(oid: str, request: Request):
         raise HTTPException(404, "not found")
     if store.never_paid(o):
         raise HTTPException(400, "nobody paid this checkout: only Stripe changes its status")
-    store.change_order(oid, "admin", status=status, tracking=str(form.get("tracking") or "")[:200],
-                       note=str(form.get("note") or "")[:2000])
+    tracking = str(form.get("tracking") or "")[:200].strip()
+    store.change_order(oid, "admin", status=status, tracking=tracking, note=str(form.get("note") or "")[:2000])
+    # the order list's box: a Save from anything else (a script) emails nobody unless it says so.
+    # Each email goes once per order (mail.queue), so a later Save or an Undo never repeats one.
+    if form.get("mail"):
+        if status == "placed" and o["status"] != "placed":
+            mail.queue(oid, "placed")
+        if status == "shipped" and tracking:  # also when the number is added to an order already shipped
+            mail.queue(oid, "shipped")
     return RedirectResponse(back_to(form), status_code=303)
 
 
@@ -327,11 +337,12 @@ async def admin_undo(oid: str, request: Request):
 
 
 async def housekeeping():
-    """Every ten minutes: confirm open checkouts with Stripe, forget idle rate-limit windows,
-    and delete the files of quotes nobody paid for."""
+    """Every ten minutes: confirm open checkouts with Stripe, send the emails a mail server
+    did not take, forget idle rate-limit windows, and delete the files of quotes nobody paid for."""
     while True:
         try:
             await asyncio.to_thread(pay.reconcile)
+            await asyncio.to_thread(mail.flush)
             limits.sweep()
             await asyncio.to_thread(quoting.clean_old)
         except Exception as e:  # keep the loop alive; the log says what went wrong
