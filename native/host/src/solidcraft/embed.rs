@@ -320,6 +320,13 @@ pub fn next_part(root: &str) -> String {
 pub fn is_live(root: &str) -> bool {
     snapshot(root).is_live()
 }
+#[cfg(test)]
+pub fn set_live_for_test(root: &str, live: bool) {
+    with(root, |s| {
+        s.pid = if live { 1 } else { 0 };
+        s.state = if live { "ready".into() } else { "stopped".into() };
+    });
+}
 /// Currently open file in the SolidCraft session for `root` ("" if none).
 pub fn open_file_of(root: &str) -> String {
     snapshot(root).file
