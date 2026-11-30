@@ -142,6 +142,24 @@ impl Cad {
     /// Ends every session's child (the hub stops).
     pub async fn stop(&self) { let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect(); for s in all { s.stop().await } }
 
+    /// Acquires `Session::inner` for `root` across an external write (e.g. remote push), if a session exists.
+    pub async fn lock_external(&self, root: &Path) -> Option<session::ExternalGuard> {
+        let key = kc::same_file(&root.to_string_lossy());
+        let sess = {
+            let g = self.sessions.lock().unwrap();
+            g.get(&root.to_string_lossy().into_owned()).cloned()
+                .or_else(|| g.iter().find(|(k, _)| kc::same_file(k) == key).map(|(_, s)| s.clone()))
+        }?;
+        Some(sess.lock_external().await)
+    }
+
+    /// Notifies any active CAD session for `root` that external files changed on disk (e.g. from a remote push).
+    pub async fn notify_external_write(&self, root: &Path, written: &[PathBuf]) {
+        if let Some(guard) = self.lock_external(root).await {
+            guard.reload_written(written).await;
+        }
+    }
+
     async fn run(&self, thread: &str, name: &str, a: &Value) -> (bool, Value) {
         let Some(root) = self.root_of(thread).await else { return (false, json!({"error":"this thread has no project folder: SolidCraft works on a project's files"})) };
         let s = self.session(&root);
