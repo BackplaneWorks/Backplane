@@ -168,6 +168,44 @@ pub fn floating_dialog(style: u32, class: &str) -> bool {
     !matches!(class, "#32768" | "tooltips_class32") // i18n-ok: Win32 window class names
 }
 
+/// Windows (#1801): what `dialogs()` should do with a visible floating dialog of KiCad's, given its `GW_OWNER` chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogOwnerAction {
+    /// Re-own the dialog to Backplane's `toplevel` and centre it over `toplevel` on first sight.
+    ReownAndCenter,
+    /// Already directly owned by Backplane's `toplevel`: keep its owner and centre it over `toplevel` on first sight.
+    KeepOwnerAndCenter,
+    /// Nested under another visible floating dialog of the same process (or already transitively owned by `toplevel`):
+    /// leave both its owner and position untouched so Win32's modal owner chain, Z-order, and owner re-enable on close stay intact.
+    LeaveNested,
+}
+
+/// Summary of one window along a dialog's `GW_OWNER` chain (excluding the dialog itself).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnerNode {
+    pub hwnd: u64,
+    pub same_pid: bool,
+    pub visible_floating_dialog: bool,
+}
+
+/// Windows (#1801): decide how `dialogs()` handles a floating dialog from its `GW_OWNER` chain (immediate owner first).
+/// Nested modal dialogs (e.g. Footprint Properties -> Select 3D Model / Windows file picker / "Use relative path?")
+/// must keep their parent dialog as `GW_OWNER`: overwriting `GWLP_HWNDPARENT` to Backplane's `toplevel` detaches the
+/// child modal from its disabled parent dialog, letting it fall behind the disabled parent or breaking modal owner
+/// re-enable/activation on close so the parent dialog locks up and cannot be closed.
+pub fn dialog_owner_action(toplevel: u64, owners: &[OwnerNode]) -> DialogOwnerAction {
+    let Some(first) = owners.first() else {
+        return DialogOwnerAction::ReownAndCenter;
+    };
+    if first.hwnd == toplevel {
+        return DialogOwnerAction::KeepOwnerAndCenter;
+    }
+    if owners.iter().any(|o| o.hwnd == toplevel || (o.same_pid && o.visible_floating_dialog)) {
+        return DialogOwnerAction::LeaveNested;
+    }
+    DialogOwnerAction::ReownAndCenter
+}
+
 /// A frame the container holds: its window, its title as the program last set it, and its kind.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame { pub window: u64, pub title: String, pub kind: &'static str }
@@ -1446,7 +1484,7 @@ mod imp {
             },
             WindowsAndMessaging::{
                 GetCursorPos, GetSystemMetrics, LoadCursorW, RegisterClassExW, GA_PARENT, GA_ROOT, GUITHREADINFO, GWLP_HWNDPARENT,
-                GWL_STYLE, GW_CHILD, IDC_ARROW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+                GWL_STYLE, GW_CHILD, GW_OWNER, IDC_ARROW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
                 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE,
                 SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WM_ACTIVATE, WM_APP, WM_HOTKEY, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
                 WM_MOUSEACTIVATE, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WNDCLASSEXW,
@@ -2074,8 +2112,8 @@ mod imp {
     pub fn activate(_w: u64) {}
     pub fn open_dialogs(_pid: u32) -> Vec<u64> { vec![] }
 
-    /// Own and centre floating KiCad dialogs (`floating_dialog`: captioned, non-child top-levels of `pid`, never menus or tooltips) over
-    /// Backplane's `toplevel` HWND asynchronously.
+    /// Own and centre primary floating KiCad dialogs (`floating_dialog`: captioned, non-child top-levels of `pid`, never menus or tooltips)
+    /// over Backplane's `toplevel` HWND asynchronously, leaving nested modal dialogs owned by another visible dialog untouched (#1801).
     pub fn dialogs(pid: u32, container: u64, toplevel: u64) {
         if pid == 0 || toplevel == 0 { return }
         struct Ctx { pid: u32, container: HWND, toplevel: HWND }
@@ -2090,14 +2128,45 @@ mod imp {
             let mut cls = [0u16; 64];
             let cn = unsafe { GetClassNameW(w, cls.as_mut_ptr(), cls.len() as i32) }.max(0) as usize;
             if !super::floating_dialog(st, &String::from_utf16_lossy(&cls[..cn])) { return 1 }
-            let wid = id_of(w);
-            let cur_owner = unsafe { GetWindowLongPtrW(w, GWLP_HWNDPARENT) } as usize;
-            if cur_owner != ctx.toplevel as usize {
-                unsafe { SetWindowLongPtrW(w, GWLP_HWNDPARENT, ctx.toplevel as isize); }
+            let mut dr = RECT::default();
+            if unsafe { GetWindowRect(w, &mut dr) } != 0 && (dr.left <= -super::MAX_COORD || dr.top <= -super::MAX_COORD) {
+                return 1;
             }
+            let mut owners = Vec::new();
+            let mut cur = unsafe { GetWindow(w, GW_OWNER) };
+            for _ in 0..16 {
+                if cur.is_null() || cur == w { break }
+                let cid = id_of(cur);
+                if owners.iter().any(|o: &super::OwnerNode| o.hwnd == cid) { break }
+                let mut opid = 0u32;
+                unsafe { GetWindowThreadProcessId(cur, &mut opid); }
+                let same_pid = opid == ctx.pid;
+                let visible_floating_dialog = if same_pid && unsafe { IsWindowVisible(cur) } != 0 {
+                    let ost = unsafe { GetWindowLongPtrW(cur, GWL_STYLE) } as u32;
+                    let mut ocls = [0u16; 64];
+                    let ocn = unsafe { GetClassNameW(cur, ocls.as_mut_ptr(), ocls.len() as i32) }.max(0) as usize;
+                    let mut orc = RECT::default();
+                    let on_screen = unsafe { GetWindowRect(cur, &mut orc) } == 0
+                        || (orc.left > -super::MAX_COORD && orc.top > -super::MAX_COORD);
+                    on_screen && super::floating_dialog(ost, &String::from_utf16_lossy(&ocls[..ocn]))
+                } else {
+                    false
+                };
+                owners.push(super::OwnerNode { hwnd: cid, same_pid, visible_floating_dialog });
+                if cur == ctx.toplevel { break }
+                cur = unsafe { GetWindow(cur, GW_OWNER) };
+            }
+            match super::dialog_owner_action(id_of(ctx.toplevel), &owners) {
+                super::DialogOwnerAction::LeaveNested => return 1,
+                super::DialogOwnerAction::ReownAndCenter => {
+                    unsafe { SetWindowLongPtrW(w, GWLP_HWNDPARENT, ctx.toplevel as isize); }
+                }
+                super::DialogOwnerAction::KeepOwnerAndCenter => {}
+            }
+            let wid = id_of(w);
             let first_seen = centered_dialogs().lock().map_or(false, |mut s| s.insert(wid));
             if first_seen {
-                let (mut tr, mut dr) = (RECT::default(), RECT::default());
+                let mut tr = RECT::default();
                 if unsafe { GetWindowRect(ctx.toplevel, &mut tr) != 0 && GetWindowRect(w, &mut dr) != 0 } {
                     if let Some((x, y)) = super::dialog_center_pos((tr.left, tr.top, tr.right, tr.bottom), (dr.left, dr.top, dr.right, dr.bottom)) {
                         placer::set_pos(id_of(w), 0, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS, 0);
@@ -2294,14 +2363,23 @@ mod imp {
             let mut t = [0u16; 160];
             let n = InternalGetWindowText(fg, t.as_mut_ptr(), t.len() as i32);
             let title = String::from_utf16_lossy(&t[..n.max(0) as usize]);
-            // a window owned by the shown editor's window tree (its dialogs: the Footprint Chooser a key opened, before it is
-            // on screen) is the editor's, not a stray (steal_key on 6700963e18, Nov 15: the guard took the keys back over it).
-            // A pre-warmed frame is never owned by the shown one.
-            use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, GW_OWNER};
+            // a window owned by the shown editor's window tree (its dialogs, including nested modal dialogs such as
+            // Footprint Properties -> Select 3D Model, before they are on screen) is the editor's, not a stray
+            // (steal_key on 6700963e18, Nov 15: the guard took the keys back over it). A pre-warmed frame is never owned by the shown one.
             let owner = GetWindow(fg, GW_OWNER);
             let frame_root = GetAncestor(f, GA_ROOT);
             let owner_root = if owner.is_null() { null_mut() } else { GetAncestor(owner, GA_ROOT) };
-            let owned_by_shown = !owner.is_null() && (owner == f || IsChild(f, owner) != 0 || owner_root == frame_root || owner == frame_root);
+            let mut owned_by_shown = false;
+            let mut cur = owner;
+            for _ in 0..16 {
+                if cur.is_null() || cur == fg { break }
+                let cur_root = GetAncestor(cur, GA_ROOT);
+                if cur == f || IsChild(f, cur) != 0 || cur_root == frame_root || cur == frame_root {
+                    owned_by_shown = true;
+                    break;
+                }
+                cur = GetWindow(cur, GW_OWNER);
+            }
             if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() {
                 let mut cls = [0u16; 64];
                 let cn = GetClassNameW(fg, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
@@ -3158,6 +3236,25 @@ mod tests {
         assert!(!floating_dialog(0x9480_0000, "wxWindowNR"), "a bordered wx popup: one caption bit");
         assert!(!floating_dialog(dialog, "#32768") && !floating_dialog(dialog, "tooltips_class32"), "menus and tooltips by class");
         assert!(!floating_dialog(dialog | 0x4000_0000, "wxWindowNR"), "a child");
+    }
+
+    /// #1801: nested modal dialogs (e.g. Footprint Properties -> Select 3D Model / file picker / relative-path prompt)
+    /// must keep their parent dialog as GW_OWNER instead of being re-owned to Backplane's toplevel.
+    #[test] fn nested_modal_dialogs_keep_their_owner_chain() {
+        let toplevel = 100;
+        let hidden_manager = OwnerNode { hwnd: 200, same_pid: true, visible_floating_dialog: false };
+        let fp_props = OwnerNode { hwnd: 300, same_pid: true, visible_floating_dialog: true };
+        let select_3d = OwnerNode { hwnd: 400, same_pid: true, visible_floating_dialog: true };
+        let top_node = OwnerNode { hwnd: toplevel, same_pid: false, visible_floating_dialog: false };
+        let hidden_helper = OwnerNode { hwnd: 500, same_pid: true, visible_floating_dialog: false };
+
+        assert_eq!(dialog_owner_action(toplevel, &[]), DialogOwnerAction::ReownAndCenter, "unowned primary dialog");
+        assert_eq!(dialog_owner_action(toplevel, &[hidden_manager]), DialogOwnerAction::ReownAndCenter, "dialog owned by hidden KiCad manager");
+        assert_eq!(dialog_owner_action(toplevel, &[top_node]), DialogOwnerAction::KeepOwnerAndCenter, "primary dialog already owned by Backplane toplevel");
+        assert_eq!(dialog_owner_action(toplevel, &[fp_props, top_node]), DialogOwnerAction::LeaveNested, "nested 3D model dialog owned by Footprint Properties");
+        assert_eq!(dialog_owner_action(toplevel, &[fp_props]), DialogOwnerAction::LeaveNested, "nested dialog visited before parent is re-owned");
+        assert_eq!(dialog_owner_action(toplevel, &[select_3d, fp_props, top_node]), DialogOwnerAction::LeaveNested, "3-level nested prompt (e.g. Use relative path?)");
+        assert_eq!(dialog_owner_action(toplevel, &[hidden_helper, top_node]), DialogOwnerAction::LeaveNested, "dialog owned via hidden helper already under toplevel");
     }
     #[test] fn titles_name_their_editor() {
         assert_eq!(kind_of_title("pic_programmer — PCB Editor"), "PCB");
