@@ -95,7 +95,7 @@ pub fn child_env(home: &Path, path: &std::ffi::OsStr, current: impl Iterator<Ite
 /// The directories a person's agent CLI is looked for in: the hub's PATH, the person's login shell's (run with the REAL home) and the usual install directories under the real home.
 pub fn person_dirs(home: &Path) -> Vec<PathBuf> {
     let cur: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    super::proc::merge_dirs(&[cur, super::proc::login_dirs_with(Some(home)), super::proc::usual_dirs(home)])
+    super::proc::merge_dirs(&[cur, super::proc::login_dirs_with(Some(home)), super::proc::usual_dirs(home), super::proc::windows_store_codex_dirs()])
 }
 /// Extra arguments a PersonTurn's Claude gets (Requirement in SIDE-BY-SIDE.md): only this hub's MCP config, and no user-level settings (hooks, MCP servers, permission rules); the
 /// project's own `.claude` settings in the real folder do load.
