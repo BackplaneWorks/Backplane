@@ -553,6 +553,7 @@ fn main()->anyhow::Result<()> {
         let hub_key=hub_list.first().map(|h|h.key.as_str()).filter(|s|!s.is_empty()).unwrap_or(saved.url.as_str());
         selfupdate::at_launch(!env_home&&!special,is_remote,hub_key);
     }
+    #[cfg(windows)] install::heal_installed_guard_and_shortcut();
     let app=Application::new().with_assets(art::Assets);
     // macOS hands a backplane:// link to the app itself, at launch and while it runs
     app.on_open_urls(|urls|for u in urls {if pairing::is_link(&u) {let _=OPENED.0.try_send(u);}});
