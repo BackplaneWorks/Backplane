@@ -1,9 +1,11 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 254598,
+  "totalAssetGzipBytes": 257742,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
+    "agy.gcp.none",
     "agy.signout",
+    "android.hub.ask.decline",
     "android.hub.machines.approve",
     "android.load.earlier",
     "android.post",
@@ -168,6 +170,15 @@
     "gpui.projects.mech",
     "gpui.projects.threads",
     "gpui.projects.to.order",
+    "gpui.proposal.accept",
+    "gpui.proposal.accept.all",
+    "gpui.proposal.accept.n",
+    "gpui.proposal.expires",
+    "gpui.proposal.from",
+    "gpui.proposal.selected",
+    "gpui.proposal.stale",
+    "gpui.proposal.title",
+    "gpui.proposal.title.many",
     "gpui.rail.no.board",
     "gpui.rail.no.mech",
     "gpui.rail.no.schematic",
@@ -379,13 +390,14 @@
     "web.settings.providers",
     "web.settings.providers.browser"
   ],
-  "i18nSubsetSha256": "96ef2afc6e88600faaaab8f15022bce79689e5aa232ae74363800ac16a9eec23",
+  "i18nSubsetSha256": "26ff86b2e1c12f11cbdcbb3008a92ef263a6b6129c3cf1354f7d020f6b406fb9",
   "inputs": {
     "web/src/addproject.ts": "06a7ff3e13cd78d993ebca7f638d5d623da06c0099186ad534bae8f184dbe44f",
     "web/src/app.ts": "76080f62c094620069031b77d5bb1a5021ff7bca5b9fae6b20d8b36d2e4670c8",
-    "web/src/chat.ts": "c919f1984b5d8b1279a645cf622c3e3fd3f2e924eff5531b58e81d16b005ab84",
+    "web/src/chat.ts": "e57f9f756fc18889ac913b7144296bfeb3eb22f92173132f4cdefd3deef668e0",
     "web/src/clone-model.ts": "d265df49436e14f415bbeb2a271ffa3552f9163be62bdc0158cecc10c3cdae45",
-    "web/src/composer.ts": "63a5e9d7acfd321007c0a18880ee0ba055506335fcf4808154febc2b380f91a8",
+    "web/src/composer-triggers.ts": "9a4bf5fab1d290dcf53c0cad2ceca04b5ff45caaae41533de516e859ca500655",
+    "web/src/composer.ts": "385c0cacbaf810dbbbe132fdbfdf6f1b4fa4cda5ee34e794c15aeb11681c1419",
     "web/src/i18n-format.ts": "8561ca443ba371ad804b1cba75c144df666b1871a8250026c9806b66318c0c7b",
     "web/src/i18n.ts": "068561f33d911ed7c71d8c5f86d7a024b2ea9fe1dcd0bb766169cf19b82513b8",
     "web/src/index.html": "a661afef2f425bd880bccd134f90969b4d037cf455da827c921a99764ffd83a4",
@@ -402,6 +414,7 @@
     "web/src/plan-canvas.ts": "49a0af6ef960301d4ea75f2fcd48628e01d983431d96329f37e6a3704bafd498",
     "web/src/project-home-model.ts": "866d403419cf28df64a914cf20aaceb177203666114d591e14feaa522494f048",
     "web/src/project-home.ts": "fd6920d5c9a9b7e6c81a4376b50b8e1981e23c791fbab7a9b431dce2a2086c06",
+    "web/src/proposal-modal.ts": "2c3d5c8d44d3b4d3d55bab55dff9a29c03f2eba450881e11f8708453ae7e4eef",
     "web/src/provider-notice.ts": "96efd0b9ce7981efadfdbba3e2eac7b7fa00cf18f3126f980b9d087022084e29",
     "web/src/qr.ts": "04b634557884b8f512a7b03ad9638c1c15a299ffaea0103d1bdeec6338d9b9d3",
     "web/src/rail.ts": "5fb391094992578cb6f54d35d53559951a584c43fcfc2ee6f4f2cc3897acfe46",
@@ -448,9 +461,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 491722,
-      "gzipBytes": 138280,
-      "sha256": "db87ac3a09933ade9626409d7d1322f893b33579f21e0a4ba1a68715b371fd7e"
+      "bytes": 502085,
+      "gzipBytes": 141017,
+      "sha256": "2bc8a3af7f3a319dffc05d035e8e36b072c9cc8d84e773b4155c75e651e5abd9"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -468,9 +481,9 @@
       "sha256": "123b6a27f255d339b505c8fd83609674f0bddf9b46c0e907fce23befa96b1eec"
     },
     "assets/pair.js": {
-      "bytes": 67428,
-      "gzipBytes": 19802,
-      "sha256": "8b13ebdb51f6d7f05862dc71dee42d6dfd2b5c045d583fee595c79aafa710c47"
+      "bytes": 68966,
+      "gzipBytes": 20209,
+      "sha256": "0ab7ec7d0354bac6ec2bcd82b27824caf0a9a8aa81c66756e0e845e078c54dcc"
     },
     "assets/style.css": {
       "bytes": 111001,

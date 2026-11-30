@@ -1071,6 +1071,11 @@ impl Render for Backplane {
         if self.screens.setup.want_focus { self.screens.setup.want_focus = false; window.focus(&self.screens.setup_focus); focused_backplane = true; }
         if self.screens.palette.focus { self.screens.palette.focus = false; if let Some(i) = self.screens.palette.input.clone() { window.focus(&i.focus_handle(cx)); focused_backplane = true; } }
         if self.screens.find.focus { self.screens.find.focus = false; if let Some(i) = self.screens.find.input.clone() { window.focus(&i.focus_handle(cx)); focused_backplane = true; } }
+        let proposal_open = crate::screens::proposal_modal::first(&self.data["thread"]["asks"]).is_some();
+        if proposal_open != self.screens.proposal_was_open {
+            self.screens.proposal_was_open = proposal_open;
+            if proposal_open { window.focus(&self.screens.proposal_focus); focused_backplane = true; } else { self.want_focus = true; }
+        }
         if focused_backplane { self.solidcraft_reclaim_to(window, cx); }
         self.frame_marks(window, cx);
         self.hints_frame(window, cx);
@@ -1195,6 +1200,8 @@ impl Render for Backplane {
             popup = popup.child(div().flex().flex_col().children(head).child(with_rect(div().id(("skill", index)), || format!("skill:{word}")).flex().gap_3().px_3().py_1().cursor_pointer().when(index == popup_ix, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
                 .child(div().font_weight(FontWeight::BOLD).flex_shrink_0().child(label)).child(div().flex_1().w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(desc))
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    this.flush_pending_draft();
+                    this.screens.popup_off = None;
                     let _ = this.tx.try_send(Command::Action("skill".into(), word.clone())); this.await_completion(cx);
                     this.solidcraft_reclaim_to(window, cx);
                     this.input.focus_handle(cx).focus(window); cx.notify();
@@ -1205,7 +1212,10 @@ impl Render for Backplane {
           let mut changed = false;
           for w in fresh { if !self.screens.known_refs.contains(&w) { self.screens.known_refs.push(w); changed = true; } }
           if changed { self.screens.known_refs.sort_by_key(|w| std::cmp::Reverse(w.len())); self.screens.known_refs.truncate(300); let k = self.screens.known_refs.clone(); self.input.update(cx, |i, cx| { i.chips = k; cx.notify(); }); } }
-        let shut = self.screens.popup_off.as_deref().map_or(false, |d| d == self.input.read(cx).content.as_ref());
+        let shut = self.screens.popup_off.as_ref().map_or(false, |(d, c)| {
+            let r = self.input.read(cx);
+            d == r.content.as_ref() && *c == r.editor().head()
+        });
         if !shut { self.screens.popup_off = None; }
         self.screens.popup_shut = shut;
         let show_popup = !shut && skills.map_or(false, |s| !s.is_empty());
@@ -1383,7 +1393,7 @@ impl Render for Backplane {
             }
         }
         // the open asks' buttons are controls too (the harness answers them by index: ask:<i>:<j>)
-        for (i, a) in crate::screens::asks::parse(&thread["asks"]).into_iter().enumerate() {
+        for (i, a) in crate::screens::asks::parse(&thread["asks"]).into_iter().filter(|a| !a.has_proposal).enumerate() {
             for (j, b) in a.buttons.iter().enumerate() { ctl.push(CtlEntry { id: format!("ask:{i}:{j}"), label: b.label.clone(), ctl: Ctl::Node("answer".into(), b.value.clone()) }); }
             if let Some(s) = &a.skip { ctl.push(CtlEntry { id: format!("ask:{i}:skip"), label: s.label.clone(), ctl: Ctl::Node("answer".into(), s.value.clone()) }); }
             // a "Backplane needs" card's typed box and its Continue (the harness clicks the box and types, as a person does)
@@ -1688,6 +1698,22 @@ impl Render for Backplane {
             // the right-click menu of a sidebar row, over everything
             .children(self.screens.ctx.clone().map(|m| { for it in &m.items { ctl.push(CtlEntry { id: format!("ctx:{}", it.label), label: it.label.clone(), ctl: Ctl::Node(it.action.clone(), it.value.clone()) }); } crate::screens::ctxmenu::render(cx, light, &m) }))
             .children(crate::perf::on().then(|| crate::perf::overlay(light, &crate::keys::hint(&self.local, "perf"))))
+            .children({
+                let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                crate::screens::proposal_modal::view(cx, light, &thread["asks"], &self.screens.proposal_modal, now_s, &self.screens.proposal_focus).map(|el| {
+                    div().absolute().inset_0()
+                        .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                            if crate::screens::proposal_modal::first(&this.data["thread"]["asks"]).is_some() {
+                                let k = e.keystroke.key.as_str();
+                                if matches!(k, "enter" | "escape") {
+                                    crate::screens::proposal_modal::on_key(this, k, cx);
+                                }
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(el)
+                })
+            })
             .child({
                 let drag_view = cx.entity().clone();
                 gpui::canvas(|_, _, _| {}, move |_, _, window, _| {

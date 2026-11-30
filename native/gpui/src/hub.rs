@@ -6,7 +6,7 @@ use std::{collections::{HashMap, VecDeque}, path::PathBuf, time::{Duration, Syst
 use tokio::sync::mpsc::{self, Sender};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
-#[derive(Debug)] pub enum Command { DockProbe { method: &'static str, params: Value, target: Value }, Rpc(String,crate::screens::settings::Secret,&'static str), Sleep(f64), Select(String), Send(String), Draft(String), Action(String,String), Page(String), Ask(String,Value,u64), /** read this history page of the thread, then stand on the newest again */ History(String), /** open this subagent's own view over the thread (its call's id; "" goes back to the thread) */ Sub(String), /** switch to another hub in-process without relaunching the app: (ws_url, token_file, paired) */ SwitchHub(String,PathBuf,bool) }
+#[derive(Debug)] pub enum Command { DockProbe { method: &'static str, params: Value, target: Value }, Rpc(String,crate::screens::settings::Secret,&'static str), Sleep(f64), Select(String), Send(String), Draft(String), DraftAt(String,usize), Action(String,String), Page(String), Ask(String,Value,u64), /** read this history page of the thread, then stand on the newest again */ History(String), /** open this subagent's own view over the thread (its call's id; "" goes back to the thread) */ Sub(String), /** switch to another hub in-process without relaunching the app: (ws_url, token_file, paired) */ SwitchHub(String,PathBuf,bool) }
 #[derive(Debug)] pub enum Event { /** the hub said it is restarting: its words (`hub.restarting`) */ Restarting(String), /** the hub put this text in a thread's composer */ Compose(String,String), /** a line that is no error (Intent saved) */ Note(String), /** the hub refused this device's credential: it was revoked */ Unpaired, /** a terminal's output: key, pid (None in a snapshot), bytes, and a snapshot's cols x rows */ Term(String,Option<i32>,Vec<u8>,Option<(usize,usize)>,Option<String>), /** a new connection's greeting: what a terminal printed meanwhile is lost */ Hello, /** the browser helper's tabs of an owner's page (info `browser.tabs.<owner>`, JSON text) */ BrowserTabs(String,String), /** the hub's `hub.offer` (info, a JSON string; "" for none) */ HubOffer(String), /** an embedded KiCad's state (info `editor.kicad.<digest>`, JSON text; "" when gone) */ KicadEditor(String,String), /** an embedded SolidCraft's state (info `editor.solidcraft.<digest>`, JSON text; "" when gone) */ SolidCraftEditor(String,String), /** files KiCad holds back over the person's unsaved edits (info `kicad.reload.<digest>`, JSON text) */ KicadReload(String), /** a comment sent from KiCad to Backplane (info `kicad.comment.<digest>`, JSON text) */ KicadComment(String), /** KiCad's long jobs (info `kicad.progress.<digest>`, JSON text) */ KicadProgress(String), /** the Backplane KiCad update: info `kicad.update` or `kicad.install` (key, JSON text) */ KicadUpdate(String,String), /** a management panel's info (`mgmt.*`): key, JSON text ("" when gone) */ Mgmt(String,String), /** an `editor.kicad.*` RPC's answer: method and full reply */ KicadReply(String,Value), /** an `editor.solidcraft.*` RPC's answer: method and full reply */ SolidCraftReply(String,Value), /** the connection failed over to the home hub (its key), or came back (None) */ Using(Option<String>), /** a person's download in the Browser tab: owner, id, name, error */ BrowserDownload(String,String,String,String), PlotTooBig(usize), /** a direct request's result (the accounts snapshot) */ Data(&'static str,Value), /** a `{"t":"voice"}` frame (screens/voice.rs) */ Voice(Value), /** history.steps' answer */ Steps(Value), /** history.refs' answer: git dir, top, refs lines, board, schematic */ Refs(Value), /** a cross-probe's pieces on canvas slot: (chunk, piece) */ Probe(usize,Vec<(usize,usize)>), /** a schematic's sheets: rows `depth<TAB>leaf<TAB>name<TAB>file` per line, and each sheet file's references (`file<TAB>ref<TAB>ref...` per line) */ Sheets(String,String), /** an agent's viewer_show: thread, kind, path, and the KiCad frame its embedded pane is to show ("" none) */ ViewShow(String,String,String,String,String), /** what a tapped piece is (kicad.info's answer) */ Pick(String), Rpc(&'static str,bool,String), Answer(u64,Value), Plot(Vec<u8>), NetWake, Picture(Value,Timing), Status(String), Accepted, /** a history page read for this cursor (None: its answer went stale) */ Older(String,Option<Value>), /** the star suggestion the hub shows now (null: none) */ Star(Value), /** the one-time telemetry notice the hub offers now (null: none) */ TmNotice(Value), /** the one-time notice that the hub no longer pushes on its own (#1171; null: none) */ GpNotice(Value), Error(String), /** the hub answered, and said no: shown, but the connection is fine */ Refused(String) }
 impl Event {
     /// What the performance overlay calls it.
@@ -447,19 +447,19 @@ async fn backoff_wait(
                     queued.clear();
                     return Some(SessionEnd::Switch(ws, token_file, paired));
                 }
-                Some(Command::Draft(text)) => {
-                    if matches!(queued.back(), Some(Command::Draft(_))) {
-                        *queued.back_mut().unwrap() = Command::Draft(text);
+                Some(c @ (Command::Draft(_) | Command::DraftAt(_, _))) => {
+                    if matches!(queued.back(), Some(Command::Draft(_) | Command::DraftAt(_, _))) {
+                        *queued.back_mut().unwrap() = c;
                     } else {
                         if queued.len() >= 256 {
-                            if let Some(i) = queued.iter().position(|c| matches!(c, Command::Draft(_))) { queued.remove(i); } else { queued.pop_front(); }
+                            if let Some(i) = queued.iter().position(|c| matches!(c, Command::Draft(_) | Command::DraftAt(_, _))) { queued.remove(i); } else { queued.pop_front(); }
                         }
-                        queued.push_back(Command::Draft(text));
+                        queued.push_back(c);
                     }
                 }
                 Some(other) => {
                     if queued.len() >= 256 {
-                        if let Some(i) = queued.iter().position(|c| matches!(c, Command::Draft(_))) { queued.remove(i); } else { queued.pop_front(); }
+                        if let Some(i) = queued.iter().position(|c| matches!(c, Command::Draft(_) | Command::DraftAt(_, _))) { queued.remove(i); } else { queued.pop_front(); }
                     }
                     queued.push_back(other);
                 }
@@ -613,7 +613,8 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 Command::Select(id)=>{let id=unqualify(&id);v.want_page=None;v.target=json!({"kind":"thread","id":id});v.session["sel"]=json!(id);v.session["sub"]=json!("");v.view_id.clear();v.request("view.open",json!({}))},
                 /* i18n-ok: connection error, logged */ Command::Send(text)=>{ensure!(!v.view_id.is_empty(),"view not ready");let id=v.draft_key();v.session["drafts"][id]=json!(text);v.request("view.action",json!({"action":"send","value":""}))},
                 // typed while the view is not open (reconnecting): kept in the session the next view.open carries; a view.action now would name no view (STALE_VIEW)
-                Command::Draft(text)=>{let id=v.draft_key();v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.request("view.action",json!({"action":"draft","value":text}))},
+                Command::Draft(text)=>{let caret=text.len();let id=v.draft_key();v.session["drafts"][id]=json!(text);v.session["drafts"]["@draft.caret"]=json!(caret.to_string());if v.view_id.is_empty(){continue;}v.request("view.action",json!({"action":"draft","value":text}))},
+                Command::DraftAt(text,caret)=>{let id=v.draft_key();v.session["drafts"][id]=json!(text);v.session["drafts"]["@draft.caret"]=json!(caret.to_string());if v.view_id.is_empty(){continue;}v.request("view.action",json!({"action":"draft","value":text}))},
                 Command::History(cursor)=>{if v.view_id.is_empty()||!v.pending.is_empty()||v.paging.is_some(){v.want_page=Some(cursor);continue;}v.page(&cursor)},
                 /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ Command::Page(value)=>{ensure!(!v.view_id.is_empty(),"view not ready");v.request("view.action",json!({"action":"native-sidebar-page","value":value}))},
                 Command::Action(action,value)=>{if action.starts_with("row-")||action.starts_with("delete")||action.starts_with("rename"){eprintln!("GPUI_LOG {{\"action\":{},\"value\":{}}}",Value::String(action.clone()),Value::String(value.chars().take(80).collect()));}v.request("view.action",json!({"action":action,"value":value}))},

@@ -34,14 +34,20 @@ fn machine_of<'a>(ms: &'a [MachineRow], w: &str) -> Option<&'a MachineRow> {
     if r.is_empty() { return None }
     ms.iter().find(|m| slug(&m.name) == r)
 }
-/// The machine named by a `~machine` word earlier in the draft (before the word being typed), the nearest one: what `%` and `>` then pick from.
-fn machine_before<'a>(ms: &'a [MachineRow], draft: &str) -> Option<&'a MachineRow> {
-    let t = token(draft); let head = &draft[..draft.len() - t.len()];
-    head.split(|c: char| c.is_whitespace()).rev().find_map(|w| machine_of(ms, w.trim_end_matches(|c| matches!(c, ',' | '.' | ':' | ';' | '!' | '?'))))
+/// The machine named by a `~machine` word earlier in `head` (before the word being typed), the nearest one: what `%` and `>` then pick from.
+fn machine_before<'a>(ms: &'a [MachineRow], head: &str) -> Option<&'a MachineRow> {
+    head.split(|c: char| c.is_whitespace()).rev().find_map(|w| {
+        let w = w.trim_start_matches(|c| matches!(c, '(' | '[' | '{' | '"' | '\'' | '`' | ',' | ';'));
+        machine_of(ms, w.trim_end_matches(|c| matches!(c, ',' | '.' | ':' | ';' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '`')))
+    })
 }
 
-/// The word being typed (the draft's last: after its last space, line feed, tab or carriage return).
-pub fn token(draft: &str) -> &str { super::super::slash::token(draft) }
+/// The active token byte range `(start, end)` ending at `caret`.
+pub fn token_range_at(draft: &str, caret: usize) -> (usize, usize) { super::super::slash::token_range_at(draft, caret) }
+/// The active token ending at `caret`.
+pub fn token_at(draft: &str, caret: usize) -> &str { super::super::slash::token_at(draft, caret) }
+/// The word being typed (the draft's last: after its last space, line feed, tab or carriage return, or after leading punctuation before a sigil).
+pub fn token(draft: &str) -> &str { token_at(draft, draft.len()) }
 
 /// Refs.typing: a sigil and then only slug characters.
 fn typing(w: &str) -> Option<(char, String)> {
@@ -83,17 +89,19 @@ pub fn thread_skill_scope(st: &State, thread: &str) -> (String, String, String, 
 /// What a popup row says about a thread, project or bot's thread: the one-sentence summary the writing model made of it (`summary.<id>`; 0.14's Sum.of), else `plain`.
 pub fn about(st: &State, id: &str, plain: String) -> String { st.settings.get(&format!("summary.{id}")).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or(plain, str::to_string) }
 
-/// The popup rows for the draft in thread `here`: `{word, label, desc}` each; empty unless the last word is a sigil word with something to offer.
-pub fn rows(st: &State, here: &str, draft: &str) -> Vec<Value> {
-    if token(draft).starts_with('$') {
+/// The popup rows for the draft in thread `here` at `caret`: `{word, label, desc}` each; empty unless the token at `caret` is a sigil word with something to offer.
+pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> {
+    let (tok_start, tok_end) = token_range_at(draft, caret);
+    let tok = &draft[tok_start..tok_end];
+    if tok.starts_with('$') {
         let (cwd, provider, project, bot, isolated) = thread_skill_scope(st, here);
         let model = st.threads.get(here).map(|t| t.model.as_str()).unwrap_or("");
         let skills = crate::agents::skills::for_thread(&crate::agents::skills::popup_index(&cwd), &provider, model, &project, &bot);
-        return crate::agents::skills::rows(&skills, token(draft), &provider, isolated);
+        return crate::agents::skills::rows(&skills, tok, &provider, isolated);
     }
-    let Some((sig, q)) = typing(token(draft)) else { return vec![] };
+    let Some((sig, q)) = typing(tok) else { return vec![] };
     let ms = machines();
-    let on = if matches!(sig, '%' | '>') { machine_before(&ms, draft) } else { None };
+    let on = if matches!(sig, '%' | '>') { machine_before(&ms, &draft[..tok_start]) } else { None };
     let here_project = st.threads.get(here).map(|t| t.project.clone()).unwrap_or_default();
     let mut c: Vec<Cand> = vec![];
     match sig {
@@ -153,6 +161,9 @@ pub fn rows(st: &State, here: &str, draft: &str) -> Vec<Value> {
     c.truncate(MAX);
     c.into_iter().map(|x| json!({"word": x.word, "label": x.word, "desc": x.about})).collect()
 }
+
+/// The popup rows for the draft in thread `here` (caret at end).
+pub fn rows(st: &State, here: &str, draft: &str) -> Vec<Value> { rows_at(st, here, draft, draft.len()) }
 
 /// The words of a text that start with a sigil, its punctuation off, each once, in order.
 fn sigil_words(text: &str) -> Vec<String> {
@@ -258,11 +269,25 @@ pub fn refs_in(st: &State, hub: &str, text: &str) -> Vec<Value> {
     out
 }
 
-/// The draft with its last word replaced by `word` and a space (the popup row chosen; also a `/command` or `$skill`).
-pub fn complete(draft: &str, word: &str) -> String {
-    let t = token(draft);
-    format!("{}{} ", &draft[..draft.len() - t.len()], word)
+/// The draft with the token at `caret` replaced by `word` (adding a trailing space unless one already follows), returning `(new_draft, new_caret)`.
+pub fn complete_at(draft: &str, caret: usize, word: &str) -> (String, usize) {
+    let (start, end) = token_range_at(draft, caret);
+    let prefix = &draft[..start];
+    let suffix = &draft[end..];
+    if suffix.starts_with(' ') {
+        let out = format!("{prefix}{word}{suffix}");
+        (out, start + word.len() + 1)
+    } else if suffix.starts_with(|c: char| matches!(c, '\n' | '\t' | '\r')) {
+        let out = format!("{prefix}{word}{suffix}");
+        (out, start + word.len())
+    } else {
+        let out = format!("{prefix}{word} {suffix}");
+        (out, start + word.len() + 1)
+    }
 }
+
+/// The draft with its last word replaced by `word` and a space (the popup row chosen; also a `/command` or `$skill`).
+pub fn complete(draft: &str, word: &str) -> String { complete_at(draft, draft.len(), word).0 }
 
 #[cfg(test)]
 mod tests {
@@ -348,5 +373,44 @@ mod tests {
         let got: Vec<(String, String, String)> = r.iter().map(|x| (x["word"].as_str().unwrap().into(), x["kind"].as_str().unwrap().into(), x["id"].as_str().unwrap().into())).collect();
         assert_eq!(got, [("~desk-top".into(), "machine".into(), "".into()), ("%boards".into(), "project".into(), "h|L1~p1".into()), (">fix-lamp".into(), "thread".into(), "h|L1~t1-4".into())]);
         set_machines(vec![]);
+    }
+    #[test] fn multiple_triggers_mid_draft_and_after_punctuation_open_and_complete() {
+        let mut st = State::new();
+        for l in [
+            r#"{"$":"ProjectCreated","id":"p1","title":"Rocket Lab","root":"/r","at":10}"#,
+            r#"{"$":"ThreadCreated","id":"t1-1","project":"p1","title":"Fix perf lag","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":11}"#,
+            r#"{"$":"ThreadCreated","id":"t2-2","project":"p1","title":"Other","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":12}"#,
+            r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"t3","color":"blue","at":13}"#,
+            r#"{"$":"RoomSet","id":"r1","name":"Lab","members":"","at":14}"#,
+        ] { st.apply_line(l); }
+        // Second and third triggers at end of draft
+        assert_eq!(rows_at(&st, "t2-2", "@bub %roc", 9)[0]["word"], "%rocket-lab");
+        assert_eq!(rows_at(&st, "t2-2", "@bub %rocket-lab >fix", 22)[0]["word"], ">fix-perf-lag");
+        assert_eq!(rows_at(&st, "t2-2", "@bub %rocket-lab >fix-perf-lag #la", 35)[0]["word"], "#lab");
+        // Punctuation-prefixed triggers (no space after previous token or opening bracket)
+        assert_eq!(rows(&st, "t2-2", "(@bu")[0]["word"], "@bub");
+        assert_eq!(rows(&st, "t2-2", "@bub,%roc")[0]["word"], "%rocket-lab");
+        assert_eq!(rows(&st, "t2-2", ">fix-perf-lag;#l")[0]["word"], "#lab");
+        // Non-triggers mid-word
+        assert!(rows(&st, "t2-2", "user@bub.com").is_empty());
+        assert!(rows(&st, "t2-2", "100%rocket").is_empty());
+        // Mid-draft caret triggers & completion preserving suffix
+        let draft = "ask @bu and %ro about >fi";
+        assert_eq!(rows_at(&st, "t2-2", draft, 7)[0]["word"], "@bub");
+        assert_eq!(rows_at(&st, "t2-2", draft, 15)[0]["word"], "%rocket-lab");
+        let (d1, c1) = complete_at(draft, 7, "@bub");
+        assert_eq!(d1, "ask @bub and %ro about >fi");
+        assert_eq!(c1, 9);
+        // Sequential 3-trigger completion in one draft
+        let (s1, p1) = complete_at("@b", 2, "@bub");
+        assert_eq!((s1.as_str(), p1), ("@bub ", 5));
+        let s2_in = format!("{s1}%r");
+        assert_eq!(rows_at(&st, "t2-2", &s2_in, s2_in.len())[0]["word"], "%rocket-lab");
+        let (s2, p2) = complete_at(&s2_in, s2_in.len(), "%rocket-lab");
+        assert_eq!((s2.as_str(), p2), ("@bub %rocket-lab ", 17));
+        let s3_in = format!("{s2}>fix");
+        assert_eq!(rows_at(&st, "t2-2", &s3_in, s3_in.len())[0]["word"], ">fix-perf-lag");
+        let (s3, p3) = complete_at(&s3_in, s3_in.len(), ">fix-perf-lag");
+        assert_eq!((s3.as_str(), p3), ("@bub %rocket-lab >fix-perf-lag ", 31));
     }
 }

@@ -529,7 +529,11 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let mut items: Vec<Value> = vec![];
     // `word` is what the desktop's popup puts in the draft (session/mention.rs): a name's slug, which `/give` and the reference cards read; a thread whose slug is not unique gets its id after it
     use crate::session::composer::mention::slug;
-    let mut push = |sigil: &str, id: &str, label: &str, detail: &str, word: String| { if q.is_empty() || contains(label, &q) { items.push(json!({"sigil":sigil,"id":id,"label":label,"detail":detail,"word":word})) } };
+    let mut push = |sigil: &str, id: &str, label: &str, detail: &str, word: String| {
+        if q.is_empty() || contains(label, &q) || contains(&word, &q) || contains(&slug(label), &q) {
+            items.push(json!({"sigil":sigil,"id":id,"label":label,"detail":detail,"word":word}))
+        }
+    };
     if want("@") { let d = crate::bots::api::directory(hub).await; for b in d["bots"].as_array().into_iter().flatten() { push("@", s(b, "id"), s(b, "name"), if b["uber"] == true { "uberbot" } else { "bot" }, format!("@{}", slug(s(b, "name")))) } }
     if want("#") { let d = crate::bots::api::directory(hub).await; for r in d["rooms"].as_array().into_iter().flatten() { push("#", s(r, "id"), s(r, "name"), "room", format!("#{}", slug(s(r, "name")))) } }
     if want(">") || want("%") {
@@ -545,6 +549,35 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     if want("&") {
         let all: Value = serde_json::from_str(&crate::settings::models::all()).unwrap_or(json!({}));
         for (prov, rows) in all.as_object().into_iter().flatten() { for r in rows.as_array().into_iter().flatten() { if r["ok"] == true { push("&", &format!("{prov}/{}", s(r, "value")), &format!("{prov}/{}", s(r, "value")), s(r, "label"), format!("&{prov}/{}", s(r, "value"))) } } }
+    }
+    if want("~") {
+        for m in crate::session::composer::mention::machines() {
+            let s_name = slug(&m.name);
+            if !s_name.is_empty() { push("~", &m.link, &m.name, if m.away { "machine · away" } else { "machine · here" }, format!("~{s_name}")); }
+        }
+    }
+    if want("$") {
+        let th = s(p, "thread");
+        let ((wt, proj_root), prov, model) = {
+            let g = hub.model().await;
+            match g.threads.get(th) {
+                Some(t) => (
+                    (t.worktree.clone(), g.projects.get(&t.project).map(|x| x.root.clone()).unwrap_or_default()),
+                    t.provider.clone(),
+                    t.model.clone(),
+                ),
+                None => ((String::new(), String::new()), "claude".to_string(), String::new()),
+            }
+        };
+        let cwd = if !wt.is_empty() && hub.setting(&format!("kicad.main.{th}")).await.as_deref() != Some("on") { wt } else { proj_root };
+        let isolated = !th.is_empty() && hub.setting(&format!("account.thread.{th}.{prov}")).await.is_some_and(|r| serde_json::from_str::<Value>(&r).ok().map_or(true, |j| !j["id"].as_str().unwrap_or("").is_empty()));
+        let skills = crate::agents::skills::for_model(&crate::agents::skills::popup_index(&cwd), &prov, &model);
+        for row in crate::agents::skills::rows(&skills, &format!("${q}"), &prov, isolated) {
+            let word = s(&row, "word").to_string();
+            if word.starts_with('$') && !word.starts_with("$install") && !word.starts_with("$replace") {
+                items.push(json!({"sigil":"$","id":word,"label":s(&row,"label"),"detail":s(&row,"desc"),"word":word}));
+            }
+        }
     }
     items.truncate(lim);
     // what the desktop's popup says of a thread, project or bot (0.14's menu): the summary the writing model made of it, when there is one

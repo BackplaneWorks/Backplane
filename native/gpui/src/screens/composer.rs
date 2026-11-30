@@ -147,6 +147,14 @@ impl Composer {
             rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), followed: None, selecting: false, elsewhere: false, recalled: None }
     }
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) { self.ed.set(&text); self.sync(cx); }
+    /// Replace the draft text and place the caret at UTF-8 byte offset `caret` (clamped to a char boundary).
+    pub fn set_with_caret(&mut self, text: String, caret: usize, cx: &mut Context<Self>) {
+        self.ed.set(&text);
+        let mut c = caret.min(self.ed.text().len());
+        while c > 0 && !self.ed.text().is_char_boundary(c) { c -= 1; }
+        self.ed.place(c, false);
+        self.sync(cx);
+    }
     pub fn dictate(&mut self, range: std::ops::Range<usize>, with: &str, caret: usize, cx: &mut Context<Self>) { self.ed.dictate(range, with, caret); self.sync(cx); }
     pub fn set_placeholder(&mut self, text: &str) { self.placeholder = text.to_string().into(); }
     /// The hint as drawn: English in the code, in the language in force on screen (measured and painted the same).

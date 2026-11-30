@@ -18,6 +18,7 @@ pub struct Ask {
     pub blocks: Vec<Value>, pub buttons: Vec<Button>,
     pub needs: bool, pub typed: bool, pub pre: String, pub placeholder: String, pub go: String, pub skip: Option<Button>,
     pub revise: bool, pub revise_pre: String, pub raw: String,
+    pub has_proposal: bool,
 }
 
 fn button(v: &Value) -> Option<Button> {
@@ -40,6 +41,7 @@ pub fn parse(asks: &Value) -> Vec<Ask> {
             revise: a["revise"] == true,
             revise_pre: string(a, "revisePre"),
             raw: string(a, "raw"),
+            has_proposal: super::proposal_modal::parse(a).is_some(),
         })
     }).collect()
 }
@@ -255,6 +257,8 @@ pub fn submit(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
 /// One box per open typed ask or plan-revise drawer (keyed by its id), made when the ask arrives and dropped when it goes.
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let asks = parse(&this.data["thread"]["asks"]);
+    let open_ids: HashSet<String> = asks.iter().map(|a| a.id.clone()).collect();
+    this.screens.proposal_modal.prune(&open_ids);
     let needs_box = |a: &Ask| (a.needs && !a.pre.is_empty()) || (a.revise && !a.revise_pre.is_empty());
     this.screens.ask_inputs.retain(|id, _| asks.iter().any(|a| needs_box(a) && a.id == *id));
     this.screens.plan_expanded.retain(|id| asks.iter().any(|a| a.id == *id));
@@ -277,7 +281,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
 /// Their text is on the timeline's surface (`timeline_down`): drag, double and triple click, Shift+click, right-click Copy; the buttons work as before.
 pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::collections::HashMap<String, Entity<Composer>>, asks: &Value, expanded: &HashSet<String>, revising: Option<&str>) -> Option<AnyElement> {
     reg.borrow_mut().begin_asks();
-    let asks = parse(asks);
+    let asks: Vec<Ask> = parse(asks).into_iter().filter(|a| !a.has_proposal).collect();
     if asks.is_empty() { return None; }
     let cards: Vec<AnyElement> = asks.iter().enumerate().map(|(i, a)| card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()))).collect();
     Some(div().id("asks").max_h(px(620.)).overflow_y_scroll().flex().flex_col().gap_2().children(cards)
