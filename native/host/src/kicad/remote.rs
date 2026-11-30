@@ -8,6 +8,7 @@
 //! - Conflicts are never silently clobbered: the user chooses Reload remote copy (`kicad.remote.reload`) or
 //!   Save as labelled copy (`kicad.remote.push {copyLabel}`).
 use super::{canonical, open, project};
+use crate::files::syncsafe::{self, Decision};
 use crate::{
     api::{Caller, Fut, RpcHandler},
     hub::Hub,
@@ -155,12 +156,47 @@ async fn resolve_project_root(hub: &Arc<Hub>, project_id: &str) -> Option<PathBu
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    syncsafe::write_atomic(path, bytes)
+}
+
+/// The bytes of one pushed file: inline (`data`, base64), or staged beforehand by the chunked transfer (`net/farblob.rs`) under its hash.
+fn push_bytes(home: &Path, link: &str, item: &Value) -> Option<Vec<u8>> {
+    let _ = (home, link);
+    match item["data"].as_str() {
+        Some(b64) => base64::engine::general_purpose::STANDARD.decode(b64).ok(),
+        None => None,
     }
-    let tmp = path.with_extension(format!("bp-tmp-{}", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    crate::plat::fs::rename(&tmp, path)
+}
+
+/// The document-lock names (`canonical::doc_lock`, what agents' kicad_edit gates on) of every board and schematic in `root`.
+async fn doc_locks(root: &Path) -> Vec<String> {
+    let r = root.to_path_buf();
+    let files = tokio::task::spawn_blocking(move || build_manifest(&r)).await.unwrap_or_default();
+    let mut v: Vec<String> = files.iter().map(|e| root.join(&e.rel).to_string_lossy().into_owned()).filter(|d| canonical::is_document(d)).map(|d| canonical::doc_lock(&d)).collect();
+    v.sort(); v.dedup(); v
+}
+
+/// Take (or renew) every lock in `names` for `holder`: `{held: true}` only when all are held. When one is someone else's, the ones taken
+/// just now are let go again (a half-locked project would block agents for nothing) and `blockedBy` names who has it.
+async fn lock_docs(hub: &Arc<Hub>, link: &str, holder: &str, names: &[String], note: &str) -> Value {
+    let Some(srv) = hub.far_mcp() else { return json!({"held": true}) };
+    let mut taken = Vec::new();
+    for n in names {
+        let (ok, r) = srv.serve(link, holder, "lock_acquire", &json!({"name": n, "holder": holder, "note": note})).await;
+        if !ok || r["held"] != true {
+            for t in &taken { let _ = srv.serve(link, holder, "lock_release", &json!({"name": t, "holder": holder})).await; }
+            // queued behind the holder: let go of the place too (release of a waiter is a no-op; its lease runs out)
+            let _ = srv.serve(link, holder, "lock_release", &json!({"name": n, "holder": holder})).await;
+            return json!({"held": false, "blockedBy": r["holder"], "lock": n});
+        }
+        taken.push(n.clone());
+    }
+    json!({"held": true})
+}
+
+async fn unlock_docs(hub: &Arc<Hub>, link: &str, holder: &str, names: &[String]) {
+    let Some(srv) = hub.far_mcp() else { return };
+    for n in names { let _ = srv.serve(link, holder, "lock_release", &json!({"name": n, "holder": holder})).await; }
 }
 
 // ---- Remote owning hub side (/far/rpc & /far/ws) ----
@@ -184,21 +220,18 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
     if project_id.is_empty() {
         return json!({"t":"reply","ok":false,"error":"project is required"});
     }
-    if m == "kicad.lock" || m == "kicad.unlock" {
-        let lock_name = format!("kicad.{project_id}");
-        let holder = p["holder"].as_str().filter(|h| h.starts_with("pid:")).map(str::to_string)
-            .unwrap_or_else(|| format!("pid:remote-{link}-{project_id}"));
-        let Some(srv) = hub.far_mcp() else {
-            return json!({"t":"reply","ok":true,"result":{"held":true,"name":lock_name,"holder":holder}});
-        };
-        let tool = if m == "kicad.lock" { "lock_acquire" } else { "lock_release" };
-        let args = json!({"name":lock_name,"holder":holder,"note":p["note"].as_str().unwrap_or("Remote KiCad edit")});
-        let (ok, body) = srv.serve(link, &holder, tool, &args).await;
-        return json!({"t":"reply","ok":ok,"result":body});
-    }
     let Some(root) = resolve_project_root(hub, project_id).await else {
         return json!({"t":"reply","ok":false,"error":"no such project here"});
     };
+    if m == "kicad.lock" || m == "kicad.unlock" {
+        // the lock of every board and schematic in the project, by the names agents' kicad_edit gates on (`canonical::doc_lock`),
+        // held in the asking machine's own name: no machine can take over or let go of a lock of this one's agents or helpers
+        let holder = syncsafe::remote_holder(link, p["holder"].as_str().unwrap_or(project_id));
+        let names = doc_locks(&root).await;
+        let r = if m == "kicad.lock" { lock_docs(hub, link, &holder, &names, p["note"].as_str().unwrap_or("Remote KiCad edit")).await } else { unlock_docs(hub, link, &holder, &names).await; json!({"held": false}) };
+        let mut r = r; r["holder"] = json!(holder); r["names"] = json!(names);
+        return json!({"t":"reply","ok":true,"result":r});
+    }
     match m {
         "kicad.manifest" => {
             let r = root.clone();
@@ -249,20 +282,31 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 let rel = item["rel"].as_str().unwrap_or("").to_string();
                 let base_sha = item["baseSha256"].as_str().unwrap_or("").to_string();
                 let sha = item["sha256"].as_str().unwrap_or("").to_string();
-                let data_b64 = item["data"].as_str().unwrap_or("");
                 if !is_syncable(&rel) {
                     return json!({"t":"reply","ok":false,"error":format!("not syncable: {rel}")});
                 }
-                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data_b64) else {
-                    return json!({"t":"reply","ok":false,"error":format!("invalid base64 for {rel}")});
+                let Some(bytes) = push_bytes(&hub.cfg.home, link, item) else {
+                    return json!({"t":"reply","ok":false,"error":format!("no readable bytes for {rel}")});
                 };
                 if bytes.len() as u64 > MAX_DESIGN_FILE || sha256_bytes(&bytes) != sha {
                     return json!({"t":"reply","ok":false,"error":format!("checksum mismatch for {rel}")});
                 }
                 decoded.push((rel, base_sha, sha, bytes));
             }
+            // One writer at a time into the canonical folder: the hash check and the writes happen under the folder's guard, so a
+            // second push (another machine, a second save) cannot land between them. A canonical write also needs the asking machine to
+            // hold the project's document locks (renewed here, taken if free): an agent mid-kicad_edit holds them and the push waits for it.
+            let _guard = syncsafe::folder_guard(&root).await;
+            if copy_label.is_empty() {
+                let holder = syncsafe::remote_holder(link, p["holder"].as_str().unwrap_or(project_id));
+                let names = doc_locks(&root).await;
+                let l = lock_docs(hub, link, &holder, &names, "Remote KiCad save").await;
+                if l["held"] != true {
+                    return json!({"t":"reply","ok":false,"error":"locked","lockedBy":l["blockedBy"],"holder":holder});
+                }
+            }
             let res = tokio::task::spawn_blocking(move || -> Value {
-                // Optimistic concurrency check when writing to canonical files.
+                // Optimistic concurrency: every file's base must still be what is on disk, or nothing is written.
                 if copy_label.is_empty() {
                     let mut conflicts = Vec::new();
                     for (rel, base_sha, _, _) in &decoded {
@@ -284,13 +328,11 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 } else {
                     root.join("copies").join(&copy_label)
                 };
-                let mut written = Vec::new();
-                for (rel, _, sha, bytes) in decoded {
-                    if let Err(e) = write_atomic(&dest_root.join(&rel), &bytes) {
-                        return json!({"t":"reply","ok":false,"error":format!("write {rel}: {e}")});
-                    }
-                    written.push(json!({"rel": rel, "sha256": sha}));
+                let writes: Vec<(PathBuf, Vec<u8>)> = decoded.iter().map(|(rel, _, _, b)| (dest_root.join(rel), b.clone())).collect();
+                if let Err(e) = syncsafe::write_all_or_none(&writes) {
+                    return json!({"t":"reply","ok":false,"error":e});
                 }
+                let written: Vec<Value> = decoded.iter().map(|(rel, _, sha, _)| json!({"rel": rel, "sha256": sha})).collect();
                 json!({"t":"reply","ok":true,"result":{"written":written,"copyLabel":copy_label}})
             })
             .await;
@@ -323,8 +365,57 @@ fn save_meta(dir: &Path, meta: &SyncMeta) -> std::io::Result<()> {
     write_atomic(&dir.join(META_FILE), &bytes)
 }
 
-/// Pull remote design files into `<home>/far-kicad/<link>/<project>/`, fetching only missing/changed hashes.
-pub async fn sync_pull(hub: &Arc<Hub>, link: &str, project_id: &str) -> Result<Value, String> {
+/// How a pull treats a file the mirror changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pull {
+    /// three-way (`syncsafe::decide`): take only what the owner changed alone; a file both changed is a conflict and the local copy stays
+    Merge,
+    /// the person chose Reload remote copy: the owner's version of every file, local changes dropped
+    Discard,
+}
+
+/// One remote file into the mirror (by hash, checked).
+async fn fetch_into(hub: &Arc<Hub>, link: &str, project_id: &str, entry: &ManifestEntry, local_path: &Path) -> Result<(), String> {
+    let (bc, bbody) = hub
+        .far_raw(link, "kicad.blob", &json!({"project": project_id, "rel": entry.rel, "sha256": entry.sha256}))
+        .await;
+    if bc != 200 {
+        return Err(format!("fetch {} failed ({bc})", entry.rel));
+    }
+    let brep: Value = serde_json::from_str(&bbody).map_err(|e| e.to_string())?;
+    if brep["ok"] != true {
+        return Err(brep["error"].as_str().unwrap_or("blob error").into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(brep["result"]["data"].as_str().unwrap_or(""))
+        .map_err(|e| e.to_string())?;
+    if sha256_bytes(&bytes) != entry.sha256 {
+        return Err(format!("checksum mismatch fetching {}", entry.rel));
+    }
+    write_atomic(local_path, &bytes).map_err(|e| e.to_string())
+}
+
+/// What a pull does with each file: `(rel, decision)` from the record, the mirror's files and the owner's (`Pull::Merge`). A file
+/// removed in the mirror is not removed on the owner (a mirror never deletes canonical files): it is fetched again.
+pub fn plan_pull(bases: &BTreeMap<String, String>, local: &BTreeMap<String, String>, remote: &BTreeMap<String, String>, mode: Pull) -> Vec<(String, Decision)> {
+    let mut rels: Vec<&String> = bases.keys().chain(local.keys()).chain(remote.keys()).collect();
+    rels.sort(); rels.dedup();
+    rels.into_iter().map(|rel| {
+        let (b, l, r) = (bases.get(rel).map(String::as_str), local.get(rel).map(String::as_str), remote.get(rel).map(String::as_str));
+        let d = match syncsafe::decide(b, l, r) {
+            Decision::InSync => Decision::InSync,
+            _ if mode == Pull::Discard => Decision::TakeRemote,
+            Decision::PushLocal if l.is_none() => Decision::TakeRemote,
+            d => d,
+        };
+        (rel.clone(), d)
+    }).collect()
+}
+
+/// Pull remote design files into `<home>/far-kicad/<link>/<project>/`, fetching only what changed there. With `Pull::Merge` a save the
+/// person made here and has not sent yet is never overwritten: it is left for the save-back, or marked a conflict when the owner changed
+/// the same file too.
+pub async fn sync_pull(hub: &Arc<Hub>, link: &str, project_id: &str, mode: Pull) -> Result<Value, String> {
     if !botnet::safe(link) || !botnet::safe(project_id) {
         return Err("invalid link or project id".into());
     }
@@ -342,74 +433,73 @@ pub async fn sync_pull(hub: &Arc<Hub>, link: &str, project_id: &str) -> Result<V
         serde_json::from_value(reply["result"]["files"].clone()).map_err(|e| e.to_string())?;
     let dir = cache_dir(&hub.cfg.home, link, project_id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // the mirror's own writers (this pull, the save-back) one at a time
+    let _guard = syncsafe::folder_guard(&dir).await;
     let mut meta = load_meta(&dir, link, project_id);
-    let mut pulled = 0usize;
-    let mut unchanged = 0usize;
-
-    for entry in &manifest {
-        let local_path = dir.join(&entry.rel);
-        let cur_sha = sha256_file(&local_path).unwrap_or_default();
-        if cur_sha == entry.sha256 {
-            meta.bases.insert(entry.rel.clone(), entry.sha256.clone());
-            unchanged += 1;
-            continue;
+    let d2 = dir.clone();
+    let local: BTreeMap<String, String> = tokio::task::spawn_blocking(move || build_manifest(&d2)).await.unwrap_or_default().into_iter().map(|e| (e.rel, e.sha256)).collect();
+    let remote: BTreeMap<String, String> = manifest.iter().map(|e| (e.rel.clone(), e.sha256.clone())).collect();
+    let (mut pulled, mut removed, mut unchanged, mut pending) = (0usize, 0usize, 0usize, 0usize);
+    let mut conflicts = Vec::new();
+    for (rel, d) in plan_pull(&meta.bases, &local, &remote, mode) {
+        match d {
+            Decision::InSync => {
+                match remote.get(&rel) { Some(sha) => { meta.bases.insert(rel, sha.clone()); } None => { meta.bases.remove(&rel); } }
+                unchanged += 1;
+            }
+            Decision::TakeRemote => match manifest.iter().find(|e| e.rel == rel) {
+                Some(entry) => { fetch_into(hub, link, project_id, entry, &dir.join(&rel)).await?; meta.bases.insert(rel, entry.sha256.clone()); pulled += 1; }
+                None => { let _ = std::fs::remove_file(dir.join(&rel)); meta.bases.remove(&rel); removed += 1; }
+            },
+            Decision::PushLocal => pending += 1,
+            Decision::Conflict => conflicts.push(ConflictEntry {
+                rel: rel.clone(),
+                base_sha256: meta.bases.get(&rel).cloned().unwrap_or_default(),
+                remote_sha256: remote.get(&rel).cloned().unwrap_or_default(),
+            }),
         }
-        let (bc, bbody) = hub
-            .far_raw(
-                link,
-                "kicad.blob",
-                &json!({"project": project_id, "rel": entry.rel, "sha256": entry.sha256}),
-            )
-            .await;
-        if bc != 200 {
-            return Err(format!("fetch {} failed ({bc})", entry.rel));
-        }
-        let brep: Value = serde_json::from_str(&bbody).map_err(|e| e.to_string())?;
-        if brep["ok"] != true {
-            return Err(brep["error"].as_str().unwrap_or("blob error").into());
-        }
-        let b64 = brep["result"]["data"].as_str().unwrap_or("");
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .map_err(|e| e.to_string())?;
-        if sha256_bytes(&bytes) != entry.sha256 {
-            return Err(format!("checksum mismatch fetching {}", entry.rel));
-        }
-        write_atomic(&local_path, &bytes).map_err(|e| e.to_string())?;
-        meta.bases.insert(entry.rel.clone(), entry.sha256.clone());
-        pulled += 1;
     }
-    meta.conflicts.clear();
+    meta.conflicts = conflicts.clone();
     save_meta(&dir, &meta).map_err(|e| e.to_string())?;
     Ok(json!({
         "dir": dir.to_string_lossy(),
         "pulled": pulled,
+        "removed": removed,
         "unchanged": unchanged,
+        "pending": pending,
         "total": manifest.len(),
-        "conflicts": [],
+        "conflicts": conflicts,
     }))
 }
 
-/// Push locally modified design files back to the remote owning hub with `baseSha256` conflict checking.
+/// Push locally modified design files back to the remote owning hub with `baseSha256` conflict checking. `holder` is the lock holder
+/// the open took (the owner refuses a canonical write by anyone not holding the project's document locks). A file in conflict is not
+/// sent until the person resolves it; the others are.
 pub async fn sync_push(
     hub: &Arc<Hub>,
     link: &str,
     project_id: &str,
     copy_label: &str,
+    holder: &str,
 ) -> Result<Value, String> {
     let dir = cache_dir(&hub.cfg.home, link, project_id);
     if !dir.is_dir() {
         return Err("remote project is not synced locally yet".into());
     }
+    let _guard = syncsafe::folder_guard(&dir).await;
     let mut meta = load_meta(&dir, link, project_id);
-    let current = build_manifest(&dir);
+    let d2 = dir.clone();
+    let current = tokio::task::spawn_blocking(move || build_manifest(&d2)).await.unwrap_or_default();
+    let held: HashSet<&str> = if copy_label.is_empty() { meta.conflicts.iter().map(|c| c.rel.as_str()).collect() } else { HashSet::new() };
     let mut payload = Vec::new();
-    for entry in current {
+    for entry in &current {
         let base = meta.bases.get(&entry.rel).cloned().unwrap_or_default();
-        if base == entry.sha256 {
+        if base == entry.sha256 || held.contains(entry.rel.as_str()) {
             continue;
         }
         let bytes = std::fs::read(dir.join(&entry.rel)).map_err(|e| e.to_string())?;
+        // what was read is what is sent: a file rewritten since the listing is left for the next look
+        if sha256_bytes(&bytes) != entry.sha256 { continue }
         payload.push(json!({
             "rel": entry.rel,
             "baseSha256": base,
@@ -424,7 +514,7 @@ pub async fn sync_push(
         .far_raw(
             link,
             "kicad.push",
-            &json!({"project": project_id, "files": payload, "copyLabel": copy_label}),
+            &json!({"project": project_id, "files": payload, "copyLabel": copy_label, "holder": holder}),
         )
         .await;
     if code != 200 {
@@ -432,11 +522,14 @@ pub async fn sync_push(
     }
     let reply: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     if reply["ok"] != true {
+        if reply["error"] == "locked" {
+            return Ok(json!({"pushed": 0, "locked": true, "lockedBy": reply["lockedBy"], "conflicts": meta.conflicts}));
+        }
         if let Ok(conflicts) = serde_json::from_value::<Vec<ConflictEntry>>(reply["conflict"].clone()) {
             if !conflicts.is_empty() {
-                meta.conflicts = conflicts.clone();
+                for c in &conflicts { if !meta.conflicts.iter().any(|m| m.rel == c.rel) { meta.conflicts.push(c.clone()) } }
                 let _ = save_meta(&dir, &meta);
-                return Ok(json!({"pushed": 0, "conflict": true, "conflicts": conflicts}));
+                return Ok(json!({"pushed": 0, "conflict": true, "conflicts": meta.conflicts}));
             }
         }
         return Err(reply["error"].as_str().unwrap_or("push refused").into());
@@ -447,13 +540,12 @@ pub async fn sync_push(
                 meta.bases.insert(rel.to_string(), sha.to_string());
             }
         }
-        meta.conflicts.clear();
         let _ = save_meta(&dir, &meta);
     }
     Ok(json!({
         "pushed": reply["result"]["written"].as_array().map_or(0, Vec::len),
         "copyLabel": copy_label,
-        "conflicts": [],
+        "conflicts": if copy_label.is_empty() { json!(meta.conflicts) } else { json!([]) },
     }))
 }
 
@@ -462,9 +554,11 @@ fn active_watchers() -> &'static Mutex<HashSet<(PathBuf, String, String)>> {
     W.get_or_init(Default::default)
 }
 
-/// Start a background local save-back watcher for `(link, project_id)` (idempotent).
-/// Renews the remote document lock while local KiCad is running and releases it on exit.
-pub fn start_watcher(hub: Arc<Hub>, link: String, project_id: String, pro_file: String, lock_holder: String) {
+/// Start a background local save-back watcher for `(link, project_id)` (idempotent). A save is sent once the mirror has settled (the
+/// same files seen twice in a row: a schematic save writes each sheet in turn, and half of one is never sent). Every save goes in the
+/// name of `holder`, whose document locks the owner checks (and takes when free); the locks are renewed while local KiCad runs and let go
+/// when it closes.
+pub fn start_watcher(hub: Arc<Hub>, link: String, project_id: String, pro_file: String, holder: String) {
     let key = (hub.cfg.home.clone(), link.clone(), project_id.clone());
     if !active_watchers().lock().unwrap().insert(key.clone()) {
         return;
@@ -473,50 +567,58 @@ pub fn start_watcher(hub: Arc<Hub>, link: String, project_id: String, pro_file: 
         let dir = cache_dir(&hub.cfg.home, &link, &project_id);
         let mut idle_ticks = 0u32;
         let mut renew_ticks = 0u32;
+        let mut settle = syncsafe::Settle::default();
+        let mut told_locked = false;
         loop {
             tokio::time::sleep(Duration::from_millis(750)).await;
             if !dir.is_dir() {
                 break;
             }
             let kicad_alive = !pro_file.is_empty() && open::detached_open(&pro_file).is_some();
-            if !lock_holder.is_empty() {
-                renew_ticks += 1;
-                if renew_ticks >= 40 {
-                    renew_ticks = 0;
-                    let _ = hub.far_raw(&link, "kicad.lock", &json!({"project":project_id,"holder":lock_holder,"note":"Remote KiCad edit"})).await;
-                }
+            renew_ticks += 1;
+            if renew_ticks >= 40 {
+                renew_ticks = 0;
+                let _ = hub.far_raw(&link, "kicad.lock", &json!({"project":project_id,"holder":holder,"note":"Remote KiCad edit"})).await;
+                // a save refused for a lock someone else held is tried again now (not at every look: each try is a lock request there)
+                if told_locked { settle.retry(); }
             }
-            let meta = load_meta(&dir, &link, &project_id);
-            if !meta.conflicts.is_empty() {
+            let d2 = dir.clone();
+            let files = tokio::task::spawn_blocking(move || build_manifest(&d2)).await.unwrap_or_default();
+            let sig = syncsafe::signature(files.iter().map(|e| (e.rel.as_str(), e.sha256.as_str())));
+            if !settle.observe(sig) {
                 idle_ticks += 1;
-                if !kicad_alive && idle_ticks > 20 {
+                if (!kicad_alive && idle_ticks > 8) || idle_ticks > 2400 {
                     break;
                 }
                 continue;
             }
-            match sync_push(&hub, &link, &project_id, "").await {
+            match sync_push(&hub, &link, &project_id, "", &holder).await {
                 Ok(v) if v["pushed"].as_u64().unwrap_or(0) > 0 => {
                     idle_ticks = 0;
+                    told_locked = false;
                     hub.push_all(&json!({"t":"info","info":{"remoteKicad":v}}));
                 }
                 Ok(v) if v["conflict"] == true => {
                     idle_ticks = 0;
                     hub.push_all(&json!({"t":"info","info":{"remoteKicadConflict":v["conflicts"]}}));
                 }
-                _ => {
-                    idle_ticks += 1;
-                    if (!kicad_alive && idle_ticks > 8) || idle_ticks > 2400 {
-                        break;
-                    }
+                Ok(v) if v["locked"] == true => {
+                    idle_ticks = 0;
+                    if !told_locked { hub.push_all(&json!({"t":"info","info":{"remoteKicadLocked":{"link":link,"project":project_id,"lockedBy":v["lockedBy"]}}})); }
+                    told_locked = true;
                 }
+                Ok(_) => idle_ticks += 1,
+                // the machine away, a refusal: the same save is tried at the next steady look
+                Err(_) => { settle.retry(); idle_ticks += 1; }
             }
         }
-        if !lock_holder.is_empty() {
-            let _ = hub.far_raw(&link, "kicad.unlock", &json!({"project":project_id,"holder":lock_holder})).await;
-        }
+        let _ = hub.far_raw(&link, "kicad.unlock", &json!({"project":project_id,"holder":holder})).await;
         active_watchers().lock().unwrap().remove(&key);
     });
 }
+
+/// The lock holder a local KiCad session asks for on the owner (which makes it `pid:remote-<its link for us>-…`).
+fn session_holder(project_id: &str) -> String { format!("{project_id}-{}", std::process::id()) }
 
 /// Seamless `kicad.open` for a remote thread (`<link>~<far_th>`): resolves remote project, pulls design files,
 /// acquires the remote document lock, launches local native KiCad on the synced folder, and starts live save-back.
@@ -533,8 +635,8 @@ pub async fn open_for_thread(hub: &Arc<Hub>, link: &str, far_th: &str, _key: &st
     if project_id.is_empty() {
         return Err("remote thread has no project".into());
     }
-    let _synced = sync_pull(hub, link, &project_id).await?;
-    let holder = format!("pid:remote-{link}-{project_id}-{}", std::process::id());
+    let _synced = sync_pull(hub, link, &project_id, Pull::Merge).await?;
+    let holder = session_holder(&project_id);
     let (lcode, lbody) = hub.far_raw(link, "kicad.lock", &json!({"project":project_id,"holder":holder,"note":"Remote KiCad edit"})).await;
     let locked = if lcode == 200 {
         serde_json::from_str::<Value>(&lbody).ok().is_some_and(|v| v["ok"] == true && v["result"]["held"] == true)
@@ -563,7 +665,7 @@ pub async fn open_for_thread(hub: &Arc<Hub>, link: &str, far_th: &str, _key: &st
         return Err(e);
     }
     let pro_file = super::ipc::pro_of(&super::canonical::route(&file));
-    start_watcher(hub.clone(), link.to_string(), project_id, pro_file, if locked { holder } else { String::new() });
+    start_watcher(hub.clone(), link.to_string(), project_id, pro_file, holder);
     Ok(format!("{tool} {file}"))
 }
 
@@ -603,14 +705,15 @@ impl RpcHandler for RemoteKicadRpc {
             };
             match method {
                 "kicad.remote.sync" | "kicad.remote.reload" => {
-                    match sync_pull(hub, &link, &project_id).await {
+                    let mode = if method == "kicad.remote.reload" { Pull::Discard } else { Pull::Merge };
+                    match sync_pull(hub, &link, &project_id, mode).await {
                         Ok(r) => vec![json!({"t":"reply","id":id,"ok":true,"result":r})],
                         Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
                     }
                 }
                 "kicad.remote.push" => {
                     let label = p["copyLabel"].as_str().unwrap_or("");
-                    match sync_push(hub, &link, &project_id, label).await {
+                    match sync_push(hub, &link, &project_id, label, &session_holder(&project_id)).await {
                         Ok(r) => vec![json!({"t":"reply","id":id,"ok":true,"result":r})],
                         Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
                     }
@@ -626,7 +729,7 @@ impl RpcHandler for RemoteKicadRpc {
                     }})]
                 }
                 "kicad.remote.open" => {
-                    let synced = match sync_pull(hub, &link, &project_id).await {
+                    let synced = match sync_pull(hub, &link, &project_id, Pull::Merge).await {
                         Ok(r) => r,
                         Err(e) => return vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
                     };
@@ -639,7 +742,7 @@ impl RpcHandler for RemoteKicadRpc {
                     let Some(bin) = open::program(&rt.cli, tool) else {
                         return vec![json!({"t":"reply","id":id,"ok":false,"error":"KiCad is not installed on this machine"})];
                     };
-                    let holder = format!("pid:remote-{link}-{project_id}-{}", std::process::id());
+                    let holder = session_holder(&project_id);
                     let (lcode, lbody) = hub.far_raw(&link, "kicad.lock", &json!({"project":project_id,"holder":holder,"note":"Remote KiCad edit"})).await;
                     let locked = lcode == 200 && serde_json::from_str::<Value>(&lbody).ok().is_some_and(|v| v["ok"] == true && v["result"]["held"] == true);
                     if let Err(e) = open::launch(&bin, &file) {
@@ -647,7 +750,7 @@ impl RpcHandler for RemoteKicadRpc {
                         return vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
                     }
                     let pro_file = super::ipc::pro_of(&super::canonical::route(&file));
-                    start_watcher(hub.clone(), link, project_id, pro_file, if locked { holder } else { String::new() });
+                    start_watcher(hub.clone(), link, project_id, pro_file, holder);
                     vec![json!({"t":"reply","id":id,"ok":true,"result":{"opened":file,"tool":tool,"locked":locked,"sync":synced}})]
                 }
                 _ => vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})],
@@ -699,7 +802,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn manifest_includes_design_files_and_skips_git_locks_and_non_design() {
-        let (_d, hub, _proj) = hub_with_project("man").await;
+        let (_d, hub, proj) = hub_with_project("man").await;
         let rep = serve(&hub, "link1", "kicad.manifest", &json!({"project":"p1"})).await;
         assert_eq!(rep["ok"], true, "{rep}");
         let rels: Vec<String> = rep["result"]["files"]
@@ -722,6 +825,10 @@ mod tests {
         assert_eq!(pr["result"]["project"], "p1");
         let lk = serve(&hub, "link1", "kicad.lock", &json!({"project":"p1","holder":"pid:remote-test"})).await;
         assert_eq!(lk["ok"], true, "{lk}");
+        assert_eq!(lk["result"]["holder"], "pid:remote-link1-pid-remote-test", "held in the asking machine's own name");
+        let names: Vec<String> = serde_json::from_value(lk["result"]["names"].clone()).unwrap();
+        let pcb = proj.join("board.kicad_pcb").to_string_lossy().into_owned();
+        assert!(names.contains(&canonical::doc_lock(&pcb)), "the lock agents' kicad_edit gates on: {names:?}");
         let ul = serve(&hub, "link1", "kicad.unlock", &json!({"project":"p1","holder":"pid:remote-test"})).await;
         assert_eq!(ul["ok"], true, "{ul}");
     }
@@ -780,5 +887,74 @@ mod tests {
         assert_eq!(r3["ok"], true, "{r3}");
         assert_eq!(std::fs::read(proj.join("copies/laptop-edit-1/board.kicad_pcb")).unwrap(), v3);
         assert_eq!(std::fs::read(proj.join("board.kicad_pcb")).unwrap(), v2);
+    }
+
+    #[test]
+    fn a_pull_never_overwrites_a_save_not_sent_yet() {
+        let m = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<BTreeMap<_, _>>();
+        let bases = m(&[("a.kicad_pcb", "1"), ("b.kicad_sch", "1"), ("c.kicad_sch", "1"), ("d.kicad_sym", "1"), ("gone.kicad_mod", "1")]);
+        // a: the owner changed it; b: the person saved here; c: both; d: removed here; gone: removed there; new: made there
+        let local = m(&[("a.kicad_pcb", "1"), ("b.kicad_sch", "2"), ("c.kicad_sch", "2"), ("gone.kicad_mod", "1")]);
+        let remote = m(&[("a.kicad_pcb", "2"), ("b.kicad_sch", "1"), ("c.kicad_sch", "3"), ("d.kicad_sym", "1"), ("new.kicad_mod", "1")]);
+        let plan: BTreeMap<String, Decision> = plan_pull(&bases, &local, &remote, Pull::Merge).into_iter().collect();
+        assert_eq!(plan["a.kicad_pcb"], Decision::TakeRemote);
+        assert_eq!(plan["b.kicad_sch"], Decision::PushLocal, "kept for the save-back");
+        assert_eq!(plan["c.kicad_sch"], Decision::Conflict, "both changed: neither touched");
+        assert_eq!(plan["d.kicad_sym"], Decision::TakeRemote, "a mirror never deletes canonical files: fetched again");
+        assert_eq!(plan["gone.kicad_mod"], Decision::TakeRemote, "removed there, untouched here: removed here");
+        assert_eq!(plan["new.kicad_mod"], Decision::TakeRemote);
+        let reload: BTreeMap<String, Decision> = plan_pull(&bases, &local, &remote, Pull::Discard).into_iter().collect();
+        assert!(reload.values().all(|d| *d == Decision::TakeRemote), "Reload remote copy takes the owner's every file: {reload:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_naming_a_base_that_moved_writes_nothing_even_for_its_other_files() {
+        let (_d, hub, proj) = hub_with_project("allornone").await;
+        let pcb0 = sha256_file(&proj.join("board.kicad_pcb")).unwrap();
+        let enc = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let (pcb1, sch1) = (b"(kicad_pcb (version 2024) (x))".as_slice(), b"(kicad_sch (version 2024) (y))".as_slice());
+        let r = serve(&hub, "link1", "kicad.push", &json!({"project":"p1","files":[
+            {"rel":"board.kicad_pcb","baseSha256":pcb0,"sha256":sha256_bytes(pcb1),"data":enc(pcb1)},
+            {"rel":"board.kicad_sch","baseSha256":"stale","sha256":sha256_bytes(sch1),"data":enc(sch1)}]})).await;
+        assert_eq!(r["error"], "conflict", "{r}");
+        assert_eq!(std::fs::read(proj.join("board.kicad_pcb")).unwrap(), b"(kicad_pcb (version 2024))", "the clean file was not written alone");
+    }
+
+    /// A lock table with one holder per name, as agents' is: an agent holds the board's lock.
+    struct Held(Mutex<std::collections::HashMap<String, String>>);
+    impl crate::api::FarMcp for Held {
+        fn serve<'a>(&'a self, _link: &'a str, _from: &'a str, tool: &'a str, a: &'a Value) -> Fut<'a, (bool, Value)> {
+            Box::pin(async move {
+                let (n, h) = (a["name"].as_str().unwrap().to_string(), a["holder"].as_str().unwrap().to_string());
+                let mut g = self.0.lock().unwrap();
+                match tool {
+                    "lock_acquire" => { let cur = g.entry(n).or_insert(h.clone()).clone(); (true, json!({"held": cur == h, "holder": cur})) }
+                    _ => { if g.get(&n) == Some(&h) { g.remove(&n); } (true, json!({"released": true})) }
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_from_another_machine_waits_for_the_agent_holding_the_board() {
+        let (_d, hub, proj) = hub_with_project("locked").await;
+        let pcb = proj.join("board.kicad_pcb");
+        let held = Arc::new(Held(Default::default()));
+        held.0.lock().unwrap().insert(canonical::doc_lock(&pcb.to_string_lossy()), "agent-t1".into());
+        hub.set_far_mcp(held.clone());
+        // the open: not held (the agent has the board), and nothing else is left taken
+        let lk = serve(&hub, "link1", "kicad.lock", &json!({"project":"p1","holder":"p1-7"})).await;
+        assert_eq!(lk["result"]["held"], false, "{lk}");
+        assert_eq!(held.0.lock().unwrap().len(), 1, "a half-locked project is let go: {:?}", held.0.lock().unwrap());
+        let v = b"(kicad_pcb (version 2024) (remote))";
+        let push = json!({"project":"p1","holder":"p1-7","files":[{"rel":"board.kicad_pcb","baseSha256":sha256_file(&pcb).unwrap(),"sha256":sha256_bytes(v),"data":base64::engine::general_purpose::STANDARD.encode(v)}]});
+        let r = serve(&hub, "link1", "kicad.push", &push).await;
+        assert_eq!(r["error"], "locked", "{r}"); assert_eq!(r["lockedBy"], "agent-t1");
+        assert_eq!(std::fs::read(&pcb).unwrap(), b"(kicad_pcb (version 2024))", "the agent's file is untouched");
+        // the agent's turn ends: the same save lands, in the asking machine's name
+        held.0.lock().unwrap().clear();
+        let r = serve(&hub, "link1", "kicad.push", &push).await;
+        assert_eq!(r["ok"], true, "{r}"); assert_eq!(std::fs::read(&pcb).unwrap(), v);
+        assert!(held.0.lock().unwrap().values().all(|h| h == "pid:remote-link1-p1-7"), "{:?}", held.0.lock().unwrap());
     }
 }
