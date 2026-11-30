@@ -1,0 +1,139 @@
+/* Suggested settings: the dialog a `settings_proposal` ask opens (web/src/proposal-modal.ts). The same layout, sizes and words as the desktop's
+   (native/gpui/src/screens/proposal_modal.rs): header 44, a reason band, one row per setting (tick, label and page, current > proposed plates,
+   reason), footer 52 with what is selected and the two answers. A press on the backdrop does nothing: the proposal waits for a decision. */
+.bp-proposal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.bp-proposal-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 560px;
+  max-width: 100%;
+  max-height: min(640px, 100%);
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-family: var(--sans);
+}
+.bp-proposal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+.bp-proposal-head-ic { flex: none; display: flex; color: var(--accent); }
+.bp-proposal-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 700; }
+.bp-proposal-from {
+  flex: none;
+  max-width: 240px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--dim);
+}
+.bp-proposal-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.bp-proposal-reason {
+  flex: none;
+  padding: 12px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.bp-proposal-item {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  margin: 0;
+  padding: 12px 16px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--line);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.bp-proposal-reason + .bp-proposal-item,
+.bp-proposal-item:first-child { border-top: 0; }
+.bp-proposal-item.is-toggleable { cursor: pointer; }
+.bp-proposal-item.is-toggleable:hover { background: var(--panel); }
+.bp-proposal-item.is-toggleable:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.bp-proposal-item.is-off { opacity: 0.55; }
+.bp-proposal-chk {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  box-sizing: border-box;
+  background: var(--view);
+  border: 1px solid var(--line);
+  color: var(--on-accent);
+}
+.bp-proposal-chk.on { background: var(--accent); border-color: var(--accent); }
+.bp-proposal-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.bp-proposal-item-head { display: flex; align-items: baseline; gap: 8px; }
+.bp-proposal-item-lbl { min-width: 0; font-size: 13px; font-weight: 600; }
+.bp-proposal-item-page { flex: none; font-size: 11px; color: var(--dim); }
+.bp-proposal-vals { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bp-proposal-plate {
+  min-width: 0;
+  padding: 2px 8px;
+  background: var(--view);
+  border: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.bp-proposal-plate.proposed { border-color: var(--accent); color: var(--text); }
+.bp-proposal-arrow { flex: none; display: flex; color: var(--accent); }
+.bp-proposal-item-why { font-size: 12px; line-height: 1.4; color: var(--dim); overflow-wrap: anywhere; }
+.bp-proposal-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 0 16px;
+  border-top: 1px solid var(--line);
+}
+.bp-proposal-meta { flex: 1; min-width: 0; font-size: 11px; color: var(--dim); }
+.bp-proposal-btn {
+  flex: none;
+  padding: 6px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.bp-proposal-btn:hover { opacity: 0.9; }
+.bp-proposal-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.bp-proposal-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.bp-proposal-btn:disabled { opacity: 0.45; cursor: default; }
+/* a phone: the dialog takes the width, the answers stay one line under what is selected */
+@media (max-width: 520px) {
+  .bp-proposal-backdrop { padding: 8px; align-items: flex-end; }
+  .bp-proposal-foot { flex-wrap: wrap; padding: 8px 16px; }
+  .bp-proposal-meta { flex-basis: 100%; }
+  .bp-proposal-btn { flex: 1; padding: 9px 16px; text-align: center; }
+}
