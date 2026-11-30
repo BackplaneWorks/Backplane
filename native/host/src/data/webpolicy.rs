@@ -76,6 +76,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "clone.retry"
         | "clone.signin"
         | "home.move.dismiss"
+        | "limits.set"
         | "solidcraft.web.install" => Activity,
         "attachment.get"
         | "badge.list"
@@ -96,6 +97,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "kicad.checks.fix"
         | "kicad.checks.list"
         | "kicad.checks.watch"
+        | "limits.get"
         | "link.resolve"
         | "locks.list"
         | "mech.list"
@@ -299,6 +301,14 @@ mod tests {
                 assert!(classify(method, &Value::Null).is_some(), "unclassified method {method}");
             }
         }
+    }
+
+    #[test]
+    fn browser_may_read_and_set_allowlisted_limits_and_usage() {
+        assert_eq!(policy("limits.get", &Value::Null), Policy::Passive);
+        assert_eq!(policy("limits.set", &Value::Null), Policy::Activity);
+        assert_eq!(policy("thread.usage", &Value::Null), Policy::Passive);
+        assert_eq!(policy("privacy.ids", &Value::Null), Policy::Passive);
     }
 
     #[test]
