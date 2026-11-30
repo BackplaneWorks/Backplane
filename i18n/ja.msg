@@ -4439,7 +4439,7 @@ gpui.f2.alwayson.body = 常時稼働にすると、このコンピュータが�
 gpui.f2.aon.here = このコンピュータのまま
 gpui.f2.aon.here.note = メインボットはこのコンピュータが動いている間ここで動きます。後で 設定 → マシン から移せます。
 gpui.f2.aon.boat = 常時稼働のBoat
-gpui.f2.aon.boat.note = Boatは、ご自身のBoatアカウント上の小さなクラウドサーバーです。BackplaneがBoatを用意して管理し、このコンピュータの電源が切れていてもスリープ中でも、メインボット・ボット・リマインダー・スマホへの通知を動かし続けます。請求はBackplaneではなくBoatから届きます。プランは月20ドルからで、小さなBoatを1か月動かし続けるとそのうち約13ドル分を使います。後で 設定 → マシン から、メインボットをここに戻してBoatを削除できます。
+gpui.f2.aon.boat.note = ご自身のBoatアカウント上の小さなクラウドサーバーで、Backplaneが用意して管理します。請求はBackplaneではなくBoatから届きます。プランは月20ドルからで、後で戻せます。
 gpui.f2.aon.machine = お持ちの別のマシン
 gpui.f2.aon.machine.note = 自宅サーバーや電源を入れたままのデスクトップがメインボットを動かします。
 gpui.f2.chosen = 選択中
@@ -4860,7 +4860,7 @@ gpui.streamer.win = Windows は画面がキャプチャされていることを�
 
 # setup's Your uberbot and a bot's cat (present/onboard_uber.rs, screens/catpick.rs)
 gpui.f2.uber.title = メインボット
-gpui.f2.uber.body = メインボットは最初に話しかけるアシスタントです。返事をし、プロジェクトやマシンをまたいでスレッドとボットを始めて見守り、リマインダーとスマホへの通知を動かし続けます。名前を付けてください。名前で猫が決まり、同じ名前ならどの端末でも同じ猫になります。
+gpui.f2.uber.body = メインボットは最初に話しかけるアシスタントです。返事をし、プロジェクトやマシンをまたいでスレッドとボットを始めて見守り、リマインダーとスマホへの通知を動かし続けます。名前を付けると猫が決まり、別の猫にも変えられます。
 gpui.f2.uber.say = よろしくね
 gpui.f2.uber.here = メインボットはここにいます。新しい名前や色は「保存」で保存されます。
 gpui.f2.uber.err.name = 1〜24文字の英数字、- または _ を使ってください。

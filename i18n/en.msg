@@ -4416,7 +4416,7 @@ gpui.f2.alwayson.body = Always-on keeps your uberbot, reminders, bots and phone 
 gpui.f2.aon.here = Stay on this computer
 gpui.f2.aon.here.note = Your uberbot runs here, while this computer is on. You can move it later in Settings, Machines.
 gpui.f2.aon.boat = An always-on Boat
-gpui.f2.aon.boat.note = A Boat is a small cloud server on your own Boat account. Backplane sets it up and looks after it, and it keeps your uberbot, bots, reminders and phone alerts running while this computer is off or asleep. Boat bills you, not Backplane: plans start at $20 a month, and a small Boat running all month uses about $13 of that. You can move your uberbot back here and delete the Boat in Settings, Machines.
+gpui.f2.aon.boat.note = A small cloud server on your own Boat account, set up and managed by Backplane. Boat bills you, not Backplane; plans start at $20 a month, and you can move back later.
 gpui.f2.aon.machine = Another machine of yours
 gpui.f2.aon.machine.note = A home server or a desktop that stays on runs your uberbot.
 gpui.f2.chosen = Chosen
@@ -4837,7 +4837,7 @@ gpui.streamer.win = Windows does not tell an app that the screen is being captur
 
 # setup's Your uberbot and a bot's cat (present/onboard_uber.rs, screens/catpick.rs)
 gpui.f2.uber.title = Your uberbot
-gpui.f2.uber.body = Your uberbot is the assistant you talk to first. It answers you, starts and follows your threads and bots across projects and machines, and keeps your reminders and phone alerts going. Give it a name: the name picks its cat, and the same name gives the same cat on every device.
+gpui.f2.uber.body = Your uberbot is the assistant you talk to first. It answers you, starts and follows your threads and bots across projects and machines, and keeps your reminders and phone alerts going. Give it a name to pick its cat, or shuffle for another.
 gpui.f2.uber.say = Say hello
 gpui.f2.uber.here = Your uberbot is here. A new name or colour is saved with Save.
 gpui.f2.uber.err.name = Use 1 to 24 letters, digits, - or _.
