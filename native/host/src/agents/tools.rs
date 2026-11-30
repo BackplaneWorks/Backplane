@@ -241,7 +241,7 @@ impl Agents {
     pub async fn answer(self: &Arc<Self>, ask: &str, answer: &str) -> Result<(), String> {
         let a = { let w = self.world().await; w.asks.get(ask).cloned() };
         let Some(a) = a else { return Ok(()) }; // ask_closes_once: an ask already closed (or never opened) changes nothing
-        if a.kind == "approval" && !["accept", "session", "decline", "deny"].contains(&answer) { return Err(format!("\"{answer}\" is not an answer to an approval: use accept, session or decline")) } // not silently a decline: the ask stays open
+        if a.kind == "approval" && !["accept", "session", "decline", "deny"].contains(&answer) && !(a.tool == crate::settings::proposal::TOOL && crate::settings::proposal::answer_ok(answer)) { return Err(format!("\"{answer}\" is not an answer to an approval: use accept, session or decline")) } // not silently a decline: the ask stays open
         if a.kind == "browser" && a.tool == "task_pause" { if let Some(d) = crate::term::driver::get(&self.hub) { d.answered(ask, answer).await; } } // the paused task tool waits for this answer
         if crate::files::rv::checks_answer(&self.hub.cfg.home.to_string_lossy(), ask, answer) { // Checks.answer.k: a project's own checks ask closes with no "answer" activity
             let pend = self.pending_ev(&a.thread, 0, ask, now_s()).await; self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now_s()}), pend]).await;
@@ -252,7 +252,7 @@ impl Agents {
         if a.tool == super::snapguard::GIT_TOOL { return self.git_answer(ask, &th, answer).await } // #1163: git missing, Install Git
         if a.tool == super::snapguard::RESTORE_TOOL { return self.restore_answer(ask, &th, answer).await } // #1163: restore to before a turn, or keep it
         if a.tool == crate::mcpx::tools::TOOL { return crate::mcpx::tools::answer(self, ask, &th, &a.options, answer).await } // Settings > MCP: an agent's server change, confirmed or not
-        if a.tool == crate::settings::proposal::TOOL { return { let open: Vec<String> = self.world().await.asks.iter().filter(|(_, k)| k.tool == crate::settings::proposal::TOOL).map(|(i, _)| i.clone()).collect(); crate::settings::proposal::answer_ask(self, ask, &th, &a.options, answer, now, &open).await } } // settings lane: Settings.answer
+        if a.tool == crate::settings::proposal::TOOL { return { let open: Vec<(String, String)> = self.world().await.asks.iter().filter(|(_, k)| k.tool == crate::settings::proposal::TOOL).map(|(i, k)| (i.clone(), k.options.clone())).collect(); crate::settings::proposal::answer_ask(self, ask, &th, &a.options, answer, now, &open).await } } // settings lane: Settings.answer
         if a.tool == crate::settings::order::PICK_TOOL { // the list of what would be ordered: a tap flips an item and the card is drawn again; anything else answers it
             use crate::settings::order as od;
             let ans = answer.trim();
