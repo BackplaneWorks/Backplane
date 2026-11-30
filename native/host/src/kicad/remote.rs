@@ -26,6 +26,8 @@ use std::{
 };
 
 const MAX_DESIGN_FILE: u64 = 64 << 20; // 64 MiB per design file (moved in pieces: net/farblob.rs)
+/// The most a pushed file may carry inline (base64 under the 256 KB /far/rpc request cap, with room for the rest of the request).
+const INLINE_MAX: usize = 180 << 10;
 const MAX_MANIFEST_FILES: usize = 2048;
 const META_FILE: &str = ".bp-sync.json";
 
@@ -514,7 +516,9 @@ pub async fn sync_push(
         if sha256_bytes(&bytes) != entry.sha256 { continue }
         let mut item = json!({"rel": entry.rel, "baseSha256": base, "sha256": entry.sha256});
         // staged on the owner in pieces (a request carries at most 256 KB); an owner without stagedBlobs takes it inline
-        if crate::net::farblob::upload(hub, link, &bytes).await.is_err() {
+        // (only a file that fits in one request goes inline: a larger one could only be refused, so the upload's own error is the answer)
+        if let Err(e) = crate::net::farblob::upload(hub, link, &bytes).await {
+            if bytes.len() > INLINE_MAX { return Err(format!("send {}: {e}", entry.rel)) }
             item["data"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
         }
         payload.push(item);
