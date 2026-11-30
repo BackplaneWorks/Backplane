@@ -26,6 +26,41 @@ A small Python service behind nginx on a Debian host.
   token from `/etc/fab/nginx-admin.conf`; without that file the page takes `?k=$FAB_ADMIN_TOKEN` once,
   which then becomes a cookie.
 
+## Emails
+
+Short plain-text emails follow an order (`mail.py`), each once per order:
+
+- **thanks**, to the customer, the moment Stripe confirms the payment;
+- **on its way**, to the customer, with the tracking number, when the order list has it shipped with a
+  tracking number (with the courier's tracking page for DHL, UPS and FedEx);
+- **new order**, to us (`FAB_MAIL_NOTIFY`), when an order is paid.
+
+Nothing is sent when an order goes into production. The tracking email goes out only while the order
+list's "email the customer" box is ticked; the box starts ticked, except on an order already shipped
+(its number is being added later). A Save made by a script sends nothing unless it posts `mail=1`.
+The order list shows when each email went out, or why it has not: one the mail server refused is
+tried again every ten minutes for a day.
+
+Mail is off until the first two are in `/etc/fab/env`, and in the pilot:
+
+```
+# a mail server that takes STARTTLS on FAB_MAIL_PORT (587)
+FAB_MAIL_HOST=smtp-relay.example.com
+FAB_MAIL_FROM=Backplane <orders@example.com>
+# optional: who hears of each paid order (comma-separated)
+FAB_MAIL_NOTIFY=you@example.com
+# optional: send over IPv4 only, for a relay that allows our IPv4 address
+FAB_MAIL_BIND=0.0.0.0
+```
+
+Also optional: `FAB_MAIL_USER` and `FAB_MAIL_PASSWORD` (a server that wants a login), `FAB_MAIL_REPLY_TO`
+(default `FAB_SUPPORT_EMAIL`, else replies go to the sender) and `FAB_MAIL_BCC` (a copy of every email
+to a customer). A value runs to the end of its line: keep comments on lines of their own.
+
+Try it before a customer gets one, as the service's user:
+`cd /srv/fab/app && sudo -u fab /srv/fab/venv/bin/python -m fabsrv.mail test you@example.com` sends
+every email as a sample; `... -m fabsrv.mail show <order id> placed` prints an order's and sends nothing.
+
 The person sees three lines and a total, four for the US:
 - manufacturing;
 - shipping (the cheapest duty-paid express, as the fab's checkout charges it: the pack adds the
@@ -103,4 +138,5 @@ Locally: `FAB_DATA=... FAB_VENDOR=... uvicorn fabsrv.app:app --port 8090` from `
 
 Tests: `pip install -r requirements.txt && python -m pytest tests`. They run against a stand-in fab pack
 (`tests/fakevendor`): estimates, a quote measured from a small board's files, the upload checks
-(paths, hashes, file types, zip links and bombs), tokens, and the address limits.
+(paths, hashes, file types, zip links and bombs), tokens, and the address limits; and the emails
+against a stand-in mail server (`tests/test_mail.py`).

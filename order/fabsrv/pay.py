@@ -6,14 +6,15 @@ quote's country, since shipping and duties were priced for it). Payment is
 confirmed by asking Stripe for the session, never by trusting the return URL
 alone, so no webhook endpoint is needed: the return page and a ten-minute
 sweep both ask. A US order keeps the state Stripe collected beside the one
-its sales tax was quoted for, for the order list to compare.
+its sales tax was quoted for, for the order list to compare. A payment
+confirmed queues the customer's thanks email and our notice of it (mail.py).
 """
 import json
 import time
 
 import httpx
 
-from . import config, store
+from . import config, mail, store
 
 API = "https://api.stripe.com/v1"
 
@@ -107,6 +108,8 @@ def _apply(o, s):
                         email=det.get("email") or "", shipping={"name": ship.get("name"), "address": ship.get("address"),
                                                                "phone": det.get("phone"),
                                                                **shipped_state(store.quote(o["quote_id"]), addr)})
+        mail.queue(o["id"], "paid")  # the customer's thanks; once, however often Stripe is asked
+        mail.queue(o["id"], "new")   # and word to us that an order waits to be placed
     elif s.get("status") == "expired" and o["status"] == "checkout":
         store.change_order(o["id"], "stripe", status="cancelled")
 
