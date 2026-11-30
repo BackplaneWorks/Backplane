@@ -38,7 +38,8 @@ pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
     let on = picked(f, session);
     let mut v = vec![];
     for (id, label, note) in OPTIONS {
-        let mut r = row(label, note, vec![btn(if *id == on { "Chosen" } else { "Choose" }, "ob-aon-pick", id, *id == on)]);
+        // the option in effect says so in its own words, with no button: a filled Chosen beside Next was a second thing to press (one accent per screen)
+        let mut r = if *id == on { row(label, &format!("Chosen\n{note}"), vec![]) } else { row(label, note, vec![btn("Choose", "ob-aon-pick", id, false)]) };
         // what a Boat is, from Boat itself: a quiet link under its row, never a second button beside Choose
         if *id == "boat" { r["sublink"] = json!({"label": "Learn more about Boat", "action": "open-url", "value": BOAT_PAGE}); }
         v.push(r);
@@ -103,6 +104,7 @@ mod tests {
         assert!(r.iter().any(|x| x["label"] == "Install Backplane there"));
         assert!(!done(&f), "nothing saved: not done yet (Stay on this computer is preselected, and Next saves it)");
         let r = rows(&f, &json!({}), &c); assert!(r.iter().any(|x| x["label"] == "An always-on Boat" && x["sublink"]["value"] == BOAT_PAGE && x["note"].as_str().unwrap().contains("Boat bills you, not Backplane")), "what a Boat is, and a link to Boat");
-        let r = rows(&f, &json!({}), &c); assert_eq!((r[0]["buttons"][0]["label"].as_str(), r[0]["buttons"][0]["on"].as_bool()), (Some("Chosen"), Some(true)), "the option in effect says Chosen");
+        let r = rows(&f, &json!({}), &c); assert!(r[0]["buttons"].as_array().unwrap().is_empty() && r[0]["note"].as_str().unwrap().starts_with("Chosen\n"), "the option in effect says Chosen, with no button: {}", r[0]);
+        assert!(r.iter().skip(1).filter(|x| x["buttons"][0]["action"] == "ob-aon-pick").all(|x| x["buttons"][0]["label"] == "Choose" && x["buttons"][0]["on"] == false), "the others are quiet Choose buttons");
     }
 }
