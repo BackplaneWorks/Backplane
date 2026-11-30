@@ -105,7 +105,7 @@ Each needs its name in the SKU's `available_services`, and the flat part within 
 
 ## The fab file
 
-`fab` maps what has a Backplane equivalent (order/fabsrv/catalog.py): metals become `kind: sheetmetal` (5052 →
+`fab` maps what has a Backplane equivalent (the order server's catalog): metals become `kind: sheetmetal` (5052 →
 `aluminum_5052`, 304 → `stainless_304`, mild/cold rolled → `steel_cold_rolled`, G90 → `steel_galvanized`; powder →
 `powder_coat`, anodize Type II/III → `anodize`/`hard_anodize`) with `flat_x_mm`, `flat_y_mm`, `cut_length_mm`,
 `holes`, `bends`, `countersinks` measured from the flat pattern; router and laser-cut plastics become `kind: cnc`

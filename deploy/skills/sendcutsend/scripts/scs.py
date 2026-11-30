@@ -1061,7 +1061,7 @@ def seg_pt_poly(p, poly):
 
 # ---------------------------------------------------------------- the fab file
 
-# SendCutSend's materials and finishes that Backplane's order catalog (order/fabsrv/catalog.py) has an equivalent for.
+# SendCutSend's materials and finishes that Backplane's order catalog (the order server's catalog) has an equivalent for.
 SHEET = [(r"^5052", "aluminum_5052"), (r"304", "stainless_304"), (r"201", "stainless_201"), (r"Galvanized|G90", "steel_galvanized"), (r"A36/1008|1008|Mild Steel|Cold Rolled", "steel_cold_rolled")]
 ROUTER = [(r"^Acrylic", "pmma"), (r"Polycarbonate", "polycarbonate"), (r"ABS Black", "abs_black"), (r"ABS White", "abs_white"), (r"Delrin|Acetal", "pom_black"), (r"G10|G-10|FR-?4", "fr4")]
 FINISH = {"powder": "powder_coat", "anodizing": "anodize"}
