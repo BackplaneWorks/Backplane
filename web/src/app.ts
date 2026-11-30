@@ -8,7 +8,7 @@ import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from 
 import { ComposerView, type MentionItem, type SlashCommand } from "./composer";
 import { onLocaleChange, setLocale, t } from "./i18n";
 import { signOut } from "./logout";
-import { parseShareRoute } from "./md";
+import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { MgmtStrip } from "./mgmt";
 import { CommandPalette, type PaletteAction, type PaletteSearchResult } from "./palette";
 import { ProjectHomeView, type HomeThreadRow } from "./project-home";
@@ -2355,6 +2355,20 @@ function mountApp(): void {
       sidebar.setSections(sections, bots, rooms);
     }
   } catch { /* ignore */ }
+
+  // Run in terminal (md.ts, the desktop's copyable.rs run_button): the chat's terminal opens with the command typed in, not run.
+  // The terminal pane is its own chunk: the command waits on `window` until its shell is at the prompt (viewers/terminal.ts).
+  window.addEventListener(RUN_IN_TERMINAL_EVENT, (e) => {
+    const cmd = String((e as CustomEvent<{ cmd?: string }>).detail?.cmd ?? "");
+    if (!cmd.trim()) return;
+    if (!selectedThreadId) {
+      composer.showError(t("gpui.c.term.nothread", "Open a thread first: the terminal works in its folder."));
+      return;
+    }
+    (window as Window & { bpTermPrefill?: { cmd: string; at: number } | null }).bpTermPrefill = { cmd, at: Date.now() };
+    if (activeRailKind !== "terminal") openViewer("terminal");
+    window.dispatchEvent(new CustomEvent("bp-term-prefill"));
+  });
 
   // Streamer mode (streamer.ts, the desktop's streamer.rs): the page's own projects and groups at once, the hub's identifiers
   // (privacy.ids: account emails and labels, machines, home, login) as soon as they come
