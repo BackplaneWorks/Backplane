@@ -106,7 +106,7 @@ pub fn tv_sum(vs: &[&str]) -> String {
     if vs.iter().all(|v| v.is_empty()) { return String::new() }
     (0..n).map(|i| vs.iter().map(|v| part(v, i)).sum::<u64>().to_string()).collect::<Vec<_>>().join("/")
 }
-fn totals(tv: &str) -> (u64, u64) { (part(tv, 1) + part(tv, 2) + part(tv, 3) + part(tv, 4), part(tv, 6)) }
+pub fn totals(tv: &str) -> (u64, u64) { (part(tv, 1) + part(tv, 2) + part(tv, 3) + part(tv, 4), part(tv, 6)) }
 /// Tone.ctx: how a context reading reads as it fills ("" fine, "warn" from 60%, "bad" from 85%)
 pub fn ctx_tone(pct: u64) -> &'static str { if pct >= 85 { "bad" } else if pct >= 60 { "warn" } else { "" } }
 /// Ctx.runway: whole turns left at the context's recent growth (the last eight readings after a turn), None when it does not grow

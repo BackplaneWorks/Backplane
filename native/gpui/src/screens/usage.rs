@@ -167,6 +167,35 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
                 .child(div().min_w(z(62.)).flex_shrink_0().whitespace_nowrap().flex().justify_end().text_color(c("dim")).child(string(m, "cost"))))));
     }
 
+    // optional per-task budget (only shown when budgets are enabled globally or overridden on this thread)
+    let budget = &u["budget"];
+    if budget.is_object() {
+        let lim = string(budget, "limit");
+        let spent = string(budget, "spent");
+        let frac = budget["frac"].as_f64().unwrap_or(0.) as f32;
+        let tone = if budget["reached"] == true { "warn" } else { "accent" };
+        let btns = budget["buttons"].as_array().cloned().unwrap_or_default();
+        let mut sec = sect()
+            .child(div().flex().items_center().gap(z(8.))
+                .child(head(trs("Task budget")))
+                .child(div().flex_1())
+                .child(div().text_size(z(12.)).text_color(c(if budget["reached"] == true { "warn" } else { "text" })).child(format!("{spent} / {}", trs(&lim)) /* i18n-ok: dollar amount and translated cap separated by slash */)));
+        if lim != "Unlimited" {
+            sec = sec.child(div().h(z(5.)).w_full().bg(c("line")).child(div().h_full().w(relative(frac.clamp(0., 1.))).bg(c(tone))));
+        }
+        if !btns.is_empty() {
+            sec = sec.child(div().flex().flex_wrap().items_center().gap(z(6.)).children(btns.into_iter().enumerate().filter_map(|(i, b)| {
+                let label = b["label"].as_str()?.to_string();
+                let action = b["action"].as_str()?.to_string();
+                let value = string(&b, "value");
+                Some(div().id(SharedString::from(format!("usage-budget-{i}"))).px(z(8.)).py(z(2.)).border_1().border_color(c("line")).bg(c("raise")).text_size(z(11.5)).text_color(c("text")).cursor_pointer()
+                    .hover(|d| d.border_color(c("rule"))).child(trs(&label))
+                    .on_click(cx.listener(move |this, _, _, cx| { this.screens.ctx_open = false; this.go(&action, value.clone(), cx); })))
+            })));
+        }
+        card = card.child(rule()).child(sec);
+    }
+
     // the account and what the panel offers
     let combo = &thread["combo"];
     let acct = string(combo, "account");

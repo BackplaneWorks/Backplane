@@ -775,6 +775,15 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     o.insert("asks".into(), Value::Array(asks_json(st, thread, draft)?));
     // #1304: the person's mid-turn message the agent has not answered after a minute (agents/unanswered.rs): a notice over the composer, Interrupt or Send again
     o.insert("unanswered".into(), crate::agents::unanswered::picture(st.settings.get(&crate::agents::unanswered::key(thread)).map(String::as_str).unwrap_or(""), running));
+    // Optional per-task spend budget (agents/budget.rs; off by default): non-destructive prompt when paused at the cap, null otherwise
+    let tok_pre = { let ep = format!("{}{}", st.settings.get("tok.epoch").map(String::as_str).unwrap_or(""), st.settings.get("tok.recount").map(String::as_str).unwrap_or("")); if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") } };
+    let spent_nano = super::tokstats::totals(st.settings.get(&format!("{tok_pre}t.{thread}")).map(String::as_str).unwrap_or("")).1;
+    o.insert("budget".into(), crate::agents::budget::picture(
+        st.settings.get(&crate::agents::budget::paused_key(thread)).map(String::as_str).unwrap_or(""),
+        st.settings.get(crate::agents::budget::DEFAULT_KEY).map(String::as_str).unwrap_or(""),
+        st.settings.get(&crate::agents::budget::thread_key(thread)).map(String::as_str).unwrap_or(""),
+        spent_nano,
+    ));
     o.insert("order".into(), order_json(st, thread, running));
     o.insert("review".into(), review_json(st, thread));
     // which viewer the desktop's Mech page uses (Settings › CAD, `viewer.mech`): "solidcraft" (the default) or "backplane", its own 3D viewer
@@ -858,7 +867,7 @@ mod tests {
         let got = as_helper(&got);
         for (k, w) in want.as_object().unwrap() { if k == "picker" { assert_eq!(&super::super::keys::as_helper(&got[k]), w); continue } assert_eq!(got.get(k), Some(w), "key {k}"); }
         // the Allowance chip's text (keys.rs `allowance`), the one chip (`combo`), the picker's other agents (`pickerAgents`) and the header's project (`project`) are Backplane's own: the recorded helper reply has no such keys
-        assert_eq!(got.as_object().unwrap().keys().filter(|k| !matches!(k.as_str(), "allowance" | "combo" | "pickerAgents" | "secretBox" | "commands" | "project" | "subView" | "planOnce" | "planMode" | "review" | "unanswered" | "mechView")).count(), want.as_object().unwrap().len());
+        assert_eq!(got.as_object().unwrap().keys().filter(|k| !matches!(k.as_str(), "allowance" | "combo" | "pickerAgents" | "secretBox" | "commands" | "project" | "subView" | "planOnce" | "planMode" | "review" | "unanswered" | "budget" | "mechView")).count(), want.as_object().unwrap().len());
     }
     // Diff opened on thread A leaves the session's panel on; a view of thread B (the + makes it and goes there) is accepted, not refused as an unported page
     #[test] fn a_view_of_another_thread_after_diff_on_one_is_accepted() {

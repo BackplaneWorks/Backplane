@@ -647,7 +647,7 @@ fn finish(marks: &[(String, String, Mark)]) -> Step {
     // Welcome is read, not done: only the steps with something to do are listed as open
     let open: Vec<&(String, String, Mark)> = marks.iter().filter(|(id, _, m)| *m != Mark::Done && id != "done" && id != "welcome").collect();
     let rows = open.iter().map(|(id, title, m)| row(title, if *m == Mark::Skipped { "Skipped." } else { "Not done." }, vec![btn("Go", "ob-go", id, false)])).collect();
-    Step { id: "done", group: "", title: "Done".into(), body: if open.is_empty() { "Everything is set up. Open the uberbot to start, and press F1 any time for keys." } else { "Setup is over for now. The steps below are still open: finish them now or later from Settings, Setup. Press F1 any time for keys." }.into(), rows, choices: vec![choice("Open the uberbot", "ob-uber-open", "")], panel: String::new(), done: true, task: false, accept: false }
+    Step { id: "done", group: "", title: "Done".into(), body: if open.is_empty() { "Everything is set up. Open the uberbot to start, and press F1 any time for keys. Optional per-task spend budgets live in Settings, Threads and git, off by default." } else { "Setup is over for now. The steps below are still open: finish them now or later from Settings, Setup. Optional per-task spend budgets live in Settings, Threads and git, off by default. Press F1 any time for keys." }.into(), rows, choices: vec![choice("Open the uberbot", "ob-uber-open", "")], panel: String::new(), done: true, task: false, accept: false }
 }
 
 fn all(f: &Facts, st: &State, session: &Value, c: &Client, user_home: &str) -> Vec<Step> {
@@ -1135,7 +1135,7 @@ mod tests {
     #[test] fn done_says_the_help_key_and_opens_the_uberbot() {
         let (s0, i) = (cst(blank(), &[("onboard.skipped", "tools")]), info("linux"));
         let p = at(&s0, "done", &i, &desk());
-        assert!(p["body"].as_str().unwrap().contains("still open") && p["body"].as_str().unwrap().ends_with("Press F1 any time for keys."), "{}", p["body"]); assert_eq!(p["choices"][0]["action"], "ob-uber-open");
+        assert!(p["body"].as_str().unwrap().contains("still open") && p["body"].as_str().unwrap().contains("per-task spend budgets") && p["body"].as_str().unwrap().ends_with("Press F1 any time for keys."), "{}", p["body"]); assert_eq!(p["choices"][0]["action"], "ob-uber-open");
         let k = row_of(&p, "Design tools"); assert_eq!(k["note"], "Skipped."); assert_eq!(k["buttons"][0]["value"], "tools");
         assert!(!p["rows"].to_string().contains("Welcome to Backplane"), "Welcome is read, never an open step");
         assert_eq!(p["quiet_next"], false, "Done is the accent on Done");

@@ -3125,3 +3125,59 @@ async fn tool_read_respects_max_bytes_and_keeps_newest_entries() {
     assert!(res3.to_string().len() <= 1024, "len={}", res3.to_string().len());
     ag.shutdown();
 }
+
+/// Optional per-task budget (agents/budget.rs): off by default (no pause), pauses autonomous turns at the cap,
+/// and resumes after Raise budget or Continue unlimited (or clears on Stop).
+#[tokio::test(flavor = "multi_thread")] async fn task_budget_default_off_pause_and_override() {
+    let sd = dir("budget-bin"); script(&sd, "claude", RECORDS);
+    let (hub, ag, _h, _w) = start("budget", |w| base_log(w, 2, ""), |_| Cli::standin(&sd)).await;
+
+    // 1. Default OFF: high spend never pauses autonomous turns.
+    hub.commit(&json!({"$":"TurnUsage","thread":T1,"provider":"claude","model":"opus","key":"u1","input":1000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":5_500_000_000u64,"known":"co","basis":"c:1","at":10})).await.unwrap();
+    let from = len(&hub).await;
+    ag.wake_ride(T1, "w-off", "auto wake when off").await.unwrap();
+    let ev = until(&hub, from, 10, |ev| ev.iter().any(|e| turn_is(e, "running"))).await;
+    assert!(ev.iter().any(|e| turn_is(e, "running")), "default-off budget never blocks autonomous turns");
+    assert_eq!(ag.world().await.setting(&budget::paused_key(T1)), "");
+    let _ = rpc(&hub, "turn.interrupt", json!({"thread":T1})).await;
+    let _ = until(&hub, from, 10, |ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await;
+
+    // 2. Enable global default budget of $5: thread has already spent $5.50 -> next autonomous turn pauses.
+    hub.commit(&json!({"$":"SettingSet","key":budget::DEFAULT_KEY,"value":"5","at":20})).await.unwrap();
+    let from2 = len(&hub).await;
+    ag.wake_ride(T1, "w-capped", "auto wake while capped").await.unwrap();
+    let ev2 = log_from(&hub, from2).await;
+    assert!(!ev2.iter().any(|e| turn_is(e, "running")), "autonomous turn must pause at budget cap: {ev2:?}");
+    assert!(ev2.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "budget" && e["tone"] == "warn"), "budget warning logged");
+    let paused = ag.world().await.setting(&budget::paused_key(T1)).to_string();
+    assert!(!paused.is_empty(), "pause state recorded for non-destructive prompt");
+
+    // 3. Raise budget to $10 via thread.budget RPC: clears pause and lets autonomous turns run again.
+    assert_eq!(rpc(&hub, "thread.budget", json!({"thread":T1,"action":"raise","value":"10"})).await["ok"], true);
+    assert_eq!(ag.world().await.setting(&budget::thread_key(T1)), "10");
+    assert_eq!(ag.world().await.setting(&budget::paused_key(T1)), "");
+    let from3 = len(&hub).await;
+    ag.wake_ride(T1, "w-raised", "auto wake after raise").await.unwrap();
+    let ev3 = until(&hub, from3, 10, |ev| ev.iter().any(|e| turn_is(e, "running"))).await;
+    assert!(ev3.iter().any(|e| turn_is(e, "running")), "autonomous turn runs after raising budget");
+    let _ = rpc(&hub, "turn.interrupt", json!({"thread":T1})).await;
+    let _ = until(&hub, from3, 10, |ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await;
+
+    // 4. Spend past $10, pause again, then Continue unlimited.
+    hub.commit(&json!({"$":"TurnUsage","thread":T1,"provider":"claude","model":"opus","key":"u2","input":1000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":5_000_000_000u64,"known":"co","basis":"c:2","at":30})).await.unwrap();
+    let from4 = len(&hub).await;
+    ag.deliver(T1, "m-auto-capped", "auto delivery capped", None, vec![]).await.unwrap();
+    assert!(!log_from(&hub, from4).await.iter().any(|e| turn_is(e, "running")), "paused at raised cap");
+    assert_eq!(rpc(&hub, "thread.budget", json!({"thread":T1,"action":"unlimited","value":""})).await["ok"], true);
+    assert_eq!(ag.world().await.setting(&budget::thread_key(T1)), "off");
+    assert_eq!(ag.world().await.setting(&budget::paused_key(T1)), "");
+    let from5 = len(&hub).await;
+    ag.wake_ride(T1, "w-unlim", "auto wake unlimited").await.unwrap();
+    let ev5 = until(&hub, from5, 10, |ev| ev.iter().any(|e| turn_is(e, "running"))).await;
+    assert!(ev5.iter().any(|e| turn_is(e, "running")), "autonomous turn runs after Continue unlimited");
+
+    // 5. Stop action stops running turn and clears pause state.
+    assert_eq!(rpc(&hub, "thread.budget", json!({"thread":T1,"action":"stop","value":""})).await["ok"], true);
+    assert_eq!(ag.world().await.setting(&budget::paused_key(T1)), "");
+    ag.shutdown();
+}

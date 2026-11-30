@@ -47,6 +47,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "term.write"
         | "thread.act"
         | "thread.again"
+        | "thread.budget"
         | "thread.context.mcp"
         | "thread.create"
         | "thread.model"
