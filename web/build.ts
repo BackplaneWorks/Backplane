@@ -177,6 +177,10 @@ function buildCss(): string {
     extractBaseTokens(readFileSync(STYLE_SRC, "utf8")),
     readFileSync(join(SRC_DIR, "shell.css"), "utf8"),
   ];
+  const proposalCss = join(SRC_DIR, "proposal-modal.css");
+  if (existsSync(proposalCss)) {
+    parts.push(readFileSync(proposalCss, "utf8"));
+  }
   const respCss = join(SRC_DIR, "viewers/responsive.css");
   if (existsSync(respCss)) {
     parts.push(readFileSync(respCss, "utf8"));

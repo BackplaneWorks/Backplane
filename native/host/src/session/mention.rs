@@ -269,9 +269,15 @@ pub fn refs_in(st: &State, hub: &str, text: &str) -> Vec<Value> {
     out
 }
 
-/// The draft with the token at `caret` replaced by `word` (adding a trailing space unless one already follows), returning `(new_draft, new_caret)`.
+fn sep_end(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}' | '"' | '\'' | '`')
+}
+
+/// The draft with the token at `caret` replaced by `word` (extending to the end of the word if `caret` is mid-word, adding a trailing space unless one already follows), returning `(new_draft, new_caret)`.
 pub fn complete_at(draft: &str, caret: usize, word: &str) -> (String, usize) {
-    let (start, end) = token_range_at(draft, caret);
+    let (start, head_end) = token_range_at(draft, caret);
+    let rest_len = draft[head_end..].find(sep_end).unwrap_or(draft.len() - head_end);
+    let end = head_end + rest_len;
     let prefix = &draft[..start];
     let suffix = &draft[end..];
     if suffix.starts_with(' ') {
@@ -401,6 +407,9 @@ mod tests {
         let (d1, c1) = complete_at(draft, 7, "@bub");
         assert_eq!(d1, "ask @bub and %ro about >fi");
         assert_eq!(c1, 9);
+        // Mid-word caret extends replacement to end of token rather than leaving a trailing fragment
+        assert_eq!(complete_at("@bo|b and", 3, "@bob"), ("@bob and".into(), 5));
+        assert_eq!(complete_at("see @bo extra", 7, "@bob"), ("see @bob extra".into(), 9));
         // Sequential 3-trigger completion in one draft
         let (s1, p1) = complete_at("@b", 2, "@bub");
         assert_eq!((s1.as_str(), p1), ("@bub ", 5));

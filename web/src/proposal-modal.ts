@@ -81,12 +81,14 @@ export function firstProposal(asks: RawAskLike[]): Proposal | null {
 
 export class ProposalState {
   private off = new Map<string, Set<string>>();
+  private refused: { askId: string; msg: string } | null = null;
 
   public isOn(askId: string, key: string): boolean {
     return !(this.off.get(askId)?.has(key) ?? false);
   }
 
   public toggle(askId: string, key: string): void {
+    if (this.refused?.askId === askId) this.refused = null;
     let set = this.off.get(askId);
     if (!set) {
       set = new Set();
@@ -97,6 +99,18 @@ export class ProposalState {
     }
   }
 
+  public setRefused(askId: string, msg: string): void {
+    this.refused = { askId, msg };
+  }
+
+  public clearRefused(): void {
+    this.refused = null;
+  }
+
+  public refusedFor(askId: string): string | null {
+    return this.refused && this.refused.askId === askId ? this.refused.msg : null;
+  }
+
   public selected(p: Proposal): string[] {
     return p.items.filter((i) => this.isOn(p.askId, i.key)).map((i) => i.key);
   }
@@ -104,6 +118,9 @@ export class ProposalState {
   public prune(openIds: Set<string>): void {
     for (const id of Array.from(this.off.keys())) {
       if (!openIds.has(id)) this.off.delete(id);
+    }
+    if (this.refused && !openIds.has(this.refused.askId)) {
+      this.refused = null;
     }
   }
 }
@@ -165,12 +182,14 @@ export class ProposalModalController {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        this.state.clearRefused();
         this.onAnswer(this.current.askId, declineAnswer());
       } else if (e.key === "Enter") {
         const ans = acceptAnswer(this.current, this.state);
         if (ans) {
           e.preventDefault();
           e.stopPropagation();
+          this.state.clearRefused();
           this.onAnswer(this.current.askId, ans);
         }
       }
@@ -189,11 +208,19 @@ export class ProposalModalController {
     this.render(p);
   }
 
+  public setError(askId: string, msg: string): boolean {
+    if (!this.current || this.current.askId !== askId) return false;
+    this.state.setRefused(askId, msg);
+    this.render(this.current);
+    return true;
+  }
+
   public destroy(): void {
     this.unmount();
   }
 
   private unmount(): void {
+    this.state.clearRefused();
     if (this.root) {
       this.root.remove();
       this.root = null;
@@ -307,9 +334,12 @@ export class ProposalModalController {
     const foot = document.createElement("div");
     foot.className = "bp-proposal-foot";
     const meta = document.createElement("div");
-    meta.className = "bp-proposal-meta";
+    const refused = p.stale ? null : this.state.refusedFor(p.askId);
+    meta.className = "bp-proposal-meta" + (refused ? " is-error" : "");
     const nowSec = Math.floor(Date.now() / 1000);
-    if (p.stale) {
+    if (refused) {
+      meta.textContent = refused;
+    } else if (p.stale) {
       meta.textContent = t("gpui.proposal.stale", "These settings changed since this was suggested. Ask again for a fresh one.");
     } else {
       const m = minutesLeft(p.expires, nowSec);
@@ -326,7 +356,10 @@ export class ProposalModalController {
       closeBtn.className = "bp-proposal-btn";
       closeBtn.setAttribute("data-testid", "proposal-close");
       closeBtn.textContent = t("common.close", "Close");
-      closeBtn.addEventListener("click", () => this.onAnswer(p.askId, declineAnswer()));
+      closeBtn.addEventListener("click", () => {
+        this.state.clearRefused();
+        this.onAnswer(p.askId, declineAnswer());
+      });
       foot.appendChild(closeBtn);
     } else {
       const decBtn = document.createElement("button");
@@ -334,7 +367,10 @@ export class ProposalModalController {
       decBtn.className = "bp-proposal-btn";
       decBtn.setAttribute("data-testid", "proposal-decline");
       decBtn.textContent = t("android.hub.ask.decline", "Decline");
-      decBtn.addEventListener("click", () => this.onAnswer(p.askId, declineAnswer()));
+      decBtn.addEventListener("click", () => {
+        this.state.clearRefused();
+        this.onAnswer(p.askId, declineAnswer());
+      });
 
       const accBtn = document.createElement("button");
       accBtn.type = "button";
@@ -345,7 +381,10 @@ export class ProposalModalController {
       accBtn.disabled = ans === null;
       accBtn.addEventListener("click", () => {
         const v = acceptAnswer(p, this.state);
-        if (v) this.onAnswer(p.askId, v);
+        if (v) {
+          this.state.clearRefused();
+          this.onAnswer(p.askId, v);
+        }
       });
       foot.append(decBtn, accBtn);
     }

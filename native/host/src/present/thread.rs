@@ -768,10 +768,12 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     o.insert("btw".into(), crate::session::composer::btw_json(&params["session"], thread));
     o.insert("secretBox".into(), crate::session::composer::secret_box(&params["session"], thread, &t.title, &secret_asks(st)));
     o.insert("commands".into(), crate::session::composer::words());
-    // the reference popup (`@bot >thread %project #room`), from this hub's own state
-    let refs = Value::Array(crate::session::composer::mention::rows(st, thread, draft));
-    let c = crate::session::composer::fields(draft, running, !atts.is_empty(), t.provider == "claude", &refs, lang).ok_or("composer.language")?;
+    // the reference popup (`@bot >thread %project #room`), from this hub's own state at the composer caret
+    let caret = crate::session::composer::caret_of(&params["session"], thread, draft);
+    let refs = Value::Array(crate::session::composer::mention::rows_at(st, thread, draft, caret));
+    let c = crate::session::composer::fields_at(draft, caret, running, !atts.is_empty(), t.provider == "claude", &refs, lang).ok_or("composer.language")?;
     for (k, v) in state_keys { o.insert(k, v); }
+    if caret != draft.len() { o.insert("draftCaret".into(), json!(caret)); }
     o.insert("asks".into(), Value::Array(asks_json(st, thread, draft)?));
     // #1304: the person's mid-turn message the agent has not answered after a minute (agents/unanswered.rs): a notice over the composer, Interrupt or Send again
     o.insert("unanswered".into(), crate::agents::unanswered::picture(st.settings.get(&crate::agents::unanswered::key(thread)).map(String::as_str).unwrap_or(""), running));

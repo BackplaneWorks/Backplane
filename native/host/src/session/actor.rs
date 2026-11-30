@@ -59,7 +59,7 @@ pub(super) fn route_tab(req: &Value) -> Option<String> {
 }
 
 /// Actor.safe_input / Actor.local.key: the only drafts a page may supply (besides the thread's own text).
-const LOCAL_KEYS: [&str; 8] = ["@lang", "@lang.os", "@lang.tag", "@lang.preview", "@local.view", "@local.usage", "@desktop.browser", "@draft.caret"];
+const LOCAL_KEYS: [&str; 7] = ["@lang", "@lang.os", "@lang.tag", "@lang.preview", "@local.view", "@local.usage", "@desktop.browser"];
 
 /// W.Wire.within: lengths are counted in UTF-8 bytes.
 fn within(v: &Value, n: usize) -> Option<&str> { v.as_str().filter(|t| t.len() <= n) }
@@ -84,7 +84,10 @@ impl ViewActor {
         let same = !first && self.view == view && self.target.as_ref().map_or(false, |t| t["kind"] == target["kind"] && t["id"] == target["id"]);
         // what the page may give, as Actor.safe_input
         let mut safe = Map::new();
-        if thread_ok { if let Some(v) = cd.get(&th).filter(|v| v.is_string()) { safe.insert(th.clone(), v.clone()); } }
+        if thread_ok {
+            if let Some(v) = cd.get(&th).filter(|v| v.is_string()) { safe.insert(th.clone(), v.clone()); }
+            if let Some(t) = cd.get(&format!("@caret:{th}")).and_then(|v| within(v, 32)) { safe.insert(format!("@caret:{th}"), json!(t)); }
+        }
         for k in LOCAL_KEYS { if let Some(t) = cd.get(k).and_then(|v| within(v, 128)) { safe.insert(k.into(), json!(t)); } }
         safe.insert("@draft.bound".into(), json!(cd.get("@draft.bound").and_then(|v| within(v, 128)).unwrap_or("")));
         if thread_ok { if let Some(t) = req.get("away").and_then(|v| within(v, 128)) { safe.insert(format!("@away.{th}"), json!(t)); } }

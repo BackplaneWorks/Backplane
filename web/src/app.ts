@@ -589,7 +589,8 @@ function mountApp(): void {
     onOpenAccounts: () => { openAccounts(); },
     onAnswerAsk: (askId, answer) => {
       void hub.rpc("ask.answer", { ask: askId, answer }).catch((e) => {
-        composer.showError(e instanceof Error ? e.message : "Could not send answer");
+        const msg = e instanceof Error ? e.message : "Could not send answer";
+        if (!chat.showProposalError(askId, msg)) composer.showError(msg);
       });
     },
     onToggleReview: (nextOn) => {

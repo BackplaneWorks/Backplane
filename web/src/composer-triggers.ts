@@ -60,9 +60,13 @@ export function findTriggerAtCaret(text: string, caret: number): TriggerMatch | 
   };
 }
 
+function isCompletionStopChar(ch: string): boolean {
+  return isWhitespace(ch) || ch === "," || ch === ";" || ch === ")" || ch === "]" || ch === "}" || ch === "\"" || ch === "'" || ch === "`";
+}
+
 /**
- * Replace the trigger token at `caret` with `word` (plus a trailing space unless
- * whitespace already follows), returning the updated draft text and caret offset.
+ * Replace the trigger token at `caret` (extending to the end of the token if `caret` is mid-word)
+ * with `word` (plus a trailing space unless whitespace already follows), returning the updated draft text and caret offset.
  */
 export function applyTriggerChoice(
   text: string,
@@ -71,8 +75,12 @@ export function applyTriggerChoice(
 ): { text: string; caret: number } {
   const match = findTriggerAtCaret(text, caret);
   if (!match) return { text, caret: Math.max(0, Math.min(caret, text.length)) };
+  let end = match.end;
+  while (end < text.length && !isCompletionStopChar(text[end])) {
+    end += 1;
+  }
   const prefix = text.slice(0, match.start);
-  const suffix = text.slice(match.end);
+  const suffix = text.slice(end);
   if (suffix.startsWith(" ")) {
     return { text: `${prefix}${word}${suffix}`, caret: match.start + word.length + 1 };
   }

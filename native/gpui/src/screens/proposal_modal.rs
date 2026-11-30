@@ -47,14 +47,23 @@ pub fn first(asks: &Value) -> Option<Proposal> { asks.as_array().into_iter().fla
 
 /// What the person unticked, by ask (everything starts ticked). Kept on `Screens` as `proposal_modal`.
 #[derive(Default)]
-pub struct ModalState { off: HashMap<String, HashSet<String>> }
+pub struct ModalState { off: HashMap<String, HashSet<String>>, refused: Option<(String, String)> }
 impl ModalState {
     pub fn is_on(&self, ask: &str, key: &str) -> bool { !self.off.get(ask).map_or(false, |s| s.contains(key)) }
-    pub fn toggle(&mut self, ask: &str, key: &str) { let s = self.off.entry(ask.to_string()).or_default(); if !s.remove(key) { s.insert(key.to_string()); } }
+    pub fn toggle(&mut self, ask: &str, key: &str) {
+        if self.refused.as_ref().is_some_and(|(a, _)| a == ask) { self.refused = None; }
+        let s = self.off.entry(ask.to_string()).or_default(); if !s.remove(key) { s.insert(key.to_string()); }
+    }
+    pub fn set_refused(&mut self, ask: &str, msg: String) { self.refused = Some((ask.to_string(), msg)); }
+    pub fn clear_refused(&mut self) { self.refused = None; }
+    pub fn refused_for(&self, ask: &str) -> Option<&str> { self.refused.as_ref().filter(|(a, _)| a == ask).map(|(_, m)| m.as_str()) }
     /// The ticked items' keys, in the proposal's order.
     pub fn selected<'a>(&self, p: &'a Proposal) -> Vec<&'a str> { p.items.iter().filter(|i| self.is_on(&p.ask, &i.key)).map(|i| i.key.as_str()).collect() }
     /// Forgets the asks that are no longer open (`open`: the ids of the thread's asks).
-    pub fn prune(&mut self, open: &HashSet<String>) { self.off.retain(|k, _| open.contains(k)); }
+    pub fn prune(&mut self, open: &HashSet<String>) {
+        self.off.retain(|k, _| open.contains(k));
+        if self.refused.as_ref().is_some_and(|(k, _)| !open.contains(k)) { self.refused = None; }
+    }
 }
 
 /// What the primary button sends: every item, the ticked ones, or nothing while none is ticked or the proposal is stale.
@@ -77,7 +86,7 @@ pub fn minutes_left(expires: u64, now: u64) -> Option<u64> { if expires == 0 || 
 pub fn on_key(this: &mut Backplane, key: &str, cx: &mut Context<Backplane>) -> bool {
     let Some(p) = first(&this.data["thread"]["asks"]) else { return false };
     let v = match key { "enter" => accept_value(&p, &this.screens.proposal_modal), "escape" => Some(decline_value(&p)), _ => None };
-    if let Some(v) = v { let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); }
+    if let Some(v) = v { this.screens.proposal_modal.clear_refused(); let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); }
     true
 }
 
@@ -112,7 +121,7 @@ fn button(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: Str
     let d = with_rect(div().id(id), || format!("proposal:{id}")).px_4().py(px(6.)).text_size(crate::scale::tpx(12.)).border_1();
     let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).font_weight(FontWeight::SEMIBOLD) } else { d.bg(c("panel")).border_color(c("line")).text_color(c("text")) };
     match value {
-        Some(v) => d.cursor_pointer().hover(|s| s.opacity(0.9)).child(label).on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); })).into_any_element(),
+        Some(v) => d.cursor_pointer().hover(|s| s.opacity(0.9)).child(label).on_click(cx.listener(move |this, _, _, cx| { this.screens.proposal_modal.clear_refused(); let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); })).into_any_element(),
         None => d.opacity(0.45).child(label).into_any_element(),
     }
 }
@@ -131,13 +140,14 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, asks: &Value, st: &ModalSt
     let mut body = div().id("proposal-body").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
     if !p.reason.is_empty() { body = body.child(div().px_4().py_3().border_b_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(13.)).text_color(c("text")).child(p.reason.clone())); }
     for (i, it) in p.items.iter().enumerate() { body = body.child(item_el(cx, light, &p, it, i, st.is_on(&p.ask, &it.key), many)); }
-    let note = if p.stale { trs("These settings changed since this was suggested. Ask again for a fresh one.") } else {
+    let refused = if p.stale { None } else { st.refused_for(&p.ask) };
+    let note = if let Some(err) = refused { err.to_string() } else if p.stale { trs("These settings changed since this was suggested. Ask again for a fresh one.") } else {
         let left = match minutes_left(p.expires, now) { Some(m) => tf("gpui.proposal.expires", &[("n", m.into())]), None => String::new() };
         let picked = if many { tf("gpui.proposal.selected", &[("n", n.into()), ("m", p.items.len().into())]) } else { String::new() };
         [picked, left].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
     };
     let mut foot = div().h(crate::scale::tpx(52.)).flex_shrink_0().px_4().flex().items_center().gap_2().border_t_1().border_color(c("line"))
-        .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(note));
+        .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(11.)).text_color(if refused.is_some() { c("bad") } else { c("dim") }).child(note));
     foot = if p.stale { foot.child(button(cx, light, "proposal-close", trs("Close"), Some(decline_value(&p)), false)) } else {
         foot.child(button(cx, light, "proposal-decline", trs("Decline"), Some(decline_value(&p)), false)).child(button(cx, light, "proposal-accept", primary_label(&p, st), accept_value(&p, st), true))
     };
@@ -196,5 +206,16 @@ mod tests {
     #[test] fn minutes_left_round_up_and_end() {
         assert_eq!(minutes_left(700, 100), Some(10)); assert_eq!(minutes_left(700, 699), Some(1)); assert_eq!(minutes_left(700, 641), Some(1)); assert_eq!(minutes_left(700, 639), Some(2));
         assert_eq!(minutes_left(700, 700), None); assert_eq!(minutes_left(0, 5), None);
+    }
+    #[test] fn refusal_tracks_open_ask_and_clears_on_toggle_or_prune() {
+        let mut st = ModalState::default();
+        st.set_refused("s1", "Model gpt-6 needs provider Codex; tick both or neither.".into());
+        assert_eq!(st.refused_for("s1"), Some("Model gpt-6 needs provider Codex; tick both or neither."));
+        assert_eq!(st.refused_for("s2"), None);
+        st.toggle("s1", "theme");
+        assert_eq!(st.refused_for("s1"), None);
+        st.set_refused("s1", "Refused".into());
+        st.prune(&["s2".to_string()].into_iter().collect());
+        assert_eq!(st.refused_for("s1"), None);
     }
 }
