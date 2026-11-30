@@ -165,7 +165,7 @@ impl<'a> Ask<'a> {
 // ---- the steps ----
 
 fn welcome(f: &Facts, c: &Client) -> Step {
-    let body = "Backplane runs coding agents on your boards, schematics and mechanical parts. Six short steps set it up, and each one can be skipped. Finish later closes setup until the next launch.".to_string();
+    let body = "Backplane runs coding agents on your boards, schematics and mechanical parts. Six short steps set it up. Skip any you do not need, and come back to them from Settings, Setup.".to_string();
     let mut folder = row("Data folder", &format!("{}. Your threads, settings, bots and keys are kept here, and the hub runs your agents from it.", f.home), vec![]);
     if c.launcher { folder["buttons"] = json!([btn("Choose another", "ob-home", "", false)]); }
     let mut rows = vec![folder, usage_row(f)];
@@ -354,7 +354,7 @@ fn agent_row(f: &Facts, a: &Agent) -> Value {
 }
 
 fn agents(f: &Facts, session: &Value) -> Step {
-    let body = "Backplane runs these agents on this computer. You need one. Install it here and connect your account. Claude and Codex sign in from here. The others sign in with their own command.".to_string();
+    let body = "You need one agent on this computer. Install it and connect your account: Claude and Codex sign in right here, the others with their own command.".to_string();
     let more = draft(session, "@ob.more") == "1";
     let mut rows: Vec<Value> = AGENTS[..MAIN_AGENTS].iter().map(|a| agent_row(f, a)).collect();
     let rest: Vec<&str> = AGENTS[MAIN_AGENTS..].iter().map(|a| a.name).collect();
@@ -618,13 +618,13 @@ pub fn git_fix(os: &str, has: impl Fn(&str) -> bool) -> String {
 fn project(f: &Facts, session: &Value, user_home: &str) -> Step {
     let ps = f.projects();
     let done = !ps.is_empty();
-    let body = "A project is a folder, usually with a KiCad project in it. Give a folder that exists to add it, or a new path to make it. Then tell an agent what you want.".to_string();
+    let body = "A project is a folder, usually with a KiCad project in it. Name a folder that exists to add it, or a new path to create it. Then tell an agent what to build.".to_string();
     let mut rows = vec![];
     if let Some(p) = ps.iter().max_by_key(|p| p.created) {
         rows.push(row(&p.title, &p.root, vec![]));
         let id = f.st.projects.iter().find(|(_, x)| x.root == p.root).map(|(i, _)| i.as_str()).unwrap_or("");
         let n = f.started();
-        let mut r = row("First message", &if n == 0 { "Starts a thread in this project with it. You can also leave it empty and write after setup.".to_string() } else { format!("{n} {} so far. Another message starts another one.", if n == 1 { "thread" } else { "threads" }) }, vec![btn("Start", "ob-thread", id, n == 0)]);
+        let mut r = row("First message", &if n == 0 { "Starts a thread in this project. Or leave it empty and write after setup.".to_string() } else { format!("{n} {} so far. Another message starts another one.", if n == 1 { "thread" } else { "threads" }) }, vec![btn("Start", "ob-thread", id, n == 0)]);
         r["fields"] = json!([{"name": "obfirst", "hint": "What should the agent do?", "secret": false, "value": draft(session, "@f.obfirst")}]);
         rows.push(r);
     } else {
@@ -645,7 +645,7 @@ fn uber_of(st: &State) -> Option<String> { let u = set(st, "uber.bot"); st.bots_
 fn finish(marks: &[(String, String, Mark)]) -> Step {
     let open: Vec<&(String, String, Mark)> = marks.iter().filter(|(id, _, m)| *m != Mark::Done && id != "done").collect();
     let rows = open.iter().map(|(id, title, m)| row(title, if *m == Mark::Skipped { "Skipped." } else { "Not done." }, vec![btn("Go", "ob-go", id, false)])).collect();
-    Step { id: "done", group: "", title: "Done".into(), body: "Press F1 any time for keys.".into(), rows, choices: vec![choice("Open the uberbot", "ob-uber-open", "")], panel: String::new(), done: true, task: false, accept: false }
+    Step { id: "done", group: "", title: "Done".into(), body: if open.is_empty() { "Everything is set up. Open the uberbot to start, and press F1 any time for keys." } else { "Backplane is ready. The steps below are still open: finish them now or later from Settings, Setup. Press F1 any time for keys." }.into(), rows, choices: vec![choice("Open the uberbot", "ob-uber-open", "")], panel: String::new(), done: true, task: false, accept: false }
 }
 
 fn all(f: &Facts, st: &State, session: &Value, c: &Client, user_home: &str) -> Vec<Step> {
@@ -700,8 +700,10 @@ pub fn page(st: &State, session: &Value, info: &Value, c: &Client, user_home: &s
     let quiet_next = x.id == "tools" && kicad_installing(info);
     let rail: Vec<Value> = steps.iter().zip(marks.iter()).map(|(x, m)| json!({"id": x.id, "title": x.title, "group": x.group, "state": m.2.word()})).collect();
     let done_n = marks.iter().filter(|m| m.2 == Mark::Done).count();
-    json!({"id": x.id, "step": i, "count": steps.len(), "counter": format!("{} of {}", i + 1, steps.len()), "title": x.title, "body": x.body, "next": next, "back": "Back", "skip": "Finish later", "first": i == 0, "off": "",
-        "end": "End setup", "quiet_next": quiet_next, "group": x.group, "panel": x.panel, "rows": x.rows, "choices": x.choices, "steps": rail, "state": mark(st, x).word(), "progress": format!("{done_n} of {} done", marks.len() - 1)})
+    // the steps are counted without Done, and Done has no number: "7 of 7" read as one more step to do
+    let counter = if last { String::new() } else { format!("{} of {}", i + 1, steps.len() - 1) };
+    json!({"id": x.id, "step": i, "count": steps.len(), "counter": counter, "title": x.title, "body": x.body, "next": next, "back": "Back", "skip": if last { "" } else { "Finish later" }, "first": i == 0, "off": "",
+        "end": if last { "" } else { "End setup" }, "quiet_next": quiet_next, "group": x.group, "panel": x.panel, "rows": x.rows, "choices": x.choices, "steps": rail, "state": mark(st, x).word(), "progress": format!("{done_n} of {} done", marks.len() - 1)})
 }
 
 /// The rows of Settings, Setup: where it stands, and the way back in. A phone only says where setup is.
@@ -864,7 +866,10 @@ mod tests {
     #[test] fn six_steps_then_done_and_nothing_of_the_tour() {
         let d = at(&cst(blank(), &[]), "welcome", &info("linux"), &desk());
         assert_eq!(ids(&d), STEPS);
-        assert_eq!(d["count"], 7); assert_eq!(d["counter"], "1 of 7");
+        assert_eq!(d["count"], 7); assert_eq!(d["counter"], "1 of 6");
+        let e = at(&cst(blank(), &[]), "done", &info("linux"), &desk());
+        assert_eq!((e["counter"].as_str(), e["end"].as_str(), e["skip"].as_str(), e["next"].as_str()), (Some(""), Some(""), Some(""), Some("Done")), "Done has no number and only its own button");
+        assert_eq!(at(&cst(blank(), &[]), "project", &info("linux"), &desk())["counter"], "6 of 6");
         let mut every = String::new();
         for id in STEPS { every.push_str(&at(&cst(blank(), &[]), id, &info("linux"), &desk()).to_string()); }
         for gone in ["Ctrl+K", "Palette", "Routines", "Rooms", "Restarts and updates", "tour"] { assert!(!every.contains(gone), "{gone:?} left in setup"); }
@@ -1107,7 +1112,7 @@ mod tests {
     #[test] fn done_says_the_help_key_and_opens_the_uberbot() {
         let (s0, i) = (cst(blank(), &[("onboard.skipped", "tools")]), info("linux"));
         let p = at(&s0, "done", &i, &desk());
-        assert_eq!(p["body"], "Press F1 any time for keys."); assert_eq!(p["choices"][0]["action"], "ob-uber-open");
+        assert!(p["body"].as_str().unwrap().contains("still open") && p["body"].as_str().unwrap().ends_with("Press F1 any time for keys."), "{}", p["body"]); assert_eq!(p["choices"][0]["action"], "ob-uber-open");
         let k = row_of(&p, "Design tools"); assert_eq!(k["note"], "Skipped."); assert_eq!(k["buttons"][0]["value"], "tools");
         let o = act(&s0, "h", &sess(json!({"@ob.step": "done"})), &i, &desk(), "/h", "ob-uber-open", "").unwrap();
         assert_eq!(setting_of(&o, "onboard.done").as_deref(), Some("1")); assert!(ended("ob-uber-open", &o.patch)); assert_eq!(sent(&o, "onboard.uber").len(), 1, "no uberbot yet: made");

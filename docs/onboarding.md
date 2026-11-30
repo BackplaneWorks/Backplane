@@ -48,7 +48,7 @@ The destination must be empty or missing, so run this before the first launch.
 
 ## What setup does
 
-Setup opens after the hub starts. The list on the left shows the five steps and Done. A filled square is done, a dash is skipped and an empty square is still to do.
+Setup opens after the hub starts. The list on the left shows the six steps and Done, and the line above each step's title counts them (1 of 6 to 6 of 6; Done has no number). A filled square is done, a dash is skipped and an empty square is still to do.
 
 | Control | What it does |
 | --- | --- |
@@ -56,7 +56,7 @@ Setup opens after the hub starts. The list on the left shows the five steps and 
 | Back | Returns to the step before. |
 | A step in the list | Goes straight to it. |
 | Finish later | Closes setup and keeps your place. Esc does the same. Setup returns at the next launch, and Finish setup in the sidebar brings it back sooner. |
-| End setup | Stops setup for good. Settings, Setup still runs it. |
+| End setup | Stops setup for good. Settings, Setup still runs it. Done has neither this nor Finish later: its Done button ends setup. |
 
 Setup checks this machine each time you reach a step, so anything you install in another window shows as done when you press Check again. It only reads: it runs `--version`, `claude auth status` and `codex login status`, and it never installs or signs in unless you press a button.
 
