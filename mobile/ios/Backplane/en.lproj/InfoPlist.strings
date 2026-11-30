@@ -2,3 +2,4 @@
 "NSCameraUsageDescription" = "Backplane reads the pairing code your computer shows, to connect to it.";
 "NSMicrophoneUsageDescription" = "Backplane records your voice while you dictate into a thread, and sends it to your computer to turn into text.";
 "NSPhotoLibraryAddUsageDescription" = "Backplane saves the pictures you choose in a thread to your photo library.";
+"NSLocalNetworkUsageDescription" = "Backplane connects to your paired Backplane hub on your local network or tailnet.";

@@ -59,8 +59,11 @@ android {
     } else null
     buildTypes {
         release {
+            // Enable isMinifyEnabled = true + isShrinkResources = true after device-testing R8
+            // shrinking, and upload app/build/outputs/mapping/release/mapping.txt to Play Console.
             isMinifyEnabled = false
             isDebuggable = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = configuredRelease
         }
     }

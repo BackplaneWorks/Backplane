@@ -23,6 +23,9 @@
 	<!-- Save to Photos: a picture in a thread, long-pressed or from its full view -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Backplane saves the pictures you choose in a thread to your photo library.</string>
+	<!-- local hub discovery/connection on LAN or tailnet -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Backplane connects to your paired Backplane hub on your local network or tailnet.</string>
 	<!-- a picture handed over by another app (Open in / Share, Files): it waits in the composer of the thread that is open -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
