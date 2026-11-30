@@ -1,0 +1,1429 @@
+//! Remote embedded KiCad lifecycle: resolves `<link>~<project_id>` targets to synced
+//! `<home>/far-kicad/<link>/<project_id>/` mirrors, acquires/renews/releases remote doc locks
+//! tied to embedded KiCad session liveness, publishes `kicad.remote.<digest(pro)>` status
+//! (and mirrors it onto `editor.kicad.<digest(pro)>` `"remote"`), and runs bi-directional sync
+//! (`syncsafe::Settle` local saves -> `kicad.push`; `farwatch::changed` remote changes -> `Pull::Merge` reload).
+use super::{embed, kserve as ks, open, project, remote};
+use crate::{
+    api::{Caller, Fut, RpcHandler},
+    files::syncsafe,
+    hub::Hub,
+    net::{botnet, farwatch},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+use tokio::sync::{watch, Notify};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteTarget {
+    pub link: String,
+    pub project_id: String,
+    pub rel: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemoteStatus {
+    pub link: String,
+    pub project: String,
+    pub pro: String,
+    pub dir: String,
+    pub state: String,
+    pub locked: bool,
+    #[serde(rename = "lockHolder")]
+    pub lock_holder: String,
+    pub conflicts: Vec<remote::ConflictEntry>,
+    #[serde(rename = "lastSyncAt")]
+    pub last_sync_at: u64,
+    #[serde(rename = "lastReloadAt")]
+    pub last_reload_at: u64,
+    #[serde(rename = "lastError")]
+    pub last_error: String,
+}
+
+impl RemoteStatus {
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+pub fn info_key(pro: &str) -> String {
+    format!("kicad.remote.{}", ks::digest(pro))
+}
+
+fn norm_key(pro: &str) -> String {
+    #[cfg(windows)]
+    {
+        pro.replace('/', "\\").to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        pro.to_string()
+    }
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn split_far_id(raw: &str) -> Option<(String, String)> {
+    let (link, proj) = raw.split_once('~')?;
+    if botnet::safe(link) && botnet::safe(proj) {
+        Some((link.to_string(), proj.to_string()))
+    } else {
+        None
+    }
+}
+
+fn clean_rel_hint(rel: &str) -> String {
+    let norm = rel.replace('\\', "/");
+    let trimmed = norm.trim_start_matches("./").trim_matches('/');
+    if remote::safe_rel(trimmed) {
+        trimmed.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Parse a remote KiCad target from `project` (`"<link>~<project_id>"`) or `params["remote"]`
+/// (`{"link": ..., "project": ..., "rel": ...}`), with optional `params["remote_rel"]`.
+pub fn parse_remote_target(raw_project: &str, params: &Value) -> Option<RemoteTarget> {
+    if let Some((link, project_id)) = split_far_id(raw_project.trim()) {
+        let rel = params["remote_rel"]
+            .as_str()
+            .or_else(|| params["remote"]["rel"].as_str())
+            .map(clean_rel_hint)
+            .unwrap_or_default();
+        return Some(RemoteTarget {
+            link,
+            project_id,
+            rel,
+        });
+    }
+    let obj = params.get("remote").filter(|v| v.is_object())?;
+    let link = obj["link"].as_str().unwrap_or("").trim();
+    let project_id = obj["project"].as_str().unwrap_or("").trim();
+    if botnet::safe(link) && botnet::safe(project_id) {
+        let rel = obj["rel"]
+            .as_str()
+            .or_else(|| params["remote_rel"].as_str())
+            .map(clean_rel_hint)
+            .unwrap_or_default();
+        Some(RemoteTarget {
+            link: link.to_string(),
+            project_id: project_id.to_string(),
+            rel,
+        })
+    } else {
+        None
+    }
+}
+
+/// Extract `(link, project_id)` when `path` sits inside `<home>/far-kicad/<link>/<project_id>/...`.
+pub fn parse_mirror_path(home: &Path, path: &str) -> Option<(String, String)> {
+    let mirror = super::far_kicad_mirror_root(home, path)?;
+    let base_buf = home.join("far-kicad");
+    let base = base_buf.to_string_lossy();
+    let base_trim = base.trim_end_matches(['/', '\\']);
+    let rest = mirror.get(base_trim.len() + 1..)?;
+    let mut segs = rest.split(['/', '\\']);
+    let link = segs.next()?.to_string();
+    let project_id = segs.next()?.to_string();
+    if botnet::safe(&link) && botnet::safe(&project_id) {
+        Some((link, project_id))
+    } else {
+        None
+    }
+}
+
+fn find_pro_in_dir(dir: &Path, prefer_stem: Option<&str>) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut pros: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("kicad_pro"))
+        .collect();
+    pros.sort();
+    if let Some(stem) = prefer_stem {
+        if let Some(hit) = pros
+            .iter()
+            .find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem))
+        {
+            return Some(hit.clone());
+        }
+    }
+    pros.into_iter().next()
+}
+
+/// Resolve the local mirror `.kicad_pro` path inside `mirror_dir`, honoring a safe `rel_hint`
+/// (a `.kicad_pro`, `.kicad_pcb`, `.kicad_sch`, or subfolder) before falling back to `project::read`.
+pub fn resolve_mirror_pro(mirror_dir: &Path, rel_hint: &str) -> Result<String, String> {
+    if !mirror_dir.is_dir() {
+        return Err("remote KiCad mirror is not synced locally yet".into());
+    }
+    let hint = clean_rel_hint(rel_hint);
+    if !hint.is_empty() {
+        let candidate = mirror_dir.join(&hint);
+        if candidate.is_file() {
+            if candidate.extension().and_then(|e| e.to_str()) == Some("kicad_pro") {
+                return Ok(candidate.to_string_lossy().into_owned());
+            }
+            if let Some(parent) = candidate.parent() {
+                let stem = candidate.file_stem().and_then(|s| s.to_str());
+                if let Some(pro) = find_pro_in_dir(parent, stem) {
+                    return Ok(pro.to_string_lossy().into_owned());
+                }
+                let f = project::read(&parent.to_string_lossy());
+                if !f.pro.is_empty() && Path::new(&f.pro).is_file() {
+                    return Ok(f.pro);
+                }
+            }
+        } else if candidate.is_dir() {
+            let f = project::read(&candidate.to_string_lossy());
+            if !f.pro.is_empty() && Path::new(&f.pro).is_file() {
+                return Ok(f.pro);
+            }
+        }
+    }
+    let f = project::read(&mirror_dir.to_string_lossy());
+    if !f.pro.is_empty() && Path::new(&f.pro).is_file() {
+        return Ok(f.pro);
+    }
+    Err("no KiCad project (.kicad_pro) in remote mirror".into())
+}
+
+fn load_sync_meta(dir: &Path) -> Option<remote::SyncMeta> {
+    std::fs::read_to_string(dir.join(".bp-sync.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+}
+
+struct ActiveMirror {
+    link: String,
+    project_id: String,
+    pro: String,
+    dir: PathBuf,
+    holder: String,
+    locked: bool,
+    lock_holder: String,
+    last_sync_at: u64,
+    last_reload_at: u64,
+    stop: Arc<Notify>,
+    shutdown: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+struct State {
+    active: HashMap<String, ActiveMirror>,
+    statuses: HashMap<String, RemoteStatus>,
+}
+
+fn state() -> &'static Mutex<State> {
+    static S: OnceLock<Mutex<State>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+fn fail_next_pull_map() -> &'static Mutex<HashMap<String, usize>> {
+    static F: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+pub fn set_fail_next_pull_for_test(project_id: &str, count: usize) {
+    let mut g = fail_next_pull_map().lock().unwrap();
+    if count == 0 {
+        g.remove(project_id);
+    } else {
+        g.insert(project_id.to_string(), count);
+    }
+}
+
+#[cfg(test)]
+fn test_live_set() -> &'static Mutex<std::collections::HashSet<String>> {
+    static T: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+pub fn mark_test_session_live(pro: &str, live: bool) {
+    let mut g = test_live_set().lock().unwrap();
+    let k = norm_key(pro);
+    if live {
+        g.insert(k);
+    } else {
+        g.remove(&k);
+    }
+}
+
+fn is_session_alive(pro: &str) -> bool {
+    #[cfg(test)]
+    if test_live_set().lock().unwrap().contains(&norm_key(pro)) {
+        return true;
+    }
+    embed::is_session_live(pro) || open::detached_open(pro).is_some()
+}
+
+pub fn start(hub: &Arc<Hub>) {
+    hub.register_rpc(Arc::new(RemoteEmbedRpc));
+}
+
+/// Latest `RemoteStatus` JSON for `pro`, or `Value::Null` when `pro` is not an active remote mirror.
+pub fn status_for(pro: &str) -> Value {
+    state()
+        .lock()
+        .unwrap()
+        .statuses
+        .get(&norm_key(pro))
+        .map(RemoteStatus::to_json)
+        .unwrap_or(Value::Null)
+}
+
+async fn publish_status(hub: &Arc<Hub>, status: &RemoteStatus) {
+    {
+        let mut st = state().lock().unwrap();
+        let key = norm_key(&status.pro);
+        if let Some(a) = st.active.get_mut(&key) {
+            a.locked = status.locked;
+            a.lock_holder = status.lock_holder.clone();
+            if status.last_sync_at > 0 {
+                a.last_sync_at = status.last_sync_at;
+            }
+            if status.last_reload_at > 0 {
+                a.last_reload_at = status.last_reload_at;
+            }
+        }
+        st.statuses.insert(key, status.clone());
+    }
+    hub.set_info(&info_key(&status.pro), &status.to_json().to_string())
+        .await;
+    embed::republish(&status.pro);
+}
+
+fn make_holder(project_id: &str) -> String {
+    format!("{project_id}-{}", std::process::id())
+}
+
+/// Acquire (or renew) the remote project's `canonical::doc_lock` locks on `link`.
+/// Returns `(held, display_holder)` where `display_holder` names the blocker when `held == false`.
+async fn acquire_remote_lock(
+    hub: &Arc<Hub>,
+    link: &str,
+    project_id: &str,
+    holder: &str,
+) -> (bool, String) {
+    let (code, body) = hub
+        .far_raw(
+            link,
+            "kicad.lock",
+            &json!({"project": project_id, "holder": holder, "note": "Remote embedded KiCad edit"}),
+        )
+        .await;
+    if code != 200 {
+        return (false, String::new());
+    }
+    let Ok(v) = serde_json::from_str::<Value>(&body) else {
+        return (false, String::new());
+    };
+    if v["ok"] != true {
+        return (false, String::new());
+    }
+    let held = v["result"]["held"] == true;
+    let owner = if held {
+        v["result"]["holder"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(holder)
+            .to_string()
+    } else {
+        v["result"]["blockedBy"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string()
+    };
+    (held, owner)
+}
+
+async fn release_remote_lock(hub: &Arc<Hub>, link: &str, project_id: &str, holder: &str) {
+    if holder.is_empty() {
+        return;
+    }
+    let _ = hub
+        .far_raw(
+            link,
+            "kicad.unlock",
+            &json!({"project": project_id, "holder": holder}),
+        )
+        .await;
+}
+
+/// Resolve a cached mirror `.kicad_pro` without hitting the network (for post-attach `editor.kicad.*` RPCs).
+pub fn resolve_cached_target(home: &Path, target: &RemoteTarget) -> Result<String, String> {
+    let dir = remote::cache_dir(home, &target.link, &target.project_id);
+    resolve_mirror_pro(&dir, &target.rel)
+}
+
+/// Prepare a remote target for `editor.kicad.attach`: 3-way merge pull mirror, resolve `.kicad_pro`,
+/// acquire/record remote doc locks, publish `kicad.remote.<digest>`, and start the sync tasks.
+pub async fn prepare_attach(
+    hub: &Arc<Hub>,
+    target: &RemoteTarget,
+) -> Result<(String, Value), String> {
+    let dir = remote::cache_dir(&hub.cfg.home, &target.link, &target.project_id);
+    let unsaved = resolve_mirror_pro(&dir, &target.rel)
+        .ok()
+        .map(|p| super::embed::unsaved_docs_for(&p))
+        .unwrap_or_default();
+    let _sync = remote::sync_pull_with_unsaved(
+        hub,
+        &target.link,
+        &target.project_id,
+        remote::Pull::Merge,
+        &unsaved,
+    )
+    .await?;
+    let pro = resolve_mirror_pro(&dir, &target.rel)?;
+    let status = activate(hub, &target.link, &target.project_id, &pro, &dir).await;
+    Ok((pro, status.to_json()))
+}
+
+/// Ensure remote lock & watcher are active when attaching directly to a mirror `.kicad_pro` path.
+pub async fn ensure_active(hub: &Arc<Hub>, pro: &str) -> Option<Value> {
+    let (link, project_id) = parse_mirror_path(&hub.cfg.home, pro)?;
+    let dir = remote::cache_dir(&hub.cfg.home, &link, &project_id);
+    Some(activate(hub, &link, &project_id, pro, &dir).await.to_json())
+}
+
+async fn activate(
+    hub: &Arc<Hub>,
+    link: &str,
+    project_id: &str,
+    pro: &str,
+    dir: &Path,
+) -> RemoteStatus {
+    let key = norm_key(pro);
+    let existing = {
+        let st = state().lock().unwrap();
+        st.active
+            .get(&key)
+            .map(|a| (a.locked, a.holder.clone(), a.lock_holder.clone(), a.last_reload_at))
+    };
+    let (locked, holder, lock_holder, last_reload_at, already_running) = match existing {
+        Some((true, h, lh, lr)) if !h.is_empty() => (true, h, lh, lr, true),
+        Some((_, h, _, lr)) => {
+            let holder = if h.is_empty() { make_holder(project_id) } else { h };
+            let (held, owner) = acquire_remote_lock(hub, link, project_id, &holder).await;
+            (held, holder, owner, lr, true)
+        }
+        None => {
+            let holder = make_holder(project_id);
+            let (held, owner) = acquire_remote_lock(hub, link, project_id, &holder).await;
+            (held, holder, owner, 0, false)
+        }
+    };
+
+    let conflicts = load_sync_meta(dir).map(|m| m.conflicts).unwrap_or_default();
+    let sync_state = if !conflicts.is_empty() {
+        "conflict"
+    } else if !locked && !lock_holder.is_empty() {
+        "locked"
+    } else {
+        "synced"
+    };
+    let status = RemoteStatus {
+        link: link.to_string(),
+        project: project_id.to_string(),
+        pro: pro.to_string(),
+        dir: dir.to_string_lossy().into_owned(),
+        state: sync_state.into(),
+        locked,
+        lock_holder: lock_holder.clone(),
+        conflicts,
+        last_sync_at: now_s(),
+        last_reload_at,
+        last_error: String::new(),
+    };
+
+    let stop = Arc::new(Notify::new());
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let should_spawn = {
+        let mut st = state().lock().unwrap();
+        if let Some(a) = st.active.get_mut(&key) {
+            a.locked = locked;
+            a.holder = holder.clone();
+            a.lock_holder = lock_holder.clone();
+            !already_running
+        } else {
+            st.active.insert(
+                key.clone(),
+                ActiveMirror {
+                    link: link.to_string(),
+                    project_id: project_id.to_string(),
+                    pro: pro.to_string(),
+                    dir: dir.to_path_buf(),
+                    holder: holder.clone(),
+                    locked,
+                    lock_holder: lock_holder.clone(),
+                    last_sync_at: status.last_sync_at,
+                    last_reload_at,
+                    stop: stop.clone(),
+                    shutdown: shutdown_tx,
+                },
+            );
+            true
+        }
+    };
+    publish_status(hub, &status).await;
+
+    if should_spawn {
+        spawn_sync_loop(hub.clone(), key, stop, shutdown_rx);
+    }
+    status
+}
+
+/// Called by `embed.rs` when an embedded KiCad session exits/stops so the sync loop flushes and releases the lock.
+pub fn on_session_stopped(pro: &str) {
+    let key = norm_key(pro);
+    let stop = state().lock().unwrap().active.get(&key).map(|a| a.stop.clone());
+    if let Some(n) = stop {
+        n.notify_waiters();
+    }
+}
+
+fn mirror_sig(dir: &Path) -> u64 {
+    let files = remote::build_manifest(dir);
+    syncsafe::signature(files.iter().map(|e| (e.rel.as_str(), e.sha256.as_str())))
+}
+
+async fn pull_for_watch(
+    hub: &Arc<Hub>,
+    link: &str,
+    project_id: &str,
+    unsaved: &[String],
+) -> Result<Value, String> {
+    #[cfg(test)]
+    {
+        let mut g = fail_next_pull_map().lock().unwrap();
+        if let Some(n) = g.get_mut(project_id) {
+            if *n > 0 {
+                *n -= 1;
+                if *n == 0 {
+                    g.remove(project_id);
+                }
+                return Err("file changed during sync".into());
+            }
+        }
+    }
+    remote::sync_pull_with_unsaved(hub, link, project_id, remote::Pull::Merge, unsaved).await
+}
+
+fn spawn_sync_loop(
+    hub: Arc<Hub>,
+    key: String,
+    stop: Arc<Notify>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    // Task A: Remote -> local live pull & reload via farwatch::changed (zero frame streaming).
+    let (hub_pull, key_pull) = (hub.clone(), key.clone());
+    tokio::spawn(async move {
+        let mut have_sig = String::new();
+        let mut had_error = false;
+        loop {
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            let snap = {
+                let st = state().lock().unwrap();
+                st.active
+                    .get(&key_pull)
+                    .map(|a| (a.link.clone(), a.project_id.clone(), a.pro.clone(), a.dir.clone(), a.locked, a.lock_holder.clone(), a.last_sync_at, a.last_reload_at))
+            };
+            let Some((link, project_id, pro, dir, locked, lock_holder, last_sync_at, last_reload_at)) = snap else {
+                break;
+            };
+            let res = tokio::select! {
+                _ = shutdown_rx.changed() => break,
+                r = farwatch::changed(&hub_pull, &link, &project_id, "kicad", &have_sig) => r,
+            };
+            match res {
+                Ok(new_sig) => {
+                    let unsaved = super::embed::unsaved_docs_for(&pro);
+                    match pull_for_watch(&hub_pull, &link, &project_id, &unsaved).await {
+                        Ok(v) => {
+                            have_sig = new_sig;
+                            let pulled = v["pulled"].as_u64().unwrap_or(0);
+                            let removed = v["removed"].as_u64().unwrap_or(0);
+                            let conflicts: Vec<remote::ConflictEntry> =
+                                serde_json::from_value(v["conflicts"].clone()).unwrap_or_default();
+                            let was_err = had_error;
+                            had_error = false;
+                            if pulled > 0 || removed > 0 || !conflicts.is_empty() || was_err {
+                                let now = now_s();
+                                let reload_at = if pulled > 0 || removed > 0 { now } else { last_reload_at };
+                                let state_str = if !conflicts.is_empty() {
+                                    "conflict"
+                                } else if !locked && !lock_holder.is_empty() {
+                                    "locked"
+                                } else {
+                                    "synced"
+                                };
+                                let status = RemoteStatus {
+                                    link: link.clone(),
+                                    project: project_id.clone(),
+                                    pro: pro.clone(),
+                                    dir: dir.to_string_lossy().into_owned(),
+                                    state: state_str.into(),
+                                    locked,
+                                    lock_holder: lock_holder.clone(),
+                                    conflicts,
+                                    last_sync_at: now.max(last_sync_at),
+                                    last_reload_at: reload_at,
+                                    last_error: String::new(),
+                                };
+                                publish_status(&hub_pull, &status).await;
+                            }
+                        }
+                        Err(e) => {
+                            had_error = true;
+                            let status = RemoteStatus {
+                                link: link.clone(),
+                                project: project_id.clone(),
+                                pro: pro.clone(),
+                                dir: dir.to_string_lossy().into_owned(),
+                                state: "error".into(),
+                                locked,
+                                lock_holder,
+                                conflicts: load_sync_meta(&dir).map(|m| m.conflicts).unwrap_or_default(),
+                                last_sync_at,
+                                last_reload_at,
+                                last_error: e,
+                            };
+                            publish_status(&hub_pull, &status).await;
+                            tokio::select! {
+                                _ = shutdown_rx.changed() => break,
+                                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    tokio::select! {
+                        _ = shutdown_rx.changed() => break,
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    }
+                }
+            }
+        }
+    });
+
+    // Task B: Local -> remote debounced save-back (`syncsafe::Settle`) + lock renewal + exit cleanup.
+    tokio::spawn(async move {
+        let mut idle_ticks = 0u32;
+        let mut renew_ticks = 0u32;
+        let mut startup_ticks = 0u32;
+        let mut seen_alive = false;
+        let mut settle = syncsafe::Settle::default();
+        let mut told_locked = false;
+        let mut stop_requested = false;
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(750)) => {}
+                _ = stop.notified() => { stop_requested = true; }
+            }
+
+            let snap = {
+                let st = state().lock().unwrap();
+                st.active.get(&key).map(|a| {
+                    (
+                        a.link.clone(),
+                        a.project_id.clone(),
+                        a.pro.clone(),
+                        a.dir.clone(),
+                        a.holder.clone(),
+                        a.locked,
+                        a.lock_holder.clone(),
+                        a.last_sync_at,
+                        a.last_reload_at,
+                    )
+                })
+            };
+            let Some((link, project_id, pro, dir, holder, mut locked, mut lock_holder, last_sync_at, last_reload_at)) = snap else {
+                break;
+            };
+            if !dir.is_dir() {
+                break;
+            }
+
+            let alive = is_session_alive(&pro);
+            if alive {
+                seen_alive = true;
+                startup_ticks = 0;
+                stop_requested = false;
+                renew_ticks += 1;
+                if renew_ticks >= 40 {
+                    renew_ticks = 0;
+                    let prev_locked = locked;
+                    let prev_holder = lock_holder.clone();
+                    let (held, owner) = acquire_remote_lock(&hub, &link, &project_id, &holder).await;
+                    locked = held;
+                    lock_holder = owner;
+                    if locked != prev_locked || lock_holder != prev_holder {
+                        let conflicts = load_sync_meta(&dir).map(|m| m.conflicts).unwrap_or_default();
+                        publish_status(
+                            &hub,
+                            &RemoteStatus {
+                                link: link.clone(),
+                                project: project_id.clone(),
+                                pro: pro.clone(),
+                                dir: dir.to_string_lossy().into_owned(),
+                                state: if !conflicts.is_empty() {
+                                    "conflict".into()
+                                } else if !locked && !lock_holder.is_empty() {
+                                    "locked".into()
+                                } else {
+                                    "synced".into()
+                                },
+                                locked,
+                                lock_holder: lock_holder.clone(),
+                                conflicts,
+                                last_sync_at,
+                                last_reload_at,
+                                last_error: String::new(),
+                            },
+                        )
+                        .await;
+                    }
+                    if held && (!prev_locked || told_locked) {
+                        told_locked = false;
+                        settle.retry();
+                    }
+                }
+            } else {
+                startup_ticks += 1;
+            }
+
+            let d2 = dir.clone();
+            let sig = tokio::task::spawn_blocking(move || mirror_sig(&d2))
+                .await
+                .unwrap_or(0);
+            let steady = settle.observe(sig) || (!alive && stop_requested);
+            let meta_conflicts = load_sync_meta(&dir).map(|m| m.conflicts).unwrap_or_default();
+            if steady && locked && meta_conflicts.is_empty() {
+                match remote::sync_push(&hub, &link, &project_id, "", &holder).await {
+                    Ok(v) if v["pushed"].as_u64().unwrap_or(0) > 0 => {
+                        idle_ticks = 0;
+                        told_locked = false;
+                        let status = RemoteStatus {
+                            link: link.clone(),
+                            project: project_id.clone(),
+                            pro: pro.clone(),
+                            dir: dir.to_string_lossy().into_owned(),
+                            state: "synced".into(),
+                            locked: true,
+                            lock_holder: lock_holder.clone(),
+                            conflicts: vec![],
+                            last_sync_at: now_s(),
+                            last_reload_at,
+                            last_error: String::new(),
+                        };
+                        publish_status(&hub, &status).await;
+                        hub.push_all(&json!({"t":"info","info":{"remoteKicad":v}}));
+                    }
+                    Ok(v) if v["conflict"] == true => {
+                        idle_ticks = 0;
+                        let conflicts: Vec<remote::ConflictEntry> =
+                            serde_json::from_value(v["conflicts"].clone()).unwrap_or_default();
+                        let status = RemoteStatus {
+                            link: link.clone(),
+                            project: project_id.clone(),
+                            pro: pro.clone(),
+                            dir: dir.to_string_lossy().into_owned(),
+                            state: "conflict".into(),
+                            locked,
+                            lock_holder: lock_holder.clone(),
+                            conflicts,
+                            last_sync_at: now_s(),
+                            last_reload_at,
+                            last_error: String::new(),
+                        };
+                        publish_status(&hub, &status).await;
+                        hub.push_all(&json!({"t":"info","info":{"remoteKicadConflict":v["conflicts"]}}));
+                    }
+                    Ok(v) if v["locked"] == true => {
+                        idle_ticks = 0;
+                        let by = v["lockedBy"].as_str().unwrap_or("").to_string();
+                        let status = RemoteStatus {
+                            link: link.clone(),
+                            project: project_id.clone(),
+                            pro: pro.clone(),
+                            dir: dir.to_string_lossy().into_owned(),
+                            state: "locked".into(),
+                            locked: false,
+                            lock_holder: by.clone(),
+                            conflicts: meta_conflicts,
+                            last_sync_at,
+                            last_reload_at,
+                            last_error: String::new(),
+                        };
+                        publish_status(&hub, &status).await;
+                        if !told_locked {
+                            hub.push_all(&json!({"t":"info","info":{"remoteKicadLocked":{"link":link,"project":project_id,"lockedBy":by}}}));
+                        }
+                        told_locked = true;
+                    }
+                    Err(e) => {
+                        settle.retry();
+                        idle_ticks += 1;
+                        let status = RemoteStatus {
+                            link: link.clone(),
+                            project: project_id.clone(),
+                            pro: pro.clone(),
+                            dir: dir.to_string_lossy().into_owned(),
+                            state: "error".into(),
+                            locked,
+                            lock_holder: lock_holder.clone(),
+                            conflicts: meta_conflicts,
+                            last_sync_at,
+                            last_reload_at,
+                            last_error: e,
+                        };
+                        publish_status(&hub, &status).await;
+                    }
+                    _ => {
+                        idle_ticks += 1;
+                    }
+                }
+            } else {
+                idle_ticks += 1;
+            }
+
+            if !alive && (stop_requested || (seen_alive && idle_ticks >= 2) || (!seen_alive && startup_ticks >= 80)) {
+                release_remote_lock(&hub, &link, &project_id, &holder).await;
+                let removed = state().lock().unwrap().active.remove(&key);
+                if let Some(a) = removed {
+                    let _ = a.shutdown.send(true);
+                    let status = RemoteStatus {
+                        link: a.link,
+                        project: a.project_id,
+                        pro: a.pro.clone(),
+                        dir: a.dir.to_string_lossy().into_owned(),
+                        state: "stopped".into(),
+                        locked: false,
+                        lock_holder: String::new(),
+                        conflicts: load_sync_meta(&a.dir)
+                            .map(|m| m.conflicts)
+                            .unwrap_or_default(),
+                        last_sync_at: now_s(),
+                        last_reload_at: a.last_reload_at,
+                        last_error: String::new(),
+                    };
+                    publish_status(&hub, &status).await;
+                }
+                break;
+            }
+        }
+    });
+}
+
+fn resolve_rpc_mirror(hub: &Hub, p: &Value) -> Result<(String, String, String, PathBuf), String> {
+    let raw = p["project"].as_str().unwrap_or("");
+    if let Some(t) = parse_remote_target(raw, p) {
+        let dir = remote::cache_dir(&hub.cfg.home, &t.link, &t.project_id);
+        let pro = resolve_mirror_pro(&dir, &t.rel)?;
+        return Ok((t.link, t.project_id, pro, dir));
+    }
+    if let Some((link, project_id)) = parse_mirror_path(&hub.cfg.home, raw) {
+        let dir = remote::cache_dir(&hub.cfg.home, &link, &project_id);
+        let pro = if raw.ends_with(".kicad_pro") && Path::new(raw).is_file() {
+            raw.to_string()
+        } else {
+            resolve_mirror_pro(&dir, "")?
+        };
+        return Ok((link, project_id, pro, dir));
+    }
+    Err("not a remote KiCad mirror project".into())
+}
+
+pub struct RemoteEmbedRpc;
+
+impl RpcHandler for RemoteEmbedRpc {
+    fn methods(&self) -> &'static [&'static str] {
+        &["editor.kicad.remote.reload", "editor.kicad.remote.save_copy"]
+    }
+    fn call<'a>(
+        &'a self,
+        hub: &'a Arc<Hub>,
+        _who: &'a Caller,
+        id: &'a Value,
+        method: &'a str,
+        p: &'a Value,
+    ) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let (link, project_id, pro, dir) = match resolve_rpc_mirror(hub, p) {
+                Ok(x) => x,
+                Err(e) => return vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
+            };
+            let (holder, locked, lock_holder, last_reload_at) = {
+                let st = state().lock().unwrap();
+                st.active
+                    .get(&norm_key(&pro))
+                    .map(|a| (a.holder.clone(), a.locked, a.lock_holder.clone(), a.last_reload_at))
+                    .unwrap_or_else(|| (make_holder(&project_id), false, String::new(), 0))
+            };
+            match method {
+                "editor.kicad.remote.reload" => {
+                    match remote::sync_pull(hub, &link, &project_id, remote::Pull::Discard).await {
+                        Ok(res) => {
+                            let now = now_s();
+                            let status = RemoteStatus {
+                                link,
+                                project: project_id,
+                                pro,
+                                dir: dir.to_string_lossy().into_owned(),
+                                state: if !locked && !lock_holder.is_empty() {
+                                    "locked".into()
+                                } else {
+                                    "synced".into()
+                                },
+                                locked,
+                                lock_holder,
+                                conflicts: vec![],
+                                last_sync_at: now,
+                                last_reload_at: now,
+                                last_error: String::new(),
+                            };
+                            publish_status(hub, &status).await;
+                            vec![json!({"t":"reply","id":id,"ok":true,"result":res,"remote":status.to_json()})]
+                        }
+                        Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
+                    }
+                }
+                "editor.kicad.remote.save_copy" => {
+                    let label = p["copyLabel"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("remote-{}", now_s()));
+                    match remote::sync_push(hub, &link, &project_id, &label, &holder).await {
+                        Ok(res) => {
+                            let conflicts = load_sync_meta(&dir).map(|m| m.conflicts).unwrap_or_default();
+                            let status = RemoteStatus {
+                                link,
+                                project: project_id,
+                                pro,
+                                dir: dir.to_string_lossy().into_owned(),
+                                state: if conflicts.is_empty() {
+                                    "synced".into()
+                                } else {
+                                    "conflict".into()
+                                },
+                                locked,
+                                lock_holder,
+                                conflicts,
+                                last_sync_at: now_s(),
+                                last_reload_at,
+                                last_error: String::new(),
+                            };
+                            publish_status(hub, &status).await;
+                            vec![json!({"t":"reply","id":id,"ok":true,"result":res,"remote":status.to_json()})]
+                        }
+                        Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
+                    }
+                }
+                _ => vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})],
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_remote_targets_from_far_id_and_object() {
+        assert_eq!(
+            parse_remote_target("desk~proj1", &json!({"remote_rel": "./boards/amp/amp.kicad_pcb"})),
+            Some(RemoteTarget {
+                link: "desk".into(),
+                project_id: "proj1".into(),
+                rel: "boards/amp/amp.kicad_pcb".into(),
+            })
+        );
+        assert_eq!(
+            parse_remote_target("", &json!({"remote": {"link": "lab", "project": "p2", "rel": "../evil"}})),
+            Some(RemoteTarget {
+                link: "lab".into(),
+                project_id: "p2".into(),
+                rel: String::new(),
+            })
+        );
+        assert_eq!(parse_remote_target("/local/proj/a.kicad_pro", &json!({})), None);
+        assert_eq!(parse_remote_target("bad link~p1", &json!({})), None);
+    }
+
+    #[test]
+    fn parses_mirror_paths_under_far_kicad() {
+        let home = Path::new("/home/user/.backplane");
+        assert_eq!(
+            parse_mirror_path(home, "/home/user/.backplane/far-kicad/desk/p1/boards/a.kicad_pro"),
+            Some(("desk".into(), "p1".into()))
+        );
+        assert_eq!(
+            parse_mirror_path(home, "/home/user/.backplane/far-kicad/desk"),
+            None
+        );
+        assert_eq!(
+            parse_mirror_path(home, "/home/user/projects/p1/a.kicad_pro"),
+            None
+        );
+    }
+
+    #[test]
+    fn resolves_mirror_pro_with_and_without_rel_hint() {
+        let dir = crate::plat::tmp::dir("rembed-pro");
+        std::fs::create_dir_all(dir.join("boards/amp")).unwrap();
+        std::fs::write(dir.join("root.kicad_pro"), "{}").unwrap();
+        std::fs::write(dir.join("boards/amp/amp.kicad_pro"), "{}").unwrap();
+        std::fs::write(dir.join("boards/amp/amp.kicad_pcb"), "(kicad_pcb)").unwrap();
+
+        let p1 = resolve_mirror_pro(&dir, "").unwrap();
+        assert!(p1.ends_with("root.kicad_pro"), "{p1}");
+
+        let p2 = resolve_mirror_pro(&dir, "boards/amp/amp.kicad_pcb").unwrap();
+        assert!(p2.ends_with("boards/amp/amp.kicad_pro"), "{p2}");
+
+        // Unsafe hint falls back cleanly to mirror root project
+        let p3 = resolve_mirror_pro(&dir, "../../etc/passwd").unwrap();
+        assert!(p3.ends_with("root.kicad_pro"), "{p3}");
+    }
+
+    #[test]
+    fn remote_status_serializes_expected_wire_fields() {
+        let s = RemoteStatus {
+            link: "desk".into(),
+            project: "p1".into(),
+            pro: "/h/far-kicad/desk/p1/a.kicad_pro".into(),
+            dir: "/h/far-kicad/desk/p1".into(),
+            state: "synced".into(),
+            locked: true,
+            lock_holder: "pid:remote-desk-p1-1".into(),
+            conflicts: vec![],
+            last_sync_at: 100,
+            last_reload_at: 50,
+            last_error: String::new(),
+        };
+        let v = s.to_json();
+        assert_eq!(v["link"], "desk");
+        assert_eq!(v["lockHolder"], "pid:remote-desk-p1-1");
+        assert_eq!(v["lastSyncAt"], 100);
+        assert_eq!(v["lastReloadAt"], 50);
+    }
+
+    struct DocLocks(Mutex<HashMap<String, String>>);
+    impl crate::api::FarMcp for DocLocks {
+        fn serve<'a>(&'a self, _link: &'a str, _from: &'a str, tool: &'a str, a: &'a Value) -> Fut<'a, (bool, Value)> {
+            Box::pin(async move {
+                let (n, h) = (
+                    a["name"].as_str().unwrap_or("").to_string(),
+                    a["holder"].as_str().unwrap_or("").to_string(),
+                );
+                let mut g = self.0.lock().unwrap();
+                match tool {
+                    "lock_acquire" => {
+                        let cur = g.entry(n).or_insert(h.clone()).clone();
+                        (true, json!({"held": cur == h, "holder": cur}))
+                    }
+                    _ => {
+                        if g.get(&n) == Some(&h) {
+                            g.remove(&n);
+                        }
+                        (true, json!({"released": true}))
+                    }
+                }
+            })
+        }
+    }
+
+    struct TwoHubRig {
+        a: crate::net::peering::tests::Node,
+        _b_keep: crate::net::peering::tests::Node,
+        b_hub: Arc<Hub>,
+        link: String,
+        project_id: String,
+        proj: PathBuf,
+        mirror_dir: PathBuf,
+        locks: Arc<DocLocks>,
+        srv: tokio::task::JoinHandle<()>,
+        conn: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for TwoHubRig {
+        fn drop(&mut self) {
+            self.conn.abort();
+            self.srv.abort();
+        }
+    }
+
+    impl TwoHubRig {
+        async fn new(tag: &str, project_id: &str) -> Self {
+            use crate::net::{
+                farstore::FarStore,
+                farsync::FarSync,
+                peering::tests::{know, link_by_code, node_extra},
+                peerws,
+                rpc::Router,
+            };
+            let a = node_extra(&format!("{tag}-a"), false, false, None).await;
+            let b = node_extra(&format!("{tag}-b"), false, false, None).await;
+            know(&a, &b);
+            know(&b, &a);
+            let link = link_by_code(&a, &b).await;
+
+            let proj = a.home.join("proj");
+            std::fs::create_dir_all(proj.join("libs.pretty")).unwrap();
+            std::fs::create_dir_all(proj.join("mech")).unwrap();
+            std::fs::write(proj.join("board.kicad_pro"), b"{\"version\":1}").unwrap();
+            std::fs::write(proj.join("board.kicad_pcb"), b"(kicad_pcb (version 2024) (v 0))").unwrap();
+            std::fs::write(proj.join("board.kicad_sch"), b"(kicad_sch (version 2024) (v 0))").unwrap();
+            std::fs::write(proj.join("libs.pretty/R1.kicad_mod"), b"(footprint R1)").unwrap();
+            std::fs::write(proj.join("sym-lib-table"), b"(sym_lib_table)").unwrap();
+            std::fs::write(proj.join("fp-lib-table"), b"(fp_lib_table)").unwrap();
+            std::fs::write(proj.join("mech/case.step"), b"ISO-10303-21;v0").unwrap();
+            a.hub
+                .commit(&json!({"$":"ProjectCreated","id":project_id,"title":"Amp","root":proj.to_string_lossy(),"at":1}))
+                .await
+                .unwrap();
+
+            let locks = Arc::new(DocLocks(Default::default()));
+            a.hub.set_far_mcp(locks.clone());
+
+            let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+            let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+            b.hub.set_far_router(Arc::new(Router::with_copy(sb.clone(), false)));
+            peerws::start(&a.hub, sa.clone());
+            peerws::start(&b.hub, sb.clone());
+
+            let la = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url_a = format!("http://127.0.0.1:{}", la.local_addr().unwrap().port());
+            let ha = a.hub.clone();
+            let srv = tokio::spawn(async move {
+                loop {
+                    let Ok((s, _)) = la.accept().await else { break };
+                    let h = ha.clone();
+                    tokio::spawn(async move {
+                        let _ = crate::wire::serve(h, s).await;
+                    });
+                }
+            });
+            let (hb, sb2, l2) = (b.hub.clone(), sb.clone(), link.clone());
+            let conn = tokio::spawn(async move {
+                let _ = peerws::connect_outbound(hb, sb2, l2, url_a).await;
+            });
+            for _ in 0..100 {
+                if peerws::connected(&a.home, &link) && peerws::connected(&b.home, &link) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+            assert!(peerws::connected(&a.home, &link) && peerws::connected(&b.home, &link));
+
+            start(&b.hub);
+            let mirror_dir = remote::cache_dir(&b.home, &link, project_id);
+            let b_hub = b.hub.clone();
+            Self {
+                a,
+                _b_keep: b,
+                b_hub,
+                link,
+                project_id: project_id.into(),
+                proj,
+                mirror_dir,
+                locks,
+                srv,
+                conn,
+            }
+        }
+
+        async fn wait_farwatch(&self) {
+            for _ in 0..60 {
+                if !farwatch::watchers(&self.a.home, &self.project_id).is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(
+                !farwatch::watchers(&self.a.home, &self.project_id).is_empty(),
+                "farwatch registered on owner"
+            );
+        }
+    }
+
+    #[test]
+    fn rel_matches_unsaved_handles_abs_rel_basename_and_titles() {
+        let dir = Path::new("/home/user/.backplane/far-kicad/desk/p1");
+        let unsaved = vec![
+            "/home/user/.backplane/far-kicad/desk/p1/board.kicad_pcb".to_string(),
+            "sheets/power.kicad_sch".to_string(),
+            "*aux.kicad_sch — Schematic Editor".to_string(),
+        ];
+        assert!(remote::rel_matches_unsaved(dir, "board.kicad_pcb", &unsaved));
+        assert!(remote::rel_matches_unsaved(dir, "sheets/power.kicad_sch", &unsaved));
+        assert!(remote::rel_matches_unsaved(dir, "aux.kicad_sch", &unsaved));
+        assert!(!remote::rel_matches_unsaved(dir, "other.kicad_pcb", &unsaved));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_hub_remote_kicad_pull_local_save_remote_agent_edit_and_conflict() {
+        let rig = TwoHubRig::new("rembed", "p1").await;
+
+        // 1. Initial mirror pull + doc lock acquisition + known_root
+        let target = RemoteTarget {
+            link: rig.link.clone(),
+            project_id: rig.project_id.clone(),
+            rel: String::new(),
+        };
+        let pro_guess = rig.mirror_dir.join("board.kicad_pro").to_string_lossy().into_owned();
+        mark_test_session_live(&pro_guess, true);
+        let (pro, info) = prepare_attach(&rig.b_hub, &target).await.unwrap();
+        assert_eq!(pro, pro_guess);
+        assert_eq!(info["state"], "synced");
+        assert_eq!(info["locked"], true);
+        assert!(super::super::known_root(&rig.b_hub, &rig.mirror_dir.to_string_lossy(), &pro).await);
+        assert!(rig.mirror_dir.join("libs.pretty/R1.kicad_mod").is_file());
+        assert!(rig.mirror_dir.join("sym-lib-table").is_file());
+        assert!(rig.mirror_dir.join("fp-lib-table").is_file());
+        assert!(rig.mirror_dir.join("mech/case.step").is_file());
+        assert!(rig
+            .locks
+            .0
+            .lock()
+            .unwrap()
+            .contains_key(&super::super::canonical::doc_lock(&rig.proj.join("board.kicad_pcb").to_string_lossy())));
+        assert!(!status_for(&pro).is_null());
+
+        rig.wait_farwatch().await;
+
+        // 2. Local edit in B's mirror settles (2 ticks) and pushes atomically to A
+        let local_pcb_v1 = b"(kicad_pcb (version 2024) (local-edit 1))";
+        std::fs::write(rig.mirror_dir.join("board.kicad_pcb"), local_pcb_v1).unwrap();
+        for _ in 0..80 {
+            if std::fs::read(rig.proj.join("board.kicad_pcb")).unwrap() == local_pcb_v1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            std::fs::read(rig.proj.join("board.kicad_pcb")).unwrap(),
+            local_pcb_v1,
+            "local save settled and pushed to owner"
+        );
+
+        // 3. Remote agent edit on A (schematic + mech STEP) pushes notice over /far/ws -> B auto-pulls without manual pull
+        let remote_sch_v2 = b"(kicad_sch (version 2024) (agent-edit 2))";
+        let remote_step_v2 = b"ISO-10303-21;v2-agent";
+        std::fs::write(rig.proj.join("board.kicad_sch"), remote_sch_v2).unwrap();
+        std::fs::write(rig.proj.join("mech/case.step"), remote_step_v2).unwrap();
+        for _ in 0..100 {
+            let s_ok = std::fs::read(rig.mirror_dir.join("board.kicad_sch")).unwrap_or_default() == remote_sch_v2;
+            let m_ok = std::fs::read(rig.mirror_dir.join("mech/case.step")).unwrap_or_default() == remote_step_v2;
+            if s_ok && m_ok {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(std::fs::read(rig.mirror_dir.join("board.kicad_sch")).unwrap(), remote_sch_v2);
+        assert_eq!(std::fs::read(rig.mirror_dir.join("mech/case.step")).unwrap(), remote_step_v2);
+        assert!(status_for(&pro)["lastReloadAt"].as_u64().unwrap_or(0) > 0);
+
+        // 4. Concurrent edit conflict: canonical on A and mirror on B modified to different contents
+        let canon_conflict = b"(kicad_pcb (version 2024) (owner-conflict))";
+        let mirror_conflict = b"(kicad_pcb (version 2024) (mirror-conflict))";
+        std::fs::write(rig.mirror_dir.join("board.kicad_pcb"), mirror_conflict).unwrap();
+        std::fs::write(rig.proj.join("board.kicad_pcb"), canon_conflict).unwrap();
+        for _ in 0..100 {
+            if status_for(&pro)["state"] == "conflict" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(status_for(&pro)["state"], "conflict", "conflict surfaced without clobber");
+        assert_eq!(std::fs::read(rig.proj.join("board.kicad_pcb")).unwrap(), canon_conflict);
+        assert_eq!(std::fs::read(rig.mirror_dir.join("board.kicad_pcb")).unwrap(), mirror_conflict);
+
+        // Save mirror changes as labelled copy via RemoteEmbedRpc
+        let caller = Caller { gen: "test".into(), client: 1 };
+        let save_rep = RemoteEmbedRpc
+            .call(
+                &rig.b_hub,
+                &caller,
+                &json!(1),
+                "editor.kicad.remote.save_copy",
+                &json!({"project": pro, "copyLabel": "laptop-conflict-1"}),
+            )
+            .await;
+        assert_eq!(save_rep[0]["ok"], true, "{save_rep:?}");
+        assert_eq!(
+            std::fs::read(rig.proj.join("copies/laptop-conflict-1/board.kicad_pcb")).unwrap(),
+            mirror_conflict
+        );
+        assert_eq!(std::fs::read(rig.proj.join("board.kicad_pcb")).unwrap(), canon_conflict);
+
+        // Reload remote copy via RemoteEmbedRpc (Pull::Discard)
+        let reload_rep = RemoteEmbedRpc
+            .call(
+                &rig.b_hub,
+                &caller,
+                &json!(2),
+                "editor.kicad.remote.reload",
+                &json!({"project": pro}),
+            )
+            .await;
+        assert_eq!(reload_rep[0]["ok"], true, "{reload_rep:?}");
+        assert_eq!(std::fs::read(rig.mirror_dir.join("board.kicad_pcb")).unwrap(), canon_conflict);
+        assert_eq!(status_for(&pro)["state"], "synced");
+
+        // 5. Session stops -> loops stop and doc locks release on A
+        mark_test_session_live(&pro, false);
+        on_session_stopped(&pro);
+        for _ in 0..60 {
+            if rig.locks.0.lock().unwrap().is_empty() && status_for(&pro)["state"] == "stopped" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(rig.locks.0.lock().unwrap().is_empty(), "doc locks released on stop: {:?}", rig.locks.0.lock().unwrap());
+        assert_eq!(status_for(&pro)["state"], "stopped");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn task_a_retries_and_converges_after_transient_pull_error() {
+        let rig = TwoHubRig::new("rembed-retry", "p-retry").await;
+        let target = RemoteTarget {
+            link: rig.link.clone(),
+            project_id: rig.project_id.clone(),
+            rel: String::new(),
+        };
+        let pro_guess = rig.mirror_dir.join("board.kicad_pro").to_string_lossy().into_owned();
+        mark_test_session_live(&pro_guess, true);
+        let (pro, _) = prepare_attach(&rig.b_hub, &target).await.unwrap();
+        rig.wait_farwatch().await;
+
+        set_fail_next_pull_for_test(&rig.project_id, 1);
+        let v2 = b"(kicad_pcb (version 2024) (owner-after-mid-save))";
+        std::fs::write(rig.proj.join("board.kicad_pcb"), v2).unwrap();
+
+        for _ in 0..100 {
+            let drained = !fail_next_pull_map().lock().unwrap().contains_key(&rig.project_id);
+            let synced_bytes = std::fs::read(rig.mirror_dir.join("board.kicad_pcb")).unwrap_or_default() == v2;
+            let st = status_for(&pro);
+            if drained && synced_bytes && st["state"] == "synced" && st["lastError"] == "" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!fail_next_pull_map().lock().unwrap().contains_key(&rig.project_id));
+        assert_eq!(std::fs::read(rig.mirror_dir.join("board.kicad_pcb")).unwrap(), v2);
+        assert_eq!(status_for(&pro)["state"], "synced");
+        assert_eq!(status_for(&pro)["lastError"], "");
+
+        mark_test_session_live(&pro, false);
+        on_session_stopped(&pro);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn task_a_pulls_owner_change_between_attach_pull_and_loop_start() {
+        let rig = TwoHubRig::new("rembed-win", "p-win").await;
+        remote::sync_pull(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge)
+            .await
+            .unwrap();
+        let missed_v2 = b"(kicad_pcb (version 2024) (written-before-watch))";
+        std::fs::write(rig.proj.join("board.kicad_pcb"), missed_v2).unwrap();
+
+        let pro = rig.mirror_dir.join("board.kicad_pro").to_string_lossy().into_owned();
+        mark_test_session_live(&pro, true);
+        activate(&rig.b_hub, &rig.link, &rig.project_id, &pro, &rig.mirror_dir).await;
+
+        for _ in 0..80 {
+            if std::fs::read(rig.mirror_dir.join("board.kicad_pcb")).unwrap_or_default() == missed_v2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            std::fs::read(rig.mirror_dir.join("board.kicad_pcb")).unwrap(),
+            missed_v2,
+            "first farwatch tick must pull change made between prepare_attach pull and loop start"
+        );
+
+        mark_test_session_live(&pro, false);
+        on_session_stopped(&pro);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unsaved_in_memory_frame_plus_remote_change_creates_conflict_without_touching_disk() {
+        let rig = TwoHubRig::new("rembed-unsaved", "p-unsaved").await;
+        let target = RemoteTarget {
+            link: rig.link.clone(),
+            project_id: rig.project_id.clone(),
+            rel: String::new(),
+        };
+        let pro_guess = rig.mirror_dir.join("board.kicad_pro").to_string_lossy().into_owned();
+        mark_test_session_live(&pro_guess, true);
+        let (pro, _) = prepare_attach(&rig.b_hub, &target).await.unwrap();
+        rig.wait_farwatch().await;
+
+        let mirror_pcb = rig.mirror_dir.join("board.kicad_pcb");
+        let disk_before = std::fs::read(&mirror_pcb).unwrap();
+        let base_before = load_sync_meta(&rig.mirror_dir)
+            .unwrap()
+            .bases
+            .get("board.kicad_pcb")
+            .cloned();
+
+        embed::set_unsaved_docs_for_test(&pro, vec![mirror_pcb.to_string_lossy().into_owned()]);
+        let remote_v2 = b"(kicad_pcb (version 2024) (remote-edit-while-dirty))";
+        std::fs::write(rig.proj.join("board.kicad_pcb"), remote_v2).unwrap();
+
+        for _ in 0..100 {
+            if status_for(&pro)["state"] == "conflict" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let st = status_for(&pro);
+        assert_eq!(st["state"], "conflict");
+        assert!(st["conflicts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c["rel"] == "board.kicad_pcb"));
+        assert_eq!(
+            std::fs::read(&mirror_pcb).unwrap(),
+            disk_before,
+            "mirror disk file must remain untouched when frame has unsaved in-memory edits"
+        );
+        assert_eq!(
+            load_sync_meta(&rig.mirror_dir)
+                .unwrap()
+                .bases
+                .get("board.kicad_pcb")
+                .cloned(),
+            base_before,
+            "sync base hash must stay pinned when remote pull is held as conflict"
+        );
+
+        embed::set_unsaved_docs_for_test(&pro, vec![]);
+        mark_test_session_live(&pro, false);
+        on_session_stopped(&pro);
+    }
+}

@@ -418,10 +418,68 @@ pub fn plan_pull(bases: &BTreeMap<String, String>, local: &BTreeMap<String, Stri
     }).collect()
 }
 
+/// Whether a mirror relative path `rel` under `dir` matches an unsaved KiCad document name/path from `Session::unsaved_docs`.
+pub fn rel_matches_unsaved(dir: &Path, rel: &str, unsaved: &[String]) -> bool {
+    let rel_norm = rel.replace('\\', "/");
+    let mut dir_norm = dir.to_string_lossy().replace('\\', "/");
+    while dir_norm.ends_with('/') {
+        dir_norm.pop();
+    }
+    let prefix = if dir_norm.is_empty() {
+        String::new()
+    } else {
+        format!("{dir_norm}/")
+    };
+    let rel_name = Path::new(&rel_norm)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    for raw in unsaved {
+        let trimmed = raw.trim().trim_start_matches('*').trim().replace('\\', "/");
+        if trimmed.is_empty() {
+            continue;
+        }
+        let rel_under_dir = !prefix.is_empty()
+            && trimmed.len() > prefix.len()
+            && (if cfg!(windows) {
+                trimmed[..prefix.len()].eq_ignore_ascii_case(&prefix)
+            } else {
+                trimmed.starts_with(&prefix)
+            })
+            && (if cfg!(windows) {
+                trimmed[prefix.len()..].eq_ignore_ascii_case(&rel_norm)
+            } else {
+                trimmed[prefix.len()..] == rel_norm
+            });
+        let same_name = !rel_name.is_empty()
+            && rel_name.contains('.')
+            && trimmed.contains('.')
+            && Path::new(&trimmed).file_name().and_then(|s| s.to_str()) == Some(rel_name);
+        let title_match =
+            !rel_name.is_empty() && rel_name.contains('.') && trimmed.starts_with(rel_name);
+        if rel_under_dir || trimmed == rel_norm || same_name || title_match {
+            return true;
+        }
+    }
+    false
+}
+
 /// Pull remote design files into `<home>/far-kicad/<link>/<project>/`, fetching only what changed there. With `Pull::Merge` a save the
 /// person made here and has not sent yet is never overwritten: it is left for the save-back, or marked a conflict when the owner changed
 /// the same file too.
 pub async fn sync_pull(hub: &Arc<Hub>, link: &str, project_id: &str, mode: Pull) -> Result<Value, String> {
+    sync_pull_with_unsaved(hub, link, project_id, mode, &[]).await
+}
+
+/// Same as [`sync_pull`], also protecting any files with unsaved in-memory edits in an attached KiCad (`unsaved`) from being overwritten
+/// on disk by `Pull::Merge`: those are recorded as conflicts so the person can reload or save a copy.
+pub async fn sync_pull_with_unsaved(
+    hub: &Arc<Hub>,
+    link: &str,
+    project_id: &str,
+    mode: Pull,
+    unsaved: &[String],
+) -> Result<Value, String> {
     if !botnet::safe(link) || !botnet::safe(project_id) {
         return Err("invalid link or project id".into());
     }
@@ -452,6 +510,13 @@ pub async fn sync_pull(hub: &Arc<Hub>, link: &str, project_id: &str, mode: Pull)
             Decision::InSync => {
                 match remote.get(&rel) { Some(sha) => { meta.bases.insert(rel, sha.clone()); } None => { meta.bases.remove(&rel); } }
                 unchanged += 1;
+            }
+            Decision::TakeRemote if mode == Pull::Merge && rel_matches_unsaved(&dir, &rel, unsaved) => {
+                conflicts.push(ConflictEntry {
+                    rel: rel.clone(),
+                    base_sha256: meta.bases.get(&rel).cloned().unwrap_or_default(),
+                    remote_sha256: remote.get(&rel).cloned().unwrap_or_default(),
+                });
             }
             Decision::TakeRemote => match manifest.iter().find(|e| e.rel == rel) {
                 Some(entry) => {
