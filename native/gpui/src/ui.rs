@@ -271,8 +271,8 @@ fn run_row(e: &Value) -> bool { e["run"].as_str().is_some_and(|r| !r.is_empty())
     #[test] fn a_row_of_an_opened_run_says_all_of_its_text_and_the_timelines_own_rows_one_line() {
         use serde_json::json;
         assert!(super::run_row(&json!({"kind": "act", "tone": "tool", "label": "shell", "text": "a\nb", "run": "t1"})));
-        assert!(super::run_row(&json!({"kind": "act", "tone": "info", "label": "steer", "text": "do this instead", "run": "s1"})), "a steer folded into the run");
-        for e in [json!({"kind": "act", "tone": "info", "label": "antigravity", "text": "authentication failed"}), json!({"kind": "act", "text": "x", "run": ""}),
+        assert!(super::run_row(&json!({"kind": "act", "tone": "info", "label": "steer", "text": "do this instead", "run": "s1"})), "a steer folded into the run"); // i18n-ok: test fixtures
+        for e in [json!({"kind": "act", "tone": "info", "label": "antigravity", "text": "authentication failed"}), json!({"kind": "act", "text": "x", "run": ""}), // i18n-ok: test fixtures
             json!({"kind": "act", "text": "make", "run": "t1", "now": true}), json!({"kind": "act", "text": "explore", "run": "t1", "sub": "k"})] { assert!(!super::run_row(&e), "{e}") }
     }
     #[test] fn a_long_or_many_line_row_shows_all_of_it_under_the_pointer() {
