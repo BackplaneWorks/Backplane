@@ -4523,6 +4523,15 @@ gpui.mgmt.bom.more	{n, plural, one {# more line not shown} other {# more lines n
 gpui.mgmt.dock.right	Dock at the right	右に置く	Acoplar a la derecha
 gpui.mgmt.dock.bottom	Dock at the bottom	下に置く	Acoplar abajo
 gpui.mgmt.close	Close the panel	パネルを閉じる	Cerrar el panel
+gpui.proposal.title	Suggested setting	おすすめの設定	Ajuste sugerido
+gpui.proposal.title.many	Suggested settings	おすすめの設定	Ajustes sugeridos
+gpui.proposal.from	from {who}	{who} より	de {who}
+gpui.proposal.accept	Accept	適用	Aceptar
+gpui.proposal.accept.all	Accept all	すべて適用	Aceptar todo
+gpui.proposal.accept.n	Accept {n}	{n} 件を適用	Aceptar {n}
+gpui.proposal.selected	{n} of {m} selected	{m} 件中 {n} 件を選択	{n} de {m} seleccionados
+gpui.proposal.expires	Expires in {n} min	あと {n} 分で期限切れ	Caduca en {n} min
+gpui.proposal.stale	These settings changed since this was suggested. Ask again for a fresh one.	この提案以降に設定が変更されました。もう一度提案を依頼してください。	Estos ajustes cambiaron desde que se sugirieron. Pide una sugerencia nueva.
 gpui.mgmt.bom.saved	from the saved schematic	保存された回路図から	del esquemático guardado
 gpui.mgmt.bom.reading	Reading the schematic…	回路図を読んでいます…	Leyendo el esquemático…
 gpui.mgmt.bom.nomatch	No line matches the filter.	絞り込みに合う行はありません。	Ninguna línea coincide con el filtro.
@@ -7974,6 +7983,18 @@ budget.reached.stop	Stop	停止	Detener
 
     /// gpui.mgmt.bom.more = {n, plural, one {# more line not shown} other {# more lines not shown}}
     static func gpui_mgmt_bom_more(n: Int) -> String { f("gpui.mgmt.bom.more", ["n": String(n)]) }
+
+    /// gpui.proposal.from = from {who}
+    static func gpui_proposal_from(who: String) -> String { f("gpui.proposal.from", ["who": who]) }
+
+    /// gpui.proposal.accept.n = Accept {n}
+    static func gpui_proposal_accept_n(n: String) -> String { f("gpui.proposal.accept.n", ["n": n]) }
+
+    /// gpui.proposal.selected = {n} of {m} selected
+    static func gpui_proposal_selected(n: String, m: String) -> String { f("gpui.proposal.selected", ["n": n, "m": m]) }
+
+    /// gpui.proposal.expires = Expires in {n} min
+    static func gpui_proposal_expires(n: String) -> String { f("gpui.proposal.expires", ["n": n]) }
 
     /// gpui.mgmt.fab.suggestion = {what}: board setup {project} mm, the fab {fab} mm
     static func gpui_mgmt_fab_suggestion(what: String, project: String, fab: String) -> String { f("gpui.mgmt.fab.suggestion", ["what": what, "project": project, "fab": fab]) }
