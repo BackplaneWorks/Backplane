@@ -46,6 +46,7 @@ import {
   type ThreadItem,
 } from "./sidebar";
 import { VoiceController } from "./voice";
+import { CHANGE_EVENT as STREAMER_EVENT, Masker, StreamerDom, emptyIds, idsFromHub, isStreamerOn, mergeIds, setStreamer, type Ids } from "./streamer";
 import { HubClient, HubRpcError, type DataPush, type HelloFrame, type HomeInfo } from "./ws";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore resolved by web/build.ts to ./viewers/viewer-pane.ts when present
@@ -924,6 +925,9 @@ function mountApp(): void {
         sidebarEl.classList.toggle("bp-sidebar-open");
         sidebarEl.classList.toggle("bp-sidebar-collapsed");
         break;
+      case "streamer":
+        setStreamer(!isStreamerOn());
+        break;
     }
   }
 
@@ -935,6 +939,7 @@ function mountApp(): void {
       bots,
       railItems,
       commands: helloCommands,
+      streamerOn: isStreamerOn(),
     }),
     onSearch: async (q) => {
       if (!hub.hasFeature("search")) return { threads: [], projects: [], messages: [] };
@@ -2302,6 +2307,59 @@ function mountApp(): void {
       sidebar.setSections(sections, bots, rooms);
     }
   } catch { /* ignore */ }
+
+  // Streamer mode (streamer.ts, the desktop's streamer.rs): the page's own projects and groups at once, the hub's identifiers
+  // (privacy.ids: account emails and labels, machines, home, login) as soon as they come
+  const streamerDom = new StreamerDom(document.body, () => setStreamer(false), brandName);
+  let hubIds: Ids = emptyIds();
+  const pageIds = (): Ids => {
+    const ids = emptyIds();
+    for (const p of projects) if (p.title) ids.projects.push({ title: p.title, folder: "" });
+    for (const sec of sections ?? []) {
+      const g = sec as { id?: string; group?: string; title?: string };
+      if ((g.group || g.id?.startsWith("group:")) && g.title) ids.groups.push(g.title);
+    }
+    return ids;
+  };
+  let pageIdsKey = "";
+  let streamerCheck: number | null = null;
+  const applyStreamer = (): void => {
+    const page = pageIds();
+    pageIdsKey = JSON.stringify(page);
+    streamerDom.setMasker(isStreamerOn() ? new Masker(mergeIds(hubIds, page)) : null);
+  };
+  const refreshStreamerIds = async (): Promise<void> => {
+    if (!isStreamerOn() || hub.getState() !== "connected") return;
+    try {
+      hubIds = idsFromHub(await hub.rpc("privacy.ids", {}));
+    } catch {
+      /* an older hub, or a policy that denies it: the patterns and the page's own names still apply */
+    }
+    applyStreamer();
+  };
+  window.addEventListener(STREAMER_EVENT, () => {
+    applyStreamer();
+    void refreshStreamerIds();
+  });
+  window.addEventListener("storage", (e) => {
+    if (e.key === "bp.streamer") {
+      applyStreamer();
+      void refreshStreamerIds();
+    }
+  });
+  hub.onState((state) => {
+    if (state === "connected") void refreshStreamerIds();
+  });
+  // a project or group added or renamed: the masker learns its name (the page's lists changed after a push)
+  hub.onFrame((frame) => {
+    if (!isStreamerOn() || frame.t !== "d") return;
+    if (streamerCheck !== null) return;
+    streamerCheck = window.setTimeout(() => {
+      streamerCheck = null;
+      if (isStreamerOn() && JSON.stringify(pageIds()) !== pageIdsKey) applyStreamer();
+    }, 1500);
+  });
+  if (isStreamerOn()) applyStreamer();
 
   hub.connect();
 }

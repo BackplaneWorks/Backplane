@@ -106,6 +106,8 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "mgmt.watch"
         | "models.list"
         | "plan.get"
+        // the person's own identifiers, for the page's streamer mode to hide (settings/privacy.rs); no secret value is in it
+        | "privacy.ids"
         | "project.card"
         | "project.home"
         | "projects.list"
@@ -128,6 +130,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "thread.picker"
         | "thread.queue"
         | "thread.sub"
+        | "thread.usage"
         | "thread.work"
         | "threads.list"
         | "unsubscribe"
@@ -237,6 +240,8 @@ mod tests {
         assert_eq!(policy("models.favorite", &json!({"provider":"claude","model":"opus"})), Policy::Activity);
         assert!(!allowed("composer.run", &json!({"text":"/secret example"})));
         assert!(allowed("composer.run", &json!({"text":"/settle"})));
+        assert_eq!(policy("privacy.ids", &Value::Null), Policy::Passive);
+        assert_eq!(policy("thread.usage", &json!({"thread":"t1"})), Policy::Passive);
         // the ring's recordings are read and heard again; its webhook, token and delivery stay native
         assert_eq!(policy("ring.list", &json!({"q":"sam"})), Policy::Passive);
         assert_eq!(policy("ring.hear", &json!({"note":"n1","engine":"local"})), Policy::Activity);

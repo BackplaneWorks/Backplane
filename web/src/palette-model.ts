@@ -17,7 +17,8 @@ export type PaletteAction =
   | { type: "move-project" }
   | { type: "improvements" }
   | { type: "settings" }
-  | { type: "sidebar" };
+  | { type: "sidebar" }
+  | { type: "streamer" };
 
 export type PaletteKind = "thread" | "bot" | "project" | "action" | "command" | "you said" | "agent said";
 
@@ -54,6 +55,8 @@ export interface PaletteState {
   bots: BotItem[];
   railItems: RailEntry[];
   commands: SlashCommand[];
+  /** streamer mode is on (streamer.ts): the palette offers to turn it off */
+  streamerOn?: boolean;
 }
 
 export interface PaletteLabels {
@@ -226,6 +229,14 @@ export function buildPaletteItems(state: PaletteState, labels: PaletteLabels = D
     place: "",
     kind: "action",
     action: { type: "sidebar" },
+  });
+  out.push({
+    label: state.streamerOn
+      ? t("gpui.streamer.off", "Streamer mode: turn off")
+      : t("gpui.streamer.on", "Streamer mode: hide emails, paths and machine names"),
+    place: "",
+    kind: "action",
+    action: { type: "streamer" },
   });
 
   // a chat in no project: always offered, whatever is open
