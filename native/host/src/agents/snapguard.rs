@@ -30,8 +30,22 @@ pub fn is_guard_event(e: &Value) -> bool {
 }
 /// Timeout for the git availability probe before write_guard / turn_guard_start.
 pub const GIT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Timeout for the pre-turn snapshot inside `turn_guard_start` so a stalled git/repo_lock never leaves a thread stuck at "running" forever.
+pub const TURN_SNAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// Timeout for the pre-write snapshot inside `write_guard` so a stalled git/repo_lock never hangs BeginCommit for 300s.
 pub const WRITE_SNAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() { h.abort(); }
+    }
+}
+
+fn fmt_limit(limit: std::time::Duration) -> String {
+    let secs = limit.as_secs_f64();
+    if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") }
+}
 
 /// Whether git runs here (Windows: one installed since this hub started is put on its PATH first).
 pub async fn git_runs() -> bool {
@@ -118,28 +132,69 @@ impl Agents {
     pub async fn in_review(&self, th: &str) -> bool { self.turn_guard(th).map_or_else(|| false, |g| g.review) || self.world().await.setting(&review_key(th)) == "1" }
 
     /// Before a turn's input reaches the agent: the folder made a repository if it is in none, the review mode decided from the request
-    /// (`text`, None to keep the last one), and the work tree snapshotted. Never fails the turn: what could not be done is said.
-    /// Err: git is not on this computer, so the turn does not start (nothing could be snapshotted); the thread has an Install Git ask.
-    pub async fn turn_guard_start(self: &Arc<Self>, th: &str, cwd: &str, text: Option<&str>) -> Result<(), String> { self.turn_guard_start_by(th, cwd, text, false).await }
-    /// `turn_guard_start`; `person`: the person's own message started this turn (they can answer a mass-deletion ask).
-    pub async fn turn_guard_start_by(self: &Arc<Self>, th: &str, cwd: &str, text: Option<&str>, person: bool) -> Result<(), String> {
-        if crate::copy::on() || cwd.is_empty() { return Ok(()) }
+    /// (`text`, None to keep the last one), and the work tree snapshotted.
+    /// Ok(true): ready to start; Ok(false): cancelled by Stop/Interrupt while waiting; Err: git missing or pre-turn snapshot timed out.
+    pub(crate) async fn turn_guard_start_interruptible(
+        self: &Arc<Self>,
+        th: &str,
+        cwd: &str,
+        text: Option<&str>,
+        person: bool,
+        ends: &super::HistEnds,
+        stop_gen: u64,
+    ) -> Result<bool, String> {
+        if crate::copy::on() || cwd.is_empty() { return Ok(true) }
         // a bot's own thread or a project-free Quick Chat works in its own folder, never blocked for git, never snapshotted
-        { let w = self.world().await; if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS) { return Ok(()) } }
-        if !git_runs().await { self.git_missing(th).await; return Err(GIT_MISSING.into()) }
+        { let w = self.world().await; if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS) { return Ok(true) } }
+        let git_ok = tokio::select! {
+            biased;
+            _ = ends.stopped_since(stop_gen) => return Ok(false),
+            ok = git_runs() => ok,
+        };
+        if !git_ok { self.git_missing(th).await; return Err(GIT_MISSING.into()) }
         self.close_git_asks(th).await; // installed meanwhile (setup, or this ask's own press): the ask is done
-        self.guard_begin(th, cwd, text, true).await;
-        if let Some(g) = self.turn_guards.lock().unwrap().get_mut(th) { g.person = person }
-        Ok(())
-    }
-    /// `turn_guard_start`; `new_turn` false for a guard taken late, at a write of a turn that has none (an earlier turn's restore ask stays open).
-    async fn guard_begin(self: &Arc<Self>, th: &str, cwd: &str, text: Option<&str>, new_turn: bool) {
-        if crate::copy::on() || cwd.is_empty() { return }
-        let g = self.compute_guard(th, cwd, text, new_turn).await;
-        self.turn_guards.lock().unwrap().insert(th.to_string(), g);
+        let limit = self.hub.setting("snap.timeout.ms").await
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&ms| ms > 0).map(std::time::Duration::from_millis)
+            .unwrap_or(TURN_SNAP_TIMEOUT);
+        let root = kc::design_root(cwd);
+        let say = if std::path::Path::new(&root).is_dir() {
+            let (me, th2) = (self.clone(), th.to_string());
+            Some(tokio::spawn(async move {
+                tokio::time::sleep(SNAP_SAY).await;
+                me.guard_say(&th2, "info", "Taking a snapshot of the project before the agent starts (a large folder takes a while the first time)\u{2026}".into()).await;
+            }))
+        } else { None };
+        let _say = AbortOnDrop(say);
+        // Detached so a timeout or Stop never drops `repo_lock` while a non-abortable write git child is still finishing,
+        // and a late-finishing snapshot never overwrites a newer turn's guard.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (me, th_s, cwd_s, text_s) = (self.clone(), th.to_string(), cwd.to_string(), text.map(str::to_string));
+        tokio::spawn(async move {
+            let g = me.compute_guard(&th_s, &cwd_s, text_s.as_deref(), true, false).await;
+            let _ = tx.send(g);
+        });
+        let res = tokio::select! {
+            biased;
+            _ = ends.stopped_since(stop_gen) => return Ok(false),
+            r = tokio::time::timeout(limit, rx) => r,
+        };
+        drop(_say);
+        match res {
+            Ok(Ok(mut g)) => {
+                g.person = person;
+                self.turn_guards.lock().unwrap().insert(th.to_string(), g);
+                Ok(true)
+            }
+            Ok(Err(_)) => Err("Pre-turn git snapshot failed unexpectedly. Retry the turn.".into()),
+            Err(_) => {
+                let secs_str = fmt_limit(limit);
+                Err(format!("Could not snapshot the project before starting: pre-turn git snapshot timed out after {secs_str} (git or the project repository lock did not finish). Retry once git is idle."))
+            }
+        }
     }
     /// Compute the snapshot and review state without mutating `self.turn_guards` (used so a timed-out detached call cannot overwrite a newer turn).
-    async fn compute_guard(self: &Arc<Self>, th: &str, cwd: &str, text: Option<&str>, new_turn: bool) -> TurnGuard {
+    async fn compute_guard(self: &Arc<Self>, th: &str, cwd: &str, text: Option<&str>, new_turn: bool, emit_say: bool) -> TurnGuard {
         let cur = self.world().await.setting(&review_key(th)).to_string(); let prev = cur == "1";
         let review = text.map_or(prev, |t| review_next(prev, t));
         // a new message decides afresh; the person's "off" ("0") lasts until it, a late guard (no text) keeps what is set
@@ -153,10 +208,12 @@ impl Agents {
         // The agent gets the turn only once the snapshot is taken: it must hold the state before the turn, whatever the agent's own tools write
         // (#1233, #1246). The snapshot is incremental (files/snapshot.rs keeps its index between turns), so it is quick after the first; a slow one
         // says so in the thread.
-        let (me, th2) = (self.clone(), th.to_string());
-        let say = tokio::spawn(async move { tokio::time::sleep(SNAP_SAY).await; me.guard_say(&th2, "info", "Taking a snapshot of the project before the agent starts (a large folder takes a while the first time)\u{2026}".into()).await });
+        let _say = if emit_say {
+            let (me, th2) = (self.clone(), th.to_string());
+            AbortOnDrop(Some(tokio::spawn(async move { tokio::time::sleep(SNAP_SAY).await; me.guard_say(&th2, "info", "Taking a snapshot of the project before the agent starts (a large folder takes a while the first time)\u{2026}".into()).await })))
+        } else { AbortOnDrop(None) };
         let r = self.take_snapshot(th, &root).await;
-        say.abort();
+        drop(_say);
         if let Some((top, turn, reference)) = r { g = TurnGuard { top, turn, reference, ..g } }
         g
     }
@@ -209,8 +266,7 @@ impl Agents {
         if g.as_ref().is_some_and(|g| g.wrote) { return Ok(()) }
         let prev_person = g.as_ref().is_some_and(|g| g.person);
         let timed_out = || {
-            let secs = limit.as_secs_f64();
-            let secs_str = if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") };
+            let secs_str = fmt_limit(limit);
             (
                 format!("No snapshot before this turn's first edit: pre-write git snapshot timed out after {secs_str}"),
                 format!("KiCad write blocked: pre-write git snapshot timed out after {secs_str} (git or the project repository lock did not finish). Retry once git is idle."),
@@ -241,7 +297,7 @@ impl Agents {
                 if !crate::copy::on() && !cwd.is_empty() {
                     let me = self.clone();
                     let th_s = th.to_string();
-                    match Self::await_detached(limit, async move { me.compute_guard(&th_s, &cwd, None, false).await }).await {
+                    match Self::await_detached(limit, async move { me.compute_guard(&th_s, &cwd, None, false, true).await }).await {
                         Ok(mut computed) => {
                             computed.wrote = true;
                             computed.person |= prev_person;

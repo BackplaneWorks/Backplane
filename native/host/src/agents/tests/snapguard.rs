@@ -479,3 +479,77 @@ done
         .await
         .expect("canonical path must acquire repo_lock once symlink holder drops");
 }
+
+#[tokio::test(flavor = "multi_thread")] async fn stalled_pre_turn_snapshot_times_out_cleanly_without_leaving_thread_stuck() {
+    let bin = dir("sg-turn-tmo-bin"); script(&bin, "claude", DOER);
+    let (hub, ag, _home, work) = start("sg-turn-tmo", |w| {
+        std::fs::write(w.join("a.txt"), "one\n").unwrap();
+        git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        base_log(w, 1, "")
+    }, |_| Cli::standin(&bin)).await;
+    hub.commit(&json!({"$":"SettingSet","key":"snap.timeout.ms","value":"250","at":1700000002})).await.unwrap();
+
+    let top = sn::top_of(&work.to_string_lossy()).await.unwrap();
+    let lock = sn::repo_lock(&top).await;
+    let from = len(&hub).await;
+
+    // turn.start answers promptly once events are durable, rather than blocking on the stalled snapshot.
+    let t0 = Instant::now();
+    let reply = tokio::time::timeout(Duration::from_secs(2), rpc(&hub, "turn.start", json!({"thread":T1,"text":"please edit the notes"})))
+        .await
+        .expect("turn.start must not block on stalled pre-turn snapshot");
+    assert_eq!(reply["ok"], true);
+    assert!(t0.elapsed() < Duration::from_secs(2));
+
+    // Pre-turn snapshot times out cleanly -> turn transitions to failed instead of sitting at "running" forever.
+    let ev = until(&hub, from, 5, |ev| ev.iter().any(|e| turn_is(e, "failed"))).await;
+    assert!(
+        ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.contains("pre-turn git snapshot timed out"))),
+        "expected timeout ActivityLogged, got: {ev:?}"
+    );
+    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one\n", "agent must not have run without a snapshot");
+
+    // Once the lock clears and timeout is restored, a retry succeeds normally.
+    drop(lock);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    hub.commit(&json!({"$":"SettingSet","key":"snap.timeout.ms","value":"","at":1700000003})).await.unwrap();
+    let ev2 = turn(&hub, "please edit the notes").await;
+    assert!(ev2.iter().any(|e| turn_is(e, "completed")), "retry after lock release should succeed: {ev2:?}");
+    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "agent\n");
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn interrupt_cancels_waiting_pre_turn_snapshot_without_timing_out() {
+    let bin = dir("sg-turn-int-bin"); script(&bin, "claude", DOER);
+    let (hub, ag, _home, work) = start("sg-turn-int", |w| {
+        std::fs::write(w.join("a.txt"), "one\n").unwrap();
+        git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        base_log(w, 1, "")
+    }, |_| Cli::standin(&bin)).await;
+
+    let top = sn::top_of(&work.to_string_lossy()).await.unwrap();
+    let lock = sn::repo_lock(&top).await;
+    let from = len(&hub).await;
+
+    let reply = tokio::time::timeout(Duration::from_secs(2), rpc(&hub, "turn.start", json!({"thread":T1,"text":"please edit the notes"})))
+        .await
+        .expect("turn.start must answer promptly while snapshot waits");
+    assert_eq!(reply["ok"], true);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // Interrupt / Stop must cancel the pre-turn snapshot wait promptly instead of timing out behind the actor.
+    tokio::time::timeout(Duration::from_secs(3), ag.interrupt(T1))
+        .await
+        .expect("interrupt must not time out while pre-turn snapshot is waiting")
+        .unwrap();
+    let ev = until(&hub, from, 5, |ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await;
+    assert!(!ev.iter().any(|e| turn_is(e, "completed")), "interrupted turn must not complete: {ev:?}");
+    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one\n", "agent must not have run after interrupt");
+
+    drop(lock);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one\n", "dropping lock after interrupt must not start the cancelled turn");
+    let ev2 = turn(&hub, "please edit the notes").await;
+    assert!(ev2.iter().any(|e| turn_is(e, "completed")), "subsequent turn should succeed: {ev2:?}");
+    ag.shutdown();
+}

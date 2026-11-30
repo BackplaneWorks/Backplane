@@ -1056,35 +1056,114 @@ pub fn cli_version_output(cli: &str) -> Option<std::process::Output> {
 pub fn cli_version_within(cli: &str, limit: Duration) -> Option<std::process::Output> {
     probe_cli_version_uncached_until(Path::new(cli), limit, 2, None).into_output()
 }
+/// Backoff schedule for re-probing `kicad-cli --version` after a transient timeout (e.g., macOS startup load / swap pressure):
+/// each delay exceeds `VERSION_FAILURE_TTL` (30 s) so the negative cache entry expires before the retry runs.
+const CAD_PROBE_RETRIES: &[Duration] = &[Duration::from_secs(31), Duration::from_secs(60), Duration::from_secs(120)];
+
+fn cad_probe_gen() -> Arc<std::sync::atomic::AtomicU64> {
+    static GEN: OnceLock<Arc<std::sync::atomic::AtomicU64>> = OnceLock::new();
+    GEN.get_or_init(|| Arc::new(std::sync::atomic::AtomicU64::new(0))).clone()
+}
+
 /// Publish what this machine has for Settings > CAD: info `kicad.cli`, `kicad.version`, `kicad.status`, `kicad.source` and `freecad` (empty when absent).
+/// A transient `--version` timeout keeps `"checking"` (or preserves an already-verified healthy status for the same CLI) and schedules a
+/// generation-guarded background retry instead of immediately marking a working runtime `"broken"`.
 pub async fn publish_cad(hub: &Arc<Hub>) {
-    let env = runtime(hub).await;
-    let cli = env.cli.clone();
-    let probe = if cli.is_empty() { None } else {
-        tokio::task::spawn_blocking(move || cli_version_output(&cli)).await.ok().flatten()
-    };
-    let ran = probe.as_ref().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    let (status, version) = cad_status(&env, ran.as_deref());
-    let source = if hub.setting("kicad.path").await.map_or(false, |s| !s.is_empty()) { "setting" } else { "path" };
-    let fc = super::stepglb::freecad_cmd(&hub.cfg.home);
-    // the found runtime's own capabilities (its manifest), comma-separated: what an update offers over it is said from these
-    let caps = env.caps.join(",");
-    // the Backplane library the runtime pins (its manifest's backplaneLibrary): "2026.11.13 (314532f)", "" for none
-    let library = if env.root.is_empty() || status == "stock" { String::new() } else { library_label(&manifest_of(&env.root)) };
-    // the update a person is offered where they work (the pane's strip at Edit, as well as Settings): this hub's package over an older
-    // Backplane runtime, with what it brings and its size; "" when there is none (install.rs `update_offer`)
-    // and with no KiCad at all, the install (missing_offer): shown after the person's Edit press, installed only on their Install press
-    let folder = super::install::folder_words(&super::install::parent(&hub.cfg.home), std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from).as_deref(), cfg!(windows));
-    let update = super::install::update_offer(super::install::package(), &status, &version, &env.caps)
-        .or_else(|| super::install::missing_offer(super::install::package(), &status, &folder, super::install::this_os())).map_or(String::new(), |v| v.to_string());
-    eprintln!("kicad: runtime {} {} at {}; update offer: {}", status, if version.is_empty() { "-" } else { &version }, if env.cli.is_empty() { "-" } else { &env.cli }, if update.is_empty() { "none" } else { &update });
-    for (k, v) in [("kicad.cli", env.cli.as_str()), ("kicad.version", version.as_str()), ("kicad.status", status.as_str()), ("kicad.source", source), ("kicad.caps", caps.as_str()), ("kicad.library", library.as_str()), ("kicad.update", update.as_str()), ("freecad", fc.as_str())] { hub.set_info(k, v).await; }
-    // the libraries the selected runtime registers by default reach the person's existing tables (libtables.rs); a copy of the log changes nothing
-    if !env.root.is_empty() && !crate::copy::on() {
-        let (root, ver, home) = (PathBuf::from(&env.root), version.clone(), hub.cfg.home.clone());
-        let said = tokio::task::spawn_blocking(move || super::libtables::config_root().map(|c| super::libtables::sync(&root, &ver, &c, &home)).unwrap_or_default()).await.unwrap_or_default();
-        for l in said { eprintln!("kicad: library tables: {l}") }
+    let gen_ctr = cad_probe_gen();
+    let gen = gen_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let retries: Arc<[Duration]> = Arc::from(CAD_PROBE_RETRIES);
+    let probe: Arc<dyn Fn(&Path) -> ProbeOutcome + Send + Sync> = Arc::new(|cli| cli_version_cached_path(cli, crate::proc::PROBE_LIMIT, 2));
+    publish_cad_with(hub.clone(), gen_ctr, gen, 0, retries, probe).await;
+}
+
+pub(crate) fn publish_cad_with(
+    hub: Arc<Hub>,
+    gen_ctr: Arc<std::sync::atomic::AtomicU64>,
+    gen: u64,
+    attempt: usize,
+    retries: Arc<[Duration]>,
+    probe: Arc<dyn Fn(&Path) -> ProbeOutcome + Send + Sync>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        if gen_ctr.load(std::sync::atomic::Ordering::SeqCst) != gen { return }
+        let env = runtime(&hub).await;
+        let cli = env.cli.clone();
+        let outcome = if cli.is_empty() {
+            None
+        } else {
+            let probe_fn = probe.clone();
+            Some(
+                tokio::task::spawn_blocking(move || probe_fn(Path::new(&cli)))
+                    .await
+                    .unwrap_or_else(|e| ProbeOutcome::SpawnErr(e.to_string())),
+            )
+        };
+        if gen_ctr.load(std::sync::atomic::Ordering::SeqCst) != gen { return }
+        let (status, version, retry_delay) = match outcome {
+            Some(ProbeOutcome::Timeout { .. }) => {
+                let info = hub.info_now();
+                let prev_cli = info["kicad.cli"].as_str().unwrap_or("");
+                let prev_status = info["kicad.status"].as_str().unwrap_or("");
+                let prev_version = info["kicad.version"].as_str().unwrap_or("");
+                let delay = retries.get(attempt).copied();
+                let (st, ver) = cad_timeout_status(&env, prev_cli, prev_status, prev_version, delay.is_some());
+                (st, ver, delay)
+            }
+            Some(ProbeOutcome::Output(o)) if o.status.success() => {
+                let ran = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                let (st, ver) = cad_status(&env, Some(&ran));
+                (st, ver, None)
+            }
+            _ => {
+                let (st, ver) = cad_status(&env, None);
+                (st, ver, None)
+            }
+        };
+        let source = if hub.setting("kicad.path").await.map_or(false, |s| !s.is_empty()) { "setting" } else { "path" };
+        let fc = super::stepglb::freecad_cmd(&hub.cfg.home);
+        // the found runtime's own capabilities (its manifest), comma-separated: what an update offers over it is said from these
+        let caps = env.caps.join(",");
+        // the Backplane library the runtime pins (its manifest's backplaneLibrary): "2026.11.13 (314532f)", "" for none
+        let library = if env.root.is_empty() || status == "stock" { String::new() } else { library_label(&manifest_of(&env.root)) };
+        // the update a person is offered where they work (the pane's strip at Edit, as well as Settings): this hub's package over an older
+        // Backplane runtime, with what it brings and its size; "" when there is none (install.rs `update_offer`)
+        // and with no KiCad at all, the install (missing_offer): shown after the person's Edit press, installed only on their Install press
+        let folder = super::install::folder_words(&super::install::parent(&hub.cfg.home), std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from).as_deref(), cfg!(windows));
+        let update = super::install::update_offer(super::install::package(), &status, &version, &env.caps)
+            .or_else(|| super::install::missing_offer(super::install::package(), &status, &folder, super::install::this_os())).map_or(String::new(), |v| v.to_string());
+        if let Some(delay) = retry_delay {
+            eprintln!("kicad: runtime probe timed out at {}; keeping {} and retrying in {} s (retry {}/{})", env.cli, status, delay.as_secs(), attempt + 1, retries.len());
+        } else {
+            eprintln!("kicad: runtime {} {} at {}; update offer: {}", status, if version.is_empty() { "-" } else { &version }, if env.cli.is_empty() { "-" } else { &env.cli }, if update.is_empty() { "none" } else { &update });
+        }
+        for (k, v) in [("kicad.cli", env.cli.as_str()), ("kicad.version", version.as_str()), ("kicad.status", status.as_str()), ("kicad.source", source), ("kicad.caps", caps.as_str()), ("kicad.library", library.as_str()), ("kicad.update", update.as_str()), ("freecad", fc.as_str())] { hub.set_info(k, v).await; }
+        if attempt > 0 { hub.bump_views(); }
+        // the libraries the selected runtime registers by default reach the person's existing tables (libtables.rs); a copy of the log changes nothing
+        if !env.root.is_empty() && !crate::copy::on() && retry_delay.is_none() {
+            let (root, ver, home) = (PathBuf::from(&env.root), version.clone(), hub.cfg.home.clone());
+            let said = tokio::task::spawn_blocking(move || super::libtables::config_root().map(|c| super::libtables::sync(&root, &ver, &c, &home)).unwrap_or_default()).await.unwrap_or_default();
+            for l in said { eprintln!("kicad: library tables: {l}") }
+        }
+        if let Some(delay) = retry_delay {
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                if gen_ctr.load(std::sync::atomic::Ordering::SeqCst) != gen { return }
+                publish_cad_with(hub, gen_ctr, gen, attempt + 1, retries, probe).await;
+            });
+        }
+    })
+}
+/// Status/version when `kicad-cli --version` timed out: while retries remain, keep `"checking"` (or preserve an already-verified healthy
+/// status for the exact same CLI path); mark `"broken"` only once retries are exhausted.
+pub fn cad_timeout_status(env: &Env, prev_cli: &str, prev_status: &str, prev_version: &str, retries_left: bool) -> (String, String) {
+    if env.cli.is_empty() { return ("missing".into(), String::new()) }
+    if retries_left {
+        if prev_cli == env.cli && matches!(prev_status, "ok" | "old" | "stock") {
+            return (prev_status.to_string(), prev_version.to_string());
+        }
+        return ("checking".into(), String::new());
     }
+    ("broken".into(), String::new())
 }
 /// What Settings > CAD says of a runtime: its status and version from the probe's `--version` (None: it did not run). A Backplane
 /// runtime's `--version` prints only KiCad's number (bp.4 prints `10.99.0`), so its manifest's version and status are taken when the
@@ -3327,6 +3406,97 @@ mod tests {
         let updated = cli_version_output(&cli_s).expect("re-probed after file update");
         assert_eq!(String::from_utf8_lossy(&updated.stdout).trim(), "10.0.10-updated");
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+    }
+
+    #[test] fn cad_timeout_status_keeps_checking_or_known_good_until_retries_exhausted() {
+        let bp = Env { cli: "/opt/bp/kicad-cli".into(), version: "10.99.0-bp.13.5".into(), status: "ok".into(), ..Default::default() };
+        assert_eq!(cad_timeout_status(&Env::default(), "", "checking", "", true), ("missing".into(), String::new()));
+        assert_eq!(cad_timeout_status(&bp, "", "checking", "", true), ("checking".into(), String::new()));
+        assert_eq!(cad_timeout_status(&bp, "/opt/bp/kicad-cli", "ok", "10.99.0-bp.13.5", true), ("ok".into(), "10.99.0-bp.13.5".into()));
+        assert_eq!(cad_timeout_status(&bp, "/other/kicad-cli", "ok", "10.99.0-bp.13.5", true), ("checking".into(), String::new()));
+        assert_eq!(cad_timeout_status(&bp, "/opt/bp/kicad-cli", "ok", "10.99.0-bp.13.5", false), ("broken".into(), String::new()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")] async fn publish_cad_retries_transient_timeout_then_recovers_without_marking_broken() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::ExitStatusExt;
+        let root = crate::plat::tmp::dir("cad-retry-ok");
+        let home = root.join("hub"); std::fs::create_dir_all(&home).unwrap();
+        let cli = root.join("kicad-cli");
+        std::fs::write(&cli, "#!/bin/sh\necho 10.0.9\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = crate::hub::Cfg { home, version: "0.0.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":1})).await.unwrap();
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_probe = calls.clone();
+        let probe: Arc<dyn Fn(&Path) -> ProbeOutcome + Send + Sync> = Arc::new(move |_| {
+            let n = calls_probe.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                ProbeOutcome::Timeout { limit: Duration::from_secs(15), attempts: 2 }
+            } else {
+                ProbeOutcome::Output(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: b"10.0.9\n".to_vec(),
+                    stderr: vec![],
+                })
+            }
+        });
+        let gen_ctr = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let retries: Arc<[Duration]> = Arc::from([Duration::from_millis(40)]);
+        publish_cad_with(hub.clone(), gen_ctr, 1, 0, retries, probe).await;
+        assert_eq!(hub.info_now()["kicad.status"], "checking", "single startup timeout must not mark runtime broken");
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if hub.info_now()["kicad.status"] == "stock" { break }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("background retry should recover to stock");
+        assert_eq!(hub.info_now()["kicad.version"], "10.0.9");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")] async fn publish_cad_marks_broken_after_timeout_retries_exhausted_and_cancels_stale_gen() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::plat::tmp::dir("cad-retry-broken");
+        let home = root.join("hub"); std::fs::create_dir_all(&home).unwrap();
+        let cli = root.join("kicad-cli");
+        std::fs::write(&cli, "#!/bin/sh\necho 10.0.9\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = crate::hub::Cfg { home, version: "0.0.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":1})).await.unwrap();
+
+        let probe_tmo: Arc<dyn Fn(&Path) -> ProbeOutcome + Send + Sync> = Arc::new(|_| ProbeOutcome::Timeout { limit: Duration::from_secs(15), attempts: 2 });
+        let gen_ctr = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let retries: Arc<[Duration]> = Arc::from([Duration::from_millis(30)]);
+        publish_cad_with(hub.clone(), gen_ctr.clone(), 1, 0, retries.clone(), probe_tmo.clone()).await;
+        assert_eq!(hub.info_now()["kicad.status"], "checking");
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if hub.info_now()["kicad.status"] == "broken" { break }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("exhausted retries should transition to broken");
+
+        // Bumping generation cancels a pending retry before it can overwrite newer info.
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_p = calls.clone();
+        let probe_cnt: Arc<dyn Fn(&Path) -> ProbeOutcome + Send + Sync> = Arc::new(move |_| {
+            calls_p.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ProbeOutcome::Timeout { limit: Duration::from_secs(15), attempts: 2 }
+        });
+        let gen2 = gen_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        publish_cad_with(hub.clone(), gen_ctr.clone(), gen2, 0, Arc::from([Duration::from_millis(80)]), probe_cnt).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        gen_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "superseded generation must cancel scheduled retry");
     }
 }
 
