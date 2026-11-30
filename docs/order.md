@@ -54,7 +54,7 @@ The agents' instructions are built in `native/host/src/agents/prompt.rs` (`order
   - The review runs as a task of the buy thread (`delegate_task`): in the same folder, on the very files to be ordered, its result coming back as a message that wakes the buy thread.
   - Issues from a review stop the export until they are fixed (another task, in the same folder, then the review again) or the person says to order anyway.
   - The gate is the hub's, not the agent's: a current, passed review answers "go on"; none or stale opens Review for manufacturing / Order without a review; current with issues posts them as bullets (the review's `issues`, else its summary cut at its semicolons) with the link `.backplane/review.md`, then opens Fix them first / Order anyway. Agents skipped listing the issues when told to.
-- **The pilot:** while the order server's Stripe key is a test key (or `FAB_PILOT=1`; order/fabsrv's `config.PILOT`), Stripe's page, the quote and the page back from Stripe say that ordering through Backplane is a pilot, the card will not be charged (Stripe's test card 4242 4242 4242 4242 walks the checkout), and the exported files in `mfg/` can be ordered from any fabricator. The quote carries `pilot`, so the hub calls a paid test checkout "pilot" (`Order.state.pilot`): it says so in the thread, alerts no one, never shows as Ordered and is not watched further (laws `order_pilot_*`).
+- **The pilot:** while the order server's Stripe key is a test key (or `FAB_PILOT=1`), Stripe's page, the quote and the page back from Stripe say that ordering through Backplane is a pilot, the card will not be charged (Stripe's test card 4242 4242 4242 4242 walks the checkout), and the exported files in `mfg/` can be ordered from any fabricator. The quote carries `pilot`, so the hub calls a paid test checkout "pilot" (`Order.state.pilot`): it says so in the thread, alerts no one, never shows as Ordered and is not watched further (laws `order_pilot_*`).
 - **Nothing waits on the person:** `order_ask` and `order_quote` answer the agent at once and it ends its turn (an MCP call held open died after about five minutes, Node's fetch timeout, and the person's later tap went nowhere). An order question parks nothing: its answer is posted in the thread as the person's message, which starts (or queues) the agent's turn however long they took, and a Stop or a crash leaves it open. The files' approval still parks, and once the person sends, the quote is posted and the agent gets a system message with its total; Not now tells it too, and a retired run tells no one. The approval stays open across a hub restart too (an update, say): what it would send is kept in `<home>/orders/ask-<id>.json`, so its Send still sends exactly the files the person saw; an approval whose list was not kept (made by an older hub) tells the agent to call `order_quote` again. Once answered, the thread keeps one line: "Sent for a quote: 13 files from mfg/…" or "Not sent: …".
 - **Manufacturing reviews** (`Order.prompt.review`, in every agent's project instructions): what makes a fab refuse a design or charge more, not the circuit. The findings go to `.backplane/review.md`; the verdict (ok or issues) and a line go to `order_review {action: "record"}`.
   - With Ordering on, `order_review` is every thread's tool (`Bots.order.tools`). The hub hashes the design: the names and contents of every board, schematic, STEP, DXF and fab file outside `mfg/`, `extra/` and `.backplane/` (`Od.print`).
@@ -75,14 +75,7 @@ The agents' instructions are built in `native/host/src/agents/prompt.rs` (`order
 
 ## Checking it end to end
 
-`test/order/buy_e2e.py` walks the whole flow in the GPUI window with real X input, as a person does, against `order/fabsrv` on loopback
-(`test/order/local_server.py`: the stand-in fab pack and a Stripe double) and a scripted stand-in agent (`claude_standin.ts` mode `buyflow`,
-which exports with kicad-cli as a buy thread's agent does, `test/order/export_kicad.py`): Buy it with its estimate → the review gate →
-Review for manufacturing as a task that records its verdict → the country and the US state typed in their boxes → the files' approval
-("Ships to US (GA)"), outliving a hub restart → Send → waiting for the quote → the quote's four lines (Manufacturing, Shipping, Duties &
-taxes, Sales tax (estimated)), the card's total, customs line and Buy now → the order server's page, which pays the double → Paid →
-placed and shipped by the operator, said by a restarted hub. `--paused` checks that Buy now shows the paused page instead.
-
-    XV=<Xvfb tree> TWM=<twm> BUN=<bun> VK_ICD_FILENAMES=<lavapipe icd> BACKPLANE_GPUI_ASSETS=assets \
-      python3 test/order/buy_e2e.py --client <backplane-gpui> --hub <backplane-hub> --python <venv with order/requirements.txt> \
-      [--project <a KiCad project folder, copied>] [--display :N] [--port N]
+The order server and its end-to-end tests (the whole Buy it flow in the GPUI window, on Android and on
+iOS, against the server on loopback with a stand-in fab pack and a Stripe double) live in the private
+backend repo. The hub side is tested here: `native/host/src/agents/tests/order.rs` and the `tests`
+modules of `settings/order.rs`, `settings/order_view.rs`, `settings/fab.rs` and `present/ready.rs`.

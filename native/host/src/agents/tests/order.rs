@@ -322,7 +322,7 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     let o = c.output().unwrap(); let out = String::from_utf8_lossy(&o.stdout); assert!(o.status.success() && out.contains("copy_probe ... ok"), "{out}{}", String::from_utf8_lossy(&o.stderr));
 }
 
-/// The whole way against the real order server (test/order/local_server.py: order/fabsrv with its stand-in fab pack and a Stripe double), the one thing a fake cannot show:
+/// The whole way against the real order server (the private backend repo's order/e2e/local_server.py: the server with its stand-in fab pack and a Stripe double), the one thing a fake cannot show:
 /// that it takes what this hub sends. Runs only with BP_ORDER_LOCAL=<its address>, BP_ORDER_EXPORT=<an --export folder> and BP_ORDER_PILOT=1 or 0; never another address.
 #[tokio::test(flavor = "multi_thread")] async fn the_real_order_server_takes_it_and_a_test_payment_comes_back() {
     let Ok(url) = std::env::var("BP_ORDER_LOCAL") else { return }; assert!(url.starts_with("http://127.0.0.1:"), "a local order server only: {url}");
