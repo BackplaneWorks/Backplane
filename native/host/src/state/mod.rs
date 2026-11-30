@@ -292,8 +292,9 @@ impl State {
             "BotSet" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); // Bot.keep.k: an edit with an empty thread keeps the one the bot has
                 if !th.is_empty() || !self.bot_threads.contains_key(id) { self.bot_threads.insert(id.into(), th.into()); }
                 let old = self.bots_nav.get(id);
+                let about = e.get("persona").and_then(Value::as_str).map(bot_about).unwrap_or_else(|| old.map_or(String::new(), |b| b.about.clone()));
                 self.bots_nav.insert(id.into(), BotNav { name: s(e,"name")?.into(), thread: self.bot_threads[id].clone(), look:cat_look(e), color:cat::parse_color(s(e,"color")?).map(cat::color_hex).unwrap_or_default(), auto:cat::follows_name(e["auto"].as_bool(), e["look"].as_u64().unwrap_or(0), e["name"].as_str().unwrap_or("")),
-                    about: bot_about(e["persona"].as_str().unwrap_or("")), created:old.map_or(n(e,"at")?,|b|b.created), talked:old.map_or(0,|b|b.talked) }); }
+                    about, created:old.map_or(n(e,"at")?,|b|b.created), talked:old.map_or(0,|b|b.talked) }); }
             "BotDeleted" => { let id = s(e, "id")?; self.bot_threads.remove(id); self.bots_nav.remove(id); }
             "RoomSet" => { let id = s(e,"id")?; let old = self.rooms_nav.get(id).cloned(); let was = old.as_ref().map_or((false,false),|r|(r.ephemeral,r.closed)); let (ephemeral,closed) = room_life(e,was);
                 let keep = |k: &str, o: Option<&String>| e.get(k).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| o.cloned().unwrap_or_default());
@@ -526,9 +527,9 @@ mod tests {
     }
     #[test] fn a_bot_edit_with_an_empty_thread_keeps_its_thread() {
         // Bot.keep.k: bots.edit logs thread "" and must not unhook the bot from its thread
-        let s = fold(&[r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":1}"#, r#"{"$":"BotSet","id":"b1","name":"Bub2","thread":"","look":1,"persona":"x","at":2}"#]);
+        let s = fold(&[r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":1}"#, r#"{"$":"BotSet","id":"b1","name":"Bub2","thread":"","look":1,"persona":"x","at":2}"#, r#"{"$":"BotSet","id":"b1","name":"Bub2","thread":"","look":1,"at":3}"#]);
         assert_eq!(s.bot_threads["b1"], "tb");
-        assert_eq!(s.bots_nav["b1"].about, "x");
+        assert_eq!(s.bots_nav["b1"].about, "x", "a BotSet with no persona key keeps the previous about");
         let s = fold(&[r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":1}"#, r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tc","look":0,"persona":"","at":2}"#]);
         assert_eq!(s.bot_threads["b1"], "tc", "a non-empty thread replaces it");
         assert_eq!(fold(&[r#"{"$":"BotSet","id":"b2","name":"N","thread":"","look":0,"persona":"","at":1}"#]).bot_threads["b2"], "", "a new bot with no thread has none");
