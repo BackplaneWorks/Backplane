@@ -163,8 +163,9 @@ pub async fn changed(hub: &Arc<Hub>, link: &str, project: &str, kind: &str, have
         let socket = super::peerws::connected(&hub.cfg.home, link);
         // with a socket the watch is renewed now and then and notices do the rest; without one every ask is a look
         if !socket || renewed.is_none_or(|t| t.elapsed() >= RENEW) {
-            let sig = super::farblob::ask(hub, link, "design.watch", &p).await?["sig"].as_str().unwrap_or("").to_string();
-            renewed = Some(Instant::now());
+            // (a link with no socket cannot be told: it asks the signature and leaves the owner's looker alone)
+            let sig = super::farblob::ask(hub, link, if socket { "design.watch" } else { "design.sig" }, &p).await?["sig"].as_str().unwrap_or("").to_string();
+            renewed = socket.then(Instant::now);
             if sig != have { return Ok(sig) }
         }
         let until = tokio::time::Instant::now() + if socket { RENEW } else { ASK };
