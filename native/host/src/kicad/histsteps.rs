@@ -176,7 +176,7 @@ pub fn bar_of_on(windows: bool, all: Vec<Step>, es: &[Src], kind: u8, file: &str
     let mut fold: HashMap<&str, String> = HashMap::new(); let mut first: Option<&str> = None;
     for e in es {
         let base = step_of_on(windows, e).is_some_and(|s| s.base);
-        if !e.msg && (e.role == "tool" || e.role == "step") && !base { let f = *first.get_or_insert(e.id.as_str()); fold.insert(e.id.as_str(), format!("fold:{f}")); }
+        if !e.msg && (e.role == "tool" || e.role == "step" || (e.role == "info" && e.kind == "steer")) && !base { let f = *first.get_or_insert(e.id.as_str()); fold.insert(e.id.as_str(), format!("fold:{f}")); }
         else if !base { first = None }
     }
     let row = |s: &Step| -> String { match by.get(s.entry.as_str()) { Some(e) if e.msg => e.id.clone(), _ => fold.get(s.entry.as_str()).or_else(|| fold.get(s.id.as_str())).cloned().unwrap_or_default() } };
@@ -368,6 +368,13 @@ mod tests {
         assert_eq!(s[1]["new"], "git\t/p/.git\tc2\t2\t/p/s.kicad_sch", "with no file known, the file of the kind the step changed");
         let none = bar_on(false, &log(), 0, "/p/elsewhere.kicad_pcb", &|t| format!("{t}"));
         assert!(none["steps"].as_array().unwrap().is_empty()); assert_eq!(none["live"], "Live"); assert_eq!(none["note"], "The live file. Compare it with any commit, branch or tag.");
+    }
+    #[test] fn a_steer_before_a_step_shares_its_fold_row() {
+        let mut l = log();
+        l.insert(2, act("s1", "info", "steer", "Steered: widen +5V", 105));
+        let v = bar_on(false, &l, 0, "/p/b.kicad_pcb", &|t| format!("T{t}"));
+        let s = v["steps"].as_array().unwrap();
+        assert_eq!(s[1]["row"].as_str(), Some("fold:s1"), "step after a steer points to the steer-headed fold");
     }
     #[test] fn a_step_is_shown_from_where_its_commit_is_now() {
         let mk = |c: &str, p: &str| Step { id: format!("step:{c}"), entry: String::new(), c: c.into(), p: p.into(), g: "/p/.backplane/history.git".into(), top: "/p".into(), files: vec![("M".into(), "b.kicad_pcb".into())], at: 1, base: false, po: !p.is_empty() };
