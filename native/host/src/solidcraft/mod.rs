@@ -6,6 +6,7 @@
 //!   - `render`: pictures of a model from `solidcraft-cli snapshot`, with no window (viewer_render).
 //! The hub does no window work: the client adopts the program's window by its pid, as it does stock KiCad's.
 pub mod embed;
+pub mod remote;
 pub mod render;
 pub mod runtime;
 pub mod web;
@@ -40,6 +41,7 @@ pub fn start(hub: &Arc<Hub>) {
     }));
     runtime::start(hub);
     embed::start(hub);
+    remote::start(hub);
     web::start(hub);
 }
 

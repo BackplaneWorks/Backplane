@@ -51,6 +51,10 @@ pub struct Session {
     /// The pane left it (another page, another project) and keeps its window for a quick return: when, in seconds since the epoch;
     /// 0 while it is in a pane or popped out. A parked program is closed after [`parked_limit`].
     pub parked_at: u64,
+    /// Linked-machine project id (`<link>~<project_id>`) when `root` is a local sync mirror.
+    pub remote: Option<String>,
+    /// Sync state for remote mirrored sessions (`{state: syncing|synced|conflict|offline, ...}`).
+    pub sync: Value,
 }
 impl Session {
     pub fn is_live(&self) -> bool { self.pid != 0 && matches!(self.state.as_str(), "starting" | "ready" | "unresponsive") }
@@ -58,13 +62,20 @@ impl Session {
     pub fn to_json(&self, rt: &Value, install: &Value) -> Value {
         let installing = install["state"] == "running";
         let state = if !self.is_live() && installing { "installing" } else if self.state.is_empty() { "stopped" } else { &self.state };
-        json!({
+        let mut v = json!({
             "state": state, "pid": self.pid, "gen": self.gen, "file": self.file, "root": self.root,
             "control_port": if self.is_live() { self.port } else { 0 }, "container": self.container, "toplevel": self.toplevel, "parked": self.parked_at != 0,
             "version": self.version, "reason": self.reason,
             "install_progress": {"done": install["done"].as_u64().unwrap_or(0), "total": install["total"].as_u64().unwrap_or(0), "note": install["note"], "state": install["state"]},
             "runtime": rt,
-        })
+        });
+        if let Some(ref rem) = self.remote {
+            v["remote"] = json!(rem);
+        }
+        if !self.sync.is_null() {
+            v["sync"] = self.sync.clone();
+        }
+        v
     }
 }
 /// Info key for a project root.
@@ -238,7 +249,8 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
     let pid = child.id().unwrap_or(0);
     let gen = with(root, |s| {
         let gen = s.gen + 1;
-        *s = Session { root: s.root.clone(), file: file.to_string(), state: "starting".into(), pid, gen, port, token: token.clone(), container, toplevel, display: display.to_string(), version: rt.version.clone(), ..Default::default() };
+        let (remote, sync) = (s.remote.clone(), s.sync.clone());
+        *s = Session { root: s.root.clone(), file: file.to_string(), state: "starting".into(), pid, gen, port, token: token.clone(), container, toplevel, display: display.to_string(), version: rt.version.clone(), remote, sync, ..Default::default() };
         gen
     });
     publish(hub, root).await;
@@ -304,12 +316,83 @@ pub fn next_part(root: &str) -> String {
     let dir = Path::new(root).join("mech");
     (1..10_000).map(|n| dir.join(format!("part-{n}.sc"))).find(|p| !p.exists()).unwrap_or_else(|| dir.join("part.sc")).to_string_lossy().into_owned()
 }
+/// Whether a SolidCraft window session is currently live for `root`.
+pub fn is_live(root: &str) -> bool {
+    snapshot(root).is_live()
+}
+/// Currently open file in the SolidCraft session for `root` ("" if none).
+pub fn open_file_of(root: &str) -> String {
+    snapshot(root).file
+}
+/// Query the live embedded SolidCraft window for documents with unsaved in-memory edits.
+/// Returns an empty list if SolidCraft is not ready or does not support `document.list`.
+pub async fn unsaved_docs(root: &str) -> Vec<String> {
+    let s = snapshot(root);
+    if !s.is_live() || s.state != "ready" {
+        return Vec::new();
+    }
+    let Ok(val) = command(root, "document.list", json!({}), Duration::from_secs(3)).await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let items = val.as_array()
+        .or_else(|| val.get("documents").and_then(Value::as_array))
+        .or_else(|| val.get("docs").and_then(Value::as_array));
+    if let Some(arr) = items {
+        for item in arr {
+            let dirty = item.get("dirty").and_then(Value::as_bool).unwrap_or(false)
+                || item.get("modified").and_then(Value::as_bool).unwrap_or(false);
+            if !dirty { continue }
+            let path = item.get("path").and_then(Value::as_str).unwrap_or("");
+            if !path.is_empty() {
+                out.push(path.to_string());
+            } else if item.get("active").and_then(Value::as_bool).unwrap_or(false) && !s.file.is_empty() {
+                out.push(s.file.clone());
+            }
+        }
+    } else if val.get("dirty").and_then(Value::as_bool).unwrap_or(false)
+        || val.get("modified").and_then(Value::as_bool).unwrap_or(false)
+    {
+        let path = val.get("path").and_then(Value::as_str).unwrap_or("");
+        if !path.is_empty() {
+            out.push(path.to_string());
+        } else if !s.file.is_empty() {
+            out.push(s.file.clone());
+        }
+    }
+    out
+}
+/// Update the sync status on a remote session and publish it to clients.
+pub async fn set_sync_state(hub: &Arc<Hub>, root: &str, sync: Value) {
+    let changed = with(root, |s| {
+        if s.sync == sync { false } else { s.sync = sync; true }
+    });
+    if changed {
+        publish(hub, root).await;
+    }
+}
+/// Reload `file` in the live SolidCraft window of `root` after a remote update was pulled.
+pub async fn reload_file(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
+    let s = snapshot(root);
+    if !s.is_live() || s.state != "ready" {
+        return Ok(());
+    }
+    open_in(hub, root, file).await
+}
+
 /// Close the program of `root`: a design is saved first (its edits are the person's and the agent's work), then it is asked to end,
 /// and stopped for good if it has not within five seconds.
 pub async fn close(hub: &Arc<Hub>, root: &str, save: bool) {
     let s = snapshot(root);
     if !s.is_live() { return }
-    if save && s.state == "ready" && super::is_design(&s.file) { let _ = command(root, "file.save", json!({}), Duration::from_secs(20)).await; }
+    if save && s.state == "ready" && super::is_design(&s.file) {
+        let _ = command(root, "file.save", json!({}), Duration::from_secs(20)).await;
+    }
+    if let Some(ref rem) = s.remote {
+        if let Some((link, proj_id)) = rem.split_once('~') {
+            let _ = super::remote::sync_push(hub, link, proj_id, "").await;
+        }
+    }
     with(root, |x| if x.gen == s.gen { x.closing = true });
     crate::plat::proc::kill_group(s.pid, 15);
     let (hub, root) = (hub.clone(), root.to_string());
@@ -345,6 +428,38 @@ pub fn root_of(p: &Value) -> Result<String, String> {
     Ok(norm_root(&dir.to_string_lossy()))
 }
 
+/// Resolve `(local_or_mirror_root, Option<(link, project_id)>)` from `p`, validating that the project
+/// is known to `hub`.
+async fn resolve_target_root(hub: &Arc<Hub>, p: &Value) -> Result<(String, Option<(String, String)>), String> {
+    let remote_raw = p["remote"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| p["project"].as_str().filter(|s| s.contains('~')));
+    if let Some(rem) = remote_raw {
+        let Some((link, proj_id)) = rem.split_once('~') else {
+            return Err(format!("{rem} is not a remote project (<link>~<id>)"));
+        };
+        if !crate::net::botnet::safe(link) || !crate::net::botnet::safe(proj_id) {
+            return Err(format!("{rem} is not a valid remote project"));
+        }
+        let known = {
+            let m = hub.model().await;
+            m.projects.get(rem).is_some_and(|p| !p.removed)
+                || m.threads.values().any(|t| !t.deleted && t.project == rem)
+        };
+        if !known {
+            return Err(format!("{rem} is not in a project this hub knows"));
+        }
+        let dir = super::remote::cache_dir(&hub.cfg.home, link, proj_id);
+        return Ok((norm_root(&dir.to_string_lossy()), Some((link.to_string(), proj_id.to_string()))));
+    }
+    let root = root_of(p)?;
+    if !crate::files::kicad::known_root(hub, &root, "").await {
+        return Err(format!("{root} is not in a project this hub knows"));
+    }
+    Ok((root, None))
+}
+
 impl RpcHandler for EmbedRpc {
     fn methods(&self) -> &'static [&'static str] { METHODS }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
@@ -360,8 +475,7 @@ impl RpcHandler for EmbedRpc {
                 for r in roots { publish(hub, &r).await; }
                 return ok_reply(id, rt.to_json())
             }
-            let root = match root_of(p) { Ok(r) => r, Err(why) => return err_reply(id, &why) };
-            if !crate::files::kicad::known_root(hub, &root, "").await { return err_reply(id, &format!("{root} is not in a project this hub knows")) }
+            let (root, remote) = match resolve_target_root(hub, p).await { Ok(r) => r, Err(why) => return err_reply(id, &why) };
             // `create` with no file: a new design at the first free mech/part-N.sc
             let create = p["create"].as_bool().unwrap_or(false);
             let named = p["file"].as_str().unwrap_or("");
@@ -380,16 +494,58 @@ impl RpcHandler for EmbedRpc {
                         return ok_reply(id, publish(hub, &root).await)
                     }
                     if method == "editor.solidcraft.bring_back" { return err_reply(id, "SolidCraft is not open for this project") }
+                    if remote.is_none() && !file.is_empty() && !Path::new(&file).is_file() && !super::is_design(&file) {
+                        return err_reply(id, &format!("{file} does not exist"))
+                    }
+                    if runtime::publish(hub).await.gui.is_none() {
+                        with(&root, |x| {
+                            x.state = "stopped".into();
+                            x.reason = "SolidCraft is not installed".into();
+                            x.file = file.clone();
+                            if let Some((ref l, ref pid)) = remote {
+                                x.remote = Some(format!("{l}~{pid}"));
+                            }
+                        });
+                        return ok_reply(id, publish(hub, &root).await)
+                    }
+                    if let Some((ref link, ref proj_id)) = remote {
+                        let rem = format!("{link}~{proj_id}");
+                        with(&root, |x| {
+                            x.remote = Some(rem);
+                            x.sync = json!({"state": "syncing"});
+                            x.state = "starting".into();
+                            x.reason.clear();
+                        });
+                        publish(hub, &root).await;
+                        match super::remote::sync_pull(hub, link, proj_id, super::remote::PullMode::Merge).await {
+                            Ok(sync_res) => {
+                                let conflicts = sync_res["conflicts"].as_array().map_or(0, Vec::len);
+                                let sync_val = if conflicts > 0 {
+                                    json!({"state": "conflict", "conflicts": sync_res["conflicts"]})
+                                } else {
+                                    json!({"state": "synced"})
+                                };
+                                with(&root, |x| x.sync = sync_val);
+                            }
+                            Err(why) => {
+                                with(&root, |x| {
+                                    x.state = "failed".into();
+                                    x.reason = why.clone();
+                                    x.sync = json!({"state": "offline", "reason": why});
+                                });
+                                return ok_reply(id, publish(hub, &root).await)
+                            }
+                        }
+                    }
                     if !file.is_empty() && !Path::new(&file).is_file() && !super::is_design(&file) { return err_reply(id, &format!("{file} does not exist")) }
                     // a design that does not exist yet: a blank one, saved there once the window is up
                     let (arg, new) = if !file.is_empty() && !Path::new(&file).is_file() { (String::new(), Some(file.clone())) } else { (file.clone(), None) };
-                    if runtime::publish(hub).await.gui.is_none() {
-                        with(&root, |x| { x.state = "stopped".into(); x.reason = "SolidCraft is not installed".into(); x.file = file.clone(); });
-                        return ok_reply(id, publish(hub, &root).await)
-                    }
                     if let Err(why) = spawn(hub, &root, &arg, p["display"].as_str().unwrap_or(""), container, toplevel).await {
                         with(&root, |x| { x.state = "failed".into(); x.reason = why; });
                         return ok_reply(id, publish(hub, &root).await)
+                    }
+                    if let Some((link, proj_id)) = remote {
+                        super::remote::start_mirror(hub.clone(), link, proj_id, root.clone());
                     }
                     if let Some(path) = new {
                         let (hub, root) = (hub.clone(), root.clone());
@@ -673,5 +829,81 @@ mod tests {
         with(root, |s| { s.state = "stopped".into(); s.pid = 0; });
         assert_eq!(control(root), None);
         assert!(command(root, "doc.open", json!({}), Duration::from_secs(1)).await.unwrap_err().contains("not open"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remote_attach_syncs_mirror_spawns_solidcraft_and_closes_cleanly() {
+        use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router};
+        use std::os::unix::fs::PermissionsExt;
+
+        let owner = node_extra("sc-emb-owner", false, false, None).await;
+        let viewer = node_extra("sc-emb-viewer", false, false, None).await;
+        know(&owner, &viewer);
+        know(&viewer, &owner);
+        let link = link_by_code(&owner, &viewer).await;
+
+        let proj = owner.home.join("proj");
+        std::fs::create_dir_all(proj.join("mech")).unwrap();
+        std::fs::write(proj.join("mech/case.sc"), b"sc-remote-v1").unwrap();
+        owner.hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"Case","root":proj.to_string_lossy(),"at":1})).await.unwrap();
+
+        let s_owner = FarSync::new(FarStore::open(&owner.home).unwrap(), owner.p.clone());
+        let s_viewer = FarSync::new(FarStore::open(&viewer.home).unwrap(), viewer.p.clone());
+        viewer.hub.set_far_router(Arc::new(Router::with_copy(s_viewer.clone(), false)));
+        peerws::start(&owner.hub, s_owner.clone());
+        peerws::start(&viewer.hub, s_viewer.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let owner_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let ho = owner.hub.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = listener.accept().await else { break };
+                let h = ho.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+        let (hv, sv2, l2) = (viewer.hub.clone(), s_viewer.clone(), link.clone());
+        let conn = tokio::spawn(async move { let _ = peerws::connect_outbound(hv, sv2, l2, owner_url).await; });
+        for _ in 0..100 {
+            if peerws::connected(&owner.home, &link) && peerws::connected(&viewer.home, &link) { break }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(peerws::connected(&owner.home, &link));
+
+        let rem_proj = format!("{link}~p1");
+        viewer.hub.commit(&json!({"$":"ProjectCreated","id":rem_proj,"title":"Case","root":"/remote/proj","at":1})).await.unwrap();
+        start(&viewer.hub);
+        super::super::remote::start(&viewer.hub);
+
+        let bin = viewer.home.join("standin-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let noted = viewer.home.join("noted");
+        std::fs::write(bin.join("solidcraft"), format!("#!/bin/sh\necho \"$@\" > '{n}'\nexec sleep 300\n", n = noted.display())).unwrap();
+        std::fs::set_permissions(bin.join("solidcraft"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        runtime::test_over().lock().unwrap().insert(viewer.home.clone(), bin.clone());
+
+        let (mut vconn, _) = viewer.hub.connect(true);
+        let r = viewer.hub.request(&mut vconn, &json!({
+            "id": 1, "m": "editor.solidcraft.attach",
+            "p": {"project": rem_proj, "remote": rem_proj, "file": "mech/case.sc", "container": 7, "toplevel": 5, "display": ":99"}
+        })).await.into_iter().find(|f| f["t"] == "reply").unwrap();
+
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["state"], "starting", "{r}");
+        assert_eq!(r["remote"], rem_proj, "{r}");
+        assert_eq!(r["sync"]["state"], "synced", "{r}");
+        let mirror = super::super::remote::cache_dir(&viewer.home, &link, "p1");
+        assert_eq!(r["root"], mirror.to_string_lossy().as_ref(), "{r}");
+        assert_eq!(std::fs::read(mirror.join("mech/case.sc")).unwrap(), b"sc-remote-v1");
+
+        for _ in 0..100 { if noted.is_file() { break } tokio::time::sleep(Duration::from_millis(25)).await; }
+        assert!(std::fs::read_to_string(&noted).unwrap().contains(&mirror.join("mech/case.sc").to_string_lossy().into_owned()));
+
+        let _ = viewer.hub.request(&mut vconn, &json!({"id": 2, "m": "editor.solidcraft.close", "p": {"remote": rem_proj, "save": false}})).await;
+        runtime::test_over().lock().unwrap().remove(&viewer.home);
+        conn.abort();
+        srv.abort();
     }
 }
