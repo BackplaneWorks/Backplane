@@ -330,16 +330,19 @@ async fn the_retire_watch_cuts_a_turn_running_on_the_changed_account_but_not_one
     // waits out a check), running and on no login, and the watch runs then
     assert!(up.mgr.hold_check(&ps[1].0).await, "Personal comes free for the check");
     let before = b.turns().len();
-    // deliver returns once the start has its login, so it is sent from a task: the start is held on Personal's check while the watch runs
-    let sent = { let ag = up.ag.clone(); tokio::spawn(async move { ag.deliver_person(&tid(0), "m-rw2", "and on", vec![]).await }) };
-    let end = Instant::now() + Duration::from_secs(30); while turn_of(&up.hub, &tid(0)).await != "running" { assert!(Instant::now() < end, "{:?}", lines(&up.hub, &tid(0))); tokio::time::sleep(Duration::from_millis(20)).await }
-    assert!(!sent.is_finished(), "the start waits on Personal's check");
+    // deliver returns once the turn's events are durable (guard_turn_start answers early), so the actor continues and blocks in launch_plan on Personal's check
+    up.ag.deliver_person(&tid(0), "m-rw2", "and on", vec![]).await.unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while turn_of(&up.hub, &tid(0)).await != "running" || !up.mgr.waiting_on_check(&ps[1].0) {
+        assert!(Instant::now() < end, "the start waits on Personal's check: {:?}", lines(&up.hub, &tid(0)));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(up.mgr.runs_on(&tid(0)), None, "still choosing its login: {:?}", lines(&up.hub, &tid(0)));
     accounts_hub::found(&up.hub, &Some(up.ag.clone()), &up.mgr.snapshot()).await; // the watch, in the window
     assert_eq!(lines(&up.hub, &tid(0)).iter().filter(|l| cut(l)).count(), cuts, "a turn on no login yet is not cut: {:?}", lines(&up.hub, &tid(0)));
     assert_eq!(turn_of(&up.hub, &tid(0)).await, "running");
-    assert!(!sent.is_finished(), "and is still waiting: the watch ran inside the window");
-    up.mgr.release_check(&ps[1].0); sent.await.unwrap().unwrap();
+    assert!(up.mgr.waiting_on_check(&ps[1].0), "and is still waiting: the watch ran inside the window");
+    up.mgr.release_check(&ps[1].0);
     all(&up.hub, &[tid(0)], "completed", 60).await;
     assert_eq!(b.turns()[before..].iter().map(|t| t["who"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>(), vec!["p0@x.com".to_string()], "it went on under Personal: {:#?}", b.turns());
     assert_eq!(lines(&up.hub, &tid(0)).iter().filter(|l| l.starts_with("Started on")).count(), 1, "said once: {:?}", lines(&up.hub, &tid(0)));

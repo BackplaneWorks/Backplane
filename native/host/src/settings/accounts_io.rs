@@ -273,11 +273,14 @@ struct Inner { profiles: Vec<Profile>,
     /// the Codex CLI login's usage (`default_allowance_codex`), read with who it is; none until a reading
     default_codex_allowance: Option<Value>,
     /// who each provider's CLI login is, by provider (`default_login`); none until it was asked
-    default_login: HashMap<String, Value>, refresh_at: HashMap<String, u64>, busy: HashMap<String, usize>, launching: HashMap<String, usize>, launch_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>, runs_on: HashMap<String, (String, u64)>, runs_seq: u64 }
+    default_login: HashMap<String, Value>, refresh_at: HashMap<String, u64>, busy: HashMap<String, usize>, launching: HashMap<String, usize>, launch_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>, runs_on: HashMap<String, (String, u64)>, runs_seq: u64,
+    #[cfg(test)] waiting_check: HashMap<String, usize> }
 
 /// A launch waiting or running on a profile; dropped (finished, refused or its future dropped) it leaves the queue, so the profile is never stranded.
 struct Queued { me: Arc<Accounts>, id: String }
 impl Drop for Queued { fn drop(&mut self) { let mut g = self.me.inner.lock().unwrap(); if let Some(n) = g.launching.get_mut(&self.id) { *n = n.saturating_sub(1); if *n == 0 { g.launching.remove(&self.id); } } } }
+#[cfg(test)] struct WaitingCheck { me: Arc<Accounts>, id: String }
+#[cfg(test)] impl Drop for WaitingCheck { fn drop(&mut self) { let mut g = self.me.inner.lock().unwrap(); if let Some(n) = g.waiting_check.get_mut(&self.id) { *n = n.saturating_sub(1); if *n == 0 { g.waiting_check.remove(&self.id); } } } }
 pub struct Accounts { root: PathBuf, inner: Mutex<Inner>, resolve: Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>,
     /// Claude's usage read with each login's own token (claude_usage.rs): the request, and the CLI's own store. None in a test hub, a stand-in hub and a copy:
     /// the stand-in CLI's `get_usage` is read instead.
@@ -846,6 +849,7 @@ impl Accounts {
         loop { if self.begin(id, "refresh", false).is_ok() { return true } if std::time::Instant::now() >= end { return false } tokio::time::sleep(Duration::from_millis(20)).await }
     }
     #[cfg(test)] pub fn release_check(&self, id: &str) { self.end(id, "refresh") }
+    #[cfg(test)] pub fn waiting_on_check(&self, id: &str) -> bool { self.inner.lock().unwrap().waiting_check.get(id).copied().unwrap_or(0) > 0 }
     /// The profile thread `th`'s live provider process runs on; None while none runs on a saved profile (a turn still choosing its login, or one on the CLI's own).
     pub fn runs_on(&self, th: &str) -> Option<String> { self.inner.lock().unwrap().runs_on.get(th).map(|(id, _)| id.clone()) }
     pub fn child_ended(&self, id: &str) { let mut g = self.inner.lock().unwrap(); if let Some(n) = g.busy.get_mut(id) { *n = n.saturating_sub(1); if *n == 0 { g.busy.remove(id); } } }
@@ -1248,6 +1252,7 @@ impl Accounts {
         // a routine check on it (the 5-minute refresh, the status the picker asks for) is waited out, not a refusal: it ends in seconds, and the queued launch
         // below then keeps the next one off until this turn has its plan. A sign-in in progress is refused at once (it waits on the person), as is a missing profile.
         let started = std::time::Instant::now();
+        #[cfg(test)] let mut _waiting: Option<WaitingCheck> = None;
         let (lock, _queued) = loop {
             {
                 let mut g = self.inner.lock().unwrap();
@@ -1259,11 +1264,17 @@ impl Accounts {
                     }
                     Some(j) if j.starts_with("attempt:") => return Err(NO.to_string()),
                     Some(_) if started.elapsed() >= CHECK_WAIT => return Err("This account's status check did not finish; start the turn again".to_string()),
-                    Some(_) => {}
+                    Some(_) => {
+                        #[cfg(test)] if _waiting.is_none() {
+                            *g.waiting_check.entry(profile.to_string()).or_insert(0) += 1;
+                            _waiting = Some(WaitingCheck { me: self.clone(), id: profile.to_string() });
+                        }
+                    }
                 }
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
+        #[cfg(test)] drop(_waiting);
         let _turn = lock.lock().await;
         // the profile as it is now, after the launches ahead of this one: what they changed (identity, epoch, state) counts
         let p = self.profile(profile).map_err(|_| NO.to_string())?;
