@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 290232,
+  "totalAssetGzipBytes": 290235,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -427,7 +427,7 @@
     "web/src/addproject.ts": "06a7ff3e13cd78d993ebca7f638d5d623da06c0099186ad534bae8f184dbe44f",
     "web/src/app.ts": "b4e4b6dc8158351b02f2dec2b7dee970a7cb95a6575e1f02f2f01325c1653465",
     "web/src/budget-notice.ts": "8eae86b5b53bd130b6616b8c9cc7680f8df0515276addd03859f69740fdc4e7c",
-    "web/src/chat.ts": "1ff100a2916600a40190ffdfcfcbd95400d926f8a0fda7c21934e1db2a273d2d",
+    "web/src/chat.ts": "8d72c9ac589892a181e05f278cc820c6017b258d9e6b8f8fde8c4e6fefdf8229",
     "web/src/clone-model.ts": "d265df49436e14f415bbeb2a271ffa3552f9163be62bdc0158cecc10c3cdae45",
     "web/src/composer-triggers.ts": "e75e8ef5de55fe14d1522bc80079ec4d02d1f0c80932b414ae747d8682683f38",
     "web/src/composer.ts": "f178411b7063dfcc197f51534441c9aa6ed2096ab8466800ef736822656959b4",
@@ -500,9 +500,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 588661,
-      "gzipBytes": 166316,
-      "sha256": "0ab032b2464c3424b814cdc589ad6294880be31ccfb5324bbf17fc1ca9ec549d"
+      "bytes": 588726,
+      "gzipBytes": 166319,
+      "sha256": "52903bcfacaab51d2e037edab689a965ad3a7e5f6770b03147177e87ea4e92ac"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
