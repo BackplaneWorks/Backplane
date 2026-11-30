@@ -1186,7 +1186,8 @@ html.light .bp-code-block { background: var(--panel); }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  /* in a squeezed chat the buttons wrap under the model chip: keep them, and Send, at the right edge */
+  justify-content: flex-end;
   gap: 6px;
 }
 .bp-attach-strip {
@@ -1653,6 +1654,8 @@ body.bp-resizing iframe {
   border-bottom: 1px solid var(--line);
   cursor: pointer;
 }
+/* a check's text can be one long footprint id with no space in it: break it instead of cutting it at the panel's edge */
+.bp-mgmt-row > div { min-width: 0; overflow-wrap: anywhere; }
 .bp-mgmt-row:hover, .bp-mgmt-row.active { background: var(--raise); }
 .bp-mgmt-row.faint { color: var(--faint); }
 .bp-mgmt-row-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -2438,6 +2441,17 @@ body.bp-resizing iframe {
     box-shadow: 4px 0 24px rgba(0, 0, 0, 0.45);
   }
   .bp-sidebar.bp-sidebar-open { display: flex; }
+  /* the open drawer dims the chat beside it, so it reads as a layer and not as a second column */
+  .bp-sidebar.bp-sidebar-open::after {
+    content: "";
+    position: fixed;
+    top: 38px;
+    bottom: 0;
+    left: 260px;
+    right: 0;
+    background: rgba(0, 0, 0, 0.45);
+    pointer-events: none;
+  }
   .bp-right-area,
   .bp-right-area.bp-has-viewer.bp-has-mgmt { width: 54%; min-width: 280px; }
   .bp-right-area.bp-has-viewer .bp-mgmt-panel {
