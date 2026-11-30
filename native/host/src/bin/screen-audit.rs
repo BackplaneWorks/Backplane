@@ -58,6 +58,8 @@ mod present { pub use crate::{ready, swarm_need}; }
 mod mirror { pub fn origin_of_root(_: &str) -> String { String::new() } }
 /// kicad/follow.rs keeps the hub to redraw the views after a follow; the audit has none.
 #[allow(dead_code)] mod hub { pub struct Hub; impl Hub { pub fn bump_views(&self) {} } }
+#[path="../skillx/model.rs"] #[allow(dead_code)] pub mod skillx_model_;
+mod skillx { pub use crate::skillx_model_ as model; }
 #[path="../agents/bg.rs"] pub mod bg_;
 #[path="../agents/inputs.rs"] pub mod inputs_;
 #[path="../agents/skills.rs"] pub mod skills_;

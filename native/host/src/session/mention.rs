@@ -67,10 +67,17 @@ struct Cand { word: String, about: String, score: u32, same: bool, at: u64 }
 
 /// What the `$` popup and the chips need of a thread: the folder it works in, its provider, and whether its Claude runs under an account profile.
 pub fn thread_skill_facts(st: &State, thread: &str) -> (String, String, bool) {
-    let Some(t) = st.threads.get(thread) else { return (String::new(), String::new(), false) };
+    let (cwd, provider, _, _, bound) = thread_skill_scope(st, thread);
+    (cwd, provider, bound)
+}
+
+/// Full skill scoping facts for a thread: `(cwd, provider, project, bot, isolated)`.
+pub fn thread_skill_scope(st: &State, thread: &str) -> (String, String, String, String, bool) {
+    let Some(t) = st.threads.get(thread) else { return (String::new(), String::new(), String::new(), String::new(), false) };
     let cwd = if !t.worktree.is_empty() && st.settings.get(&format!("kicad.main.{thread}")).is_none_or(|s| s != "on") { t.worktree.clone() } else { st.projects.get(&t.project).map(|p| p.root.clone()).unwrap_or_default() };
     let bound = st.settings.get(&format!("account.thread.{thread}.{}", t.provider)).map_or(false, |r| serde_json::from_str::<Value>(r).ok().map_or(true, |j| !j["id"].as_str().unwrap_or("").is_empty()));
-    (cwd, t.provider.clone(), bound)
+    let bot = st.bots_nav.iter().find(|(_, b)| b.thread == thread).map(|(id, _)| id.clone()).unwrap_or_default();
+    (cwd, t.provider.clone(), t.project.clone(), bot, bound)
 }
 
 /// What a popup row says about a thread, project or bot's thread: the one-sentence summary the writing model made of it (`summary.<id>`; 0.14's Sum.of), else `plain`.
@@ -79,9 +86,9 @@ pub fn about(st: &State, id: &str, plain: String) -> String { st.settings.get(&f
 /// The popup rows for the draft in thread `here`: `{word, label, desc}` each; empty unless the last word is a sigil word with something to offer.
 pub fn rows(st: &State, here: &str, draft: &str) -> Vec<Value> {
     if token(draft).starts_with('$') {
-        let (cwd, provider, isolated) = thread_skill_facts(st, here);
+        let (cwd, provider, project, bot, isolated) = thread_skill_scope(st, here);
         let model = st.threads.get(here).map(|t| t.model.as_str()).unwrap_or("");
-        let skills = crate::agents::skills::for_model(&crate::agents::skills::popup_index(&cwd), &provider, model);
+        let skills = crate::agents::skills::for_thread(&crate::agents::skills::popup_index(&cwd), &provider, model, &project, &bot);
         return crate::agents::skills::rows(&skills, token(draft), &provider, isolated);
     }
     let Some((sig, q)) = typing(token(draft)) else { return vec![] };

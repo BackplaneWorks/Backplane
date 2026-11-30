@@ -43,6 +43,49 @@ export interface SettingsRow {
   buttons?: SettingsRowButton[];
 }
 
+export interface SkillPageButton {
+  label: string;
+  action: string;
+  value: string;
+  on?: boolean;
+}
+
+export interface SkillPageField {
+  name: string;
+  hint: string;
+  secret?: boolean;
+  value: string;
+  lines?: number;
+}
+
+export interface SkillPageRow {
+  kind?: string;
+  id?: string;
+  label: string;
+  note?: string;
+  title?: string;
+  sub?: string;
+  meta?: string;
+  badge?: string;
+  tone?: string;
+  text?: string;
+  open?: boolean;
+  compact?: boolean;
+  in?: boolean;
+  primary?: number;
+  icon?: { text?: string; bg?: string } | string;
+  pill?: { text: string; tone: string };
+  press?: { action: string; value: string };
+  toggle?: { on: boolean; action: string; value: string };
+  buttons?: SkillPageButton[];
+  fields?: SkillPageField[];
+}
+
+export interface SkillPageReply {
+  rows: SkillPageRow[];
+  ui: Record<string, string>;
+}
+
 export interface SettingsCallbacks {
   onLoadDevices: () => Promise<SettingsRow[]>;
   onDevicesAct: (action: string, value: string) => Promise<void>;
@@ -61,6 +104,10 @@ export interface SettingsCallbacks {
   onRingList?: (q: string) => Promise<RingList>;
   /** Hear a recording again with the local engine or OpenAI. */
   onRingHear?: (note: string, engine: "local" | "openai") => Promise<void>;
+  /** Settings › Skills: whether this hub exposes custom skills management (feature `skillsettings`). */
+  hasSkills?: () => boolean;
+  onSkillsPage?: (ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
+  onSkillsAct?: (action: string, value: string, ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
   /** Where a note went: its thread. */
   onOpenThread?: (threadId: string) => void;
 }
@@ -98,6 +145,9 @@ function makeNavIcon(kind: SettingsPageMeta["icon"]): SVGSVGElement {
       add("rect", { x: "5", y: "5", width: "14", height: "14" });
       add("rect", { x: "9", y: "9", width: "6", height: "6" });
       add("path", { d: "M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3" });
+      break;
+    case "zap":
+      add("polygon", { points: "13 2 3 14 12 14 11 22 21 10 12 10 13 2" });
       break;
     case "link":
       add("path", { d: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" });
@@ -152,6 +202,8 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
       return t("settings.appearance", fallback);
     case "providers":
       return t("web.settings.providers", fallback);
+    case "skills":
+      return t("settings.skills", fallback);
     case "ring":
       return t("ring.ring", fallback);
     case "devices":
@@ -202,6 +254,14 @@ export class SettingsModal {
   private ringBusy = new Set<string>();
   private ringPolls = 0;
   private ringTimers: number[] = [];
+
+  private skillsLoaded = false;
+  private skillsLoading = false;
+  private skillsRows: SkillPageRow[] = [];
+  private skillsUi: Record<string, string> = {};
+  private skillsFields: Record<string, string> = {};
+  private skillsError = "";
+  private skillsGen = 0;
 
   constructor(root: HTMLElement, cb: SettingsCallbacks) {
     this.cb = cb;
@@ -333,6 +393,7 @@ export class SettingsModal {
     this.render();
     void this.loadDevices();
     if (this.activePage === "ring") void this.loadRing();
+    if (this.activePage === "skills") void this.loadSkills();
     window.setTimeout(() => {
       if (this.openState) this.searchInput.focus();
     }, 0);
@@ -550,6 +611,14 @@ export class SettingsModal {
         keywords: ["accounts", "claude", "codex", "antigravity", "grok", "openai", "signin"],
       },
       {
+        pageId: "skills",
+        pageTitle: pageTitle("skills", "Skills"),
+        groupLabel: aiLbl,
+        rowTitle: t("settings.skills.custom", "Custom skills"),
+        rowDetail: "Register, scope, and preview custom SKILL.md workflows and built-in skills across all providers.",
+        keywords: ["skill", "skills", "custom", "skill.md", "bundled", "workflow", "autocomplete"],
+      },
+      {
         pageId: "ring",
         pageTitle: pageTitle("ring", "Ring"),
         groupLabel: aiLbl,
@@ -679,6 +748,7 @@ export class SettingsModal {
         this.searchBrowseAll = false;
         this.render();
         if (p.id === "ring") void this.loadRing();
+        if (p.id === "skills") void this.loadSkills();
       });
       frag.appendChild(btn);
     }
@@ -713,6 +783,9 @@ export class SettingsModal {
         break;
       case "providers":
         this.renderProvidersPage(frag);
+        break;
+      case "skills":
+        this.renderSkillsPage(frag);
         break;
       case "ring":
         this.renderRingPage(frag);
@@ -768,6 +841,7 @@ export class SettingsModal {
         this.searchBrowseAll = false;
         this.render();
         if (pageId === "ring") void this.loadRing();
+        if (pageId === "skills") void this.loadSkills();
       });
       secBar.append(secHead, openPageBtn);
       frag.appendChild(secBar);
@@ -777,6 +851,11 @@ export class SettingsModal {
         this.renderAppearancePage(frag, matchedTitles);
       } else if (pageId === "providers") {
         this.renderProvidersPage(frag);
+      } else if (pageId === "skills") {
+        const note = document.createElement("div");
+        note.className = "bp-settings-empty";
+        note.textContent = "Manage custom and built-in skills across all providers.";
+        frag.appendChild(note);
       } else if (pageId === "ring") {
         const note = document.createElement("div");
         note.className = "bp-settings-empty";
@@ -1299,5 +1378,281 @@ export class SettingsModal {
 
     sec.appendChild(row);
     frag.appendChild(sec);
+  }
+
+  private async loadSkills(): Promise<void> {
+    if (!this.cb.onSkillsPage || !(this.cb.hasSkills?.() ?? false)) return;
+    const gen = ++this.skillsGen;
+    this.skillsLoading = !this.skillsLoaded;
+    if (this.skillsLoading && this.openState && this.activePage === "skills") this.renderPane();
+    try {
+      const reply = await this.cb.onSkillsPage(this.skillsUi, this.skillsFields);
+      if (gen !== this.skillsGen) return;
+      this.skillsRows = Array.isArray(reply.rows) ? reply.rows : [];
+      this.skillsUi = reply.ui ?? {};
+      this.skillsError = "";
+      this.skillsLoaded = true;
+    } catch (e) {
+      if (gen !== this.skillsGen) return;
+      this.skillsError = e instanceof Error && e.message ? e.message : "Could not load skills.";
+      this.skillsLoaded = true;
+    } finally {
+      if (gen === this.skillsGen) {
+        this.skillsLoading = false;
+        if (this.openState && this.activePage === "skills") this.renderPane();
+      }
+    }
+  }
+
+  private async actSkills(action: string, value: string): Promise<void> {
+    if (!this.cb.onSkillsAct) return;
+    const gen = ++this.skillsGen;
+    if (action === "skill-view" && (value === "" || value === "add" || value.startsWith("edit:"))) {
+      this.skillsFields = {};
+    }
+    try {
+      const reply = await this.cb.onSkillsAct(action, value, this.skillsUi, this.skillsFields);
+      if (gen !== this.skillsGen) return;
+      this.skillsRows = Array.isArray(reply.rows) ? reply.rows : [];
+      this.skillsUi = reply.ui ?? {};
+      this.skillsError = "";
+      if (action === "skill-add" || action === "skill-save" || action === "skill-remove") {
+        this.skillsFields = {};
+      }
+    } catch (e) {
+      if (gen !== this.skillsGen) return;
+      this.skillsError = e instanceof Error && e.message ? e.message : "Could not update skills.";
+    } finally {
+      if (gen === this.skillsGen && this.openState && this.activePage === "skills") {
+        this.renderPane();
+      }
+    }
+  }
+
+  private renderSkillsPage(frag: DocumentFragment): void {
+    const sec = document.createElement("section");
+    sec.className = "bp-settings-section";
+    sec.setAttribute("data-testid", "settings-skills");
+
+    if (!this.cb.onSkillsPage || !(this.cb.hasSkills?.() ?? false)) {
+      const empty = document.createElement("div");
+      empty.className = "bp-settings-empty";
+      empty.textContent = "This hub does not expose Skills management yet.";
+      sec.appendChild(empty);
+      frag.appendChild(sec);
+      return;
+    }
+
+    if (this.skillsLoading) {
+      const loading = document.createElement("div");
+      loading.className = "bp-settings-empty";
+      loading.textContent = t("settings.skills.loading", "Loading skills…");
+      sec.appendChild(loading);
+      frag.appendChild(sec);
+      return;
+    }
+
+    if (this.skillsError) {
+      const err = document.createElement("div");
+      err.className = "bp-settings-notice bad";
+      const txt = document.createElement("div");
+      txt.className = "bp-settings-row-detail";
+      txt.textContent = this.skillsError;
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.textContent = t("common.dismiss", "Dismiss");
+      dismiss.addEventListener("click", () => {
+        this.skillsError = "";
+        this.renderPane();
+      });
+      err.append(txt, dismiss);
+      sec.appendChild(err);
+    }
+
+    for (const r of this.skillsRows) {
+      const wrap = document.createElement("div");
+      if (r.in) wrap.className = "bp-skill-in";
+
+      if (r.kind === "head") {
+        const bar = document.createElement("div");
+        bar.className = "bp-settings-row";
+        const info = document.createElement("div");
+        info.className = "bp-settings-row-info";
+        const note = document.createElement("div");
+        note.className = "bp-settings-row-detail";
+        note.textContent = r.note ? trs(r.note) : "";
+        info.appendChild(note);
+        bar.appendChild(info);
+        if (r.buttons?.length) bar.appendChild(this.skillButtons(r.buttons));
+        wrap.appendChild(bar);
+      } else if (r.kind === "group") {
+        const h = document.createElement("div");
+        h.className = "bp-settings-subhead";
+        h.textContent = trs(r.label);
+        wrap.appendChild(h);
+      } else if (r.kind === "notice") {
+        const n = document.createElement("div");
+        n.className = `bp-settings-notice ${r.tone || ""}`.trim();
+        const info = document.createElement("div");
+        info.className = "bp-settings-row-info";
+        const lbl = document.createElement("div");
+        lbl.className = "bp-settings-row-title";
+        lbl.textContent = trs(r.label);
+        info.appendChild(lbl);
+        if (r.note) {
+          const det = document.createElement("div");
+          det.className = "bp-settings-row-detail";
+          det.textContent = trs(r.note);
+          info.appendChild(det);
+        }
+        n.appendChild(info);
+        if (r.buttons?.length) n.appendChild(this.skillButtons(r.buttons));
+        wrap.appendChild(n);
+      } else if (r.kind === "empty") {
+        const empty = document.createElement("div");
+        empty.className = "bp-settings-empty";
+        const lbl = document.createElement("div");
+        lbl.className = "bp-settings-row-title";
+        lbl.textContent = trs(r.label);
+        empty.appendChild(lbl);
+        if (r.note) {
+          const det = document.createElement("div");
+          det.className = "bp-settings-row-detail";
+          det.textContent = trs(r.note);
+          empty.appendChild(det);
+        }
+        wrap.appendChild(empty);
+      } else if (r.kind === "panel") {
+        const p = document.createElement("div");
+        p.className = "bp-settings-row bp-skill-panel";
+        const info = document.createElement("div");
+        info.className = "bp-settings-row-info";
+        const lbl = document.createElement("div");
+        lbl.className = "bp-settings-row-title";
+        lbl.textContent = trs(r.label);
+        info.appendChild(lbl);
+        if (r.note) {
+          const det = document.createElement("div");
+          det.className = "bp-settings-row-detail";
+          det.textContent = r.note;
+          info.appendChild(det);
+        }
+        p.appendChild(info);
+        if (r.buttons?.length) p.appendChild(this.skillButtons(r.buttons));
+        wrap.appendChild(p);
+      } else if (r.kind === "code") {
+        const pre = document.createElement("pre");
+        pre.className = "bp-skill-code";
+        pre.textContent = r.text || "";
+        wrap.appendChild(pre);
+      } else if (r.kind === "card") {
+        const card = document.createElement("div");
+        card.className = "bp-settings-row bp-skill-card" + (r.open ? " open" : "");
+        if (r.id) card.setAttribute("data-testid", `skill-card-${r.id}`);
+        const info = document.createElement("div");
+        info.className = "bp-settings-row-info";
+        const titleWrap = document.createElement("div");
+        titleWrap.className = "bp-settings-row-title-wrap";
+        const title = document.createElement("span");
+        title.className = "bp-settings-row-title";
+        title.textContent = r.title || r.label;
+        titleWrap.appendChild(title);
+        if (r.badge) {
+          const badge = document.createElement("span");
+          badge.className = "bp-status-pill warn";
+          badge.textContent = trs(r.badge);
+          titleWrap.appendChild(badge);
+        }
+        if (r.pill?.text) {
+          const pill = document.createElement("span");
+          pill.className = `bp-status-pill ${r.pill.tone === "dim" ? "neutral" : r.pill.tone}`;
+          pill.textContent = trs(r.pill.text);
+          titleWrap.appendChild(pill);
+        }
+        info.appendChild(titleWrap);
+        if (r.sub) {
+          const sub = document.createElement("div");
+          sub.className = "bp-settings-row-detail";
+          sub.textContent = r.sub;
+          info.appendChild(sub);
+        }
+        if (r.meta) {
+          const meta = document.createElement("div");
+          meta.className = "bp-settings-row-detail";
+          meta.textContent = r.meta;
+          info.appendChild(meta);
+        }
+        card.appendChild(info);
+        if (r.buttons?.length) card.appendChild(this.skillButtons(r.buttons));
+        wrap.appendChild(card);
+      } else {
+        const rowEl = document.createElement("div");
+        rowEl.className = "bp-settings-row" + (r.fields?.length ? " bp-skill-form-row" : "");
+        const info = document.createElement("div");
+        info.className = "bp-settings-row-info";
+        if (r.label) {
+          const lbl = document.createElement("div");
+          lbl.className = "bp-settings-row-title";
+          lbl.textContent = trs(r.label);
+          info.appendChild(lbl);
+        }
+        if (r.note) {
+          const det = document.createElement("div");
+          det.className = "bp-settings-row-detail";
+          det.textContent = trs(r.note);
+          info.appendChild(det);
+        }
+        rowEl.appendChild(info);
+        if (r.fields?.length) {
+          for (const f of r.fields) {
+            if (!(f.name in this.skillsFields) && f.value) {
+              this.skillsFields[f.name] = f.value;
+            }
+            const cur = this.skillsFields[f.name] ?? f.value ?? "";
+            const input = (f.lines && f.lines > 1)
+              ? document.createElement("textarea")
+              : document.createElement("input");
+            if (input instanceof HTMLTextAreaElement) {
+              input.rows = f.lines ?? 6;
+              input.className = "bp-skill-textarea";
+            } else {
+              input.type = "text";
+              input.className = "bp-skill-input";
+            }
+            input.placeholder = f.hint || "";
+            input.value = cur;
+            input.setAttribute("data-testid", `skill-field-${f.name}`);
+            input.addEventListener("input", () => {
+              this.skillsFields[f.name] = input.value;
+            });
+            rowEl.appendChild(input);
+          }
+        }
+        if (r.buttons?.length) rowEl.appendChild(this.skillButtons(r.buttons));
+        wrap.appendChild(rowEl);
+      }
+
+      sec.appendChild(wrap);
+    }
+
+    frag.appendChild(sec);
+  }
+
+  private skillButtons(buttons: SkillPageButton[]): HTMLElement {
+    const group = document.createElement("div");
+    group.className = "bp-chip-group";
+    for (const b of buttons) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bp-chip" + (b.on ? " active" : "");
+      btn.textContent = trs(b.label);
+      btn.setAttribute("data-testid", `skill-btn-${b.action}`);
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        void this.actSkills(b.action, b.value);
+      });
+      group.appendChild(btn);
+    }
+    return group;
   }
 }

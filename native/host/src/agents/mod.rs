@@ -169,8 +169,15 @@ impl Agents {
     }
     /// The exact context Backplane prepares for this provider, shared by the launch paths and inspector.
     async fn prompt_context(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool) -> context::Prompt {
-        let bot = match self.mailroom() { Some(m) => m.prompt(th).await, None => String::new() };
-        let base = format!("{}{bot}", self.prompt_base(th, cwd).await);
+        let bot_prompt = match self.mailroom() { Some(m) => m.prompt(th).await, None => String::new() };
+        let base = format!("{}{bot_prompt}", self.prompt_base(th, cwd).await);
+        let (project, bot_id) = {
+            let w = self.world().await;
+            (
+                w.threads.get(th).map(|t| t.project.clone()).unwrap_or_default(),
+                w.bot(th).to_string(),
+            )
+        };
         let env = skills::env_from(&self.host.user_home, &self.host.home, self.host.kistack.as_deref());
         let (cwd, provider, model) = (cwd.to_string(), provider.to_string(), model.to_string());
         let use_versions = !self.cli.test_mode();
@@ -185,7 +192,7 @@ impl Agents {
                 };
                 context::ClaudeFiles::configured(version, &settings)
             } else { context::ClaudeFiles::default() };
-            context::Prompt::build(base, &env, &cwd, &provider, &model, isolated, claude)
+            context::Prompt::build_scoped(base, &env, &cwd, &provider, &model, &project, &bot_id, isolated, claude)
         }).await.unwrap_or_default()
     }
     pub async fn prompt_for(&self, th: &str, cwd: &str) -> String {
@@ -1085,7 +1092,8 @@ impl Actor {
         let text = if fresh { let v = self.ag.recall_view(&th).await; if v.is_empty() { text.to_string() } else { format!("{v}\n\n{text}") } } else { text.to_string() };
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let (host, cwd2, text2, prov2, model2) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone());
-        let (body, imgs) = tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::scan_all(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_model(&ss, &prov2, &model2), &prov2, false) } else { text2.clone() }; (body, inputs::att_paths(&text2).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>()) }).await.unwrap_or_default();
+        let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) };
+        let (body, imgs) = tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::scan_all(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &project2, &bot2), &prov2, false) } else { text2.clone() }; (body, inputs::att_paths(&text2).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>()) }).await.unwrap_or_default();
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return }
         let codex_home = if !cfg!(windows) { String::new() }
             else if let Some((_, dir)) = acct_env.iter().find(|(k, _)| k == "CODEX_HOME") { dir.clone() }
@@ -1233,7 +1241,7 @@ impl Actor {
         // the speed dial too: a thread turned to Fast starts Claude again at its next turn with fast mode in its settings, on the same session
         let model = crate::settings::models::sanitize_model_now("claude", &t.model);
         let want = self.ag.world().await.setting(&format!("speed.{th}")).to_string(); let tier = speed::effective(&speed::info_now(), "claude", &model, &want);
-        let key = format!("{}|speed:{tier}|mcp:{}{}", rules::agent_key(&model, &t.runtime, &t.interaction, self.cx.think), crate::mcpx::svc::fingerprint(&th, "claude", &cwd).await, if self.ag.in_review(&th).await { "|review" } else { "" }); // a review runs with deny rules for design files (snapguard.rs): a change of mode starts Claude again
+        let key = format!("{}|speed:{tier}|mcp:{}|skills:{}{}", rules::agent_key(&model, &t.runtime, &t.interaction, self.cx.think), crate::mcpx::svc::fingerprint(&th, "claude", &cwd).await, crate::skillx::svc::fingerprint(&th, "claude").await, if self.ag.in_review(&th).await { "|review" } else { "" }); // a review runs with deny rules for design files (snapguard.rs): a change of mode starts Claude again
         self.tier_set(&th, tier, now).await; self.cx.tier_want = tier.to_string(); self.cx.tier = tier.to_string();
         // a live process with a command still open (a turn in flight) is never replaced for a changed model/mode key: the message goes on its input (the CLI queues it) and the new key applies from the next process
         // infinite context (agents/recall.rs): a new turn (no command open: a message into a running turn goes on its input) starts a fresh session with the view
@@ -1257,7 +1265,8 @@ impl Actor {
         let bound = { let raw = self.ag.hub.setting(&crate::settings::accounts::binding_key(&th, "claude")).await.unwrap_or_default(); !serde_json::from_str::<Value>(&raw).ok().map_or(String::new(), |b| b["id"].as_str().unwrap_or("").to_string()).is_empty() };
         let isolated = self.person || bound; // an account profile or the person mode runs Claude without the person's own skills and plugins
         let line = { let (text2, cwd2, host, uuid2) = (agent_text.clone(), cwd.clone(), self.ag.host.clone(), uuid.clone()); // Media.claude: images read, `$skill` mentions made real
-            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::scan_all(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_model(&ss, "claude", &model), "claude", isolated) } else { text2.clone() }; let imgs = inputs::image_blocks(&text2); inputs::claude_line_blocks(&body, imgs, &uuid2, steer) }).await.unwrap_or_default() };
+            let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) };
+            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::scan_all(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, "claude", &model, &project2, &bot2), "claude", isolated) } else { text2.clone() }; let imgs = inputs::image_blocks(&text2); inputs::claude_line_blocks(&body, imgs, &uuid2, steer) }).await.unwrap_or_default() };
         let sent = self.live_proc.as_ref().map(|p| p.input.try_send(line));
         if matches!(sent, Some(Ok(()))) { self.cmds = self.cmds.sent(&uuid) } else { self.fail("the agent is not taking input".into(), "input", &hub_id("in", now, 0)).await }
     }
@@ -1434,9 +1443,19 @@ impl Actor {
         let prompt = self.ag.prompt_context(&th, cwd, &t.provider, &model, self.person || !acct_env.is_empty()).await.text();
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
         let own: Vec<String> = self.ag.host.kistack.iter().chain(self.ag.host.bundled.iter()).map(|k| k.to_string_lossy().into_owned()).collect(); // KiStack's and Backplane's own skills
-        let mut dirs = own.clone(); dirs.push(self.ag.host.home.join("attachments").to_string_lossy().into_owned());
+        let mut dirs = own.clone();
+        let (bot, effort, think, want) = {
+            let w = self.ag.world().await;
+            (w.bot(&th).to_string(), w.setting(&format!("effort.{th}")).to_string(), self.cx.think, w.setting(&format!("speed.{th}")).to_string())
+        };
+        if let Some(sx) = crate::skillx::svc::get() {
+            for sk in sx.reg().for_thread("claude", &t.project, &bot) {
+                let d = crate::skillx::model::skill_dir(&self.ag.host.home, &sk.id);
+                if d.is_dir() { dirs.push(d.to_string_lossy().into_owned()); }
+            }
+        }
+        dirs.push(self.ag.host.home.join("attachments").to_string_lossy().into_owned());
         let plugins = own;
-        let (effort, think, want) = { let w = self.ag.world().await; (w.setting(&format!("effort.{th}")).to_string(), self.cx.think, w.setting(&format!("speed.{th}")).to_string()) };
         let speed = speed::effective(&speed::info_now(), "claude", &model, &want);
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let mcp = crate::mcpx::svc::launch(&th, "claude", &url, cwd).await;

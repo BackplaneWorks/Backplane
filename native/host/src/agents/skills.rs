@@ -95,7 +95,24 @@ mod parsing_tests {
 pub enum Kind { ClaudeUser, ClaudeProject, ClaudePlugin, Codex, Agents, Gemini, Cursor, Universal, Pi, Omp, Grok, Hub, HubLocal }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Found { pub name: String, pub bare: String, pub description: String, pub path: String, pub group: String, pub kind: Kind, pub provider: String, pub model_pattern: String, pub model: bool, pub user: bool, pub scope: &'static str, pub kistack: bool }
+pub struct Found {
+    pub name: String,
+    pub bare: String,
+    pub description: String,
+    pub path: String,
+    pub group: String,
+    pub kind: Kind,
+    pub provider: String,
+    pub model_pattern: String,
+    pub model: bool,
+    pub user: bool,
+    pub scope: &'static str,
+    pub kistack: bool,
+    pub enabled: bool,
+    pub projects: Vec<String>,
+    pub bots: Option<Vec<String>>,
+    pub custom: bool,
+}
 
 /// Where to look: the person's home, the hub's home, KiStack, and Codex's own home when set.
 #[derive(Clone, Debug, Default)]
@@ -208,18 +225,23 @@ pub fn provider_scope(f: &Found) -> &str {
     if f.provider.is_empty() { implied } else { &f.provider }
 }
 
-fn applicable(f: &Found, provider: &str, model: &str) -> bool {
+fn applicable(f: &Found, provider: &str, model: &str, project: &str, bot: &str) -> bool {
+    if !f.enabled { return false }
     let scope = provider_scope(f);
-    (matches_scope(scope, provider) || provider == "antigravity" && matches_scope(scope, "gemini"))
-        && matches_scope(&f.model_pattern, model)
+    let prov_ok = matches_scope(scope, provider)
+        || (provider == "antigravity" && (matches_scope(scope, "gemini") || matches_scope(scope, "agy")))
+        || (provider == "agy" && (matches_scope(scope, "antigravity") || matches_scope(scope, "gemini")));
+    let proj_ok = f.projects.is_empty() || (!project.is_empty() && f.projects.iter().any(|p| p == project));
+    let bot_ok = bot.is_empty() || f.bots.as_ref().map_or(true, |b| b.iter().any(|x| x == bot));
+    prov_ok && matches_scope(&f.model_pattern, model) && proj_ok && bot_ok
 }
 
-pub fn for_model(ss: &[Found], provider: &str, model: &str) -> Vec<Found> {
-    let mut candidates: Vec<_> = ss.iter().filter(|f| applicable(f, provider, model)).collect();
+pub fn for_thread(ss: &[Found], provider: &str, model: &str, project: &str, bot: &str) -> Vec<Found> {
+    let mut candidates: Vec<_> = ss.iter().filter(|f| applicable(f, provider, model, project, bot)).collect();
     // Stable sort keeps the closest directory ahead of its ancestors within the same scope;
-    // Project > pinned KiStack > User > other Bundled so stale user copies never shadow KiStack.
+    // Project > pinned KiStack > Custom > User > other Bundled so stale user copies never shadow KiStack or custom skills.
     candidates.sort_by_key(|f| (
-        if f.scope == "Project" { 0 } else if f.kistack { 1 } else if f.scope == "User" { 2 } else { 3 },
+        if f.scope == "Project" { 0 } else if f.kistack { 1 } else if f.custom { 2 } else if f.scope == "User" { 3 } else { 4 },
         f.provider.is_empty() && matches!(f.kind, Kind::Universal | Kind::Agents | Kind::Hub | Kind::HubLocal),
         f.model_pattern.is_empty(),
     ));
@@ -227,9 +249,15 @@ pub fn for_model(ss: &[Found], provider: &str, model: &str) -> Vec<Found> {
     candidates.into_iter().filter(|f| seen.insert(&f.name)).cloned().collect()
 }
 
+pub fn for_model(ss: &[Found], provider: &str, model: &str) -> Vec<Found> {
+    for_thread(ss, provider, model, "", "")
+}
+
 pub fn prompt_index(ss: &[Found], provider: &str, isolated: bool) -> String {
+    let mut ordered: Vec<&Found> = ss.iter().filter(|f| f.enabled && f.model && !native(f, provider, isolated)).collect();
+    ordered.sort_by_key(|f| if f.scope == "Project" { 0 } else if f.custom { 1 } else if f.scope == "Bundled" { 2 } else { 3 });
     let mut lines = String::new();
-    for f in ss.iter().filter(|f| f.model && !native(f, provider, isolated)) {
+    for f in ordered {
         let description: String = f.description.chars().take(300).collect();
         let entry = json!({"name":f.name, "description":description, "path":f.path}).to_string()
             .replace('<', "\\u003c").replace('>', "\\u003e");
@@ -244,14 +272,64 @@ pub fn prompt_index(ss: &[Found], provider: &str, isolated: bool) -> String {
 
 pub fn scan_all(env: &Env, cwd: &str) -> Vec<Found> {
     let mut out: Vec<Found> = vec![];
+    let reg = crate::skillx::model::Registry::load(&env.hub_home);
+    let mut registered_ids = std::collections::HashSet::new();
+
+    for entry in &reg.skills {
+        registered_ids.insert(entry.id.clone());
+        let p = crate::skillx::model::skill_md(&env.hub_home, &entry.id);
+        let Some(t) = read_skill(&p) else { continue };
+        let s = parse_skill(&t, &entry.id, &p.to_string_lossy());
+        let description = if !entry.description.is_empty() { entry.description.clone() } else { s.description };
+        let provider = if !entry.providers.is_empty() { entry.providers.join(",") } else { s.provider };
+        let model_pattern = if !entry.model_pattern.is_empty() { entry.model_pattern.clone() } else { s.model_pattern };
+        out.push(Found {
+            name: entry.id.clone(),
+            bare: entry.id.clone(),
+            description,
+            path: s.path,
+            group: "Backplane · custom".into(),
+            kind: Kind::HubLocal,
+            provider,
+            model_pattern,
+            model: s.model,
+            user: s.user,
+            scope: "Custom",
+            kistack: false,
+            enabled: entry.enabled,
+            projects: entry.projects.clone(),
+            bots: entry.bots.clone(),
+            custom: true,
+        });
+    }
+
     for r in roots(env, cwd) {
         for d in child_dirs(&r.dir) {
+            if r.kind == Kind::HubLocal && registered_ids.contains(&d) { continue }
             let p = skill_path(&r.dir, &d);
             let Some(t) = read_skill(&p) else { continue };
             let s = parse_skill(&t, d.strip_suffix(".md").unwrap_or(&d), &p.to_string_lossy());
             let name = if r.plugin.is_empty() { s.name.clone() } else { format!("{}:{}", r.plugin, s.name) };
             if out.iter().any(|f| f.path == s.path) { continue }
-            out.push(Found { name, bare: s.name, description: s.description, path: s.path, group: r.group.clone(), kind: r.kind, provider: s.provider, model_pattern: s.model_pattern, model: s.model, user: s.user, scope: r.scope, kistack: r.kistack });
+            let enabled = !(r.kind == Kind::Hub && !r.kistack && reg.disabled_bundled.iter().any(|b| b == &name || b == &d));
+            out.push(Found {
+                name,
+                bare: s.name,
+                description: s.description,
+                path: s.path,
+                group: r.group.clone(),
+                kind: r.kind,
+                provider: s.provider,
+                model_pattern: s.model_pattern,
+                model: s.model,
+                user: s.user,
+                scope: r.scope,
+                kistack: r.kistack,
+                enabled,
+                projects: vec![],
+                bots: None,
+                custom: false,
+            });
         }
     }
     out
@@ -261,6 +339,7 @@ pub fn scan_all(env: &Env, cwd: &str) -> Vec<Found> {
 fn fingerprint(env: &Env, cwd: &str) -> u64 {
     use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new();
     let mt = |p: &Path| crate::plat::fs::change_stamp(p);
+    mt(&crate::skillx::model::path(&env.hub_home)).hash(&mut h);
     for f in ["settings.json", "plugins/installed_plugins.json"] { mt(&Path::new(&env.home).join(".claude").join(f)).hash(&mut h) }
     for r in roots(env, cwd) {
         r.dir.hash(&mut h); mt(&r.dir).hash(&mut h);
@@ -365,8 +444,8 @@ pub fn rows(ss: &[Found], word: &str, provider: &str, isolated: bool) -> Vec<Val
     }
     if !q.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':')) { return vec![] }
     let q = q.to_ascii_lowercase().replace(':', "-");
-    let mut c: Vec<(u32, bool, usize, &Found)> = ss.iter().filter(|f| f.user).map(|f| (score(f, &q), native(f, provider, isolated), 0, f)).filter(|x| x.0 > 0).collect();
-    let rank = |g: &str| -> usize { let pre = match provider { "claude" => "Claude", "codex" => "Codex", _ => "" }; if g == "Backplane" { 2 } else if g.starts_with("Agents") && provider == "codex" { 1 } else if !pre.is_empty() && g.starts_with(pre) { 0 } else { 3 } };
+    let mut c: Vec<(u32, bool, usize, &Found)> = ss.iter().filter(|f| f.enabled && f.user).map(|f| (score(f, &q), native(f, provider, isolated), 0, f)).filter(|x| x.0 > 0).collect();
+    let rank = |g: &str| -> usize { let pre = match provider { "claude" => "Claude", "codex" => "Codex", _ => "" }; if g == "Backplane · custom" { 1 } else if g == "Backplane" { 2 } else if g.starts_with("Agents") && provider == "codex" { 1 } else if !pre.is_empty() && g.starts_with(pre) { 0 } else { 3 } };
     for x in c.iter_mut() { x.2 = rank(&x.3.group) }
     c.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.3.name.cmp(&b.3.name))); c.truncate(MAX);
     c.sort_by(|a, b| a.2.cmp(&b.2).then(a.3.group.cmp(&b.3.group))); // stable: score order stays within a source
@@ -435,7 +514,7 @@ mod tests {
         put(&home, ".claude/skills/new/SKILL.md", &sk("new", "changed text")); assert_eq!(index(&env, "")[0].description, "changed text");
         std::fs::remove_dir_all(&t).ok();
     }
-    fn f(n: &str, kind: Kind, group: &str) -> Found { Found { name: n.into(), bare: n.rsplit(':').next().unwrap().into(), description: format!("{n} does things"), path: format!("/s/{n}/SKILL.md"), group: group.into(), kind, provider: String::new(), model_pattern: String::new(), model: true, user: true, scope: "User", kistack: false } }
+    fn f(n: &str, kind: Kind, group: &str) -> Found { Found { name: n.into(), bare: n.rsplit(':').next().unwrap().into(), description: format!("{n} does things"), path: format!("/s/{n}/SKILL.md"), group: group.into(), kind, provider: String::new(), model_pattern: String::new(), model: true, user: true, scope: "User", kistack: false, enabled: true, projects: vec![], bots: None, custom: false } }
     #[test] fn claude_gets_slash_for_what_it_loads_and_a_file_note_for_the_rest() {
         let ss = vec![f("unslop", Kind::ClaudeUser, "Claude · yours"), f("cdx", Kind::Codex, "Codex · yours"), f("pk:review", Kind::ClaudePlugin, "p")];
         let o = prepare("run $unslop and $cdx then $review and $nope", &ss, "claude", false);

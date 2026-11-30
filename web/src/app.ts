@@ -994,6 +994,9 @@ function mountApp(): void {
     hasRing: () => hub.hasFeature("ringnotes"),
     onRingList: async (q) => parseRingList(await hub.rpc("ring.list", { q })),
     onRingHear: async (note, engine) => { await hub.rpc("ring.hear", { note, engine }); },
+    hasSkills: () => hub.hasFeature("skillsettings"),
+    onSkillsPage: async (ui, fields) => hub.rpc("skill.page", { ui, fields }),
+    onSkillsAct: async (action, value, ui, fields) => hub.rpc("skill.page.act", { action, value, ui, fields }),
     onOpenThread: (id) => { void openThread(id); },
     onLogout: () => signOut(() => {
       try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }

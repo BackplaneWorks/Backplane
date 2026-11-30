@@ -36,6 +36,14 @@ const SAMPLE_ITEMS: SettingsSearchItem[] = [
     keywords: ["accounts", "claude", "codex"],
   },
   {
+    pageId: "skills",
+    pageTitle: "Skills",
+    groupLabel: "Agents and tools",
+    rowTitle: "Custom skills",
+    rowDetail: "Manage custom SKILL.md and built-in skills across providers.",
+    keywords: ["skill", "custom", "bundled"],
+  },
+  {
     pageId: "devices",
     pageTitle: "Devices & browser",
     groupLabel: "Connect",
@@ -65,7 +73,7 @@ describe("Web Settings model", () => {
   test("defines clean grouped pages with valid group references", () => {
     const groupIds = new Set(SETTINGS_GROUPS.map((g) => g.id));
     expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["General", "Agents and tools", "Connect"]);
-    expect(SETTINGS_PAGES.map((p) => p.id)).toEqual(["appearance", "providers", "ring", "devices", "home"]);
+    expect(SETTINGS_PAGES.map((p) => p.id)).toEqual(["appearance", "providers", "skills", "ring", "devices", "home"]);
     for (const p of SETTINGS_PAGES) {
       expect(groupIds.has(p.group)).toBe(true);
     }
@@ -73,7 +81,7 @@ describe("Web Settings model", () => {
 
   test("filterSettingsNav returns all pages with no hits when query is empty", () => {
     const res = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "   ");
-    expect(res.map((m) => m.page.id)).toEqual(["appearance", "providers", "ring", "devices", "home"]);
+    expect(res.map((m) => m.page.id)).toEqual(["appearance", "providers", "skills", "ring", "devices", "home"]);
     expect(res.every((m) => m.hits.length === 0)).toBe(true);
   });
 
@@ -92,6 +100,10 @@ describe("Web Settings model", () => {
 
     const providerMatch = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "claude");
     expect(providerMatch.map((m) => m.page.id)).toEqual(["providers"]);
+
+    const skillMatch = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "skill");
+    expect(skillMatch.map((m) => m.page.id)).toEqual(["skills"]);
+    expect(skillMatch[0].hits).toEqual(["Custom skills"]);
 
     const connectGroupMatch = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "connect");
     expect(connectGroupMatch.some((m) => m.page.id === "devices")).toBe(true);

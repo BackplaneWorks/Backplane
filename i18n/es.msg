@@ -5262,3 +5262,6 @@ settings.channel.beta = Beta
 settings.channel.note2 = Estable toma versiones publicadas; Beta también toma betas; Nocturno sigue las compilaciones nocturnas de main.
 settings.threadenv.local = Local
 settings.zoom.inverted = Invertido
+settings.skills = Habilidades
+settings.skills.loading = Cargando habilidades…
+settings.skills.custom = Habilidades personalizadas

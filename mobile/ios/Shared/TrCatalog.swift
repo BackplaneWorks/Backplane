@@ -5119,6 +5119,9 @@ settings.channel.beta	Beta	ベータ	Beta
 settings.channel.note2	Stable takes releases; Beta also takes betas; Nightly tracks nightly builds of main.	安定版はリリースのみ、ベータはベータ版も、ナイトリーは main のナイトリービルドを受け取ります。	Estable toma versiones publicadas; Beta también toma betas; Nocturno sigue las compilaciones nocturnas de main.
 settings.threadenv.local	Local	ローカル	Local
 settings.zoom.inverted	Inverted	反転	Invertido
+settings.skills	Skills	スキル	Habilidades
+settings.skills.loading	Loading skills…	スキルを読み込み中…	Cargando habilidades…
+settings.skills.custom	Custom skills	カスタムスキル	Habilidades personalizadas
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

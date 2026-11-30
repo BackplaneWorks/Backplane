@@ -2073,6 +2073,50 @@ body.bp-resizing iframe {
   color: var(--faint);
   line-height: 1.45;
 }
+.bp-skill-in {
+  padding-left: 12px;
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--panel) 60%, transparent);
+}
+.bp-skill-card.open {
+  border-bottom-color: var(--accent);
+}
+.bp-skill-panel {
+  border-top: 2px solid var(--accent);
+}
+.bp-skill-form-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.bp-skill-input,
+.bp-skill-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--raise);
+  border: 1px solid var(--line);
+  color: var(--text);
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+}
+.bp-skill-textarea {
+  font-family: var(--mono);
+  resize: vertical;
+}
+.bp-skill-code {
+  margin: 8px 0;
+  padding: 8px 10px;
+  background: var(--view);
+  border: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow: auto;
+}
 
 @media (max-width: 640px) {
   .bp-modal.bp-settings-modal { height: min(88vh, 680px); }

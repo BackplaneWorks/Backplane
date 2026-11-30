@@ -5262,3 +5262,6 @@ settings.channel.beta = Beta
 settings.channel.note2 = Stable takes releases; Beta also takes betas; Nightly tracks nightly builds of main.
 settings.threadenv.local = Local
 settings.zoom.inverted = Inverted
+settings.skills = Skills
+settings.skills.loading = Loading skills…
+settings.skills.custom = Custom skills
