@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Backplane fine-tune capture episode record",
+  "type": "object",
+  "required": ["$", "at"],
+  "properties": {
+    "$": {
+      "enum": [
+        "episode.start", "turn.start", "msg", "thinking", "tool.call",
+        "tool.result", "env.delta", "turn.end", "review", "episode.end"
+      ]
+    },
+    "at": { "type": "string", "format": "date-time" },
+    "episode": { "type": "string" },
+    "thread": { "type": "string" },
+    "turn": { "type": "integer", "minimum": 0 },
+    "agent": { "type": "string" },
+    "model": { "type": "string" },
+    "provider": { "type": "string" },
+    "harness": { "type": "string" },
+    "project": { "type": "string" },
+    "system_prompt": { "type": "string" },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "parameters": { "type": "object" }
+        }
+      }
+    },
+    "role": { "enum": ["user", "assistant"] },
+    "text": { "type": "string" },
+    "final": { "type": "boolean" },
+    "call_id": { "type": "string" },
+    "name": { "type": "string" },
+    "args": { "type": ["object", "string", "null"] },
+    "ok": { "type": "boolean" },
+    "output": { "type": ["string", "null"] },
+    "truncated": { "type": "boolean" },
+    "kind": { "type": "string" },
+    "summary": { "type": ["object", "string", "null"] },
+    "state": { "enum": ["running", "completed", "failed", "interrupted"] },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": { "type": "integer" },
+        "output_tokens": { "type": "integer" }
+      }
+    },
+    "outcome": { "enum": ["completed", "failed", "interrupted"] },
+    "human_rating": { "type": ["integer", "null"] },
+    "checkpoint": { "type": "string" },
+    "verdict": { "type": ["string", "null"] },
+    "comment": { "type": ["string", "null"] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "$": { "const": "msg" } } },
+      "then": { "required": ["turn", "role", "text"] }
+    },
+    {
+      "if": { "properties": { "$": { "const": "thinking" } } },
+      "then": { "required": ["turn", "text"] }
+    },
+    {
+      "if": { "properties": { "$": { "const": "tool.call" } } },
+      "then": { "required": ["turn", "call_id", "name"] }
+    },
+    {
+      "if": { "properties": { "$": { "const": "tool.result" } } },
+      "then": { "required": ["turn", "call_id"] }
+    },
+    {
+      "if": { "properties": { "$": { "const": "env.delta" } } },
+      "then": { "required": ["turn", "kind"] }
+    },
+    {
+      "if": { "properties": { "$": { "const": "turn.end" } } },
+      "then": { "required": ["turn", "state"] }
+    },
+    {
+      "if": { "properties": { "$": { "const": "review" } } },
+      "then": { "required": ["checkpoint"] }
+    }
+  ]
+}
