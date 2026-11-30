@@ -35,6 +35,7 @@ pub fn parse(settings: &Value) -> Vec<Row> {
         qr: r["qr"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect(),
         qrnote: string(r, "qrnote"), local: r["local"].as_bool().unwrap_or(false), tone: string(r, "tone"),
         kind: string(r, "kind"), raw: if r["kind"].is_string() || r["in"] == true || r["progress"].is_number() || r["sublink"].is_object() || r["adv"] == true || r["changed"] == true || r["intro"] == true
+            || r["select"].is_object()
             || r["fields"].as_array().map_or(false, |f| f.iter().any(|f| f["w"].is_u64())) { r.clone() } else { Value::Null },
     }).collect()
 }
@@ -104,7 +105,8 @@ pub struct SettingsUi { pub accounts: bool, pub nav: Vec<(String, String)>, /** 
     /** the shortcut whose button was pressed, waiting for the keys typed for it (`recorded`) */ pub rec: Option<String>, /** a chord refused for a shortcut: its id and why, its row's note until the next press */ pub rec_note: Option<(String, String)>,
     /** what the hub refused while Settings was open (a Pair, a Save): said beside the page's title until the next press, page or close */ pub refused: Option<String>,
     /** the page Settings was on when it shut (`current`): the gear opens it again while the app runs (`reopen`) */ pub left: String,
-    /** Ctrl/Cmd+F or clear pressed: focus the search box on the next frame */ pub focus_search: bool }
+    /** Ctrl/Cmd+F or clear pressed: focus the search box on the next frame */ pub focus_search: bool,
+    /** an open searchable dropdown row (`select`) on the current Settings page */ pub select: super::dropdown::SelectUi }
 /// A setting the search can find on a page: its label, its note and the hub's plain search words for it (`also`: what it does, what it was called).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Find { pub label: String, pub note: String, pub also: String }
@@ -639,7 +641,7 @@ fn send_field(this: &mut Backplane, f: &Field, cx: &mut Context<Backplane>) {
 fn nav_el_id(id: &str) -> String { format!("set-nav-{id}") }
 /// Send every field's pending (coalesced) text now: called before any button action, so a fast press never overtakes the last keystrokes.
 /// A hub page of the nav, chosen (a click, or the e2e `click` on `set-nav:<page>`): what is typed goes first, then the hub is asked for the page.
-pub fn go_page(this: &mut Backplane, p: &str) { flush_fields(this); this.screens.focus_settings = true; let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = false; ui.hubs = false; ui.accounts = false; ui.page = p.to_string(); ui.landed = true; ui.lit = None; end_recording(ui); to_top(ui); let _ = this.tx.try_send(Command::Action("settings-page".into(), p.to_string()));
+pub fn go_page(this: &mut Backplane, p: &str) { flush_fields(this); this.screens.focus_settings = true; let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = false; ui.hubs = false; ui.accounts = false; ui.page = p.to_string(); ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui); let _ = this.tx.try_send(Command::Action("settings-page".into(), p.to_string()));
     // Usage opens with each account's limit bars over the totals: the hub's accounts read again (and each signed-in account's usage, at most every 5 minutes)
     if p == "usage" { super::accounts::list(this); super::accounts::refresh_usage(this); } }
 /// Where the gear opens Settings: the page it was on when it shut (`left`, this run of the app), else Appearance; as (hub page, Keyboard,
@@ -654,7 +656,7 @@ pub fn open_nav(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     let id = if id == "@device" { "appearance" } else { id };
     if !id.starts_with('@') { go_page(this, id); cx.notify(); return }
     flush_fields(this); this.screens.focus_settings = true;
-    let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = id == "@keys"; ui.hubs = id == "@hubs"; ui.accounts = id == "@accounts"; ui.landed = true; ui.lit = None; end_recording(ui); to_top(ui);
+    let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = id == "@keys"; ui.hubs = id == "@hubs"; ui.accounts = id == "@accounts"; ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui);
     if id == "@accounts" { super::accounts::open_page(this, cx); }
     cx.notify();
 }
@@ -869,13 +871,15 @@ const CHIPS_PER_LINE: usize = 6;
 /// type is a paragraph. The last text box and the row's buttons share a line (`field_beside`). A row the hub (or `mark_device`) says is
 /// `changed` has a mark after its label, and Reset when it says how (`reset`).
 /// `avail`: the width the row is laid out in (`Fit::rows`); `row_fit` decides from it whether the controls go beside the words or under them.
-pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, r: &Row, i: usize, avail: f32) -> AnyElement {
+pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, select_ui: Option<&super::dropdown::SelectUi>, r: &Row, i: usize, avail: f32) -> AnyElement {
     // a row drawn inside the card above it (a server's details): the row as usual, framed as the card's continuation
-    if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
+    if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
     if !r.kind.is_empty() { if let Some(e) = super::cards::el(cx, light, fields, r, i, avail) { return e } }
     let c = |n: &str| theme::color(light, n);
     let has_field = r.fields.iter().any(|f| fields.contains_key(&f.name));
-    let controls = !r.buttons.is_empty() || has_field || !r.qr.is_empty();
+    let select = select_ui.and_then(|_| super::dropdown::parse(&r.raw));
+    let has_ctrl_box = has_field || select.is_some();
+    let controls = !r.buttons.is_empty() || has_ctrl_box || !r.qr.is_empty();
     if !controls && r.note.is_empty() {
         return words(cx, light, div().pt_4().pb_1().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), trs(&r.label)).into_any_element();
     }
@@ -901,13 +905,13 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     // the room the boxes take: a long box's, or the short line's alone
     let field_room = if short.is_empty() { field_w } else if tail_at == 0 { line_w } else { field_w.max(line_w) };
     let slider_w = slider.as_ref().map_or(0., |_| SLIDER_W + r.buttons.iter().map(|b| 8. + chip_w(&trs(&b.label))).sum::<f32>());
-    let RowFit { stack, lines } = row_fit(avail, &widths, if has_field { field_room } else { slider_w }, if r.qr.is_empty() { 0. } else { qr_w(r.qr.len()) });
+    let RowFit { stack, lines } = row_fit(avail, &widths, if has_ctrl_box { field_room } else { slider_w }, if r.qr.is_empty() { 0. } else { qr_w(r.qr.len()) });
     // the words keep their least width beside the controls (never squeezed to a letter a line), or the whole row's under a stack
     let mut left = div().flex().flex_col().gap_1().min_w_0();
     // beside the controls, the words get the row's width less the controls' (their widest line, field or QR code), as a fixed width: a flex
     // share alone let a long note be measured wider than its column in setup's page, and run on under the button
     let right_w = { let mut at = 0; let mut w = 0f32; for &n in &lines { w = w.max(widths[at..at + n].iter().sum::<f32>() + 4. * (n.max(1) - 1) as f32); at += n; }
-        w.max(if has_field { field_room } else { slider_w }).max(if r.qr.is_empty() { 0. } else { qr_w(r.qr.len()) }) };
+        w.max(if has_ctrl_box { field_room } else { slider_w }).max(if r.qr.is_empty() { 0. } else { qr_w(r.qr.len()) }) };
     left = if stack { left.w_full() } else { left.flex_none().w(px((avail - GAP - right_w).max(LABEL_MIN))) };
     if !r.label.is_empty() {
         let label = words(cx, light, div().text_size(crate::scale::tpx(13.)), trs(&r.label));
@@ -943,6 +947,9 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
         left = left.child(div().flex().child(d.child(label).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx)))));
     }
     let mut right = if stack { div().flex().flex_col().items_start().gap_2().max_w_full() } else { div().flex().flex_col().items_end().gap_2().flex_shrink_0().max_w(px(CONTROLS_MAX)) };
+    if let (Some(sel), Some(su)) = (&select, select_ui) {
+        right = right.child(super::dropdown::control(cx, light, sel, su, field_w));
+    }
     let last = r.fields.len().saturating_sub(1);
     for (k, f) in r.fields.iter().enumerate() {
         if !short.is_empty() && k >= tail_at { break }
@@ -1015,7 +1022,7 @@ pub fn on_press(this: &mut Backplane, b2: &Btn, cx: &mut Context<Backplane>) {
 /// Settings shut (the ×, Esc, a click outside): this device's page and the accounts page at once, and the hub's pages when it has them open.
 pub fn close(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let hub = this.data["settings"].is_object(); let left = current(this);
-    let ui = &mut this.screens.settings_ui; ui.left = left; ui.refused = None; ui.open_local = false; ui.keys = false; ui.accounts = false; ui.hubs = false; ui.pending = None; ui.lit = None; end_recording(ui);
+    let ui = &mut this.screens.settings_ui; ui.left = left; ui.refused = None; ui.open_local = false; ui.keys = false; ui.accounts = false; ui.hubs = false; ui.pending = None; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui);
     this.screens.acct.menu = false;
     if hub { let _ = this.tx.try_send(Command::Action("flag".into(), "settings".into())); }
     cx.notify();
@@ -1086,11 +1093,11 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     // the rarely needed rows (`adv`) after a fold line, in their order; ids by index over both, so no two rows share one
     let (main, folded): (Vec<usize>, Vec<usize>) = (0..list.len()).partition(|&i| !is_adv(&list[i]));
     let hubs_rows = super::hubpick::rows_on(hub_list, on_home);
-    let mut els: Vec<AnyElement> = if on_hubs { hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, r, i, fit.rows)).collect() } else if on_acct { super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts")) } else { main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, &list[i], k, fit.rows); lit_el(i, e) }).collect() };
+    let mut els: Vec<AnyElement> = if on_hubs { hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), r, i, fit.rows)).collect() } else if on_acct { super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts")) } else { main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }).collect() };
     if !on_hubs && !on_acct && !folded.is_empty() {
         let open = adv_open(&list, &ui.q, ui.adv.contains(&page));
         els.push(adv_el(cx, light, &page, folded.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
-        if open { els.extend(folded.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, &list[i], main.len() + k, fit.rows); lit_el(i, e) })); }
+        if open { els.extend(folded.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], main.len() + k, fit.rows); lit_el(i, e) })); }
     }
     // Usage: each account's limit windows first, then the hub's lifetime totals
     // (one child, so a row's child index is known before it is drawn: `row_child`)

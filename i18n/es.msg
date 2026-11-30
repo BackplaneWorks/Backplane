@@ -5297,3 +5297,5 @@ budget.reached.stop = Detener
 gpui.settings.matches = coincide con «{q}»
 gpui.settings.empty.title = Nada coincide con «{q}»
 gpui.settings.empty.hint = Prueba con una palabra más simple, como tema, horas de silencio o proxy.
+
+settings.zone.search = Buscar zonas horarias…

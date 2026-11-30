@@ -98,6 +98,11 @@ impl Rule {
         let off = if self.is_dst(t) { self.dst.unwrap_or(self.std) } else { self.std };
         local(off, t)
     }
+    /// Current UTC offset in seconds (positive east of UTC, negative west of UTC) at UTC instant `t`.
+    pub fn offset_secs(&self, t: u64) -> i64 {
+        let off = if self.is_dst(t) { self.dst.unwrap_or(self.std) } else { self.std };
+        if off.east { off.n as i64 } else { -(off.n as i64) }
+    }
     fn is_dst(&self, t: u64) -> bool {
         let Some(dof) = self.dst else { return false };
         let y = year(local(self.std, t));
@@ -105,6 +110,28 @@ impl Rule {
         let e = to_utc(dof, trans_wall(self.end, y));
         if s < e { t >= s && t < e } else { t >= s || t < e }
     }
+}
+
+/// Format a UTC offset in seconds as `UTC+HH:MM` or `UTC-HH:MM` (e.g. `UTC-05:00`, `UTC+05:30`, `UTC+00:00`).
+pub fn format_utc_offset(secs: i64) -> String {
+    let sign = if secs < 0 { '-' } else { '+' };
+    let abs = secs.unsigned_abs();
+    let h = abs / 3600;
+    let m = (abs % 3600) / 60;
+    format!("UTC{sign}{h:02}:{m:02}")
+}
+
+/// Standard and DST alphabetic abbreviations from a POSIX TZ rule (e.g. `"EST5EDT,..."` -> `"EST EDT"`, `"<+03>-3"` -> `""`).
+pub fn rule_abbrs(rule: &str) -> String {
+    let head = rule.trim().split(',').next().unwrap_or("");
+    let Some(ts) = tokens(head) else { return String::new() };
+    let mut out: Vec<String> = Vec::new();
+    for t in ts {
+        if !t.starts_with('<') && t.chars().count() >= 2 && t.chars().all(char::is_alphabetic) && !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out.join(" ")
 }
 
 fn leap(y: u64) -> bool { y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) }
@@ -168,4 +195,15 @@ mod tests {
         for s in ["", "Europe/Helsinki", "EST5EDT,M13.1.0,M11.1.0", "EST5,M3.2.0,M11.1.0", "EST", "A5"] { assert!(Rule::parse(s).is_none(), "{s}"); }
     }
     #[test] fn calendar_helpers() { assert_eq!(days(1970, 1, 1), 0); assert_eq!(days(2023, 11, 14), 19675); assert_eq!(year(days(2026, 12, 31) * 86400), 2026); assert_eq!(wday(days(2026, 11, 1)), 0); }
+    #[test] fn offsets_and_abbreviations_for_picker() {
+        let ny = Rule::parse("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        assert_eq!(ny.offset_secs(NOV5_2026), -5 * 3600);
+        assert_eq!(ny.offset_secs(JUL1_2026), -4 * 3600);
+        assert_eq!(format_utc_offset(-5 * 3600), "UTC-05:00");
+        assert_eq!(format_utc_offset(19800), "UTC+05:30");
+        assert_eq!(format_utc_offset(0), "UTC+00:00");
+        assert_eq!(rule_abbrs("EST5EDT,M3.2.0,M11.1.0"), "EST EDT");
+        assert_eq!(rule_abbrs("JST-9"), "JST");
+        assert_eq!(rule_abbrs("<+03>-3"), "");
+    }
 }

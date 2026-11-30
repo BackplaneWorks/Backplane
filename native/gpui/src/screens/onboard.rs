@@ -115,7 +115,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         head = head.child(settings::words(cx, light, div().flex_shrink_0().w(px(avail)).max_w_full().text_size(crate::scale::tpx(14.)).text_color(c("dim")).line_height(crate::scale::tpx(21.)), trs(&body_text))); // measured at the width the rows use, so body lines and rows share one right edge
     }
     body = body.child(head);
-    for (i, r) in rows.iter().enumerate() { body = body.child(settings::row_el(cx, light, fields, r, 1000 + i, avail)); }
+    for (i, r) in rows.iter().enumerate() { body = body.child(settings::row_el(cx, light, fields, None, r, 1000 + i, avail)); }
     let panel = string(tour, "panel");
     if !panel.is_empty() { body = body.child(div().pt_3().flex().flex_col().gap_2().children(super::accounts::panel(cx, light, acct, &panel))); }
     for (i, ch) in tour["choices"].as_array().into_iter().flatten().enumerate() {
