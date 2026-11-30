@@ -38,7 +38,7 @@ fn last() -> Option<Last> { LAST.lock().unwrap().clone() }
 /// A key the server takes. The hub's allowlist, and (as the server checks too) nothing whose name reads as a credential.
 pub fn backed_up(key: &str) -> bool {
     let l = key.to_ascii_lowercase();
-    settings_sync::is_shared(key) && !["secret", "token", "password", "apikey", "api_key", "credential"].iter().any(|w| l.contains(w))
+    settings_sync::is_shared(key) && !key.chars().any(char::is_control) && !["secret", "token", "password", "apikey", "api_key", "credential"].iter().any(|w| l.contains(w))
 }
 
 /// The document for `entries`: only the keys that are backed up.
