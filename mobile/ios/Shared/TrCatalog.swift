@@ -5172,6 +5172,8 @@ quota.paused.text	Account {window} usage is at {used}% (keeping {reserve}% in re
 quota.paused.text.reset	Account {window} usage is at {used}% (resets {reset}, keeping {reserve}% in reserve). Unattended turns are paused until reset or you continue anyway.	アカウントの{window}使用率は {used}% です（リセット: {reset}、{reserve}% を確保中）。リセットされるか「そのまま続行」を選ぶまで無人ターンは一時停止されます。	El uso {window} de la cuenta está al {used}% (se reinicia {reset}, manteniendo un {reserve}% en reserva). Los turnos desatendidos están pausados hasta el reinicio o hasta que decidas continuar de todos modos.
 quota.paused.continue	Continue anyway	そのまま続行	Continuar de todos modos
 quota.paused.stop	Stop	停止	Detener
+ask.other.multi	Or type another answer	または別の回答を入力	O escribe otra respuesta
+ask.type.answer	Type your answer	回答を入力	Escribe tu respuesta
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

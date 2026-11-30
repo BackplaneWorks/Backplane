@@ -17,8 +17,10 @@ export interface EntryAsk {
   kind?: string;
   head?: string | null;
   revise?: boolean;
+  multi?: boolean;
+  allowOther?: boolean;
   proposal?: unknown;
-  options?: Array<{ id: string; label: string }>;
+  options?: Array<{ id: string; label: string; description?: string }>;
   answered?: string;
 }
 export interface EntryAttachment {
@@ -704,6 +706,12 @@ export class ChatView {
         const card = document.createElement("div");
         card.className = "bp-ask-card";
         card.setAttribute("data-testid", `ask-${ask.id}`);
+        if (ask.head) {
+          const head = document.createElement("div");
+          head.className = "bp-ask-head";
+          head.textContent = trs(ask.head);
+          card.appendChild(head);
+        }
         const q = document.createElement("div");
         q.className = "bp-ask-q";
         q.textContent = ask.question;
@@ -711,29 +719,98 @@ export class ChatView {
         if (ask.state === "open") {
           const opts = document.createElement("div");
           opts.className = "bp-ask-opts";
-          if (ask.options && ask.options.length > 0) {
+          const hasOptions = Boolean(ask.options && ask.options.length > 0);
+          const isMulti = Boolean(ask.multi && hasOptions);
+          const showOther = !hasOptions || ask.allowOther === true;
+          const selected = new Set<string>();
+          let otherInput: HTMLInputElement | null = null;
+
+          if (hasOptions && ask.options) {
             for (const opt of ask.options) {
               const btn = document.createElement("button");
               btn.type = "button";
-              btn.textContent = opt.label;
-              btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
+              btn.className = "bp-ask-opt-btn";
+              const lbl = document.createElement("span");
+              lbl.className = "bp-ask-opt-label";
+              lbl.textContent = isMulti ? `○ ${opt.label}` : opt.label;
+              btn.appendChild(lbl);
+              if (opt.description) {
+                const desc = document.createElement("span");
+                desc.className = "bp-ask-opt-desc";
+                desc.textContent = opt.description;
+                btn.appendChild(desc);
+              }
+              if (isMulti) {
+                btn.setAttribute("aria-pressed", "false");
+                btn.addEventListener("click", () => {
+                  if (selected.has(opt.id)) {
+                    selected.delete(opt.id);
+                    btn.classList.remove("selected");
+                    btn.setAttribute("aria-pressed", "false");
+                    lbl.textContent = `○ ${opt.label}`;
+                  } else {
+                    selected.add(opt.id);
+                    btn.classList.add("selected");
+                    btn.setAttribute("aria-pressed", "true");
+                    lbl.textContent = `✓ ${opt.label}`;
+                  }
+                });
+              } else {
+                btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
+              }
               opts.appendChild(btn);
             }
-          } else {
-            const inp = document.createElement("input");
-            inp.type = "text";
-            inp.className = "bp-input";
-            inp.placeholder = t("web.chat.answer.placeholder", "Type answer…");
+          }
+          if (opts.childNodes.length > 0) card.appendChild(opts);
+
+          const submitMulti = () => {
+            const parts: string[] = [];
+            for (const opt of ask.options ?? []) {
+              if (selected.has(opt.id)) parts.push(opt.id);
+            }
+            const extra = otherInput?.value.trim() ?? "";
+            if (extra && !parts.includes(extra)) parts.push(extra);
+            if (parts.length > 0) this.cb.onAnswerAsk(ask.id, parts.join(", "));
+          };
+
+          if (showOther || isMulti) {
+            const otherRow = document.createElement("div");
+            otherRow.className = "bp-ask-other";
+            if (showOther) {
+              const inp = document.createElement("input");
+              inp.type = "text";
+              inp.className = "bp-input";
+              inp.placeholder = hasOptions
+                ? (isMulti ? trs("Or type another answer") : trs("Or type an answer"))
+                : t("web.chat.answer.placeholder", "Type answer…");
+              inp.addEventListener("keydown", (e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  if (isMulti) submitMulti();
+                  else if (inp.value.trim()) this.cb.onAnswerAsk(ask.id, inp.value.trim());
+                }
+              });
+              otherInput = inp;
+              otherRow.appendChild(inp);
+            }
             const send = document.createElement("button");
             send.type = "button";
             send.className = "primary";
-            send.textContent = t("web.chat.answer.btn", "Answer");
+            send.textContent = isMulti ? trs("Submit") : t("web.chat.answer.btn", "Answer");
             send.addEventListener("click", () => {
-              if (inp.value.trim()) this.cb.onAnswerAsk(ask.id, inp.value.trim());
+              if (isMulti) submitMulti();
+              else if (otherInput?.value.trim()) this.cb.onAnswerAsk(ask.id, otherInput.value.trim());
             });
-            opts.append(inp, send);
+            otherRow.appendChild(send);
+            if (ask.kind === "input") {
+              const dismiss = document.createElement("button");
+              dismiss.type = "button";
+              dismiss.textContent = trs("Dismiss");
+              dismiss.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, ""));
+              otherRow.appendChild(dismiss);
+            }
+            card.appendChild(otherRow);
           }
-          card.appendChild(opts);
         } else {
           const ans = document.createElement("div");
           ans.className = "bp-ask-answered";

@@ -10,20 +10,27 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Button { pub label: String, pub value: String, pub primary: bool }
+pub struct Button { pub label: String, pub description: String, pub value: String, pub primary: bool, pub selected: bool }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
     pub id: String, pub kind: String, pub head: String, pub detail: String,
     pub blocks: Vec<Value>, pub buttons: Vec<Button>,
-    pub needs: bool, pub typed: bool, pub pre: String, pub placeholder: String, pub go: String, pub skip: Option<Button>,
+    pub needs: bool, pub typed: bool, pub multi: bool, pub inline_input: bool,
+    pub pre: String, pub placeholder: String, pub go: String, pub skip: Option<Button>,
     pub revise: bool, pub revise_pre: String, pub raw: String,
     pub has_proposal: bool,
 }
 
 fn button(v: &Value) -> Option<Button> {
     let value = v["value"].as_str()?;
-    Some(Button { label: string(v, "label"), value: value.to_string(), primary: v["primary"].as_bool().unwrap_or(false) })
+    Some(Button {
+        label: string(v, "label"),
+        description: string(v, "description"),
+        value: value.to_string(),
+        primary: v["primary"].as_bool().unwrap_or(false),
+        selected: v["selected"].as_bool().unwrap_or(false),
+    })
 }
 
 /// Parse the hub's asks array. Nothing is dropped: an ask that is not drawn can never be answered.
@@ -35,6 +42,8 @@ pub fn parse(asks: &Value) -> Vec<Ask> {
             blocks: a["blocks"].as_array().cloned().unwrap_or_default(),
             buttons: a["buttons"].as_array().into_iter().flatten().filter_map(button).collect(),
             needs: a["needs"].as_bool().unwrap_or(false), typed: a["typed"].as_bool().unwrap_or(false),
+            multi: a["multi"].as_bool().unwrap_or(false),
+            inline_input: a["inlineInput"].as_bool().unwrap_or(false),
             pre: string(a, "pre"), placeholder: string(a, "placeholder"),
             go: string(a, "go"),
             skip: button(&a["skip"]),
@@ -57,18 +66,34 @@ pub fn typed_answer(ask: &Ask, text: &str) -> Option<Command> {
     if prefix.is_empty() { None } else { Some(answer(&format!("{prefix}{t}"))) }
 }
 
-fn pill(cx: &mut Context<Backplane>, light: bool, key: String, rect: String, b: &Button, quiet: bool) -> Stateful<Div> {
+fn pill(cx: &mut Context<Backplane>, light: bool, key: String, rect: String, b: &Button, quiet: bool, multi: bool) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
     let value = b.value.clone();
+    let is_toggle = multi && b.value.contains("|toggle:");
+    let has_desc = !b.description.is_empty();
     let d = with_rect(div().id(SharedString::from(key)), || rect).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
     let d = if b.primary {
         d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).hover(|s| s.opacity(0.9))
+    } else if b.selected {
+        d.bg(c("raise")).border_color(c("input")).text_color(c("text")).hover(|s| s.bg(c("panel")))
     } else if quiet {
         d.bg(c("panel")).border_color(c("line")).text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text")))
     } else {
         d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("panel")))
     };
-    d.child(trs(&b.label)).on_click(cx.listener(move |this, _, _, cx| {
+    let label_text = if is_toggle {
+        format!("{} {}", if b.selected { "✓" } else { "○" }, trs(&b.label))
+    } else {
+        trs(&b.label)
+    };
+    let d = if has_desc {
+        d.flex().flex_col().gap(px(2.)).py_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(label_text))
+            .child(div().text_size(crate::scale::tpx(11.)).text_color(if b.primary { c("on-accent") } else { c("dim") }).child(b.description.clone()))
+    } else {
+        d.child(label_text)
+    };
+    d.on_click(cx.listener(move |this, _, _, cx| {
         if this.screens.plan_revising.as_deref() == Some(value.split('|').next().unwrap_or("")) {
             this.screens.plan_revising = None;
         }
@@ -136,7 +161,7 @@ fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<
     let implement_btn = ask.buttons.first();
     let rest_btns = ask.buttons.iter().skip(1);
     if let Some(b) = implement_btn {
-        actions = actions.child(pill(cx, light, format!("ask-{i}-b0"), format!("ask:{i}:0"), b, false));
+        actions = actions.child(pill(cx, light, format!("ask-{i}-b0"), format!("ask:{i}:0"), b, false, false));
     }
     if ask.revise && !ask.revise_pre.is_empty() {
         actions = actions.child(with_rect(div().id(SharedString::from(format!("ask-{i}-revise"))), || format!("ask:{i}:revise"))
@@ -162,7 +187,7 @@ fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<
     }
     for (idx, b) in rest_btns.enumerate() {
         let j = idx + 1;
-        actions = actions.child(pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, true));
+        actions = actions.child(pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, true, false));
     }
 
     let mut content = div().flex_1().min_w_0().flex().flex_col().gap_2().p_3()
@@ -205,7 +230,7 @@ pub fn escape_revise(app: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
 fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool) -> AnyElement {
     if ask.kind == "plan" { return plan_card(cx, reg, light, input, ask, i, expanded, revising) }
     let c = |n: &str| theme::color(light, n);
-    let rail = if ask.needs { "accent" } else { "bad" };
+    let rail = if ask.needs { "accent" } else if ask.kind == "input" { "input" } else { "bad" };
     let mut col = div().flex_1().min_w_0().flex().flex_col().gap_2().p_3();
     // the question and the command or detail it asks about are selectable text, after the thread's rows (a selection runs into them)
     let (head_text, detail_text) = Registry::scoped(reg, ASK_ROW + i, &format!("{ASK_ID}{}", ask.id), || {
@@ -223,15 +248,15 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     } else if let Some(detail) = detail_text {
         col = col.child(div().id(SharedString::from(format!("ask-{i}-detail"))).max_h(px(300.)).overflow_y_scroll().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(detail));
     }
-    let chips = div().flex().flex_wrap().gap_2().children(ask.buttons.iter().enumerate().map(|(j, b)| pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, false).into_any_element()).collect::<Vec<_>>());
-    if let (true, Some(input)) = (ask.needs && !ask.pre.is_empty(), input) {
+    let chips = div().flex().flex_wrap().gap_2().children(ask.buttons.iter().enumerate().map(|(j, b)| pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, false, ask.multi).into_any_element()).collect::<Vec<_>>());
+    if let (true, Some(input)) = ((ask.needs || ask.inline_input) && !ask.pre.is_empty(), input) {
         let id = ask.id.clone();
         let boxed = div().flex().gap_2().items_center()
             .child(with_rect(div(), || format!("ask:{i}:box")).flex_1().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(input))
             .child(with_rect(div().id(SharedString::from(format!("ask-{i}-go"))), || format!("ask:{i}:go")).px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(12.))
-                .bg(if ask.typed { c("accent") } else { c("raise") }).text_color(if ask.typed { c("on-accent") } else { c("text") }).child(trs(&ask.go))
+                .bg(if ask.typed || ask.buttons.is_empty() { c("accent") } else { c("raise") }).text_color(if ask.typed || ask.buttons.is_empty() { c("on-accent") } else { c("text") }).child(trs(&ask.go))
                 .on_click(cx.listener(move |this, _, _, cx| submit(this, &id, cx))));
-        col = if ask.typed { col.child(boxed).child(chips) } else { col.child(chips).child(boxed) };
+        col = if ask.typed { col.child(boxed).child(chips) } else if ask.buttons.is_empty() { col.child(boxed) } else { col.child(chips).child(boxed) };
     } else {
         col = col.child(chips);
     }
@@ -259,7 +284,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let asks = parse(&this.data["thread"]["asks"]);
     let open_ids: HashSet<String> = asks.iter().map(|a| a.id.clone()).collect();
     this.screens.proposal_modal.prune(&open_ids);
-    let needs_box = |a: &Ask| (a.needs && !a.pre.is_empty()) || (a.revise && !a.revise_pre.is_empty());
+    let needs_box = |a: &Ask| ((a.needs || a.inline_input) && !a.pre.is_empty()) || (a.revise && !a.revise_pre.is_empty());
     this.screens.ask_inputs.retain(|id, _| asks.iter().any(|a| needs_box(a) && a.id == *id));
     this.screens.plan_expanded.retain(|id| asks.iter().any(|a| a.id == *id));
     if let Some(ref rev) = this.screens.plan_revising {
@@ -329,5 +354,17 @@ mod tests {
         assert_eq!(parse(&Value::Array(many)).len(), 20, "no ask may be hidden");
         assert!(parse(&serde_json::from_str(r#"[{"kind":"permission"}]"#).unwrap()).is_empty());
         assert!(parse(&Value::Null).is_empty());
+    }
+    #[test] fn parses_structured_question_with_descriptions_multi_select_and_inline_input() {
+        let a = parse(&serde_json::from_str(r#"[{"id":"q1","kind":"input","head":"The agent asks · Interfaces","detail":"Pick interfaces","blocks":[],"multi":true,"inlineInput":true,"pre":"q1|submit:","placeholder":"Or type another answer","go":"Submit","skip":{"label":"Dismiss","value":"q1|","primary":false},"buttons":[{"label":"USB-C","description":"Power + data","value":"q1|toggle:0","primary":false,"selected":true},{"label":"SWD","description":"Debug header","value":"q1|toggle:1","primary":false,"selected":false},{"label":"Submit","value":"q1|submit","primary":true}]}]"#).unwrap());
+        assert_eq!(a.len(), 1);
+        assert!(a[0].multi && a[0].inline_input);
+        assert_eq!(a[0].buttons.len(), 3);
+        assert_eq!(a[0].buttons[0].description, "Power + data");
+        assert!(a[0].buttons[0].selected && !a[0].buttons[1].selected);
+        match typed_answer(&a[0], " CAN ").unwrap() {
+            Command::Action(n, v) => assert_eq!((n.as_str(), v.as_str()), ("answer", "q1|submit:CAN")),
+            c => panic!("{c:?}"),
+        }
     }
 }

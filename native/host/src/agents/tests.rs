@@ -783,7 +783,11 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     let body = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"permission_prompt","arguments":{"tool_name":"AskUserQuestion","input":q}}}).to_string();
     let h = { let p = path.clone(); tokio::spawn(async move { post(m.port, &p, &body).await }) };
     let ev = until(&hub, from, 5, |ev| ev.iter().any(|e| is(e, "AskOpened"))).await; let ask = ev.iter().find(|e| is(e, "AskOpened")).unwrap();
-    assert_eq!((ask["kind"].as_str().unwrap(), ask["detail"].as_str().unwrap(), ask["options"].as_str().unwrap()), ("input", "Which port?\nUSB-C: reversible", "USB-C\nMicro"));
+    assert_eq!((ask["kind"].as_str().unwrap(), ask["detail"].as_str().unwrap()), ("input", "Which port?"));
+    let spec = super::ask::parse_stored(ask["options"].as_str().unwrap()).expect("structured question spec");
+    assert_eq!(spec.choices.len(), 2);
+    assert_eq!((spec.choices[0].label.as_str(), spec.choices[0].description.as_str()), ("USB-C", "reversible"));
+    assert_eq!(spec.choices[1].label.as_str(), "Micro");
     rpc(&hub, "ask.answer", json!({"id":ask["id"],"answer":"USB-C"})).await;
     let v: Value = serde_json::from_str(&h.await.unwrap().1).unwrap(); assert_eq!(serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()["updatedInput"]["answers"]["Which port?"], "USB-C");
     assert!(log_from(&hub, from).await.iter().any(|e| is(e, "ActivityLogged") && e["summary"] == "Which port? → USB-C"));
@@ -791,6 +795,52 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     let plan = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"permission_prompt","arguments":{"tool_name":"ExitPlanMode","input":{"plan":"1. do it"}}}}).to_string();
     let (_, b) = post(ag.mcp.get().unwrap().port, &path, &plan).await; assert!(b.contains("Stop here and wait for the user"));
     assert!(log_from(&hub, from).await.iter().any(|e| is(e, "AskOpened") && e["kind"] == "plan" && e["detail"] == "1. do it"));
+    ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn ask_user_supports_single_multi_select_and_provider_native_questions() {
+    let sd = dir("q-ask-user"); perf_standin(&sd, 1);
+    let (hub, ag, _h, _w) = start("q-ask-user", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let m = ag.mcp.get().unwrap().clone(); let path = path_of(&m.url(T1, ""));
+
+    // 1. Multi-select ask_user with toggle + submit + custom "Other" text
+    let from = len(&hub).await;
+    let body = json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"ask_user","arguments":{
+        "question":"Which buses should be exposed?",
+        "header":"Buses",
+        "multi_select":true,
+        "options":[{"label":"I2C","description":"Sensors"},{"label":"SPI","description":"Flash"},{"label":"CAN"}]
+    }}}).to_string();
+    let h = { let p = path.clone(); let port = m.port; tokio::spawn(async move { post(port, &p, &body).await }) };
+    let ev = until(&hub, from, 5, |ev| ev.iter().any(|e| is(e, "AskOpened") && e["tool"] == "ask_user")).await;
+    let ask = ev.iter().find(|e| is(e, "AskOpened") && e["tool"] == "ask_user").unwrap();
+    let aid = ask["id"].as_str().unwrap().to_string();
+    assert_eq!(rpc(&hub, "ask.answer", json!({"id":aid,"answer":"submit"})).await["ok"], true);
+    assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "AskClosed") && e["id"] == aid), "empty submit must not close ask");
+    assert_eq!(rpc(&hub, "ask.answer", json!({"id":aid,"answer":"toggle:0"})).await["ok"], true);
+    assert_eq!(rpc(&hub, "ask.answer", json!({"id":aid,"answer":"toggle:2"})).await["ok"], true);
+    assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "AskClosed") && e["id"] == aid), "toggle must not close ask");
+    assert_eq!(rpc(&hub, "ask.answer", json!({"id":aid,"answer":"submit:UART"})).await["ok"], true);
+    let resp: Value = serde_json::from_str(&h.await.unwrap().1).unwrap();
+    let payload: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["answered"], true);
+    assert_eq!(payload["answer"], "I2C, CAN, UART");
+    assert_eq!(payload["selected"], json!(["I2C", "CAN", "UART"]));
+    assert_eq!(payload["answers"]["Which buses should be exposed?"], "I2C, CAN, UART");
+
+    // 2. Provider-native ask_question (Antigravity) routed through permission_prompt
+    let from2 = len(&hub).await;
+    let agy_body = json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"permission_prompt","arguments":{
+        "tool_name":"ask_question",
+        "input":{"questions":[{"question":"Board layers?","options":["2-layer","4-layer"],"is_multi_select":false}]}
+    }}}).to_string();
+    let h2 = { let p = path.clone(); let port = m.port; tokio::spawn(async move { post(port, &p, &agy_body).await }) };
+    let ev2 = until(&hub, from2, 5, |ev| ev.iter().any(|e| is(e, "AskOpened") && e["tool"] == "ask_question")).await;
+    let ask2 = ev2.iter().find(|e| is(e, "AskOpened") && e["tool"] == "ask_question").unwrap();
+    assert_eq!(rpc(&hub, "ask.answer", json!({"id":ask2["id"],"answer":"4-layer"})).await["ok"], true);
+    let resp2: Value = serde_json::from_str(&h2.await.unwrap().1).unwrap();
+    let v2: Value = serde_json::from_str(resp2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(v2["behavior"], "allow");
+    assert_eq!(v2["updatedInput"]["answers"]["Board layers?"], "4-layer");
     ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_restart_closes_open_asks_and_says_which_went_unanswered() {

@@ -5316,3 +5316,6 @@ quota.paused.text = El uso {window} de la cuenta está al {used}% (manteniendo u
 quota.paused.text.reset = El uso {window} de la cuenta está al {used}% (se reinicia {reset}, manteniendo un {reserve}% en reserva). Los turnos desatendidos están pausados hasta el reinicio o hasta que decidas continuar de todos modos.
 quota.paused.continue = Continuar de todos modos
 quota.paused.stop = Detener
+
+ask.other.multi = O escribe otra respuesta
+ask.type.answer = Escribe tu respuesta

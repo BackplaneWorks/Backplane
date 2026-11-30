@@ -5339,3 +5339,6 @@ quota.paused.text = アカウントの{window}使用率は {used}% です（{res
 quota.paused.text.reset = アカウントの{window}使用率は {used}% です（リセット: {reset}、{reserve}% を確保中）。リセットされるか「そのまま続行」を選ぶまで無人ターンは一時停止されます。
 quota.paused.continue = そのまま続行
 quota.paused.stop = 停止
+
+ask.other.multi = または別の回答を入力
+ask.type.answer = 回答を入力

@@ -1474,6 +1474,7 @@ private fun HandoffCard(tid: String, e: DEntry) {
 private fun AskCard(tid: String, e: DEntry) {
     val a = e.ask
     var answer by remember(e.id) { mutableStateOf("") }
+    var selected by remember(e.id) { mutableStateOf(setOf<String>()) }
     var revising by remember(e.id) { mutableStateOf(false) }
     var revision by remember(e.id) { mutableStateOf("") }
     var expanded by remember(e.id) { mutableStateOf(false) }
@@ -1481,7 +1482,8 @@ private fun AskCard(tid: String, e: DEntry) {
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val isPlan = a?.kind == "plan"
-    val border = if (a?.open == true) (if (isPlan) dinput else dcs.error) else dcs.outlineVariant
+    val isInput = a?.kind == "input"
+    val border = if (a?.open == true) (if (isPlan || isInput) dinput else dcs.error) else dcs.outlineVariant
 
     if (a != null && isPlan) {
         val content = a.question.ifEmpty { e.text }
@@ -1565,14 +1567,46 @@ private fun AskCard(tid: String, e: DEntry) {
     }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, border), dShapeCard).padding(12.dp).testTag("ask.card")) {
-        DMono(if (a?.open == true) Msg.android_ask_open else Msg.android_ask_done, dfaint, 11)
+        val heading = if (a != null && a.head.isNotEmpty()) Tr.t(a.head) else if (a?.open == true) Msg.android_ask_open else Msg.android_ask_done
+        DMono(heading, dfaint, 11)
         Text(a?.question ?: e.text, color = dcs.onSurface, fontSize = 13.sp, fontFamily = BpMono, modifier = Modifier.padding(vertical = 6.dp))
         if (a != null && a.open) {
-            if (a.options.isEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { DField(answer, { answer = it }, Msg.android_ask_answer, Modifier.testTag("ask.answer")) }
-                DBtn(Msg.composer_send, true, answer.isNotBlank()) { DataClient.answer(tid, a.id, answer) }
-            } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                a.options.forEach { o -> DBtn(Tr.t(o.label), o.id == "accept" || o.id == "implement", true, Modifier.fillMaxWidth().testTag("ask.opt.${o.id}"), danger = o.id == "deny" || o.id == "decline") { DataClient.answer(tid, a.id, o.id) } }
+            val hasOptions = a.options.isNotEmpty()
+            val isMulti = a.multi && hasOptions
+            val showOther = !hasOptions || a.allowOther
+            if (hasOptions) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    a.options.forEach { o ->
+                        val isOn = selected.contains(o.id)
+                        val lbl = if (isMulti) "${if (isOn) "✓" else "○"} ${Tr.t(o.label)}" else Tr.t(o.label)
+                        val fullLbl = if (o.description.isNotEmpty()) "$lbl — ${o.description}" else lbl
+                        DBtn(fullLbl, if (isMulti) isOn else (o.id == "accept" || o.id == "implement"), true, Modifier.fillMaxWidth().testTag("ask.opt.${o.id}"), danger = !isMulti && (o.id == "deny" || o.id == "decline")) {
+                            if (isMulti) {
+                                selected = if (isOn) selected - o.id else selected + o.id
+                            } else {
+                                DataClient.answer(tid, a.id, o.id)
+                            }
+                        }
+                    }
+                }
+            }
+            if (showOther || isMulti) {
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (showOther) {
+                        val ph = if (hasOptions) Tr.t(if (isMulti) "Or type another answer" else "Or type an answer") else Msg.android_ask_answer
+                        Box(Modifier.weight(1f)) { DField(answer, { answer = it }, ph, Modifier.testTag("ask.answer")) }
+                    }
+                    val combined = if (isMulti) {
+                        val parts = a.options.filter { selected.contains(it.id) }.map { it.id }.toMutableList()
+                        val extra = answer.trim()
+                        if (extra.isNotEmpty() && !parts.contains(extra)) parts.add(extra)
+                        parts.joinToString(", ")
+                    } else answer.trim()
+                    DBtn(if (isMulti) Tr.t("Submit") else Msg.composer_send, true, combined.isNotBlank()) {
+                        DataClient.answer(tid, a.id, combined)
+                    }
+                }
             }
         } else if (a?.answered != null) DMono(Msg.android_ask_answered(a.options.firstOrNull { it.id == a.answered }?.label?.let(Tr::t) ?: a.answered))
     }
