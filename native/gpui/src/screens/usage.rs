@@ -9,6 +9,17 @@ use std::{cell::Cell, rc::Rc};
 
 /// The panel's width at 100% text (it keeps to the window).
 pub const W: f32 = 404.;
+/// Wider panel when the totals strip has 3 columns (`This chat`, `With its N tasks`, `Today`).
+pub const W_THREE: f32 = 456.;
+/// Panel width clamped to the window width with a 12px margin per side.
+pub fn panel_width(totals_count: usize, scale: f32, win_w: f32) -> f32 {
+    let base = if totals_count >= 3 { W_THREE } else { W };
+    (base * scale).min(win_w - 24.).max(0.)
+}
+/// Horizontal gap between columns in the totals strip.
+pub fn totals_gap(totals_count: usize) -> f32 {
+    if totals_count >= 3 { 10. } else { 14. }
+}
 /// The four parts of a turn and the colour each is drawn in (the same in the bar and its legend).
 pub fn part_color(key: &str) -> &'static str { match key { "input" => "input", "cread" => "accent", "cwrite" => "queued", _ => "ok" } }
 /// The meter's colour: the hub's tone, else the accent.
@@ -29,7 +40,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
     let c = |n: &str| theme::color(light, n);
     let s = (this.local.text_pct as f32 / 100.).clamp(0.7, 1.6);
     let z = |v: f32| px(v * s);
-    let w = (W * s).min(win.0 - 24.);
+    let tots = u["totals"].as_array().cloned().unwrap_or_default();
+    let w = panel_width(tots.len(), s, win.0);
     let b = chip.get();
     // over the composer's box (never over what is being typed), its right edge on the chip's, kept inside the window; the room above is its most height
     let above = { let t = top.get(); if t.size.height > px(0.) && t.top() < b.top() { t.top() } else { b.top() } };
@@ -42,9 +54,10 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
 
     // the model and the context meter
     let model = string(u, "model"); let window = string(u, "window");
-    let mut top = sect().pt(z(12.)).child(div().flex().items_baseline().gap(z(8.)).child(div().text_size(z(13.)).font_weight(FontWeight::BOLD).text_color(c("text")).child(trs(&model)))
-        .child(div().text_size(z(11.5)).text_color(c("dim")).child(trs(&window))).child(div().flex_1())
-        .when(u["kind"] == "bot", |d| d.child(div().text_size(z(10.5)).text_color(c("faint")).child(trs("Bot chat")))));
+    let mut top = sect().pt(z(12.)).child(div().min_w_0().overflow_hidden().flex().items_baseline().gap(z(8.))
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(13.)).font_weight(FontWeight::BOLD).text_color(c("text")).child(trs(&model)))
+        .child(div().flex_shrink_0().whitespace_nowrap().text_size(z(11.5)).text_color(c("dim")).child(trs(&window))).child(div().flex_1())
+        .when(u["kind"] == "bot", |d| d.child(div().flex_shrink_0().whitespace_nowrap().text_size(z(10.5)).text_color(c("faint")).child(trs("Bot chat")))));
     let ctx = &u["ctx"];
     if ctx.is_object() {
         let tone = tone_color(ctx["tone"].as_str().unwrap_or(""));
@@ -95,32 +108,35 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
             sec = sec.child(div().h(z(6.)).w_full().flex().bg(c("line")).children(parts.iter().filter(|p| p["frac"].as_f64().unwrap_or(0.) > 0.).map(|p|
                 div().h_full().w(relative(p["frac"].as_f64().unwrap_or(0.) as f32)).bg(c(part_color(p["key"].as_str().unwrap_or("")))))));
             sec = sec.child(div().flex().flex_wrap().gap_y(z(3.)).children(parts.iter().enumerate().map(|(i, p)|
-                tip(format!("usage-part-{ti}-{i}"), div().w(relative(0.5)).flex().items_center().gap(z(6.)).text_size(z(12.)), &string(p, "exact"))
+                tip(format!("usage-part-{ti}-{i}"), div().w(relative(0.5)).min_w_0().overflow_hidden().flex().items_center().gap(z(6.)).text_size(z(12.)), &string(p, "exact"))
                     .child(div().size(z(7.)).flex_shrink_0().bg(c(part_color(p["key"].as_str().unwrap_or("")))))
-                    .child(div().text_color(c("dim")).child(trs(&string(p, "label"))))
-                    .child(div().flex_1()).child(div().pr(z(if i % 2 == 0 { 18. } else { 0. })).text_color(c("text")).child(string(p, "short"))))));
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim")).child(trs(&string(p, "label"))))
+                    .child(div().flex_1()).child(div().flex_shrink_0().whitespace_nowrap().pr(z(if i % 2 == 0 { 18. } else { 0. })).text_color(c("text")).child(string(p, "short"))))));
         }
         if !string(t, "meta").is_empty() { sec = sec.child(div().text_size(z(11.)).text_color(c("faint")).overflow_hidden().whitespace_nowrap().text_ellipsis().child(trs(&string(t, "meta")))) }
         card = card.child(rule()).child(sec);
     }
 
     // the totals: this thread (with its last turns) and today, side by side
-    let tots = u["totals"].as_array().cloned().unwrap_or_default();
     if !tots.is_empty() {
         let tile = |i: usize, t: &Value| {
+            let tokens = string(t, "tokens");
+            let cost = string(t, "cost");
+            let sub = string(t, "sub");
             let spark = spark_heights(&t["spark"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).unwrap_or_default(), 18. * s);
-            div().flex_1().min_w_0().flex().flex_col().gap(z(3.))
-                .child(head(trs(&string(t, "title"))))
-                .child(tip(format!("usage-tot-{i}"), div().flex().items_baseline().gap(z(8.)), &string(t, "tip"))
-                    .child(div().text_size(z(17.)).font_weight(FontWeight::BOLD).text_color(c("text")).child(string(t, "tokens")))
-                    .child(div().text_size(z(12.)).text_color(c("dim")).child(if string(t, "tokens").is_empty() { String::new() } else { trs("tokens") }))
-                    .child(div().flex_1()).child(div().text_size(z(13.)).text_color(c("text")).child(string(t, "cost"))))
-                .child(div().text_size(z(11.)).text_color(c("faint")).overflow_hidden().whitespace_nowrap().text_ellipsis().child(trs(&string(t, "sub"))))
-                .when(!spark.is_empty(), |d| d.child(tip(format!("usage-spark-{i}"), div().h(z(18.)).flex().items_end().gap(px(2.)), &string(t, "sparkTip"))
+            div().flex_1().min_w_0().overflow_hidden().flex().flex_col().gap(z(3.))
+                .child(head(trs(&string(t, "title"))).w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis())
+                .child(tip(format!("usage-tot-{i}"), div().w_full().min_w_0().overflow_hidden().flex().flex_col().gap(z(1.)), &string(t, "tip"))
+                    .child(div().w_full().min_w_0().overflow_hidden().flex().items_baseline().gap(z(4.))
+                        .child(div().flex_shrink_0().whitespace_nowrap().text_size(z(16.)).font_weight(FontWeight::BOLD).text_color(c("text")).child(tokens.clone()))
+                        .when(!tokens.is_empty(), |d| d.child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(11.5)).text_color(c("dim")).child(trs("tokens")))))
+                    .when(!cost.is_empty(), |d| d.child(div().w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(12.5)).text_color(c("text")).child(cost))))
+                .when(!sub.is_empty(), |d| d.child(div().w_full().min_w_0().overflow_hidden().text_size(z(11.)).text_color(c("faint")).child(trs(&sub))))
+                .when(!spark.is_empty(), |d| d.child(tip(format!("usage-spark-{i}"), div().w_full().min_w_0().overflow_hidden().h(z(18.)).flex().items_end().gap(px(2.)), &string(t, "sparkTip"))
                     .children(spark.into_iter().map(|h| div().flex_1().max_w(z(7.)).h(px(h)).bg(c("accent")).opacity(0.6)))))
         };
-        let mut row = div().flex().gap(z(18.));
-        for (i, t) in tots.iter().enumerate() { if i > 0 { row = row.child(div().w(px(1.)).bg(c("line"))) } row = row.child(tile(i, t)) }
+        let mut row = div().w_full().min_w_0().flex().gap(z(totals_gap(tots.len())));
+        for (i, t) in tots.iter().enumerate() { if i > 0 { row = row.child(div().w(px(1.)).flex_shrink_0().bg(c("line"))) } row = row.child(tile(i, t)) }
         card = card.child(rule()).child(sect().child(row));
     }
 
@@ -134,7 +150,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
             sec = sec.child(tip(format!("usage-lane-{i}"), div().flex().items_center().gap(z(8.)).text_size(z(12.)), &string(l, "tip"))
                 .child(div().flex_1().min_w_0().flex().gap(z(6.)).overflow_hidden().whitespace_nowrap().child(div().flex_shrink_0().text_color(c("text")).child(trs(&string(l, "name"))))
                     .child(div().min_w_0().overflow_hidden().text_ellipsis().text_size(z(11.)).text_color(c("faint")).child(format!("{}{}", trs(&string(l, "sub")), if acct.is_empty() { String::new() } else { format!(" · {acct}") }) /* i18n-ok: a separator and an account's name */)))
-                .child(div().w(z(54.)).flex().justify_end().text_color(c("text")).child(string(l, "tokens"))).child(div().w(z(54.)).flex().justify_end().text_color(c("dim")).child(string(l, "cost"))));
+                .child(div().min_w(z(54.)).flex_shrink_0().whitespace_nowrap().flex().justify_end().text_color(c("text")).child(string(l, "tokens")))
+                .child(div().min_w(z(54.)).flex_shrink_0().whitespace_nowrap().flex().justify_end().text_color(c("dim")).child(string(l, "cost"))));
         }
         if !lanes_note.is_empty() { sec = sec.child(div().text_size(z(11.)).text_color(c("faint")).child(trs(&lanes_note))) }
         card = card.child(rule()).child(sec);
@@ -144,8 +161,10 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
     let models = u["models"].as_array().cloned().unwrap_or_default();
     if !models.is_empty() {
         card = card.child(rule()).child(sect().child(head(trs("This session by model"))).children(models.iter().enumerate().map(|(i, m)|
-            tip(format!("usage-model-{i}"), div().flex().gap(z(8.)).text_size(z(12.)), &string(m, "tip")).child(div().flex_1().text_color(c("dim")).child(trs(&string(m, "name"))))
-                .child(div().text_color(c("text")).child(string(m, "tokens"))).child(div().w(z(62.)).flex().justify_end().text_color(c("dim")).child(string(m, "cost"))))));
+            tip(format!("usage-model-{i}"), div().flex().gap(z(8.)).text_size(z(12.)), &string(m, "tip"))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim")).child(trs(&string(m, "name"))))
+                .child(div().flex_shrink_0().whitespace_nowrap().text_color(c("text")).child(string(m, "tokens")))
+                .child(div().min_w(z(62.)).flex_shrink_0().whitespace_nowrap().flex().justify_end().text_color(c("dim")).child(string(m, "cost"))))));
     }
 
     // the account and what the panel offers
@@ -191,12 +210,26 @@ fn act(this: &mut Backplane, what: Act, window: &mut Window, cx: &mut Context<Ba
 
 #[cfg(test)]
 mod tests {
-    use super::{act_of, part_color, spark_heights, tone_color, Act};
+    use super::{act_of, panel_width, part_color, spark_heights, tone_color, totals_gap, Act, W, W_THREE};
     #[test]
     fn parts_tones_sparks_and_acts() {
         assert_eq!(part_color("input"), "input"); assert_eq!(part_color("cread"), "accent"); assert_eq!(part_color("cwrite"), "queued"); assert_eq!(part_color("output"), "ok");
         assert_eq!(tone_color(""), "accent"); assert_eq!(tone_color("warn"), "warn"); assert_eq!(tone_color("bad"), "bad");
         assert_eq!(spark_heights(&[0., 0.5, 1., 2.], 10.), vec![1., 5., 10., 10.]);
         assert_eq!(act_of("compact"), Some(Act::Compact)); assert_eq!(act_of("model"), Some(Act::Model)); assert_eq!(act_of("accounts"), Some(Act::Accounts)); assert_eq!(act_of("x"), None);
+    }
+    #[test]
+    fn panel_width_and_totals_gap_scale_and_clamp() {
+        assert_eq!(panel_width(1, 1.0, 1200.), W);
+        assert_eq!(panel_width(2, 1.0, 1200.), W);
+        assert_eq!(panel_width(3, 1.0, 1200.), W_THREE);
+        assert_eq!(panel_width(3, 0.7, 1200.), W_THREE * 0.7);
+        assert_eq!(panel_width(3, 1.6, 1200.), W_THREE * 1.6);
+        assert_eq!(panel_width(3, 1.6, 500.), 476.);
+        assert_eq!(panel_width(3, 1.0, 380.), 356.);
+        assert_eq!(panel_width(2, 1.0, 16.), 0.);
+        assert_eq!(totals_gap(1), 14.);
+        assert_eq!(totals_gap(2), 14.);
+        assert_eq!(totals_gap(3), 10.);
     }
 }

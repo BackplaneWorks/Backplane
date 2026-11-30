@@ -8,16 +8,24 @@ fn part(v: &str, i: usize) -> u64 { v.split('/').nth(i).and_then(|s| s.parse().o
 pub fn num(n: u64) -> String { let s = n.to_string(); let mut o = String::new(); for (i, c) in s.chars().enumerate() { if i > 0 && (s.len() - i) % 3 == 0 { o.push(',') } o.push(c) } o }
 fn pct(part: u64, whole: u64) -> String { format!("{}%", part * 100 / whole.max(1)) }
 /// Tk.usd: nano-dollars, to the cent from $1, else to a hundredth of a cent.
-pub fn usd(c: u64) -> String { if c >= 1_000_000_000 { format!("${}.{:02}", c / 1_000_000_000, (c % 1_000_000_000) / 10_000_000) } else { format!("$0.{:04}", c / 100_000) } }
+pub fn usd(c: u64) -> String { if c >= 1_000_000_000 { format!("${}.{:02}", num(c / 1_000_000_000), (c % 1_000_000_000) / 10_000_000) } else { format!("$0.{:04}", c / 100_000) } }
 fn tenths(x10: u64) -> String { format!("{}.{}", x10 / 10, x10 % 10) }
 /// Ts.secs: milliseconds as "1.4 s" or "2m 05s"
 fn secs(ms: u64) -> String { if ms < 60000 { format!("{} s", tenths(ms / 100)) } else { format!("{}m {:02}s", ms / 60000, (ms % 60000) / 1000) } }
 /// Ts.rate: output tokens a second, to a tenth
 fn rate(out: u64, ms: u64) -> String { format!("{} tok/s", tenths(out * 10000 / ms.max(1))) }
-/// Use.tokens: 950, 5.9k, 62k, 1.2M
+/// Use.tokens: 950, 5.9k, 62k, 1.2M, 4.6B
 pub fn short(n: u64) -> String {
     let t = |x10: u64| if x10 % 10 == 0 { (x10 / 10).to_string() } else { format!("{}.{}", x10 / 10, x10 % 10) };
-    if n < 1000 { n.to_string() } else if n < 9950 { t((n + 50) / 100) + "k" } else if n < 999500 { ((n + 500) / 1000).to_string() + "k" } else if n < 9950000 { t((n + 50000) / 100000) + "M" } else { ((n + 500000) / 1000000).to_string() + "M" }
+    if n < 1000 { n.to_string() }
+    else if n < 9950 { t((n + 50) / 100) + "k" }
+    else if n < 999_500 { ((n + 500) / 1000).to_string() + "k" }
+    else if n < 9_950_000 { t((n + 50_000) / 100_000) + "M" }
+    else if n < 999_500_000 { ((n + 500_000) / 1_000_000).to_string() + "M" }
+    else if n < 9_950_000_000 { t((n + 50_000_000) / 100_000_000) + "B" }
+    else if n < 999_500_000_000 { ((n + 500_000_000) / 1_000_000_000).to_string() + "B" }
+    else if n < 9_950_000_000_000 { t((n + 50_000_000_000) / 100_000_000_000) + "T" }
+    else { ((n.saturating_add(500_000_000_000)) / 1_000_000_000_000).to_string() + "T" }
 }
 
 /// The composer's token button (0.14's Ts.chip): the thread's tokens, its cost and the context held, each only once known ("18k tok · $0.0123 · ctx 9%"), "" for none.
@@ -34,11 +42,22 @@ pub fn chip(usage: &str, tv: &str, live: &str) -> String {
     v.join(" · ")
 }
 
-/// Use.human: 4, 950, 4.9k, 95.3k, 312k, 2.24M, 12.3M (the panel's figures; the exact count is in the tip)
+/// Use.human: 4, 950, 4.9k, 95.3k, 312k, 2.24M, 12.3M, 4.63B (the panel's figures; the exact count is in the tip)
 pub fn human(n: u64) -> String {
     let d = |x: f64, p: usize| { let s = format!("{x:.p$}"); if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s } };
     let f = n as f64;
-    if n < 1000 { n.to_string() } else if n < 99_950 { d(f / 1e3, 1) + "k" } else if n < 999_500 { d(f / 1e3, 0) + "k" } else if n < 9_995_000 { d(f / 1e6, 2) + "M" } else { d(f / 1e6, 1) + "M" }
+    if n < 1000 { n.to_string() }
+    else if n < 99_950 { d(f / 1e3, 1) + "k" }
+    else if n < 999_500 { d(f / 1e3, 0) + "k" }
+    else if n < 9_995_000 { d(f / 1e6, 2) + "M" }
+    else if n < 99_950_000 { d(f / 1e6, 1) + "M" }
+    else if n < 999_500_000 { d(f / 1e6, 0) + "M" }
+    else if n < 9_995_000_000 { d(f / 1e9, 2) + "B" }
+    else if n < 99_950_000_000 { d(f / 1e9, 1) + "B" }
+    else if n < 999_500_000_000 { d(f / 1e9, 0) + "B" }
+    else if n < 9_995_000_000_000 { d(f / 1e12, 2) + "T" }
+    else if n < 99_950_000_000_000 { d(f / 1e12, 1) + "T" }
+    else { d(f / 1e12, 0) + "T" }
 }
 /// Model.nice: "claude-fable-5-2[1m]" as ("Fable 5.2", "1M"): the family and version, and the window a `[..]` suffix names
 pub fn model_nice(model: &str) -> (String, String) {
@@ -48,7 +67,7 @@ pub fn model_nice(model: &str) -> (String, String) {
 }
 fn ago(now: u64, at: u64) -> String { let s = now.saturating_sub(at); match s { 0..=89 => "just now".into(), 90..=5399 => format!("{} min ago", (s + 30) / 60), 5400..=129_599 => format!("{} h ago", (s + 1800) / 3600), _ => { let d = (s + 43_200) / 86_400; format!("{d} day{} ago", if d == 1 { "" } else { "s" }) } } }
 /// Use.money: the panel's cost, to the cent from 10 cents (the exact figure is in its tip), else as `usd`
-pub fn money(c: u64) -> String { if c >= 100_000_000 { let cents = (c + 5_000_000) / 10_000_000; format!("${}.{:02}", cents / 100, cents % 100) } else { usd(c) } }
+pub fn money(c: u64) -> String { if c >= 100_000_000 { let cents = c.saturating_add(5_000_000) / 10_000_000; format!("${}.{:02}", num(cents / 100), cents % 100) } else { usd(c) } }
 
 /// A bot's chat, for its panel: what feeds each of its turns and what ran beside it. Only what is true of this bot is filled in.
 #[derive(Default)]
@@ -197,7 +216,7 @@ pub fn usage(x: &In) -> Value {
             if part(&t, 0) == 0 { continue }
             let label = if lane == "office" { "Back office" } else if b.uber { "Mailroom triage" } else { "Mail runs" };
             let tip = if lane == "office" { "Private coordination turns: they settle mail and reports and tell you what matters" } else { "A run of its own for each piece of mail, routine or report, triaged in its own session" };
-            lanes.push(json!({"name": label, "tokens": human(tok), "cost": if part(&t, 7) == 0 { String::new() } else { money(cost) }, "sub": format!("{} turn{}", part(&t, 0), if part(&t, 0) == 1 { "" } else { "s" }), "account": acct, "tip": format!("{tip}. {} tokens, {}", num(tok), usd(cost))}));
+            lanes.push(json!({"name": label, "tokens": human(tok), "cost": if part(&t, 7) == 0 { String::new() } else { money(cost) }, "sub": format!("{} turn{}", num(part(&t, 0)), if part(&t, 0) == 1 { "" } else { "s" }), "account": acct, "tip": format!("{tip}. {} tokens, {}", num(tok), usd(cost))}));
             today_all = ((today_all.0 .0 + tok, today_all.0 .1 + cost), today_all.1 + part(&t, 0));
         }
         lanes_note = if b.routines_filed { "Mail, routines and reports run in sessions of their own: they never fill this chat's context.".into() } else { "Routines run as turns of this chat.".into() };
@@ -205,7 +224,7 @@ pub fn usage(x: &In) -> Value {
     // a thread's day says something only when the thread is older than it
     if today_all.1 > 0 && (x.bot.is_some() || today_all.1 < part(x.tv, 0)) {
         let ((tok, cost), n) = today_all;
-        tots.push(json!({"title": "Today", "tokens": human(tok), "cost": money(cost), "sub": format!("{n} turn{}{}", if n == 1 { "" } else { "s" }, if x.bot.is_some() && !lanes.is_empty() { " · chat and lanes" } else { "" }),
+        tots.push(json!({"title": "Today", "tokens": human(tok), "cost": money(cost), "sub": format!("{} turn{}{}", num(n), if n == 1 { "" } else { "s" }, if x.bot.is_some() && !lanes.is_empty() { " · chat and lanes" } else { "" }),
             "tip": format!("{} tokens since 00:00 UTC", num(tok)), "spark": [], "sparkTip": ""}));
     }
     // more than one model this session: each one's share
@@ -284,5 +303,46 @@ pub fn usage(x: &In) -> Value {
         assert_eq!(v["feeds"][0]["meter"], "402 / 2.4k"); assert!(v["feeds"][0]["tip"].as_str().unwrap().contains("the other 1 saved"));
         let l = v["lanes"].as_array().unwrap(); assert_eq!(l.len(), 1, "yesterday's back office is not today's: {l:?}"); assert_eq!((l[0]["name"].as_str(), l[0]["tokens"].as_str(), l[0]["account"].as_str()), (Some("Mailroom triage"), Some("305k"), Some("default login")));
         assert_eq!(v["totals"][1]["sub"], "15 turns · chat and lanes"); assert!(v["lanesNote"].as_str().unwrap().contains("never fill this chat's context"));
+    }
+    #[test] fn huge_token_and_cost_totals_format_compactly() {
+        assert_eq!(
+            [99_949_999, 100_000_000, 999_499_999, 999_500_000, 1_000_000_000, 4_634_100_000, 12_340_000_000, 123_400_000_000, 1_250_000_000_000].map(human),
+            ["99.9M", "100M", "999M", "1B", "1B", "4.63B", "12.3B", "123B", "1.25T"]
+        );
+        assert_eq!(
+            [999_499_999, 999_500_000, 4_634_100_000, 12_340_000_000, 1_250_000_000_000].map(short),
+            ["999M", "1B", "4.6B", "12B", "1.3T"]
+        );
+        assert_eq!(money(1_957_120_000_000), "$1,957.12");
+        assert_eq!(money(10_000_000_000_000), "$10,000.00");
+        assert_eq!(money(123_456_784_000_000), "$123,456.78");
+        assert_eq!(usd(1_957_120_000_000), "$1,957.12");
+        assert_eq!(usd(10_000_000_000_000), "$10,000.00");
+        assert!(human(u64::MAX).ends_with('T'));
+        assert!(short(u64::MAX).ends_with('T'));
+        assert!(money(u64::MAX).starts_with('$'));
+        assert_eq!(
+            chip("65200/1000000", "5071/1000000/4634100000/0/0/0/1957120000000/5071/5071", ""),
+            "4.6B tok · $1,957.12 · ctx 6%"
+        );
+
+        let mut x = thread("65200/1000000", "10/1/50000 20/1/60000 30/1/65200");
+        x.tv = "5071/1000000/4633100000/0/0/0/1957120000000/5071/5071";
+        x.tasks = ("12/100000/109000/0/0/0/480000000/12/12".into(), 1);
+        x.today = "2026-11-05|6/100000/17600000/0/0/0/760000000/6/6|";
+        x.bot = Some(Bot {
+            name: "Bub".into(),
+            lanes: vec![("runs".into(), "2026-11-05|1200/100000/1330000/0/0/0/23500000/1200/1200|claude|".into(), "default login".into())],
+            ..Default::default()
+        });
+        let v = usage(&x);
+        let tots = v["totals"].as_array().unwrap();
+        assert_eq!(tots.len(), 3);
+        assert_eq!((tots[0]["title"].as_str(), tots[0]["tokens"].as_str(), tots[0]["cost"].as_str()), (Some("This chat"), Some("4.63B"), Some("$1,957.12")));
+        assert!(tots[0]["tip"].as_str().unwrap().contains("4,634,100,000 tokens"));
+        assert_eq!((tots[1]["title"].as_str(), tots[1]["tokens"].as_str(), tots[1]["cost"].as_str()), (Some("With its 1 task"), Some("4.63B"), Some("$1,957.60")));
+        assert_eq!((tots[2]["title"].as_str(), tots[2]["tokens"].as_str(), tots[2]["cost"].as_str()), (Some("Today"), Some("19.1M"), Some("$0.78")));
+        assert_eq!(tots[2]["sub"], "1,206 turns · chat and lanes");
+        assert_eq!(v["lanes"][0]["sub"], "1,200 turns");
     }
 }
