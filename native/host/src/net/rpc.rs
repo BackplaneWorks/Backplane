@@ -359,6 +359,9 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     if m == "registry.put" || m == "registry.get" { return json_reply(&super::registry::serve(hub, &link, m, &p).await) }
     if m == "uber.sync" { return json_reply(&crate::bots::ubsync::serve(hub, &p).await) }
     if m == "settings.sync" { return json_reply(&super::settings_sync::serve(hub, &p).await) }
+    // the design mirrors' transport (remote KiCad, remote SolidCraft): a file staged in pieces (net/farblob.rs), "its files changed" (net/farwatch.rs)
+    if m == "stage.has" || m == "stage.put" { return json_reply(&super::farblob::serve(hub, &link, m, &p).await) }
+    if m == "design.watch" || m == "design.sig" { return json_reply(&super::farwatch::serve(hub, &link, m, &p).await) }
     if matches!(m, "kicad.manifest" | "kicad.blob" | "kicad.push" | "kicad.project" | "kicad.lock" | "kicad.unlock") { return json_reply(&crate::files::kicad::remote::serve(hub, &link, m, &p).await) }
     if m == "mcp.call" {
         let tool = p["tool"].as_str().unwrap_or("");

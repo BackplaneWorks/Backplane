@@ -16,6 +16,8 @@ pub const PEER_FEATURES: &[&str] = &[
     "blobs",
     "keptChunks",
     "remoteKicad",
+    "stagedBlobs",
+    "designWatch",
     "sharedSettings",
 ];
 

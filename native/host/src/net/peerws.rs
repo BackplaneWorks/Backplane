@@ -15,6 +15,7 @@
 //! - `{"k":"rep","id":u64,"code":u16,"body":"..."}`
 //! - `{"k":"live","thread":"<local_id>","text":"..."}` (0-RTT live streamed Bub / agent text)
 //! - `{"k":"live_end","thread":"<local_id>"}`
+//! - `{"k":"design","project":"<local_id>","kind":"kicad"|"solidcraft","sig":"..."}` (its design files changed: net/farwatch.rs)
 use super::{botnet, far, farsync::FarSync, sign};
 use crate::{auth::Req, hub::Hub};
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
@@ -301,6 +302,12 @@ pub fn push_viewer_json(home: &Path, link: &str, sub: u64, v: &Value) -> bool {
     }
 }
 
+/// Send one small control message (`{"k":...}`) to a connected peer; false when no socket is open or its queue is full.
+pub fn send_json(home: &Path, link: &str, v: &Value) -> bool {
+    let handle = reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string())).cloned();
+    handle.is_some_and(|h| h.tx.try_send(encode_json(v)).is_ok())
+}
+
 /// Accept an inbound `/far/ws` WebSocket upgrade on the hub's HTTP listener.
 pub async fn accept(hub: Arc<Hub>, mut s: TcpStream, req: Req, head_len: usize) -> anyhow::Result<()> {
     let sync = reg().lock().unwrap().syncs.get(&hub.cfg.home).cloned();
@@ -507,6 +514,12 @@ where
                             let txt = v["text"].as_str().unwrap_or("");
                             if !th.is_empty() && !txt.is_empty() && sync.own(&link) {
                                 let _ = hub.live_delta(&far::id(&link, th), txt).await;
+                            }
+                        }
+                        // the design files of a project there changed (net/farwatch.rs): a mirror here pulls and reloads its editor
+                        "design" => {
+                            if sync.own(&link) {
+                                super::farwatch::notice(&hub.cfg.home, &link, &v);
                             }
                         }
                         "live_end" => {
