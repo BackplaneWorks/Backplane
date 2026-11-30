@@ -636,7 +636,7 @@ fn rules(st: &State, session: &Value) -> Vec<Value> {
     v
 }
 
-fn timezone(st: &State, session: &Value) -> Vec<Value> {
+fn timezone(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     let (zone, src) = zone_of(st);
     let source = match src { "set" => "set", "phone" => "from your phone", "machine" => "this machine", _ => "nothing reported yet" };
     let auto = !set(st, "person.tz", "").is_empty();
@@ -645,10 +645,23 @@ fn timezone(st: &State, session: &Value) -> Vec<Value> {
         (true, "phone") => "Follow your phone's time zone again", (true, "machine") => "Follow this machine's time zone again", (true, _) => "Go back to UTC until your phone or this machine reports a time zone",
         (false, "phone") => "Automatic: following your phone's time zone", (false, "machine") => "Automatic: following this machine's time zone", (false, _) => "Automatic: UTC until your phone or this machine reports a time zone",
     };
-    let typed = draft(session, "@f.tzname");
+    let now_secs = info["now"].as_u64().map(|ms| ms / 1000).unwrap_or_else(|| crate::hub::now_ms() / 1000);
+    let options: Vec<Value> = crate::settings::zone::options_at(now_secs).into_iter().map(|o| {
+        json!({"value": o.name, "label": o.label, "offset": o.offset, "abbr": o.abbr})
+    }).collect();
+    let current_label = crate::settings::zone::option_label_at(&zone, now_secs);
     // automatic (nothing set by hand): what that means is the zone's own note, on a line of its own; set by hand, a row offers going back to it
     let note = if auto { format!("{zone} · {source}") } else { format!("{zone} · {source}\n{tip}") };
-    let mut v = vec![row_f("Time zone", &note, vec![field("tzname", "A zone name, e.g. Europe/Helsinki", typed)], vec![btn("Set", "tz-set", "", true)])];
+    let mut tz_row = row("Time zone", &note, vec![]);
+    tz_row["select"] = json!({
+        "id": "tzname",
+        "action": "tz-set",
+        "current": zone,
+        "currentLabel": current_label,
+        "placeholder": "Search time zones…",
+        "options": options,
+    });
+    let mut v = vec![tz_row];
     if auto { v.push(row("Automatic", tip, vec![btn("Automatic", "tz-auto", "", false)])); }
     if draft(session, "@tz.err") == "bad" { v.push(row_tone("", "That is not a time zone name (like Europe/Helsinki)", "bad")); }
     v
@@ -1104,7 +1117,7 @@ fn quiet_end(rows: &[Value]) -> usize {
 fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
     let rows = match p { "appearance" => appearance(st),
         // the time zone right after the quiet hours it governs (`notifications` itself is the phones' page too, which has no zone rows)
-        "notifications" => { let mut r = notifications(st, session, info); let at = quiet_end(&r); r.splice(at..at, timezone(st, session)); r.extend(webhook(st, session).into_iter().map(adv)); r }
+        "notifications" => { let mut r = notifications(st, session, info); let at = quiet_end(&r); r.splice(at..at, timezone(st, session, info)); r.extend(webhook(st, session).into_iter().map(adv)); r }
         "threads" => { let mut r = threads(st, session); r.push(head("Git")); r.extend(git(st)); r }
         "mouse" => mouse_page(st),
         "agents" => { let mut a = agents(st, info); a.extend(fallback(st, info).into_iter().map(adv)); a.extend(writing(st, info).into_iter().map(adv)); a }
@@ -1418,7 +1431,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             }
         }
         "tz-set" => {
-            let z = draft(session, "@f.tzname").trim().to_string();
+            let z = if !value.trim().is_empty() { value.trim().to_string() } else { draft(session, "@f.tzname").trim().to_string() };
             if !zone_ok(&z) { json!({"drafts": {"@tz.err": "bad"}}) }
             else { send(session, hub, "zone.set", json!({"zone": z}), &mut cmds, &mut rid); json!({"drafts": {"@tz.err": "", "@f.tzname": ""}}) }
         }
@@ -2104,7 +2117,18 @@ mod tests {
         let bad = act("h", &json!({"rid": 1, "drafts": {"@f.tzname": "Not a zone!"}}), "tz-set", "").unwrap(); assert!(bad.cmds.is_empty() && bad.patch["drafts"]["@tz.err"] == "bad");
         let ok = act("h", &json!({"rid": 1, "drafts": {"@f.tzname": "Europe/Helsinki"}}), "tz-set", "").unwrap();
         assert_eq!(ok.cmds[0]["text"], json!(r#"{"id":1,"m":"zone.set","p":{"zone":"Europe/Helsinki"}}"#));
+        let direct = act("h", &json!({"rid": 3}), "tz-set", "America/New_York").unwrap();
+        assert_eq!(direct.cmds[0]["text"], json!(r#"{"id":3,"m":"zone.set","p":{"zone":"America/New_York"}}"#));
+        let direct_bad = act("h", &json!({"rid": 4}), "tz-set", "Not a zone!").unwrap();
+        assert!(direct_bad.cmds.is_empty() && direct_bad.patch["drafts"]["@tz.err"] == "bad");
         assert_eq!(act("h", &json!({"rid": 2}), "tz-auto", "").unwrap().cmds[0]["text"], json!(r#"{"id":2,"m":"zone.set","p":{"zone":"auto"}}"#));
+        let sel = &by(&set_by_hand, "Time zone")["select"];
+        assert_eq!(sel["action"], "tz-set");
+        assert_eq!(sel["current"], "Asia/Tokyo");
+        assert!(sel["currentLabel"].as_str().unwrap().starts_with("Asia/Tokyo (UTC+09:00)"));
+        let opts = sel["options"].as_array().unwrap();
+        assert!(opts.len() > 400);
+        assert!(opts.iter().any(|o| o["value"] == "America/New_York" && o["label"].as_str().unwrap().starts_with("America/New_York (UTC-")));
     }
     #[test] fn the_time_zone_sits_under_the_quiet_hours_and_a_refused_value_reads_as_an_error() {
         let labels = |r: &[Value]| r.iter().map(|x| s(x, "label").to_string()).collect::<Vec<_>>();
@@ -2218,6 +2242,10 @@ mod tests {
                     keys.push((if a == "setting" { format!("setting:{}", s(b, "value").split('=').next().unwrap_or("")) } else { a.to_string() }, id));
                 }
                 for f in r["fields"].as_array().into_iter().flatten() { keys.push((format!("field:{}", s(f, "name")), id)); }
+                if let Some(sel) = r["select"].as_object() {
+                    if let Some(a) = sel.get("action").and_then(Value::as_str).filter(|x| !x.is_empty()) { keys.push((a.to_string(), id)); }
+                    if let Some(fid) = sel.get("id").and_then(Value::as_str).filter(|x| !x.is_empty()) { keys.push((format!("field:{fid}"), id)); }
+                }
             }
         }
         let lost = "a setting was lost from Settings: put it back on a page (results/53-inventory.md of night n1128 lists where it was)";

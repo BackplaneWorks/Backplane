@@ -5297,3 +5297,5 @@ budget.reached.stop = Stop
 gpui.settings.matches = matches “{q}”
 gpui.settings.empty.title = Nothing matches “{q}”
 gpui.settings.empty.hint = Try a plainer word, like theme, quiet hours, or proxy.
+
+settings.zone.search = Search time zones…

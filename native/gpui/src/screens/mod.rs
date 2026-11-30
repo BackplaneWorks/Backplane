@@ -4,6 +4,7 @@ pub mod thread_context;
 pub mod asks;
 pub mod review;
 pub mod popover;
+pub mod dropdown;
 pub mod sections;
 pub mod find;
 pub mod kicad_update;

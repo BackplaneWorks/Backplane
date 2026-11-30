@@ -5320,3 +5320,5 @@ budget.reached.stop = 停止
 gpui.settings.matches = 「{q}」に一致
 gpui.settings.empty.title = 「{q}」に一致する設定がありません
 gpui.settings.empty.hint = テーマ、おやすみ時間、プロキシなど、身近な言葉で試してみてください。
+
+settings.zone.search = タイムゾーンを検索…

@@ -5154,6 +5154,7 @@ budget.reached.stop	Stop	停止	Detener
 gpui.settings.matches	matches “{q}”	「{q}」に一致	coincide con «{q}»
 gpui.settings.empty.title	Nothing matches “{q}”	「{q}」に一致する設定がありません	Nada coincide con «{q}»
 gpui.settings.empty.hint	Try a plainer word, like theme, quiet hours, or proxy.	テーマ、おやすみ時間、プロキシなど、身近な言葉で試してみてください。	Prueba con una palabra más simple, como tema, horas de silencio o proxy.
+settings.zone.search	Search time zones…	タイムゾーンを検索…	Buscar zonas horarias…
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

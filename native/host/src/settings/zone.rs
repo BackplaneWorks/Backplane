@@ -33,10 +33,44 @@ pub fn rule(name: &str) -> String {
     known(name).unwrap_or_default().to_string()
 }
 #[path = "zones_table.rs"] mod table;
+/// Every built-in IANA zone and its POSIX rule, sorted by name.
+pub fn all() -> &'static [(&'static str, &'static str)] { table::ZONES }
 /// The built-in rule of an IANA zone (scripts/gen-zones.py, from tzdata).
 pub fn known(name: &str) -> Option<&'static str> { table::ZONES.binary_search_by(|(k, _)| k.cmp(&name)).ok().map(|i| table::ZONES[i].1) }
 /// The IANA zone of a Windows time zone key name ("Pacific Standard Time"), from CLDR's windowsZones.
 pub fn from_windows(key: &str) -> Option<&'static str> { table::WINDOWS.binary_search_by(|(k, _)| k.cmp(&key)).ok().map(|i| table::WINDOWS[i].1) }
+
+/// One option for the Settings time-zone dropdown: IANA name, current UTC offset, display label and POSIX abbreviations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneOption {
+    pub name: &'static str,
+    pub offset_secs: i64,
+    pub offset: String,
+    pub label: String,
+    pub abbr: String,
+}
+
+/// All built-in IANA zones with their UTC offset at `now_secs`, sorted by `(offset_secs, name)`.
+pub fn options_at(now_secs: u64) -> Vec<ZoneOption> {
+    let mut out: Vec<ZoneOption> = table::ZONES.iter().map(|&(name, posix)| {
+        let r = crate::present::tz::Rule::parse(posix).unwrap_or_else(crate::present::tz::Rule::utc);
+        let offset_secs = r.offset_secs(now_secs);
+        let offset = crate::present::tz::format_utc_offset(offset_secs);
+        let label = format!("{name} ({offset})");
+        let abbr = crate::present::tz::rule_abbrs(posix);
+        ZoneOption { name, offset_secs, offset, label, abbr }
+    }).collect();
+    out.sort_by(|a, b| a.offset_secs.cmp(&b.offset_secs).then_with(|| a.name.cmp(b.name)));
+    out
+}
+
+/// Display label for `name` at `now_secs`, e.g. `America/New_York (UTC-05:00)`, or `name` alone if unknown.
+pub fn option_label_at(name: &str, now_secs: u64) -> String {
+    let Some(posix) = known(name) else { return name.to_string() };
+    let r = crate::present::tz::Rule::parse(posix).unwrap_or_else(crate::present::tz::Rule::utc);
+    let offset = crate::present::tz::format_utc_offset(r.offset_secs(now_secs));
+    format!("{name} ({offset})")
+}
 /// `rule` against one zoneinfo folder (the tests pass their own: the environment variable is process-wide, and tests that set it race).
 fn rule_in(dir: &std::path::Path, name: &str) -> String {
     if !valid(name) { return String::new() }
@@ -108,6 +142,21 @@ mod tests {
         assert_eq!(from_windows("New Zealand Standard Time"), Some("Pacific/Auckland"));
         // sorted, as the binary search needs
         assert!(table::ZONES.windows(2).all(|w| w[0].0 < w[1].0) && table::WINDOWS.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+    #[test] fn options_at_lists_all_iana_zones_sorted_by_offset_and_name() {
+        const NOV5_2026: u64 = 1_793_880_000;
+        let opts = options_at(NOV5_2026);
+        assert_eq!(opts.len(), all().len());
+        assert!(opts.len() > 400);
+        assert!(opts.windows(2).all(|w| (w[0].offset_secs, w[0].name) <= (w[1].offset_secs, w[1].name)));
+        let ny = opts.iter().find(|o| o.name == "America/New_York").unwrap();
+        assert_eq!(ny.offset, "UTC-05:00");
+        assert_eq!(ny.label, "America/New_York (UTC-05:00)");
+        assert_eq!(ny.abbr, "EST EDT");
+        let kolkata = opts.iter().find(|o| o.name == "Asia/Kolkata").unwrap();
+        assert_eq!(kolkata.label, "Asia/Kolkata (UTC+05:30)");
+        assert_eq!(option_label_at("Europe/Helsinki", NOV5_2026), "Europe/Helsinki (UTC+02:00)");
+        assert_eq!(option_label_at("Unknown/Zone", NOV5_2026), "Unknown/Zone");
     }
     #[test] fn zone_names_are_checked_before_any_lookup() {
         for ok in ["Europe/Helsinki", "UTC", "America/Argentina/Buenos_Aires", "Etc/GMT+5", "a"] { assert!(valid(ok), "{ok}") }
