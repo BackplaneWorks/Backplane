@@ -61,7 +61,7 @@ impl Tmp {
     fn new(body: &str) -> std::io::Result<Tmp> {
         let mut b = [0u8; 8];
         crate::plat::fs::random(&mut b)?;
-        let d = std::env::temp_dir().join(format!("bp-mcprun-{}", hex::encode(b)));
+        let d = crate::plat::tmp::base().join(format!("bp-mcprun-{}", hex::encode(b)));
         std::fs::create_dir_all(&d)?;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?; }
         let p = d.join("h");
