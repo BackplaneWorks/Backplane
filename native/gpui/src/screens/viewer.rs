@@ -331,7 +331,7 @@ fn pane_actions(cx: &mut Context<Backplane>, light: bool, thread: &Value, target
             if f["paused"] == true { row = row.child(btn(cx, light, "follow-resume".into(), t("gpui.follow.resume"), false, Command::Action("follow".into(), "resume".into()))); }
         }
     }
-    let offer = kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, editing, crate::viewers::kicad_pane::local(target.map(|t| t.addr.as_str()), thread));
+    let offer = kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, editing, crate::viewers::kicad_pane::can_embed(target.map(|t| t.addr.as_str()), thread));
     if offer == KicadOffer::Pane {
         let c2 = c(if editing { "accent" } else { "line" });
         /* i18n-ok: ctl labels and ui: ids are what drivers press */ let edit_div = crate::ui::with_rect(div().id("kicad-edit"), move || if editing { "ui:View".to_string() } else { "ui:Edit".to_string() });
@@ -393,7 +393,7 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
             if f["paused"] == true { tools.push(command(cx, "follow-resume", t("gpui.follow.resume"), false, "follow", "resume".into())); }
         }
     }
-    match kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, false, crate::viewers::kicad_pane::local(addr, thread)) {
+    match kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, false, crate::viewers::kicad_pane::can_embed(addr, thread)) {
         KicadOffer::Pane => {
             let pending = crate::viewers::kicad_pane::edit_pending(crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or("")));
             crate::viewers::kicad_pane::log_edit_label(if pending { "opening" } else { "edit" });

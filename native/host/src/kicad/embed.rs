@@ -416,6 +416,7 @@ impl Session {
             // a library editor KiCad is opening (its editor request not come yet): the pane's strip says so
             "opening": self.opening.as_ref().filter(|o| opening_published(o, self.pid, self.is_live())).map(|o| o.json(opening_current(o, self.pid, &self.state))),
             "start_phase": self.start_phase, "start_at": self.start_at, "lock_ask": self.lock_ask,
+            "remote": super::remote_embed::status_for(&self.pro),
             // what the embedded editor can do beyond the basics (embed-gerbview, embed-editor-requested, ...): the client gates on these
             "embed_caps": self.caps.iter().filter(|c| c.starts_with("embed-") || c.starts_with("prewarm-") || *c == SIM_FRAME).collect::<Vec<_>>(),
             // bp.9: the client may map and unmap a frame KiCad has shown once (its tab switches need no round trip)
@@ -1102,10 +1103,10 @@ pub struct RtWarm { pub block: &'static str, pub why: String, pub at: u64 }
 #[derive(Clone, Debug, Default, PartialEq)]
 struct RtEntry { session: Option<RtSession>, warm: RtWarm }
 
-struct Rt { entries: HashMap<String, RtEntry>, support: &'static str, cid_of: HashMap<u64, String>, client_of: HashMap<String, u64>, hub: Option<std::sync::Weak<Hub>> }
+struct Rt { entries: HashMap<String, RtEntry>, unsaved: HashMap<String, Vec<String>>, support: &'static str, cid_of: HashMap<u64, String>, client_of: HashMap<String, u64>, hub: Option<std::sync::Weak<Hub>> }
 fn rt() -> &'static Mutex<Rt> {
     static R: OnceLock<Mutex<Rt>> = OnceLock::new();
-    R.get_or_init(|| Mutex::new(Rt { entries: HashMap::new(), support: "unknown", cid_of: HashMap::new(), client_of: HashMap::new(), hub: None }))
+    R.get_or_init(|| Mutex::new(Rt { entries: HashMap::new(), unsaved: HashMap::new(), support: "unknown", cid_of: HashMap::new(), client_of: HashMap::new(), hub: None }))
 }
 fn rt_bump() { let h = rt().lock().unwrap().hub.as_ref().and_then(|w| w.upgrade()); if let Some(h) = h { h.bump_views(); } }
 /// Change a project's entry; the views are bumped when it changed.
@@ -1127,7 +1128,46 @@ fn rt_note_session(s: &Session) {
         if matches!(facts.session, "live" | "starting") { e.warm = RtWarm::default(); }   // it started: nothing blocks it now
         e.session = Some(facts);
     });
-    if freed { rt_slot_freed(); }
+    {
+        let mut r = rt().lock().unwrap();
+        let k = norm_pro_key(&s.pro);
+        if s.is_live() {
+            r.unsaved.insert(k, s.unsaved_docs());
+        } else {
+            r.unsaved.remove(&k);
+        }
+    }
+    if freed {
+        rt_slot_freed();
+        super::remote_embed::on_session_stopped(&s.pro);
+    }
+}
+/// Whether an embedded KiCad session for `pro` is currently starting or live.
+pub fn is_session_live(pro: &str) -> bool {
+    let r = rt().lock().unwrap();
+    r.entries
+        .get(&norm_pro_key(pro))
+        .and_then(|e| e.session.as_ref())
+        .is_some_and(|s| matches!(s.session, "live" | "starting"))
+}
+/// Documents with unsaved in-memory edits in a live embedded KiCad session (plus agent-unsaved docs).
+pub fn unsaved_docs_for(pro: &str) -> Vec<String> {
+    rt().lock()
+        .unwrap()
+        .unsaved
+        .get(&norm_pro_key(pro))
+        .cloned()
+        .unwrap_or_default()
+}
+#[cfg(test)]
+pub fn set_unsaved_docs_for_test(pro: &str, docs: Vec<String>) {
+    let mut r = rt().lock().unwrap();
+    let k = norm_pro_key(pro);
+    if docs.is_empty() {
+        r.unsaved.remove(&k);
+    } else {
+        r.unsaved.insert(k, docs);
+    }
 }
 fn rt_note_warm(pro: &str, block: Block, why: &str) {
     let w = RtWarm { block: block.word(), why: if block == Block::Other { String::new() } else { why.to_string() }, at: ipc::now_s() };
@@ -2139,6 +2179,8 @@ enum Msg {
     /// a show refused after the hub set `active` for it (KiCad's error, the lock answered Cancel): the session published as it is, so the
     /// change and who made it (`active_by`) reach the clients now, not with whatever publishes next
     Republish { pro: String, gen: u64 },
+    /// Remote mirror sync/lock/conflict status changed: republish `editor.kicad.<digest>` if a session exists.
+    RepublishRemote { pro: String },
     Detach {
         client: u64, pro: String, keep: bool, reply: oneshot::Sender<Result<Value, String>>,
     },
@@ -3550,6 +3592,9 @@ impl Actor {
             Msg::Republish { pro, gen } => {
                 if let Some(s) = self.sessions.get(&pro).filter(|s| s.gen == gen && s.is_live()) { self.publish(s, None); }
             }
+            Msg::RepublishRemote { pro } => {
+                if let Some(s) = self.sessions.get(&pro).cloned() { self.publish(&s, None); }
+            }
             Msg::ForkSync { pro, gen } => {
                 let Some(s) = self.sessions.get(&pro).filter(|s| s.gen == gen && s.is_live()).cloned() else { return };
                 let me = self.me.clone();
@@ -4681,6 +4726,15 @@ fn spawn_fork_events_loop(me: mpsc::UnboundedSender<Msg>, pro: String, gen: u64,
 
 // Hub wiring & RPC handler --------------------------------------------------------------------------------------------------
 
+static ACTOR_TX: OnceLock<Mutex<Option<mpsc::UnboundedSender<Msg>>>> = OnceLock::new();
+
+/// Trigger a fresh `editor.kicad.<digest>` publish for `pro` when remote mirror status changes.
+pub fn republish(pro: &str) {
+    if let Some(tx) = ACTOR_TX.get().and_then(|m| m.lock().unwrap().clone()) {
+        let _ = tx.send(Msg::RepublishRemote { pro: pro.to_string() });
+    }
+}
+
 pub fn start(hub: &Arc<Hub>) {
     eprintln!("{}", warm_memory_line());
     rt().lock().unwrap().hub = Some(Arc::downgrade(hub));
@@ -4691,6 +4745,7 @@ pub fn start(hub: &Arc<Hub>) {
         if tokio::time::timeout(Duration::from_secs(10), read).await.is_err() { eprintln!("kicad embed: runtime support not read within 10 s: unknown until an attach or warm-up reads it"); }
     }); }
     let (tx, mut rx) = mpsc::unbounded_channel();
+    *ACTOR_TX.get_or_init(Default::default).lock().unwrap() = Some(tx.clone());
     let (info_tx, mut info_rx) = mpsc::unbounded_channel::<(String, String, Option<oneshot::Sender<()>>)>();
     let info_hub = hub.clone();
     tokio::spawn(async move {
@@ -4776,14 +4831,43 @@ impl RpcHandler for EmbedRpc {
             if crate::copy::on() {
                 return err_reply(id, "a hub on a copied log (BACKPLANE_COPY=1) does not start or control GUI KiCad");
             }
-            let raw_project = p["project"].as_str().unwrap_or("");
+            let raw_project_in = p["project"].as_str().unwrap_or("");
             let req_frame = p["frame"].as_str().unwrap_or("");
+            let mut remote_attach_info: Option<Value> = None;
+            let resolved_remote_path: Option<String> = if let Some(target) = super::remote_embed::parse_remote_target(raw_project_in, p) {
+                if method == "editor.kicad.warm" {
+                    return ok_reply(id, json!({"warm": false, "why": "remote"}));
+                }
+                if method == "editor.kicad.attach" {
+                    match super::remote_embed::prepare_attach(hub, &target).await {
+                        Ok((local_pro, info)) => {
+                            remote_attach_info = Some(info);
+                            Some(local_pro)
+                        }
+                        Err(why) => return err_reply(id, &why),
+                    }
+                } else {
+                    match super::remote_embed::resolve_cached_target(&hub.cfg.home, &target) {
+                        Ok(local_pro) => Some(local_pro),
+                        Err(why) => return err_reply(id, &why),
+                    }
+                }
+            } else {
+                None
+            };
+            let raw_project = resolved_remote_path.as_deref().unwrap_or(raw_project_in);
             let resolved = match resolve_project(raw_project, req_frame) {
                 Ok(r) => r,
                 Err(why) => return err_reply(id, &why),
             };
             if !super::known_root(hub, &resolved.root, "").await {
                 return err_reply(id, &format!("{} is not in a project this hub knows", resolved.pro));
+            }
+            if method == "editor.kicad.attach"
+                && remote_attach_info.is_none()
+                && super::is_far_kicad_root(&hub.cfg.home, &resolved.root)
+            {
+                remote_attach_info = super::remote_embed::ensure_active(hub, &resolved.pro).await;
             }
             if let Some(t) = p["theme"].as_str().filter(|t| matches!(*t, "light" | "dark")) { themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), t.to_string()); }
             // a request decided on a session the client saw (`generation`, the runtime's): stale once that session has stopped or another
@@ -4982,7 +5066,14 @@ impl RpcHandler for EmbedRpc {
             };
             if sent.is_err() { return err_reply(id, "the embedded KiCad actor stopped") }
             match rx.await {
-                Ok(Ok(v)) => ok_reply(id, v),
+                Ok(Ok(mut v)) => {
+                    if let Some(info) = remote_attach_info {
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("remote".to_string(), info);
+                        }
+                    }
+                    ok_reply(id, v)
+                }
                 Ok(Err(why)) => err_reply(id, &why),
                 Err(_) => err_reply(id, "no reply from embedded KiCad actor"),
             }

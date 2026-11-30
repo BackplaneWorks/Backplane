@@ -274,7 +274,7 @@ impl Backplane {
             && self.kicad_for(thread, cx).is_some()
     }
     pub(crate) fn palette_open(&mut self, cx: &mut Context<Self>) {
-        self.screens.palette.can_embed = crate::viewers::kicad_pane::local(self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()), &self.data["thread"]);
+        self.screens.palette.can_embed = crate::viewers::kicad_pane::can_embed(self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()), &self.data["thread"]);
         self.screens.palette.editor_active = self.dock_editor_active(&self.data["thread"], self.screens.palette.can_embed, cx);
         self.screens.palette.solidcraft_open = self.screens.solidcraft.is_some();
         self.screens.palette.solidcraft_popped = self.screens.solidcraft.as_ref().is_some_and(|p| p.read(cx).popped);

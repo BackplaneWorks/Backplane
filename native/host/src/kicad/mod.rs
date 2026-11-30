@@ -8,6 +8,7 @@ pub mod canonical;
 pub mod checks;
 pub mod embed;
 pub mod remote;
+pub mod remote_embed;
 pub mod hostlibs;
 pub mod ipc;
 pub mod kedit;
@@ -96,6 +97,7 @@ pub fn start(hub: &Arc<Hub>) {
     ipc::start(hub);
     embed::start(hub);
     hub.register_rpc(Arc::new(remote::RemoteKicadRpc));
+    remote_embed::start(hub);
     xprobe::start(hub);
     reload::start(hub);
     comment::start(hub);
@@ -108,11 +110,58 @@ pub fn start(hub: &Arc<Hub>) {
     lifepanel::start(hub);
 }
 
-/// `kicad.watch` names a folder and maybe a file: both must lie under a folder the hub knows (a project's root or a
-/// thread's worktree). The JS hub trusts the client's `root`; this does not (a token holder could otherwise have the
+/// Extract the `<home>/far-kicad/<link>/<project>` mirror root if `root` lies inside a valid
+/// synced remote KiCad mirror directory under `home`. Pure, cross-platform (`/` and `\`).
+pub fn far_kicad_mirror_root(home: &std::path::Path, root: &str) -> Option<String> {
+    if root.is_empty() || root.contains('\0') {
+        return None;
+    }
+    let is_sep = |b: u8| b == b'/' || b == b'\\';
+    let base_buf = home.join("far-kicad");
+    let base_s = base_buf.to_string_lossy();
+    let base = base_s.trim_end_matches(['/', '\\']);
+    let r_trim = root.trim_end_matches(['/', '\\']);
+    if base.is_empty() || r_trim.len() <= base.len() {
+        return None;
+    }
+    let prefix_ok = base.bytes().enumerate().all(|(i, a)| {
+        let b = r_trim.as_bytes()[i];
+        a == b
+            || (is_sep(a) && is_sep(b))
+            || (i == 0 && base.as_bytes().get(1) == Some(&b':') && a.eq_ignore_ascii_case(&b))
+    });
+    if !prefix_ok || !is_sep(r_trim.as_bytes()[base.len()]) {
+        return None;
+    }
+    let rest = &r_trim[base.len() + 1..];
+    let segs: Vec<&str> = rest.split(['/', '\\']).collect();
+    if segs.len() < 2 {
+        return None;
+    }
+    if segs.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
+        return None;
+    }
+    let (link, project) = (segs[0], segs[1]);
+    if !crate::net::botnet::safe(link) || !crate::net::botnet::safe(project) {
+        return None;
+    }
+    Some(base_buf.join(link).join(project).to_string_lossy().into_owned())
+}
+
+/// Whether `root` is inside a valid `<home>/far-kicad/<link>/<project>` mirror directory.
+pub fn is_far_kicad_root(home: &std::path::Path, root: &str) -> bool {
+    far_kicad_mirror_root(home, root).is_some()
+}
+
+/// `kicad.watch` names a folder and maybe a file: both must lie under a folder the hub knows (a project's root, a
+/// thread's worktree, or a synced remote KiCad mirror under `<home>/far-kicad/<link>/<project>`).
+/// The JS hub trusts the client's `root`; this does not (a token holder could otherwise have the
 /// hub read any file as a board). Versions (`git\t<gitdir>...`, `diff\n...`) must name only known folders too.
 pub async fn known_root(hub: &Arc<Hub>, root: &str, path: &str) -> bool {
-    let roots: Vec<String> = { let m = hub.model().await; m.projects.values().filter(|p| !p.removed).map(|p| p.root.clone()).chain(m.threads.values().filter(|t| !t.worktree.is_empty()).map(|t| t.worktree.clone())).collect() };
+    let mut roots: Vec<String> = { let m = hub.model().await; m.projects.values().filter(|p| !p.removed).map(|p| p.root.clone()).chain(m.threads.values().filter(|t| !t.worktree.is_empty()).map(|t| t.worktree.clone())).collect() };
+    if let Some(mirror) = far_kicad_mirror_root(&hub.cfg.home, root) {
+        roots.push(mirror);
+    }
     // (a design file in no project the person opened by a link is drawn from the thread on show: present/filelink.rs `allow`)
     allowed(&roots, root, path) || (allowed(&roots, root, "") && crate::present::filelink::allowed(path))
 }
@@ -151,5 +200,34 @@ mod tests {
         assert!(allowed(&roots, r"C:\bp\proj\boards\amp", r"C:\bp\proj\boards\amp\amp.kicad_pcb"));
         assert!(allowed(&roots, r"c:\bp\proj\", r"git	C:\bp\proj\.git	abc	7	c:\bp\proj\amp.kicad_pcb"));
         for (r, p) in [("/etc", ""), ("/home/pp", ""), ("", ""), ("/home/p", "/etc/passwd"), ("/home/p", "/home/p/../../etc/x"), ("/home/p", "/home/pq/b.kicad_pcb"), ("/home/p", "git\t/tmp/evil.git\tabc\t7\t/home/p/b"), ("/home/p/..", ""), ("/home/p", "git\tabc\t7"), (r"C:\bp\proj2", ""), (r"C:\bp\proj", r"C:\bp\proj\..\evil.kicad_pcb")] { assert!(!allowed(&roots, r, p), "{r} {p}") }
+    }
+    #[test] fn far_kicad_mirror_roots_are_scoped_and_reject_traversal() {
+        let home = std::path::Path::new("/home/user/.backplane");
+        assert!(is_far_kicad_root(home, "/home/user/.backplane/far-kicad/link1/p1"));
+        assert!(is_far_kicad_root(home, "/home/user/.backplane/far-kicad/link1/p1/boards/amp"));
+        assert_eq!(
+            far_kicad_mirror_root(home, "/home/user/.backplane/far-kicad/link1/p1/boards/amp").as_deref(),
+            Some("/home/user/.backplane/far-kicad/link1/p1")
+        );
+        // Reject shallow or invalid mirror paths
+        for bad in [
+            "/home/user/.backplane/far-kicad",
+            "/home/user/.backplane/far-kicad/",
+            "/home/user/.backplane/far-kicad/link1",
+            "/home/user/.backplane/far-kicad/link1/",
+            "/home/user/.backplane/far-kicad/link1/../p1",
+            "/home/user/.backplane/far-kicad/link1/p1/../p2",
+            "/home/user/.backplane/far-kicad/link1/./p1",
+            "/home/user/.backplane/far-kicad/bad space/p1",
+            "/home/user/.backplane/far-kicad/link1/p1\0x",
+            "/home/user/.backplane/far-kicad2/link1/p1",
+        ] {
+            assert!(!is_far_kicad_root(home, bad), "must reject {bad}");
+        }
+        // Cross-mirror path traversal is blocked by scoping `roots` to the single mirror dir
+        let mirror = far_kicad_mirror_root(home, "/home/user/.backplane/far-kicad/link1/p1/boards/amp").unwrap();
+        let roots = vec![mirror];
+        assert!(allowed(&roots, "/home/user/.backplane/far-kicad/link1/p1/boards/amp", "/home/user/.backplane/far-kicad/link1/p1/boards/amp/a.kicad_pcb"));
+        assert!(!allowed(&roots, "/home/user/.backplane/far-kicad/link1/p1", "/home/user/.backplane/far-kicad/link2/p2/b.kicad_pcb"));
     }
 }

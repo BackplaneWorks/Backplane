@@ -240,9 +240,51 @@ pub fn root_of(key: &str) -> Option<String> {
     (!r.is_empty()).then(|| r.to_string())
 }
 
+/// Whether `pid` names a far project (`<link>~<project_id>`).
+pub fn is_far_project(pid: &str) -> bool {
+    pid.split_once('~')
+        .is_some_and(|(l, p)| !l.is_empty() && !p.is_empty())
+}
+
+/// Extract `(remote_target, remote_root, rel_hint)` when editing a far project (`<link>~<project_id>`).
+/// Returns `(pid, remote_root, rel_hint)` where `rel_hint` is the viewer file relative to `remote_root`.
+pub fn remote_edit_target(data: &Value, key: &str, pid: &str) -> Option<(String, String, String)> {
+    if !is_far_project(pid) {
+        return None;
+    }
+    let remote_root = crate::screens::projects::find(data, pid)
+        .and_then(|p| p["root"].as_str())
+        .map(|r| r.trim_end_matches(['/', '\\']).to_string())
+        .unwrap_or_default();
+    let rel_hint = project_of(key)
+        .map(|file| {
+            let nf = norm_path(&file);
+            let nr = norm_path(&remote_root);
+            let rel = if !nr.is_empty() && nf.starts_with(&format!("{nr}/")) {
+                file[remote_root.len()..].trim_start_matches(['/', '\\']).replace('\\', "/")
+            } else {
+                String::new()
+            };
+            if rel.is_empty()
+                || rel.starts_with('/')
+                || rel.contains('\0')
+                || rel.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+            {
+                String::new()
+            } else {
+                rel
+            }
+        })
+        .unwrap_or_default();
+    Some((pid.to_string(), remote_root, rel_hint))
+}
+
 /// The `(project, root)` to attach KiCad to: the viewer key's own path when the hub's picture has arrived, else the sidebar project's `root`
 /// (an optimistic rail press draws `Edit` before the hub's `viewer.key` round-trip completes).
 pub fn edit_target(data: &Value, key: &str, pid: &str) -> Option<(String, String)> {
+    if let Some((target, root, _)) = remote_edit_target(data, key, pid) {
+        return Some((target, root));
+    }
     if let Some(project) = project_of(key) {
         return Some((project, root_of(key).unwrap_or_default()));
     }
@@ -282,6 +324,11 @@ pub fn path_stem(s: &str) -> &str {
 
 /// Whether a pane opened for `(pane_proj, pane_root, pane_pid)` belongs to the viewer showing `(viewer_key, cur_pid)`.
 pub fn belongs_to(pane_proj: &str, pane_root: &str, pane_pid: &str, viewer_key: &str, cur_pid: &str) -> bool {
+    if is_far_project(pane_pid) || is_far_project(cur_pid) {
+        if !pane_pid.is_empty() && !cur_pid.is_empty() {
+            return pane_pid == cur_pid;
+        }
+    }
     if let Some(vr) = root_of(viewer_key) {
         if !pane_root.is_empty() { return norm_path(pane_root) == norm_path(&vr) }
     }
@@ -668,6 +715,10 @@ pub struct KicadPane {
     mac_hot: Option<std::time::Instant>, mac_seen: (bool, Option<u64>), mac_pressed: bool, mac_press: Option<u64>, mac_looked: Option<std::time::Instant>,
     /// the .kicad_pro the hub resolved this pane's project to (its attach reply), "" until then
     pub bound: String,
+    /// Relative board/project hint within a remote mirror (empty for local projects).
+    pub remote_rel: String,
+    /// Latest `kicad.remote.<digest>` sync/lock status for a remote mirror.
+    pub remote_info: Value,
     pub project: String, pub root: String, pub project_id: String, pub open: String, last_hub_open: String, hub: tokio::sync::mpsc::Sender<Command>,
     /// Gerbers asked for before the pane was attached and KiCad ready ("Open in GerbView" from Backplane's Gerbers page): opened then
     want_gerbers: Vec<String>,
@@ -1096,7 +1147,7 @@ impl KicadPane {
             last = std::time::Instant::now();
             let _ = drained_tx.send(());
         } }).detach();
-        KicadPane { born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
+        KicadPane { born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
             focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), jobs: Vec::new(), ever_shown: Vec::new(), prewarmed: None, first_placed: None, shown_once: false, at_px: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), was_dialog: false, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
@@ -1149,9 +1200,37 @@ impl KicadPane {
         self.remounts = None;
         if self.why == ShowBy::Automatic { self.why = ShowBy::Deliberate; eprintln!("GPUI_LOG {}", json!({"kicad_auto_to_deliberate": by})); }
     }
-    fn rpc(&self, name: &str, params: Value) { let _ = self.hub.try_send(Command::Rpc(name.to_string(), Secret(mark_auto(name, params, self.why)), "kicad")); }
+    fn rpc(&self, name: &str, mut params: Value) {
+        if !self.bound.is_empty() && params.get("project").and_then(|v| v.as_str()) == Some(self.project.as_str()) {
+            params["project"] = json!(self.bound);
+        }
+        if name == "editor.kicad.attach" && !self.remote_rel.is_empty() && params.get("remote_rel").is_none() {
+            params["remote_rel"] = json!(self.remote_rel);
+        }
+        let _ = self.hub.try_send(Command::Rpc(name.to_string(), Secret(mark_auto(name, params, self.why)), "kicad"));
+    }
+    /// Update the remote mirror sync/lock status for this pane.
+    pub fn set_remote_info(&mut self, info: Value, cx: &mut Context<Self>) {
+        if self.remote_info != info {
+            self.remote_info = info;
+            cx.notify();
+        }
+    }
+    /// Reload the remote machine's canonical copy into the local mirror, discarding unpushed local edits.
+    pub fn remote_reload(&mut self, cx: &mut Context<Self>) {
+        self.rpc("editor.kicad.remote.reload", json!({"project": self.project}));
+        cx.notify();
+    }
+    /// Push local mirror changes to a labelled copy on the remote machine without touching canonical files.
+    pub fn remote_save_copy(&mut self, cx: &mut Context<Self>) {
+        self.rpc("editor.kicad.remote.save_copy", json!({"project": self.project}));
+        cx.notify();
+    }
     /// The hub's `editor.kicad.<digest>` for this project changed.
     pub fn set_info(&mut self, info: Value, cx: &mut Context<Self>) {
+        if info["remote"].is_object() {
+            self.remote_info = info["remote"].clone();
+        }
         if info == self.info { return }
         // waiting on a KiCad that is closing: its own pictures change nothing here; once it is gone (stopped, failed, another process)
         // the pane attaches again, and the hub starts a fresh one
@@ -3456,12 +3535,102 @@ mod tests {
             }
         }
     }
+    #[test] fn remote_edit_target_and_strip_state_behave_safely() {
+        use serde_json::json;
+        assert!(super::hub_is_local(None));
+        assert!(super::hub_is_local(Some("127.0.0.1:3797")));
+        assert!(!super::hub_is_local(Some("desk.tail9e0cf2.ts.net:8451")));
+        assert!(super::can_embed(Some("127.0.0.1:3797"), &json!({"id": "desk~t1", "mark": {"name": "desk"}})));
+        assert!(!super::can_embed(Some("desk.tail9e0cf2.ts.net:8451"), &json!({"id": "t1"})));
+        assert!(super::is_far_thread(&json!({"id": "desk~t1"})));
+        assert!(super::is_far_thread(&json!({"id": "t1", "mark": {"name": "desk"}})));
+        assert!(!super::is_far_thread(&json!({"id": "t1"})));
+
+        let data = json!({
+            "projects": [
+                {"id": "desk~p1", "root": "/remote/home/amp"},
+                {"id": "desk~p2", "root": "/remote/home/other"}
+            ]
+        });
+        assert_eq!(
+            super::remote_edit_target(&data, "0|/remote/home/amp|/remote/home/amp/boards/power/power.kicad_pcb", "desk~p1"),
+            Some(("desk~p1".into(), "/remote/home/amp".into(), "boards/power/power.kicad_pcb".into()))
+        );
+        assert_eq!(
+            super::remote_edit_target(&data, "0|/remote/home/amp|/etc/passwd", "desk~p1"),
+            Some(("desk~p1".into(), "/remote/home/amp".into(), String::new()))
+        );
+        assert!(super::belongs_to("desk~p1", "/remote/home/amp", "desk~p1", "0|/remote/home/amp|b.kicad_pcb", "desk~p1"));
+        assert!(!super::belongs_to("desk~p1", "/remote/home/amp", "desk~p1", "0|/remote/home/amp|b.kicad_pcb", "desk~p2"));
+
+        let rs = super::remote_strip_state(&json!({
+            "link": "desk",
+            "state": "conflict",
+            "locked": true,
+            "lockHolder": "pid:remote-desk-p1-9",
+            "conflicts": [{"rel": "board.kicad_pcb", "baseSha256": "a", "remoteSha256": "b"}],
+            "lastError": ""
+        })).unwrap();
+        assert_eq!(rs.link, "desk");
+        assert_eq!(rs.state, "conflict");
+        assert!(rs.locked);
+        assert_eq!(rs.conflicts, vec!["board.kicad_pcb"]);
+        assert_eq!(super::remote_strip_state(&Value::Null), None);
+    }
+}
+
+/// Summary of remote mirror sync/lock/conflict state for the pane's strip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteStripState {
+    pub link: String,
+    pub state: String,
+    pub locked: bool,
+    pub lock_holder: String,
+    pub conflicts: Vec<String>,
+    pub last_error: String,
+}
+
+/// Extract `RemoteStripState` from `kicad.remote.<digest>` (or `attach["remote"]`).
+pub fn remote_strip_state(remote_info: &Value) -> Option<RemoteStripState> {
+    let link = remote_info["link"].as_str().filter(|s| !s.is_empty())?.to_string();
+    let conflicts = remote_info["conflicts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["rel"].as_str().map(str::to_string))
+        .collect();
+    Some(RemoteStripState {
+        link,
+        state: remote_info["state"].as_str().unwrap_or("synced").to_string(),
+        locked: remote_info["locked"] == true,
+        lock_holder: remote_info["lockHolder"].as_str().unwrap_or("").to_string(),
+        conflicts,
+        last_error: remote_info["lastError"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+/// Whether `hub_addr` points to a hub on this local machine.
+pub fn hub_is_local(hub_addr: Option<&str>) -> bool {
+    match hub_addr.map(|a| a.rsplit_once(':').map_or(a, |(h, _)| h)) {
+        Some(h) => h.is_empty() || matches!(h, "127.0.0.1" | "localhost" | "[::1]"),
+        None => true,
+    }
+}
+
+/// Whether `thread` belongs to a linked remote machine rather than this hub.
+pub fn is_far_thread(thread: &Value) -> bool {
+    thread["mark"]["name"].as_str().is_some_and(|m| !m.is_empty())
+        || thread["id"].as_str().is_some_and(|id| id.contains('~'))
+}
+
+/// Whether this window can hold an embedded KiCad pane (hub runs on this local machine, including remote-project mirrors).
+pub fn can_embed(hub_addr: Option<&str>, _thread: &Value) -> bool {
+    hub_is_local(hub_addr)
 }
 
 /// Whether this window can hold the thread's KiCad: the hub is on this machine (the editor runs beside it) and the thread is not another machine's.
 pub fn local(hub_addr: Option<&str>, thread: &Value) -> bool {
-    if thread["mark"]["name"].as_str().map_or(false, |m| !m.is_empty()) { return false }
-    match hub_addr.map(|a| a.rsplit_once(':').map_or(a, |(h, _)| h)) { Some(h) => h.is_empty() || matches!(h, "127.0.0.1" | "localhost" | "[::1]"), None => true }
+    !is_far_thread(thread) && hub_is_local(hub_addr)
 }
 
 /// A pane's container after View, kept for its next Edit (detach, decide).
@@ -3591,6 +3760,7 @@ impl crate::Backplane {
             if let Some(p) = self.screens.kicad.clone() {
                 // the reply to this pane's own attach: it binds the pane to the project the hub resolved
                 if let Some(pro) = v["project"].as_str().filter(|s| !s.is_empty()) { let pro = pro.to_string(); p.update(cx, |p, _| p.bound = pro); }
+                if v["remote"].is_object() { let r = v["remote"].clone(); p.update(cx, |p, cx| p.set_remote_info(r, cx)); }
                 let apply = {
                     let pr = p.read(cx);
                     pr.matches(&v) && (pr.info.is_null() || v["state"] == "ready")
@@ -3599,6 +3769,13 @@ impl crate::Backplane {
                 // info that came before the reply (kept by digest) applies now
                 let late: Vec<Value> = self.screens.kicad_infos.values().cloned().collect();
                 for i in late { if p.read(cx).matches(&i) { p.update(cx, |p, cx| p.set_info(i, cx)); } }
+            }
+        } else if matches!(method.as_str(), "editor.kicad.remote.reload" | "editor.kicad.remote.save_copy")
+            && reply["remote"].is_object()
+        {
+            if let Some(p) = self.screens.kicad.clone() {
+                let r = reply["remote"].clone();
+                p.update(cx, |p, cx| p.set_remote_info(r, cx));
             }
         }
     }
@@ -3609,6 +3786,7 @@ impl crate::Backplane {
         let thread = &self.data["thread"];
         if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() { eprintln!("GPUI_LOG {}", json!({"kicad_pic": thread["id"], "viewer_open": thread["viewer"]["open"], "panel": self.data["panel"], "editing": self.screens.kicad.is_some()})); }
         if !cfg!(target_os = "linux") { return }
+        if is_far_thread(thread) { return }
         if !local(self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()), thread) { return }
         let tid = crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or(""));
         if tid.is_empty() { return }
@@ -3725,6 +3903,7 @@ impl crate::Backplane {
         let key = crate::screens::viewer::shown_key(viewer);
         let tid = crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or(""));
         let pid = crate::keys::project_of(&self.data, tid);
+        let remote_hint = remote_edit_target(&self.data, &key, &pid).map(|(_, _, rel)| rel).unwrap_or_default();
         let Some((project, root)) = edit_target(&self.data, &key, &pid).filter(|_| !test_holding()) else {
             // the viewer has no file yet (its first picture still on the way: bp-win after an update, 8 s to the key, 15 s to the paint):
             // the press is kept and acted on when the picture says what to edit (edit_pending_due); the button says Opening… meanwhile
@@ -3766,7 +3945,7 @@ impl crate::Backplane {
         let (hub, infos, hub_open, sends) = (self.tx.clone(), self.screens.kicad_infos.clone(), open_now.to_string(), self.screens.host_sends.clone());
         self.host_retry_watch(cx);
         let closed_key = project.clone();
-        let page = cx.new(move |cx| { let mut p = KicadPane::new(cx, project, root, pid, open, hub_open, hub, why); p.host_sends = sends; p.generation = generation; if let Some(v) = infos.values().find(|v| p.matches(v)).cloned() { p.info = v; } if sim { p.override_kind = Some(SIM.into()); } p });
+        let page = cx.new(move |cx| { let mut p = KicadPane::new(cx, project, root, pid, open, hub_open, hub, why); p.remote_rel = remote_hint; p.host_sends = sends; p.generation = generation; if let Some(v) = infos.values().find(|v| p.matches(v)).cloned() { p.info = v; } if sim { p.override_kind = Some(SIM.into()); } p });
         // the warm hand-over's end: the page drawn again without the viewer's picture under the pane
         cx.subscribe(&page, |_, _, _: &PaneShown, cx| cx.notify()).detach();
         // the pane's wanted frame changed (strip click, Ctrl+Tab, KiCad's active frame): repaint the rail without calling back into show_kind
@@ -3918,6 +4097,31 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
                 .on_click(move |_, _, cx| pk.update(cx, |p, cx| p.resolve("keep", cx))))
             .child(div().id("kicad-reload-btn").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Reload (lose your edits)"))
                 .on_click(move |_, _, cx| pr.update(cx, |p, cx| p.resolve("reload", cx)))));
+    }
+    if let Some(rs) = remote_strip_state(&pane.read(cx).remote_info) {
+        if !rs.conflicts.is_empty() {
+            let names: Vec<String> = rs.conflicts.iter().map(|f| std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone())).collect();
+            let (pr, ps) = (pane.clone(), pane.clone());
+            mid = mid.child(div().id("kicad-remote-conflict").ml_2().flex().items_center().gap_1().text_size(crate::scale::tpx(11.)).text_color(c("bad"))
+                .child(format!("{} {}", crate::i18n::trs("Remote conflict:"), names.join(", ")))
+                .child(div().id("kicad-remote-reload").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Reload remote"))
+                    .on_click(move |_, _, cx| pr.update(cx, |p, cx| p.remote_reload(cx))))
+                .child(div().id("kicad-remote-save-copy").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Save as copy"))
+                    .on_click(move |_, _, cx| ps.update(cx, |p, cx| p.remote_save_copy(cx)))));
+        } else if rs.state == "error" && !rs.last_error.is_empty() {
+            mid = mid.child(div().id("kicad-remote-error").ml_2().px_1().text_size(crate::scale::tpx(11.)).text_color(c("warn"))
+                .tooltip(crate::keys::tip(&rs.last_error, "", light))
+                .child(crate::i18n::trs("Remote sync error")));
+        } else if !rs.locked && !rs.lock_holder.is_empty() {
+            let ps = pane.clone();
+            mid = mid.child(div().id("kicad-remote-readonly").ml_2().flex().items_center().gap_1().text_size(crate::scale::tpx(11.)).text_color(c("warn"))
+                .child(format!("{} · {} {}", crate::i18n::trs("Read-only"), crate::i18n::trs("Locked by"), rs.lock_holder))
+                .child(div().id("kicad-remote-readonly-save-copy").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Save as copy"))
+                    .on_click(move |_, _, cx| ps.update(cx, |p, cx| p.remote_save_copy(cx)))));
+        } else {
+            mid = mid.child(div().id("kicad-remote-synced").ml_2().px_1().text_size(crate::scale::tpx(11.)).text_color(c("dim"))
+                .child(format!("{} · {}", crate::i18n::trs("Synced"), rs.link)));
+        }
     }
     // KiCad's long job (loading, zone fill, DRC, plot): a slim bar here instead of KiCad's own progress window (bp.12)
     let jobs = if pane.read(cx).info["state"] == "ready" { pane.read(cx).jobs.clone() } else { Vec::new() };
