@@ -59,7 +59,7 @@ pub(super) fn route_tab(req: &Value) -> Option<String> {
 }
 
 /// Actor.safe_input / Actor.local.key: the only drafts a page may supply (besides the thread's own text).
-const LOCAL_KEYS: [&str; 7] = ["@lang", "@lang.os", "@lang.tag", "@lang.preview", "@local.view", "@local.usage", "@desktop.browser"];
+const LOCAL_KEYS: [&str; 8] = ["@lang", "@lang.os", "@lang.tag", "@lang.preview", "@local.view", "@local.usage", "@desktop.browser", "@draft.caret"];
 
 /// W.Wire.within: lengths are counted in UTF-8 bytes.
 fn within(v: &Value, n: usize) -> Option<&str> { v.as_str().filter(|t| t.len() <= n) }

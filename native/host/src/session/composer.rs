@@ -252,23 +252,37 @@ pub fn command_is(draft: &str, w: &str) -> bool {
     (lead.starts_with(w) && blank(&lead[w.len()..])) || draft.starts_with(&format!("{w} ")) || draft.starts_with(&format!("{w}\n"))
 }
 
-/// The composer's rows for a slash command being typed (Composer.slash: `Slash.local`: the commands whose name starts with what follows the `/`, the first marked): `{name, desc, on}`.
-pub fn slash_rows(claude: bool, draft: &str) -> Value {
-    if !super::slash::typing(draft) { return json!([]) }
-    let q = super::slash::token(draft).strip_prefix('/').unwrap_or("");
+/// The composer's rows for a slash command being typed at `caret` (Composer.slash: `Slash.local`: the commands whose name starts with what follows the `/`, the first marked): `{name, desc, on}`.
+pub fn slash_rows_at(claude: bool, draft: &str, caret: usize) -> Value {
+    if !super::slash::typing_at(draft, caret) { return json!([]) }
+    let q = super::slash::token_at(draft, caret).strip_prefix('/').unwrap_or("");
     Value::Array(super::slash::cmds(claude, q).iter().enumerate().map(|(i, (n, a))| json!({"name": n, "desc": a, "on": i == 0})).collect())
 }
 
-/// Composer.of for the thread view: `{draft, skills, send, sendAct}`. `running`: the turn runs (state "run"); `attaching`: files are being attached; `own_skills`: the rows the
-/// thread already carries (the hub's `$` / reference popup: the caller's, `[]` for a plain thread). English only: another interface language is None (the helper's).
-pub fn fields(draft: &str, running: bool, attaching: bool, claude: bool, own_skills: &Value, lang: &str) -> Option<Value> {
+/// The composer's rows for a slash command being typed (caret at end).
+pub fn slash_rows(claude: bool, draft: &str) -> Value { slash_rows_at(claude, draft, draft.len()) }
+
+/// Read the composer's caret offset from `session["drafts"]["@draft.caret"]`, defaulting to `draft.len()`.
+pub fn caret_of(session: &Value, draft: &str) -> usize {
+    let raw = s(&session["drafts"], "@draft.caret");
+    let c = raw.trim().parse::<usize>().unwrap_or(draft.len());
+    super::slash::clamp_caret(draft, c)
+}
+
+/// Composer.of for the thread view at `caret`: `{draft, skills, send, sendAct}`.
+pub fn fields_at(draft: &str, caret: usize, running: bool, attaching: bool, claude: bool, own_skills: &Value, lang: &str) -> Option<Value> {
     if !matches!(lang, "" | "en") { return None }
     // Follow.stop: Stop while a turn runs and nothing is typed or attached
     let stop = running && blank(draft) && !attaching;
     // the command's own word (WORDS: Ask, Give, Save, Settle, Create...), the one the phones read from `hello.commands`
     let label = if stop { "Stop" } else if let Some((_, l, _)) = WORDS.iter().find(|(w, ..)| command_is(draft, w)) { l } else if running { "Steer" } else { "Send" };
-    let skills = if super::slash::typing(draft) { slash_rows(claude, draft) } else { own_skills.clone() };
+    let skills = if super::slash::typing_at(draft, caret) { slash_rows_at(claude, draft, caret) } else { own_skills.clone() };
     Some(json!({"draft": draft, "skills": skills, "send": label, "sendAct": if stop { "interrupt" } else { "send" }}))
+}
+
+/// Composer.of for the thread view (caret at end).
+pub fn fields(draft: &str, running: bool, attaching: bool, claude: bool, own_skills: &Value, lang: &str) -> Option<Value> {
+    fields_at(draft, draft.len(), running, attaching, claude, own_skills, lang)
 }
 
 /// What the model knows about the selected thread that a send needs: the presenter implements it over its metadata projection.
@@ -345,23 +359,31 @@ pub fn act(params: &Value, facts: &dyn Facts) -> Option<ActOut> {
             cmds.push(json!({"type": "send", "hub": hub, "text": json!({"id": rid, "m": m, "p": p}).to_string()}));
             Some(ActOut { session_patch: patch, cmds })
         }
-        // a popup row chosen (a reference, a `/command` or a `$skill`): the word being typed becomes the row's word
+        // a popup row chosen (a reference, a `/command` or a `$skill`): the word being typed at `@draft.caret` becomes the row's word
         "skill" => {
             let sel = s(session, "sel"); let word = s(params, "value");
             if !safe(sel) { return None }
             if word.is_empty() { return Some(ActOut { session_patch: json!({}), cmds: vec![] }) } // Skills.pick found no row: nothing to complete (Ui.skill.k), and not an error
+            let d = draft_of(session, sel);
+            let caret = caret_of(session, d);
             // the install row: choosing it asks (the draft's word becomes `$install?<url>`, whose row confirms); the confirm sends the install and drops the word
             if let Some(url) = word.strip_prefix("$install:") {
-                let text = mention::complete(draft_of(session, sel), &format!("$install?{url}")).trim_end().to_string();
-                return Some(ActOut { session_patch: json!({"drafts": { sel: text }}), cmds: vec![json!({"type": "keep", "thread": format!("{hub}|{sel}"), "text": text})] });
+                let (text, next) = mention::complete_at(d, caret, &format!("$install?{url}"));
+                let text = text.trim_end().to_string();
+                let next = next.min(text.len());
+                return Some(ActOut { session_patch: json!({"drafts": { sel: text, "@draft.caret": next.to_string() }}), cmds: vec![json!({"type": "keep", "thread": format!("{hub}|{sel}"), "text": text})] });
             }
             if let Some((url, replace)) = word.strip_prefix("$install!").map(|u| (u, false)).or_else(|| word.strip_prefix("$replace!").map(|u| (u, true))) {
-                let d = draft_of(session, sel); let t = mention::token(d); let text = d[..d.len() - t.len()].trim_end().to_string();
+                let (ts, te) = mention::token_range_at(d, caret);
+                let before = d[..ts].trim_end();
+                let after = d[te..].trim_start();
+                let text = if after.is_empty() { before.to_string() } else if before.is_empty() { after.to_string() } else { format!("{before} {after}") };
+                let next = before.len().min(text.len());
                 let req = json!({"id": session["rid"].as_u64().unwrap_or(0), "m": "skill.install", "p": {"url": url, "provider": facts.provider_of(sel), "replace": replace}});
-                return Some(ActOut { session_patch: json!({"rid": session["rid"].as_u64().unwrap_or(0) + 1, "drafts": { sel: text }}), cmds: vec![json!({"type": "keep", "thread": format!("{hub}|{sel}"), "text": text}), json!({"type": "send", "hub": hub, "text": req.to_string()})] });
+                return Some(ActOut { session_patch: json!({"rid": session["rid"].as_u64().unwrap_or(0) + 1, "drafts": { sel: text, "@draft.caret": next.to_string() }}), cmds: vec![json!({"type": "keep", "thread": format!("{hub}|{sel}"), "text": text}), json!({"type": "send", "hub": hub, "text": req.to_string()})] });
             }
-            let text = mention::complete(draft_of(session, sel), word);
-            Some(ActOut { session_patch: json!({"drafts": { sel: text }}), cmds: vec![json!({"type": "keep", "thread": format!("{hub}|{sel}"), "text": text})] })
+            let (text, next) = mention::complete_at(d, caret, word);
+            Some(ActOut { session_patch: json!({"drafts": { sel: text, "@draft.caret": next.to_string() }}), cmds: vec![json!({"type": "keep", "thread": format!("{hub}|{sel}"), "text": text})] })
         }
         // Reply on a message: `<id>\u{1f}<its text>`; the composer shows the first line until reply-drop or the next send
         "reply" => {
@@ -688,6 +710,13 @@ mod tests {
         assert_eq!(o.session_patch["drafts"]["@proj.open"], "1", "the Add project dialog");
         let o = send(&cx(), &json!({"sel": "@x", "rid": 2, "drafts": {"@x": "hi"}, "info": {}})).unwrap();
         assert!(says(&o).contains("nowhere to go")); assert_eq!(o.session_patch, json!({}), "the draft stays");
+    }
+    #[test] fn skill_action_completes_mid_draft_at_caret_and_updates_caret() {
+        let sess = json!({"sel": "t1", "rid": 4, "drafts": {"t1": "@bob %ro >fix", "@draft.caret": "8"}});
+        let p = json!({"hub": "h", "action": "skill", "value": "%rocket-lab", "session": sess});
+        let o = act(&p, &Plain).unwrap();
+        assert_eq!(o.session_patch["drafts"]["t1"], "@bob %rocket-lab >fix");
+        assert_eq!(o.session_patch["drafts"]["@draft.caret"], "17");
     }
     #[test] fn send_always_answers() {
         let cx = SendCtx { hub: "h", cid: "c", now_s: 1, bot_thread: false, bot: None, binding: None };

@@ -2,6 +2,7 @@
 // Tall bordered input box ("Ask anything: @bot, >thread, %project, #room, $skill, /btw"),
 // slash-command popup (hello.commands), mentions popup, and bottom toolbar row
 // with model chip on the left and accent-blue Send / red Stop on the right.
+import { applyTriggerChoice, findTriggerAtCaret } from "./composer-triggers";
 import { t, trs } from "./i18n";
 import {
   applyFavoriteKeysToSnapshot,
@@ -169,6 +170,7 @@ export class ComposerView {
   private popupMode: "none" | "slash" | "mention" = "none";
   private filteredSlash: SlashCommand[] = [];
   private mentionItems: MentionItem[] = [];
+  private mentionReqSeq = 0;
   private popupIdx = 0;
   private enabled = false;
   private attachments: PendingAttachment[] = [];
@@ -408,6 +410,16 @@ export class ComposerView {
       this.autoGrow();
       this.clearError();
       this.updatePopups();
+    });
+
+    this.textarea.addEventListener("click", () => {
+      this.updatePopups();
+    });
+
+    this.textarea.addEventListener("keyup", (e) => {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+        this.updatePopups();
+      }
     });
 
     this.textarea.addEventListener("keydown", (e) => {
@@ -1007,10 +1019,12 @@ export class ComposerView {
 
   private updatePopups(): void {
     const val = this.textarea.value;
+    const pos = this.textarea.selectionStart ?? val.length;
     if (val.startsWith("/") && !val.includes(" ") && !val.includes("\n")) {
       const needle = val.slice(1).toLowerCase();
       this.filteredSlash = this.commands.filter((c) => c.word.toLowerCase().startsWith(needle));
       if (this.filteredSlash.length > 0) {
+        this.mentionReqSeq += 1;
         this.popupMode = "slash";
         this.popupIdx = Math.min(this.popupIdx, this.filteredSlash.length - 1);
         this.renderPopup();
@@ -1018,11 +1032,11 @@ export class ComposerView {
       }
     }
 
-    const m = /(?:^|\s)([@>%#])([a-zA-Z0-9._-]{1,32})$/.exec(val.slice(0, this.textarea.selectionStart));
-    if (m) {
-      const sigil = m[1];
-      const q = m[2];
-      void this.cb.onQueryMentions(q, sigil).then((items) => {
+    const match = findTriggerAtCaret(val, pos);
+    if (match) {
+      const reqSeq = ++this.mentionReqSeq;
+      void this.cb.onQueryMentions(match.query, match.sigil).then((items) => {
+        if (reqSeq !== this.mentionReqSeq) return;
         if (items.length > 0) {
           this.mentionItems = items;
           this.popupMode = "mention";
@@ -1035,6 +1049,7 @@ export class ComposerView {
       return;
     }
 
+    this.mentionReqSeq += 1;
     this.closePopup();
   }
 
@@ -1100,12 +1115,12 @@ export class ComposerView {
     } else if (this.popupMode === "mention") {
       const item = this.mentionItems[idx];
       if (item) {
-        const pos = this.textarea.selectionStart;
-        const before = this.textarea.value.slice(0, pos);
-        const after = this.textarea.value.slice(pos);
-        const replaced = before.replace(/([@>%#][a-zA-Z0-9._-]{1,32})$/, `${item.word} `);
-        this.textarea.value = replaced + after;
-        this.textarea.selectionStart = this.textarea.selectionEnd = replaced.length;
+        const pos = this.textarea.selectionStart ?? this.textarea.value.length;
+        const word = item.word || `${item.sigil}${item.label}`;
+        const next = applyTriggerChoice(this.textarea.value, pos, word);
+        this.textarea.value = next.text;
+        this.textarea.selectionStart = this.textarea.selectionEnd = next.caret;
+        this.autoGrow();
         this.textarea.focus();
       }
       this.closePopup();

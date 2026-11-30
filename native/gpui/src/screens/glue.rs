@@ -56,19 +56,40 @@ impl Backplane {
         let Some((at, since)) = self.screens.await_draft.clone() else { return };
         if since.elapsed() > std::time::Duration::from_secs(2) || self.input.read(cx).content != at { self.screens.await_draft = None; return; }
         let d = self.data["thread"]["draft"].as_str().unwrap_or("").to_string();
-        if !d.is_empty() && d != at { self.screens.await_draft = None; self.input.update(cx, |i, cx| i.set(d, cx)); }
+        if !d.is_empty() && d != at {
+            self.screens.await_draft = None;
+            let caret = self.data["thread"]["draftCaret"].as_u64().map(|n| n as usize).unwrap_or(d.len()).min(d.len());
+            if !box_thread(&self.selected, self.project_page.is_some()).is_empty() {
+                self.drafts.insert(self.selected.clone(), d.clone());
+                self.screens.drafts.set(&self.selected, &d);
+            }
+            self.screens.last_caret = caret;
+            self.screens.popup_off = None;
+            self.input.update(cx, |i, cx| i.set_with_caret(d, caret, cx));
+        }
     }
-    /// Send the draft to the hub: the first change of a burst goes at once (leading edge, so a popup is not held back), the rest of the burst
-    /// is coalesced for 30 ms and only the newest text is kept, so the last text is never dropped.
+    /// Flush any coalesced pending draft immediately before sending a popup pick (`skill`) so the hub sees the latest text and caret.
+    pub(crate) fn flush_pending_draft(&mut self) {
+        if let Some((t, c)) = self.screens.pending_draft.take() {
+            let _ = self.tx.try_send(crate::hub::Command::DraftAt(t, c));
+        }
+    }
+    /// Send the draft to the hub with caret at the end (compat wrapper for callers without a caret).
     pub(crate) fn send_draft(&mut self, text: String, cx: &mut Context<Self>) {
-        if self.screens.draft_timer { self.screens.pending_draft = Some(text); return; }
+        let caret = text.len();
+        self.send_draft_at(text, caret, cx);
+    }
+    /// Send the draft (and caret offset) to the hub: the first change of a burst goes at once (leading edge, so a popup is not held back), the rest of the burst
+    /// is coalesced for 30 ms and only the newest text+caret is kept, so the last text is never dropped.
+    pub(crate) fn send_draft_at(&mut self, text: String, caret: usize, cx: &mut Context<Self>) {
+        if self.screens.draft_timer { self.screens.pending_draft = Some((text, caret)); return; }
         self.screens.draft_timer = true;
-        let _ = self.tx.try_send(crate::hub::Command::Draft(text));
+        let _ = self.tx.try_send(crate::hub::Command::DraftAt(text, caret));
         cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
             let _ = weak.update(cx, |this, _| {
                 this.screens.draft_timer = false;
-                if let Some(t) = this.screens.pending_draft.take() { let _ = this.tx.try_send(crate::hub::Command::Draft(t)); }
+                if let Some((t, c)) = this.screens.pending_draft.take() { let _ = this.tx.try_send(crate::hub::Command::DraftAt(t, c)); }
             });
         }).detach();
     }
@@ -145,6 +166,8 @@ impl Backplane {
         let rows = self.popup_rows();
         if enter { if let Some(w) = rows.get(self.screens.popup_ix.min(rows.len().saturating_sub(1))) { if !enter_completes(w, &self.input.read(cx).content) { return false; } } }
         let Some(word) = rows.get(self.screens.popup_ix.min(rows.len().saturating_sub(1))).cloned() else { return false };
+        self.flush_pending_draft();
+        self.screens.popup_off = None;
         let _ = self.tx.try_send(Command::Action("skill".into(), word)); self.await_completion(cx); cx.notify(); true
     }
     /// Go to a message by its entry id (a reply's link); nothing when the rows held do not have it.

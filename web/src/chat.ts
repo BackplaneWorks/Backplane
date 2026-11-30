@@ -4,6 +4,7 @@
 // hidden routine git/system notes, load-on-scroll pagination, asks, #1309 review bar, #1311 unanswered notice.
 import { t, trs } from "./i18n";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
+import { parseProposal, ProposalModalController } from "./proposal-modal";
 import type { NoProviderNotice } from "./provider-notice";
 import type { ThreadItem } from "./sidebar";
 import { splitUserModelRefs, type MessageRef } from "./user-refs";
@@ -16,6 +17,7 @@ export interface EntryAsk {
   kind?: string;
   head?: string | null;
   revise?: boolean;
+  proposal?: unknown;
   options?: Array<{ id: string; label: string }>;
   answered?: string;
 }
@@ -208,9 +210,11 @@ export class ChatView {
   private planExpanded = new Set<string>();
   private planRevisingId = "";
   private planReviseDrafts = new Map<string, string>();
+  private proposalModal: ProposalModalController;
 
   constructor(container: HTMLElement, cb: ChatCallbacks) {
     this.cb = cb;
+    this.proposalModal = new ProposalModalController((askId, answer) => this.cb.onAnswerAsk(askId, answer));
 
     this.bannerEl = document.createElement("div");
     this.bannerEl.className = "bp-thread-banners";
@@ -274,6 +278,7 @@ export class ChatView {
     this.planExpanded.clear();
     this.planRevisingId = "";
     this.planReviseDrafts.clear();
+    this.proposalModal.sync([]);
     this.renderBanners();
     this.olderBtn.classList.add("bp-hidden");
     const el = document.createElement("div");
@@ -294,6 +299,7 @@ export class ChatView {
     this.planExpanded.clear();
     this.planRevisingId = "";
     this.planReviseDrafts.clear();
+    this.proposalModal.sync([]);
     this.renderBanners();
     this.olderBtn.classList.add("bp-hidden");
     const box = document.createElement("div");
@@ -683,6 +689,9 @@ export class ChatView {
 
       if (entry.kind === "ask" && entry.ask) {
         const ask = entry.ask;
+        if (ask.state === "open" && parseProposal(ask)) {
+          continue;
+        }
         if (ask.kind === "plan") {
           row.appendChild(this.renderPlanAsk(ask));
           frag.appendChild(row);
@@ -813,6 +822,9 @@ export class ChatView {
       frag.appendChild(row);
     }
     this.listEl.replaceChildren(frag);
+    this.proposalModal.sync(
+      this.entries.filter((e) => e.kind === "ask" && e.ask).map((e) => e.ask!),
+    );
     if (savedRevise && this.planRevisingId === savedRevise.askId) {
       const nextInp = this.listEl.querySelector<HTMLTextAreaElement>(
         `[data-testid="ask-${CSS.escape(savedRevise.askId)}"] .bp-plan-revise-input`,
