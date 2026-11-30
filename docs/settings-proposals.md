@@ -6,12 +6,12 @@ accepts all, some or none. Code: `native/host/src/settings/proposal.rs` (hub),
 
 ## What can be proposed
 
-A closed allowlist (`SPECS`), each key with the values it may take:
+A closed allowlist (`SPECS`), each key with the values it may take. Each
+carries the label and page Settings itself shows (a test keeps them in step):
 
 | Key | Values |
 |---|---|
 | `ui.theme` | `dark`, `light` |
-| `lang` | `en`, `es`, `ja` |
 | `notify.needs`, `notify.settled`, `notify.reminders`, `notify.all`, `notify.quiet.urgent` | `on`, `off` |
 | `notify.quiet` | `off` or `HH:MM-HH:MM` |
 | `agent.provider` | an installed provider id |
@@ -53,8 +53,12 @@ Answers: `accept` (every item), `accept:<key>,<key>` (those only), `decline`
 proposal). Accepting a key the proposal does not name changes nothing and
 leaves the ask open. Accepting after the ten-minute expiry, or when one of the
 chosen settings no longer has the value it was proposed against, closes the
-ask `stale` and applies nothing; settings not chosen may have moved. Only the
-chosen settings are written.
+ask `stale` and applies nothing; settings not chosen may have moved. What is
+chosen must stand alone: a default model without the provider it was proposed
+with (when today's provider cannot run it), or failover on without an order,
+is refused with a sentence and the ask stays open. A key named twice counts
+once. Only the chosen settings are written; a shared one then syncs to the
+owner's machines and the Enterprise backup as a write in Settings does.
 
 Any write to a proposable setting (Settings, `setting.set`, or an accepted
 proposal) closes every other open proposal that names that setting as stale in
