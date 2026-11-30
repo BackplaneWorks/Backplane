@@ -81,7 +81,6 @@ def text(kind, o, quote):
                 f"Thanks for your order. We received your payment of ${o['amount'] / 100:,.2f} for \"{title}\" "
                 "and are placing it with the manufacturer.\n\n"
                 "We'll email you again when it is in production. Backplane also shows the progress in your buy thread.\n\n"
-                "Questions? Just reply to this email.\n\n"
                 f"{config.COMPANY}\n")
     if kind == "placed":
         ships = (f"Once made, it ships straight to you by {method}" + (f", {days} in transit" if days else "") + "."
@@ -90,7 +89,6 @@ def text(kind, o, quote):
                 f"{hi}\n\n"
                 f"Your order \"{title}\" is now in production.\n\n"
                 f"{ships} We'll email you the tracking number when it leaves.\n\n"
-                "Questions? Just reply to this email.\n\n"
                 f"Thanks again,\n{config.COMPANY}\n")
     if kind == "shipped":
         number = _line(o["tracking"], 60)
@@ -100,7 +98,6 @@ def text(kind, o, quote):
                 f"Your order \"{title}\" has shipped" + (f" by {method}" if method else "")
                 + (f", {days} in transit" if method and days else "") + ".\n\n"
                 f"Tracking number: {number}\n" + (f"{url}\n" if url else "") + "\n"
-                "Questions? Just reply to this email.\n\n"
                 f"Thanks again,\n{config.COMPANY}\n")
     if kind == "new":  # to us: what to place and where it goes; the rest is on the order list
         addr = ship.get("address") or {}
