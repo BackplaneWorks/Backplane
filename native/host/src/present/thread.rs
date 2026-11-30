@@ -650,6 +650,11 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
             "blocks": if kind == "plan" { md_blocks(detail) } else { vec![] }, "buttons": buttons});
         if kind == "plan" { card["revise"] = json!(true); card["revisePre"] = json!(format!("{id}|revise:")); card["raw"] = json!(detail); }
         if files { card["needs"] = json!(true) }
+        // a settings proposal: the dialog's own picture (gpui screens/proposal_modal.rs), each setting as current → proposed, and whether any moved since
+        if tool == crate::settings::proposal::TOOL {
+            let from = st.threads.get(thread).map(|t| t.title.clone()).unwrap_or_default();
+            if let Some(p) = crate::settings::proposal::card_of(options, &from, &|k| st.settings.get(k).cloned()) { card["proposal"] = p; card["head"] = json!("Suggested settings"); }
+        }
         out.push(card);
     }
     Ok(out)

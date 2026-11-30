@@ -1,6 +1,11 @@
-//! Settings propose / approve: an agent proposes a hub-wide
-//! fallback change (`fallback.on`, `fallback.chain`); the person approves it once. The tool never applies anything. The proposal is stored in
-//! an ask (tool `settings_proposal`) with the settings it was made against and an expiry; any write to either setting, or the clock, makes it stale.
+//! Settings propose / approve: an agent proposes one setting or several from a closed allowlist (`SPECS`: appearance, language, notifications
+//! and quiet hours, default model, CAD viewer, attachments, update channel, provider fallback; never a credential, account, path or port); the
+//! person reviews each as current → proposed with its reason and accepts all, some or none. The tool never applies anything. The proposal is
+//! stored in an ask (tool `settings_proposal`) with the value of each setting it was made against and an expiry; a write to any of its settings,
+//! or the clock, makes it stale (docs/settings-proposals.md).
+//!
+//! The ask's options are `{v:2, reason, expires, items:[{key, old, new, reason}]}`; a 0.16 `{old_on, old_chain, new_on, new_chain, expires}`
+//! record reads as the two fallback items. Answers: `accept` (every item), `accept:<key>,<key>` (those), `decline`.
 use super::fallback;
 use crate::hub::Hub;
 use serde_json::{json, Value};
@@ -8,40 +13,210 @@ use std::sync::Arc;
 
 pub const TOOL: &str = "settings_proposal";
 pub const TTL: u64 = 600;
+/// The most settings one proposal names.
+pub const MAX_ITEMS: usize = 24;
+/// A reason is a sentence or two, never a document.
+pub const MAX_REASON: usize = 400;
+
+/// What a check may consult: the installed models (`{provider: [model]}`) and the value the proposal leaves another key at.
+pub struct Ctx<'a> { pub caps: &'a Value, pub provider: &'a str }
+
+/// A setting an agent may propose: its key, what the person reads, the value an unset key behaves as, and the values it may take.
+pub struct Spec { pub key: &'static str, pub label: &'static str, pub page: &'static str, pub default: &'static str, pub check: fn(&str, &Ctx) -> bool }
+
+fn on_off(v: &str, _: &Ctx) -> bool { v == "on" || v == "off" }
+fn theme(v: &str, _: &Ctx) -> bool { v == "dark" || v == "light" }
+fn lang(v: &str, _: &Ctx) -> bool { matches!(v, "en" | "es" | "ja") }
+fn quiet(v: &str, _: &Ctx) -> bool { v == "off" || crate::push::window(v).is_some() }
+fn mech(v: &str, _: &Ctx) -> bool { v == "solidcraft" || v == "backplane" }
+fn files_mb(v: &str, _: &Ctx) -> bool { v.len() <= 4 && v.parse::<u64>().is_ok_and(|n| (1..=4000).contains(&n)) && !v.starts_with('0') }
+fn channel(v: &str, _: &Ctx) -> bool { matches!(v, "stable" | "beta" | "nightly") }
+pub const PROVIDERS: [&str; 8] = ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp"];
+fn provider(v: &str, _: &Ctx) -> bool { PROVIDERS.contains(&v) }
+fn model(v: &str, c: &Ctx) -> bool {
+    !v.is_empty() && v.len() <= 120 && v.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '/' | ':' | '[' | ']'))
+        && (v == "default" || super::models::model_compatible(c.provider, v, Some(&super::models::info_value())))
+}
+fn chain(v: &str, c: &Ctx) -> bool { chain_valid(v, c.caps) && !v.is_empty() }
+
+/// The allowlist. A key not here cannot be proposed; nothing here is a secret, an account, a folder or a port.
+pub const SPECS: &[Spec] = &[
+    Spec { key: "ui.theme", label: "Theme", page: "Appearance", default: "dark", check: theme },
+    Spec { key: "lang", label: "Language", page: "Appearance", default: "en", check: lang },
+    Spec { key: "notify.needs", label: "Notify me: needs me", page: "Notifications", default: "on", check: on_off },
+    Spec { key: "notify.settled", label: "Notify me: settled", page: "Notifications", default: "on", check: on_off },
+    Spec { key: "notify.reminders", label: "Notify me: reminders", page: "Notifications", default: "on", check: on_off },
+    Spec { key: "notify.all", label: "Notify me: everything", page: "Notifications", default: "off", check: on_off },
+    Spec { key: "notify.quiet", label: "Quiet hours", page: "Notifications", default: "off", check: quiet },
+    Spec { key: "notify.quiet.urgent", label: "Urgent asks come through", page: "Notifications", default: "on", check: on_off },
+    Spec { key: "agent.provider", label: "Default provider", page: "Agents", default: "claude", check: provider },
+    Spec { key: "agent.model", label: "Default model", page: "Agents", default: "default", check: model },
+    Spec { key: "agent.thinking", label: "Show thinking", page: "Agents", default: "off", check: on_off },
+    Spec { key: "viewer.mech", label: "Mech tab", page: "CAD", default: "solidcraft", check: mech },
+    Spec { key: "files.max.mb", label: "Attachment limit", page: "Files", default: "512", check: files_mb },
+    Spec { key: "update.channel", label: "Update channel", page: "Network", default: "stable", check: channel },
+    Spec { key: "fallback.on", label: "Provider fallback", page: "Agents", default: "on", check: on_off },
+    Spec { key: "fallback.chain", label: "Fallback order", page: "Agents", default: fallback::DEFAULT_CHAIN, check: chain },
+];
+pub fn spec(key: &str) -> Option<&'static Spec> { SPECS.iter().find(|s| s.key == key) }
+
+/// The value a setting behaves as: its stored value, else its default (`fallback.on` is on unless "off").
+pub fn effective_of(key: &str, stored: Option<&str>) -> String {
+    let Some(s) = spec(key) else { return String::new() };
+    if key == "fallback.on" { return if fallback::chain_on(stored) { "on" } else { "off" }.into() }
+    match stored { Some(v) if !v.is_empty() => v.to_string(), _ => s.default.to_string() }
+}
+
+/// A value as the person reads it.
+pub fn shown(key: &str, v: &str) -> String {
+    match (key, v) {
+        (_, "") => String::new(),
+        (_, "on") => "On".into(), (_, "off") => "Off".into(),
+        ("ui.theme", "dark") => "Dark".into(), ("ui.theme", "light") => "Light".into(),
+        ("lang", "en") => "English".into(), ("lang", "es") => "Español".into(), ("lang", "ja") => "日本語".into(),
+        ("agent.provider", p) => fallback::provider_name(p),
+        ("agent.model", "default") => "Provider default".into(),
+        ("viewer.mech", "solidcraft") => "SolidCraft".into(), ("viewer.mech", "backplane") => "Backplane's viewer".into(),
+        ("files.max.mb", n) => format!("{n} MB"),
+        ("update.channel", c) => { let mut s = c.to_string(); if let Some(f) = s.get_mut(0..1) { f.make_ascii_uppercase() } s }
+        ("notify.quiet", w) => w.replacen('-', "–", 1),
+        ("fallback.chain", c) => c.split(',').collect::<Vec<_>>().join(" → "),
+        (_, v) => v.to_string(),
+    }
+}
+
+fn chain_valid(chain: &str, caps: &Value) -> bool { let t = fallback::parse(chain); chain.chars().count() <= 2000 && t.len() <= 16 && fallback::valid(&t, caps) }
+fn clean_reason(r: &str) -> String { r.chars().filter(|c| !c.is_control() || *c == '\n').take(MAX_REASON).collect::<String>().trim().to_string() }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Proposal { pub old_on: String, pub old_chain: String, pub new_on: String, pub new_chain: String, pub expires: u64 }
-fn on_valid(s: &str) -> bool { s == "on" || s == "off" }
-fn chain_valid(chain: &str, caps: &Value) -> bool { let t = fallback::parse(chain); chain.chars().count() <= 2000 && t.len() <= 16 && fallback::valid(&t, caps) }
+pub struct Item { pub key: String, pub old: String, pub new: String, pub reason: String }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proposal { pub reason: String, pub expires: u64, pub items: Vec<Item> }
+
 impl Proposal {
-    pub fn changed(&self) -> bool { self.old_on != self.new_on || self.old_chain != self.new_chain }
-    /// Proposal.valid: only the two supported settings enter.
-    pub fn valid(&self, caps: &Value) -> bool {
-        on_valid(&self.old_on) && on_valid(&self.new_on) && chain_valid(&self.old_chain, caps) && chain_valid(&self.new_chain, caps) && (self.new_on == "off" || !self.new_chain.is_empty())
+    /// Every item names an allowlisted key once, changes it, and proposes a value it may take (a default model is checked against the
+    /// provider the proposal leaves; fallback on needs an order).
+    /// `provider_now`: the default provider today (what a proposed default model must belong to unless the proposal changes it too).
+    pub fn valid(&self, caps: &Value, provider_now: &str) -> bool {
+        if self.items.is_empty() || self.items.len() > MAX_ITEMS { return false }
+        let after = |k: &str, now: &str| self.items.iter().find(|i| i.key == k).map_or(now.to_string(), |i| i.new.clone());
+        let prov = after("agent.provider", provider_now);
+        let ctx = Ctx { caps, provider: if prov.is_empty() { "claude" } else { &prov } };
+        for (n, i) in self.items.iter().enumerate() {
+            let Some(s) = spec(&i.key) else { return false };
+            if self.items[..n].iter().any(|j| j.key == i.key) || i.old == i.new || !(s.check)(&i.new, &ctx) { return false }
+        }
+        if let Some(on) = self.items.iter().find(|i| i.key == "fallback.on") { if on.new == "on" && after("fallback.chain", "x").is_empty() { return false } }
+        true
     }
-    /// Proposal.snapshot: still current: not expired, and the settings are as they were.
-    pub fn snapshot(&self, now: u64, on: &str, chain: &str) -> bool { now < self.expires && self.old_on == on && self.old_chain == chain }
-    /// Proposal.json: the closed record (no free-form field).
-    pub fn json(&self) -> Value { json!({"old_on":self.old_on,"old_chain":self.old_chain,"new_on":self.new_on,"new_chain":self.new_chain,"expires":self.expires}) }
-    pub fn from(o: &Value) -> Proposal { let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string(); Proposal { old_on: s("old_on"), old_chain: s("old_chain"), new_on: s("new_on"), new_chain: s("new_chain"), expires: o.get("expires").and_then(Value::as_u64).unwrap_or(0) } }
-    /// Proposal.detail: what the person reads.
+    /// Still current for `keys`: not expired, and each of those settings is as it was (`now_of`: a key's effective value now).
+    pub fn current_for(&self, keys: &[&str], now: u64, now_of: &dyn Fn(&str) -> String) -> bool {
+        now < self.expires && self.items.iter().filter(|i| keys.contains(&i.key.as_str())).all(|i| now_of(&i.key) == i.old)
+    }
+    pub fn keys(&self) -> Vec<&str> { self.items.iter().map(|i| i.key.as_str()).collect() }
+    /// The stored record (no free-form field except the reasons, bounded and stripped of control characters).
+    pub fn json(&self) -> Value {
+        json!({"v": 2, "reason": self.reason, "expires": self.expires, "items": self.items.iter().map(|i| json!({"key": i.key, "old": i.old, "new": i.new, "reason": i.reason})).collect::<Vec<_>>()})
+    }
+    pub fn from(o: &Value) -> Proposal {
+        let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let expires = o.get("expires").and_then(Value::as_u64).unwrap_or(0);
+        if o["v"] == 2 {
+            let items = o["items"].as_array().into_iter().flatten().take(MAX_ITEMS).map(|i| Item { key: s(i, "key"), old: s(i, "old"), new: s(i, "new"), reason: s(i, "reason") }).collect();
+            return Proposal { reason: s(o, "reason"), expires, items };
+        }
+        // a 0.16 fallback record: its changed settings, as items
+        let mut items = vec![];
+        if s(o, "old_on") != s(o, "new_on") { items.push(Item { key: "fallback.on".into(), old: s(o, "old_on"), new: s(o, "new_on"), reason: String::new() }) }
+        if s(o, "old_chain") != s(o, "new_chain") { items.push(Item { key: "fallback.chain".into(), old: s(o, "old_chain"), new: s(o, "new_chain"), reason: String::new() }) }
+        Proposal { reason: String::new(), expires, items }
+    }
+    /// What the person reads where there is no dialog (the phones, the plain card).
     pub fn detail(&self) -> String {
-        format!("Hub-wide provider fallback proposal\nEnabled: {} → {}\nHierarchy: {} → {}\nValues are effective settings; an unset switch defaults to on and an unset hierarchy is the default order (claude, codex, antigravity, grok). Unchanged settings are left untouched.\nExpires at Unix time {}.\nOn a confirmed provider limit, another eligible account of the same provider may be tried first, independently of this setting. If none is available, enabled fallback may switch active threads and bots to a later eligible provider/model; an exhausted hierarchy holds work. This change does not itself start or interrupt a conversation.",
-            self.old_on, self.new_on, self.old_chain, self.new_chain, self.expires)
+        let mut out = vec![if self.items.len() == 1 { "Suggested setting".to_string() } else { format!("Suggested settings ({})", self.items.len()) }];
+        if !self.reason.is_empty() { out.push(self.reason.clone()) }
+        for i in &self.items {
+            let label = spec(&i.key).map_or(i.key.as_str(), |s| s.label);
+            let old = shown(&i.key, &i.old); let old = if old.is_empty() { "not set".to_string() } else { old };
+            out.push(format!("{label}: {old} → {}{}", shown(&i.key, &i.new), if i.reason.is_empty() { String::new() } else { format!(" ({})", i.reason) }));
+        }
+        out.push(format!("Expires at Unix time {}. Nothing is applied until you accept; you can accept some and leave the rest.", self.expires));
+        out.join("\n")
+    }
+    /// The card's `proposal` (the dialog's contract, gpui screens/proposal_modal.rs): every text as the person reads it. `now_of`: each key's
+    /// effective value now; `stale` once any of them moved.
+    pub fn card(&self, from: &str, now_of: &dyn Fn(&str) -> String) -> Value {
+        let stale = self.items.iter().any(|i| now_of(&i.key) != i.old);
+        json!({"reason": self.reason, "from": from, "expires": self.expires, "stale": stale, "items": self.items.iter().map(|i| {
+            let s = spec(&i.key);
+            json!({"key": i.key, "label": s.map_or(i.key.as_str(), |s| s.label), "page": s.map_or("", |s| s.page), "current": shown(&i.key, &i.old), "proposed": shown(&i.key, &i.new), "reason": i.reason})
+        }).collect::<Vec<_>>()})
     }
 }
 
-/// The effective values (an unset switch is "on", an unset chain is the default order).
-async fn effective(hub: &Arc<Hub>) -> (String, String) {
-    let on = if crate::settings::fallback::chain_on(hub.setting("fallback.on").await.as_deref()) { "on" } else { "off" }.to_string();
-    (on, hub.setting("fallback.chain").await.unwrap_or_else(|| crate::settings::fallback::DEFAULT_CHAIN.into()))
+/// An ask's options as its proposal's card; None when they are not a proposal.
+pub fn card_of(options: &str, from: &str, stored: &dyn Fn(&str) -> Option<String>) -> Option<Value> {
+    let o: Value = serde_json::from_str(options).ok()?;
+    let p = Proposal::from(&o);
+    if p.items.is_empty() { return None }
+    Some(p.card(from, &|k| effective_of(k, stored(k).as_deref())))
 }
 
-/// settings_inspect: the supported settings and the installed models. Never credentials.
+/// Every proposable key's effective value now.
+async fn now_values(hub: &Arc<Hub>) -> Vec<(String, String)> {
+    let mut v = vec![];
+    for s in SPECS { v.push((s.key.to_string(), effective_of(s.key, hub.setting(s.key).await.as_deref()))) }
+    v
+}
+fn lookup(v: &[(String, String)]) -> impl Fn(&str) -> String + '_ { move |k: &str| v.iter().find(|(x, _)| x == k).map(|(_, y)| y.clone()).unwrap_or_default() }
+
+/// settings_inspect: the settings an agent may propose, each with its value now, what it may be set to, and the installed models. Never credentials.
 pub async fn tool_inspect(hub: &Arc<Hub>, models: &Value) -> (bool, Value) {
-    let (on, chain) = effective(hub).await;
-    if !on_valid(&on) || !chain_valid(&chain, models) { return (false, json!({"error":"Fallback settings are invalid or their model catalog is unavailable; inspect them in Settings."})) }
-    (true, json!({"scope":"this hub","on":on,"chain":chain,"models":models}))
+    let now = now_values(hub).await; let get = lookup(&now);
+    let allowed = |k: &str| -> Value { match k {
+        "ui.theme" => json!(["dark", "light"]), "lang" => json!(["en", "es", "ja"]), "viewer.mech" => json!(["solidcraft", "backplane"]),
+        "update.channel" => json!(["stable", "beta", "nightly"]), "agent.provider" => json!(PROVIDERS),
+        "notify.quiet" => json!("off, or HH:MM-HH:MM (24 hours)"), "files.max.mb" => json!("1..4000"),
+        "agent.model" => json!("default, or a model of the default provider (see models)"), "fallback.chain" => json!("comma-separated installed provider/model, at most 16"),
+        _ => json!(["on", "off"]) } };
+    let settings: Vec<Value> = SPECS.iter().map(|s| json!({"key": s.key, "label": s.label, "page": s.page, "value": get(s.key), "allowed": allowed(s.key)})).collect();
+    (true, json!({"scope": "this hub", "settings": settings, "models": models, "on": get("fallback.on"), "chain": get("fallback.chain")}))
+}
+
+/// The items an agent asked for: `items: [{key, value, reason}]`, or the 0.16 form `{on, chain}` (its changed settings).
+pub fn requested(a: &Value, now_of: &dyn Fn(&str) -> String) -> Result<Vec<Item>, String> {
+    let g = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    let raw: Vec<(String, String, String)> = if let Some(items) = a.get("items").and_then(Value::as_array) {
+        if items.len() > MAX_ITEMS { return Err(format!("At most {MAX_ITEMS} settings in one proposal.")) }
+        items.iter().map(|i| (g(i, "key").unwrap_or_default(), g(i, "value").unwrap_or_default(), clean_reason(&g(i, "reason").unwrap_or_default()))).collect()
+    } else if a.get("on").is_some() || a.get("chain").is_some() {
+        let mut v = vec![];
+        if let Some(on) = g(a, "on") { v.push(("fallback.on".to_string(), on, String::new())) }
+        if let Some(c) = g(a, "chain") { if c != now_of("fallback.chain") { v.push(("fallback.chain".to_string(), c, String::new())) } }
+        v
+    } else { return Err("Name the settings: items: [{key, value, reason}].".into()) };
+    let mut out = vec![];
+    for (key, value, reason) in raw {
+        if spec(&key).is_none() { return Err(format!("{key:?} cannot be proposed; settings_inspect lists the settings that can.")) }
+        let old = now_of(&key);
+        if old == value { continue } // already so: not part of the proposal
+        out.push(Item { key, old, new: value, reason });
+    }
+    if out.is_empty() { return Err("Every named setting already has that value; nothing to propose.".into()) }
+    Ok(out)
+}
+
+/// settings_propose: opens the ask (never applies) and counts it as pending on the thread. `ask_id` is the hub's id for it.
+pub async fn tool_propose(ag: &Arc<crate::agents::Agents>, thread: &str, models: &Value, a: &Value, now: u64, ask_id: &str) -> (bool, Value) {
+    let hub = &ag.hub;
+    let vals = now_values(hub).await; let get = lookup(&vals);
+    let items = match requested(a, &get) { Ok(i) => i, Err(e) => return (false, json!({"error": format!("{e} No proposal was stored.")})) };
+    let p = Proposal { reason: clean_reason(a.get("reason").and_then(Value::as_str).unwrap_or("")), expires: now + TTL, items };
+    if !p.valid(models, &get("agent.provider")) { return (false, json!({"error":"A proposed value is not one that setting can take (settings_inspect says which), or the model catalog is unavailable; no proposal was stored."})) }
+    let ev = json!({"$":"AskOpened","id":ask_id,"thread":thread,"kind":"approval","tool":TOOL,"detail":p.detail(),"options":p.json().to_string(),"at":now});
+    let pend = ag.pending_ev(thread, 1, "", now).await;
+    if hub.commit_many(&[ev, pend]).await.is_err() { return (false, json!({"error":"could not store the proposal"})) }
+    (true, json!({"id":ask_id,"status":"awaiting person","proposal":p.json()}))
 }
 
 /// Pend.fix: PendingChanged for every thread whose asks the batch closes, counting the asks that stay open (so the thread is not
@@ -58,115 +233,154 @@ pub async fn with_pending(ag: &Arc<crate::agents::Agents>, mut batch: Vec<Value>
     let p = pending_after(&open, &batch, at); batch.extend(p); batch
 }
 
-/// settings_propose {on, chain}: opens the ask (never applies) and counts it as pending on the thread. `ask_id` is the hub's id for it.
-pub async fn tool_propose(ag: &Arc<crate::agents::Agents>, thread: &str, models: &Value, a: &Value, now: u64, ask_id: &str) -> (bool, Value) {
-    let hub = &ag.hub;
-    let (on, chain) = effective(hub).await;
-    let g = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let p = Proposal { old_on: on, old_chain: chain, new_on: g("on"), new_chain: g("chain"), expires: now + TTL };
-    if !(p.changed() && p.valid(models)) { return (false, json!({"error":"Invalid fallback proposal or model catalog unavailable; no proposal was stored."})) }
-    let ev = json!({"$":"AskOpened","id":ask_id,"thread":thread,"kind":"approval","tool":TOOL,"detail":p.detail(),"options":p.json().to_string(),"at":now});
-    let pend = ag.pending_ev(thread, 1, "", now).await;
-    if hub.commit_many(&[ev, pend]).await.is_err() { return (false, json!({"error":"could not store the proposal"})) }
-    (true, json!({"id":ask_id,"status":"awaiting person","proposal":p.json()}))
+/// What the person's answer chooses: None for a decline (anything but accept), else the keys (every item for a bare `accept`).
+pub fn chosen<'a>(answer: &'a str, p: &'a Proposal) -> Option<Vec<&'a str>> {
+    if answer == "accept" { return Some(p.keys()) }
+    let list = answer.strip_prefix("accept:")?;
+    Some(list.split(',').map(str::trim).filter(|k| !k.is_empty()).collect())
 }
+/// Whether `answer` is one a settings proposal takes (the agents' approval check lets `accept:<keys>` through for it).
+pub fn answer_ok(answer: &str) -> bool { matches!(answer, "accept" | "session" | "decline" | "deny") || answer.strip_prefix("accept:").is_some_and(|l| !l.is_empty() && l.len() <= 2000) }
 
-/// The person answers a settings proposal (Settings.answer): the events to write and the error to reply with, if any.
-/// `current` is the effective (on, chain) now. Accepting a stale proposal changes nothing.
-pub fn answer_events(accept: bool, ask: &str, thread: &str, options: &str, now: u64, current: (&str, &str)) -> (Vec<Value>, Option<&'static str>) {
+/// The person answers a settings proposal (Settings.answer): the events to write and the error to reply with, if any. `now_of`: each key's
+/// effective value now. Accepting a key the proposal does not name, or one that moved, or after it expired, applies nothing.
+pub fn answer_events(answer: &str, ask: &str, thread: &str, options: &str, now: u64, now_of: &dyn Fn(&str) -> String) -> (Vec<Value>, Option<String>) {
     let act = |text: &str| json!({"$":"ActivityLogged","thread":thread,"act":format!("settings:{ask}"),"tone":"info","kind":"settings","summary":text,"at":now});
     let closed = |why: &str| json!({"$":"AskClosed","id":ask,"answer":why,"at":now});
-    if !accept { return (vec![closed("decline"), act("Settings proposal declined; no change was applied.")], None) }
     let p = Proposal::from(&serde_json::from_str::<Value>(options).unwrap_or(Value::Null));
-    if !p.snapshot(now, current.0, current.1) {
-        return (vec![closed("stale"), act("Settings proposal expired or the settings changed; no change was applied.")], Some("Settings proposal expired or the settings changed; request a new proposal."))
+    let Some(keys) = chosen(answer, &p) else { return (vec![closed("decline"), act("Settings proposal declined; no change was applied.")], None) };
+    let named = p.keys();
+    if keys.is_empty() || keys.iter().any(|k| !named.contains(k) || spec(k).is_none()) {
+        return (vec![], Some("Accept names only settings of this proposal.".into())) // the ask stays open: the person can still answer it
     }
-    let mut ev = vec![closed("accept")];
-    if p.old_chain != p.new_chain { ev.push(json!({"$":"SettingSet","key":"fallback.chain","value":p.new_chain,"at":now})) }
-    if p.old_on != p.new_on { ev.push(json!({"$":"SettingSet","key":"fallback.on","value":p.new_on,"at":now})) }
-    ev.push(act("Approved fallback settings applied."));
+    if !p.current_for(&keys, now, now_of) {
+        let why = "Settings proposal expired or the settings changed; request a new proposal.";
+        return (vec![closed("stale"), act("Settings proposal expired or the settings changed; no change was applied.")], Some(why.into()))
+    }
+    let mut ev = vec![closed(if keys.len() == named.len() { "accept".to_string() } else { format!("accept:{}", keys.join(",")) }.as_str())];
+    for i in p.items.iter().filter(|i| keys.contains(&i.key.as_str())) { ev.push(json!({"$":"SettingSet","key":i.key,"value":i.new,"at":now})) }
+    let left = named.len() - keys.len();
+    ev.push(act(&if left == 0 { format!("Suggested settings applied ({}).", keys.len()) } else { format!("Suggested settings applied ({}); {left} left as they were.", keys.len()) }));
     (ev, None)
 }
 
-/// The agents' `answer` for an ask whose tool is `settings_proposal`: closes it and applies it when accepted and still current.
-/// `open` is every open settings proposal (the ask being answered included): an accepted proposal writes fallback.*, which closes the
-/// others "stale" in the same batch, as per-step Proposal.invalidate does. Rust has no per-step hook, so EVERY writer of
-/// `fallback.on` / `fallback.chain` must call `invalidate` on its batch (setting.set and this are the only two today).
-pub async fn answer_ask(ag: &Arc<crate::agents::Agents>, ask: &str, thread: &str, options: &str, answer: &str, now: u64, open: &[String]) -> Result<(), String> {
+/// The agents' `answer` for an ask whose tool is `settings_proposal`: closes it and applies the chosen settings when still current.
+/// `open` is every open settings proposal `(id, options)` (the ask being answered included): what is applied closes the others that name
+/// any of those settings "stale" in the same batch. EVERY writer of a proposable setting must call `invalidate` on its batch (setting.set and this).
+pub async fn answer_ask(ag: &Arc<crate::agents::Agents>, ask: &str, thread: &str, options: &str, answer: &str, now: u64, open: &[(String, String)]) -> Result<(), String> {
     let hub = &ag.hub;
-    let (on, chain) = effective(hub).await;
-    let (mut ev, err) = answer_events(answer == "accept", ask, thread, options, now, (&on, &chain));
+    let vals = now_values(hub).await;
+    let (mut ev, err) = answer_events(answer, ask, thread, options, now, &lookup(&vals));
+    if ev.is_empty() { return Err(err.unwrap_or_default()) }
     let extra = invalidate(&ev, open, now); ev.extend(extra);
     let ev = with_pending(ag, ev, now).await;
     hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
-    match err { Some(e) => Err(e.to_string()), None => Ok(()) }
+    match err { Some(e) => Err(e), None => Ok(()) }
 }
 
-/// Proposal.invalidate: any accepted write to either setting, even one that restores a value, closes the open proposals in the same batch
-/// (an ask already closed in that batch is left alone so its decision is never overwritten).
-pub fn invalidate(batch: &[Value], open_proposals: &[String], now: u64) -> Vec<Value> {
-    let touched = batch.iter().any(|e| e["$"] == "SettingSet" && matches!(e["key"].as_str(), Some("fallback.on" | "fallback.chain")));
-    if !touched { return vec![] }
-    open_proposals.iter().filter(|id| !batch.iter().any(|e| e["$"] == "AskClosed" && e["id"].as_str() == Some(id.as_str())))
-        .map(|id| json!({"$":"AskClosed","id":id,"answer":"stale","at":now})).collect()
+/// Proposal.invalidate: any write to a setting an open proposal names, even one that restores a value, closes that proposal in the same batch
+/// (an ask already closed in that batch is left alone so its decision is never overwritten). `open`: `(id, options)`.
+pub fn invalidate(batch: &[Value], open: &[(String, String)], now: u64) -> Vec<Value> {
+    let touched: Vec<&str> = batch.iter().filter(|e| e["$"] == "SettingSet").filter_map(|e| e["key"].as_str()).filter(|k| spec(k).is_some()).collect();
+    if touched.is_empty() { return vec![] }
+    open.iter().filter(|(id, _)| !batch.iter().any(|e| e["$"] == "AskClosed" && e["id"].as_str() == Some(id.as_str())))
+        .filter(|(_, o)| { let p = Proposal::from(&serde_json::from_str::<Value>(o).unwrap_or(Value::Null)); p.items.iter().any(|i| touched.contains(&i.key.as_str())) })
+        .map(|(id, _)| json!({"$":"AskClosed","id":id,"answer":"stale","at":now})).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn caps() -> Value { json!({"claude":["opus","sonnet"],"codex":["gpt-6"]}) }
-    fn p(on: &str, chain: &str) -> Proposal { Proposal { old_on: "off".into(), old_chain: "".into(), new_on: on.into(), new_chain: chain.into(), expires: 700 } }
-    #[test] fn only_a_valid_change_is_a_proposal() {
-        assert!(p("on", "claude/opus,codex/gpt-6").valid(&caps()) && p("on", "claude/opus").changed());
-        assert!(!p("on", "").valid(&caps()), "on needs a chain"); assert!(p("off", "").valid(&caps()));
-        assert!(!p("maybe", "claude/opus").valid(&caps())); assert!(!p("on", "claude/nope").valid(&caps()));
-        assert!(!p("off", "").changed(), "nothing to change");
-        assert!(!p("on", &vec!["claude/opus"; 17].join(",")).valid(&caps()));
+    fn it(k: &str, old: &str, new: &str) -> Item { Item { key: k.into(), old: old.into(), new: new.into(), reason: String::new() } }
+    fn prop(items: Vec<Item>) -> Proposal { Proposal { reason: "Late nights".into(), expires: 700, items } }
+    fn vals<'a>(kv: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> String + 'a { move |k: &str| kv.iter().find(|(x, _)| *x == k).map(|(_, v)| v.to_string()).unwrap_or_else(|| effective_of(k, None)) }
+    fn sets(ev: &[Value]) -> Vec<(&str, &str)> { ev.iter().filter(|e| e["$"] == "SettingSet").map(|e| (e["key"].as_str().unwrap(), e["value"].as_str().unwrap())).collect() }
+
+    #[test] fn only_allowlisted_safe_settings_can_be_proposed() {
+        for k in ["secret.openai", "enterprise.url", "account.thread.t1.claude", "kicad.main.t1", "home.at", "port", "project.link.p1", "push.apns.key", ""] { assert!(spec(k).is_none(), "{k}") }
+        let e = requested(&json!({"items":[{"key":"secret.openai","value":"sk-x"}]}), &vals(&[])).unwrap_err(); assert!(e.contains("cannot be proposed"), "{e}");
+        for s in SPECS { let l = s.key.to_ascii_lowercase(); assert!(!["secret", "token", "password", "key", "account", "path", "port"].iter().any(|w| l.contains(w)), "{}", s.key) }
     }
-    #[test] fn the_record_is_closed_and_round_trips() { let x = p("on", "claude/opus"); assert_eq!(Proposal::from(&x.json()), x); assert_eq!(x.json().as_object().unwrap().len(), 5); assert!(x.detail().starts_with("Hub-wide provider fallback proposal\nEnabled: off → on\nHierarchy:  → claude/opus")); }
-    #[test] fn a_snapshot_is_current_only_until_it_expires_or_the_settings_move() {
-        let x = p("on", "claude/opus"); assert!(x.snapshot(699, "off", "")); assert!(!x.snapshot(700, "off", "")); assert!(!x.snapshot(10, "on", "")); assert!(!x.snapshot(10, "off", "codex/gpt-6"));
+    #[test] fn a_single_and_a_batch_proposal_are_valid_only_with_values_their_settings_take() {
+        assert!(prop(vec![it("ui.theme", "dark", "light")]).valid(&caps(), "claude"));
+        let many = prop(vec![it("ui.theme", "dark", "light"), it("notify.quiet", "off", "22:00-07:00"), it("files.max.mb", "512", "2048"), it("agent.provider", "claude", "codex"), it("fallback.chain", "claude", "claude/opus,codex/gpt-6")]);
+        assert!(many.valid(&caps(), "claude"));
+        for bad in [it("ui.theme", "dark", "purple"), it("notify.quiet", "off", "late"), it("files.max.mb", "512", "9000"), it("files.max.mb", "512", "0512"), it("agent.provider", "claude", "openai"), it("fallback.chain", "", "claude/nope"), it("lang", "en", "fr"), it("ui.theme", "dark", "dark")] {
+            assert!(!prop(vec![bad.clone()]).valid(&caps(), "claude"), "{bad:?}");
+        }
+        assert!(!prop(vec![it("ui.theme", "dark", "light"), it("ui.theme", "dark", "light")]).valid(&caps(), "claude"), "a key once");
+        assert!(!prop(vec![]).valid(&caps(), "claude")); assert!(!prop(vec![it("ui.theme", "dark", "light"); MAX_ITEMS + 1]).valid(&caps(), "claude"));
+        assert!(!prop(vec![it("fallback.on", "off", "on"), it("fallback.chain", "claude", "")]).valid(&caps(), "claude"), "on needs an order");
+    }
+    #[test] fn a_request_drops_what_is_already_so_and_reads_the_old_fallback_form() {
+        let now = vals(&[("ui.theme", "dark")]);
+        let r = requested(&json!({"items":[{"key":"ui.theme","value":"dark"},{"key":"lang","value":"ja","reason":"You write in Japanese\u{7}"}]}), &now).unwrap();
+        assert_eq!(r, vec![Item { key: "lang".into(), old: "en".into(), new: "ja".into(), reason: "You write in Japanese".into() }]);
+        assert!(requested(&json!({"items":[{"key":"ui.theme","value":"dark"}]}), &now).is_err(), "nothing to change");
+        let old = requested(&json!({"on":"on","chain":"claude/opus"}), &vals(&[("fallback.on", "off")])).unwrap();
+        assert_eq!(old.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["fallback.on", "fallback.chain"]);
+    }
+    #[test] fn the_record_round_trips_and_a_016_record_reads_as_items() {
+        let p = prop(vec![it("ui.theme", "dark", "light"), it("lang", "en", "ja")]); assert_eq!(Proposal::from(&p.json()), p);
+        let old = Proposal::from(&json!({"old_on":"off","old_chain":"","new_on":"on","new_chain":"claude/opus","expires":9}));
+        assert_eq!(old.items, vec![it("fallback.on", "off", "on"), it("fallback.chain", "", "claude/opus")]); assert_eq!(old.expires, 9);
+        assert!(p.detail().starts_with("Suggested settings (2)\nLate nights\nTheme: Dark → Light\nLanguage: English → 日本語"), "{}", p.detail());
+    }
+    #[test] fn the_card_is_the_dialogs_contract_and_says_stale_once_a_setting_moved() {
+        let p = prop(vec![it("ui.theme", "dark", "light"), it("notify.quiet", "off", "22:00-07:00")]);
+        let c = p.card("Bub", &vals(&[("ui.theme", "dark")]));
+        assert_eq!(c["stale"], false); assert_eq!(c["from"], "Bub"); assert_eq!(c["expires"], 700);
+        assert_eq!(c["items"][1], json!({"key":"notify.quiet","label":"Quiet hours","page":"Notifications","current":"Off","proposed":"22:00–07:00","reason":""}));
+        assert_eq!(p.card("", &vals(&[("ui.theme", "light")]))["stale"], true);
+        assert!(card_of("not json", "", &|_| None).is_none());
+        assert_eq!(card_of(&p.json().to_string(), "", &|k| (k == "ui.theme").then(|| "dark".to_string())).unwrap()["items"][0]["current"], "Dark");
     }
     #[test] fn settings_proposal_decline_no_write() {
-        let (ev, err) = answer_events(false, "s1", "t1", &p("on", "claude/opus").json().to_string(), 100, ("off", "")); assert!(err.is_none());
-        assert!(ev.iter().all(|e| e["$"] != "SettingSet") && ev[0]["answer"] == "decline");
+        let o = prop(vec![it("ui.theme", "dark", "light")]).json().to_string();
+        for a in ["decline", "deny", "session"] { let (ev, err) = answer_events(a, "s1", "t1", &o, 100, &vals(&[])); assert!(err.is_none() && sets(&ev).is_empty() && ev[0]["answer"] == "decline") }
     }
-    #[test] fn an_accepted_proposal_writes_only_what_changed() {
-        let o = p("on", "claude/opus").json().to_string();
-        let (ev, err) = answer_events(true, "s1", "t1", &o, 100, ("off", "")); assert!(err.is_none());
-        let keys: Vec<&str> = ev.iter().filter(|e| e["$"] == "SettingSet").map(|e| e["key"].as_str().unwrap()).collect(); assert_eq!(keys, ["fallback.chain", "fallback.on"]);
-        let mut same_chain = p("on", ""); same_chain.old_chain = "".into(); let (ev, _) = answer_events(true, "s1", "t1", &same_chain.json().to_string(), 100, ("off", ""));
-        assert_eq!(ev.iter().filter(|e| e["$"] == "SettingSet").count(), 1, "the chain is unchanged: untouched");
+    #[test] fn accept_all_or_only_the_ticked_settings() {
+        let o = prop(vec![it("ui.theme", "dark", "light"), it("lang", "en", "ja"), it("agent.thinking", "off", "on")]).json().to_string();
+        let (ev, err) = answer_events("accept", "s1", "t1", &o, 100, &vals(&[])); assert!(err.is_none());
+        assert_eq!(sets(&ev), [("ui.theme", "light"), ("lang", "ja"), ("agent.thinking", "on")]); assert_eq!(ev[0]["answer"], "accept");
+        let (ev, _) = answer_events("accept:lang,agent.thinking", "s1", "t1", &o, 100, &vals(&[]));
+        assert_eq!(sets(&ev), [("lang", "ja"), ("agent.thinking", "on")]); assert_eq!(ev[0]["answer"], "accept:lang,agent.thinking");
+        assert!(ev.last().unwrap()["summary"].as_str().unwrap().contains("1 left as they were"));
+    }
+    #[test] fn accepting_a_key_the_proposal_does_not_name_applies_nothing_and_keeps_it_open() {
+        let o = prop(vec![it("ui.theme", "dark", "light")]).json().to_string();
+        for a in ["accept:lang", "accept:ui.theme,secret.x", "accept:"] { let (ev, err) = answer_events(a, "s1", "t1", &o, 100, &vals(&[])); assert!(ev.is_empty() && err.is_some(), "{a}") }
+        assert!(answer_ok("accept:ui.theme,lang") && answer_ok("decline") && !answer_ok("accept:") && !answer_ok("maybe"));
     }
     #[test] fn a_stale_or_expired_acceptance_applies_nothing_and_says_so() {
-        let o = p("on", "claude/opus").json().to_string();
-        for (now, cur) in [(800u64, ("off", "")), (100, ("on", "")), (100, ("off", "codex/gpt-6"))] {
-            let (ev, err) = answer_events(true, "s1", "t1", &o, now, cur); assert_eq!(err, Some("Settings proposal expired or the settings changed; request a new proposal."));
-            assert!(ev.iter().all(|e| e["$"] != "SettingSet") && ev[0]["answer"] == "stale");
+        let o = prop(vec![it("ui.theme", "dark", "light"), it("lang", "en", "ja")]).json().to_string();
+        for (now, cur) in [(700u64, vec![]), (100, vec![("ui.theme", "light")])] {
+            let (ev, err) = answer_events("accept", "s1", "t1", &o, now, &vals(&cur)); assert_eq!(err.as_deref(), Some("Settings proposal expired or the settings changed; request a new proposal."));
+            assert!(sets(&ev).is_empty() && ev[0]["answer"] == "stale");
         }
+        // only the chosen settings must be as they were
+        let (ev, err) = answer_events("accept:lang", "s1", "t1", &o, 100, &vals(&[("ui.theme", "light")])); assert!(err.is_none()); assert_eq!(sets(&ev), [("lang", "ja")]);
     }
-    #[test] fn settings_proposal_write_invalidates() {
+    #[test] fn settings_proposal_write_invalidates_only_the_proposals_naming_that_setting() {
+        let theme = prop(vec![it("ui.theme", "dark", "light")]).json().to_string();
+        let fb = Proposal::from(&json!({"old_on":"off","old_chain":"","new_on":"on","new_chain":"claude/opus","expires":9})).json().to_string();
+        let open = vec![("a".to_string(), theme.clone()), ("b".to_string(), fb.clone())];
         let w = vec![json!({"$":"SettingSet","key":"fallback.on","value":"off","at":1})]; // even a write that restores a value
-        let open = vec!["a".to_string(), "b".to_string()];
-        let ev = invalidate(&w, &open, 5); assert_eq!(ev.len(), 2); assert!(ev.iter().all(|e| e["answer"] == "stale"));
+        let ev = invalidate(&w, &open, 5); assert_eq!(ev.len(), 1); assert_eq!(ev[0]["id"], "b"); assert_eq!(ev[0]["answer"], "stale");
         assert!(invalidate(&[json!({"$":"SettingSet","key":"other","value":"x","at":1})], &open, 5).is_empty());
-        let both = vec![w[0].clone(), json!({"$":"AskClosed","id":"a","answer":"accept","at":1})];
-        let ev = invalidate(&both, &open, 5); assert_eq!(ev.len(), 1); assert_eq!(ev[0]["id"], "b", "an ask closed in the same batch keeps its decision");
+        let both = vec![json!({"$":"SettingSet","key":"ui.theme","value":"light","at":1}), json!({"$":"AskClosed","id":"a","answer":"accept","at":1})];
+        assert!(invalidate(&both, &open, 5).is_empty(), "an ask closed in the same batch keeps its decision");
     }
-
-    #[test] fn settings_proposal_deadline_exclusive() { assert!(!Proposal { old_on: "off".into(), old_chain: "".into(), new_on: "off".into(), new_chain: "".into(), expires: 100 }.snapshot(100, "off", "")); }
-    #[test] fn an_accepted_proposal_closes_the_other_open_ones_stale_in_the_same_batch() {
-        let o = p("on", "claude/opus").json().to_string();
-        let (mut ev, _) = answer_events(true, "s1", "t1", &o, 100, ("off", ""));
-        let extra = invalidate(&ev, &["s1".to_string(), "s2".to_string()], 100); ev.extend(extra);
-        let closed: Vec<(&str, &str)> = ev.iter().filter(|e| e["$"] == "AskClosed").map(|e| (e["id"].as_str().unwrap(), e["answer"].as_str().unwrap())).collect();
-        assert_eq!(closed, [("s1", "accept"), ("s2", "stale")], "the accepted ask keeps its decision");
-    }
-
+    #[test] fn settings_proposal_deadline_exclusive() { assert!(!prop(vec![it("ui.theme", "dark", "light")]).current_for(&["ui.theme"], 700, &vals(&[]))); }
     #[test] fn closing_asks_counts_what_stays_open_per_thread() {
         let open = vec![("a".to_string(), "t1".to_string()), ("b".to_string(), "t1".to_string()), ("c".to_string(), "t2".to_string()), ("d".to_string(), "t3".to_string())];
         let batch = vec![json!({"$":"AskClosed","id":"a","answer":"accept","at":1}), json!({"$":"AskClosed","id":"c","answer":"stale","at":1})];
         let p = pending_after(&open, &batch, 9);
         assert_eq!(p, vec![json!({"$":"PendingChanged","thread":"t1","count":1,"at":9}), json!({"$":"PendingChanged","thread":"t2","count":0,"at":9})], "t3 is untouched");
+    }
+    #[test] fn values_read_as_a_person_reads_them() {
+        assert_eq!(shown("fallback.chain", "claude,codex"), "claude → codex"); assert_eq!(shown("update.channel", "beta"), "Beta"); assert_eq!(shown("files.max.mb", "64"), "64 MB");
+        assert_eq!(shown("ui.theme", ""), ""); assert_eq!(effective_of("fallback.on", None), "on"); assert_eq!(effective_of("fallback.on", Some("off")), "off"); assert_eq!(effective_of("notify.all", None), "off");
     }
 }
