@@ -5,7 +5,7 @@
 //! alive across file switches (`editor.solidcraft.open` -> `--control` `doc.open`), and cuts holes
 //! for any GPUI overlays drawn above the pane so there is zero Z-order bleed and zero flicker.
 use super::{kicad_pane, native_child as nc};
-use crate::{hub::Command, i18n::trs, screens::settings::Secret, Backplane};
+use crate::{hub::Command, i18n::{t, tf, trs, Arg}, screens::settings::Secret, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
 use std::{
@@ -193,6 +193,14 @@ pub fn mech_remote_target(data: &Value, thread: &Value) -> Option<(String, Strin
     Some((remote, rel))
 }
 
+static SOLIDCRAFT_NOT_INSTALLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the hub last reported that local SolidCraft is not installed.
+pub fn runtime_not_installed() -> bool {
+    SOLIDCRAFT_NOT_INSTALLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether a remote thread should automatically fall back to Backplane's native 3D viewer
 /// when local SolidCraft GUI is not installed and the user has not explicitly picked SolidCraft.
 pub fn should_auto_fallback_remote(is_remote: bool, runtime: Option<&Value>, mech_view_choice: u8) -> bool {
@@ -254,7 +262,7 @@ pub fn pane_status(info: &Value, has_child: bool, popped: bool) -> PaneStatus {
             let reason = info["reason"].as_str().unwrap_or("").trim();
             let msg = if reason.is_empty() {
                 if info["sync"]["state"].as_str() == Some("syncing") {
-                    trs("Syncing remote CAD files…")
+                    t("gpui.connecting")
                 } else {
                     trs("Starting SolidCraft…")
                 }
@@ -547,7 +555,7 @@ pub fn sync_banner(info: &Value) -> Option<SyncBanner> {
         "offline" | "error" => {
             let reason = sync["reason"].as_str().unwrap_or("").trim();
             let msg = if reason.is_empty() {
-                trs("Remote machine unavailable.")
+                t("remote.away")
             } else {
                 reason.to_string()
             };
@@ -1896,9 +1904,9 @@ impl Render for SolidCraftPane {
             match sync_banner(&self.info)? {
                 SyncBanner::Conflict { files } => {
                     let names = if files.is_empty() {
-                        trs("Remote design changed")
+                        t("viewer.history.changed")
                     } else {
-                        /* i18n-ok: file paths */ format!("{}: {}", trs("Sync conflict"), files.join(", "))
+                        tf("gpui.c.kicad.changed", &[("files", Arg::Str(files.join(", ")))])
                     };
                     Some(
                         div()
@@ -1945,7 +1953,7 @@ impl Render for SolidCraftPane {
                                             .text_color(c("text"))
                                             .cursor_pointer()
                                             .hover(|s| s.bg(c("panel")))
-                                            .child(trs("Save as copy"))
+                                            .child(t("gpui.c.kicad.keep.yours"))
                                             .on_click(cx.listener(|this, _, _, cx| this.save_remote_copy(cx))),
                                     ),
                             )
@@ -2236,6 +2244,9 @@ impl Backplane {
             return;
         }
         if digest == "solidcraft.runtime" {
+            if let Some(installed) = v["installed"].as_bool() {
+                SOLIDCRAFT_NOT_INSTALLED.store(!installed, std::sync::atomic::Ordering::Relaxed);
+            }
             if v["installed"] == true {
                 if let Some(p) = self.screens.solidcraft.clone() {
                     if matches!(p.read(cx).status(), PaneStatus::NotInstalled) {
@@ -3332,7 +3343,7 @@ mod tests {
     #[test]
     fn remote_status_banner_and_auto_fallback_cover_syncing_conflict_offline_and_missing_runtime() {
         let syncing = json!({"state": "starting", "sync": {"state": "syncing"}});
-        assert_eq!(pane_status(&syncing, false, false), PaneStatus::Starting(trs("Syncing remote CAD files…")));
+        assert_eq!(pane_status(&syncing, false, false), PaneStatus::Starting(t("gpui.connecting")));
 
         let conflict = json!({
             "state": "ready",

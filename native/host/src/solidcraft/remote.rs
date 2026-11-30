@@ -1,0 +1,1190 @@
+//! Remote Native SolidCraft (zero-frame-streaming CAD across linked Backplane machines).
+//!
+//! Architecture:
+//! - Owning hub serves `solidcraft.{project,manifest,blob,push,lock,unlock}` over the signed owner
+//!   link (`/far/ws` / `/far/rpc`), sharing `net/farblob.rs` for chunked >256 KB transfer and
+//!   `net/farwatch.rs` for stat-based design-change notices.
+//! - Mirror hub pulls CAD designs and sidecars (`farwatch::follows("solidcraft", rel)`) into
+//!   `<home>/far-solidcraft/<link>/<project>/`, tracks `baseSha256` in `.bp-sync.json`, runs local
+//!   native SolidCraft on the mirror folder at full native GPU speed, debounces local saves via
+//!   `syncsafe::Settle` + `syncsafe::signature`, pushes via `farblob::upload`, and pulls remote
+//!   changes live via `farwatch::changed` + `embed::reload_file`.
+//! - Co-editing safety: viewing remote SolidCraft never locks out remote agents' `solidcraft_*`
+//!   tools. Instead, owner-side `solidcraft.push` holds strict lock order:
+//!   `agents::solidcad::lock_external` (`Session::inner`) -> dirty-session check (`unsaved_for`) ->
+//!   `syncsafe::folder_guard` -> `baseSha256` check -> `syncsafe::write_all_or_none` ->
+//!   `farblob::unstage` -> `ExternalGuard::reload_written`.
+use crate::{
+    api::{Caller, Fut, RpcHandler},
+    files::{kicad::canonical, syncsafe},
+    hub::Hub,
+    net::{botnet, farblob, farwatch},
+};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+
+pub const MAX_CAD_FILE: u64 = 64 << 20;
+const MAX_MANIFEST_FILES: usize = 1024;
+const META_FILE: &str = ".bp-sync.json";
+const INLINE_FALLBACK_MAX: usize = 180 << 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PullMode {
+    /// Merge remote changes into the mirror: fast-forward untouched files, preserve unpushed local
+    /// edits, and record conflicts when both sides changed differently.
+    Merge,
+    /// Explicit user "Reload" (discard local edits and overwrite with the remote version).
+    Discard,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ManifestEntry {
+    pub rel: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub mtime: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConflictEntry {
+    pub rel: String,
+    #[serde(rename = "baseSha256")]
+    pub base_sha256: String,
+    #[serde(rename = "remoteSha256")]
+    pub remote_sha256: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SyncMeta {
+    pub link: String,
+    pub project: String,
+    pub bases: BTreeMap<String, String>,
+    #[serde(default)]
+    pub conflicts: Vec<ConflictEntry>,
+}
+
+/// Safe relative path check: no leading `/`, no `..`, no null bytes, no backslashes.
+pub fn safe_rel(rel: &str) -> bool {
+    !rel.is_empty()
+        && rel.len() <= 512
+        && !rel.starts_with('/')
+        && !rel.contains('\\')
+        && !rel.contains('\0')
+        && rel.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
+}
+
+/// Whether `rel` is a syncable SolidCraft CAD/sidecar file, matching `farwatch::follows("solidcraft", rel)`.
+pub fn is_syncable(rel: &str) -> bool {
+    if !safe_rel(rel) {
+        return false;
+    }
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    if syncsafe::is_temp(name) {
+        return false;
+    }
+    if rel
+        .split('/')
+        .any(|s| s == ".git" || s == "target" || s == "node_modules" || s == "copies" || s.ends_with("-backups"))
+    {
+        return false;
+    }
+    farwatch::follows("solidcraft", rel)
+}
+
+fn sha256_file(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(farblob::sha256_hex(&bytes))
+}
+
+/// Walk `root` and build a deterministic manifest of all syncable SolidCraft design & sidecar files.
+pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
+    let mut out = Vec::new();
+    let Ok(canon_root) = crate::plat::fs::canonicalize(root) else {
+        return out;
+    };
+    let mut stack = vec![(canon_root, String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for ent in entries {
+            if out.len() >= MAX_MANIFEST_FILES {
+                break;
+            }
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if name == ".git"
+                || name == "target"
+                || name == "node_modules"
+                || name == "copies"
+                || name.ends_with("-backups")
+                || syncsafe::is_temp(&name)
+            {
+                continue;
+            }
+            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            let path = ent.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if !name.starts_with('.') {
+                    stack.push((path, rel));
+                }
+            } else if meta.is_file() && meta.len() <= MAX_CAD_FILE && is_syncable(&rel) {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    let mtime = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs());
+                    out.push(ManifestEntry {
+                        rel,
+                        sha256: farblob::sha256_hex(&bytes),
+                        bytes: bytes.len() as u64,
+                        mtime,
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    out
+}
+
+async fn resolve_project_root(hub: &Arc<Hub>, project_id: &str) -> Option<PathBuf> {
+    let root = {
+        let m = hub.model().await;
+        m.projects
+            .get(project_id)
+            .filter(|p| !p.removed && !p.root.is_empty())
+            .map(|p| p.root.clone())
+    }?;
+    let design = canonical::design_root(&root);
+    let p = PathBuf::from(design);
+    p.is_dir().then_some(p)
+}
+
+fn push_bytes(home: &Path, link: &str, item: &Value) -> Option<Vec<u8>> {
+    if let Some(b64) = item["data"].as_str().filter(|s| !s.is_empty()) {
+        return base64::engine::general_purpose::STANDARD.decode(b64).ok();
+    }
+    let sha = item["sha256"].as_str().unwrap_or("");
+    farblob::staged(home, link, sha)
+}
+
+fn manifest_sig(files: &[ManifestEntry]) -> u64 {
+    syncsafe::signature(files.iter().map(|e| (e.rel.as_str(), e.sha256.as_str())))
+}
+
+fn peer_supports_staged(home: &Path, link: &str) -> bool {
+    match crate::net::peerver::get(home, link) {
+        Some(info) if !info.features.is_empty() => info.features.iter().any(|f| f == "stagedBlobs"),
+        _ => true,
+    }
+}
+
+// ---- Remote owning hub side (/far/rpc & /far/ws) ----
+
+pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
+    if m == "solidcraft.project" {
+        let th = p["thread"].as_str().unwrap_or("");
+        if th.is_empty() {
+            return json!({"t":"reply","ok":false,"error":"thread is required"});
+        }
+        let proj = {
+            let model = hub.model().await;
+            model.threads.get(th).filter(|t| !t.deleted).map(|t| t.project.clone()).unwrap_or_default()
+        };
+        if proj.is_empty() {
+            return json!({"t":"reply","ok":false,"error":"thread has no project here"});
+        }
+        return json!({"t":"reply","ok":true,"result":{"project":proj}});
+    }
+    let project_id = p["project"].as_str().unwrap_or("");
+    if project_id.is_empty() {
+        return json!({"t":"reply","ok":false,"error":"project is required"});
+    }
+    let Some(root) = resolve_project_root(hub, project_id).await else {
+        return json!({"t":"reply","ok":false,"error":"no such project here"});
+    };
+    if m == "solidcraft.lock" || m == "solidcraft.unlock" {
+        let lock_name = format!("solidcraft.{project_id}");
+        let holder = syncsafe::remote_holder(link, p["holder"].as_str().unwrap_or(project_id));
+        let Some(srv) = hub.far_mcp() else {
+            return json!({"t":"reply","ok":true,"result":{"held":m == "solidcraft.lock","name":lock_name,"holder":holder}});
+        };
+        let tool = if m == "solidcraft.lock" { "lock_acquire" } else { "lock_release" };
+        let args = json!({"name":lock_name,"holder":holder,"note":p["note"].as_str().unwrap_or("Remote SolidCraft edit")});
+        let (ok, mut body) = srv.serve(link, &holder, tool, &args).await;
+        if let Some(o) = body.as_object_mut() {
+            o.insert("holder".into(), json!(holder));
+        }
+        return json!({"t":"reply","ok":ok,"result":body});
+    }
+    match m {
+        "solidcraft.manifest" => {
+            let r = root.clone();
+            let files = tokio::task::spawn_blocking(move || build_manifest(&r))
+                .await
+                .unwrap_or_default();
+            json!({"t":"reply","ok":true,"result":{"root":root.to_string_lossy(),"files":files}})
+        }
+        "solidcraft.blob" => {
+            let rel = p["rel"].as_str().unwrap_or("").to_string();
+            if !is_syncable(&rel) {
+                return json!({"t":"reply","ok":false,"error":"file is not a syncable CAD file"});
+            }
+            let target = root.join(&rel);
+            if let (Some(at), len) = (p["at"].as_u64(), p["len"].as_u64().unwrap_or(farblob::PIECE as u64)) {
+                let res = tokio::task::spawn_blocking(move || farblob::piece(&target, at, len)).await;
+                return match res {
+                    Ok(Ok(piece)) => json!({"t":"reply","ok":true,"result":piece}),
+                    Ok(Err(e)) => json!({"t":"reply","ok":false,"error":e}),
+                    Err(_) => json!({"t":"reply","ok":false,"error":"blob read failed"}),
+                };
+            }
+            let want_sha = p["sha256"].as_str().unwrap_or("").to_string();
+            let res = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
+                let meta = std::fs::metadata(&target).map_err(|_| "file not found".to_string())?;
+                if !meta.is_file() || meta.len() > MAX_CAD_FILE {
+                    return Err("file unavailable or too large".into());
+                }
+                let bytes = std::fs::read(&target).map_err(|e| e.to_string())?;
+                let sha = farblob::sha256_hex(&bytes);
+                if !want_sha.is_empty() && sha != want_sha {
+                    return Err("file changed during sync".into());
+                }
+                Ok((sha, bytes))
+            })
+            .await;
+            match res {
+                Ok(Ok((sha, bytes))) => json!({
+                    "t":"reply","ok":true,
+                    "result":{"rel":rel,"sha256":sha,"data":base64::engine::general_purpose::STANDARD.encode(bytes)}
+                }),
+                Ok(Err(e)) => json!({"t":"reply","ok":false,"error":e}),
+                Err(_) => json!({"t":"reply","ok":false,"error":"blob read failed"}),
+            }
+        }
+        "solidcraft.push" => {
+            let cad_guard = match crate::agents::solidcad::get() {
+                Some(cad) => cad.lock_external(&root).await,
+                None => None,
+            };
+            serve_push_with_guard(hub, link, &root, p, cad_guard).await
+        }
+        _ => json!({"t":"reply","ok":false,"error":"unknown solidcraft remote method"}),
+    }
+}
+
+async fn serve_push_with_guard(
+    hub: &Arc<Hub>,
+    link: &str,
+    root: &Path,
+    p: &Value,
+    cad_guard: Option<crate::agents::solidcad::session::ExternalGuard>,
+) -> Value {
+    let Some(arr) = p["files"].as_array() else {
+        return json!({"t":"reply","ok":false,"error":"files array required"});
+    };
+    let copy_label = p["copyLabel"].as_str().unwrap_or("").trim().to_string();
+    if !copy_label.is_empty() && !botnet::safe(&copy_label) {
+        return json!({"t":"reply","ok":false,"error":"invalid copyLabel"});
+    }
+    let mut decoded: Vec<(String, String, String, Vec<u8>, bool)> = Vec::with_capacity(arr.len());
+    for item in arr {
+        let rel = item["rel"].as_str().unwrap_or("").to_string();
+        let base_sha = item["baseSha256"].as_str().unwrap_or("").to_string();
+        let sha = item["sha256"].as_str().unwrap_or("").to_string();
+        let staged = item["data"].as_str().is_none_or(str::is_empty);
+        if !is_syncable(&rel) {
+            return json!({"t":"reply","ok":false,"error":format!("not syncable: {rel}")});
+        }
+        let Some(bytes) = push_bytes(&hub.cfg.home, link, item) else {
+            return json!({"t":"reply","ok":false,"error":format!("no readable bytes for {rel}")});
+        };
+        if bytes.len() as u64 > MAX_CAD_FILE || farblob::sha256_hex(&bytes) != sha {
+            return json!({"t":"reply","ok":false,"error":format!("checksum mismatch for {rel}")});
+        }
+        decoded.push((rel, base_sha, sha, bytes, staged));
+    }
+
+    // Strict lock order: Session::inner -> dirty check -> folder_guard -> baseSha check -> atomic write -> reload.
+    let target_paths: Vec<PathBuf> = decoded.iter().map(|(rel, _, _, _, _)| root.join(rel)).collect();
+    if copy_label.is_empty() {
+        if let Some(ref g) = cad_guard {
+            if let Some(dirty_abs) = g.unsaved_for(&target_paths).await {
+                let dirty_norm = canonical::same_file(&dirty_abs);
+                let dirty_rel = decoded
+                    .iter()
+                    .find(|(rel, _, _, _, _)| canonical::same_file(&root.join(rel).to_string_lossy()) == dirty_norm)
+                    .map(|(rel, _, _, _, _)| rel.clone())
+                    .unwrap_or_else(|| dirty_abs.clone());
+                let conflicts: Vec<ConflictEntry> = decoded
+                    .iter()
+                    .filter(|(rel, _, _, _, _)| *rel == dirty_rel)
+                    .map(|(rel, base_sha, _, _, _)| ConflictEntry {
+                        rel: rel.clone(),
+                        base_sha256: base_sha.clone(),
+                        remote_sha256: sha256_file(&root.join(rel)).unwrap_or_default(),
+                        reason: "unsaved agent edit".into(),
+                    })
+                    .collect();
+                return json!({
+                    "t":"reply","ok":false,"error":"conflict",
+                    "reason":"unsaved agent edit","conflict":conflicts
+                });
+            }
+        }
+    }
+
+    let _folder_guard = syncsafe::folder_guard(root).await;
+    let staged_shas: Vec<String> = decoded
+        .iter()
+        .filter(|(_, _, _, _, staged)| *staged)
+        .map(|(_, _, sha, _, _)| sha.clone())
+        .collect();
+    let root_w = root.to_path_buf();
+    let copy_w = copy_label.clone();
+    let res = tokio::task::spawn_blocking(move || -> Value {
+        if copy_w.is_empty() {
+            let mut conflicts = Vec::new();
+            for (rel, base_sha, _, _, _) in &decoded {
+                let cur = sha256_file(&root_w.join(rel)).unwrap_or_default();
+                if cur != *base_sha {
+                    conflicts.push(ConflictEntry {
+                        rel: rel.clone(),
+                        base_sha256: base_sha.clone(),
+                        remote_sha256: cur,
+                        reason: String::new(),
+                    });
+                }
+            }
+            if !conflicts.is_empty() {
+                return json!({"t":"reply","ok":false,"error":"conflict","conflict":conflicts});
+            }
+        }
+        let dest_root = if copy_w.is_empty() {
+            root_w
+        } else {
+            root_w.join("copies").join(&copy_w)
+        };
+        let pairs: Vec<(PathBuf, Vec<u8>)> = decoded
+            .iter()
+            .map(|(rel, _, _, bytes, _)| (dest_root.join(rel), bytes.clone()))
+            .collect();
+        if let Err(e) = syncsafe::write_all_or_none(&pairs) {
+            return json!({"t":"reply","ok":false,"error":e});
+        }
+        let written: Vec<Value> = decoded
+            .into_iter()
+            .map(|(rel, _, sha, _, _)| json!({"rel": rel, "sha256": sha}))
+            .collect();
+        json!({"t":"reply","ok":true,"result":{"written":written,"copyLabel":copy_w}})
+    })
+    .await
+    .unwrap_or_else(|_| json!({"t":"reply","ok":false,"error":"push failed"}));
+
+    drop(_folder_guard);
+    if res["ok"] == true {
+        for sha in staged_shas {
+            farblob::unstage(&hub.cfg.home, link, &sha);
+        }
+        if copy_label.is_empty() {
+            if let Some(g) = cad_guard {
+                g.reload_written(&target_paths).await;
+            }
+        }
+    }
+    res
+}
+
+// ---- Local hub side (synced mirror + bi-directional sync loop) ----
+
+pub fn cache_dir(home: &Path, link: &str, project_id: &str) -> PathBuf {
+    home.join("far-solidcraft").join(link).join(project_id)
+}
+
+fn load_meta(dir: &Path, link: &str, project_id: &str) -> SyncMeta {
+    std::fs::read_to_string(dir.join(META_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| SyncMeta {
+            link: link.to_string(),
+            project: project_id.to_string(),
+            bases: BTreeMap::new(),
+            conflicts: Vec::new(),
+        })
+}
+
+fn save_meta(dir: &Path, meta: &SyncMeta) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(meta).unwrap_or_default();
+    syncsafe::write_atomic(&dir.join(META_FILE), &bytes)
+}
+
+/// Pull remote CAD files into `<home>/far-solidcraft/<link>/<project>/` using 3-way `syncsafe::decide`
+/// and chunked `farblob::download`. Never overwrites unpushed local saves in `PullMode::Merge`.
+pub async fn sync_pull(
+    hub: &Arc<Hub>,
+    link: &str,
+    project_id: &str,
+    mode: PullMode,
+) -> Result<Value, String> {
+    sync_pull_with_unsaved(hub, link, project_id, mode, &[]).await
+}
+
+/// Like `sync_pull`, but treats any path in `unsaved` as having unsaved local in-memory edits:
+/// in `PullMode::Merge`, a remote update to such a file records a Conflict instead of rewriting disk underneath SolidCraft.
+pub async fn sync_pull_with_unsaved(
+    hub: &Arc<Hub>,
+    link: &str,
+    project_id: &str,
+    mode: PullMode,
+    unsaved: &[String],
+) -> Result<Value, String> {
+    if !botnet::safe(link) || !botnet::safe(project_id) {
+        return Err("invalid link or project id".into());
+    }
+    let res = farblob::ask(hub, link, "solidcraft.manifest", &json!({"project": project_id})).await?;
+    let remote_entries: Vec<ManifestEntry> =
+        serde_json::from_value(res["files"].clone()).map_err(|e| e.to_string())?;
+    let dir = cache_dir(&hub.cfg.home, link, project_id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    let _fg = syncsafe::folder_guard(&dir).await;
+    let mut meta = load_meta(&dir, link, project_id);
+    let local_entries = build_manifest(&dir);
+
+    let remote_map: BTreeMap<String, ManifestEntry> =
+        remote_entries.into_iter().map(|e| (e.rel.clone(), e)).collect();
+    let local_map: BTreeMap<String, ManifestEntry> =
+        local_entries.into_iter().map(|e| (e.rel.clone(), e)).collect();
+    let unsaved_norm: HashSet<String> = unsaved.iter().map(|p| canonical::same_file(p)).collect();
+
+    let mut all_rels: BTreeSet<String> = BTreeSet::new();
+    all_rels.extend(meta.bases.keys().cloned());
+    all_rels.extend(local_map.keys().cloned());
+    all_rels.extend(remote_map.keys().cloned());
+
+    let mut pulled = 0usize;
+    let mut unchanged = 0usize;
+    let mut updated = Vec::<String>::new();
+    let mut removed = Vec::<String>::new();
+    let mut conflicts = Vec::<ConflictEntry>::new();
+
+    for rel in all_rels {
+        let base = meta.bases.get(&rel).map(String::as_str);
+        let local_sha = local_map.get(&rel).map(|e| e.sha256.as_str());
+        let remote_ent = remote_map.get(&rel);
+        let remote_sha = remote_ent.map(|e| e.sha256.as_str());
+
+        let decision = match mode {
+            PullMode::Discard => {
+                if local_sha == remote_sha {
+                    syncsafe::Decision::InSync
+                } else {
+                    syncsafe::Decision::TakeRemote
+                }
+            }
+            PullMode::Merge => syncsafe::decide(base, local_sha, remote_sha),
+        };
+
+        match decision {
+            syncsafe::Decision::InSync => {
+                if let Some(sha) = remote_sha {
+                    meta.bases.insert(rel, sha.to_string());
+                } else {
+                    meta.bases.remove(&rel);
+                }
+                unchanged += 1;
+            }
+            syncsafe::Decision::TakeRemote => {
+                if matches!(mode, PullMode::Merge)
+                    && !unsaved_norm.is_empty()
+                    && unsaved_norm.contains(&canonical::same_file(&dir.join(&rel).to_string_lossy()))
+                {
+                    conflicts.push(ConflictEntry {
+                        rel,
+                        base_sha256: base.unwrap_or_default().to_string(),
+                        remote_sha256: remote_sha.unwrap_or_default().to_string(),
+                        reason: "unsaved local edit".into(),
+                    });
+                    continue;
+                }
+                if let Some(entry) = remote_ent {
+                    let bytes = match farblob::download(
+                        hub,
+                        link,
+                        "solidcraft.blob",
+                        &json!({"project": project_id, "rel": entry.rel, "sha256": entry.sha256}),
+                        &entry.sha256,
+                        entry.bytes,
+                    )
+                    .await
+                    {
+                        Ok(b) => b,
+                        Err(e) => {
+                            let _ = save_meta(&dir, &meta);
+                            return Err(format!("fetch {} failed: {e}", entry.rel));
+                        }
+                    };
+                    if let Err(e) = syncsafe::write_atomic(&dir.join(&entry.rel), &bytes) {
+                        let _ = save_meta(&dir, &meta);
+                        return Err(e.to_string());
+                    }
+                    meta.bases.insert(entry.rel.clone(), entry.sha256.clone());
+                    pulled += 1;
+                    updated.push(entry.rel.clone());
+                } else {
+                    let _ = std::fs::remove_file(dir.join(&rel));
+                    meta.bases.remove(&rel);
+                    removed.push(rel);
+                }
+            }
+            syncsafe::Decision::PushLocal => {
+                // Keep unpushed local modification/addition intact; watcher will push it.
+            }
+            syncsafe::Decision::Conflict => {
+                conflicts.push(ConflictEntry {
+                    rel,
+                    base_sha256: base.unwrap_or_default().to_string(),
+                    remote_sha256: remote_sha.unwrap_or_default().to_string(),
+                    reason: String::new(),
+                });
+            }
+        }
+    }
+
+    meta.conflicts = conflicts.clone();
+    save_meta(&dir, &meta).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "dir": dir.to_string_lossy(),
+        "pulled": pulled,
+        "unchanged": unchanged,
+        "updated": updated,
+        "removed": removed,
+        "total": remote_map.len(),
+        "conflicts": conflicts,
+    }))
+}
+
+/// Push locally modified CAD files back to the remote owning hub using chunked `farblob::upload`
+/// and `baseSha256` optimistic concurrency checking.
+pub async fn sync_push(
+    hub: &Arc<Hub>,
+    link: &str,
+    project_id: &str,
+    copy_label: &str,
+) -> Result<Value, String> {
+    if !botnet::safe(link) || !botnet::safe(project_id) {
+        return Err("invalid link or project id".into());
+    }
+    let dir = cache_dir(&hub.cfg.home, link, project_id);
+    if !dir.is_dir() {
+        return Err("remote project is not synced locally yet".into());
+    }
+    let mut meta = load_meta(&dir, link, project_id);
+    let current = build_manifest(&dir);
+    let mut changed = Vec::new();
+    for entry in current {
+        let base = meta.bases.get(&entry.rel).cloned().unwrap_or_default();
+        if base == entry.sha256 {
+            continue;
+        }
+        let bytes = std::fs::read(dir.join(&entry.rel)).map_err(|e| e.to_string())?;
+        changed.push((entry.rel, base, entry.sha256, bytes));
+    }
+    if changed.is_empty() {
+        return Ok(json!({"pushed": 0, "conflicts": meta.conflicts}));
+    }
+
+    let use_staged = peer_supports_staged(&hub.cfg.home, link);
+    let mut payload = Vec::with_capacity(changed.len());
+    for (rel, base, sha, bytes) in changed {
+        if use_staged {
+            let uploaded = farblob::upload(hub, link, &bytes).await?;
+            if uploaded != sha {
+                return Err(format!("checksum mismatch staging {rel}"));
+            }
+            payload.push(json!({
+                "rel": rel,
+                "baseSha256": base,
+                "sha256": sha,
+            }));
+        } else if bytes.len() <= INLINE_FALLBACK_MAX {
+            payload.push(json!({
+                "rel": rel,
+                "baseSha256": base,
+                "sha256": sha,
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+            }));
+        } else {
+            return Err("remote Backplane peer does not support stagedBlobs for files >180 KiB".into());
+        }
+    }
+
+    let (code, body) = hub
+        .far_raw(
+            link,
+            "solidcraft.push",
+            &json!({"project": project_id, "files": payload, "copyLabel": copy_label}),
+        )
+        .await;
+    if code != 200 {
+        return Err(format!("remote push failed ({code})"));
+    }
+    let reply: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    if reply["ok"] != true {
+        if let Ok(conflicts) = serde_json::from_value::<Vec<ConflictEntry>>(reply["conflict"].clone()) {
+            if !conflicts.is_empty() {
+                meta.conflicts = conflicts.clone();
+                let _ = save_meta(&dir, &meta);
+                return Ok(json!({
+                    "pushed": 0,
+                    "conflict": true,
+                    "reason": reply["reason"],
+                    "conflicts": conflicts,
+                }));
+            }
+        }
+        return Err(reply["error"].as_str().unwrap_or("push refused").into());
+    }
+    if copy_label.is_empty() {
+        for w in reply["result"]["written"].as_array().into_iter().flatten() {
+            if let (Some(rel), Some(sha)) = (w["rel"].as_str(), w["sha256"].as_str()) {
+                meta.bases.insert(rel.to_string(), sha.to_string());
+            }
+        }
+        meta.conflicts.clear();
+        let _ = save_meta(&dir, &meta);
+    }
+    Ok(json!({
+        "pushed": reply["result"]["written"].as_array().map_or(0, Vec::len),
+        "copyLabel": copy_label,
+        "conflicts": [],
+    }))
+}
+
+fn active_mirrors() -> &'static Mutex<HashSet<(PathBuf, String, String)>> {
+    static M: OnceLock<Mutex<HashSet<(PathBuf, String, String)>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+async fn next_remote_change(hub: Arc<Hub>, link: String, project_id: String, have: String) -> Result<String, String> {
+    farwatch::changed(&hub, &link, &project_id, "solidcraft", &have).await
+}
+
+/// Start the bi-directional mirror loop for a live remote SolidCraft session (idempotent).
+/// - Watches local saves in `mirror_root`, waits for `syncsafe::Settle` (2 identical ticks),
+///   and pushes via `farblob::upload`.
+/// - Listens to `farwatch::changed(..., "solidcraft", &sig)` over `/far/ws` (or RPC poll fallback),
+///   merges remote updates, and reloads the open file live in local SolidCraft.
+pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root: String) {
+    let key = (hub.cfg.home.clone(), link.clone(), project_id.clone());
+    if !active_mirrors().lock().unwrap().insert(key.clone()) {
+        return;
+    }
+    tokio::spawn(async move {
+        let dir = PathBuf::from(&mirror_root);
+        let mut settle = syncsafe::Settle::default();
+        // Seed initial local signature so an unchanged mirror does not trigger a spurious push.
+        let init_entries = build_manifest(&dir);
+        let init_sig = manifest_sig(&init_entries);
+        let _ = settle.observe(init_sig);
+        let _ = settle.observe(init_sig);
+
+        let mut remote_sig = String::new();
+        let mut idle_ticks = 0u32;
+        let mut watch_fut = Box::pin(next_remote_change(
+            hub.clone(),
+            link.clone(),
+            project_id.clone(),
+            remote_sig.clone(),
+        ));
+
+        loop {
+            let local_tick = tokio::time::sleep(Duration::from_millis(400));
+            tokio::select! {
+                _ = local_tick => {
+                    let alive = super::embed::is_live(&mirror_root);
+                    if !alive {
+                        idle_ticks += 1;
+                        if idle_ticks > 20 {
+                            break;
+                        }
+                        continue;
+                    }
+                    idle_ticks = 0;
+                    if !dir.is_dir() {
+                        break;
+                    }
+                    let entries = build_manifest(&dir);
+                    let sig = manifest_sig(&entries);
+                    if settle.observe(sig) {
+                        let meta = load_meta(&dir, &link, &project_id);
+                        if !meta.conflicts.is_empty() {
+                            settle.retry();
+                            continue;
+                        }
+                        super::embed::set_sync_state(&hub, &mirror_root, json!({"state": "pushing"})).await;
+                        match sync_push(&hub, &link, &project_id, "").await {
+                            Ok(v) if v["conflict"] == true => {
+                                super::embed::set_sync_state(
+                                    &hub,
+                                    &mirror_root,
+                                    json!({"state": "conflict", "reason": v["reason"], "conflicts": v["conflicts"]}),
+                                ).await;
+                            }
+                            Ok(_) => {
+                                super::embed::set_sync_state(&hub, &mirror_root, json!({"state": "synced"})).await;
+                            }
+                            Err(why) => {
+                                settle.retry();
+                                super::embed::set_sync_state(
+                                    &hub,
+                                    &mirror_root,
+                                    json!({"state": "offline", "reason": why}),
+                                ).await;
+                            }
+                        }
+                    }
+                }
+                watch_res = &mut watch_fut => {
+                    if !super::embed::is_live(&mirror_root) {
+                        break;
+                    }
+                    match watch_res {
+                        Ok(next_sig) => {
+                            let unsaved = super::embed::unsaved_docs(&mirror_root).await;
+                            match sync_pull_with_unsaved(&hub, &link, &project_id, PullMode::Merge, &unsaved).await {
+                                Ok(res) => {
+                                    remote_sig = next_sig;
+                                    // Re-seed settle with post-pull manifest so pulled bytes are never pushed back.
+                                    let post = manifest_sig(&build_manifest(&dir));
+                                    let _ = settle.observe(post);
+                                    let _ = settle.observe(post);
+
+                                    let conflicts = res["conflicts"].as_array().map_or(0, Vec::len);
+                                    if conflicts > 0 {
+                                        super::embed::set_sync_state(
+                                            &hub,
+                                            &mirror_root,
+                                            json!({"state": "conflict", "conflicts": res["conflicts"]}),
+                                        ).await;
+                                    } else {
+                                        super::embed::set_sync_state(&hub, &mirror_root, json!({"state": "synced"})).await;
+                                    }
+                                    let open_file = super::embed::open_file_of(&mirror_root);
+                                    if !open_file.is_empty() {
+                                        let open_norm = canonical::same_file(&open_file);
+                                        let hit = res["updated"]
+                                            .as_array()
+                                            .into_iter()
+                                            .flatten()
+                                            .filter_map(Value::as_str)
+                                            .any(|rel| canonical::same_file(&dir.join(rel).to_string_lossy()) == open_norm);
+                                        if hit {
+                                            if let Err(why) = super::embed::reload_file(&hub, &mirror_root, &open_file).await {
+                                                super::embed::set_sync_state(
+                                                    &hub,
+                                                    &mirror_root,
+                                                    json!({"state": "conflict", "reason": why, "conflicts": [{"rel": open_file}]}),
+                                                ).await;
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(why) => {
+                                    super::embed::set_sync_state(
+                                        &hub,
+                                        &mirror_root,
+                                        json!({"state": "offline", "reason": why}),
+                                    ).await;
+                                    tokio::time::sleep(Duration::from_secs(2)).await;
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                    }
+                    watch_fut = Box::pin(next_remote_change(
+                        hub.clone(),
+                        link.clone(),
+                        project_id.clone(),
+                        remote_sig.clone(),
+                    ));
+                }
+            }
+        }
+        active_mirrors().lock().unwrap().remove(&key);
+    });
+}
+
+fn parse_target(p: &Value) -> Option<(String, String)> {
+    let link = p["link"].as_str().unwrap_or("");
+    let project = p["project"].as_str().unwrap_or("");
+    if !link.is_empty() && !project.is_empty() {
+        return Some((link.to_string(), project.to_string()));
+    }
+    let raw = p["remote"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| p["project"].as_str())
+        .or_else(|| p["thread"].as_str())
+        .unwrap_or("");
+    raw.split_once('~')
+        .filter(|(l, id)| !l.is_empty() && !id.is_empty())
+        .map(|(l, id)| (l.to_string(), id.to_string()))
+}
+
+pub struct RemoteSolidCraftRpc;
+
+impl RpcHandler for RemoteSolidCraftRpc {
+    fn methods(&self) -> &'static [&'static str] {
+        &[
+            "solidcraft.remote.sync",
+            "solidcraft.remote.reload",
+            "solidcraft.remote.push",
+            "solidcraft.remote.status",
+        ]
+    }
+    fn call<'a>(
+        &'a self,
+        hub: &'a Arc<Hub>,
+        _who: &'a Caller,
+        id: &'a Value,
+        method: &'a str,
+        p: &'a Value,
+    ) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let Some((link, project_id)) = parse_target(p) else {
+                return vec![json!({"t":"reply","id":id,"ok":false,"error":"link and project are required"})];
+            };
+            let dir = cache_dir(&hub.cfg.home, &link, &project_id);
+            let root = dir.to_string_lossy().into_owned();
+            match method {
+                "solidcraft.remote.sync" | "solidcraft.remote.reload" => {
+                    let mode = if method == "solidcraft.remote.reload" || p["force"] == true {
+                        PullMode::Discard
+                    } else {
+                        PullMode::Merge
+                    };
+                    match sync_pull(hub, &link, &project_id, mode).await {
+                        Ok(r) => {
+                            let conflicts = r["conflicts"].as_array().map_or(0, Vec::len);
+                            let sync = if conflicts > 0 {
+                                json!({"state": "conflict", "conflicts": r["conflicts"]})
+                            } else {
+                                json!({"state": "synced"})
+                            };
+                            super::embed::set_sync_state(hub, &root, sync).await;
+                            let open_file = super::embed::open_file_of(&root);
+                            if !open_file.is_empty() {
+                                let open_norm = canonical::same_file(&open_file);
+                                let hit = r["updated"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .any(|rel| canonical::same_file(&dir.join(rel).to_string_lossy()) == open_norm);
+                                if hit {
+                                    let _ = super::embed::reload_file(hub, &root, &open_file).await;
+                                }
+                            }
+                            vec![json!({"t":"reply","id":id,"ok":true,"result":r})]
+                        }
+                        Err(e) => {
+                            super::embed::set_sync_state(hub, &root, json!({"state": "offline", "reason": e})).await;
+                            vec![json!({"t":"reply","id":id,"ok":false,"error":e})]
+                        }
+                    }
+                }
+                "solidcraft.remote.push" => {
+                    let label = p["copyLabel"].as_str().unwrap_or("");
+                    match sync_push(hub, &link, &project_id, label).await {
+                        Ok(r) => {
+                            if r["conflict"] == true {
+                                super::embed::set_sync_state(
+                                    hub,
+                                    &root,
+                                    json!({"state": "conflict", "reason": r["reason"], "conflicts": r["conflicts"]}),
+                                ).await;
+                            } else if !label.is_empty() {
+                                let mut meta = load_meta(&dir, &link, &project_id);
+                                meta.conflicts.clear();
+                                let _ = save_meta(&dir, &meta);
+                                super::embed::set_sync_state(hub, &root, json!({"state": "synced"})).await;
+                            } else {
+                                super::embed::set_sync_state(hub, &root, json!({"state": "synced"})).await;
+                            }
+                            vec![json!({"t":"reply","id":id,"ok":true,"result":r})]
+                        }
+                        Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
+                    }
+                }
+                "solidcraft.remote.status" => {
+                    let meta = load_meta(&dir, &link, &project_id);
+                    vec![json!({"t":"reply","id":id,"ok":true,"result":{
+                        "dir": root,
+                        "synced": dir.is_dir(),
+                        "tracked": meta.bases.len(),
+                        "conflicts": meta.conflicts,
+                    }})]
+                }
+                _ => vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})],
+            }
+        })
+    }
+}
+
+pub fn start(hub: &Arc<Hub>) {
+    hub.register_rpc(Arc::new(RemoteSolidCraftRpc));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn syncable_matches_solidcraft_cad_and_sidecars_and_rejects_temp_or_kicad() {
+        for ok in ["mech/case.sc", "part.solidcraft", "assy/lid.STEP", "mesh.glb", "mech/case.fab.json", ".backplane.json"] {
+            assert!(is_syncable(ok), "{ok}");
+        }
+        for no in [
+            "../x.sc",
+            "/abs/x.sc",
+            "board.kicad_pcb",
+            "mech/.case.sc.bp-tmp-1-0",
+            "mech/case.sc.tmp",
+            ".git/case.sc",
+            "copies/c1/case.sc",
+            "notes.txt",
+        ] {
+            assert!(!is_syncable(no), "{no}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_hubs_sync_pull_push_watch_conflict_and_dirty_agent_over_far_ws() {
+        use crate::net::{
+            farstore::FarStore,
+            farsync::FarSync,
+            peering::tests::{know, link_by_code, node_extra},
+            peerws,
+            rpc::Router,
+        };
+
+        let owner = node_extra("sc-remote-owner", false, false, None).await;
+        let viewer = node_extra("sc-remote-viewer", false, false, None).await;
+        know(&owner, &viewer);
+        know(&viewer, &owner);
+        let link = link_by_code(&owner, &viewer).await;
+
+        let proj = owner.home.join("proj");
+        std::fs::create_dir_all(proj.join("mech")).unwrap();
+        // >300 KiB file to verify chunked farblob transfer bypasses the 256 KiB /far/rpc request cap.
+        let big_step: Vec<u8> = (0..(320 * 1024 + 17)).map(|i| ((i * 13) % 251) as u8).collect();
+        std::fs::write(proj.join("mech/case.sc"), b"sc-v1").unwrap();
+        std::fs::write(proj.join("mech/big.step"), &big_step).unwrap();
+        std::fs::write(proj.join("mech/other.sc"), b"other-v1").unwrap();
+        owner
+            .hub
+            .commit(&json!({"$":"ProjectCreated","id":"p1","title":"Case","root":proj.to_string_lossy(),"at":1}))
+            .await
+            .unwrap();
+
+        let s_owner = FarSync::new(FarStore::open(&owner.home).unwrap(), owner.p.clone());
+        let s_viewer = FarSync::new(FarStore::open(&viewer.home).unwrap(), viewer.p.clone());
+        viewer.hub.set_far_router(Arc::new(Router::with_copy(s_viewer.clone(), false)));
+        peerws::start(&owner.hub, s_owner.clone());
+        peerws::start(&viewer.hub, s_viewer.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let owner_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let ho = owner.hub.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = listener.accept().await else { break };
+                let h = ho.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+        let (hv, sv2, l2) = (viewer.hub.clone(), s_viewer.clone(), link.clone());
+        let conn = tokio::spawn(async move { let _ = peerws::connect_outbound(hv, sv2, l2, owner_url).await; });
+
+        for _ in 0..100 {
+            if peerws::connected(&owner.home, &link) && peerws::connected(&viewer.home, &link) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(peerws::connected(&owner.home, &link) && peerws::connected(&viewer.home, &link));
+
+        // 1. Initial pull (including >300 KiB STEP over farblob::download)
+        let pulled = sync_pull(&viewer.hub, &link, "p1", PullMode::Merge).await.unwrap();
+        assert_eq!(pulled["pulled"], 3, "{pulled}");
+        let mirror = cache_dir(&viewer.home, &link, "p1");
+        assert_eq!(std::fs::read(mirror.join("mech/big.step")).unwrap(), big_step);
+        assert_eq!(std::fs::read(mirror.join("mech/case.sc")).unwrap(), b"sc-v1");
+
+        // 2. Local edit >300 KiB -> sync_push via farblob::upload -> atomically lands on owner
+        let big_sc_v2: Vec<u8> = (0..(310 * 1024 + 5)).map(|i| ((i * 7 + 3) % 251) as u8).collect();
+        std::fs::write(mirror.join("mech/case.sc"), &big_sc_v2).unwrap();
+        let pushed = sync_push(&viewer.hub, &link, "p1", "").await.unwrap();
+        assert_eq!(pushed["pushed"], 1, "{pushed}");
+        assert_eq!(std::fs::read(proj.join("mech/case.sc")).unwrap(), big_sc_v2);
+
+        // 3. Remote edit on owner -> farwatch::changed over /far/ws -> PullMode::Merge fast-forwards
+        // while preserving an unpushed local change on mech/other.sc.
+        std::fs::write(mirror.join("mech/other.sc"), b"other-local-unpushed").unwrap();
+        let sig0 = farwatch::changed(&viewer.hub, &link, "p1", "solidcraft", "").await.unwrap();
+        let (hv3, l3, s0c) = (viewer.hub.clone(), link.clone(), sig0.clone());
+        let watch_wait = tokio::spawn(async move { farwatch::changed(&hv3, &l3, "p1", "solidcraft", &s0c).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        std::fs::write(proj.join("mech/case.sc"), b"sc-v3-remote-agent").unwrap();
+        let sig1 = tokio::time::timeout(Duration::from_secs(10), watch_wait).await.unwrap().unwrap().unwrap();
+        assert_ne!(sig1, sig0);
+
+        let merged = sync_pull(&viewer.hub, &link, "p1", PullMode::Merge).await.unwrap();
+        assert_eq!(merged["updated"], json!(["mech/case.sc"]), "{merged}");
+        assert_eq!(std::fs::read(mirror.join("mech/case.sc")).unwrap(), b"sc-v3-remote-agent");
+        assert_eq!(std::fs::read(mirror.join("mech/other.sc")).unwrap(), b"other-local-unpushed");
+
+        // Push the unpushed other.sc cleanly
+        let pushed2 = sync_push(&viewer.hub, &link, "p1", "").await.unwrap();
+        assert_eq!(pushed2["pushed"], 1, "{pushed2}");
+        assert_eq!(std::fs::read(proj.join("mech/other.sc")).unwrap(), b"other-local-unpushed");
+
+        // 4. Concurrent conflicting edit -> canonical untouched, local preserved -> copyLabel -> Discard reload
+        std::fs::write(mirror.join("mech/case.sc"), b"sc-local-conflict").unwrap();
+        std::fs::write(proj.join("mech/case.sc"), b"sc-remote-conflict").unwrap();
+        let conf_push = sync_push(&viewer.hub, &link, "p1", "").await.unwrap();
+        assert_eq!(conf_push["conflict"], true, "{conf_push}");
+        assert_eq!(std::fs::read(proj.join("mech/case.sc")).unwrap(), b"sc-remote-conflict");
+        assert_eq!(std::fs::read(mirror.join("mech/case.sc")).unwrap(), b"sc-local-conflict");
+
+        let copy_push = sync_push(&viewer.hub, &link, "p1", "laptop-1").await.unwrap();
+        assert_eq!(copy_push["pushed"], 1, "{copy_push}");
+        assert_eq!(std::fs::read(proj.join("copies/laptop-1/mech/case.sc")).unwrap(), b"sc-local-conflict");
+        assert_eq!(std::fs::read(proj.join("mech/case.sc")).unwrap(), b"sc-remote-conflict");
+
+        let reloaded = sync_pull(&viewer.hub, &link, "p1", PullMode::Discard).await.unwrap();
+        assert_eq!(reloaded["updated"], json!(["mech/case.sc"]), "{reloaded}");
+        assert_eq!(std::fs::read(mirror.join("mech/case.sc")).unwrap(), b"sc-remote-conflict");
+
+        // 5. Unsaved local in-memory edit on mirror conflicts instead of overwriting disk underneath SolidCraft
+        let base_before = farblob::sha256_hex(b"sc-remote-conflict");
+        std::fs::write(proj.join("mech/case.sc"), b"sc-remote-while-unsaved").unwrap();
+        let unsaved_res = sync_pull_with_unsaved(
+            &viewer.hub,
+            &link,
+            "p1",
+            PullMode::Merge,
+            &[mirror.join("mech/case.sc").to_string_lossy().into_owned()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(unsaved_res["conflicts"].as_array().map(Vec::len), Some(1), "{unsaved_res}");
+        assert_eq!(unsaved_res["conflicts"][0]["reason"], "unsaved local edit");
+        assert_eq!(std::fs::read(mirror.join("mech/case.sc")).unwrap(), b"sc-remote-conflict");
+        assert_eq!(load_meta(&mirror, &link, "p1").bases.get("mech/case.sc").map(String::as_str), Some(base_before.as_str()));
+
+        // 6. Lock holder namespace isolation
+        let lk = serve(&owner.hub, &link, "solidcraft.lock", &json!({"project":"p1","holder":"pid:agent-1"})).await;
+        assert_eq!(lk["ok"], true, "{lk}");
+        assert!(lk["result"]["holder"].as_str().unwrap().starts_with(&format!("pid:remote-{link}-")));
+
+        conn.abort();
+        srv.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn push_refuses_when_owner_session_has_unsaved_agent_edit() {
+        use crate::agents::solidcad::session::{Seam, Session};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::plat::tmp::dir("sc-dirty-push");
+        let (proj, state, shome) = (dir.join("proj"), dir.join("state"), dir.join("shome"));
+        for d in [&proj.join("mech"), &state, &shome] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let sc = proj.join("mech/part.sc");
+        std::fs::write(&sc, b"v1").unwrap();
+        let base_sha = farblob::sha256_hex(b"v1");
+
+        let cli = dir.join("solidcraft-cli");
+        let script = r#"#!/bin/sh
+S="__STATE__"
+ok() { printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$1" "$2"; }
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -z "$id" ] && continue
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"instructions":"s","capabilities":{"tools":{}}}}\n' "$id"; continue;;
+    *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"; continue;;
+  esac
+  name=$(printf '%s' "$line" | sed -n 's/.*"name":"\([a-z_]*\)".*/\1/p')
+  path=$(printf '%s' "$line" | sed -n 's/.*"path":"\([^"]*\)".*/\1/p')
+  case "$name" in
+    open) printf '%s' "$path" > "$S/path"; rm -f "$S/dirty"; ok "$id" "{}";;
+    inspect_design)
+      p=null; [ -s "$S/path" ] && p="\\\"$(cat "$S/path")\\\""
+      d=false; [ -f "$S/dirty" ] && d=true
+      ok "$id" "{\\\"path\\\":$p,\\\"dirty\\\":$d}";;
+    *) ok "$id" "{}";;
+  esac
+done
+"#;
+        std::fs::write(&cli, script.replace("__STATE__", &state.to_string_lossy())).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let seam = Seam { cli: Box::new(move || Some(cli.clone())), control: Box::new(|_| None) };
+        let sess = Session::new(proj.clone(), shome);
+        let (ok, _) = sess.call(&seam, "open", &json!({"path": "mech/part.sc"}), &|_| Box::pin(async { Ok(()) })).await;
+        assert!(ok);
+        std::fs::write(state.join("dirty"), "").unwrap();
+
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: dir.to_path_buf(),
+                version: "0.16.4".into(),
+                commit: "test".into(),
+                listen: "127.0.0.1:0".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+
+        let v2 = b"v2-remote-push";
+        let payload = json!({
+            "project": "p1",
+            "files": [{
+                "rel": "mech/part.sc",
+                "baseSha256": base_sha,
+                "sha256": farblob::sha256_hex(v2),
+                "data": base64::engine::general_purpose::STANDARD.encode(v2),
+            }]
+        });
+        let guard = sess.lock_external().await;
+        let rep = serve_push_with_guard(&hub, "l1", &proj, &payload, Some(guard)).await;
+        assert_eq!(rep["ok"], false, "{rep}");
+        assert_eq!(rep["error"], "conflict", "{rep}");
+        assert_eq!(rep["reason"], "unsaved agent edit", "{rep}");
+        assert_eq!(std::fs::read(&sc).unwrap(), b"v1", "disk left untouched while agent has unsaved edit");
+    }
+}

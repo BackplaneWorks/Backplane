@@ -145,7 +145,10 @@ impl Parts {
     }
 }
 impl FarRouter for Router {
-    fn wants(&self, _m: &str, p: &Value) -> bool { !far::params_link(p).is_empty() }
+    fn wants(&self, m: &str, p: &Value) -> bool {
+        if m.starts_with("editor.") { return false }
+        !far::params_link(p).is_empty()
+    }
     fn wants_for(&self, client: u64, m: &str, p: &Value) -> bool {
         if super::farview::is_viewer(m) {
             let l = self.viewer_link(client, m, p);
@@ -363,6 +366,7 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     if m == "stage.has" || m == "stage.put" { return json_reply(&super::farblob::serve(hub, &link, m, &p).await) }
     if m == "design.watch" || m == "design.sig" { return json_reply(&super::farwatch::serve(hub, &link, m, &p).await) }
     if matches!(m, "kicad.manifest" | "kicad.blob" | "kicad.push" | "kicad.project" | "kicad.lock" | "kicad.unlock") { return json_reply(&crate::files::kicad::remote::serve(hub, &link, m, &p).await) }
+    if matches!(m, "solidcraft.manifest" | "solidcraft.blob" | "solidcraft.push" | "solidcraft.project" | "solidcraft.lock" | "solidcraft.unlock") { return json_reply(&crate::solidcraft::remote::serve(hub, &link, m, &p).await) }
     if m == "mcp.call" {
         let tool = p["tool"].as_str().unwrap_or("");
         if !MCP_REMOTE.contains(&tool) { return HttpReply::text("403 Forbidden", "not something this machine shares") }
