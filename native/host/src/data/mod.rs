@@ -386,6 +386,13 @@ fn ask_options(kind: &str, tool: &str, options: &str) -> Value {
         "order_quote" => json!([{"id":"accept","label":"Send"},{"id":"decline","label":"Not now"}]),
         "settings_proposal" => json!([{"id":"accept","label":"Approve"},{"id":"decline","label":"Reject"}]),
         _ => json!([{"id":"accept","label":"Allow"},{"id":"session","label":"Allow for this session"},{"id":"decline","label":"Decline"}]) } }
+    if let Some(spec) = crate::agents::ask::parse_stored(options) {
+        return Value::Array(spec.choices.into_iter().map(|c| {
+            let mut o = json!({"id": c.label, "label": c.label});
+            if !c.description.is_empty() { o["description"] = json!(c.description); }
+            o
+        }).collect());
+    }
     let labels: Vec<String> = match serde_json::from_str::<Value>(options) {
         Ok(Value::Array(xs)) => xs.iter().filter_map(|x| x.as_str().map(str::to_string).or_else(|| x["label"].as_str().map(str::to_string))).collect(),
         _ => options.split(|c| c == '\n' || c == '|').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
@@ -397,11 +404,27 @@ fn ask_entry(e: &Value, answered: Option<&str>) -> Value {
     // the list of what would be ordered (settings/order.rs PICK_TOOL): on the phones the items in the question and a typed answer ("all", or what to
     // leave out or add); the hub writes the answer as the order list the desktop's ticks make
     let pick = tool == crate::settings::order::PICK_TOOL;
+    let spec = if kind == "input" { crate::agents::ask::parse_stored(s(e, "options")) } else { None };
     let q = if pick { format!("{detail}\n{}\n{}", s(e, "options").lines().filter(|l| !l.trim().is_empty()).map(|l| format!("\u{2022} {}", l.trim())).collect::<Vec<_>>().join("\n"), crate::settings::order::PICK_PHONE_HINT) }
         else if kind == "approval" && tool == "order_quote" { format!("Send these files for a quote?\n{detail}") }
         else if kind == "approval" { if detail.is_empty() { tool.to_string() } else { format!("{tool}: {detail}") } } else { detail.to_string() };
-    let mut ask = json!({"id":s(e,"id"),"kind":kind,"head":if kind == "plan" { json!("Proposed plan") } else { Value::Null },"state":if answered.is_some() {"answered"} else {"open"},"question":q,"options":if pick { json!([]) } else { ask_options(kind, tool, s(e, "options")) }});
+    let head = if kind == "plan" {
+        json!("Proposed plan")
+    } else if let Some(ref sp) = spec {
+        if sp.header.is_empty() { json!("The agent asks") } else { json!(format!("The agent asks · {}", sp.header)) }
+    } else if kind == "input" {
+        json!("The agent asks")
+    } else {
+        Value::Null
+    };
+    let mut ask = json!({"id":s(e,"id"),"kind":kind,"head":head,"state":if answered.is_some() {"answered"} else {"open"},"question":q,"options":if pick { json!([]) } else { ask_options(kind, tool, s(e, "options")) }});
     if kind == "plan" { ask["revise"] = json!(true); }
+    if let Some(sp) = spec {
+        if sp.multi { ask["multi"] = json!(true); }
+        ask["allowOther"] = json!(sp.other);
+    } else if kind == "input" && !pick {
+        ask["allowOther"] = json!(true);
+    }
     if let Some(a) = answered { ask["answered"] = json!(a) }
     json!({"id":format!("ask:{}",s(e,"id")),"kind":"ask","text":q,"at":ms(e["at"].as_u64().unwrap_or(0)),"ask":ask})
 }

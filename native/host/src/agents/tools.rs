@@ -270,6 +270,35 @@ impl Agents {
             let pend = self.pending_ev(&th, 0, ask, now).await; self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now}), pend]).await;
             return self.deliver(&th, &hub_id("m", now, self.seq()), crate::settings::order::answer_text(answer), None, vec![]).await
         }
+        // Structured multi-select input asks (`ask_user`, `AskUserQuestion`, `ask_question`, `request_user_input`):
+        // `toggle:<idx>` updates the selection without closing; `submit` / `submit:<extra>` resolves and closes.
+        let mut resolved_answer = answer.to_string();
+        let mut clear_sel_key = false;
+        if a.kind == "input" {
+            if let Some(spec) = super::ask::parse_stored(&a.options) {
+                if spec.multi {
+                    let skey = super::ask::sel_key(ask);
+                    let sel_now = { let w = self.world().await; w.setting(&skey).to_string() };
+                    if let Some(idx) = super::ask::sel_toggle(answer) {
+                        if idx < spec.choices.len() {
+                            self.commit_events(vec![json!({"$":"SettingSet","key":skey,"value":super::ask::sel_flip(&sel_now, idx),"at":now})]).await;
+                        }
+                        return Ok(());
+                    }
+                    if answer == "submit" || answer.starts_with("submit:") {
+                        let extra = answer.strip_prefix("submit:").unwrap_or("");
+                        resolved_answer = super::ask::sel_submit_answer(&spec.choices, &super::ask::sel_indices(&sel_now), extra);
+                        if resolved_answer.is_empty() {
+                            return Ok(());
+                        }
+                        clear_sel_key = true;
+                    } else if !sel_now.is_empty() {
+                        clear_sel_key = true;
+                    }
+                }
+            }
+        }
+        let answer = resolved_answer.as_str();
         let implement = a.kind == "plan" && answer == "implement";
         let revise = if a.kind == "plan" { answer.strip_prefix("revise:").map(str::trim).map(str::to_string) } else { None };
         if let Some(ref fb) = revise { if fb.is_empty() { return Err("Enter feedback to revise the plan.".to_string()) } }
@@ -278,6 +307,9 @@ impl Agents {
             (w.threads.get(&th).cloned(), !w.setting(&format!("plan.once.{th}")).is_empty(), !w.setting(&format!("plan.ask.once.{ask}")).is_empty())
         };
         let mut ev = vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now})];
+        if clear_sel_key {
+            ev.push(json!({"$":"SettingSet","key":super::ask::sel_key(ask),"value":"","at":now}));
+        }
         if a.kind == "plan" && had_ask_once {
             ev.push(json!({"$":"SettingSet","key":format!("plan.ask.once.{ask}"),"value":"","at":now}));
         }

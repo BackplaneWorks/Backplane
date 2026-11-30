@@ -5316,3 +5316,6 @@ quota.paused.text = Account {window} usage is at {used}% (keeping {reserve}% in 
 quota.paused.text.reset = Account {window} usage is at {used}% (resets {reset}, keeping {reserve}% in reserve). Unattended turns are paused until reset or you continue anyway.
 quota.paused.continue = Continue anyway
 quota.paused.stop = Stop
+
+ask.other.multi = Or type another answer
+ask.type.answer = Type your answer

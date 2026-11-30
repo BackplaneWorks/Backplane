@@ -960,8 +960,15 @@ button.bp-proj-quick:hover { color: var(--accent); }
   flex-direction: column;
   gap: 8px;
 }
-.bp-ask-q { font-weight: 600; }
+.bp-ask-head { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--dim); font-weight: 600; }
+.bp-ask-q { font-weight: 600; white-space: pre-wrap; }
 .bp-ask-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.bp-ask-opt-btn { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; }
+.bp-ask-opt-btn.selected { border-color: var(--input); background: var(--raise); }
+.bp-ask-opt-label { font-weight: 600; }
+.bp-ask-opt-desc { font-size: 11px; color: var(--dim); font-weight: 400; }
+.bp-ask-other { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bp-ask-other .bp-input { flex: 1 1 180px; }
 .bp-ask-answered { font-size: 12px; color: var(--ok); }
 
 /* Markdown */

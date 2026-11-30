@@ -629,6 +629,44 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
     let mut out = Vec::new();
     for (id, _, kind, tool, detail, options) in mine {
         if buying && tool.starts_with("order_ask") { out.push(needs_json(id, kind, tool, detail, options, st.settings.get(&crate::settings::order::pick_key(id)).map(String::as_str).unwrap_or(""))); continue }
+        if kind == "input" {
+            if let Some(spec) = crate::agents::ask::parse_stored(options) {
+                let head = if spec.header.is_empty() { "The agent asks".to_string() } else { format!("The agent asks · {}", spec.header) };
+                let mut buttons: Vec<Value> = if spec.multi {
+                    let sel = crate::agents::ask::sel_indices(st.settings.get(&crate::agents::ask::sel_key(id)).map(String::as_str).unwrap_or(""));
+                    let mut v: Vec<Value> = spec.choices.iter().enumerate().map(|(i, c)| {
+                        let mut b = json!({"label": c.label, "value": format!("{id}|toggle:{i}"), "primary": false, "selected": sel.contains(&i)});
+                        if !c.description.is_empty() { b["description"] = json!(c.description); }
+                        b
+                    }).collect();
+                    v.push(btn("Submit", format!("{id}|submit"), !sel.is_empty()));
+                    v
+                } else {
+                    spec.choices.iter().enumerate().map(|(i, c)| {
+                        let mut b = json!({"label": c.label, "value": format!("{id}|{}", c.label), "primary": i == 0 && !spec.choices.is_empty()});
+                        if !c.description.is_empty() { b["description"] = json!(c.description); }
+                        b
+                    }).collect()
+                };
+                if buttons.is_empty() && !spec.other {
+                    buttons.push(btn("Dismiss", format!("{id}|"), false));
+                }
+                let mut card = json!({
+                    "id": id, "kind": kind, "head": head, "detail": detail, "blocks": [],
+                    "buttons": buttons,
+                    "skip": {"label": "Dismiss", "value": format!("{id}|"), "primary": false},
+                });
+                if spec.multi { card["multi"] = json!(true); }
+                if spec.other || spec.choices.is_empty() {
+                    card["inlineInput"] = json!(true);
+                    card["pre"] = json!(if spec.multi { format!("{id}|submit:") } else { format!("{id}|") });
+                    card["placeholder"] = json!(if spec.multi { "Or type another answer" } else if spec.choices.is_empty() { "Type your answer" } else { "Or type an answer" });
+                    card["go"] = json!(if spec.multi { "Submit" } else { "Answer" });
+                }
+                out.push(card);
+                continue;
+            }
+        }
         let head = match kind.as_str() {
             "plan" => "Proposed plan".to_string(), "input" => "The agent asks".to_string(),
             _ => match tool.as_str() {
@@ -639,7 +677,7 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
         let buttons: Vec<Value> = if tool == "settings_proposal" { vec![btn("Approve", format!("{id}|accept"), true), btn("Reject", format!("{id}|decline"), false)] } else {
             match bkind {
                 "plan" => vec![btn("Implement", format!("{id}|implement"), true), btn("Dismiss", format!("{id}|dismiss"), false)],
-                "input" => { let mut v: Vec<Value> = options.split('\n').map(|l| btn(l, format!("{id}|{l}"), false)).collect();
+                "input" => { let mut v: Vec<Value> = options.split('\n').map(str::trim).filter(|l| !l.is_empty()).map(|l| btn(l, format!("{id}|{l}"), false)).collect();
                     v.push(if draft.trim().is_empty() { btn("Dismiss", format!("{id}|"), false) } else { btn("Answer with draft", format!("{id}|{}", draft.trim()), true) }); v }
                 "send" => vec![btn("Send", format!("{id}|accept"), true), btn("Not now", format!("{id}|decline"), false)],
                 _ => vec![btn("Allow", format!("{id}|accept"), true), btn("Allow for session", format!("{id}|session"), false), btn("Deny", format!("{id}|decline"), false)],
@@ -1209,5 +1247,28 @@ mod tests {
         assert!(b.contains(r#""tag":"code""#) && b.contains("git status") && b.contains("docs/architecture.md"), "{b}");
         let plain = Ent { id: "a2".into(), msg: false, role: "info".into(), akind: "note".into(), text: "plain words".into(), at: 1 };
         assert!(plain_act(&plain).get("blocks").is_none());
+    }
+    #[test] fn structured_ask_renders_descriptions_multi_select_and_inline_input() {
+        let mut st = State::new();
+        let (_, spec) = crate::agents::ask::parse_input(&json!({
+            "question": "Which buses?",
+            "header": "Interfaces",
+            "multi_select": true,
+            "options": [{"label": "I2C", "description": "Sensors"}, {"label": "SPI"}]
+        })).unwrap();
+        st.apply(&json!({"$":"AskOpened","id":"q9","thread":"t1","kind":"input","tool":"ask_user","detail":"Which buses?","options":spec.encode(),"at":10}));
+        st.apply(&json!({"$":"SettingSet","key":"ask.sel.q9","value":"0","at":11}));
+        let cards = asks_json(&st, "t1", "").unwrap();
+        assert_eq!(cards.len(), 1);
+        let c = &cards[0];
+        assert_eq!(c["head"], "The agent asks · Interfaces");
+        assert_eq!(c["multi"], true);
+        assert_eq!(c["inlineInput"], true);
+        assert_eq!(c["pre"], "q9|submit:");
+        let bs = c["buttons"].as_array().unwrap();
+        assert_eq!(bs.len(), 3);
+        assert_eq!((bs[0]["label"].as_str(), bs[0]["description"].as_str(), bs[0]["selected"].as_bool()), (Some("I2C"), Some("Sensors"), Some(true)));
+        assert_eq!((bs[1]["label"].as_str(), bs[1]["selected"].as_bool()), (Some("SPI"), Some(false)));
+        assert_eq!((bs[2]["label"].as_str(), bs[2]["value"].as_str(), bs[2]["primary"].as_bool()), (Some("Submit"), Some("q9|submit"), Some(true)));
     }
 }

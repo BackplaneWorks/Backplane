@@ -51,7 +51,7 @@ pub fn altium_schdoc_lint(spec: &Value) -> Option<Value> {
     None
 }
 pub const TOOLS_JSON: &str = include_str!("../../../../test/agents/fixtures/mcp-tools.json");
-pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
+pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "ask_user", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
 const MAX_BODY: usize = 4 << 20;
 const MAX_CONNS: usize = 256;
 const MAX_PARKED_PER_THREAD: usize = 16;
@@ -140,7 +140,7 @@ pub fn perm_answers(input: &Value, answer: &str) -> Value {
 }
 /// Perm.verdict.k
 pub fn perm_verdict(tool: &str, input: &Value, answer: &str) -> Value {
-    if tool == "AskUserQuestion" { if answer.is_empty() { perm_deny("The user dismissed the question.") } else { perm_allow(&perm_answers(input, answer)) } }
+    if super::ask::is_question_tool(tool) { if answer.is_empty() { perm_deny("The user dismissed the question.") } else { perm_allow(&perm_answers(input, answer)) } }
     else if answer == "accept" || answer == "session" { perm_allow(input) } else { perm_deny("The user declined this tool call.") }
 }
 /// Ans.line: what the person decided, kept in the thread.
@@ -284,6 +284,10 @@ impl Mcp {
             if let Some(m) = ag.mailroom() { if let Some(v) = m.permit(thread, sv(&a, "tool_name"), a.get("input").unwrap_or(&Value::Null)).await { return Some(result(id, perm_text(&v))) } } // Perm.run: a mail run's charter decides, no ask
             return self.permit(ag, thread, id, &a, sock).await
         }
+        if name == super::ask::TOOL {
+            if let Some(m) = ag.mailroom() { if let Some((ok, body)) = m.gate(thread, name, &a).await { return Some(result(id, shaped(ok, &body))) } }
+            return self.ask_user(ag, thread, id, &a, sock).await
+        }
         if let Some(m) = ag.mailroom() { if let Some((ok, body)) = m.gate(thread, name, &a).await { return Some(result(id, shaped(ok, &body))) } } // Hub.mcp.charter
         // a thread or a machine elsewhere (agents/far.rs): asked there, as a signed request, only over a link that is one of the owner's own
         if let Some((ok, body)) = ag.far_route(thread, name, &a).await { return Some(result(id, shaped(ok, &body))) }
@@ -400,7 +404,16 @@ impl Mcp {
     async fn permit(&self, ag: &Arc<Agents>, thread: &str, id: &Value, a: &Value, sock: &mut TcpStream) -> Option<Value> {
         let tool = sv(a, "tool_name").to_string(); let input = a.get("input").cloned().unwrap_or(Value::Null);
         let now = now_s(); let ask = hub_id("q", now, ag.seq_n());
-        let (kind, detail, options) = match tool.as_str() { "AskUserQuestion" => ("input", perm_card(&input), perm_options(&input)), "ExitPlanMode" => ("plan", sv(&input, "plan").to_string(), String::new()), _ => ("approval", perm_detail(&input), String::new()) };
+        let (kind, detail, options) = if super::ask::is_question_tool(&tool) {
+            match super::ask::parse_input(&input) {
+                Ok((d, spec)) => ("input", d, spec.encode()),
+                Err(_) => ("input", perm_card(&input), perm_options(&input)),
+            }
+        } else if tool == "ExitPlanMode" {
+            ("plan", sv(&input, "plan").to_string(), String::new())
+        } else {
+            ("approval", perm_detail(&input), String::new())
+        };
         if kind == "approval" && ag.world().await.sessions.contains(&(thread.to_string(), tool.clone())) { // Perm.session_ok: allowed for this session
             return Some(result(id, perm_text(&perm_allow(&input)))) }
         let ev = json!({"$":"AskOpened","id":ask,"thread":thread,"kind":kind,"tool":tool,"detail":detail,"options":options,"at":now});
@@ -420,6 +433,48 @@ impl Mcp {
         let mut probe = [0u8; 1];
         let answer = loop { tokio::select! { a = &mut rx => break a.ok(), r = sock.read(&mut probe) => { if matches!(r, Ok(0) | Err(_)) { ag.parked.lock().unwrap().remove(&ask); return None } } } };
         let answer = answer?; Some(result(id, perm_text(&perm_verdict(&tool, &input, &answer))))
+    }
+
+    /// Provider-agnostic interactive question tool (`ask_user`): opens a structured choice/input card,
+    /// waits for the person's answer, and returns it in the same turn.
+    async fn ask_user(&self, ag: &Arc<Agents>, thread: &str, id: &Value, a: &Value, sock: &mut TcpStream) -> Option<Value> {
+        let (detail, spec) = match super::ask::parse_input(a) {
+            Ok(x) => x,
+            Err(why) => return Some(result(id, shaped(false, &json!({"error": why})))),
+        };
+        let now = now_s();
+        let ask = hub_id("q", now, ag.seq_n());
+        let ev = json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"input","tool":super::ask::TOOL,"detail":detail,"options":spec.encode(),"at":now});
+        let pend = ag.pending_ev(thread, 1, "", now).await;
+        let (tx, mut rx) = oneshot::channel();
+        {
+            let mut m = ag.parked.lock().unwrap();
+            if m.values().filter(|x| x.thread == thread).count() >= MAX_PARKED_PER_THREAD {
+                return Some(result(id, content(false, &json!({"error":"too many questions are waiting for the person"}))));
+            }
+            m.insert(ask.clone(), Parked { thread: thread.into(), tool: super::ask::TOOL.into(), input: a.clone(), id: id.clone(), tx });
+        }
+        ag.commit_events(vec![ev, pend]).await;
+        let mut probe = [0u8; 1];
+        let answer = loop {
+            tokio::select! {
+                ans = &mut rx => break ans.ok(),
+                r = sock.read(&mut probe) => {
+                    if matches!(r, Ok(0) | Err(_)) {
+                        ag.parked.lock().unwrap().remove(&ask);
+                        return None;
+                    }
+                }
+            }
+        };
+        let answer = answer?;
+        let mut res = result(id, shaped(true, &super::ask::tool_result(&spec, &answer)));
+        if let Some(block) = ag.ride_take(thread).await {
+            if let Some(arr) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+                arr.push(json!({"type":"text","text":block}));
+            }
+        }
+        Some(res)
     }
 }
 

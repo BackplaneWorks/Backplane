@@ -183,7 +183,7 @@ pub fn build(e: &PromptEnv) -> String {
     let alt = has_altium_files || (!has_kicad_files && e.altium_installed);
     let has_kicad = !has_altium_files || has_kicad_files;
 
-    let mut blocks = vec![runtime("Backplane")];
+    let mut blocks = vec![runtime("Backplane"), T::PROMPT_USER_INPUT.into()];
     if has_kicad { blocks.push(T::PROMPT_BOARD[0].into()); }
     blocks.push(mech(&e.fc, &e.render));
     match e.solidcraft { "ok" => blocks.push(SOLIDCRAFT.into()), "missing" => blocks.push(SOLIDCRAFT_MISSING.into()), _ => {} }

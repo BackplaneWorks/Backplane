@@ -8,9 +8,9 @@ private fun JSONObject.str(k: String): String = if (isNull(k)) "" else optString
 private fun JSONObject.lng(k: String): Long = optLong(k, 0L)
 private fun <T> JSONArray?.list(f: (JSONObject) -> T): List<T> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it)?.let(f) }
 
-data class DOption(val id: String, val label: String)
+data class DOption(val id: String, val label: String, val description: String = "")
 data class DTool(val name: String, val summary: String, val state: String, val sub: String = "", val result: String = "") // sub: an Agent call's subagent (feature subview); result: a subagent's tool result
-data class DAsk(val id: String, val state: String, val question: String, val options: List<DOption>, val answered: String?, val kind: String = "", val revise: Boolean = false, val head: String = "") { val open get() = state == "open" }
+data class DAsk(val id: String, val state: String, val question: String, val options: List<DOption>, val answered: String?, val kind: String = "", val revise: Boolean = false, val head: String = "", val multi: Boolean = false, val allowOther: Boolean = false) { val open get() = state == "open" }
 data class DPlanMode(
     val phase: String = "off",
     val interaction: String = "default",
@@ -138,8 +138,8 @@ object DialGeometry {
     fun angle(cx: Float, cy: Float, x: Float, y: Float): Double = Math.toDegrees(kotlin.math.atan2((x - cx).toDouble(), (cy - y).toDouble()))
 }
 
-fun parseOption(o: JSONObject) = DOption(o.str("id"), o.str("label").ifEmpty { o.str("id") })
-fun parseAsk(o: JSONObject) = DAsk(o.str("id"), o.str("state"), o.str("question"), o.optJSONArray("options").list(::parseOption), if (o.has("answered") && !o.isNull("answered")) o.str("answered") else null, o.str("kind"), o.optBoolean("revise", false), o.str("head"))
+fun parseOption(o: JSONObject) = DOption(o.str("id"), o.str("label").ifEmpty { o.str("id") }, o.str("description"))
+fun parseAsk(o: JSONObject) = DAsk(o.str("id"), o.str("state"), o.str("question"), o.optJSONArray("options").list(::parseOption), if (o.has("answered") && !o.isNull("answered")) o.str("answered") else null, o.str("kind"), o.optBoolean("revise", false), o.str("head"), o.optBoolean("multi", false), o.optBoolean("allowOther", false))
 fun parseEntry(o: JSONObject) = DEntry(
     o.str("id"), o.str("kind"), o.str("text"), o.lng("at"), o.optString("clientId", "").ifEmpty { null }, o.optString("replaces", "").ifEmpty { null },
     o.optBoolean("live", false),

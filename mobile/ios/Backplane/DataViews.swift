@@ -1864,16 +1864,18 @@ struct DataAskCard: View {
     let thread: String
     let entry: DEntry
     @State private var answer = ""
+    @State private var selected: Set<String> = []
     @State private var revising = false
     @State private var revision = ""
     @State private var expanded = false
     @State private var copied = false
 
     private var isPlan: Bool { entry.ask?.kind == "plan" }
+    private var isInput: Bool { entry.ask?.kind == "input" }
 
     var body: some View {
         let ask = entry.ask
-        let accent = ask?.isOpen == true ? (isPlan ? PhaseColor.input : BackplaneDesign.bad) : BackplaneDesign.line
+        let accent = ask?.isOpen == true ? ((isPlan || isInput) ? PhaseColor.input : BackplaneDesign.bad) : BackplaneDesign.line
         VStack(alignment: .leading, spacing: 8) {
             if isPlan {
                 planBody(ask: ask)
@@ -1893,20 +1895,53 @@ struct DataAskCard: View {
 
     @ViewBuilder
     private func standardBody(ask: DAsk?) -> some View {
-        DHeading(text: Tr.t(ask?.isOpen == true ? "Asks" : "Asked"))
+        let heading = (ask?.head.isEmpty == false) ? Tr.t(ask!.head) : Tr.t(ask?.isOpen == true ? "Asks" : "Asked")
+        DHeading(text: heading)
         Text(ask?.question ?? entry.text).dmono(13).foregroundStyle(BackplaneDesign.text).textSelection(.enabled)
-        if ask?.isOpen == true {
-            if (ask?.options ?? []).isEmpty {
-                HStack(spacing: 6) {
-                    TextField(Tr.t("Your answer"), text: $answer).dmono(13).padding(.horizontal, 10).frame(height: 40).dbox()
-                    Button(Tr.t("Send")) { Task { await client.answer(thread, ask: ask!.id, option: answer) } }.buttonStyle(DButton(primary: true)).disabled(answer.isEmpty)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 6) { ForEach(ask!.options) { o in
-                    Button { Task { await client.answer(thread, ask: ask!.id, option: o.id) } } label: { Text(Tr.t(o.label)).frame(maxWidth: .infinity, alignment: .leading) }
-                        .buttonStyle(DButton(primary: o.id == "accept" || o.id == "implement", danger: o.id == "deny" || o.id == "decline"))
-                        .accessibilityIdentifier("data.ask." + o.id)
+        if let ask, ask.isOpen {
+            let hasOptions = !ask.options.isEmpty
+            let isMulti = ask.multi && hasOptions
+            let showOther = !hasOptions || ask.allowOther
+            if hasOptions {
+                VStack(alignment: .leading, spacing: 6) { ForEach(ask.options) { o in
+                    let isOn = selected.contains(o.id)
+                    Button {
+                        if isMulti {
+                            if isOn { selected.remove(o.id) } else { selected.insert(o.id) }
+                        } else {
+                            Task { await client.answer(thread, ask: ask.id, option: o.id) }
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(isMulti ? "\(isOn ? "✓" : "○") \(Tr.t(o.label))" : Tr.t(o.label)).frame(maxWidth: .infinity, alignment: .leading)
+                            if !o.description.isEmpty {
+                                Text(o.description).dmono(11).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .buttonStyle(DButton(primary: isMulti ? isOn : (o.id == "accept" || o.id == "implement"), danger: !isMulti && (o.id == "deny" || o.id == "decline")))
+                    .accessibilityIdentifier("data.ask." + o.id)
                 } }
+            }
+            if showOther || isMulti {
+                HStack(spacing: 6) {
+                    if showOther {
+                        TextField(Tr.t(hasOptions ? (isMulti ? "Or type another answer" : "Or type an answer") : "Your answer"), text: $answer)
+                            .dmono(13).padding(.horizontal, 10).frame(height: 40).dbox()
+                    }
+                    let combined: String = {
+                        if isMulti {
+                            var parts = ask.options.filter { selected.contains($0.id) }.map(\.id)
+                            let extra = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !extra.isEmpty && !parts.contains(extra) { parts.append(extra) }
+                            return parts.joined(separator: ", ")
+                        }
+                        return answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }()
+                    Button(Tr.t(isMulti ? "Submit" : "Send")) {
+                        Task { await client.answer(thread, ask: ask.id, option: combined) }
+                    }.buttonStyle(DButton(primary: true)).disabled(combined.isEmpty)
+                }
             }
         } else if let a = ask?.answered { Text(Tr.ios_ask_answered(answer: Tr.t(a))).dmono(12).foregroundStyle(BackplaneDesign.dim) }
     }

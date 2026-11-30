@@ -16,9 +16,10 @@ extension KeyedDecodingContainer {
 struct DOption: Codable, Equatable, Identifiable {
     var id: String
     var label: String
-    enum CodingKeys: String, CodingKey { case id, label }
-    init(id: String, label: String) { self.id = id; self.label = label }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); label = c.str(.label).isEmpty ? c.str(.id) : c.str(.label) }
+    var description: String = ""
+    enum CodingKeys: String, CodingKey { case id, label, description }
+    init(id: String, label: String, description: String = "") { self.id = id; self.label = label; self.description = description }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); label = c.str(.label).isEmpty ? c.str(.id) : c.str(.label); description = c.str(.description) }
 }
 
 struct DTool: Codable, Equatable {
@@ -41,14 +42,18 @@ struct DAsk: Codable, Equatable {
     var options: [DOption]
     var answered: String?
     var revise: Bool = false
+    var multi: Bool = false
+    var allowOther: Bool = false
     var isOpen: Bool { state == "open" }
-    enum CodingKeys: String, CodingKey { case id, state, kind, head, question, options, answered, revise }
+    enum CodingKeys: String, CodingKey { case id, state, kind, head, question, options, answered, revise, multi, allowOther }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); state = c.str(.state); kind = c.str(.kind); head = c.str(.head); question = c.str(.question)
         options = (try? c.decode([DOption].self, forKey: .options)) ?? []
         answered = try? c.decode(String.self, forKey: .answered)
         revise = c.bool(.revise)
+        multi = c.bool(.multi)
+        allowOther = c.bool(.allowOther)
     }
 }
 
