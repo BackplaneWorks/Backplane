@@ -5310,3 +5310,6 @@ budget.reached.text = 推定支出は {spent} です。続行方法を選ぶま�
 budget.reached.raise = 予算を {limit} に引き上げる
 budget.reached.unlimited = 無制限で続行
 budget.reached.stop = 停止
+gpui.settings.matches = 「{q}」に一致
+gpui.settings.empty.title = 「{q}」に一致する設定がありません
+gpui.settings.empty.hint = テーマ、おやすみ時間、プロキシなど、身近な言葉で試してみてください。

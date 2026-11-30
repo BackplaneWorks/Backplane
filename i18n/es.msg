@@ -5287,3 +5287,6 @@ budget.reached.text = El gasto estimado es {spent}. Los turnos autónomos están
 budget.reached.raise = Subir presupuesto a {limit}
 budget.reached.unlimited = Continuar sin límite
 budget.reached.stop = Detener
+gpui.settings.matches = coincide con «{q}»
+gpui.settings.empty.title = Nada coincide con «{q}»
+gpui.settings.empty.hint = Prueba con una palabra más simple, como tema, horas de silencio o proxy.

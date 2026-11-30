@@ -118,8 +118,11 @@ impl Backplane {
         }).detach();
         self.screens.find.input = Some(input.clone()); input
     }
-    /// Ctrl+F: the bar over the thread on show, the keys in it (its words kept from the last time in this thread).
-    pub(crate) fn find_open(&mut self, cx: &mut Context<Self>) { if self.data["thread"].is_object() { let id = self.selected.clone(); self.find_open_for(&id, cx) } }
+    /// Ctrl+F: the bar over the thread on show, the keys in it (its words kept from the last time in this thread), or Settings' search while Settings is open.
+    pub(crate) fn find_open(&mut self, cx: &mut Context<Self>) {
+        if crate::screens::settings::is_open(self) { crate::screens::settings::focus_search(self, cx); return; }
+        if self.data["thread"].is_object() { let id = self.selected.clone(); self.find_open_for(&id, cx) }
+    }
     /// The bar for `thread` (a qualified or raw id: the ▾ menu's row), which is opened when it is not the one on show.
     pub(crate) fn find_open_for(&mut self, thread: &str, cx: &mut Context<Self>) {
         let raw = thread.rsplit('|').next().unwrap_or("").to_string();

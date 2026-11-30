@@ -6,9 +6,10 @@ import type { NoProviderNotice } from "./provider-notice";
 import {
   SETTINGS_GROUPS,
   SETTINGS_PAGES,
-  filterSearchItems,
   filterSettingsNav,
+  rankSearchItems,
   resolveTheme,
+  settingRowSlug,
   type SettingsGroupId,
   type SettingsPageId,
   type SettingsPageMeta,
@@ -229,6 +230,10 @@ export class SettingsModal {
   private forceProviders = false;
   private query = "";
   private searchBrowseAll = false;
+  private activeHitIdx = 0;
+  private pendingScrollRow: string | null = null;
+  private litRowId: string | null = null;
+  private litTimer: number | null = null;
 
   private devicesLoaded = false;
   private devicesLoading = false;
@@ -344,12 +349,28 @@ export class SettingsModal {
     this.searchInput.addEventListener("input", () => {
       this.query = this.searchInput.value;
       this.searchBrowseAll = this.query.trim().length > 0;
+      this.activeHitIdx = 0;
       this.syncSearchClear();
       this.render();
     });
 
     this.searchInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
+      const hits = this.query.trim() ? rankSearchItems(this.buildSearchItems(), this.query) : [];
+      if (e.key === "ArrowDown" && hits.length > 0 && this.searchBrowseAll) {
+        e.preventDefault();
+        this.activeHitIdx = Math.min(this.activeHitIdx + 1, hits.length - 1);
+        this.renderPane();
+      } else if (e.key === "ArrowUp" && hits.length > 0 && this.searchBrowseAll) {
+        e.preventDefault();
+        this.activeHitIdx = Math.max(this.activeHitIdx - 1, 0);
+        this.renderPane();
+      } else if (e.key === "Enter") {
+        if (hits.length > 0) {
+          e.preventDefault();
+          const chosen = hits[Math.min(this.activeHitIdx, hits.length - 1)]?.item;
+          if (chosen) this.openSearchHit(chosen);
+          return;
+        }
         const matches = filterSettingsNav(SETTINGS_PAGES, this.buildSearchItems(), this.query);
         if (matches.length > 0) {
           e.preventDefault();
@@ -361,6 +382,16 @@ export class SettingsModal {
         e.preventDefault();
         e.stopPropagation();
         this.clearSearch();
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (!this.openState) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        e.stopPropagation();
+        this.searchInput.focus();
+        this.searchInput.select();
       }
     });
 
@@ -404,6 +435,13 @@ export class SettingsModal {
     this.query = "";
     this.searchInput.value = "";
     this.searchBrowseAll = false;
+    this.activeHitIdx = 0;
+    this.pendingScrollRow = null;
+    this.litRowId = null;
+    if (this.litTimer !== null) {
+      window.clearTimeout(this.litTimer);
+      this.litTimer = null;
+    }
     this.syncSearchClear();
     await this.open("providers");
   }
@@ -414,6 +452,13 @@ export class SettingsModal {
     this.query = "";
     this.searchInput.value = "";
     this.searchBrowseAll = false;
+    this.activeHitIdx = 0;
+    this.pendingScrollRow = null;
+    this.litRowId = null;
+    if (this.litTimer !== null) {
+      window.clearTimeout(this.litTimer);
+      this.litTimer = null;
+    }
     this.syncSearchClear();
     this.backdrop.classList.add("bp-hidden");
     for (const id of this.ringTimers) window.clearTimeout(id);
@@ -440,6 +485,13 @@ export class SettingsModal {
     this.query = "";
     this.searchInput.value = "";
     this.searchBrowseAll = false;
+    this.activeHitIdx = 0;
+    this.pendingScrollRow = null;
+    this.litRowId = null;
+    if (this.litTimer !== null) {
+      window.clearTimeout(this.litTimer);
+      this.litTimer = null;
+    }
     this.syncSearchClear();
     this.render();
   }
@@ -592,7 +644,8 @@ export class SettingsModal {
         groupLabel: generalLbl,
         rowTitle: t("settings.theme", "Theme"),
         rowDetail: "Auto (follow hub), Dark, or Light in this browser.",
-        keywords: ["theme", "dark", "light", "auto", "appearance", "colors"],
+        rowId: "appearance-theme",
+        keywords: ["theme", "dark", "light", "dark mode", "light mode", "auto", "appearance", "colors", "colours"],
       },
       {
         pageId: "appearance",
@@ -600,7 +653,8 @@ export class SettingsModal {
         groupLabel: generalLbl,
         rowTitle: t("settings.lang", "Language"),
         rowDetail: "Interface language for this browser.",
-        keywords: ["locale", "english", "espanol", "japanese", "language"],
+        rowId: "appearance-language",
+        keywords: ["locale", "english", "espanol", "japanese", "language", "font size", "scale"],
       },
       {
         pageId: "providers",
@@ -608,7 +662,8 @@ export class SettingsModal {
         groupLabel: aiLbl,
         rowTitle: noProvider ? trs(noProvider.head) : "Provider connections",
         rowDetail: "Connect Claude, Codex, Antigravity, or other AI providers in Settings → Accounts.",
-        keywords: ["accounts", "claude", "codex", "antigravity", "grok", "openai", "signin"],
+        rowId: "providers-connections",
+        keywords: ["accounts", "api key", "token", "secret", "credentials", "claude", "codex", "antigravity", "grok", "openai", "signin"],
       },
       {
         pageId: "skills",
@@ -616,6 +671,7 @@ export class SettingsModal {
         groupLabel: aiLbl,
         rowTitle: t("settings.skills.custom", "Custom skills"),
         rowDetail: "Register, scope, and preview custom SKILL.md workflows and built-in skills across all providers.",
+        rowId: "skills-custom",
         keywords: ["skill", "skills", "custom", "skill.md", "bundled", "workflow", "autocomplete"],
       },
       {
@@ -624,7 +680,8 @@ export class SettingsModal {
         groupLabel: aiLbl,
         rowTitle: t("ring.recordings", "Recordings"),
         rowDetail: "Read, search, play and hear again the voice notes from your Pebble ring.",
-        keywords: ["pebble", "voice", "note", "recording", "play", "hear", "transcribe"],
+        rowId: "ring-recordings",
+        keywords: ["pebble", "voice", "mic", "microphone", "dictation", "note", "recording", "play", "hear", "transcribe"],
       },
       {
         pageId: "devices",
@@ -632,6 +689,7 @@ export class SettingsModal {
         groupLabel: connectLbl,
         rowTitle: "This browser",
         rowDetail: "Sign out and revoke this browser's session cookie.",
+        rowId: "devices-this-browser",
         keywords: ["logout", "sign out", "session", "cookie"],
       },
       {
@@ -640,7 +698,8 @@ export class SettingsModal {
         groupLabel: connectLbl,
         rowTitle: "Paired devices",
         rowDetail: this.devicesRows.map((r) => `${r.title || r.head || ""} ${r.detail || r.text || ""}`).join(" ") || "Paired phones and browsers on this hub.",
-        keywords: ["phone", "pair", "revoke", "browser"],
+        rowId: "devices-paired",
+        keywords: ["phone", "pair", "pair phone", "qr code", "revoke", "browser", "proxy", "network"],
       },
       {
         pageId: "home",
@@ -648,7 +707,8 @@ export class SettingsModal {
         groupLabel: connectLbl,
         rowTitle: home?.name ? `${home.name}` : homeTitle,
         rowDetail: "Which machine hosts your always-on hub and bots.",
-        keywords: ["boat", "move", "online", "away", "queued", "machine"],
+        rowId: "home-machine",
+        keywords: ["boat", "move", "online", "away", "queued", "machine", "proxy", "network", "backup"],
       },
     ];
     for (const r of this.devicesRows) {
@@ -660,6 +720,7 @@ export class SettingsModal {
           groupLabel: connectLbl,
           rowTitle: title,
           rowDetail: r.detail || r.text || "",
+          rowId: `devices-row-${settingRowSlug(title)}`,
           keywords: ["paired", "device"],
         });
       }
@@ -746,6 +807,7 @@ export class SettingsModal {
       btn.addEventListener("click", () => {
         this.activePage = p.id;
         this.searchBrowseAll = false;
+        this.litRowId = null;
         this.render();
         if (p.id === "ring") void this.loadRing();
         if (p.id === "skills") void this.loadSkills();
@@ -754,6 +816,35 @@ export class SettingsModal {
     }
 
     this.navListEl.replaceChildren(frag);
+  }
+
+  private openSearchHit(item: SettingsSearchItem): void {
+    this.activePage = item.pageId;
+    this.searchBrowseAll = false;
+    this.pendingScrollRow = item.rowId ?? null;
+    this.litRowId = item.rowId ?? null;
+    if (this.litTimer !== null) {
+      window.clearTimeout(this.litTimer);
+      this.litTimer = null;
+    }
+    this.render();
+    if (item.pageId === "ring") void this.loadRing();
+    if (item.pageId === "skills") void this.loadSkills();
+    if (this.litRowId) {
+      const litId = this.litRowId;
+      this.litTimer = window.setTimeout(() => {
+        this.litTimer = null;
+        if (this.litRowId === litId) {
+          this.litRowId = null;
+          this.paneEl.querySelectorAll(".bp-settings-row-lit").forEach((el) => el.classList.remove("bp-settings-row-lit"));
+        }
+      }, 1500);
+    }
+  }
+
+  private applyRowHighlight(rowEl: HTMLElement, rowId: string): void {
+    rowEl.setAttribute("data-setting-row", rowId);
+    if (this.litRowId === rowId) rowEl.classList.add("bp-settings-row-lit");
   }
 
   private renderPane(): void {
@@ -799,74 +890,76 @@ export class SettingsModal {
     }
 
     this.paneEl.replaceChildren(frag);
+    if (this.pendingScrollRow) {
+      const targetId = this.pendingScrollRow;
+      this.pendingScrollRow = null;
+      const target = this.paneEl.querySelector<HTMLElement>(`[data-setting-row="${targetId}"]`);
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
   }
 
   private renderSearchResults(frag: DocumentFragment, q: string): void {
-    const hits = filterSearchItems(this.buildSearchItems(), q);
+    const hits = rankSearchItems(this.buildSearchItems(), q);
     const header = document.createElement("div");
     header.className = "bp-settings-pane-head";
     const h3 = document.createElement("h3");
-    h3.textContent = "Search results";
+    h3.textContent = hits.length === 0 ? `Nothing matches “${q}”` : "Search results";
     const sub = document.createElement("div");
     sub.className = "bp-settings-pane-sub";
     sub.textContent = hits.length === 0
-      ? `No settings match "${q}".`
-      : `${hits.length} matching ${hits.length === 1 ? "setting" : "settings"} for "${q}"`;
+      ? "Try a plainer word, like theme, api key, voice, or proxy."
+      : `${hits.length} matching ${hits.length === 1 ? "setting" : "settings"} for “${q}”`;
     header.append(h3, sub);
     frag.appendChild(header);
 
     if (hits.length === 0) {
       const empty = document.createElement("div");
       empty.className = "bp-settings-empty";
-      empty.textContent = "Try searching for theme, language, providers, sign out, devices, or home.";
+      empty.textContent = "Try searching for theme, dark mode, language, providers, voice, sign out, devices, or home.";
       frag.appendChild(empty);
       return;
     }
 
-    const pagesMatched = Array.from(new Set(hits.map((h) => h.pageId)));
-    for (const pageId of pagesMatched) {
-      const meta = SETTINGS_PAGES.find((p) => p.id === pageId);
-      if (!meta) continue;
-      const secBar = document.createElement("div");
-      secBar.className = "bp-settings-search-sec";
-      const secHead = document.createElement("div");
-      secHead.className = "bp-settings-subhead";
-      secHead.textContent = pageTitle(meta.id, meta.title);
-      const openPageBtn = document.createElement("button");
-      openPageBtn.type = "button";
-      openPageBtn.className = "bp-settings-search-open";
-      openPageBtn.textContent = "Open page ›";
-      openPageBtn.addEventListener("click", () => {
-        this.activePage = pageId;
-        this.searchBrowseAll = false;
-        this.render();
-        if (pageId === "ring") void this.loadRing();
-        if (pageId === "skills") void this.loadSkills();
-      });
-      secBar.append(secHead, openPageBtn);
-      frag.appendChild(secBar);
+    const activeIdx = Math.min(this.activeHitIdx, hits.length - 1);
+    const list = document.createElement("div");
+    list.className = "bp-settings-section";
+    hits.forEach((match, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bp-settings-hit-row" + (idx === activeIdx ? " active" : "");
+      if (match.item.rowId) btn.setAttribute("data-testid", `settings-hit-${match.item.rowId}`);
 
-      const matchedTitles = new Set(hits.filter((h) => h.pageId === pageId).map((h) => h.rowTitle));
-      if (pageId === "appearance") {
-        this.renderAppearancePage(frag, matchedTitles);
-      } else if (pageId === "providers") {
-        this.renderProvidersPage(frag);
-      } else if (pageId === "skills") {
-        const note = document.createElement("div");
-        note.className = "bp-settings-empty";
-        note.textContent = "Manage custom and built-in skills across all providers.";
-        frag.appendChild(note);
-      } else if (pageId === "ring") {
-        const note = document.createElement("div");
-        note.className = "bp-settings-empty";
-        note.textContent = "Read, search, play and hear again the voice notes from your Pebble ring.";
-        frag.appendChild(note);
-      } else if (pageId === "devices") {
-        this.renderDevicesPage(frag, matchedTitles);
-      } else if (pageId === "home") {
-        this.renderHomePage(frag);
+      const top = document.createElement("div");
+      top.className = "bp-settings-hit-top";
+      const titleWrap = document.createElement("span");
+      titleWrap.className = "bp-settings-hit-title-wrap";
+      const title = document.createElement("span");
+      title.className = "bp-settings-hit-title";
+      title.textContent = match.item.rowTitle;
+      titleWrap.appendChild(title);
+      if (match.why) {
+        const why = document.createElement("span");
+        why.className = "bp-settings-hit-why";
+        why.textContent = `matches “${match.why}”`;
+        titleWrap.appendChild(why);
       }
-    }
+      const page = document.createElement("span");
+      page.className = "bp-settings-hit-page";
+      page.textContent = match.item.pageTitle;
+      top.append(titleWrap, page);
+      btn.appendChild(top);
+
+      if (match.item.rowDetail) {
+        const detail = document.createElement("div");
+        detail.className = "bp-settings-hit-detail";
+        detail.textContent = match.item.rowDetail;
+        btn.appendChild(detail);
+      }
+
+      btn.addEventListener("click", () => this.openSearchHit(match.item));
+      list.appendChild(btn);
+    });
+    frag.appendChild(list);
   }
 
   private renderAppearancePage(frag: DocumentFragment, onlyRows?: Set<string>): void {
@@ -894,6 +987,7 @@ export class SettingsModal {
         ],
         themePref,
         "settings-theme",
+        "appearance-theme",
         (next) => {
           this.cb.onSetThemePref?.(next as WebThemePref);
           this.render();
@@ -913,6 +1007,7 @@ export class SettingsModal {
         ],
         localePref,
         "settings-locale",
+        "appearance-language",
         (next) => {
           this.cb.onSetLocalePref?.(next as WebLocalePref);
           this.render();
@@ -927,10 +1022,12 @@ export class SettingsModal {
     options: Array<{ value: string; label: string }>,
     current: string,
     testIdPrefix: string,
+    rowId: string,
     onPick: (value: string) => void,
   ): HTMLElement {
     const row = document.createElement("div");
     row.className = "bp-settings-row";
+    this.applyRowHighlight(row, rowId);
 
     const info = document.createElement("div");
     info.className = "bp-settings-row-info";
@@ -972,6 +1069,7 @@ export class SettingsModal {
     if (noProvider || this.forceProviders) {
       const notice = document.createElement("div");
       notice.className = "bp-settings-notice warn";
+      this.applyRowHighlight(notice, "providers-connections");
       const info = document.createElement("div");
       info.className = "bp-settings-row-info";
       const head = document.createElement("div");
@@ -998,6 +1096,7 @@ export class SettingsModal {
     } else {
       const row = document.createElement("div");
       row.className = "bp-settings-row";
+      this.applyRowHighlight(row, "providers-connections");
       const info = document.createElement("div");
       info.className = "bp-settings-row-info";
       const titleRow = document.createElement("div");
@@ -1043,6 +1142,7 @@ export class SettingsModal {
 
       const selfRow = document.createElement("div");
       selfRow.className = "bp-settings-row";
+      this.applyRowHighlight(selfRow, "devices-this-browser");
       const selfInfo = document.createElement("div");
       selfInfo.className = "bp-settings-row-info";
       const selfTitle = document.createElement("div");
@@ -1077,6 +1177,7 @@ export class SettingsModal {
     const devHead = document.createElement("div");
     devHead.className = "bp-settings-subhead";
     devHead.textContent = "Paired devices";
+    this.applyRowHighlight(devHead, "devices-paired");
     frag.appendChild(devHead);
 
     if (this.devicesLoading) {
@@ -1111,6 +1212,8 @@ export class SettingsModal {
       for (const r of visibleDevices) {
         const rowEl = document.createElement("div");
         rowEl.className = "bp-settings-row";
+        const devTitle = r.title || r.head || "";
+        if (devTitle) this.applyRowHighlight(rowEl, `devices-row-${settingRowSlug(devTitle)}`);
 
         const info = document.createElement("div");
         info.className = "bp-settings-row-info";
@@ -1165,6 +1268,7 @@ export class SettingsModal {
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-ring");
+    this.applyRowHighlight(sec, "ring-recordings");
 
     if (!this.cb.onRingList || !(this.cb.hasRing?.() ?? false)) {
       const empty = document.createElement("div");
@@ -1309,6 +1413,7 @@ export class SettingsModal {
 
     const row = document.createElement("div");
     row.className = "bp-settings-row";
+    this.applyRowHighlight(row, "home-machine");
 
     const info = document.createElement("div");
     info.className = "bp-settings-row-info";
@@ -1433,6 +1538,7 @@ export class SettingsModal {
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-skills");
+    this.applyRowHighlight(sec, "skills-custom");
 
     if (!this.cb.onSkillsPage || !(this.cb.hasSkills?.() ?? false)) {
       const empty = document.createElement("div");
