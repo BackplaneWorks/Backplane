@@ -518,6 +518,12 @@ ios.enterprise.registered	Registered	登録済み	Registrado
 ios.enterprise.registered.muted	Registered, alerts off	登録済み、通知はオフ	Registrado, alertas desactivadas
 ios.enterprise.expired	Sign-in expired or revoked	サインインの期限切れ、または取り消し	Sesión caducada o revocada
 mobile.crew.empty	No bots or rooms yet. The ones you make show here.	ボットやルームはまだありません。作成するとここに表示されます。	Aún no hay bots ni salas. Los que crees aparecerán aquí.
+ios.offline.empty	Nothing saved on this phone yet	この端末に保存されたデータはまだありません	Aún no hay nada guardado en este teléfono
+ios.pair.field	Enter link or code	リンクまたはコードを入力	Ingresa un enlace o código
+ios.accounts.usage.unavailable	Usage unavailable	使用状況を取得できません	Uso no disponible
+ios.picker.title	Model & effort	モデルと推論レベル	Modelo y esfuerzo
+ios.thread.agent.stopped	Agent stopped unexpectedly	エージェントが予期せず停止しました	El agente se detuvo inesperadamente
+ios.effort.xhigh	Extra high	最高	Muy alto
 common.cancel	Cancel	キャンセル	Cancelar
 common.delete	Delete	削除	Eliminar
 common.save	Save	保存	Guardar

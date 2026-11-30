@@ -215,11 +215,16 @@ struct DataViewerView: View {
                                 }
                             }
                         } label: {
-                            Text(label).dmono(12, bold: active)
-                                .foregroundStyle(active ? BackplaneDesign.onAccent : item.disabled ? BackplaneDesign.dim : BackplaneDesign.text)
-                                .padding(.horizontal, 14).padding(.vertical, 10)
-                                .frame(minHeight: 44)
-                                .background(active ? BackplaneDesign.accent : BackplaneDesign.panel)
+                            VStack(spacing: 0) {
+                                Text(label).dui(15, weight: active ? .semibold : .regular)
+                                    .foregroundStyle(active ? BackplaneDesign.accent : item.disabled ? BackplaneDesign.faint : BackplaneDesign.dim)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 42)
+                                Rectangle()
+                                    .fill(active ? BackplaneDesign.accent : Color.clear)
+                                    .frame(height: 2)
+                            }
+                            .background(BackplaneDesign.panel)
                         }
                         .accessibilityIdentifier("data.vtab." + t)
                         .accessibilityAddTraits(active ? [.isSelected] : [])
@@ -232,6 +237,7 @@ struct DataViewerView: View {
             .onChange(of: tab, initial: true) { _, t in withAnimation { proxy.scrollTo(t, anchor: .center) } }
             }
             .background(BackplaneDesign.panel)
+            .dChromeCap()
             .overlay(alignment: .trailing) {
                 LinearGradient(colors: [BackplaneDesign.panel.opacity(0), BackplaneDesign.panel], startPoint: .leading, endPoint: .trailing).frame(width: 24).allowsHitTesting(false)
             }
@@ -266,7 +272,6 @@ struct DataViewerView: View {
                     ZStack(alignment: .bottom) {
                         DataPlotTab(client: client, thread: thread, kind: "board", path: target?.tab == "Board" ? target!.path : (board?.pcb ?? ""), has: files == nil || !(files?.pcb ?? "").isEmpty || board != nil || target != nil, none: "No board in this project yet")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .padding(.bottom, client.has("mgmt") && mgmtOpen.isEmpty ? 42 : 0)
                             .allowsHitTesting(mgmtOpen.isEmpty)
                         if client.has("mgmt") {
                             DataMgmtHost(client: client, project: panelsOf, home: files?.root ?? "", open: $mgmtOpen)
@@ -276,7 +281,6 @@ struct DataViewerView: View {
                     ZStack(alignment: .bottom) {
                         DataPlotTab(client: client, thread: thread, kind: "schematic", path: schPath, has: files == nil || !(files?.sch ?? "").isEmpty || board != nil || target != nil, none: "No schematic in this project yet", tree: board?.sch ?? "")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .padding(.bottom, client.has("mgmt") && mgmtOpen.isEmpty ? 42 : 0)
                             .allowsHitTesting(mgmtOpen.isEmpty)
                         if client.has("mgmt") {
                             DataMgmtHost(client: client, project: panelsOf, home: files?.root ?? "", open: $mgmtOpen)
@@ -517,7 +521,8 @@ struct DataPlotTab: View {
                 .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
         }
-        .background(BackplaneDesign.panel.opacity(0.0))
+        .background(BackplaneDesign.view)
+        .ignoresSafeArea(.container, edges: .bottom)
         .task(id: kind + "|" + path + "|\(has)|\(client.conn == .online)") {
             guard has else { return }
             error = ""; layers = nil; refs = nil; comparing = ""; info = ""; picked = ""
@@ -526,7 +531,7 @@ struct DataPlotTab: View {
         .task(id: "\(kind)|\(path)|\(bits)") { if !three && bits != 0 { act("", "", bits) } }
     }
     private func chip(_ label: String, id: String, on: Bool, _ tap: @escaping () -> Void) -> some View {
-        Button(action: tap) { Text(label).font(.system(.footnote, design: .monospaced)).foregroundStyle(on ? BackplaneDesign.accent : .primary).padding(.horizontal, 10).padding(.vertical, 6).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : .secondary.opacity(0.4))) }
+        Button(action: tap) { Text(label).dui(13, weight: .medium).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.text).padding(.horizontal, 12).frame(minHeight: 36).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1)) }
             .accessibilityIdentifier(id)
     }
     /// A press: the hub answers what it does; a comparison on show keeps its marks to the active layer.
@@ -615,34 +620,49 @@ struct DataMechTab: View {
         VStack(spacing: 0) {
             if let fetched = parts {
                 let ps = (open != nil && !open!.isEmpty && !fetched.contains(open!)) ? [open!] + fetched : fetched
-                if ps.isEmpty { Text(Tr.t("No models in mech/ yet")).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(24) }
+                if ps.isEmpty { Text(Tr.t("No models in mech/ yet")).dui(14).foregroundStyle(BackplaneDesign.dim).padding(24) }
                 else {
                     let active = part ?? open ?? ps.first
                     HStack(spacing: 8) {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) { ForEach(ps, id: \.self) { p in
-                                Button { part = p } label: { Text(p.split(separator: "/").last.map(String.init) ?? p).font(.system(.footnote, design: .monospaced)).padding(.horizontal, 10).padding(.vertical, 6).foregroundStyle(p == active ? Color.white : .primary).background(p == active ? BackplaneDesign.accent : BackplaneDesign.raised) }
-                            } }.padding(.vertical, 8).padding(.leading, 8)
+                                let on = p == active
+                                Button { part = p } label: {
+                                    Text(p.split(separator: "/").last.map(String.init) ?? p)
+                                        .dmono(14)
+                                        .foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.text)
+                                        .padding(.horizontal, 12).frame(minHeight: 36)
+                                        .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+                                        .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
+                                }.buttonStyle(.plain)
+                            } }.padding(.vertical, 8).padding(.leading, 12)
                         }
                         if let active, cadExt.contains(ext(active)) {
                             Button {
                                 solidCraftTarget = DSolidCraftTarget(id: active)
                             } label: {
                                 Text(Tr.k("solidcraft.web.open"))
-                                    .font(.system(.footnote, design: .monospaced))
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .foregroundStyle(BackplaneDesign.onAccent)
-                                    .background(BackplaneDesign.accent)
+                                    .dui(13, weight: .semibold)
+                                    .foregroundStyle(BackplaneDesign.accent)
+                                    .padding(.horizontal, 12).frame(minHeight: 36)
+                                    .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+                                    .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(BackplaneDesign.accent, lineWidth: 1))
                             }
-                            .padding(.trailing, 8)
+                            .buttonStyle(.plain)
+                            .padding(.trailing, 12)
                             .accessibilityIdentifier("data.mech.solidcraft")
                         }
-                    }.background(BackplaneDesign.panel)
-                    if let p = active { DataMechSolid(client: client, thread: thread, path: p) }
+                    }.background(BackplaneDesign.panel).dChromeCap()
+                    DLine()
+                    if let p = active {
+                        DataMechSolid(client: client, thread: thread, path: p)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
-            } else { ProgressView().padding(24) }
-            Spacer(minLength: 0)
+            } else { ProgressView().padding(24); Spacer(minLength: 0) }
         }
+        .background(BackplaneDesign.view)
+        .ignoresSafeArea(.container, edges: .bottom)
         .task { parts = await client.mech(thread.id); if let o = open { part = o } }
         .fullScreenCover(item: $solidCraftTarget) { t in
             DataSolidCraftWebSheet(client: client, thread: thread, path: t.id)
@@ -1184,9 +1204,14 @@ private struct SolidCraftWKWebView: UIViewRepresentable {
 struct DLoading: View {
     let text: String
     var body: some View {
-        VStack(spacing: 10) { ProgressView(); Text(text).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary) }
-            .padding(16).background(BackplaneDesign.panel.opacity(0.85))
-            .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false).accessibilityIdentifier("data.viewer.loading")
+        VStack(spacing: 10) {
+            ProgressView()
+            Text(text).dui(14).foregroundStyle(BackplaneDesign.dim)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: DRadius.card))
+        .overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line.opacity(0.6), lineWidth: 1))
+        .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false).accessibilityIdentifier("data.viewer.loading")
     }
 }
 
@@ -1210,16 +1235,25 @@ struct DataFilesTab: View {
     @State private var preview: String?
     @State private var started = false
     @State private var previewLine = 0
+    private var rootLabel: String {
+        if let p = client.projects.first(where: { $0.id == thread.project }), !p.title.isEmpty { return p.title }
+        return thread.title.isEmpty ? Tr.t("Files") : thread.title
+    }
     var body: some View {
         VStack(spacing: 0) {
             if let p = preview { DataFilePreview(client: client, thread: thread, path: p, line: previewLine) { preview = nil; previewLine = 0 } }
             else {
-                HStack {
-                    if !dir.isEmpty { Button("..") { dir = dir.split(separator: "/").dropLast().joined(separator: "/") }.font(.system(.subheadline, design: .monospaced).bold()).accessibilityIdentifier("data.files.up") }
-                    Text("/" + dir).font(.system(.footnote, design: .monospaced))
+                HStack(spacing: 8) {
+                    if !dir.isEmpty {
+                        Button { dir = dir.split(separator: "/").dropLast().joined(separator: "/") } label: {
+                            Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)).foregroundStyle(BackplaneDesign.accent).frame(width: 32, height: 32)
+                        }.buttonStyle(.plain).accessibilityIdentifier("data.files.up")
+                    }
+                    Text(dir.isEmpty ? rootLabel : rootLabel + " / " + dir).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                }.padding(.horizontal, 12).padding(.vertical, 8).background(BackplaneDesign.panel)
-                if !err.isEmpty { Text(Tr.t(err)).foregroundStyle(BackplaneDesign.bad).font(.footnote).padding(12) }
+                }.padding(.horizontal, 14).frame(minHeight: 40).background(BackplaneDesign.panel).dChromeCap()
+                DLine()
+                if !err.isEmpty { Text(Tr.t(err)).foregroundStyle(BackplaneDesign.bad).dui(13).padding(12) }
                 if let l = list {
                     List(l.sorted { ($0.dir ? 0 : 1, $0.name.lowercased()) < ($1.dir ? 0 : 1, $1.name.lowercased()) }) { e in
                         let full = dir.isEmpty ? e.name : dir + "/" + e.name
@@ -1232,13 +1266,25 @@ struct DataFilesTab: View {
                                 default: preview = full
                                 }
                             }
-                        } label: { HStack { Image(systemName: e.dir ? "folder" : "doc").foregroundStyle(.secondary); Text(e.name).font(.system(.body, design: .monospaced)).lineLimit(1); Spacer(); if !e.dir { Text(sizeText(e.size)).font(.caption).foregroundStyle(.secondary) } } }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: e.dir ? "folder" : "doc").font(.system(size: 15)).foregroundStyle(BackplaneDesign.dim).frame(width: 22)
+                                Text(e.name).dmono(16).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 8)
+                                if !e.dir { Text(sizeText(e.size)).dui(12).foregroundStyle(BackplaneDesign.faint) }
+                            }
+                            .padding(.horizontal, 14).frame(minHeight: 48).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .dataRow(BackplaneDesign.background)
                         .accessibilityIdentifier("data.file." + e.name)
-                    }.listStyle(.plain)
+                    }
+                    .listStyle(.plain).scrollContentBackground(.hidden).background(BackplaneDesign.background)
                 } else if err.isEmpty { ProgressView().padding(24) }
                 Spacer(minLength: 0)
             }
         }
+        .background(BackplaneDesign.background)
         .task(id: "\(dir)|\(refreshKey)") {
             if list == nil { err = "" }
             do {
@@ -1268,10 +1314,20 @@ struct DataFilePreview: View {
     @State private var failed = false
     var body: some View {
         VStack(spacing: 0) {
-            HStack { Button { close() } label: { Text("‹ " + (path.split(separator: "/").last.map(String.init) ?? path)).font(.system(.subheadline, design: .monospaced).bold()) }.accessibilityIdentifier("data.preview.back"); Spacer()
+            HStack {
+                Button { close() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
+                        Text(path.split(separator: "/").last.map(String.init) ?? path).dui(15, weight: .semibold).lineLimit(1).truncationMode(.middle)
+                    }
+                    .foregroundStyle(BackplaneDesign.text)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("data.preview.back")
+                Spacer()
                 // the file itself, to keep or open in another app (docs/file-links.md: the Files tab's Download, `/files/get`)
-                Button(Tr.t("Download")) { DDownloads.shared.project(thread: thread.id, path: path) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("data.preview.download") }
-                .padding(.horizontal, 12).padding(.vertical, 8).background(BackplaneDesign.panel)
+                Button(Tr.t("Download")) { DDownloads.shared.project(thread: thread.id, path: path) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("data.preview.download")
+            }
+            .padding(.horizontal, 12).background(BackplaneDesign.panel)
             Divider()
             if failed { Text(Tr.t("This file could not be read.")).foregroundStyle(BackplaneDesign.bad).padding(16) }
             else if let d = data {

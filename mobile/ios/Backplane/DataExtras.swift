@@ -127,33 +127,43 @@ struct DataPickerSheet: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                let activePv = picker?.sections.first(where: { $0.action == "provider" })?.choices.first(where: { $0.on })?.value ?? ProviderMarks.providerOfChip(picker?.chip ?? "")
-                if !activePv.isEmpty { ProviderMark(provider: activePv, size: 14) }
-                Text(picker?.chip ?? " ").dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1).accessibilityIdentifier("data.picker.chip")
+            HStack(spacing: 8) {
+                Text(Tr.t("Model & effort")).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).accessibilityIdentifier("data.picker.chip")
                 Spacer()
-                Button(Tr.t("Done")) { dismiss() }.dmono(13, bold: true).foregroundStyle(BackplaneDesign.accent).accessibilityIdentifier("data.picker.done")
-            }.padding(.horizontal, 14).frame(height: 48)
+                Button(Tr.t("Done")) { dismiss() }.dui(16, weight: .semibold).foregroundStyle(BackplaneDesign.accent).accessibilityIdentifier("data.picker.done")
+            }.padding(.horizontal, 16).frame(height: 52)
             DLine()
-            if !error.isEmpty { Text(Tr.t(error)).dmono(12).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 8).accessibilityIdentifier("data.picker.error") }
+            if !error.isEmpty { Text(Tr.t(error)).dui(13).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8).accessibilityIdentifier("data.picker.error") }
             ScrollView {
                 // (a plain stack: Model's default and Effort's auto both have the value "", and a lazy stack draws the second blank)
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(picker?.sections ?? []) { s in
-                        DHeading(text: Tr.t(s.title)).padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 4)
-                        if s.dial { DSpeedDial(choices: s.choices) { c in press(s, c) }.padding(.horizontal, 14).padding(.vertical, 6) }
+                        DHeading(text: Tr.t(s.title)).padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 6)
+                        if s.dial { DSpeedDial(choices: s.choices) { c in press(s, c) }.padding(.horizontal, 16).padding(.vertical, 6) }
                         ForEach(s.choices) { c in
+                            let rawLabel = Tr.t(c.label)
+                            let split = s.action == "model" ? rawLabel.components(separatedBy: " · ") : [rawLabel]
+                            let baseLabel = split.first ?? rawLabel
+                            let displayLabel: String = {
+                                let lower = baseLabel.lowercased()
+                                if lower == "xhigh" { return Tr.t("Extra high") }
+                                if lower == "default" { return Tr.t("Default") }
+                                if s.action == "effort", !baseLabel.isEmpty { return baseLabel.prefix(1).uppercased() + baseLabel.dropFirst() }
+                                return baseLabel
+                            }()
+                            let modelId = s.action == "model" ? (split.count > 1 ? split[1] : (c.value != baseLabel ? c.value : "")) : ""
                             Button { press(s, c) } label: {
-                                HStack(spacing: 8) {
-                                    Text(c.on ? "✓" : "").dmono(13).foregroundStyle(BackplaneDesign.accent).frame(width: 16)
-                                    if s.action == "provider" { ProviderMark(provider: c.value, size: 16) }
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(Tr.t(c.label)).dmono(13).foregroundStyle(c.ok ? BackplaneDesign.text : BackplaneDesign.faint)
-                                        if !c.ok, !c.why.isEmpty { Text(Tr.t(c.why)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
-                                        if !c.cost.isEmpty { Text(Tr.t(c.cost)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                                HStack(spacing: 10) {
+                                    if s.action == "provider" { ProviderMark(provider: c.value, size: 18) }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(displayLabel).dui(17).foregroundStyle(c.ok ? BackplaneDesign.text : BackplaneDesign.faint)
+                                        if !modelId.isEmpty { Text(verbatim: modelId).dmono(12).foregroundStyle(BackplaneDesign.faint) }
+                                        if !c.ok, !c.why.isEmpty { Text(Tr.t(c.why)).dui(12).foregroundStyle(BackplaneDesign.faint) }
+                                        if !c.cost.isEmpty { Text(Tr.t(c.cost)).dui(12).foregroundStyle(BackplaneDesign.faint) }
                                     }
-                                    Spacer(minLength: 0)
-                                }.padding(.horizontal, 14).frame(minHeight: 44).background(c.on ? BackplaneDesign.raised : .clear).contentShape(Rectangle())
+                                    Spacer(minLength: 8)
+                                    if c.on { Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(BackplaneDesign.accent) }
+                                }.padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 48).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain).disabled(!c.ok).accessibilityAddTraits(c.on ? .isSelected : []).accessibilityIdentifier("data.pick." + s.action + "." + c.value)
                         }
@@ -162,7 +172,7 @@ struct DataPickerSheet: View {
             }
         }
         .background(BackplaneDesign.panel)
-        .presentationDetents([.medium, .large]).presentationDragIndicator(.visible).dataSheet()
+        .presentationDetents([.large]).presentationDragIndicator(.visible).dataSheet()
         .task { await load() }
     }
 }
@@ -221,35 +231,68 @@ struct DSpeedDial: View {
     }
 }
 
-/// The word being typed begins with @ > % # & and the hub offers matches: one tap puts it in the draft.
+/// The word being typed begins with @ > % # & $ and the hub offers matches: one tap puts it in the draft.
 struct DataMentionBar: View {
     let client: DataClient
     let text: String
     let pick: (String) -> Void
     @State private var items: [DMention] = []
-    private var tail: (sigil: String, query: String, range: Range<String.Index>)? {
-        let space = text.lastIndex(where: { $0.isWhitespace }).map { text.index(after: $0) } ?? text.startIndex
-        let word = text[space...]
-        guard let f = word.first, "@>%#&".contains(f) else { return nil }
-        return (String(f), String(word.dropFirst()), space..<text.endIndex)
+    private func wordAt(_ end: String.Index) -> (sigil: String, query: String, range: Range<String.Index>)? {
+        let prefix = text[..<end]
+        let space = prefix.lastIndex(where: { $0.isWhitespace }).map { text.index(after: $0) } ?? text.startIndex
+        let word = prefix[space...]
+        guard let f = word.first, "@>%#&$".contains(f) else { return nil }
+        return (String(f), String(word.dropFirst()), space..<end)
     }
-    var body: some View {
-        Group {
-            if client.has("mentions"), let t = tail, !items.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(items.prefix(6)) { m in
-                        Button {
-                            let name = (m.sigil == "@" || m.sigil == "#" || m.sigil == "&") ? m.label : m.mid
-                            pick(String(text[..<t.range.lowerBound]) + (m.word.isEmpty ? m.sigil + name : m.word) + " ")
-                        } label: { HStack { Text(m.sigil + m.label).dmono(12); Spacer(); Text(Tr.t(m.detail)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }.padding(.horizontal, 12).frame(minHeight: 40).contentShape(Rectangle()) }
-                        .buttonStyle(.plain)
-                        DLine()
-                    }
-                }
-                .background(BackplaneDesign.panel).accessibilityIdentifier("data.mentions")
+    private var tail: (sigil: String, query: String, range: Range<String.Index>)? {
+        if let v = ComposerHandle.view, v.text == text {
+            let loc = min(max(0, v.selectedRange.location), text.utf16.count)
+            if let u16 = text.utf16.index(text.utf16.startIndex, offsetBy: loc, limitedBy: text.utf16.endIndex),
+               let idx = u16.samePosition(in: text),
+               let found = wordAt(idx) {
+                return found
             }
         }
-        .task(id: text) {
+        return wordAt(text.endIndex)
+    }
+    private func sigilIcon(_ s: String) -> String {
+        switch s {
+        case "@": "person.circle"
+        case "%": "folder"
+        case ">": "bubble.left"
+        case "#": "number"
+        case "&": "cpu"
+        case "$": "sparkles"
+        default: "at"
+        }
+    }
+    var body: some View {
+        VStack(spacing: 0) {
+            if client.has("mentions"), let t = tail, !items.isEmpty {
+                DLine()
+                ForEach(items.prefix(5)) { m in
+                    Button {
+                        let name = (m.sigil == "@" || m.sigil == "#" || m.sigil == "&" || m.sigil == "$") ? m.label : m.mid
+                        let inserted = (m.word.isEmpty ? m.sigil + name : m.word) + " "
+                        pick(String(text[..<t.range.lowerBound]) + inserted + String(text[t.range.upperBound...]))
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: sigilIcon(m.sigil)).font(.system(size: 14)).foregroundStyle(BackplaneDesign.accent).frame(width: 20)
+                            Text(m.label.hasPrefix(m.sigil) ? m.label : m.sigil + m.label).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                            Spacer(minLength: 8)
+                            Text(Tr.t(m.detail)).dui(12).foregroundStyle(BackplaneDesign.faint).lineLimit(1)
+                        }.padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    DLine()
+                }
+            } else {
+                Color.clear.frame(height: 0)
+            }
+        }
+        .background(BackplaneDesign.panel)
+        .accessibilityIdentifier("data.mentions")
+        .task(id: "\(client.has("mentions"))|\(text)|\(tail?.sigil ?? "")|\(tail?.query ?? "")") {
             guard client.has("mentions"), let t = tail else { items = []; return }
             items = await client.mentions(t.query, kind: t.sigil)
         }

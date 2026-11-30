@@ -18,10 +18,10 @@ private struct DUiFont: ViewModifier {
     func body(content: Content) -> some View { content.font(.system(size: size, weight: weight)) }
 }
 
-/// The phone's corner radii (the Android app's dR, dRCard and the sheets' 16).
+/// The phone's corner radii (10 for buttons/fields, 14 for cards, 16 for sheets).
 enum DRadius {
     static let control: CGFloat = 10
-    static let card: CGFloat = 12
+    static let card: CGFloat = 14
     static let sheet: CGFloat = 16
 }
 
@@ -45,6 +45,9 @@ extension View {
 
     /// A row of a flat list: no insets, no separator, its own background.
     func dataRow(_ fill: Color = BackplaneDesign.panel) -> some View { listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(fill) }
+
+    /// Cap chrome (chips, section labels, breadcrumbs, timestamps, tool/control rows) so content scales fully at XXXL Dynamic Type without breaking chrome.
+    func dChromeCap() -> some View { dynamicTypeSize(...DynamicTypeSize.accessibility1) }
 }
 
 private struct DBar: ViewModifier {
@@ -154,7 +157,7 @@ struct DButton: ButtonStyle {
 /// Uppercase and faint, the desktop's small headings ("BOTS", "STATE", "MODEL").
 struct DHeading: View {
     let text: String
-    var body: some View { Text(text.uppercased()).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+    var body: some View { Text(text.uppercased()).dmono(11).foregroundStyle(BackplaneDesign.faint).dChromeCap() }
 }
 
 /// One of a few choices, side by side: the chosen one in accent.

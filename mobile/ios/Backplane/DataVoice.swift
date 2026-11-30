@@ -375,28 +375,31 @@ struct DVoiceStrip: View {
                 if let c = client.voice.countdown, c.thread == thread, c.until > Date() {
                     HStack(spacing: 8) {
                         Rectangle().fill(BackplaneDesign.ok).frame(width: 8, height: 8)
-                        Text(Tr.t("Sending…")).dmono(12).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("voice.countdown")
-                        Button(Tr.t("Keep talking")) { client.voice.hold() }.buttonStyle(DButton()).accessibilityIdentifier("voice.hold")
+                        Text(Tr.t("Sending…")).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("voice.countdown")
+                        Button(Tr.t("Keep talking")) { client.voice.hold() }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("voice.hold")
                     }
                 } else if let p = client.voice.pending, p.thread == thread {
                     HStack(spacing: 8) {
                         Rectangle().fill(p.cmd == "send" ? BackplaneDesign.accent : BackplaneDesign.bad).frame(width: 8, height: 8)
-                        Text(Tr.t(p.cmd == "send" ? "Sending by voice…" : "Draft cleared by voice")).dmono(12).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("voice.pending")
-                        Button(Tr.t("Undo")) { client.voice.undo() }.buttonStyle(DButton()).accessibilityIdentifier("voice.undo")
+                        Text(Tr.t(p.cmd == "send" ? "Sending by voice…" : "Draft cleared by voice")).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("voice.pending")
+                        Button(Tr.t("Undo")) { client.voice.undo() }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("voice.undo")
                     }
                 } else if let s = client.voice.said, s.thread == thread, s.until > Date() {
-                    Text(Tr.t(s.text)).dmono(12).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("voice.said")
+                    Text(Tr.t(s.text)).dui(13).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("voice.said")
                 }
                 if !v.note.isEmpty {
                     HStack(spacing: 8) {
-                        Text(Tr.t(v.note)).dmono(12).foregroundStyle(v.bad ? BackplaneDesign.bad : BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("voice.note")
-                        chip(DVoiceButton(label: Tr.t("Close"), action: "voice-err"))
+                        Image(systemName: v.bad ? "exclamationmark.triangle" : "info.circle").font(.system(size: 13)).foregroundStyle(v.bad ? BackplaneDesign.warn : BackplaneDesign.faint)
+                        Text(Tr.t(v.note)).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("voice.note")
+                        Button { client.voice.act(thread, DVoiceButton(label: Tr.t("Close"), action: "voice-err"), draft: draft) } label: {
+                            Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 32, height: 32).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("voice.act.voice-err")
                     }
                 }
                 if v.on {
                     HStack(spacing: 8) {
                         Rectangle().fill(BackplaneDesign.bad).frame(width: 8, height: 8)
-                        Text(Tr.t(v.status)).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).accessibilityIdentifier("voice.status")
+                        Text(Tr.t(v.status)).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1).accessibilityIdentifier("voice.status")
                         ZStack(alignment: .leading) {
                             Rectangle().fill(BackplaneDesign.line).frame(width: 72, height: 4)
                             Rectangle().fill(BackplaneDesign.accent).frame(width: 0.72 * CGFloat(client.voice.level), height: 4)

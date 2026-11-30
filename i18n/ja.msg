@@ -4569,6 +4569,12 @@ ios.enterprise.registered = 登録済み
 ios.enterprise.registered.muted = 登録済み、通知はオフ
 ios.enterprise.expired = サインインの期限切れ、または取り消し
 mobile.crew.empty = ボットやルームはまだありません。作成するとここに表示されます。
+ios.offline.empty = この端末に保存されたデータはまだありません
+ios.pair.field = リンクまたはコードを入力
+ios.accounts.usage.unavailable = 使用状況を取得できません
+ios.picker.title = モデルと推論レベル
+ios.thread.agent.stopped = エージェントが予期せず停止しました
+ios.effort.xhigh = 最高
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
 sidebar.sections.needs = 対応が必要

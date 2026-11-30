@@ -93,9 +93,9 @@ struct DataHubBanner: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
                         DDot(color: client.notice.warn ? BackplaneDesign.warn : BackplaneDesign.faint, size: 8)
-                        Text(Tr.t(client.notice.text)).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                        Text(Tr.t(client.notice.text)).dui(13).foregroundStyle(BackplaneDesign.text).lineLimit(1)
                         Spacer(minLength: 0)
-                    }.padding(.horizontal, 12).padding(.vertical, 6).background(BackplaneDesign.raised)
+                    }.padding(.horizontal, 12).padding(.vertical, 8).background(BackplaneDesign.raised)
                     DLine()
                 }
             }.buttonStyle(.plain).accessibilityIdentifier("hub.banner")
@@ -106,20 +106,27 @@ struct DataHubBanner: View {
 /// The alerts banner is due again a week after its Not now (laterAt, seconds since 1970), at once when it was never pressed or the clock moved back before it.
 func alertsDue(now: Double, laterAt: Double) -> Bool { laterAt <= 0 || now < laterAt || now - laterAt >= 7 * 24 * 60 * 60 }
 
-/// Alerts, offered once the person sees why (DataClient.alertsAsk): one line; Allow alerts shows the system's question, Not now hides it for a week (DataClient.alertsLater, alertsDue).
+/// Alerts, offered on Inbox only as an inset rounded card with a close button: Allow alerts shows the system's question, close hides it for a week (DataClient.alertsLater, alertsDue).
 struct DataAlertsBanner: View {
     let client: DataClient
     var body: some View {
         if client.alertsAsk && client.conn == .online {
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Text(Tr.t("Bub can alert you when a thread needs you.")).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(2)
-                    Spacer(minLength: 0)
-                    Button(Tr.t("Allow alerts")) { Task { await client.enablePush(ask: true) } }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("alerts.allow")
-                    Button(Tr.t("Not now")) { client.alertsLater() }.dmono(12).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("alerts.later")
-                }.padding(.horizontal, 12).padding(.vertical, 6).background(BackplaneDesign.raised)
-                DLine()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "bell.badge").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).padding(.top, 1)
+                    Text(Tr.t("Bub can alert you when a thread needs you.")).dui(14).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button { client.alertsLater() } label: {
+                        Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel(Tr.t("Not now")).accessibilityIdentifier("alerts.later")
+                }
+                Button(Tr.t("Allow alerts")) { Task { await client.enablePush(ask: true) } }
+                    .buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("alerts.allow")
             }
+            .padding(12)
+            .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.card))
+            .overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+            .padding(.horizontal, 14).padding(.vertical, 8)
         }
     }
 }
@@ -133,15 +140,15 @@ struct DataTelemetryBanner: View {
         if let n = client.telemetryNotice {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    Text(Tr.t(n.text)).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(3)
+                    Text(Tr.t(n.text)).dui(13).foregroundStyle(BackplaneDesign.text).lineLimit(3)
                     Spacer(minLength: 0)
                     Button(n.off.isEmpty ? Tr.t("Turn off") : Tr.t(n.off)) { client.telemetryAct("off") }
-                        .buttonStyle(DButton(primary: true)).accessibilityIdentifier("telemetry.off")
+                        .buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("telemetry.off")
                     Button(n.settings.isEmpty ? Tr.t("Settings") : Tr.t(n.settings)) { client.openSettings = true }
-                        .dmono(12).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("telemetry.settings")
+                        .dui(13).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("telemetry.settings")
                     Button { client.telemetryAct("close") } label: { Image(systemName: "xmark").font(.system(size: 12)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28) }
                         .accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("telemetry.close")
-                }.padding(.horizontal, 12).padding(.vertical, 6).background(BackplaneDesign.raised)
+                }.padding(.horizontal, 12).padding(.vertical, 8).background(BackplaneDesign.raised)
                 DLine()
             }
             .task(id: "\(n.token)|\(phase == .active)") { if phase == .active { client.telemetryShown(n.token) } }

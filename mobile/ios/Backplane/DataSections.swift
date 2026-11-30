@@ -98,15 +98,16 @@ struct DProjectRoute: Hashable { var key: String; var title: String }
 /// A section's head: its title, a count, a chevron when it folds.
 struct DataSectionHead: View {
     let s: DSection; let toggle: () -> Void
+    private var hasCountInTitle: Bool { s.title.contains("(\(s.count))") }
     var body: some View {
         Button(action: { if s.fold { toggle() } }) {
             HStack(spacing: 6) {
-                if s.fold { Image(systemName: s.open ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.dim).frame(width: 14) }
+                if s.fold { Image(systemName: s.open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 12, alignment: .leading) }
                 Text(Tr.t(s.title).uppercased()).dmono(11, bold: s.id == "needs").foregroundStyle(s.id == "needs" ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(1)
-                if s.fold || s.kind == "threads" { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                if (s.fold || s.kind == "threads") && !hasCountInTitle { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
                 Spacer(minLength: 0)
             }.padding(.leading, 14).padding(.trailing, 12).padding(.top, 10).frame(minHeight: s.fold ? 44 : 34).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("data.section." + s.id)
+        }.buttonStyle(.plain).dChromeCap().accessibilityIdentifier("data.section." + s.id)
     }
 }
 /// A row's status as a word with its icon, square as the rest of the app: red and solid when the person is wanted or it stopped, the accent
@@ -143,27 +144,41 @@ struct DBoardBadge: View {
 /// listed, dimmed, and opens nothing. A snoozed row (the hub's `wake`) says when it comes back.
 struct DataSectionThread: View {
     let r: DSecRow; var indent: CGFloat = 14; var showProject = false; let open: (String) -> Void
-    private var sub: String {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var meta: String {
         var parts: [String] = []
         if showProject && !r.project.isEmpty { parts.append(r.project) }
         if let m = r.mark { parts.append(dAway(m.short, m.away)) }
-        if !r.wake.isEmpty { parts.append(Tr.mobile_snooze_wakes(time: r.ago)) } else if !r.ago.isEmpty { parts.append(r.ago) }
         return parts.joined(separator: " · ")
+    }
+    private var timeText: String {
+        if !r.wake.isEmpty { return Tr.mobile_snooze_wakes(time: r.ago) }
+        return r.ago
     }
     var body: some View {
         Button { if !r.off { open(r.nav) } } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if !r.provider.isEmpty { ProviderMark(provider: r.provider, size: 12) }
-                        Text(r.title).dui(15, weight: r.word == "needs" ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2)
-                        if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.pinned." + r.id) }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if !r.provider.isEmpty { ProviderMark(provider: r.provider, size: 12) }
+                    Text(r.title).dui(15, weight: r.word == "needs" ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
+                    if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.pinned." + r.id) }
+                    Spacer(minLength: 6)
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        if !timeText.isEmpty { Text(timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize().dChromeCap() }
+                        if let p = r.pill { DStatusPill(pill: p).dChromeCap().accessibilityIdentifier("data.section.pill." + r.id) }
                     }
-                    if !sub.isEmpty { Text(sub).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle) }
                 }
-                Spacer(minLength: 0)
-                if let p = r.pill { DStatusPill(pill: p).accessibilityIdentifier("data.section.pill." + r.id) }
-            }.padding(.leading, indent).padding(.trailing, 12).padding(.vertical, 6).frame(minHeight: 52).contentShape(Rectangle()).opacity(r.off ? 0.55 : 1)
+                if dynamicTypeSize.isAccessibilitySize && (!timeText.isEmpty || r.pill != nil) {
+                    HStack(spacing: 8) {
+                        if !timeText.isEmpty { Text(timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize() }
+                        if let p = r.pill { DStatusPill(pill: p).accessibilityIdentifier("data.section.pill." + r.id) }
+                        Spacer(minLength: 0)
+                    }.dChromeCap()
+                }
+                if !meta.isEmpty {
+                    Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle).dChromeCap()
+                }
+            }.padding(.leading, indent).padding(.trailing, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off ? 0.55 : 1)
         }.buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
     }
 }
@@ -259,7 +274,7 @@ struct DataSectionProject: View {
             if r.dots.count > 1 { HStack(spacing: 3) { ForEach(Array(r.dots.enumerated()), id: \.offset) { _, d in Circle().fill(d.dim ? BackplaneDesign.faint : (d.here ? BackplaneDesign.accent : BackplaneDesign.dim)).frame(width: 5, height: 5) } }.accessibilityHidden(true) }
             Spacer(minLength: 0)
             if r.rest > 0 { Text("\(r.rest)").dmono(11).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.rest." + r.key) }
-            if r.running > 0 { Text(Tr.ios_sections_running(n: r.running)).dmono(11, bold: true).foregroundStyle(BackplaneDesign.accent).lineLimit(1).fixedSize() }
+            if r.running > 0 { Text(Tr.ios_sections_running(n: r.running)).dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.accent).lineLimit(1).fixedSize() }
             // what of it waits on the person (its rows are in Needs you, folded or not)
             if r.needsCount > 0 { Text("\(r.needsCount)").dmono(11, bold: true).foregroundStyle(BackplaneDesign.background).padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20).background(BackplaneDesign.bad, in: Capsule()).accessibilityIdentifier("data.section.needs." + r.key) }
             if r.pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(BackplaneDesign.dim) }
@@ -295,19 +310,21 @@ struct DataProjectPageView: View {
             // (`project-home-<id>`): Board, Schematic and 3D when it has a board, Files always
             if let p = project {
                 VStack(alignment: .leading, spacing: 8) {
-                    if !p.root.isEmpty { Text(verbatim: p.root).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2).textSelection(.enabled).accessibilityIdentifier("data.project.page.path") }
+                    if !p.root.isEmpty { Text(verbatim: p.root).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2).textSelection(.enabled).dChromeCap().accessibilityIdentifier("data.project.page.path") }
                     // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
-                    if p.gone { Text(Tr.k("android.project.gone")).dmono(12).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("data.project.page.gone") }
-                    HStack(spacing: 8) {
-                        ForEach(((card?.boards.isEmpty ?? true) ? [] : ["Board", "Schematic", "3D"]) + ["Files"], id: \.self) { t in
-                            Button { path.append(DViewerRoute(id: "project-home-" + p.id, tab: t)) } label: {
-                                Text(Tr.t(t)).dui(12, weight: .semibold).lineLimit(1).foregroundStyle(BackplaneDesign.text)
-                                    .padding(.horizontal, 10).frame(minHeight: 30)
-                                    .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
-                                    .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                            }.buttonStyle(.plain).accessibilityIdentifier("data.project.page.tool.\(t)")
+                    if p.gone { Text(Tr.k("android.project.gone")).dui(13).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("data.project.page.gone") }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(((card?.boards.isEmpty ?? true) ? [] : ["Board", "Schematic", "3D"]) + ["Files"], id: \.self) { t in
+                                Button { path.append(DViewerRoute(id: "project-home-" + p.id, tab: t)) } label: {
+                                    Text(Tr.t(t)).dui(13, weight: .semibold).lineLimit(1).fixedSize().foregroundStyle(BackplaneDesign.text)
+                                        .padding(.horizontal, 12).frame(minHeight: 36)
+                                        .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+                                        .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                                }.buttonStyle(.plain).accessibilityIdentifier("data.project.page.tool.\(t)")
+                            }
                         }
-                    }
+                    }.dChromeCap()
                     // more than one board: each opens on its own, as the desktop's project page lists them (one board: Board above is it)
                     if boards.count > 1 {
                         ForEach(boards, id: \.self) { b in
@@ -321,40 +338,51 @@ struct DataProjectPageView: View {
                             }.buttonStyle(.plain).accessibilityIdentifier("data.project.page.board")
                         }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 8).dataRow()
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 8).dataRow(BackplaneDesign.background)
             }
             if let c = card, !c.goal.isEmpty || !c.boards.isEmpty || c.leadDays > 0 || !c.estimateWarnings.isEmpty {
                 Button { whole.toggle() } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        if !c.goal.isEmpty { Text(c.goal).dui(13).foregroundStyle(BackplaneDesign.text).lineLimit(whole ? 20 : 2).multilineTextAlignment(.leading) }
-                        if !c.boards.isEmpty { Text(Tr.t("Boards").uppercased() + "  " + c.boards.joined(separator: " · ")).dmono(10).foregroundStyle(BackplaneDesign.dim).lineLimit(2) }
-                        if c.leadDays > 0 { Text(Tr.order_lead_days(days: c.leadDays)).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("data.project.page.lead") }
-                        if !c.estimateWarnings.isEmpty { Text(Tr.order_estimate_warnings(warnings: c.estimateWarnings)).dmono(11).foregroundStyle(BackplaneDesign.warn).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("data.project.page.warnings") }
+                        if !c.goal.isEmpty { Text(c.goal).dui(14).foregroundStyle(BackplaneDesign.text).lineLimit(whole ? 20 : 2).multilineTextAlignment(.leading) }
+                        if !c.boards.isEmpty { Text(Tr.t("Boards").uppercased() + "  " + c.boards.joined(separator: " · ")).dmono(10).foregroundStyle(BackplaneDesign.dim).lineLimit(2).dChromeCap() }
+                        if c.leadDays > 0 { Text(Tr.order_lead_days(days: c.leadDays)).dui(12).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("data.project.page.lead") }
+                        if !c.estimateWarnings.isEmpty { Text(Tr.order_estimate_warnings(warnings: c.estimateWarnings)).dui(12).foregroundStyle(BackplaneDesign.warn).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("data.project.page.warnings") }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 8).contentShape(Rectangle())
-                }.buttonStyle(.plain).background(BackplaneDesign.panel).accessibilityIdentifier("data.project.page.card").dataRow()
+                }.buttonStyle(.plain).accessibilityIdentifier("data.project.page.card").dataRow(BackplaneDesign.background)
             }
-            if !buyFailed.isEmpty { Text(buyFailed).dmono(11).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 14).padding(.vertical, 6).dataRow() }
+            if !buyFailed.isEmpty { Text(buyFailed).dui(13).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 14).padding(.vertical, 6).dataRow(BackplaneDesign.background) }
             if let page {
                 ForEach(page.sections.filter { !$0.rows.isEmpty || ($0.fold && $0.count > 0) }) { s in
-                    DataSectionHead(s: s) { if s.toggle == "page-older" { older.toggle() } else { done.toggle() }; Task { await load() } }.dataRow()
+                    DataSectionHead(s: s) { if s.toggle == "page-older" { older.toggle() } else { done.toggle() }; Task { await load() } }.dataRow(BackplaneDesign.background)
                     ForEach(s.rows) { r in
-                        if let room = r.swarmRoom, let n = r.need { DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { path.append(DSwarmRoute(id: room, name: r.title)) }, openThread: { path.append($0) }) { await load() }.dataRow() }
-                        else { DataSectionThread(r: r) { nav in if let room = r.swarmRoom { path.append(DSwarmRoute(id: room, name: r.title)) } else { path.append(nav) } }.farHide(r, client) { await load() }.rowSwipes(r, client) { await load() }.dataRow() }
+                        if let room = r.swarmRoom, let n = r.need { DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { path.append(DSwarmRoute(id: room, name: r.title)) }, openThread: { path.append($0) }) { await load() }.dataRow(BackplaneDesign.background) }
+                        else { DataSectionThread(r: r) { nav in if let room = r.swarmRoom { path.append(DSwarmRoute(id: room, name: r.title)) } else { path.append(nav) } }.farHide(r, client) { await load() }.rowSwipes(r, client) { await load() }.dataRow(BackplaneDesign.background) }
                     }
                 }
-                if page.sections.allSatisfy({ $0.rows.isEmpty && $0.count == 0 }) { Text(Tr.t("No threads")).dmono(12).foregroundStyle(BackplaneDesign.faint).padding(14).dataRow() }
+                if page.sections.allSatisfy({ $0.rows.isEmpty && $0.count == 0 }) { Text(Tr.t("No threads")).dui(14).foregroundStyle(BackplaneDesign.faint).padding(14).dataRow(BackplaneDesign.background) }
                 // under the threads, as the desktop's project page: its README (when it has one) and its goal and notes, folded, read-only
                 if let p = project {
-                    if let r = readme { DataProjectNote(title: Tr.k("gpui.readme").uppercased(), tag: "readme", empty: "") { r }.dataRow() }
-                    if client.has("projecthome") { DataProjectNote(title: Tr.k("gpui.goal.notes"), tag: "goal", empty: Tr.k("gpui.no.goal.yet.ask.an")) { await client.projectIntent(p.id) }.dataRow() }
+                    if let r = readme { DataProjectNote(title: Tr.k("gpui.readme").uppercased(), tag: "readme", empty: "") { r }.dataRow(BackplaneDesign.background) }
+                    if client.has("projecthome") { DataProjectNote(title: Tr.k("gpui.goal.notes"), tag: "goal", empty: Tr.k("gpui.no.goal.yet.ask.an")) { await client.projectIntent(p.id) }.dataRow(BackplaneDesign.background) }
                 }
-            } else { DLoading(text: Tr.t("Loading…")).dataRow() }
+            } else { DLoading(text: Tr.t("Loading…")).dataRow(BackplaneDesign.background) }
         }
         .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)
+        .background(BackplaneDesign.background)
         // opening the page is a visit: the hub's bench (Recent) follows where the person was last, on this phone too
-        .navigationTitle(route.title).task { await client.visitProject(route.key); await load() }.refreshable { await load() }
-        .toolbar { if let p = project { ToolbarItem(placement: .primaryAction) { Button { onNew(p.id) } label: { Image(systemName: "plus") }.accessibilityIdentifier("data.project.page.new") } } }
-        .toolbar { if let b = buy { ToolbarItem(placement: .primaryAction) { Button { buyAsk = b } label: { Image(systemName: "cart") }.disabled(buying).accessibilityLabel(Tr.t(b.label)).accessibilityIdentifier("data.project.page.buy") } } }
+        .dataBar(route.title).task { await client.visitProject(route.key); await load() }.refreshable { await load() }
+        .toolbar {
+            if let b = buy {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { buyAsk = b } label: { Image(systemName: "cart").foregroundStyle(BackplaneDesign.dim) }.disabled(buying).accessibilityLabel(Tr.t(b.label)).accessibilityIdentifier("data.project.page.buy")
+                }.dflat()
+            }
+            if let p = project {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { onNew(p.id) } label: { Image(systemName: "plus").foregroundStyle(BackplaneDesign.dim) }.accessibilityIdentifier("data.project.page.new")
+                }.dflat()
+            }
+        }
         .confirmationDialog(Tr.ios_buy_ask(project: route.title), isPresented: Binding(get: { buyAsk != nil }, set: { if !$0 { buyAsk = nil } }), titleVisibility: .visible) {
             Button(Tr.t("Buy it")) { if let b = buyAsk { startBuy(b) } }.accessibilityIdentifier("data.project.page.buy.confirm")
             Button(Tr.t("Cancel"), role: .cancel) {}
@@ -382,18 +410,18 @@ struct DataProjectNote: View {
         VStack(alignment: .leading, spacing: 6) {
             Button { open.toggle() } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 12, alignment: .leading)
                     Text(verbatim: title).dmono(11).foregroundStyle(BackplaneDesign.dim)
                     Spacer()
-                }.frame(minHeight: 36).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("data.project.page.\(tag)")
+                }.frame(minHeight: 40).contentShape(Rectangle())
+            }.buttonStyle(.plain).dChromeCap().accessibilityIdentifier("data.project.page.\(tag)")
             if open {
                 if let t = text {
-                    if t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text(verbatim: empty).dmono(12).foregroundStyle(BackplaneDesign.faint) }
+                    if t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text(verbatim: empty).dui(13).foregroundStyle(BackplaneDesign.faint) }
                     else { DataMarkdown(text: t).accessibilityIdentifier("data.project.page.\(tag).text") }
-                } else { Text(Tr.t("Loading…")).dmono(12).foregroundStyle(BackplaneDesign.faint) }
+                } else { Text(Tr.t("Loading…")).dui(13).foregroundStyle(BackplaneDesign.faint) }
             }
-        }.padding(.horizontal, 14).padding(.vertical, 2)
+        }.padding(.leading, 14).padding(.trailing, 12).padding(.vertical, 2)
         .task(id: open) { if open && text == nil { text = await load() } }
     }
 }

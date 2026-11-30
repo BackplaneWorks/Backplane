@@ -66,8 +66,8 @@ struct UIKitField: UIViewRepresentable {
         v.font = font ?? UIFont.preferredFont(forTextStyle: .body)
         v.adjustsFontForContentSizeCategory = true
         v.backgroundColor = .clear
-        v.textContainerInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
-        v.textContainer.lineFragmentPadding = 0
+        v.textContainerInset = UIEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
+        v.textContainer.lineFragmentPadding = 2
         v.isScrollEnabled = false
         // TextKit lays out only the visible part of a long text
         v.layoutManager.allowsNonContiguousLayout = true
@@ -85,8 +85,8 @@ struct UIKitField: UIViewRepresentable {
         label.translatesAutoresizingMaskIntoConstraints = false
         v.addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: v.leadingAnchor), label.topAnchor.constraint(equalTo: v.topAnchor),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: v.frameLayoutGuide.trailingAnchor),
+            label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 4), label.topAnchor.constraint(equalTo: v.topAnchor, constant: 2),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: v.frameLayoutGuide.trailingAnchor, constant: -4),
         ])
         ComposerHandle.view = v
         return v
@@ -106,10 +106,15 @@ struct UIKitField: UIViewRepresentable {
             context.coordinator.applying = true
             defer { context.coordinator.applying = false }
             if v.markedTextRange != nil { v.unmarkText() }
+            let wasEmpty = v.text.isEmpty
             let sel = v.selectedRange
             v.text = text
             let n = (text as NSString).length
-            v.selectedRange = NSRange(location: min(sel.location, n), length: min(sel.length, max(0, n - min(sel.location, n))))
+            if wasEmpty && n > 0 {
+                v.selectedRange = NSRange(location: n, length: 0)
+            } else {
+                v.selectedRange = NSRange(location: min(sel.location, n), length: min(sel.length, max(0, n - min(sel.location, n))))
+            }
             v.undoManager?.removeAllActions()
         }
         if let c = caret, c.rev != context.coordinator.caretRev {
@@ -133,19 +138,22 @@ struct UIKitField: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView v: UITextView, context: Context) -> CGSize? {
         let width = proposal.width ?? 280
         let line = v.font?.lineHeight ?? 20
+        let insetV = v.textContainerInset.top + v.textContainerInset.bottom
+        let minH = ceil(line + insetV)
+        let maxH = ceil(line * 5 + insetV)
         #if DEBUG
         let t0 = CACurrentMediaTime()
         defer { if Stall.on { NSLog("Backplane field sizeThatFits %.1f ms bytes=%d fast=%@", (CACurrentMediaTime() - t0) * 1000, text.utf8.count, String(Self.fast)) } }
         #endif
         // Laying out the whole text to find its height costs time in proportion to its length at every edit. Beyond about
-        // 600 bytes the field is simply six lines tall and scrolls, and only the visible lines are laid out.
+        // 600 bytes the field is simply five whole lines tall and scrolls, and only the visible lines are laid out.
         if Self.fast, text.utf8.count > 600 {
             if !v.isScrollEnabled { v.isScrollEnabled = true }
-            return CGSize(width: width, height: line * 6)
+            return CGSize(width: width, height: maxH)
         }
         let fit = v.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let h = min(max(fit, line), line * 6)
-        let scroll = fit > line * 6
+        let h = min(max(ceil(fit), minH), maxH)
+        let scroll = fit > maxH + 1
         if v.isScrollEnabled != scroll { v.isScrollEnabled = scroll }
         return CGSize(width: width, height: h)
     }

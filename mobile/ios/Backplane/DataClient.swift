@@ -202,6 +202,11 @@ final class DataClient {
     /// the pairing screen is open over a paired hub, to add another (Settings → Add a hub)
     var adding = false
     var hubName: String { link.flatMap { Pairing.key($0) } ?? "" }
+    /// Human-readable hub title: the hub's own machine name when known, falling back to its address or "Backplane".
+    var hubDisplayName: String {
+        if let n = home?.name.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+        return hubName.isEmpty ? "Backplane" : hubName
+    }
 
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var inflater: RawInflater?

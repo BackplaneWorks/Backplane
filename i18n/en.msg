@@ -4546,6 +4546,12 @@ ios.enterprise.registered = Registered
 ios.enterprise.registered.muted = Registered, alerts off
 ios.enterprise.expired = Sign-in expired or revoked
 mobile.crew.empty = No bots or rooms yet. The ones you make show here.
+ios.offline.empty = Nothing saved on this phone yet
+ios.pair.field = Enter link or code
+ios.accounts.usage.unavailable = Usage unavailable
+ios.picker.title = Model & effort
+ios.thread.agent.stopped = Agent stopped unexpectedly
+ios.effort.xhigh = Extra high
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
 sidebar.sections.needs = Needs you
