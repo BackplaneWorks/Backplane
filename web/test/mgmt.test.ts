@@ -1,12 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import {
   abbrev,
+  askAiBomContext,
   badgeOf,
+  bomWebSearchUrl,
   buildBomUndoParams,
   drcWords,
+  filterBomAlts,
   filterBomLines,
   filterCheckGroups,
   findingRefs,
+  formatBomAllAlts,
+  formatBomAltInfo,
+  formatBomComponentInfo,
   formatUtcDay,
   isBomWriteCurrent,
   isChecksFixCurrent,
@@ -300,5 +306,48 @@ describe("Management strip pure model", () => {
         expect(overlap).toBe(false);
       }
     }
+  });
+
+  test("BOM context menu formatters, web search URL, and alternative parts filter", () => {
+    const line = {
+      id: "R1",
+      refs: ["R1", "R2"],
+      qty: 2,
+      value: "10k",
+      footprint: "Resistor_SMD:R_0603",
+      mfr: "YAGEO",
+      mpn: "RC0603FR-0710KL",
+      fab: "C25804",
+    };
+    const info = formatBomComponentInfo(line);
+    expect(info).toContain("Refs: R1, R2");
+    expect(info).toContain("Value: 10k");
+    expect(info).toContain("Footprint: Resistor_SMD:R_0603");
+    expect(info).toContain("Manufacturer: YAGEO");
+    expect(info).toContain("MPN: RC0603FR-0710KL");
+    expect(info).toContain("Fab PN: C25804");
+
+    const alts = [
+      { fab: "C22775", model: "0603WAF1002T5E", mfr: "UNI-ROYAL", stock: 50000, class: "basic", price: 0.0012, package: "0603" },
+      { fab: "C25804", model: "RC0603FR-0710KL", mfr: "YAGEO", stock: 12000, class: "extended", price: 0.002, package: "0603" },
+    ];
+    expect(formatBomAltInfo(alts[0])).toContain("Manufacturer: UNI-ROYAL");
+    expect(formatBomAltInfo(alts[0])).toContain("MPN: 0603WAF1002T5E");
+    const allText = formatBomAllAlts(alts);
+    expect(allText).toContain("0603WAF1002T5E · UNI-ROYAL");
+    expect(allText).toContain("RC0603FR-0710KL · YAGEO");
+
+    const aiCtx = askAiBomContext(line, alts);
+    expect(aiCtx).toContain("BOM Component:\n");
+    expect(aiCtx).toContain("Alternative Parts:\n");
+
+    expect(bomWebSearchUrl("C0402C104K+7867")).toBe("https://www.google.com/search?q=C0402C104K%2B7867");
+    expect(bomWebSearchUrl("", "YAGEO")).toBe("https://www.google.com/search?q=YAGEO");
+    expect(bomWebSearchUrl("", "")).toBeNull();
+
+    expect(filterBomAlts(alts, "").length).toBe(2);
+    expect(filterBomAlts(alts, "yageo").map((a) => a.model)).toEqual(["RC0603FR-0710KL"]);
+    expect(filterBomAlts(alts, "uni 1002").map((a) => a.model)).toEqual(["0603WAF1002T5E"]);
+    expect(filterBomAlts(alts, "murata")).toEqual([]);
   });
 });

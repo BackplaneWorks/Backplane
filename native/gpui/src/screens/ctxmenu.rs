@@ -40,6 +40,7 @@ pub const LOCAL_FILE_OPEN: &str = "local:file-open";
 pub const LOCAL_FILE_REVEAL: &str = "local:file-reveal";
 pub const LOCAL_COPY: &str = "local:copy";
 pub const LOCAL_QUOTE: &str = "local:quote";
+pub const LOCAL_ASK_AI: &str = "local:ask-ai";
 pub const LOCAL_COPY_IMAGE: &str = "local:copy-image";
 /// A picture's Save image as…: the original file, at full size (images.rs `Save`).
 pub const LOCAL_SAVE_IMAGE: &str = "local:save-image";
@@ -85,7 +86,7 @@ pub fn term_items(has_sel: bool) -> Vec<Item> {
     /* i18n-ok: menu labels, drawn through trs in render */ let mut v = if has_sel { vec![item("Copy", LOCAL_TERM, "copy", false)] } else { vec![] };
     /* i18n-ok: a menu label, drawn through trs in render */ v.push(item("Paste", LOCAL_TERM, "paste", false)); v
 }
-fn item(label: &str, action: &str, value: &str, confirm: bool) -> Item { Item { label: label.into(), action: action.into(), value: value.into(), confirm, note: String::new() } }
+pub(crate) fn item(label: &str, action: &str, value: &str, confirm: bool) -> Item { Item { label: label.into(), action: action.into(), value: value.into(), confirm, note: String::new() } }
 
 /// A Download item: (hub address, name) in its value.
 pub fn download_item(url: &str, name: &str) -> Item { /* i18n-ok: a menu label, drawn through trs in render */ item("Download", LOCAL_DOWNLOAD, &format!("{url}\n{name}"), false) }
@@ -310,6 +311,7 @@ impl Backplane {
             Some((a, v)) if a == LOCAL_FILE_OPEN || a == LOCAL_FILE_REVEAL => { self.ctx_close(cx); self.file_open(&v, a == LOCAL_FILE_REVEAL); return }
             Some((a, v)) if a == LOCAL_COPY => { self.ctx_close(cx); cx.write_to_clipboard(ClipboardItem::new_string(v)); return }
             Some((a, v)) if a == LOCAL_QUOTE => { self.ctx_close(cx); self.quote_into_composer(&v, window, cx); return }
+            Some((a, v)) if a == LOCAL_ASK_AI => { self.ctx_close(cx); self.insert_context_into_composer(&v, window, cx); return }
             Some((a, v)) if a == LOCAL_URL_OPEN => { self.ctx_close(cx); cx.open_url(&v); return }
             Some((a, v)) if a == LOCAL_LINK_FILE || a == LOCAL_KICAD_EMBED || a == LOCAL_SOLIDCRAFT_OPEN => { self.ctx_close(cx); self.link_file(&v, a == LOCAL_KICAD_EMBED, cx); return }
             Some((a, v)) if a == LOCAL_DOWNLOAD => { self.ctx_close(cx); if let Some((u, n)) = v.split_once('\n') { self.download(u.to_string(), n.to_string(), super::dlbar::From::Other, cx); } return }

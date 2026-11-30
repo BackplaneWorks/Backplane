@@ -842,6 +842,14 @@ function mountApp(): void {
     getThreadId: () => selectedThreadId,
     getThreadGen: () => threadGen,
     onSendText: (text) => { void sendMessage(text); },
+    onInsertDraft: (text) => {
+      const body = text.trim();
+      if (!body) return;
+      const cur = composer.getDraft();
+      const prefix = !cur || cur.endsWith("\n\n") ? "" : cur.endsWith("\n") ? "\n" : "\n\n";
+      composer.setDraft(`${cur}${prefix}${body}\n\n`);
+      composer.focus();
+    },
     onOpenChange: () => syncRightArea(),
   });
 

@@ -44,6 +44,16 @@ export interface BomLine {
   stock?: BomStock;
 }
 
+export interface BomAlternative {
+  fab?: string;
+  model?: string;
+  mfr?: string;
+  stock?: number;
+  class?: string;
+  price?: number;
+  package?: string;
+}
+
 export interface BomInfo {
   badge?: { n?: number; tone?: string };
   source?: string;
@@ -386,10 +396,92 @@ export function filterBomLines(lines: BomLine[], q: string): BomLine[] {
       l.value ?? "",
       l.footprint ?? "",
       l.mpn ?? "",
+      l.mfr ?? "",
       l.fab ?? "",
     ].join(" ").toLowerCase();
     return words.every((w) => (w === "dnp" && Boolean(l.dnp)) || hay.includes(w));
   });
+}
+
+export function filterBomAlts(alts: BomAlternative[], q: string): BomAlternative[] {
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return alts;
+  return alts.filter((a) => {
+    const hay = [a.mfr ?? "", a.model ?? "", a.fab ?? ""].join(" ").toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+
+export function formatBomComponentInfo(l: BomLine): string {
+  const out: string[] = [];
+  const refs = (l.refs ?? []).filter(Boolean).join(", ");
+  if (refs) out.push(`Refs: ${refs}`);
+  const val = (l.value ?? "").trim();
+  if (val) out.push(`Value: ${val}`);
+  const fp = (l.footprint ?? "").trim();
+  if (fp) out.push(`Footprint: ${fp}`);
+  const mfr = (l.mfr ?? "").trim();
+  if (mfr) out.push(`Manufacturer: ${mfr}`);
+  const mpn = (l.mpn ?? "").trim();
+  if (mpn) out.push(`MPN: ${mpn}`);
+  const fab = (l.stock?.fab || l.fab || "").trim();
+  if (fab) out.push(`Fab PN: ${fab}`);
+  return out.join("\n");
+}
+
+export function formatBomAltInfo(alt: BomAlternative): string {
+  const out: string[] = [];
+  const mfr = (alt.mfr ?? "").trim();
+  if (mfr) out.push(`Manufacturer: ${mfr}`);
+  const model = (alt.model ?? "").trim();
+  if (model) out.push(`MPN: ${model}`);
+  const fab = (alt.fab ?? "").trim();
+  if (fab) out.push(`Fab PN: ${fab}`);
+  const pkg = (alt.package ?? "").trim();
+  if (pkg) out.push(`Package: ${pkg}`);
+  const cls = (alt.class ?? "").trim();
+  if (cls) out.push(`Class: ${cls}`);
+  if (typeof alt.stock === "number" && alt.stock >= 0) out.push(`Stock: ${abbrev(alt.stock)}`);
+  if (typeof alt.price === "number") out.push(`Price: ${money(alt.price)}`);
+  return out.join("\n");
+}
+
+export function formatBomAllAlts(alts: BomAlternative[]): string {
+  const lines: string[] = [];
+  for (const alt of alts) {
+    const model = (alt.model ?? "").trim();
+    const mfr = (alt.mfr ?? "").trim();
+    const head = model && mfr ? `${model} · ${mfr}` : model || mfr || (alt.fab ?? "").trim();
+    if (!head) continue;
+    const meta: string[] = [];
+    const fab = (alt.fab ?? "").trim();
+    if (fab && fab !== head) meta.push(fab);
+    const pkg = (alt.package ?? "").trim();
+    if (pkg) meta.push(pkg);
+    const cls = (alt.class ?? "").trim();
+    if (cls) meta.push(cls);
+    if (typeof alt.stock === "number" && alt.stock >= 0) meta.push(`stock: ${abbrev(alt.stock)}`);
+    if (typeof alt.price === "number") meta.push(money(alt.price));
+    lines.push(meta.length > 0 ? `- ${head} (${meta.join(", ")})` : `- ${head}`);
+  }
+  return lines.join("\n");
+}
+
+export function askAiBomContext(l: BomLine, alts?: BomAlternative[]): string {
+  const parts: string[] = [];
+  const info = formatBomComponentInfo(l);
+  if (info) parts.push(`BOM Component:\n${info}`);
+  if (alts && alts.length > 0) {
+    const altsText = formatBomAllAlts(alts);
+    if (altsText) parts.push(`Alternative Parts:\n${altsText}`);
+  }
+  return parts.join("\n\n");
+}
+
+export function bomWebSearchUrl(mpn?: string, mfr?: string): string | null {
+  const q = (mpn ?? "").trim() || (mfr ?? "").trim();
+  if (!q) return null;
+  return `https://www.google.com/search?q=${encodeURIComponent(q)}`;
 }
 
 export function findingRefs(names: string): string[] {

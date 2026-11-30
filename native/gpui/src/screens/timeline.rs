@@ -1717,8 +1717,7 @@ impl Backplane {
         if !s.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(s)); }
     }
     fn timeline_selected(&self) -> String { self.screens.reg.borrow().selected(self.active_rows()) }
-    /// Insert the selected text as a Markdown blockquote into the active composer and focus it.
-    pub(crate) fn quote_into_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn active_composer(&mut self) -> Entity<super::composer::Composer> {
         let bot_kind = self.data["bot"]["kind"].as_str().unwrap_or("");
         let field_input = if self.project_page.is_none() {
             match bot_kind {
@@ -1729,14 +1728,25 @@ impl Backplane {
         } else {
             None
         };
-        let target = match field_input {
+        match field_input {
             Some(input) => input,
             None => {
                 self.want_focus = true;
                 self.input.clone()
             }
-        };
+        }
+    }
+    /// Insert the selected text as a Markdown blockquote into the active composer and focus it.
+    pub(crate) fn quote_into_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.active_composer();
         target.update(cx, |c, cx| c.insert_quote(text, cx));
+        target.focus_handle(cx).focus(window);
+        cx.notify();
+    }
+    /// Insert structured context (e.g. BOM component info) into the active composer and focus it so the user can ask a question.
+    pub(crate) fn insert_context_into_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.active_composer();
+        target.update(cx, |c, cx| c.insert_context(text, cx));
         target.focus_handle(cx).focus(window);
         cx.notify();
     }
