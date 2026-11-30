@@ -2,6 +2,7 @@
 // Tall bordered input box ("Ask anything: @bot, >thread, %project, #room, $skill, /btw"),
 // slash-command popup (hello.commands), mentions popup, and bottom toolbar row
 // with model chip on the left and accent-blue Send / red Stop on the right.
+import { parsePauseNotice, renderPauseNotice } from "./budget-notice";
 import { applyTriggerChoice, findTriggerAtCaret } from "./composer-triggers";
 import { t, trs } from "./i18n";
 import {
@@ -14,6 +15,12 @@ import {
   type PickerSnapshot,
 } from "./model-picker-model";
 import type { PlanModeInfo } from "./sidebar";
+import {
+  renderUsagePopover,
+  type UsageActId,
+  type UsageCombo,
+  type UsagePayload,
+} from "./usage-popover";
 // @ts-ignore virtual module injected by web/build.ts
 import { PROVIDER_MARKS } from "virtual:provider-marks";
 
@@ -51,6 +58,10 @@ export interface ComposerCallbacks {
   onSelectEffort?: (effort: string) => Promise<void> | void;
   onToggleFavorite?: (provider: string, model: string, on: boolean) => Promise<string[] | null | void> | void;
   getFavoriteModels?: () => string[];
+  onFetchUsage?: () => Promise<{ usage?: UsagePayload | null; combo?: UsageCombo | null } | null>;
+  onUsageAction?: (act: UsageActId) => void;
+  onBudgetAction?: (action: string, value: string) => void;
+  onQuotaAction?: (action: string) => void;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -154,7 +165,13 @@ export class ComposerView {
   private modelPickerSnap: PickerSnapshot | null = null;
   private modelPickerQuery = "";
   private modelPickerFocusIdx = -1;
+  private usageBtn: HTMLButtonElement;
+  private usagePopoverEl: HTMLElement;
+  private usagePopoverOpen = false;
+  private usageReqSeq = 0;
+  private noticesEl: HTMLElement;
   private onDocMouseDown: (e: MouseEvent) => void;
+  private onDocKeyDown: (e: KeyboardEvent) => void;
   private planChipBtn: HTMLButtonElement;
   private planChipIconHost: HTMLElement;
   private planChipLbl: HTMLElement;
@@ -372,23 +389,52 @@ export class ComposerView {
     this.sendBtn.setAttribute("data-testid", "composer-send");
     this.sendBtn.addEventListener("click", () => this.submit());
 
-    btns.append(this.attachBtn, this.voiceBtn, this.stopBtn, this.sendBtn);
+    this.noticesEl = document.createElement("div");
+    this.noticesEl.className = "bp-composer-notices";
+    this.noticesEl.setAttribute("data-testid", "composer-notices");
+
+    this.usageBtn = document.createElement("button");
+    this.usageBtn.type = "button";
+    this.usageBtn.className = "bp-composer-usage bp-hidden";
+    this.usageBtn.setAttribute("data-testid", "composer-usage-chip");
+    this.usageBtn.setAttribute("aria-haspopup", "dialog");
+    this.usageBtn.setAttribute("aria-expanded", "false");
+    this.usageBtn.title = t("composer.usage.tip", "Context and token usage");
+    this.usageBtn.addEventListener("click", () => { void this.toggleUsagePopover(); });
+
+    this.usagePopoverEl = document.createElement("div");
+    this.usagePopoverEl.className = "bp-usage-popover bp-hidden";
+    this.usagePopoverEl.setAttribute("data-testid", "usage-popover");
+    this.usagePopoverEl.setAttribute("role", "dialog");
+
+    btns.append(this.usageBtn, this.attachBtn, this.voiceBtn, this.stopBtn, this.sendBtn);
     bar.append(modelWrap, this.planChipBtn, this.memoryEl, btns);
-    inner.append(this.modelPickerEl, this.popupEl, this.errorEl, this.replyEl, this.attachStripEl, this.planBarEl, this.fileInput, this.textarea, bar);
+    inner.append(this.noticesEl, this.usagePopoverEl, this.modelPickerEl, this.popupEl, this.errorEl, this.replyEl, this.attachStripEl, this.planBarEl, this.fileInput, this.textarea, bar);
     wrap.appendChild(inner);
     container.appendChild(wrap);
 
     this.onDocMouseDown = (e: MouseEvent) => {
       if (!this.modelPickerEl.isConnected) {
         document.removeEventListener("mousedown", this.onDocMouseDown);
+        document.removeEventListener("keydown", this.onDocKeyDown);
         return;
       }
-      if (!this.modelPickerOpen) return;
       const target = e.target as Node | null;
-      if (target && (this.modelPickerEl.contains(target) || this.modelBtn.contains(target))) return;
-      this.closeModelPicker();
+      if (this.modelPickerOpen && (!target || (!this.modelPickerEl.contains(target) && !this.modelBtn.contains(target)))) {
+        this.closeModelPicker();
+      }
+      if (this.usagePopoverOpen && (!target || (!this.usagePopoverEl.contains(target) && !this.usageBtn.contains(target)))) {
+        this.closeUsagePopover();
+      }
+    };
+    this.onDocKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && this.usagePopoverOpen) {
+        e.preventDefault();
+        this.closeUsagePopover();
+      }
     };
     document.addEventListener("mousedown", this.onDocMouseDown);
+    document.addEventListener("keydown", this.onDocKeyDown);
 
     this.textarea.addEventListener("paste", (e) => {
       const items = e.clipboardData?.items;
@@ -473,13 +519,102 @@ export class ComposerView {
     this.providerMarkEl.style.color = badge.color;
     this.providerMarkEl.title = badge.title;
     this.modelTextEl.textContent = chip || "default";
+    // Context percentage lives on the dedicated clickable usage chip (usageBtn),
+    // never inside the model picker button, so clicking it opens the usage popover.
+    this.ctxEl.textContent = "";
+    this.ctxEl.classList.add("bp-hidden");
     if (typeof ctxPct === "number" && Number.isFinite(ctxPct) && ctxPct >= 0) {
-      this.ctxEl.textContent = `ctx ${Math.round(ctxPct)}%`;
-      this.ctxEl.classList.remove("bp-hidden");
-    } else {
-      this.ctxEl.textContent = "";
-      this.ctxEl.classList.add("bp-hidden");
+      if (!this.usageBtn.textContent || this.usageBtn.dataset.fromPct === "1") {
+        this.usageBtn.dataset.fromPct = "1";
+        this.setUsageChip(undefined, ctxPct);
+      }
+    } else if (this.usageBtn.dataset.fromPct === "1") {
+      this.setUsageChip("", undefined);
     }
+  }
+
+  public setUsageChip(tokChip?: string, ctxPct?: number): void {
+    const trimmed = (tokChip || "").trim();
+    if (trimmed) {
+      delete this.usageBtn.dataset.fromPct;
+    }
+    const label = trimmed || (
+      typeof ctxPct === "number" && Number.isFinite(ctxPct) && ctxPct >= 0
+        ? `ctx ${Math.round(ctxPct)}%`
+        : ""
+    );
+    this.usageBtn.textContent = label;
+    this.usageBtn.classList.toggle("bp-hidden", !label);
+    this.usageBtn.classList.remove("tone-warn", "tone-bad");
+    if (typeof ctxPct === "number" && Number.isFinite(ctxPct)) {
+      if (ctxPct >= 85) this.usageBtn.classList.add("tone-bad");
+      else if (ctxPct >= 60) this.usageBtn.classList.add("tone-warn");
+    }
+  }
+
+  public setPauseNotices(budget?: unknown, quota?: unknown): void {
+    this.noticesEl.replaceChildren();
+    const bn = parsePauseNotice(budget);
+    if (bn) {
+      this.noticesEl.appendChild(
+        renderPauseNotice(bn, "budget", (action, value) => this.cb.onBudgetAction?.(action, value)),
+      );
+    }
+    const qn = parsePauseNotice(quota);
+    if (qn) {
+      this.noticesEl.appendChild(
+        renderPauseNotice(qn, "quota", (action) => this.cb.onQuotaAction?.(action)),
+      );
+    }
+  }
+
+  public closeUsagePopover(): void {
+    if (!this.usagePopoverOpen) return;
+    this.usagePopoverOpen = false;
+    this.usagePopoverEl.classList.add("bp-hidden");
+    this.usageBtn.setAttribute("aria-expanded", "false");
+  }
+
+  public openModelPicker(): void {
+    if (!this.modelPickerOpen) {
+      void this.toggleModelPicker();
+    }
+  }
+
+  private async toggleUsagePopover(): Promise<void> {
+    if (this.usagePopoverOpen) {
+      this.closeUsagePopover();
+      return;
+    }
+    this.closeModelPicker();
+    this.usagePopoverOpen = true;
+    this.usageBtn.setAttribute("aria-expanded", "true");
+    this.usagePopoverEl.classList.remove("bp-hidden");
+    this.usagePopoverEl.replaceChildren();
+    const loading = document.createElement("div");
+    loading.className = "bp-usage-sect bp-usage-empty";
+    loading.textContent = t("web.usage.loading", "Loading usage…");
+    this.usagePopoverEl.appendChild(loading);
+
+    const seq = ++this.usageReqSeq;
+    let res: { usage?: UsagePayload | null; combo?: UsageCombo | null } | null = null;
+    try {
+      res = (await this.cb.onFetchUsage?.()) ?? null;
+    } catch {
+      res = null;
+    }
+    if (seq !== this.usageReqSeq || !this.usagePopoverOpen) return;
+    renderUsagePopover(this.usagePopoverEl, res?.usage ?? null, res?.combo ?? null, {
+      onClose: () => this.closeUsagePopover(),
+      onAction: (act) => {
+        if (act === "model") {
+          this.openModelPicker();
+          return;
+        }
+        this.cb.onUsageAction?.(act);
+      },
+      onBudgetAction: (action, value) => this.cb.onBudgetAction?.(action, value),
+    });
   }
 
   public setFeatures(imagesOn: boolean, voiceOn: boolean): void {

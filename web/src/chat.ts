@@ -34,6 +34,8 @@ export interface EntryItem {
   h?: string;
   kind: string;
   text: string;
+  label?: string;
+  tone?: string;
   at: number;
   clientId?: string;
   live?: boolean;
@@ -95,6 +97,69 @@ function formatTime24(ms: number): string {
   if (!ms) return "";
   const d = new Date(toMs(ms));
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+export const FOLD_DETAIL_MAX = 4000;
+
+/** Whether an entry is a mid-turn steer note (PR #1807 / present/thread.rs `is_steer`). */
+export function isSteerEntry(entry: EntryItem): boolean {
+  if (entry.kind !== "note") return false;
+  if (entry.label === "steer") return true;
+  return /^Steered:\s*/i.test(entry.text || "");
+}
+
+/** Whether an entry folds into a collapsible tool-call / steer drawer. */
+export function isFoldableEntry(entry: EntryItem): boolean {
+  return entry.kind === "tool" || entry.kind === "step" || isSteerEntry(entry);
+}
+
+/** Strip the leading "Steered: " prefix for an open steer row (matching present/thread.rs). */
+export function steerBody(text: string): string {
+  return (text || "").replace(/^Steered:\s*/i, "");
+}
+
+/** Bound an open fold row's detail text to `maxChars` code points (matching present/thread.rs `detail`). */
+export function formatFoldDetail(text: string, maxChars = FOLD_DETAIL_MAX): string {
+  const s = text || "";
+  if (s.length <= maxChars) return s;
+  const chars = Array.from(s);
+  if (chars.length <= maxChars) return s;
+  const head = chars.slice(0, maxChars).join("").trimEnd();
+  const rest = chars.length - maxChars;
+  return `${head}\n… (${rest} more characters)`;
+}
+
+/** Format the fold drawer header label (matching present/thread.rs `label`: tool calls, design changes, steers). */
+export function formatFoldLabel(run: EntryItem[]): string {
+  let calls = 0;
+  let steps = 0;
+  let steers = 0;
+  const kinds: string[] = [];
+  for (const e of run) {
+    if (isSteerEntry(e)) {
+      steers += 1;
+    } else if (e.kind === "step") {
+      steps += 1;
+    } else {
+      calls += 1;
+      const nm = (e.tool?.name || e.label || "").trim();
+      if (nm && !kinds.includes(nm) && kinds.length < 3) {
+        kinds.push(nm);
+      }
+    }
+  }
+  const parts: string[] = [];
+  if (calls > 0) {
+    parts.push(`${calls} ${calls === 1 ? "tool call" : "tool calls"}`);
+    if (kinds.length > 0) parts.push(kinds.join(", "));
+  }
+  if (steps > 0) {
+    parts.push(`${steps} ${steps === 1 ? "design change" : "design changes"}`);
+  }
+  if (steers > 0) {
+    parts.push(`${steers} ${steers === 1 ? "steer" : "steers"}`);
+  }
+  return parts.join(" · ");
 }
 
 function formatDuration(deltaMs: number): string {
@@ -209,6 +274,7 @@ export class ChatView {
   private liveNodes = new Map<string, HTMLElement>();
   private imageCache = new Map<string, string>();
   private pinnedToBottom = true;
+  private openFolds = new Set<string>();
   private planExpanded = new Set<string>();
   private planRevisingId = "";
   private planReviseDrafts = new Map<string, string>();
@@ -281,6 +347,7 @@ export class ChatView {
     this.unanswered = null;
     this.btwNote = null;
     this.liveNodes.clear();
+    this.openFolds.clear();
     this.planExpanded.clear();
     this.planRevisingId = "";
     this.planReviseDrafts.clear();
@@ -302,6 +369,7 @@ export class ChatView {
     this.unanswered = null;
     this.btwNote = null;
     this.liveNodes.clear();
+    this.openFolds.clear();
     this.planExpanded.clear();
     this.planRevisingId = "";
     this.planReviseDrafts.clear();
@@ -669,29 +737,22 @@ export class ChatView {
       return;
     }
     let lastUserAt = 0;
-    for (const entry of this.entries) {
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i];
       if (entry.kind === "user" && entry.at) lastUserAt = entry.at;
+
+      if (isFoldableEntry(entry)) {
+        const run: EntryItem[] = [entry];
+        while (i + 1 < this.entries.length && isFoldableEntry(this.entries[i + 1])) {
+          run.push(this.entries[++i]);
+        }
+        frag.appendChild(this.renderFoldRun(run));
+        continue;
+      }
+
       const row = document.createElement("article");
       row.className = `bp-entry bp-entry-${entry.kind}` + (entry.live ? " is-live" : "");
       row.setAttribute("data-entry-id", entry.id);
-
-      if (entry.kind === "tool" && entry.tool) {
-        const pill = document.createElement("div");
-        pill.className = `bp-tool-pill bp-tool-${entry.tool.state || "done"}`;
-        const name = document.createElement("span");
-        name.className = "bp-tool-name";
-        name.textContent = entry.tool.name;
-        pill.appendChild(name);
-        if (entry.tool.summary) {
-          const sum = document.createElement("span");
-          sum.className = "bp-tool-summary";
-          sum.textContent = entry.tool.summary;
-          pill.appendChild(sum);
-        }
-        row.appendChild(pill);
-        frag.appendChild(row);
-        continue;
-      }
 
       if (entry.kind === "ask" && entry.ask) {
         const ask = entry.ask;
@@ -918,6 +979,79 @@ export class ChatView {
       }
     }
     if (scrollToBottom && !savedRevise) this.scrollToBottom();
+  }
+
+  private renderFoldRun(run: EntryItem[]): HTMLElement {
+    const firstId = run[0]?.id || "fold";
+    const isOpen = this.openFolds.has(firstId);
+    const art = document.createElement("article");
+    art.className = "bp-entry bp-entry-fold";
+    art.setAttribute("data-entry-id", `fold:${firstId}`);
+
+    const box = document.createElement("div");
+    box.className = "bp-tool-fold";
+
+    const headBtn = document.createElement("button");
+    headBtn.type = "button";
+    headBtn.className = "bp-tool-fold-head";
+    headBtn.setAttribute("data-testid", `tool-fold-${firstId}`);
+    headBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+
+    const caret = document.createElement("span");
+    caret.className = "bp-tool-fold-caret";
+    caret.textContent = isOpen ? "▾" : "▸";
+
+    const lbl = document.createElement("span");
+    lbl.className = "bp-tool-fold-lbl";
+    lbl.textContent = formatFoldLabel(run);
+
+    headBtn.append(caret, lbl);
+    headBtn.addEventListener("click", () => {
+      if (this.openFolds.has(firstId)) {
+        this.openFolds.delete(firstId);
+      } else {
+        this.openFolds.add(firstId);
+      }
+      this.render();
+    });
+    box.appendChild(headBtn);
+
+    // Lazily mount the run's full rows only when expanded (PR #1807 parity)
+    if (isOpen) {
+      const list = document.createElement("div");
+      list.className = "bp-tool-fold-list";
+      list.setAttribute("data-testid", `tool-fold-list-${firstId}`);
+      for (const item of run) {
+        const steer = isSteerEntry(item);
+        const row = document.createElement("div");
+        row.className = "bp-tool-fold-row" + (steer ? " is-steer" : "");
+        row.setAttribute("data-entry-id", item.id);
+
+        const tag = document.createElement("span");
+        tag.className = "bp-tool-fold-tag";
+        tag.textContent = steer
+          ? "steer"
+          : item.kind === "step"
+            ? "step"
+            : item.tool?.name || item.label || "tool";
+
+        const rawDetail = steer
+          ? steerBody(item.text || "")
+          : item.kind === "step"
+            ? item.label || item.text || ""
+            : item.text || item.tool?.summary || "";
+        const detail = document.createElement("span");
+        detail.className = "bp-tool-fold-detail";
+        detail.textContent = formatFoldDetail(rawDetail);
+
+        row.append(tag, detail);
+        list.appendChild(row);
+      }
+      box.appendChild(list);
+    }
+
+    art.appendChild(box);
+    return art;
   }
 
   private renderPlanAsk(ask: EntryAsk): HTMLElement {

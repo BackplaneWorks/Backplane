@@ -284,6 +284,54 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "thread.again" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.again", json!({"thread":th})).await.map(|_| json!({})) }
         "thread.budget" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.budget", json!({"thread":th,"action":s(p, "action"),"value":s(p, "value")})).await.map(|_| json!({})) }
         "thread.quota" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.quota", json!({"thread":th,"action":s(p, "action")})).await.map(|_| json!({})) }
+        "thread.usage" => {
+            let th = s(p, "thread");
+            if th.is_empty() { return Some(Err(err("thread"))) }
+            let now = crate::hub::now_ms() / 1000;
+            let read = |st: &crate::state::State| {
+                let u = crate::present::keys::usage(st, th, now);
+                let combo = crate::present::keys::combo_of(st, th, now);
+                (u, combo)
+            };
+            let (usage, combo) = crate::statehost::with_state_of(hub, read)
+                .or_else(|| crate::statehost::policies().and_then(|p| p.with_state(read)))
+                .unwrap_or_else(|| (Value::Null, Value::Null));
+            Ok(json!({"thread": th, "usage": usage, "combo": combo}))
+        }
+        "limits.get" => {
+            let budget_default = setting_of(crate::agents::budget::DEFAULT_KEY);
+            let quota_five_hour = setting_of(crate::agents::quota::FIVE_HOUR_KEY);
+            let quota_weekly = setting_of(crate::agents::quota::WEEKLY_KEY);
+            let tz = setting_of("person.tz");
+            let tz_auto = {
+                let d = setting_of("person.tz.device");
+                if !d.is_empty() { d } else { setting_of("tz.machine") }
+            };
+            Ok(json!({
+                "budgetDefault": budget_default,
+                "quotaFiveHour": quota_five_hour,
+                "quotaWeekly": quota_weekly,
+                "timeZone": tz,
+                "timeZoneAuto": tz_auto,
+            }))
+        }
+        "limits.set" => {
+            let (key, val) = (s(p, "key"), s(p, "value"));
+            let clean = match key {
+                k if k == crate::agents::budget::DEFAULT_KEY => match crate::agents::budget::validate_input(val) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(err(e))),
+                },
+                k if k == crate::agents::quota::FIVE_HOUR_KEY || k == crate::agents::quota::WEEKLY_KEY => match crate::agents::quota::validate_input(val) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(err(e))),
+                },
+                "person.tz" => val.trim().to_string(),
+                _ => return Some(Err(err("key not allowed"))),
+            };
+            rpc(hub, c, "setting.set", json!({"key": key, "value": clean})).await.map(|_| json!({"key": key, "value": clean}))
+        }
+        "privacy.ids" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
         "voice.start" | "voice.stop" | "voice.act" | "voice.view" | "voice.key" | "voice.page" | "voice.page.act" | "voice.always" => voice(hub, c, m, p).await,
         "machines.page" | "machines.page.act" | "devices.page" | "devices.page.act" | "notify.page" | "notify.page.act" | "ring.list" | "ring.get" | "ring.search" | "ring.hear" | "ring.send" | "ring.setup" | "ring.page" | "ring.page.act" | "mcp.page" | "mcp.page.act" | "skill.page" | "skill.page.act" | "browser.page" | "browser.page.act" => {
             rpc(hub, c, m, p.clone()).await.map(|mut r| { if let Some(o) = r.as_object_mut() { for k in ["t", "id", "ok"] { o.remove(k); } } r })

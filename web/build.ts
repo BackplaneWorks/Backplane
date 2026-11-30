@@ -181,6 +181,10 @@ function buildCss(): string {
   if (existsSync(proposalCss)) {
     parts.push(readFileSync(proposalCss, "utf8"));
   }
+  const usageCss = join(SRC_DIR, "usage-popover.css");
+  if (existsSync(usageCss)) {
+    parts.push(readFileSync(usageCss, "utf8"));
+  }
   const respCss = join(SRC_DIR, "viewers/responsive.css");
   if (existsSync(respCss)) {
     parts.push(readFileSync(respCss, "utf8"));
