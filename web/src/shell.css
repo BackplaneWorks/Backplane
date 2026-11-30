@@ -1000,6 +1000,12 @@ html.light .bp-code-block { background: var(--panel); }
   user-select: none;
 }
 .bp-code-copy { user-select: none; }
+/* Run in terminal (copyable.rs run_button): on a command block, words beside Copy; on an inline command, an icon beside its copy icon */
+.bp-code-run { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; margin-right: 6px; user-select: none; }
+/* an inline command's copy + run pair overlays the span's own right end, 2px apart, so the words after it stay readable */
+.bp-code-wrap.bp-code-cmd .bp-inline-copy { left: auto; right: 0; margin-left: 0; }
+.bp-code-wrap.bp-code-cmd .bp-inline-copy.bp-inline-run { right: 20px; }
+.bp-code-inline.bp-code-plain { cursor: text; }
 .bp-code-block pre { margin: 0; padding: 10px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
 
 /* ---- Composer (matches GPUI native-chat.png) ---- */

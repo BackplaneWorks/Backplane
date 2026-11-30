@@ -3,6 +3,7 @@
 // nested & task lists, blockquotes, inline code, bold, italic, strikethrough,
 // inline images, safe http(s) links, /s/ shares, file:// and project file links.
 import { t } from "./i18n";
+import { blockIsCommand, inlineKind } from "./copy-kind";
 
 export interface MarkdownFileLink {
   path: string;
@@ -17,6 +18,41 @@ export interface MarkdownFileLink {
 export interface RenderMarkdownOptions {
   onOpenLink?: (href: string, project?: string) => void;
   files?: MarkdownFileLink[];
+  /** Run in terminal: the chat's terminal opens with the command typed in, not run. Default: the `bp-run-in-terminal` window event. */
+  onRunInTerminal?: (cmd: string) => void;
+}
+
+/** The window event a Run in terminal button sends when no `onRunInTerminal` is given; the app opens the terminal and types it. */
+export const RUN_IN_TERMINAL_EVENT = "bp-run-in-terminal";
+
+function runInTerminal(cmd: string, opts?: RenderMarkdownOptions): void {
+  if (opts?.onRunInTerminal) opts.onRunInTerminal(cmd);
+  else if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(RUN_IN_TERMINAL_EVENT, { detail: { cmd } }));
+}
+
+const TERMINAL_PATHS = ["M4 17l6-6-6-6", "M12 19h8"];
+
+/** The desktop's run button (copyable.rs run_button): a terminal icon, with its words on a block, as a tooltip inline. */
+function makeRunButton(cmd: string, opts: RenderMarkdownOptions | undefined, word: boolean): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = word ? "bp-btn-ghost bp-code-run" : "bp-inline-copy bp-inline-run";
+  btn.setAttribute("data-bp-no-copy", "1");
+  btn.setAttribute("data-testid", "run-in-terminal");
+  const label = t("gpui.c.term.run", "Run in terminal");
+  btn.setAttribute("aria-label", label);
+  btn.title = label;
+  btn.appendChild(makeTinySvg(TERMINAL_PATHS));
+  if (word) btn.appendChild(document.createTextNode(label));
+  btn.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    runInTerminal(cmd, opts);
+  });
+  return btn;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -358,6 +394,16 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
         const code = document.createElement("code");
         code.className = "bp-code-inline";
         code.textContent = codeText;
+        // as the hub says (md/copy.rs): only a command, path, address, hash or id gets a copy button; a name or a snippet is just code
+        const kind = inlineKind(codeText);
+        if (!kind) {
+          code.classList.add("bp-code-plain");
+          wrap.append(code);
+          parent.appendChild(wrap);
+          i = e + 1;
+          last = i;
+          continue;
+        }
         const btn = makeInlineCopyButton(wrap, codeText);
         let clickTimer: ReturnType<typeof setTimeout> | undefined;
         const clearTimer = typeof window !== "undefined" ? window.clearTimeout.bind(window) : clearTimeout;
@@ -379,6 +425,10 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
           }, 220);
         });
         wrap.append(code, btn);
+        if (kind === "cmd") {
+          wrap.classList.add("bp-code-cmd");
+          wrap.append(makeRunButton(codeText, opts, false));
+        }
         parent.appendChild(wrap);
         i = e + 1;
         last = i;
@@ -590,7 +640,8 @@ export function renderMarkdown(
           window.setTimeout(() => { copyBtn.textContent = copyLabel; }, 1200);
         }).catch(() => {});
       });
-      head.append(langEl, copyBtn);
+      if (blockIsCommand(codeText, lang.split(/[\s,{]/)[0] ?? "")) head.append(langEl, makeRunButton(exactCopyText(codeText), opts, true), copyBtn);
+      else head.append(langEl, copyBtn);
 
       const pre = document.createElement("pre");
       const code = document.createElement("code");

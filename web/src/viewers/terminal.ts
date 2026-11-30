@@ -6,6 +6,14 @@ import { Terminal } from "../../vendor/xterm/xterm.js";
 import { FitAddon } from "../../vendor/xterm/addon-fit.js";
 import { TerminalSwitchState } from "./terminal-state";
 import type { ViewerHostApi } from "../app";
+import { prefillText } from "../copy-kind";
+
+/** Run in terminal (md.ts): what waits to be typed into the chat's shell, set on `window` by the app (this pane is its own chunk). */
+export const TERM_PREFILL_EVENT = "bp-term-prefill";
+interface PendingPrefill { cmd: string; at: number }
+type PrefillWindow = Window & { bpTermPrefill?: PendingPrefill | null };
+/** A shell is at its prompt when it turned on bracketed paste, or printed something and this long has gone by (term.rs PREFILL_WAIT). */
+const PREFILL_WAIT_MS = 900;
 
 export interface TerminalPaneHandle {
   setTheme(light: boolean): void;
@@ -343,7 +351,41 @@ export function mountTerminalPane(
     }
   });
 
-  void openPrimary();
+  // Run in terminal: type the waiting command once the shell is at its prompt; never Enter, never into a full-screen program
+  let prefillTimer = 0;
+  function tryPrefill(): void {
+    prefillTimer = 0;
+    const w = window as PrefillWindow;
+    const p = w.bpTermPrefill;
+    if (!alive || !p) return;
+    if (!sw.inputReady || !sw.activeKey) {
+      prefillTimer = window.setTimeout(tryPrefill, 200);
+      return;
+    }
+    const buf = term.buffer.active;
+    if (buf.type === "alternate") {
+      w.bpTermPrefill = null;
+      statusEl.textContent = "The terminal is running a full-screen program: quit it, then try again.";
+      return;
+    }
+    const waited = Date.now() - p.at;
+    const bpaste = Boolean(term.modes?.bracketedPasteMode);
+    const printed = buf.cursorX > 0 || buf.cursorY > 0 || buf.baseY > 0;
+    if (!(bpaste || (printed && waited >= PREFILL_WAIT_MS) || waited >= PREFILL_WAIT_MS * 4)) {
+      prefillTimer = window.setTimeout(tryPrefill, 150);
+      return;
+    }
+    w.bpTermPrefill = null;
+    const text = prefillText(p.cmd, bpaste);
+    if (text) term.paste(text);
+    term.focus();
+  }
+  const onPrefill = (): void => {
+    if (!prefillTimer) tryPrefill();
+  };
+  window.addEventListener(TERM_PREFILL_EVENT, onPrefill);
+
+  void openPrimary().then(onPrefill);
 
   return {
     setTheme(light: boolean) {
@@ -351,6 +393,8 @@ export function mountTerminalPane(
     },
     destroy() {
       alive = false;
+      window.removeEventListener(TERM_PREFILL_EVENT, onPrefill);
+      if (prefillTimer) window.clearTimeout(prefillTimer);
       if (fitRaf) cancelAnimationFrame(fitRaf);
       resizeObs.disconnect();
       dataDisp.dispose();
