@@ -4500,7 +4500,13 @@ gpui.usage.triage	Mailroom triage	メールルームの仕分け	Triaje del mail
 gpui.usage.office	Back office	バックオフィス	Trastienda
 gpui.usage.office.lower	back office	バックオフィス	trastienda
 gpui.usage.compact	Compact	圧縮	Compactar
+gpui.usage.compact.tip	Summarize the conversation to free context (/compact)	会話を要約してコンテキストを空けます（/compact）	Resume la conversación para liberar contexto (/compact)
 gpui.usage.switch	Switch model	モデルを切り替え	Cambiar modelo
+gpui.usage.switch.tip	Pick another model or agent for this thread	このスレッドのモデルやエージェントを切り替える	Elige otro modelo o agente para este hilo
+gpui.usage.defaultmodel	Default model	デフォルトモデル	Modelo por defecto
+gpui.usage.notby	{provider} does not report its context.	{provider}はコンテキストを報告しません。	{provider} no reporta su contexto.
+gpui.usage.tokensheld	tokens held	保持トークン	tokens en contexto
+gpui.usage.tokensheld.tip	{used} tokens held; {provider} does not say its window	保持トークン{used}（{provider}は上限ウィンドウを返しません）	{used} tokens en contexto; {provider} no indica su ventana
 gpui.usage.note	Costs are estimates at the model's API rates.	費用はモデルのAPI料金での見積もりです。	Los costes son estimaciones según las tarifas API del modelo.
 gpui.usage.lanes.note	Mail, routines and reports run in sessions of their own: they never fill this chat's context.	メール、ルーティン、報告はそれぞれ別のセッションで動くため、このチャットのコンテキストを使いません。	El correo, rutinas e informes se ejecutan en sus propias sesiones: nunca llenan el contexto de este chat.
 gpui.usage.lanes.routines	Routines run as turns of this chat.	ルーティンはこのチャットのターンとして動きます。	Las rutinas se ejecutan como turnos de este chat.
@@ -7928,6 +7934,12 @@ settings.zoom.inverted	Inverted	反転	Invertido
 
     /// gpui.picker.more.typed = {n} more: type to filter
     static func gpui_picker_more_typed(n: String) -> String { f("gpui.picker.more.typed", ["n": n]) }
+
+    /// gpui.usage.notby = {provider} does not report its context.
+    static func gpui_usage_notby(provider: String) -> String { f("gpui.usage.notby", ["provider": provider]) }
+
+    /// gpui.usage.tokensheld.tip = {used} tokens held; {provider} does not say its window
+    static func gpui_usage_tokensheld_tip(used: String, provider: String) -> String { f("gpui.usage.tokensheld.tip", ["used": used, "provider": provider]) }
 
     /// gpui.usage.turns.n = about {n} more turns at this rate
     static func gpui_usage_turns_n(n: String) -> String { f("gpui.usage.turns.n", ["n": n]) }
