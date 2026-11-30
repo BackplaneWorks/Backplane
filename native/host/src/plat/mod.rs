@@ -222,7 +222,7 @@ pub fn browser_loopback_peer_ok(stream: &tokio::net::TcpStream) -> bool {
     }
 }
 pub mod dirs;
-#[cfg(test)] pub mod tmp;
+pub mod tmp;
 
 /// A program Backplane ships, by its full path: beside this one (an install's `builds/<tag>/` folder), else one folder up (a test binary in
 /// `target/*/deps`). Never by bare name from PATH: an installed build's folder is not on PATH (0.16.0 on Windows), and a bare name would
