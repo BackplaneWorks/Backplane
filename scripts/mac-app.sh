@@ -3,7 +3,7 @@
 # deploy/mac/launcher.c, which execs the client of the build the guard runs (<prefix>/CURRENT), so the app outlives updates unchanged.
 # Info.plist: works.backplane.gpui (the helpers are works.backplane.gpui.helper*, scripts/cef-mac-helpers.sh), VERSION (the tag without its v),
 # macOS 13 or later, arm64, the usage descriptions macOS shows in its privacy prompts; the icon is assets/icon/backplane-desktop-512.png as an .icns.
-# Ad hoc signed (codesign -s -): no Developer ID yet. macOS only (clang, sips, iconutil, codesign).
+# Signs with Developer ID Application (--options runtime --timestamp --entitlements) when MACOS_SIGN_IDENTITY is set; otherwise ad-hoc (codesign -s -) for local dev. macOS only (clang, sips, iconutil, codesign).
 set -eu
 D=$1; V=${2#v}; R=$(cd "$(dirname "$0")/.." && pwd)
 A="$D/Backplane.app/Contents"; rm -rf "$D/Backplane.app"; mkdir -p "$A/MacOS" "$A/Resources"
@@ -44,4 +44,10 @@ cat > "$A/Info.plist" <<P
 </dict></plist>
 P
 plutil -lint "$A/Info.plist" >/dev/null
-codesign --force -s - "$D/Backplane.app"
+if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+  ent="${MACOS_ENTITLEMENTS:-$R/deploy/mac/entitlements.plist}"
+  [ -f "$ent" ] || { echo "mac-app: missing entitlements plist at $ent" >&2; exit 1; }
+  codesign --force --options runtime --timestamp --entitlements "$ent" -s "$MACOS_SIGN_IDENTITY" "$D/Backplane.app"
+else
+  codesign --force -s - "$D/Backplane.app"
+fi

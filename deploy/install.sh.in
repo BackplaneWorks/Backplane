@@ -194,13 +194,18 @@ if [ "$os" = linux ] && [ -z "${BACKPLANE_NO_DESKTOP:-}" ] && [ -z "${BACKPLANE_
 fi
 # macOS: Backplane.app in ~/Applications (BACKPLANE_NO_DESKTOP=1 skips it), so Backplane is in Launchpad, Spotlight and the Dock, and macOS asks
 # for Backplane, by name, before it opens Documents, Desktop or Downloads. Its program execs the client of CURRENT (deploy/mac/launcher.c), so an
-# update never rewrites it. A prefix other than the default is written into the app, which is then signed again (ad hoc, as the release made it).
+# update never rewrites it. A prefix other than the default is written into ad-hoc signed builds only; Developer ID signed/notarized builds are
+# left unmodified so their signature and stapled notarization ticket stay intact.
 if [ "$os" = darwin ] && [ -z "${BACKPLANE_NO_DESKTOP:-}" ] && [ -z "${BACKPLANE_NO_DESKTOP_APP:-}" ]; then
   apps="$HOME/Applications"; mkdir -p "$apps"
   cp -R "$prefix/builds/$VER/Backplane.app" "$tmp/Backplane.app" || fail "could not copy Backplane.app"
   if [ "$prefix" != "$HOME/.local/share/backplane" ]; then
-    printf '%s\n' "$prefix" > "$tmp/Backplane.app/Contents/Resources/prefix"
-    codesign --force -s - "$tmp/Backplane.app" >/dev/null 2>&1 || fail "could not sign Backplane.app for $prefix"
+    if codesign -dvv "$tmp/Backplane.app" 2>&1 | grep -q 'Authority=Developer ID Application:' || xcrun stapler validate "$tmp/Backplane.app" >/dev/null 2>&1; then
+      printf 'backplane: keeping Developer ID signed Backplane.app unmodified to preserve its notarization ticket\n' >&2
+    else
+      printf '%s\n' "$prefix" > "$tmp/Backplane.app/Contents/Resources/prefix"
+      codesign --force -s - "$tmp/Backplane.app" >/dev/null 2>&1 || fail "could not sign Backplane.app for $prefix"
+    fi
   fi
   # the old app set aside, the new one renamed in: never a half-copied app where Launchpad looks
   rm -rf "$apps/.Backplane.app.old"; [ ! -e "$apps/Backplane.app" ] || mv "$apps/Backplane.app" "$apps/.Backplane.app.old"
