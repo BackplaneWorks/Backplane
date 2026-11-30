@@ -474,6 +474,7 @@ mod tests {
     /// Every kind, option, choice and feature the server knows must be named there, so a catalog change that forgets the skill turns this red.
     #[test] fn the_agents_fab_json_contract_names_everything_the_order_servers_catalog_has() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../order");
+        if !root.join("fabsrv/catalog.py").is_file() { return } // order/ moved to the private backend repo (#1803/#1804): retires the catalog-vs-skill contract check in this repo (belongs in the private order repo now); if catalog.py is present, the assert below still runs
         let py = "import importlib.util,json,sys\nsp=importlib.util.spec_from_file_location('catalog',sys.argv[1]+'/fabsrv/catalog.py');m=importlib.util.module_from_spec(sp);sp.loader.exec_module(m)\nprint(json.dumps({'schema':m.schema(),'min_assembled':m.MIN_ASSEMBLED}))";
         let Ok(o) = std::process::Command::new("python3").args(["-I", "-c", py]).arg(&root).output() else { return }; // no python3 here: the order server's own tests cover the catalog
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
