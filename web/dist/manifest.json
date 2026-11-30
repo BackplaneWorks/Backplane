@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 285450,
+  "totalAssetGzipBytes": 285692,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -423,7 +423,7 @@
   "i18nSubsetSha256": "9925c3f93d318ca404668e4eecde92fb5f82650c2770c57cad416821aa00ab06",
   "inputs": {
     "web/src/addproject.ts": "06a7ff3e13cd78d993ebca7f638d5d623da06c0099186ad534bae8f184dbe44f",
-    "web/src/app.ts": "0bb1bbca154237cf0100e1e4b8901429e32f2a9c9cd402e383dda44a6df48b89",
+    "web/src/app.ts": "38c01cef8d84c43e00e9d10e3f37cfd8c90fa81d9c54c08e49681f46a5c8e4a4",
     "web/src/budget-notice.ts": "8eae86b5b53bd130b6616b8c9cc7680f8df0515276addd03859f69740fdc4e7c",
     "web/src/chat.ts": "1ff100a2916600a40190ffdfcfcbd95400d926f8a0fda7c21934e1db2a273d2d",
     "web/src/clone-model.ts": "d265df49436e14f415bbeb2a271ffa3552f9163be62bdc0158cecc10c3cdae45",
@@ -497,9 +497,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 582436,
-      "gzipBytes": 164043,
-      "sha256": "cc07a32e91d4bba08f8a6db164838c3d44a79e675c1565b9bb65b5ca73ccbe4e"
+      "bytes": 583321,
+      "gzipBytes": 164285,
+      "sha256": "e9a7d3dc45643ccb996a2f9c0ff92a96565d43c878ae82ba5b15fdc714f3090a"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,

@@ -756,6 +756,42 @@ function mountApp(): void {
       }
       return null;
     },
+    onFetchUsage: async () => {
+      if (!selectedThreadId) return null;
+      return hub.rpc<{ usage?: import("./usage-popover").UsagePayload | null; combo?: import("./usage-popover").UsageCombo | null }>(
+        "thread.usage",
+        { thread: selectedThreadId },
+      );
+    },
+    onUsageAction: (act) => {
+      if (act === "compact") {
+        void sendMessage("/compact", []);
+      } else if (act === "accounts") {
+        openAccounts();
+      }
+    },
+    onBudgetAction: (action, value) => {
+      if (!selectedThreadId) return;
+      const tid = selectedThreadId;
+      void hub.rpc("thread.budget", { thread: tid, action, value })
+        .then(() => { if (selectedThreadId === tid) void openThread(tid); })
+        .catch((e) => {
+          if (selectedThreadId === tid) {
+            composer.showError(e instanceof Error ? e.message : "Could not update task budget");
+          }
+        });
+    },
+    onQuotaAction: (action) => {
+      if (!selectedThreadId) return;
+      const tid = selectedThreadId;
+      void hub.rpc("thread.quota", { thread: tid, action })
+        .then(() => { if (selectedThreadId === tid) void openThread(tid); })
+        .catch((e) => {
+          if (selectedThreadId === tid) {
+            composer.showError(e instanceof Error ? e.message : "Could not update quota pause");
+          }
+        });
+    },
   });
 
   voice = new VoiceController(hub, {
@@ -1011,6 +1047,10 @@ function mountApp(): void {
     hasSkills: () => hub.hasFeature("skillsettings"),
     onSkillsPage: async (ui, fields) => hub.rpc("skill.page", { ui, fields }),
     onSkillsAct: async (action, value, ui, fields) => hub.rpc("skill.page.act", { action, value, ui, fields }),
+    onLoadLimits: async () => hub.rpc("limits.get", {}),
+    onSetLimit: async (key, value) => {
+      await hub.rpc("limits.set", { key, value });
+    },
     onOpenThread: (id) => { void openThread(id); },
     onLogout: () => signOut(() => {
       try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
@@ -1840,7 +1880,12 @@ function mountApp(): void {
       entries?: EntryItem[];
       next?: string | null;
       unanswered?: UnansweredNotice | null;
+      budget?: unknown;
+      quota?: unknown;
+      tokChip?: string;
     };
+    composer.closeUsagePopover();
+    composer.setPauseNotices(null, null);
     try {
       res = await hub.rpc("thread.entries", { thread: threadId, limit: 40 });
     } catch (e) {
@@ -1857,6 +1902,9 @@ function mountApp(): void {
       else threads.unshift(res.thread);
       updateHeader();
     }
+    const extraMeta = (res.thread ?? th) as (ThreadItem & { ctxPct?: number; contextPct?: number }) | null;
+    composer.setUsageChip(res.tokChip, extraMeta?.ctxPct ?? extraMeta?.contextPct);
+    composer.setPauseNotices(res.budget ?? null, res.quota ?? null);
     olderCursor = res.next ?? null;
 
     let review: ReviewBar | null = null;
