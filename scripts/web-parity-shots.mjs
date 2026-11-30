@@ -1,0 +1,197 @@
+// Headless screenshots of the web UI for the desktop-parity design pass: every main screen, light and dark, at 1440, 820 and 411 px.
+//   BP_TMP=<scratch> BACKPLANE_KICAD_CLI=<kicad-cli> bun scripts/web-parity-shots.mjs <hub test executable> <output directory> [only]
+// The hub is test/web's disposable one (net::listener::webingress::isolated_browser_hub, behind the rig's TLS proxy); build its executable with
+// `scripts/cargo-q test --bin backplane-hub --no-run` in native/host. Chrome runs headless with DISPLAY and WAYLAND_DISPLAY removed.
+// A step that fails is named in steps.json (and on stderr) and the run goes on, so one missing control never hides the other screens.
+// `only`: a comma list of step names to keep (the chat is always seeded).
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { withBrowser, withTestTls } from '../test/web/rig.mjs';
+import { installVoiceStandin } from '../test/web/voice.mjs';
+
+const SIZES = [[1440, 900], [820, 1180], [411, 914]];
+const THEMES = ['dark', 'light'];
+const MARKDOWN = [
+  'mode:stream tools:3 todos:4/2 Parity',
+].join(' ');
+
+async function fixture(temp) {
+  const project = path.join(temp, 'project');
+  const models = new URL('../test/files/fixtures/', import.meta.url);
+  await fs.mkdir(path.join(project, 'mech'), { recursive: true });
+  for (const extension of ['kicad_pcb', 'kicad_sch', 'kicad_prl']) {
+    const name = 'ecc83-pp.' + extension;
+    await fs.copyFile(new URL('plot/' + name, models), path.join(project, name));
+  }
+  await fs.writeFile(path.join(project, 'ecc83-pp.kicad_pro'), '{}');
+  await fs.copyFile(new URL('mesh/bracket.step', models), path.join(project, 'mech', 'bracket.step'));
+  await fs.writeFile(path.join(project, 'README.md'), '# Fixture\n\nA `push-pull` amplifier with `ECC83` valves.\n\n```sh\nmake gerbers\n```\n');
+  return project;
+}
+
+async function main(binary, output, only) {
+  assert.ok(binary && output && process.env.BP_TMP && process.versions.bun, 'usage: BP_TMP=… bun scripts/web-parity-shots.mjs <hub test executable> <output directory>');
+  const keep = only ? new Set(only.split(',')) : null;
+  const temp = await fs.mkdtemp(path.join(process.env.BP_TMP, 'web-shots-'));
+  const agents = path.join(temp, 'agents');
+  const clock = path.join(temp, 'registry-clock');
+  await fs.writeFile(clock, String(Date.now()));
+  const home = path.join(temp, 'hub');
+  const probe = createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const nativePort = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  await fixture(temp);
+  await fs.mkdir(agents);
+  await fs.mkdir(output, { recursive: true });
+  const standin = new URL('../test/tools/claude_standin.ts', import.meta.url).pathname;
+  await fs.writeFile(path.join(agents, 'claude'), '#!/bin/sh\nexec bun "$BP_WEB_STANDIN" "$@"\n', { mode: 0o700 });
+  const steps = [];
+  try {
+    await withTestTls(path.join(home, 'browser.sock'), async tls => {
+      const env = { BACKPLANE_VOICE_BIN: await installVoiceStandin(temp), PATH: process.env.PATH, HOME: temp, TMPDIR: temp, BP_TMP: temp,
+        BACKPLANE_VAULT_KEYRING: 'file', BP_WEB_MASK_FIXTURE: 'fixture-mask-shots', BP_STREAM_N: '3', BP_STREAM_MS: '100', BP_WEB_STANDIN: standin,
+        BP_WEB_FIXTURE: temp, BACKPLANE_AGENTS: agents, BP_WEB_NATIVE_PORT: String(nativePort), BP_WEB_TLS_PORT: String(tls.port),
+        BACKPLANE_NO_UPDATE: '1', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9' };
+      if (process.env.BACKPLANE_KICAD_CLI) env.BACKPLANE_KICAD_CLI = process.env.BACKPLANE_KICAD_CLI;
+      if (process.env.BACKPLANE_STEP2GLB) env.BACKPLANE_STEP2GLB = process.env.BACKPLANE_STEP2GLB;
+      const child = spawn(binary, ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      const logs = [];
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => logs.push(chunk));
+      const exited = once(child, 'exit');
+      try {
+        for (let i = 0; ; ++i) {
+          if (await fs.stat(path.join(home, 'browser.sock')).then(s => s.isSocket(), () => false)) break;
+          if (child.exitCode !== null || i >= 400) throw Error('fixture hub failed to start:\n' + Buffer.concat(logs).toString().slice(-2000));
+          await Bun.sleep(50);
+        }
+        const credential = (await fs.readFile(path.join(home, 'token'), 'utf8')).trim();
+        const ws = new WebSocket('ws://127.0.0.1:' + nativePort + '/ws?data=1&enc=json', { headers: { Authorization: 'Bearer ' + credential } });
+        const replies = new Map();
+        let next = 0;
+        ws.onmessage = event => {
+          if (typeof event.data !== 'string') return;
+          const frame = JSON.parse(event.data);
+          if (frame.t === 'reply') replies.get(frame.id)?.(frame);
+        };
+        await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(Error('native fixture connection failed')); });
+        const rpc = (method, params) => new Promise((resolve, reject) => {
+          const id = ++next;
+          const timer = setTimeout(() => { replies.delete(id); reject(Error(method + ' timed out')); }, 5000);
+          replies.set(id, frame => { clearTimeout(timer); replies.delete(id); frame.ok ? resolve(frame.result) : reject(Error(method + ': ' + JSON.stringify(frame.error))); });
+          ws.send(JSON.stringify({ id, m: method, p: params }));
+        });
+        try {
+          await withBrowser(tls, async (context, origin) => {
+            await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
+            const page = await context.newPage();
+            const errors = [];
+            page.on('pageerror', e => errors.push(String(e).split('\n')[0]));
+            const id = t => page.getByTestId(t);
+            await page.setViewportSize({ width: 1440, height: 900 });
+            await page.goto(origin);
+            await id('pair-card').waitFor();
+            await page.screenshot({ path: path.join(output, 'dark-1440-pair.png') });
+            await id('pair-name').fill('Parity shots');
+            await id('pair-request-btn').click();
+            await id('pair-code').waitFor();
+            const { rows } = await rpc('devices.page', {});
+            const row = rows.find(r => r.buttons?.some(b => b.action === 'device-web-approve'));
+            await rpc('devices.page.act', row.buttons.find(b => b.action === 'device-web-approve'));
+            await id('sidebar-list').waitFor();
+            // the fixture's one thread is old, so it sits in the folded Quiet section: unfold it, then open it
+            const openThread = async () => {
+              const row = id('thread-row-t1');
+              if (!await row.isVisible().catch(() => false)) await id('section-toggle-quiet').click({ timeout: 3000 }).catch(() => {});
+              await row.click({ timeout: 3000 }).catch(() => {});
+            };
+            await openThread();
+            await id('composer-input').waitFor();
+            // one real turn: tool calls, a to-do list and streamed text
+            await id('composer-input').fill(MARKDOWN);
+            await id('composer-send').click();
+            await id('timeline').getByText('Parity0 Parity1 Parity2', { exact: true }).waitFor({ timeout: 20000 }).catch(() => {});
+
+            const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+            const esc = async () => { for (let i = 0; i < 3; ++i) { await page.keyboard.press('Escape'); await page.waitForTimeout(80); } };
+            const narrow = () => page.viewportSize().width < 700;
+            // every screen: [name, how to reach it, how to leave it]
+            const screens = [
+              ['chat', async () => {}],
+              ['sidebar', async () => { if (narrow()) await page.locator('[data-testid="sidebar-collapse"], .topbar-menu, .back').first().click({ timeout: 1500 }).catch(() => {}); }],
+              ['palette', async () => { await page.keyboard.press('Control+k'); await id('command-palette').waitFor({ timeout: 3000 }); await id('palette-input').fill('set'); }],
+              ['slash', async () => { await id('composer-input').fill('/'); await id('slash-menu').waitFor({ timeout: 3000 }); }, async () => { await id('composer-input').fill(''); }],
+              ['mention', async () => { await id('composer-input').fill('see @'); await page.waitForTimeout(500); }, async () => { await id('composer-input').fill(''); }],
+              ['trigger-skill', async () => { await id('composer-input').fill('$'); await page.waitForTimeout(500); }, async () => { await id('composer-input').fill(''); }],
+              ['trigger-thread', async () => { await id('composer-input').fill('>'); await page.waitForTimeout(500); }, async () => { await id('composer-input').fill(''); }],
+              ['model-picker', async () => { await id('composer-model-chip').click({ timeout: 3000 }); await id('model-picker').waitFor({ timeout: 3000 }); }],
+              ['usage', async () => { await id('composer-ctx').click({ timeout: 3000 }); await page.waitForTimeout(400); }],
+              ['thread-menu', async () => { await id('thread-menu-btn').click({ timeout: 3000 }); await id('thread-menu').waitFor({ timeout: 3000 }); }],
+              ['project-home', async () => { await id('project-open-p1').click({ timeout: 3000 }); await id('project-home').waitFor({ timeout: 3000 }); },
+                openThread],
+              ['settings', async () => { await id('settings-btn').click({ timeout: 3000 }); await id('settings-modal').waitFor({ timeout: 3000 }); await page.waitForTimeout(500); }],
+              ['settings-search', async () => { await id('settings-btn').click({ timeout: 3000 }); await id('settings-search').fill('time'); await page.waitForTimeout(600); }],
+              ...['Appearance', 'AI providers', 'Skills', 'Ring', 'Devices', 'Home machine'].map(label => ['settings-' + label.toLowerCase().replace(/\W+/g, '-'), async () => {
+                await id('settings-btn').click({ timeout: 3000 }); await id('settings-modal').waitFor({ timeout: 3000 });
+                await id('settings-modal').locator('[data-testid^="settings-nav-"]').filter({ hasText: label }).first().click({ timeout: 2500 });
+                await page.waitForTimeout(700);
+              }]),
+              ...['board', 'schematic', '3d', 'mech', 'files', 'terminal', 'browser', 'diff'].map(view => ['viewer-' + view, async () => {
+                await id('rail-' + view).click({ timeout: 3000 });
+                await page.waitForTimeout(view === '3d' || view === 'mech' ? 5000 : 2500);
+              }, async () => { await id('viewer-close-btn').click({ timeout: 1500 }).catch(() => {}); }]),
+              ['bom', async () => { await id('mgmt-tab-bom').click({ timeout: 3000 }); await page.waitForTimeout(1500); },
+                async () => { await id('mgmt-close').click({ timeout: 1500 }).catch(() => {}); }],
+              ...['checks', 'life', 'plan', 'fab'].map(tab => ['mgmt-' + tab, async () => { await id('mgmt-tab-' + tab).click({ timeout: 3000 }); await page.waitForTimeout(1200); },
+                async () => { await id('mgmt-close').click({ timeout: 1500 }).catch(() => {}); }]),
+            ];
+            for (const theme of THEMES) {
+              await page.setViewportSize({ width: 1440, height: 900 });   // the narrow layout hides the sidebar the reload waits for
+              await page.evaluate(t => localStorage.setItem('bp.theme.pref', t), theme);
+              await page.reload();
+              await id('sidebar-list').waitFor();
+              await openThread();
+              await id('timeline').waitFor();
+              await page.waitForTimeout(800);
+              for (const [width, height] of SIZES) {
+                await page.setViewportSize({ width, height });
+                await settle();
+                for (const [name, enter, leave] of screens) {
+                  if (keep && name !== 'chat' && !keep.has(name)) continue;
+                  const shot = `${theme}-${width}-${name}`;
+                  try {
+                    await enter();
+                    await settle();
+                    await page.screenshot({ path: path.join(output, shot + '.png') });
+                    steps.push({ shot, ok: true });
+                  } catch (e) {
+                    const why = String(e).split('\n')[0].slice(0, 200);
+                    steps.push({ shot, ok: false, why });
+                    console.error('skip', shot, why);
+                  }
+                  try { if (leave) await leave(); } catch { /* the next screen starts from Escape */ }
+                  await esc();
+                }
+              }
+            }
+            // what there is to press, for whoever adds a screen: every data-testid on the main page
+            const ids = await page.evaluate(() => [...new Set([...document.querySelectorAll('[data-testid]')].map(e => e.dataset.testid))].sort());
+            await fs.writeFile(path.join(output, 'steps.json'), JSON.stringify({ steps, errors, testids: ids }, null, 1));
+          });
+        } finally { ws.close(); }
+      } finally {
+        if (child.pid && child.exitCode === null) process.kill(-child.pid, 'SIGTERM');
+        await exited;
+      }
+    });
+  } finally { await fs.rm(temp, { recursive: true, force: true }); }
+  const failed = steps.filter(s => !s.ok).length;
+  console.log(`web-parity-shots: ${steps.length - failed} shots in ${output}, ${failed} screens not reached (steps.json)`);
+}
+
+if (import.meta.main) await main(...process.argv.slice(2));
