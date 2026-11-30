@@ -61,7 +61,7 @@ fn sweep(dir: &Path) {
 fn put(dir: &Path, sha: &str, at: u64, total: u64, data: &[u8]) -> Result<(u64, bool), (String, u64)> {
     let no = |e: &str| (e.to_string(), 0u64);
     if total > MAX_BLOB { return Err(no("file is too large")) }
-    if data.len() > PIECE || at + data.len() as u64 > total { return Err(no("piece does not fit")) }
+    if data.len() > PIECE || at.checked_add(data.len() as u64).is_none_or(|end| end > total) { return Err(no("piece does not fit")) }
     std::fs::create_dir_all(dir).map_err(|e| no(&e.to_string()))?;
     let whole = dir.join(sha);
     if std::fs::metadata(&whole).is_ok_and(|m| m.len() == total) { return Ok((total, true)) }
@@ -144,7 +144,7 @@ pub async fn upload(hub: &Arc<Hub>, link: &str, bytes: &[u8]) -> Result<String, 
 pub async fn download_with<F, Fut>(p: &Value, sha: &str, size: u64, ask: F) -> Result<Vec<u8>, String>
 where F: Fn(Value) -> Fut, Fut: Future<Output = Result<Value, String>> {
     if size > MAX_BLOB { return Err("file is too large".into()) }
-    let mut out: Vec<u8> = Vec::with_capacity(size as usize);
+    let mut out: Vec<u8> = Vec::with_capacity(size.min(4 << 20) as usize); // (what a manifest says is not yet what is there)
     loop {
         let mut q = p.clone();
         if !q.is_object() { q = json!({}) }
@@ -196,6 +196,7 @@ mod tests {
         assert_eq!(put(&dir, &bad, 0, 3, b"abc"), Err(("checksum mismatch".into(), 0)));
         assert!(staged(&d, "l1", &bad).is_none());
         assert!(put(&dir, &sha, 0, MAX_BLOB + 1, b"").is_err() && put(&dir, &sha, 5, 6, b"ab").is_err());
+        assert!(put(&dir, &sha, u64::MAX, total, b"ab").is_err(), "an offset that would wrap is refused, not added");
         unstage(&d, "l1", &sha);
         assert!(staged(&d, "l1", &sha).is_none());
     }
