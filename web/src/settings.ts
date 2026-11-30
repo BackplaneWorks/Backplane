@@ -312,6 +312,8 @@ export class SettingsModal {
   private skillsUi: Record<string, string> = {};
   private skillsFields: Record<string, string> = {};
   private skillsError = "";
+  /** The hub refuses skill management to browsers (webpolicy: skill.page is Denied); said plainly instead of as an error. */
+  private skillsDenied = false;
   private skillsGen = 0;
 
   private limitsLoaded = false;
@@ -924,6 +926,11 @@ export class SettingsModal {
     }
 
     this.navListEl.replaceChildren(frag);
+    // narrow layout: the pages are one row of tabs, so keep the chosen one in view
+    const chosen = this.navListEl.querySelector<HTMLElement>(".bp-settings-nav-item.active");
+    if (chosen && this.navListEl.scrollWidth > this.navListEl.clientWidth) {
+      this.navListEl.scrollLeft = Math.max(0, chosen.offsetLeft - (this.navListEl.clientWidth - chosen.offsetWidth) / 2);
+    }
   }
 
   private openSearchHit(item: SettingsSearchItem): void {
@@ -1019,18 +1026,12 @@ export class SettingsModal {
     const sub = document.createElement("div");
     sub.className = "bp-settings-pane-sub";
     sub.textContent = hits.length === 0
-      ? "Try a plainer word, like theme, api key, voice, or proxy."
+      ? "Try a plainer word: theme, time zone, streamer, budget, language, providers, voice, sign out, devices or home."
       : `${hits.length} matching ${hits.length === 1 ? "setting" : "settings"} for “${q}”`;
     header.append(h3, sub);
     frag.appendChild(header);
 
-    if (hits.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "bp-settings-empty";
-      empty.textContent = "Try searching for theme, time zone, streamer, budget, quota, language, providers, voice, sign out, devices, or home.";
-      frag.appendChild(empty);
-      return;
-    }
+    if (hits.length === 0) return;
 
     const activeIdx = Math.min(this.activeHitIdx, hits.length - 1);
     const list = document.createElement("div");
@@ -2032,7 +2033,9 @@ export class SettingsModal {
       this.skillsLoaded = true;
     } catch (e) {
       if (gen !== this.skillsGen) return;
-      this.skillsError = e instanceof Error && e.message ? e.message : "Could not load skills.";
+      const why = e instanceof Error ? e.message : "";
+      this.skillsDenied = /not allowed for browser/i.test(why);
+      this.skillsError = this.skillsDenied ? "" : (why || "Could not load skills.");
       this.skillsLoaded = true;
     } finally {
       if (gen === this.skillsGen) {
@@ -2087,6 +2090,25 @@ export class SettingsModal {
       loading.className = "bp-settings-empty";
       loading.textContent = t("settings.skills.loading", "Loading skills…");
       sec.appendChild(loading);
+      frag.appendChild(sec);
+      return;
+    }
+
+    if (this.skillsDenied) {
+      const row = document.createElement("div");
+      row.className = "bp-settings-row";
+      row.setAttribute("data-testid", "settings-skills-managed");
+      const info = document.createElement("div");
+      info.className = "bp-settings-row-info";
+      const title = document.createElement("div");
+      title.className = "bp-settings-row-title";
+      title.textContent = t("settings.skills.managed.title", "Managed in the desktop app");
+      const detail = document.createElement("div");
+      detail.className = "bp-settings-row-detail";
+      detail.textContent = t("settings.skills.managed.detail", "Skills run with your agents, so adding, editing and removing them is done in the Backplane desktop app: Settings → Skills. Skills you add there work in threads you start from this browser.");
+      info.append(title, detail);
+      row.appendChild(info);
+      sec.appendChild(row);
       frag.appendChild(sec);
       return;
     }
