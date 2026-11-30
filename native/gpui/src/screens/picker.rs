@@ -395,6 +395,13 @@ pub fn arrange(sections: &[Section], provider: &str, q: &str, favs: &[String], k
     }).collect();
     (out, hidden)
 }
+/// Whether `thread` carries picker sections to draw (matching `shown` / `view`, which mount `PickInput`).
+pub fn has_picker(thread: &Value) -> bool {
+    let p = &thread["picker"];
+    ["providers", "models", "efforts", "speeds"]
+        .iter()
+        .any(|k| p[*k].as_array().is_some_and(|a| !a.is_empty()))
+}
 /// The menu as it stands: the thread's own cursor, the cursor, every row for its agent, the rows on show and how many models the cap left out.
 pub struct Shown { pub own: Cursor, pub cur: Cursor, pub all: Vec<Section>, pub rows: Vec<Section>, pub hidden: usize }
 pub fn shown(thread: &Value, pick: &Pick, favs: &[String]) -> Option<Shown> {
@@ -683,9 +690,8 @@ impl Backplane {
         if self.screens.picker_open { self.picker_close(cx); return; }
         self.picker_show(window, cx);
     }
-    /// Open the menu (screens/combo.rs) with the keyboard in the model search.
-    pub(crate) fn picker_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.screens.picker_open = true; self.screens.pick.cur = None; self.screens.pick.held.set([0.; 3]);
+    /// Ensure the model-picker search box exists and is cleared (without changing focus).
+    pub(crate) fn picker_ensure_search(&mut self, cx: &mut Context<Self>) -> Entity<Composer> {
         if self.screens.pick.search.is_none() {
             let input = cx.new(|cx| Composer::with_context(cx, "PickInput"));
             /* i18n-ok: the hint, drawn through trs by the composer */ input.update(cx, |i, _| i.set_placeholder("Search models"));
@@ -699,9 +705,17 @@ impl Backplane {
         let s = self.screens.pick.search.clone().unwrap();
         s.update(cx, |i, cx| i.set(String::new(), cx));
         self.screens.pick.q.clear();
+        s
+    }
+    /// Open the menu (screens/combo.rs) with the keyboard in the model search; returns `false` when no picker can mount.
+    pub(crate) fn picker_show(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.thread_chrome_active() || self.chip_menu_covered() || !has_picker(&self.data["thread"]) { return false; }
+        self.screens.picker_open = true; self.screens.pick.cur = None; self.screens.pick.held.set([0.; 3]);
+        let s = self.picker_ensure_search(cx);
         window.focus(&s.focus_handle(cx));
         self.picker_reveal();
         cx.notify();
+        true
     }
     /// The menu has the arrow keys only while nothing is open over it.
     pub(crate) fn picker_keys(&self) -> bool { self.screens.picker_open && !self.screens.palette.open && self.screens.lightbox.is_none() && !self.screens.acct.menu && !super::settings::is_open(self) }
@@ -1104,5 +1118,14 @@ mod tests {
         let filtered = favorite_items(&thread, &["claude/opus".into(), "codex/gpt".into()], "fast");
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].key, "codex/gpt");
+    }
+    #[test] fn has_picker_matches_whether_shown_can_mount() {
+        assert!(!has_picker(&Value::Null));
+        assert!(!has_picker(&serde_json::json!({})));
+        assert!(!has_picker(&serde_json::json!({"id": "t1", "loading": true, "entries": []})));
+        assert!(!has_picker(&serde_json::json!({"id": "t1", "picker": {"providers": [], "models": []}})));
+        let valid = serde_json::json!({"id": "t1", "picker": {"providers": [{"value": "@antigravity", "label": "Antigravity", "on": true}]}});
+        assert!(has_picker(&valid));
+        assert!(shown(&valid, &Pick::default(), &[]).is_some());
     }
 }

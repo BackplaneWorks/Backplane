@@ -82,23 +82,70 @@ pub fn usage_rows(combo: &Value) -> (Vec<UsageRow>, Vec<String>) {
     (rows, notes)
 }
 
+/// The thread's provider name for the chip's mark, or `None` when the thread carries no provider yet (never fabricates a fallback badge).
+pub fn chip_provider(thread: &Value) -> Option<&str> {
+    thread["provider"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            thread["picker"]["providers"]
+                .as_array()
+                .and_then(|p| p.iter().find(|x| x["on"] == true))
+                .and_then(|x| x["value"].as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .map(super::picker::bare)
+        .filter(|s| !s.is_empty())
+}
+/// Whether the thread has an Account & Usage section in the combo menu (mounting `AccountMenu` / `st.focus`).
+pub fn accounts_enabled(thread: &Value) -> bool {
+    matches!(thread["provider"].as_str().map(super::picker::bare), Some("claude" | "codex"))
+        || thread["combo"]["account"].as_str().map_or(false, |a| !a.is_empty())
+}
+/// Whether the combo menu has anything to draw for `thread`: its model picker or its account section.
+pub fn menu_enabled(thread: &Value) -> bool {
+    thread.is_object() && (super::picker::has_picker(thread) || accounts_enabled(thread))
+}
+/// How a frame heals an open combo menu when the thread, page, or provider changes underneath it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuHeal {
+    /// Menu state matches what is mountable; leave it alone.
+    Keep,
+    /// Account section is unavailable on this thread, but the model picker is available: leave Account mode and focus `PickInput`.
+    DropAcct,
+    /// Neither chrome nor the active menu section is mountable: close the menu and recover focus if it was inside it.
+    Close,
+}
+pub fn reconcile_open(picker_open: bool, acct_menu: bool, chrome: bool, thread: &Value) -> MenuHeal {
+    if !picker_open && !acct_menu { return MenuHeal::Keep }
+    if !chrome || !menu_enabled(thread) { return MenuHeal::Close }
+    if !picker_open && acct_menu { return MenuHeal::Close }
+    if acct_menu && !accounts_enabled(thread) {
+        return if super::picker::has_picker(thread) { MenuHeal::DropAcct } else { MenuHeal::Close };
+    }
+    if !acct_menu && !super::picker::has_picker(thread) { return MenuHeal::Close }
+    MenuHeal::Keep
+}
+
 /// The chip. `avail`: the px the row leaves it (0: not measured yet). `menu_open`: its menu is up, so its hover stays away (it would sit over the menu's Account row).
 pub fn chip(cx: &mut Context<Backplane>, light: bool, thread: &Value, avail: f32, keys: (&str, &str), this_chip: &Rc<Cell<Bounds<Pixels>>>, menu_open: bool) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
     let combo = &thread["combo"];
-    let provider = super::picker::bare(thread["provider"].as_str().or(thread["picker"]["providers"].as_array().and_then(|p| p.iter().find(|x| x["on"] == true)).and_then(|x| x["value"].as_str())).unwrap_or("claude")).to_string();
+    let provider = chip_provider(thread);
+    let clickable = menu_enabled(thread);
     let text = words(combo, avail);
     let text = if text.is_empty() { "…".to_string() } else { text };
     let mark_only = mark_only(combo, avail);
-    let tipped = tip(combo, keys.0, keys.1);
+    let tipped = if clickable { tip(combo, keys.0, keys.1) } else { String::new() };
     // where it was drawn: a press on it is the chip's own (it shuts the menu), not a press outside the menu
     let at = this_chip.clone();
-    div().id("model-chip").relative().cursor_pointer().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().px_3().py_1().border_1().border_color(c("line")).bg(c("panel")).hover(|s| s.bg(c("raise")))
+    div().id("model-chip").relative().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().px_3().py_1().border_1().border_color(c("line")).bg(c("panel"))
+        .when(clickable, |d| d.cursor_pointer().hover(|s| s.bg(c("raise"))))
         .text_size(crate::scale::tpx(12.)).font(crate::art::mono_font()).flex().items_center().gap_2()
         .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()).child(crate::art::probe("modelchip"))
-        .child(super::picker::logo(&provider)).when(!mark_only, |d| d.child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(tone(combo))).child(text)))
+        .children(provider.map(super::picker::logo)).when(!mark_only || provider.is_none(), |d| d.child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(tone(combo))).child(text)))
         .when(!tipped.is_empty() && !menu_open, |d| d.tooltip(move |w, cx| { let at = w.mouse_position(); cx.new(|_| Tip::new(tipped.clone(), light, at)).into() }))
-        .on_click(cx.listener(|this, _, window, cx| this.combo_click(window, cx)))
+        .when(clickable, |d| d.on_click(cx.listener(|this, _, window, cx| this.combo_click(window, cx))))
 }
 /// A hover of several lines.
 pub(crate) struct Tip(pub String, pub bool, pub crate::keys::Hush);
@@ -136,7 +183,7 @@ pub fn held_h(held: [f32; 3], w: f32, room: f32) -> f32 { if held[0] == w && hel
 /// The menu: the picker over Account and Usage. It floats over the thread (a deferred overlay anchored to the chip's row), so opening it, moving in
 /// it or shutting it never moves or resizes the composer or anything else in the window. `None` while shut: the caller puts it in the chip's row.
 pub fn menu(cx: &mut Context<Backplane>, light: bool, thread: &Value, this: &Backplane, bar_w: f32, win: (f32, f32)) -> Option<AnyElement> {
-    if !this.screens.picker_open { crate::art::forget("chipmenu"); return None }
+    if !this.screens.picker_open || !menu_enabled(thread) { crate::art::forget("chipmenu"); return None }
     let c = |n: &str| theme::color(light, n);
     // the composer can be wider than what the window shows of it (the thread's own least width): the menu keeps to the window, less the sidebar, the rail and the margins
     let shown_w = win.0 - if this.sidebar_open { this.local.sidebar_px as f32 } else { 0. } - 100.;
@@ -148,7 +195,7 @@ pub fn menu(cx: &mut Context<Backplane>, light: bool, thread: &Value, this: &Bac
     let z = |v: f32| px(v * f.s);
     let model = super::picker::view(cx, light, thread, true, &this.screens.pick, &this.local.favs, &f);
     let st = &this.screens.acct;
-    let accounts_on = matches!(thread["provider"].as_str().map(super::picker::bare), Some("claude" | "codex")) || thread["combo"]["account"].as_str().map_or(false, |a| !a.is_empty());
+    let accounts_on = accounts_enabled(thread);
     let head = |t: &str, hint: String, on: bool| div().px_3().pt_2().pb_1().flex().justify_between().text_size(z(11.)).text_color(c(if on { "accent" } else { "faint" })).child(crate::i18n::trs(t).to_uppercase()).child(hint);
     let mut side = div().flex().flex_col().min_w_0();
     if accounts_on {
@@ -191,14 +238,18 @@ impl Backplane {
     pub(crate) fn key_hint(&self, action: &str) -> String { crate::keys::hint(&self.local, action) }
     /// The chip pressed: open on the model (search) part, or shut.
     pub(crate) fn combo_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.screens.picker_open { self.picker_close(cx) } else { self.combo_model(window, cx) }
+        if self.screens.picker_open { self.picker_close(cx) }
+        else if super::picker::has_picker(&self.data["thread"]) { self.combo_model(window, cx) }
+        else if accounts_enabled(&self.data["thread"]) { self.combo_account(window, cx) }
     }
     /// The model key: the menu with the keyboard in its search; pressed with the keyboard already there, it shuts.
     pub(crate) fn combo_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.screens.picker_open && !self.screens.acct.menu { self.picker_close(cx); return }
+        if !self.thread_chrome_active() || self.chip_menu_covered() || !super::picker::has_picker(&self.data["thread"]) { return }
         self.screens.acct.menu = false;
-        self.picker_show(window, cx);
-        accounts::list(self); accounts::refresh_usage(self);
+        if self.picker_show(window, cx) {
+            accounts::list(self); accounts::refresh_usage(self);
+        }
     }
     /// Something drawn over the page (the palette, a picture, Settings, the tour, a 0.14 home coming across): the menu stays open but is not drawn over it.
     pub(crate) fn chip_menu_covered(&self) -> bool { self.screens.palette.open || self.screens.lightbox.is_some() || super::settings::is_open(self) || self.data["tour"].is_object() || super::migrate::is_up(&self.data) }
@@ -211,8 +262,15 @@ impl Backplane {
     }
     /// The account key: the menu with the keyboard on the accounts (their digits pick); pressed with the keyboard already there, it shuts.
     pub(crate) fn combo_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.screens.picker_open && self.screens.acct.menu { self.picker_close(cx); return }
-        if !self.screens.picker_open { self.picker_show(window, cx); }
+        if self.screens.acct.menu { self.picker_close(cx); return }
+        if !self.thread_chrome_active() || self.chip_menu_covered() || !accounts_enabled(&self.data["thread"]) { return }
+        if !self.screens.picker_open {
+            if super::picker::has_picker(&self.data["thread"]) {
+                self.picker_show(window, cx);
+            } else {
+                self.screens.picker_open = true; self.screens.pick.cur = None; self.screens.pick.held.set([0.; 3]);
+            }
+        }
         self.screens.acct.menu = true; self.screens.acct.notice.clear();
         accounts::list(self); accounts::refresh_usage(self);
         let h = self.screens.acct.focus.get_or_insert_with(|| cx.focus_handle()).clone(); window.focus(&h);
@@ -295,5 +353,49 @@ mod tests {
         let (rows, notes) = usage_rows(&combo());
         assert_eq!(rows[0], UsageRow { label: "Weekly".into(), left: "36% left".into(), resets: "resets Wed 11 Nov 17:00".into(), tone: "text", applies: true });
         assert!(!rows[1].applies && rows[1].resets.is_empty()); assert_eq!(notes, ["Extra usage $0.00 of $50.00 · off (out of credits)"]);
+    }
+    #[test] fn empty_or_loading_thread_has_no_fallback_claude_badge_or_openable_menu() {
+        let loading = json!({"id": "t1", "title": "Loading", "entries": [], "loading": true});
+        assert_eq!(chip_provider(&Value::Null), None);
+        assert_eq!(chip_provider(&json!({})), None);
+        assert_eq!(chip_provider(&loading), None, "loading thread must not fabricate a Claude badge");
+        assert_eq!(chip_provider(&json!({"provider": ""})), None);
+        assert_eq!(chip_provider(&json!({"provider": "@antigravity"})), Some("antigravity"));
+        assert_eq!(chip_provider(&json!({"picker": {"providers": [{"value": "@codex", "on": true}]}})), Some("codex"));
+
+        assert!(!accounts_enabled(&Value::Null));
+        assert!(!accounts_enabled(&loading));
+        assert!(!menu_enabled(&Value::Null));
+        assert!(!menu_enabled(&loading));
+
+        let agy = json!({"id": "t2", "provider": "antigravity", "picker": {"providers": [{"value": "@antigravity", "on": true}]}});
+        assert!(!accounts_enabled(&agy));
+        assert!(menu_enabled(&agy));
+
+        let claude = json!({"id": "t3", "provider": "@claude", "picker": {"providers": [{"value": "@claude", "on": true}]}});
+        assert!(accounts_enabled(&claude));
+        assert!(menu_enabled(&claude));
+
+        let acct_only = json!({"id": "t4", "provider": "grok", "combo": {"account": "alex"}});
+        assert!(accounts_enabled(&acct_only));
+        assert!(menu_enabled(&acct_only));
+    }
+    #[test] fn reconcile_open_heals_stale_menu_state_across_empty_page_and_provider_changes() {
+        let loading = json!({"id": "t1", "loading": true});
+        let agy = json!({"id": "t2", "provider": "antigravity", "picker": {"providers": [{"value": "@antigravity", "on": true}]}});
+        let claude = json!({"id": "t3", "provider": "claude", "picker": {"providers": [{"value": "@claude", "on": true}]}});
+        let claude_no_picker = json!({"id": "t4", "provider": "claude"});
+
+        assert_eq!(reconcile_open(false, false, false, &Value::Null), MenuHeal::Keep);
+        assert_eq!(reconcile_open(true, false, false, &claude), MenuHeal::Close, "project page or start page hides chrome: close stale picker");
+        assert_eq!(reconcile_open(true, true, false, &claude), MenuHeal::Close, "project page hides chrome: close stale account menu");
+        assert_eq!(reconcile_open(true, false, true, &Value::Null), MenuHeal::Close);
+        assert_eq!(reconcile_open(true, false, true, &loading), MenuHeal::Close, "loading thread has no picker: do not strand PickInput focus");
+        assert_eq!(reconcile_open(false, true, true, &claude), MenuHeal::Close, "stale acct_menu without picker_open");
+        assert_eq!(reconcile_open(true, false, true, &claude), MenuHeal::Keep);
+        assert_eq!(reconcile_open(true, true, true, &claude), MenuHeal::Keep);
+        assert_eq!(reconcile_open(true, true, true, &agy), MenuHeal::DropAcct, "switching from Claude account menu to Antigravity keeps picker but drops unmounted AccountMenu");
+        assert_eq!(reconcile_open(true, false, true, &claude_no_picker), MenuHeal::Close, "model picker mode with no picker sections must close instead of stranding PickInput");
+        assert_eq!(reconcile_open(true, true, true, &claude_no_picker), MenuHeal::Keep, "account menu mode stays open when accounts are mounted");
     }
 }
