@@ -998,6 +998,51 @@ impl Render for Backplane {
         if self.want_focus && self.screens.pad.is_none() { self.want_focus = false; self.input.focus_handle(cx).focus(window); focused_backplane = true; }
         if std::mem::take(&mut self.screens.acct.script_menu) { self.combo_account(window, cx); }
         if self.models_pending { self.models_pending = false; self.picker_toggle(window, cx); }
+        // Self-heal stale picker/account menu state (thread closed, switched to a project page or loading thread, or switched to a provider
+        // without accounts) so an unmounted PickInput or AccountMenu handle never keeps focus or leaves covered() stuck true.
+        {
+            let chrome = self.thread_chrome_active();
+            match crate::screens::combo::reconcile_open(self.screens.picker_open, self.screens.acct.menu, chrome, &self.data["thread"]) {
+                crate::screens::combo::MenuHeal::Keep => {
+                    if self.chip_menu_covered() {
+                        let stranded = self.screens.pick.search.as_ref().is_some_and(|s| s.focus_handle(cx).is_focused(window))
+                            || self.screens.acct.focus.as_ref().is_some_and(|f| f.is_focused(window));
+                        if stranded {
+                            window.focus(&self.screens.root_focus);
+                            focused_backplane = true;
+                        }
+                    }
+                }
+                crate::screens::combo::MenuHeal::DropAcct => {
+                    let was_acct = self.screens.acct.focus.as_ref().is_some_and(|f| f.is_focused(window));
+                    self.screens.acct.menu = false;
+                    if was_acct {
+                        if !self.chip_menu_covered() {
+                            let s = self.picker_ensure_search(cx);
+                            window.focus(&s.focus_handle(cx));
+                        } else {
+                            window.focus(&self.screens.root_focus);
+                        }
+                        focused_backplane = true;
+                    }
+                }
+                crate::screens::combo::MenuHeal::Close => {
+                    let stranded = self.screens.pick.search.as_ref().is_some_and(|s| s.focus_handle(cx).is_focused(window))
+                        || self.screens.acct.focus.as_ref().is_some_and(|f| f.is_focused(window));
+                    self.screens.picker_open = false;
+                    self.screens.acct.menu = false;
+                    self.screens.pick.cur = None;
+                    if stranded {
+                        if self.screens.pad.is_none() && !self.chip_menu_covered() {
+                            self.input.focus_handle(cx).focus(window);
+                        } else {
+                            window.focus(&self.screens.root_focus);
+                        }
+                        focused_backplane = true;
+                    }
+                }
+            }
+        }
         if let Some(w) = self.screens.projects.focus.take() { let e = if w == "folder" { self.screens.projects.folder.clone() } else { self.screens.projects.search.clone() }; if let Some(e) = e { window.focus(&e.focus_handle(cx)); focused_backplane = true; } }
         // a rename's title box (a row's Rename, F2) opens with the whole title selected: typing replaces it, as in every file manager
         if let Some(n) = self.screens.focus_field.take() { if let Some(s) = self.screens.fields.get(&n) { let input = s.input.clone(); window.focus(&input.focus_handle(cx)); if n == crate::screens::tools::focus_target(&self.data) && n == "title" { input.update(cx, |c, cx| c.select_everything(cx)); } focused_backplane = true; } }
@@ -1382,7 +1427,7 @@ impl Render for Backplane {
         /* i18n-ok: registered controls the e2e drivers press */ ctl.push(CtlEntry { id: "send".into(), label: "Send".into(), ctl: Ctl::Send });
         /* i18n-ok: registered controls the e2e drivers press */ if chrome { ctl.push(CtlEntry { id: "ui:Context".into(), label: "Context".into(), ctl: Ctl::ToggleContext }); }
         /* i18n-ok: registered controls the e2e drivers press */ ctl.push(CtlEntry { id: "ui:Jump or run a command".into(), label: "Jump or run a command".into(), ctl: Ctl::OpenPalette });
-        /* i18n-ok: registered controls the e2e drivers press */ ctl.push(CtlEntry { id: "ui:Account".into(), label: "Account".into(), ctl: Ctl::AccountMenu });
+        /* i18n-ok: registered controls the e2e drivers press */ if has_thread && chrome && crate::screens::combo::accounts_enabled(thread) { ctl.push(CtlEntry { id: "ui:Account".into(), label: "Account".into(), ctl: Ctl::AccountMenu }); }
         /* i18n-ok: registered controls the e2e drivers press */ ctl.push(CtlEntry { id: "ui:Accounts".into(), label: "Accounts".into(), ctl: Ctl::AccountsPage });
         /* i18n-ok: registered controls the e2e drivers press */ ctl.push(CtlEntry { id: "ui:Dictate".into(), label: "Dictate".into(), ctl: Ctl::Dictate });
         crate::screens::improvements::controls(self, &mut ctl);
@@ -1998,6 +2043,12 @@ impl Backplane {
     pub(crate) fn title_menu(&self) -> Vec<crate::screens::ctxmenu::Item> {
         let mut v = crate::screens::head::dropped_items(&self.data["thread"], self.screens.head.dropped.get());
         v.extend(crate::screens::ctxmenu::title_items(&self.data)); v
+    }
+    /// Whether the composer's thread chrome (model/plan/context chips and their menus) is drawn for the current view.
+    pub(crate) fn thread_chrome_active(&self) -> bool {
+        let has_home = self.data["home"].is_object()
+            || self.project_page.as_deref().is_some_and(|p| crate::screens::projects::find(&self.data, p).is_some());
+        thread_chrome_on(has_home, !string(&self.data["thread"], "id").is_empty())
     }
 }
 
