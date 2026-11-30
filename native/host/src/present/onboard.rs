@@ -464,7 +464,8 @@ fn offer_adds(status: &str) -> &'static str {
 fn freecad_row(f: &Facts) -> (Value, bool) {
     let t = &f.checks["freecad"];
     if f.runs("freecad") { return (row("FreeCAD", &format!("FreeCAD {} at {}.", s(t, "version"), s(t, "path")), vec![]), true) }
-    if !f.checked { return (row("FreeCAD", looking(f), vec![]), false) }
+    // the quick checks are in and FreeCAD is still answering (it can take seconds): said as checking, not as missing
+    if !f.checked || t["checking"] == true { return (row("FreeCAD", "Checking this machine.", vec![]), false) }
     let (note, b, bad) = install_btns(f, "freecad", "");
     let what = if !s(t, "path").is_empty() { format!("Found at {}, but it does not run: {}.", s(t, "path"), s(t, "why")) } else { "Not found. Agents use it to model enclosures and brackets.".to_string() };
     let mut r = row("FreeCAD", &if note.is_empty() { what } else { note }, b);
@@ -550,7 +551,7 @@ fn tools_with(f: &Facts, st: &State, session: &Value, pkg: Option<&crate::files:
     // while it installs, Locate only once asked for (the KiCad row's quiet "Use a KiCad I already have")
     if !kd && f.checked && (!kicad_installing(f.info) || draft(session, "@ob.kicadlocate") == "1") { rows.push(locate(st, session, "obkicad", "Locate KiCad", "kicad-cli", "kicad.path", "ob-kicad")); }
     rows.push(fc);
-    if !fd && f.checked { rows.push(locate(st, session, "obfreecad", "Locate FreeCAD", "freecadcmd", "freecad.path", "ob-freecad")); }
+    if !fd && f.checked && f.checks["freecad"]["checking"] != true { rows.push(locate(st, session, "obfreecad", "Locate FreeCAD", "freecadcmd", "freecad.path", "ob-freecad")); }
     rows.push(solidcraft_row(f.info));
     let (g, gd) = git_tool_row(f);
     rows.push(g);
@@ -643,7 +644,8 @@ fn project(f: &Facts, session: &Value, user_home: &str) -> Step {
 fn uber_of(st: &State) -> Option<String> { let u = set(st, "uber.bot"); st.bots_nav.contains_key(u).then(|| u.to_string()) }
 
 fn finish(marks: &[(String, String, Mark)]) -> Step {
-    let open: Vec<&(String, String, Mark)> = marks.iter().filter(|(id, _, m)| *m != Mark::Done && id != "done").collect();
+    // Welcome is read, not done: only the steps with something to do are listed as open
+    let open: Vec<&(String, String, Mark)> = marks.iter().filter(|(id, _, m)| *m != Mark::Done && id != "done" && id != "welcome").collect();
     let rows = open.iter().map(|(id, title, m)| row(title, if *m == Mark::Skipped { "Skipped." } else { "Not done." }, vec![btn("Go", "ob-go", id, false)])).collect();
     Step { id: "done", group: "", title: "Done".into(), body: if open.is_empty() { "Everything is set up. Open the uberbot to start, and press F1 any time for keys." } else { "Setup is over for now. The steps below are still open: finish them now or later from Settings, Setup. Press F1 any time for keys." }.into(), rows, choices: vec![choice("Open the uberbot", "ob-uber-open", "")], panel: String::new(), done: true, task: false, accept: false }
 }
@@ -697,13 +699,19 @@ pub fn page(st: &State, session: &Value, info: &Value, c: &Client, user_home: &s
     let x = &steps[i]; let last = i + 1 == steps.len();
     let next = if last { "Done" } else if let Some(l) = (x.id == "uber").then(|| super::onboard_uber::next_label(&f)).flatten() { l } else if x.task && !x.done && !x.accept { "Skip step" } else { "Next" };
     // while KiCad downloads on its step, Skip is not the thing to press: drawn quiet (still there)
-    let quiet_next = x.id == "tools" && kicad_installing(info);
+    // one accent on screen: on an unfinished step its own first Install, Connect or Update is the thing to press (the others and Skip step
+    // drawn quiet); on a finished one, or one that takes its default, Next is
+    let mut rows = x.rows.clone(); let mut lead = false;
+    for b in rows.iter_mut().flat_map(|r| r["buttons"].as_array_mut().into_iter().flatten()) {
+        if b["on"] == true && matches!(s(b, "action"), "ob-install" | "ob-connect") { if lead || next != "Skip step" { b["on"] = json!(false) } lead = true; }
+    }
+    let quiet_next = (x.id == "tools" && kicad_installing(info)) || (next == "Skip step" && lead);
     let rail: Vec<Value> = steps.iter().zip(marks.iter()).map(|(x, m)| json!({"id": x.id, "title": x.title, "group": x.group, "state": m.2.word()})).collect();
     let done_n = marks.iter().filter(|m| m.2 == Mark::Done).count();
     // the steps are counted without Done, and Done has no number: "7 of 7" read as one more step to do
     let counter = if last { String::new() } else { format!("{} of {}", i + 1, steps.len() - 1) };
     json!({"id": x.id, "step": i, "count": steps.len(), "counter": counter, "title": x.title, "body": x.body, "next": next, "back": "Back", "skip": if last { "" } else { "Finish later" }, "first": i == 0, "off": "",
-        "end": if last { "" } else { "End setup" }, "quiet_next": quiet_next, "group": x.group, "panel": x.panel, "rows": x.rows, "choices": x.choices, "steps": rail, "state": mark(st, x).word(), "progress": format!("{done_n} of {} done", marks.len() - 1)})
+        "end": if last { "" } else { "End setup" }, "quiet_next": quiet_next, "group": x.group, "panel": x.panel, "rows": rows, "choices": x.choices, "steps": rail, "state": mark(st, x).word(), "progress": format!("{done_n} of {} done", marks.len() - 1)})
 }
 
 /// The rows of Settings, Setup: where it stands, and the way back in. A phone only says where setup is.
@@ -911,6 +919,15 @@ mod tests {
         let open = at_with(&s0, json!({"@ob.step": "agents", "@ob.more": "1"}), &i);
         for n in ["Muse Code", "OpenCode", "Pi", "Oh My Pi"] { row_of(&open, n); }
         assert_eq!(row_of(&open, "More agents")["buttons"][0]["label"], "Hide");
+        // one accent: the first agent's own button, with Skip step and every other Install quiet; the spend word sits above Check again
+        let accents = |p: &Value| p["rows"].as_array().unwrap().iter().flat_map(|r| r["buttons"].as_array().into_iter().flatten()).filter(|b| b["on"] == true).count();
+        assert_eq!((accents(&p), p["quiet_next"].as_bool()), (1, Some(true)), "{}", p["rows"]);
+        assert_eq!(accents(&open), 1);
+        // done by one agent: Next is the accent, the other agent's Connect is not
+        let mut c = blank(); c["agents"] = json!({"claude": {"path": "/x/claude", "version": "2.1.0", "signed": "yes"}, "codex": {"path": "/x/codex", "version": "0.1.0"}});
+        let d = at(&cst(c, &[]), "agents", &i, &desk()); assert_eq!((d["next"].as_str(), d["quiet_next"].as_bool(), accents(&d)), (Some("Next"), Some(false), 0), "{}", d["rows"]);
+        let labels: Vec<String> = p["rows"].as_array().unwrap().iter().map(|r| s_(r, "label")).collect();
+        assert_eq!(labels.last().map(String::as_str), Some("Check again"));
     }
     #[test] fn a_page_with_nothing_to_do_left_by_the_step_list_is_seen() {
         let (i, s0) = (info("linux"), cst(blank(), &[]));
@@ -1044,6 +1061,9 @@ mod tests {
     }
     #[test] fn design_tools_is_done_when_both_are_found() {
         let i = info("linux");
+        // FreeCAD still answering: Checking, with no Locate and no not-found row
+        let mut w = blank(); w["freecad"] = json!({"path": "", "runs": false, "checking": true});
+        let p = at(&cst(w, &[]), "tools", &i, &desk()); assert_eq!(row_of(&p, "FreeCAD")["note"], "Checking this machine."); assert!(!p["rows"].to_string().contains("Locate FreeCAD"));
         // the step says to skip the mechanical tools for boards alone: KiCad and Git are what it needs
         let mut k = blank(); k["kicad"] = json!({"path": "/usr/bin/kicad-cli", "version": "10.0.7", "runs": true}); k["git"] = json!(true);
         assert_eq!(at(&cst(k, &[]), "tools", &i, &desk())["state"], "done", "no FreeCAD is still done");
@@ -1117,6 +1137,8 @@ mod tests {
         let p = at(&s0, "done", &i, &desk());
         assert!(p["body"].as_str().unwrap().contains("still open") && p["body"].as_str().unwrap().ends_with("Press F1 any time for keys."), "{}", p["body"]); assert_eq!(p["choices"][0]["action"], "ob-uber-open");
         let k = row_of(&p, "Design tools"); assert_eq!(k["note"], "Skipped."); assert_eq!(k["buttons"][0]["value"], "tools");
+        assert!(!p["rows"].to_string().contains("Welcome to Backplane"), "Welcome is read, never an open step");
+        assert_eq!(p["quiet_next"], false, "Done is the accent on Done");
         let o = act(&s0, "h", &sess(json!({"@ob.step": "done"})), &i, &desk(), "/h", "ob-uber-open", "").unwrap();
         assert_eq!(setting_of(&o, "onboard.done").as_deref(), Some("1")); assert!(ended("ob-uber-open", &o.patch)); assert_eq!(sent(&o, "onboard.uber").len(), 1, "no uberbot yet: made");
         // the way to Done makes it, so Open finds it
