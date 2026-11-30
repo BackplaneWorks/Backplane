@@ -12,10 +12,14 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const SLOW: Duration = Duration::from_secs(45);
 
 /// What a program said: its exit, its stdout and stderr; None when it could not start or ran out of time.
-async fn run(kind: Kind, cmd: &Path, args: &[&str], limit: Duration) -> Option<(i32, String, String)> {
+async fn run_with_path(kind: Kind, cmd: &Path, args: &[&str], path: Option<&std::ffi::OsStr>, limit: Duration) -> Option<(i32, String, String)> {
     let mut c = proc::tokio_cmd(kind, cmd);
+    if let Some(p) = path { c.env("PATH", p); }
     c.args(args);
     output_of(c, limit).await
+}
+async fn run(kind: Kind, cmd: &Path, args: &[&str], limit: Duration) -> Option<(i32, String, String)> {
+    run_with_path(kind, cmd, args, None, limit).await
 }
 
 /// What the command `c` said within `limit`: stdin on /dev/null, killed when it runs over (kill-on-drop).
@@ -112,19 +116,26 @@ async fn freecad(hub: &Arc<Hub>, typed: &str) -> Value {
 }
 
 async fn agents(cli: &crate::agents::proc::Cli) -> Value {
-    let mut m = serde_json::Map::new();
-    for a in crate::present::onboard::AGENTS {
-        let Ok(found) = cli.resolve(a.id) else { m.insert(a.id.into(), json!({"path": ""})); continue };
+    let child_path = cli.child_path();
+    let cp = child_path.as_deref();
+    let rows = futures_util::future::join_all(crate::present::onboard::AGENTS.iter().map(|a| async move {
+        let Ok(found) = cli.resolve(a.id) else { return (a.id, json!({"path": ""})) };
         let (p, path) = (found.as_path(), found.to_string_lossy().into_owned());
-        let version = run(Kind::Agent, p, &["--version"], TIMEOUT).await.filter(|r| r.0 == 0).map_or(String::new(), |r| version_of(&r.1));
-        let (signed, who) = match a.id {
-            "claude" => run(Kind::Agent, p, &["auth", "status"], TIMEOUT).await.map_or(("unknown", String::new()), |r| claude_signed(r.0, &r.1)),
-            "codex" => (run(Kind::Agent, p, &["login", "status"], TIMEOUT).await.map_or("unknown", |r| codex_signed(r.0, &r.1, &r.2)), String::new()),
-            _ => ("unknown", String::new()),
+        let v_fut = run_with_path(Kind::Agent, p, &["--version"], cp, TIMEOUT);
+        let s_fut = async {
+            match a.id {
+                "claude" => run_with_path(Kind::Agent, p, &["auth", "status"], cp, TIMEOUT).await.map_or(("unknown", String::new()), |r| claude_signed(r.0, &r.1)),
+                "codex" => (run_with_path(Kind::Agent, p, &["login", "status"], cp, TIMEOUT).await.map_or("unknown", |r| codex_signed(r.0, &r.1, &r.2)), String::new()),
+                _ => ("unknown", String::new()),
+            }
         };
+        let (v_res, (signed, who)) = tokio::join!(v_fut, s_fut);
+        let version = v_res.filter(|r| r.0 == 0).map_or(String::new(), |r| version_of(&r.1));
         let support = super::agent_versions::verdict(if a.id == "agy" { "antigravity" } else { a.id }, &version); // the same verdict the picker reads
-        m.insert(a.id.into(), json!({"path": path, "version": version, "signed": signed, "who": who, "support": support}));
-    }
+        (a.id, json!({"path": path, "version": version, "signed": signed, "who": who, "support": support}))
+    })).await;
+    let mut m = serde_json::Map::new();
+    for (id, val) in rows { m.insert(id.into(), val); }
     Value::Object(m)
 }
 
@@ -151,38 +162,91 @@ pub fn git_new_enough(v: &str) -> bool { let mut n = v.split('.').map(|x| x.pars
 /// The Install press for `tool` from elsewhere than setup (a thread's "Install Git" when a project has no git: agents/snapguard.rs).
 pub async fn install_tool(hub: &Arc<Hub>, tool: &str) -> Result<String, String> { OnboardRpc::check(hub, &json!({})).await; OnboardRpc::install(hub, tool).await }
 
+fn build_checks(hub: &Arc<Hub>, info: &Value, a: &Value, k: &Value, f: &Value, winget: bool, node: bool, git_v: &str) -> Value {
+    let git_old = !git_v.is_empty() && !git_new_enough(git_v);
+    let git = !git_v.is_empty() && !git_old;
+    let devices = crate::net::start::routes().map_or(0, |r| r.reg.list()["devices"].as_array().map_or(0, |d| d.iter().filter(|x| x["revoked"] != true && x["revoked"] != "true").count()));
+    let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let on_path = on_path(crate::present::onboard::platform(&hub.cfg.os).launcher).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    json!({"exe": exe, "onPath": on_path, "agents": a, "accounts": accounts(info), "kicad": k, "freecad": f, "devices": devices, "tailscale": info["tailscale"], "winget": winget, "node": node, "git": git, "gitVersion": git_v, "gitOld": git_old,
+        "gitFix": if git { String::new() } else { crate::present::onboard::git_fix(&hub.cfg.os, |p| p == "winget" && winget || std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join(p).is_file())) }})
+}
+
+async fn commit_checks(hub: &Arc<Hub>, checks: &Value) {
+    // a setting, not info: its log line redraws every client, and the answer outlives a restart. Only a change is logged.
+    let text = checks.to_string();
+    if hub.setting("onboard.checks").await.as_deref() != Some(text.as_str()) {
+        let _ = hub.commit(&json!({"$":"SettingSet","key":"onboard.checks","value":text,"at":now_ms() / 1000})).await;
+    }
+}
+
+fn save_freecad_command(hub: &Arc<Hub>, typed_f: &str, f: &Value) {
+    // a path typed here goes where FreeCAD is looked for, then Settings, CAD reads the same machine
+    if f["runs"] == true && !typed_f.is_empty() {
+        let d = hub.cfg.home.join("freecad");
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("command"), typed_f);
+    }
+}
+
 pub struct OnboardRpc;
 impl OnboardRpc {
     async fn check(hub: &Arc<Hub>, p: &Value) {
         let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let info = hub.info_now();
         let cli = crate::agents::proc::Cli::from_env();
+        let child_path = cli.child_path();
         let (typed_k, typed_f) = (g("kicad"), g("freecad"));
-        let (a, k, f) = tokio::join!(agents(&cli), kicad(hub, &typed_k), freecad(hub, &typed_f));
-        let (winget, node, git_v) = Self::have(&hub.cfg.os).await;
-        let git_old = !git_v.is_empty() && !git_new_enough(&git_v);
-        let git = !git_v.is_empty() && !git_old;
-        let devices = crate::net::start::routes().map_or(0, |r| r.reg.list()["devices"].as_array().map_or(0, |d| d.iter().filter(|x| x["revoked"] != true && x["revoked"] != "true").count()));
-        let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-        let on_path = on_path(crate::present::onboard::platform(&hub.cfg.os).launcher).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let checks = json!({"exe": exe, "onPath": on_path, "agents": a, "accounts": accounts(&info), "kicad": k, "freecad": f, "devices": devices, "tailscale": info["tailscale"], "winget": winget, "node": node, "git": git, "gitVersion": git_v, "gitOld": git_old,
-            "gitFix": if git { String::new() } else { crate::present::onboard::git_fix(&hub.cfg.os, |p| p == "winget" && winget || std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join(p).is_file())) }});
-        // a path typed here goes where FreeCAD is looked for, then Settings, CAD reads the same machine
-        if checks["freecad"]["runs"] == true && !g("freecad").is_empty() { let d = hub.cfg.home.join("freecad"); let _ = std::fs::create_dir_all(&d); let _ = std::fs::write(d.join("command"), g("freecad")); }
+        let (fc_hub, fc_typed) = (hub.clone(), typed_f.clone());
+        let mut fc_task = tokio::spawn(async move { freecad(&fc_hub, &fc_typed).await });
+        let (a, k, (winget, node, git_v), _) = tokio::join!(
+            agents(&cli),
+            kicad(hub, &typed_k),
+            Self::have(&hub.cfg.os, child_path.as_deref()),
+            crate::solidcraft::runtime::publish(hub),
+        );
+        let fc_done = tokio::time::timeout(Duration::from_millis(80), &mut fc_task).await;
+        let initial_f = match fc_done {
+            Ok(Ok(f)) => Some(f),
+            Ok(Err(_)) => Some(json!({"path": "", "runs": false})),
+            Err(_) => None,
+        };
+        if let Some(f) = initial_f {
+            save_freecad_command(hub, &typed_f, &f);
+            let checks = build_checks(hub, &info, &a, &k, &f, winget, node, &git_v);
+            crate::files::kicad::ipc::publish_cad(hub).await;
+            super::tools_install::repair_codex_soon(hub);
+            super::models_probe::refresh_soon(hub); // setup's check and the picker's agents are found the same way, at the same moment
+            Self::auto_kicad(hub).await;
+            commit_checks(hub, &checks).await;
+            return;
+        }
+        // FreeCAD's Python stack can take seconds; publish the fast checks at once, then update once FreeCAD answers.
+        let prior_fc = hub.setting("onboard.checks").await
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("freecad").cloned())
+            .filter(|fc| typed_f.is_empty() && fc["runs"] == true);
+        let provisional_f = prior_fc.unwrap_or_else(|| json!({"path": "", "runs": false, "checking": true}));
+        let mut checks = build_checks(hub, &info, &a, &k, &provisional_f, winget, node, &git_v);
         crate::files::kicad::ipc::publish_cad(hub).await;
-        crate::solidcraft::runtime::publish(hub).await;
         super::tools_install::repair_codex_soon(hub);
-        super::models_probe::refresh_soon(hub); // setup's check and the picker's agents are found the same way, at the same moment
+        super::models_probe::refresh_soon(hub);
         Self::auto_kicad(hub).await;
-        // a setting, not info: its log line redraws every client, and the answer outlives a restart. Only a change is logged.
-        let text = checks.to_string();
-        if hub.setting("onboard.checks").await.as_deref() != Some(text.as_str()) { let _ = hub.commit(&json!({"$":"SettingSet","key":"onboard.checks","value":text,"at":now_ms() / 1000})).await; }
+        commit_checks(hub, &checks).await;
+        if let Ok(f) = fc_task.await {
+            if f["runs"] == true && !typed_f.is_empty() {
+                save_freecad_command(hub, &typed_f, &f);
+                crate::files::kicad::ipc::publish_cad(hub).await;
+            }
+            checks["freecad"] = f;
+            commit_checks(hub, &checks).await;
+        }
     }
     /// Whether winget (Windows only), Node and git answer: Windows' buttons, the Codex fallback and the Git for Windows row read them.
-    async fn have(os: &str) -> (bool, bool, String) {
+    async fn have(os: &str, child_path: Option<&std::ffi::OsStr>) -> (bool, bool, String) {
         super::tools_install::git_pick_up(); // a Git installed since this hub started (Windows: its PATH change reaches only new logins)
         let w = async { os == "windows" && run(Kind::Local, Path::new("winget"), &["--version"], TIMEOUT).await.map_or(false, |r| r.0 == 0) };
-        let n = async { run(Kind::Local, Path::new("node"), &["--version"], TIMEOUT).await.map_or(false, |r| r.0 == 0) };
+        let n = async { run_with_path(Kind::Local, Path::new("node"), &["--version"], child_path, TIMEOUT).await.map_or(false, |r| r.0 == 0) };
         let g = async { run(Kind::Local, Path::new("git"), &["--version"], TIMEOUT).await.filter(|r| r.0 == 0).map_or(String::new(), |r| git_version(&r.1)) };
         tokio::join!(w, n, g)
     }
@@ -215,9 +279,11 @@ impl OnboardRpc {
     /// The answer is the accounts snapshot (the window's `acct` answer) with `onboard: {provider, connected}`.
     async fn connect(hub: &Arc<Hub>, who: &Caller, provider: &str) -> Value {
         if !matches!(provider, "claude" | "codex") { return json!({"error": "Only Claude and Codex connect from here."}) }
-        let signed = match crate::agents::proc::Cli::from_env().resolve(provider) {
-            Ok(p) if provider == "claude" => run(Kind::Agent, &p, &["auth", "status"], TIMEOUT).await.map_or("unknown", |r| claude_signed(r.0, &r.1).0) == "yes",
-            Ok(p) => run(Kind::Agent, &p, &["login", "status"], TIMEOUT).await.map_or("unknown", |r| codex_signed(r.0, &r.1, &r.2)) == "yes",
+        let cli = crate::agents::proc::Cli::from_env();
+        let cp = cli.child_path();
+        let signed = match cli.resolve(provider) {
+            Ok(p) if provider == "claude" => run_with_path(Kind::Agent, &p, &["auth", "status"], cp.as_deref(), TIMEOUT).await.map_or("unknown", |r| claude_signed(r.0, &r.1).0) == "yes",
+            Ok(p) => run_with_path(Kind::Agent, &p, &["login", "status"], cp.as_deref(), TIMEOUT).await.map_or("unknown", |r| codex_signed(r.0, &r.1, &r.2)) == "yes",
             Err(_) => return json!({"error": "Install it first."}),
         };
         if signed {
@@ -379,5 +445,27 @@ echo 10.99.0
     #[test] fn only_connected_accounts_count() {
         let live = json!({"accounts.live": json!({"profiles":[{"provider":"claude","label":"Work","state":"connected"},{"provider":"claude","label":"Old","state":"disconnected"},{"provider":"codex","label":"Me","state":"connected"}]}).to_string()});
         assert_eq!(accounts(&live), json!({"claude":["Work"],"codex":["Me"]}));
+    }
+    #[cfg(unix)] #[tokio::test] async fn agents_probe_runs_concurrently_and_uses_child_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = crate::plat::tmp::dir("onboard-agents-par");
+        let helper = t.path().join("probe-helper");
+        std::fs::write(&helper, "#!/bin/sh\necho ok\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let claude = t.path().join("claude");
+        std::fs::write(&claude, "#!/bin/sh\nprobe-helper >/dev/null || exit 9\nsleep 0.35\nif [ \"$1\" = \"--version\" ]; then echo \"2.1.0 (Claude Code)\"; else echo '{\"loggedIn\":true,\"email\":\"person@example.com\"}'; fi\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let codex = t.path().join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nprobe-helper >/dev/null || exit 9\nsleep 0.35\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.170.0\"; else echo \"Logged in using ChatGPT\"; fi\n").unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = std::time::Instant::now();
+        let v = agents(&crate::agents::proc::Cli::standin(t.path())).await;
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(1100), "expected concurrent agent probes, took {elapsed:?}");
+        assert_eq!(v["claude"]["version"], "2.1.0");
+        assert_eq!(v["claude"]["signed"], "yes");
+        assert_eq!(v["claude"]["who"], "person@example.com");
+        assert_eq!(v["codex"]["version"], "0.170.0");
+        assert_eq!(v["codex"]["signed"], "yes");
     }
 }
