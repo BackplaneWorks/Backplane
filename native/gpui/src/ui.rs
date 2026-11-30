@@ -714,29 +714,34 @@ impl Backplane {
                 .children(marks.get(bid).and_then(|m| crate::screens::badge::machine_mark(light, m, false, bid))).into_any_element());
         }
         {
-            // the bots: one strip of cats (a bot's name and what it does under the pointer; a red mark on one that waits or failed), then +
+            // the bots: a wrapping row of name tags, each its cat and its name (what it does and how it is under the pointer), then +.
+            // A tag's look comes from its mood (`bot_tag_tone`): an accent underline while it works, red (and a red corner) while it waits or failed, a dim name asleep
+            let abouts: std::collections::HashMap<String, String> = self.data["bots"].as_array().into_iter().flatten().map(|b| (string(b, "id"), string(b, "about"))).collect();
             let mut strip: Vec<AnyElement> = Vec::new();
             for ((bname, mood, note, _, bid, bsel), rig) in bot_data.iter().zip(bot_rigs.iter()) {
                 ctl.push(CtlEntry { id: format!("bot:{bname}"), label: bname.clone(), ctl: Ctl::Node("bot".into(), bid.clone()) });
                 let bid2 = bid.clone();
-                let wants = matches!(mood.as_str(), "wait" | "error"); let busy = matches!(mood.as_str(), "work" | "talk");
-                /* i18n-ok: a name and a note already translated */ let tip = if note.is_empty() { bname.clone() } else { format!("{bname} · {}", trs(note)) };
-                strip.push(with_rect(div().id(SharedString::from(format!("bot-{bid}"))), || format!("bot:{bname}")).relative().flex_shrink_0().size(px(32.)).flex().items_center().justify_center().cursor_pointer()
-                    .border_b_2().border_color(if *bsel { c("accent") } else if wants { c("bad") } else if busy { c("accent") } else { transparent_black().into() })
+                let tone = bot_tag_tone(mood);
+                let tip = bot_tag_tip(bname, &trs(note), abouts.get(bid).map(String::as_str).unwrap_or(""));
+                let line = if *bsel || tone == TagTone::Busy { c("accent") } else if tone == TagTone::Wants { c("bad") } else { transparent_black().into() };
+                strip.push(with_rect(div().id(SharedString::from(format!("bot-{bid}"))), || format!("bot:{bname}")).relative().flex_shrink_0().max_w(px(132.)).h(px(26.)).pl(px(1.)).pr(px(6.)).flex().items_center().gap(px(3.)).cursor_pointer()
+                    .border_b_2().border_color(line)
                     .when(*bsel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
                     .tooltip(crate::keys::tip_raw(&tip, "", light))
                     .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid2.clone(), cx)))
                     .when_some(row_menus.get(bid).cloned(), |d, menu| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
-                    .child(art::cat(rig.clone(), mood, 26., started, if art::rects_on() { format!("cat:{bname}") } else { String::new() }))
-                    .children(wants.then(|| div().absolute().top(px(2.)).right(px(2.)).size(px(6.)).bg(c("bad"))))
-                    .children(marks.get(bid).map(|_| div().absolute().bottom(px(3.)).right(px(2.)).size(px(5.)).rounded_full().bg(c("dim")))).into_any_element());
+                    .child(div().flex_none().relative().child(art::cat(rig.clone(), mood, 22., started, if art::rects_on() { format!("cat:{bname}") } else { String::new() }))
+                        .children((tone == TagTone::Wants).then(|| div().absolute().top(px(0.)).right(px(0.)).size(px(5.)).bg(c("bad")))))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.))
+                        .text_color(if *bsel { c("text") } else if tone == TagTone::Asleep { c("faint") } else { c("dim") }).child(bname.clone()))
+                    .children(crate::screens::badge::machine_mark(light, &marks.get(bid).cloned().unwrap_or(Value::Null), false, bid)).into_any_element());
             }
             /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New bot".into(), label: "New bot".into(), ctl: Ctl::Node("bot-new".into(), String::new()) });
             // with no bot yet, the + says what it makes (a faint word, as the room's below does): the two lone + read alike
             let no_bots = strip.is_empty();
             /* i18n-ok: a ui: id the drivers press */ strip.push(with_rect(div().id("ui:New bot"), || "ui:New bot".to_string()).flex_shrink_0().h(px(32.)).when(no_bots, |d| d.px(px(4.)).gap_1()).when(!no_bots, |d| d.w(px(32.)).justify_center()).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(12.)).text_color(c("faint")).hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip("New bot", "", light))
                 .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("bot-new".into(), String::new())); cx.notify(); })).child(ic(light, "plus", 14., "dim")).when(no_bots, |d| d.child(trs("bot"))).into_any_element());
-            crew.push(div().id("crew-bots").flex().flex_wrap().items_center().px(px(6.)).children(strip).into_any_element());
+            crew.push(div().id("crew-bots").flex().flex_wrap().items_center().gap_x(px(2.)).px(px(7.)).pb(px(2.)).max_h(px(4. * 26. + 8.)).overflow_y_scroll().children(strip).into_any_element());
             // the rooms: chips (#name and its members), wrapping, three lines at most (the rest scroll within the band), then +
             let mut chips: Vec<AnyElement> = Vec::new();
             for r in self.data["rooms"].as_array().into_iter().flatten() {
@@ -1990,6 +1995,19 @@ mod tests {
 
 /// Status line for `shown.home` (docs/PHONE-DATA.md, The home) when the home machine is away or a home move is in flight/failed.
 /// Returns `(text, is_error)`. None when the home is online and idle (or absent on older hubs).
+/// How a bot's name tag in the crew band looks, from its mood (the hub's `mood` on its sidebar row).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagTone { Busy, Wants, Asleep, Idle }
+pub(crate) fn bot_tag_tone(mood: &str) -> TagTone {
+    match mood { "work" | "talk" => TagTone::Busy, "wait" | "error" => TagTone::Wants, "sleep" => TagTone::Asleep, _ => TagTone::Idle }
+}
+/// A bot tag's tooltip: its name and how it is (the note, translated), then what it is for (the hub's `about`) on a line of its own when it has one.
+/* i18n-ok: a name, a translated note and the bot's own words */
+pub(crate) fn bot_tag_tip(name: &str, note: &str, about: &str) -> String {
+    let head = if note.is_empty() { name.to_string() } else { format!("{name} · {note}") };
+    let about = about.trim();
+    if about.is_empty() { head } else { format!("{head}\n{about}") }
+}
 pub(crate) fn home_away_line(home: &Value) -> Option<(String, bool)> {
     if !home.is_object() { return None; }
     if let Some(mv) = home.get("moving").filter(|m| m.is_object()) {
@@ -2066,6 +2084,20 @@ mod home_tests {
     use crate::hub::Command;
     use serde_json::{json, Value};
 
+    #[test]
+    fn bot_tags_take_their_tone_from_the_mood_and_say_what_the_bot_is_for() {
+        use super::{bot_tag_tip, bot_tag_tone, TagTone};
+        assert_eq!(bot_tag_tone("work"), TagTone::Busy);
+        assert_eq!(bot_tag_tone("talk"), TagTone::Busy);
+        assert_eq!(bot_tag_tone("wait"), TagTone::Wants);
+        assert_eq!(bot_tag_tone("error"), TagTone::Wants);
+        assert_eq!(bot_tag_tone("sleep"), TagTone::Asleep);
+        assert_eq!(bot_tag_tone("idle"), TagTone::Idle);
+        assert_eq!(bot_tag_tone(""), TagTone::Idle, "an unknown mood is a quiet tag");
+        assert_eq!(bot_tag_tip("Pebble", "", ""), "Pebble");
+        assert_eq!(bot_tag_tip("Pebble", "ready", ""), "Pebble · ready");
+        assert_eq!(bot_tag_tip("Pebble", "ready", "  Sorts the inbox.  "), "Pebble · ready\nSorts the inbox.", "what it is for, on its own line");
+    }
     #[test]
     fn home_away_line_formats_offline_queued_and_moving_states() {
         assert_eq!(home_away_line(&Value::Null), None);
