@@ -4,9 +4,13 @@
 import { getLocale, t, trs } from "./i18n";
 import type { NoProviderNotice } from "./provider-notice";
 import {
+  BUDGET_PRESETS,
+  QUOTA_PRESETS,
   SETTINGS_GROUPS,
   SETTINGS_PAGES,
   filterSettingsNav,
+  parseBudgetUsd,
+  parseQuotaStopPct,
   rankSearchItems,
   resolveTheme,
   settingRowSlug,
@@ -17,6 +21,13 @@ import {
   type WebLocalePref,
   type WebThemePref,
 } from "./settings-model";
+import {
+  buildTzOptions,
+  createTzDropdown,
+  detectBrowserZone,
+  formatTzOption,
+  isValidIanaZone,
+} from "./tz-dropdown";
 import {
   ringAudioPath,
   ringCountText,
@@ -99,6 +110,19 @@ export interface SettingsCallbacks {
   onGetHubTheme?: () => "dark" | "light";
   onGetLocalePref?: () => WebLocalePref;
   onSetLocalePref?: (pref: WebLocalePref) => void;
+  /** Time zone (empty = Automatic / browser time zone). */
+  onGetTimezone?: () => string;
+  onSetTimezone?: (zone: string) => void | Promise<void>;
+  /** Streamer mode toggle (synced with bp.streamer / bp-streamer event). */
+  onGetStreamer?: () => boolean;
+  onSetStreamer?: (on: boolean) => void;
+  /** Optional per-task USD budget & unattended 5h/weekly usage stop % thresholds. */
+  onGetDefaultBudget?: () => string;
+  onSetDefaultBudget?: (canonicalUsd: string) => void | Promise<void>;
+  onGetQuotaStop5h?: () => string;
+  onSetQuotaStop5h?: (canonicalPct: string) => void | Promise<void>;
+  onGetQuotaStopWeekly?: () => string;
+  onSetQuotaStopWeekly?: (canonicalPct: string) => void | Promise<void>;
   /** Settings › Ring: whether this hub lets a browser read the ring's recordings (feature `ringnotes`). */
   hasRing?: () => boolean;
   /** The recordings, newest first; `q` narrows them to what was said. */
@@ -141,6 +165,9 @@ function makeNavIcon(kind: SettingsPageMeta["icon"]): SVGSVGElement {
     case "sun":
       add("circle", { cx: "12", cy: "12", r: "4" });
       add("path", { d: "M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" });
+      break;
+    case "sliders":
+      add("path", { d: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" });
       break;
     case "cpu":
       add("rect", { x: "5", y: "5", width: "14", height: "14" });
@@ -201,6 +228,8 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
   switch (id) {
     case "appearance":
       return t("settings.appearance", fallback);
+    case "limits":
+      return t("web.settings.limits", fallback);
     case "providers":
       return t("web.settings.providers", fallback);
     case "skills":
@@ -267,6 +296,14 @@ export class SettingsModal {
   private skillsFields: Record<string, string> = {};
   private skillsError = "";
   private skillsGen = 0;
+
+  private tzError = "";
+  private budgetDraft: string | null = null;
+  private budgetError = "";
+  private q5hDraft: string | null = null;
+  private q5hError = "";
+  private qwkDraft: string | null = null;
+  private qwkError = "";
 
   constructor(root: HTMLElement, cb: SettingsCallbacks) {
     this.cb = cb;
@@ -634,6 +671,7 @@ export class SettingsModal {
     const aiLbl = groupLabel("ai", "Agents and tools");
     const connectLbl = groupLabel("connect", "Connect");
     const appearanceTitle = pageTitle("appearance", "Appearance");
+    const limitsTitle = pageTitle("limits", "Limits & budgets");
     const providersTitle = pageTitle("providers", "AI providers");
     const devicesTitle = pageTitle("devices", "Devices & browser");
     const homeTitle = pageTitle("home", "Home machine");
@@ -655,6 +693,51 @@ export class SettingsModal {
         rowDetail: "Interface language for this browser.",
         rowId: "appearance-language",
         keywords: ["locale", "english", "espanol", "japanese", "language", "font size", "scale"],
+      },
+      {
+        pageId: "appearance",
+        pageTitle: appearanceTitle,
+        groupLabel: generalLbl,
+        rowTitle: t("settings.timezone", "Time zone"),
+        rowDetail: "Searchable IANA time zone for schedules, quiet hours, and timestamps.",
+        rowId: "appearance-timezone",
+        keywords: ["timezone", "time zone", "clock", "utc", "gmt", "dst", "iana", "offset", "night"],
+      },
+      {
+        pageId: "appearance",
+        pageTitle: appearanceTitle,
+        groupLabel: generalLbl,
+        rowTitle: t("settings.streamer", "Streamer mode"),
+        rowDetail: "Hide emails, home paths, tailnet names, account labels, and project/group names while sharing your screen.",
+        rowId: "appearance-streamer",
+        keywords: ["streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs"],
+      },
+      {
+        pageId: "limits",
+        pageTitle: limitsTitle,
+        groupLabel: generalLbl,
+        rowTitle: "Default per-task budget (USD)",
+        rowDetail: "Optional spend cap per thread or task. Off (unlimited) by default.",
+        rowId: "limits-budget",
+        keywords: ["budget", "spend", "limit", "cost", "cap", "max cost", "task budget", "money", "dollars", "tokens", "unlimited"],
+      },
+      {
+        pageId: "limits",
+        pageTitle: limitsTitle,
+        groupLabel: generalLbl,
+        rowTitle: "Unattended 5-hour usage stop (%)",
+        rowDetail: "Optional % of your 5-hour usage limit where unattended agents, routines, and swarms pause.",
+        rowId: "limits-quota-5h",
+        keywords: ["quota", "usage", "limit", "5-hour", "five hour", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
+      },
+      {
+        pageId: "limits",
+        pageTitle: limitsTitle,
+        groupLabel: generalLbl,
+        rowTitle: "Unattended weekly usage stop (%)",
+        rowDetail: "Optional % of your weekly usage limit where unattended agents, routines, and swarms pause.",
+        rowId: "limits-quota-weekly",
+        keywords: ["quota", "usage", "limit", "weekly", "7-day", "seven day", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
       },
       {
         pageId: "providers",
@@ -872,6 +955,9 @@ export class SettingsModal {
       case "appearance":
         this.renderAppearancePage(frag);
         break;
+      case "limits":
+        this.renderLimitsPage(frag);
+        break;
       case "providers":
         this.renderProvidersPage(frag);
         break;
@@ -915,7 +1001,7 @@ export class SettingsModal {
     if (hits.length === 0) {
       const empty = document.createElement("div");
       empty.className = "bp-settings-empty";
-      empty.textContent = "Try searching for theme, dark mode, language, providers, voice, sign out, devices, or home.";
+      empty.textContent = "Try searching for theme, time zone, streamer, budget, quota, language, providers, voice, sign out, devices, or home.";
       frag.appendChild(empty);
       return;
     }
@@ -1014,6 +1100,331 @@ export class SettingsModal {
         },
       ));
     }
+
+    const tzTitle = t("settings.timezone", "Time zone");
+    if (!onlyRows || onlyRows.has(tzTitle)) {
+      frag.appendChild(this.makeTimezoneRow(tzTitle));
+    }
+
+    const streamerTitle = t("settings.streamer", "Streamer mode");
+    if (!onlyRows || onlyRows.has(streamerTitle)) {
+      const streamerOn = this.getStreamer();
+      frag.appendChild(this.makeSegmentedRow(
+        streamerTitle,
+        "Hide emails, home paths, tailnet names, account labels, and project/group names while sharing your screen.",
+        [
+          { value: "off", label: "Off" },
+          { value: "on", label: "On" },
+        ],
+        streamerOn ? "on" : "off",
+        "settings-streamer",
+        "appearance-streamer",
+        (next) => {
+          this.setStreamer(next === "on");
+          this.render();
+        },
+      ));
+    }
+  }
+
+  private getTimezone(): string {
+    if (this.cb.onGetTimezone) return this.cb.onGetTimezone().trim();
+    try {
+      return (window.localStorage.getItem("bp.tz") ?? "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  private setTimezone(zone: string): void {
+    const clean = zone.trim();
+    if (clean && !isValidIanaZone(clean)) {
+      this.tzError = "That is not a time zone name (like Europe/Helsinki)";
+      this.renderPane();
+      return;
+    }
+    this.tzError = "";
+    if (this.cb.onSetTimezone) {
+      void Promise.resolve(this.cb.onSetTimezone(clean)).then(() => this.renderPane());
+      return;
+    }
+    try {
+      if (clean) window.localStorage.setItem("bp.tz", clean);
+      else window.localStorage.removeItem("bp.tz");
+    } catch { /* ignore storage errors */ }
+    window.dispatchEvent(new CustomEvent("bp-tz", { detail: { zone: clean } }));
+    this.renderPane();
+  }
+
+  private getStreamer(): boolean {
+    if (this.cb.onGetStreamer) return this.cb.onGetStreamer();
+    try {
+      return window.localStorage.getItem("bp.streamer") === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  private setStreamer(on: boolean): void {
+    if (this.cb.onSetStreamer) {
+      this.cb.onSetStreamer(on);
+      return;
+    }
+    try {
+      if (on) window.localStorage.setItem("bp.streamer", "1");
+      else window.localStorage.removeItem("bp.streamer");
+    } catch { /* ignore storage errors */ }
+    if (typeof document !== "undefined") {
+      document.body.classList.toggle("bp-streamer-on", on);
+    }
+    window.dispatchEvent(new CustomEvent("bp-streamer", { detail: { on } }));
+  }
+
+  private makeTimezoneRow(titleText: string): HTMLElement {
+    const stored = this.getTimezone();
+    const detected = detectBrowserZone();
+    const activeZone = stored || detected;
+    const isManual = stored.length > 0;
+    const options = buildTzOptions();
+    const activeOpt = options.find((o) => o.value === activeZone) ?? formatTzOption(activeZone);
+
+    const row = document.createElement("div");
+    row.className = "bp-settings-row";
+    this.applyRowHighlight(row, "appearance-timezone");
+
+    const info = document.createElement("div");
+    info.className = "bp-settings-row-info";
+    const title = document.createElement("div");
+    title.className = "bp-settings-row-title";
+    title.textContent = titleText;
+    const detail = document.createElement("div");
+    detail.className = "bp-settings-row-detail" + (this.tzError ? " bp-bad" : "");
+    detail.textContent = this.tzError
+      ? this.tzError
+      : isManual
+        ? `${activeZone} · set manually`
+        : `${activeZone} · automatic (browser time zone)`;
+    info.append(title, detail);
+
+    const controls = document.createElement("div");
+    controls.className = "bp-settings-limit-controls";
+    const dropdown = createTzDropdown({
+      id: "tzname",
+      current: activeZone,
+      currentLabel: activeOpt.label,
+      placeholder: t("settings.tz.search", "Search time zones…"),
+      options,
+      onSelect: (zone) => this.setTimezone(zone),
+    });
+    controls.appendChild(dropdown);
+
+    if (isManual) {
+      const autoBtn = document.createElement("button");
+      autoBtn.type = "button";
+      autoBtn.className = "bp-chip";
+      autoBtn.textContent = t("settings.tz.auto", "Automatic");
+      autoBtn.setAttribute("data-testid", "settings-tz-auto");
+      autoBtn.addEventListener("click", () => this.setTimezone(""));
+      controls.appendChild(autoBtn);
+    }
+
+    row.append(info, controls);
+    return row;
+  }
+
+  private getLimitValue(cbGetter: (() => string) | undefined, storageKey: string): string {
+    if (cbGetter) return cbGetter().trim();
+    try {
+      return (window.localStorage.getItem(storageKey) ?? "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  private setLimitValue(
+    cbSetter: ((v: string) => void | Promise<void>) | undefined,
+    storageKey: string,
+    val: string,
+  ): void {
+    if (cbSetter) {
+      void Promise.resolve(cbSetter(val)).then(() => this.renderPane());
+      return;
+    }
+    try {
+      if (val) window.localStorage.setItem(storageKey, val);
+      else window.localStorage.removeItem(storageKey);
+    } catch { /* ignore storage errors */ }
+    this.renderPane();
+  }
+
+  private renderLimitsPage(frag: DocumentFragment): void {
+    const sec = document.createElement("section");
+    sec.className = "bp-settings-section";
+    sec.setAttribute("data-testid", "settings-limits");
+
+    const curBudget = this.getLimitValue(this.cb.onGetDefaultBudget, "bp.budget.default");
+    sec.appendChild(this.makeLimitRow({
+      rowId: "limits-budget",
+      testIdPrefix: "settings-budget",
+      title: "Default per-task budget (USD)",
+      note: "Optional spend cap per thread or task. Off (unlimited) by default. When set, autonomous turns pause at the cap and ask whether to raise it, continue unlimited, or stop.",
+      placeholder: "Off (unlimited)",
+      current: curBudget,
+      draft: this.budgetDraft,
+      error: this.budgetError,
+      presets: BUDGET_PRESETS.map((v) => ({ value: v, label: `$${v}` })),
+      onDraft: (v) => { this.budgetDraft = v; },
+      onApply: (raw) => {
+        const res = parseBudgetUsd(raw);
+        if (!res.ok) {
+          this.budgetError = res.error;
+          this.renderPane();
+          return;
+        }
+        this.budgetError = "";
+        this.budgetDraft = null;
+        this.setLimitValue(this.cb.onSetDefaultBudget, "bp.budget.default", res.canonical);
+      },
+    }));
+
+    const cur5h = this.getLimitValue(this.cb.onGetQuotaStop5h, "bp.quota.5h");
+    sec.appendChild(this.makeLimitRow({
+      rowId: "limits-quota-5h",
+      testIdPrefix: "settings-quota-5h",
+      title: "Unattended 5-hour usage stop (%)",
+      note: "Optional % of your account's 5-hour usage limit where unattended agents, routines, and swarms pause (e.g. 80% keeps 20% in reserve for your own work). Off by default.",
+      placeholder: "Off",
+      current: cur5h,
+      draft: this.q5hDraft,
+      error: this.q5hError,
+      presets: QUOTA_PRESETS.map((v) => ({ value: v, label: `${v}%` })),
+      onDraft: (v) => { this.q5hDraft = v; },
+      onApply: (raw) => {
+        const res = parseQuotaStopPct(raw);
+        if (!res.ok) {
+          this.q5hError = res.error;
+          this.renderPane();
+          return;
+        }
+        this.q5hError = "";
+        this.q5hDraft = null;
+        this.setLimitValue(this.cb.onSetQuotaStop5h, "bp.quota.5h", res.canonical);
+      },
+    }));
+
+    const curWk = this.getLimitValue(this.cb.onGetQuotaStopWeekly, "bp.quota.weekly");
+    sec.appendChild(this.makeLimitRow({
+      rowId: "limits-quota-weekly",
+      testIdPrefix: "settings-quota-weekly",
+      title: "Unattended weekly usage stop (%)",
+      note: "Optional % of your account's weekly usage limit where unattended agents, routines, and swarms pause (e.g. 80% keeps 20% in reserve for your own work). Off by default.",
+      placeholder: "Off",
+      current: curWk,
+      draft: this.qwkDraft,
+      error: this.qwkError,
+      presets: QUOTA_PRESETS.map((v) => ({ value: v, label: `${v}%` })),
+      onDraft: (v) => { this.qwkDraft = v; },
+      onApply: (raw) => {
+        const res = parseQuotaStopPct(raw);
+        if (!res.ok) {
+          this.qwkError = res.error;
+          this.renderPane();
+          return;
+        }
+        this.qwkError = "";
+        this.qwkDraft = null;
+        this.setLimitValue(this.cb.onSetQuotaStopWeekly, "bp.quota.weekly", res.canonical);
+      },
+    }));
+
+    frag.appendChild(sec);
+  }
+
+  private makeLimitRow(opts: {
+    rowId: string;
+    testIdPrefix: string;
+    title: string;
+    note: string;
+    placeholder: string;
+    current: string;
+    draft: string | null;
+    error: string;
+    presets: ReadonlyArray<{ value: string; label: string }>;
+    onDraft: (v: string) => void;
+    onApply: (raw: string) => void;
+  }): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "bp-settings-row";
+    this.applyRowHighlight(row, opts.rowId);
+
+    const info = document.createElement("div");
+    info.className = "bp-settings-row-info";
+    const title = document.createElement("div");
+    title.className = "bp-settings-row-title";
+    title.textContent = opts.title;
+    const detail = document.createElement("div");
+    detail.className = "bp-settings-row-detail" + (opts.error ? " bp-bad" : "");
+    detail.textContent = opts.error || opts.note;
+    info.append(title, detail);
+
+    const controls = document.createElement("div");
+    controls.className = "bp-settings-limit-controls";
+
+    const inputRow = document.createElement("div");
+    inputRow.className = "bp-settings-limit-input-row";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "bp-settings-limit-input";
+    input.placeholder = opts.placeholder;
+    input.value = opts.draft !== null ? opts.draft : opts.current;
+    input.setAttribute("aria-label", opts.title);
+    input.setAttribute("data-testid", `${opts.testIdPrefix}-input`);
+    input.addEventListener("input", () => opts.onDraft(input.value));
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        opts.onApply(input.value);
+      }
+    });
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "bp-chip";
+    saveBtn.textContent = t("common.save", "Save");
+    saveBtn.setAttribute("data-testid", `${opts.testIdPrefix}-save`);
+    saveBtn.addEventListener("click", () => opts.onApply(input.value));
+    inputRow.append(input, saveBtn);
+
+    const chips = document.createElement("div");
+    chips.className = "bp-chip-group";
+    chips.setAttribute("role", "group");
+    chips.setAttribute("aria-label", opts.title);
+
+    const offBtn = document.createElement("button");
+    offBtn.type = "button";
+    const isOff = opts.current === "";
+    offBtn.className = "bp-chip" + (isOff ? " active" : "");
+    offBtn.textContent = "Off";
+    offBtn.setAttribute("aria-pressed", isOff ? "true" : "false");
+    offBtn.setAttribute("data-testid", `${opts.testIdPrefix}-off`);
+    offBtn.addEventListener("click", () => opts.onApply(""));
+    chips.appendChild(offBtn);
+
+    for (const preset of opts.presets) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const active = opts.current === preset.value;
+      btn.className = "bp-chip" + (active ? " active" : "");
+      btn.textContent = preset.label;
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+      btn.setAttribute("data-testid", `${opts.testIdPrefix}-${preset.value}`);
+      btn.addEventListener("click", () => opts.onApply(preset.value));
+      chips.appendChild(btn);
+    }
+
+    controls.append(inputRow, chips);
+    row.append(info, controls);
+    return row;
   }
 
   private makeSegmentedRow(

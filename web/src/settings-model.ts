@@ -1,9 +1,9 @@
-// Pure Web Settings model: taxonomy, search/filter, and browser preference resolution.
-// Zero DOM imports so it can be unit tested directly with bun test.
+// Pure Web Settings model: taxonomy, semantic search/filter, budget/quota parsers,
+// and browser preference resolution. Zero DOM imports so it can be unit tested with bun test.
 
 export type WebThemePref = "auto" | "dark" | "light";
 export type WebLocalePref = "auto" | "en" | "es" | "ja";
-export type SettingsPageId = "appearance" | "providers" | "skills" | "ring" | "devices" | "home";
+export type SettingsPageId = "appearance" | "limits" | "providers" | "skills" | "ring" | "devices" | "home";
 export type SettingsGroupId = "general" | "ai" | "connect";
 
 export interface SettingsGroupMeta {
@@ -16,7 +16,7 @@ export interface SettingsPageMeta {
   group: SettingsGroupId;
   title: string;
   subtitle: string;
-  icon: "sun" | "cpu" | "zap" | "mic" | "link" | "globe";
+  icon: "sun" | "sliders" | "cpu" | "zap" | "mic" | "link" | "globe";
   keywords: string[];
 }
 
@@ -41,6 +41,13 @@ export interface SettingsNavMatch {
   hits: string[];
 }
 
+export type ValidationResult =
+  | { ok: true; canonical: string }
+  | { ok: false; error: string };
+
+export const BUDGET_PRESETS = ["5", "10", "25", "50"] as const;
+export const QUOTA_PRESETS = ["50", "75", "80", "90"] as const;
+
 export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
   { id: "general", label: "General" },
   { id: "ai", label: "Agents and tools" },
@@ -52,9 +59,29 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     id: "appearance",
     group: "general",
     title: "Appearance",
-    subtitle: "Kept in this browser only. Never sent to the hub.",
+    subtitle: "Theme, language, time zone, and screen-sharing privacy for this browser.",
     icon: "sun",
-    keywords: ["theme", "dark", "light", "dark mode", "light mode", "auto", "color", "font size", "scale", "language", "locale", "english", "espanol", "japanese"],
+    keywords: [
+      "theme", "dark", "light", "dark mode", "light mode", "auto", "color", "colour",
+      "colours", "colors", "palette", "font size", "scale", "language", "locale",
+      "english", "espanol", "japanese", "time zone", "timezone", "tz", "clock",
+      "utc", "dst", "gmt", "streamer", "privacy", "mask", "hide", "redact",
+      "screen share", "recording", "obs",
+    ],
+  },
+  {
+    id: "limits",
+    group: "general",
+    title: "Limits & budgets",
+    subtitle: "Optional per-task spend caps and unattended usage stop thresholds.",
+    icon: "sliders",
+    keywords: [
+      "budget", "spend", "limit", "cost", "cap", "max cost", "task budget",
+      "money", "dollars", "usd", "tokens", "unlimited", "quota", "usage",
+      "5-hour", "five hour", "weekly", "7-day", "seven day", "reserve",
+      "unattended", "autonomous", "routine", "swarm", "pause", "stop",
+      "percent", "threshold", "allowance",
+    ],
   },
   {
     id: "providers",
@@ -62,7 +89,11 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "AI providers",
     subtitle: "Account sign-ins live in the desktop or mobile app.",
     icon: "cpu",
-    keywords: ["accounts", "api key", "token", "secret", "claude", "codex", "antigravity", "grok", "openai", "anthropic", "signin", "login", "model"],
+    keywords: [
+      "accounts", "api key", "token", "secret", "credential", "vault",
+      "claude", "codex", "antigravity", "grok", "openai", "anthropic",
+      "signin", "login", "model", "fallback", "failover", "usage limit",
+    ],
   },
   {
     id: "skills",
@@ -70,7 +101,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "Skills",
     subtitle: "Custom and built-in skills available across all AI providers.",
     icon: "zap",
-    keywords: ["skill", "custom", "skill.md", "bundled", "prompt", "workflow"],
+    keywords: ["skill", "skills", "custom", "skill.md", "bundled", "prompt", "workflow", "instructions"],
   },
   {
     id: "ring",
@@ -78,7 +109,11 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "Ring",
     subtitle: "Voice notes from your Pebble ring. Its webhook is set up in the desktop or mobile app.",
     icon: "mic",
-    keywords: ["pebble", "index", "voice", "mic", "microphone", "dictation", "note", "notes", "recording", "recordings", "play", "hear", "transcribe", "search"],
+    keywords: [
+      "pebble", "index", "voice", "mic", "microphone", "dictation", "whisper",
+      "note", "notes", "recording", "recordings", "play", "hear", "transcribe",
+      "audio", "search",
+    ],
   },
   {
     id: "devices",
@@ -86,7 +121,11 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "Devices & browser",
     subtitle: "This browser session and paired devices on this hub.",
     icon: "link",
-    keywords: ["sign out", "logout", "session", "cookie", "revoke", "paired", "phone", "qr code", "pair phone", "browser", "pair", "proxy", "network"],
+    keywords: [
+      "sign out", "logout", "session", "cookie", "revoke", "paired", "phone",
+      "android", "iphone", "qr code", "pair phone", "browser", "pair",
+      "proxy", "network", "tailscale", "vpn", "remote",
+    ],
   },
   {
     id: "home",
@@ -94,9 +133,32 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "Home machine",
     subtitle: "Which machine hosts your always-on hub and bots.",
     icon: "globe",
-    keywords: ["host", "boat", "move", "online", "away", "queued", "linked", "proxy", "network", "backup"],
+    keywords: [
+      "host", "boat", "move", "online", "away", "queued", "linked",
+      "proxy", "network", "backup", "tailscale", "tailnet", "remote",
+    ],
   },
 ];
+
+/**
+ * Plain-English synonym table ported from `native/host/src/present/settings.rs` (`ALSO`).
+ * Maps normalized row IDs or lowercase row titles to extra searchable phrases.
+ */
+export const SETTINGS_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
+  "appearance-theme": ["dark mode", "light mode", "colours", "colors", "palette", "appearance", "night mode"],
+  "appearance-language": ["locale", "english", "espanol", "japanese", "language", "translation", "i18n"],
+  "appearance-timezone": ["timezone", "time zone", "clock", "utc", "gmt", "dst", "iana", "offset", "schedule", "night"],
+  "appearance-streamer": ["streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs", "anonymous"],
+  "limits-budget": ["budget", "spend", "limit", "cost", "cap", "max cost", "task budget", "money", "dollars", "usd", "tokens", "unlimited"],
+  "limits-quota-5h": ["quota", "usage", "limit", "5-hour", "five hour", "5h", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
+  "limits-quota-weekly": ["quota", "usage", "limit", "weekly", "7-day", "seven day", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
+  "providers-connections": ["accounts", "api key", "token", "secret", "credential", "vault", "claude", "codex", "antigravity", "grok", "openai", "signin", "fallback", "failover"],
+  "skills-custom": ["skill", "skills", "custom", "skill.md", "bundled", "workflow", "autocomplete", "prompt", "instructions"],
+  "ring-recordings": ["pebble", "voice", "mic", "microphone", "dictation", "whisper", "note", "recording", "play", "hear", "transcribe", "audio"],
+  "devices-this-browser": ["logout", "sign out", "session", "cookie", "revoke"],
+  "devices-paired": ["phone", "pair", "pair phone", "qr code", "android", "iphone", "revoke", "browser", "proxy", "network", "tailscale", "remote"],
+  "home-machine": ["boat", "move", "online", "away", "queued", "machine", "proxy", "network", "backup", "tailscale", "tailnet"],
+};
 
 export function parseThemePref(raw: string | null | undefined): WebThemePref {
   if (raw === "dark" || raw === "light" || raw === "auto") return raw;
@@ -113,6 +175,43 @@ export function resolveTheme(pref: WebThemePref, hubTheme?: string | null): "dar
   return hubTheme === "light" ? "light" : "dark";
 }
 
+/** Validate and canonicalize a per-task USD budget (matching `native/host/src/agents/budget.rs`). */
+export function parseBudgetUsd(raw: string): ValidationResult {
+  const s = raw.trim();
+  if (!s || /^off$/i.test(s) || /^unlimited$/i.test(s)) {
+    return { ok: true, canonical: "" };
+  }
+  const stripped = s.startsWith("$") ? s.slice(1).trim() : s;
+  if (!/^\d+(?:\.\d{1,4})?$/.test(stripped)) {
+    return { ok: false, error: "Enter a dollar amount like 5 or 12.50, or Off for unlimited." };
+  }
+  const val = Number.parseFloat(stripped);
+  if (!Number.isFinite(val) || val < 0 || val > 100000) {
+    return { ok: false, error: "Enter a dollar amount between 0.01 and 100000, or Off for unlimited." };
+  }
+  if (val === 0) return { ok: true, canonical: "" };
+  const canonical = Number.isInteger(val) ? String(val) : String(Number(val.toFixed(2)));
+  return { ok: true, canonical };
+}
+
+/** Validate and canonicalize an unattended usage stop threshold % (1..=99, matching `native/host/src/agents/quota.rs`). */
+export function parseQuotaStopPct(raw: string): ValidationResult {
+  const s = raw.trim();
+  if (!s || /^off$/i.test(s)) {
+    return { ok: true, canonical: "" };
+  }
+  const stripped = s.endsWith("%") ? s.slice(0, -1).trim() : s;
+  if (!/^\d+$/.test(stripped)) {
+    return { ok: false, error: "Enter a whole percentage from 1 to 99, or Off." };
+  }
+  const n = Number.parseInt(stripped, 10);
+  if (n === 0) return { ok: true, canonical: "" };
+  if (n < 1 || n >= 100) {
+    return { ok: false, error: "Enter a whole percentage from 1 to 99, or Off." };
+  }
+  return { ok: true, canonical: String(n) };
+}
+
 export function settingRowSlug(label: string): string {
   return label
     .trim()
@@ -123,6 +222,13 @@ export function settingRowSlug(label: string): string {
 
 function splitTerms(query: string): string[] {
   return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function effectiveKeywords(item: SettingsSearchItem): string[] {
+  const extra = item.rowId ? SETTINGS_SYNONYMS[item.rowId] : undefined;
+  if (!extra || extra.length === 0) return item.keywords ?? [];
+  if (!item.keywords || item.keywords.length === 0) return Array.from(extra);
+  return [...item.keywords, ...extra];
 }
 
 function matchesAllTerms(haystack: string, terms: string[]): boolean {
@@ -144,7 +250,8 @@ export function rankSearchItems(
     const item = items[i];
     const titleLow = item.rowTitle.toLowerCase();
     const detailLow = item.rowDetail.toLowerCase();
-    const kwLow = (item.keywords ?? []).join(" ").toLowerCase();
+    const kws = effectiveKeywords(item);
+    const kwLow = kws.join(" ").toLowerCase();
     const pageLow = `${item.pageTitle} ${item.groupLabel}`.toLowerCase();
 
     const inTitle = (t: string) => titleLow.includes(t);
@@ -199,7 +306,7 @@ export function filterSettingsNav(
     const pageItems = items.filter((it) => it.pageId === page.id);
     const matchedRows = pageItems.filter((it) =>
       matchesAllTerms(
-        [it.rowTitle, it.rowDetail, it.pageTitle, it.groupLabel, ...(it.keywords ?? [])].join(" "),
+        [it.rowTitle, it.rowDetail, it.pageTitle, it.groupLabel, ...effectiveKeywords(it)].join(" "),
         terms,
       ),
     );
