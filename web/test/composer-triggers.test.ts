@@ -62,5 +62,8 @@ describe("composer triggers", () => {
 
     const mid = applyTriggerChoice("ask @bu and %ro about >fi", 7, "@bub");
     expect(mid).toEqual({ text: "ask @bub and %ro about >fi", caret: 9 });
+
+    const midWord = applyTriggerChoice("@bo|b and", 3, "@bob");
+    expect(midWord).toEqual({ text: "@bob and", caret: 5 });
   });
 });

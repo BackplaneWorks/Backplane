@@ -266,6 +266,10 @@ export class ChatView {
     container.append(this.bannerEl, this.scrollEl);
   }
 
+  public showProposalError(askId: string, msg: string): boolean {
+    return this.proposalModal.setError(askId, msg);
+  }
+
   public setLoading(thread: ThreadItem | null): void {
     this.thread = thread;
     this.entries = [];

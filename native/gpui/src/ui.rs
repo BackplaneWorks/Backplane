@@ -1702,6 +1702,10 @@ impl Render for Backplane {
                 let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 crate::screens::proposal_modal::view(cx, light, &thread["asks"], &self.screens.proposal_modal, now_s, &self.screens.proposal_focus).map(|el| {
                     div().absolute().inset_0()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                            window.focus(&this.screens.proposal_focus);
+                            cx.stop_propagation();
+                        }))
                         .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
                             if crate::screens::proposal_modal::first(&this.data["thread"]["asks"]).is_some() {
                                 let k = e.keystroke.key.as_str();

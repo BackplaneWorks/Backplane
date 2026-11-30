@@ -115,6 +115,7 @@
   border-top: 1px solid var(--line);
 }
 .bp-proposal-meta { flex: 1; min-width: 0; font-size: 11px; color: var(--dim); }
+.bp-proposal-meta.is-error { color: var(--bad); }
 .bp-proposal-btn {
   flex: none;
   padding: 6px 16px;

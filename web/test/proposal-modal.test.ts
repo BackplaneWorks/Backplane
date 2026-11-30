@@ -92,5 +92,14 @@ describe("proposal modal model", () => {
     expect(minutesLeft(700, 100)).toBe(10);
     expect(minutesLeft(700, 699)).toBe(1);
     expect(minutesLeft(700, 700)).toBeNull();
+
+    st.setRefused("s2", "Model gpt-6 needs provider Codex; tick both or neither.");
+    expect(st.refusedFor("s2")).toBe("Model gpt-6 needs provider Codex; tick both or neither.");
+    expect(st.refusedFor("s1")).toBeNull();
+    st.toggle("s2", "ui.theme");
+    expect(st.refusedFor("s2")).toBeNull();
+    st.setRefused("s2", "Refused");
+    st.prune(new Set(["s1"]));
+    expect(st.refusedFor("s2")).toBeNull();
   });
 });
