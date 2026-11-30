@@ -136,7 +136,7 @@ async function main(binary, output, only) {
                 openThread],
               ['settings', async () => { await id('settings-btn').click({ timeout: 3000 }); await id('settings-modal').waitFor({ timeout: 3000 }); await page.waitForTimeout(500); }],
               ['settings-search', async () => { await id('settings-btn').click({ timeout: 3000 }); await id('settings-search').fill('time'); await page.waitForTimeout(600); }],
-              ...['Appearance', 'AI providers', 'Skills', 'Ring', 'Devices', 'Home machine'].map(label => ['settings-' + label.toLowerCase().replace(/\W+/g, '-'), async () => {
+              ...['Appearance', 'Limits', 'AI providers', 'Skills', 'Ring', 'Devices', 'Home machine'].map(label => ['settings-' + label.toLowerCase().replace(/\W+/g, '-'), async () => {
                 await id('settings-btn').click({ timeout: 3000 }); await id('settings-modal').waitFor({ timeout: 3000 });
                 await id('settings-modal').locator('[data-testid^="settings-nav-"]').filter({ hasText: label }).first().click({ timeout: 2500 });
                 await page.waitForTimeout(700);
