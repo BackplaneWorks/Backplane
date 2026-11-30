@@ -1681,6 +1681,22 @@ body.bp-resizing iframe {
   border-bottom: 1px solid var(--rule);
 }
 .bp-mgmt-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.bp-bom-alts { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.bp-bom-alt-list { display: flex; flex-direction: column; gap: 2px; }
+.bp-bom-alt-row { display: flex; align-items: center; gap: 8px; padding: 3px 4px; font-size: 11px; cursor: pointer; }
+.bp-bom-alt-row:hover { background: var(--raise); }
+.bp-bom-alt-stock { min-width: 40px; text-align: right; font-family: var(--mono); }
+.bp-bom-ctx-menu {
+  position: fixed; z-index: 1000; min-width: 190px;
+  display: flex; flex-direction: column; padding: 4px 0;
+  background: var(--panel); border: 1px solid var(--line);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+.bp-bom-ctx-item {
+  width: 100%; text-align: left; padding: 5px 12px; font-size: 12px;
+  background: transparent; border: 0; color: var(--text); cursor: pointer;
+}
+.bp-bom-ctx-item:hover { background: var(--raise); }
 .bp-tone-ok { color: var(--ok); }
 .bp-tone-warn { color: var(--warn); }
 .bp-tone-bad { color: var(--bad); }

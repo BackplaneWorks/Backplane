@@ -4656,6 +4656,13 @@ gpui.mgmt.bom.alts	Alternatives	代替品	Alternativas
 gpui.mgmt.bom.alts.looking	Looking for alternatives…	代替品を探しています…	Buscando alternativas…
 gpui.mgmt.bom.alts.none	No alternatives in the fab's stock.	製造先の在庫に代替品はありません。	Sin alternativas en el stock del fabricante.
 gpui.mgmt.bom.alts.use	Use this part: its MPN and fab part number go on the line	この部品を使う: MPNと製造先の品番を行に入れます	Usar esta pieza: su MPN y número de pieza fab van en la línea
+gpui.mgmt.bom.alts.filter.ph	Filter alternatives (manufacturer, MPN)…	代替品を絞り込み（メーカー、MPN）…	Filtrar alternativas (fabricante, MPN)…
+gpui.mgmt.bom.alts.nomatch	No alternative matches the filter.	フィルターに一致する代替品はありません。	Ninguna alternativa coincide con el filtro.
+gpui.mgmt.bom.ctx.copy.component	Copy Component Information	コンポーネント情報をコピー	Copiar información del componente
+gpui.mgmt.bom.ctx.copy.part	Copy Part Information	部品情報をコピー	Copiar información de la pieza
+gpui.mgmt.bom.ctx.copy.all.alts	Copy All Alternatives	すべての代替品をコピー	Copiar todas las alternativas
+gpui.mgmt.bom.ctx.ask.ai	Ask AI…	AIに質問…	Preguntar a la IA…
+gpui.mgmt.bom.ctx.search.web	Search on Web	Webで検索	Buscar en la web
 gpui.mgmt.bom.class.basic	basic	基本	básica
 gpui.mgmt.bom.class.extended	extended	拡張	extendida
 gpui.mgmt.bom.class.preferred	preferred	推奨	preferida

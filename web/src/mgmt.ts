@@ -5,11 +5,17 @@
 import { t, trs } from "./i18n";
 import {
   abbrev,
+  askAiBomContext,
   badgeOf,
+  bomWebSearchUrl,
   buildBomUndoParams,
   drcWords,
+  filterBomAlts,
   filterBomLines,
   filterCheckGroups,
+  formatBomAllAlts,
+  formatBomAltInfo,
+  formatBomComponentInfo,
   formatUtcDay,
   isBomWriteCurrent,
   isChecksFixCurrent,
@@ -32,6 +38,7 @@ import {
   stockSummary,
   tierWords,
   unwrapPlanGetPanel,
+  type BomAlternative,
   type BomInfo,
   type BomLine,
   type BomUndoRecord,
@@ -57,6 +64,7 @@ export interface MgmtCallbacks {
   getThreadId: () => string;
   getThreadGen: () => number;
   onSendText: (text: string) => void;
+  onInsertDraft?: (text: string) => void;
   onOpenChange?: (open: boolean) => void;
 }
 
@@ -82,6 +90,13 @@ export class MgmtStrip {
   private bomEditDraft = "";
   private bomEditStatus = "";
   private bomLastUndo: BomUndoRecord | null = null;
+  private bomAltsForId = "";
+  private bomAltsLoading = false;
+  private bomAltsError = "";
+  private bomAlts: BomAlternative[] = [];
+  private bomAltFilter = "";
+  private bomCtxMenu: HTMLElement | null = null;
+  private bomCtxCleanup: (() => void) | null = null;
 
   private checksSource = "";
   private checksSelectedId = "";
@@ -148,6 +163,7 @@ export class MgmtStrip {
   }
 
   public closePanel(): void {
+    this.closeBomContextMenu();
     if (!this.openPanel) return;
     this.openPanel = "";
     if (this.project) {
@@ -157,6 +173,7 @@ export class MgmtStrip {
   }
 
   public clear(): void {
+    this.closeBomContextMenu();
     this.watchGen++;
     this.bomEditGen++;
     this.askedProject = "";
@@ -167,6 +184,11 @@ export class MgmtStrip {
     this.bomEditingId = "";
     this.bomLastUndo = null;
     this.bomEditStatus = "";
+    this.bomAltsForId = "";
+    this.bomAltsLoading = false;
+    this.bomAltsError = "";
+    this.bomAlts = [];
+    this.bomAltFilter = "";
     this.checksStatus = "";
     this.planStatus = "";
     this.planSelectedId = "";
@@ -211,6 +233,12 @@ export class MgmtStrip {
       this.bomEditingId = "";
       this.bomEditStatus = "";
       this.bomLastUndo = null;
+      this.bomAltsForId = "";
+      this.bomAltsLoading = false;
+      this.bomAltsError = "";
+      this.bomAlts = [];
+      this.bomAltFilter = "";
+      this.closeBomContextMenu();
       this.checksSelectedId = "";
       this.checksStatus = "";
       this.planStatus = "";
@@ -557,6 +585,13 @@ export class MgmtStrip {
         this.bomEditDraft = l.mpn ?? "";
         this.bomEditStatus = "";
         this.bomLastUndo = null;
+        if (this.bomAltsForId !== l.id) {
+          this.bomAltsForId = "";
+          this.bomAltsLoading = false;
+          this.bomAltsError = "";
+          this.bomAlts = [];
+          this.bomAltFilter = "";
+        }
         this.render();
       });
       top.appendChild(editBtn);
@@ -594,9 +629,139 @@ export class MgmtStrip {
         this.bomSelectedId = l.id;
         this.renderBomRows(listEl, lines);
       });
+      row.addEventListener("contextmenu", (ev) => {
+        this.openBomComponentMenu(ev, l);
+      });
       frag.appendChild(row);
     }
     listEl.replaceChildren(frag);
+  }
+
+  private closeBomContextMenu(): void {
+    this.bomCtxCleanup?.();
+    this.bomCtxCleanup = null;
+    this.bomCtxMenu?.remove();
+    this.bomCtxMenu = null;
+  }
+
+  private copyToClipboard(text: string): void {
+    if (!text) return;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => {});
+    }
+  }
+
+  private askAiWithContext(text: string): void {
+    if (!text) return;
+    if (this.cb.onInsertDraft) this.cb.onInsertDraft(text);
+    else this.cb.onSendText(text);
+  }
+
+  private openBomContextMenu(ev: MouseEvent, items: Array<{ label: string; run: () => void }>): void {
+    if (items.length === 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    this.closeBomContextMenu();
+
+    const menu = document.createElement("div");
+    menu.className = "bp-bom-ctx-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("data-testid", "bom-ctx-menu");
+    for (const item of items) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bp-bom-ctx-item";
+      btn.setAttribute("role", "menuitem");
+      btn.textContent = item.label;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.closeBomContextMenu();
+        item.run();
+      });
+      menu.appendChild(btn);
+    }
+    menu.style.left = `${ev.clientX}px`;
+    menu.style.top = `${ev.clientY}px`;
+    document.body.appendChild(menu);
+
+    const rect = menu.getBoundingClientRect();
+    const maxX = Math.max(4, window.innerWidth - rect.width - 4);
+    const maxY = Math.max(4, window.innerHeight - rect.height - 4);
+    menu.style.left = `${Math.min(ev.clientX, maxX)}px`;
+    menu.style.top = `${Math.min(ev.clientY, maxY)}px`;
+
+    const onDown = (e: MouseEvent) => {
+      if (!menu.contains(e.target as Node)) this.closeBomContextMenu();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") this.closeBomContextMenu();
+    };
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    this.bomCtxMenu = menu;
+    this.bomCtxCleanup = () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }
+
+  private openBomComponentMenu(ev: MouseEvent, line: BomLine, alts?: BomAlternative[]): void {
+    const items: Array<{ label: string; run: () => void }> = [];
+    const info = formatBomComponentInfo(line);
+    if (info) {
+      items.push({
+        label: t("gpui.mgmt.bom.ctx.copy.component", "Copy Component Information"),
+        run: () => this.copyToClipboard(info),
+      });
+      const ctx = askAiBomContext(line, alts);
+      if (ctx) {
+        items.push({
+          label: t("gpui.mgmt.bom.ctx.ask.ai", "Ask AI…"),
+          run: () => this.askAiWithContext(ctx),
+        });
+      }
+    }
+    const url = bomWebSearchUrl(line.mpn);
+    if (url) {
+      items.push({
+        label: t("gpui.mgmt.bom.ctx.search.web", "Search on Web"),
+        run: () => { window.open(url, "_blank", "noopener,noreferrer"); },
+      });
+    }
+    this.openBomContextMenu(ev, items);
+  }
+
+  private openBomAltMenu(ev: MouseEvent, line: BomLine, alt: BomAlternative, allAlts: BomAlternative[]): void {
+    const items: Array<{ label: string; run: () => void }> = [];
+    const info = formatBomAltInfo(alt);
+    if (info) {
+      items.push({
+        label: t("gpui.mgmt.bom.ctx.copy.part", "Copy Part Information"),
+        run: () => this.copyToClipboard(info),
+      });
+    }
+    const allText = formatBomAllAlts(allAlts);
+    if (allText) {
+      items.push({
+        label: t("gpui.mgmt.bom.ctx.copy.all.alts", "Copy All Alternatives"),
+        run: () => this.copyToClipboard(allText),
+      });
+    }
+    const ctx = askAiBomContext(line, allAlts);
+    if (ctx) {
+      items.push({
+        label: t("gpui.mgmt.bom.ctx.ask.ai", "Ask AI…"),
+        run: () => this.askAiWithContext(ctx),
+      });
+    }
+    const url = bomWebSearchUrl(alt.model, alt.mfr);
+    if (url) {
+      items.push({
+        label: t("gpui.mgmt.bom.ctx.search.web", "Search on Web"),
+        run: () => { window.open(url, "_blank", "noopener,noreferrer"); },
+      });
+    }
+    this.openBomContextMenu(ev, items);
   }
 
   private renderBomEditor(line: BomLine): HTMLElement {
@@ -687,6 +852,40 @@ export class MgmtStrip {
     });
     actions.append(saveBtn, dnpBtn);
 
+    const fab = (line.stock?.fab || line.fab || "").trim();
+    if (fab) {
+      const altsBtn = document.createElement("button");
+      altsBtn.type = "button";
+      altsBtn.className = "bp-mgmt-btn";
+      altsBtn.setAttribute("data-testid", "mgmt-bom-alts");
+      altsBtn.textContent = t("gpui.mgmt.bom.alts", "Alternatives");
+      altsBtn.addEventListener("click", () => {
+        const start = currentBomSnap();
+        this.bomAltsForId = line.id;
+        this.bomAltsLoading = true;
+        this.bomAltsError = "";
+        this.bomAlts = [];
+        this.bomAltFilter = "";
+        this.render();
+        void this.cb.hub.rpc<{ alternatives?: BomAlternative[] }>("mgmt.bom.alts", {
+          project: this.project,
+          fab,
+          need: line.stock?.need ?? 1,
+        }).then((res) => {
+          if (!isBomWriteCurrent(start, currentBomSnap())) return;
+          this.bomAltsLoading = false;
+          this.bomAlts = Array.isArray(res.alternatives) ? res.alternatives : [];
+          this.render();
+        }).catch((e) => {
+          if (!isBomWriteCurrent(start, currentBomSnap())) return;
+          this.bomAltsLoading = false;
+          this.bomAltsError = e instanceof Error ? e.message : "Could not look up alternatives";
+          this.render();
+        });
+      });
+      actions.appendChild(altsBtn);
+    }
+
     if (this.bomLastUndo && this.bomLastUndo.project === this.project && this.bomLastUndo.editId === this.bomEditingId) {
       const undo = this.bomLastUndo;
       const undoBtn = document.createElement("button");
@@ -697,12 +896,98 @@ export class MgmtStrip {
       actions.appendChild(undoBtn);
     }
 
+    box.addEventListener("contextmenu", (ev) => {
+      if ((ev.target as HTMLElement | null)?.closest("input, textarea")) return;
+      const loadedAlts = this.bomAltsForId === line.id && !this.bomAltsLoading && !this.bomAltsError ? this.bomAlts : undefined;
+      this.openBomComponentMenu(ev, line, loadedAlts);
+    });
+
     box.append(head, input, actions);
     if (this.bomEditStatus) {
       const st = document.createElement("div");
       st.className = "bp-mgmt-faint";
       st.textContent = this.bomEditStatus;
       box.appendChild(st);
+    }
+
+    if (this.bomAltsForId === line.id) {
+      const altsWrap = document.createElement("div");
+      altsWrap.className = "bp-bom-alts";
+      if (this.bomAltsLoading) {
+        const msg = document.createElement("div");
+        msg.className = "bp-mgmt-faint";
+        msg.textContent = t("gpui.mgmt.bom.alts.looking", "Looking for alternatives…");
+        altsWrap.appendChild(msg);
+      } else if (this.bomAltsError) {
+        const err = document.createElement("div");
+        err.className = "bp-tone-bad";
+        err.textContent = this.bomAltsError;
+        altsWrap.appendChild(err);
+      } else if (this.bomAlts.length === 0) {
+        const msg = document.createElement("div");
+        msg.className = "bp-mgmt-faint";
+        msg.textContent = t("gpui.mgmt.bom.alts.none", "No alternatives in the fab's stock.");
+        altsWrap.appendChild(msg);
+      } else {
+        const altFilterInput = document.createElement("input");
+        altFilterInput.type = "text";
+        altFilterInput.className = "bp-mgmt-filter";
+        altFilterInput.placeholder = t("gpui.mgmt.bom.alts.filter.ph", "Filter alternatives (manufacturer, MPN)…");
+        altFilterInput.value = this.bomAltFilter;
+        altFilterInput.setAttribute("data-testid", "mgmt-bom-alt-filter");
+        const altListEl = document.createElement("div");
+        altListEl.className = "bp-bom-alt-list";
+        const renderAltRows = () => {
+          const shown = filterBomAlts(this.bomAlts, this.bomAltFilter);
+          if (shown.length === 0) {
+            const empty = document.createElement("div");
+            empty.className = "bp-mgmt-faint";
+            empty.textContent = t("gpui.mgmt.bom.alts.nomatch", "No alternative matches the filter.");
+            altListEl.replaceChildren(empty);
+            return;
+          }
+          const frag = document.createDocumentFragment();
+          shown.forEach((alt, idx) => {
+            const row = document.createElement("div");
+            row.className = "bp-bom-alt-row";
+            row.setAttribute("data-testid", `mgmt-bom-alt-${idx}`);
+            row.title = t("gpui.mgmt.bom.alts.use", "Use this part: its MPN and fab part number go on the line");
+            const nameEl = document.createElement("span");
+            nameEl.className = "bp-mgmt-flex1";
+            nameEl.textContent = [alt.model ?? "", alt.mfr ?? ""].filter(Boolean).join(" · ");
+            const clsEl = document.createElement("span");
+            clsEl.className = "bp-dim";
+            clsEl.textContent = alt.class ?? "";
+            const stEl = document.createElement("span");
+            stEl.className = "bp-dim bp-bom-alt-stock";
+            stEl.textContent = abbrev(typeof alt.stock === "number" ? alt.stock : -1);
+            row.append(nameEl, clsEl, stEl);
+            row.addEventListener("click", () => {
+              const xm = (alt.model ?? "").trim();
+              const xf = (alt.fab ?? "").trim();
+              this.bomAltsForId = "";
+              this.bomAlts = [];
+              this.bomAltFilter = "";
+              void (async () => {
+                if (xm) await writeField({ project: this.project, refs: refs.slice(), field: "mpn", value: xm });
+                if (xf) await writeField({ project: this.project, refs: refs.slice(), field: "fab", value: xf });
+              })();
+            });
+            row.addEventListener("contextmenu", (ev) => {
+              this.openBomAltMenu(ev, line, alt, this.bomAlts);
+            });
+            frag.appendChild(row);
+          });
+          altListEl.replaceChildren(frag);
+        };
+        altFilterInput.addEventListener("input", () => {
+          this.bomAltFilter = altFilterInput.value;
+          renderAltRows();
+        });
+        renderAltRows();
+        altsWrap.append(altFilterInput, altListEl);
+      }
+      box.appendChild(altsWrap);
     }
     return box;
   }

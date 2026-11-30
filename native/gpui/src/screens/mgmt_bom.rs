@@ -2,6 +2,7 @@
 //! header press, filtered by what is typed, DNP lines dimmed. A press on a line selects its parts in the open KiCad and lights them in the
 //! viewers (`editor.kicad.select`). Pure rules first (sorting, filtering, the footprint's short name), tested.
 use super::composer::{Composer, ComposerEvent};
+use super::ctxmenu;
 use crate::{hub::Command, i18n::{tf, trs}, screens::settings::Secret, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
@@ -14,8 +15,8 @@ pub const COLS: &[(Col, &str, &str)] = &[(Col::Refs, "refs", "Refs"), (Col::Qty,
 pub struct Ui { pub scroll: ScrollHandle, pub sort: Col, pub desc: bool, pub filter: Option<Entity<Composer>>, pub sel: Option<String>,
     /// the selected line's fields (EDIT order), the line they hold, and what the last edit said (ok, words)
     pub fields: Vec<Entity<Composer>>, pub filled: String, pub filled_vals: Vec<String>,
-    /// the alternatives asked for a line (its id, the hub's answer; Null while asked)
-    pub alts: Option<(String, Value)>,
+    /// the alternatives asked for a line (its id, the hub's answer; Null while asked), and the filter over them
+    pub alts: Option<(String, Value)>, pub alt_filter: Option<Entity<Composer>>,
     /// the last edit's answer (its field, old value and who takes it back), and whether the edit on its way is the panel's undo
     pub last: Option<Value>, pub undoing: bool, pub said: Option<(bool, String)>, pub sending: bool }
 /// The fields a line's editor has: (field, label, placeholder).
@@ -135,7 +136,143 @@ pub fn press(cur: (Col, bool), col: Col) -> (Col, bool) { if cur.0 == col { (col
 /// The source line: where the parts come from.
 pub fn source_text(d: &Value) -> String { if d["source"] == "kicad" { trs("Live from the open KiCad: its unsaved edits are in it") } else { trs("From the saved schematic: KiCad is not open on it") } }
 
+/// Whether an alternative part matches the filter: every word of it is in its manufacturer, MPN (`model`), or fab PN (any case).
+pub fn alt_matches(alt: &Value, q: &str) -> bool {
+    let q = q.trim();
+    if q.is_empty() { return true }
+    let hay = format!("{} {} {}", s(alt, "mfr"), s(alt, "model"), s(alt, "fab")).to_lowercase();
+    q.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
+}
+fn fab_of(l: &Value) -> &str {
+    l["stock"]["fab"].as_str().filter(|f| !f.is_empty()).unwrap_or_else(|| s(l, "fab"))
+}
+/// Structured text for a BOM component (used for clipboard copy and AI context).
+pub fn format_component_info(l: &Value) -> String {
+    let mut out = Vec::new();
+    let refs = refs_text(l);
+    if !refs.is_empty() { out.push(format!("Refs: {refs}")); } // i18n-ok: structured clipboard/prompt data
+    let val = s(l, "value").trim();
+    if !val.is_empty() { out.push(format!("Value: {val}")); } // i18n-ok: structured clipboard/prompt data
+    let fp = s(l, "footprint").trim();
+    if !fp.is_empty() { out.push(format!("Footprint: {fp}")); } // i18n-ok: structured clipboard/prompt data
+    let mfr = s(l, "mfr").trim();
+    if !mfr.is_empty() { out.push(format!("Manufacturer: {mfr}")); } // i18n-ok: structured clipboard/prompt data
+    let mpn = s(l, "mpn").trim();
+    if !mpn.is_empty() { out.push(format!("MPN: {mpn}")); } // i18n-ok: structured clipboard/prompt data
+    let fab = fab_of(l).trim();
+    if !fab.is_empty() { out.push(format!("Fab PN: {fab}")); } // i18n-ok: structured clipboard/prompt data
+    out.join("\n")
+}
+/// Structured text for a single alternative part (manufacturer, MPN, and available details).
+pub fn format_alt_info(alt: &Value) -> String {
+    let mut out = Vec::new();
+    let mfr = s(alt, "mfr").trim();
+    if !mfr.is_empty() { out.push(format!("Manufacturer: {mfr}")); } // i18n-ok: structured clipboard/prompt data
+    let model = s(alt, "model").trim();
+    if !model.is_empty() { out.push(format!("MPN: {model}")); } // i18n-ok: structured clipboard/prompt data
+    let fab = s(alt, "fab").trim();
+    if !fab.is_empty() { out.push(format!("Fab PN: {fab}")); } // i18n-ok: structured clipboard/prompt data
+    let pkg = s(alt, "package").trim();
+    if !pkg.is_empty() { out.push(format!("Package: {pkg}")); } // i18n-ok: structured clipboard/prompt data
+    let cls = s(alt, "class").trim();
+    if !cls.is_empty() { out.push(format!("Class: {cls}")); } // i18n-ok: structured clipboard/prompt data
+    let stock = alt["stock"].as_i64().unwrap_or(-1);
+    if stock >= 0 { out.push(format!("Stock: {}", abbrev(stock))); } // i18n-ok: structured clipboard/prompt data
+    if let Some(p) = alt["price"].as_f64() { out.push(format!("Price: {}", money(p))); } // i18n-ok: structured clipboard/prompt data
+    out.join("\n")
+}
+/// One-line summary for each alternative part in a list (for Copy All Alternatives and AI context).
+pub fn format_all_alts(alts: &[Value]) -> String {
+    alts.iter().filter_map(|alt| {
+        let model = s(alt, "model").trim();
+        let mfr = s(alt, "mfr").trim();
+        let head = match (model.is_empty(), mfr.is_empty()) {
+            (false, false) => format!("{model} · {mfr}"), // i18n-ok: structured clipboard/prompt data
+            (false, true) => model.to_string(),
+            (true, false) => mfr.to_string(),
+            (true, true) => s(alt, "fab").trim().to_string(),
+        };
+        if head.is_empty() { return None }
+        let mut meta = Vec::new();
+        let fab = s(alt, "fab").trim();
+        if !fab.is_empty() && fab != head { meta.push(fab.to_string()); }
+        let pkg = s(alt, "package").trim();
+        if !pkg.is_empty() { meta.push(pkg.to_string()); }
+        let cls = s(alt, "class").trim();
+        if !cls.is_empty() { meta.push(cls.to_string()); }
+        let stock = alt["stock"].as_i64().unwrap_or(-1);
+        if stock >= 0 { meta.push(format!("stock: {}", abbrev(stock))); } // i18n-ok: structured clipboard/prompt data
+        if let Some(p) = alt["price"].as_f64() { meta.push(money(p)); }
+        Some(if meta.is_empty() { format!("- {head}") } else { format!("- {head} ({})", meta.join(", ")) }) // i18n-ok: structured clipboard/prompt data
+    }).collect::<Vec<_>>().join("\n")
+}
+/// Context block inserted into the AI chat composer for "Ask AI…".
+pub fn ask_ai_component_context(l: &Value, alts: Option<&[Value]>) -> String {
+    let info = format_component_info(l);
+    let mut parts = Vec::new();
+    if !info.is_empty() { parts.push(format!("BOM Component:\n{info}")); } // i18n-ok: AI prompt context
+    if let Some(list) = alts {
+        let alts_text = format_all_alts(list);
+        if !alts_text.is_empty() { parts.push(format!("Alternative Parts:\n{alts_text}")); } // i18n-ok: AI prompt context
+    }
+    parts.join("\n\n")
+}
+fn url_encode_query(q: &str) -> String {
+    let mut out = String::with_capacity(q.len());
+    for b in q.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => { out.push_str(&format!("%{b:02X}")); }
+        }
+    }
+    out
+}
+/// Google search URL for a part's MPN (or manufacturer if MPN is absent); None when both are empty.
+pub fn web_search_url(mpn: &str, mfr: &str) -> Option<String> {
+    let q = if !mpn.trim().is_empty() { mpn.trim() } else { mfr.trim() };
+    if q.is_empty() { return None }
+    Some(format!("https://www.google.com/search?q={}", url_encode_query(q)))
+}
+/// Right-click context menu items for a row in the BOM list.
+pub fn bom_row_menu_items(l: &Value) -> Vec<ctxmenu::Item> {
+    let mut v = Vec::new();
+    let info = format_component_info(l);
+    if !info.is_empty() {
+        v.push(ctxmenu::item("Copy Component Information", ctxmenu::LOCAL_COPY, &info, false)); // i18n-ok: menu label, drawn through trs in ctxmenu::render
+        let ctx = ask_ai_component_context(l, None);
+        if !ctx.is_empty() { v.push(ctxmenu::item("Ask AI\u{2026}", ctxmenu::LOCAL_ASK_AI, &ctx, false)); } // i18n-ok: menu label, drawn through trs in ctxmenu::render
+    }
+    if let Some(url) = web_search_url(s(l, "mpn"), "") { v.push(ctxmenu::item("Search on Web", ctxmenu::LOCAL_URL_OPEN, &url, false)); } // i18n-ok: menu label, drawn through trs in ctxmenu::render
+    v
+}
+/// Right-click context menu items for the Current Component Information section in the BOM editor.
+pub fn current_component_menu_items(l: &Value, alts: Option<&[Value]>) -> Vec<ctxmenu::Item> {
+    let mut v = Vec::new();
+    let info = format_component_info(l);
+    if !info.is_empty() {
+        v.push(ctxmenu::item("Copy Component Information", ctxmenu::LOCAL_COPY, &info, false)); // i18n-ok: menu label, drawn through trs in ctxmenu::render
+        let ctx = ask_ai_component_context(l, alts);
+        if !ctx.is_empty() { v.push(ctxmenu::item("Ask AI\u{2026}", ctxmenu::LOCAL_ASK_AI, &ctx, false)); } // i18n-ok: menu label, drawn through trs in ctxmenu::render
+    }
+    if let Some(url) = web_search_url(s(l, "mpn"), "") { v.push(ctxmenu::item("Search on Web", ctxmenu::LOCAL_URL_OPEN, &url, false)); } // i18n-ok: menu label, drawn through trs in ctxmenu::render
+    v
+}
+/// Right-click context menu items for an alternative part row in the alternatives list.
+pub fn alt_menu_items(l: &Value, alt: &Value, all_alts: &[Value]) -> Vec<ctxmenu::Item> {
+    let mut v = Vec::new();
+    let info = format_alt_info(alt);
+    if !info.is_empty() { v.push(ctxmenu::item("Copy Part Information", ctxmenu::LOCAL_COPY, &info, false)); } // i18n-ok: menu label, drawn through trs in ctxmenu::render
+    let all = format_all_alts(all_alts);
+    if !all.is_empty() { v.push(ctxmenu::item("Copy All Alternatives", ctxmenu::LOCAL_COPY, &all, false)); } // i18n-ok: menu label, drawn through trs in ctxmenu::render
+    let ctx = ask_ai_component_context(l, Some(all_alts));
+    if !ctx.is_empty() { v.push(ctxmenu::item("Ask AI\u{2026}", ctxmenu::LOCAL_ASK_AI, &ctx, false)); } // i18n-ok: menu label, drawn through trs in ctxmenu::render
+    if let Some(url) = web_search_url(s(alt, "model"), s(alt, "mfr")) { v.push(ctxmenu::item("Search on Web", ctxmenu::LOCAL_URL_OPEN, &url, false)); } // i18n-ok: menu label, drawn through trs in ctxmenu::render
+    v
+}
+
 fn filter_text(app: &Backplane, cx: &App) -> String { app.screens.mgmt.bom.filter.as_ref().map_or(String::new(), |f| f.read(cx).content.to_string()) }
+fn alt_filter_text(app: &Backplane, cx: &App) -> String { app.screens.mgmt.bom.alt_filter.as_ref().map_or(String::new(), |f| f.read(cx).content.to_string()) }
 /// A line pressed: its parts selected in KiCad and lit in the viewers (zoomed on there, with no editor in the pane).
 pub fn select(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     let d = app.screens.mgmt.data("bom");
@@ -205,6 +342,7 @@ pub fn edit_value(l: &Value, field: &str) -> String { match field { "dnp" => if 
 pub const ALTS_TAG: u64 = 0x6d67_616c;
 fn ask_alts(app: &mut Backplane, id: &str, fab: &str, need: u64, cx: &mut Context<Backplane>) {
     app.screens.mgmt.bom.alts = Some((id.to_string(), Value::Null));
+    if let Some(f) = app.screens.mgmt.bom.alt_filter.clone() { f.update(cx, |i, cx| i.set(String::new(), cx)); }
     let _ = app.tx.try_send(Command::Ask("mgmt.bom.alts".into(), json!({"project": app.screens.mgmt.project, "fab": fab, "need": need}), ALTS_TAG));
     cx.notify();
 }
@@ -238,6 +376,7 @@ pub fn act(app: &mut Backplane, a: &str, cx: &mut Context<Backplane>) {
         if !fab.is_empty() { ask_alts(app, &id, &fab, l["stock"]["need"].as_u64().unwrap_or(1), cx) }
     }
     else if let Some(q) = a.strip_prefix("filter:") { if let Some(f) = app.screens.mgmt.bom.filter.clone() { f.update(cx, |i, cx| i.set(q.to_string(), cx)); } }
+    else if let Some(q) = a.strip_prefix("alt_filter:") { if let Some(f) = app.screens.mgmt.bom.alt_filter.clone() { f.update(cx, |i, cx| i.set(q.to_string(), cx)); } }
 }
 
 pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backplane>) -> AnyElement {
@@ -322,7 +461,13 @@ pub fn panel(app: &mut Backplane, d: &Value, bottom: bool, light: bool, cx: &mut
             };
             row = row.child(el);
         }
-        list = list.child(row.on_click({ let id = id.clone(); cx.listener(move |this, _, _, cx| select(this, &id, cx)) }));
+        list = list.child(row
+            .on_click({ let id = id.clone(); cx.listener(move |this, _, _, cx| select(this, &id, cx)) })
+            .on_mouse_down(MouseButton::Right, cx.listener({ let l = l.clone(); move |this, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let items = bom_row_menu_items(&l);
+                if !items.is_empty() { this.ctx_open(e.position, items, cx); }
+            } })));
     }
     if d["more"].as_u64().unwrap_or(0) > 0 { list = list.child(div().p_2().text_color(c("faint")).child(tf("gpui.mgmt.bom.more", &[("n", d["more"].as_u64().unwrap_or(0).into())]))); }
     let editor = sel.as_ref().and_then(|id| all.iter().find(|l| s(l, "id") == id.as_str())).map(|l| line_editor(app, l, light, cx));
@@ -356,9 +501,20 @@ fn line_editor(app: &mut Backplane, l: &Value, light: bool, cx: &mut Context<Bac
         // a field nobody is typing in follows the design (an edit here, in KiCad or by an agent)
         if fresh || (want != had && now == had) { f.update(cx, |x, cx| x.set(want.clone(), cx)); app.screens.mgmt.bom.filled_vals[i] = want; }
     }
-    if fresh { app.screens.mgmt.bom.filled = id.clone(); app.screens.mgmt.bom.said = None; }
+    if fresh {
+        app.screens.mgmt.bom.filled = id.clone(); app.screens.mgmt.bom.said = None;
+        if let Some(f) = app.screens.mgmt.bom.alt_filter.clone() { f.update(cx, |i, cx| i.set(String::new(), cx)); }
+    }
     let dnp = l["dnp"] == true;
-    let mut rows = div().flex_shrink_0().flex().flex_col().gap_1().px_2().py_2().border_t_1().border_color(c("rule")).bg(c("panel")).text_size(crate::scale::tpx(11.));
+    let current_alts: Option<Vec<Value>> = app.screens.mgmt.bom.alts.as_ref()
+        .filter(|(i, a)| *i == id && !a.is_null() && a["error"].is_null())
+        .and_then(|(_, a)| a["alternatives"].as_array().cloned());
+    let mut rows = div().flex_shrink_0().flex().flex_col().gap_1().px_2().py_2().border_t_1().border_color(c("rule")).bg(c("panel")).text_size(crate::scale::tpx(11.))
+        .on_mouse_down(MouseButton::Right, cx.listener({ let (l, alts) = (l.clone(), current_alts.clone()); move |this, e: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            let items = current_component_menu_items(&l, alts.as_deref());
+            if !items.is_empty() { this.ctx_open(e.position, items, cx); }
+        } }));
     rows = rows.child(div().flex().items_center().gap_2().child(div().text_color(c("text")).child(refs_text(l))).child(div().flex_1())
         .child(crate::ui::with_rect(div().id("bom-dnp"), || "mgmt:bom:dnp".to_string()).px_2().h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c(if dnp { "warn" } else { "line" })).bg(c("raise")).cursor_pointer()
             .text_color(c(if dnp { "warn" } else { "dim" })).hover(|d| d.bg(c("bg"))).tooltip(crate::keys::tip(&trs("Do not place these parts"), "", light)).child(trs("DNP"))
@@ -389,14 +545,33 @@ fn line_editor(app: &mut Backplane, l: &Value, light: bool, cx: &mut Context<Bac
         else {
             let list: Vec<Value> = a["alternatives"].as_array().cloned().unwrap_or_default();
             if list.is_empty() { rows = rows.child(div().text_color(c("faint")).child(trs("No alternatives in the fab's stock."))) }
-            for (i, x) in list.iter().enumerate() {
-                let (xf, xm) = (s(x, "fab").to_string(), s(x, "model").to_string());
-                rows = rows.child(div().id(SharedString::from(format!("bom-alt-{i}"))).flex().items_center().gap_2().px_1().cursor_pointer().hover(|d| d.bg(c("raise")))
-                    .tooltip(crate::keys::tip(&trs("Use this part: its MPN and fab part number go on the line"), "", light))
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(format!("{xm} · {}", s(x, "mfr"))))
-                    .child(div().flex_shrink_0().text_color(c("dim")).child(s(x, "class").to_string()))
-                    .child(div().w(crate::scale::tpx(44.)).flex().justify_end().flex_shrink_0().text_color(c("dim")).child(abbrev(x["stock"].as_i64().unwrap_or(-1))))
-                    .on_click(cx.listener(move |this, _, _, cx| { edit(this, "mpn", &xm, cx); edit(this, "fab", &xf, cx); this.screens.mgmt.bom.alts = None; })));
+            else {
+                if app.screens.mgmt.bom.alt_filter.is_none() {
+                    let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+                    f.update(cx, |i, _| i.set_placeholder(&trs("Filter alternatives (manufacturer, MPN)…")));
+                    cx.observe(&f, |_, _, cx| cx.notify()).detach();
+                    app.screens.mgmt.bom.alt_filter = Some(f);
+                }
+                rows = rows.child(div().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("bg")).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.bom.alt_filter.clone()));
+                let alt_q = alt_filter_text(app, cx);
+                let shown: Vec<Value> = list.iter().filter(|x| alt_matches(x, &alt_q)).cloned().collect();
+                if shown.is_empty() {
+                    rows = rows.child(div().text_color(c("faint")).child(trs("No alternative matches the filter.")));
+                }
+                for (i, x) in shown.iter().enumerate() {
+                    let (xf, xm) = (s(x, "fab").to_string(), s(x, "model").to_string());
+                    rows = rows.child(div().id(SharedString::from(format!("bom-alt-{i}"))).flex().items_center().gap_2().px_1().cursor_pointer().hover(|d| d.bg(c("raise")))
+                        .tooltip(crate::keys::tip(&trs("Use this part: its MPN and fab part number go on the line"), "", light))
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(format!("{xm} · {}", s(x, "mfr"))))
+                        .child(div().flex_shrink_0().text_color(c("dim")).child(s(x, "class").to_string()))
+                        .child(div().w(crate::scale::tpx(44.)).flex().justify_end().flex_shrink_0().text_color(c("dim")).child(abbrev(x["stock"].as_i64().unwrap_or(-1))))
+                        .on_click(cx.listener(move |this, _, _, cx| { edit(this, "mpn", &xm, cx); edit(this, "fab", &xf, cx); this.screens.mgmt.bom.alts = None; }))
+                        .on_mouse_down(MouseButton::Right, cx.listener({ let (l, alt, all_alts) = (l.clone(), x.clone(), list.clone()); move |this, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let items = alt_menu_items(&l, &alt, &all_alts);
+                            if !items.is_empty() { this.ctx_open(e.position, items, cx); }
+                        } })));
+                }
             }
         }
     }
@@ -473,4 +648,69 @@ mod tests {
         assert_eq!(package("Connector_JST:JST_PH_S2B-PH-SM4-TB_1x02-1MP_P2.00mm_Horizontal"), None); assert_eq!(package(""), None);
     }
     #[test] fn short_names() { assert_eq!(short_fp("Resistor_SMD:R_0603"), "R_0603"); assert_eq!(short_fp("R_0603"), "R_0603"); assert_eq!(refs_text(&sample()[0]), "C1, C2"); }
+    #[test] fn bom_row_and_current_component_context_menus() {
+        let mut comp = json!({"id": "R1", "refs": ["R1", "R2"], "qty": 2, "value": "10k", "footprint": "Resistor_SMD:R_0603", "mfr": "YAGEO", "mpn": "RC0603FR-0710KL", "fab": "C25804", "dnp": false});
+        let row_items = bom_row_menu_items(&comp);
+        assert_eq!(row_items.iter().map(|i| (i.label.as_str(), i.action.as_str())).collect::<Vec<_>>(),
+            [("Copy Component Information", ctxmenu::LOCAL_COPY), ("Ask AI\u{2026}", ctxmenu::LOCAL_ASK_AI), ("Search on Web", ctxmenu::LOCAL_URL_OPEN)]);
+        assert!(row_items[0].value.contains("Refs: R1, R2"));
+        assert!(row_items[0].value.contains("Value: 10k"));
+        assert!(row_items[0].value.contains("Footprint: Resistor_SMD:R_0603"));
+        assert!(row_items[0].value.contains("Manufacturer: YAGEO"));
+        assert!(row_items[0].value.contains("MPN: RC0603FR-0710KL"));
+        assert!(row_items[0].value.contains("Fab PN: C25804"));
+        assert!(row_items[1].value.starts_with("BOM Component:\n"));
+        assert_eq!(row_items[2].value, "https://www.google.com/search?q=RC0603FR-0710KL");
+
+        // without MPN, Search on Web is omitted, Copy Component Information and Ask AI remain
+        comp["mpn"] = json!("");
+        let no_mpn = bom_row_menu_items(&comp);
+        assert_eq!(no_mpn.iter().map(|i| i.action.as_str()).collect::<Vec<_>>(), [ctxmenu::LOCAL_COPY, ctxmenu::LOCAL_ASK_AI]);
+
+        // current component menu includes loaded alternatives in Ask AI context
+        comp["mpn"] = json!("RC0603FR-0710KL");
+        let alts = vec![json!({"fab": "C22775", "model": "0603WAF1002T5E", "mfr": "UNI-ROYAL", "stock": 50000, "class": "basic", "price": 0.0012, "package": "0603"})];
+        let cur_items = current_component_menu_items(&comp, Some(&alts));
+        assert!(cur_items[1].value.contains("BOM Component:\n"));
+        assert!(cur_items[1].value.contains("Alternative Parts:\n- 0603WAF1002T5E"));
+    }
+    #[test] fn alternative_parts_context_menu_and_filtering() {
+        let comp = json!({"id": "C1", "refs": ["C1"], "qty": 1, "value": "100n", "footprint": "Capacitor_SMD:C_0402", "mfr": "Murata", "mpn": "GRM155R71C104KA88D", "fab": "C1525", "dnp": false});
+        let alts = vec![
+            json!({"fab": "C1525", "model": "CL05B104KO5NNNC", "mfr": "Samsung Electro-Mechanics", "stock": 120000, "class": "basic", "price": 0.0015, "package": "0402"}),
+            json!({"fab": "C307331", "model": "C0402C104K4RAC+7867", "mfr": "KEMET", "stock": 4200, "class": "extended", "price": 0.004, "package": "0402"}),
+        ];
+        let items = alt_menu_items(&comp, &alts[1], &alts);
+        assert_eq!(items.iter().map(|i| (i.label.as_str(), i.action.as_str())).collect::<Vec<_>>(), [
+            ("Copy Part Information", ctxmenu::LOCAL_COPY),
+            ("Copy All Alternatives", ctxmenu::LOCAL_COPY),
+            ("Ask AI\u{2026}", ctxmenu::LOCAL_ASK_AI),
+            ("Search on Web", ctxmenu::LOCAL_URL_OPEN),
+        ]);
+        assert!(items[0].value.contains("Manufacturer: KEMET") && items[0].value.contains("MPN: C0402C104K4RAC+7867"));
+        assert!(items[1].value.contains("CL05B104KO5NNNC") && items[1].value.contains("C0402C104K4RAC+7867"));
+        assert!(items[2].value.contains("GRM155R71C104KA88D") && items[2].value.contains("Alternative Parts:"));
+        assert_eq!(items[3].value, "https://www.google.com/search?q=C0402C104K4RAC%2B7867");
+
+        // filtering by partial manufacturer name, MPN, or multi-word query (case-insensitive)
+        assert_eq!(alts.iter().filter(|a| alt_matches(a, "")).count(), 2);
+        assert_eq!(alts.iter().filter(|a| alt_matches(a, "samsung")).count(), 1);
+        assert_eq!(alts.iter().filter(|a| alt_matches(a, "kemet 104k")).count(), 1);
+        assert_eq!(alts.iter().filter(|a| alt_matches(a, "CL05B")).count(), 1);
+        assert_eq!(alts.iter().filter(|a| alt_matches(a, "yageo")).count(), 0);
+        assert_eq!(web_search_url("", ""), None);
+        assert_eq!(web_search_url("", "Murata").as_deref(), Some("https://www.google.com/search?q=Murata"));
+
+        // i18n translations exist for new BOM context menu labels
+        crate::i18n::with_lang("es", || {
+            assert_eq!(trs("Copy Component Information"), "Copiar información del componente");
+            assert_eq!(trs("Ask AI\u{2026}"), "Preguntar a la IA\u{2026}");
+            assert_eq!(trs("Search on Web"), "Buscar en la web");
+        });
+        crate::i18n::with_lang("ja", || {
+            assert_eq!(trs("Copy Component Information"), "コンポーネント情報をコピー");
+            assert_eq!(trs("Copy All Alternatives"), "すべての代替品をコピー");
+            assert_eq!(trs("Ask AI\u{2026}"), "AIに質問\u{2026}");
+        });
+    }
 }

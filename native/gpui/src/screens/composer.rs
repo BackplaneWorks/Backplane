@@ -174,6 +174,11 @@ impl Composer {
         let ins = format_quote_insert(&self.ed.text()[..start], selected);
         if !ins.is_empty() { self.edit(cx, |e| e.insert(&ins)); }
     }
+    pub fn insert_context(&mut self, context: &str, cx: &mut Context<Self>) {
+        let start = self.ed.selection().start;
+        let ins = format_context_insert(&self.ed.text()[..start], context);
+        if !ins.is_empty() { self.edit(cx, |e| e.insert(&ins)); }
+    }
     /// For the right-click menu: (a selection that may be cut or copied, any text to select).
     pub fn menu_state(&self) -> (bool, bool) { (!self.masked && !self.ed.selection().is_empty(), !self.ed.is_empty()) }
     /// A right-click menu item ("cut", "copy", "paste", "all"): what its key does.
@@ -623,6 +628,14 @@ pub fn format_quote_insert(before_caret: &str, selected: &str) -> String {
     let prefix = if before_caret.is_empty() || before_caret.ends_with("\n\n") { "" } else if before_caret.ends_with('\n') { "\n" } else { "\n\n" };
     format!("{prefix}{q}")
 }
+/// Format a plain context block (such as BOM component info for "Ask AI…") for insertion at the caret,
+/// separated from preceding text by a blank line and ending with a blank line so the user can type their question.
+pub fn format_context_insert(before_caret: &str, context: &str) -> String {
+    let body = context.trim();
+    if body.is_empty() { return String::new(); }
+    let prefix = if before_caret.is_empty() || before_caret.ends_with("\n\n") { "" } else if before_caret.ends_with('\n') { "\n" } else { "\n\n" };
+    format!("{prefix}{body}\n\n")
+}
 
 /// A wheel or trackpad delta as pixels down the text (lines are the box's rows); GPUI's positive y scrolls toward the top.
 fn wheel_dy(delta: &ScrollDelta, lh: Pixels) -> Pixels { match delta { ScrollDelta::Pixels(p) => -p.y, ScrollDelta::Lines(l) => lh * -l.y } }
@@ -770,6 +783,10 @@ mod tests {
         assert_eq!(ed.text(), "draft\n\n> cited\n> text\n\n");
         assert!(ed.undo());
         assert_eq!(ed.text(), "draft");
+        assert_eq!(format_context_insert("", "BOM Component:\nMPN: ABC"), "BOM Component:\nMPN: ABC\n\n");
+        assert_eq!(format_context_insert("draft", "BOM Component:\nMPN: ABC"), "\n\nBOM Component:\nMPN: ABC\n\n");
+        assert_eq!(format_context_insert("draft\n", "BOM Component:\nMPN: ABC"), "\nBOM Component:\nMPN: ABC\n\n");
+        assert_eq!(format_context_insert("", "   "), "");
     }
     #[test] fn a_one_row_box_never_wraps() {
         assert_eq!(wrap_width_for(1.0, Some(px(120.))), None, "a one-row box's text and placeholder stay on one line");
