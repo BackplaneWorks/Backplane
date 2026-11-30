@@ -25,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-const MAX_DESIGN_FILE: u64 = 16 << 20; // 16 MiB per design file
+const MAX_DESIGN_FILE: u64 = 64 << 20; // 64 MiB per design file (moved in pieces: net/farblob.rs)
 const MAX_MANIFEST_FILES: usize = 2048;
 const META_FILE: &str = ".bp-sync.json";
 
@@ -161,10 +161,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The bytes of one pushed file: inline (`data`, base64), or staged beforehand by the chunked transfer (`net/farblob.rs`) under its hash.
 fn push_bytes(home: &Path, link: &str, item: &Value) -> Option<Vec<u8>> {
-    let _ = (home, link);
     match item["data"].as_str() {
         Some(b64) => base64::engine::general_purpose::STANDARD.decode(b64).ok(),
-        None => None,
+        None => crate::net::farblob::staged(home, link, item["sha256"].as_str().unwrap_or("")),
     }
 }
 
@@ -246,6 +245,20 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 return json!({"t":"reply","ok":false,"error":"file is not a syncable design file"});
             }
             let target = root.join(&rel);
+            // a piece of it (the asker moves large files in pieces and checks the whole against the manifest's hash)
+            if let Some(at) = p["at"].as_u64() {
+                let len = p["len"].as_u64().unwrap_or(crate::net::farblob::PIECE as u64);
+                let r = tokio::task::spawn_blocking(move || {
+                    let meta = std::fs::metadata(&target).map_err(|_| "file not found".to_string())?;
+                    if !meta.is_file() || meta.len() > MAX_DESIGN_FILE { return Err("file unavailable or too large".to_string()) }
+                    crate::net::farblob::piece(&target, at, len)
+                }).await;
+                return match r {
+                    Ok(Ok(v)) => json!({"t":"reply","ok":true,"result":v}),
+                    Ok(Err(e)) => json!({"t":"reply","ok":false,"error":e}),
+                    Err(_) => json!({"t":"reply","ok":false,"error":"blob read failed"}),
+                };
+            }
             let want_sha = p["sha256"].as_str().unwrap_or("").to_string();
             let res = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
                 let meta = std::fs::metadata(&target).map_err(|_| "file not found".to_string())?;
@@ -305,6 +318,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                     return json!({"t":"reply","ok":false,"error":"locked","lockedBy":l["blockedBy"],"holder":holder});
                 }
             }
+            let (home, from) = (hub.cfg.home.clone(), link.to_string());
             let res = tokio::task::spawn_blocking(move || -> Value {
                 // Optimistic concurrency: every file's base must still be what is on disk, or nothing is written.
                 if copy_label.is_empty() {
@@ -332,6 +346,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 if let Err(e) = syncsafe::write_all_or_none(&writes) {
                     return json!({"t":"reply","ok":false,"error":e});
                 }
+                for (_, _, sha, _) in &decoded { crate::net::farblob::unstage(&home, &from, sha); }
                 let written: Vec<Value> = decoded.iter().map(|(rel, _, sha, _)| json!({"rel": rel, "sha256": sha})).collect();
                 json!({"t":"reply","ok":true,"result":{"written":written,"copyLabel":copy_label}})
             })
@@ -376,22 +391,11 @@ pub enum Pull {
 
 /// One remote file into the mirror (by hash, checked).
 async fn fetch_into(hub: &Arc<Hub>, link: &str, project_id: &str, entry: &ManifestEntry, local_path: &Path) -> Result<(), String> {
-    let (bc, bbody) = hub
-        .far_raw(link, "kicad.blob", &json!({"project": project_id, "rel": entry.rel, "sha256": entry.sha256}))
-        .await;
-    if bc != 200 {
-        return Err(format!("fetch {} failed ({bc})", entry.rel));
-    }
-    let brep: Value = serde_json::from_str(&bbody).map_err(|e| e.to_string())?;
-    if brep["ok"] != true {
-        return Err(brep["error"].as_str().unwrap_or("blob error").into());
-    }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(brep["result"]["data"].as_str().unwrap_or(""))
-        .map_err(|e| e.to_string())?;
-    if sha256_bytes(&bytes) != entry.sha256 {
-        return Err(format!("checksum mismatch fetching {}", entry.rel));
-    }
+    // in pieces, the whole checked against the manifest's hash (an older owner answers the whole file at once: taken and checked the same)
+    let p = json!({"project": project_id, "rel": entry.rel, "sha256": entry.sha256});
+    let bytes = crate::net::farblob::download(hub, link, "kicad.blob", &p, &entry.sha256, entry.bytes)
+        .await
+        .map_err(|e| format!("fetch {}: {e}", entry.rel))?;
     write_atomic(local_path, &bytes).map_err(|e| e.to_string())
 }
 
@@ -448,7 +452,15 @@ pub async fn sync_pull(hub: &Arc<Hub>, link: &str, project_id: &str, mode: Pull)
                 unchanged += 1;
             }
             Decision::TakeRemote => match manifest.iter().find(|e| e.rel == rel) {
-                Some(entry) => { fetch_into(hub, link, project_id, entry, &dir.join(&rel)).await?; meta.bases.insert(rel, entry.sha256.clone()); pulled += 1; }
+                Some(entry) => {
+                    if let Err(e) = fetch_into(hub, link, project_id, entry, &dir.join(&rel)).await {
+                        // what was fetched before this file is recorded, or the next pull would take those files for local edits
+                        let _ = save_meta(&dir, &meta);
+                        return Err(e);
+                    }
+                    meta.bases.insert(rel, entry.sha256.clone());
+                    pulled += 1;
+                }
                 None => { let _ = std::fs::remove_file(dir.join(&rel)); meta.bases.remove(&rel); removed += 1; }
             },
             Decision::PushLocal => pending += 1,
@@ -500,12 +512,12 @@ pub async fn sync_push(
         let bytes = std::fs::read(dir.join(&entry.rel)).map_err(|e| e.to_string())?;
         // what was read is what is sent: a file rewritten since the listing is left for the next look
         if sha256_bytes(&bytes) != entry.sha256 { continue }
-        payload.push(json!({
-            "rel": entry.rel,
-            "baseSha256": base,
-            "sha256": entry.sha256,
-            "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-        }));
+        let mut item = json!({"rel": entry.rel, "baseSha256": base, "sha256": entry.sha256});
+        // staged on the owner in pieces (a request carries at most 256 KB); an owner without stagedBlobs takes it inline
+        if crate::net::farblob::upload(hub, link, &bytes).await.is_err() {
+            item["data"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+        }
+        payload.push(item);
     }
     if payload.is_empty() {
         return Ok(json!({"pushed": 0, "conflicts": meta.conflicts}));
@@ -956,5 +968,35 @@ mod tests {
         let r = serve(&hub, "link1", "kicad.push", &push).await;
         assert_eq!(r["ok"], true, "{r}"); assert_eq!(std::fs::read(&pcb).unwrap(), v);
         assert!(held.0.lock().unwrap().values().all(|h| h == "pid:remote-link1-p1-7"), "{:?}", held.0.lock().unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_large_save_lands_from_staged_pieces_and_is_read_back_in_pieces() {
+        let (_d, hub, proj) = hub_with_project("staged").await;
+        let pcb = proj.join("board.kicad_pcb");
+        let base = sha256_file(&pcb).unwrap();
+        // larger than one /far/rpc request may carry
+        let big: Vec<u8> = (0..700_000usize).map(|i| b"(kicad_pcb )"[i % 12]).collect();
+        let sha = sha256_bytes(&big);
+        let piece = crate::net::farblob::PIECE;
+        let mut at = 0;
+        while at < big.len() {
+            let end = (at + piece).min(big.len());
+            let r = crate::net::farblob::serve(&hub, "link1", "stage.put", &json!({"sha256": sha, "at": at, "total": big.len(), "data": base64::engine::general_purpose::STANDARD.encode(&big[at..end])})).await;
+            assert_eq!(r["ok"], true, "{r}");
+            at = end;
+        }
+        // staged by another link: not this push's bytes
+        let other = serve(&hub, "link2", "kicad.push", &json!({"project":"p1","holder":"x","files":[{"rel":"board.kicad_pcb","baseSha256":base,"sha256":sha}]})).await;
+        assert_eq!(other["ok"], false, "{other}");
+        let r = serve(&hub, "link1", "kicad.push", &json!({"project":"p1","holder":"x","files":[{"rel":"board.kicad_pcb","baseSha256":base,"sha256":sha}]})).await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(std::fs::read(&pcb).unwrap(), big);
+        assert!(crate::net::farblob::staged(&hub.cfg.home, "link1", &sha).is_none(), "used once, then let go");
+        let got = crate::net::farblob::download_with(&json!({"project":"p1","rel":"board.kicad_pcb","sha256":sha}), &sha, big.len() as u64, |q| {
+            let hub = hub.clone();
+            async move { let v = serve(&hub, "link1", "kicad.blob", &q).await; if v["ok"] == true { Ok(v["result"].clone()) } else { Err(v["error"].to_string()) } }
+        }).await.unwrap();
+        assert_eq!(got, big);
     }
 }
