@@ -14,8 +14,8 @@ Launch readiness audit and action plan for:
 |---|---|---|
 | **iOS App Store** | **Near-ready** (TestFlight pipeline live; privacy manifest & `NSLocalNetworkUsageDescription` fixed) | Reviewer demo access (public demo hub or offline demo mode); App Store Connect listing, screenshots, Privacy Policy & Support URLs; production APNs `.p8` key |
 | **Google Play Store** | **Near-ready** (signed `.aab` + SHA-256 cert check already in `release.yml`; R8 rules added) | Upgrade `compileSdk`/`targetSdk` from `35` to `36` (Android 16) + AGP bump; Play Console listing, Data Safety form, Foreground Service declaration & video |
-| **Windows Code Signing** | **Not yet wired** (binaries ship unsigned inside `.zip`; ed25519 manifest signing only) | Provision Azure Trusted Signing account + identity validation + certificate profile; wire `azure/trusted-signing-action` with OIDC into `release.yml` |
-| **macOS Notarization** | **Ad-hoc signed only** (`codesign -s -` in `mac-app.sh`; helpers unsigned) | Create `Developer ID Application` cert + notarization credentials; add hardened runtime + CEF entitlements + inside-out signing + `notarytool` stapling in `release.yml` |
+| **Windows Code Signing** | **Wired in `release.yml` (gated)** (`azure/login@v2` OIDC + `azure/trusted-signing-action@v0` + Authenticode check before `7z`) | Complete Azure Trusted Signing account + identity validation + Public Trust certificate profile; set GitHub repo vars/secrets (`AZURE_TRUSTED_SIGNING_*`, `AZURE_*`) |
+| **macOS Notarization** | **Wired in `release.yml` (gated)** (hardened runtime + `deploy/mac/entitlements.plist` + inside-out signing + `notarytool` + `stapler` + `spctl`; `install.sh.in` preserves notarized bundles) | Create `Developer ID Application` cert + App Store Connect notarization API key; set GitHub repo secrets (`APPLE_DEVELOPER_ID_*`, `APPLE_NOTARY_*`) |
 
 ---
 
@@ -75,22 +75,14 @@ Launch readiness audit and action plan for:
    - Once verified on a physical Android device, flip `isMinifyEnabled = true` and `isShrinkResources = true` in `mobile/android/app/build.gradle.kts`, and upload `app/build/outputs/mapping/release/mapping.txt` alongside `backplane-$TAG-android.aab` to Play Console for deobfuscated crash reports.
 4. **P1 — Verify iOS `aps-environment` in App Store Archive:**
    - `mobile/ios/Backplane.entitlements` has `aps-environment = development` for local dev. Xcode overrides this to `production` from the App Store distribution provisioning profile during `xcodebuild -exportArchive`. Verify on the next `scripts/ios-archive.sh upload` that the exported IPA's embedded entitlements show `<string>production</string>`.
-5. **P1 — Wire Windows Azure Trusted Signing into `.github/workflows/release.yml`:**
-   - Sign all shipped Windows PE binaries **before** `7z a -tzip` in the `package (Windows)` step of `release.yml`:
-     - `backplane.exe` (guard)
-     - `backplane-hub.exe`
-     - `backplane-gpui.exe`
-     - `backplane-voice.exe`
-     - `backplane-browser.exe`
-     - `backplane-step2glb.exe`
-     - `bp-sh.exe`
-   - Use `azure/login@v2` (OIDC, no client secret) + `azure/trusted-signing-action@v0` with RFC 3161 timestamping (`http://timestamp.acs.microsoft.com`).
-6. **P1 — Wire macOS Developer ID Signing & Notarization into `scripts/mac-app.sh`, `scripts/cef-mac-helpers.sh`, and `.github/workflows/release.yml`:**
-   - Replace `codesign --force -s -` with Developer ID signing using `--options runtime --timestamp`.
-   - Add hardened-runtime entitlements for the GPUI client + CEF helpers (`com.apple.security.cs.allow-jit`, `com.apple.security.cs.allow-unsigned-executable-memory`, `com.apple.security.cs.disable-library-validation`, `com.apple.security.device.audio-input`).
-   - Sign inside-out: `Chromium Embedded Framework.framework` → `Backplane Helper*.app` → CLI binaries (`backplane`, `backplane-hub`, `backplane-gpui`, `backplane-voice`, `backplane-browser`, `backplane-step2glb`) → `Backplane.app`.
-   - Zip/DMG and submit with `xcrun notarytool submit --wait` (using an App Store Connect API key), then run `xcrun stapler staple Backplane.app` and `spctl --assess --type execute --verbose=4 Backplane.app` before creating `backplane-$TAG-darwin-arm64-native.tar.gz`.
-   - Note: `deploy/install.sh.in` line 203 currently re-signs `Backplane.app` ad-hoc (`codesign --force -s -`) after patching; once `Backplane.app` is notarized, avoid mutating its bundle contents at install time so the stapled notarization ticket stays intact.
+5. **Done — Windows Azure Trusted Signing wired into `.github/workflows/release.yml`:**
+   - Signs all 7 shipped Windows PE binaries (`backplane.exe`, `backplane-hub.exe`, `backplane-gpui.exe`, `backplane-voice.exe`, `backplane-browser.exe`, `backplane-step2glb.exe`, `bp-sh.exe`) **before** `7z a -tzip` using `azure/login@v2` (OIDC, no client secret) + `azure/trusted-signing-action@v0` with RFC 3161 timestamping (`http://timestamp.acs.microsoft.com`), then verifies each binary via `Get-AuthenticodeSignature`.
+   - Gracefully gated on `vars.AZURE_TRUSTED_SIGNING_ENDPOINT != ''` so release builds continue cleanly until Azure identity validation completes.
+6. **Done — macOS Developer ID Signing & Notarization wired into `deploy/mac/entitlements.plist`, `scripts/mac-app.sh`, `scripts/cef-mac-helpers.sh`, `.github/workflows/release.yml`, and `deploy/install.sh.in`:**
+   - Added `deploy/mac/entitlements.plist` (`com.apple.security.cs.allow-jit`, `com.apple.security.cs.allow-unsigned-executable-memory`, `com.apple.security.cs.disable-library-validation`, `com.apple.security.device.audio-input`).
+   - `scripts/mac-app.sh` and `scripts/cef-mac-helpers.sh` sign with `--options runtime --timestamp --entitlements deploy/mac/entitlements.plist` when `MACOS_SIGN_IDENTITY` is set (keeping ad-hoc fallback for local dev).
+   - `release.yml` imports `APPLE_DEVELOPER_ID_CERT_P12_BASE64` into a temporary keychain (cleaned up in `if: always()`), signs strictly inside-out (`Chromium Embedded Framework.framework` → `Backplane Helper*.app` → CLI binaries → `Backplane.app`), submits with `xcrun notarytool submit --wait`, staples `Backplane.app` (`xcrun stapler staple`), and verifies with `spctl --assess --type execute --verbose=4`.
+   - `deploy/install.sh.in` checks whether `Backplane.app` is Developer ID signed/notarized and leaves it unmodified (no bundle mutation or ad-hoc re-signing) so the stapled notarization ticket stays intact.
 
 ---
 
@@ -130,11 +122,25 @@ Launch readiness audit and action plan for:
 - [ ] **Azure Entra ID + GitHub Actions OIDC:**
   1. Create an App Registration in Entra ID with a Federated Credential scoped to `repo:BackplaneWorks/Backplane:ref:refs/tags/v*` (and optionally `environment: release`).
   2. Assign the **Trusted Signing Certificate Profile Signer** RBAC role on the Trusted Signing Account to that App Registration.
-  3. Add GitHub Actions secrets/variables: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`.
+  3. Add GitHub Actions **Repository Variables**:
+     - `AZURE_TRUSTED_SIGNING_ENDPOINT` (e.g. `https://eus.codesigning.azure.net/` — gates the Windows signing steps in `release.yml`)
+     - `AZURE_TRUSTED_SIGNING_ACCOUNT` (Trusted Signing Account name)
+     - `AZURE_TRUSTED_SIGNING_CERT_PROFILE` (Public Trust Certificate Profile name)
+  4. Add GitHub Actions **Repository Secrets**:
+     - `AZURE_CLIENT_ID` (Entra ID App Registration client ID)
+     - `AZURE_TENANT_ID` (Azure tenant ID)
+     - `AZURE_SUBSCRIPTION_ID` (Azure subscription ID)
 
 ### E. macOS Developer ID & Notarization
-- [ ] In Apple Developer Portal → Certificates, create a **Developer ID Application** certificate (requires Account Holder role) and export as `.p12` into GitHub Actions secrets (`MACOS_CERT_P12_B64`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_IDENTITY`).
-- [ ] Reuse or create an App Store Connect API key (`NOTARY_KEY_B64`, `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID`) for `xcrun notarytool submit --wait`.
+- [ ] In Apple Developer Portal → Certificates, create a **Developer ID Application** certificate (requires Account Holder role) and export as `.p12`.
+- [ ] Add GitHub Actions **Repository Secrets** for signing:
+  - `APPLE_DEVELOPER_ID_CERT_P12_BASE64` (base64-encoded `.p12`; gates macOS Developer ID signing in `release.yml`)
+  - `APPLE_DEVELOPER_ID_CERT_PASSWORD` (`.p12` export password)
+  - `APPLE_DEVELOPER_ID_IDENTITY` (optional; e.g. `Developer ID Application: Backplane Works Inc. (TEAMID)` — auto-detected from the imported `.p12` if omitted; may also be set as a repository variable)
+- [ ] Reuse or create an App Store Connect API key (`.p8`) and add GitHub Actions **Repository Secrets** for notarization (`xcrun notarytool submit --wait`):
+  - `APPLE_NOTARY_KEY_P8_BASE64` (base64-encoded `.p8` key)
+  - `APPLE_NOTARY_KEY_ID` (API Key ID)
+  - `APPLE_NOTARY_ISSUER_ID` (App Store Connect Issuer ID)
 
 ---
 

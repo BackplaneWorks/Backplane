@@ -39,6 +39,9 @@ jobs:
   build:
     # a dry run of the Android app alone skips the desktop builds (publish and smoke then skip too)
     if: ${{ !inputs.android_only }}
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -229,8 +232,46 @@ jobs:
         run: |
           command -v cargo-about >/dev/null && [ "$(cargo-about --version)" = "cargo-about 0.9.3" ] || cargo install --locked --features cli cargo-about@0.9.3
           scripts/rust-licenses.sh ${{ matrix.target }} build/licenses/rust
+      # macOS: import the Developer ID Application certificate into a temporary keychain when APPLE_DEVELOPER_ID_CERT_P12_BASE64 is configured;
+      # unset, scripts/mac-app.sh falls back to ad-hoc signing so dry runs and forks keep working.
+      - name: macOS Developer ID keychain
+        if: runner.os == 'macOS'
+        env:
+          CERT_P12_B64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY || vars.APPLE_DEVELOPER_ID_IDENTITY }}
+        run: |
+          set -e
+          if [ -z "$CERT_P12_B64" ]; then
+            echo "::notice::APPLE_DEVELOPER_ID_CERT_P12_BASE64 is not set; macOS build will use ad-hoc signing only"
+            exit 0
+          fi
+          kc="$RUNNER_TEMP/bp-signing.keychain-db"
+          p12="$RUNNER_TEMP/dev-id.p12"
+          kc_pass=$(openssl rand -hex 24)
+          umask 077
+          printf '%s' "$CERT_P12_B64" | base64 -d > "$p12"
+          security create-keychain -p "$kc_pass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_pass" "$kc"
+          security import "$p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$kc_pass" "$kc"
+          existing=$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "$kc" $existing
+          if [ -z "$SIGN_IDENTITY" ]; then
+            SIGN_IDENTITY=$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)
+          fi
+          [ -n "$SIGN_IDENTITY" ] || { echo "::error::no Developer ID Application signing identity found in imported keychain"; exit 1; }
+          { echo "MACOS_SIGN_IDENTITY=$SIGN_IDENTITY"; echo "MACOS_SIGN_KEYCHAIN=$kc"; } >> "$GITHUB_ENV"
+          echo "imported Developer ID signing identity into temporary keychain"
       - name: package
         if: runner.os != 'Windows'
+        env:
+          NOTARY_KEY_P8_B64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           set -e
           d=pkg; mkdir -p $d
@@ -258,9 +299,35 @@ jobs:
             fw=$(find native/gpui/target/release/build -path '*cef-dll-sys*' -type d -name 'Chromium Embedded Framework.framework' -prune | head -1)
             [ -n "$fw" ] || { echo "::error::Chromium Embedded Framework.framework missing from the build"; exit 1; }
             scripts/cef-runtime-files.sh "$(dirname "$fw")" $d macos
+            # Inside-out Developer ID signing when MACOS_SIGN_IDENTITY is set:
+            # 1) Chromium Embedded Framework.framework (nested dylibs first, then the framework bundle)
+            if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+              ent="$PWD/deploy/mac/entitlements.plist"
+              fw_dst="$d/Chromium Embedded Framework.framework"
+              if [ -d "$fw_dst/Libraries" ]; then
+                while IFS= read -r -d '' lib; do
+                  codesign --force --options runtime --timestamp -s "$MACOS_SIGN_IDENTITY" "$lib"
+                done < <(find "$fw_dst/Libraries" -type f -name '*.dylib' -print0)
+              fi
+              codesign --force --options runtime --timestamp -s "$MACOS_SIGN_IDENTITY" "$fw_dst"
+            fi
+            # 2) Backplane Helper*.app (signed inside scripts/cef-mac-helpers.sh when MACOS_SIGN_IDENTITY is set)
             scripts/cef-mac-helpers.sh $d native/gpui/target/release/backplane-cef-helper
-            # Backplane.app, which install.sh puts in ~/Applications: its program execs the client of CURRENT (scripts/mac-app.sh, deploy/mac/launcher.c)
-            scripts/mac-app.sh $d "$TAG"; codesign --verify --strict $d/Backplane.app ;;
+            # 3) CLI binaries (hardened runtime + entitlements)
+            if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+              for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb; do
+                codesign --force --options runtime --timestamp --entitlements "$ent" -s "$MACOS_SIGN_IDENTITY" "$d/$bin"
+              done
+            fi
+            # 4) Backplane.app, which install.sh puts in ~/Applications: its program execs the client of CURRENT (scripts/mac-app.sh, deploy/mac/launcher.c)
+            scripts/mac-app.sh $d "$TAG"
+            codesign --verify --deep --strict --verbose=2 "$d/Backplane.app"
+            if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+              for h in "$d"/Backplane\ Helper*.app; do codesign --verify --deep --strict "$h"; done
+              for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb; do
+                codesign --verify --strict "$d/$bin"
+              done
+            fi ;;
           esac
           cp -r assets $d/assets
           scripts/build-kistack.sh $d/kistack   # KiStack's skills beside the hub (deploy/kistack.lock; agents/host.rs looks in <exe dir>/kistack)
@@ -293,10 +360,47 @@ jobs:
           case "${{ matrix.target }}" in darwin-*) for f in "Chromium Embedded Framework.framework/Chromium Embedded Framework" "Chromium Embedded Framework.framework/Resources/icudtl.dat" \
               "Backplane Helper.app/Contents/MacOS/Backplane Helper" "Backplane Helper (Renderer).app/Contents/MacOS/Backplane Helper (Renderer)" "Backplane Helper (GPU).app/Contents/MacOS/Backplane Helper (GPU)"; do
             [ -e "$d/$f" ] || { echo "::error::$f missing from the darwin archive"; exit 1; }; done;; esac
+          # macOS: submit signed payload for notarization, staple Backplane.app and verify Gatekeeper acceptance
+          if [ "${{ runner.os }}" = macOS ] && [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+            if [ -n "$NOTARY_KEY_P8_B64" ] && [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER_ID" ]; then
+              notary_key="$RUNNER_TEMP/notary-key.p8"
+              notary_zip="$RUNNER_TEMP/notary-payload.zip"
+              notary_stage="$RUNNER_TEMP/notary-stage"
+              umask 077
+              printf '%s' "$NOTARY_KEY_P8_B64" | base64 -d > "$notary_key"
+              rm -rf "$notary_stage" "$notary_zip"
+              mkdir -p "$notary_stage"
+              cp -R "$d/Backplane.app" "$d/Chromium Embedded Framework.framework" "$notary_stage/"
+              for h in "$d"/Backplane\ Helper*.app; do [ -d "$h" ] && cp -R "$h" "$notary_stage/"; done
+              for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb; do
+                cp "$d/$bin" "$notary_stage/"
+              done
+              ditto -c -k "$notary_stage" "$notary_zip"
+              rm -rf "$notary_stage"
+              xcrun notarytool submit "$notary_zip" \
+                --key "$notary_key" \
+                --key-id "$NOTARY_KEY_ID" \
+                --issuer "$NOTARY_ISSUER_ID" \
+                --wait
+              rm -f "$notary_key" "$notary_zip"
+              xcrun stapler staple "$d/Backplane.app"
+              spctl --assess --type execute --verbose=4 "$d/Backplane.app"
+            else
+              echo "::warning::MACOS_SIGN_IDENTITY is set, but APPLE_NOTARY_KEY_P8_BASE64 / APPLE_NOTARY_KEY_ID / APPLE_NOTARY_ISSUER_ID are not all set; skipping notarization"
+            fi
+          fi
           ls -la $d
           name=backplane-$TAG-${{ matrix.target }}-native.tar.gz   # -native: 0.14's updater takes any asset ending in <platform>.tar.gz (rel::archive_name)
           tar -C $d -czf $name .
           echo "ARCHIVE=$name" >> $GITHUB_ENV
+      - name: clean up macOS signing keychain
+        if: always() && runner.os == 'macOS'
+        run: |
+          rm -f "$RUNNER_TEMP/dev-id.p12" "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/notary-payload.zip"
+          rm -rf "$RUNNER_TEMP/notary-stage"
+          if [ -n "${MACOS_SIGN_KEYCHAIN:-}" ] && [ -f "$MACOS_SIGN_KEYCHAIN" ]; then
+            security delete-keychain "$MACOS_SIGN_KEYCHAIN" || true
+          fi
       # the archive as a person unpacks it: CEF's files beside the client, libcef.so found through $ORIGIN (scripts/check-linux-archive.sh)
       - name: check the archive (Linux)
         if: runner.os == 'Linux'
@@ -330,8 +434,57 @@ jobs:
                    libcef.dll chrome_elf.dll icudtl.dat resources.pak chrome_100_percent.pak v8_context_snapshot.bin locales/en-US.pak licenses/cef/LICENSE.txt licenses/cef/CREDITS.html; do
             [ -e "$d/$f" ] || { echo "::error::$f missing from the windows-x64 archive"; exit 1; }; done
           ls -la $d
+      # Windows Authenticode signing via Azure Trusted Signing (OIDC, no client secret).
+      # Gated on vars.AZURE_TRUSTED_SIGNING_ENDPOINT so release builds continue cleanly until Azure identity validation is complete.
+      - name: Azure login (Windows code signing)
+        if: runner.os == 'Windows' && vars.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: sign Windows binaries (Azure Trusted Signing)
+        if: runner.os == 'Windows' && vars.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        uses: azure/trusted-signing-action@v0
+        with:
+          endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
+          files: ${{ github.workspace }}\pkg\backplane.exe,${{ github.workspace }}\pkg\backplane-hub.exe,${{ github.workspace }}\pkg\backplane-gpui.exe,${{ github.workspace }}\pkg\backplane-voice.exe,${{ github.workspace }}\pkg\backplane-browser.exe,${{ github.workspace }}\pkg\backplane-step2glb.exe,${{ github.workspace }}\pkg\bp-sh.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+      - name: verify Windows Authenticode signatures
+        if: runner.os == 'Windows' && vars.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        shell: pwsh
+        run: |
+          $bins = @(
+            'pkg\backplane.exe',
+            'pkg\backplane-hub.exe',
+            'pkg\backplane-gpui.exe',
+            'pkg\backplane-voice.exe',
+            'pkg\backplane-browser.exe',
+            'pkg\backplane-step2glb.exe',
+            'pkg\bp-sh.exe'
+          )
+          foreach ($b in $bins) {
+            $sig = Get-AuthenticodeSignature -FilePath $b
+            Write-Host "$b : $($sig.Status) ($($sig.SignerCertificate.Subject))"
+            if ($sig.Status -ne 'Valid') {
+              Write-Error "Invalid Authenticode signature on $b : $($sig.StatusMessage)"
+              exit 1
+            }
+          }
+      - name: archive (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          set -e
+          if [ -z "${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}" ]; then
+            echo "::notice::AZURE_TRUSTED_SIGNING_ENDPOINT is not set; Windows binaries are unsigned"
+          fi
           name=backplane-$TAG-${{ matrix.target }}-native.zip
-          (cd $d && 7z a -tzip -r "../$name" . > /dev/null)
+          (cd pkg && 7z a -tzip -r "../$name" . > /dev/null)
           echo "ARCHIVE=$name" >> $GITHUB_ENV
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
