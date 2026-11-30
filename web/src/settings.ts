@@ -98,6 +98,20 @@ export interface SkillPageReply {
   ui: Record<string, string>;
 }
 
+export type HubLimitKey =
+  | "person.tz"
+  | "task.budget.default_usd"
+  | "quota.stop.five_hour_pct"
+  | "quota.stop.weekly_pct";
+
+export interface HubLimitsSnapshot {
+  budgetDefault?: string;
+  quotaFiveHour?: string;
+  quotaWeekly?: string;
+  timeZone?: string;
+  timeZoneAuto?: string;
+}
+
 export interface SettingsCallbacks {
   onLoadDevices: () => Promise<SettingsRow[]>;
   onDevicesAct: (action: string, value: string) => Promise<void>;
@@ -110,13 +124,16 @@ export interface SettingsCallbacks {
   onGetHubTheme?: () => "dark" | "light";
   onGetLocalePref?: () => WebLocalePref;
   onSetLocalePref?: (pref: WebLocalePref) => void;
-  /** Time zone (empty = Automatic / browser time zone). */
+  /** Hub-synced limits & time zone (via `limits.get` / `limits.set` when supported by the hub). */
+  onLoadLimits?: () => Promise<HubLimitsSnapshot>;
+  onSetLimit?: (key: HubLimitKey, value: string) => Promise<HubLimitsSnapshot | void>;
+  /** Time zone (empty = Automatic / hub-detected time zone). Only interactive when hub-backed. */
   onGetTimezone?: () => string;
   onSetTimezone?: (zone: string) => void | Promise<void>;
-  /** Streamer mode toggle (synced with bp.streamer / bp-streamer event). */
+  /** Streamer mode toggle (browser-local, synced with bp.streamer / bp-streamer event). */
   onGetStreamer?: () => boolean;
   onSetStreamer?: (on: boolean) => void;
-  /** Optional per-task USD budget & unattended 5h/weekly usage stop % thresholds. */
+  /** Optional per-task USD budget & unattended 5h/weekly usage stop % thresholds (hub-backed). */
   onGetDefaultBudget?: () => string;
   onSetDefaultBudget?: (canonicalUsd: string) => void | Promise<void>;
   onGetQuotaStop5h?: () => string;
@@ -297,6 +314,12 @@ export class SettingsModal {
   private skillsError = "";
   private skillsGen = 0;
 
+  private limitsLoaded = false;
+  private limitsLoading = false;
+  private limitsError = "";
+  private limitsGen = 0;
+  private hubLimits: HubLimitsSnapshot = {};
+
   private tzError = "";
   private budgetDraft: string | null = null;
   private budgetError = "";
@@ -462,6 +485,7 @@ export class SettingsModal {
     void this.loadDevices();
     if (this.activePage === "ring") void this.loadRing();
     if (this.activePage === "skills") void this.loadSkills();
+    if (this.activePage === "appearance" || this.activePage === "limits") void this.loadLimits();
     window.setTimeout(() => {
       if (this.openState) this.searchInput.focus();
     }, 0);
@@ -894,6 +918,7 @@ export class SettingsModal {
         this.render();
         if (p.id === "ring") void this.loadRing();
         if (p.id === "skills") void this.loadSkills();
+        if (p.id === "limits" || p.id === "appearance") void this.loadLimits();
       });
       frag.appendChild(btn);
     }
@@ -913,6 +938,7 @@ export class SettingsModal {
     this.render();
     if (item.pageId === "ring") void this.loadRing();
     if (item.pageId === "skills") void this.loadSkills();
+    if (item.pageId === "limits" || item.pageId === "appearance") void this.loadLimits();
     if (this.litRowId) {
       const litId = this.litRowId;
       this.litTimer = window.setTimeout(() => {
@@ -1127,13 +1153,77 @@ export class SettingsModal {
     }
   }
 
+  private async loadLimits(): Promise<void> {
+    if (!this.cb.onLoadLimits) return;
+    const gen = ++this.limitsGen;
+    this.limitsLoading = !this.limitsLoaded;
+    if (this.limitsLoading && this.openState && (this.activePage === "limits" || this.activePage === "appearance")) {
+      this.renderPane();
+    }
+    try {
+      const snap = await this.cb.onLoadLimits();
+      if (gen !== this.limitsGen) return;
+      this.hubLimits = snap ?? {};
+      this.limitsError = "";
+      this.limitsLoaded = true;
+    } catch (e) {
+      if (gen !== this.limitsGen) return;
+      this.limitsError = e instanceof Error && e.message ? e.message : "Could not load hub limits.";
+      this.limitsLoaded = true;
+    } finally {
+      if (gen === this.limitsGen) {
+        this.limitsLoading = false;
+        if (this.openState && (this.activePage === "limits" || this.activePage === "appearance")) {
+          this.renderPane();
+        }
+      }
+    }
+  }
+
+  private async saveHubLimit(key: HubLimitKey, value: string): Promise<boolean> {
+    if (!this.cb.onSetLimit) return false;
+    try {
+      const updated = await this.cb.onSetLimit(key, value);
+      if (updated && typeof updated === "object") {
+        this.hubLimits = { ...this.hubLimits, ...updated };
+      } else {
+        if (key === "person.tz") this.hubLimits.timeZone = value === "auto" ? "" : value;
+        else if (key === "task.budget.default_usd") this.hubLimits.budgetDefault = value;
+        else if (key === "quota.stop.five_hour_pct") this.hubLimits.quotaFiveHour = value;
+        else if (key === "quota.stop.weekly_pct") this.hubLimits.quotaWeekly = value;
+      }
+      this.limitsError = "";
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error && e.message ? e.message : "Could not save setting.";
+      if (key === "person.tz") this.tzError = msg;
+      else if (key === "task.budget.default_usd") this.budgetError = msg;
+      else if (key === "quota.stop.five_hour_pct") this.q5hError = msg;
+      else if (key === "quota.stop.weekly_pct") this.qwkError = msg;
+      return false;
+    }
+  }
+
+  private hasTimezoneControl(): boolean {
+    return Boolean(this.cb.onSetLimit || this.cb.onSetTimezone);
+  }
+
+  private hasLimitsControl(): boolean {
+    return Boolean(
+      this.cb.onSetLimit ||
+      this.cb.onSetDefaultBudget ||
+      this.cb.onSetQuotaStop5h ||
+      this.cb.onSetQuotaStopWeekly,
+    );
+  }
+
   private getTimezone(): string {
     if (this.cb.onGetTimezone) return this.cb.onGetTimezone().trim();
-    try {
-      return (window.localStorage.getItem("bp.tz") ?? "").trim();
-    } catch {
-      return "";
-    }
+    return (this.hubLimits.timeZone ?? "").trim();
+  }
+
+  private getAutoTimezone(): string {
+    return (this.hubLimits.timeZoneAuto ?? "").trim() || detectBrowserZone();
   }
 
   private setTimezone(zone: string): void {
@@ -1148,12 +1238,9 @@ export class SettingsModal {
       void Promise.resolve(this.cb.onSetTimezone(clean)).then(() => this.renderPane());
       return;
     }
-    try {
-      if (clean) window.localStorage.setItem("bp.tz", clean);
-      else window.localStorage.removeItem("bp.tz");
-    } catch { /* ignore storage errors */ }
-    window.dispatchEvent(new CustomEvent("bp-tz", { detail: { zone: clean } }));
-    this.renderPane();
+    if (this.cb.onSetLimit) {
+      void this.saveHubLimit("person.tz", clean || "auto").then(() => this.renderPane());
+    }
   }
 
   private getStreamer(): boolean {
@@ -1182,11 +1269,12 @@ export class SettingsModal {
 
   private makeTimezoneRow(titleText: string): HTMLElement {
     const stored = this.getTimezone();
-    const detected = detectBrowserZone();
-    const activeZone = stored || detected;
+    const autoZone = this.getAutoTimezone();
+    const activeZone = stored || autoZone;
     const isManual = stored.length > 0;
     const options = buildTzOptions();
     const activeOpt = options.find((o) => o.value === activeZone) ?? formatTzOption(activeZone);
+    const editable = this.hasTimezoneControl();
 
     const row = document.createElement("div");
     row.className = "bp-settings-row";
@@ -1199,12 +1287,21 @@ export class SettingsModal {
     title.textContent = titleText;
     const detail = document.createElement("div");
     detail.className = "bp-settings-row-detail" + (this.tzError ? " bp-bad" : "");
-    detail.textContent = this.tzError
-      ? this.tzError
-      : isManual
-        ? `${activeZone} · set manually`
-        : `${activeZone} · automatic (browser time zone)`;
+    if (this.tzError) {
+      detail.textContent = this.tzError;
+    } else if (!editable) {
+      detail.textContent = `${activeOpt.label} · Set the hub's time zone in Backplane desktop Settings.`;
+    } else {
+      detail.textContent = isManual
+        ? `${activeZone} · set on hub`
+        : `${activeZone} · automatic`;
+    }
     info.append(title, detail);
+
+    if (!editable) {
+      row.appendChild(info);
+      return row;
+    }
 
     const controls = document.createElement("div");
     controls.className = "bp-settings-limit-controls";
@@ -1232,37 +1329,50 @@ export class SettingsModal {
     return row;
   }
 
-  private getLimitValue(cbGetter: (() => string) | undefined, storageKey: string): string {
-    if (cbGetter) return cbGetter().trim();
-    try {
-      return (window.localStorage.getItem(storageKey) ?? "").trim();
-    } catch {
-      return "";
-    }
-  }
-
-  private setLimitValue(
-    cbSetter: ((v: string) => void | Promise<void>) | undefined,
-    storageKey: string,
-    val: string,
-  ): void {
-    if (cbSetter) {
-      void Promise.resolve(cbSetter(val)).then(() => this.renderPane());
-      return;
-    }
-    try {
-      if (val) window.localStorage.setItem(storageKey, val);
-      else window.localStorage.removeItem(storageKey);
-    } catch { /* ignore storage errors */ }
-    this.renderPane();
-  }
-
   private renderLimitsPage(frag: DocumentFragment): void {
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-limits");
 
-    const curBudget = this.getLimitValue(this.cb.onGetDefaultBudget, "bp.budget.default");
+    if (!this.hasLimitsControl()) {
+      const notice = document.createElement("div");
+      notice.className = "bp-settings-notice";
+      this.applyRowHighlight(notice, "limits-budget");
+      const info = document.createElement("div");
+      info.className = "bp-settings-row-info";
+      const head = document.createElement("div");
+      head.className = "bp-settings-row-title";
+      head.textContent = "Managed on the hub";
+      const sub = document.createElement("div");
+      sub.className = "bp-settings-row-detail";
+      sub.textContent = "Default per-task budgets and unattended 5-hour/weekly usage stop thresholds are enforced by the hub. Set them in the Backplane desktop app under Settings → Threads and git.";
+      info.append(head, sub);
+      notice.appendChild(info);
+      sec.appendChild(notice);
+      frag.appendChild(sec);
+      return;
+    }
+
+    if (this.limitsLoading) {
+      const loading = document.createElement("div");
+      loading.className = "bp-settings-empty";
+      loading.textContent = "Loading limits…";
+      sec.appendChild(loading);
+      frag.appendChild(sec);
+      return;
+    }
+
+    if (this.limitsError) {
+      const err = document.createElement("div");
+      err.className = "bp-settings-notice bad";
+      const txt = document.createElement("div");
+      txt.className = "bp-settings-row-detail";
+      txt.textContent = this.limitsError;
+      err.appendChild(txt);
+      sec.appendChild(err);
+    }
+
+    const curBudget = (this.cb.onGetDefaultBudget?.() ?? this.hubLimits.budgetDefault ?? "").trim();
     sec.appendChild(this.makeLimitRow({
       rowId: "limits-budget",
       testIdPrefix: "settings-budget",
@@ -1283,11 +1393,15 @@ export class SettingsModal {
         }
         this.budgetError = "";
         this.budgetDraft = null;
-        this.setLimitValue(this.cb.onSetDefaultBudget, "bp.budget.default", res.canonical);
+        if (this.cb.onSetDefaultBudget) {
+          void Promise.resolve(this.cb.onSetDefaultBudget(res.canonical)).then(() => this.renderPane());
+        } else {
+          void this.saveHubLimit("task.budget.default_usd", res.canonical).then(() => this.renderPane());
+        }
       },
     }));
 
-    const cur5h = this.getLimitValue(this.cb.onGetQuotaStop5h, "bp.quota.5h");
+    const cur5h = (this.cb.onGetQuotaStop5h?.() ?? this.hubLimits.quotaFiveHour ?? "").trim();
     sec.appendChild(this.makeLimitRow({
       rowId: "limits-quota-5h",
       testIdPrefix: "settings-quota-5h",
@@ -1308,11 +1422,15 @@ export class SettingsModal {
         }
         this.q5hError = "";
         this.q5hDraft = null;
-        this.setLimitValue(this.cb.onSetQuotaStop5h, "bp.quota.5h", res.canonical);
+        if (this.cb.onSetQuotaStop5h) {
+          void Promise.resolve(this.cb.onSetQuotaStop5h(res.canonical)).then(() => this.renderPane());
+        } else {
+          void this.saveHubLimit("quota.stop.five_hour_pct", res.canonical).then(() => this.renderPane());
+        }
       },
     }));
 
-    const curWk = this.getLimitValue(this.cb.onGetQuotaStopWeekly, "bp.quota.weekly");
+    const curWk = (this.cb.onGetQuotaStopWeekly?.() ?? this.hubLimits.quotaWeekly ?? "").trim();
     sec.appendChild(this.makeLimitRow({
       rowId: "limits-quota-weekly",
       testIdPrefix: "settings-quota-weekly",
@@ -1333,7 +1451,11 @@ export class SettingsModal {
         }
         this.qwkError = "";
         this.qwkDraft = null;
-        this.setLimitValue(this.cb.onSetQuotaStopWeekly, "bp.quota.weekly", res.canonical);
+        if (this.cb.onSetQuotaStopWeekly) {
+          void Promise.resolve(this.cb.onSetQuotaStopWeekly(res.canonical)).then(() => this.renderPane());
+        } else {
+          void this.saveHubLimit("quota.stop.weekly_pct", res.canonical).then(() => this.renderPane());
+        }
       },
     }));
 
