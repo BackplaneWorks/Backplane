@@ -55,7 +55,8 @@ fn shown(es: &[E]) -> Vec<E> {
     }
     out
 }
-fn tool(e: &E) -> bool { !e.msg && (e.role == "tool" || e.role == "step") }
+// (a steer's row folds with the calls around it, as present/thread.rs `tool` has it)
+fn tool(e: &E) -> bool { !e.msg && (e.role == "tool" || e.role == "step" || (e.role == "info" && e.kind == "steer")) }
 #[derive(Clone, Debug, PartialEq)]
 enum Role { Show, Head { id: String, open: bool }, In { open: bool } }
 /// Fold.roles.go over Fold.groups (no live run: the window is drawn for a settled page)
@@ -172,6 +173,12 @@ mod tests {
     fn row(c: &Value) -> Row {
         let s = |i: usize| c[i].as_str().unwrap_or("").to_string();
         Row { seq: c[0].as_u64().unwrap(), ord: c[1].as_u64().unwrap(), id: s(2), thread: s(3), src: s(4), kind: if c[5] == "msg" { "msg" } else { "act" }, role: s(6), akind: s(7), text: s(8), at: c[9].as_u64().unwrap() }
+    }
+    #[test] fn a_steer_is_one_of_the_run_of_tool_calls_beside_it() {
+        let e = |id: &str, role: &str, kind: &str| E { id: id.into(), msg: false, role: role.into(), kind: kind.into(), text: "x".into(), private: false };
+        let es = [e("s1", "info", "steer"), e("t1", "tool", "shell"), e("n", "info", "antigravity")];
+        assert_eq!(roles(&es, &|_| false), vec![Role::Head { id: "s1".into(), open: false }, Role::In { open: false }, Role::Show]);
+        assert_eq!(units(&es, &roles(&es, &|_| false)), ["fold:s1", "n"]);
     }
     #[test] fn blocks_cut_at_512_bytes() {
         assert_eq!(blocks("abc"), ("abc".into(), 1));

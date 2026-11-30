@@ -374,6 +374,43 @@ impl IntoElement for StyledText {
     }
 }
 
+/// Backplane: the rectangles the byte range `range` of one unwrapped line covers, one for each wrapped row it has glyphs on. `breaks` are the
+/// byte indices at which a new row starts (ascending), `len` the line's length, `x_for` the unwrapped x of an index, `origin` the line's top
+/// left, rows `line_height` tall. A row's rectangle runs from the range's first glyph on that row to its last, never to the text's edge, and
+/// a range that starts exactly where a row starts has nothing on the row before (`position_for_index` puts that index at the end of the row
+/// before, so rectangles built from two positions left a box after the last word of that row).
+pub fn wrapped_range_rects(
+    range: Range<usize>,
+    breaks: &[usize],
+    len: usize,
+    x_for: impl Fn(usize) -> Pixels,
+    origin: Point<Pixels>,
+    line_height: Pixels,
+) -> Vec<Bounds<Pixels>> {
+    let mut out = Vec::new();
+    let (start, end) = (range.start, range.end.min(len));
+    let mut row_start = 0;
+    for (row, row_end) in breaks.iter().copied().chain([len]).enumerate() {
+        if row_end < row_start {
+            continue;
+        }
+        let (a, b) = (start.max(row_start), end.min(row_end));
+        if a < b {
+            let x0 = x_for(row_start);
+            let y = origin.y + line_height * row as f32;
+            let (left, right) = (origin.x + x_for(a) - x0, origin.x + x_for(b) - x0);
+            if right > left {
+                out.push(Bounds::from_corners(crate::point(left, y), crate::point(right, y + line_height)));
+            }
+        }
+        if row_end >= end {
+            break;
+        }
+        row_start = row_end;
+    }
+    out
+}
+
 /// The Layout for TextElement. This can be used to map indices to pixels and vice versa.
 #[derive(Default, Clone)]
 pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>);
@@ -684,6 +721,48 @@ impl TextLayout {
         }
 
         None
+    }
+
+    /// Backplane: the rectangles the byte range `range` is drawn in, one for each wrapped row of each line it has glyphs on
+    /// (`wrapped_range_rects`): what a shade under a span of the text paints.
+    pub fn range_rects(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        let element_state = self.0.borrow();
+        let Some(element_state) = element_state.as_ref() else { return Vec::new() };
+        let Some(bounds) = element_state.bounds else { return Vec::new() };
+        let (start, end) = match element_state.map.as_ref() {
+            Some(m) => (m.to_shown(range.start), m.to_shown(range.end)),
+            None => (range.start, range.end),
+        };
+        let line_height = element_state.line_height;
+        let mut out = Vec::new();
+        let mut line_origin = bounds.origin;
+        let mut line_start_ix = 0;
+        for line in &element_state.lines {
+            let line_end_ix = line_start_ix + line.len();
+            if end <= line_start_ix {
+                break;
+            }
+            if start < line_end_ix {
+                let layout = &line.layout;
+                let breaks: SmallVec<[usize; 4]> = layout
+                    .wrap_boundaries
+                    .iter()
+                    .map(|b| layout.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index)
+                    .collect();
+                let within = start.saturating_sub(line_start_ix)..end - line_start_ix;
+                out.extend(wrapped_range_rects(
+                    within,
+                    &breaks,
+                    line.len(),
+                    |ix| layout.unwrapped_layout.x_for_index(ix),
+                    line_origin,
+                    line_height,
+                ));
+            }
+            line_origin.y += line.size(line_height).height;
+            line_start_ix = line_end_ix + 1;
+        }
+        out
     }
 
     /// The bounds of this layout.

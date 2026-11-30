@@ -25,7 +25,21 @@ pub fn ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
     Some(v)
 }
 
-fn tool(e: &Ent) -> bool { !e.msg && (e.role == "tool" || e.role == "step") }
+fn tool(e: &Ent) -> bool { !e.msg && (e.role == "tool" || e.role == "step") || is_steer(e) }
+/// A steer's own row (agents/rules.rs `steer_summary`: "Steered: <the message that cut in>"). It is the turn's bookkeeping, not what was said, so it sits in
+/// the run of tool calls around it (or a run of its own), shut until the person opens it (Nov 30: two of them stood whole in Bub's chat and ran off its edge).
+pub(crate) fn is_steer(e: &Ent) -> bool { !e.msg && e.role == "info" && e.akind == "steer" }
+fn steers_label(s: usize) -> String { format!("{} {}", s, if s == 1 { "steer" } else { "steers" }) }
+/// Run.detail: the most of one call's text an open run shows. The log keeps a call's summary (a command, a path, a steer's words), short by its writers'
+/// own cuts; an older or another provider's row may be any size, and a row is laid out whole, so what is past this is counted, not drawn.
+pub const DETAIL_MAX: usize = 4000;
+/// `text` as an open run shows it: whole up to `DETAIL_MAX` characters, then how many were left out.
+pub(crate) fn detail(text: &str) -> String {
+    // (bytes first: a text of fewer bytes has fewer characters, and nearly every one does)
+    if text.len() <= DETAIL_MAX { return text.to_string() }
+    let Some((cut, _)) = text.char_indices().nth(DETAIL_MAX) else { return text.to_string() };
+    format!("{}\n… ({} more characters)", text[..cut].trim_end(), text[cut..].chars().count())
+}
 fn todo(k: &str) -> bool { matches!(k, "TodoWrite" | "TaskCreate" | "TaskUpdate") }
 /// Tool.short: "mcp__backplane__viewer_show" -> "viewer_show". A parts-search tool (the pcbparts server) is named for what it does, not
 /// for the supplier whose catalogue it reads: its first word gives way to "parts" ("<supplier>_search" -> "parts_search").
@@ -43,20 +57,23 @@ fn steps_label(d: usize) -> String { format!("{} design {}", d, if d == 1 { "cha
 fn is_step(e: &Ent) -> bool { !e.msg && e.role == "step" }
 /// Fold.label / Fold.label.live: the tool calls of a run (its design steps are counted apart)
 pub(crate) fn label(run: &[Ent], live: bool) -> String {
-    let calls_: Vec<&Ent> = run.iter().filter(|e| !is_step(e)).collect();
-    let (n, d) = (calls_.len(), run.len() - calls_.len());
-    if n == 0 { return steps_label(d) }
+    let calls_: Vec<&Ent> = run.iter().filter(|e| !is_step(e) && !is_steer(e)).collect();
+    let (n, s) = (calls_.len(), run.iter().filter(|e| is_steer(e)).count()); let d = run.len() - n - s;
+    // the steers of the run are said last, after its calls and design changes ("1 tool call · shell · 2 steers"; alone, "2 steers")
+    let steers = |sep: bool| if s == 0 { String::new() } else { format!("{}{}", if sep { " · " } else { "" }, steers_label(s)) };
+    if n == 0 { return if d == 0 { steers(false) } else { format!("{}{}", steps_label(d), steers(true)) } }
     if live {
         let last = calls_[n - 1];
         let first = last.text.split('\n').next().unwrap_or("").chars().take(160).collect::<String>();
         let what = if todo(&last.akind) { shown_name(&last.akind) } else { let t = first.trim(); if t.is_empty() { shown_name(&last.akind) } else { t.to_string() } };
-        return format!("{}{} · running: {}", calls(n), if d == 0 { String::new() } else { format!(" · {}", steps_label(d)) }, what);
+        return format!("{}{}{} · running: {}", calls(n), if d == 0 { String::new() } else { format!(" · {}", steps_label(d)) }, steers(true), what);
     }
     let mut ks: Vec<String> = Vec::new();
     for e in &calls_ { if todo(&e.akind) { continue } let s = short(&e.akind); if !ks.contains(&s) { ks.push(s) } }
     let mut out = calls(n);
     if !ks.is_empty() { out += " · "; out += &ks.iter().take(3).cloned().collect::<Vec<_>>().join(", "); if ks.len() > 3 { out += ", …" } }
     if d > 0 { out += " · "; out += &steps_label(d) }
+    out += &steers(true);
     out
 }
 
@@ -361,7 +378,7 @@ pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &
             let run = &vis[i..j]; let live = running && vis[j..].iter().all(|e| e.msg && e.role == "user"); let id = &run[0].id;
             let o = open(id);
             out.push(json!({"id": format!("fold:{id}"), "kind": "fold", "text": label(run, live), "open": o, "live": live, "value": format!("{}{}", if o { "0" } else { "1" }, id)}));
-            if o { for (k, r) in run.iter().enumerate() { let mut a = act(r, id); if live && k + 1 == run.len() && !is_step(r) { a["now"] = json!(true) } out.push(a) } }
+            if o { for (k, r) in run.iter().enumerate() { let mut a = act(r, id); if live && k + 1 == run.len() && !is_step(r) && !is_steer(r) { a["now"] = json!(true) } out.push(a) } }
             i = j; continue;
         }
         // a zone that cannot be known degrades the time stamps (empty), not the screen
@@ -463,10 +480,14 @@ fn fold_thought(mut a: Value, open: &dyn Fn(&str) -> bool) -> Value {
     a
 }
 
-/// Mob.act for a row in an open run: a design step shows as a step (its value opens it in the viewer), a tool call as an activity
+/// Mob.act for a row in an open run: a design step shows as a step (its value opens it in the viewer), a tool call as an activity. `run` (the run's id) tells
+/// the client the row is one of an opened run: it draws the whole of `text` there, wrapped (`detail`: the call's stored text, bounded), where a row of the
+/// timeline itself keeps to one line. Made only for an open run: a shut one is its one `fold` row, whatever it holds.
 fn act(e: &Ent, run: &str) -> Value {
     if is_step(e) { return json!({"id": e.id, "kind": "step", "text": step_row(e), "value": e.id, "run": run}) }
-    let text = if e.text == e.akind { String::new() } else { e.text.clone() };
+    // a steer says what cut in; its name beside it already says it steered
+    if is_steer(e) { return json!({"id": e.id, "kind": "act", "tone": e.role, "label": "steer", "text": detail(e.text.strip_prefix("Steered: ").unwrap_or(&e.text)), "run": run}) }
+    let text = if e.text == e.akind { String::new() } else { detail(&e.text) };
     let mut a = json!({"id": e.id, "kind": "act", "tone": e.role, "label": shown_name(&e.akind), "text": text, "run": run});
     // an Agent or Task call opens its subagent's own view (panels.rs `sub_view`)
     let sub = super::panels::sub_key(&e.akind, &e.id); if e.role == "tool" && !sub.is_empty() { a["sub"] = json!(sub) }
@@ -1055,6 +1076,45 @@ mod tests {
         }
     }
     #[test] fn civil_dates() { assert_eq!(civil(0), (1970, 1, 1)); assert_eq!(civil(19675), (2023, 11, 14)); assert_eq!(clock(1700002806, 0, &Rule::utc()), "Tue 14 Nov 23:00"); }
+    fn steer(id: &str, said: &str, at: u64) -> Ent { Ent { id: id.into(), msg: false, role: "info".into(), akind: "steer".into(), text: format!("Steered: {said}"), at } }
+    fn shown(es: &[Ent], running: bool, open: bool) -> Vec<Value> { entries_w(es, running, false, "", &|_| open, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap() }
+    // Nov 30: "steer Steered: [Backplane] Your private mailroom lane …" stood twice in Bub's chat, whole and off its edge, over "1 tool call · shell"
+    #[test] fn a_steer_folds_into_the_run_of_tool_calls_beside_it() {
+        let es = [m("a0", "assistant", "landed", 10), steer("s1", "[Backplane] Your private mailroom lane was cut off", 11), steer("s2", "again", 12), tl("t1", "shell", "git status", 13), m("a1", "assistant", "done", 14)];
+        let out = shown(&es, false, false);
+        assert_eq!(out.iter().map(|e| e["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["assistant", "fold", "assistant"], "the steers are no rows of the timeline: {out:?}");
+        assert_eq!((out[1]["id"].as_str(), out[1]["text"].as_str(), out[1]["value"].as_str()), (Some("fold:s1"), Some("1 tool call · shell · 2 steers"), Some("1s1")));
+        // shut, the run is its one row: nothing of what it holds is made or sent
+        let whole = serde_json::to_string(&out).unwrap(); assert!(!whole.contains("mailroom") && !whole.contains("git status"), "{whole}");
+        // open, each row of it says all it has, the steer by what cut in
+        let out = shown(&es, false, true);
+        assert_eq!(out.iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), ["a0", "fold:s1", "s1", "s2", "t1", "a1"]);
+        assert_eq!((out[2]["label"].as_str(), out[2]["text"].as_str(), out[2]["run"].as_str(), out[2]["tone"].as_str()), (Some("steer"), Some("[Backplane] Your private mailroom lane was cut off"), Some("s1"), Some("info")));
+        assert_eq!((out[4]["label"].as_str(), out[4]["text"].as_str(), out[4]["run"].as_str()), (Some("shell"), Some("git status"), Some("s1")));
+    }
+    #[test] fn steers_alone_fold_too_and_are_never_the_call_that_runs_now() {
+        let es = [m("u", "user", "go", 10), tl("t1", "Bash", "make", 11), steer("s1", "stop that", 12)];
+        let out = shown(&es, true, true);
+        assert_eq!(out[1]["text"], "1 tool call · 1 steer · running: make");
+        assert!(out[2]["now"].is_null() && out[3]["now"].is_null(), "the steer is last, and no call: {out:?}");
+        let run = [steer("s1", "a", 1), steer("s2", "b", 2)];
+        assert_eq!((label(&run[..1], false).as_str(), label(&run, false).as_str(), label(&run, true).as_str()), ("1 steer", "2 steers", "2 steers"));
+        let step = Ent { id: "d".into(), msg: false, role: "step".into(), akind: "step".into(), text: "{}".into(), at: 3 };
+        assert_eq!(label(&[step, run[0].clone()], false), "1 design change · 1 steer");
+        // an info row of another kind, and a steer's words in a message, stay rows of the timeline
+        let other = Ent { id: "x".into(), msg: false, role: "info".into(), akind: "antigravity".into(), text: "authentication failed".into(), at: 4 };
+        assert!(!tool(&other) && !tool(&m("m", "user", "Steered: hello", 5)) && tool(&run[0]));
+    }
+    #[test] fn an_open_runs_row_says_its_whole_text_up_to_a_bound() {
+        let cmd = "cat <<'EOF' > notes.md\nline one\nline two\nEOF";
+        let out = shown(&[tl("t1", "Bash", cmd, 1)], false, true);
+        assert_eq!(out[1]["text"], cmd, "every line of it, not its first");
+        assert_eq!(detail("short"), "short"); assert_eq!(detail(&"é".repeat(DETAIL_MAX)), "é".repeat(DETAIL_MAX), "counted by characters");
+        let big = format!("{}{}", "x".repeat(DETAIL_MAX), "é".repeat(100_000));
+        let d = detail(&big); assert_eq!(d, format!("{}\n… (100000 more characters)", "x".repeat(DETAIL_MAX)));
+        let out = shown(&[tl("t1", "Bash", &big, 1)], false, true);
+        assert_eq!(out[1]["text"], d); assert!(shown(&[tl("t1", "Bash", &big, 1)], false, false).iter().all(|e| e["kind"] == "fold"));
+    }
     #[test] fn labels_name_three_kinds_and_the_live_one_says_what_runs() {
         let t = |k: &str, x: &str| Ent { id: "a".into(), msg: false, role: "tool".into(), akind: k.into(), text: x.into(), at: 1 };
         let run = [t("Bash", "ls"), t("Read", "f"), t("Edit", "g"), t("Grep", "h"), t("Bash", "i")];

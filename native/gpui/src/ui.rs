@@ -264,7 +264,17 @@ pub(crate) fn ic(light: bool, name: &'static str, size: f32, tok: &str) -> AnyEl
 fn act_whole(tone: &str) -> bool { tone.contains("error") || tone.contains("restart") || tone.contains("warn") }
 /// An activity row that is likely drawn cut (more than one line, or long): its whole text is its tooltip.
 fn act_cut(text: &str) -> bool { text.trim_end().contains('\n') || text.chars().count() > 80 }
+/// Whether the activity row `e` is one of a run of tool calls the person opened (the hub marks each with its run's id, present/thread.rs `act`): it
+/// shows the whole of its text. The call that runs now (`now`) and a subagent's row keep their one line.
+fn run_row(e: &Value) -> bool { e["run"].as_str().is_some_and(|r| !r.is_empty()) && e["now"] != true && string(e, "sub").is_empty() }
 #[cfg(test)] mod act_tests {
+    #[test] fn a_row_of_an_opened_run_says_all_of_its_text_and_the_timelines_own_rows_one_line() {
+        use serde_json::json;
+        assert!(super::run_row(&json!({"kind": "act", "tone": "tool", "label": "shell", "text": "a\nb", "run": "t1"})));
+        assert!(super::run_row(&json!({"kind": "act", "tone": "info", "label": "steer", "text": "do this instead", "run": "s1"})), "a steer folded into the run");
+        for e in [json!({"kind": "act", "tone": "info", "label": "antigravity", "text": "authentication failed"}), json!({"kind": "act", "text": "x", "run": ""}),
+            json!({"kind": "act", "text": "make", "run": "t1", "now": true}), json!({"kind": "act", "text": "explore", "run": "t1", "sub": "k"})] { assert!(!super::run_row(&e), "{e}") }
+    }
     #[test] fn a_long_or_many_line_row_shows_all_of_it_under_the_pointer() {
         assert!(super::act_cut("cat <<EOF\nline\nEOF") && super::act_cut(&"x".repeat(81)));
         assert!(!super::act_cut("grep -n go board.kicad_pcb # 1") && !super::act_cut("done\n"));
@@ -624,14 +634,17 @@ impl Backplane {
             }
             // an activity: its kind faint, what it did on one line (a heredoc's first line, "…"), as 0.14's .act; an error, a warning or a restart says all of it
             _ if !text.is_empty() => {
-                let tone = string(&e, "tone"); let whole = act_whole(&tone);
+                // a row of a run the person opened (the hub's `run`; a steer is one too): all the call says, wrapped and selectable, where it was one clipped
+                // line. The hub sends these rows only while the run is open and bounds each (present/thread.rs `detail`), and the list draws only the rows
+                // on screen, so a shut run costs its one row.
+                let tone = string(&e, "tone"); let in_run = run_row(&e); let whole = act_whole(&tone) || in_run;
                 let body = match e["blocks"].as_array() {
                     Some(b) if !b.is_empty() => {
                         let parsed = self.screens.parsed.get(&id, &text, b);
                         div().flex_1().min_w_0().flex().flex_col().gap_1().when(tone.contains("error") && !tone.contains("restart"), |d| d.text_color(c("bad"))).children(crate::screens::timeline::blocks(cx, &reg, light, &parsed, &format!("act-{id}")))
                     }
                     _ => {
-                        let line = if whole { crate::i18n::trs(&text) } else { let mut l = text.lines().next().unwrap_or("").to_string(); if text.trim_end().contains('\n') { l.push_str(" …"); } l };
+                        let line = if in_run { text.clone() } else if whole { crate::i18n::trs(&text) } else { let mut l = text.lines().next().unwrap_or("").to_string(); if text.trim_end().contains('\n') { l.push_str(" …"); } l };
                         // selectable as a message is; drawn cut to one line, a copy that runs to its end gives all of it (`line_text`)
                         let line = crate::screens::timeline::line_text(&reg, light, line, if whole { "" } else { &text });
                         div().flex_1().min_w_0().when(!whole, |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis()).when(tone.contains("error") && !tone.contains("restart"), |d| d.text_color(c("bad"))).child(line)
