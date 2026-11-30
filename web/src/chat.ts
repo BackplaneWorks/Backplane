@@ -1012,7 +1012,10 @@ export class ChatView {
       } else {
         this.openFolds.add(firstId);
       }
-      this.render();
+      // drawn again where the reader is: opening a drawer must not jump the timeline
+      const top = this.scrollEl.scrollTop;
+      this.renderEntries(false);
+      this.scrollEl.scrollTop = top;
     });
     box.appendChild(headBtn);
 

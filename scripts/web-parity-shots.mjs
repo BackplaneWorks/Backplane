@@ -52,6 +52,7 @@ async function main(binary, output, only) {
   const standin = new URL('../test/tools/claude_standin.ts', import.meta.url).pathname;
   await fs.writeFile(path.join(agents, 'claude'), '#!/bin/sh\nexec bun "$BP_WEB_STANDIN" "$@"\n', { mode: 0o700 });
   const steps = [];
+  const pageErrors = [];   // an uncaught error in the page fails the run: a control that throws looks fine in a still picture
   try {
     await withTestTls(path.join(home, 'browser.sock'), async tls => {
       const env = { BACKPLANE_VOICE_BIN: await installVoiceStandin(temp), PATH: process.env.PATH, HOME: temp, TMPDIR: temp, BP_TMP: temp,
@@ -90,7 +91,7 @@ async function main(binary, output, only) {
           await withBrowser(tls, async (context, origin) => {
             await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
             const page = await context.newPage();
-            const errors = [];
+            const errors = pageErrors;
             page.on('pageerror', e => errors.push(String(e).split('\n')[0]));
             const id = t => page.getByTestId(t);
             await page.setViewportSize({ width: 1440, height: 900 });
@@ -135,7 +136,9 @@ async function main(binary, output, only) {
               ['trigger-skill', async () => { await id('composer-input').fill('$'); await page.waitForTimeout(500); }, async () => { await id('composer-input').fill(''); }],
               ['trigger-thread', async () => { await id('composer-input').fill('>'); await page.waitForTimeout(500); }, async () => { await id('composer-input').fill(''); }],
               ['model-picker', async () => { await id('composer-model-chip').click({ timeout: 3000 }); await id('model-picker').waitFor({ timeout: 3000 }); }],
-              ['usage', async () => { await id('composer-ctx').click({ timeout: 3000 }); await page.waitForTimeout(400); }],
+              ['usage', async () => { await id('composer-usage-chip').click({ timeout: 3000 }); await id('usage-popover').waitFor({ timeout: 3000 }); await page.waitForTimeout(300); }],
+              ['tool-fold', async () => { await page.locator('.bp-tool-fold-head').last().click({ timeout: 3000 }); await page.locator('[data-testid^="tool-fold-list-"]').last().waitFor({ timeout: 3000 }); },
+                async () => { await page.locator('.bp-tool-fold-head').last().click({ timeout: 1500 }).catch(() => {}); }],
               ['thread-menu', async () => { await id('thread-menu-btn').click({ timeout: 3000 }); await id('thread-menu').waitFor({ timeout: 3000 }); }],
               ['project-home', async () => { await id('project-open-p1').click({ timeout: 3000 }); await id('project-home').waitFor({ timeout: 3000 }); },
                 openThread],
@@ -169,6 +172,9 @@ async function main(binary, output, only) {
               await page.waitForTimeout(800);
               for (const [width, height] of SIZES) {
                 await page.setViewportSize({ width, height });
+                // a viewer left open by the size before covers the whole chat on a phone
+                await id('mgmt-close').click({ timeout: 500 }).catch(() => {});
+                await id('viewer-close-btn').click({ timeout: 500 }).catch(() => {});
                 await settle();
                 for (const [name, enter, leave] of screens) {
                   if (keep && name !== 'chat' && !keep.has(name)) continue;
@@ -226,6 +232,7 @@ async function main(binary, output, only) {
     });
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
   const failed = steps.filter(s => !s.ok).length;
+  if (pageErrors.length) { console.error('web-parity-shots: FAILED, the page threw: ' + [...new Set(pageErrors)].join('; ')); process.exitCode = 1; }
   console.log(`web-parity-shots: ${steps.length - failed} shots in ${output}, ${failed} screens not reached (steps.json)`);
 }
 
