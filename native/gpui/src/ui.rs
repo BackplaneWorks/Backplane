@@ -718,13 +718,14 @@ impl Backplane {
             // A tag's look comes from its mood (`bot_tag_tone`): an accent underline while it works, red (and a red corner) while it waits or failed, a dim name asleep
             let abouts: std::collections::HashMap<String, String> = self.data["bots"].as_array().into_iter().flatten().map(|b| (string(b, "id"), string(b, "about"))).collect();
             let mut strip: Vec<AnyElement> = Vec::new();
+            let names: Vec<&str> = bot_data.iter().map(|b| b.0.as_str()).collect();
             for ((bname, mood, note, _, bid, bsel), rig) in bot_data.iter().zip(bot_rigs.iter()) {
                 ctl.push(CtlEntry { id: format!("bot:{bname}"), label: bname.clone(), ctl: Ctl::Node("bot".into(), bid.clone()) });
                 let bid2 = bid.clone();
                 let tone = bot_tag_tone(mood);
                 let tip = bot_tag_tip(bname, &trs(note), abouts.get(bid).map(String::as_str).unwrap_or(""));
                 let line = if *bsel || tone == TagTone::Busy { c("accent") } else if tone == TagTone::Wants { c("bad") } else { transparent_black().into() };
-                strip.push(with_rect(div().id(SharedString::from(format!("bot-{bid}"))), || format!("bot:{bname}")).relative().flex_shrink_0().max_w(px(100.)).h(px(22.)).pr(px(5.)).flex().items_center().gap(px(2.)).cursor_pointer()
+                strip.push(with_rect(div().id(SharedString::from(format!("bot-{bid}"))), || format!("bot:{bname}")).relative().flex_shrink_0().max_w(px(120.)).h(px(22.)).pr(px(5.)).flex().items_center().gap(px(2.)).cursor_pointer()
                     .border_b_2().border_color(line)
                     .when(*bsel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
                     .tooltip(crate::keys::tip_raw(&tip, "", light))
@@ -733,7 +734,7 @@ impl Backplane {
                     .child(div().flex_none().relative().child(art::cat(rig.clone(), mood, 18., started, if art::rects_on() { format!("cat:{bname}") } else { String::new() }))
                         .children((tone == TagTone::Wants).then(|| div().absolute().top(px(0.)).right(px(0.)).size(px(4.)).bg(c("bad")))))
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.))
-                        .text_color(if *bsel { c("text") } else if tone == TagTone::Asleep { c("faint") } else { c("dim") }).child(bname.clone()))
+                        .text_color(if *bsel { c("text") } else { c("dim") }).child(tag_label(bname, &names)))
                     .children(crate::screens::badge::machine_mark(light, &marks.get(bid).cloned().unwrap_or(Value::Null), false, bid)).into_any_element());
             }
             /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New bot".into(), label: "New bot".into(), ctl: Ctl::Node("bot-new".into(), String::new()) });
@@ -741,7 +742,8 @@ impl Backplane {
             let no_bots = strip.is_empty();
             /* i18n-ok: a ui: id the drivers press */ strip.push(with_rect(div().id("ui:New bot"), || "ui:New bot".to_string()).flex_shrink_0().h(px(22.)).when(no_bots, |d| d.px(px(4.)).gap_1()).when(!no_bots, |d| d.w(px(22.)).justify_center()).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(12.)).text_color(c("faint")).hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip("New bot", "", light))
                 .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("bot-new".into(), String::new())); cx.notify(); })).child(ic(light, "plus", 14., "dim")).when(no_bots, |d| d.child(trs("bot"))).into_any_element());
-            crew.push(div().id("crew-bots").flex().flex_wrap().items_center().gap_x(px(2.)).px(px(7.)).pb(px(4.)).max_h(px(3. * 22. + 4.)).overflow_y_scroll().children(strip).into_any_element());
+            // four rows at most, clipped on a row boundary (the padding sits outside the scroll box, so no next row's ears peek in)
+            crew.push(div().px(px(7.)).pb(px(4.)).child(div().id("crew-bots").flex().flex_wrap().items_center().gap_x(px(2.)).max_h(px(4. * 22.)).overflow_y_scroll().children(strip)).into_any_element());
             // the rooms: chips (#name and its members), wrapping, three lines at most (the rest scroll within the band), then +
             let mut chips: Vec<AnyElement> = Vec::new();
             for r in self.data["rooms"].as_array().into_iter().flatten() {
@@ -2001,6 +2003,15 @@ pub(crate) enum TagTone { Busy, Wants, Asleep, Idle }
 pub(crate) fn bot_tag_tone(mood: &str) -> TagTone {
     match mood { "work" | "talk" => TagTone::Busy, "wait" | "error" => TagTone::Wants, "sleep" => TagTone::Asleep, _ => TagTone::Idle }
 }
+/// The name a bot's tag shows: its name without a leading word (up to and with the first `-`, `_`, `.` or space) that another bot's name starts with too,
+/// so `Backplane-Chuddy` and `Backplane-Bouncer` read `Chuddy` and `Bouncer` rather than two `Backplane-…`. The full name stays in the tooltip.
+pub(crate) fn tag_label(name: &str, all: &[&str]) -> String {
+    let Some(cut) = name.find(['-', '_', '.', ' ']) else { return name.to_string() };
+    let (head, rest) = (&name[..=cut], name[cut + 1..].trim_start_matches(['-', '_', '.', ' ']));
+    if rest.is_empty() { return name.to_string(); }
+    let shared = all.iter().filter(|n| n.len() > head.len() && n.starts_with(head)).count() >= 2;
+    if shared { rest.to_string() } else { name.to_string() }
+}
 /// A bot tag's tooltip: its name and how it is (the note, translated), then what it is for (the hub's `about`) on a line of its own when it has one.
 /* i18n-ok: a name, a translated note and the bot's own words */
 pub(crate) fn bot_tag_tip(name: &str, note: &str, about: &str) -> String {
@@ -2097,6 +2108,17 @@ mod home_tests {
         assert_eq!(bot_tag_tip("Pebble", "", ""), "Pebble");
         assert_eq!(bot_tag_tip("Pebble", "ready", ""), "Pebble · ready");
         assert_eq!(bot_tag_tip("Pebble", "ready", "  Sorts the inbox.  "), "Pebble · ready\nSorts the inbox.", "what it is for, on its own line");
+    }
+    #[test]
+    fn bot_tags_drop_a_leading_word_other_bots_share() {
+        use super::tag_label;
+        let all = ["Backplane-Chuddy", "Backplane-Bouncer", "Email-Whipper", "Calendar", "Backplane-"];
+        assert_eq!(tag_label("Backplane-Chuddy", &all), "Chuddy");
+        assert_eq!(tag_label("Backplane-Bouncer", &all), "Bouncer");
+        assert_eq!(tag_label("Email-Whipper", &all), "Email-Whipper", "a prefix only one bot has stays");
+        assert_eq!(tag_label("Calendar", &all), "Calendar");
+        assert_eq!(tag_label("Backplane-", &all), "Backplane-", "nothing after the word: keep the name");
+        assert_eq!(tag_label("Backplane-Chuddy", &["Backplane-Chuddy"]), "Backplane-Chuddy", "alone, nothing to tell apart");
     }
     #[test]
     fn home_away_line_formats_offline_queued_and_moving_states() {
