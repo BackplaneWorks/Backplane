@@ -191,7 +191,7 @@ pub fn collect(hub: &Hub) -> BTreeMap<String, Entry> {
     entry.entries.clone()
 }
 
-fn parse_entries(v: &Value) -> BTreeMap<String, Entry> {
+pub(crate) fn parse_entries(v: &Value) -> BTreeMap<String, Entry> {
     let mut out = BTreeMap::new();
     let Some(obj) = v.as_object() else {
         return out;
@@ -217,7 +217,7 @@ fn parse_entries(v: &Value) -> BTreeMap<String, Entry> {
     out
 }
 
-async fn apply_remote(hub: &Arc<Hub>, remote: &BTreeMap<String, Entry>) -> Result<usize, String> {
+pub(crate) async fn apply_remote(hub: &Arc<Hub>, remote: &BTreeMap<String, Entry>) -> Result<usize, String> {
     let local = collect(hub);
     let events = merge(&local, remote);
     if events.is_empty() {
@@ -271,6 +271,8 @@ pub fn push_now(hub: Arc<Hub>) {
     if crate::copy::on() {
         return;
     }
+    // and the person's Enterprise backup, once the changes settle (net/settings_backup.rs)
+    super::settings_backup::changed(hub.clone());
     tokio::spawn(async move {
         let mut links: Vec<String> = hub
             .far_machines()
