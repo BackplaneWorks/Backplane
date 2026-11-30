@@ -1161,7 +1161,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
                 tools.push(content(id, label, btn_el));
             }
             let bar = mech_header(cx, light, viewer, pv, h, tools);
-            let local = crate::viewers::kicad_pane::local(target.map(|t| t.addr.as_str()), thread);
+            let local = crate::viewers::solidcraft_pane::can_embed(target.map(|t| t.addr.as_str()), thread);
             let body: AnyElement = if let Some(sc) = solidcraft {
                 if sc.read(cx).popped {
                     crate::viewers::solidcraft_pane::popped_placeholder(cx, light)
@@ -1311,7 +1311,11 @@ pub fn mech_native(thread: &Value) -> bool {
     let code = match setting { "" => 0, "backplane" => 2, _ => 1 };
     let was = MECH_SETTING.swap(code, Relaxed);
     if code != 0 && was != 0 && was != code { MECH_VIEW.store(0, Relaxed); }
-    mech_native_of(MECH_VIEW.load(Relaxed), setting)
+    let chosen = MECH_VIEW.load(Relaxed);
+    if chosen == 0 && setting != "backplane" && thread["mark"].is_object() && crate::viewers::solidcraft_pane::runtime_not_installed() {
+        return true;
+    }
+    mech_native_of(chosen, setting)
 }
 /// The `viewer.mech` setting last seen (0 not yet, 1 SolidCraft, 2 Backplane).
 static MECH_SETTING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
