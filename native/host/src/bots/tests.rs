@@ -498,10 +498,18 @@ async fn th_a(bots: &Arc<Bots>, b: &str) -> String { bots.world().await.bot(b).u
     assert_eq!(chat_thread(&hub, &a).await, Some(th)); assert_eq!(chat_thread(&hub, "nope").await, None);
     assert_eq!(default_tab(), "chat");
     hub.commit(&json!({"$":"UberSet","bot":u,"uid":"u1-x","at":5})).await.unwrap();
-    // the page: Chat unless a tab this bot has is asked for; the uberbot's bar folds Status under Mailroom; a bot nobody knows has none
-    let p = crate::bots::bot_page(&hub, &u, "", 10).await.unwrap(); assert_eq!((p["tab"].as_str(), p["navTab"].as_str(), p["uber"].as_bool()), (Some("chat"), Some("chat"), Some(true)));
-    let p = crate::bots::bot_page(&hub, &u, "status", 10).await.unwrap(); assert_eq!((p["tab"].as_str(), p["navTab"].as_str(), p["subtabs"].as_array().unwrap().len()), (Some("status"), Some("mail"), 2));
+    // the page: Chat unless a tab this bot has is asked for; the uberbot's bar folds Status under Mailroom, Tasks under Browser, Webhooks under Settings; a bot nobody knows has none
+    let p = crate::bots::bot_page(&hub, &u, "", 10).await.unwrap(); assert_eq!((p["tab"].as_str(), p["navTab"].as_str(), p["uber"].as_bool(), p["subtabs"].as_array().unwrap().is_empty()), (Some("chat"), Some("chat"), Some(true), true));
+    for (req, tab, parent, child) in [("mail", "mail", "mail", "status"), ("status", "status", "mail", "status"), ("browser", "browser", "browser", "tasks"), ("tasks", "tasks", "browser", "tasks"), ("settings", "settings", "settings", "hooks"), ("hooks", "hooks", "settings", "hooks")] {
+        let p = crate::bots::bot_page(&hub, &u, req, 10).await.unwrap();
+        let sub_ids: Vec<&str> = p["subtabs"].as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
+        assert_eq!((p["tab"].as_str(), p["navTab"].as_str(), sub_ids), (Some(tab), Some(parent), vec![child]), "uberbot folded section {req}");
+    }
     let p = crate::bots::bot_page(&hub, &a, "status", 10).await.unwrap(); assert_eq!(p["tab"], "chat", "a plain bot has no Status");
+    for t in ["mail", "browser", "settings"] {
+        let p = crate::bots::bot_page(&hub, &a, t, 10).await.unwrap();
+        assert!(p["subtabs"].as_array().unwrap().is_empty(), "plain bot has no subtabs for {t}");
+    }
     assert!(crate::bots::bot_page(&hub, "nope", "", 10).await.is_none());
     hub.commit(&json!({"$":"MemorySaved","bot":a,"key":"k","kind":"fact","text":"t","tags":"","at":5})).await.unwrap();
     let p = crate::bots::bot_page(&hub, &a, "memory", 10).await.unwrap(); assert_eq!(p["memory"].as_array().unwrap().len(), 1); assert_eq!(p["memoryMore"], 0); assert_eq!(p["chat"], th_a(&bots, &a).await);

@@ -22,6 +22,12 @@ pub struct Provider { pub label: String, pub provider: String, pub on: bool }
 
 fn arr<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> { v[k].as_array().into_iter().flatten() }
 pub fn tabs(bot: &Value, key: &str) -> Vec<Tab> { arr(bot, key).map(|t| Tab { id: string(t, "id"), label: string(t, "label") }).collect() }
+/// Sub-tabs shown under the top strip, omitting any entry already in `tabs` or matching `navTab` (defensive against older hubs that repeated the parent tab).
+pub fn subtabs(bot: &Value) -> Vec<Tab> {
+    let parent = bot["navTab"].as_str();
+    let top = tabs(bot, "tabs");
+    tabs(bot, "subtabs").into_iter().filter(|t| !top.iter().any(|p| p.id == t.id) && parent.map_or(true, |p| t.id != p)).collect()
+}
 pub fn posts(bot: &Value) -> Vec<Post> { arr(bot, "posts").map(|p| Post { from: string(p, "from"), text: string(p, "text"), ago: string(p, "ago"), mine: p["mine"].as_bool().unwrap_or(false) }).collect() }
 pub fn picks(form: &Value) -> Vec<Pick> { arr(form, "picks").map(|p| Pick { id: string(p, "id"), name: string(p, "name"), on: p["on"].as_bool().unwrap_or(false) }).collect() }
 pub fn providers(form: &Value) -> Vec<Provider> { arr(form, "providers").map(|p| Provider { label: string(p, "label"), provider: string(p, "provider"), on: p["on"].as_bool().unwrap_or(false) }).collect() }
@@ -222,14 +228,14 @@ pub fn forms(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
 pub const BAR_H: f32 = super::head::ROW_H;
 /// The strip is taller with a row of sub-tabs under it (Browser: Tasks, Mailroom: Status, Settings: Webhooks), or they sit under the page.
 /// At the text size in force (scale.rs): it holds two or three lines.
-pub fn bar_h(bot: &Value) -> f32 { crate::scale::s() * if bot["subtabs"].as_array().map_or(false, |a| !a.is_empty()) { BAR_H + 36. } else { BAR_H } }
+pub fn bar_h(bot: &Value) -> f32 { crate::scale::s() * if !subtabs(bot).is_empty() { BAR_H + 36. } else { BAR_H } }
 pub fn bar(cx: &mut Context<Backplane>, light: bool, bot: &Value) -> Option<AnyElement> {
     if bot["kind"] != "bot" { return None; }
     let c = |n: &str| theme::color(light, n);
     let on = bot["navTab"].as_str().or(bot["tab"].as_str()).unwrap_or("chat").to_string();
     let mut strip = div().flex().gap_1();
     for (i, t) in tabs(bot, "tabs").into_iter().enumerate() { let is = t.id == on; strip = strip.child(btn(cx, light, format!("btab-{i}"), trs(&t.label), is, tab_cmd, t.id)); }
-    let subs = tabs(bot, "subtabs");
+    let subs = subtabs(bot);
     // the tabs in a band of their own, the sub-tabs in the next: the first row never moves when a tab has sub-tabs
     let mut col = div().h(px(bar_h(bot))).flex_shrink_0().px_3().flex().flex_col().border_b_1().border_color(c("line")).bg(c("bg"))
         .child(div().h(px(BAR_H * crate::scale::s())).flex_shrink_0().flex().gap_2().items_center().child(strip).children(super::badge::place(light, &bot["mark"], "", "bot-bar")));
@@ -494,7 +500,8 @@ pub fn controls(data: &Value) -> Vec<(String, String, crate::script::Ctl)> {
     }
     let bot = &data["bot"];
     if bot["kind"] != "bot" { return out }
-    /* i18n-ok: e2e control labels */ for (k, key) in [("btab", "tabs"), ("bsub", "subtabs")] { for (i, t) in tabs(bot, key).into_iter().enumerate() { out.push((format!("{k}-{i}"), t.label, a("bot-tab", &t.id))); } }
+    /* i18n-ok: e2e control labels */ for (i, t) in tabs(bot, "tabs").into_iter().enumerate() { out.push((format!("btab-{i}"), t.label, a("bot-tab", &t.id))); }
+    /* i18n-ok: e2e control labels */ for (i, t) in subtabs(bot).into_iter().enumerate() { out.push((format!("bsub-{i}"), t.label, a("bot-tab", &t.id))); }
     if bot["tab"] == "hooks" {
         /* i18n-ok: e2e control labels */ out.push(("hook-new".into(), "New webhook".into(), Ctl::Bot("hook-new".into(), string(bot, "id"))));
         for (i, h) in arr(bot, "hooks").enumerate() {
@@ -685,6 +692,27 @@ mod tests {
         let p = posts(&b); assert_eq!((p[0].from.as_str(), p[1].mine), ("Kit", true));
         let f = j(r#"{"picks":[{"id":"b1","name":"Kit","on":true},{"id":"b2","name":"Mochi","on":false}],"providers":[{"label":"Claude","provider":"claude","on":false}]}"#);
         assert!(picks(&f)[0].on && !picks(&f)[1].on); assert_eq!(providers(&f)[0].provider, "claude");
+    }
+    #[test] fn subtabs_omit_duplicate_parent_tab_from_older_hubs() {
+        let s = crate::scale::s();
+        for (parent, parent_label, child, child_label) in [("mail", "Mailroom", "status", "Status"), ("browser", "Browser", "tasks", "Tasks"), ("settings", "Settings", "hooks", "Webhooks")] {
+            for active in [parent, child] {
+                let b = json!({"kind":"bot","id":"u","tab":active,"navTab":parent,"tabs":[{"id":"chat","label":"Chat"},{"id":parent,"label":parent_label}],"subtabs":[{"id":parent,"label":parent_label},{"id":child,"label":child_label}]});
+                assert_eq!(subtabs(&b), vec![Tab { id: child.into(), label: child_label.into() }], "older hub {parent}/{active}");
+                assert_eq!(bar_h(&b), s * (BAR_H + 36.));
+                let c = controls(&json!({"bot": b}));
+                assert!(c.iter().any(|(id, l, _)| id == "bsub-0" && l == child_label));
+                assert!(!c.iter().any(|(id, _, _)| id == "bsub-1"), "no duplicate parent bsub-1");
+            }
+        }
+        let only_parent = json!({"kind":"bot","id":"u","tab":"settings","navTab":"settings","tabs":[{"id":"chat","label":"Chat"},{"id":"settings","label":"Settings"}],"subtabs":[{"id":"settings","label":"Settings"}]});
+        assert!(subtabs(&only_parent).is_empty());
+        assert_eq!(bar_h(&only_parent), s * BAR_H);
+        let no_nav = json!({"kind":"bot","id":"u","tab":"status","tabs":[{"id":"chat","label":"Chat"},{"id":"mail","label":"Mailroom"}],"subtabs":[{"id":"mail","label":"Mailroom"},{"id":"status","label":"Status"}]});
+        assert_eq!(subtabs(&no_nav), vec![Tab { id: "status".into(), label: "Status".into() }]);
+        let new_hub = json!({"kind":"bot","id":"u","tab":"hooks","navTab":"settings","tabs":[{"id":"chat","label":"Chat"},{"id":"settings","label":"Settings"}],"subtabs":[{"id":"hooks","label":"Webhooks"}]});
+        assert_eq!(subtabs(&new_hub), vec![Tab { id: "hooks".into(), label: "Webhooks".into() }]);
+        assert_eq!(bar_h(&new_hub), s * (BAR_H + 36.));
     }
     #[test] fn focus_and_escape_follow_the_open_form_or_page() {
         assert_eq!(focus_target(&j(r#"{"newBot":{}}"#)), "name"); assert_eq!(focus_target(&j(r#"{"newRoom":{}}"#)), "rname");
