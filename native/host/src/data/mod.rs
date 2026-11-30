@@ -405,9 +405,35 @@ fn ask_entry(e: &Value, answered: Option<&str>) -> Value {
     if let Some(a) = answered { ask["answered"] = json!(a) }
     json!({"id":format!("ask:{}",s(e,"id")),"kind":"ask","text":q,"at":ms(e["at"].as_u64().unwrap_or(0)),"ask":ask})
 }
+async fn ask_entry_for(hub: &Hub, e: &Value, answered: Option<&str>) -> Value {
+    let mut entry = ask_entry(e, answered);
+    if answered.is_none() && s(e, "tool") == crate::settings::proposal::TOOL {
+        let th = s(e, "thread");
+        let from = { hub.model().await.threads.get(th).map(|t| t.title.clone()).unwrap_or_default() };
+        let opts = s(e, "options");
+        let keys: Vec<String> = serde_json::from_str::<Value>(opts).ok()
+            .and_then(|v| v["items"].as_array().cloned())
+            .map(|xs| xs.into_iter().filter_map(|i| i["key"].as_str().map(str::to_string)).collect())
+            .unwrap_or_else(|| vec!["fallback.on".into(), "fallback.chain".into()]);
+        let mut stored = HashMap::new();
+        for k in keys { if let Some(v) = hub.setting(&k).await { stored.insert(k, v); } }
+        if let Some(p) = crate::settings::proposal::card_of(opts, &from, &|k| stored.get(k).cloned()) {
+            entry["ask"]["proposal"] = p;
+            entry["ask"]["head"] = json!("Suggested settings");
+        }
+    }
+    entry
+}
 /// The thread's asks still open, from the log's tail (the kept index: only their own lines are read).
+#[cfg(test)]
 fn open_asks(hub: &Hub, thread: &str) -> Vec<Value> {
     open_ask_index(hub).into_iter().filter(|(_, t, _)| t == thread).filter_map(|(_, _, at)| hub.store.get(at).ok()).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).map(|e| ask_entry(&e, None)).collect()
+}
+async fn open_asks_for(hub: &Hub, thread: &str) -> Vec<Value> {
+    let raw: Vec<Value> = open_ask_index(hub).into_iter().filter(|(_, t, _)| t == thread).filter_map(|(_, _, at)| hub.store.get(at).ok()).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).collect();
+    let mut out = Vec::with_capacity(raw.len());
+    for e in raw { out.push(ask_entry_for(hub, &e, None).await); }
+    out
 }
 /// The AskOpened line for `id`, from the log's tail (an AskClosed names only the ask).
 fn ask_opened(hub: &Hub, id: &str) -> Option<Value> {
@@ -575,7 +601,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let running = m.threads.get(th).is_some_and(|t| t.turn == "running");
     drop(m);
     if before == 0 {
-        out.extend(open_asks(hub, th));
+        out.extend(open_asks_for(hub, th).await);
         if let Some((_, text)) = hub.live_snapshot().into_iter().find(|(t, _)| t == th) { out.push(live_entry(th, &text)) }
     }
     let unans_val = hub.setting(&crate::agents::unanswered::key(th)).await.unwrap_or_default();
@@ -1002,7 +1028,7 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
                 else if (tone == "warn" || tone == "error") && !noise_shows(hub, &th, s(&e, "act")).await { None } // the same warning again
                 else { act_entry(&th, s(&e, "act"), tone, kind, sum, ms(e["at"].as_u64().unwrap_or(0))) }
             },
-            "AskOpened" => entry = Some(ask_entry(&e, None)),
+            "AskOpened" => entry = Some(ask_entry_for(hub, &e, None).await),
             // the only alert a phone hears on its socket: what the uberbot's gate let through (push), and its clear
             "PushSent" => { for sub in subs.lists() { out.push(d(sub, "notify", ext::notify_of(&e))) } }
             "PushCleared" => { for sub in subs.lists() { out.push(d(sub, "clear", json!({"keys":e["keys"],"badge":e["badge"]}))) } }
@@ -1448,3 +1474,45 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod proposal_tests {
+    use super::*;
+    use crate::hub::Cfg;
+    use crate::presenter::Canned;
+
+    #[tokio::test]
+    async fn open_asks_attach_proposal_card_for_web_parity() {
+        let dir = crate::plat::tmp::dir("data-proposal-card");
+        std::fs::write(dir.join("token"), "tok").unwrap();
+        let opts = json!({
+            "v": 2,
+            "reason": "Quieter nights",
+            "expires": 9_999_999_999u64,
+            "items": [
+                {"key": "ui.theme", "old": "dark", "new": "light", "reason": "Easier to read"},
+                {"key": "notify.all", "old": "off", "new": "on", "reason": "Catch failures"}
+            ]
+        }).to_string();
+        let evs = [
+            json!({"$":"ProjectCreated","id":"p1","title":"alpha","root":"/tmp/alpha","at":1}),
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Fix perf lag","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+            json!({"$":"SettingSet","key":"ui.theme","value":"dark","at":3}),
+            json!({"$":"AskOpened","id":"s1","thread":"t1","kind":"approval","tool":crate::settings::proposal::TOOL,"detail":"Suggested settings","options":opts,"at":4}),
+        ];
+        std::fs::write(dir.join("events.jsonl"), evs.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
+        let cfg = Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let asks = open_asks_for(&hub, "t1").await;
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0]["ask"]["head"], "Suggested settings");
+        assert_eq!(asks[0]["ask"]["proposal"]["from"], "Fix perf lag");
+        assert_eq!(asks[0]["ask"]["proposal"]["reason"], "Quieter nights");
+        assert_eq!(asks[0]["ask"]["proposal"]["stale"], false);
+        assert_eq!(asks[0]["ask"]["proposal"]["items"].as_array().unwrap().len(), 2);
+
+        hub.commit(&json!({"$":"SettingSet","key":"ui.theme","value":"light","at":5})).await.unwrap();
+        let asks_after = open_asks_for(&hub, "t1").await;
+        assert_eq!(asks_after[0]["ask"]["proposal"]["stale"], true);
+    }
+}
