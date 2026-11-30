@@ -148,17 +148,31 @@ pub async fn is_repo(cwd: &str) -> bool { let r = run_ro(cwd, &["rev-parse", "--
 /// Git.status: `git status --porcelain=v1 --branch -uall` text, or "error: ...".
 pub async fn status(cwd: &str) -> String { flat(seq(run_ro(cwd, &["-c", "core.quotepath=false", "status", "--porcelain=v1", "--branch", "-uall"]).await, true)) }
 
+/// Run `git args` in `cwd` and return raw stdout bytes (no stderr merged, no UTF-8 lossy conversion) on exit 0.
+async fn run_stdout_bytes(cwd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
+    if cwd.is_empty() { return Err("No working folder: refusing to use the hub working directory".into()) }
+    if crate::copy::refused("git", args) { return Err(crate::copy::refusal("git")) }
+    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git");
+    c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied());
+    if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
+    match crate::proc::output(&mut c).await {
+        Ok(o) if o.status.success() => Ok(o.stdout),
+        Ok(o) => Err(format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
 /// Git.snapshot's index seed, native (was scripts/index_seed.sh through sh; that spawn is one of two left in a snapshot on Windows, where
 /// a process costs): the thread's private index seeded from the repository's own, so its `add -A` and `write-tree` never touch the real
-/// index. The real index's listing is captured first, the private index removed and refilled from it; a repository with no index yet
-/// (nothing ever staged) leaves none. (The listing rides a String both ways, as every other answer here does.)
+/// index. The real index's listing is captured as raw stdout bytes (no stderr merged, no UTF-8 mangling), the private index removed and
+/// refilled from it; a repository with no index yet (nothing ever staged) leaves none.
 pub async fn index_seed(cwd: &str, idx: &str) -> Result<(), String> {
     let src = seq(run(cwd, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).await, false)?;
     if !Path::new(&src).is_file() { let _ = std::fs::remove_file(idx); return Ok(()) }
-    let listing = seq(run(cwd, &["ls-files", "--full-name", "--stage", "-z", "--", ":/"]).await, true)?; // raw: the NUL separators stay
+    let listing = run_stdout_bytes(cwd, &["ls-files", "--full-name", "--stage", "-z", "--", ":/"]).await?;
     let _ = std::fs::remove_file(idx);
     seq(run_idx(cwd, idx, &["read-tree", "--empty"]).await, false)?;
-    seq(run_idx_in(cwd, idx, &["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"], listing.as_bytes()).await, false)?;
+    seq(run_idx_in(cwd, idx, &["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"], &listing).await, false)?;
     Ok(())
 }
 /// Git.snapshot: the work tree (tracked, ignored tracked, untracked non-ignored) as a tree id, through the thread's private index.

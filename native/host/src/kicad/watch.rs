@@ -1012,7 +1012,7 @@ mod tests {
         for _ in 0..50 { w = next_wait(w, false); } // (quiet for good: it stops growing at the cap)
         assert_eq!(w, POLL_MAX, "{}", w);
         assert_eq!(next_wait(POLL_MAX, true), POLL_MS, "a save puts the fast pace back");
-        // the growth from fast: 150 -> 225 -> 337 -> 506 -> 600 (a save anywhere along it resets)
+        // the growth from fast: 150 -> 225 -> 337 -> 505 -> 600 (a save anywhere along it resets)
         let mut w = POLL_MS; let steps = vec![225, 337, 505, 600];
         for want in steps { w = next_wait(w, false); assert_eq!(w, want, "{}", w); }
         // the two cadences' cost: a minute idle stats each watched source 100 times at the cap's pace against 400 at the fast one

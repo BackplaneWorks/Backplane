@@ -686,7 +686,8 @@ fn cached_report(path: &str) -> Option<Value> {
     if live_rev.is_empty() { return None }
     with(&pro, |p| {
         let x = if board { &p.drc } else { &p.erc };
-        if !(x.had && x.state.is_empty() && x.sched.running_since == 0 && !x.sched.disk_rev.is_empty() && x.sched.ran_rev == x.sched.disk_rev && x.sched.ran_rev == live_rev) { return None }
+        // only a local kicad-cli run on saved files matches kedit's kicad-cli after-check population (in-editor, unsaved, or remote runs differ)
+        if !(x.had && x.state.is_empty() && !x.in_editor && !x.unsaved && x.ran_on.is_empty() && x.sched.running_since == 0 && !x.sched.disk_rev.is_empty() && x.sched.ran_rev == x.sched.disk_rev && x.sched.ran_rev == live_rev) { return None }
         let mut violations = vec![]; let mut unconnected = vec![];
         for f in &x.findings {
             let items: Vec<Value> = f.anchors.iter().map(|a| { let mut i = json!({"description": a.text}); if a.at { i["pos"] = json!({"x": a.x, "y": a.y}); } i }).collect();
@@ -1225,7 +1226,16 @@ mod tests {
             x.drc.sched.running_since = 0; x.drc.sched.ran_rev.clear(); x.drc.sched.disk_rev.clear(); x.drc.had = false; }
         assert!(cached_report(&pcb).is_none(), "never run: nothing");
         { let mut m = state().lock().unwrap(); let x = m.get_mut(&pro).unwrap();
-            x.drc.had = true; x.drc.sched.ran_rev = d_rev.clone(); x.drc.sched.disk_rev = d_rev.clone(); }
+            x.drc.had = true; x.drc.sched.ran_rev = d_rev.clone(); x.drc.sched.disk_rev = d_rev.clone(); x.drc.in_editor = true; }
+        assert!(cached_report(&pcb).is_none(), "in-editor check population differs from kicad-cli");
+        { let mut m = state().lock().unwrap(); let x = m.get_mut(&pro).unwrap();
+            x.drc.in_editor = false; x.drc.unsaved = true; }
+        assert!(cached_report(&pcb).is_none(), "unsaved check does not match saved file");
+        { let mut m = state().lock().unwrap(); let x = m.get_mut(&pro).unwrap();
+            x.drc.unsaved = false; x.drc.ran_on = "other-host".into(); }
+        assert!(cached_report(&pcb).is_none(), "remote check is not reused as local before-check");
+        { let mut m = state().lock().unwrap(); let x = m.get_mut(&pro).unwrap();
+            x.drc.ran_on.clear(); }
         // a file saved on disk before the background poller ticks invalidates the cache immediately
         std::fs::write(&pcb, "(kicad_pcb (version 20240101))").unwrap();
         assert!(cached_report(&pcb).is_none(), "on-disk edit before poll tick must not return stale cached report");

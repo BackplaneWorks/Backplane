@@ -110,8 +110,10 @@ fn progress_k(st: &State, now: u64, th: &str, reason: &str, out: &mut Vec<Value>
 /// `moved`: the records this batch has written (the gate reads the state BEFORE the batch, so two of the batch's own outputs would
 /// each write otherwise); the first output's reason stands.
 fn progress(st: &State, now: u64, th: &str, why: &str, precision: u64, moved: &mut std::collections::HashSet<String>, out: &mut Vec<Value>) {
+    // cap precision to a quarter of the lock lease so even a 1-minute lease (half-lease = 30 s) always gets renewed before lapsing
+    let prec = precision.min((lease_seconds(st) / 4).max(1));
     // a thread with no record yet (last 0) writes its first at once: the stall math of a running thread measured from epoch would nudge it on the first tick
-    let fresh = |t: &str| { let l = live(st, t); l.last == 0 || l.nudged > 0 || now >= l.last.saturating_add(precision) };
+    let fresh = |t: &str| { let l = live(st, t); l.last == 0 || l.nudged > 0 || now >= l.last.saturating_add(prec) };
     if !moved.contains(th) && fresh(th) { progress_k(st, now, th, why, out); moved.insert(th.to_string()); }
     let why = format!("owned thread {th}: {why}");
     let mut p = parent(st, th);
@@ -256,7 +258,8 @@ mod tests {
         let ev = after(&st, 155, &[m("t1", "a2", "assistant", "x")]);
         assert_eq!(ev.iter().filter(|e| e["key"].as_str() == Some("liveness.t2")).count(), 1, "past the precision the owner moves again");
     }
-    #[test] fn streamed_output_moves_the_record_at_five_second_precision() {        let st = fold(&[BASE[0], BASE[1], BASE[3], r#"{"$":"SettingSet","key":"liveness.t1","value":"{\"last\":100,\"nudged\":0,\"stalled\":false,\"reported\":false,\"reason\":\"r\"}","at":100}"#]);
+    #[test] fn streamed_output_moves_the_record_at_five_second_precision() {
+        let st = fold(&[BASE[0], BASE[1], BASE[3], r#"{"$":"SettingSet","key":"liveness.t1","value":"{\"last\":100,\"nudged\":0,\"stalled\":false,\"reported\":false,\"reason\":\"r\"}","at":100}"#]);
         let text = json!({"type":"stream_event","event":{"delta":{"text":"hi"}}});
         assert!(line(&st, 104, "t1", &text).is_empty(), "inside five seconds");
         let ev = line(&st, 105, "t1", &text); assert_eq!(ev.len(), 1);
