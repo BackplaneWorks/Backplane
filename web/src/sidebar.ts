@@ -134,6 +134,7 @@ export interface BotItem {
   uber?: boolean;
   mood?: string;
   note?: string;
+  about?: string;
 }
 
 export interface RoomItem {
@@ -463,17 +464,32 @@ export function formatAge(ts: number): string {
   return `${Math.floor(diffSec / 86400)}d`;
 }
 
-function botInitials(name: string): string {
-  const clean = name.replace(/^@/, "").trim();
-  if (!clean) return "?";
-  const parts = clean.split(/[\s_-]+/).filter(Boolean);
-  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-  return clean.slice(0, 2).toUpperCase();
+/** Strip a shared leading word prefix (up to and including '-', '_', '.', or ' ') when 2+ bots share it (matches GPUI ui.rs `tag_label`). */
+export function botTagLabel(name: string, allNames: string[]): string {
+  const m = /[-_.\s]/.exec(name);
+  if (!m || m.index < 0) return name;
+  const head = name.slice(0, m.index + 1);
+  const rest = name.slice(m.index + 1).replace(/^[-_.\s]+/, "");
+  if (!rest) return name;
+  let shared = 0;
+  for (const n of allNames) {
+    if (n.length > head.length && n.startsWith(head)) shared += 1;
+  }
+  return shared >= 2 ? rest : name;
+}
+
+/** Tooltip for a bot tag: full name + status note, plus purpose (`about`) on its own line (matches GPUI ui.rs `bot_tag_tip`). */
+export function botTagTip(name: string, note?: string, about?: string): string {
+  const n = (note || "").trim();
+  const top = n ? `${name} · ${n}` : name;
+  const a = (about || "").trim();
+  return a ? `${top}\n${a}` : top;
 }
 
 function moodClass(mood?: string): string {
   if (mood === "wait" || mood === "error") return "bp-mood-wait";
   if (mood === "work" || mood === "talk") return "bp-mood-work";
+  if (mood === "sleep") return "bp-mood-sleep";
   return "bp-mood-idle";
 }
 
@@ -750,50 +766,50 @@ export class SidebarView {
 
     if (hasBotsRow) {
       const strip = document.createElement("div");
-      strip.className = "bp-crew-bots";
+      strip.className = "bp-crew-bots-wrap";
       strip.setAttribute("data-testid", "crew-bots");
 
-      const lbl = document.createElement("span");
-      lbl.className = "bp-crew-lbl";
-      lbl.textContent = t("tour.title.bots", "Bots").toUpperCase();
-      strip.appendChild(lbl);
-
-      const tiles = document.createElement("div");
-      tiles.className = "bp-crew-bot-tiles";
+      const tags = document.createElement("div");
+      tags.className = "bp-crew-bot-tags";
+      const allBotNames = otherBots.map((b) => b.name);
       for (const bot of otherBots) {
-        const tile = document.createElement("button");
-        tile.type = "button";
-        tile.className = `bp-crew-bot-tile ${moodClass(bot.mood)}` + (bot.thread === this.selectedThreadId ? " active" : "");
-        tile.title = bot.note ? `@${bot.name} — ${bot.note}` : `@${bot.name}`;
-        tile.setAttribute("aria-label", `@${bot.name}`);
-        tile.setAttribute("data-testid", `crew-bot-${bot.id}`);
-        if (bot.color) tile.style.setProperty("--bot-c", bot.color);
+        const tag = document.createElement("button");
+        tag.type = "button";
+        tag.className = `bp-crew-bot-tag ${moodClass(bot.mood)}` + (bot.thread === this.selectedThreadId ? " active" : "");
+        tag.title = botTagTip(bot.name, bot.note, bot.about);
+        tag.setAttribute("aria-label", `@${bot.name}`);
+        tag.setAttribute("data-testid", `crew-bot-${bot.id}`);
+        if (bot.color) tag.style.setProperty("--bot-c", bot.color);
 
-        const init = document.createElement("span");
-        init.className = "bp-crew-bot-init";
-        init.textContent = botInitials(bot.name);
-        tile.appendChild(init);
-
+        const cat = document.createElement("span");
+        cat.className = "bp-crew-bot-cat";
+        cat.appendChild(makeCatGlyph(15));
         if (bot.mood === "wait" || bot.mood === "error") {
           const waitDot = document.createElement("span");
           waitDot.className = "bp-crew-bot-wait";
-          tile.appendChild(waitDot);
+          cat.appendChild(waitDot);
         }
-        tile.addEventListener("click", () => this.cb.onSelectBot(bot));
-        tiles.appendChild(tile);
+
+        const label = document.createElement("span");
+        label.className = "bp-crew-bot-tag-name";
+        label.textContent = botTagLabel(bot.name, allBotNames);
+
+        tag.append(cat, label);
+        tag.addEventListener("click", () => this.cb.onSelectBot(bot));
+        tags.appendChild(tag);
       }
       if (this.cb.onNewBot && !q) {
         const add = document.createElement("button");
         add.type = "button";
-        add.className = "bp-crew-bot-tile bp-crew-add";
-        add.textContent = "+";
+        add.className = "bp-crew-bot-tag-add";
+        add.textContent = otherBots.length === 0 ? `+ ${t("bots.one", "bot")}` : "+";
         add.title = t("bots.new", "New bot");
         add.setAttribute("aria-label", t("bots.new", "New bot"));
         add.setAttribute("data-testid", "crew-new-bot");
         add.addEventListener("click", () => this.cb.onNewBot?.());
-        tiles.appendChild(add);
+        tags.appendChild(add);
       }
-      strip.appendChild(tiles);
+      strip.appendChild(tags);
       frag.appendChild(strip);
     }
 

@@ -3687,6 +3687,670 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 }
 
 
+/* Usage / Context popover (matching native/gpui/src/screens/usage.rs),
+   Budget & Quota pause banners (matching native/gpui/src/screens/budget.rs),
+   Folded tool-call & steer drawers (PR #1807),
+   and Crew band cat name-tag chips (PR #1837). */
+
+/* ---- Clickable composer usage chip ---- */
+.bp-composer-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bp-composer-usage:hover,
+.bp-composer-usage[aria-expanded="true"] {
+  background: var(--raise);
+  border-color: var(--line);
+  color: var(--text);
+}
+.bp-composer-usage.tone-warn { color: var(--warn); }
+.bp-composer-usage.tone-bad { color: var(--bad); }
+
+/* ---- Floating usage popover ---- */
+.bp-usage-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  max-width: calc(100vw - 24px);
+  max-height: min(72vh, 560px);
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  color: var(--text);
+  z-index: 80;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.bp-usage-rule {
+  height: 1px;
+  background: var(--line);
+}
+.bp-usage-sect {
+  padding: 9px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bp-usage-top {
+  padding-top: 12px;
+}
+.bp-usage-empty {
+  color: var(--dim);
+  padding: 14px;
+}
+.bp-usage-head {
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+  font-family: var(--mono);
+}
+.bp-usage-trunc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-usage-spacer { flex: 1 1 auto; }
+.bp-usage-faint { color: var(--faint); }
+.bp-usage-dim { color: var(--dim); }
+.bp-usage-faint-note { font-size: 11px; color: var(--faint); }
+
+.bp-usage-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+.bp-usage-model {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-usage-window {
+  font-size: 11.5px;
+  color: var(--dim);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.bp-usage-bot-badge {
+  font-size: 10.5px;
+  color: var(--faint);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Context meter */
+.bp-usage-ctx {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+.bp-usage-ctx-metrics {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.bp-usage-ctx-big {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-family: var(--mono);
+}
+.bp-usage-ctx-line { font-size: 12px; color: var(--dim); }
+.bp-usage-ctx-room { font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.bp-usage-ctx-hint { font-size: 11px; color: var(--dim); }
+.bp-usage-ctx-note { font-size: 12px; color: var(--dim); }
+
+.bp-usage-bar {
+  height: 6px;
+  width: 100%;
+  background: var(--line);
+  display: flex;
+  overflow: hidden;
+}
+.bp-usage-bar-sm { height: 5px; }
+.bp-usage-bar-fill,
+.bp-usage-bar-seg {
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.tone-accent { color: var(--accent); }
+.tone-warn { color: var(--warn); }
+.tone-bad { color: var(--bad); }
+.tone-ok { color: var(--ok); }
+.tone-queued { color: var(--queued, var(--warn)); }
+.tone-input { color: var(--input, var(--dim)); }
+
+.bp-usage-bar-fill.tone-accent,
+.bp-usage-bar-seg.tone-accent,
+.bp-usage-swatch.tone-accent { background: var(--accent); }
+.bp-usage-bar-fill.tone-warn,
+.bp-usage-bar-seg.tone-warn,
+.bp-usage-swatch.tone-warn { background: var(--warn); }
+.bp-usage-bar-fill.tone-bad,
+.bp-usage-bar-seg.tone-bad,
+.bp-usage-swatch.tone-bad { background: var(--bad); }
+.bp-usage-bar-fill.tone-ok,
+.bp-usage-bar-seg.tone-ok,
+.bp-usage-swatch.tone-ok { background: var(--ok); }
+.bp-usage-bar-fill.tone-queued,
+.bp-usage-bar-seg.tone-queued,
+.bp-usage-swatch.tone-queued { background: var(--queued, var(--warn)); }
+.bp-usage-bar-fill.tone-input,
+.bp-usage-bar-seg.tone-input,
+.bp-usage-swatch.tone-input { background: var(--input, #6e7681); }
+
+/* Bot feeds & session */
+.bp-usage-feed-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.bp-usage-feed-lbl {
+  width: 86px;
+  flex-shrink: 0;
+  color: var(--dim);
+}
+.bp-usage-feed-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.bp-usage-feed-sub { color: var(--faint); }
+.bp-usage-feed-meter { font-size: 11px; color: var(--faint); flex-shrink: 0; font-family: var(--mono); }
+.bp-usage-mini-bar {
+  width: 40px;
+  height: 4px;
+  background: var(--line);
+  flex-shrink: 0;
+  display: inline-flex;
+}
+.bp-usage-mini-fill { height: 100%; background: var(--dim); }
+.bp-usage-session-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  padding-top: 2px;
+  font-size: 11px;
+}
+.bp-usage-session-chip { display: inline-flex; gap: 5px; }
+
+/* Turns */
+.bp-usage-turn-hdr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bp-usage-live-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.bp-usage-turn-num { font-size: 12px; color: var(--text); font-family: var(--mono); }
+.bp-usage-turn-meta {
+  font-size: 11px;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-usage-parts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 16px;
+}
+.bp-usage-part {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.bp-usage-swatch {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+}
+.bp-usage-part-lbl {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+.bp-usage-part-val {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--text);
+  font-family: var(--mono);
+}
+
+/* Totals strip (non-overlapping 1-3 columns with B/T scaling) */
+.bp-usage-totals {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+.bp-usage-vrule {
+  width: 1px;
+  flex-shrink: 0;
+  background: var(--line);
+}
+.bp-usage-total-col {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bp-usage-total-vals {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  overflow: hidden;
+}
+.bp-usage-total-tok-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.bp-usage-total-tok {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+  font-family: var(--mono);
+}
+.bp-usage-total-unit {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+.bp-usage-total-cost {
+  font-size: 12.5px;
+  color: var(--text);
+  font-family: var(--mono);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-usage-total-sub {
+  font-size: 11px;
+  color: var(--faint);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-usage-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 18px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+.bp-usage-spark-bar {
+  flex: 1 1 0;
+  max-width: 7px;
+  background: var(--accent);
+  opacity: 0.6;
+}
+
+/* Side lanes & session models */
+.bp-usage-lane-row,
+.bp-usage-model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.bp-usage-lane-left {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.bp-usage-lane-name { flex-shrink: 0; color: var(--text); }
+.bp-usage-lane-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--faint);
+}
+.bp-usage-lane-num,
+.bp-usage-lane-cost,
+.bp-usage-model-tok,
+.bp-usage-model-cost {
+  flex-shrink: 0;
+  white-space: nowrap;
+  text-align: right;
+  font-family: var(--mono);
+}
+.bp-usage-lane-num { min-width: 54px; color: var(--text); }
+.bp-usage-lane-cost { min-width: 54px; color: var(--dim); }
+.bp-usage-model-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+.bp-usage-model-tok { color: var(--text); }
+.bp-usage-model-cost { min-width: 62px; color: var(--dim); }
+
+/* Task budget */
+.bp-usage-budget-amt { font-size: 12px; font-family: var(--mono); color: var(--text); }
+.bp-usage-budget-amt.tone-warn { color: var(--warn); }
+
+/* Footer: account + actions */
+.bp-usage-foot { gap: 8px; }
+.bp-usage-acct-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.bp-usage-acct-row:hover .bp-usage-faint { color: var(--text); }
+.bp-usage-acct-name { color: var(--text); }
+.bp-usage-acct-left { font-family: var(--mono); }
+.bp-usage-act-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.bp-usage-btn {
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.bp-usage-btn:hover { border-color: var(--faint); }
+.bp-usage-foot-note {
+  padding: 0 14px 9px;
+  margin-top: -2px;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+/* ---- Budget & Quota pause banner over composer (GPUI budget.rs) ---- */
+.bp-composer-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.bp-composer-notices:empty { display: none; }
+.bp-pause-notice {
+  display: flex;
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.bp-pause-notice-bar {
+  width: 3px;
+  flex-shrink: 0;
+  background: var(--warn);
+}
+.bp-pause-notice-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+}
+.bp-pause-notice-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bp-pause-notice-ic {
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1;
+}
+.bp-pause-notice-head {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.bp-pause-notice-text {
+  font-size: 12px;
+  color: var(--dim);
+}
+.bp-pause-notice-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.bp-pause-btn {
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.bp-pause-btn:hover { background: var(--raise); }
+.bp-pause-btn.is-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent, #ffffff);
+}
+.bp-pause-btn.is-primary:hover { opacity: 0.9; }
+
+/* ---- Folded tool-call & steer drawer (PR #1807 parity) ---- */
+.bp-tool-fold {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0;
+}
+.bp-tool-fold-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+  width: fit-content;
+  max-width: 100%;
+}
+.bp-tool-fold-head:hover {
+  background: var(--raise);
+  color: var(--text);
+}
+.bp-tool-fold-caret {
+  font-size: 10px;
+  color: var(--faint);
+  width: 10px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.bp-tool-fold-lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-tool-fold-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+  margin-left: 8px;
+}
+.bp-tool-fold-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 2px 4px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.bp-tool-fold-row.is-steer .bp-tool-fold-tag {
+  color: var(--accent);
+}
+.bp-tool-fold-tag {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+  min-width: 56px;
+}
+.bp-tool-fold-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}
+
+/* ---- Crew band cat name-tag chips (PR #1837 parity) ---- */
+.bp-crew-bots-wrap {
+  padding: 0 7px 4px;
+}
+.bp-crew-bot-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 2px;
+  row-gap: 0;
+  max-height: 88px; /* 4 rows * 22px, clipped cleanly on row boundary */
+  overflow-y: auto;
+}
+.bp-crew-bot-tag {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  max-width: 156px;
+  padding: 0 6px 0 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--dim);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bp-crew-bot-tag:hover,
+.bp-crew-bot-tag.active {
+  background: var(--raise);
+}
+.bp-crew-bot-tag.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.bp-crew-bot-tag.bp-mood-work {
+  border-bottom-color: var(--accent);
+}
+.bp-crew-bot-tag.bp-mood-wait {
+  border-bottom-color: var(--bad);
+}
+.bp-crew-bot-tag.bp-mood-sleep {
+  color: var(--faint);
+}
+.bp-crew-bot-cat {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--bot-c, var(--dim));
+}
+.bp-crew-bot-tag-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-crew-bot-tag-add {
+  height: 22px;
+  min-width: 22px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bp-crew-bot-tag-add:hover {
+  background: var(--raise);
+  color: var(--text);
+}
+
+
 /* Web viewer pane + 1440 / 820 / 390 px responsive styles.
    Auto-concatenated into web/dist/assets/style.css by web/build.ts.
    Square corners, desktop palette tokens from assets/web/style.css. */
