@@ -1,6 +1,5 @@
-//! Setup's step 4, "Where your uberbot lives": its rows and presses. The step's frame (title, the two-line explanation, Next) is
-//! present/onboard.rs's; everything under the explanation is here. Lane F (always-on Boat) owns this file; this is its stub: the three choices,
-//! with An always-on Boat and Another machine of yours saying they are coming.
+//! Setup's step 5, "Where your uberbot lives": its rows and presses. The step's frame (title, the two-line explanation, Next) is
+//! present/onboard.rs's; everything under the explanation is here: the three choices and the inline setup rows for Boat or another machine.
 //!
 //! The interface onboard.rs calls (keep these signatures):
 //! - `rows(f, session, c)`: the rows under the explanation, in the Settings row shape (`onboard::row`, `btn`, fields named `obaon*`).
@@ -16,7 +15,7 @@ pub const CHOICE: &str = "alwayson.choice";
 /// The three options, in order: id, label, what it means.
 pub const OPTIONS: &[(&str, &str, &str)] = &[
     ("here", "Stay on this computer", "Your uberbot runs here, while this computer is on. You can move it later in Settings, Machines."),
-    ("boat", "An always-on Boat", "A Boat is a small cloud server on your own Boat account. Backplane sets it up and looks after it, and it keeps your uberbot, bots, reminders and phone alerts running while this computer is off or asleep. Boat bills you, not Backplane: plans start at $20 a month, and a small Boat running all month uses about $13 of that. You can move your uberbot back here and delete the Boat in Settings, Machines."),
+    ("boat", "An always-on Boat", "A small cloud server on your own Boat account, set up and managed by Backplane. Boat bills you, not Backplane; plans start at $20 a month, and you can move back later."),
     ("machine", "Another machine of yours", "A home server or a desktop that stays on runs your uberbot."),
 ];
 
