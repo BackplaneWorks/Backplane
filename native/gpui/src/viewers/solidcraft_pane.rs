@@ -82,9 +82,8 @@ pub fn new_part_rel(root: &str, file: &str) -> String {
         .unwrap_or(f)
 }
 
-/// Extract `(root, resolved_file)` for the Mech/CAD viewer from the thread and project list.
-/// Returns `None` only when no project root can be determined.
-pub fn mech_target(data: &Value, thread: &Value) -> Option<(String, String)> {
+/// Extract `(key_root, proj_root, raw_file)` for the Mech/CAD viewer from the thread and project list.
+fn mech_parts_of(data: &Value, thread: &Value) -> (String, String, String) {
     let viewer = &thread["viewer"];
     let mut key = viewer["key"].as_str().unwrap_or("");
     let mut mech = &viewer["mech"];
@@ -107,14 +106,6 @@ pub fn mech_target(data: &Value, thread: &Value) -> Option<(String, String)> {
         .map(str::to_string)
         .or_else(|| thread["project"]["root"].as_str().map(str::to_string))
         .unwrap_or_default();
-    let root = if !key_root.is_empty() {
-        norm_path(&key_root)
-    } else {
-        norm_path(&proj_root)
-    };
-    if root.is_empty() {
-        return None;
-    }
     let key_file = key
         .splitn(3, '|')
         .nth(2)
@@ -137,8 +128,77 @@ pub fn mech_target(data: &Value, thread: &Value) -> Option<(String, String)> {
     } else {
         active_part
     };
-    let file = resolve_file_path(&root, raw_file);
+    (norm_path(&key_root), norm_path(&proj_root), raw_file.to_string())
+}
+
+/// Extract `(root, resolved_file)` for the Mech/CAD viewer from the thread and project list.
+/// Returns `None` only when no project root can be determined.
+pub fn mech_target(data: &Value, thread: &Value) -> Option<(String, String)> {
+    let (key_root, proj_root, raw_file) = mech_parts_of(data, thread);
+    let root = if !key_root.is_empty() { key_root } else { proj_root };
+    if root.is_empty() {
+        return None;
+    }
+    let file = resolve_file_path(&root, &raw_file);
     Some((root, file))
+}
+
+/// Whether this desktop client can embed SolidCraft for `thread`: true whenever connected to the
+/// local hub (both local projects and linked-machine remote projects via local mirror).
+pub fn can_embed(hub_addr: Option<&str>, _thread: &Value) -> bool {
+    match hub_addr.map(|a| a.rsplit_once(':').map_or(a, |(h, _)| h)) {
+        Some(h) => h.is_empty() || matches!(h, "127.0.0.1" | "localhost" | "[::1]"),
+        None => true,
+    }
+}
+
+/// Remote `<link>~<project_id>` for a linked-machine thread, or `None` for a local thread.
+pub fn remote_project_id(data: &Value, thread: &Value) -> Option<String> {
+    let tid = crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or(""));
+    let is_marked = thread["mark"]["name"].as_str().is_some_and(|m| !m.is_empty());
+    if !tid.contains('~') && !is_marked {
+        return None;
+    }
+    let pid = crate::keys::project_of(data, tid);
+    let pid = if !pid.is_empty() {
+        pid
+    } else {
+        thread["project"]["id"].as_str().unwrap_or("").to_string()
+    };
+    if pid.contains('~') {
+        Some(pid)
+    } else if let Some((link, _)) = tid.split_once('~') {
+        (!link.is_empty() && !pid.is_empty()).then(|| format!("{link}~{pid}"))
+    } else {
+        None
+    }
+}
+
+/// Extract `(remote_project_id, project_relative_file)` for a linked-machine Mech/CAD thread.
+pub fn mech_remote_target(data: &Value, thread: &Value) -> Option<(String, String)> {
+    let remote = remote_project_id(data, thread)?;
+    let (key_root, proj_root, raw_file) = mech_parts_of(data, thread);
+    let rel = if raw_file.is_empty() {
+        String::new()
+    } else if !is_abs_path(&raw_file) {
+        norm_path(&raw_file).trim_start_matches(['/', '\\']).to_string()
+    } else {
+        let base = if !proj_root.is_empty() { &proj_root } else { &key_root };
+        if !base.is_empty() {
+            new_part_rel(base, &raw_file)
+        } else {
+            norm_path(&raw_file)
+        }
+    };
+    Some((remote, rel))
+}
+
+/// Whether a remote thread should automatically fall back to Backplane's native 3D viewer
+/// when local SolidCraft GUI is not installed and the user has not explicitly picked SolidCraft.
+pub fn should_auto_fallback_remote(is_remote: bool, runtime: Option<&Value>, mech_view_choice: u8) -> bool {
+    is_remote
+        && mech_view_choice == 0
+        && runtime.is_some_and(|rt| rt["installed"] == false)
 }
 
 /// Active `"mech"` tile id in docked/tiled layout, preferring maximized, then focused, then first.
@@ -193,7 +253,11 @@ pub fn pane_status(info: &Value, has_child: bool, popped: bool) -> PaneStatus {
         Some("starting") => {
             let reason = info["reason"].as_str().unwrap_or("").trim();
             let msg = if reason.is_empty() {
-                trs("Starting SolidCraft…")
+                if info["sync"]["state"].as_str() == Some("syncing") {
+                    trs("Syncing remote CAD files…")
+                } else {
+                    trs("Starting SolidCraft…")
+                }
             } else {
                 trs(reason)
             };
@@ -461,6 +525,38 @@ pub fn decide_tick_focus(
     }
 }
 
+/// Pure remote sync banner summary derived from hub `info["sync"]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncBanner {
+    Conflict { files: Vec<String> },
+    Offline(String),
+}
+
+pub fn sync_banner(info: &Value) -> Option<SyncBanner> {
+    let sync = &info["sync"];
+    match sync["state"].as_str()? {
+        "conflict" => {
+            let files: Vec<String> = sync["conflicts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["rel"].as_str().map(str::to_string))
+                .collect();
+            Some(SyncBanner::Conflict { files })
+        }
+        "offline" | "error" => {
+            let reason = sync["reason"].as_str().unwrap_or("").trim();
+            let msg = if reason.is_empty() {
+                trs("Remote machine unavailable.")
+            } else {
+                reason.to_string()
+            };
+            Some(SyncBanner::Offline(msg))
+        }
+        _ => None,
+    }
+}
+
 /// Whether `editor.solidcraft.open` should be sent for live file-follow without respawning.
 pub fn needs_file_open(
     attached: bool,
@@ -474,6 +570,29 @@ pub fn needs_file_open(
     }
     let want = norm_path(wanted_file);
     want != norm_path(sent_file) && want != norm_path(hub_file)
+}
+
+/// Whether `editor.solidcraft.open` should be sent for a remote mirrored pane, comparing
+/// project-relative paths against the hub's local mirror `root`.
+pub fn needs_remote_file_open(
+    attached: bool,
+    state: &str,
+    root: &str,
+    wanted_rel: &str,
+    sent_rel: &str,
+    hub_file: &str,
+) -> bool {
+    if !attached || state != "ready" || wanted_rel.is_empty() {
+        return false;
+    }
+    let want = norm_path(wanted_rel).trim_start_matches('/').to_string();
+    let sent = norm_path(sent_rel).trim_start_matches('/').to_string();
+    let hub_rel = if root.is_empty() {
+        norm_path(hub_file)
+    } else {
+        new_part_rel(root, hub_file)
+    };
+    want != sent && want != hub_rel
 }
 
 fn top_of(window: &Window) -> Option<u64> {
@@ -563,6 +682,7 @@ pub fn next_solidcraft_full(current: bool, want: Option<bool>, active: bool) -> 
 pub struct SolidCraftPane {
     pub root: String,
     pub project_id: String,
+    pub remote: Option<String>,
     pub file: String,
     sent_file: String,
     hub: tokio::sync::mpsc::Sender<Command>,
@@ -607,10 +727,33 @@ impl SolidCraftPane {
         file: String,
         hub: tokio::sync::mpsc::Sender<Command>,
     ) -> Self {
+        Self::new_inner(cx, norm_path(&root), project_id, None, resolve_file_path(&root, &file), hub)
+    }
+
+    pub fn new_remote(
+        cx: &mut Context<Self>,
+        remote: String,
+        project_id: String,
+        rel_file: String,
+        hub: tokio::sync::mpsc::Sender<Command>,
+    ) -> Self {
+        let rel = norm_path(&rel_file).trim_start_matches('/').to_string();
+        Self::new_inner(cx, remote.clone(), project_id, Some(remote), rel, hub)
+    }
+
+    fn new_inner(
+        cx: &mut Context<Self>,
+        root: String,
+        project_id: String,
+        remote: Option<String>,
+        file: String,
+        hub: tokio::sync::mpsc::Sender<Command>,
+    ) -> Self {
         Self {
-            root: norm_path(&root),
+            root,
             project_id,
-            file: resolve_file_path(&root, &file),
+            remote,
+            file,
             sent_file: String::new(),
             hub,
             container: None,
@@ -644,11 +787,33 @@ impl SolidCraftPane {
         }
     }
 
+    fn pane_key(&self) -> &str {
+        self.remote.as_deref().unwrap_or(&self.root)
+    }
+
+    fn with_remote(&self, mut params: Value) -> Value {
+        if let (Some(obj), Some(r)) = (params.as_object_mut(), &self.remote) {
+            obj.insert("remote".into(), json!(r));
+        }
+        params
+    }
+
     pub fn home(&self) -> u64 {
         self.home
     }
 
     pub fn matches(&self, info: &Value) -> bool {
+        if let Some(ref rem) = self.remote {
+            let irem = info["remote"].as_str().unwrap_or("");
+            if !irem.is_empty() {
+                return irem == rem;
+            }
+            let ir = info["root"].as_str().unwrap_or("");
+            return !ir.is_empty() && norm_path(ir) == norm_path(&self.root);
+        }
+        if info["remote"].as_str().is_some_and(|s| !s.is_empty()) {
+            return false;
+        }
         let ir = info["root"].as_str().unwrap_or("");
         let ip = info["project"].as_str().unwrap_or("");
         (!ir.is_empty() && norm_path(ir) == norm_path(&self.root))
@@ -793,10 +958,22 @@ impl SolidCraftPane {
             nc::told_reset();
         }
         self.info = info;
+        if self.remote.is_some() {
+            if let Some(r) = self.info["root"].as_str().filter(|s| !s.is_empty()) {
+                let nr = norm_path(r);
+                if nr != self.root {
+                    self.root = nr;
+                }
+            }
+        }
         if self.info["state"].as_str() == Some("ready") {
             if self.awaiting_created {
                 if let Some(f) = self.info["file"].as_str().filter(|s| !s.is_empty()) {
-                    let nf = norm_path(f);
+                    let nf = if self.remote.is_some() {
+                        new_part_rel(&self.root, f)
+                    } else {
+                        norm_path(f)
+                    };
                     if nf != norm_path(&self.file) {
                         self.file = nf.clone();
                         self.sent_file = nf;
@@ -824,7 +1001,7 @@ impl SolidCraftPane {
                 self.awaiting_created = true;
                 self.rpc(
                     "editor.solidcraft.open",
-                    json!({"project": self.root, "create": true}),
+                    self.with_remote(json!({"project": self.root, "create": true})),
                 );
             }
             Some("starting") => {
@@ -841,7 +1018,18 @@ impl SolidCraftPane {
     }
 
     pub fn open_file(&mut self, file: &str, cx: &mut Context<Self>) {
-        let resolved = resolve_file_path(&self.root, file);
+        let resolved = if self.remote.is_some() {
+            let f = norm_path(file);
+            if f.is_empty() {
+                String::new()
+            } else if !is_abs_path(&f) {
+                f.trim_start_matches('/').to_string()
+            } else {
+                new_part_rel(&self.root, &f)
+            }
+        } else {
+            resolve_file_path(&self.root, file)
+        };
         if resolved.is_empty() || norm_path(&resolved) == norm_path(&self.file) {
             return;
         }
@@ -857,11 +1045,16 @@ impl SolidCraftPane {
     fn sync_open_file(&mut self) {
         let state = self.info["state"].as_str().unwrap_or("");
         let hub_file = self.info["file"].as_str().unwrap_or("");
-        if needs_file_open(self.attached, state, &self.file, &self.sent_file, hub_file) {
+        let should = if self.remote.is_some() {
+            needs_remote_file_open(self.attached, state, &self.root, &self.file, &self.sent_file, hub_file)
+        } else {
+            needs_file_open(self.attached, state, &self.file, &self.sent_file, hub_file)
+        };
+        if should {
             self.sent_file = self.file.clone();
             self.rpc(
                 "editor.solidcraft.open",
-                json!({"project": self.root, "file": self.file}),
+                self.with_remote(json!({"project": self.root, "file": self.file})),
             );
         }
     }
@@ -872,7 +1065,31 @@ impl SolidCraftPane {
     }
 
     pub fn close_session(&mut self, cx: &mut Context<Self>) {
-        self.rpc("editor.solidcraft.close", json!({"project": self.root}));
+        self.rpc("editor.solidcraft.close", self.with_remote(json!({"project": self.root})));
+        cx.notify();
+    }
+
+    pub fn reload_remote(&mut self, cx: &mut Context<Self>) {
+        let Some(ref r) = self.remote else { return };
+        self.rpc("solidcraft.remote.reload", json!({"project": r, "force": true}));
+        cx.notify();
+    }
+
+    pub fn save_remote_copy(&mut self, cx: &mut Context<Self>) {
+        let Some(ref r) = self.remote else { return };
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.rpc(
+            "solidcraft.remote.push",
+            json!({"project": r, "copyLabel": format!("copy-{ts}")}),
+        );
+        cx.notify();
+    }
+
+    pub fn retry_remote_sync(&mut self, cx: &mut Context<Self>) {
+        let Some(ref r) = self.remote else { return };
+        self.rpc("solidcraft.remote.sync", json!({"project": r}));
         cx.notify();
     }
 
@@ -893,8 +1110,8 @@ impl SolidCraftPane {
             self.file.clone()
         };
         self.sent_file = file.clone();
-        let mut params = json!({
-            "project": self.root,
+        let mut params = self.with_remote(json!({
+            "project": self.remote.as_deref().unwrap_or(&self.root),
             "root": self.root,
             "file": file,
             "container": c,
@@ -903,7 +1120,7 @@ impl SolidCraftPane {
             "width": w.max(100),
             "height": h.max(100),
             "theme": if self.light { "light" } else { "dark" },
-        });
+        }));
         if create {
             params["create"] = json!(true);
         }
@@ -917,7 +1134,7 @@ impl SolidCraftPane {
         if new_top == 0 || new_top == self.toplevel {
             return;
         }
-        let Some(new_c) = nc::container_for(new_top, &format!("solidcraft:{}", self.root)) else {
+        let Some(new_c) = nc::container_for(new_top, &format!("solidcraft:{}", self.pane_key())) else {
             return;
         };
         if let Some((tk, k)) = self.screen_key.take() {
@@ -948,7 +1165,7 @@ impl SolidCraftPane {
         }
         self.rpc(
             "editor.solidcraft.bring_back",
-            json!({"project": self.root, "container": new_c, "toplevel": new_top}),
+            self.with_remote(json!({"project": self.root, "container": new_c, "toplevel": new_top})),
         );
     }
 
@@ -971,7 +1188,7 @@ impl SolidCraftPane {
         if self.info["state"] == "ready" && !self.frames.is_empty() && self.toplevel == self.home {
             for old in keep(Kept {
                 toplevel: self.toplevel,
-                root: self.root.clone(),
+                root: self.pane_key().to_string(),
                 container: c,
                 frames: self.frames.clone(),
                 rect,
@@ -981,11 +1198,11 @@ impl SolidCraftPane {
             }
             self.rpc(
                 "editor.solidcraft.detach",
-                json!({"project": self.root, "keep": true}),
+                self.with_remote(json!({"project": self.root, "keep": true})),
             );
             return;
         }
-        self.rpc("editor.solidcraft.detach", json!({"project": self.root}));
+        self.rpc("editor.solidcraft.detach", self.with_remote(json!({"project": self.root})));
         nc::destroy(c);
     }
 
@@ -1176,14 +1393,14 @@ impl SolidCraftPane {
         };
         self.toplevel = top;
         self.home = top;
-        if let Some(k) = take_kept(top, &self.root) {
+        if let Some(k) = take_kept(top, self.pane_key()) {
             self.container = Some(k.container);
             self.frames = nc::frames(k.container);
             if self.frames.is_empty() {
                 self.frames = k.frames;
             }
         } else {
-            self.container = nc::container_for(top, &format!("solidcraft:{}", self.root));
+            self.container = nc::container_for(top, &format!("solidcraft:{}", self.pane_key()));
         }
         let Some(c) = self.container else {
             self.info = json!({
@@ -1675,8 +1892,104 @@ impl Render for SolidCraftPane {
             ),
         };
 
-        crate::ui::with_rect(div().id("solidcraft-pane"), || "solidcraft:pane".to_string())
-            .size_full()
+        let banner_el: Option<AnyElement> = self.remote.as_ref().and_then(|_| {
+            match sync_banner(&self.info)? {
+                SyncBanner::Conflict { files } => {
+                    let names = if files.is_empty() {
+                        trs("Remote design changed")
+                    } else {
+                        /* i18n-ok: file paths */ format!("{}: {}", trs("Sync conflict"), files.join(", "))
+                    };
+                    Some(
+                        div()
+                            .id("solidcraft-sync-conflict")
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_3()
+                            .py_1()
+                            .bg(c("panel"))
+                            .border_b_1()
+                            .border_color(c("bad"))
+                            .text_size(crate::scale::tpx(12.))
+                            .child(div().flex_1().min_w_0().text_color(c("bad")).child(names))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("solidcraft-conflict-reload")
+                                            .px_2()
+                                            .py(px(2.))
+                                            .border_1()
+                                            .border_color(c("line"))
+                                            .bg(c("raise"))
+                                            .text_color(c("text"))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c("panel")))
+                                            .child(trs("Reload"))
+                                            .on_click(cx.listener(|this, _, _, cx| this.reload_remote(cx))),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("solidcraft-conflict-copy")
+                                            .px_2()
+                                            .py(px(2.))
+                                            .border_1()
+                                            .border_color(c("line"))
+                                            .bg(c("raise"))
+                                            .text_color(c("text"))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c("panel")))
+                                            .child(trs("Save as copy"))
+                                            .on_click(cx.listener(|this, _, _, cx| this.save_remote_copy(cx))),
+                                    ),
+                            )
+                            .into_any_element(),
+                    )
+                }
+                SyncBanner::Offline(msg) => Some(
+                    div()
+                        .id("solidcraft-sync-offline")
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .bg(c("panel"))
+                        .border_b_1()
+                        .border_color(c("rule"))
+                        .text_size(crate::scale::tpx(12.))
+                        .child(div().flex_1().min_w_0().text_color(c("dim")).child(msg))
+                        .child(
+                            div()
+                                .id("solidcraft-sync-retry")
+                                .px_2()
+                                .py(px(2.))
+                                .border_1()
+                                .border_color(c("line"))
+                                .bg(c("raise"))
+                                .text_color(c("text"))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c("panel")))
+                                .child(trs("Retry"))
+                                .on_click(cx.listener(|this, _, _, cx| this.retry_remote_sync(cx))),
+                        )
+                        .into_any_element(),
+                ),
+            }
+        });
+
+        let body = crate::ui::with_rect(div().id("solidcraft-pane"), || "solidcraft:pane".to_string())
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .relative()
             .bg(if light { c("view") } else { Rgba::from(rgb(0x282b35)) })
             .track_focus(&focus)
@@ -1730,7 +2043,9 @@ impl Render for SolidCraftPane {
                 )
                 .absolute()
                 .inset_0()
-            })
+            });
+
+        div().size_full().flex().flex_col().children(banner_el).child(body)
     }
 }
 
@@ -1936,13 +2251,26 @@ impl Backplane {
         }
         if let Some(p) = self.screens.solidcraft.clone() {
             if p.read(cx).matches(&v) {
-                let sync_part = p.read(cx).awaiting_created
+                let pr = p.read(cx);
+                let sync_part = pr.awaiting_created
                     && v["state"].as_str() == Some("ready")
                     && v["file"]
                         .as_str()
-                        .is_some_and(|f| !f.is_empty() && norm_path(f) != norm_path(&p.read(cx).file));
-                let created_rel = sync_part
-                    .then(|| new_part_rel(&p.read(cx).root, v["file"].as_str().unwrap_or("")));
+                        .is_some_and(|f| {
+                            if f.is_empty() {
+                                return false;
+                            }
+                            if pr.remote.is_some() {
+                                let root = v["root"].as_str().filter(|s| !s.is_empty()).unwrap_or(&pr.root);
+                                new_part_rel(root, f) != norm_path(&pr.file)
+                            } else {
+                                norm_path(f) != norm_path(&pr.file)
+                            }
+                        });
+                let created_rel = sync_part.then(|| {
+                    let root = v["root"].as_str().filter(|s| !s.is_empty()).unwrap_or(&pr.root);
+                    new_part_rel(root, v["file"].as_str().unwrap_or(""))
+                });
                 p.update(cx, |p, cx| p.set_info(v, cx));
                 if let Some(rel) = created_rel.filter(|r| !r.is_empty()) {
                     let _ = self.tx.try_send(Command::Action("mech-part".into(), rel));
@@ -1958,10 +2286,15 @@ impl Backplane {
             let msg = crate::hub::rpc_error(&reply);
             if let Some(p) = self.screens.solidcraft.clone() {
                 if method == "editor.solidcraft.attach" || method == "editor.solidcraft.install" {
-                    let info = json!({"state": "failed", "reason": msg, "root": p.read(cx).root});
+                    let mut info = json!({"state": "failed", "reason": msg, "root": p.read(cx).root});
+                    if let Some(ref rem) = p.read(cx).remote {
+                        info["remote"] = json!(rem);
+                    }
                     p.update(cx, |p, cx| p.set_info(info, cx));
                 } else if method == "editor.solidcraft.open" {
                     p.update(cx, |p, _| p.awaiting_created = false);
+                    self.note = msg;
+                } else if method.starts_with("solidcraft.remote.") {
                     self.note = msg;
                 }
             }
@@ -1980,12 +2313,17 @@ impl Backplane {
                         && matches!(method.as_str(), "editor.solidcraft.open" | "editor.solidcraft.attach"))
                     .then(|| info["file"].as_str().unwrap_or("").to_string())
                     .filter(|f| !f.is_empty());
-                    let rel = created_file
-                        .as_deref()
-                        .map(|f| new_part_rel(&p.read(cx).root, f));
+                    let rel = created_file.as_deref().map(|f| {
+                        let root = info["root"].as_str().filter(|s| !s.is_empty()).unwrap_or(&p.read(cx).root);
+                        new_part_rel(root, f)
+                    });
                     p.update(cx, |p, cx| {
                         if let Some(ref f) = created_file {
-                            p.file = norm_path(f);
+                            p.file = if p.remote.is_some() {
+                                rel.clone().unwrap_or_else(|| norm_path(f))
+                            } else {
+                                norm_path(f)
+                            };
                             p.sent_file = p.file.clone();
                             p.awaiting_created = false;
                         }
@@ -2012,32 +2350,48 @@ impl Backplane {
         if !is_mech {
             return;
         }
-        let local = kicad_pane::local(
+        if !can_embed(
             self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()),
             thread,
-        );
-        if !local {
+        ) {
+            return;
+        }
+        let tid = crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or(""));
+        let pid = crate::keys::project_of(&self.data, tid);
+        if let Some((remote, rel_file)) = mech_remote_target(&self.data, thread) {
+            if should_auto_fallback_remote(
+                true,
+                self.screens.solidcraft_infos.get("solidcraft.runtime"),
+                crate::screens::viewer::MECH_VIEW.load(std::sync::atomic::Ordering::Relaxed),
+            ) {
+                return;
+            }
+            self.ensure_solidcraft_pane(remote.clone(), pid, Some(remote), rel_file, cx);
             return;
         }
         let Some((root, file)) = mech_target(&self.data, thread) else {
             return;
         };
-        let tid = crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or(""));
-        let pid = crate::keys::project_of(&self.data, tid);
-        self.ensure_solidcraft_pane(root, pid, file, cx);
+        self.ensure_solidcraft_pane(root, pid, None, file, cx);
     }
 
     fn ensure_solidcraft_pane(
         &mut self,
         root: String,
         project_id: String,
+        remote: Option<String>,
         file: String,
         cx: &mut Context<Self>,
     ) -> Entity<SolidCraftPane> {
         let create = std::mem::take(&mut self.screens.solidcraft_create_next);
         if let Some(existing) = self.screens.solidcraft.clone() {
-            let same_root = norm_path(&existing.read(cx).root) == norm_path(&root);
-            if same_root {
+            let same_target = if let Some(ref rem) = remote {
+                existing.read(cx).remote.as_deref() == Some(rem.as_str())
+            } else {
+                existing.read(cx).remote.is_none()
+                    && norm_path(&existing.read(cx).root) == norm_path(&root)
+            };
+            if same_target {
                 if create {
                     existing.update(cx, |p, cx| p.create_new_part(cx));
                 } else if !file.is_empty() {
@@ -2052,14 +2406,26 @@ impl Backplane {
         let infos = self.screens.solidcraft_infos.clone();
         let light = self.light();
         let page = cx.new(move |cx| {
-            let mut p = SolidCraftPane::new(cx, root, project_id, file, hub);
+            let mut p = match remote {
+                Some(rem) => SolidCraftPane::new_remote(cx, rem, project_id, file, hub),
+                None => SolidCraftPane::new(cx, root, project_id, file, hub),
+            };
             p.light = light;
             p.create_on_attach = create;
             if let Some(v) = infos.values().find(|v| p.matches(v)).cloned() {
+                if p.remote.is_some() {
+                    if let Some(r) = v["root"].as_str().filter(|s| !s.is_empty()) {
+                        p.root = norm_path(r);
+                    }
+                }
                 p.info = v;
             } else if let Some(rt) = infos.get("solidcraft.runtime").cloned() {
                 if rt["installed"] == false {
-                    p.info = json!({"state": "stopped", "root": p.root, "runtime": rt});
+                    let mut info = json!({"state": "stopped", "root": p.root, "runtime": rt});
+                    if let Some(ref rem) = p.remote {
+                        info["remote"] = json!(rem);
+                    }
+                    p.info = info;
                 }
             }
             p
@@ -2096,15 +2462,19 @@ impl Backplane {
         thread: &Value,
         cx: &App,
     ) -> Option<Entity<SolidCraftPane>> {
-        if !kicad_pane::local(
+        if !can_embed(
             self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()),
             thread,
         ) {
             return None;
         }
         let pane = self.screens.solidcraft.as_ref()?;
+        if let Some(rem) = remote_project_id(&self.data, thread) {
+            return (pane.read(cx).remote.as_deref() == Some(rem.as_str())).then(|| pane.clone());
+        }
         let (root, _) = mech_target(&self.data, thread)?;
-        (norm_path(&pane.read(cx).root) == norm_path(&root)).then(|| pane.clone())
+        (pane.read(cx).remote.is_none() && norm_path(&pane.read(cx).root) == norm_path(&root))
+            .then(|| pane.clone())
     }
 
     /// Live file-follow when an agent calls `viewer_show` with a CAD file path.
@@ -2118,8 +2488,17 @@ impl Backplane {
         {
             return;
         }
+        let remote_base = if remote_project_id(&self.data, &self.data["thread"]).is_some() {
+            mech_target(&self.data, &self.data["thread"]).map(|(r, _)| r)
+        } else {
+            None
+        };
         if let Some(pane) = self.screens.solidcraft.clone() {
-            pane.update(cx, |p, cx| p.open_file(path, cx));
+            let next = match remote_base {
+                Some(ref base) if is_abs_path(path) => new_part_rel(base, path),
+                _ => path.to_string(),
+            };
+            pane.update(cx, |p, cx| p.open_file(&next, cx));
         }
     }
 
@@ -2916,5 +3295,81 @@ mod tests {
         assert!(!next_solidcraft_full(true, Some(false), true));
         assert!(!next_solidcraft_full(true, None, false));
         assert!(!next_solidcraft_full(false, Some(true), false));
+    }
+
+    #[test]
+    fn remote_helpers_extract_remote_project_and_relative_file_and_allow_local_embed() {
+        let remote_thread = json!({
+            "id": "link1~p9|link1~t7",
+            "mark": {"name": "desktop", "short": "desk"},
+            "project": {"id": "link1~p9", "root": "/remote/home/proj"},
+            "viewer": {
+                "open": "mech",
+                "key": "2|/remote/home/proj|/remote/home/proj/mech/case.sc",
+                "mech": {"rel": "mech/case.sc"}
+            }
+        });
+        let data = json!({
+            "projects": [{"id": "link1~p9", "root": "/remote/home/proj", "threads": [{"id": "link1~t7"}]}]
+        });
+        assert!(can_embed(None, &remote_thread));
+        assert!(can_embed(Some("127.0.0.1:3799"), &remote_thread));
+        assert!(!can_embed(Some("desk.ts.net:3799"), &remote_thread));
+        assert_eq!(remote_project_id(&data, &remote_thread), Some("link1~p9".into()));
+        assert_eq!(
+            mech_remote_target(&data, &remote_thread),
+            Some(("link1~p9".into(), "mech/case.sc".into()))
+        );
+
+        let local_thread = json!({
+            "id": "p1|t1",
+            "viewer": {"open": "mech", "key": "2|/local/proj|mech/a.sc"}
+        });
+        assert_eq!(remote_project_id(&data, &local_thread), None);
+        assert_eq!(mech_remote_target(&data, &local_thread), None);
+    }
+
+    #[test]
+    fn remote_status_banner_and_auto_fallback_cover_syncing_conflict_offline_and_missing_runtime() {
+        let syncing = json!({"state": "starting", "sync": {"state": "syncing"}});
+        assert_eq!(pane_status(&syncing, false, false), PaneStatus::Starting(trs("Syncing remote CAD files…")));
+
+        let conflict = json!({
+            "state": "ready",
+            "sync": {"state": "conflict", "conflicts": [{"rel": "mech/case.sc"}]}
+        });
+        assert_eq!(
+            sync_banner(&conflict),
+            Some(SyncBanner::Conflict { files: vec!["mech/case.sc".into()] })
+        );
+
+        let offline = json!({"state": "ready", "sync": {"state": "offline", "reason": "Peer is away"}});
+        assert_eq!(sync_banner(&offline), Some(SyncBanner::Offline("Peer is away".into())));
+        assert_eq!(sync_banner(&json!({"state": "ready", "sync": {"state": "synced"}})), None);
+
+        let not_installed = json!({"installed": false});
+        let installed = json!({"installed": true});
+        assert!(should_auto_fallback_remote(true, Some(&not_installed), 0));
+        assert!(!should_auto_fallback_remote(true, Some(&not_installed), 2), "explicit Open in SolidCraft skips fallback");
+        assert!(!should_auto_fallback_remote(true, Some(&installed), 0));
+        assert!(!should_auto_fallback_remote(false, Some(&not_installed), 0));
+
+        let mirror_root = "/home/user/.backplane/far-solidcraft/link1/p9";
+        assert!(!needs_remote_file_open(
+            true,
+            "ready",
+            mirror_root,
+            "mech/case.sc",
+            "",
+            "/home/user/.backplane/far-solidcraft/link1/p9/mech/case.sc"
+        ));
+        assert!(needs_remote_file_open(
+            true,
+            "ready",
+            mirror_root,
+            "mech/bracket.sc",
+            "mech/case.sc",
+            "/home/user/.backplane/far-solidcraft/link1/p9/mech/case.sc"
+        ));
     }
 }

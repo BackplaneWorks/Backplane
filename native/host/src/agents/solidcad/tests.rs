@@ -170,6 +170,68 @@ async fn a_step_file_has_no_design_file_until_it_is_saved() {
     assert_eq!(r.s.checkpoints().len(), 1);
 }
 
+#[tokio::test]
+async fn reload_external_reopens_modified_design_in_headless_session() {
+    let r = rig();
+    let f = r.opened().await;
+    let open_before = r.log().matches(&format!("call open  {f}")).count();
+    assert_eq!(open_before, 1);
+
+    // Unrelated file change does not reopen
+    r.s.reload_external(&[r.root.join("other.sc")]).await;
+    assert_eq!(r.log().matches(&format!("call open  {f}")).count(), 1);
+
+    // Matching file change reopens the file in the headless server
+    std::fs::write(&f, "v1-remote").unwrap();
+    r.s.reload_external(&[PathBuf::from(&f)]).await;
+    assert_eq!(r.log().matches(&format!("call open  {f}")).count(), 2);
+}
+
+#[tokio::test]
+async fn unsaved_agent_edit_blocks_external_write_and_preserves_session_for_save() {
+    let r = rig();
+    let f = r.opened().await;
+    let fp = PathBuf::from(&f);
+
+    // Clean session allows external write
+    {
+        let g = r.s.lock_external().await;
+        assert_eq!(g.unsaved_for(&[fp.clone()]).await, None);
+    }
+
+    // Simulate an unsaved in-memory edit in the session (dirty without save)
+    std::fs::write(r.state.join("dirty"), "").unwrap();
+    {
+        let g = r.s.lock_external().await;
+        assert_eq!(g.unsaved_for(&[fp.clone()]).await.as_deref(), Some(f.as_str()));
+        assert_eq!(g.unsaved_for(&[r.root.join("other.sc")]).await, None);
+        // reload_written never overwrites or kills a dirty session
+        g.reload_written(&[fp.clone()]).await;
+    }
+    assert_eq!(r.log().matches(&format!("call open  {f}")).count(), 1, "dirty session not reopened");
+    assert_eq!(r.s.status(&r.seam).await["running"], true, "dirty session kept alive");
+
+    // Agent's subsequent save still lands cleanly on the preserved session
+    let (ok, _) = r.call("save", json!({})).await;
+    assert!(ok);
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "saved 1");
+}
+
+#[tokio::test]
+async fn lock_external_serializes_behind_in_flight_edit() {
+    let r = Arc::new(rig());
+    let f = r.opened().await;
+    let r2 = r.clone();
+    let edit_task = tokio::spawn(async move { r2.call("execute", json!({"command":"slow"})).await });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let g = r.s.lock_external().await;
+    // Once lock_external resolves, the in-flight slow edit+save has already finished.
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "saved 1");
+    drop(g);
+    let (ok, _) = edit_task.await.unwrap();
+    assert!(ok);
+}
+
 #[test]
 fn a_bridged_server_gets_the_port_and_the_folders() {
     let a = args(&Spawn { program: "x".into(), mode: Mode::Bridged { port: 7, token: "secret".into() }, allow: vec!["/p".into(), "/h/ck".into()], env: vec![] });

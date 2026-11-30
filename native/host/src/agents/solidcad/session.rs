@@ -4,7 +4,7 @@
 //! was kept and what to check, instead of a tool call that never answers.
 use super::{client::{self, CallErr, Client, Mode, Spawn}, harness::{self as h, Class}};
 use serde_json::{json, Value};
-use std::{path::{Path, PathBuf}, sync::Mutex as StdMutex, time::Duration};
+use std::{path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex}, time::Duration};
 
 const START: Duration = Duration::from_secs(30);
 const PROBE: Duration = Duration::from_secs(30);
@@ -35,7 +35,7 @@ pub struct Session {
     pub root: PathBuf,
     /// `<home>/solidcad/<digest>`: checkpoints, never inside the project
     dir: PathBuf,
-    inner: tokio::sync::Mutex<Inner>,
+    inner: Arc<tokio::sync::Mutex<Inner>>,
     /// a changing call whose caller went away before the answer (the turn was interrupted): said once, to the next caller
     interrupted: StdMutex<Option<String>>,
     /// the child's environment: SolidCraft's own folders under the hub's home (solidcraft/embed.rs `data_env`, the pane's too), so
@@ -346,4 +346,64 @@ impl Session {
     }
     /// Ends the child (the hub is stopping, or the project went away).
     pub async fn stop(&self) { if let Some(c) = self.inner.lock().await.client.take() { c.kill() } }
+
+    /// Acquires `Session::inner` across an external write so an agent edit/save cannot race with it.
+    pub async fn lock_external(&self) -> ExternalGuard {
+        ExternalGuard { inner: self.inner.clone().lock_owned().await }
+    }
+
+    /// Reloads the open headless CAD document when an external writer (such as a linked machine's remote push)
+    /// updates a file on disk so agent `solidcraft_*` tools never read stale in-memory state.
+    pub async fn reload_external(&self, written: &[PathBuf]) {
+        self.lock_external().await.reload_written(written).await;
+    }
+}
+
+/// Exclusive lock over a project's `Session::inner` held by an external writer (remote push) across
+/// dirty-check -> folder_guard -> baseSha check -> atomic write -> headless reload.
+pub struct ExternalGuard {
+    inner: tokio::sync::OwnedMutexGuard<Inner>,
+}
+
+impl ExternalGuard {
+    /// Returns the open design path if the live CAD session currently has unsaved in-memory edits
+    /// matching any path in `paths`, so an external push refuses with `conflict` instead of clobbering them.
+    pub async fn unsaved_for(&self, paths: &[PathBuf]) -> Option<String> {
+        if paths.is_empty() { return None }
+        let c = self.inner.client.as_ref()?;
+        if !c.alive() { return None }
+        let res = c.call(
+            "inspect_design",
+            &json!({"measure":false,"sketches":false,"timeline":false,"bodies":false,"joints":false}),
+            Duration::from_secs(5),
+        ).await.ok().filter(|r| !client::is_error(r))?;
+        let j = client::first_json(&res)?;
+        let dirty = j.get("dirty").and_then(Value::as_bool).unwrap_or(false);
+        if !dirty { return None }
+        let open_path = j.get("path").and_then(Value::as_str).filter(|s| !s.is_empty())
+            .or(self.inner.design.as_deref())
+            .or(self.inner.source.as_deref())?;
+        let open_norm = crate::files::kicad::canonical::same_file(open_path);
+        paths.iter()
+            .any(|p| crate::files::kicad::canonical::same_file(&p.to_string_lossy()) == open_norm)
+            .then(|| open_path.to_string())
+    }
+
+    /// Reopens any modified file in a clean headless `solidcraft-cli mcp` session while still holding `Session::inner`.
+    /// Never overwrites or kills a dirty session.
+    pub async fn reload_written(mut self, written: &[PathBuf]) {
+        if written.is_empty() { return }
+        if self.unsaved_for(written).await.is_some() { return }
+        let Some(c) = self.inner.client.as_ref() else { return };
+        if !c.alive() || !matches!(c.mode, Mode::Headless) { return }
+        let current = self.inner.design.as_deref().or(self.inner.source.as_deref());
+        let Some(cur) = current else { return };
+        let cur_norm = crate::files::kicad::canonical::same_file(cur);
+        let hit = written.iter().any(|p| crate::files::kicad::canonical::same_file(&p.to_string_lossy()) == cur_norm);
+        if !hit { return }
+        let ok = matches!(c.call("open", &json!({"path": cur}), PROBE).await, Ok(r) if !client::is_error(&r));
+        if !ok {
+            if let Some(old) = self.inner.client.take() { old.kill(); }
+        }
+    }
 }
