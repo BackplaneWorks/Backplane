@@ -180,6 +180,13 @@ async fn commit_checks(hub: &Arc<Hub>, checks: &Value) {
     }
 }
 
+/// The checks to commit when FreeCAD answers late: the ones committed now (another check may have run meanwhile) with this FreeCAD answer,
+/// or this check's own when there are none yet.
+fn late_freecad(current: Option<&str>, own: Value, f: Value) -> Value {
+    let mut v = current.and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(Value::is_object).unwrap_or(own);
+    v["freecad"] = f; v
+}
+
 fn save_freecad_command(hub: &Arc<Hub>, typed_f: &str, f: &Value) {
     // a path typed here goes where FreeCAD is looked for, then Settings, CAD reads the same machine
     if f["runs"] == true && !typed_f.is_empty() {
@@ -227,7 +234,7 @@ impl OnboardRpc {
             .and_then(|v| v.get("freecad").cloned())
             .filter(|fc| typed_f.is_empty() && fc["runs"] == true);
         let provisional_f = prior_fc.unwrap_or_else(|| json!({"path": "", "runs": false, "checking": true}));
-        let mut checks = build_checks(hub, &info, &a, &k, &provisional_f, winget, node, &git_v);
+        let checks = build_checks(hub, &info, &a, &k, &provisional_f, winget, node, &git_v);
         crate::files::kicad::ipc::publish_cad(hub).await;
         super::tools_install::repair_codex_soon(hub);
         super::models_probe::refresh_soon(hub);
@@ -238,8 +245,9 @@ impl OnboardRpc {
                 save_freecad_command(hub, &typed_f, &f);
                 crate::files::kicad::ipc::publish_cad(hub).await;
             }
-            checks["freecad"] = f;
-            commit_checks(hub, &checks).await;
+            // only FreeCAD's answer is this check's to give: a newer check (a sign-in, the next step) may have committed fresher agents since
+            let now = late_freecad(hub.setting("onboard.checks").await.as_deref(), checks, f);
+            commit_checks(hub, &now).await;
         }
     }
     /// Whether winget (Windows only), Node and git answer: Windows' buttons, the Codex fallback and the Git for Windows row read them.
@@ -445,6 +453,14 @@ echo 10.99.0
     #[test] fn only_connected_accounts_count() {
         let live = json!({"accounts.live": json!({"profiles":[{"provider":"claude","label":"Work","state":"connected"},{"provider":"claude","label":"Old","state":"disconnected"},{"provider":"codex","label":"Me","state":"connected"}]}).to_string()});
         assert_eq!(accounts(&live), json!({"claude":["Work"],"codex":["Me"]}));
+    }
+    #[test] fn a_late_freecad_answer_keeps_a_newer_checks_agents() {
+        let own = json!({"agents": {"claude": {"signed": "no"}}, "freecad": {"checking": true}});
+        let newer = json!({"agents": {"claude": {"signed": "yes"}}, "freecad": {"checking": true}}).to_string();
+        let v = late_freecad(Some(&newer), own.clone(), json!({"path": "/x/freecadcmd", "runs": true}));
+        assert_eq!(v["agents"]["claude"]["signed"], "yes", "the sign-in seen by the newer check stays"); assert_eq!(v["freecad"]["runs"], true);
+        let v = late_freecad(None, own, json!({"path": "", "runs": false}));
+        assert_eq!(v["agents"]["claude"]["signed"], "no"); assert_eq!(v["freecad"]["runs"], false);
     }
     #[cfg(unix)] #[tokio::test] async fn agents_probe_runs_concurrently_and_uses_child_path() {
         use std::os::unix::fs::PermissionsExt;
