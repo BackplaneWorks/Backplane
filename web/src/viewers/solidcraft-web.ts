@@ -22,6 +22,7 @@ export interface SolidCraftWebStatus {
 }
 
 export interface SolidCraftWebCallbacks {
+  onStage?: (stage: string, detail: string, done: number, total: number) => void;
   onReady?: (loadMs: number) => void;
   onSaving?: () => void;
   onSaved?: (path: string, size: number) => void;
@@ -89,6 +90,14 @@ export class SolidCraftWebEmbed {
       const d = ev.data as Record<string, unknown> | null;
       if (!d || typeof d !== "object") return;
       switch (d.type) {
+        case "bp:solidcraft:stage":
+          this.cbs.onStage?.(
+            typeof d.stage === "string" ? d.stage : "",
+            typeof d.detail === "string" ? d.detail : "",
+            typeof d.done === "number" ? d.done : 0,
+            typeof d.total === "number" ? d.total : 0
+          );
+          break;
         case "bp:solidcraft:ready":
           this.cbs.onReady?.(typeof d.loadMs === "number" ? d.loadMs : 0);
           break;

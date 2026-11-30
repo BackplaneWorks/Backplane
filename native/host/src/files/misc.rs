@@ -344,7 +344,7 @@ impl RpcHandler for Misc {
                 _ => { // mech.list, mech.render
                     let thread = s("thread");
                     let Some(cwd_p) = super::root_of(hub, &thread).await else { return vec![super::threadpath::refusal(id)] };
-                    let cwd = cwd_p.to_string_lossy().into_owned();
+                    let cwd = crate::files::kicad::canonical::design_root(&cwd_p.to_string_lossy());
                     let (mut rendered, mut err) = (String::new(), String::new());
                     if method == "mech.render" {
                         // mech.render writes renders/<part>.<view>.png into the project's folder: outside a copy's home, so a copy is told, not run

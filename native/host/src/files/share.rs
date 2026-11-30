@@ -463,7 +463,12 @@ pub async fn serve_files_get<W: AsyncWrite + Unpin>(hub: &Arc<Hub>, w: &mut W, w
     let (thread, rel) = (crate::files::fm::from_uri(&req.param("thread")), crate::files::fm::from_uri(&req.param("path")));
     if rel.is_empty() || !crate::files::fm::files_safe(&rel) { return w.write_all(&refusal("400 Bad Request", "that path is not in this project")).await }
     if thread.contains('~') { return far_file(hub, w, who, req, &thread, &rel).await }
-    let Some(root) = crate::files::root_of(hub, &thread).await else { return w.write_all(&refusal("404 Not Found", "no such thread")).await };
+    let Some(raw_root) = crate::files::root_of(hub, &thread).await else { return w.write_all(&refusal("404 Not Found", "no such thread")).await };
+    let root = if crate::files::kicad::canonical::is_design(&rel) {
+        PathBuf::from(crate::files::kicad::canonical::design_root(&raw_root.to_string_lossy()))
+    } else {
+        raw_root
+    };
     if !known(&hub.cfg.home) { refresh(hub).await }
     let (home, roots, r2) = (hub.cfg.home.clone(), roots_for(who, &hub.cfg.home), rel.clone());
     // the Files tab's containment, then the same rule as /file (secrets, hidden folders, the caller's roots) on the handle opened

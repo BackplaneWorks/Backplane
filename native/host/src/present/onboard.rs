@@ -504,33 +504,33 @@ pub fn solidcraft_row(info: &Value) -> Value {
 mod solidcraft_tests {
     use super::*;
     fn info(rt: Value, inst: Value) -> Value { json!({"solidcraft.runtime": if rt.is_null() { String::new() } else { rt.to_string() }, "solidcraft.install": if inst.is_null() { String::new() } else { inst.to_string() }}) }
-    fn offer() -> Value { json!({"available": true, "window": true, "version": "0.50.0", "size": 228331854u64, "from": "github.com/tangency-labs/solidcraft", "folder": "/home/user/.backplane/solidcraft"}) }
+    fn offer() -> Value { json!({"available": true, "window": true, "version": "0.52.0", "size": 249268930u64, "from": "github.com/tangency-labs/solidcraft", "folder": "/home/user/.backplane/solidcraft"}) }
     #[test]
     fn setup_says_what_this_computer_has_and_offers_the_install() {
         // not looked for yet
         let r = solidcraft_row(&info(Value::Null, Value::Null)); assert_eq!((r["label"].as_str(), r["note"].as_str()), (Some("SolidCraft"), Some("Looking for it."))); assert!(r["buttons"].as_array().unwrap().is_empty());
         // found: said, nothing to press
-        let r = solidcraft_row(&info(json!({"installed": true, "gui": "/opt/sc/bin/solidcraft", "cli": "/opt/sc/bin/solidcraft-cli", "version": "0.50.0", "offer": offer()}), Value::Null));
-        assert_eq!(r["note"], "SolidCraft 0.50.0 at /opt/sc/bin/solidcraft. 3D models open and are edited in it."); assert!(r["buttons"].as_array().unwrap().is_empty());
+        let r = solidcraft_row(&info(json!({"installed": true, "gui": "/opt/sc/bin/solidcraft", "cli": "/opt/sc/bin/solidcraft-cli", "version": "0.52.0", "offer": offer()}), Value::Null));
+        assert_eq!(r["note"], "SolidCraft 0.52.0 at /opt/sc/bin/solidcraft. 3D models open and are edited in it."); assert!(r["buttons"].as_array().unwrap().is_empty());
         // none: one press, and what it downloads
         let r = solidcraft_row(&info(json!({"installed": false, "gui": "", "cli": "", "version": "", "offer": offer()}), Value::Null));
-        assert_eq!(r["note"], "Not found. 3D models open and are edited in it, and agents model parts with it. SolidCraft 0.50.0 is about 218 MB, from github.com/tangency-labs/solidcraft.");
+        assert_eq!(r["note"], "Not found. 3D models open and are edited in it, and agents model parts with it. SolidCraft 0.52.0 is about 238 MB, from github.com/tangency-labs/solidcraft.");
         assert_eq!((r["buttons"][0]["label"].as_str(), r["buttons"][0]["action"].as_str()), (Some("Install SolidCraft"), Some("ob-solidcraft-install")));
         // the command line alone (a system package): agents work; the window program is the offer
         let r = solidcraft_row(&info(json!({"installed": true, "gui": "", "cli": "/usr/bin/solidcraft-cli", "version": "", "offer": offer()}), Value::Null));
         assert!(r["note"].as_str().unwrap().starts_with("SolidCraft's command line at /usr/bin/solidcraft-cli. Agents model with it. Its window program")); assert_eq!(r["buttons"][0]["action"], "ob-solidcraft-install");
         // macOS: the download is the command line, so with it there is nothing more to install
         let mut mac = offer(); mac["window"] = json!(false);
-        let r = solidcraft_row(&info(json!({"installed": true, "gui": "", "cli": "/x/solidcraft-cli", "version": "0.50.0", "offer": mac}), Value::Null)); assert!(r["buttons"].as_array().unwrap().is_empty());
+        let r = solidcraft_row(&info(json!({"installed": true, "gui": "", "cli": "/x/solidcraft-cli", "version": "0.52.0", "offer": mac}), Value::Null)); assert!(r["buttons"].as_array().unwrap().is_empty());
         // no download for this computer
         let r = solidcraft_row(&info(json!({"installed": false, "gui": "", "cli": "", "offer": {"available": false}}), Value::Null));
         assert_eq!(r["note"], "Not found. No SolidCraft download is published for this computer."); assert!(r["buttons"].as_array().unwrap().is_empty());
         // installing: words and a bar; failed: why, and again
         let none = json!({"installed": false, "gui": "", "cli": "", "offer": offer()});
-        let r = solidcraft_row(&info(none.clone(), json!({"state": "running", "note": "Downloading", "version": "0.50.0", "done": 114165927u64, "total": 228331854u64})));
-        assert_eq!(r["note"], "Installing SolidCraft 0.50.0. Downloading: 109 of 218 MB."); assert_eq!(r["progress"], 0.5); assert!(r["buttons"].as_array().unwrap().is_empty());
-        let r = solidcraft_row(&info(none.clone(), json!({"state": "running", "note": "Unpacking", "version": "0.50.0", "done": 9, "total": 9}))); assert_eq!(r["note"], "Installing SolidCraft 0.50.0. Unpacking.");
-        let r = solidcraft_row(&info(none, json!({"state": "failed", "note": "The download stopped (no internet connection: the address did not resolve)", "version": "0.50.0"})));
+        let r = solidcraft_row(&info(none.clone(), json!({"state": "running", "note": "Downloading", "version": "0.52.0", "done": 124634465u64, "total": 249268930u64})));
+        assert_eq!(r["note"], "Installing SolidCraft 0.52.0. Downloading: 119 of 238 MB."); assert_eq!(r["progress"], 0.5); assert!(r["buttons"].as_array().unwrap().is_empty());
+        let r = solidcraft_row(&info(none.clone(), json!({"state": "running", "note": "Unpacking", "version": "0.52.0", "done": 9, "total": 9}))); assert_eq!(r["note"], "Installing SolidCraft 0.52.0. Unpacking.");
+        let r = solidcraft_row(&info(none, json!({"state": "failed", "note": "The download stopped (no internet connection: the address did not resolve)", "version": "0.52.0"})));
         assert_eq!(r["note"], "It did not install: The download stopped (no internet connection: the address did not resolve)."); assert_eq!((r["tone"].as_str(), r["buttons"][0]["label"].as_str()), (Some("warn"), Some("Try again")));
     }
 }

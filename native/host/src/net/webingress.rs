@@ -532,7 +532,7 @@ mod tests {
         ))
         .await;
         assert!(sc_absent.starts_with("HTTP/1.1 404 "), "{sc_absent}");
-        let sc_dir = crate::solidcraft::web::web_parent(&hub.cfg.home).join("0.50.0");
+        let sc_dir = crate::solidcraft::web::web_parent(&hub.cfg.home).join(crate::solidcraft::web::WEB_PIN.version);
         std::fs::create_dir_all(&sc_dir).unwrap();
         std::fs::write(sc_dir.join("index.html"), "<html></html>").unwrap();
         std::fs::write(sc_dir.join("solidcraft-web-test.js"), "export default async function(){}").unwrap();
@@ -544,6 +544,221 @@ mod tests {
         ))
         .await;
         assert!(sc_present.starts_with("HTTP/1.1 200 "), "{sc_present}");
+    }
+
+    #[tokio::test]
+    async fn solidcraft_web_routes_enforce_auth_csp_gzip_worker_and_save() {
+        use serde_json::json;
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let top = crate::plat::tmp::canonical("webingress-sc-web");
+        let (home, proj) = (top.join("home"), top.join("proj"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(proj.join("mech")).unwrap();
+        std::fs::write(proj.join("mech/part.sc"), b"initial-sc-data").unwrap();
+        std::fs::write(home.join("token"), "tok").unwrap();
+        std::fs::write(
+            home.join("events.jsonl"),
+            format!(
+                "{{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":{:?},\"at\":1}}\n\
+                 {{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":2}}\n\
+                 {{\"$\":\"SettingSet\",\"key\":\"web.enabled\",\"value\":\"1\",\"at\":3}}\n",
+                proj.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let cfg = crate::hub::Cfg {
+            home: home.clone(),
+            version: "0.16.4".into(),
+            commit: "test".into(),
+            listen: "127.0.0.1:0".into(),
+            os: "linux".into(),
+            arch: "x64".into(),
+        };
+        let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) }))
+            .await
+            .unwrap();
+        let (reg, _routes) = crate::net::start::open(&hub.cfg.home, "127.0.0.1", 0).unwrap();
+        let (req_json, poll_cookie) = reg.browser_request("person@example.com", "Test Browser").unwrap();
+        assert!(reg.browser_decide(req_json["id"].as_str().unwrap(), true));
+        let session_cookie = reg.browser_wait("person@example.com", &poll_cookie).await.unwrap().unwrap();
+        let authority = "desktop.example.test:8444";
+
+        let worker_hash = "c0683560cb48ff374ffb63ed8fd299e9f564acf5659db19c2c5edc9469457cc0";
+        let sc_dir = crate::solidcraft::web::web_parent(&hub.cfg.home).join(crate::solidcraft::web::WEB_PIN.version);
+        let worker_dir = sc_dir.join("workers").join(worker_hash);
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        std::fs::write(sc_dir.join("index.html"), "<html></html>").unwrap();
+        std::fs::write(sc_dir.join("solidcraft-web-test.js"), "export default async function(){}").unwrap();
+        std::fs::write(sc_dir.join("solidcraft-web-test_bg.wasm"), b"\x00asm\x01\x00\x00\x00").unwrap();
+        std::fs::write(worker_dir.join("solidcraft-compute-worker_loader.js"), "import init from './solidcraft-compute-worker.js';await init();").unwrap();
+        std::fs::write(worker_dir.join("solidcraft-compute-worker.js"), "export default async function(){}").unwrap();
+        std::fs::write(worker_dir.join("solidcraft-compute-worker_bg.wasm"), b"\x00asm\x01\x00\x00\x00").unwrap();
+
+        let send_bytes = |raw: Vec<u8>| {
+            let hub = hub.clone();
+            async move {
+                let (mut client, server) = tokio::io::duplex(64 * 1024);
+                let srv = tokio::spawn(async move { serve(hub, server, authority).await });
+                client.write_all(&raw).await.unwrap();
+                let mut resp = Vec::new();
+                client.read_to_end(&mut resp).await.unwrap();
+                let _ = srv.await;
+                resp
+            }
+        };
+        let split_resp = |resp: Vec<u8>| -> (String, Vec<u8>) {
+            let idx = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(resp.len());
+            (
+                String::from_utf8_lossy(&resp[..idx]).into_owned(),
+                resp[(idx + 4).min(resp.len())..].to_vec(),
+            )
+        };
+
+        // 1. Unpaired requests are 401
+        for raw in [
+            format!("GET /solidcraft-web/ HTTP/1.1\r\nHost: {authority}\r\nTailscale-User-Login: person@example.com\r\n\r\n"),
+            format!("GET /solidcraft-web/bp-boot.js HTTP/1.1\r\nHost: {authority}\r\nTailscale-User-Login: person@example.com\r\n\r\n"),
+            format!("POST /solidcraft-web/save?thread=t1&path=mech%2Fpart.sc HTTP/1.1\r\nHost: {authority}\r\nOrigin: https://{authority}\r\nTailscale-User-Login: person@example.com\r\nContent-Length: 3\r\n\r\nabc"),
+        ] {
+            let (head, _) = split_resp(send_bytes(raw.into_bytes()).await);
+            assert!(head.starts_with("HTTP/1.1 401 "), "{head}");
+        }
+
+        // 2. Paired GET /solidcraft-web/ serves self-hosted shell with CSP, worker meta, and bp-boot.js
+        let (idx_head, idx_body) = split_resp(
+            send_bytes(
+                format!(
+                    "GET /solidcraft-web/?thread=t1&path=mech%2Fpart.sc HTTP/1.1\r\nHost: {authority}\r\n\
+                     Tailscale-User-Login: person@example.com\r\nCookie: __Host-bp_web={session_cookie}\r\n\r\n"
+                )
+                .into_bytes(),
+            )
+            .await,
+        );
+        assert!(idx_head.starts_with("HTTP/1.1 200 "), "{idx_head}");
+        for expected in [
+            "'wasm-unsafe-eval'",
+            "worker-src 'self' blob:",
+            "connect-src 'self' blob: data:",
+            "frame-ancestors 'self'",
+        ] {
+            assert!(idx_head.contains(expected), "missing CSP token {expected}: {idx_head}");
+        }
+        let idx_str = String::from_utf8_lossy(&idx_body);
+        assert!(idx_str.contains("./bp-boot.js"), "{idx_str}");
+        assert!(
+            idx_str.contains(&format!("<meta name=\"solidcraft-compute-worker\" content=\"./workers/{worker_hash}/solidcraft-compute-worker_loader.js\">")),
+            "{idx_str}"
+        );
+
+        // 3. Paired GET /solidcraft-web/bp-boot.js returns JS MIME
+        let (boot_head, boot_body) = split_resp(
+            send_bytes(
+                format!(
+                    "GET /solidcraft-web/bp-boot.js HTTP/1.1\r\nHost: {authority}\r\n\
+                     Tailscale-User-Login: person@example.com\r\nCookie: __Host-bp_web={session_cookie}\r\n\r\n"
+                )
+                .into_bytes(),
+            )
+            .await,
+        );
+        assert!(boot_head.starts_with("HTTP/1.1 200 ") && boot_head.contains("application/javascript"), "{boot_head}");
+        assert!(String::from_utf8_lossy(&boot_body).contains("solidcraft-web-test_bg.wasm"));
+
+        // 4. Paired GET .wasm with Accept-Encoding: gzip returns valid gzipped WASM + X-Uncompressed-Length
+        let (wasm_head, wasm_body) = split_resp(
+            send_bytes(
+                format!(
+                    "GET /solidcraft-web/solidcraft-web-test_bg.wasm HTTP/1.1\r\nHost: {authority}\r\n\
+                     Accept-Encoding: gzip, br\r\nTailscale-User-Login: person@example.com\r\n\
+                     Cookie: __Host-bp_web={session_cookie}\r\n\r\n"
+                )
+                .into_bytes(),
+            )
+            .await,
+        );
+        assert!(wasm_head.starts_with("HTTP/1.1 200 "), "{wasm_head}");
+        assert!(wasm_head.contains("Content-Type: application/wasm"), "{wasm_head}");
+        assert!(wasm_head.contains("Content-Encoding: gzip\r\n"), "{wasm_head}");
+        assert!(wasm_head.contains("X-Uncompressed-Length: 8\r\n"), "{wasm_head}");
+        let mut dec = flate2::read::GzDecoder::new(&wasm_body[..]);
+        let mut plain = Vec::new();
+        std::io::Read::read_to_end(&mut dec, &mut plain).unwrap();
+        assert_eq!(plain, b"\x00asm\x01\x00\x00\x00");
+
+        // 5. Paired GET worker loader returns 200 JS
+        let (wk_head, _) = split_resp(
+            send_bytes(
+                format!(
+                    "GET /solidcraft-web/workers/{worker_hash}/solidcraft-compute-worker_loader.js HTTP/1.1\r\nHost: {authority}\r\n\
+                     Tailscale-User-Login: person@example.com\r\nCookie: __Host-bp_web={session_cookie}\r\n\r\n"
+                )
+                .into_bytes(),
+            )
+            .await,
+        );
+        assert!(wk_head.starts_with("HTTP/1.1 200 ") && wk_head.contains("application/javascript"), "{wk_head}");
+
+        // 6. Paired GET /files/get loads mech/part.sc
+        let (get_head, get_body) = split_resp(
+            send_bytes(
+                format!(
+                    "GET /files/get?thread=t1&path=mech%2Fpart.sc HTTP/1.1\r\nHost: {authority}\r\n\
+                     Tailscale-User-Login: person@example.com\r\nCookie: __Host-bp_web={session_cookie}\r\n\r\n"
+                )
+                .into_bytes(),
+            )
+            .await,
+        );
+        assert!(get_head.starts_with("HTTP/1.1 200 "), "{get_head}");
+        assert_eq!(get_body, b"initial-sc-data");
+
+        // 7. POST /solidcraft-web/save CSRF Origin enforcement, valid save, and traversal/ext rejection
+        let (no_origin_head, _) = split_resp(
+            send_bytes(
+                format!(
+                    "POST /solidcraft-web/save?thread=t1&path=mech%2Fpart.sc HTTP/1.1\r\nHost: {authority}\r\n\
+                     Tailscale-User-Login: person@example.com\r\nCookie: __Host-bp_web={session_cookie}\r\nContent-Length: 3\r\n\r\nbad"
+                )
+                .into_bytes(),
+            )
+            .await,
+        );
+        assert!(no_origin_head.starts_with("HTTP/1.1 401 "), "{no_origin_head}");
+
+        let (save_head, save_body) = split_resp(
+            send_bytes(
+                format!(
+                    "POST /solidcraft-web/save?thread=t1&path=mech%2Fpart.sc HTTP/1.1\r\nHost: {authority}\r\n\
+                     Origin: https://{authority}\r\nTailscale-User-Login: person@example.com\r\n\
+                     Cookie: __Host-bp_web={session_cookie}\r\nContent-Length: 14\r\n\r\nupdated-sc-bin"
+                )
+                .into_bytes(),
+            )
+            .await,
+        );
+        assert!(save_head.starts_with("HTTP/1.1 200 "), "{save_head}");
+        let save_json: serde_json::Value = serde_json::from_slice(&save_body).unwrap();
+        assert_eq!(save_json["ok"], true);
+        assert_eq!(std::fs::read(proj.join("mech/part.sc")).unwrap(), b"updated-sc-bin");
+
+        for bad_path in ["..%2Fescape.sc", "run.sh"] {
+            let (bad_head, _) = split_resp(
+                send_bytes(
+                    format!(
+                        "POST /solidcraft-web/save?thread=t1&path={bad_path} HTTP/1.1\r\nHost: {authority}\r\n\
+                         Origin: https://{authority}\r\nTailscale-User-Login: person@example.com\r\n\
+                         Cookie: __Host-bp_web={session_cookie}\r\nContent-Length: 3\r\n\r\nbad"
+                    )
+                    .into_bytes(),
+                )
+                .await,
+            );
+            assert!(bad_head.starts_with("HTTP/1.1 400 "), "{bad_path}: {bad_head}");
+        }
     }
 }
 
