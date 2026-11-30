@@ -31,15 +31,15 @@ A small Python service behind nginx on a Debian host.
 Short plain-text emails follow an order (`mail.py`), each once per order:
 
 - **thanks**, to the customer, the moment Stripe confirms the payment;
-- **in production**, to the customer, when the order list sets the order placed;
-- **the tracking number**, to the customer, when the order list has it shipped with a tracking number
-  (with the courier's tracking page for DHL, UPS and FedEx);
+- **on its way**, to the customer, with the tracking number, when the order list has it shipped with a
+  tracking number (with the courier's tracking page for DHL, UPS and FedEx);
 - **new order**, to us (`FAB_MAIL_NOTIFY`), when an order is paid.
 
-The order list's two go out only while its "email the customer" box is ticked; the box starts ticked,
-except on an order already shipped (its number is being added later). A Save made by a script sends
-nothing unless it posts `mail=1`. The order list shows when each email went out, or why it has not:
-one the mail server refused is tried again every ten minutes for a day.
+Nothing is sent when an order goes into production. The tracking email goes out only while the order
+list's "email the customer" box is ticked; the box starts ticked, except on an order already shipped
+(its number is being added later). A Save made by a script sends nothing unless it posts `mail=1`.
+The order list shows when each email went out, or why it has not: one the mail server refused is
+tried again every ten minutes for a day.
 
 Mail is off until the first two are in `/etc/fab/env`, and in the pilot:
 

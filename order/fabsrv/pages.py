@@ -172,7 +172,7 @@ def _view_url(view, find):
 # what the order list calls each email (mail.py): three to the customer, "new" to us
 MAILS = {"paid": "thanks for your order", "placed": "in production", "shipped": "the tracking number"}
 # the emails a Save can still send, by the order's status now
-MAIL_NEXT = {"paid": ("placed", "shipped"), "placed": ("shipped",), "shipped": ("shipped",)}
+MAIL_NEXT = {"paid": ("shipped",), "placed": ("shipped",), "shipped": ("shipped",)}
 
 
 def _mail_lines(sent):
@@ -192,9 +192,8 @@ def _mail_lines(sent):
 def admin(rows, view="todo", find="", logs=None, mails=None, mail_on=False):
     """The orders in one view (VIEWS) matching `find`, each with what to order where: its parts,
     options and costs, the customer's address, the files to download, its history with Undo, and
-    the emails it got. While an email is still to come an order has a ticked box: saving it placed
-    emails the customer that it is in production, saving it shipped with a tracking number emails
-    them the number."""
+    the emails it got. Until the tracking email has gone an order has a box: saving it shipped with a
+    tracking number while it is ticked emails the customer the number."""
     logs = logs or {}
     mails = mails or {}
     view = view if any(v[0] == view for v in VIEWS) else "todo"
@@ -218,8 +217,8 @@ def admin(rows, view="todo", find="", logs=None, mails=None, mail_on=False):
            ".b-paid{color:var(--warn);border-color:var(--warn)}.b-expired,.b-open{color:var(--muted)}"
            "details{margin-top:8px}summary{cursor:pointer;color:var(--muted);font-size:13px}</style>"
            "<h1>Orders</h1><p class=sub>Place each paid order with the fab using its files and options, then set its status: "
-           "the customer's buy thread follows it. " + ("While “email the customer” is ticked, placed emails them that it is "
-                                                         "in production, and shipped with a tracking number emails them the number. "
+           "the customer's buy thread follows it. " + ("While “email the customer” is ticked, shipped with a tracking number "
+                                                         "emails them the number. "
                                                          if mail_on else "") + "Every change is kept under History, with Undo.</p>",
            f"<form class=find method=get action='/admin'><input type=hidden name=view value='{e(view)}'>"
            f"<input name=find value='{e(find)}' placeholder='Find: name, email, project, order or quote id, tracking, note, country, city'>"
@@ -260,7 +259,7 @@ def admin(rows, view="todo", find="", logs=None, mails=None, mail_on=False):
             # already shipped starts with it clear: its number is being added later, maybe much later
             due = [k for k in MAIL_NEXT.get(o["status"], ()) if not any(m["kind"] == k for m in got)]
             box = ("<label class=small style='align-self:center;white-space:nowrap' title='"
-                   + e("; ".join({"placed": "placed: in production", "shipped": "shipped with a tracking number: the number"}[k] for k in due))
+                   + e("shipped with a tracking number: the number")
                    + f"'><input type=checkbox name=mail value=1{'' if o['status'] == 'shipped' else ' checked'}> email the customer</label>"
                    if mail_on and o["email"] and due else "")
             out.append(f"<form method=post action='/admin/order/{e(o['id'])}' style='display:flex;gap:8px;margin-top:8px'>"

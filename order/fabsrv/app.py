@@ -11,8 +11,7 @@
     GET  /admin                         orders by status (?view=), searched (?find=) (FAB_ADMIN_TOKEN as a cookie or ?k=)
     GET  /admin/files/{id}              a paid quote's files as one zip
     POST /admin/order/{id}              an order's status, tracking and note (kept in its history); with mail=1,
-                                        placed emails the customer that it is in production, and shipped
-                                        with a tracking number emails them the number
+                                        shipped with a tracking number emails the customer the number
     POST /admin/order/{id}/undo         the order list's newest change to it, undone
 
 Every client sends X-Backplane-Install, a random id made once per install;
@@ -317,8 +316,6 @@ async def admin_order(oid: str, request: Request):
     # the order list's box: a Save from anything else (a script) emails nobody unless it says so.
     # Each email goes once per order (mail.queue), so a later Save or an Undo never repeats one.
     if form.get("mail"):
-        if status == "placed" and o["status"] != "placed":
-            mail.queue(oid, "placed")
         if status == "shipped" and tracking:  # also when the number is added to an order already shipped
             mail.queue(oid, "shipped")
     return RedirectResponse(back_to(form), status_code=303)

@@ -96,6 +96,7 @@ def test_a_confirmed_payment_sends_the_thanks_once(post):
     assert m["Subject"] == "Thanks for your order: Amp board" and m["Reply-To"] is None
     body = m.get_content()
     assert body.startswith("Hi Ada,\n") and "payment of $59.41" in body and '"Amp board"' in body
+    assert "email you the tracking number when it's on its way" in body and "production" not in body
     assert m.get_content_type() == "text/plain" and m["Message-ID"].endswith("@example.com>")
     assert post.seen["host"] == "relay.example.com" and post.seen["port"] == 587
     assert post.seen["local_hostname"] == "example.com" and post.seen["source_address"] is None and "login" not in post.seen
@@ -124,58 +125,48 @@ def test_a_paid_order_is_told_to_us_too(post, monkeypatch):
     assert "Emailed “thanks for your order”" in page and "Emailed you “new order”" in page
 
 
-def test_the_order_list_emails_production_then_the_tracking_number(post):
+def test_the_order_list_emails_only_the_tracking_number(post):
     c, oid = admin(), order(status="paid")
     page = lambda: c.get("/admin", params={"view": "all", "find": oid}).text  # noqa: E731
-    assert "name=mail value=1 checked> email the customer" in page() and "placed emails them" in page()
+    assert "name=mail value=1 checked> email the customer" in page() and "emails them the number" in page()
 
-    save(c, oid, status="placed")  # a Save that is not the page's own (no box): nobody is emailed
-    assert post.sent == []
-    assert c.post(f"/admin/order/{oid}/undo", follow_redirects=False).status_code == 303
-    save(c, oid, status="placed", mail="1")
-    m, to = post.sent[0]
-    assert len(post.sent) == 1 and to == ["ada@example.com"] and m["Subject"] == "In production: Amp board"
-    body = m.get_content()
-    assert "Hi Ada," in body and "is now in production" in body
-    assert "ships straight to you by DHL Express (duties paid), 2-4 business days in transit." in body
-    assert "email you the tracking number" in body
-    # set again after an Undo: still one
-    assert c.post(f"/admin/order/{oid}/undo", follow_redirects=False).status_code == 303
-    save(c, oid, status="placed", mail="1")
-    assert len(post.sent) == 1
-    assert "Emailed “in production”" in page() and "name=mail value=1 checked>" in page(), "the tracking email is still to come"
-
+    save(c, oid, status="placed", mail="1")  # going into production tells the customer nothing
+    assert post.sent == [] and oid not in store.mails()
     save(c, oid, status="shipped", mail="1")  # shipped, but no number yet: nothing to tell
-    assert len(post.sent) == 1
+    assert post.sent == []
     assert "name=mail value=1> email the customer" in page(), "an order already shipped starts with the box clear"
+    save(c, oid, status="shipped", tracking=" 1234567890 ")  # a Save without the box (a script): nobody is emailed
+    assert post.sent == []
     save(c, oid, status="shipped", tracking=" 1234567890 ", mail="1")  # the number, added later
-    m, to = post.sent[1]
-    assert len(post.sent) == 2 and to == ["ada@example.com"] and m["Subject"] == "Shipped: Amp board"
+    m, to = post.sent[0]
+    assert len(post.sent) == 1 and to == ["ada@example.com"] and m["Subject"] == "On its way: Amp board"
     body = m.get_content()
-    assert "has shipped by DHL Express (duties paid), 2-4 business days in transit." in body
+    assert body.startswith("Hi Ada,\n") and "is on its way by DHL Express (duties paid), 2-4 business days in transit." in body
     assert "Tracking number: 1234567890\nhttps://www.dhl.com/en/express/tracking.html?AWB=1234567890\n" in body
+    assert "Questions" not in body
     save(c, oid, status="shipped", tracking="1234567899", mail="1")  # a corrected number is not sent again
-    assert len(post.sent) == 2
+    assert c.post(f"/admin/order/{oid}/undo", follow_redirects=False).status_code == 303
+    save(c, oid, status="shipped", tracking="1234567899", mail="1")  # nor after an Undo
+    assert len(post.sent) == 1
     assert "Emailed “the tracking number”" in page() and "name=mail" not in page(), "nothing left to send"
 
-    # straight from paid to shipped: the tracking number alone
+    # straight from paid to shipped, and a courier we have no page for
     direct = order(title="Pedal board", status="paid", method="Global Standard Direct Line")
     save(c, direct, status="shipped", tracking="LX123456789CN", mail="1")
-    m, _ = post.sent[2]
-    assert len(post.sent) == 3 and m["Subject"] == "Shipped: Pedal board"
-    assert "Tracking number: LX123456789CN\n\n" in m.get_content(), "no link for a courier we don't know"
+    m, _ = post.sent[1]
+    assert m["Subject"] == "On its way: Pedal board" and "Tracking number: LX123456789CN\n\n" in m.get_content()
 
 
 def test_a_refused_email_is_kept_and_tried_again(post, capsys):
     c, oid = admin(), order(status="paid")
     post.fail = smtplib.SMTPRecipientsRefused({"ada@example.com": (550, b"relay not allowed")})
-    save(c, oid, status="placed", mail="1")
+    save(c, oid, status="shipped", tracking="1234567890", mail="1")
     row = store.mails()[oid][0]
     assert post.sent == [] and row["sent"] is None and row["tries"] == 1 and "550" in row["error"]
-    assert store.order(oid)["status"] == "placed", "the Save itself never waits on, or fails with, the mail server"
+    assert store.order(oid)["status"] == "shipped", "the Save itself never waits on, or fails with, the mail server"
     out = capsys.readouterr().out
     assert "not sent: SMTPRecipientsRefused" in out and "ada@example.com" not in out, "the log names no address"
-    assert "Email “in production” not sent yet (1 tries, retried for a day)" in c.get("/admin", params={"view": "all", "find": oid}).text
+    assert "Email “the tracking number” not sent yet (1 tries, retried for a day)" in c.get("/admin", params={"view": "all", "find": oid}).text
     post.fail = None
     assert mail.flush() == 1 and len(post.sent) == 1 and store.mails()[oid][0]["sent"]
     assert mail.flush() == 0 and len(post.sent) == 1
@@ -233,7 +224,6 @@ def test_the_command_line_shows_and_tests(post, capsys):
     assert mail._main(["test", "me@example.com"]) == 0
     assert [(m["Subject"], m["To"], to) for m, to in post.sent] == [
         ("[test] Thanks for your order: Sample board", "me@example.com", ["me@example.com"]),
-        ("[test] In production: Sample board", "me@example.com", ["me@example.com"]),
-        ("[test] Shipped: Sample board", "me@example.com", ["me@example.com"]),
+        ("[test] On its way: Sample board", "me@example.com", ["me@example.com"]),
         ("[test] New order: Sample board · $59.41", "me@example.com", ["me@example.com"])]
     assert mail._main(["show", "o_nobody", "paid"]) == "no such order" and "python -m fabsrv.mail" in mail._main([])

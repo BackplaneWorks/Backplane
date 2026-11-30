@@ -1,18 +1,19 @@
-"""Emails at an order's stages: three to the customer, one to us.
+"""Emails at an order's stages: two to the customer, one to us.
 
     paid     thanks, the moment Stripe confirms the payment
-    placed   it is in production: when the order list sets the order placed
-    shipped  the tracking number: when the order list has it shipped with a tracking number
+    shipped  on its way, with the tracking number: when the order list has it shipped with a number
     new      to us (FAB_MAIL_NOTIFY): an order was paid and waits to be placed
 
-The order list's two go out only while its "email the customer" box is ticked.
+No email says an order went into production: the person found it noise (2026-11-30). "placed"
+stays a kind so the few sent before still show on the order list; nothing queues it any more.
+The shipped email goes out only while the order list's "email the customer" box is ticked.
 Off until FAB_MAIL_HOST and FAB_MAIL_FROM are set, and in the pilot. A stage's
 email is queued in the `mail` table, once per order for good, and sent from a
 thread of its own, so neither the return page nor a Save waits on the mail
 server; one that fails is tried again by the ten-minute sweep, for a day. Plain
 text, to the address Stripe collected: only someone who paid is ever written to.
 
-    python -m fabsrv.mail test someone@example.com                  send every email as a sample
+    python -m fabsrv.mail test someone@example.com                  send each email as a sample
     python -m fabsrv.mail show <order id> paid|placed|shipped|new   print an order's email; nothing is sent
 """
 import email.message
@@ -80,7 +81,7 @@ def text(kind, o, quote):
                 f"{hi}\n\n"
                 f"Thanks for your order. We received your payment of ${o['amount'] / 100:,.2f} for \"{title}\" "
                 "and are placing it with the manufacturer.\n\n"
-                "We'll email you again when it is in production. Backplane also shows the progress in your buy thread.\n\n"
+                "We'll email you the tracking number when it's on its way. Backplane also shows the progress in your buy thread.\n\n"
                 f"{config.COMPANY}\n")
     if kind == "placed":
         ships = (f"Once made, it ships straight to you by {method}" + (f", {days} in transit" if days else "") + "."
@@ -93,9 +94,9 @@ def text(kind, o, quote):
     if kind == "shipped":
         number = _line(o["tracking"], 60)
         url = track_url(method, number)
-        return (f"Shipped: {title}",
+        return (f"On its way: {title}",
                 f"{hi}\n\n"
-                f"Your order \"{title}\" has shipped" + (f" by {method}" if method else "")
+                f"Your order \"{title}\" is on its way" + (f" by {method}" if method else "")
                 + (f", {days} in transit" if method and days else "") + ".\n\n"
                 f"Tracking number: {number}\n" + (f"{url}\n" if url else "") + "\n"
                 f"Thanks again,\n{config.COMPANY}\n")
@@ -185,7 +186,7 @@ def _main(argv):
         o = {"email": argv[1], "amount": 5941, "tracking": "1234567890",
              "shipping": json.dumps({"name": "Alex Example", "address": {"city": "Springfield", "state": "IL", "country": "US"}})}
         quote = {"title": "Sample board", "shipping": {"method": "DHL Express (duties paid)", "days": "2-4 business days"}}
-        for kind in KINDS:
+        for kind in ("paid", "shipped", "new"):
             m = message(kind, o, quote, to=[argv[1]])
             m.replace_header("Subject", "[test] " + m["Subject"])
             _send(m, [argv[1]], copy=False)
