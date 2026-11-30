@@ -353,6 +353,8 @@ fn agent_row(f: &Facts, a: &Agent) -> Value {
     }
 }
 
+/// The Agents step's word on spending: a per-task budget is optional and off (unlimited) until set in Settings.
+pub const SPEND_NOTE: &str = "Off by default, so tasks run without a limit. Set a per-task budget in Settings, Threads and git.";
 fn agents(f: &Facts, session: &Value) -> Step {
     let body = "You need one agent on this computer. Install it and connect your account: Claude and Codex sign in right here, the others with their own command.".to_string();
     let more = draft(session, "@ob.more") == "1";
@@ -360,6 +362,8 @@ fn agents(f: &Facts, session: &Value) -> Step {
     let rest: Vec<&str> = AGENTS[MAIN_AGENTS..].iter().map(|a| a.name).collect();
     rows.push(row("More agents", &format!("{} and {}.", rest[..rest.len() - 1].join(", "), rest[rest.len() - 1]), vec![btn(if more { "Hide" } else { "Show" }, "ob-more", "", false)]));
     if more { rows.extend(AGENTS[MAIN_AGENTS..].iter().map(|a| agent_row(f, a))); }
+    // what a task may spend: said once, here where the agents are set up (the setting is in Settings; off unless it is set)
+    rows.push(row("Spend budget", SPEND_NOTE, vec![]));
     rows.push(row("Check again", "After you install or sign in somewhere else.", vec![btn("Check again", "ob-check", "", false)]));
     // Connect opens that provider's accounts panel under the list
     let panel = match draft(session, "@ob.panel") { p @ ("claude" | "codex") => p.to_string(), _ => String::new() };
@@ -933,7 +937,7 @@ mod tests {
         let mut c = blank(); c["agents"] = json!({"claude": {"path": "/x/claude", "version": "2.1.0", "signed": "yes"}, "codex": {"path": "/x/codex", "version": "0.1.0"}});
         let d = at(&cst(c, &[]), "agents", &i, &desk()); assert_eq!((d["next"].as_str(), d["quiet_next"].as_bool(), accents(&d)), (Some("Next"), Some(false), 0), "{}", d["rows"]);
         let labels: Vec<String> = p["rows"].as_array().unwrap().iter().map(|r| s_(r, "label")).collect();
-        assert_eq!(labels.last().map(String::as_str), Some("Check again"));
+        assert_eq!(&labels[labels.len() - 2..], ["Spend budget", "Check again"]); assert!(row_of(&p, "Spend budget")["note"].as_str().unwrap().starts_with("Off by default"));
     }
     #[test] fn a_page_with_nothing_to_do_left_by_the_step_list_is_seen() {
         let (i, s0) = (info("linux"), cst(blank(), &[]));
@@ -1219,7 +1223,7 @@ mod tests {
         for os in ["linux", "darwin", "windows"] {
             let (s0, mut i) = (cst(blank(), &[]), info(os)); i["arch"] = json!("x64");
             let p = at_with(&s0, json!({"@ob.step": "agents", "@ob.more": "1"}), &i);
-            for r in p["rows"].as_array().unwrap().iter().filter(|r| r["label"] != "More agents" && r["label"] != "Check again") { assert!(!r["buttons"].as_array().unwrap().is_empty(), "{os}: {r}"); }
+            for r in p["rows"].as_array().unwrap().iter().filter(|r| r["label"] != "More agents" && r["label"] != "Check again" && r["label"] != "Spend budget") { assert!(!r["buttons"].as_array().unwrap().is_empty(), "{os}: {r}"); }
             let t = at(&s0, "tools", &i, &desk()); for l in ["KiCad", "FreeCAD"] { assert!(!row_of(&t, l)["buttons"].as_array().unwrap().is_empty(), "{os}: {l}"); }
         }
         let ob = |os: &str, tool: &str| { let mut i = info(os); i["arch"] = json!("x64"); at(&cst(blank(), &[]), "agents", &i, &desk())["rows"].to_string().contains(&format!("\"ob-install\",\"value\":\"{tool}\"")) };

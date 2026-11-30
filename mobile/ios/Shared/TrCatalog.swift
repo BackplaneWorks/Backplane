@@ -377,6 +377,8 @@ gpui.f2.v.runcmd	Version {v}. If it is not signed in yet, run {cmd} in a termina
 gpui.f2.i.runcmd	Installed. If it is not signed in yet, run {cmd} in a terminal.	インストール済み。まだサインインしていなければ、ターミナルで {cmd} を実行してください。	Instalado. Si aún no ha iniciado sesión, ejecuta {cmd} en una terminal.
 gpui.f2.more.agents	More agents	その他のエージェント	Más agentes
 gpui.f2.check.after	After you install or sign in somewhere else.	別の場所でインストールやサインインをした後に。	Después de instalar o iniciar sesión en otro sitio.
+gpui.f2.spend.budget	Spend budget	利用予算	Presupuesto de gasto
+gpui.f2.spend.budget.note	Off by default, so tasks run without a limit. Set a per-task budget in Settings, Threads and git.	初期状態ではオフで、タスクは上限なしで動きます。タスクごとの予算は「設定」の「スレッドと git」で決められます。	Desactivado por defecto, así que las tareas se ejecutan sin límite. Fija un presupuesto por tarea en Ajustes, Hilos y git.
 gpui.f2.tools	Design tools	設計ツール	Herramientas de diseño
 gpui.f2.tools.body	Agents use KiCad for boards and schematics, and SolidCraft and FreeCAD for mechanical parts. Skip those two if you only design boards.	エージェントは基板と回路図にKiCadを、機構部品にSolidCraftとFreeCADを使います。基板だけを設計するならこの2つは飛ばしてかまいません。	Los agentes usan KiCad para placas y esquemáticos, y SolidCraft y FreeCAD para piezas mecánicas. Salta esos dos si solo diseñas placas.
 gpui.f2.kicad.ok	Backplane KiCad {v} at {path}. Agents can edit a board in a running KiCad.	Backplane KiCad {v}（{path}）。エージェントは起動中のKiCadで基板を編集できます。	Backplane KiCad {v} en {path}. Los agentes pueden editar una placa en un KiCad en ejecución.
