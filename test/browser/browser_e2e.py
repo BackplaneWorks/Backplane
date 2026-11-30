@@ -131,7 +131,7 @@ def main():
     def at(name): return [e for e in ev if e["_mark"] == name]
     def any_(name, f): return any(f(e) for e in at(name))
     last = lambda name: (at(name) or [{}])[-1]
-    modes = sorted({e.get("mode", "") for e in ev})
+    modes = sorted({e.get("mode", "") for e in ev if not e.get("starting")})
     checks = [
         ("the client exited 0 by itself (it survived the run)", rc == 0, f"rc={rc}"),
         ("the Browser tab opened a page", any_("open", lambda e: e.get("ok") and (e.get("tabs", 0) >= 1)), json.dumps(last("open"))[:300]),
