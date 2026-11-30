@@ -276,12 +276,11 @@ struct Chip { range: Range<usize>, text: SharedString, cmd: bool, id: SharedStri
 
 /// The room a code span's buttons take after its end (they show over what follows while the pointer is there): one icon, or two for a command.
 fn chip_room(cmd: bool) -> f32 { if cmd { 52. } else { 28. } }
-/// Where a span from `a` to `b` (the text positions of its ends, lines `lh` tall) is drawn, line by line, in text `left`..`right`, and the room
-/// after its end where its buttons go: the pointer anywhere over these keeps them shown.
-pub fn chip_hot(a: Point<Pixels>, b: Point<Pixels>, lh: Pixels, left: Pixels, right: Pixels, room: Pixels) -> Vec<Bounds<Pixels>> {
-    let mut out = line_rects(a, b, lh, left, right);
-    out.push(Bounds::from_corners(point(b.x, b.y - px(3.)), point(b.x + room, b.y + lh + px(3.))));
-    out
+/// Where the pointer keeps a span's buttons shown: over the span itself (`rects`: where it is drawn, row by row) and over the room after its end
+/// (`b`, lines `lh` tall) where the buttons go.
+pub fn chip_hot(mut rects: Vec<Bounds<Pixels>>, b: Point<Pixels>, lh: Pixels, room: Pixels) -> Vec<Bounds<Pixels>> {
+    rects.push(Bounds::from_corners(point(b.x, b.y - px(3.)), point(b.x + room, b.y + lh + px(3.))));
+    rects
 }
 
 impl SelText {
@@ -383,8 +382,8 @@ impl Element for SelText {
         // a code span's copy button (and Run in terminal for a command), after its end, while the pointer is over it or a button has the keyboard
         let mouse = window.mouse_position(); let app = self.reg.borrow().app.clone(); let light = self.light;
         for ch in self.chips.iter_mut() {
-            let (Some(pa), Some(pb)) = (layout.position_for_index(ch.range.start), layout.position_for_index(ch.range.end)) else { ch.el = None; continue };
-            ch.hot = chip_hot(pa, pb, lh, bounds.left(), bounds.right(), px(chip_room(ch.cmd)));
+            let Some(pb) = layout.position_for_index(ch.range.end) else { ch.el = None; continue };
+            ch.hot = chip_hot(layout.range_rects(ch.range.clone()), pb, lh, px(chip_room(ch.cmd)));
             let run_id = SharedString::from(format!("run:{}", ch.id));
             ch.shown = ch.hot.iter().any(|h| h.contains(&mouse)) || super::copyable::focused(&ch.id, window) || super::copyable::focused(&run_id, window) || super::copyable::just_copied(&ch.id)
                 || crate::art::rects_on();   // check runs draw every button, so the window tests find them where the pointer has not been
@@ -409,7 +408,9 @@ impl Element for SelText {
         let (lh, left, right) = (layout.line_height(), bounds.left(), bounds.right());
         let shade = theme::color(self.light, "raise");
         for r in &self.shaded {
-            if let (Some(pa), Some(pb)) = (layout.position_for_index(r.start), layout.position_for_index(r.end)) { for q in line_rects(pa, pb, lh, left, right) { window.paint_quad(fill(q, shade)); } }
+            // row by wrapped row, around the span's own glyphs (`range_rects`): two positions and the text's edges left a box after the last word of the
+            // row above a span that wrapped whole (a position on a wrap point is the end of the row before), and ran a wrapped span's shade to the edge
+            for q in layout.range_rects(r.clone()) { window.paint_quad(fill(q, shade)); }
         }
         let range = { let r = self.reg.borrow(); r.at(&self.id, self.idx).and_then(|o| r.sel.within(o, r.blocks[o].text.len())) };
         if let Some(range) = range {
@@ -1817,6 +1818,31 @@ mod tests {
         let reg: Reg = Default::default(); let st = SelText::new(&reg, spans, Kind::Body, false);
         assert!(st.runs(&TextStyle::default()).iter().all(|r| r.background_color.is_none()), "no run paints a background over the selection");
         assert_eq!(st.shaded, vec![15..37, 42..43]);
+    }
+    // Nov 30: "… and iOS TestFlight 0.16.4 (build `202611271111`) has been uploaded": the code span wrapped whole onto the next row and a grey box stood
+    // after "(build " at the end of the row above. Rows are told by where each starts; x by a fixed 10 px a byte, so the numbers read off.
+    #[test] fn a_code_span_is_shaded_around_its_own_glyphs_on_each_wrapped_row() {
+        let (lh, o) = (px(20.), point(px(100.), px(50.)));
+        let rects = |r: Range<usize>, breaks: &[usize], len: usize| wrapped_range_rects(r, breaks, len, |i| px(10. * i as f32), o, lh);
+        let rect = |x0: f32, row: f32, x1: f32| Bounds::from_corners(point(px(100. + x0), px(50. + 20. * row)), point(px(100. + x1), px(70. + 20. * row)));
+        // a line of 30 bytes in three rows: 0..12, 12..24, 24..30
+        let (breaks, len) = ([12usize, 24], 30usize);
+        assert_eq!(rects(2..6, &breaks, len), vec![rect(20., 0., 60.)], "on one row: its glyphs");
+        // the span that wrapped whole: it starts where the second row does, so nothing of it is on the first
+        assert_eq!(rects(12..18, &breaks, len), vec![rect(0., 1., 60.)], "no box at the end of the row above");
+        assert_eq!(rects(24..30, &breaks, len), vec![rect(0., 2., 60.)]);
+        // a span cut by a wrap: to the row's last glyph (not the text's edge), then from the next row's first
+        assert_eq!(rects(8..15, &breaks, len), vec![rect(80., 0., 120.), rect(0., 1., 30.)]);
+        assert_eq!(rects(8..27, &breaks, len), vec![rect(80., 0., 120.), rect(0., 1., 120.), rect(0., 2., 30.)], "a whole row between: its glyphs' width");
+        // an end on a wrap point belongs to the row before; an end past the line is the line's; an empty range and one past the line are nothing
+        assert_eq!(rects(8..12, &breaks, len), vec![rect(80., 0., 120.)]);
+        assert_eq!(rects(26..99, &breaks, len), vec![rect(20., 2., 60.)]);
+        assert!(rects(12..12, &breaks, len).is_empty() && rects(30..40, &breaks, len).is_empty());
+        // a line that does not wrap
+        assert_eq!(rects(3..5, &[], 10), vec![rect(30., 0., 50.)]);
+        // the buttons' room follows the span's end, after the span's own rows
+        let hot = chip_hot(rects(12..18, &breaks, len), point(px(160.), px(70.)), lh, px(28.));
+        assert_eq!(hot.len(), 2); assert_eq!(hot[0], rect(0., 1., 60.)); assert_eq!((hot[1].left(), hot[1].right()), (px(160.), px(188.)));
     }
     #[test] fn a_range_covers_its_lines() {
         let (lh, l, r) = (px(10.), px(0.), px(100.));
