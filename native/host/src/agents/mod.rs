@@ -299,6 +299,7 @@ impl Agents {
     /// the actor could not do while it waited on the switch.
     async fn healthy(&self, thread: &str) { if !crate::copy::person_turn_allowed() { crate::settings::driver::preflight(&self.hub, thread).await } }
     pub async fn stop(self: &Arc<Self>, thread: &str) -> Result<(), String> {
+        self.ends_of(thread).stop_waiting(); // a start waiting for the pre-turn snapshot or earlier turn's checkpoint gives up now
         let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
         tx.try_send(Cmd::Stop { reply }).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.map_err(|_| "the thread's agent stopped".to_string())
     }
@@ -700,7 +701,8 @@ pub(crate) struct HistEnds { n: std::sync::atomic::AtomicUsize, done: tokio::syn
 impl HistEnds {
     /// The person pressed Stop: a start waiting for the capture is cancelled (nothing is spawned; the Stop itself ends the turn).
     pub(crate) fn stop_waiting(&self) { self.stops.fetch_add(1, Relaxed); self.stopped.notify_waiters() }
-    async fn stopped_since(&self, gen: u64) { loop { let w = self.stopped.notified(); tokio::pin!(w); w.as_mut().enable(); if self.stops.load(Relaxed) != gen { return } w.await } }
+    pub(crate) fn stop_gen(&self) -> u64 { self.stops.load(Relaxed) }
+    pub(crate) async fn stopped_since(&self, gen: u64) { loop { let w = self.stopped.notified(); tokio::pin!(w); w.as_mut().enable(); if self.stops.load(Relaxed) != gen { return } w.await } }
 }
 /// How long a turn waits for the earlier one's checkpoint before saying so.
 const CKPT_SAY: Duration = Duration::from_secs(2);
@@ -942,7 +944,7 @@ impl Actor {
         self.recent.push_back(msg.clone()); if self.recent.len() > RECENT { self.recent.pop_front(); }
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed);
         // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if let Err(why) = self.ag.turn_guard_start_by(&th, &cwd, Some(&text), self.pressed && origin.is_none()).await { self.fail(why, "git", &hub_id("git", now_s(), self.ag.seq())).await; return Ok(()) } // #1163: the hub's snapshot (and the review mode) before the agent gets anything (snapguard.rs)
+        if !self.guard_turn_start(&cwd, Some(&text), self.pressed && origin.is_none()).await { return Ok(()) }
         self.jobs_start(&cwd, &msg); if !self.settle_ends().await { return Ok(()) } // a Stop while it waited for the checkpoint: no agent is started, the Stop ends the turn
         // the person's message starts the turn: the <terminals> note follows it (and the chat's unpinned terminals stop)
         let rv_block = { let w = self.ag.world().await; let ops: Vec<_> = w.reviews.get(&th).map(|v| v.iter().filter_map(|(k, sm, at)| crate::files::kicad::review::of(crate::files::kicad::review::TONE, k, sm, *at)).collect()).unwrap_or_default(); crate::files::kicad::review::prompt(&crate::files::kicad::review::fold(&ops)) }; // Review.agent: the open comments follow every message
@@ -993,7 +995,7 @@ impl Actor {
         let text = if handed.is_empty() { text } else { format!("{handed}\n\n{text}") };
         self.commit(ev).await;
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if let Err(why) = self.ag.turn_guard_start(&th, &cwd, Some(&text)).await { self.fail(why, "git", &hub_id("git", now_s(), self.ag.seq())).await; return Ok(()) }
+        if !self.guard_turn_start(&cwd, Some(&text), false).await { return Ok(()) }
         self.jobs_start(&cwd, ""); if !self.settle_ends().await { return Ok(()) }
         if self.codex { self.codex_run(&t, &cwd, &text).await } else { let msg = hub_id("q", now, self.ag.seq()); self.claude_send(&t, &cwd, &msg, &text, &text, now).await }
         Ok(())
@@ -1154,7 +1156,7 @@ impl Actor {
         self.cx = cx; self.cwd = cwd.clone(); self.codex = t.provider != "claude"; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
         let mut ev = codex::ride_done(&th, &v, "with a new turn", now); ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if let Err(why) = self.ag.turn_guard_start(&th, &cwd, None).await { self.fail(why, "git", &hub_id("git", now_s(), self.ag.seq())).await; return Ok(()) }
+        if !self.guard_turn_start(&cwd, None, false).await { return Ok(()) }
         self.jobs_start(&cwd, &codex::ride_last(&v)); if !self.settle_ends().await { return Ok(()) }
         let input = codex::ride_input(&v);
         if self.codex { self.codex_run(&t, &cwd, &input).await } else { let msg = hub_id("w", now, self.ag.seq()); self.claude_send(&t, &cwd, &msg, &input, &input, now).await }
@@ -1170,7 +1172,7 @@ impl Actor {
         let now = now_s(); let mut ev = codex::ride_done(&th, &ride, "with a new turn", now);
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cwd = cwd.clone(); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if let Err(why) = self.ag.turn_guard_start(&th, &cwd, None).await { self.fail(why, "git", &hub_id("git", now_s(), self.ag.seq())).await; return }
+        if !self.guard_turn_start(&cwd, None, false).await { return }
         self.jobs_start(&cwd, &codex::ride_last(&ride)); if !self.settle_ends().await { return }
         self.codex_run(&t, &cwd, &codex::ride_input(&ride)).await;
     }
@@ -1258,6 +1260,18 @@ impl Actor {
             tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::scan_all(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_model(&ss, "claude", &model), "claude", isolated) } else { text2.clone() }; let imgs = inputs::image_blocks(&text2); inputs::claude_line_blocks(&body, imgs, &uuid2, steer) }).await.unwrap_or_default() };
         let sent = self.live_proc.as_ref().map(|p| p.input.try_send(line));
         if matches!(sent, Some(Ok(()))) { self.cmds = self.cmds.sent(&uuid) } else { self.fail("the agent is not taking input".into(), "input", &hub_id("in", now, 0)).await }
+    }
+
+    /// Pre-turn git snapshot before the agent gets anything: answers the caller first (the turn's events are already durable) so
+    /// `turn.start` / `thread_send` never block on a slow snapshot, and cancels cleanly if `interrupt` / `stop` arrives while waiting.
+    async fn guard_turn_start(&mut self, cwd: &str, text: Option<&str>, person: bool) -> bool {
+        let stop_gen = self.hist_ends.stop_gen();
+        if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
+        match self.ag.turn_guard_start_interruptible(&self.th, cwd, text, person, &self.hist_ends, stop_gen).await {
+            Ok(true) => true,
+            Ok(false) => false,
+            Err(why) => { self.fail(why, "git", &hub_id("git", now_s(), self.ag.seq())).await; false }
+        }
     }
 
     /// Hub.post.go: a new turn's design baseline (checkpoint 0 and a step), taken in the background.
