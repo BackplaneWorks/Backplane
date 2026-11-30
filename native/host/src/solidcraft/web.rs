@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.50.0.
+/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.52.0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebPin {
     pub version: &'static str,
@@ -28,14 +28,14 @@ pub struct WebPin {
 
 pub const WEB_PIN: WebPin = WebPin {
     version: runtime::VERSION,
-    asset: "solidcraft-web-0.50.0.zip",
-    root: "solidcraft-web-0.50.0",
-    sha256: "22fde12d3d98110b997f30e888f604609a70f1a4ebaf488c5d8c31097d3fe328",
-    size: 93_115_471,
+    asset: "solidcraft-web-0.52.0.zip",
+    root: "solidcraft-web-0.52.0",
+    sha256: "4908c2cb4408e8f2a626b5b2781a96e7726c42eb74ae292c63be3f5105d961da",
+    size: 158_127_721,
 };
 
-/// Unpacked bundle cap (the 0.50.0 bundle unpacks to ~248 MB).
-pub const WEB_UNZIP_CAP: u64 = 512 << 20;
+/// Unpacked bundle cap (the 0.52.0 bundle unpacks to ~433 MiB).
+pub const WEB_UNZIP_CAP: u64 = 768 << 20;
 
 /// Where managed web bundles live: `<home>/solidcraft/web` (or `%LOCALAPPDATA%\Backplane\solidcraft\web` on Windows).
 pub fn web_parent(home: &Path) -> PathBuf {
@@ -50,6 +50,43 @@ pub struct WebBundle {
     pub js: String,
     pub wasm: String,
     pub css: String,
+    pub worker: String,
+}
+
+/// Discovers the optional Form CAD compute worker loader under `workers/<64-hex>/`.
+pub fn discover_worker(dir: &Path) -> String {
+    let workers_dir = dir.join("workers");
+    let Ok(entries) = std::fs::read_dir(&workers_dir) else {
+        return String::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            continue;
+        }
+        let sub = entry.path();
+        let complete = [
+            "solidcraft-compute-worker_loader.js",
+            "solidcraft-compute-worker.js",
+            "solidcraft-compute-worker_bg.wasm",
+        ]
+        .iter()
+        .all(|f| std::fs::symlink_metadata(sub.join(f)).is_ok_and(|m| m.file_type().is_file() && m.len() > 0));
+        if complete {
+            found.push(format!("workers/{name}/solidcraft-compute-worker_loader.js"));
+        }
+    }
+    found.sort();
+    if found.len() == 1 {
+        found.into_iter().next().unwrap_or_default()
+    } else {
+        String::new()
+    }
 }
 
 /// Discovers the hashed entry JS, WASM, and optional loading CSS inside an unpacked `solidcraft-web` folder.
@@ -113,6 +150,7 @@ pub fn find(home: &Path) -> Option<WebBundle> {
         .map(PathBuf::from);
     if let Some(dir) = over {
         if let Some((js, wasm, css)) = discover_assets(&dir) {
+            let worker = discover_worker(&dir);
             return Some(WebBundle {
                 dir,
                 version: WEB_PIN.version.to_string(),
@@ -120,6 +158,7 @@ pub fn find(home: &Path) -> Option<WebBundle> {
                 js,
                 wasm,
                 css,
+                worker,
             });
         }
     }
@@ -135,6 +174,7 @@ pub fn find(home: &Path) -> Option<WebBundle> {
     for v in runtime::newest_first(versions) {
         let dir = parent.join(&v);
         if let Some((js, wasm, css)) = discover_assets(&dir) {
+            let worker = discover_worker(&dir);
             return Some(WebBundle {
                 dir,
                 version: v,
@@ -142,6 +182,7 @@ pub fn find(home: &Path) -> Option<WebBundle> {
                 js,
                 wasm,
                 css,
+                worker,
             });
         }
     }
@@ -526,6 +567,14 @@ pub fn render_index_html(b: &WebBundle) -> String {
             html_escape(&b.css)
         )
     };
+    let worker_meta = if b.worker.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "  <meta name=\"solidcraft-compute-worker\" content=\"./{}\">\n",
+            html_escape(&b.worker)
+        )
+    };
     let js_esc = html_escape(&b.js);
     format!(
         "<!DOCTYPE html>\n\
@@ -541,6 +590,7 @@ pub fn render_index_html(b: &WebBundle) -> String {
     #solidcraft_canvas {{ width: 100%; height: 100%; display: block; touch-action: none; }}\n\
   </style>\n\
   <link rel=\"modulepreload\" href=\"./{js_esc}\">\n\
+{worker_meta}\
 </head>\n\
 <body>\n\
   <canvas id=\"solidcraft_canvas\"></canvas>\n\
@@ -1695,7 +1745,7 @@ mod tests {
         check_pin(&WEB_PIN).unwrap();
         let bad = WebPin { sha256: "xyz", ..WEB_PIN.clone() };
         assert!(check_pin(&bad).is_err());
-        let bad2 = WebPin { asset: "../x-0.50.0.zip", ..WEB_PIN.clone() };
+        let bad2 = WebPin { asset: "../x-0.52.0.zip", ..WEB_PIN.clone() };
         assert!(check_pin(&bad2).is_err());
         assert!(refusal(false, false, false, false).unwrap().contains("consent"));
         assert!(refusal(true, true, false, false).unwrap().contains("already being"));
@@ -1711,11 +1761,24 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         assert!(place_web(&unpack, &web_parent(&home), &WEB_PIN).is_err());
         make_bundle(&root);
+        let worker_hash = "c0683560cb48ff374ffb63ed8fd299e9f564acf5659db19c2c5edc9469457cc0";
+        let worker_dir = root.join("workers").join(worker_hash);
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        std::fs::write(worker_dir.join("solidcraft-compute-worker_loader.js"), "import init from './solidcraft-compute-worker.js';await init();").unwrap();
+        std::fs::write(worker_dir.join("solidcraft-compute-worker.js"), "export default async function(){}").unwrap();
+        std::fs::write(worker_dir.join("solidcraft-compute-worker_bg.wasm"), b"\x00asm\x01\x00\x00\x00").unwrap();
+        // Invalid worker folder names or incomplete folders must be ignored.
+        let bad_worker_dir = root.join("workers/not-64-hex");
+        std::fs::create_dir_all(&bad_worker_dir).unwrap();
+        std::fs::write(bad_worker_dir.join("solidcraft-compute-worker_loader.js"), "x").unwrap();
         std::fs::create_dir_all(web_parent(&home)).unwrap();
         let placed = place_web(&unpack, &web_parent(&home), &WEB_PIN).unwrap();
         assert_eq!(placed, web_parent(&home).join(WEB_PIN.version));
         let found = find(&home).unwrap();
-        assert_eq!((found.source, found.version.as_str(), found.js.as_str(), found.wasm.as_str()), ("managed", "0.50.0", "solidcraft-web-abc123.js", "solidcraft-web-abc123_bg.wasm"));
+        assert_eq!(
+            (found.source, found.version.as_str(), found.js.as_str(), found.wasm.as_str(), found.worker.as_str()),
+            ("managed", "0.52.0", "solidcraft-web-abc123.js", "solidcraft-web-abc123_bg.wasm", "workers/c0683560cb48ff374ffb63ed8fd299e9f564acf5659db19c2c5edc9469457cc0/solidcraft-compute-worker_loader.js")
+        );
         assert!(place_web(&unpack, &web_parent(&home), &WEB_PIN).is_err());
 
         // Symlink escape rejected
@@ -1731,19 +1794,24 @@ mod tests {
 
     #[test]
     fn self_hosted_html_and_boot_have_zero_external_calls() {
-        let b = WebBundle {
+        let mut b = WebBundle {
             dir: PathBuf::from("/tmp/none"),
-            version: "0.50.0".into(),
+            version: "0.52.0".into(),
             source: "managed",
             js: "solidcraft-web-abc123.js".into(),
             wasm: "solidcraft-web-abc123_bg.wasm".into(),
             css: "loading-111.css".into(),
+            worker: String::new(),
         };
+        let html_no_worker = render_index_html(&b);
+        assert!(!html_no_worker.contains("solidcraft-compute-worker"));
+        b.worker = "workers/c0683560cb48ff374ffb63ed8fd299e9f564acf5659db19c2c5edc9469457cc0/solidcraft-compute-worker_loader.js".into();
         let html = render_index_html(&b);
         let boot = render_boot_js(&b);
         assert!(!html.contains("solidcraft.io") && !html.contains("sw.js"));
         assert!(!boot.contains("solidcraft.io") && !boot.contains("sw.js"));
         assert!(html.contains("./solidcraft-web-abc123.js") && html.contains("./bp-boot.js"));
+        assert!(html.contains("<meta name=\"solidcraft-compute-worker\" content=\"./workers/c0683560cb48ff374ffb63ed8fd299e9f564acf5659db19c2c5edc9469457cc0/solidcraft-compute-worker_loader.js\">"));
         assert!(boot.contains("ask_import_options: false") && boot.contains("usage_statistics: false"));
         assert!(boot.contains("window.__bpSolidCraftBootStarted = true"));
         assert!(boot.contains("bp:solidcraft:stage"));
@@ -1758,8 +1826,14 @@ mod tests {
     async fn serve_asset_streams_wasm_with_mime_and_blocks_traversal_and_sw() {
         let d = crate::plat::tmp::dir("sc-web-serve");
         let home = d.join("home");
-        let bundle_dir = web_parent(&home).join("0.50.0");
+        let bundle_dir = web_parent(&home).join(WEB_PIN.version);
         make_bundle(&bundle_dir);
+        let worker_hash = "c0683560cb48ff374ffb63ed8fd299e9f564acf5659db19c2c5edc9469457cc0";
+        let worker_dir = bundle_dir.join("workers").join(worker_hash);
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        std::fs::write(worker_dir.join("solidcraft-compute-worker_loader.js"), "import init from './solidcraft-compute-worker.js';await init();").unwrap();
+        std::fs::write(worker_dir.join("solidcraft-compute-worker.js"), "export default async function(){}").unwrap();
+        std::fs::write(worker_dir.join("solidcraft-compute-worker_bg.wasm"), b"\x00asm\x01\x00\x00\x00").unwrap();
         let hub = Hub::start(
             Cfg { home: home.clone(), version: "0.1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
             Arc::new(Canned { reply: json!({}) }),
@@ -1850,6 +1924,41 @@ mod tests {
 
         assert!(String::from_utf8_lossy(&ask("/solidcraft-web/sw.js".into(), vec![], String::new()).await).starts_with("HTTP/1.1 404"));
         assert!(String::from_utf8_lossy(&ask("/solidcraft-web/../index.html".into(), vec![], String::new()).await).starts_with("HTTP/1.1 400"));
+
+        let worker_loader = String::from_utf8_lossy(
+            &ask(
+                format!("/solidcraft-web/workers/{worker_hash}/solidcraft-compute-worker_loader.js"),
+                vec![],
+                String::new(),
+            )
+            .await,
+        )
+        .into_owned();
+        assert!(worker_loader.starts_with("HTTP/1.1 200 OK"), "{worker_loader}");
+        assert!(worker_loader.contains("Content-Type: application/javascript; charset=utf-8"), "{worker_loader}");
+        let worker_js = String::from_utf8_lossy(
+            &ask(
+                format!("/solidcraft-web/workers/{worker_hash}/solidcraft-compute-worker.js"),
+                vec![],
+                String::new(),
+            )
+            .await,
+        )
+        .into_owned();
+        assert!(worker_js.starts_with("HTTP/1.1 200 OK"), "{worker_js}");
+        assert!(worker_js.contains("Content-Type: application/javascript; charset=utf-8"), "{worker_js}");
+        let worker_wasm = ask(
+            format!("/solidcraft-web/workers/{worker_hash}/solidcraft-compute-worker_bg.wasm"),
+            vec![("Accept-Encoding".into(), "gzip".into())],
+            String::new(),
+        )
+        .await;
+        let ww_split = worker_wasm.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let ww_head = String::from_utf8_lossy(&worker_wasm[..ww_split]);
+        assert!(ww_head.starts_with("HTTP/1.1 200 OK"), "{ww_head}");
+        assert!(ww_head.contains("Content-Type: application/wasm"), "{ww_head}");
+        assert!(ww_head.contains("Content-Encoding: gzip\r\n"), "{ww_head}");
+        assert!(ww_head.contains("X-Uncompressed-Length: 8\r\n"), "{ww_head}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

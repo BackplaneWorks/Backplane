@@ -4,10 +4,10 @@
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-VERSION="0.50.0"
+VERSION="0.52.0"
 ASSET="solidcraft-web-${VERSION}.zip"
 ROOT_DIR="solidcraft-web-${VERSION}"
-SHA256="22fde12d3d98110b997f30e888f604609a70f1a4ebaf488c5d8c31097d3fe328"
+SHA256="4908c2cb4408e8f2a626b5b2781a96e7726c42eb74ae292c63be3f5105d961da"
 URL="${BACKPLANE_SOLIDCRAFT_FEED:-https://github.com/tangency-labs/solidcraft/releases/download/v${VERSION}/}${ASSET}"
 CACHE="${SOLIDCRAFT_WEB_CACHE:-$HOME/.cache/backplane-solidcraft-web}"
 PREPARED="$CACHE/prepared-${VERSION}"

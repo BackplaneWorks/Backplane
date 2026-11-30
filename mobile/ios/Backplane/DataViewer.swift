@@ -811,7 +811,7 @@ private struct DataSolidCraftWebSheet: View {
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(Tr.k("solidcraft.web.not.installed")).font(.system(.subheadline, design: .monospaced))
-                        let mb = String(max(1, Int((st.size > 0 ? st.size : 93_115_471) >> 20)))
+                        let mb = String(max(1, Int((st.size > 0 ? st.size : 158_127_721) >> 20)))
                         Text(Tr.solidcraft_web_install_prompt(n: mb)).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary)
                         if st.installing {
                             let doneMb = st.install.map { String(Int($0.done >> 20)) } ?? "0"

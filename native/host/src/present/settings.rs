@@ -1361,7 +1361,7 @@ mod tests {
     fn st(kv: &[(&str, &str)]) -> State { let mut s = State::new(); for (k, v) in kv { s.settings.insert(k.to_string(), v.to_string()); } s }
     #[test]
     fn cad_says_what_solidcraft_this_computer_has_and_asks_before_installing() {
-        let offer = json!({"available": true, "window": true, "version": "0.50.0", "size": 228331854u64, "from": "github.com/tangency-labs/solidcraft", "folder": "/home/user/.backplane/solidcraft"});
+        let offer = json!({"available": true, "window": true, "version": "0.52.0", "size": 249268930u64, "from": "github.com/tangency-labs/solidcraft", "folder": "/home/user/.backplane/solidcraft"});
         let info = |rt: Value, inst: Value| json!({"solidcraft.runtime": rt.to_string(), "solidcraft.install": if inst.is_null() { String::new() } else { inst.to_string() }});
         let none = json!({"installed": false, "gui": "", "cli": "", "version": "", "source": "", "offer": offer});
         // none: the row says so with its folder field, and the install row under it asks first
@@ -1370,17 +1370,17 @@ mod tests {
         assert_eq!((r[0]["fields"][0]["name"].as_str(), r[0]["buttons"][0]["action"].as_str()), (Some("scpath"), Some("solidcraft-path")));
         assert_eq!((r[1]["label"].as_str(), r[1]["buttons"][0]["action"].as_str()), (Some("Install SolidCraft"), Some("solidcraft-install-ask")));
         let r = solidcraft_rows(&st(&[]), &json!({"drafts": {"@scinstall": "ask"}}), &info(none.clone(), Value::Null));
-        assert_eq!(r[1]["label"], "Install SolidCraft?"); assert!(r[1]["note"].as_str().unwrap().starts_with("Downloads SolidCraft 0.50.0 (about 218 MB) from github.com/tangency-labs/solidcraft, checks its checksum and unpacks it into /home/user/.backplane/solidcraft."));
+        assert_eq!(r[1]["label"], "Install SolidCraft?"); assert!(r[1]["note"].as_str().unwrap().starts_with("Downloads SolidCraft 0.52.0 (about 238 MB) from github.com/tangency-labs/solidcraft, checks its checksum and unpacks it into /home/user/.backplane/solidcraft."));
         assert_eq!((r[1]["buttons"][0]["action"].as_str(), r[1]["buttons"][1]["action"].as_str()), (Some("solidcraft-install"), Some("solidcraft-install-cancel")));
         // running: a bar; failed: why and again
-        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(none.clone(), json!({"state": "running", "note": "Downloading", "version": "0.50.0", "done": 57082963u64, "total": 228331854u64})));
-        assert_eq!((r[1]["label"].as_str(), r[1]["note"].as_str(), r[1]["progress"].as_f64().map(|p| (p * 100.).round())), (Some("Installing SolidCraft 0.50.0"), Some("Downloading: 54 of 218 MB."), Some(25.))); assert!(r[1]["buttons"].as_array().unwrap().is_empty());
-        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(none.clone(), json!({"state": "failed", "note": "SolidCraft archive checksum mismatch", "version": "0.50.0"})));
+        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(none.clone(), json!({"state": "running", "note": "Downloading", "version": "0.52.0", "done": 62317233u64, "total": 249268930u64})));
+        assert_eq!((r[1]["label"].as_str(), r[1]["note"].as_str(), r[1]["progress"].as_f64().map(|p| (p * 100.).round())), (Some("Installing SolidCraft 0.52.0"), Some("Downloading: 59 of 238 MB."), Some(25.))); assert!(r[1]["buttons"].as_array().unwrap().is_empty());
+        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(none.clone(), json!({"state": "failed", "note": "SolidCraft archive checksum mismatch", "version": "0.52.0"})));
         assert_eq!((r[1]["note"].as_str(), r[1]["buttons"][0]["label"].as_str()), (Some("SolidCraft archive checksum mismatch."), Some("Try again")));
         // found: one row, where it is and whose it is; nothing to install
         let have = |source: &str, version: &str| json!({"installed": true, "gui": "/opt/sc/bin/solidcraft", "cli": "/opt/sc/bin/solidcraft-cli", "version": version, "source": source, "offer": offer});
-        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(have("managed", "0.50.0"), json!({"state": "done"})));
-        assert_eq!(r.len(), 1); assert_eq!(r[0]["note"], "version 0.50.0 · /opt/sc/bin/solidcraft · installed by Backplane");
+        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(have("managed", "0.52.0"), json!({"state": "done"})));
+        assert_eq!(r.len(), 1); assert_eq!(r[0]["note"], "version 0.52.0 · /opt/sc/bin/solidcraft · installed by Backplane");
         assert_eq!(solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(have("system", ""), Value::Null))[0]["note"], "found · /opt/sc/bin/solidcraft");
         assert_eq!(solidcraft_rows(&st(&[("solidcraft.path", "/opt/sc")]), &json!({"drafts": {}}), &info(have("set", ""), Value::Null))[0]["note"], "found · /opt/sc/bin/solidcraft · the folder set here");
         // a folder set that holds none: said, and the one in use named; the field shows the saved folder, then what is being typed

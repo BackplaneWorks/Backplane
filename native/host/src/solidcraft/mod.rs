@@ -27,7 +27,7 @@ pub fn is_cad(path: &str) -> bool { ends(path, CAD_EXT) }
 pub fn is_design(path: &str) -> bool { ends(path, DESIGN_EXT) }
 /// Whether this is a mesh file.
 pub fn is_mesh(path: &str) -> bool { ends(path, MESH_EXT) }
-/// Whether `solidcraft-cli snapshot` is asked to draw this file: designs, STEP and STL (seen drawn by 0.50.0). The other mesh and
+/// Whether `solidcraft-cli snapshot` is asked to draw this file: designs, STEP and STL (seen drawn by 0.50.0+). The other mesh and
 /// exchange formats keep the hub's own mesher, and so does any file the CLI refuses (`render::snapshot`'s Err).
 pub fn cli_reads(path: &str) -> bool { ends(path, &[".sc", ".solidcraft", ".step", ".stp", ".stl"]) }
 

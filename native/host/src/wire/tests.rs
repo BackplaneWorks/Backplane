@@ -274,7 +274,7 @@ async fn solidcraft_web_bearer_bootstrap_cookie_works_through_tailscale_serve_pr
             }
         });
     }
-    let sc_dir = crate::solidcraft::web::web_parent(&hub.cfg.home).join("0.50.0");
+    let sc_dir = crate::solidcraft::web::web_parent(&hub.cfg.home).join(crate::solidcraft::web::WEB_PIN.version);
     std::fs::create_dir_all(&sc_dir).unwrap();
     std::fs::write(sc_dir.join("index.html"), "<html></html>").unwrap();
     std::fs::write(sc_dir.join("solidcraft-web-abc123.js"), "export default async function(){}").unwrap();

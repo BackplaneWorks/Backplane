@@ -491,7 +491,7 @@ mod tests {
         assert!(l.ends_with('\n') && !l[..l.len() - 1].contains('\n'));
         assert_eq!(serde_json::from_str::<Value>(&l).unwrap(), json!({"id": 1, "method": "control.capabilities", "params": {}, "token": "ab"}));
         assert_eq!(execute("doc.open", json!({"path": "/p/a.step"})), ("engine.execute", json!({"command": "doc.open", "params": {"path": "/p/a.step"}})));
-        assert_eq!(parse_reply("{\"id\":1,\"ok\":true,\"result\":{\"version\":\"0.50.0\"}}\n").unwrap()["version"], "0.50.0");
+        assert_eq!(parse_reply("{\"id\":1,\"ok\":true,\"result\":{\"version\":\"0.52.0\"}}\n").unwrap()["version"], "0.52.0");
         assert_eq!(parse_reply("{\"ok\":false,\"error\":\"unauthorized: bad token\"}").unwrap_err(), "unauthorized: bad token");
         assert!(parse_reply("nonsense").is_err());
     }
@@ -588,7 +588,7 @@ mod tests {
             let Ok((s, _)) = l.accept().await else { return }; let (r, mut w) = s.into_split(); let mut line = String::new();
             if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 { continue }
             let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-            let reply = if v["token"] != token.as_str() { json!({"ok": false, "error": "unauthorized"}) } else if v["method"] == "control.capabilities" { json!({"id": 1, "ok": true, "result": {"version": "0.50.0"}}) }
+            let reply = if v["token"] != token.as_str() { json!({"ok": false, "error": "unauthorized"}) } else if v["method"] == "control.capabilities" { json!({"id": 1, "ok": true, "result": {"version": "0.52.0"}}) }
                 else { opened.lock().unwrap().push(format!("{} {}", v["params"]["command"].as_str().unwrap_or(""), v["params"]["params"]["path"].as_str().unwrap_or(""))); json!({"id": 1, "ok": true, "result": {}}) };
             let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
         } }); }
@@ -644,7 +644,7 @@ mod tests {
                     if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 { return }
                     let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                     let reply = if v["token"] != token { json!({"ok": false, "error": "unauthorized: wrong token"}) }
-                        else if v["method"] == "control.capabilities" { json!({"id": v["id"], "ok": true, "result": {"version": "0.50.0"}}) }
+                        else if v["method"] == "control.capabilities" { json!({"id": v["id"], "ok": true, "result": {"version": "0.52.0"}}) }
                         else if v["method"] == "engine.execute" && v["params"]["command"] == "doc.open" { json!({"id": v["id"], "ok": true, "result": {"path": v["params"]["params"]["path"]}}) }
                         else if v["method"] == "slow" { tokio::time::sleep(Duration::from_secs(30)).await; json!({}) }
                         else { json!({"id": v["id"], "ok": false, "error": "unknown method"}) };
@@ -657,7 +657,7 @@ mod tests {
     #[tokio::test]
     async fn control_calls() {
         let port = stand_in("tok").await;
-        assert_eq!(call(port, "tok", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap()["version"], "0.50.0", "event lines are skipped");
+        assert_eq!(call(port, "tok", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap()["version"], "0.52.0", "event lines are skipped");
         assert!(call(port, "nope", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap_err().contains("unauthorized"));
         assert_eq!(call(port, "tok", "doc.open", json!({}), Duration::from_secs(5)).await.unwrap_err(), "unknown method");
         assert!(call(port, "tok", "slow", json!({}), Duration::from_millis(200)).await.unwrap_err().contains("did not answer slow"));

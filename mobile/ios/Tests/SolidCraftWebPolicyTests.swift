@@ -49,13 +49,13 @@ check((clearCookie?.expiresDate?.timeIntervalSince1970 ?? 1) == 0, "clear cookie
 
 // Bundle manifest & local server support checks
 let manifestJSON = """
-{"version":"0.50.0","js":"solidcraft-web-abc.js","wasm":"solidcraft-web-abc_bg.wasm","css":"loading-111.css","wasmSize":216659986,"jsSize":198390}
+{"version":"0.52.0","js":"solidcraft-web-abc.js","wasm":"solidcraft-web-abc_bg.wasm","css":"loading-111.css","wasmSize":241362907,"jsSize":201163}
 """
 let manifest = SolidCraftBundleSupport.parseManifest(Data(manifestJSON.utf8))
 check(manifest != nil, "valid manifest parses")
-check(manifest?.wasmSize == 216659986, "manifest preserves wasmSize")
+check(manifest?.wasmSize == 241362907, "manifest preserves wasmSize")
 
-let badManifest = "{\"version\":\"0.50.0\",\"js\":\"../evil.js\",\"wasm\":\"x.wasm\",\"css\":\"\",\"wasmSize\":1,\"jsSize\":1}"
+let badManifest = "{\"version\":\"0.52.0\",\"js\":\"../evil.js\",\"wasm\":\"x.wasm\",\"css\":\"\",\"wasmSize\":1,\"jsSize\":1}"
 check(SolidCraftBundleSupport.parseManifest(Data(badManifest.utf8)) == nil, "traversal in manifest rejected")
 
 check(SolidCraftBundleSupport.isSafeRelativePath("fonts/BIZUDPGothic-Regular.ttf"), "nested font path allowed")

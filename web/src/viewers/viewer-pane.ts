@@ -292,7 +292,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     }
     const msg = document.createElement("span");
     msg.className = "bp-sc-install-msg";
-    const sizeMb = Math.max(1, Math.round((scWebStatus.size || 93_115_471) / (1 << 20)));
+    const sizeMb = Math.max(1, Math.round((scWebStatus.size || 158_127_721) / (1 << 20)));
     if (scWebStatus.installing) {
       const doneMb = Math.round((scWebStatus.install?.done || 0) / (1 << 20));
       const step = doneMb > 0 ? `${doneMb}/${sizeMb} MB` : (scWebStatus.install?.note || "");
@@ -1161,7 +1161,12 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         const ml = await api.hub.rpc<{ parts?: string[]; primary?: string }>("mech.list", { thread: threadId });
         if (gen !== watchGen) return;
         mechParts = Array.isArray(ml.parts) ? ml.parts : [];
-        if (!selectedMech || !mechParts.includes(selectedMech)) {
+        if (selectedPath && isSolidCraftCad(selectedPath)) {
+          selectedMech = selectedPath;
+          if (!mechParts.includes(selectedPath)) {
+            mechParts = [selectedPath, ...mechParts];
+          }
+        } else if (!selectedMech || !mechParts.includes(selectedMech)) {
           selectedMech = ml.primary || mechParts[0] || "";
         }
         renderHeader();
@@ -1190,6 +1195,34 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           setOverlay("loading", t("solidcraft.web.loading", "Loading SolidCraft Web…"));
           scReady = false;
           scWebEmbed = new SolidCraftWebEmbed(stage, threadId, selectedMech, light, Boolean(scWebStatus.copy), {
+            onStage: (scStage, detail, done, total) => {
+              if (gen !== watchGen || scReady) return;
+              const name = detail || basename(selectedMech);
+              let text = t("solidcraft.web.loading", "Loading SolidCraft Web…");
+              switch (scStage) {
+                case "fetch":
+                  text = t("solidcraft.web.stage.fetch", "Loading {name}…", { name });
+                  break;
+                case "engine":
+                  text = t("solidcraft.web.stage.engine", "Loading CAD engine…");
+                  break;
+                case "wasm":
+                  if (total > 0) {
+                    const pct = Math.min(100, Math.max(0, Math.round((done / total) * 100)));
+                    text = t("solidcraft.web.stage.wasm", "Loading CAD engine ({pct}%)…", { pct });
+                  } else {
+                    text = t("solidcraft.web.stage.engine", "Loading CAD engine…");
+                  }
+                  break;
+                case "init":
+                  text = t("solidcraft.web.stage.init", "Starting SolidCraft…");
+                  break;
+                case "open":
+                  text = t("solidcraft.web.stage.open", "Opening {name}…", { name });
+                  break;
+              }
+              setOverlay("loading", text);
+            },
             onReady: () => {
               if (gen !== watchGen) return;
               scReady = true;
