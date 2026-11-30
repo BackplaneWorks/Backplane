@@ -47,10 +47,14 @@ fn fmt_limit(limit: std::time::Duration) -> String {
     if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") }
 }
 
-/// Whether git runs here (Windows: one installed since this hub started is put on its PATH first).
-pub async fn git_runs() -> bool {
-    crate::settings::tools_install::git_pick_up();
-    crate::files::git::read_within(GIT_PROBE_TIMEOUT, "git", &["--version"], "/", &[]).await.code == 0
+/// Probe whether git runs here (Windows: one installed since this hub started is put on its PATH first).
+/// Retries once on timeout, logs failures, and distinguishes a genuinely missing git from a transient failure.
+pub async fn git_probe() -> crate::files::git::GitProbe {
+    crate::files::git::probe_git(GIT_PROBE_TIMEOUT).await
+}
+/// User-facing error when git is installed (or failed transiently) rather than genuinely missing.
+pub fn git_transient_error(reason: &str) -> String {
+    format!("Not started: git failed to start or respond ({reason}). Git appears to be installed, so this may be a temporary delay (such as antivirus scanning or a busy machine). Try sending your message again.")
 }
 /// The ask a mass deletion waits on.
 pub const MASS_TOOL: &str = "mass_delete";
@@ -146,12 +150,22 @@ impl Agents {
         if crate::copy::on() || cwd.is_empty() { return Ok(true) }
         // a bot's own thread or a project-free Quick Chat works in its own folder, never blocked for git, never snapshotted
         { let w = self.world().await; if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS) { return Ok(true) } }
-        let git_ok = tokio::select! {
+        let git = tokio::select! {
             biased;
             _ = ends.stopped_since(stop_gen) => return Ok(false),
-            ok = git_runs() => ok,
+            res = git_probe() => res,
         };
-        if !git_ok { self.git_missing(th).await; return Err(GIT_MISSING.into()) }
+        match git {
+            crate::files::git::GitProbe::Ok { .. } => {}
+            crate::files::git::GitProbe::NotInstalled => {
+                self.git_missing(th).await;
+                return Err(GIT_MISSING.into());
+            }
+            crate::files::git::GitProbe::TransientError { reason, .. } => {
+                eprintln!("snapguard: {th}: pre-turn git probe failed transiently: {reason}");
+                return Err(git_transient_error(&reason));
+            }
+        }
         self.close_git_asks(th).await; // installed meanwhile (setup, or this ask's own press): the ask is done
         let limit = self.hub.setting("snap.timeout.ms").await
             .and_then(|s| s.parse::<u64>().ok())
@@ -291,8 +305,18 @@ impl Agents {
                 }
             }
             // no snapshot of this turn yet (a turn that started before this hub did): take it now
-            _ if !git_runs().await => { self.git_missing(th).await; return Err(GIT_MISSING.into()) }
             _ => {
+                match git_probe().await {
+                    crate::files::git::GitProbe::Ok { .. } => {}
+                    crate::files::git::GitProbe::NotInstalled => {
+                        self.git_missing(th).await;
+                        return Err(GIT_MISSING.into());
+                    }
+                    crate::files::git::GitProbe::TransientError { reason, .. } => {
+                        eprintln!("snapguard: {th}: pre-write git probe failed transiently: {reason}");
+                        return Err(format!("Write blocked: git failed to start or respond ({reason}). Retry once git is responsive."));
+                    }
+                }
                 let cwd = self.world().await.cwd(th);
                 if !crate::copy::on() && !cwd.is_empty() {
                     let me = self.clone();

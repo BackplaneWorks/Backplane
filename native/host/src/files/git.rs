@@ -57,6 +57,148 @@ pub async fn read(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)]) -> 
 pub async fn read_within(limit: std::time::Duration, cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)]) -> Ran {
     match tokio::time::timeout(limit, read(cmd, args, cwd, env)).await { Ok(r) => r, Err(_) => Ran { code: 124, out: format!("{cmd} did not finish within {} s", limit.as_secs_f32()) } }
 }
+
+/// Result of probing `git --version`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitProbe {
+    /// `git --version` succeeded (exit 0); `version` is parsed (e.g. `"2.56.1"`), or empty if unparseable.
+    Ok { version: String },
+    /// `git` binary was genuinely not found (`ErrorKind::NotFound` and not present on `PATH` or standard install dirs).
+    NotInstalled,
+    /// `git` exists on disk or previously succeeded in this hub session, or the probe failed transiently
+    /// (timed out, non-zero exit, or non-`NotFound` spawn error). Never mislabeled as "not installed".
+    TransientError { reason: String, known_installed: bool },
+}
+
+static KNOWN_GIT_VERSION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The git version last observed succeeding in this hub process, if any.
+pub fn known_git_version() -> Option<String> {
+    KNOWN_GIT_VERSION.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn record_known_git_version(v: &str) {
+    let mut g = KNOWN_GIT_VERSION.lock().unwrap_or_else(|e| e.into_inner());
+    if !v.is_empty() || g.is_none() {
+        *g = Some(v.to_string());
+    }
+}
+
+/// Whether a `git` executable exists on `PATH` (or in Git for Windows' standard install folders).
+pub fn git_binary_exists() -> bool {
+    let exe = if cfg!(windows) { "git.exe" } else { "git" };
+    if let Some(path) = std::env::var_os("PATH") {
+        if std::env::split_paths(&path).any(|d| d.join(exe).is_file()) {
+            return true;
+        }
+    }
+    if cfg!(windows) {
+        if crate::settings::tools_install::git_dirs(|k| std::env::var_os(k))
+            .into_iter()
+            .any(|d| d.join(exe).is_file())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn fmt_probe_secs(limit: std::time::Duration) -> String {
+    let secs = limit.as_secs_f64();
+    if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") }
+}
+
+/// Probe `cmd --version` within `limit`, retrying once on timeout and distinguishing true `NotFound`
+/// from transient failures (timeout, non-zero exit, non-`NotFound` spawn error).
+/// Every failure is logged to stderr (`hub.log`) with its exact reason.
+pub async fn probe_git_cmd(
+    cmd: &str,
+    limit: std::time::Duration,
+    binary_exists: bool,
+    previously_succeeded: bool,
+) -> GitProbe {
+    let mut attempt = 0u8;
+    loop {
+        attempt += 1;
+        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, cmd);
+        c.arg("--version")
+            .envs(GIT_ENV.iter().copied())
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut busy_tries = 0u8;
+        let res = loop {
+            match tokio::time::timeout_at(deadline, crate::proc::output(&mut c)).await {
+                Err(_) => break Err(None),
+                Ok(Err(e)) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) && busy_tries < 20 => {
+                    busy_tries += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                Ok(Err(e)) => break Err(Some(e)),
+                Ok(Ok(o)) => break Ok(o),
+            }
+        };
+        match res {
+            Ok(o) if o.status.success() => {
+                let stdout = String::from_utf8_lossy(&o.stdout);
+                let version = crate::settings::onboard::git_version(&stdout);
+                return GitProbe::Ok { version };
+            }
+            Ok(o) => {
+                let code = o.status.code().unwrap_or(-1);
+                let stderr = String::from_utf8_lossy(&o.stderr);
+                let stdout = String::from_utf8_lossy(&o.stdout);
+                let detail = stderr.lines().chain(stdout.lines()).map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+                let detail_short: String = detail.chars().take(120).collect();
+                let reason = if detail_short.is_empty() {
+                    format!("git exited with code {code}")
+                } else {
+                    format!("git exited with code {code}: {detail_short}")
+                };
+                eprintln!("git probe: {cmd} --version failed (attempt {attempt}): {reason}");
+                return GitProbe::TransientError { reason, known_installed: binary_exists || previously_succeeded };
+            }
+            Err(None) => {
+                let secs = fmt_probe_secs(limit);
+                if attempt == 1 {
+                    eprintln!("git probe: {cmd} --version timed out after {secs}; retrying once");
+                    continue;
+                }
+                let reason = format!("git timed out after {secs} (retried once)");
+                eprintln!("git probe: {cmd} --version failed (attempt {attempt}): {reason}");
+                return GitProbe::TransientError { reason, known_installed: binary_exists || previously_succeeded };
+            }
+            Err(Some(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !binary_exists && !previously_succeeded {
+                    eprintln!("git probe: {cmd} not found ({e})");
+                    return GitProbe::NotInstalled;
+                }
+                let reason = format!("git failed to start: {e}");
+                eprintln!("git probe: {cmd} --version failed despite git being present/previously seen: {reason}");
+                return GitProbe::TransientError { reason, known_installed: true };
+            }
+            Err(Some(e)) => {
+                let reason = format!("git failed to start: {e}");
+                eprintln!("git probe: {cmd} --version failed (attempt {attempt}): {reason}");
+                return GitProbe::TransientError { reason, known_installed: binary_exists || previously_succeeded };
+            }
+        }
+    }
+}
+
+/// Probe whether `git` runs on this computer within `limit` (Windows: picks up a Git installed since this hub started).
+/// Retries once on timeout, logs any failure to stderr (`hub.log`), and distinguishes a genuinely missing `git`
+/// (`GitProbe::NotInstalled`) from a transient probe failure (`GitProbe::TransientError`).
+pub async fn probe_git(limit: std::time::Duration) -> GitProbe {
+    crate::settings::tools_install::git_pick_up();
+    let exists = git_binary_exists();
+    let prev = known_git_version().is_some();
+    let res = probe_git_cmd("git", limit, exists, prev).await;
+    if let GitProbe::Ok { ref version } = res {
+        record_known_git_version(version);
+    }
+    res
+}
 async fn sh(script: &str, args: &[&str], cwd: &str, env: &[(&str, &str)]) -> Ran {
     let (script, args) = carry_braces(script, args); let mut a = vec!["-c", script.as_str(), "sh"]; a.extend(args.iter().map(String::as_str));
     proc("sh", &a, cwd, env).await
@@ -587,5 +729,117 @@ mod tests {
         let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["files::git::tests::copy_child_probe", "--exact", "--nocapture", "--test-threads=1"])
             .env("BACKPLANE_COPY", "1").env("BP_COPY_PROBE", "1").env_remove("BACKPLANE_AGENTS").output().unwrap();
         assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[tokio::test] async fn git_probe_not_found_reports_not_installed() {
+        let missing = "/nonexistent-dir-backplane-test/git-does-not-exist";
+        let res = probe_git_cmd(missing, std::time::Duration::from_secs(2), false, false).await;
+        assert_eq!(res, GitProbe::NotInstalled);
+    }
+
+    #[tokio::test] async fn git_probe_not_found_when_previously_succeeded_or_present_is_transient() {
+        let missing = "/nonexistent-dir-backplane-test/git-does-not-exist";
+        // Previously succeeded in this hub session -> must NOT claim NotInstalled
+        match probe_git_cmd(missing, std::time::Duration::from_secs(2), false, true).await {
+            GitProbe::TransientError { reason, known_installed } => {
+                assert!(known_installed, "previously_succeeded implies known_installed");
+                assert!(reason.contains("failed to start"), "{reason}");
+            }
+            other => panic!("expected TransientError, got {other:?}"),
+        }
+        // Binary exists on disk -> must NOT claim NotInstalled
+        match probe_git_cmd(missing, std::time::Duration::from_secs(2), true, false).await {
+            GitProbe::TransientError { reason, known_installed } => {
+                assert!(known_installed, "binary_exists implies known_installed");
+                assert!(reason.contains("failed to start"), "{reason}");
+            }
+            other => panic!("expected TransientError, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")] async fn git_probe_timeout_retries_once_and_recovers() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::plat::tmp::dir("git-probe-retry-ok");
+        let count_file = d.join("count");
+        let script_path = d.join("fake-git");
+        let body = format!(
+            "#!/bin/sh\n\
+             n=0\n\
+             [ -f \"{cf}\" ] && n=$(cat \"{cf}\")\n\
+             n=$((n + 1))\n\
+             echo \"$n\" > \"{cf}\"\n\
+             if [ \"$n\" -eq 1 ]; then exec sleep 5; fi\n\
+             echo \"git version 2.56.1.windows.1\"\n",
+            cf = count_file.display()
+        );
+        std::fs::write(&script_path, body).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let res = probe_git_cmd(
+            &script_path.to_string_lossy(),
+            std::time::Duration::from_millis(300),
+            true,
+            false,
+        ).await;
+        assert_eq!(res, GitProbe::Ok { version: "2.56.1".into() });
+        assert_eq!(std::fs::read_to_string(&count_file).unwrap().trim(), "2", "retried once after first timeout");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")] async fn git_probe_timeout_twice_reports_transient_error_not_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::plat::tmp::dir("git-probe-timeout-twice");
+        let count_file = d.join("count");
+        let script_path = d.join("fake-git");
+        let body = format!(
+            "#!/bin/sh\n\
+             n=0\n\
+             [ -f \"{cf}\" ] && n=$(cat \"{cf}\")\n\
+             n=$((n + 1))\n\
+             echo \"$n\" > \"{cf}\"\n\
+             exec sleep 5\n",
+            cf = count_file.display()
+        );
+        std::fs::write(&script_path, body).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let res = probe_git_cmd(
+            &script_path.to_string_lossy(),
+            std::time::Duration::from_millis(250),
+            true,
+            true,
+        ).await;
+        match res {
+            GitProbe::TransientError { reason, known_installed } => {
+                assert!(known_installed);
+                assert!(reason.contains("timed out") && reason.contains("retried once"), "{reason}");
+            }
+            other => panic!("expected TransientError, got {other:?}"),
+        }
+        assert_eq!(std::fs::read_to_string(&count_file).unwrap().trim(), "2", "attempted twice");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")] async fn git_probe_nonzero_exit_reports_transient_error_not_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::plat::tmp::dir("git-probe-nonzero");
+        let script_path = d.join("fake-git");
+        std::fs::write(&script_path, "#!/bin/sh\necho \"antivirus lock busy\" >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let res = probe_git_cmd(
+            &script_path.to_string_lossy(),
+            std::time::Duration::from_secs(2),
+            true,
+            false,
+        ).await;
+        match res {
+            GitProbe::TransientError { reason, known_installed } => {
+                assert!(known_installed);
+                assert!(reason.contains("exit") && reason.contains("antivirus lock busy"), "{reason}");
+            }
+            other => panic!("expected TransientError, got {other:?}"),
+        }
     }
 }

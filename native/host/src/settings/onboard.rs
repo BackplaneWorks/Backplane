@@ -162,14 +162,38 @@ pub fn git_new_enough(v: &str) -> bool { let mut n = v.split('.').map(|x| x.pars
 /// The Install press for `tool` from elsewhere than setup (a thread's "Install Git" when a project has no git: agents/snapguard.rs).
 pub async fn install_tool(hub: &Arc<Hub>, tool: &str) -> Result<String, String> { OnboardRpc::check(hub, &json!({})).await; OnboardRpc::install(hub, tool).await }
 
-fn build_checks(hub: &Arc<Hub>, info: &Value, a: &Value, k: &Value, f: &Value, winget: bool, node: bool, git_v: &str) -> Value {
-    let git_old = !git_v.is_empty() && !git_new_enough(git_v);
-    let git = !git_v.is_empty() && !git_old;
+/// Turn a `GitProbe` (plus any previously known-good git version from this hub session or prior `onboard.checks`)
+/// into `(git_ok, git_version, git_old, git_error)` for `onboard.checks`.
+pub(crate) fn resolve_git_check(
+    probe: &crate::files::git::GitProbe,
+    prior_version: Option<&str>,
+) -> (bool, String, bool, String) {
+    match probe {
+        crate::files::git::GitProbe::Ok { version } => {
+            let git_old = !version.is_empty() && !git_new_enough(version);
+            let git = !version.is_empty() && !git_old;
+            (git, version.clone(), git_old, String::new())
+        }
+        crate::files::git::GitProbe::NotInstalled => (false, String::new(), false, String::new()),
+        crate::files::git::GitProbe::TransientError { reason, .. } => {
+            if let Some(prev) = prior_version.filter(|v| !v.is_empty()) {
+                let git_old = !git_new_enough(prev);
+                let git = !git_old;
+                (git, prev.to_string(), git_old, String::new())
+            } else {
+                (false, String::new(), false, reason.clone())
+            }
+        }
+    }
+}
+
+fn build_checks(hub: &Arc<Hub>, info: &Value, a: &Value, k: &Value, f: &Value, winget: bool, node: bool, git_probe: &crate::files::git::GitProbe, prior_git_v: Option<&str>) -> Value {
+    let (git, git_v, git_old, git_err) = resolve_git_check(git_probe, prior_git_v);
     let devices = crate::net::start::routes().map_or(0, |r| r.reg.list()["devices"].as_array().map_or(0, |d| d.iter().filter(|x| x["revoked"] != true && x["revoked"] != "true").count()));
     let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
     let on_path = on_path(crate::present::onboard::platform(&hub.cfg.os).launcher).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    json!({"exe": exe, "onPath": on_path, "agents": a, "accounts": accounts(info), "kicad": k, "freecad": f, "devices": devices, "tailscale": info["tailscale"], "winget": winget, "node": node, "git": git, "gitVersion": git_v, "gitOld": git_old,
-        "gitFix": if git { String::new() } else { crate::present::onboard::git_fix(&hub.cfg.os, |p| p == "winget" && winget || std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join(p).is_file())) }})
+    json!({"exe": exe, "onPath": on_path, "agents": a, "accounts": accounts(info), "kicad": k, "freecad": f, "devices": devices, "tailscale": info["tailscale"], "winget": winget, "node": node, "git": git, "gitVersion": git_v, "gitOld": git_old, "gitError": git_err,
+        "gitFix": if git || !git_err.is_empty() { String::new() } else { crate::present::onboard::git_fix(&hub.cfg.os, |p| p == "winget" && winget || std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join(p).is_file())) }})
 }
 
 async fn commit_checks(hub: &Arc<Hub>, checks: &Value) {
@@ -206,12 +230,23 @@ impl OnboardRpc {
         let (typed_k, typed_f) = (g("kicad"), g("freecad"));
         let (fc_hub, fc_typed) = (hub.clone(), typed_f.clone());
         let mut fc_task = tokio::spawn(async move { freecad(&fc_hub, &fc_typed).await });
-        let (a, k, (winget, node, git_v), _) = tokio::join!(
+        let (a, k, (winget, node, git_probe), _) = tokio::join!(
             agents(&cli),
             kicad(hub, &typed_k),
             Self::have(&hub.cfg.os, child_path.as_deref()),
             crate::solidcraft::runtime::publish(hub),
         );
+        let prior_checks = hub.setting("onboard.checks").await
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let prior_git_v = crate::files::git::known_git_version()
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                prior_checks.as_ref()
+                    .filter(|c| c["git"] == true)
+                    .and_then(|c| c["gitVersion"].as_str())
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            });
         let fc_done = tokio::time::timeout(Duration::from_millis(80), &mut fc_task).await;
         let initial_f = match fc_done {
             Ok(Ok(f)) => Some(f),
@@ -220,7 +255,7 @@ impl OnboardRpc {
         };
         if let Some(f) = initial_f {
             save_freecad_command(hub, &typed_f, &f);
-            let checks = build_checks(hub, &info, &a, &k, &f, winget, node, &git_v);
+            let checks = build_checks(hub, &info, &a, &k, &f, winget, node, &git_probe, prior_git_v.as_deref());
             crate::files::kicad::ipc::publish_cad(hub).await;
             super::tools_install::repair_codex_soon(hub);
             super::models_probe::refresh_soon(hub); // setup's check and the picker's agents are found the same way, at the same moment
@@ -229,12 +264,11 @@ impl OnboardRpc {
             return;
         }
         // FreeCAD's Python stack can take seconds; publish the fast checks at once, then update once FreeCAD answers.
-        let prior_fc = hub.setting("onboard.checks").await
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        let prior_fc = prior_checks
             .and_then(|v| v.get("freecad").cloned())
             .filter(|fc| typed_f.is_empty() && fc["runs"] == true);
         let provisional_f = prior_fc.unwrap_or_else(|| json!({"path": "", "runs": false, "checking": true}));
-        let checks = build_checks(hub, &info, &a, &k, &provisional_f, winget, node, &git_v);
+        let checks = build_checks(hub, &info, &a, &k, &provisional_f, winget, node, &git_probe, prior_git_v.as_deref());
         crate::files::kicad::ipc::publish_cad(hub).await;
         super::tools_install::repair_codex_soon(hub);
         super::models_probe::refresh_soon(hub);
@@ -251,11 +285,10 @@ impl OnboardRpc {
         }
     }
     /// Whether winget (Windows only), Node and git answer: Windows' buttons, the Codex fallback and the Git for Windows row read them.
-    async fn have(os: &str, child_path: Option<&std::ffi::OsStr>) -> (bool, bool, String) {
-        super::tools_install::git_pick_up(); // a Git installed since this hub started (Windows: its PATH change reaches only new logins)
+    async fn have(os: &str, child_path: Option<&std::ffi::OsStr>) -> (bool, bool, crate::files::git::GitProbe) {
         let w = async { os == "windows" && run(Kind::Local, Path::new("winget"), &["--version"], TIMEOUT).await.map_or(false, |r| r.0 == 0) };
         let n = async { run_with_path(Kind::Local, Path::new("node"), &["--version"], child_path, TIMEOUT).await.map_or(false, |r| r.0 == 0) };
-        let g = async { run(Kind::Local, Path::new("git"), &["--version"], TIMEOUT).await.filter(|r| r.0 == 0).map_or(String::new(), |r| git_version(&r.1)) };
+        let g = crate::files::git::probe_git(TIMEOUT);
         tokio::join!(w, n, g)
     }
     /// `onboard.install {tool}`: the press on a tool's Install button.
@@ -355,6 +388,19 @@ mod tests {
     #[test] fn gits_version_and_the_minimum() {
         assert_eq!(git_version("git version 2.43.0\n"), "2.43.0"); assert_eq!(git_version("git version 2.56.1.windows.1"), "2.56.1"); assert_eq!(git_version("git version 2.39.5 (Apple Git-154)"), "2.39.5");
         assert!(git_new_enough("2.43.0") && git_new_enough("3.0") && !git_new_enough("2.30.9") && !git_new_enough(""));
+    }
+    #[test] fn resolve_git_check_distinguishes_not_installed_from_transient_error() {
+        use crate::files::git::GitProbe;
+        // True NotFound -> not installed, no gitError
+        assert_eq!(resolve_git_check(&GitProbe::NotInstalled, None), (false, String::new(), false, String::new()));
+        // Transient failure when previously known installed -> preserves known-installed state
+        let transient = GitProbe::TransientError { reason: "git timed out after 15 s (retried once)".into(), known_installed: true };
+        assert_eq!(resolve_git_check(&transient, Some("2.56.1")), (true, "2.56.1".into(), false, String::new()));
+        // Transient failure with no prior version -> surfaces gitError instead of claiming Not installed
+        assert_eq!(resolve_git_check(&transient, None), (false, String::new(), false, "git timed out after 15 s (retried once)".into()));
+        // Ok -> normal version and old check
+        assert_eq!(resolve_git_check(&GitProbe::Ok { version: "2.56.1".into() }, None), (true, "2.56.1".into(), false, String::new()));
+        assert_eq!(resolve_git_check(&GitProbe::Ok { version: "2.20.1".into() }, None), (false, "2.20.1".into(), true, String::new()));
     }
     #[test] fn versions_are_read_from_each_programs_first_line() {
         assert_eq!(version_of("10.0.7\n"), "10.0.7");
