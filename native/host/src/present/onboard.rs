@@ -598,6 +598,11 @@ fn git_tool_row(f: &Facts) -> (Value, bool) {
     if !f.checked { return (row("Git", looking(f), vec![]), false) }
     let v = s(&f.checks, "gitVersion");
     if f.checks["git"] == true { return (row("Git", &if v.is_empty() { "Installed.".to_string() } else { format!("Git {v}.") }, vec![]), true) }
+    let git_err = s(&f.checks, "gitError");
+    if !git_err.is_empty() && f.checks["gitOld"] != true {
+        let what = format!("Git is installed, but did not respond: {git_err}. Press Check again.");
+        return (warn(row("Git", &what, vec![btn("Check again", "ob-check", "", false)])), false);
+    }
     let (note, mut b, _) = install_btns(f, "git", "https://git-scm.com/downloads");
     let fix = s(&f.checks, "gitFix"); let fix = if fix.is_empty() { git_fix(&f.os, |_| false) } else { fix.to_string() };
     if f.os != "windows" { b.push(copy(&fix)) }
@@ -989,6 +994,13 @@ mod tests {
         // Windows: an Install button with winget and without it (Git for Windows' pinned installer), no command line to copy
         for wg in [true, false] { let mut c = blank(); c["git"] = json!(false); c["winget"] = json!(wg); let mut i = info("windows"); i["arch"] = json!("x64");
             let b = &row_of(&at(&cst(c, &[]), "tools", &i, &desk()), "Git")["buttons"]; assert_eq!(b.as_array().unwrap().len(), 1, "{b}"); assert_eq!(b[0]["label"], "Install"); }
+        // Transient git probe error: does NOT claim "Not installed" or offer "Install"
+        let mut c = blank(); c["git"] = json!(false); c["gitError"] = json!("git timed out after 15 s (retried once)");
+        let r = row_of(&at(&cst(c, &[]), "tools", &i, &desk()), "Git");
+        let n = r["note"].as_str().unwrap();
+        assert!(n.contains("did not respond") && n.contains("timed out") && !n.contains("Not installed"), "{n}");
+        assert_eq!(r["buttons"].as_array().unwrap().len(), 1, "{}", r["buttons"]);
+        assert_eq!(r["buttons"][0]["label"], "Check again");
     }
     /// The update row says the installed version (no path) and what the new pin adds over it, from the installed runtime's capabilities.
     #[test] fn the_update_row_says_what_this_step_brings() {
