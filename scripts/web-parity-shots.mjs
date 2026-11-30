@@ -120,10 +120,15 @@ async function main(binary, output, only) {
             const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
             const esc = async () => { for (let i = 0; i < 3; ++i) { await page.keyboard.press('Escape'); await page.waitForTimeout(80); } };
             const narrow = () => page.viewportSize().width < 700;
+            // the rail button toggles, so press it only when no viewer (and so no management strip) is showing
+            const openBoard = async () => { if (!await id('mgmt-tab-bom').isVisible().catch(() => false)) await id('rail-board').click({ timeout: 3000 }); };
             // every screen: [name, how to reach it, how to leave it]
             const screens = [
               ['chat', async () => {}],
-              ['sidebar', async () => { if (narrow()) await page.locator('[data-testid="sidebar-collapse"], .topbar-menu, .back').first().click({ timeout: 1500 }).catch(() => {}); }],
+              ['sidebar', async () => { if (await page.locator('.bp-side-toggle').isVisible().catch(() => false)) await page.locator('.bp-side-toggle').click({ timeout: 1500 }); await page.waitForTimeout(300); },
+                async () => { if (await page.locator('.bp-side-toggle').isVisible().catch(() => false) && await id('sidebar-list').isVisible().catch(() => false)) await page.locator('.bp-side-toggle').click({ timeout: 1500 }).catch(() => {}); }],
+              ['streamer', async () => { await page.keyboard.press('Control+k'); await id('palette-input').fill('streamer mode'); await page.waitForTimeout(250); await page.keyboard.press('Enter'); await page.waitForTimeout(500); },
+                async () => { if (await page.evaluate(() => localStorage.getItem('bp.streamer') === '1')) { await page.keyboard.press('Control+k'); await id('palette-input').fill('streamer mode'); await page.waitForTimeout(250); await page.keyboard.press('Enter'); await page.waitForTimeout(300); } }],
               ['palette', async () => { await page.keyboard.press('Control+k'); await id('command-palette').waitFor({ timeout: 3000 }); await id('palette-input').fill('set'); }],
               ['slash', async () => { await id('composer-input').fill('/'); await id('slash-menu').waitFor({ timeout: 3000 }); }, async () => { await id('composer-input').fill(''); }],
               ['mention', async () => { await id('composer-input').fill('see @'); await page.waitForTimeout(500); }, async () => { await id('composer-input').fill(''); }],
@@ -145,10 +150,14 @@ async function main(binary, output, only) {
                 await id('rail-' + view).click({ timeout: 3000 });
                 await page.waitForTimeout(view === '3d' || view === 'mech' ? 5000 : 2500);
               }, async () => { await id('viewer-close-btn').click({ timeout: 1500 }).catch(() => {}); }]),
-              ['bom', async () => { await id('mgmt-tab-bom').click({ timeout: 3000 }); await page.waitForTimeout(1500); },
-                async () => { await id('mgmt-close').click({ timeout: 1500 }).catch(() => {}); }],
-              ...['checks', 'life', 'plan', 'fab'].map(tab => ['mgmt-' + tab, async () => { await id('mgmt-tab-' + tab).click({ timeout: 3000 }); await page.waitForTimeout(1200); },
-                async () => { await id('mgmt-close').click({ timeout: 1500 }).catch(() => {}); }]),
+              // the management strip (BOM, Checks, ...) sits under an open viewer
+              ['bom', async () => { await openBoard(); await id('mgmt-tab-bom').click({ timeout: 4000 }); await page.waitForTimeout(1800); }],
+              ['bom-menu', async () => { await openBoard(); await id('mgmt-tab-bom').click({ timeout: 4000 }); await page.waitForTimeout(1500);
+                await page.locator('[data-testid^="mgmt-bom-row-"]').first().click({ button: 'right', timeout: 3000 }); await id('bom-ctx-menu').waitFor({ timeout: 3000 }); }],
+              // (the alternatives filter needs the fab's stock, which the fixture hub cannot reach, so it has no screen here)
+              ['bom-close', async () => {}, async () => { await id('mgmt-close').click({ timeout: 1500 }).catch(() => {}); await id('viewer-close-btn').click({ timeout: 1500 }).catch(() => {}); }],
+              ...['checks', 'life', 'plan', 'fab'].map(tab => ['mgmt-' + tab, async () => { await openBoard(); await id('mgmt-tab-' + tab).click({ timeout: 4000 }); await page.waitForTimeout(1200); },
+                async () => { await id('mgmt-close').click({ timeout: 1500 }).catch(() => {}); await id('viewer-close-btn').click({ timeout: 1500 }).catch(() => {}); }]),
             ];
             for (const theme of THEMES) {
               await page.setViewportSize({ width: 1440, height: 900 });   // the narrow layout hides the sidebar the reload waits for
@@ -177,6 +186,32 @@ async function main(binary, output, only) {
                   try { if (leave) await leave(); } catch { /* the next screen starts from Escape */ }
                   await esc();
                 }
+              }
+            }
+            // last, because the turn then waits on the person: a question card (ask_user), in both themes at the widest and narrowest size
+            if (!keep || keep.has('ask')) {
+              try {
+                await page.setViewportSize({ width: 1440, height: 900 });
+                await id('composer-input').fill('mode:stream ask: Connector');
+                await id('composer-send').click();
+                await page.locator('[data-testid^="ask-"]').first().waitFor({ timeout: 20000 });
+                for (const theme of THEMES) {
+                  await page.evaluate(t => localStorage.setItem('bp.theme.pref', t), theme);
+                  await page.setViewportSize({ width: 1440, height: 900 });
+                  await page.reload();
+                  await id('sidebar-list').waitFor();
+                  await openThread();
+                  await page.locator('[data-testid^="ask-"]').first().waitFor({ timeout: 10000 });
+                  for (const [width, height] of [SIZES[0], SIZES[2]]) {
+                    await page.setViewportSize({ width, height });
+                    await settle();
+                    await page.screenshot({ path: path.join(output, `${theme}-${width}-ask.png`) });
+                    steps.push({ shot: `${theme}-${width}-ask`, ok: true });
+                  }
+                }
+              } catch (e) {
+                steps.push({ shot: 'ask', ok: false, why: String(e).split('\n')[0].slice(0, 200) });
+                console.error('skip ask', String(e).split('\n')[0]);
               }
             }
             // what there is to press, for whoever adds a screen: every data-testid on the main page

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 285692,
+  "totalAssetGzipBytes": 285924,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -453,7 +453,7 @@
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/settings-model.ts": "a59aa64338cb6ea16b80e5078d1cd02a11f8082c44373bb4b41c84cb595534cd",
     "web/src/settings.ts": "da05bef327bd26212aa960bb691bd807ad06ae72c5278ca647106cc6a7e6c565",
-    "web/src/shell.css": "2cc4babfd38f8080bb106788206a338bc5f912ddbc02b53182eceb7a80562ea8",
+    "web/src/shell.css": "9b609cde95402bf0b1b166af91be60e1236b66ebc5e373936b5ec88daa24e7dc",
     "web/src/sidebar.ts": "bb151acada6af5ecf63965cfe42b88e278ba81fa2ed9ad920f068417738265d4",
     "web/src/streamer.ts": "6a9199ee7bb50d1c12aa87dc7ff76b1842ca2aa4662fc7fe63da33e20870856f",
     "web/src/swarm-need.ts": "503bbf5ffe0389f068847571c792321b0ad5c8d26a18c73b8e41c0a8989e227f",
@@ -522,9 +522,9 @@
       "sha256": "5ff03402a1f6a4dd1b14620dc131758f66a76019e9876573da1c7909d5b903b5"
     },
     "assets/style.css": {
-      "bytes": 133267,
-      "gzipBytes": 21750,
-      "sha256": "67be48a25d7deac05fa24ea63d6b6fb703bf948dd08949f104c041107d85b7c7"
+      "bytes": 133855,
+      "gzipBytes": 21982,
+      "sha256": "ceb24c5f2026936b228a86743816bfa77a324bef1f7489b767645a300ebb217f"
     },
     "assets/terminal.js": {
       "bytes": 296616,
