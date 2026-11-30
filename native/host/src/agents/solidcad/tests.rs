@@ -203,7 +203,7 @@ async fn unsaved_agent_edit_blocks_external_write_and_preserves_session_for_save
     std::fs::write(r.state.join("dirty"), "").unwrap();
     {
         let g = r.s.lock_external().await;
-        assert_eq!(g.unsaved_for(&[fp.clone()]).await.as_deref(), Some(f.as_str()));
+        assert_eq!(g.unsaved_for(&[fp.clone()]).await, Some(session::ExternalBlock::Unsaved(f.clone())));
         assert_eq!(g.unsaved_for(&[r.root.join("other.sc")]).await, None);
         // reload_written never overwrites or kills a dirty session
         g.reload_written(&[fp.clone()]).await;

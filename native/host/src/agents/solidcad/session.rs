@@ -365,28 +365,52 @@ pub struct ExternalGuard {
     inner: tokio::sync::OwnedMutexGuard<Inner>,
 }
 
+/// Outcome of `ExternalGuard::unsaved_for` when an external writer must wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalBlock {
+    /// Confirmed unsaved in-memory edit on the open design path.
+    Unsaved(String),
+    /// Live client is alive, but `inspect_design` failed, timed out, or returned invalid JSON (fail closed).
+    Busy(String),
+}
+
 impl ExternalGuard {
-    /// Returns the open design path if the live CAD session currently has unsaved in-memory edits
-    /// matching any path in `paths`, so an external push refuses with `conflict` instead of clobbering them.
-    pub async fn unsaved_for(&self, paths: &[PathBuf]) -> Option<String> {
+    /// Returns why an external write must be refused while `Session::inner` is held:
+    /// - `None` when no client is live or `inspect_design` confirms no unsaved edits matching `paths`.
+    /// - `Some(ExternalBlock::Unsaved(path))` when dirty in-memory edits match a path in `paths`.
+    /// - `Some(ExternalBlock::Busy(path))` when a live client failed to answer `inspect_design` (fail closed).
+    pub async fn unsaved_for(&self, paths: &[PathBuf]) -> Option<ExternalBlock> {
         if paths.is_empty() { return None }
         let c = self.inner.client.as_ref()?;
         if !c.alive() { return None }
-        let res = c.call(
+        let fallback_path = self.inner.design.clone().or_else(|| self.inner.source.clone()).unwrap_or_default();
+        let Ok(res) = c.call(
             "inspect_design",
             &json!({"measure":false,"sketches":false,"timeline":false,"bodies":false,"joints":false}),
             Duration::from_secs(5),
-        ).await.ok().filter(|r| !client::is_error(r))?;
-        let j = client::first_json(&res)?;
-        let dirty = j.get("dirty").and_then(Value::as_bool).unwrap_or(false);
+        ).await else {
+            return Some(ExternalBlock::Busy(fallback_path));
+        };
+        if client::is_error(&res) {
+            return Some(ExternalBlock::Busy(fallback_path));
+        }
+        let Some(j) = client::first_json(&res) else {
+            return Some(ExternalBlock::Busy(fallback_path));
+        };
+        let Some(dirty) = j.get("dirty").and_then(Value::as_bool) else {
+            return Some(ExternalBlock::Busy(fallback_path));
+        };
         if !dirty { return None }
         let open_path = j.get("path").and_then(Value::as_str).filter(|s| !s.is_empty())
             .or(self.inner.design.as_deref())
-            .or(self.inner.source.as_deref())?;
+            .or(self.inner.source.as_deref());
+        let Some(open_path) = open_path else {
+            return Some(ExternalBlock::Unsaved(String::new()));
+        };
         let open_norm = crate::files::kicad::canonical::same_file(open_path);
         paths.iter()
             .any(|p| crate::files::kicad::canonical::same_file(&p.to_string_lossy()) == open_norm)
-            .then(|| open_path.to_string())
+            .then(|| ExternalBlock::Unsaved(open_path.to_string()))
     }
 
     /// Reopens any modified file in a clean headless `solidcraft-cli mcp` session while still holding `Session::inner`.

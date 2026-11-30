@@ -323,26 +323,31 @@ async fn serve_push_with_guard(
     let target_paths: Vec<PathBuf> = decoded.iter().map(|(rel, _, _, _, _)| root.join(rel)).collect();
     if copy_label.is_empty() {
         if let Some(ref g) = cad_guard {
-            if let Some(dirty_abs) = g.unsaved_for(&target_paths).await {
-                let dirty_norm = canonical::same_file(&dirty_abs);
-                let dirty_rel = decoded
-                    .iter()
-                    .find(|(rel, _, _, _, _)| canonical::same_file(&root.join(rel).to_string_lossy()) == dirty_norm)
-                    .map(|(rel, _, _, _, _)| rel.clone())
-                    .unwrap_or_else(|| dirty_abs.clone());
+            if let Some(block) = g.unsaved_for(&target_paths).await {
+                let (reason, blk_path) = match block {
+                    crate::agents::solidcad::session::ExternalBlock::Unsaved(p) => ("unsaved agent edit", p),
+                    crate::agents::solidcad::session::ExternalBlock::Busy(p) => ("agent session busy", p),
+                };
+                let blk_norm = (!blk_path.is_empty()).then(|| canonical::same_file(&blk_path));
+                let matched_rel = blk_norm.and_then(|bn| {
+                    decoded
+                        .iter()
+                        .find(|(rel, _, _, _, _)| canonical::same_file(&root.join(rel).to_string_lossy()) == bn)
+                        .map(|(rel, _, _, _, _)| rel.clone())
+                });
                 let conflicts: Vec<ConflictEntry> = decoded
                     .iter()
-                    .filter(|(rel, _, _, _, _)| *rel == dirty_rel)
+                    .filter(|(rel, _, _, _, _)| matched_rel.as_ref().map_or(true, |m| m == rel))
                     .map(|(rel, base_sha, _, _, _)| ConflictEntry {
                         rel: rel.clone(),
                         base_sha256: base_sha.clone(),
                         remote_sha256: sha256_file(&root.join(rel)).unwrap_or_default(),
-                        reason: "unsaved agent edit".into(),
+                        reason: reason.into(),
                     })
                     .collect();
                 return json!({
                     "t":"reply","ok":false,"error":"conflict",
-                    "reason":"unsaved agent edit","conflict":conflicts
+                    "reason":reason,"conflict":conflicts
                 });
             }
         }
@@ -593,6 +598,7 @@ pub async fn sync_push(
     if !dir.is_dir() {
         return Err("remote project is not synced locally yet".into());
     }
+    let _fg = syncsafe::folder_guard(&dir).await;
     let mut meta = load_meta(&dir, link, project_id);
     let current = build_manifest(&dir);
     let mut changed = Vec::new();
@@ -647,10 +653,17 @@ pub async fn sync_push(
     if reply["ok"] != true {
         if let Ok(conflicts) = serde_json::from_value::<Vec<ConflictEntry>>(reply["conflict"].clone()) {
             if !conflicts.is_empty() {
-                meta.conflicts = conflicts.clone();
-                let _ = save_meta(&dir, &meta);
+                let transient = matches!(
+                    reply["reason"].as_str(),
+                    Some("unsaved agent edit" | "agent session busy")
+                );
+                if !transient {
+                    meta.conflicts = conflicts.clone();
+                    let _ = save_meta(&dir, &meta);
+                }
                 return Ok(json!({
                     "pushed": 0,
+                    "retry": transient,
                     "conflict": true,
                     "reason": reply["reason"],
                     "conflicts": conflicts,
@@ -697,14 +710,10 @@ pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root
     tokio::spawn(async move {
         let dir = PathBuf::from(&mirror_root);
         let mut settle = syncsafe::Settle::default();
-        // Seed initial local signature so an unchanged mirror does not trigger a spurious push.
-        let init_entries = build_manifest(&dir);
-        let init_sig = manifest_sig(&init_entries);
-        let _ = settle.observe(init_sig);
-        let _ = settle.observe(init_sig);
 
         let mut remote_sig = String::new();
-        let mut idle_ticks = 0u32;
+        let mut seen_alive = false;
+        let mut startup_ticks = 0u32;
         let mut watch_fut = Box::pin(next_remote_change(
             hub.clone(),
             link.clone(),
@@ -717,14 +726,24 @@ pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root
             tokio::select! {
                 _ = local_tick => {
                     let alive = super::embed::is_live(&mirror_root);
-                    if !alive {
-                        idle_ticks += 1;
-                        if idle_ticks > 20 {
+                    if alive {
+                        seen_alive = true;
+                        startup_ticks = 0;
+                    } else if seen_alive {
+                        if dir.is_dir() {
+                            let _ = sync_push(&hub, &link, &project_id, "").await;
+                        }
+                        break;
+                    } else {
+                        startup_ticks += 1;
+                        if startup_ticks > 150 {
+                            if dir.is_dir() {
+                                let _ = sync_push(&hub, &link, &project_id, "").await;
+                            }
                             break;
                         }
                         continue;
                     }
-                    idle_ticks = 0;
                     if !dir.is_dir() {
                         break;
                     }
@@ -738,6 +757,10 @@ pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root
                         }
                         super::embed::set_sync_state(&hub, &mirror_root, json!({"state": "pushing"})).await;
                         match sync_push(&hub, &link, &project_id, "").await {
+                            Ok(v) if v["retry"] == true => {
+                                settle.retry();
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                            }
                             Ok(v) if v["conflict"] == true => {
                                 super::embed::set_sync_state(
                                     &hub,
@@ -760,7 +783,10 @@ pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root
                     }
                 }
                 watch_res = &mut watch_fut => {
-                    if !super::embed::is_live(&mirror_root) {
+                    if !super::embed::is_live(&mirror_root) && (seen_alive || startup_ticks > 150) {
+                        if dir.is_dir() {
+                            let _ = sync_push(&hub, &link, &project_id, "").await;
+                        }
                         break;
                     }
                     match watch_res {
@@ -769,10 +795,6 @@ pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root
                             match sync_pull_with_unsaved(&hub, &link, &project_id, PullMode::Merge, &unsaved).await {
                                 Ok(res) => {
                                     remote_sig = next_sig;
-                                    // Re-seed settle with post-pull manifest so pulled bytes are never pushed back.
-                                    let post = manifest_sig(&build_manifest(&dir));
-                                    let _ = settle.observe(post);
-                                    let _ = settle.observe(post);
 
                                     let conflicts = res["conflicts"].as_array().map_or(0, Vec::len);
                                     if conflicts > 0 {
@@ -1186,5 +1208,164 @@ done
         assert_eq!(rep["error"], "conflict", "{rep}");
         assert_eq!(rep["reason"], "unsaved agent edit", "{rep}");
         assert_eq!(std::fs::read(&sc).unwrap(), b"v1", "disk left untouched while agent has unsaved edit");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn push_refuses_fail_closed_when_inspect_design_errors() {
+        use crate::agents::solidcad::session::{Seam, Session};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::plat::tmp::dir("sc-busy-push");
+        let (proj, state, shome) = (dir.join("proj"), dir.join("state"), dir.join("shome"));
+        for d in [&proj.join("mech"), &state, &shome] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let sc = proj.join("mech/part.sc");
+        std::fs::write(&sc, b"v1").unwrap();
+        let base_sha = farblob::sha256_hex(b"v1");
+
+        let cli = dir.join("solidcraft-cli");
+        let script = r#"#!/bin/sh
+S="__STATE__"
+ok() { printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$1" "$2"; }
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -z "$id" ] && continue
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"instructions":"s","capabilities":{"tools":{}}}}\n' "$id"; continue;;
+    *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"; continue;;
+  esac
+  name=$(printf '%s' "$line" | sed -n 's/.*"name":"\([a-z_]*\)".*/\1/p')
+  path=$(printf '%s' "$line" | sed -n 's/.*"path":"\([^"]*\)".*/\1/p')
+  case "$name" in
+    open) printf '%s' "$path" >> "$S/opens"; printf '\n' >> "$S/opens"; ok "$id" "{}";;
+    inspect_design) printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"busy"}]}}\n' "$id";;
+    *) ok "$id" "{}";;
+  esac
+done
+"#;
+        std::fs::write(&cli, script.replace("__STATE__", &state.to_string_lossy())).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let seam = Seam { cli: Box::new(move || Some(cli.clone())), control: Box::new(|_| None) };
+        let sess = Session::new(proj.clone(), shome);
+        let (ok, _) = sess.call(&seam, "open", &json!({"path": "mech/part.sc"}), &|_| Box::pin(async { Ok(()) })).await;
+        assert!(ok);
+
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: dir.to_path_buf(),
+                version: "0.16.4".into(),
+                commit: "test".into(),
+                listen: "127.0.0.1:0".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+
+        let v2 = b"v2-remote-push";
+        let payload = json!({
+            "project": "p1",
+            "files": [{
+                "rel": "mech/part.sc",
+                "baseSha256": base_sha,
+                "sha256": farblob::sha256_hex(v2),
+                "data": base64::engine::general_purpose::STANDARD.encode(v2),
+            }]
+        });
+        let guard = sess.lock_external().await;
+        let rep = serve_push_with_guard(&hub, "l1", &proj, &payload, Some(guard)).await;
+        assert_eq!(rep["ok"], false, "{rep}");
+        assert_eq!(rep["error"], "conflict", "{rep}");
+        assert_eq!(rep["reason"], "agent session busy", "{rep}");
+        assert!(!rep["conflict"].as_array().unwrap().is_empty(), "{rep}");
+        assert_eq!(std::fs::read(&sc).unwrap(), b"v1", "disk left untouched when inspect_design errors");
+
+        // reload_written also fails closed without reopening or killing the live session
+        let guard2 = sess.lock_external().await;
+        guard2.reload_written(&[sc.clone()]).await;
+        assert_eq!(std::fs::read_to_string(state.join("opens")).unwrap().lines().count(), 1);
+        assert_eq!(sess.status(&seam).await["running"], true);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn start_mirror_pushes_leftover_local_save_and_flushes_save_on_stop() {
+        use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router};
+
+        let owner = node_extra("sc-fl-owner", false, false, None).await;
+        let viewer = node_extra("sc-fl-viewer", false, false, None).await;
+        know(&owner, &viewer);
+        know(&viewer, &owner);
+        let link = link_by_code(&owner, &viewer).await;
+
+        let proj = owner.home.join("proj");
+        std::fs::create_dir_all(proj.join("mech")).unwrap();
+        std::fs::write(proj.join("mech/case.sc"), b"v1").unwrap();
+        owner.hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"Case","root":proj.to_string_lossy(),"at":1})).await.unwrap();
+
+        let s_owner = FarSync::new(FarStore::open(&owner.home).unwrap(), owner.p.clone());
+        let s_viewer = FarSync::new(FarStore::open(&viewer.home).unwrap(), viewer.p.clone());
+        viewer.hub.set_far_router(Arc::new(Router::with_copy(s_viewer.clone(), false)));
+        peerws::start(&owner.hub, s_owner.clone());
+        peerws::start(&viewer.hub, s_viewer.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let owner_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let ho = owner.hub.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = listener.accept().await else { break };
+                let h = ho.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+        let (hv, sv2, l2) = (viewer.hub.clone(), s_viewer.clone(), link.clone());
+        let conn = tokio::spawn(async move { let _ = peerws::connect_outbound(hv, sv2, l2, owner_url).await; });
+        for _ in 0..100 {
+            if peerws::connected(&owner.home, &link) && peerws::connected(&viewer.home, &link) { break }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(peerws::connected(&owner.home, &link));
+
+        let pulled = sync_pull(&viewer.hub, &link, "p1", PullMode::Discard).await.unwrap();
+        assert_eq!(pulled["pulled"], 1);
+        let mirror = cache_dir(&viewer.home, &link, "p1");
+        let mirror_str = mirror.to_string_lossy().into_owned();
+
+        // 1. Leftover local change written before start_mirror must be pushed without needing another edit
+        std::fs::write(mirror.join("mech/case.sc"), b"leftover-before-start").unwrap();
+        super::super::embed::set_live_for_test(&mirror_str, true);
+        start_mirror(viewer.hub.clone(), link.clone(), "p1".into(), mirror_str.clone());
+
+        let mut synced_leftover = false;
+        for _ in 0..80 {
+            if std::fs::read(proj.join("mech/case.sc")).ok().as_deref() == Some(b"leftover-before-start".as_slice()) {
+                synced_leftover = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        assert!(synced_leftover, "leftover local save never pushed to owner");
+
+        // 2. Save written immediately before session stops (<0.8s settle window) must still flush on stop
+        std::fs::write(mirror.join("mech/case.sc"), b"saved-right-before-close").unwrap();
+        super::super::embed::set_live_for_test(&mirror_str, false);
+
+        let mut synced_close = false;
+        for _ in 0..80 {
+            if std::fs::read(proj.join("mech/case.sc")).ok().as_deref() == Some(b"saved-right-before-close".as_slice()) {
+                synced_close = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        assert!(synced_close, "save before session stop was not flushed");
+
+        conn.abort();
+        srv.abort();
     }
 }
