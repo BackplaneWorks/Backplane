@@ -7,7 +7,7 @@
 //! Out for Claude: images/`$skill` input, the Backplane MCP server and runtime prompt in the agent's arguments,
 //! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
 //! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
-pub mod account_tools; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
+pub mod account_tools; pub mod budget; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
 pub mod context; pub mod solidcad;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
@@ -367,6 +367,48 @@ impl Agents {
         self.interrupt(thread).await?; if let Some(m) = self.mailroom() { m.stopping(thread).await }
         self.deliver_person(thread, &hub_id("m", now_s(), self.seq()), &text, vec![]).await
     }
+    /// Optional per-task budget actions (`thread.budget`): raise, set, unlimited, default, or stop.
+    pub async fn budget_act(self: &Arc<Self>, thread: &str, action: &str, value: &str) -> Result<(), String> {
+        let now = now_s();
+        let (spent, limit) = { let w = self.world().await; (w.spent_nano(thread), budget::effective_limit_nano(w.setting(budget::DEFAULT_KEY), w.setting(&budget::thread_key(thread)))) };
+        let mut ev = vec![];
+        match action {
+            "raise" | "set" => {
+                let raw = if value.trim().is_empty() && action == "raise" {
+                    budget::next_raise_usd(spent, limit.unwrap_or(budget::NANO_PER_USD))
+                } else {
+                    budget::validate_input(value).map_err(|e| e.to_string())?
+                };
+                ev.push(set(budget::thread_key(thread), raw.clone(), now));
+                ev.push(set(budget::paused_key(thread), String::new(), now));
+                let summary = if raw.is_empty() {
+                    "Task budget reset to default".to_string()
+                } else if action == "raise" {
+                    format!("Task budget raised to ${raw}")
+                } else {
+                    format!("Task budget set to ${raw}")
+                };
+                ev.push(json!({"$":"ActivityLogged","thread":thread,"act":hub_id("bdg", now, self.seq()),"tone":"info","kind":"budget","summary":summary,"at":now}));
+            }
+            "unlimited" => {
+                ev.push(set(budget::thread_key(thread), "off".into(), now));
+                ev.push(set(budget::paused_key(thread), String::new(), now));
+                ev.push(json!({"$":"ActivityLogged","thread":thread,"act":hub_id("bdg", now, self.seq()),"tone":"info","kind":"budget","summary":"Task budget removed for this thread (unlimited)","at":now}));
+            }
+            "default" => {
+                ev.push(set(budget::thread_key(thread), String::new(), now));
+                ev.push(set(budget::paused_key(thread), String::new(), now));
+                ev.push(json!({"$":"ActivityLogged","thread":thread,"act":hub_id("bdg", now, self.seq()),"tone":"info","kind":"budget","summary":"Task budget reset to default","at":now}));
+            }
+            "stop" => {
+                let _ = self.interrupt(thread).await;
+                ev.push(set(budget::paused_key(thread), String::new(), now));
+                ev.push(json!({"$":"ActivityLogged","thread":thread,"act":hub_id("bdg", now, self.seq()),"tone":"info","kind":"budget","summary":"Stopped at task budget limit","at":now}));
+            }
+            _ => return Err("budget action: raise, set, unlimited, default, or stop".into()),
+        }
+        self.hub.commit_many(&ev).await.map(|_| ()).map_err(|e| e.to_string())
+    }
     pub async fn interrupt(self: &Arc<Self>, thread: &str) -> Result<(), String> {
         self.ends_of(thread).stop_waiting(); // a start waiting for the earlier turn's checkpoint gives up now: the Stop would otherwise queue behind it
         let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
@@ -499,7 +541,7 @@ impl Agents {
 
 struct Rpc(Arc<Agents>);
 impl RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.again", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp"] }
+    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.again", "thread.budget", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             // the hub's own requests (`/give`, from commands/give.rs): a connection (client 1 and up) could say anything there, so it is never heard
@@ -585,6 +627,10 @@ impl RpcHandler for Rpc {
             }
             if method == "thread.again" { // #1304: the notice's Send again: the running turn stops and the person's unanswered words start a new one
                 return vec![match self.0.again(th).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
+            }
+            if method == "thread.budget" { // optional per-task budget actions (agents/budget.rs): raise, set, unlimited, default, stop
+                let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                return vec![match self.0.budget_act(th, &g("action"), &g("value")).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
             if method == "thread.halt" { // a halt card's action (halt.rs): resume, raise, compact, fresh
                 let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -815,8 +861,30 @@ impl Actor {
                 if was < unanswered::TOOLS && self.unanswered_tools >= unanswered::TOOLS { let m = self.unanswered[0].0.clone(); self.unanswered_check(m, 0) } }
         }
         if !self.unanswered.is_empty() && unanswered::answers(&ev) { self.unanswered.clear(); self.unanswered_since = None; self.unanswered_tools = 0; if std::mem::take(&mut self.unanswered_shown) { ev.push(set(unanswered::key(&self.th), String::new(), now_s())) } }
+        // Optional per-task budget (agents/budget.rs; off by default): if TurnUsage pushes spend to/past the cap, record pause state now.
+        let batch_cost: u64 = ev.iter().filter(|e| e["$"] == "TurnUsage" && e["thread"].as_str() == Some(self.th.as_str())).filter_map(|e| e["cost"].as_u64()).sum();
+        if batch_cost > 0 {
+            let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano(w.setting(budget::DEFAULT_KEY), w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
+            let total = spent.saturating_add(batch_cost);
+            if let Some(lim) = limit {
+                if budget::reached(total, Some(lim)) && !budget::paused_at_limit(&paused, lim) {
+                    let now = now_s();
+                    ev.extend(budget::pause_events(&self.th, total, lim, now, hub_id("bdg", now, self.ag.seq())));
+                }
+            }
+        }
         self.ag.stats.events.fetch_add(ev.len() as u64, Relaxed);
         if let Err(e) = self.ag.hub.commit_many(&ev).await { self.ag.stats.commit_errors.fetch_add(1, Relaxed); eprintln!("agents: {}: could not write {} events: {e:#}", self.th, ev.len()) }
+    }
+    /// Optional per-task budget check before starting an autonomous turn: returns true (and records pause state) when capped.
+    async fn budget_pause_if_reached(&mut self, now: u64) -> bool {
+        let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano(w.setting(budget::DEFAULT_KEY), w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
+        let Some(lim) = limit else { return false };
+        if !budget::reached(spent, Some(lim)) { return false }
+        if !budget::paused_at_limit(&paused, lim) {
+            self.commit(budget::pause_events(&self.th, spent, lim, now, hub_id("bdg", now, self.ag.seq()))).await;
+        }
+        true
     }
     async fn live_end(&mut self) { self.live.clear(); let _ = self.ag.hub.live_end(&self.th).await; }
     /// The stream is over without an assistant line having closed it (a turn that ends, is stopped or fails mid-text): sends no delta_end then (only Claude.assistant does), so the
@@ -888,6 +956,7 @@ impl Actor {
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", if t.provider.is_empty() { "this provider's" } else { &t.provider })) }
         let sbs = crate::copy::person_turn_allowed();
         if crate::copy::turn_gated(person) { return self.codex_ride(&msg, &text, &role, origin).await } // Copy.turns, default-deny: on a copy only the person's own turn.start starts or writes to an agent; anything else (a carry, a retry, a resume, failover, a routine, a bot, mail, a far-send) waits in the ride
+        if !person && self.budget_pause_if_reached(now_s()).await { return Ok(()) } // optional per-task budget (agents/budget.rs; off by default)
         let mut t = t;
         for e in &extra {
             if e["$"] == "ModesSet" && e["id"].as_str() == Some(self.th.as_str()) {
@@ -991,6 +1060,7 @@ impl Actor {
     /// Wt.start / Hub.resume: an idle thread's queued text runs as one turn (QueueTaken, TurnChanged running).
     async fn start_queued(&mut self, text: String, taken: bool) -> Result<(), String> {
         if crate::copy::turn_gated(false) { return Err(crate::copy::TURN_LINE.into()) } // Copy.turns: nobody pressed this start
+        if self.budget_pause_if_reached(now_s()).await { return Ok(()) } // optional per-task budget (agents/budget.rs; off by default)
         let (t, cwd, cx) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.cx(&self.th)) };
         if self.cx.running || t.turn == "running" { return Err("the thread's turn is running".into()) }
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", t.provider)) }
@@ -1160,6 +1230,7 @@ impl Actor {
         }
         self.commit(vec![set(format!("ride.{th}"), v.clone(), now)]).await;
         if running || !start { return Ok(()) } // a "running" Claude turn with no live process (after a restart) keeps the ride for its next start; a note alone waits for the next turn
+        if self.budget_pause_if_reached(now).await { return Ok(()) } // optional per-task budget: ride stays saved, autonomous start paused
         // Ride.start: an idle thread starts a turn with the waiting rides
         self.cx = cx; self.cwd = cwd.clone(); self.codex = t.provider != "claude"; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
         let mut ev = codex::ride_done(&th, &v, "with a new turn", now); ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
@@ -1174,6 +1245,7 @@ impl Actor {
     /// Ride.after: a turn that ended with mail waiting starts the next at once with it (Ride.run).
     async fn codex_next(&mut self) {
         if crate::copy::person_only() { return } // Copy.turns: the ride waits for the person's next message
+        if self.budget_pause_if_reached(now_s()).await { return } // optional per-task budget: pause autonomous continuation
         let th = self.th.clone();
         let (t, cwd, ride) = { let w = self.ag.world().await; (w.threads.get(&th).cloned(), w.cwd(&th), w.setting(&format!("ride.{th}")).to_string()) };
         let Some(t) = t else { return }; if ride.is_empty() || t.archived || t.deleted || providers::driver(&t.provider).is_none() { return }

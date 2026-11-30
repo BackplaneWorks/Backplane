@@ -489,7 +489,15 @@ pub fn usage(st: &State, id: &str, now: u64) -> Value {
         models: get(format!("turn.models.{id}")), live: &lv, ring: get(format!("{tok}tr.{id}")), today: get(format!("{tok}td.{id}")), day: &crate::state::fam::day_of(now),
         began: sess.began, handed: (sess.handed, &sess.why), now, running: t.turn == crate::state::Turn::Running, bot,
         tasks: { let kids = task_tree(st, id); let tvs: Vec<&str> = kids.iter().map(|k| get(format!("{tok}t.{k}"))).collect(); (ts::tv_sum(&tvs), kids.len()) } };
-    ts::usage(&x)
+    let mut out = ts::usage(&x);
+    let spent_nano = ts::totals(get(format!("{tok}t.{id}"))).1;
+    let b = crate::agents::budget::usage_summary(
+        get(crate::agents::budget::DEFAULT_KEY.into()),
+        get(crate::agents::budget::thread_key(id)),
+        spent_nano,
+    );
+    if !b.is_null() { out["budget"] = b; }
+    out
 }
 /// An account's name for the panel: a saved account's label, else the CLI's own login
 fn account_name(st: &State, provider: &str, id: &str) -> String {

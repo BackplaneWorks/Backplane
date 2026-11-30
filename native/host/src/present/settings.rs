@@ -130,9 +130,32 @@ fn settle_note(minutes: &str) -> String {
 fn files_mb(st: &State) -> u64 { set(st, "files.max.mb", "").trim().parse::<u64>().ok().map_or(512, |n| n.clamp(1, 4000)) }
 fn url_ok(u: &str) -> bool { (u.starts_with("http://") || u.starts_with("https://")) && u.len() <= 2000 && !u.chars().any(|c| c.is_whitespace() || c.is_control()) }
 
-/// Settings > Threads and git, its threads half: when threads settle, what a restart does, where a new thread works and how large an attachment may be.
-fn threads(st: &State) -> Vec<Value> {
+/// Settings > Threads and git, its threads half: when threads settle, what a restart does, where a new thread works, optional per-task budgets, and how large an attachment may be.
+fn threads(st: &State, session: &Value) -> Vec<Value> {
+    use crate::agents::budget;
     let idle = set(st, "settle.idle.minutes", "15");
+    let stored_budget = set(st, budget::DEFAULT_KEY, "");
+    let cur_budget = budget::parse_usd_nano(stored_budget).map(budget::canonical_usd).unwrap_or_default();
+    let typed_budget = if session["drafts"]["@f.tbudget"].is_string() { draft(session, "@f.tbudget") } else { cur_budget.as_str() };
+    let budget_err = draft(session, "@tbudget.err");
+    let mut budget_row = row_f(
+        "Default per-task budget (USD)",
+        if budget_err.is_empty() {
+            "Optional spend cap per thread or task. Off (unlimited) by default. When set, autonomous turns pause at the cap and ask whether to raise it, continue unlimited, or stop."
+        } else {
+            budget_err
+        },
+        vec![field(budget::FIELD, "Off (unlimited)", typed_budget)],
+        vec![
+            btn("Save", budget::ACTION, "save", false),
+            btn("Off", budget::ACTION, "off", cur_budget.is_empty()),
+            btn("$5", budget::ACTION, "5", cur_budget == "5"),
+            btn("$10", budget::ACTION, "10", cur_budget == "10"),
+            btn("$25", budget::ACTION, "25", cur_budget == "25"),
+            btn("$50", budget::ACTION, "50", cur_budget == "50"),
+        ],
+    );
+    if !budget_err.is_empty() { budget_row["tone"] = json!("bad"); }
     vec![
         row("Worker grace (minutes)", &settle_note(idle), chips(&["0", "5", "10", "15", "30", "60"], idle, "settle.idle.minutes")),
         row("Personal grace (minutes)", "Read, completed threads of your own settle after this quiet period. 0 (the default) never settles them; threads that bots or launches started settle on their own.", chips(&["0", "60", "120", "240", "480"], set(st, "settle.personal.minutes", "0"), "settle.personal.minutes")),
@@ -141,6 +164,7 @@ fn threads(st: &State) -> Vec<Value> {
         // thread.env (commands/plan.rs): what the + and a phone's new thread get; a thread asked for with its own env keeps it
         row("New threads work in", "Auto: a thread in a git project gets its own worktree and branch, so threads do not edit the same files; elsewhere the project folder. Local: always the project folder.",
             chips(&["auto", "local"], if set(st, "thread.env", "auto") == "local" { "local" } else { "auto" }, "thread.env")),
+        budget_row,
         row("Largest attachment (MB)", &format!("A file sent with a message, or shown from this hub, may be up to {} MB. Files stream from disk, so a large one costs disk space, not memory.", files_mb(st)),
             chips(&["128", "512", "1024", "2048", "4000"], &files_mb(st).to_string(), "files.max.mb")),
     ]
@@ -1080,7 +1104,7 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
     let rows = match p { "appearance" => appearance(st),
         // the time zone right after the quiet hours it governs (`notifications` itself is the phones' page too, which has no zone rows)
         "notifications" => { let mut r = notifications(st, session, info); let at = quiet_end(&r); r.splice(at..at, timezone(st, session)); r.extend(webhook(st, session).into_iter().map(adv)); r }
-        "threads" => { let mut r = threads(st); r.push(head("Git")); r.extend(git(st)); r }
+        "threads" => { let mut r = threads(st, session); r.push(head("Git")); r.extend(git(st)); r }
         "mouse" => mouse_page(st),
         "agents" => { let mut a = agents(st, info); a.extend(fallback(st, info).into_iter().map(adv)); a.extend(writing(st, info).into_iter().map(adv)); a }
         "about" => { let mut r = updates(st, info); r.extend(about(info)); r.push(head("Network")); r.extend(net(info)); r }
@@ -1345,7 +1369,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "key-err" => json!({"drafts": {"@key.err": value}}),
         "bfield" => {
             let (name, text) = value.split_once('\u{1f}')?;
-            if !matches!(name, "whurl" | "whsec" | "tzname" | "kpath" | "fpath" | "kname" | "vterm" | "rtext" | "btitle" | "maddr" | "mcode" | "fcode" | "rfrom" | "rname" | "qfrom" | "qto" | "aonaddr" | "aoncode" | "mpaste" | "mname" | "mcmd" | "menv" | "mcwd" | "murl" | "mhdr" | "mgarg" | "skname" | "skdesc" | "skbody" | "skpath" | "skgit" | "skref" | "sksub" | "bstart") { return None }
+            if !matches!(name, "whurl" | "whsec" | "tzname" | "kpath" | "fpath" | "kname" | "vterm" | "rtext" | "btitle" | "maddr" | "mcode" | "fcode" | "rfrom" | "rname" | "qfrom" | "qto" | "aonaddr" | "aoncode" | "mpaste" | "mname" | "mcmd" | "menv" | "mcwd" | "murl" | "mhdr" | "mgarg" | "skname" | "skdesc" | "skbody" | "skpath" | "skgit" | "skref" | "sksub" | "bstart" | "tbudget") { return None }
             json!({"drafts": {format!("@f.{name}"): text}})
         }
         "telemetry-on" => { send(session, hub, "telemetry.choice", json!({"value": "on", "expected": value, "decision": "", "popup": false}), &mut cmds, &mut rid); json!({}) }
@@ -1376,6 +1400,15 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             match b::act(value, draft(session, "@f.bstart")) {
                 Ok(v) => { send(session, hub, "setting.set", json!({"key": b::KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@bstart.err": "", "@f.bstart": Value::Null}}) }
                 Err(e) => json!({"drafts": {"@bstart.err": e}}),
+            }
+        }
+        // Settings › Threads and git › Default per-task budget (agents/budget.rs): optional spend cap, off by default
+        a if a == crate::agents::budget::ACTION => {
+            use crate::agents::budget;
+            if value == "save" && !session["drafts"]["@f.tbudget"].is_string() { return Some(Out { patch: json!({}), cmds }) }
+            match budget::settings_act(value, draft(session, "@f.tbudget")) {
+                Ok(v) => { send(session, hub, "setting.set", json!({"key": budget::DEFAULT_KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@tbudget.err": "", "@f.tbudget": Value::Null}}) }
+                Err(e) => json!({"drafts": {"@tbudget.err": e}}),
             }
         }
         "tz-set" => {
@@ -2204,7 +2237,7 @@ mod tests {
         assert_eq!(mouse(&st).len() + 2, m.len(), "mouse() keeps every row; the page adds the two headings");
         // the threads half's rarely needed rows go after Git; the menu says nothing is gone
         let t = labels(&rows_of(&st, &none, &none, "threads"));
-        assert_eq!(t, ["Worker grace (minutes)", "Personal grace (minutes)", "Continue after a restart", "New threads work in", "Git", "Push commits to the remote automatically",
+        assert_eq!(t, ["Worker grace (minutes)", "Personal grace (minutes)", "Continue after a restart", "New threads work in", "Default per-task budget (USD)", "Git", "Push commits to the remote automatically",
             "Keep Backplane's commits off my branch", "Short grace for read conversations", "Largest attachment (MB)"]);
         let a = labels(&rows_of(&st, &none, &none, "about"));
         assert!(a[0].starts_with("Hub: Backplane ") && a[1] == "Update channel" && a.iter().position(|l| l == "Network").map(|i| a[i + 1].starts_with("Tailscale: ")) == Some(true), "{a:?}");
@@ -2330,5 +2363,24 @@ mod tests {
         let r = last(&[]); assert_eq!((s(&r, "label"), s(&r, "note"), r["buttons"].as_array().unwrap().len()), ("codex", "Already in the order.", 0));
         let r = last(&[("fallback.chain", "claude")]); assert_eq!((s(&r, "note"), s(&r["buttons"][0], "label")), ("", "Add to the order"));
         let r = last(&[("fallback.add.model", "gpt-6"), ("fallback.chain", "claude")]); assert_eq!(s(&r, "note"), "", "{r}");
+    }
+    #[test] fn task_budget_setting_defaults_off_and_validates_inputs() {
+        let rows = page_rows(&st(&[]), "threads", json!({}));
+        let r = by(&rows, "Default per-task budget (USD)");
+        assert_eq!(r["buttons"][1]["label"], "Off");
+        assert_eq!(r["buttons"][1]["on"], true, "off by default");
+        assert_eq!(r["fields"][0]["value"], "");
+        // Save valid custom USD
+        let ok = act("h", &json!({"rid": 1, "drafts": {"@f.tbudget": "$12.50"}}), "task-budget", "save").unwrap();
+        assert_eq!(ok.cmds[0]["text"].as_str().unwrap().contains("\"value\":\"12.50\""), true, "{:?}", ok.cmds);
+        // Reject negative input
+        let bad = act("h", &json!({"rid": 1, "drafts": {"@f.tbudget": "-5"}}), "task-budget", "save").unwrap();
+        assert!(bad.cmds.is_empty());
+        assert!(!bad.patch["drafts"]["@tbudget.err"].as_str().unwrap_or("").is_empty());
+        // Preset chip and Off chip
+        let p = act("h", &json!({"rid": 1, "drafts": {}}), "task-budget", "10").unwrap();
+        assert_eq!(p.cmds[0]["text"].as_str().unwrap().contains("\"value\":\"10\""), true);
+        let off = act("h", &json!({"rid": 1, "drafts": {}}), "task-budget", "off").unwrap();
+        assert_eq!(off.cmds[0]["text"].as_str().unwrap().contains("\"value\":\"\""), true);
     }
 }

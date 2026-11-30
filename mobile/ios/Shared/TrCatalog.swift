@@ -408,8 +408,8 @@ gpui.f2.pair.phone	Pair a phone	スマホをペアリング	Vincular un teléfon
 gpui.f2.pair.phone.note	Optional. Get the app, then show the code here and scan it. The phone opens your uberbot.	任意です。アプリを入れてから、ここでコードを表示して読み取ってください。スマホはメインボットを開きます。	Opcional. Consigue la app, muestra el código aquí y escanéalo. El teléfono abre tu uberbot.
 gpui.f2.pair.phone.shown	Scan this with the Backplane app, or type the short code and this address. It works once, for ten minutes. Treat it as a password.	Backplaneアプリでこれを読み取るか、短いコードとこのアドレスを入力してください。1回だけ、10分間有効です。パスワードと同じように扱ってください。	Escanea esto con la app de Backplane, o escribe el código corto y esta dirección. Funciona una vez, durante diez minutos. Trátalo como una contraseña.
 gpui.f2.show.code	Show the code	コードを表示	Mostrar el código
-gpui.f2.done.body	Everything is set up. Open the uberbot to start, and press F1 any time for keys.	準備が整いました。メインボットを開いて始めましょう。F1 でいつでもキー一覧を表示できます。	Todo está configurado. Abre el uberbot para empezar, y pulsa F1 en cualquier momento para ver los atajos.
-gpui.f2.done.body.open	Setup is over for now. The steps below are still open: finish them now or later from Settings, Setup. Press F1 any time for keys.	セットアップはいったん終わりです。下のステップはまだ終わっていません。今すぐ、またはあとで「設定」の「セットアップ」から終えられます。F1 でいつでもキー一覧を表示できます。	La configuración termina por ahora. Los pasos de abajo siguen abiertos: termínalos ahora o más tarde desde Ajustes, Configuración. Pulsa F1 en cualquier momento para ver los atajos.
+gpui.f2.done.body	Everything is set up. Open the uberbot to start, and press F1 any time for keys. Optional per-task spend budgets live in Settings, Threads and git, off by default.	準備が整いました。メインボットを開いて始めましょう。F1 でいつでもキー一覧を表示できます。タスクごとの任意の予算上限は設定、スレッドと git にあり、既定ではオフです。	Todo está configurado. Abre el uberbot para empezar, y pulsa F1 en cualquier momento para ver los atajos. Los presupuestos opcionales por tarea están en Ajustes, Hilos y git, desactivados por defecto.
+gpui.f2.done.body.open	Setup is over for now. The steps below are still open: finish them now or later from Settings, Setup. Optional per-task spend budgets live in Settings, Threads and git, off by default. Press F1 any time for keys.	セットアップはいったん終わりです。下のステップはまだ終わっていません。今すぐ、またはあとで「設定」の「セットアップ」から終えられます。タスクごとの任意の予算上限は設定、スレッドと git にあり、既定ではオフです。F1 でいつでもキー一覧を表示できます。	La configuración termina por ahora. Los pasos de abajo siguen abiertos: termínalos ahora o más tarde desde Ajustes, Configuración. Los presupuestos opcionales por tarea están en Ajustes, Hilos y git, desactivados por defecto. Pulsa F1 en cualquier momento para ver los atajos.
 gpui.f2.open.uber	Open the uberbot	メインボットを開く	Abrir el uberbot
 gpui.f2.setup.phone	Setup runs on a computer, in Settings, Setup there. This phone is paired with it.	セットアップはコンピュータの 設定 → セットアップ で行います。このスマホはそのコンピュータとペアリングされています。	La configuración se ejecuta en un ordenador, en Ajustes, Configuración allí. Este teléfono está vinculado a él.
 gpui.f2.setup.five	Six short steps: agents, design tools, your uberbot's name, where it lives and a first project.	6つの短いステップ：エージェント、設計ツール、メインボットの名前、置き場所、最初のプロジェクト。	Seis pasos cortos: agentes, herramientas de diseño, el nombre de tu uberbot, dónde vive y un primer proyecto.
@@ -5122,6 +5122,19 @@ settings.zoom.inverted	Inverted	反転	Invertido
 settings.skills	Skills	スキル	Habilidades
 settings.skills.loading	Loading skills…	スキルを読み込み中…	Cargando habilidades…
 settings.skills.custom	Custom skills	カスタムスキル	Habilidades personalizadas
+settings.budget.label	Default per-task budget (USD)	タスクごとの既定予算 (USD)	Presupuesto predeterminado por tarea (USD)
+settings.budget.note	Optional spend cap per thread or task. Off (unlimited) by default. When set, autonomous turns pause at the cap and ask whether to raise it, continue unlimited, or stop.	スレッドまたはタスクごとの任意の支出上限です。既定ではオフ（無制限）です。設定すると、上限に達した時点で自律ターンが一時停止し、上限引き上げ・無制限で続行・停止を確認します。	Tope de gasto opcional por hilo o tarea. Desactivado (ilimitado) por defecto. Cuando se establece, los turnos autónomos se pausan al llegar al tope y preguntan si subirlo, continuar sin límite o detenerse.
+settings.budget.hint	Off (unlimited)	オフ（無制限）	Desactivado (ilimitado)
+settings.budget.bad	Enter a positive dollar amount (for example 5 or 12.50), or leave empty for unlimited.	正のドル金額（例: 5 や 12.50）を入力するか、無制限にする場合は空欄にしてください。	Introduce una cantidad positiva en dólares (por ejemplo 5 o 12.50), o déjalo vacío para ilimitado.
+budget.title	Task budget	タスク予算	Presupuesto de tarea
+budget.unlimited	Unlimited	無制限	Ilimitado
+budget.usedefault	Use default	既定を使う	Usar predeterminado
+budget.raiseto	Raise to {limit}	{limit} に引き上げ	Subir a {limit}
+budget.reached.head	Task budget of {limit} reached	タスク予算の上限 {limit} に達しました	Se alcanzó el presupuesto de tarea de {limit}
+budget.reached.text	Estimated spend is {spent}. Autonomous turns are paused until you choose how to proceed.	推定支出は {spent} です。続行方法を選ぶまで自律ターンは一時停止されます。	El gasto estimado es {spent}. Los turnos autónomos están pausados hasta que elijas cómo continuar.
+budget.reached.raise	Raise budget to {limit}	予算を {limit} に引き上げる	Subir presupuesto a {limit}
+budget.reached.unlimited	Continue unlimited	無制限で続行	Continuar sin límite
+budget.reached.stop	Stop	停止	Detener
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -8210,4 +8223,16 @@ settings.skills.custom	Custom skills	カスタムスキル	Habilidades personali
 
     /// solidcraft.web.stage.open = Opening {name}…
     static func solidcraft_web_stage_open(name: String) -> String { f("solidcraft.web.stage.open", ["name": name]) }
+
+    /// budget.raiseto = Raise to {limit}
+    static func budget_raiseto(limit: String) -> String { f("budget.raiseto", ["limit": limit]) }
+
+    /// budget.reached.head = Task budget of {limit} reached
+    static func budget_reached_head(limit: String) -> String { f("budget.reached.head", ["limit": limit]) }
+
+    /// budget.reached.text = Estimated spend is {spent}. Autonomous turns are paused until you choose how to proceed.
+    static func budget_reached_text(spent: String) -> String { f("budget.reached.text", ["spent": spent]) }
+
+    /// budget.reached.raise = Raise budget to {limit}
+    static func budget_reached_raise(limit: String) -> String { f("budget.reached.raise", ["limit": limit]) }
 }
