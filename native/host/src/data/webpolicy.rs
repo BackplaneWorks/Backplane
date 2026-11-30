@@ -182,6 +182,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         // Displays or changes installed MCP service configuration.
         "mcp.page"
         | "mcp.page.act" => Denied,
+        // Displays or changes installed custom skill configuration.
+        "skill.page"
+        | "skill.page.act" => Denied,
         // Initiates an order or checkout.
         "order.buy"
         | "thread.buy" => Denied,

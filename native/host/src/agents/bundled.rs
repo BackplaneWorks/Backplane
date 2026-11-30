@@ -17,6 +17,8 @@ pub const FILES: &[(&str, &str)] = &[
     ("skills/freecad/SKILL.md", include_str!("../../../../deploy/skills/freecad/SKILL.md")),
     ("skills/solidcraft-cad/SKILL.md", include_str!("../../../../deploy/skills/solidcraft-cad/SKILL.md")),
     ("skills/kicad-ipc/SKILL.md", include_str!("../../../../deploy/skills/kicad-ipc/SKILL.md")),
+    ("skills/add-mcp-server/SKILL.md", include_str!("../../../../deploy/skills/add-mcp-server/SKILL.md")),
+    ("skills/add-custom-skill/SKILL.md", include_str!("../../../../deploy/skills/add-custom-skill/SKILL.md")),
     ("skills/sendcutsend/SKILL.md", include_str!("../../../../deploy/skills/sendcutsend/SKILL.md")),
     ("skills/sendcutsend/scripts/scs.py", include_str!("../../../../deploy/skills/sendcutsend/scripts/scs.py")),
     ("skills/sendcutsend/scripts/scs_step.py", include_str!("../../../../deploy/skills/sendcutsend/scripts/scs_step.py")),
@@ -78,13 +80,22 @@ pub(crate) fn sweep(root: &Path, at: &Path, keep: &[PathBuf]) {
     }
 }
 
-/// Writes the skills into `<home>/bundled`; the folder, or None when it could not be written (the hub runs on without).
-pub fn install(home: &Path) -> Option<PathBuf> {
+/// Folder name of a bundled entry (`skills/<name>/...` -> `<name>`).
+fn skill_folder(rel: &str) -> &str {
+    rel.strip_prefix("skills/").and_then(|r| r.split('/').next()).unwrap_or("")
+}
+
+/// Writes the skills into `<home>/bundled`, skipping any bundled skill folder in `disabled`; returns the folder, or None when it could not be written.
+pub fn install_with_disabled(home: &Path, disabled: &[String]) -> Option<PathBuf> {
     let d = dir(home);
     let mut keep = vec![d.join(".claude-plugin/plugin.json")];
     let r: std::io::Result<()> = (|| {
         put(&keep[0], MANIFEST.as_bytes())?;
-        for (rel, text) in FILES { let p = d.join(rel); put(&p, text.as_bytes())?; keep.push(p); }
+        for (rel, text) in FILES {
+            let folder = skill_folder(rel);
+            if !folder.is_empty() && disabled.iter().any(|x| x == folder) { continue }
+            let p = d.join(rel); put(&p, text.as_bytes())?; keep.push(p);
+        }
         Ok(())
     })();
     if let Err(e) = r { eprintln!("bundled skills: {}: {e}", d.display()); return None }
@@ -92,11 +103,19 @@ pub fn install(home: &Path) -> Option<PathBuf> {
     Some(d)
 }
 
+/// Writes the skills into `<home>/bundled`; the folder, or None when it could not be written (the hub runs on without).
+pub fn install(home: &Path) -> Option<PathBuf> { install_with_disabled(home, &[]) }
+
 /// Each bundled skill: (name, description, SKILL.md path), for the prompt.
 pub fn list(d: &Path) -> Vec<(String, String, String)> {
+    catalog(d).into_iter().map(|(n, desc, p, _)| (n, desc, p)).collect()
+}
+
+/// Every bundled skill compiled in: `(name, description, SKILL.md path, raw SKILL.md text)`, even when disabled on disk.
+pub fn catalog(d: &Path) -> Vec<(String, String, String, &'static str)> {
     FILES.iter().filter(|(rel, _)| rel.ends_with("/SKILL.md")).map(|(rel, text)| {
         let p = d.join(rel); let folder = rel.trim_end_matches("/SKILL.md").rsplit('/').next().unwrap_or("");
-        let s = crate::agents::skills::parse_skill(text, folder, &p.to_string_lossy()); (s.name, s.description, s.path)
+        let s = crate::agents::skills::parse_skill(text, folder, &p.to_string_lossy()); (s.name, s.description, s.path, *text)
     }).collect()
 }
 
@@ -119,10 +138,16 @@ mod tests {
         let t0 = std::fs::metadata(d.join("skills/sendcutsend/SKILL.md")).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20)); install(&h).unwrap();
         assert_eq!(std::fs::metadata(d.join("skills/sendcutsend/SKILL.md")).unwrap().modified().unwrap(), t0, "an unchanged file is not rewritten");
-        let l = list(&d); for name in ["backplane-buy", "manufacturing-review", "fab-spec", "kicad-sim", "freecad", "solidcraft-cad", "kicad-ipc", "altium", "sendcutsend"] {
+        let l = list(&d); for name in ["backplane-buy", "manufacturing-review", "fab-spec", "kicad-sim", "freecad", "solidcraft-cad", "kicad-ipc", "add-mcp-server", "add-custom-skill", "altium", "sendcutsend"] {
             let (_, trigger, path) = l.iter().find(|s| s.0 == name).expect(name);
             assert!(!trigger.is_empty() && Path::new(path).is_file(), "{name}");
         }
+        let d2 = install_with_disabled(&h, &["add-mcp-server".into()]).unwrap();
+        assert!(!d2.join("skills/add-mcp-server/SKILL.md").exists(), "disabled bundled skill is swept");
+        assert!(d2.join("skills/add-custom-skill/SKILL.md").is_file(), "other bundled skills remain");
+        assert!(catalog(&d2).iter().any(|(n, _, _, raw)| n == "add-mcp-server" && raw.contains("mcp_add")), "catalog still knows disabled bundled skills");
+        install_with_disabled(&h, &[]).unwrap();
+        assert!(d2.join("skills/add-mcp-server/SKILL.md").is_file(), "re-enabled bundled skill is restored");
         let _ = std::fs::remove_dir_all(&h);
     }
 

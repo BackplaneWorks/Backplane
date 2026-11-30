@@ -306,7 +306,7 @@ fn nav_title(t: &str) -> Div { div().flex_1().min_w_0().child(trs(t)) }
 const NAV_LINE: f32 = 1.618;
 /// An icon (from the set the client carries) for each page.
 pub fn nav_icon(page: &str) -> &'static str {
-    match page { "appearance" => "sun", "threads" => "message-square", "git" => "git-branch", "notifications" => "bell", "agents" => "cpu", "mcp" => "plug", "writing" => "square-pen", "cad" => "circuit-board", "ordering" => "shopping-cart",
+    match page { "appearance" => "sun", "threads" => "message-square", "git" => "git-branch", "notifications" => "bell", "agents" => "cpu", "mcp" => "plug", "skills" => "zap", "writing" => "square-pen", "cad" => "circuit-board", "ordering" => "shopping-cart",
         "devices" => "link", "network" => "globe", "browser" => "external-link", "voice" => "mic", "keys" => "code", "timezone" => "clock", "rules" => "circle-check", "usage" => "gauge", "about" => "book", "privacy" => "file-text",
         "machines" => "terminal", "mouse" => "zoom-in", "setup" => "wrench", "developer" => "flask-conical", "@device" => "settings", "@keys" => "settings", "@hubs" => "globe", "@accounts" => "user", _ => "settings" }
 }
@@ -432,7 +432,7 @@ impl FieldSlot { fn remember(&mut self, t: &str) { self.echo.remember(t); } }
 /// An always-on machine's address and code too, and setup's boxes of that kind (`ob*`: the first project's folder, where KiCad and FreeCAD
 /// are, the always-on address and code), so a box keeps its height while a path is typed and the button beside it stays where it was.
 pub const ONE_LINE: &[&str] = &["kpath", "fpath", "scpath", "tzname", "whurl", "whsec", "bstart", "qfrom", "qto", "maddr", "mcode", "kname", "aonaddr", "aoncode",
-    "obproject", "obkicad", "obfreecad", "obaonaddr", "obaoncode"];
+    "obproject", "obkicad", "obfreecad", "obaonaddr", "obaoncode", "skname", "skdesc", "skpath", "skgit", "skref", "sksub"];
 /// One composer per field name. A form field's typing goes out as `bfield`, coalesced (the first change at once, the rest the newest after
 /// 30 ms); the hub's value is taken only when it is a real change. A vault field holds its text here and sends nothing until Save.
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
@@ -1355,7 +1355,7 @@ mod tests {
     /// The hub's menu as it is now (present/settings.rs PAGES, GROUPS and some of AKA).
     fn hub_menu() -> Value {
         let pages = [("appearance", "Appearance", "General"), ("notifications", "Notifications", "General"), ("threads", "Threads and git", "General"), ("mouse", "Mouse and trackpad", "General"),
-            ("agents", "Agents", "Agents"), ("keys", "API keys", "Agents"), ("mcp", "MCP servers", "Agents"), ("rules", "Rules and task board", "Agents"), ("voice", "Voice", "Agents"), ("usage", "Usage", "Agents"),
+            ("agents", "Agents", "Agents"), ("keys", "API keys", "Agents"), ("mcp", "MCP servers", "Agents"), ("skills", "Skills", "Agents"), ("rules", "Rules and task board", "Agents"), ("voice", "Voice", "Agents"), ("usage", "Usage", "Agents"),
             ("cad", "CAD", "Workspace"), ("browser", "Browser", "Workspace"), ("ordering", "Ordering", "Workspace"), ("devices", "Devices", "Connect"), ("machines", "Machines", "Connect"),
             ("setup", "Setup", "System"), ("privacy", "Privacy", "System"), ("about", "About and updates", "System")];
         let aka = |id: &str| match id { "notifications" => "Time zone\nWebhook\nQuiet hours", "about" => "About\nNetwork and updates\nNetwork\nUpdates", "threads" => "Threads\nProjects and git", _ => "" };
@@ -1368,9 +1368,9 @@ mod tests {
     #[test] fn the_nav_places_this_apps_pages_inside_the_hubs_groups() {
         let all = hub_lines("");
         assert_eq!(heads(&all), ["General", "Agents", "Workspace", "Connect", "System"]);
-        assert_eq!(ids(&all), ["appearance", "notifications", "threads", "@keys", "mouse", "@accounts", "agents", "keys", "mcp", "rules", "voice", "usage", "cad", "browser", "ordering",
+        assert_eq!(ids(&all), ["appearance", "notifications", "threads", "@keys", "mouse", "@accounts", "agents", "keys", "mcp", "skills", "rules", "voice", "usage", "cad", "browser", "ordering",
             "devices", "machines", "@hubs", "setup", "privacy", "about"], "Keyboard before Mouse and trackpad, Accounts before Agents, Hubs after Machines");
-        assert_eq!(ids(&all).len(), 21);
+        assert_eq!(ids(&all).len(), 22);
         // no hub: the pages that hold this device's rows, and Hubs
         let none = nav_lines(&[], &HashMap::new(), &HashMap::new(), &HashMap::new(), &device_finds(&device_rows(&crate::local::Local::default())), "");
         assert_eq!(ids(&none), ["appearance", "notifications", "@keys", "@hubs", "privacy"]); assert_eq!(heads(&none), ["General", "Connect", "System"]);
@@ -1438,7 +1438,7 @@ mod tests {
     }
     #[test] fn every_page_has_an_icon_in_the_set_and_the_search_filters_titles_by_substring() {
         let set: Value = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();
-        for p in ["appearance", "threads", "notifications", "timezone", "agents", "writing", "keys", "mcp", "voice", "rules", "usage", "git", "cad", "browser", "mouse", "ordering", "devices", "machines", "network", "setup", "privacy", "about", "developer", "@device", "@keys", "@hubs", "@accounts", "zzz"] { assert!(set.get(nav_icon(p)).is_some(), "{p}: {}", nav_icon(p)); }
+        for p in ["appearance", "threads", "notifications", "timezone", "agents", "writing", "keys", "mcp", "skills", "voice", "rules", "usage", "git", "cad", "browser", "mouse", "ordering", "devices", "machines", "network", "setup", "privacy", "about", "developer", "@device", "@keys", "@hubs", "@accounts", "zzz"] { assert!(set.get(nav_icon(p)).is_some(), "{p}: {}", nav_icon(p)); }
         assert!(nav_matches("Appearance", "") && nav_matches("Appearance", " ear") && nav_matches("Appearance", "APP") && !nav_matches("Appearance", "zzz"));
     }
     #[test] fn a_box_and_its_buttons_share_a_line_while_the_box_keeps_140_px() {

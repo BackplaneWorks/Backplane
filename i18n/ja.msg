@@ -5285,3 +5285,6 @@ settings.channel.beta = ベータ
 settings.channel.note2 = 安定版はリリースのみ、ベータはベータ版も、ナイトリーは main のナイトリービルドを受け取ります。
 settings.threadenv.local = ローカル
 settings.zoom.inverted = 反転
+settings.skills = スキル
+settings.skills.loading = スキルを読み込み中…
+settings.skills.custom = カスタムスキル

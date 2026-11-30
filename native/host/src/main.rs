@@ -1,6 +1,6 @@
 //! backplane-hub: the Backplane hub for native clients (GPUI, SwiftUI, Compose).
 //! HTTP + authenticated WebSocket; renderer `mobile`; the picture comes from the presenter.
-mod agents; mod memscope; mod scopeprobe; mod api; mod fab; mod plan; mod review; mod google; mod import014; mod auth; mod bots; mod cbor; mod commands; mod data; mod copy; mod delta; mod files; mod guard; mod hub; mod md; mod mcpx; mod mirror; mod model; mod mouse; mod net; mod plat; #[cfg(test)] #[path = "plat/tests.rs"] mod plat_tests; mod present;
+mod agents; mod memscope; mod scopeprobe; mod api; mod fab; mod plan; mod review; mod google; mod import014; mod auth; mod bots; mod cbor; mod commands; mod data; mod copy; mod delta; mod files; mod guard; mod hub; mod md; mod mcpx; mod skillx; mod mirror; mod model; mod mouse; mod net; mod plat; #[cfg(test)] #[path = "plat/tests.rs"] mod plat_tests; mod present;
 mod presenter; mod proc; mod restarting; mod push; mod session; mod settings; mod shelf; mod sidebar; mod signal; mod solidcraft; mod stamp; mod state; #[path = "state/host.rs"] mod statehost; mod ckpt; mod ckptrun; #[cfg(test)] mod fold_inputs; /* the build scripts it runs are the Linux and macOS build machines' (dev-build.sh), not the Windows hub's */ #[cfg(all(test, unix))] mod oneshot_script_tests; #[cfg(all(test, unix))] mod codex_apikey_tests; mod startup; mod store; mod term; mod update; mod voice; mod wire; mod window;
 
 #[cfg(test)] #[path = "../../winres.rs"] mod winres; #[cfg(test)] mod winres_tests;
@@ -212,6 +212,7 @@ async fn run(a: Args) -> Result<()> {
         plan::start(&hub, Some(ag)); // the routing floorplanner: plan_* tools, plan.approve (the person's)
         files::kicad::bomedit::set_agents(ag); // the BOM panel's edits hold the schematic's named lock
         let _mcp = mcpx::svc::start(&hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > MCP: the servers every agent gets, the mcp_ tools, mcp.page
+        let _skills = skillx::svc::start(&hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > Skills: custom skills registry, skill_ tools, skill.page
         let a2 = ag.clone(); guard::watch("agents", move || { let a = a2.clone(); Box::pin(async move { drop(a.world().await); }) });
     }
     startup::mark("agents started");

@@ -3,7 +3,7 @@
 
 export type WebThemePref = "auto" | "dark" | "light";
 export type WebLocalePref = "auto" | "en" | "es" | "ja";
-export type SettingsPageId = "appearance" | "providers" | "ring" | "devices" | "home";
+export type SettingsPageId = "appearance" | "providers" | "skills" | "ring" | "devices" | "home";
 export type SettingsGroupId = "general" | "ai" | "connect";
 
 export interface SettingsGroupMeta {
@@ -16,7 +16,7 @@ export interface SettingsPageMeta {
   group: SettingsGroupId;
   title: string;
   subtitle: string;
-  icon: "sun" | "cpu" | "mic" | "link" | "globe";
+  icon: "sun" | "cpu" | "zap" | "mic" | "link" | "globe";
   keywords: string[];
 }
 
@@ -56,6 +56,14 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     subtitle: "Account sign-ins live in the desktop or mobile app.",
     icon: "cpu",
     keywords: ["accounts", "claude", "codex", "antigravity", "grok", "openai", "anthropic", "signin", "login", "model"],
+  },
+  {
+    id: "skills",
+    group: "ai",
+    title: "Skills",
+    subtitle: "Custom and built-in skills available across all AI providers.",
+    icon: "zap",
+    keywords: ["skill", "custom", "skill.md", "bundled", "prompt", "workflow"],
   },
   {
     id: "ring",

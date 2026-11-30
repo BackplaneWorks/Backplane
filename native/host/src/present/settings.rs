@@ -14,17 +14,18 @@ pub fn version() -> &'static str { VERSION.get().map(String::as_str).unwrap_or("
 /// The ported pages in the order the desktop menu lists them (Settings.menu.pages): page id and title. Pages are by topic: Time zone and the webhook are
 /// on Notifications, Projects and git on Threads and git, Writing on Agents, Network and updates on About and updates, Developer on Setup (`canon`).
 pub const PAGES: &[(&str, &str)] = &[("appearance", "Appearance"), ("notifications", "Notifications"), ("threads", "Threads and git"), ("mouse", "Mouse and trackpad"),
-    ("agents", "Agents"), ("keys", "API keys"), ("mcp", "MCP servers"), ("rules", "Rules and task board"), ("voice", "Voice"), ("usage", "Usage"),
+    ("agents", "Agents"), ("keys", "API keys"), ("mcp", "MCP servers"), ("skills", "Skills"), ("rules", "Rules and task board"), ("voice", "Voice"), ("usage", "Usage"),
     ("cad", "CAD"), ("browser", "Browser"), ("ordering", "Ordering"), ("devices", "Devices"), ("machines", "Machines"),
     ("setup", "Setup"), ("privacy", "Privacy"), ("about", "About and updates")];
 /// The menu's groups, in order: each menu row says its group (`group`), and a client draws the name once above the group's first page. Every page is in one.
-pub const GROUPS: &[(&str, &[&str])] = &[("General", &["appearance", "notifications", "threads", "mouse"]), ("Agents", &["agents", "keys", "mcp", "rules", "voice", "usage"]),
+pub const GROUPS: &[(&str, &[&str])] = &[("General", &["appearance", "notifications", "threads", "mouse"]), ("Agents", &["agents", "keys", "mcp", "skills", "rules", "voice", "usage"]),
     ("Workspace", &["cad", "browser", "ordering"]), ("Connect", &["devices", "machines"]), ("System", &["setup", "privacy", "about"])];
 /// Other names a page is found by in a client's search (`aka` on its menu row, one a line): what it was called, or what it holds, before the pages
 /// were regrouped by topic. A page not listed has none.
 const AKA: &[(&str, &[&str])] = &[("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "Alerts"]),
     ("threads", &["Threads", "Projects and git", "Git", "Worktrees", "Attachments"]),
     ("agents", &["Writing", "Model", "Provider", "Failover", "Thinking", "Titles and commit messages"]),
+    ("skills", &["Custom skills", "SKILL.md", "Bundled skills", "Workflows"]),
     ("about", &["About", "Network and updates", "Network", "Updates", "Version", "Tailscale", "Licences"]),
     ("setup", &["Developer", "Import from 0.14", "First run"]), ("devices", &["Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Set up private HTTPS forwarding"]),
     ("voice", &["Ring", "Dictation", "Microphone", "Speech"]), ("cad", &["KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer"]),
@@ -976,6 +977,28 @@ fn mcp_patch(p: serde_json::Map<String, Value>) -> Value {
     json!({"drafts": d})
 }
 
+/// Settings > Skills (skillx/page.rs): the hub's rows from `info["skills"]`, state in `@skill.*` drafts and `@f.sk*`.
+fn skills_get(session: &Value) -> impl Fn(&str) -> Option<String> + Sync + '_ {
+    move |k: &str| {
+        let key = if crate::skillx::page::UI_KEYS.contains(&k) { format!("@skill.{k}") } else { format!("@f.{k}") };
+        session["drafts"][key.as_str()].as_str().map(str::to_string)
+    }
+}
+fn skills(session: &Value, info: &Value) -> Vec<Value> {
+    let m: Value = info["skills"].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
+    if m.is_null() { return vec![row("Skills", "Not running on this hub.", vec![])] }
+    let get = skills_get(session);
+    crate::skillx::page::rows(&m, &crate::skillx::page::Ui { get: &get })
+}
+fn skills_patch(p: serde_json::Map<String, Value>) -> Value {
+    let mut d = serde_json::Map::new();
+    for (k, v) in p {
+        let key = if crate::skillx::page::UI_KEYS.contains(&k.as_str()) { format!("@skill.{k}") } else { format!("@f.{k}") };
+        d.insert(key, v);
+    }
+    json!({"drafts": d})
+}
+
 /// A section's name inside a page: a row of only its label, which the clients draw as a heading.
 fn head(label: &str) -> Value { row(label, "", vec![]) }
 /// Settings → Devices as the window shows it: the devices page with the whole of browser access in one section (its switch, the forwarding
@@ -1068,7 +1091,7 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
             r.extend(crate::net::alwayson::rows::machines_rows(info, set(st, crate::net::alwayson::other::STAYS_ON, "") == "on"));
             r.extend(super::signin_there::open_rows(info)); r }, "rules" => rules(st, session), "privacy" => privacy(st, info),
         "voice" => { let mut r = voice(st, session, info); r.push(head("Ring")); r.extend(ring(st, session, info)); r }
-        "usage" => usage(st), "mcp" => mcp(session, info), _ => vec![] };
+        "usage" => usage(st), "mcp" => mcp(session, info), "skills" => skills(session, info), _ => vec![] };
     mark_adv(p, rows)
 }
 /// Plain words the Settings search also finds a row by, keyed by its label: what it does, or what it was called (`also` on the menu row). A test holds
@@ -1283,6 +1306,33 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                     if a != "mcp-dup" { for f in crate::mcpx::page::FIELDS { p.insert(f.into(), Value::Null); } } mcp_patch(p) } None => json!({}) }
             }
         }
+        // Skills: navigation stays here; mutations go to the hub as skill.page.act
+        a if a.starts_with("skill-") => {
+            let get = skills_get(session); let ui = crate::skillx::page::Ui { get: &get };
+            if let Some(p) = crate::skillx::page::step(&ui, a, value) {
+                skills_patch(p)
+            } else {
+                let (mut uiv, mut fields) = (serde_json::Map::new(), serde_json::Map::new());
+                for k in crate::skillx::page::UI_KEYS { if let Some(v) = get(k) { uiv.insert(k.into(), json!(v)); } }
+                for k in crate::skillx::page::FIELDS { if let Some(v) = get(k) { fields.insert(k.into(), json!(v)); } }
+                send(session, hub, "skill.page.act", json!({"action": a, "value": value, "ui": uiv, "fields": fields, "desktop": true}), &mut cmds, &mut rid);
+                let to = match a {
+                    "skill-add" | "skill-remove" => Some(String::new()),
+                    "skill-save" => Some(format!("open:{value}")),
+                    _ => None,
+                };
+                match to {
+                    Some(v) => {
+                        let mut p = serde_json::Map::new();
+                        p.insert("view".into(), json!(v));
+                        p.insert("rm".into(), json!(""));
+                        for f in crate::skillx::page::FIELDS { p.insert(f.into(), Value::Null); }
+                        skills_patch(p)
+                    }
+                    None => json!({}),
+                }
+            }
+        }
         // Notifications: every press goes to the hub as notify.page.act, with the times as typed (the phones send the same; a box not touched
         // goes empty, which the hub reads as the saved end). Save keeps what it sent in `@quiet.err`: the page says whether the hub can take it.
         a if a.starts_with("notify-") => {
@@ -1295,7 +1345,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "key-err" => json!({"drafts": {"@key.err": value}}),
         "bfield" => {
             let (name, text) = value.split_once('\u{1f}')?;
-            if !matches!(name, "whurl" | "whsec" | "tzname" | "kpath" | "fpath" | "kname" | "vterm" | "rtext" | "btitle" | "maddr" | "mcode" | "fcode" | "rfrom" | "rname" | "qfrom" | "qto" | "aonaddr" | "aoncode" | "mpaste" | "mname" | "mcmd" | "menv" | "mcwd" | "murl" | "mhdr" | "mgarg" | "bstart") { return None }
+            if !matches!(name, "whurl" | "whsec" | "tzname" | "kpath" | "fpath" | "kname" | "vterm" | "rtext" | "btitle" | "maddr" | "mcode" | "fcode" | "rfrom" | "rname" | "qfrom" | "qto" | "aonaddr" | "aoncode" | "mpaste" | "mname" | "mcmd" | "menv" | "mcwd" | "murl" | "mhdr" | "mgarg" | "skname" | "skdesc" | "skbody" | "skpath" | "skgit" | "skref" | "sksub" | "bstart") { return None }
             json!({"drafts": {format!("@f.{name}"): text}})
         }
         "telemetry-on" => { send(session, hub, "telemetry.choice", json!({"value": "on", "expected": value, "decision": "", "popup": false}), &mut cmds, &mut rid); json!({}) }
@@ -1448,7 +1498,7 @@ mod tests {
 
     #[test] fn the_menu_lists_the_ported_pages_each_a_settings_page_button() {
         let v = view(&st(&[]), &json!({"open": {"settings": true}, "drafts": {}}), &json!({}));
-        assert_eq!(labels(&v), ["Appearance", "Notifications", "Threads and git", "Mouse and trackpad", "Agents", "API keys", "MCP servers", "Rules and task board", "Voice", "Usage", "CAD", "Browser", "Ordering", "Devices", "Machines", "Setup", "Privacy", "About and updates"]);
+        assert_eq!(labels(&v), ["Appearance", "Notifications", "Threads and git", "Mouse and trackpad", "Agents", "API keys", "MCP servers", "Skills", "Rules and task board", "Voice", "Usage", "CAD", "Browser", "Ordering", "Devices", "Machines", "Setup", "Privacy", "About and updates"]);
         let groups: Vec<&str> = v["rows"].as_array().unwrap().iter().map(|r| r["group"].as_str().unwrap()).collect();
         let mut names = groups.clone(); names.dedup();
         assert_eq!(names, ["General", "Agents", "Workspace", "Connect", "System"], "every page is in a group, and a group's pages are together");

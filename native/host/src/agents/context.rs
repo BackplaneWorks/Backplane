@@ -246,18 +246,22 @@ pub struct Prompt {
 
 impl Prompt {
     pub fn build(base: String, env: &super::skills::Env, cwd: &str, provider: &str, model: &str, isolated: bool, claude: ClaudeFiles) -> Self {
+        Self::build_scoped(base, env, cwd, provider, model, "", "", isolated, claude)
+    }
+
+    pub fn build_scoped(base: String, env: &super::skills::Env, cwd: &str, provider: &str, model: &str, project: &str, bot: &str, isolated: bool, claude: ClaudeFiles) -> Self {
         use super::skills;
         use serde_json::json;
-        let (instructions, project) = instructions_for(cwd, provider, claude);
+        let (instructions, project_text) = instructions_for(cwd, provider, claude);
         let discovered = skills::index(env, cwd);
-        let active = skills::for_model(&discovered, provider, model);
+        let active = skills::for_thread(&discovered, provider, model, project, bot);
         let index = if base.contains("</kistack_skills>") {
             let filtered: Vec<_> = active.iter().filter(|f| !f.kistack).cloned().collect();
             skills::prompt_index(&filtered, provider, isolated)
         } else {
             skills::prompt_index(&active, provider, isolated)
         };
-        let skills = discovered.iter().map(|s| {
+        let skills = discovered.iter().filter(|s| s.enabled).map(|s| {
             let status = if !active.contains(s) { "Skipped" }
                 else if skills::native(s, provider, isolated) { "Native" }
                 else if !s.model { "Explicit invocation" }
@@ -265,7 +269,7 @@ impl Prompt {
             json!({"name":s.name, "description":s.description, "path":s.path, "scope":s.scope,
                 "source":s.group, "status":status, "provider":super::skills::provider_scope(s), "model":s.model_pattern})
         }).collect();
-        Self { base, project, index, instructions, skills }
+        Self { base, project: project_text, index, instructions, skills }
     }
 
     pub fn text(&self) -> String {
@@ -377,5 +381,99 @@ mod launch_tests {
             assert!(payload.contains(expected), "{id}: {payload}");
             assert!(!payload.contains("NATIVE AGENT TEXT"), "{id}");
         }
+    }
+
+    #[test]
+    fn custom_and_bundled_meta_skills_reach_all_providers_with_scoping() {
+        let dir = crate::plat::tmp::dir("context-custom-skills");
+        let home = dir.join("user");
+        let hub = dir.join("hub");
+        let cwd = dir.join("work");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+
+        // Install bundled skills (including add-mcp-server & add-custom-skill) with one bundled disabled
+        crate::agents::bundled::install_with_disabled(&hub, &["altium".into()]).unwrap();
+
+        // Register a global custom skill and a scoped/disabled custom skill
+        let sk1_dir = crate::skillx::model::skill_dir(&hub, "my-flow");
+        fs::create_dir_all(&sk1_dir).unwrap();
+        fs::write(sk1_dir.join("SKILL.md"), "---\nname: my-flow\ndescription: Custom workflow\n---\nDo it.").unwrap();
+
+        let sk2_dir = crate::skillx::model::skill_dir(&hub, "codex-proj");
+        fs::create_dir_all(&sk2_dir).unwrap();
+        fs::write(sk2_dir.join("SKILL.md"), "---\nname: codex-proj\ndescription: Codex project only\n---\nRun.").unwrap();
+
+        let sk3_dir = crate::skillx::model::skill_dir(&hub, "off-skill");
+        fs::create_dir_all(&sk3_dir).unwrap();
+        fs::write(sk3_dir.join("SKILL.md"), "---\nname: off-skill\ndescription: Disabled skill\n---\nNope.").unwrap();
+
+        let reg = crate::skillx::model::Registry {
+            skills: vec![
+                crate::skillx::model::CustomSkill {
+                    id: "my-flow".into(),
+                    name: "My Flow".into(),
+                    description: "Custom workflow".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                crate::skillx::model::CustomSkill {
+                    id: "codex-proj".into(),
+                    name: "Codex Proj".into(),
+                    description: "Codex project only".into(),
+                    enabled: true,
+                    providers: vec!["codex".into()],
+                    projects: vec!["p1".into()],
+                    bots: Some(vec!["b1".into()]),
+                    ..Default::default()
+                },
+                crate::skillx::model::CustomSkill {
+                    id: "off-skill".into(),
+                    name: "Off Skill".into(),
+                    description: "Disabled skill".into(),
+                    enabled: false,
+                    ..Default::default()
+                },
+            ],
+            disabled_bundled: vec!["altium".into()],
+        };
+        reg.save(&hub).unwrap();
+
+        let env = crate::agents::skills::env_from(home.to_str().unwrap(), &hub, None);
+        let discovered = crate::agents::skills::scan_all(&env, cwd.to_str().unwrap());
+
+        // Across all 8 providers: my-flow is in <available_skills>, $my-flow is in autocomplete rows and prepare();
+        // add-mcp-server and add-custom-skill are exposed across providers (native plugin on Claude, <available_skills> on others).
+        for prov in ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp"] {
+            let p = Prompt::build_scoped("BASE".into(), &env, cwd.to_str().unwrap(), prov, "", "p1", "", false, ClaudeFiles::default());
+            assert!(p.index.contains("my-flow"), "{prov} missing custom skill in <available_skills>: {}", p.index);
+            assert!(!p.index.contains("off-skill"), "{prov} must exclude disabled custom skill");
+            assert!(!p.index.contains("altium"), "{prov} must exclude disabled bundled skill");
+
+            let active = crate::agents::skills::for_thread(&discovered, prov, "", "p1", "");
+            assert!(active.iter().any(|f| f.name == "add-mcp-server"), "{prov} missing add-mcp-server");
+            assert!(active.iter().any(|f| f.name == "add-custom-skill"), "{prov} missing add-custom-skill");
+            if prov != "claude" {
+                assert!(p.index.contains("add-mcp-server") && p.index.contains("add-custom-skill"), "{prov} missing bundled meta-skills in <available_skills>");
+            }
+
+            let popup = crate::agents::skills::rows(&active, "$my-", prov, false);
+            assert!(popup.iter().any(|r| r["word"] == "$my-flow"), "{prov} missing $my-flow in autocomplete");
+
+            let prep = crate::agents::skills::prepare("run $my-flow", &active, prov, false);
+            assert!(prep.contains("my-flow/SKILL.md"), "{prov} prepare missing SKILL.md instruction: {prep}");
+        }
+
+        // Scoping check: codex-proj only appears for codex + p1 + (no bot or b1)
+        let ok_codex = Prompt::build_scoped("BASE".into(), &env, cwd.to_str().unwrap(), "codex", "", "p1", "b1", false, ClaudeFiles::default());
+        assert!(ok_codex.index.contains("codex-proj"));
+        let wrong_proj = Prompt::build_scoped("BASE".into(), &env, cwd.to_str().unwrap(), "codex", "", "p2", "b1", false, ClaudeFiles::default());
+        assert!(!wrong_proj.index.contains("codex-proj"));
+        let wrong_bot = Prompt::build_scoped("BASE".into(), &env, cwd.to_str().unwrap(), "codex", "", "p1", "b2", false, ClaudeFiles::default());
+        assert!(!wrong_bot.index.contains("codex-proj"));
+        let wrong_prov = Prompt::build_scoped("BASE".into(), &env, cwd.to_str().unwrap(), "grok", "", "p1", "b1", false, ClaudeFiles::default());
+        assert!(!wrong_prov.index.contains("codex-proj"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
