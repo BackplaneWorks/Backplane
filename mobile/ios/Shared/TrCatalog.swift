@@ -5183,6 +5183,32 @@ quota.paused.continue	Continue anyway	そのまま続行	Continuar de todos modo
 quota.paused.stop	Stop	停止	Detener
 ask.other.multi	Or type another answer	または別の回答を入力	O escribe otra respuesta
 ask.type.answer	Type your answer	回答を入力	Escribe tu respuesta
+native.demo.try	Try Demo	デモを試す	Probar demo
+native.demo.badge	DEMO	デモ	DEMO
+native.demo.exit	Connect hub	ハブに接続	Conectar hub
+native.demo.banner	Offline demo workspace — no hub required	オフラインデモ — ハブ不要	Espacio demo sin conexión — no requiere hub
+native.demo.readonly	Read-only demo. Connect a Backplane hub to run agents on your projects.	読み取り専用デモです。Backplaneハブに接続するとプロジェクトでエージェントを実行できます。	Demo de solo lectura. Conecta un hub de Backplane para ejecutar agentes en tus proyectos.
+native.demo.project.title	ESP32-S3 Sensor Node	ESP32-S3 センサーノード	Nodo sensor ESP32-S3
+native.demo.project.subtitle	4-layer USB-C environmental sensor PCB and CNC aluminum enclosure	4層USB-C環境センサーPCBとCNCアルミ筐体	PCB sensor ambiental USB-C de 4 capas y carcasa CNC de aluminio
+native.demo.tab.thread	Thread	スレッド	Hilo
+native.demo.tab.board	Board	基板	Placa
+native.demo.tab.model	3D	3D	3D
+native.demo.thread.title	Route BME280 I2C and fit enclosure	BME280 I2C配線と筐体フィット	Rutar I2C del BME280 y ajustar carcasa
+native.demo.thread.prompt	Place U2 (BME280) away from the LDO heat zone, route the I2C bus with 4.7k pull-ups, run DRC, and check enclosure clearance.	U2（BME280）をLDOの発熱源から離して配置し、4.7kプルアップ付きでI2Cバスを配線、DRCを実行して筐体クリアランスを確認してください。	Coloca U2 (BME280) lejos del calor del LDO, ruta el bus I2C con pull-ups de 4.7k, ejecuta DRC y verifica la holgura de la carcasa.
+native.demo.thread.reply	### Layout & Clearance Summary\n\n- Moved **U2 (`BME280`)** to `(39.5, 22.0) mm` near the perimeter vent slot, 18.4 mm from **U3 (`AP2112K-3.3`)**.\n- Placed `R3`/`R4` (`4.7 kΩ` 0402) adjacent to `U2` and routed `I2C_SDA`/`I2C_SCL` on `F.Cu` (`0.18 mm` trace, length-matched within `0.4 mm`).\n- Verified `mech/enclosure.step` (`52.0 × 34.0 × 14.0 mm` 6061-T6 aluminum) with **1.2 mm** top component clearance and USB-C cutout alignment.\n\n```text\nDRC: 0 errors, 0 warnings, 0 unconnected items\nBoard: 52.0 x 34.0 mm (4 layers: F.Cu / GND / 3V3 / B.Cu)\n```	### レイアウトとクリアランスの概要\n\n- **U2 (`BME280`)** を外周ベント近くの `(39.5, 22.0) mm` に移動（**U3 (`AP2112K-3.3`)** から 18.4 mm 離隔）。\n- `R3`/`R4`（`4.7 kΩ` 0402）を `U2` 隣接配置し、`I2C_SDA`/`I2C_SCL` を `F.Cu` に配線（線幅 `0.18 mm`、長さ差 `0.4 mm` 以内）。\n- `mech/enclosure.step`（`52.0 × 34.0 × 14.0 mm` 6061-T6アルミ）の上部クリアランス **1.2 mm** とUSB-C開口部の整合を確認済み。\n\n```text\nDRC: エラー 0件、警告 0件、未接続 0件\n基板: 52.0 x 34.0 mm (4層: F.Cu / GND / 3V3 / B.Cu)\n```	### Resumen de diseño y holgura\n\n- Se movió **U2 (`BME280`)** a `(39.5, 22.0) mm` junto a la ranura de ventilación, a 18.4 mm de **U3 (`AP2112K-3.3`)**.\n- Se colocaron `R3`/`R4` (`4.7 kΩ` 0402) junto a `U2` y se rutó `I2C_SDA`/`I2C_SCL` en `F.Cu` (pista de `0.18 mm`, longitud igualada en `0.4 mm`).\n- Se verificó `mech/enclosure.step` (`52.0 × 34.0 × 14.0 mm` aluminio 6061-T6) con **1.2 mm** de holgura superior y recorte USB-C alineado.\n\n```text\nDRC: 0 errores, 0 advertencias, 0 sin conectar\nPlaca: 52.0 x 34.0 mm (4 capas: F.Cu / GND / 3V3 / B.Cu)\n```
+native.demo.tools.header	3 sample tool calls	サンプルツール呼び出し 3件	3 llamadas de ejemplo
+native.demo.tools.kicad.summary	Moved U2 to (39.5, 22.0) mm, routed SDA/SCL, placed R3/R4	U2を(39.5, 22.0) mmへ移動、SDA/SCLを配線、R3/R4を配置	Movió U2 a (39.5, 22.0) mm, rutó SDA/SCL y colocó R3/R4
+native.demo.tools.drc.summary	0 errors, 0 warnings, 0 unconnected items	エラー 0件、警告 0件、未接続 0件	0 errores, 0 advertencias, 0 sin conectar
+native.demo.tools.cad.summary	52.0 × 34.0 × 14.0 mm shell, 1.2 mm PCB clearance verified	52.0 × 34.0 × 14.0 mm 筐体、PCBクリアランス 1.2 mm 確認済み	Carcasa 52.0 × 34.0 × 14.0 mm, holgura de PCB de 1.2 mm verificada
+native.demo.board.meta	52.0 × 34.0 mm · 4 layers · DRC 0 errors	52.0 × 34.0 mm · 4層 · DRC エラー0	52.0 × 34.0 mm · 4 capas · DRC 0 errores
+native.demo.board.hint	Toggle layers or zoom to inspect pads and traces	レイヤー切替やズームでパッドと配線を確認できます	Activa capas o haz zoom para inspeccionar pads y pistas
+native.demo.model.meta	52.0 × 34.0 × 14.0 mm · 6061-T6 Aluminum	52.0 × 34.0 × 14.0 mm · 6061-T6 アルミニウム	52.0 × 34.0 × 14.0 mm · Aluminio 6061-T6
+native.demo.model.hint	Drag to orbit 3D assembly	ドラッグして3Dアセンブリを回転	Arrastra para rotar el ensamble 3D
+native.demo.model.shaded	Shaded	シェーディング	Sombreado
+native.demo.model.wireframe	Wireframe	ワイヤーフレーム	Alambre
+native.demo.model.reset	Reset view	視点をリセット	Restablecer vista
+native.demo.zoom.in	Zoom in	拡大	Acercar
+native.demo.zoom.out	Zoom out	縮小	Alejar
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

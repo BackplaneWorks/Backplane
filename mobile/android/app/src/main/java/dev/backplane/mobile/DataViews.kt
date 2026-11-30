@@ -143,8 +143,11 @@ fun DataRoot() {
             }
         }
     }
+    var demoMode by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        if (DataClient.link == null || DataClient.needsRepair || DataClient.adding) { if (DataClient.adding && DataClient.link != null) BackHandler { DataClient.adding = false }; PairScreen() }
+        if (demoMode && (DataClient.link == null || DataClient.needsRepair) && !DataClient.adding) {
+            DemoWorkspaceScreen { demoMode = false }
+        } else if (DataClient.link == null || DataClient.needsRepair || DataClient.adding) { if (DataClient.adding && DataClient.link != null) BackHandler { DataClient.adding = false }; PairScreen(onDemo = if (!DataClient.adding) ({ demoMode = true }) else null) }
         else CompositionLocalProvider(LocalTermOpen provides { k: String -> page = Page.Term(k, page.let { if (it is Page.Term) it.from else it }) }, LocalTermsOpen provides { pr: String? -> page = Page.Terms(pr, page) }) { when (val p = page) {
             Page.Home -> HomeScreen({ page = Page.Thread(it) }, { page = Page.Settings }, { page = Page.Hub(Page.Home) }, { page = Page.Folders() }, { page = Page.New(it) }, { page = Page.Swarm(it) }, { id, file -> page = Page.Viewer(id, file) }) { page = Page.Room(it) }
             is Page.Term -> { BackHandler { page = p.from }; TermFull(p.key, Msg.palette_terminal) { page = p.from } }
@@ -247,7 +250,7 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
 }
 
 @Composable
-private fun PairScreen() {
+private fun PairScreen(onDemo: (() -> Unit)? = null) {
     var text by remember(DataClient.pairEpoch) { mutableStateOf("") }
     var address by remember(DataClient.pairEpoch) { mutableStateOf("") }
     var code by remember(DataClient.pairEpoch) { mutableStateOf("") }
@@ -282,7 +285,10 @@ private fun PairScreen() {
             if (DataClient.adding && DataClient.link != null) DBtn(Msg.common_cancel, false, true, Modifier.testTag("pair.cancel")) { DataClient.adding = false; DataClient.pairingError = "" }
         }
         Spacer(Modifier.height(8.dp))
-        DBtn(Msg.android_pair_photo, false, !DataClient.pairingBusy, Modifier.testTag("pair.photo")) { photo.launch("image/*") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DBtn(Msg.android_pair_photo, false, !DataClient.pairingBusy, Modifier.testTag("pair.photo")) { photo.launch("image/*") }
+            if (onDemo != null) DBtn(Msg.native_demo_try, false, !DataClient.pairingBusy, Modifier.testTag("pair.demo"), onClick = onDemo)
+        }
         if (scan.note.isNotEmpty()) { Spacer(Modifier.height(8.dp)); ScanNote(scan) }
         // revoked: the other paired hubs are one tap away
         val others = DataClient.links.drop(1).mapNotNull { Pairing.key(it) }

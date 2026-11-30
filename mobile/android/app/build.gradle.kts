@@ -37,7 +37,8 @@ val bpAppName = (findProperty("bp.appName") as String?) ?: "Backplane"
 
 android {
     namespace = "dev.backplane.mobile"
-    compileSdk = 35
+    compileSdk = 36
+    buildToolsVersion = "36.0.0"
 
     defaultConfig {
         applicationId = bpAppId
@@ -46,7 +47,7 @@ android {
         resValue("string", "app_id", bpAppId)
         buildConfigField("String", "URL_SCHEME", "\"$bpScheme\"")
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = releaseCode ?: 1
         versionName = releaseVersion ?: "0.16.4"
     }
