@@ -1,6 +1,6 @@
 //! The window before there is a hub: choose its home, or connect to a hub on another machine. When a hub answers, this view gives the window to `Backplane`.
 //! `auto`: a home is known already (a later launch, or `BACKPLANE_HOME`), so it only says it is starting the hub.
-use super::composer::Composer;
+use super::composer::{Composer, ComposerEvent};
 use crate::{hub::Config, i18n::{tf, trs}, launch, theme, Backplane};
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, time::Instant};
@@ -9,8 +9,12 @@ pub struct First {
     config: Config, started: Instant, light: bool,
     default_home: String, old: Option<PathBuf>,
     path: Entity<Composer>, addr: Entity<Composer>, code: Entity<Composer>,
+    focus: FocusHandle, want_focus: Option<&'static str>, _subs: Vec<Subscription>,
     busy: String, error: String, other: bool,
 }
+
+/// Pressing Enter in the remote address box connects at once when it holds a pairing link with a secret; otherwise it advances to the short code box.
+pub fn addr_enter_connects(text: &str) -> bool { launch::parse_hub(text).and_then(|(_, s)| s).is_some() }
 
 /// Words a person reads before a hub exists; every_word below checks them with the same rules as setup.
 /* i18n-ok: drawn through trs */ const TITLE: &str = "Where should Backplane keep your data?";
@@ -32,9 +36,28 @@ impl First {
         let path = input("Folder", cx); let addr = input("Pairing link or address", cx); let code = input("Short code", cx);
         path.update(cx, |p, cx| p.set(default_home.clone(), cx));
         cx.observe(&path, |_, _, cx| cx.notify()).detach();
+        let focus = cx.focus_handle();
+        let mut subs = Vec::new();
+        for e in [&path, &addr, &code] {
+            let h = e.focus_handle(cx);
+            subs.push(cx.on_focus_in(&h, window, |_, _, cx| cx.notify()));
+            subs.push(cx.on_focus_out(&h, window, |_, _, _, cx| cx.notify()));
+        }
+        subs.push(cx.subscribe_in(&path, window, |this, _, ev: &ComposerEvent, window, cx| {
+            if matches!(ev, ComposerEvent::Submit) && this.busy.is_empty() { this.press_use(window, cx); }
+        }));
+        subs.push(cx.subscribe_in(&addr, window, |this, _, ev: &ComposerEvent, window, cx| {
+            if matches!(ev, ComposerEvent::Submit) && this.busy.is_empty() {
+                if addr_enter_connects(&this.addr.read(cx).content.to_string()) { this.press_connect(window, cx); }
+                else { this.want_focus = Some("code"); cx.notify(); }
+            }
+        }));
+        subs.push(cx.subscribe_in(&code, window, |this, _, ev: &ComposerEvent, window, cx| {
+            if matches!(ev, ComposerEvent::Submit) && this.busy.is_empty() { this.press_connect(window, cx); }
+        }));
         let light = config.theme.as_deref() == Some("light");
         let old = launch::user_home().and_then(|u| launch::old_home(&u));
-        let mut me = Self { config, started, light, default_home, old, path, addr, code, busy: String::new(), error: String::new(), other: false };
+        let mut me = Self { config, started, light, default_home, old, path, addr, code, focus, want_focus: auto.is_none().then_some("path"), _subs: subs, busy: String::new(), error: String::new(), other: false };
         if let Some(home) = auto { me.start(home, window, cx); }
         me
     }
@@ -87,26 +110,64 @@ impl First {
 }
 
 impl Render for First {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.busy.is_empty() {
+            if let Some(target) = self.want_focus.take() {
+                let h = match target { "addr" => self.addr.focus_handle(cx), "code" => self.code.focus_handle(cx), _ => self.path.focus_handle(cx) };
+                window.focus(&h);
+            }
+        }
         let light = self.light; let c = |n: &str| theme::color(light, n);
-        let button = |id: &'static str, label: &str, primary: bool| { let d = div().id(id).h(crate::scale::tpx(30.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer(); report_rect((if primary { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) }).child(trs(label)), id) };
-        let field = |e: &Entity<Composer>| div().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(e.clone());
-        let mut col = div().flex().flex_col().gap_3().w(px(620.));
-        if !self.busy.is_empty() { col = col.child(div().text_size(crate::scale::tpx(14.)).child(self.busy.clone())); }
-        else if self.other {
-            col = col.child(div().text_size(crate::scale::tpx(20.)).font_weight(FontWeight::BOLD).child(trs(OTHER))).child(div().text_size(crate::scale::tpx(13.)).text_color(c("dim")).child(trs(OTHER_NOTE)))
-                .child(field(&self.addr)).child(field(&self.code))
-                .child(div().flex().gap_2().child(button("first-connect", CONNECT, true).on_click(cx.listener(|t, _, w, cx| t.press_connect(w, cx)))).child(button("first-back", BACK, false).on_click(cx.listener(|t, _, _, cx| { t.other = false; t.error.clear(); cx.notify(); }))));
+        let button = |id: &'static str, label: &str, primary: bool| {
+            let d = div().id(id).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
+            report_rect((if primary { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)) } else { d.bg(c("raise")).border_1().border_color(c("line")).hover(|s| s.bg(c("line"))) }).child(trs(label)), id)
+        };
+        let field = |id: &'static str, e: &Entity<Composer>| {
+            let h = e.focus_handle(cx);
+            let focused = h.is_focused(window);
+            div().id(id).h(crate::scale::tpx(34.)).px_3().flex().items_center().bg(c("bg")).border_1().border_color(c(if focused { "accent" } else { "line" })).cursor_text()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| { window.focus(&h); cx.stop_propagation(); })
+                .child(e.clone())
+        };
+        let mut col = div().flex().flex_col().gap_4().w(px(620.)).max_w_full().p_6().bg(c("panel")).border_1().border_color(c("rule"));
+        if !self.busy.is_empty() {
+            col = col.child(div().pl_3().py_2().border_l_2().border_color(c("accent")).bg(c("bg")).text_size(crate::scale::tpx(13.)).child(self.busy.clone()));
+        } else if self.other {
+            col = col.child(div().flex().flex_col().gap_2()
+                    .child(div().text_size(crate::scale::tpx(20.)).font_weight(FontWeight::BOLD).child(trs(OTHER)))
+                    .child(div().text_size(crate::scale::tpx(13.)).text_color(c("dim")).line_height(crate::scale::tpx(20.)).child(trs(OTHER_NOTE))))
+                .child(div().flex().flex_col().gap_2().child(field("first-addr", &self.addr)).child(field("first-code", &self.code)))
+                .child(div().flex().flex_wrap().gap_2().pt_1().child(button("first-connect", CONNECT, true).on_click(cx.listener(|t, _, w, cx| t.press_connect(w, cx)))).child(button("first-back", BACK, false).on_click(cx.listener(|t, _, _, cx| { t.other = false; t.error.clear(); t.want_focus = Some("path"); cx.notify(); }))));
         } else {
             let typed = self.path.read(cx).content.to_string();
-            col = col.child(div().text_size(crate::scale::tpx(20.)).font_weight(FontWeight::BOLD).child(trs(TITLE))).child(div().text_size(crate::scale::tpx(13.)).text_color(c("dim")).child(trs(INTRO))).child(field(&self.path));
-            if launch::has_data(std::path::Path::new(typed.trim())) { col = col.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs(HAS_DATA))); }
-            /* i18n-ok: drawn through trs */ if let Some(o) = &self.old { col = col.child(div().flex().flex_col().gap_1().p_3().border_1().border_color(c("line")).child(div().text_size(crate::scale::tpx(12.)).child(o.to_string_lossy().into_owned())).child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs(OLD_NOTE))).child(div().flex().child(button("first-guide", "Install guide", false).on_click(cx.listener(|_, _, _, cx| cx.open_url(GUIDE)))))); }
-            col = col.child(div().flex().gap_2().child(button("first-use", USE, true).on_click(cx.listener(|t, _, w, cx| t.press_use(w, cx)))).child(button("first-pick", PICK, false).on_click(cx.listener(|t, _, _, cx| t.press_pick(cx)))).child(button("first-other", OTHER, false).on_click(cx.listener(|t, _, _, cx| { t.other = true; t.error.clear(); cx.notify(); }))));
+            col = col.child(div().flex().flex_col().gap_2()
+                    .child(div().text_size(crate::scale::tpx(20.)).font_weight(FontWeight::BOLD).child(trs(TITLE)))
+                    .child(div().text_size(crate::scale::tpx(13.)).text_color(c("dim")).line_height(crate::scale::tpx(20.)).child(trs(INTRO))))
+                .child(field("first-path", &self.path));
+            if launch::has_data(std::path::Path::new(typed.trim())) { col = col.child(div().pl_3().py_1().border_l_2().border_color(c("ok")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs(HAS_DATA))); }
+            /* i18n-ok: drawn through trs */ if let Some(o) = &self.old { col = col.child(div().flex().flex_col().gap_2().p_3().bg(c("bg")).border_1().border_color(c("line")).child(div().text_size(crate::scale::tpx(12.)).child(o.to_string_lossy().into_owned())).child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).line_height(crate::scale::tpx(18.)).child(trs(OLD_NOTE))).child(div().flex().child(button("first-guide", "Install guide", false).on_click(cx.listener(|_, _, _, cx| cx.open_url(GUIDE)))))); }
+            col = col.child(div().flex().flex_wrap().gap_2().pt_1().child(button("first-use", USE, true).on_click(cx.listener(|t, _, w, cx| t.press_use(w, cx)))).child(button("first-pick", PICK, false).on_click(cx.listener(|t, _, _, cx| t.press_pick(cx)))).child(button("first-other", OTHER, false).on_click(cx.listener(|t, _, _, cx| { t.other = true; t.error.clear(); t.want_focus = Some("addr"); cx.notify(); }))));
             let _ = &self.default_home;
         }
-        if !self.error.is_empty() { col = col.child(div().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(self.error.clone())); }
-        div().size_full().flex().items_center().justify_center().bg(c("bg")).text_color(c("text")).child(col)
+        if !self.error.is_empty() { col = col.child(div().px_3().py_2().border_l_2().border_color(c("bad")).bg(c("bg")).text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(self.error.clone())); }
+        div().id("first").size_full().flex().items_center().justify_center().px_6().py_6().bg(c("bg")).text_color(c("text")).track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if !this.busy.is_empty() || !this.other { return }
+                let m = &e.keystroke.modifiers;
+                if e.keystroke.key == "tab" && !m.control && !m.alt && !m.platform {
+                    let next = if this.addr.focus_handle(cx).is_focused(window) { this.code.focus_handle(cx) } else { this.addr.focus_handle(cx) };
+                    window.focus(&next); cx.stop_propagation(); cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if !this.busy.is_empty() || e.keystroke.modifiers.modified() { return }
+                match e.keystroke.key.as_str() {
+                    "escape" if this.other => { this.other = false; this.error.clear(); this.want_focus = Some("path"); cx.stop_propagation(); cx.notify(); }
+                    "enter" => { if this.other { this.press_connect(window, cx) } else { this.press_use(window, cx) } }
+                    _ => {}
+                }
+            }))
+            .child(col)
     }
 }
 
@@ -125,5 +186,10 @@ mod tests {
             assert!(!t.contains(['\u{2014}', '\u{2013}', '!', '(']), "{t}");
             for s in t.split(". ") { assert!(s.split_whitespace().count() <= 40, "{s}"); }
         }
+    }
+    #[test] fn enter_in_address_connects_a_pairing_link_and_moves_to_code_for_a_bare_address() {
+        assert!(addr_enter_connects("http://desktop.example.ts.net:3800/pair#invite=SECRET"));
+        assert!(!addr_enter_connects("desktop.example.ts.net:3800"));
+        assert!(!addr_enter_connects(""));
     }
 }
