@@ -1952,6 +1952,11 @@ gpui.viewerbg.mint	Mint	ミント	Menta
 gpui.viewerbg.rose	Rose	ローズ	Rosa
 gpui.viewerbg.plum	Plum	プラム	Ciruela
 gpui.viewerbg.navy	Navy	ネイビー	Marino
+gpui.solidrenderer	3D renderer	3D レンダラー	Renderizador 3D
+gpui.solidrenderer.note	Auto keeps light 3D models on integrated graphics and moves heavy models to a dedicated GPU when available.	自動は軽量な3Dモデルを内蔵グラフィックスで描画し、重いモデルは利用可能な場合に専用GPUへ切り替えます。	Automático mantiene los modelos 3D ligeros en la gráfica integrada y cambia los pesados a la GPU dedicada cuando hay una disponible.
+gpui.solidrenderer.dedicated	Dedicated GPU	専用 GPU	GPU dedicada
+gpui.solidrenderer.integrated	Integrated GPU	内蔵 GPU	GPU integrada
+gpui.solidrenderer.cpu	CPU	CPU	CPU
 gpui.where.i.left.off	Where I left off	前回の続き	Donde lo dejé
 gpui.the.thread.list	The thread list	スレッド一覧	La lista de hilos
 gpui.system.ui	System UI	システムUI	Interfaz del sistema

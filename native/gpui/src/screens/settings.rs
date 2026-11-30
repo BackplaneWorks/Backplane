@@ -487,7 +487,7 @@ pub fn found(lines: &[NavLine]) -> Vec<(String, String, Found)> {
 /// The result Enter opens: the first one found.
 pub fn first_found(lines: &[NavLine]) -> Option<(String, String, Found)> { found(lines).into_iter().next() }
 /// Plain words the search also finds this device's rows by, keyed by label (the hub's rows have theirs in `also`).
-/* i18n-ok: search words, never drawn */ const DEVICE_ALSO: &[(&str, &str)] = &[("Language", "locale japanese spanish english translate"), ("Text size", "font size scale zoom bigger smaller text"), ("Font", "typeface mono sans font family"), ("Sidebar width", "narrower wider layout panel"), ("Opens on", "start launch startup"), ("Desktop notifications", "alerts popup toast sound"), ("Streamer mode", "hide private recording obs stream redact"), ("Theme", "dark mode light mode colours colors appearance")];
+/* i18n-ok: search words, never drawn */ const DEVICE_ALSO: &[(&str, &str)] = &[("Language", "locale japanese spanish english translate"), ("Text size", "font size scale zoom bigger smaller text"), ("Font", "typeface mono sans font family"), ("3D renderer", "gpu igpu dgpu vulkan dedicated integrated cpu graphics 3d viewer"), ("Sidebar width", "narrower wider layout panel"), ("Opens on", "start launch startup"), ("Desktop notifications", "alerts popup toast sound"), ("Streamer mode", "hide private recording obs stream redact"), ("Theme", "dark mode light mode colours colors appearance")];
 /// What the search looks through of this device's rows (`device_rows`), by the page that holds them (`device_section`).
 pub fn device_finds(rows: &[Row]) -> HashMap<String, Vec<Find>> {
     let also = |l: &str| DEVICE_ALSO.iter().find(|(k, _)| *k == l).map_or("", |(_, a)| *a).to_string();
@@ -1253,6 +1253,8 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("3D viewer background", "Behind Mech parts and the 3D board: Auto follows the theme.", lo::VIEWER_BGS.iter().map(|(k, lab)| b(lab, "viewer-bg", k, l.viewer_bg == *k)).collect()),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Custom background colour", "Pick a colour, then a lighter or darker shade of it.", lo::VIEWER_BG_SWATCHES.iter().map(|(lab, c)| b(lab, "viewer-bg-color", &format!("{c:06x}"), l.viewer_bg == "custom" && l.viewer_bg_rgb == *c))
             /* i18n-ok: drawn through trs by row_el */ .chain([b("Lighter", "viewer-bg-shade", "+", false), b("Darker", "viewer-bg-shade", "-", false)]).collect()),
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("3D renderer", "Auto keeps light 3D models on integrated graphics and moves heavy models to a dedicated GPU when available.", lo::SOLID_RENDERERS.iter().map(|(k, lab)| b(lab, "solid-renderer", k, l.solid_renderer == *k)).collect()),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Layout", "", vec![]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Sidebar width", &tf("gpui.settings.px", &[("px", l.sidebar_px.into())]), vec![b("Narrower", "sidebar-width", "-", false), b("Wider", "sidebar-width", "+", false)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Sidebar", "Whether it is folded when the app opens.", vec![b("Open", "sidebar-open", "on", l.sidebar_open), b("Folded", "sidebar-open", "off", !l.sidebar_open)]),
@@ -1518,6 +1520,8 @@ mod tests {
         assert!(hit_ids(&hub_lines("desktop notifications")).contains(&"notifications"));
         assert!(!hit_ids(&hub_lines("time zone")).contains(&"about"), "an other name is not a page's when nothing in it matches");
         assert!(hit_ids(&hub_lines("obs")).contains(&"privacy") && hit_ids(&hub_lines("dark mode")).contains(&"appearance"), "this device's rows by their search words");
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        assert!(hit_ids(&hub_lines("vulkan")).contains(&"appearance"), "3D renderer row by its search words");
         assert_eq!(menu_akas(&hub_menu())["notifications"], ["Time zone", "Webhook", "Quiet hours"]); assert!(!menu_akas(&hub_menu()).contains_key("cad"), "no other names, no entry");
     }
     #[test] fn device_inventory_is_all_still_reachable() {
@@ -1525,12 +1529,19 @@ mod tests {
         let pages = ["appearance", "notifications", "privacy", "@keys"];
         let on: Vec<Row> = pages.iter().flat_map(|p| device_section(p, &rows)).collect();
         let names: Vec<String> = on.iter().flat_map(|r| r.buttons.iter().filter_map(|b| b.action.strip_prefix("local:").map(str::to_string)).chain(slider_of(&r.raw).map(|s| s.name))).collect();
-        for n in ["lang", "theme", "viewer-bg", "viewer-bg-color", "viewer-bg-shade", "text-reset", "font", "sidebar-width", "sidebar-open", "default-view", "notifications", "streamer", "streamer-share", "streamer-apps", "shortcut", "shortcuts-reset", "text"] {
+        let mut expected_names = vec!["lang", "theme", "viewer-bg", "viewer-bg-color", "viewer-bg-shade", "text-reset", "font", "sidebar-width", "sidebar-open", "default-view", "notifications", "streamer", "streamer-share", "streamer-apps", "shortcut", "shortcuts-reset", "text"];
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        expected_names.push("solid-renderer");
+        for n in expected_names {
             assert!(names.iter().any(|x| x == n), "local:{n} is on no page");
         }
         let controls = |r: &&Row| !r.buttons.is_empty() || slider_of(&r.raw).is_some();
         assert_eq!(on.iter().filter(controls).count(), rows.iter().filter(controls).count(), "every row with a control is on a page, once");
-        assert_eq!(device_section("appearance", &rows).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Language", "Theme", "Text size", "Font", "3D viewer background", "Custom background colour", "Sidebar width", "Sidebar", "Opens on"],
+        let mut expected_appearance = vec!["Language", "Theme", "Text size", "Font", "3D viewer background", "Custom background colour"];
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        expected_appearance.push("3D renderer");
+        expected_appearance.extend(["Sidebar width", "Sidebar", "Opens on"]);
+        assert_eq!(device_section("appearance", &rows).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), expected_appearance,
             "Appearance and Layout, without their headings, in their order");
         assert_eq!(device_section("notifications", &rows).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Desktop notifications"]);
         assert_eq!(device_section("privacy", &rows).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Streamer mode", "Turn on while the screen is shared", "Turn on while a recording app runs"]);
