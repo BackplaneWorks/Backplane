@@ -78,17 +78,61 @@ impl Session {
         v
     }
 }
+fn is_win_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || p.starts_with("\\\\")
+}
+fn is_abs_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    p.starts_with(['/', '\\']) || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
+}
+/// Canonical lookup key for a path: separator-normalized, no trailing separator,
+/// and ASCII-lowercased on Windows paths (case-sensitive on POSIX).
+pub fn path_key(path: &str) -> String {
+    let ci = cfg!(windows) || is_win_path(path);
+    let mut s = if ci { path.replace('\\', "/") } else { path.to_string() };
+    while s.len() > 1 && s.ends_with('/') && !(ci && s.len() == 3 && s.as_bytes()[1] == b':') {
+        s.pop();
+    }
+    if ci {
+        s.make_ascii_lowercase();
+    }
+    s
+}
+/// Whether `path` equals or lies inside `root` (case-insensitive and separator-normalized on Windows paths;
+/// case-sensitive on POSIX).
+pub fn path_under(path: &str, root: &str) -> bool {
+    let r = path_key(root);
+    let p = path_key(path);
+    if r.is_empty() || p.len() < r.len() || path.split(['/', '\\']).any(|x| x == "..") || path.contains('\0') {
+        return false;
+    }
+    if !p.starts_with(&r) {
+        return false;
+    }
+    r.ends_with('/') || p.len() == r.len() || p.as_bytes()[r.len()] == b'/'
+}
+/// Whether two paths refer to the same location (case-insensitive and separator-normalized on Windows paths).
+pub fn same_path(a: &str, b: &str) -> bool {
+    path_key(a) == path_key(b)
+}
 /// Info key for a project root.
-pub fn info_key(root: &str) -> String { format!("editor.solidcraft.{}", crate::files::kicad::kserve::digest(&norm_root(root))) }
-/// One spelling per folder: no trailing separator.
-pub fn norm_root(root: &str) -> String { let t = root.trim_end_matches(['/', '\\']); if t.is_empty() { root.to_string() } else { t.to_string() } }
+pub fn info_key(root: &str) -> String { format!("editor.solidcraft.{}", crate::files::kicad::kserve::digest(&path_key(root))) }
+/// One spelling per folder: no trailing separator (preserving `/` and `C:\`).
+pub fn norm_root(root: &str) -> String {
+    let mut t = root;
+    while t.len() > 1 && t.ends_with(['/', '\\']) && !(t.len() == 3 && t.as_bytes()[1] == b':') {
+        t = &t[..t.len() - 1];
+    }
+    t.to_string()
+}
 /// The file a request names, absolute: as given when absolute, else under the root. Err for a name SolidCraft does not open or one
 /// that climbs out of a relative path.
 pub fn resolve_file(root: &str, file: &str) -> Result<String, String> {
     if file.is_empty() { return Ok(String::new()) }
     if !super::is_cad(file) { return Err(format!("{file} is not a file SolidCraft opens ({})", super::CAD_EXT.join(", "))) }
     let p = Path::new(file);
-    if p.is_absolute() { return Ok(file.to_string()) }
+    if p.is_absolute() || is_abs_path(file) { return Ok(file.to_string()) }
     if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) { return Err(format!("{file} leaves the project folder")) }
     Ok(Path::new(root).join(p).to_string_lossy().into_owned())
 }
@@ -140,7 +184,7 @@ fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_
 fn sessions() -> &'static Mutex<HashMap<String, Session>> { static S: OnceLock<Mutex<HashMap<String, Session>>> = OnceLock::new(); S.get_or_init(Default::default) }
 fn with<R>(root: &str, f: impl FnOnce(&mut Session) -> R) -> R {
     let mut m = sessions().lock().unwrap();
-    let s = m.entry(norm_root(root)).or_insert_with(|| Session { root: norm_root(root), state: "stopped".into(), ..Default::default() });
+    let s = m.entry(path_key(root)).or_insert_with(|| Session { root: norm_root(root), state: "stopped".into(), ..Default::default() });
     f(s)
 }
 fn snapshot(root: &str) -> Session { with(root, |s| s.clone()) }
@@ -151,13 +195,13 @@ fn snapshot(root: &str) -> Session { with(root, |s| s.clone()) }
 pub struct Control { pub port: u16, pub token: String, pub file: String }
 pub fn control(root: &str) -> Option<Control> {
     let m = sessions().lock().unwrap();
-    m.get(&norm_root(root)).filter(|s| s.pid != 0 && matches!(s.state.as_str(), "ready" | "unresponsive")).map(|s| Control { port: s.port, token: s.token.clone(), file: s.file.clone() })
+    m.get(&path_key(root)).filter(|s| s.pid != 0 && matches!(s.state.as_str(), "ready" | "unresponsive")).map(|s| Control { port: s.port, token: s.token.clone(), file: s.file.clone() })
 }
 /// The control channel of the window that has `path` open or whose root holds it (an MCP tool given only a file).
 pub fn control_for_path(path: &str) -> Option<Control> {
     let m = sessions().lock().unwrap();
     m.values().filter(|s| s.pid != 0 && matches!(s.state.as_str(), "ready" | "unresponsive"))
-        .filter(|s| s.file == path || Path::new(path).starts_with(&s.root)).max_by_key(|s| (s.file == path, s.root.len()))
+        .filter(|s| same_path(&s.file, path) || path_under(path, &s.root)).max_by_key(|s| (same_path(&s.file, path), s.root.len()))
         .map(|s| Control { port: s.port, token: s.token.clone(), file: s.file.clone() })
 }
 /// The folders the program keeps its control files and settings in, under the hub's home.
@@ -430,9 +474,14 @@ fn err_reply(id: &Value, error: &str) -> Vec<Value> { vec![json!({"t":"reply","i
 pub fn root_of(p: &Value) -> Result<String, String> {
     let raw = p["root"].as_str().filter(|s| !s.is_empty()).or(p["project"].as_str().filter(|s| !s.is_empty())).ok_or("No project was named")?;
     let path = Path::new(raw);
-    if !path.is_absolute() { return Err(format!("{raw} is not an absolute path")) }
-    let dir = if path.is_dir() { path } else if super::is_cad(raw) { path.parent().unwrap_or(path) } else { path };
-    Ok(norm_root(&dir.to_string_lossy()))
+    if !path.is_absolute() && !is_abs_path(raw) { return Err(format!("{raw} is not an absolute path")) }
+    if !path.is_dir() && super::is_cad(raw) {
+        if let Some(i) = raw.rfind(['/', '\\']) {
+            let parent = if i == 0 { &raw[..1] } else if i == 2 && raw.as_bytes().get(1) == Some(&b':') { &raw[..3] } else { &raw[..i] };
+            return Ok(norm_root(parent));
+        }
+    }
+    Ok(norm_root(raw))
 }
 
 /// Resolve `(local_or_mirror_root, Option<(link, project_id)>)` from `p`, validating that the project
@@ -464,7 +513,14 @@ async fn resolve_target_root(hub: &Arc<Hub>, p: &Value) -> Result<(String, Optio
     if !crate::files::kicad::known_root(hub, &root, "").await {
         return Err(format!("{root} is not in a project this hub knows"));
     }
-    Ok((root, None))
+    let canonical = {
+        let m = hub.model().await;
+        m.projects.values().filter(|p| !p.removed).map(|p| p.root.as_str())
+            .chain(m.threads.values().filter(|t| !t.worktree.is_empty()).map(|t| t.worktree.as_str()))
+            .find(|r| same_path(r, &root))
+            .map(norm_root)
+    };
+    Ok((canonical.unwrap_or(root), None))
 }
 
 impl RpcHandler for EmbedRpc {
@@ -489,7 +545,7 @@ impl RpcHandler for EmbedRpc {
             let file = if create && named.is_empty() { next_part(&root) } else { match resolve_file(&root, named) { Ok(f) => f, Err(why) => return err_reply(id, &why) } };
             if create && !super::is_design(&file) { return err_reply(id, "A new design is a .sc file") }
             // a file outside the project is opened only where the hub may show it (a link the person followed); a new design need not exist yet
-            if !file.is_empty() && !Path::new(&file).starts_with(&root) && !crate::files::kicad::known_root(hub, &root, &file).await { return err_reply(id, &format!("{file} is not in a project this hub knows")) }
+            if !file.is_empty() && !path_under(&file, &root) && !crate::files::kicad::known_root(hub, &root, &file).await { return err_reply(id, &format!("{file} is not in a project this hub knows")) }
             let (container, toplevel) = (p["container"].as_u64().unwrap_or(0), p["toplevel"].as_u64().unwrap_or(0));
             match method {
                 "editor.solidcraft.attach" | "editor.solidcraft.bring_back" => {
@@ -497,7 +553,7 @@ impl RpcHandler for EmbedRpc {
                     if s.is_live() {
                         with(&root, |x| { x.container = container; x.toplevel = toplevel; x.parked_at = 0; });
                         let fresh = super::is_design(&file) && !Path::new(&file).exists();
-                        if !file.is_empty() && file != s.file && s.state != "starting" { if let Err(why) = if fresh { new_in(hub, &root, &file).await } else { open_in(hub, &root, &file).await } { let mut v = publish(hub, &root).await; v["open_error"] = json!(why); return ok_reply(id, v) } }
+                        if !file.is_empty() && !same_path(&file, &s.file) && s.state != "starting" { if let Err(why) = if fresh { new_in(hub, &root, &file).await } else { open_in(hub, &root, &file).await } { let mut v = publish(hub, &root).await; v["open_error"] = json!(why); return ok_reply(id, v) } }
                         return ok_reply(id, publish(hub, &root).await)
                     }
                     if method == "editor.solidcraft.bring_back" { return err_reply(id, "SolidCraft is not open for this project") }
@@ -634,6 +690,64 @@ mod tests {
         assert!(root_of(&json!({})).is_err() && root_of(&json!({"project": "rel/x"})).is_err());
         assert_eq!(root_of(&json!({"project": "/nonexistent-root/mech/a.step"})).unwrap(), "/nonexistent-root/mech");
         assert_eq!(root_of(&json!({"project": "/a", "root": "/nonexistent-root/"})).unwrap(), "/nonexistent-root");
+    }
+    #[test]
+    fn windows_case_insensitive_paths() {
+        let reg = r"C:\Users\Dev\Backplane\Project";
+        let low_bs = r"c:\users\dev\backplane\project";
+        let low_fs = "c:/users/dev/backplane/project";
+        assert_eq!(info_key(reg), info_key(low_bs));
+        assert_eq!(info_key(reg), info_key(low_fs));
+        assert_eq!(info_key(reg), info_key("c:/users/dev/backplane/project/"));
+        assert_ne!(info_key(reg), info_key(r"C:\Users\Dev\Backplane\Project2"));
+        assert!(path_under(r"c:\users\dev\backplane\project\mech\case.sc", reg));
+        assert!(path_under("c:/users/dev/backplane/project/mech/case.sc", reg));
+        assert!(path_under(low_fs, reg));
+        assert!(!path_under(r"c:\users\dev\backplane\project2\mech\case.sc", reg));
+        assert!(!path_under(r"c:\users\dev\backplane\project\..\other\case.sc", reg));
+        assert!(same_path(reg, low_bs));
+        assert!(same_path(reg, low_fs));
+        assert_eq!(root_of(&json!({"project": r"c:\users\dev\backplane\project\mech\case.sc"})).unwrap(), r"c:\users\dev\backplane\project\mech");
+        assert_eq!(resolve_file(reg, "c:/users/dev/backplane/project/mech/case.sc").unwrap(), "c:/users/dev/backplane/project/mech/case.sc");
+        #[cfg(not(windows))]
+        {
+            assert_ne!(info_key("/home/Dev/Backplane/Project"), info_key("/home/dev/backplane/project"));
+            assert!(!path_under("/home/dev/backplane/project/mech/case.sc", "/home/Dev/Backplane/Project"));
+            assert!(!same_path("/home/Dev/Backplane/Project", "/home/dev/backplane/project"));
+        }
+        // Session lookup & control_for_path match across Windows casing and separators
+        let win_root = r"C:\Users\Dev\Backplane\WinCtrlTest";
+        let win_file = r"C:\Users\Dev\Backplane\WinCtrlTest\mech\case.sc";
+        with(win_root, |s| { s.state = "ready".into(); s.pid = 77; s.port = 17878; s.token = "wtok".into(); s.file = win_file.into(); });
+        assert_eq!(control(r"c:\users\dev\backplane\winctrltest").map(|c| c.port), Some(17878));
+        assert_eq!(control("c:/users/dev/backplane/winctrltest").map(|c| c.port), Some(17878));
+        assert_eq!(control_for_path("c:/users/dev/backplane/winctrltest/mech/other.sc").map(|c| c.port), Some(17878));
+        assert_eq!(control_for_path(r"c:\users\dev\backplane\winctrltest\mech\case.sc").map(|c| c.port), Some(17878));
+        with(win_root, |s| { s.state = "stopped".into(); s.pid = 0; });
+    }
+    #[tokio::test]
+    async fn resolve_target_root_matches_windows_project_case_insensitively() {
+        let base = crate::plat::tmp::short_dir("sc-win");
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "windows".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let reg = r"C:\Users\Dev\Backplane\Project";
+        let _ = hub.commit(&json!({"$":"ProjectCreated","id":"pwin","title":"Win","root":reg,"at":1})).await;
+        let _ = hub.commit(&json!({"$":"ProjectCreated","id":"ppos","title":"Posix","root":"/home/Dev/Backplane/Project","at":2})).await;
+
+        assert_eq!(
+            resolve_target_root(&hub, &json!({"project": r"c:\users\dev\backplane\project"})).await.unwrap(),
+            (reg.to_string(), None)
+        );
+        assert_eq!(
+            resolve_target_root(&hub, &json!({"project": "c:/users/dev/backplane/project"})).await.unwrap(),
+            (reg.to_string(), None)
+        );
+        assert!(crate::files::kicad::known_root(&hub, r"c:\users\dev\backplane\project", "c:/users/dev/backplane/project/mech/case.sc").await);
+        assert!(resolve_target_root(&hub, &json!({"project": r"c:\users\dev\backplane\other"})).await.is_err());
+        #[cfg(not(windows))]
+        assert!(resolve_target_root(&hub, &json!({"project": "/home/dev/backplane/project"})).await.is_err());
     }
     #[test]
     fn seeded_settings() {

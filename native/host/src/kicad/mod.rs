@@ -110,6 +110,11 @@ pub fn start(hub: &Arc<Hub>) {
     lifepanel::start(hub);
 }
 
+fn is_win_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || p.starts_with("\\\\")
+}
+
 /// Extract the `<home>/far-kicad/<link>/<project>` mirror root if `root` lies inside a valid
 /// synced remote KiCad mirror directory under `home`. Pure, cross-platform (`/` and `\`).
 pub fn far_kicad_mirror_root(home: &std::path::Path, root: &str) -> Option<String> {
@@ -124,11 +129,12 @@ pub fn far_kicad_mirror_root(home: &std::path::Path, root: &str) -> Option<Strin
     if base.is_empty() || r_trim.len() <= base.len() {
         return None;
     }
+    let ci = cfg!(windows) || is_win_path(base);
     let prefix_ok = base.bytes().enumerate().all(|(i, a)| {
         let b = r_trim.as_bytes()[i];
         a == b
             || (is_sep(a) && is_sep(b))
-            || (i == 0 && base.as_bytes().get(1) == Some(&b':') && a.eq_ignore_ascii_case(&b))
+            || (ci && a.eq_ignore_ascii_case(&b))
     });
     if !prefix_ok || !is_sep(r_trim.as_bytes()[base.len()]) {
         return None;
@@ -175,9 +181,10 @@ pub fn allowed(roots: &[String], root: &str, path: &str) -> bool {
         let r = r.trim_end_matches(['/', '\\']);
         let p_trim = p.trim_end_matches(['/', '\\']);
         if r.is_empty() || p_trim.len() < r.len() || p.split(['/', '\\']).any(|x| x == "..") || p.contains('\0') { return false }
+        let ci = cfg!(windows) || is_win_path(r);
         let prefix_ok = r.bytes().enumerate().all(|(i, a)| {
             let b = p_trim.as_bytes()[i];
-            a == b || (is_sep(a) && is_sep(b)) || (i == 0 && r.as_bytes().get(1) == Some(&b':') && a.eq_ignore_ascii_case(&b))
+            a == b || (is_sep(a) && is_sep(b)) || (ci && a.eq_ignore_ascii_case(&b))
         });
         prefix_ok && (p_trim.len() == r.len() || is_sep(p_trim.as_bytes()[r.len()]))
     };
@@ -199,6 +206,18 @@ mod tests {
         assert!(allowed(&roots, "/home/p", "diff\ngit\t/home/p/.git\ta\t7\t/home/p/b\ngit\t/home/p/.git\tb\t7\t/home/p/b"));
         assert!(allowed(&roots, r"C:\bp\proj\boards\amp", r"C:\bp\proj\boards\amp\amp.kicad_pcb"));
         assert!(allowed(&roots, r"c:\bp\proj\", r"git	C:\bp\proj\.git	abc	7	c:\bp\proj\amp.kicad_pcb"));
+        let win_roots = vec![r"C:\Users\Dev\Backplane\Project".to_string()];
+        assert!(allowed(&win_roots, r"c:\users\dev\backplane\project", ""));
+        assert!(allowed(&win_roots, "c:/users/dev/backplane/project", ""));
+        assert!(allowed(&win_roots, r"c:\users\dev\backplane\project", r"c:\users\dev\backplane\project\mech\case.sc"));
+        assert!(allowed(&win_roots, "c:/users/dev/backplane/project", "c:/users/dev/backplane/project/mech/case.sc"));
+        assert!(!allowed(&win_roots, r"c:\users\dev\backplane\project2", ""));
+        assert!(!allowed(&win_roots, r"c:\users\dev\backplane\project", r"c:\users\dev\backplane\project\..\other\case.sc"));
+        #[cfg(not(windows))]
+        {
+            let posix_roots = vec!["/home/Dev/Backplane/Project".to_string()];
+            assert!(!allowed(&posix_roots, "/home/dev/backplane/project", ""));
+        }
         for (r, p) in [("/etc", ""), ("/home/pp", ""), ("", ""), ("/home/p", "/etc/passwd"), ("/home/p", "/home/p/../../etc/x"), ("/home/p", "/home/pq/b.kicad_pcb"), ("/home/p", "git\t/tmp/evil.git\tabc\t7\t/home/p/b"), ("/home/p/..", ""), ("/home/p", "git\tabc\t7"), (r"C:\bp\proj2", ""), (r"C:\bp\proj", r"C:\bp\proj\..\evil.kicad_pcb")] { assert!(!allowed(&roots, r, p), "{r} {p}") }
     }
     #[test] fn far_kicad_mirror_roots_are_scoped_and_reject_traversal() {

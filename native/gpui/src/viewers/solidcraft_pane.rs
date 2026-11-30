@@ -34,13 +34,22 @@ pub fn is_cad_file(path: &str) -> bool {
     CAD_EXTS.iter().any(|ext| name.len() > ext.len() && name.ends_with(ext))
 }
 
-/// Normalize path separators and strip trailing slashes for consistent matching.
-pub fn norm_path(s: &str) -> String {
+/// Normalize path separators and strip trailing slashes while preserving case.
+pub fn clean_path(s: &str) -> String {
     let mut n = s.trim().replace('\\', "/");
     while n.len() > 1 && n.ends_with('/') && !(n.len() == 3 && n.as_bytes()[1] == b':') {
         n.pop();
     }
-    if n.len() >= 2 && n.as_bytes()[0].is_ascii_alphabetic() && n.as_bytes()[1] == b':' {
+    n
+}
+
+/// Normalize path separators, strip trailing slashes, and fold ASCII case on Windows paths
+/// for consistent matching (never used to mutate paths sent to the hub).
+pub fn norm_path(s: &str) -> String {
+    let mut n = clean_path(s);
+    if (n.len() >= 2 && n.as_bytes()[0].is_ascii_alphabetic() && n.as_bytes()[1] == b':')
+        || n.starts_with("//")
+    {
         n.make_ascii_lowercase();
     }
     n
@@ -62,11 +71,11 @@ pub fn resolve_file_path(root: &str, file: &str) -> String {
         return String::new();
     }
     if is_abs_path(f) {
-        return norm_path(f);
+        return clean_path(f);
     }
-    let r = norm_path(root);
+    let r = clean_path(root);
     if r.is_empty() {
-        return norm_path(f);
+        return clean_path(f);
     }
     let rel = f.trim_start_matches(['/', '\\']).replace('\\', "/");
     format!("{r}/{rel}")
@@ -76,10 +85,17 @@ pub fn resolve_file_path(root: &str, file: &str) -> String {
 pub fn new_part_rel(root: &str, file: &str) -> String {
     let r = norm_path(root);
     let f = norm_path(file);
-    f.strip_prefix(&r)
-        .map(|s| s.trim_start_matches(['/', '\\']).to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(f)
+    let cf = clean_path(file);
+    if !r.is_empty()
+        && f.starts_with(&r)
+        && (r.ends_with('/') || f.len() == r.len() || f.as_bytes().get(r.len()) == Some(&b'/'))
+    {
+        let rest = cf[r.len()..].trim_start_matches(['/', '\\']);
+        if !rest.is_empty() {
+            return rest.to_string();
+        }
+    }
+    cf
 }
 
 /// Extract `(key_root, proj_root, raw_file)` for the Mech/CAD viewer from the thread and project list.
@@ -128,7 +144,7 @@ fn mech_parts_of(data: &Value, thread: &Value) -> (String, String, String) {
     } else {
         active_part
     };
-    (norm_path(&key_root), norm_path(&proj_root), raw_file.to_string())
+    (clean_path(&key_root), clean_path(&proj_root), raw_file.to_string())
 }
 
 /// Extract `(root, resolved_file)` for the Mech/CAD viewer from the thread and project list.
@@ -735,7 +751,7 @@ impl SolidCraftPane {
         file: String,
         hub: tokio::sync::mpsc::Sender<Command>,
     ) -> Self {
-        Self::new_inner(cx, norm_path(&root), project_id, None, resolve_file_path(&root, &file), hub)
+        Self::new_inner(cx, clean_path(&root), project_id, None, resolve_file_path(&root, &file), hub)
     }
 
     pub fn new_remote(
@@ -968,8 +984,8 @@ impl SolidCraftPane {
         self.info = info;
         if self.remote.is_some() {
             if let Some(r) = self.info["root"].as_str().filter(|s| !s.is_empty()) {
-                let nr = norm_path(r);
-                if nr != self.root {
+                let nr = clean_path(r);
+                if norm_path(&nr) != norm_path(&self.root) {
                     self.root = nr;
                 }
             }
@@ -980,9 +996,9 @@ impl SolidCraftPane {
                     let nf = if self.remote.is_some() {
                         new_part_rel(&self.root, f)
                     } else {
-                        norm_path(f)
+                        clean_path(f)
                     };
-                    if nf != norm_path(&self.file) {
+                    if norm_path(&nf) != norm_path(&self.file) {
                         self.file = nf.clone();
                         self.sent_file = nf;
                         self.awaiting_created = false;
@@ -2273,7 +2289,7 @@ impl Backplane {
                             }
                             if pr.remote.is_some() {
                                 let root = v["root"].as_str().filter(|s| !s.is_empty()).unwrap_or(&pr.root);
-                                new_part_rel(root, f) != norm_path(&pr.file)
+                                norm_path(&new_part_rel(root, f)) != norm_path(&pr.file)
                             } else {
                                 norm_path(f) != norm_path(&pr.file)
                             }
@@ -2331,9 +2347,9 @@ impl Backplane {
                     p.update(cx, |p, cx| {
                         if let Some(ref f) = created_file {
                             p.file = if p.remote.is_some() {
-                                rel.clone().unwrap_or_else(|| norm_path(f))
+                                rel.clone().unwrap_or_else(|| clean_path(f))
                             } else {
-                                norm_path(f)
+                                clean_path(f)
                             };
                             p.sent_file = p.file.clone();
                             p.awaiting_created = false;
@@ -2426,7 +2442,7 @@ impl Backplane {
             if let Some(v) = infos.values().find(|v| p.matches(v)).cloned() {
                 if p.remote.is_some() {
                     if let Some(r) = v["root"].as_str().filter(|s| !s.is_empty()) {
-                        p.root = norm_path(r);
+                        p.root = clean_path(r);
                     }
                 }
                 p.info = v;
@@ -2792,6 +2808,39 @@ mod tests {
         assert_eq!(
             mech_target(&data, &empty_mech),
             Some(("/proj".into(), "".into()))
+        );
+    }
+
+    #[test]
+    fn mech_target_preserves_windows_case_while_matching_case_insensitively() {
+        let data = json!({
+            "projects": [{"id": "p1", "root": r"C:\Users\Dev\Backplane\Project", "threads": [{"id": "t1"}]}]
+        });
+        let thread = json!({
+            "id": "p1|t1",
+            "viewer": {
+                "open": "mech",
+                "key": "",
+                "mech": {"rel": "mech/Case.sc"}
+            }
+        });
+        assert_eq!(
+            mech_target(&data, &thread),
+            Some((
+                "C:/Users/Dev/Backplane/Project".into(),
+                "C:/Users/Dev/Backplane/Project/mech/Case.sc".into()
+            ))
+        );
+        assert_eq!(
+            norm_path(r"C:\Users\Dev\Backplane\Project"),
+            norm_path("c:/users/dev/backplane/project/")
+        );
+        assert_eq!(
+            new_part_rel(
+                r"C:\Users\Dev\Backplane\Project",
+                "c:/users/dev/backplane/project/mech/Case.sc"
+            ),
+            "mech/Case.sc"
         );
     }
 
