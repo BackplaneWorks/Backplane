@@ -1600,6 +1600,8 @@ impl Render for Backplane {
                         .children(crate::screens::unanswered::view(cx, light, &thread["unanswered"]))
                         // Optional per-task spend budget prompt (screens/budget.rs; null when off)
                         .children(crate::screens::budget::view(cx, light, &thread["budget"]))
+                        // Optional unattended usage-window stop prompt (screens/budget.rs; null when off)
+                        .children(crate::screens::budget::view_for(cx, light, &thread["quota"], "quota"))
                         .children(crate::screens::asks::view(cx, &self.screens.reg.clone(), light, &self.screens.ask_inputs, &thread["asks"], &self.screens.plan_expanded, self.screens.plan_revising.as_deref()))
                         .children(crate::screens::voice::pending_view(cx, light, &self.screens.voice, &self.selected.clone()))
                         .children(self.screens.voice.views.get(&self.selected).cloned().and_then(|v| crate::screens::voice::view(cx, light, &v, self.screens.voice.level, self.screens.voice.fix.clone().as_ref())))

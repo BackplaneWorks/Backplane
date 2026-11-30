@@ -7,7 +7,7 @@
 //! Out for Claude: images/`$skill` input, the Backplane MCP server and runtime prompt in the agent's arguments,
 //! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
 //! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
-pub mod account_tools; pub mod budget; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
+pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
 pub mod context; pub mod solidcad;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
@@ -409,6 +409,32 @@ impl Agents {
         }
         self.hub.commit_many(&ev).await.map(|_| ()).map_err(|e| e.to_string())
     }
+    /// Optional unattended usage-window stop actions (`thread.quota`): continue (override) or stop.
+    pub async fn quota_act(self: &Arc<Self>, thread: &str, action: &str) -> Result<(), String> {
+        let now = now_s();
+        let paused = { self.world().await.setting(&quota::paused_key(thread)).to_string() };
+        let mut ev = vec![];
+        match action {
+            "continue" => {
+                let ov = quota::continue_override_value(&paused, now);
+                ev.push(set(quota::override_key(thread), ov, now));
+                ev.push(set(quota::paused_key(thread), String::new(), now));
+                ev.push(json!({"$":"ActivityLogged","thread":thread,"act":hub_id("qta", now, self.seq()),"tone":"info","kind":"quota","summary":"Unattended usage stop overridden for this thread; continuing.","at":now}));
+            }
+            "default" => {
+                ev.push(set(quota::override_key(thread), String::new(), now));
+                ev.push(set(quota::paused_key(thread), String::new(), now));
+                ev.push(json!({"$":"ActivityLogged","thread":thread,"act":hub_id("qta", now, self.seq()),"tone":"info","kind":"quota","summary":"Unattended usage stop restored for this thread.","at":now}));
+            }
+            "stop" => {
+                let _ = self.interrupt(thread).await;
+                ev.push(set(quota::paused_key(thread), String::new(), now));
+                ev.push(json!({"$":"ActivityLogged","thread":thread,"act":hub_id("qta", now, self.seq()),"tone":"info","kind":"quota","summary":"Stopped at unattended usage limit.","at":now}));
+            }
+            _ => return Err("quota action: continue, default, or stop".into()),
+        }
+        self.hub.commit_many(&ev).await.map(|_| ()).map_err(|e| e.to_string())
+    }
     pub async fn interrupt(self: &Arc<Self>, thread: &str) -> Result<(), String> {
         self.ends_of(thread).stop_waiting(); // a start waiting for the earlier turn's checkpoint gives up now: the Stop would otherwise queue behind it
         let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
@@ -541,7 +567,7 @@ impl Agents {
 
 struct Rpc(Arc<Agents>);
 impl RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.again", "thread.budget", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp"] }
+    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.again", "thread.budget", "thread.quota", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             // the hub's own requests (`/give`, from commands/give.rs): a connection (client 1 and up) could say anything there, so it is never heard
@@ -631,6 +657,10 @@ impl RpcHandler for Rpc {
             if method == "thread.budget" { // optional per-task budget actions (agents/budget.rs): raise, set, unlimited, default, stop
                 let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
                 return vec![match self.0.budget_act(th, &g("action"), &g("value")).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
+            }
+            if method == "thread.quota" { // optional unattended usage-window stop actions (agents/quota.rs): continue, default, stop
+                let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                return vec![match self.0.quota_act(th, &g("action")).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
             if method == "thread.halt" { // a halt card's action (halt.rs): resume, raise, compact, fresh
                 let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -886,6 +916,22 @@ impl Actor {
         }
         true
     }
+    /// Optional unattended usage-window stop check before starting an autonomous turn: returns true (and records pause state) when reached.
+    async fn quota_pause_if_reached(&mut self, now: u64) -> bool {
+        let (breach, paused, zone) = {
+            let w = self.ag.world().await;
+            let Some(t) = w.threads.get(&self.th) else { return false };
+            let get = |k: &str| w.setting(k).to_string();
+            let b = quota::check_thread(&get, &self.th, &t.provider, &t.model, now);
+            (b, w.setting(&quota::paused_key(&self.th)).to_string(), w.setting("tz.machine").to_string())
+        };
+        let Some(b) = breach else { return false };
+        if !quota::paused_matches(&paused, &b) {
+            let reset_text = if b.resets_at > now { rules::when(&zone, b.resets_at, now) } else { String::new() };
+            self.commit(quota::pause_events(&self.th, &b, now, hub_id("qta", now, self.ag.seq()), &reset_text)).await;
+        }
+        true
+    }
     async fn live_end(&mut self) { self.live.clear(); let _ = self.ag.hub.live_end(&self.th).await; }
     /// The stream is over without an assistant line having closed it (a turn that ends, is stopped or fails mid-text): sends no delta_end then (only Claude.assistant does), so the
     /// frame is sent only when streamed text is still on screen and nothing else would clear it. A turn whose last assistant line already closed its stream sends none.
@@ -956,7 +1002,7 @@ impl Actor {
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", if t.provider.is_empty() { "this provider's" } else { &t.provider })) }
         let sbs = crate::copy::person_turn_allowed();
         if crate::copy::turn_gated(person) { return self.codex_ride(&msg, &text, &role, origin).await } // Copy.turns, default-deny: on a copy only the person's own turn.start starts or writes to an agent; anything else (a carry, a retry, a resume, failover, a routine, a bot, mail, a far-send) waits in the ride
-        if !person && self.budget_pause_if_reached(now_s()).await { return Ok(()) } // optional per-task budget (agents/budget.rs; off by default)
+        if !person && (self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await) { return Ok(()) } // optional per-task budget / unattended quota stop (off by default)
         let mut t = t;
         for e in &extra {
             if e["$"] == "ModesSet" && e["id"].as_str() == Some(self.th.as_str()) {
@@ -1060,7 +1106,7 @@ impl Actor {
     /// Wt.start / Hub.resume: an idle thread's queued text runs as one turn (QueueTaken, TurnChanged running).
     async fn start_queued(&mut self, text: String, taken: bool) -> Result<(), String> {
         if crate::copy::turn_gated(false) { return Err(crate::copy::TURN_LINE.into()) } // Copy.turns: nobody pressed this start
-        if self.budget_pause_if_reached(now_s()).await { return Ok(()) } // optional per-task budget (agents/budget.rs; off by default)
+        if self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await { return Ok(()) } // optional per-task budget / unattended quota stop (off by default)
         let (t, cwd, cx) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.cx(&self.th)) };
         if self.cx.running || t.turn == "running" { return Err("the thread's turn is running".into()) }
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", t.provider)) }
@@ -1230,7 +1276,7 @@ impl Actor {
         }
         self.commit(vec![set(format!("ride.{th}"), v.clone(), now)]).await;
         if running || !start { return Ok(()) } // a "running" Claude turn with no live process (after a restart) keeps the ride for its next start; a note alone waits for the next turn
-        if self.budget_pause_if_reached(now).await { return Ok(()) } // optional per-task budget: ride stays saved, autonomous start paused
+        if self.budget_pause_if_reached(now).await || self.quota_pause_if_reached(now).await { return Ok(()) } // optional per-task budget / unattended quota stop: ride stays saved, autonomous start paused
         // Ride.start: an idle thread starts a turn with the waiting rides
         self.cx = cx; self.cwd = cwd.clone(); self.codex = t.provider != "claude"; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
         let mut ev = codex::ride_done(&th, &v, "with a new turn", now); ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
@@ -1245,7 +1291,7 @@ impl Actor {
     /// Ride.after: a turn that ended with mail waiting starts the next at once with it (Ride.run).
     async fn codex_next(&mut self) {
         if crate::copy::person_only() { return } // Copy.turns: the ride waits for the person's next message
-        if self.budget_pause_if_reached(now_s()).await { return } // optional per-task budget: pause autonomous continuation
+        if self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await { return } // optional per-task budget / unattended quota stop: pause autonomous continuation
         let th = self.th.clone();
         let (t, cwd, ride) = { let w = self.ag.world().await; (w.threads.get(&th).cloned(), w.cwd(&th), w.setting(&format!("ride.{th}")).to_string()) };
         let Some(t) = t else { return }; if ride.is_empty() || t.archived || t.deleted || providers::driver(&t.provider).is_none() { return }

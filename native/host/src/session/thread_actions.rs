@@ -111,6 +111,10 @@ pub fn act<F: Facts>(f: &F, hub: &str, session: &Value, sel: &str, action: &str,
         "budget-unlimited" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "unlimited", "value": ""})) }
         "budget-default" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "default", "value": ""})) }
         "budget-stop" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "stop", "value": ""})) }
+        // Optional unattended usage-window stop prompt actions (agents `thread.quota`)
+        "quota-continue" => { if sel.is_empty() { return None } b.rpc("thread.quota", json!({"thread": sel, "action": "continue"})) }
+        "quota-default" => { if sel.is_empty() { return None } b.rpc("thread.quota", json!({"thread": sel, "action": "default"})) }
+        "quota-stop" => { if sel.is_empty() { return None } b.rpc("thread.quota", json!({"thread": sel, "action": "stop"})) }
         "copy" => {}
         // Ui.toggle_panel: opened or shut by hand (the hub's own view leaves it alone now); shut forgets the Mech parts asked for
         "panel" => {

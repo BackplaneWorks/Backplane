@@ -3181,3 +3181,59 @@ async fn tool_read_respects_max_bytes_and_keeps_newest_entries() {
     assert_eq!(ag.world().await.setting(&budget::paused_key(T1)), "");
     ag.shutdown();
 }
+
+/// Optional unattended usage-window stop (agents/quota.rs): off by default (no pause), pauses autonomous turns
+/// at 5-hour or weekly usage thresholds, never blocks interactive user turns, and resumes on Continue anyway / Stop.
+#[tokio::test(flavor = "multi_thread")] async fn quota_stop_default_off_5h_weekly_and_override() {
+    let sd = dir("quota-bin"); script(&sd, "claude", RECORDS);
+    let (hub, ag, _h, _w) = start("quota", |w| base_log(w, 2, ""), |_| Cli::standin(&sd)).await;
+    let future = now_s() + 7200;
+
+    // 1. Default OFF: high 5-hour & weekly usage never blocks autonomous turns.
+    hub.commit(&json!({"$":"SettingSet","key":"allowance.claude","value":json!({
+        "provider":"claude","state":"ok","at":now_s(),"windows":[
+            {"scope":"five_hour","used_percent":95.0,"resets_at":future},
+            {"scope":"seven_day","used_percent":90.0,"resets_at":future + 86400}
+        ]
+    }).to_string(),"at":10})).await.unwrap();
+    let from = len(&hub).await;
+    ag.wake_ride(T1, "q-off", "auto wake when quota stop is off").await.unwrap();
+    let ev = until(&hub, from, 10, |ev| ev.iter().any(|e| turn_is(e, "running"))).await;
+    assert!(ev.iter().any(|e| turn_is(e, "running")), "default-off quota stop never blocks autonomous turns");
+    assert_eq!(ag.world().await.setting(&quota::paused_key(T1)), "");
+    let _ = rpc(&hub, "turn.interrupt", json!({"thread":T1})).await;
+    let _ = until(&hub, from, 10, |ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await;
+
+    // 2. Enable 5-hour stop at 50%: unattended wake pauses cleanly before starting a turn.
+    hub.commit(&json!({"$":"SettingSet","key":quota::FIVE_HOUR_KEY,"value":"50","at":20})).await.unwrap();
+    let from2 = len(&hub).await;
+    ag.wake_ride(T1, "q-5h", "auto wake while 5h over limit").await.unwrap();
+    let ev2 = log_from(&hub, from2).await;
+    assert!(!ev2.iter().any(|e| turn_is(e, "running")), "unattended turn must pause at 5h threshold: {ev2:?}");
+    assert!(ev2.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "quota" && e["tone"] == "warn"), "quota warning logged");
+    let paused = ag.world().await.setting(&quota::paused_key(T1)).to_string();
+    assert!(paused.contains("\"five_hour\""), "5-hour pause state recorded: {paused}");
+
+    // 3. Switch to weekly stop only (80%): unattended deliver pauses on weekly window.
+    hub.commit(&json!({"$":"SettingSet","key":quota::FIVE_HOUR_KEY,"value":"","at":25})).await.unwrap();
+    hub.commit(&json!({"$":"SettingSet","key":quota::WEEKLY_KEY,"value":"80","at":26})).await.unwrap();
+    let from3 = len(&hub).await;
+    ag.deliver(T1, "m-qwk", "auto delivery while weekly over limit", None, vec![]).await.unwrap();
+    assert!(!log_from(&hub, from3).await.iter().any(|e| turn_is(e, "running")), "unattended turn must pause at weekly threshold");
+    let paused_wk = ag.world().await.setting(&quota::paused_key(T1)).to_string();
+    assert!(paused_wk.contains("\"weekly\""), "weekly pause state recorded: {paused_wk}");
+
+    // 4. Continue anyway via thread.quota RPC: clears pause, records override, and lets autonomous turns run.
+    assert_eq!(rpc(&hub, "thread.quota", json!({"thread":T1,"action":"continue"})).await["ok"], true);
+    assert_eq!(ag.world().await.setting(&quota::paused_key(T1)), "");
+    assert!(!ag.world().await.setting(&quota::override_key(T1)).is_empty());
+    let from4 = len(&hub).await;
+    ag.wake_ride(T1, "q-ov", "auto wake after continue anyway").await.unwrap();
+    let ev4 = until(&hub, from4, 10, |ev| ev.iter().any(|e| turn_is(e, "running"))).await;
+    assert!(ev4.iter().any(|e| turn_is(e, "running")), "autonomous turn runs after Continue anyway");
+
+    // 5. Stop action stops running turn and clears pause state.
+    assert_eq!(rpc(&hub, "thread.quota", json!({"thread":T1,"action":"stop"})).await["ok"], true);
+    assert_eq!(ag.world().await.setting(&quota::paused_key(T1)), "");
+    ag.shutdown();
+}

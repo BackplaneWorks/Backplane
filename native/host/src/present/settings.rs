@@ -23,7 +23,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[("General", &["appearance", "notificati
 /// Other names a page is found by in a client's search (`aka` on its menu row, one a line): what it was called, or what it holds, before the pages
 /// were regrouped by topic. A page not listed has none.
 const AKA: &[(&str, &[&str])] = &[("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "DND", "Sleep", "Mute", "Alerts"]),
-    ("threads", &["Threads", "Projects and git", "Git", "Worktrees", "Attachments", "Budget", "Spend limit", "Cost cap"]),
+    ("threads", &["Threads", "Projects and git", "Git", "Worktrees", "Attachments", "Budget", "Spend limit", "Cost cap", "Quota", "Usage reserve"]),
     ("agents", &["Writing", "Model", "Provider", "Failover", "Thinking", "Titles and commit messages"]),
     ("keys", &["API keys", "API key", "Token", "Secret", "Secrets", "Credentials", "Environment variable"]),
     ("skills", &["Custom skills", "SKILL.md", "Bundled skills", "Workflows"]),
@@ -133,7 +133,7 @@ fn url_ok(u: &str) -> bool { (u.starts_with("http://") || u.starts_with("https:/
 
 /// Settings > Threads and git, its threads half: when threads settle, what a restart does, where a new thread works, optional per-task budgets, and how large an attachment may be.
 fn threads(st: &State, session: &Value) -> Vec<Value> {
-    use crate::agents::budget;
+    use crate::agents::{budget, quota};
     let idle = set(st, "settle.idle.minutes", "15");
     let stored_budget = set(st, budget::DEFAULT_KEY, "");
     let cur_budget = budget::parse_usd_nano(stored_budget).map(budget::canonical_usd).unwrap_or_default();
@@ -157,6 +157,43 @@ fn threads(st: &State, session: &Value) -> Vec<Value> {
         ],
     );
     if !budget_err.is_empty() { budget_row["tone"] = json!("bad"); }
+    let quota_row = |label: &str, note: &str, key: &str, fld: &str, err_k: &str, act: &str| {
+        let cur = quota::parse_pct_stored(set(st, key, "")).map(|n| n.to_string()).unwrap_or_default();
+        let fk = format!("@f.{fld}");
+        let typed = if session["drafts"][&fk].is_string() { draft(session, &fk) } else { cur.as_str() };
+        let err = draft(session, err_k);
+        let mut r = row_f(
+            label,
+            if err.is_empty() { note } else { err },
+            vec![field(fld, "Off", typed)],
+            vec![
+                btn("Save", act, "save", false),
+                btn("Off", act, "off", cur.is_empty()),
+                btn("50%", act, "50", cur == "50"),
+                btn("75%", act, "75", cur == "75"),
+                btn("80%", act, "80", cur == "80"),
+                btn("90%", act, "90", cur == "90"),
+            ],
+        );
+        if !err.is_empty() { r["tone"] = json!("bad"); }
+        r
+    };
+    let q5h_row = quota_row(
+        "Unattended 5-hour usage stop (%)",
+        "Optional % of your account's 5-hour usage limit where unattended agents, routines, and swarms pause (e.g. 80% keeps 20% in reserve for your own work). Off by default.",
+        quota::FIVE_HOUR_KEY,
+        quota::FIVE_HOUR_FIELD,
+        "@q5h.err",
+        quota::FIVE_HOUR_ACTION,
+    );
+    let qwk_row = quota_row(
+        "Unattended weekly usage stop (%)",
+        "Optional % of your account's weekly usage limit where unattended agents, routines, and swarms pause (e.g. 80% keeps 20% in reserve for your own work). Off by default.",
+        quota::WEEKLY_KEY,
+        quota::WEEKLY_FIELD,
+        "@qwk.err",
+        quota::WEEKLY_ACTION,
+    );
     vec![
         row("Worker grace (minutes)", &settle_note(idle), chips(&["0", "5", "10", "15", "30", "60"], idle, "settle.idle.minutes")),
         row("Personal grace (minutes)", "Read, completed threads of your own settle after this quiet period. 0 (the default) never settles them; threads that bots or launches started settle on their own.", chips(&["0", "60", "120", "240", "480"], set(st, "settle.personal.minutes", "0"), "settle.personal.minutes")),
@@ -166,6 +203,8 @@ fn threads(st: &State, session: &Value) -> Vec<Value> {
         row("New threads work in", "Auto: a thread in a git project gets its own worktree and branch, so threads do not edit the same files; elsewhere the project folder. Local: always the project folder.",
             chips(&["auto", "local"], if set(st, "thread.env", "auto") == "local" { "local" } else { "auto" }, "thread.env")),
         budget_row,
+        q5h_row,
+        qwk_row,
         row("Largest attachment (MB)", &format!("A file sent with a message, or shown from this hub, may be up to {} MB. Files stream from disk, so a large one costs disk space, not memory.", files_mb(st)),
             chips(&["128", "512", "1024", "2048", "4000"], &files_mb(st).to_string(), "files.max.mb")),
     ]
@@ -1138,7 +1177,7 @@ const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silenc
     ("Everything", "all turns"), ("Urgent asks come through", "urgent night"), ("Time zone", "timezone clock utc"), ("Webhook", "http post hook slack"),
     ("Theme", "dark mode light mode colours colors palette appearance"), ("Thread list", "sidebar projects active"), ("Group projects", "sidebar folders owner"),
     ("Worker grace (minutes)", "settle idle archive"), ("Personal grace (minutes)", "settle archive"), ("Continue after a restart", "resume restart"),
-    ("New threads work in", "worktree branch git local"), ("Default per-task budget (USD)", "budget spend limit cost cap max cost task budget money dollars tokens unlimited"), ("Largest attachment (MB)", "upload file size limit"), ("Push commits to the remote automatically", "git push auto"),
+    ("New threads work in", "worktree branch git local"), ("Default per-task budget (USD)", "budget spend limit cost cap max cost task budget money dollars tokens unlimited"), ("Unattended 5-hour usage stop (%)", "quota usage limit 5-hour five hour reserve unattended autonomous routine swarm pause stop percent threshold allowance"), ("Unattended weekly usage stop (%)", "quota usage limit weekly 7-day seven day reserve unattended autonomous routine swarm pause stop percent threshold allowance"), ("Largest attachment (MB)", "upload file size limit"), ("Push commits to the remote automatically", "git push auto"),
     ("Keep Backplane's commits off my branch", "git commits refs"), ("Provider", "default agent claude codex"), ("Model", "default model opus fable sonnet effort"),
     ("Show thinking", "reasoning thoughts"), ("Failover order", "fallback usage limit accounts switch"), ("Writing: provider", "titles names commit messages small model"),
     ("API keys", "api key token secret credential vault"), ("New key", "api key token secret credential env environment variable"),
@@ -1388,7 +1427,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "key-err" => json!({"drafts": {"@key.err": value}}),
         "bfield" => {
             let (name, text) = value.split_once('\u{1f}')?;
-            if !matches!(name, "whurl" | "whsec" | "tzname" | "kpath" | "fpath" | "kname" | "vterm" | "rtext" | "btitle" | "maddr" | "mcode" | "fcode" | "rfrom" | "rname" | "qfrom" | "qto" | "aonaddr" | "aoncode" | "mpaste" | "mname" | "mcmd" | "menv" | "mcwd" | "murl" | "mhdr" | "mgarg" | "skname" | "skdesc" | "skbody" | "skpath" | "skgit" | "skref" | "sksub" | "bstart" | "tbudget") { return None }
+            if !matches!(name, "whurl" | "whsec" | "tzname" | "kpath" | "fpath" | "kname" | "vterm" | "rtext" | "btitle" | "maddr" | "mcode" | "fcode" | "rfrom" | "rname" | "qfrom" | "qto" | "aonaddr" | "aoncode" | "mpaste" | "mname" | "mcmd" | "menv" | "mcwd" | "murl" | "mhdr" | "mgarg" | "skname" | "skdesc" | "skbody" | "skpath" | "skgit" | "skref" | "sksub" | "bstart" | "tbudget" | "q5h" | "qwk") { return None }
             json!({"drafts": {format!("@f.{name}"): text}})
         }
         "telemetry-on" => { send(session, hub, "telemetry.choice", json!({"value": "on", "expected": value, "decision": "", "popup": false}), &mut cmds, &mut rid); json!({}) }
@@ -1428,6 +1467,20 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             match budget::settings_act(value, draft(session, "@f.tbudget")) {
                 Ok(v) => { send(session, hub, "setting.set", json!({"key": budget::DEFAULT_KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@tbudget.err": "", "@f.tbudget": Value::Null}}) }
                 Err(e) => json!({"drafts": {"@tbudget.err": e}}),
+            }
+        }
+        // Settings › Threads and git › Unattended usage-window stop (agents/quota.rs): optional 5h / weekly % stop, off by default
+        a if a == crate::agents::quota::FIVE_HOUR_ACTION || a == crate::agents::quota::WEEKLY_ACTION => {
+            use crate::agents::quota;
+            let (key, fld, err_k) = if a == quota::FIVE_HOUR_ACTION {
+                (quota::FIVE_HOUR_KEY, "@f.q5h", "@q5h.err")
+            } else {
+                (quota::WEEKLY_KEY, "@f.qwk", "@qwk.err")
+            };
+            if value == "save" && !session["drafts"][fld].is_string() { return Some(Out { patch: json!({}), cmds }) }
+            match quota::settings_act(value, draft(session, fld)) {
+                Ok(v) => { send(session, hub, "setting.set", json!({"key": key, "value": v}), &mut cmds, &mut rid); json!({"drafts": {err_k: "", fld: Value::Null}}) }
+                Err(e) => json!({"drafts": {err_k: e}}),
             }
         }
         "tz-set" => {
@@ -2271,7 +2324,7 @@ mod tests {
         assert_eq!(mouse(&st).len() + 2, m.len(), "mouse() keeps every row; the page adds the two headings");
         // the threads half's rarely needed rows go after Git; the menu says nothing is gone
         let t = labels(&rows_of(&st, &none, &none, "threads"));
-        assert_eq!(t, ["Worker grace (minutes)", "Personal grace (minutes)", "Continue after a restart", "New threads work in", "Default per-task budget (USD)", "Git", "Push commits to the remote automatically",
+        assert_eq!(t, ["Worker grace (minutes)", "Personal grace (minutes)", "Continue after a restart", "New threads work in", "Default per-task budget (USD)", "Unattended 5-hour usage stop (%)", "Unattended weekly usage stop (%)", "Git", "Push commits to the remote automatically",
             "Keep Backplane's commits off my branch", "Short grace for read conversations", "Largest attachment (MB)"]);
         let a = labels(&rows_of(&st, &none, &none, "about"));
         assert!(a[0].starts_with("Hub: Backplane ") && a[1] == "Update channel" && a.iter().position(|l| l == "Network").map(|i| a[i + 1].starts_with("Tailscale: ")) == Some(true), "{a:?}");
@@ -2417,6 +2470,27 @@ mod tests {
         let off = act("h", &json!({"rid": 1, "drafts": {}}), "task-budget", "off").unwrap();
         assert_eq!(off.cmds[0]["text"].as_str().unwrap().contains("\"value\":\"\""), true);
     }
+    #[test] fn quota_stop_settings_default_off_and_validate_inputs() {
+        let rows = page_rows(&st(&[]), "threads", json!({}));
+        for label in ["Unattended 5-hour usage stop (%)", "Unattended weekly usage stop (%)"] {
+            let r = by(&rows, label);
+            assert_eq!(r["buttons"][1]["label"], "Off");
+            assert_eq!(r["buttons"][1]["on"], true, "{label} off by default");
+            assert_eq!(r["fields"][0]["value"], "");
+        }
+        // Save valid custom % on 5-hour
+        let ok = act("h", &json!({"rid": 1, "drafts": {"@f.q5h": "80%"}}), "quota-stop-5h", "save").unwrap();
+        assert_eq!(ok.cmds[0]["text"].as_str().unwrap().contains("\"value\":\"80\""), true, "{:?}", ok.cmds);
+        // Reject >= 100 or negative
+        let bad = act("h", &json!({"rid": 1, "drafts": {"@f.q5h": "100"}}), "quota-stop-5h", "save").unwrap();
+        assert!(bad.cmds.is_empty());
+        assert!(!bad.patch["drafts"]["@q5h.err"].as_str().unwrap_or("").is_empty());
+        // Preset chip and Off chip on weekly
+        let p = act("h", &json!({"rid": 1, "drafts": {}}), "quota-stop-weekly", "75").unwrap();
+        assert_eq!(p.cmds[0]["text"].as_str().unwrap().contains("\"value\":\"75\""), true);
+        let off = act("h", &json!({"rid": 1, "drafts": {}}), "quota-stop-weekly", "off").unwrap();
+        assert_eq!(off.cmds[0]["text"].as_str().unwrap().contains("\"value\":\"\""), true);
+    }
     #[test] fn semantic_goal_queries_match_menu_rows_or_pages() {
         let menu = view(&st(&[]), &json!({}), &json!({}));
         let rows = menu["rows"].as_array().unwrap();
@@ -2447,11 +2521,13 @@ mod tests {
             }
             hits
         };
-        for q in ["dark mode", "api key", "font size", "do not disturb", "sleep", "cad", "voice", "mic", "proxy", "theme dark", "quiet night", "kicad path", "budget", "spend limit", "cost cap", "max cost", "task budget"] {
+        for q in ["dark mode", "api key", "font size", "do not disturb", "sleep", "cad", "voice", "mic", "proxy", "theme dark", "quiet night", "kicad path", "budget", "spend limit", "cost cap", "max cost", "task budget", "quota", "usage reserve", "5-hour", "weekly limit", "unattended"] {
             let got = matches_query(q);
             assert!(!got.is_empty(), "expected semantic settings match for query {q:?}");
         }
         assert!(matches_query("spend limit").contains(&"threads:Default per-task budget (USD)".to_string()));
         assert!(matches_query("cost cap").contains(&"threads:Default per-task budget (USD)".to_string()));
+        assert!(matches_query("5-hour").contains(&"threads:Unattended 5-hour usage stop (%)".to_string()));
+        assert!(matches_query("weekly reserve").contains(&"threads:Unattended weekly usage stop (%)".to_string()));
     }
 }

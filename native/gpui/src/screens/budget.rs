@@ -32,6 +32,10 @@ pub fn parse(v: &Value) -> Option<Notice> {
 }
 
 pub fn view(cx: &mut Context<Backplane>, light: bool, v: &Value) -> Option<AnyElement> {
+    view_for(cx, light, v, "budget")
+}
+
+pub fn view_for(cx: &mut Context<Backplane>, light: bool, v: &Value, kind: &'static str) -> Option<AnyElement> {
     let n = parse(v)?;
     let c = |k: &str| theme::color(light, k);
     let top = div()
@@ -42,8 +46,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, v: &Value) -> Option<AnyEl
         .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&n.head)));
     let mut acts = div().flex().flex_wrap().items_center().gap_2().mt_1();
     for (i, (label, action, value, primary)) in n.buttons.into_iter().enumerate() {
-        let key = format!("budget:{action}");
-        let btn = with_rect(div().id(SharedString::from(format!("budget-{i}"))), move || key)
+        let key = format!("{kind}:{action}");
+        let btn = with_rect(div().id(SharedString::from(format!("{kind}-{i}"))), move || key)
             .px_3()
             .py_1()
             .text_size(px(12.))
@@ -61,8 +65,10 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, v: &Value) -> Option<AnyEl
     if !n.text.is_empty() {
         body = body.child(div().text_size(px(12.)).text_color(c("dim")).child(trs(&n.text)));
     }
+    let notice_id = SharedString::from(format!("{kind}-notice"));
+    let rect_key = kind.to_string();
     Some(
-        with_rect(div().id("budget-notice"), || "budget".to_string())
+        with_rect(div().id(notice_id), move || rect_key)
             .w_full()
             .flex()
             .border_1()
@@ -98,5 +104,20 @@ mod tests {
         assert_eq!(parse(&serde_json::json!({"head": ""})), None);
         let icons: serde_json::Map<String, Value> = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();
         assert!(icons.contains_key("pause"));
+    }
+
+    #[test]
+    fn draws_quota_notice_with_continue_and_stop() {
+        let v: Value = serde_json::from_str(
+            r#"{"head":"Paused at 80% of 5-hour usage limit","text":"Account 5-hour usage is at 82% (resets 14:00, keeping 20% in reserve). Unattended turns are paused until reset or you continue anyway.",
+            "buttons":[{"label":"Continue anyway","action":"quota-continue","value":"","primary":true},
+                       {"label":"Stop","action":"quota-stop","value":"","primary":false}]}"#,
+        )
+        .unwrap();
+        let n = parse(&v).unwrap();
+        assert_eq!(n.head, "Paused at 80% of 5-hour usage limit");
+        assert_eq!(n.buttons.len(), 2);
+        assert_eq!(n.buttons[0], ("Continue anyway".into(), "quota-continue".into(), String::new(), true));
+        assert_eq!(n.buttons[1], ("Stop".into(), "quota-stop".into(), String::new(), false));
     }
 }

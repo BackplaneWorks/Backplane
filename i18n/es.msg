@@ -5299,3 +5299,13 @@ gpui.settings.empty.title = Nada coincide con «{q}»
 gpui.settings.empty.hint = Prueba con una palabra más simple, como tema, horas de silencio o proxy.
 
 settings.zone.search = Buscar zonas horarias…
+settings.quota.fivehour.label = Parada por uso desatendido de 5 horas (%)
+settings.quota.fivehour.note = Porcentaje opcional del límite de uso de 5 horas de tu cuenta en el que se pausan los agentes desatendidos, rutinas y enjambres (p. ej., 80% deja 20% en reserva para tu propio trabajo). Desactivado por defecto.
+settings.quota.weekly.label = Parada por uso desatendido semanal (%)
+settings.quota.weekly.note = Porcentaje opcional del límite de uso semanal de tu cuenta en el que se pausan los agentes desatendidos, rutinas y enjambres (p. ej., 80% deja 20% en reserva para tu propio trabajo). Desactivado por defecto.
+settings.quota.bad = Introduce un porcentaje del 1 al 99 (por ejemplo 80 o 80%), o déjalo vacío para desactivarlo.
+quota.paused.head = Pausado al {limit}% del límite de uso {window}
+quota.paused.text = El uso {window} de la cuenta está al {used}% (manteniendo un {reserve}% en reserva). Los turnos desatendidos están pausados hasta que se reinicie la ventana o decidas continuar de todos modos.
+quota.paused.text.reset = El uso {window} de la cuenta está al {used}% (se reinicia {reset}, manteniendo un {reserve}% en reserva). Los turnos desatendidos están pausados hasta el reinicio o hasta que decidas continuar de todos modos.
+quota.paused.continue = Continuar de todos modos
+quota.paused.stop = Detener

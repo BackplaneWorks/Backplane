@@ -5322,3 +5322,13 @@ gpui.settings.empty.title = 「{q}」に一致する設定がありません
 gpui.settings.empty.hint = テーマ、おやすみ時間、プロキシなど、身近な言葉で試してみてください。
 
 settings.zone.search = タイムゾーンを検索…
+settings.quota.fivehour.label = 無人エージェントの5時間使用上限 (%)
+settings.quota.fivehour.note = 無人エージェント・ルーティン・スウォームを一時停止するアカウントの5時間使用上限の割合（例: 80% にすると自分の作業用に 20% を確保します）。既定ではオフです。
+settings.quota.weekly.label = 無人エージェントの週間使用上限 (%)
+settings.quota.weekly.note = 無人エージェント・ルーティン・スウォームを一時停止するアカウントの週間使用上限の割合（例: 80% にすると自分の作業用に 20% を確保します）。既定ではオフです。
+settings.quota.bad = 1〜99 のパーセンテージ（例: 80 や 80%）を入力するか、オフにする場合は空欄にしてください。
+quota.paused.head = {window}使用上限の {limit}% で一時停止しました
+quota.paused.text = アカウントの{window}使用率は {used}% です（{reserve}% を確保中）。ウィンドウがリセットされるか「そのまま続行」を選ぶまで無人ターンは一時停止されます。
+quota.paused.text.reset = アカウントの{window}使用率は {used}% です（リセット: {reset}、{reserve}% を確保中）。リセットされるか「そのまま続行」を選ぶまで無人ターンは一時停止されます。
+quota.paused.continue = そのまま続行
+quota.paused.stop = 停止
