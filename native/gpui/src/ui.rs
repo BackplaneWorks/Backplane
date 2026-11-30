@@ -724,24 +724,24 @@ impl Backplane {
                 let tone = bot_tag_tone(mood);
                 let tip = bot_tag_tip(bname, &trs(note), abouts.get(bid).map(String::as_str).unwrap_or(""));
                 let line = if *bsel || tone == TagTone::Busy { c("accent") } else if tone == TagTone::Wants { c("bad") } else { transparent_black().into() };
-                strip.push(with_rect(div().id(SharedString::from(format!("bot-{bid}"))), || format!("bot:{bname}")).relative().flex_shrink_0().max_w(px(132.)).h(px(26.)).pl(px(1.)).pr(px(6.)).flex().items_center().gap(px(3.)).cursor_pointer()
+                strip.push(with_rect(div().id(SharedString::from(format!("bot-{bid}"))), || format!("bot:{bname}")).relative().flex_shrink_0().max_w(px(100.)).h(px(22.)).pr(px(5.)).flex().items_center().gap(px(2.)).cursor_pointer()
                     .border_b_2().border_color(line)
                     .when(*bsel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
                     .tooltip(crate::keys::tip_raw(&tip, "", light))
                     .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid2.clone(), cx)))
                     .when_some(row_menus.get(bid).cloned(), |d, menu| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
-                    .child(div().flex_none().relative().child(art::cat(rig.clone(), mood, 22., started, if art::rects_on() { format!("cat:{bname}") } else { String::new() }))
-                        .children((tone == TagTone::Wants).then(|| div().absolute().top(px(0.)).right(px(0.)).size(px(5.)).bg(c("bad")))))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.))
+                    .child(div().flex_none().relative().child(art::cat(rig.clone(), mood, 18., started, if art::rects_on() { format!("cat:{bname}") } else { String::new() }))
+                        .children((tone == TagTone::Wants).then(|| div().absolute().top(px(0.)).right(px(0.)).size(px(4.)).bg(c("bad")))))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.))
                         .text_color(if *bsel { c("text") } else if tone == TagTone::Asleep { c("faint") } else { c("dim") }).child(bname.clone()))
                     .children(crate::screens::badge::machine_mark(light, &marks.get(bid).cloned().unwrap_or(Value::Null), false, bid)).into_any_element());
             }
             /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New bot".into(), label: "New bot".into(), ctl: Ctl::Node("bot-new".into(), String::new()) });
             // with no bot yet, the + says what it makes (a faint word, as the room's below does): the two lone + read alike
             let no_bots = strip.is_empty();
-            /* i18n-ok: a ui: id the drivers press */ strip.push(with_rect(div().id("ui:New bot"), || "ui:New bot".to_string()).flex_shrink_0().h(px(32.)).when(no_bots, |d| d.px(px(4.)).gap_1()).when(!no_bots, |d| d.w(px(32.)).justify_center()).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(12.)).text_color(c("faint")).hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip("New bot", "", light))
+            /* i18n-ok: a ui: id the drivers press */ strip.push(with_rect(div().id("ui:New bot"), || "ui:New bot".to_string()).flex_shrink_0().h(px(22.)).when(no_bots, |d| d.px(px(4.)).gap_1()).when(!no_bots, |d| d.w(px(22.)).justify_center()).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(12.)).text_color(c("faint")).hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip("New bot", "", light))
                 .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("bot-new".into(), String::new())); cx.notify(); })).child(ic(light, "plus", 14., "dim")).when(no_bots, |d| d.child(trs("bot"))).into_any_element());
-            crew.push(div().id("crew-bots").flex().flex_wrap().items_center().gap_x(px(2.)).px(px(7.)).pb(px(2.)).max_h(px(4. * 26. + 8.)).overflow_y_scroll().children(strip).into_any_element());
+            crew.push(div().id("crew-bots").flex().flex_wrap().items_center().gap_x(px(2.)).px(px(7.)).pb(px(4.)).max_h(px(3. * 22. + 4.)).overflow_y_scroll().children(strip).into_any_element());
             // the rooms: chips (#name and its members), wrapping, three lines at most (the rest scroll within the band), then +
             let mut chips: Vec<AnyElement> = Vec::new();
             for r in self.data["rooms"].as_array().into_iter().flatten() {
