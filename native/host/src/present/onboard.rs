@@ -554,7 +554,7 @@ fn tools_with(f: &Facts, st: &State, session: &Value, pkg: Option<&crate::files:
     rows.push(solidcraft_row(f.info));
     let (g, gd) = git_tool_row(f);
     rows.push(g);
-    Step { id: "tools", group: "", title: "Design tools".into(), body, rows, choices: vec![], panel: String::new(), done: kd && fd && gd, task: true, accept: false }
+    Step { id: "tools", group: "", title: "Design tools".into(), body, rows, choices: vec![], panel: String::new(), done: kd && gd, task: true, accept: false }
 }
 
 /// What the uberbot is, in one line: said where it is first named (setup's step 4, Settings › Machines).
@@ -645,7 +645,7 @@ fn uber_of(st: &State) -> Option<String> { let u = set(st, "uber.bot"); st.bots_
 fn finish(marks: &[(String, String, Mark)]) -> Step {
     let open: Vec<&(String, String, Mark)> = marks.iter().filter(|(id, _, m)| *m != Mark::Done && id != "done").collect();
     let rows = open.iter().map(|(id, title, m)| row(title, if *m == Mark::Skipped { "Skipped." } else { "Not done." }, vec![btn("Go", "ob-go", id, false)])).collect();
-    Step { id: "done", group: "", title: "Done".into(), body: if open.is_empty() { "Everything is set up. Open the uberbot to start, and press F1 any time for keys." } else { "Backplane is ready. The steps below are still open: finish them now or later from Settings, Setup. Press F1 any time for keys." }.into(), rows, choices: vec![choice("Open the uberbot", "ob-uber-open", "")], panel: String::new(), done: true, task: false, accept: false }
+    Step { id: "done", group: "", title: "Done".into(), body: if open.is_empty() { "Everything is set up. Open the uberbot to start, and press F1 any time for keys." } else { "Setup is over for now. The steps below are still open: finish them now or later from Settings, Setup. Press F1 any time for keys." }.into(), rows, choices: vec![choice("Open the uberbot", "ob-uber-open", "")], panel: String::new(), done: true, task: false, accept: false }
 }
 
 fn all(f: &Facts, st: &State, session: &Value, c: &Client, user_home: &str) -> Vec<Step> {
@@ -1044,6 +1044,9 @@ mod tests {
     }
     #[test] fn design_tools_is_done_when_both_are_found() {
         let i = info("linux");
+        // the step says to skip the mechanical tools for boards alone: KiCad and Git are what it needs
+        let mut k = blank(); k["kicad"] = json!({"path": "/usr/bin/kicad-cli", "version": "10.0.7", "runs": true}); k["git"] = json!(true);
+        assert_eq!(at(&cst(k, &[]), "tools", &i, &desk())["state"], "done", "no FreeCAD is still done");
         let mut c = blank(); c["kicad"] = json!({"path": "/usr/bin/kicad-cli", "version": "10.0.7", "runs": true});
         let p = at(&cst(c.clone(), &[]), "tools", &i, &desk()); assert_eq!(p["state"], "todo"); assert!(p["rows"].to_string().contains("Locate FreeCAD")); assert!(!p["rows"].to_string().contains("Locate KiCad"));
         c["freecad"] = json!({"path": "/x/freecadcmd", "version": "1.0.2", "runs": true});

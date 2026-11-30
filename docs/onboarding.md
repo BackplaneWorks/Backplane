@@ -55,7 +55,7 @@ Setup opens after the hub starts. The list on the left shows the six steps and D
 | Next or Skip step | Moves on. Skip step marks an unfinished step as skipped. Enter does the same. |
 | Back | Returns to the step before. |
 | A step in the list | Goes straight to it. |
-| Finish later | Closes setup and keeps your place. Esc does the same. Setup returns at the next launch, and Finish setup in the sidebar brings it back sooner. |
+| Finish later | Closes setup and keeps your place. Esc does the same (on Done, Esc is Done). Setup returns at the next launch, and Finish setup in the sidebar brings it back sooner. |
 | End setup | Stops setup for good. Settings, Setup still runs it. Done has neither this nor Finish later: its Done button ends setup. |
 
 Setup checks this machine each time you reach a step, so anything you install in another window shows as done when you press Check again. It only reads: it runs `--version`, `claude auth status` and `codex login status`, and it never installs or signs in unless you press a button.
@@ -97,7 +97,7 @@ These agents sign in within a terminal, and Backplane cannot check that sign-in;
 
 ## 3. Design tools
 
-Rows for **KiCad**, **SolidCraft**, and **FreeCAD**: found with version, Install, or Locate it.
+Rows for **KiCad**, **SolidCraft**, and **FreeCAD**: found with version, Install, or Locate it. The step is done once KiCad and Git run; SolidCraft and FreeCAD are for mechanical parts and never hold it open.
 
 - **KiCad**: Setup installs Backplane KiCad by itself when no KiCad is found and a package exists for the computer: Linux x64, macOS on Apple silicon and Windows x64. It checks the download against the pinned checksum and the release's list, unpacks it in a staging folder and moves it into `<home>/kicad/<version>` (`%LOCALAPPDATA%\Backplane\kicad\<version>` on Windows), with no administrator password. The row shows the progress and ends with the version; a failure shows its reason and Try again. Where no package exists (Linux ARM64, Intel Macs) the row says so and offers the stock download. With stock KiCad found, one press installs Backplane KiCad beside it. Releases: <https://github.com/BackplaneWorks/Backplane_KiCad/releases>. Stock KiCad 9 or later is enough to plot and export; agents edit a board in a running KiCad only with Backplane KiCad.
 - **SolidCraft**: Backplane's embedded desktop CAD editor and headless 3D/MCP engine (`v0.52.0`, Apache-2.0/MIT). One press installs the pinned release into `<home>/solidcraft/<version>` after checking both the pinned digest and `SHA256SUMS.txt`. Linux (x64, ARM64) and Windows (x64) install both `solidcraft` (embedded CAD pane) and `solidcraft-cli` (MCP + headless snapshots/evaluation). On macOS, Backplane installs `solidcraft-cli` automatically for agent MCP and headless renders while the GUI opens only if installed separately. Missing SolidCraft never blocks setup and can also be installed later from Settings › CAD or directly from an empty CAD pane.
