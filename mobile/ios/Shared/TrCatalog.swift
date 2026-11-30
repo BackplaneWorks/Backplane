@@ -5145,6 +5145,8 @@ settings.threadenv.local	Local	ローカル	Local
 settings.zoom.inverted	Inverted	反転	Invertido
 settings.skills	Skills	スキル	Habilidades
 settings.skills.loading	Loading skills…	スキルを読み込み中…	Cargando habilidades…
+settings.skills.managed.detail	Skills run with your agents, so adding, editing and removing them is done in the Backplane desktop app: Settings → Skills. Skills you add there work in threads you start from this browser.	スキルはエージェントと一緒に実行されるため、追加・編集・削除は Backplane デスクトップアプリの「設定 → スキル」で行います。そこで追加したスキルは、このブラウザーから開始したスレッドでも使えます。	Las habilidades se ejecutan con tus agentes, así que se añaden, editan y eliminan en la aplicación de escritorio de Backplane: Ajustes → Habilidades. Las que añadas allí funcionan en los hilos que inicies desde este navegador.
+settings.skills.managed.title	Managed in the desktop app	デスクトップアプリで管理します	Se gestiona en la aplicación de escritorio
 settings.skills.custom	Custom skills	カスタムスキル	Habilidades personalizadas
 settings.budget.label	Default per-task budget (USD)	タスクごとの既定予算 (USD)	Presupuesto predeterminado por tarea (USD)
 settings.budget.note	Optional spend cap per thread or task. Off (unlimited) by default. When set, autonomous turns pause at the cap and ask whether to raise it, continue unlimited, or stop.	スレッドまたはタスクごとの任意の支出上限です。既定ではオフ（無制限）です。設定すると、上限に達した時点で自律ターンが一時停止し、上限引き上げ・無制限で続行・停止を確認します。	Tope de gasto opcional por hilo o tarea. Desactivado (ilimitado) por defecto. Cuando se establece, los turnos autónomos se pausan al llegar al tope y preguntan si subirlo, continuar sin límite o detenerse.
