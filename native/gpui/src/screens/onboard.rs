@@ -64,11 +64,13 @@ pub fn press(this: &mut Backplane, b: &settings::Btn, cx: &mut Context<Backplane
     }
 }
 
-fn foot(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, action: &'static str, primary: bool) -> AnyElement {
+/// A footer button; none when the hub sends no label for it (End setup is on the last step only).
+fn foot(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, action: &'static str, primary: bool) -> Option<AnyElement> {
+    if label.trim().is_empty() { return None }
     let c = |n: &str| theme::color(light, n);
     let d = div().id(id).h(crate::scale::tpx(30.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer();
     let d = if primary { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) };
-    d.child(label).on_click(cx.listener(move |this, _, _, cx| { settings::flush_fields(this); this.error.clear(); let _ = this.tx.try_send(Command::Action(action.into(), String::new())); cx.notify(); })).into_any_element()
+    d.child(label).on_click(cx.listener(move |this, _, _, cx| { settings::flush_fields(this); this.error.clear(); let _ = this.tx.try_send(Command::Action(action.into(), String::new())); cx.notify(); })).into_any_element().into()
 }
 
 /// The setup screen in a window `w` px wide: the step list's width, and the width its rows are laid out in (settings::row_fit decides each row).
@@ -94,7 +96,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     // the step
     let rows = settings::parse(&serde_json::json!({"rows": tour["rows"]}));
     let mut body = div().flex().flex_col().flex_shrink_0().gap_2().w_full().max_w(px(760.));
-    body = body.child(div().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs(&string(tour, "counter")))); // "1 of 7" (the steps listed on the left say what is done: "1 of 7 · 2 of 6 done" read as a mistake)
+    let counter = string(tour, "counter");
+    if !counter.is_empty() { body = body.child(div().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs(&counter))); } // none on Done; "1 of 6" (the steps listed on the left say what is done: "1 of 6 · 2 of 6 done" read as a mistake)
     body = body.child(div().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(trs(&string(tour, "title"))));
     body = body.child(settings::words(cx, light, div().flex_shrink_0().w_full().text_size(crate::scale::tpx(14.)).text_color(c("dim")).line_height(crate::scale::tpx(21.)), trs(&string(tour, "body")))); // measured at the width it is drawn at, so its rows start below its last line
     for (i, r) in rows.iter().enumerate() { body = body.child(settings::row_el(cx, light, fields, r, 1000 + i, avail)); }
@@ -106,11 +109,11 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action(a.clone(), v.clone())); cx.notify(); }))));
     }
     let mut left = div().flex().gap_2();
-    if tour["first"] != true { left = left.child(foot(cx, light, "setup-back", trs(&string(tour, "back")), "ob-back", false)); }
+    if tour["first"] != true { left = left.children(foot(cx, light, "setup-back", trs(&string(tour, "back")), "ob-back", false)); }
     let footer = div().flex().justify_between().items_center().gap_3().px_6().py_3().border_t_1().border_color(c("line")).child(left)
         // what the hub refused (a folder it cannot make, a path it cannot open): setup covers the window's own error line, so it is said here
         .child(div().id("setup-refused").flex_1().min_w_0().child(settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("bad")), trs(refused))))
-        .child(div().flex().flex_shrink_0().gap_2().child(foot(cx, light, "setup-end", trs(&string(tour, "end")), "ob-end", false)).child(foot(cx, light, "setup-later", trs(&string(tour, "skip")), "ob-skip", false)).child(foot(cx, light, "setup-next", trs(&string(tour, "next")), "ob-next", tour["quiet_next"] != true)));
+        .child(div().flex().flex_shrink_0().gap_2().children(foot(cx, light, "setup-end", trs(&string(tour, "end")), "ob-end", false)).children(foot(cx, light, "setup-later", trs(&string(tour, "skip")), "ob-skip", false)).children(foot(cx, light, "setup-next", trs(&string(tour, "next")), "ob-next", tour["quiet_next"] != true)));
     let main = div().flex().flex_col().flex_1().min_w_0().child(div().id("setup-main").flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).px_6().py_5().child(body)).child(footer);
     Some(div().id("setup").absolute().top_0().left_0().size_full().flex().bg(c("bg")).text_color(c("text")).occlude().key_context("Setup").track_focus(focus)
         .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| { if e.keystroke.key == "enter" && !e.keystroke.modifiers.modified() { settings::flush_fields(this); this.error.clear(); let _ = this.tx.try_send(Command::Action("ob-next".into(), String::new())); cx.notify(); } }))
