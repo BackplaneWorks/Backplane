@@ -105,6 +105,7 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
     hub.register_rpc(Arc::new(telemetry::TelemetryRpc));
     hub.register_rpc(Arc::new(autopush::AutoPushRpc));
     hub.register_rpc(Arc::new(browser_start::BrowserPage));
+    crate::net::settings_backup::start(&hub); // the shared settings' Enterprise backup (docs/settings-backup.md)
     { let h = hub.clone(); tokio::spawn(async move { autopush::boot(&h).await; autopush::changed(&h).await }); } // #1171: an upgraded install is told once that it no longer pushes
     telemetry_send::start(&hub); // the sender: nothing runs in a build with no baked endpoint and key (docs/telemetry.md)
     hub.register_rpc(Arc::new(diagnostics::DiagnosticsRpc));
