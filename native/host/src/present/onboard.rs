@@ -1114,7 +1114,7 @@ mod tests {
         assert_ne!(p["state"], "done", "not done before a choice is saved: a new install showed it ticked before it was seen");
         let labels: Vec<String> = p["rows"].as_array().unwrap().iter().map(|r| s_(r, "label")).collect();
         for l in ["Stay on this computer", "An always-on Boat", "Another machine of yours"] { assert!(labels.contains(&l.to_string()), "{l}"); }
-        assert_eq!(row_of(&p, "Stay on this computer")["buttons"][0]["on"], true);
+        assert!(row_of(&p, "Stay on this computer")["note"].as_str().unwrap().starts_with("Chosen\n"), "preselected, said in words");
         let o = act(&s0, "h", &sess(json!({"@ob.step": "alwayson"})), &i, &desk(), "/h", "ob-next", "").unwrap();
         assert_eq!(setting_of(&o, super::super::onboard_alwayson::CHOICE).as_deref(), Some("here")); assert_eq!(setting_of(&o, "onboard.step").as_deref(), Some("project"));
         assert_eq!(at(&cst(blank(), &[("alwayson.choice", "here")]), "alwayson", &i, &desk())["state"], "done");
