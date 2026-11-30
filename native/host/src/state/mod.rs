@@ -35,9 +35,34 @@ pub enum Override { None, ForcedSettled, ForcedActive }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Project { pub title: String, pub root: String, pub created: u64, pub removed: bool }
-/// Navigation metadata only: no bot persona, posts, room history or second world fold.
+/// Navigation metadata only: no full bot persona, posts, room history or second world fold.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct BotNav { pub name: String, pub thread: String, pub look: u64, #[serde(default)] pub color: String, #[serde(default)] pub auto: bool, pub created: u64, pub talked: u64 }
+pub struct BotNav { pub name: String, pub thread: String, pub look: u64, #[serde(default)] pub color: String, #[serde(default)] pub auto: bool, #[serde(default)] pub about: String, pub created: u64, pub talked: u64 }
+
+/// One-line summary of a bot's persona for sidebar tooltips (first meaningful sentence, ≤80 chars).
+pub fn bot_about(persona: &str) -> String {
+    let lines: Vec<&str> = persona.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let raw = lines.iter().copied().find(|l| !l.starts_with('#')).or_else(|| lines.first().copied()).unwrap_or("");
+    let cleaned = raw.trim_start_matches(|c| matches!(c, '#' | '-' | '*' | '>' | ' ' | '\t'));
+    if cleaned.is_empty() { return String::new(); }
+    let flat: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut sentence = flat.as_str();
+    let bytes = flat.as_bytes();
+    for (i, ch) in flat.char_indices() {
+        if matches!(ch, '.' | '!' | '?') {
+            let next = i + ch.len_utf8();
+            if next >= bytes.len() || bytes[next] == b' ' {
+                sentence = &flat[..next];
+                break;
+            }
+        }
+    }
+    const MAX: usize = 80;
+    if sentence.chars().count() <= MAX { return sentence.to_string(); }
+    let cut: String = sentence.chars().take(MAX - 1).collect();
+    let trimmed = cut.rfind(' ').filter(|&i| i >= cut.len() / 2).map_or(cut.as_str(), |i| &cut[..i]).trim_end_matches(|c: char| matches!(c, ',' | ';' | ':' | '-'));
+    format!("{trimmed}…")
+}
 /// A RoomSet's life: (ephemeral, closed). A field left out keeps what the room had (`was`), so a line from before the fields, and a change
 /// that only renames or moves members (room_join, a ring, a linked machine's copy), never makes a room permanent or opens a closed one.
 /// A room made again after RoomDeleted starts from (false, false).
@@ -268,7 +293,7 @@ impl State {
                 if !th.is_empty() || !self.bot_threads.contains_key(id) { self.bot_threads.insert(id.into(), th.into()); }
                 let old = self.bots_nav.get(id);
                 self.bots_nav.insert(id.into(), BotNav { name: s(e,"name")?.into(), thread: self.bot_threads[id].clone(), look:cat_look(e), color:cat::parse_color(s(e,"color")?).map(cat::color_hex).unwrap_or_default(), auto:cat::follows_name(e["auto"].as_bool(), e["look"].as_u64().unwrap_or(0), e["name"].as_str().unwrap_or("")),
-                    created:old.map_or(n(e,"at")?,|b|b.created), talked:old.map_or(0,|b|b.talked) }); }
+                    about: bot_about(e["persona"].as_str().unwrap_or("")), created:old.map_or(n(e,"at")?,|b|b.created), talked:old.map_or(0,|b|b.talked) }); }
             "BotDeleted" => { let id = s(e, "id")?; self.bot_threads.remove(id); self.bots_nav.remove(id); }
             "RoomSet" => { let id = s(e,"id")?; let old = self.rooms_nav.get(id).cloned(); let was = old.as_ref().map_or((false,false),|r|(r.ephemeral,r.closed)); let (ephemeral,closed) = room_life(e,was);
                 let keep = |k: &str, o: Option<&String>| e.get(k).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| o.cloned().unwrap_or_default());
@@ -503,8 +528,20 @@ mod tests {
         // Bot.keep.k: bots.edit logs thread "" and must not unhook the bot from its thread
         let s = fold(&[r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":1}"#, r#"{"$":"BotSet","id":"b1","name":"Bub2","thread":"","look":1,"persona":"x","at":2}"#]);
         assert_eq!(s.bot_threads["b1"], "tb");
+        assert_eq!(s.bots_nav["b1"].about, "x");
         let s = fold(&[r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":1}"#, r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tc","look":0,"persona":"","at":2}"#]);
         assert_eq!(s.bot_threads["b1"], "tc", "a non-empty thread replaces it");
         assert_eq!(fold(&[r#"{"$":"BotSet","id":"b2","name":"N","thread":"","look":0,"persona":"","at":1}"#]).bot_threads["b2"], "", "a new bot with no thread has none");
+    }
+    #[test] fn bot_about_condenses_persona_to_first_sentence() {
+        assert_eq!(bot_about(""), "");
+        assert_eq!(bot_about("   \n  "), "");
+        assert_eq!(bot_about("Triages incoming email. Drafts replies every hour."), "Triages incoming email.");
+        assert_eq!(bot_about("# Email Whipper\n\n- Triages incoming email! Flags urgent mail."), "Triages incoming email!");
+        assert_eq!(bot_about("# Only heading"), "Only heading");
+        let long = "Watches the CI queue, bisects regressions, files crisp summaries, and notifies the right owner before anyone notices";
+        let got = bot_about(long);
+        assert!(got.chars().count() <= 80 && got.ends_with('…'), "got: {got}");
+        assert!(!got.contains("notices"));
     }
 }
