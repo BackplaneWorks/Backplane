@@ -72,7 +72,7 @@ When this computer has Backplane 0.14 data, Welcome also offers to copy it: Coun
 
 Backplane runs command-line agents on the machine with the hub. You need one. The step is one list: Claude Code, Codex, Antigravity and Grok Build, with More agents folded under them (Muse Code, OpenCode, Pi, Oh My Pi). Each row says Install, Connect, or who it is connected as.
 
-Only the first thing to press is highlighted (the first Install or Connect), and Skip step stays quiet until the step is done.
+Only the first thing to press is highlighted (the first Install or Connect), and Skip step stays quiet until the step is done. Under the list, **Spend budget** says that a per-task spend budget is optional and off by default (tasks run without a limit); set one in Settings.
 
 ### Claude
 
