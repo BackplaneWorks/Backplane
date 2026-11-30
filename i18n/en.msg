@@ -5299,3 +5299,13 @@ gpui.settings.empty.title = Nothing matches “{q}”
 gpui.settings.empty.hint = Try a plainer word, like theme, quiet hours, or proxy.
 
 settings.zone.search = Search time zones…
+settings.quota.fivehour.label = Unattended 5-hour usage stop (%)
+settings.quota.fivehour.note = Optional % of your account's 5-hour usage limit where unattended agents, routines, and swarms pause (e.g. 80% keeps 20% in reserve for your own work). Off by default.
+settings.quota.weekly.label = Unattended weekly usage stop (%)
+settings.quota.weekly.note = Optional % of your account's weekly usage limit where unattended agents, routines, and swarms pause (e.g. 80% keeps 20% in reserve for your own work). Off by default.
+settings.quota.bad = Enter a percentage from 1 to 99 (for example 80 or 80%), or leave empty for off.
+quota.paused.head = Paused at {limit}% of {window} usage limit
+quota.paused.text = Account {window} usage is at {used}% (keeping {reserve}% in reserve). Unattended turns are paused until the window resets or you continue anyway.
+quota.paused.text.reset = Account {window} usage is at {used}% (resets {reset}, keeping {reserve}% in reserve). Unattended turns are paused until reset or you continue anyway.
+quota.paused.continue = Continue anyway
+quota.paused.stop = Stop

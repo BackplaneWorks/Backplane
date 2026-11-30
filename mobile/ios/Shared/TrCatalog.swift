@@ -5155,6 +5155,16 @@ gpui.settings.matches	matches “{q}”	「{q}」に一致	coincide con «{q}»
 gpui.settings.empty.title	Nothing matches “{q}”	「{q}」に一致する設定がありません	Nada coincide con «{q}»
 gpui.settings.empty.hint	Try a plainer word, like theme, quiet hours, or proxy.	テーマ、おやすみ時間、プロキシなど、身近な言葉で試してみてください。	Prueba con una palabra más simple, como tema, horas de silencio o proxy.
 settings.zone.search	Search time zones…	タイムゾーンを検索…	Buscar zonas horarias…
+settings.quota.fivehour.label	Unattended 5-hour usage stop (%)	無人エージェントの5時間使用上限 (%)	Parada por uso desatendido de 5 horas (%)
+settings.quota.fivehour.note	Optional % of your account's 5-hour usage limit where unattended agents, routines, and swarms pause (e.g. 80% keeps 20% in reserve for your own work). Off by default.	無人エージェント・ルーティン・スウォームを一時停止するアカウントの5時間使用上限の割合（例: 80% にすると自分の作業用に 20% を確保します）。既定ではオフです。	Porcentaje opcional del límite de uso de 5 horas de tu cuenta en el que se pausan los agentes desatendidos, rutinas y enjambres (p. ej., 80% deja 20% en reserva para tu propio trabajo). Desactivado por defecto.
+settings.quota.weekly.label	Unattended weekly usage stop (%)	無人エージェントの週間使用上限 (%)	Parada por uso desatendido semanal (%)
+settings.quota.weekly.note	Optional % of your account's weekly usage limit where unattended agents, routines, and swarms pause (e.g. 80% keeps 20% in reserve for your own work). Off by default.	無人エージェント・ルーティン・スウォームを一時停止するアカウントの週間使用上限の割合（例: 80% にすると自分の作業用に 20% を確保します）。既定ではオフです。	Porcentaje opcional del límite de uso semanal de tu cuenta en el que se pausan los agentes desatendidos, rutinas y enjambres (p. ej., 80% deja 20% en reserva para tu propio trabajo). Desactivado por defecto.
+settings.quota.bad	Enter a percentage from 1 to 99 (for example 80 or 80%), or leave empty for off.	1〜99 のパーセンテージ（例: 80 や 80%）を入力するか、オフにする場合は空欄にしてください。	Introduce un porcentaje del 1 al 99 (por ejemplo 80 o 80%), o déjalo vacío para desactivarlo.
+quota.paused.head	Paused at {limit}% of {window} usage limit	{window}使用上限の {limit}% で一時停止しました	Pausado al {limit}% del límite de uso {window}
+quota.paused.text	Account {window} usage is at {used}% (keeping {reserve}% in reserve). Unattended turns are paused until the window resets or you continue anyway.	アカウントの{window}使用率は {used}% です（{reserve}% を確保中）。ウィンドウがリセットされるか「そのまま続行」を選ぶまで無人ターンは一時停止されます。	El uso {window} de la cuenta está al {used}% (manteniendo un {reserve}% en reserva). Los turnos desatendidos están pausados hasta que se reinicie la ventana o decidas continuar de todos modos.
+quota.paused.text.reset	Account {window} usage is at {used}% (resets {reset}, keeping {reserve}% in reserve). Unattended turns are paused until reset or you continue anyway.	アカウントの{window}使用率は {used}% です（リセット: {reset}、{reserve}% を確保中）。リセットされるか「そのまま続行」を選ぶまで無人ターンは一時停止されます。	El uso {window} de la cuenta está al {used}% (se reinicia {reset}, manteniendo un {reserve}% en reserva). Los turnos desatendidos están pausados hasta el reinicio o hasta que decidas continuar de todos modos.
+quota.paused.continue	Continue anyway	そのまま続行	Continuar de todos modos
+quota.paused.stop	Stop	停止	Detener
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -8273,4 +8283,13 @@ settings.zone.search	Search time zones…	タイムゾーンを検索…	Buscar 
 
     /// gpui.settings.empty.title = Nothing matches “{q}”
     static func gpui_settings_empty_title(q: String) -> String { f("gpui.settings.empty.title", ["q": q]) }
+
+    /// quota.paused.head = Paused at {limit}% of {window} usage limit
+    static func quota_paused_head(limit: String, window: String) -> String { f("quota.paused.head", ["limit": limit, "window": window]) }
+
+    /// quota.paused.text = Account {window} usage is at {used}% (keeping {reserve}% in reserve). Unattended turns are paused until the window resets or you continue anyway.
+    static func quota_paused_text(window: String, used: String, reserve: String) -> String { f("quota.paused.text", ["window": window, "used": used, "reserve": reserve]) }
+
+    /// quota.paused.text.reset = Account {window} usage is at {used}% (resets {reset}, keeping {reserve}% in reserve). Unattended turns are paused until reset or you continue anyway.
+    static func quota_paused_text_reset(window: String, used: String, reset: String, reserve: String) -> String { f("quota.paused.text.reset", ["window": window, "used": used, "reset": reset, "reserve": reserve]) }
 }

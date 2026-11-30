@@ -25,7 +25,7 @@ mod commands { pub mod clone { pub fn parse_address(_: &str) -> Option<()> { Non
 mod session { pub use crate::{composer, patch, select, pages}; }
 #[path="../present/tokstats.rs"] pub mod tokstats;
 #[path="../present/tz.rs"] mod tz;
-#[path="../present/keys.rs"] mod keys;
+#[path="../present/keys.rs"] pub mod keys;
 #[path="../settings/favorites.rs"] #[allow(dead_code)] mod favorites;
 #[path="../settings/order_view.rs"] mod order_view;
 #[path="../settings/model_compat.rs"] mod model_compat;
@@ -53,7 +53,7 @@ mod identity_context {
     pub fn browser(_: &Value, _: &str) -> (String, String) { Default::default() }
     pub fn far_exists(_: &str, _: &str) -> Option<bool> { None }
 }
-mod present { pub use crate::{ready, swarm_need, tokstats}; }
+mod present { pub use crate::{keys, ready, swarm_need, tokstats}; }
 // the issue links' repository (present/thread.rs): the audit reads no project's git config, so it links nothing
 mod mirror { pub fn origin_of_root(_: &str) -> String { String::new() } }
 /// kicad/follow.rs keeps the hub to redraw the views after a follow; the audit has none.
@@ -68,10 +68,11 @@ mod skillx { pub use crate::skillx_model_ as model; }
 #[path="../agents/review_mode.rs"] pub mod review_mode_;
 #[path="../agents/unanswered.rs"] pub mod unanswered_;
 #[path="../agents/budget.rs"] pub mod budget_;
+#[path="../agents/quota.rs"] pub mod quota_;
 #[path="../agents/speed.rs"] pub mod speed_;
 // (the audit draws this machine's threads only: a project on another machine has no listing here)
 mod net { pub mod farfiles { pub fn listing(_: &str, _: &str) -> Option<Result<String, String>> { None } pub fn copy(_: &str, _: &str) -> Option<Result<String, String>> { None } } }
-mod agents { pub use crate::bg_ as bg; pub use crate::inputs_ as inputs; pub use crate::skills_ as skills; pub use crate::lockrec_ as lockrec; pub use crate::halt_ as halt; pub use crate::unanswered_ as unanswered; pub use crate::budget_ as budget; pub use crate::review_mode_ as review_mode; pub use crate::speed_ as speed; }
+mod agents { pub use crate::bg_ as bg; pub use crate::inputs_ as inputs; pub use crate::skills_ as skills; pub use crate::lockrec_ as lockrec; pub use crate::halt_ as halt; pub use crate::unanswered_ as unanswered; pub use crate::budget_ as budget; pub use crate::quota_ as quota; pub use crate::review_mode_ as review_mode; pub use crate::speed_ as speed; }
 use serde_json::json;
 use std::{collections::{BTreeMap,HashSet},path::Path};
 fn main() -> anyhow::Result<()> {
