@@ -21,6 +21,7 @@ struct PairView: View {
     var status: String = ""
     var repair = false
     var adding = false
+    var onDemo: (() -> Void)? = nil
     @State private var code = ""
     @State private var hubAddress = ""
     @State private var scanning = false
@@ -28,8 +29,8 @@ struct PairView: View {
     @FocusState private var linkFocused: Bool
     @FocusState private var codeFocused: Bool
 
-    init(link: String, status: String = "", repair: Bool = false, adding: Bool = false, done: @escaping (String) -> Void) {
-        self._link = State(initialValue: link);self.status = status;self.repair = repair;self.adding = adding;self.done = done
+    init(link: String, status: String = "", repair: Bool = false, adding: Bool = false, onDemo: (() -> Void)? = nil, done: @escaping (String) -> Void) {
+        self._link = State(initialValue: link);self.status = status;self.repair = repair;self.adding = adding;self.onDemo = onDemo;self.done = done
     }
 
     private var canConnectLink: Bool { Pairing.key(link) != nil }
@@ -72,6 +73,18 @@ struct PairView: View {
                 }
                 .buttonStyle(PairActionStyle())
                 .accessibilityIdentifier("pair.scan")
+
+                if let onDemo, !adding {
+                    Button(action: onDemo) {
+                        Label(Tr.k("native.demo.try"), systemImage: "cpu")
+                            .dui(15, weight: .semibold)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(BackplaneDesign.text)
+                            .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("pair.demo")
+                }
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text(Tr.t("Enter link or code")).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text)

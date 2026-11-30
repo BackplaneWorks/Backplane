@@ -13,12 +13,15 @@ struct DataRoot: View {
     @Bindable private var settings = AppSettings.shared
     @Environment(\.scenePhase) private var phase
     @State private var path = NavigationPath()
+    @State private var demoMode = false
 
     var body: some View {
         Group {
-            if client.links.isEmpty || client.needsRepair {
+            if demoMode && (client.links.isEmpty || client.needsRepair) {
+                DemoWorkspaceView { demoMode = false }
+            } else if client.links.isEmpty || client.needsRepair {
                 NavigationStack {
-                    PairView(link: "", status: client.pairingError, repair: client.needsRepair) { client.pair($0) }
+                    PairView(link: "", status: client.pairingError, repair: client.needsRepair, onDemo: { demoMode = true }) { client.pair($0) }
                         .safeAreaInset(edge: .bottom) {
                             // refused or not, a paired phone can still look at the hub
                             if !client.links.isEmpty {
