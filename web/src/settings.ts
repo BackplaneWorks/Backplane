@@ -28,6 +28,7 @@ import {
   formatTzOption,
   isValidIanaZone,
 } from "./tz-dropdown";
+import { CHANGE_EVENT as STREAMER_EVENT, isStreamerOn, setStreamer as setStreamerPref } from "./streamer";
 import {
   ringAudioPath,
   ringCountText,
@@ -463,6 +464,11 @@ export class SettingsModal {
     });
 
     root.appendChild(this.backdrop);
+    window.addEventListener(STREAMER_EVENT, () => {
+      if (this.openState && this.activePage === "appearance" && !(this.query.trim() && this.searchBrowseAll)) {
+        this.renderPane();
+      }
+    });
   }
 
   public isOpen(): boolean {
@@ -1246,11 +1252,7 @@ export class SettingsModal {
 
   private getStreamer(): boolean {
     if (this.cb.onGetStreamer) return this.cb.onGetStreamer();
-    try {
-      return window.localStorage.getItem("bp.streamer") === "1";
-    } catch {
-      return false;
-    }
+    return isStreamerOn();
   }
 
   private setStreamer(on: boolean): void {
@@ -1258,14 +1260,7 @@ export class SettingsModal {
       this.cb.onSetStreamer(on);
       return;
     }
-    try {
-      if (on) window.localStorage.setItem("bp.streamer", "1");
-      else window.localStorage.removeItem("bp.streamer");
-    } catch { /* ignore storage errors */ }
-    if (typeof document !== "undefined") {
-      document.body.classList.toggle("bp-streamer-on", on);
-    }
-    window.dispatchEvent(new CustomEvent("bp-streamer", { detail: { on } }));
+    setStreamerPref(on);
   }
 
   private makeTimezoneRow(titleText: string): HTMLElement {
@@ -1336,9 +1331,10 @@ export class SettingsModal {
     sec.setAttribute("data-testid", "settings-limits");
 
     if (!this.hasLimitsControl()) {
-      const notice = document.createElement("div");
-      notice.className = "bp-settings-notice";
-      this.applyRowHighlight(notice, "limits-budget");
+      const row = document.createElement("div");
+      row.className = "bp-settings-row";
+      row.setAttribute("data-testid", "settings-limits-managed");
+      this.applyRowHighlight(row, "limits-budget");
       const info = document.createElement("div");
       info.className = "bp-settings-row-info";
       const head = document.createElement("div");
@@ -1348,8 +1344,8 @@ export class SettingsModal {
       sub.className = "bp-settings-row-detail";
       sub.textContent = "Default per-task budgets and unattended 5-hour/weekly usage stop thresholds are enforced by the hub. Set them in the Backplane desktop app under Settings → Threads and git.";
       info.append(head, sub);
-      notice.appendChild(info);
-      sec.appendChild(notice);
+      row.appendChild(info);
+      sec.appendChild(row);
       frag.appendChild(sec);
       return;
     }
