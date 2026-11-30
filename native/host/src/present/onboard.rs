@@ -699,13 +699,19 @@ pub fn page(st: &State, session: &Value, info: &Value, c: &Client, user_home: &s
     let x = &steps[i]; let last = i + 1 == steps.len();
     let next = if last { "Done" } else if let Some(l) = (x.id == "uber").then(|| super::onboard_uber::next_label(&f)).flatten() { l } else if x.task && !x.done && !x.accept { "Skip step" } else { "Next" };
     // while KiCad downloads on its step, Skip is not the thing to press: drawn quiet (still there)
-    // one accent on screen: on an unfinished step its own first Install, Connect or Update is the thing to press (the others and Skip step
+    // one accent on screen: on an unfinished step its own first press (Install, Connect, Update, Create) is the thing to press (the others and Skip step
     // drawn quiet); on a finished one, or one that takes its default, Next is
-    let mut rows = x.rows.clone(); let mut lead = false;
+    let mut rows = x.rows.clone(); let (mut lead, mut kept) = (false, false);
+    // (ob-usage and ob-aon-pick are a switch's state, not a press: left as they are)
     for b in rows.iter_mut().flat_map(|r| r["buttons"].as_array_mut().into_iter().flatten()) {
-        if b["on"] == true && matches!(s(b, "action"), "ob-install" | "ob-connect") { if lead || next != "Skip step" { b["on"] = json!(false) } lead = true; }
+        let a = s(b, "action").to_string();
+        if b["on"] == true && a.starts_with("ob-") && !matches!(a.as_str(), "ob-usage" | "ob-aon-pick") {
+            // a made project's Start (its first message, before any) stays the thing to press: the step is done, but that is what it is for
+            if lead || (next != "Skip step" && a != "ob-thread") { b["on"] = json!(false) } else { kept = true }
+            lead = true;
+        }
     }
-    let quiet_next = (x.id == "tools" && kicad_installing(info)) || (next == "Skip step" && lead);
+    let quiet_next = (x.id == "tools" && kicad_installing(info)) || kept;
     let rail: Vec<Value> = steps.iter().zip(marks.iter()).map(|(x, m)| json!({"id": x.id, "title": x.title, "group": x.group, "state": m.2.word()})).collect();
     let done_n = marks.iter().filter(|m| m.2 == Mark::Done).count();
     // the steps are counted without Done, and Done has no number: "7 of 7" read as one more step to do
@@ -1072,7 +1078,14 @@ mod tests {
         c["freecad"] = json!({"path": "/x/freecadcmd", "version": "1.0.2", "runs": true});
         assert_eq!(at(&cst(c.clone(), &[]), "tools", &i, &desk())["state"], "todo", "git not found yet");
         c["git"] = json!(true);
-        let p = at(&cst(c, &[]), "tools", &i, &desk()); assert_eq!(p["state"], "done"); assert_eq!(p["next"], "Next"); assert!(row_of(&p, "FreeCAD")["note"].as_str().unwrap().contains("1.0.2"));
+        let p = at(&cst(c.clone(), &[]), "tools", &i, &desk()); assert_eq!(p["state"], "done"); assert_eq!(p["next"], "Next");
+        // done, with SolidCraft still to install: Next is the one accent, Install SolidCraft is quiet
+        let mut si = i.clone(); si["solidcraft.runtime"] = json!(json!({"offer": {"available": true, "window": true, "version": "0.50.0", "size": 228331854u64, "from": "github.com/tangency-labs/solidcraft", "folder": "/h/.backplane/solidcraft"}}).to_string());
+        let q = at(&cst(c.clone(), &[]), "tools", &si, &desk()); assert_eq!(row_of(&q, "SolidCraft")["buttons"][0]["action"], "ob-solidcraft-install", "{}", q["rows"]);
+        assert!(q["rows"].as_array().unwrap().iter().flat_map(|r| r["buttons"].as_array().into_iter().flatten()).all(|b| b["on"] != true), "{}", q["rows"]); assert_eq!(q["quiet_next"], false);
+        // First project, not made yet: its folder's button is the one accent and Skip step is quiet
+        let pj = at(&cst(blank(), &[]), "project", &i, &desk());
+        assert_eq!(pj["rows"].as_array().unwrap().iter().flat_map(|r| r["buttons"].as_array().into_iter().flatten()).filter(|b| b["on"] == true).count(), 1, "{}", pj["rows"]); assert_eq!(pj["quiet_next"], true); assert!(row_of(&p, "FreeCAD")["note"].as_str().unwrap().contains("1.0.2"));
         let mut b = blank(); b["freecad"] = json!({"path": "/x/freecadcmd", "runs": false, "why": "exit code 1"});
         let f = row_of(&at(&cst(b, &[]), "tools", &i, &desk()), "FreeCAD"); assert!(f["note"].as_str().unwrap().contains("exit code 1")); assert_eq!(f["tone"], "warn");
         // Windows: an Install button with winget and without it (then the hub runs FreeCAD's pinned installer); never only the download page
@@ -1125,7 +1138,7 @@ mod tests {
         assert!(m["msg"].as_str().map_or(false, |k| k.starts_with("ob") && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')), "{m}"); assert!(sent(&t, "thread.create").is_empty());
         // the project's own empty thread is not "1 thread so far"; a started one is
         s1.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"New thread","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
-        let p = at(&s1, "project", &i, &desk()); assert!(row_of(&p, "First message")["note"].as_str().unwrap().starts_with("Starts a thread"), "{p}"); assert_eq!(row_of(&p, "First message")["buttons"][0]["on"], true);
+        let p = at(&s1, "project", &i, &desk()); assert!(row_of(&p, "First message")["note"].as_str().unwrap().starts_with("Starts a thread"), "{p}"); assert_eq!(row_of(&p, "First message")["buttons"][0]["on"], true); assert_eq!(p["quiet_next"], true, "Start is the one accent");
         let none = act(&s1, "h", &sess(json!({"@ob.step": "project"})), &i, &desk(), "/h", "ob-thread", "p1").unwrap(); assert!(none.cmds.is_empty(), "nothing typed, and the project has its thread: no second empty one");
         s1.apply(&json!({"$":"ThreadCreated","id":"home-ob1-1","project":"p1","title":"make a blinky","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":3}));
         assert!(row_of(&at(&s1, "project", &i, &desk()), "First message")["note"].as_str().unwrap().starts_with("1 thread so far"));
