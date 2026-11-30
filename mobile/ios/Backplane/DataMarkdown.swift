@@ -401,7 +401,13 @@ private struct DMdTable: View {
                     }.fixedSize(horizontal: true, vertical: false)
                 }
             }.clipShape(RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-        }.accessibilityIdentifier("md.table")
+        }
+        .overlay(alignment: .trailing) {
+            LinearGradient(colors: [BackplaneDesign.background.opacity(0), BackplaneDesign.background.opacity(0.9)], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 24)
+                .allowsHitTesting(false)
+        }
+        .accessibilityIdentifier("md.table")
     }
     private func cell(_ s: String, _ c: Int, bold: Bool) -> some View {
         let a = c < aligns.count ? aligns[c] : 0

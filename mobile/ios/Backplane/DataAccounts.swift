@@ -43,51 +43,95 @@ struct DataAccountsView: View {
     @State private var adding: DAccProvider?
     @State private var name = ""
     @State private var opened: DAccountRoute?
+    @State private var showUsageError = false
+    @State private var expandedErrors: Set<String> = []
+
+    private func isUsageError(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower.contains("failed") || lower.contains("did not report") || lower.contains("exit ") || lower.contains("error") || lower.contains("unavailable")
+    }
 
     private func load() async {
         do { page = try await client.call("accounts.page"); failure = "" } catch { failure = error.localizedDescription }
+    }
+    @ViewBuilder private func addGroup(_ providers: [DAccProvider]) -> some View {
+        let addable = providers.filter { !$0.add.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !addable.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(Array(addable.enumerated()), id: \.element.id) { i, pv in
+                    Button {
+                        if pv.provider == "google" { Task { await add(pv, "") } } else { name = ""; adding = pv }
+                    } label: {
+                        HStack(spacing: 12) {
+                            if ProviderMarks.spec(pv.provider) != nil {
+                                ProviderMark(provider: pv.provider, size: 16).frame(width: 24, height: 24)
+                            } else {
+                                Image(systemName: "plus.circle").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).frame(width: 24, height: 24)
+                            }
+                            Text(Tr.t(pv.add)).dui(15).foregroundStyle(BackplaneDesign.text)
+                            Spacer(minLength: 6)
+                            Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint)
+                        }
+                        .padding(.horizontal, 12).frame(minHeight: 48).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("accounts.add." + pv.provider)
+                    if i < addable.count - 1 { DLine().padding(.leading, 48) }
+                }
+            }.dbox(radius: DRadius.card)
+        }
+    }
+    @ViewBuilder private func usageErrorRow(_ text: String) -> some View {
+        if !text.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Button { showUsageError.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle").font(.system(size: 13)).foregroundStyle(BackplaneDesign.warn)
+                        Text(Tr.t("Usage unavailable")).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.dim)
+                        Spacer(minLength: 4)
+                        Image(systemName: showUsageError ? "chevron.up" : "chevron.down").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint)
+                    }.frame(minHeight: 36).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if showUsageError {
+                    Text(Tr.t(text)).dui(12).foregroundStyle(BackplaneDesign.bad).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
     }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let p = page, let people = p.people {
                     ForEach(people) { person($0) }
-                    // adding stays per provider; Google's accounts are not people here and keep their own list
-                    ForEach(p.providers.filter { $0.provider != "google" }) { pv in
-                        Button(Tr.t(pv.add)) { name = ""; adding = pv }.buttonStyle(DButton()).accessibilityIdentifier("accounts.add." + pv.provider)
-                    }
-                    ForEach(p.providers.filter { $0.provider == "google" }) { pv in
-                        DLine(); DHeading(text: pv.title)
+                    let googleAccounts = p.providers.filter { $0.provider == "google" && !$0.accounts.isEmpty }
+                    ForEach(googleAccounts) { pv in
+                        DHeading(text: pv.title)
                         ForEach(pv.accounts) { a in Button { opened = DAccountRoute(id: a.id) } label: { row(a) }.buttonStyle(.plain).accessibilityIdentifier("accounts.row." + a.id) }
-                        Button(Tr.t(pv.add)) { Task { await add(pv, "") } }.buttonStyle(DButton()).accessibilityIdentifier("accounts.add." + pv.provider)
                     }
-                    DLine()
-                    if !p.error.isEmpty { Text(Tr.t(p.error)).dmono(11).foregroundStyle(BackplaneDesign.bad) }
-                    Text(Tr.t(p.note)).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                    addGroup(p.providers)
+                    usageErrorRow(p.error)
+                    if !p.note.isEmpty { Text(Tr.t(p.note)).dui(13).foregroundStyle(BackplaneDesign.dim) }
                 } else if let p = page {
                     if let own = p.own, !own.isEmpty {
                         ForEach(own) { a in row(a, chevron: false).accessibilityIdentifier("accounts.own") }
                         DLine()
                     }
-                    ForEach(p.providers) { pv in
-                        HStack(spacing: 6) {
-                            if ProviderMarks.spec(pv.provider) != nil { ProviderMark(provider: pv.provider, size: 13) }
-                            DHeading(text: pv.title)
+                    ForEach(p.providers.filter { !$0.accounts.isEmpty || $0.provider != "google" }) { pv in
+                        if !pv.accounts.isEmpty {
+                            HStack(spacing: 6) {
+                                if ProviderMarks.spec(pv.provider) != nil { ProviderMark(provider: pv.provider, size: 13) }
+                                DHeading(text: pv.title)
+                            }
+                            ForEach(pv.accounts) { a in
+                                if a.open == false { row(a, chevron: false).accessibilityIdentifier("accounts.row." + a.id) }
+                                else { Button { opened = DAccountRoute(id: a.id) } label: { row(a) }.buttonStyle(.plain).accessibilityIdentifier("accounts.row." + a.id) }
+                            }
                         }
-                        if pv.accounts.isEmpty { Text(Tr.t("No accounts")).dmono(12).foregroundStyle(BackplaneDesign.faint) }
-                        ForEach(pv.accounts) { a in
-                            if a.open == false { row(a, chevron: false).accessibilityIdentifier("accounts.row." + a.id) }
-                            else { Button { opened = DAccountRoute(id: a.id) } label: { row(a) }.buttonStyle(.plain).accessibilityIdentifier("accounts.row." + a.id) }
-                        }
-                        Button(Tr.t(pv.add)) {
-                            // Google asks no name: the sign-in starts at once, its own listener first (GoogleLoop)
-                            if pv.provider == "google" { Task { await add(pv, "") } } else { name = ""; adding = pv }
-                        }.buttonStyle(DButton()).accessibilityIdentifier("accounts.add." + pv.provider)
-                        DLine()
                     }
-                    if !p.error.isEmpty { Text(Tr.t(p.error)).dmono(11).foregroundStyle(BackplaneDesign.bad) }
-                    Text(Tr.t(p.note)).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                } else if !failure.isEmpty { Text(Tr.t(failure)).dmono(12).foregroundStyle(BackplaneDesign.bad) }
+                    addGroup(p.providers)
+                    usageErrorRow(p.error)
+                    if !p.note.isEmpty { Text(Tr.t(p.note)).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                } else if !failure.isEmpty { Text(Tr.t(failure)).dui(14).foregroundStyle(BackplaneDesign.bad) }
                 else { DLoading(text: Tr.t("Asking the hub…")) }
             }.padding(16)
         }
@@ -122,44 +166,77 @@ struct DataAccountsView: View {
     /// A person's card: the email, then each login (what it is, used for new threads, its state or hold, its bars); a login with an account page opens it.
     private func person(_ e: DPerson) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(e.title).dmono(14, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).accessibilityIdentifier("accounts.person." + e.key)
+            Text(e.title).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).accessibilityIdentifier("accounts.person." + e.key)
             ForEach(Array(e.logins.enumerated()), id: \.element.id) { i, l in
                 if i > 0 { DLine() }
                 if l.profile.isEmpty { login(l, e, chevron: false) }
                 else { Button { opened = DAccountRoute(id: l.profile) } label: { login(l, e, chevron: true) }.buttonStyle(.plain).accessibilityIdentifier("accounts.login." + l.profile) }
             }
-        }.padding(10).frame(maxWidth: .infinity, alignment: .leading).dbox(radius: DRadius.card)
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(radius: DRadius.card)
     }
     private func login(_ l: DLogin, _ e: DPerson, chevron: Bool) -> some View {
         let what = [Tr.t(l.title), l.plan, l.kind == "cli" ? Tr.t("CLI login") : "", l.label.caseInsensitiveCompare(e.title) == .orderedSame ? "" : l.label].filter { !$0.isEmpty }.joined(separator: " · ")
+        let hasErr = !l.note.isEmpty && isUsageError(l.note)
+        let errOpen = expandedErrors.contains(l.id)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 if ProviderMarks.spec(l.provider) != nil { ProviderMark(provider: l.provider, size: 13) }
-                Text(what).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
-                if l.default { Text(Tr.t("Used for new threads")).dmono(10).foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize().padding(.horizontal, 5).padding(.vertical, 1).background(BackplaneDesign.raised) }
+                Text(what).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                if l.default { Text(Tr.t("Used for new threads")).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize().padding(.horizontal, 6).padding(.vertical, 2).background(BackplaneDesign.raised, in: Capsule()) }
                 Spacer(minLength: 4)
-                if !l.out { Text(Tr.t(l.line)).dmono(11).foregroundStyle(dTone(l.tone)).lineLimit(1).fixedSize() }
+                if !l.out && !hasErr { Text(Tr.t(l.line)).dui(12).foregroundStyle(dTone(l.tone)).lineLimit(1).fixedSize() }
                 if chevron { Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint) }
             }
             // out: the hold on a line of its own (its end time is the point), the state word beside it
-            if l.out { Text("\(Tr.t(l.hold)) · \(Tr.t(l.line))").dmono(11).foregroundStyle(BackplaneDesign.bad).fixedSize(horizontal: false, vertical: true) }
+            if l.out { Text("\(Tr.t(l.hold)) · \(Tr.t(l.line))").dui(12).foregroundStyle(BackplaneDesign.bad).fixedSize(horizontal: false, vertical: true) }
             ForEach(l.bars, id: \.self) { DUsageBar(bar: $0) }
-            if !l.note.isEmpty { Text(Tr.t(l.note)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
-            if !l.also.isEmpty { Text(Tr.ios_acct_also(names: l.also.joined(separator: ", "))).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+            if hasErr {
+                Button {
+                    if errOpen { expandedErrors.remove(l.id) } else { expandedErrors.insert(l.id) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(Tr.t("Usage unavailable")).dui(12).foregroundStyle(BackplaneDesign.faint)
+                        Image(systemName: errOpen ? "chevron.up" : "chevron.down").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
+                    }
+                }.buttonStyle(.plain)
+                if errOpen { Text(l.note).dmono(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+            } else if !l.note.isEmpty {
+                Text(Tr.t(l.note)).dui(12).foregroundStyle(BackplaneDesign.faint)
+            }
+            if !l.also.isEmpty { Text(Tr.ios_acct_also(names: l.also.joined(separator: ", "))).dui(12).foregroundStyle(BackplaneDesign.faint) }
         }.contentShape(Rectangle())
     }
     private func row(_ a: DAccRow, chevron: Bool = true) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            DDot(color: dTone(a.tone), size: 8).padding(.top, 5)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack { Text(a.label).dmono(14, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer(); Text(Tr.t(a.line)).dmono(11).foregroundStyle(dTone(a.tone)) }
-                if !a.email.isEmpty { Text(a.email).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
-                if let bars = a.bars, !bars.isEmpty { ForEach(bars, id: \.self) { DUsageBar(bar: $0) }.padding(.top, 3) }
-                else if !a.limits.isEmpty { Text(Tr.t(a.limits)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2) }
-                if !a.hold.isEmpty { Text(Tr.t(a.hold)).dmono(11).foregroundStyle(a.out == true ? BackplaneDesign.bad : BackplaneDesign.warn) }
+        let rawErr = isUsageError(a.limits) ? a.limits : (isUsageError(a.line) ? a.line : "")
+        let errOpen = expandedErrors.contains(a.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                DDot(color: dTone(a.tone), size: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(a.label).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                    if !a.email.isEmpty { Text(a.email).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
+                }
+                Spacer(minLength: 6)
+                if rawErr.isEmpty && !a.line.isEmpty {
+                    Text(Tr.t(a.line)).dui(13).foregroundStyle(dTone(a.tone)).lineLimit(1)
+                }
+                if chevron { Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint) }
             }
-            if chevron { Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint).padding(.top, 4) }
-        }.padding(10).frame(maxWidth: .infinity, alignment: .leading).dbox(radius: DRadius.card).contentShape(Rectangle())
+            if !rawErr.isEmpty {
+                Button {
+                    if errOpen { expandedErrors.remove(a.id) } else { expandedErrors.insert(a.id) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(Tr.t("Usage unavailable")).dui(13).foregroundStyle(BackplaneDesign.faint)
+                        Image(systemName: errOpen ? "chevron.up" : "chevron.down").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
+                    }
+                }.buttonStyle(.plain)
+            }
+            if let bars = a.bars, !bars.isEmpty { ForEach(bars, id: \.self) { DUsageBar(bar: $0) }.padding(.top, 2) }
+            else if !a.limits.isEmpty && rawErr.isEmpty { Text(Tr.t(a.limits)).dui(13).foregroundStyle(BackplaneDesign.faint).lineLimit(2) }
+            if errOpen && !rawErr.isEmpty { Text(rawErr).dmono(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+            if !a.hold.isEmpty { Text(Tr.t(a.hold)).dui(12).foregroundStyle(a.out == true ? BackplaneDesign.bad : BackplaneDesign.warn) }
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(radius: DRadius.card).contentShape(Rectangle())
     }
 }
 

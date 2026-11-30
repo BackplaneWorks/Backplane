@@ -26,11 +26,9 @@ struct BrandMark: View {
 
     var body: some View {
         let dark = scheme == .dark
-        let bg = dark ? Color(red: 0x11 / 255, green: 0x14 / 255, blue: 0x10 / 255) : Color.white
         let fg = dark ? Color(red: 0xe6 / 255, green: 0xe9 / 255, blue: 0xde / 255) : Color.black
         Canvas { ctx, sz in
             let s = min(sz.width, sz.height) / BrandArt.viewBox
-            ctx.fill(Path(CGRect(x: 0, y: 0, width: sz.width, height: sz.height)), with: .color(bg))
             var c = ctx
             c.scaleBy(x: s, y: s)
             c.translateBy(x: BrandArt.tx, y: BrandArt.ty)

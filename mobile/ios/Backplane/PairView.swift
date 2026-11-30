@@ -1,13 +1,17 @@
 import SwiftUI
+import UIKit
 
 struct PairActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.body.weight(.semibold))
+            .dui(16, weight: .semibold)
             .frame(maxWidth: .infinity, minHeight: 48)
-            .foregroundStyle(BackplaneDesign.onAccent)
-            .background(BackplaneDesign.accent.opacity(configuration.isPressed ? 0.7 : 1))
-            .contentShape(Rectangle())
+            .foregroundStyle(enabled ? BackplaneDesign.onAccent : BackplaneDesign.faint)
+            .background(enabled ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+            .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(enabled ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: DRadius.control))
     }
 }
 
@@ -21,11 +25,16 @@ struct PairView: View {
     @State private var hubAddress = ""
     @State private var scanning = false
     @State private var invalid = false
+    @FocusState private var linkFocused: Bool
     @FocusState private var codeFocused: Bool
 
     init(link: String, status: String = "", repair: Bool = false, adding: Bool = false, done: @escaping (String) -> Void) {
         self._link = State(initialValue: link);self.status = status;self.repair = repair;self.adding = adding;self.done = done
     }
+
+    private var canConnectLink: Bool { Pairing.key(link) != nil }
+    private var canConnectCode: Bool { Pairing.codeLink(address: hubAddress, code: code) != nil }
+    private var canConnect: Bool { canConnectLink || canConnectCode }
 
     private func connect(_ text: String) {
         guard Pairing.key(text) != nil else { invalid = true; return }
@@ -36,73 +45,102 @@ struct PairView: View {
 
     /// Connect with code, from its button and from the code field's Go key.
     private func connectCode() {
-        guard let value = Pairing.codeLink(address: hubAddress, code: code) else { invalid = true;return }
+        guard let value = Pairing.codeLink(address: hubAddress, code: code) else { invalid = true; return }
         connect(value)
+    }
+
+    private func connectAny() {
+        if canConnectLink { connect(link) }
+        else if canConnectCode { connectCode() }
+        else { invalid = true }
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 10) {
                     BrandMark(size: 48)
                     Text(verbatim: "BACKPLANE")
                         .font(.mono(.caption, weight: .bold))
                         .tracking(2).foregroundStyle(BackplaneDesign.accent)
                     Text(Tr.t(repair ? "Re-pair this device" : adding ? "Add a hub" : "Connect to your Backplane hub")).font(.largeTitle.weight(.bold))
-                    Text(Tr.t("On your paired computer, open Settings → Devices → Add a device.")).foregroundStyle(.secondary)
-                    if !status.isEmpty { Text(Tr.t(status)).foregroundStyle(PhaseColor.warn).accessibilityIdentifier("pair.status") }
+                    Text(Tr.t("On your paired computer, open Settings → Devices → Add a device.")).dui(15).foregroundStyle(BackplaneDesign.dim)
+                    if !status.isEmpty { Text(Tr.t(status)).dui(14).foregroundStyle(PhaseColor.warn).accessibilityIdentifier("pair.status") }
                 }
                 Button { scanning = true } label: {
                     Label(Tr.k("native.pair.scan"), systemImage: "qrcode.viewfinder")
                 }
                 .buttonStyle(PairActionStyle())
                 .accessibilityIdentifier("pair.scan")
+
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(Tr.t("Paste a copied pairing link to connect."))
-                        .font(.footnote).foregroundStyle(.secondary)
-                    PasteButton(payloadType: String.self) { values in
-                        if let value = values.first { connect(value) } else { invalid = true }
+                    Text(Tr.t("Enter link or code")).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text)
+                    HStack(spacing: 8) {
+                        TextField(Tr.t("Enter link or code"), text: $link, prompt: Text(verbatim: "http://host:3787/pair#invite=…"))
+                            .dui(15)
+                            .focused($linkFocused)
+                            .privacySensitive()
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .submitLabel(.go)
+                            .onSubmit { connect(link) }
+                            .accessibilityIdentifier("pair.address")
+                        Button(Tr.t("Paste")) {
+                            if let s = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                                link = s; invalid = false
+                            }
+                        }
+                        .dui(14, weight: .semibold)
+                        .foregroundStyle(BackplaneDesign.accent)
+                        .padding(.horizontal, 10).frame(minHeight: 34)
+                        .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+                        .accessibilityIdentifier("pair.paste")
                     }
-                    .tint(BackplaneDesign.accent)
-                    .buttonBorderShape(.roundedRectangle(radius: 0))
-                    .accessibilityHint(Tr.t("Connects using the pasted pairing link."))
-                    .accessibilityIdentifier("pair.paste")
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(Tr.k("settings.pair")).font(.headline)
-                    TextField(Tr.k("settings.pair"), text: $link, prompt: Text(verbatim: "http://host:3787/pair#invite=…"))
-                        .privacySensitive()
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .submitLabel(.go)
-                        .onSubmit { connect(link) }
-                        .padding(14)
-                        .background(BackplaneDesign.panel)
-                        .overlay(Rectangle().stroke(invalid ? PhaseColor.bad : BackplaneDesign.line, lineWidth: 1))
-                        .accessibilityIdentifier("pair.address")
-                    Text(Tr.t("Use a fresh link, QR code, or short code from Settings → Devices.")).font(.footnote).foregroundStyle(.secondary)
+                    .padding(.leading, 12).padding(.trailing, 6).frame(minHeight: 48)
+                    .dbox(invalid ? PhaseColor.bad : BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
                     if invalid {
                         Text(Tr.t("Enter a valid hub address or pairing link."))
-                            .font(.footnote).foregroundStyle(PhaseColor.bad)
+                            .dui(13).foregroundStyle(PhaseColor.bad)
                             .accessibilityIdentifier("pair.address.error")
                     }
                 }
-                DisclosureGroup(Tr.t("Type a short code")) {
-                    TextField(Tr.t("Hub address"), text: $hubAddress).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        .submitLabel(.next).onSubmit { codeFocused = true }
-                    TextField(Tr.t("8-character code"), text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled().privacySensitive()
-                        .focused($codeFocused).submitLabel(.go).onSubmit { connectCode() }
-                    Button(Tr.t("Connect with code")) { connectCode() }.buttonStyle(PairActionStyle())
+
+                if !linkFocused {
+                    DisclosureGroup {
+                        VStack(alignment: .leading, spacing: 10) {
+                            TextField(Tr.t("Hub address"), text: $hubAddress).dui(15)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                                .submitLabel(.next).onSubmit { codeFocused = true }
+                                .padding(.horizontal, 12).frame(minHeight: 44)
+                                .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
+                            TextField(Tr.t("8-character code"), text: $code).dmono(15)
+                                .textInputAutocapitalization(.characters).autocorrectionDisabled().privacySensitive()
+                                .focused($codeFocused).submitLabel(.go).onSubmit { connectCode() }
+                                .padding(.horizontal, 12).frame(minHeight: 44)
+                                .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
+                        }.padding(.top, 10)
+                    } label: {
+                        Text(Tr.t("Type a short code")).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text)
+                    }
                 }
-                Button(Tr.k("native.pair.connect")) { connect(link) }
-                    .buttonStyle(PairActionStyle())
-                    .disabled(link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .opacity(link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1)
-                    .accessibilityIdentifier("pair.connect")
             }
             .frame(maxWidth: 520, alignment: .leading)
             .padding(24)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                DLine()
+                Button(Tr.k("native.pair.connect")) { connectAny() }
+                    .buttonStyle(PairActionStyle())
+                    .disabled(!canConnect)
+                    .accessibilityIdentifier("pair.connect")
+                    .padding(.horizontal, 24).padding(.vertical, 12)
+                    .frame(maxWidth: 568)
+            }
+            .frame(maxWidth: .infinity)
+            .background(BackplaneDesign.background)
         }
         .background(BackplaneDesign.background)
         .navigationBarTitleDisplayMode(.inline)

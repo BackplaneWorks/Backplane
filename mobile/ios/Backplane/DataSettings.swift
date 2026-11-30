@@ -77,13 +77,13 @@ struct DataSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(BackplaneDesign.faint)
-                    TextField(Tr.t("Search settings"), text: $query).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("settings.search")
+                    Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(BackplaneDesign.faint)
+                    TextField(Tr.t("Search settings"), text: $query).dui(15).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("settings.search")
                     if !query.isEmpty { Button { query = "" } label: { Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint) }.accessibilityLabel(Tr.t("Clear")) }
-                }.padding(.horizontal, 10).frame(height: 38).dbox()
+                }.padding(.horizontal, 10).frame(height: 40).dbox().dChromeCap()
                 if !query.trimmingCharacters(in: .whitespaces).isEmpty {
                     let f = found
-                    if f.isEmpty { Text(Tr.t("No matches")).dmono(12).foregroundStyle(BackplaneDesign.faint) }
+                    if f.isEmpty { Text(Tr.t("No matches")).dui(14).foregroundStyle(BackplaneDesign.faint) }
                     VStack(spacing: 0) {
                         ForEach(f) { x in
                             NavigationLink(value: x.page) {
@@ -133,12 +133,12 @@ struct DataSettingsView: View {
                 let rows = (p.own ?? []) + p.providers.flatMap { $0.accounts }
                 let all = p.people.map { $0.flatMap { $0.logins.flatMap { $0.bars } } } ?? rows.flatMap { $0.bars ?? [] }
                 if let b = all.max(by: { $0.used < $1.used }) { DUsageBar(bar: b, compact: true) }
-                else { Text(Tr.ios_settings_accounts_n(n: p.people?.count ?? rows.count)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                else { Text(Tr.ios_settings_accounts_n(n: p.people?.count ?? rows.count)).dui(12).foregroundStyle(BackplaneDesign.faint) }
             }
         case "settings.hubs":
-            Text(client.hubName.isEmpty ? Tr.t(client.conn.rawValue) : "\(client.hubName) · \(Tr.t(client.conn.rawValue))").dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1)
+            Text(client.hubDisplayName + " · " + Tr.t(client.conn.rawValue)).dui(12).foregroundStyle(BackplaneDesign.faint).lineLimit(1)
         case "settings.notifications":
-            Text(Tr.t(settings.alerts ? "Alerts on" : "Alerts off")).dmono(11).foregroundStyle(BackplaneDesign.faint)
+            Text(Tr.t(settings.alerts ? "Alerts on" : "Alerts off")).dui(12).foregroundStyle(BackplaneDesign.faint)
         default: EmptyView()
         }
     }
@@ -190,7 +190,7 @@ struct DataSettingsPageView: View {
     private func onOff(_ title: String, _ on: Binding<Bool>, id: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             DHeading(text: title)
-            DChoices(options: [(label: Tr.t("on"), value: true), (label: Tr.t("off"), value: false)], value: on).accessibilityIdentifier(id)
+            DChoices(options: [(label: Tr.t("On"), value: true), (label: Tr.t("Off"), value: false)], value: on).accessibilityIdentifier(id)
         }
     }
     private var title: String {
@@ -253,9 +253,32 @@ struct DataSettingsPageView: View {
         DChoices(options: [(label: Tr.k("settings.lang.auto"), value: "auto"), (label: Tr.k("settings.lang.en"), value: "en"), (label: Tr.k("settings.lang.ja"), value: "ja"), (label: Tr.k("settings.lang.es"), value: "es")], value: $settings.lang).accessibilityIdentifier("settings.lang")
         Text(Tr.k("settings.lang.note")).dui(13).foregroundStyle(BackplaneDesign.dim)
         DHeading(text: Tr.t("Appearance"))
-        DChoices(options: [(label: Tr.t("system"), value: "system"), (label: Tr.t("light"), value: "light"), (label: Tr.t("dark"), value: "dark")], value: $settings.appearance)
+        DChoices(options: [(label: Tr.t("System"), value: "system"), (label: Tr.t("Light"), value: "light"), (label: Tr.t("Dark"), value: "dark")], value: $settings.appearance)
         DHeading(text: Tr.t("Text size"))
-        DChoices(options: [(label: Tr.t("system"), value: "system")] + AppSettings.textSteps.map { (label: $0.tag, value: $0.tag) }, value: $settings.textSize).accessibilityIdentifier("settings.textsize")
+        let useSystemSize = Binding<Bool>(get: { settings.textSize == "system" }, set: { on in settings.textSize = on ? "system" : "m" })
+        let stepIdx = Binding<Double>(
+            get: { Double(AppSettings.textSteps.firstIndex(where: { $0.tag == settings.textSize }) ?? 2) },
+            set: { v in
+                let i = max(0, min(AppSettings.textSteps.count - 1, Int(v.rounded())))
+                settings.textSize = AppSettings.textSteps[i].tag
+            }
+        )
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle(isOn: useSystemSize) {
+                Text(Tr.t("System")).dui(15).foregroundStyle(BackplaneDesign.text)
+            }
+            .toggleStyle(.switch)
+            .tint(BackplaneDesign.accent)
+            if settings.textSize != "system" {
+                HStack(spacing: 12) {
+                    Text(verbatim: "A").font(.system(size: 12, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
+                    Slider(value: stepIdx, in: 0...Double(AppSettings.textSteps.count - 1), step: 1)
+                        .tint(BackplaneDesign.accent)
+                    Text(verbatim: "A").font(.system(size: 20, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
+                }
+            }
+        }
+        .accessibilityIdentifier("settings.textsize")
         DLine()
         DataViewerBackgroundSection(settings: settings)
     }

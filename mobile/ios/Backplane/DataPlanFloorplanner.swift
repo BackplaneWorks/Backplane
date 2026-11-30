@@ -55,11 +55,23 @@ struct DataMgmtHost: View {
         return PlanFloorplannerLogic.decodeBadge(from: raw)
     }
 
+    private func hasPlanContent() -> Bool {
+        guard let raw = client.mgmtRaw("plan"),
+              let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+            return false
+        }
+        if let items = obj["items"] as? [Any], !items.isEmpty { return true }
+        if let groups = obj["groups"] as? [Any], !groups.isEmpty { return true }
+        if let plan = obj["plan"] as? [String: Any], !plan.isEmpty { return true }
+        return badgeFor("plan").n > 0
+    }
+
     var body: some View {
         let _ = client.mgmtRev
         let panels = panelsList()
+        let showBar = !panels.isEmpty && (open == "plan" || hasPlanContent())
         VStack(spacing: 0) {
-            if !panels.isEmpty {
+            if showBar {
                 if open == "plan" {
                     DLine()
                     DataPlanFloorplannerView(client: client, fallbackProject: project)
@@ -75,41 +87,35 @@ struct DataMgmtHost: View {
                         Button {
                             open = on ? "" : p.id
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "list.bullet.rectangle")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.dim)
                                 Text(p.label.isEmpty ? Tr.k("gpui.mgmt.plan.tab") : Tr.t(p.label))
-                                    .dmono(12, bold: on)
-                                    .foregroundStyle(on ? BackplaneDesign.text : BackplaneDesign.dim)
+                                    .dui(14, weight: .semibold)
+                                    .foregroundStyle(BackplaneDesign.text)
                                 if badge.n > 0 {
                                     let tcol = badge.tone == "bad" ? BackplaneDesign.bad : BackplaneDesign.warn
                                     let bstr = badge.n > 99 ? "99+" : "\(badge.n)"
                                     Text(bstr)
                                         .dmono(10, bold: true)
                                         .foregroundStyle(tcol)
-                                        .padding(.horizontal, 4)
-                                        .padding(.vertical, 1)
-                                        .overlay(Rectangle().strokeBorder(tcol, lineWidth: 1))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(tcol.opacity(0.12), in: Capsule())
                                 }
+                                Spacer(minLength: 0)
+                                Image(systemName: on ? "chevron.down" : "chevron.up")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(BackplaneDesign.faint)
                             }
                             .padding(.horizontal, 14)
-                            .frame(minHeight: 40)
-                            .background(on ? BackplaneDesign.background : BackplaneDesign.panel)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                            .background(BackplaneDesign.panel)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("mgmt.tab.\(p.id)")
-                    }
-                    Spacer()
-                    if !open.isEmpty {
-                        Button {
-                            open = ""
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(BackplaneDesign.dim)
-                                .frame(width: 40, height: 40)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Tr.k("common.close"))
-                        .accessibilityIdentifier("mgmt.close")
                     }
                 }
                 .frame(maxWidth: .infinity)

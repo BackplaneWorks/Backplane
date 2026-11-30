@@ -791,7 +791,14 @@ final class PlotCanvas: MTKView {
     }
 
     func show(_ f: PlotFrame, bg: UInt32, slab: UInt32, look: [UInt32]) {
-        renderer.bg = SIMD4(Float((bg >> 16) & 255) / 255, Float((bg >> 8) & 255) / 255, Float(bg & 255) / 255, 1)
+        let br = Float((bg >> 16) & 255) / 255, bgc = Float((bg >> 8) & 255) / 255, bb = Float(bg & 255) / 255
+        let lum = 0.299 * br + 0.587 * bgc + 0.114 * bb
+        // Normalize dark viewer canvas to BackplaneDesign.view (#08090b) so board/schematic never show purple-black.
+        if lum < 0.2 {
+            renderer.bg = SIMD4(Float(0x08) / 255, Float(0x09) / 255, Float(0x0b) / 255, 1)
+        } else {
+            renderer.bg = SIMD4(br, bgc, bb, 1)
+        }
         renderer.look = look
         renderer.thick = f.thick > 0 ? f.thick : 1600
         renderer.load(f.chunks, fresh: f.fresh)
@@ -800,7 +807,12 @@ final class PlotCanvas: MTKView {
         // version of the same file keeps the view where the user left it
         let first = box.isEmpty || !fitted || f.fam != shownFam
         shownFam = f.fam
-        box = f.box
+        let isSchematic = f.fam.lowercased().contains("sch") || f.key.lowercased().contains("sch") || (f.edge.count == 4 && f.edge[0] > f.edge[2])
+        if isSchematic, f.box.count == 4 {
+            box = Self.schematicContentBox(frameBox: f.box, chunks: f.chunks)
+        } else {
+            box = f.box
+        }
         edge = f.edge.count == 4 && f.edge[0] <= f.edge[2] ? f.edge : f.box
         renderer.slab(edge, color: slab)
         if first { fitted = false; setNeedsLayout() }
@@ -810,6 +822,35 @@ final class PlotCanvas: MTKView {
         restorePose()
         run()
         setNeedsDisplay()
+    }
+
+    /// Tight bounding box of drawn schematic content + 8% margin, excluding sheet frame border lines and title block.
+    private static func schematicContentBox(frameBox: [Float], chunks: [PlotChunk]) -> [Float] {
+        let fw = frameBox[2] - frameBox[0], fh = frameBox[3] - frameBox[1]
+        guard fw > 0, fh > 0 else { return frameBox }
+        let mx = fw * 0.04, my = fh * 0.04
+        var minX = Float.greatestFiniteMagnitude, minY = Float.greatestFiniteMagnitude
+        var maxX = -Float.greatestFiniteMagnitude, maxY = -Float.greatestFiniteMagnitude
+        for c in chunks {
+            for p in c.pieces {
+                let b = p.box
+                let pw = b.z - b.x, ph = b.w - b.y
+                if pw < 0 || ph < 0 { continue }
+                // Exclude full-sheet border segments (either horizontal or vertical span > 70% of sheet)
+                if pw > fw * 0.70 || ph > fh * 0.70 { continue }
+                // Exclude outer 4% border frame markings (grid letters/numbers/ticks)
+                if b.z <= frameBox[0] + mx || b.x >= frameBox[2] - mx || b.w <= frameBox[1] + my || b.y >= frameBox[3] - my { continue }
+                // Exclude bottom-right title block
+                if b.x > frameBox[0] + fw * 0.55 && b.y > frameBox[1] + fh * 0.70 { continue }
+                if b.x < minX { minX = b.x }
+                if b.y < minY { minY = b.y }
+                if b.z > maxX { maxX = b.z }
+                if b.w > maxY { maxY = b.w }
+            }
+        }
+        guard maxX > minX, maxY > minY else { return frameBox }
+        let dx = (maxX - minX) * 0.08, dy = (maxY - minY) * 0.08
+        return [minX - dx, minY - dy, maxX + dx, maxY + dy]
     }
 
     // the picked piece ("chunk,info" of the held chunks), drawn bright
