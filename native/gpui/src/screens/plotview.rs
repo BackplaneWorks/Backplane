@@ -88,9 +88,10 @@ impl TessKey {
 }
 /// The plot's geometry at one camera, one chunk at a time: chunk `i`'s paths (its colour unfaded; the fade is applied when the paint list is
 /// composited) and whether any of it was culled for lying outside the canvas and the `pad`. A chunk with nothing to draw is `None`.
+/// `_src` keeps the source `Arc<Chunk>` allocations alive while `Geo` is held so `TessKey.chunks` pointer identities cannot be reused (ABA).
 /// (`Arc`: the background tessellation hands the geometry to the window's thread.)
 #[derive(Clone)]
-pub struct Geo { pub key: TessKey, pub chunks: Vec<Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>>, pub culled: bool }
+pub struct Geo { pub key: TessKey, pub chunks: Vec<Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>>, pub culled: bool, _src: Vec<std::sync::Arc<Chunk>> }
 impl Geo {
     /// Every chunk of the plot as paths, in the frame's chunk order (the paint walks them in the layers' order), culled to the canvas and
     /// `pad` px around it. `culled` says whether anything lay outside: the plot then serves only the cameras `moved` allows; a plot that
@@ -104,7 +105,7 @@ impl Geo {
             culled |= out;
             per.push((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out)));
         }
-        Geo { key, chunks: per, culled }
+        Geo { key, chunks: per, culled, _src: chunks.to_vec() }
     }
     /// The plot's geometry for the camera `now` asks for, keeping what `prev` made for the chunks the frame did not change: a re-plot after a
     /// save changes one or two of them, and only those are made again. The kept paths are of `prev`'s camera, so the made ones are too, and the
@@ -134,7 +135,7 @@ impl Geo {
                 }
             }
         }
-        (Geo { key: TessKey { chunks: now.chunks, scale: prev.key.scale, size: prev.key.size, at: prev.key.at, pad: eff_pad }, chunks: per, culled }, made)
+        (Geo { key: TessKey { chunks: now.chunks, scale: prev.key.scale, size: prev.key.size, at: prev.key.at, pad: eff_pad }, chunks: per, culled, _src: chunks.to_vec() }, made)
     }
 }
 /// The paint list for one layers' order: each shown chunk's paths with its fade applied, in the order (and last the lifted layer) the hub
@@ -171,8 +172,8 @@ fn tess_ahead(this: &Entity<Backplane>, cx: &mut App, slot: usize, chunks: &[std
             let _ = weak.update(cx, |app, cx| {
                 if !finish_tess(&running, app.screens.plots.owner == owner && app.screens.plots[slot].key == source) { return }
                 let pv = app.screens.pv(slot);
-                // (a zoom or canvas that changed meanwhile: this geometry is of the old one, and the paint on show keeps its own)
-                if pv.tess.as_ref().map_or(true, |t| t.key.same_view(&geo.key)) { pv.tess = Some(geo); pv.flat = None; cx.notify(); }
+                // (a zoom, canvas or re-plot that changed meanwhile: this geometry is of the old one, and the paint on show keeps its own)
+                if pv.tess.as_ref().map_or(true, |t| t.key.same_plot(&geo.key)) { pv.tess = Some(geo); pv.flat = None; cx.notify(); }
             });
         }).detach();
     });
