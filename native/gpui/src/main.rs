@@ -513,6 +513,22 @@ fn window_failed<T>(e: anyhow::Error) -> T { eprintln!("Backplane: cannot open i
 /// Quit from the next executor turn: the platform may still be inside its own handler for the close (X11 holds its client borrowed there, and `quit` borrows it again: "already borrowed").
 fn quit_later(cx: &mut App) { cx.spawn(async move |cx| { let _ = cx.update(|cx| cx.quit()); }).detach(); }
 
+/// X11 WM_CLASS and Wayland app_id for every Backplane window; matches `StartupWMClass=backplane` in `deploy/backplane.desktop`.
+pub(crate) const APP_ID: &str = "backplane";
+
+/// Build `WindowOptions` with Backplane's `app_id`, windowed bounds, and titlebar title.
+pub(crate) fn window_options(bounds: Bounds<Pixels>, title: impl Into<SharedString>) -> WindowOptions {
+    WindowOptions {
+        app_id: Some(APP_ID.into()),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 fn main()->anyhow::Result<()> {
     #[cfg(target_os="macos")] plat::adopt_app_bundle(); // Backplane.app's launcher named the app as this process's bundle (deploy/mac/launcher.c)
     #[cfg(feature="cef")]
@@ -550,7 +566,7 @@ fn main()->anyhow::Result<()> {
         // BACKPLANE_GPUI_SIZE=WxH: the window's size in logical px (the size-matrix e2e; docs/e2e/SIZES.md)
         let (ww,wh)=std::env::var("BACKPLANE_GPUI_SIZE").ok().and_then(|v|{let (w,h)=v.split_once('x')?;Some((w.trim().parse::<f32>().ok()?,h.trim().parse::<f32>().ok()?))}).unwrap_or((1400.,900.));
         let bounds=Bounds::centered(None,size(px(ww),px(wh)),cx);
-        let opts=WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),titlebar:Some(TitlebarOptions{title:Some("Backplane GPUI · experimental".into()),..Default::default()}),..Default::default()};
+        let opts=window_options(bounds,"Backplane GPUI · experimental"); // i18n-ok: initial window title, replaced once the project loads
         if let Some(spec)=config.solid_demo.clone() { // --solid-demo TRIS|FILE[,STEPS]: the 3D page alone on a synthetic model or a frame file (measurement, check mode)
             let mut it=spec.split(',');let source=it.next().unwrap_or("100000").to_string();let steps=it.next().and_then(|t|t.parse().ok()).unwrap_or(200);
             cx.open_window(opts,move|_,cx|cx.new(|cx|viewers::demo::Demo::new(cx,&source,steps,started))).unwrap_or_else(window_failed);
@@ -572,4 +588,95 @@ fn main()->anyhow::Result<()> {
         if std::env::var_os("BACKPLANE_GPUI_LOOPTRACE").is_some() {cx.spawn(async move|cx|{loop{let t=Instant::now();cx.background_executor().timer(Duration::from_millis(100)).await;let late=t.elapsed().as_secs_f64()*1e3-100.;if late>50.{eprintln!("GPUI_LOOP {{\"what\":\"wake\",\"ms\":{late:.1},\"at_ms\":{}}}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|d|d.as_millis()));}}}).detach();}
         if let Some(secs)=exit_after {cx.spawn(async move|cx|{cx.background_executor().timer(Duration::from_secs_f64(secs)).await;let _=cx.update(|cx|cx.quit());}).detach();}
     });Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{APP_ID, window_options};
+    use gpui::{Bounds, WindowBounds, point, px, size};
+    use std::path::{Path, PathBuf};
+
+    fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn window_options_sets_app_id_matching_desktop_entry() {
+        let bounds = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: size(px(1400.), px(900.)),
+        };
+        let opts = window_options(bounds, "Backplane");
+        assert_eq!(APP_ID, "backplane");
+        assert_eq!(opts.app_id.as_deref(), Some(APP_ID));
+        assert_eq!(opts.window_bounds, Some(WindowBounds::Windowed(bounds)));
+        assert_eq!(
+            opts.titlebar.as_ref().and_then(|t| t.title.as_ref().map(|s| s.as_str())),
+            Some("Backplane")
+        );
+
+        let desktop = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/backplane.desktop"),
+        )
+        .unwrap();
+        let expected = format!("StartupWMClass={APP_ID}");
+        assert!(
+            desktop.lines().any(|line| line.trim() == expected),
+            "deploy/backplane.desktop missing `{expected}`"
+        );
+    }
+
+    #[test]
+    fn every_window_options_goes_through_window_options_helper() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs(&src_dir, &mut files);
+        files.sort();
+
+        fn non_test_prefix(raw: &str) -> &str {
+            let mut offset = 0;
+            while let Some(pos) = raw[offset..].find("#[cfg(test)]\nmod ") {
+                let start = offset + pos;
+                let mod_line = raw[start + "#[cfg(test)]\n".len()..].lines().next().unwrap_or("");
+                if mod_line.contains('{') {
+                    return &raw[..start];
+                }
+                offset = start + "#[cfg(test)]\nmod ".len();
+            }
+            raw
+        }
+
+        let mut hits = Vec::new();
+        for file in files {
+            let raw = std::fs::read_to_string(&file).unwrap();
+            let non_test = non_test_prefix(&raw);
+            let rel = file.strip_prefix(&src_dir).unwrap().to_string_lossy().replace('\\', "/");
+            for (idx, line) in non_test.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("").replace("-> WindowOptions", "");
+                let count = code.matches("WindowOptions {").count()
+                    + code.matches("WindowOptions{").count()
+                    + code.matches("WindowOptions::").count();
+                for _ in 0..count {
+                    hits.push(format!("{rel}:{}", idx + 1));
+                }
+            }
+        }
+
+        assert_eq!(
+            hits.len(),
+            1,
+            "all WindowOptions values must go through crate::window_options so app_id is never omitted; found: {hits:?}"
+        );
+        assert!(
+            hits[0].starts_with("main.rs:"),
+            "expected the sole WindowOptions literal in main.rs, found: {hits:?}"
+        );
+    }
 }
