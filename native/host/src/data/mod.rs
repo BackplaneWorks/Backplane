@@ -629,44 +629,46 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     }
     let unans_val = hub.setting(&crate::agents::unanswered::key(th)).await.unwrap_or_default();
     let unanswered = crate::agents::unanswered::picture(&unans_val, running);
-    let now_s = now_ms() / 1000;
-    let read_meta = |st: &crate::state::State| {
-        let tok_pre = {
-            let ep = format!(
-                "{}{}",
-                st.settings.get("tok.epoch").map(String::as_str).unwrap_or(""),
-                st.settings.get("tok.recount").map(String::as_str).unwrap_or(""),
-            );
-            if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") }
-        };
-        let spent_nano = crate::present::tokstats::totals(
-            st.settings.get(&format!("{tok_pre}t.{th}")).map(String::as_str).unwrap_or(""),
-        ).1;
-        let budget = crate::agents::budget::picture(
-            st.settings.get(&crate::agents::budget::paused_key(th)).map(String::as_str).unwrap_or(""),
-            st.settings.get(crate::agents::budget::DEFAULT_KEY).map(String::as_str).unwrap_or(""),
-            st.settings.get(&crate::agents::budget::thread_key(th)).map(String::as_str).unwrap_or(""),
-            spent_nano,
-        );
-        let zone = crate::present::thread::person_zone(st);
-        let quota = crate::agents::quota::picture(
-            st.settings.get(&crate::agents::quota::paused_key(th)).map(String::as_str).unwrap_or(""),
-            st.settings.get(crate::agents::quota::FIVE_HOUR_KEY).map(String::as_str).unwrap_or(""),
-            st.settings.get(crate::agents::quota::WEEKLY_KEY).map(String::as_str).unwrap_or(""),
-            st.settings.get(&crate::agents::quota::override_key(th)).map(String::as_str).unwrap_or(""),
-            now_s,
-            &|r| zone.as_ref().map(|z| crate::present::thread::clock(r, now_s, z)).unwrap_or_default(),
-        );
-        let tok_chip = crate::present::keys::tok_chip(st, th);
-        (budget, quota, tok_chip)
-    };
-    let (budget, quota, tok_chip) = crate::statehost::with_state_of(hub, read_meta)
-        .or_else(|| crate::statehost::policies().and_then(|p| p.with_state(read_meta)))
-        .unwrap_or_else(|| (Value::Null, Value::Null, String::new()));
     let mut resp = json!({"thread":thread,"entries":out,"next":next,"unanswered":unanswered});
-    if !budget.is_null() { resp["budget"] = budget; }
-    if !quota.is_null() { resp["quota"] = quota; }
-    if !tok_chip.is_empty() { resp["tokChip"] = json!(tok_chip); }
+    if before == 0 {
+        let now_s = now_ms() / 1000;
+        let read_meta = |st: &crate::state::State| {
+            let tok_pre = {
+                let ep = format!(
+                    "{}{}",
+                    st.settings.get("tok.epoch").map(String::as_str).unwrap_or(""),
+                    st.settings.get("tok.recount").map(String::as_str).unwrap_or(""),
+                );
+                if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") }
+            };
+            let spent_nano = crate::present::tokstats::totals(
+                st.settings.get(&format!("{tok_pre}t.{th}")).map(String::as_str).unwrap_or(""),
+            ).1;
+            let budget = crate::agents::budget::picture(
+                st.settings.get(&crate::agents::budget::paused_key(th)).map(String::as_str).unwrap_or(""),
+                st.settings.get(crate::agents::budget::DEFAULT_KEY).map(String::as_str).unwrap_or(""),
+                st.settings.get(&crate::agents::budget::thread_key(th)).map(String::as_str).unwrap_or(""),
+                spent_nano,
+            );
+            let zone = crate::present::thread::person_zone(st);
+            let quota = crate::agents::quota::picture(
+                st.settings.get(&crate::agents::quota::paused_key(th)).map(String::as_str).unwrap_or(""),
+                st.settings.get(crate::agents::quota::FIVE_HOUR_KEY).map(String::as_str).unwrap_or(""),
+                st.settings.get(crate::agents::quota::WEEKLY_KEY).map(String::as_str).unwrap_or(""),
+                st.settings.get(&crate::agents::quota::override_key(th)).map(String::as_str).unwrap_or(""),
+                now_s,
+                &|r| zone.as_ref().map(|z| crate::present::thread::clock(r, now_s, z)).unwrap_or_default(),
+            );
+            let tok_chip = crate::present::keys::tok_chip(st, th);
+            (budget, quota, tok_chip)
+        };
+        let (budget, quota, tok_chip) = crate::statehost::with_state_of(hub, read_meta)
+            .or_else(|| crate::statehost::policies().and_then(|p| p.with_state(read_meta)))
+            .unwrap_or_else(|| (Value::Null, Value::Null, String::new()));
+        if !budget.is_null() { resp["budget"] = budget; }
+        if !quota.is_null() { resp["quota"] = quota; }
+        if !tok_chip.is_empty() { resp["tokChip"] = json!(tok_chip); }
+    }
     Ok(resp)
 }
 

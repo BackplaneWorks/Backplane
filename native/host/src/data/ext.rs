@@ -317,19 +317,10 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         }
         "limits.set" => {
             let (key, val) = (s(p, "key"), s(p, "value"));
-            let clean = match key {
-                k if k == crate::agents::budget::DEFAULT_KEY => match crate::agents::budget::validate_input(val) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(err(e))),
-                },
-                k if k == crate::agents::quota::FIVE_HOUR_KEY || k == crate::agents::quota::WEEKLY_KEY => match crate::agents::quota::validate_input(val) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(err(e))),
-                },
-                "person.tz" => val.trim().to_string(),
-                _ => return Some(Err(err("key not allowed"))),
-            };
-            rpc(hub, c, "setting.set", json!({"key": key, "value": clean})).await.map(|_| json!({"key": key, "value": clean}))
+            match limits_set_request(key, val) {
+                Ok((method, params, stored)) => rpc(hub, c, method, params).await.map(|_| json!({"key": key, "value": stored})),
+                Err(e) => Err(err(e)),
+            }
         }
         "privacy.ids" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
         "voice.start" | "voice.stop" | "voice.act" | "voice.view" | "voice.key" | "voice.page" | "voice.page.act" | "voice.always" => voice(hub, c, m, p).await,
@@ -1042,6 +1033,22 @@ async fn sanitize_browser_plan_params(hub: &Arc<Hub>, m: &str, p: &Value) -> Res
     Ok(q)
 }
 
+fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, String), &'static str> {
+    if key == "person.tz" {
+        let z = val.trim();
+        let stored = if z == "auto" { String::new() } else { z.to_string() };
+        return Ok(("zone.set", json!({"zone": z}), stored));
+    }
+    let clean = match key {
+        k if k == crate::agents::budget::DEFAULT_KEY => crate::agents::budget::validate_input(val)?,
+        k if k == crate::agents::quota::FIVE_HOUR_KEY || k == crate::agents::quota::WEEKLY_KEY => {
+            crate::agents::quota::validate_input(val)?
+        }
+        _ => return Err("key not allowed"),
+    };
+    Ok(("setting.set", json!({"key": key, "value": clean}), clean))
+}
+
 #[cfg(test)]
 mod pick_tests {
     use super::*;
@@ -1099,5 +1106,30 @@ mod pick_tests {
             std::os::unix::fs::symlink(&outside_plan, &sub_sidecar).unwrap();
             assert!(check_browser_plan_path(&roots, &home, sub_pro.to_str().unwrap()).is_err());
         }
+    }
+
+    #[test]
+    fn limits_set_routes_tz_through_zone_set_and_never_stores_auto() {
+        let (m, q, stored) = limits_set_request("person.tz", "auto").unwrap();
+        assert_eq!(m, "zone.set");
+        assert_eq!(q, json!({"zone": "auto"}));
+        assert_eq!(stored, "", "auto clears person.tz instead of storing literal 'auto'");
+
+        let (m, q, stored) = limits_set_request("person.tz", " Asia/Tokyo ").unwrap();
+        assert_eq!(m, "zone.set");
+        assert_eq!(q, json!({"zone": "Asia/Tokyo"}));
+        assert_eq!(stored, "Asia/Tokyo");
+
+        let (m, q, stored) = limits_set_request(crate::agents::budget::DEFAULT_KEY, "$10").unwrap();
+        assert_eq!(m, "setting.set");
+        assert_eq!(q, json!({"key": crate::agents::budget::DEFAULT_KEY, "value": "10"}));
+        assert_eq!(stored, "10");
+
+        let (m, q, stored) = limits_set_request(crate::agents::quota::FIVE_HOUR_KEY, "80%").unwrap();
+        assert_eq!(m, "setting.set");
+        assert_eq!(q, json!({"key": crate::agents::quota::FIVE_HOUR_KEY, "value": "80"}));
+        assert_eq!(stored, "80");
+
+        assert!(limits_set_request("agent.provider", "claude").is_err());
     }
 }
