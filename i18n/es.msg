@@ -4490,6 +4490,7 @@ ios.image.incoming = Imagen lista: abre un hilo para enviarla.
 ios.image.loadfail = No se pudo cargar la imagen.
 ios.image.unavailable = Imagen no disponible
 native.permission.photos.add = Backplane guarda en tu fototeca las imágenes que elijas en un hilo.
+native.permission.local.network = Backplane se conecta a tu hub de Backplane vinculado en tu red local o tailnet.
 ios.buy.ask = ¿Iniciar un hilo de compra para {project}?
 ios.settings.accounts.usage = Cuentas y uso
 ios.settings.machines.devices = Máquinas y dispositivos

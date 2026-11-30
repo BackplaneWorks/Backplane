@@ -22,6 +22,9 @@
 	<!-- Save to Photos: a picture in a thread, long-pressed or from its full view -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>@NSPhotoLibraryAddUsageDescription@</string>
+	<!-- local hub discovery/connection on LAN or tailnet -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>@NSLocalNetworkUsageDescription@</string>
 	<!-- a picture handed over by another app (Open in / Share, Files): it waits in the composer of the thread that is open -->
 	<key>CFBundleDocumentTypes</key>
 	<array>

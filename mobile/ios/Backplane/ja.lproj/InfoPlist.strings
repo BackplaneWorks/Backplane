@@ -2,3 +2,4 @@
 "NSCameraUsageDescription" = "コンピューターに表示されたペアリングコードを読み取り、接続します。";
 "NSMicrophoneUsageDescription" = "スレッドに音声入力する間だけ声を録音し、文字にするためにコンピューターへ送ります。";
 "NSPhotoLibraryAddUsageDescription" = "スレッドで選んだ画像を写真ライブラリに保存します。";
+"NSLocalNetworkUsageDescription" = "ローカルネットワークやテイルネット上のペアリング済み Backplane ハブに接続します。";

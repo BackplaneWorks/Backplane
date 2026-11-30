@@ -4511,6 +4511,7 @@ ios.image.incoming = 画像の準備ができました。送るスレッドを�
 ios.image.loadfail = 画像を読み込めませんでした。
 ios.image.unavailable = 画像を表示できません
 native.permission.photos.add = スレッドで選んだ画像を写真ライブラリに保存します。
+native.permission.local.network = ローカルネットワークやテイルネット上のペアリング済み Backplane ハブに接続します。
 ios.buy.ask = {project} の購入スレッドを開始しますか？
 ios.settings.accounts.usage = アカウントと使用量
 ios.settings.machines.devices = マシンとデバイス

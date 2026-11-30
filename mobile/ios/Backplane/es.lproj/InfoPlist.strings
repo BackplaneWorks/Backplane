@@ -2,3 +2,4 @@
 "NSCameraUsageDescription" = "Backplane lee el código de vinculación que muestra tu ordenador para conectarse a él.";
 "NSMicrophoneUsageDescription" = "Backplane graba tu voz mientras dictas en un hilo y la envía a tu ordenador para convertirla en texto.";
 "NSPhotoLibraryAddUsageDescription" = "Backplane guarda en tu fototeca las imágenes que elijas en un hilo.";
+"NSLocalNetworkUsageDescription" = "Backplane se conecta a tu hub de Backplane vinculado en tu red local o tailnet.";
