@@ -9,11 +9,13 @@ import {
   SETTINGS_GROUPS,
   SETTINGS_PAGES,
   filterSettingsNav,
+  formatEnterpriseAutolink,
   parseBudgetUsd,
   parseQuotaStopPct,
   rankSearchItems,
   resolveTheme,
   settingRowSlug,
+  type EnterpriseAutolinkStatus,
   type SettingsGroupId,
   type SettingsPageId,
   type SettingsPageMeta,
@@ -126,6 +128,7 @@ export interface EnterpriseStatus {
   error?: string;
   backup?: { at?: number; sent?: number; restored?: number; error?: string | null } | null;
   remote_hub?: { configured?: boolean; status?: string; label?: string; url?: string } | null;
+  autolink?: EnterpriseAutolinkStatus | null;
   sync_result?: { sent?: number; restored?: number } | null;
 }
 
@@ -1694,6 +1697,28 @@ export class SettingsModal {
       );
     }
     info.appendChild(detail);
+
+    if (st?.connected && st.autolink?.enabled === true) {
+      const view = formatEnterpriseAutolink(st.autolink, {
+        label: t("enterprise.autolink.label"),
+        thisDesktop: t("enterprise.autolink.this.desktop"),
+        connected: t("enterprise.autolink.connected"),
+        linking: t("enterprise.autolink.linking"),
+        reconnecting: t("enterprise.autolink.reconnecting"),
+        starting: t("enterprise.autolink.starting"),
+        unlinked: t("enterprise.autolink.unlinked"),
+        disabledServer: t("enterprise.autolink.disabled.server"),
+        authExpired: t("enterprise.autolink.auth.expired"),
+        error: t("enterprise.autolink.error"),
+      });
+      if (view) {
+        const alEl = document.createElement("div");
+        alEl.className = "bp-settings-row-detail" + (view.tone === "bad" ? " bp-bad" : "");
+        alEl.setAttribute("data-testid", "enterprise-autolink-status");
+        alEl.textContent = view.text;
+        info.appendChild(alEl);
+      }
+    }
 
     if (this.enterpriseMsg) {
       const msg = document.createElement("div");

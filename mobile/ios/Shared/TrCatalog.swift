@@ -5310,6 +5310,19 @@ enterprise.remote.offline	Offline	オフライン	Sin conexión
 enterprise.remote.configured	Configured	設定済み	Configurado
 enterprise.err.hub.unreachable	The hub is not reachable. Try again.	ハブに接続できません。もう一度お試しください。	El hub no está accesible. Inténtalo de nuevo.
 enterprise.web.manage.desktop	Sign in and manage Backplane Cloud credentials in the Backplane desktop app under Settings → Accounts.	Backplane Cloud のサインインと認証情報の管理は、デスクトップアプリの「設定 → アカウント」で行ってください。	Inicia sesión y gestiona las credenciales de Backplane Cloud en la app de escritorio en Ajustes → Cuentas.
+enterprise.autolink.label	Desktop hub	デスクトップハブ	Hub de escritorio
+enterprise.autolink.this.desktop	This desktop	このデスクトップ	Este escritorio
+enterprise.autolink.connected	Connected	接続済み	Conectado
+enterprise.autolink.linking	Linking…	リンク中…	Vinculando…
+enterprise.autolink.reconnecting	Reconnecting…	再接続中…	Reconectando…
+enterprise.autolink.starting	Starting…	開始中…	Iniciando…
+enterprise.autolink.unlinked	Unlinked	リンク解除済み	Desvinculado
+enterprise.autolink.disabled.server	Unavailable on server	サーバーで利用不可	No disponible en el servidor
+enterprise.autolink.auth.expired	Sign-in expired	サインイン期限切れ	Sesión expirada
+enterprise.autolink.error	Link error	リンクエラー	Error de vínculo
+enterprise.autolink.reconnect	Reconnect desktop	デスクトップを再接続	Reconectar escritorio
+enterprise.autolink.link	Link desktop	デスクトップをリンク	Vincular escritorio
+enterprise.autolink.unlink	Unlink desktop	デスクトップのリンクを解除	Desvincular escritorio
 inbox.recent	Recently finished	最近完了	Terminados hace poco
 inbox.agenda	Reminders & tasks	リマインダーとタスク	Recordatorios y tareas
 inbox.task.doing	Doing	進行中	En curso
