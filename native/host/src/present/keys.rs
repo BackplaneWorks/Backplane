@@ -59,6 +59,7 @@ fn plain_signal(st: &State, id: &str) -> Option<u8> {
     if t.deleted { return None }
     let linked = t.pending > 0 || st.queue.get(id).map_or(false, |q| !q.is_empty())
         || ["bg", "watch", "auth.wait", "order.wait", "launch"].iter().any(|k| st.settings.get(&format!("{k}.{id}")).map_or(false, |v| !v.is_empty()))
+        || crate::state::visible::secret_asks(st, id)
         || st.asks.values().any(|(th, _)| th == id) || st.tasks.values().any(|(p, c, _, _)| p == id || c == id);
     if linked { return signal::index(st).get(id).copied() }
     let blocked = t.turn == Turn::Failed;

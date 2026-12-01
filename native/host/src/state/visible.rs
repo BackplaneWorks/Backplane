@@ -30,7 +30,7 @@ pub fn wants_person(st: &State, id: &str) -> bool {
 }
 /// Whether a secret request (`secret.ask.<name>` = {thread,...}) waits on the person for this thread. The settings are read once per state and
 /// fold position (a sidebar asks for every thread of several states each time it draws).
-fn secret_asks(st: &State, id: &str) -> bool {
+pub(crate) fn secret_asks(st: &State, id: &str) -> bool {
     thread_local! { static C: std::cell::RefCell<HashMap<usize, (u64, usize, HashSet<String>)>> = Default::default(); }
     let key = st as *const State as usize;
     C.with(|c| {

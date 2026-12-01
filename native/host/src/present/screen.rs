@@ -74,7 +74,7 @@ fn bot_rows(st: &State, hub: &str, now: u64, uber: &str, mark: &Value) -> Vec<Va
     bots.iter().map(|(id,b)| {
         let name=if bots.iter().filter(|(_,other)|other.name.eq_ignore_ascii_case(&b.name)).count()>1 { format!("{} ({})",b.name,crate::net::far::local(id)) }else{b.name.clone()};
         let t=st.threads.get(&b.thread);
-        let (mood,note)=if st.asks.values().any(|(th,open)| th==&b.thread && *open) || t.map_or(false,|t|t.pending>0) { ("wait","needs you") }
+        let (mood,note)=if crate::state::visible::wants_person(st, &b.thread) { ("wait","needs you") }
             else if t.map_or(false,|t|t.turn==crate::state::Turn::Running) || st.queue.get(&b.thread).map_or(false,|q|!q.is_empty()) {
                 if now<=b.talked.saturating_add(60) { ("talk","talking") }else{("work","working")}
             } else if t.map_or(false,|t|t.turn==crate::state::Turn::Failed) { ("error","failed") }

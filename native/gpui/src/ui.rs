@@ -25,7 +25,7 @@ pub fn link_address(light: bool, text: &str, w: Pixels) -> Div {
 pub fn link_chars(w: f32) -> usize { ((w - 24.) / (11. * 0.62 * crate::scale::s())).floor().max(8.) as usize }
 pub(crate) fn rail_rows(viewer: &Value, simulation: bool) -> Vec<RailRow<'_>> {
     if let Some(rows) = viewer["rail"].as_array() {
-        return rows.iter().filter(|r| simulation || r["id"] != "simulation").map(|row| {
+        return rows.iter().filter(|r| (simulation || r["id"] != "simulation") && r["id"] != "commands").map(|row| {
             let field = |name: &str| row[name].as_str().unwrap_or("");
             RailRow { id: field("id"), label: field("label"), icon: field("icon"), group: field("group"),
                 key: field("key"), state: field("state"), why: field("why"), present: row["present"] == true }
@@ -37,15 +37,15 @@ pub(crate) fn rail_rows(viewer: &Value, simulation: bool) -> Vec<RailRow<'_>> {
      ("simulation", "Simulation", "gauge", "design"), ("split", "Split", "layout-panel-left", "layout"), // i18n-ok: fallback labels drawn through trs
      ("mech", "Mech", "wrench", "layout"), ("files", "Files", "folder", "work"), ("diff", "Diff", "diff", "work"), // i18n-ok: fallback labels drawn through trs
      ("review", "Review", "circle-check", "work"), ("browser", "Browser", "globe", "work"), // i18n-ok: fallback labels drawn through trs
-     ("terminal", "Terminal", "terminal", "tools"), ("commands", "Commands", "search", "tools")] // i18n-ok: fallback labels drawn through trs
+     ("terminal", "Terminal", "terminal", "tools")] // i18n-ok: fallback labels drawn through trs
         .into_iter().filter(|(id, ..)| *id != "simulation" || simulation)
         .map(|(id, label, icon, group)| RailRow { id, label, icon, group, key: crate::keys::rail_letter(id), ..Default::default() }).collect()
 }
 
 /// A room's or a linked machine's bot page (`data.bot.kind` room/remote, not a swarm): no thread is open, so every rail entry that needs one is drawn
-/// off and says why, as on a bot's own page; Terminal and Commands stay.
+/// off and says why, as on a bot's own page; Terminal stays.
 pub(crate) fn rail_rows_off(rows: Vec<RailRow<'_>>) -> Vec<RailRow<'_>> {
-    rows.into_iter().map(|r| if matches!(r.id, "terminal" | "commands") { r } else { RailRow { state: "disabled", why: "Open a thread to use this" /* i18n-ok: drawn through trs (gpui.rail.no.thread) */, present: false, ..r } }).collect()
+    rows.into_iter().map(|r| if r.id == "terminal" { r } else { RailRow { state: "disabled", why: "Open a thread to use this" /* i18n-ok: drawn through trs (gpui.rail.no.thread) */, present: false, ..r } }).collect()
 }
 /// The top bar's crumb after Backplane on a bot's, a room's or a remote bot's page: Some(None) for a bot (its chat's title, the bot's name, follows),
 /// `#room` for a room, the bot's name for a remote one; None on any other page (the project's crumb).
@@ -1245,7 +1245,7 @@ impl Render for Backplane {
         let quiet = Value::Null; let box_thread = if chrome { thread } else { &quiet };
         crate::keys::set_tip_font(&self.local.font);
         crate::keys::set_tip_menu(self.screens.ctx.is_some());
-        let head = if head_thread { self.screens.head.layout(window, f32::from(window.viewport_size().width), &string(thread, "title"), &crate::screens::tools::tools(thread), &self.local.font, 13. * self.local.text_pct as f32 / 100.) } else { Default::default() };
+        let head = if head_thread { self.screens.head.layout(window, f32::from(window.viewport_size().width), &string(thread, "title"), &crate::screens::head::header_tools(thread), &self.local.font, 13. * self.local.text_pct as f32 / 100.) } else { Default::default() };
         let (mut top_mid, mut head_row): (Option<AnyElement>, Option<AnyElement>) = (None, None);
         if head_thread {
             let cells = crate::screens::panels::cells(cx, light, &self.screens.panels, thread);
@@ -1551,7 +1551,7 @@ impl Render for Backplane {
                         // held Ctrl: its key at the end of the bar (0.14's "Ctrl K"), in room the bar always has
                         .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(div().flex_1()).child(div().flex().gap(px(2.)).children(crate::keys::caps(&crate::keys::hint(&self.local, "palette")).iter().map(|k| crate::screens::hints::cap(light, k, false))))))
                     .child(with_rect(div().id("improvements-btn"), || "ui:Improvements".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| crate::screens::improvements::toggle(this, cx))).px_2().flex().items_center().gap_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(ic(light, "message-square", 15., "dim")).child(trs("Improvements")))
-                    .child(with_rect(div().id("search-btn"), || "ui:Search".to_string()).cursor_pointer().tooltip(crate::keys::tip("Filter projects and threads", "", light)).on_click(cx.listener(|this, _, _, cx| this.focus_search(cx))).child(ic(light, "search", 15., "dim"))).child(with_rect(div().id("gear"), || "ui:Settings".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.open_settings(cx); })).child(ic(light, "settings", 15., "dim")))))
+                    .child(with_rect(div().id("gear"), || "ui:Settings".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.open_settings(cx); })).child(ic(light, "settings", 15., "dim")))))
             .children(if kscreen { None } else { crate::screens::strip::view(light, &self.data) })
             .child(div().flex_1().min_h_0().flex()
                 // sidebar
@@ -1659,6 +1659,16 @@ impl Render for Backplane {
                             .children(crate::screens::voice::always_pill(cx, light, &self.screens.voice))
                             .child(crate::screens::bar::fit(with_rect(chip(light, String::new()).id("dictate"), || "ui:Dictate".to_string())).flex_shrink_0().cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_down(cx))).on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_up(cx))).on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_up(cx))).child(ic(light, "mic", 16., if dictating { "accent" } else { "dim" })))
+                            .children(crate::screens::sidebox::show_stop(box_thread).then(|| {
+                                crate::screens::bar::fit(with_rect(div().id("composer-stop"), || "tool:interrupt".to_string()))
+                                    .flex_shrink_0().px_3().py_1().flex().items_center().gap_1()
+                                    .border_1().border_color(c("bad")).bg(c("panel")).text_color(c("bad")).cursor_pointer()
+                                    .hover(|s| s.bg(c("bad")).text_color(c("on-accent")))
+                                    .tooltip(crate::keys::tip("Stop the running turn", &crate::keys::hint(&self.local, "stop"), light))
+                                    .child(ic(light, "stop", 12., "bad"))
+                                    .child(crate::i18n::trs("Stop"))
+                                    .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("interrupt".into(), String::new())); cx.notify(); }))
+                            }))
                             .child({ let (lbl, bg) = crate::screens::planmode::send_button(box_thread, crate::screens::voice::flashing(&self.screens.voice));
                                 crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().px_4().py_1().bg(c(bg)).text_color(c("on-accent")).cursor_pointer().child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
                     .when(has_swarm && shows_bot_overlay(has_home), |d| d.child(self.screens.parts.el(Backplane::swarm_part, StyleRefinement::default().absolute().inset_0(), cx)))
@@ -1867,7 +1877,8 @@ mod tests {
         assert_eq!((rows[0].id, rows[0].label, rows[0].state), ("files", "Project files", "on"));
         assert_eq!((rows[1].icon, rows[1].group, rows[1].key, rows[1].state, rows[1].why), ("cpu", "design", "b", "disabled", "No board"));
         assert!(rail_rows(&json!({"rail":[]}), true).is_empty());
-        assert_eq!(rail_rows(&Value::Null, false).last().unwrap().id, "commands");
+        assert_eq!(rail_rows(&Value::Null, false).last().unwrap().id, "terminal");
+        assert!(rail_rows(&json!({"rail":[{"id":"terminal","label":"Terminal","icon":"terminal","group":"tools","state":"off","key":"`"},{"id":"commands","label":"Commands","icon":"search","group":"tools","state":"off","key":""}]}), false).iter().all(|r| r.id != "commands"));
     }
 
     #[test]
@@ -1882,7 +1893,7 @@ mod tests {
     #[test]
     fn a_rooms_page_draws_the_thread_entries_of_the_rail_off() {
         let rows = rail_rows_off(rail_rows(&Value::Null, false));
-        for r in &rows { assert_eq!(r.state == "disabled", !matches!(r.id, "terminal" | "commands"), "{}", r.id); }
+        for r in &rows { assert_eq!(r.state == "disabled", r.id != "terminal", "{}", r.id); }
         assert!(rail_off_page(&json!({"bot":{"kind":"room"}})) && rail_off_page(&json!({"bot":{"kind":"remote"}})));
         assert!(!rail_off_page(&json!({"bot":{"kind":"room","swarm":{}}})) && !rail_off_page(&json!({"bot":{"kind":"bot"}})) && !rail_off_page(&Value::Null));
     }
