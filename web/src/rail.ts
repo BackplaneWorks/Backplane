@@ -68,8 +68,8 @@ export class RailView {
   }
 
   public setItems(items: RailEntry[]): void {
-    // Draw the hub's `viewer.rail` list verbatim without client-side hiding.
-    this.items = items.slice();
+    // Draw the hub's `viewer.rail` list (omitting legacy duplicate `commands` entry).
+    this.items = items.filter((it) => it.id !== "commands");
     this.render();
   }
 

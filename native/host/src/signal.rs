@@ -57,7 +57,7 @@ fn own(st: &State, asks: &HashMap<&str, u8>, kids: &HashMap<&str, u32>, id: &str
     let bg = lines(setting_in(st, key, "bg.", id)); let watch = lines(setting_in(st, key, "watch.", id));
     let owned = running(&bg) > 0 || watching(&watch);
     let q: &[(String, String)] = st.queue.get(id).map(|v| v.as_slice()).unwrap_or(&[]);
-    let is_blocked = t.turn == Turn::Failed || t.pending > 0 || blocked(asks.get(id).copied().unwrap_or(0)) || !setting_in(st, key, "auth.wait.", id).is_empty() || held(q);
+    let is_blocked = t.turn == Turn::Failed || t.pending > 0 || blocked(asks.get(id).copied().unwrap_or(0)) || !setting_in(st, key, "auth.wait.", id).is_empty() || crate::state::visible::secret_asks(st, id) || held(q);
     let is_active = owned || (t.turn == Turn::Running && !is_blocked);
     let settled = shelf_of(t) == Shelf::Settled;
     let base = done(t.turn == Turn::Completed && q.is_empty(), compose(is_blocked, is_active, settled));
@@ -79,7 +79,8 @@ pub fn index(st: &State) -> HashMap<String, u8> {
     let mut parents: HashMap<String, Vec<String>> = HashMap::new();
     let mut tasks: Vec<_> = st.tasks.values().collect(); tasks.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     for (p, c, term, _) in tasks { if !*term && m.contains_key(c) && m.contains_key(p) { parents.entry(c.clone()).or_default().insert(0, p.clone()); } }
-    for id in &ids { let by = setting_in(st, &mut key, "launch.", id); let by = by.get(1..).unwrap_or(""); if !by.is_empty() && m.contains_key(by) { parents.entry((*id).clone()).or_default().insert(0, by.to_string()); } }
+    let is_bot = |id: &str| st.bot_threads_has(id) || st.bots_nav.values().any(|b| b.thread == id);
+    for id in &ids { let by = setting_in(st, &mut key, "launch.", id); let by = by.get(1..).unwrap_or(""); if !by.is_empty() && m.contains_key(by) && !is_bot(by) { parents.entry((*id).clone()).or_default().insert(0, by.to_string()); } }
     // drain: each node can acquire each of two bits once, so three visits per node suffice (the fuel also stops malformed cycles)
     // (only a thread with parents can pass anything on, and the queue holds names, not copies: most homes have a thousand threads and a handful of edges)
     let mut queue: VecDeque<&str> = ids.iter().map(|s| s.as_str()).collect();
@@ -102,7 +103,18 @@ pub fn index(st: &State) -> HashMap<String, u8> {
 /// Signal.display.name: "stalled" when the liveness overlay says so, else the dot's word
 pub fn display_name(st: &State, n: u8, id: &str) -> &'static str {
     if stalled(st, id) { return "stalled" }
-    match st.threads.get(id) { Some(t) => dot_name(name(n), t.turn, t.pending), None => name(n) }
+    match st.threads.get(id) {
+        Some(t) => {
+            let w = dot_name(name(n), t.turn, t.pending);
+            // A thread actively running its own turn with no open prompt/approval/secret of its own is working, not blocked.
+            if w == "blocked" && t.turn == Turn::Running && !crate::state::visible::wants_person(st, id) {
+                "active"
+            } else {
+                w
+            }
+        }
+        None => name(n),
+    }
 }
 
 #[cfg(test)]
@@ -159,5 +171,57 @@ mod tests {
         let ix = index(&s); assert_eq!(ix["t2"], 1); assert_eq!(name(ix["t1"]), "waiting");
         let s = fold(&[PC, &tc("t1"), &tc("t2"), d, r#"{"$":"TurnChanged","thread":"t2","state":"running","at":13}"#, r#"{"$":"TaskStateSet","task":"k1","state":"done","summary":"","at":14}"#]);
         assert_eq!(index(&s)["t1"], 0);
+    }
+    #[test] fn running_bot_or_thread_is_active_not_blocked_until_it_asks_the_person() {
+        // Bub (bot thread) launched a child thread that later failed; Bub itself is actively running a turn.
+        let bot = r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tbub","look":"a","color":"blue","about":"","created":10,"at":10}"#;
+        let launch = r#"{"$":"ThreadLaunched","id":"tchild","by":"tbub","report":true,"at":12}"#;
+        let s = fold(&[
+            PC, &tc("tbub"), &tc("tchild"), bot, launch,
+            r#"{"$":"TurnChanged","thread":"tchild","state":"failed","at":13}"#,
+            r#"{"$":"TurnChanged","thread":"tbub","state":"running","at":14}"#,
+        ]);
+        let ix = index(&s);
+        assert_eq!(display_name(&s, ix["tbub"], "tbub"), "active", "running bot must not inherit blocked from a failed launched thread");
+
+        // When Bub itself opens an ask or secret request while running, it genuinely becomes blocked.
+        let ask_open = r#"{"$":"AskOpened","id":"a1","thread":"tbub","kind":"question","tool":"ask_user","detail":"?","options":"","at":15}"#;
+        let s_ask = fold(&[
+            PC, &tc("tbub"), &tc("tchild"), bot, launch,
+            r#"{"$":"TurnChanged","thread":"tchild","state":"failed","at":13}"#,
+            r#"{"$":"TurnChanged","thread":"tbub","state":"running","at":14}"#,
+            ask_open,
+        ]);
+        let ix = index(&s_ask);
+        assert_eq!(display_name(&s_ask, ix["tbub"], "tbub"), "blocked");
+
+        // Once the ask is answered and the turn is still running, Bub returns to active (never stale blocked).
+        let ask_close = r#"{"$":"AskClosed","id":"a1","answer":"yes","at":16}"#;
+        let s_resumed = fold(&[
+            PC, &tc("tbub"), &tc("tchild"), bot, launch,
+            r#"{"$":"TurnChanged","thread":"tchild","state":"failed","at":13}"#,
+            r#"{"$":"TurnChanged","thread":"tbub","state":"running","at":14}"#,
+            ask_open, ask_close,
+        ]);
+        let ix = index(&s_resumed);
+        assert_eq!(display_name(&s_resumed, ix["tbub"], "tbub"), "active");
+
+        // Same transition for a secret request.
+        let sec_open = r#"{"$":"SettingSet","key":"secret.ask.k1","value":"{\"thread\":\"tbub\",\"purpose\":\"token\"}","at":17}"#;
+        let sec_close = r#"{"$":"SettingSet","key":"secret.ask.k1","value":"","at":18}"#;
+        let s_sec = fold(&[PC, &tc("tbub"), bot, r#"{"$":"TurnChanged","thread":"tbub","state":"running","at":14}"#, sec_open]);
+        let ix = index(&s_sec);
+        assert_eq!(display_name(&s_sec, ix["tbub"], "tbub"), "blocked");
+        let s_sec_done = fold(&[PC, &tc("tbub"), bot, r#"{"$":"TurnChanged","thread":"tbub","state":"running","at":14}"#, sec_open, sec_close]);
+        let ix = index(&s_sec_done);
+        assert_eq!(display_name(&s_sec_done, ix["tbub"], "tbub"), "active");
+
+        // Even for a non-bot parent thread with a delegated child that has an open ask: while parent's own turn runs, it is active; once parent finishes, it shows blocked.
+        let d = r#"{"$":"TaskDelegated","task":"k1","parent":"t1","child":"t2","depth":1,"provider":"claude","model":"","at":12}"#;
+        let child_ask = r#"{"$":"AskOpened","id":"ac","thread":"t2","kind":"approval","tool":"Bash","detail":"","options":"","at":13}"#;
+        let s_par_run = fold(&[PC, &tc("t1"), &tc("t2"), d, child_ask, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":14}"#]);
+        assert_eq!(display_name(&s_par_run, index(&s_par_run)["t1"], "t1"), "active");
+        let s_par_done = fold(&[PC, &tc("t1"), &tc("t2"), d, child_ask, r#"{"$":"TurnChanged","thread":"t1","state":"completed","at":15}"#]);
+        assert_eq!(display_name(&s_par_done, index(&s_par_done)["t1"], "t1"), "blocked");
     }
 }

@@ -110,9 +110,14 @@ pub fn strip_width(items: &[Item], shape: &mut dyn FnMut(&str) -> f32) -> (f32, 
     (full, icons)
 }
 
+/// The tools drawn in the header strip: Stop (`interrupt`) lives in the composer action bar, not the distant top-right title bar.
+pub fn header_tools(thread: &Value) -> Vec<Item> {
+    tools(thread).into_iter().filter(|t| t.action != "interrupt").collect()
+}
+
 /// The tools a tight header did not draw (`Head::dropped`), first in the thread's menus (the ▾ by its name, a right-click on the header): Buy it by its word.
 pub fn dropped_items(thread: &Value, dropped: u64) -> Vec<super::ctxmenu::Item> {
-    tools(thread).into_iter().enumerate().filter(|(i, _)| *i < 64 && dropped & (1 << i) != 0)
+    header_tools(thread).into_iter().enumerate().filter(|(i, _)| *i < 64 && dropped & (1 << i) != 0)
         .map(|(_, t)| super::ctxmenu::Item { label: if t.action == "fab-buy" { split_buy(&t.label).0.to_string() } else { t.label.clone() }, action: t.action, value: t.value, confirm: t.danger, note: String::new() }).collect()
 }
 
@@ -150,7 +155,7 @@ pub fn measure(cx: &mut Context<Backplane>, cell: Rc<Cell<f32>>) -> impl IntoEle
 }
 
 /// The words a phase can show, the longest of which the state keeps room for, so a change of word moves nothing after it.
-const PHASES: [&str; 9] = ["active", "blocked", "failed", "finished", "inactive", "settled", "stalled", "stopped", "waiting"];
+const PHASES: [&str; 10] = ["active", "blocked", "failed", "finished", "inactive", "settled", "stalled", "stopped", "waiting", "working"];
 /// `widest_phase` in the language in force: the widest of the words as drawn (a CJK character counts twice), so the room fits the word shown.
 pub fn shown_room(shown: &str) -> String {
     let w = |s: &str| s.chars().map(|c| if (c as u32) >= 0x1100 { 2 } else { 1 }).sum::<usize>();
@@ -158,10 +163,16 @@ pub fn shown_room(shown: &str) -> String {
 }
 pub fn widest_phase(now: &str) -> &str { PHASES.iter().copied().chain(std::iter::once(now)).max_by_key(|w| w.chars().count()).unwrap_or(now) }
 
+/// The top-bar STATE word for a thread: `active` is shown as `working` to match the sidebar badge and composer indicator.
+pub fn phase_word(thread: &Value) -> String {
+    let word = string(thread, "phase").split(':').next().unwrap_or("").trim().to_lowercase();
+    if word == "active" { "working".to_string() } else { word }
+}
+
 /// The thread's state ("STATE ● waiting", its word's room kept) and its cells, measured.
 pub fn state(cx: &mut Context<Backplane>, light: bool, thread: &Value, cells: Vec<AnyElement>, cell: Rc<Cell<f32>>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let word = string(thread, "phase").split(':').next().unwrap_or("").trim().to_lowercase();
+    let word = phase_word(thread);
     let shown = crate::i18n::trs(&word);
     let room = shown_room(&shown);
     div().id("thread-state").relative().flex_shrink_0().h_full().flex().items_center().child(measure(cx, cell))
@@ -200,7 +211,7 @@ fn button(cx: &mut Context<Backplane>, light: bool, i: usize, t: &Item, fold: bo
 pub fn strip(cx: &mut Context<Backplane>, light: bool, thread: &Value, local: &crate::local::Local, l: Layout) -> AnyElement {
     let mut row = div().id("thread-tools").min_w_0().h_full().flex().items_center().overflow_hidden();
     let mut prev: Option<u8> = None;
-    for (i, t) in tools(thread).into_iter().enumerate() {
+    for (i, t) in header_tools(thread).into_iter().enumerate() {
         if l.tight && i < 64 && l.keep & (1 << i) == 0 { continue } // no room even for its icon: it is in the thread's menu
         let k = if t.tip.contains("Ctrl+") { String::new() } else { crate::keys::hint(local, crate::keys::id_for(&t.action, &t.value, "")) };
         let g = group(&t.action); let sp = space(prev, g); prev = Some(g);
@@ -276,10 +287,17 @@ mod tests {
     #[test] fn the_tools_a_tight_header_drops_are_in_its_menu() {
         let t = serde_json::json!({"tools": [{"action":"fab-buy","icon":"shopping-cart","label":"Buy it · from $5"},{"action":"interrupt","icon":"square","label":"Stop"},{"action":"pin","icon":"pin","label":"Pin"},{"action":"fork","icon":"git-fork","label":"Fork thread"}]});
         assert_eq!(tools(&t).len(), 4);
+        // Stop (interrupt) lives in the composer, so header_tools omits it.
+        assert_eq!(header_tools(&t).iter().map(|i| i.action.as_str()).collect::<Vec<_>>(), ["fab-buy", "pin", "fork"]);
         assert!(dropped_items(&t, 0).is_empty(), "nothing dropped: nothing added");
-        let d = dropped_items(&t, !0b0011);
+        let d = dropped_items(&t, !0b001);
         assert_eq!(d.iter().map(|i| (i.label.as_str(), i.action.as_str())).collect::<Vec<_>>(), [("Pin", "pin"), ("Fork thread", "fork")]);
-        assert_eq!(dropped_items(&t, 0b0001)[0].label, "Buy it", "Buy it by its word, without its estimate");
+        assert_eq!(dropped_items(&t, 0b001)[0].label, "Buy it", "Buy it by its word, without its estimate");
+    }
+    #[test] fn phase_word_maps_active_to_working() {
+        assert_eq!(phase_word(&serde_json::json!({"phase": "active"})), "working");
+        assert_eq!(phase_word(&serde_json::json!({"phase": "blocked"})), "blocked");
+        assert_eq!(phase_word(&serde_json::json!({"phase": "waiting"})), "waiting");
     }
     #[test] fn a_toggles_width_is_its_longer_word() {
         assert_eq!((toggle_twin("settle"), toggle_twin("unsettle"), toggle_twin("pin"), toggle_twin("unpin")), (Some("Settled"), Some("Settle"), Some("Pinned"), Some("Pin")));

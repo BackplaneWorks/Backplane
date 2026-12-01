@@ -1958,7 +1958,7 @@ fn probed_models(installed: &[&str]) -> Value {
     let vr = ask(&mut ws, 10, "viewer.rail", json!({"thread": &cid, "page": "files"})).await;
     assert_eq!(vr["ok"], true, "{vr}");
     let rids: Vec<_> = vr["result"]["rail"].as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap()).collect();
-    assert_eq!(rids, ["files", "browser", "terminal", "commands"]);
+    assert_eq!(rids, ["files", "browser", "terminal"]);
 
     // thread.move_project moves the chat into p1
     let mv = ask(&mut ws, 11, "thread.move_project", json!({"thread": &cid, "project": "p1"})).await;

@@ -18,8 +18,13 @@ pub fn makes_project(draft: &str) -> bool {
     ["/project", "/new-project"].iter().any(|w| lead.strip_prefix(w).map_or(false, |r| r.starts_with([' ', '\n', '\t']) && !r.trim().is_empty()))
 }
 
-/// What the Send button says: the hub's word for this draft (Ask, Give, Save, Steer), Send otherwise; Stop has no button of its own here.
+/// What the Send button says: the hub's word for this draft (Ask, Give, Save, Steer), Send otherwise; Stop sits beside it when a turn runs.
 /* i18n-ok: the hub's word for the button, drawn by ui.rs */ pub fn send_label(thread: &Value) -> String { match string(thread, "send") { s if s.is_empty() || thread["sendAct"] != "send" => "Send".into(), s => s } }
+
+/// Whether the composer action bar shows the Stop button beside Send: whenever the thread or bot has an active running turn.
+pub fn show_stop(thread: &Value) -> bool {
+    super::tools::tools(thread).iter().any(|t| t.action == "interrupt") || thread["state"] == "run" || thread["sendAct"] == "interrupt"
+}
 
 pub fn form_fields(data: &Value) -> Vec<Field> {
     let b = &data["thread"]["secretBox"];
@@ -78,6 +83,13 @@ mod tests {
     }
     #[test] fn the_button_says_the_hubs_word() {
         assert_eq!(send_label(&json!({"send":"Ask","sendAct":"send"})), "Ask"); assert_eq!(send_label(&json!({"send":"Stop","sendAct":"interrupt"})), "Send"); assert_eq!(send_label(&json!({})), "Send");
+    }
+    #[test] fn composer_stop_shows_only_while_a_turn_is_running() {
+        assert!(show_stop(&json!({"state":"run"})));
+        assert!(show_stop(&json!({"sendAct":"interrupt"})));
+        assert!(show_stop(&json!({"tools":[{"action":"interrupt","icon":"stop","label":"Stop"}]})));
+        assert!(!show_stop(&json!({"state":"idle","sendAct":"send","tools":[{"action":"pin","icon":"pin","label":"Pin"}]})));
+        assert!(!show_stop(&Value::Null));
     }
     #[test] fn the_box_asks_a_name_only_when_it_has_none() {
         let names = |b: Value| form_fields(&json!({"thread":{"secretBox":b}})).iter().map(|f| (f.name.clone(), f.secret, f.vault)).collect::<Vec<_>>();

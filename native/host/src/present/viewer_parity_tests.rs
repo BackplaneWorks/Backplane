@@ -377,9 +377,24 @@ fn load_snapshot() -> Value {
     snap
 }
 
+/// Drop the removed duplicate `commands` rail entry from the legacy snapshot's `rail` arrays before comparing.
+fn strip_removed_commands_rail(v: &mut Value) {
+    match v {
+        Value::Array(arr) => for x in arr { strip_removed_commands_rail(x); },
+        Value::Object(map) => {
+            if let Some(Value::Array(rail)) = map.get_mut("rail") {
+                rail.retain(|e| e.get("id").and_then(Value::as_str) != Some("commands"));
+            }
+            for x in map.values_mut() { strip_removed_commands_rail(x); }
+        }
+        _ => {}
+    }
+}
+
 #[test]
 fn legacy_single_page_flows_match_origin_main_snapshot() {
-    let expected = load_snapshot()["flows"].clone();
+    let mut expected = load_snapshot()["flows"].clone();
+    strip_removed_commands_rail(&mut expected);
     let actual = record_all_flows();
     let mut diffs = Vec::new();
     diff_paths(&expected, &actual, "", &mut diffs);
@@ -391,7 +406,8 @@ fn legacy_single_page_flows_match_origin_main_snapshot() {
 #[test]
 fn agent_show_from_idle_matches_main_view_for_each_kind() {
     let _shows = viewer::shows_shared(); // the process's show table (viewer::SHOWS_TEST_LOCK)
-    let expected = load_snapshot()["flows"].clone();
+    let mut expected = load_snapshot()["flows"].clone();
+    strip_removed_commands_rail(&mut expected);
     let want = expected["agent_show_each_kind"].as_array().expect("agent_show_each_kind flow");
     let (_td, root, _rp, st) = fixture();
     // the desktop's show: the kind, and the part only for Mech (a tab-joined wire value, as main's `view`)

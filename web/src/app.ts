@@ -253,7 +253,7 @@ function mountApp(): void {
 
   topActs.append(pinBtn, settleBtn, menuWrap);
 
-  // Right controls: Improvements, command box, search icon, settings gear
+  // Right controls: Improvements, command box, settings gear
   const topRight = document.createElement("div");
   topRight.className = "bp-top-right";
 
@@ -270,13 +270,6 @@ function mountApp(): void {
   cmdBox.className = "bp-cmd-box bp-hide-tablet";
   cmdBox.textContent = "> Jump or run a command";
 
-  const searchBtn = document.createElement("button");
-  searchBtn.type = "button";
-  searchBtn.className = "icon bp-top-icon";
-  searchBtn.title = "Search";
-  searchBtn.setAttribute("aria-label", "Search");
-  searchBtn.appendChild(makeMiniIcon(["M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z", "M21 21l-4.3-4.3"]));
-
   const settingsBtn = document.createElement("button");
   settingsBtn.type = "button";
   settingsBtn.className = "icon bp-top-icon";
@@ -288,7 +281,7 @@ function mountApp(): void {
     "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
   ]));
 
-  topRight.append(impBtn, cmdBox, searchBtn, settingsBtn);
+  topRight.append(impBtn, cmdBox, settingsBtn);
   topbar.append(sideToggle, brand, stateBox, topActs, topRight);
 
   const body = document.createElement("div");
@@ -1255,7 +1248,6 @@ function mountApp(): void {
 
   impBtn.addEventListener("click", () => { void openImprovementsModal(); });
   cmdBox.addEventListener("click", () => palette.open());
-  searchBtn.addEventListener("click", () => palette.open());
   settingsBtn.addEventListener("click", () => { void settings.open(); });
   sideToggle.addEventListener("click", () => {
     sidebarEl.classList.toggle("bp-sidebar-open");
@@ -1306,7 +1298,8 @@ function mountApp(): void {
     topActs.classList.toggle("bp-hidden", !th);
     if (th) {
       stateDot.className = `bp-dot ${stateDotClass(th)}`;
-      stateWord.textContent = th.status || th.state || "idle";
+      const rawState = th.status || th.state || "idle";
+      stateWord.textContent = rawState === "active" ? "working" : rawState;
       pinLbl.textContent = th.pinned ? t("menu.unpin", "Unpin") : t("menu.pin", "Pin");
       settleLbl.textContent = th.settled ? t("phone.unsettle", "Unsettle") : t("menu.settle", "Settle");
       const extra = th as ThreadItem & { ctxPct?: number; contextPct?: number };

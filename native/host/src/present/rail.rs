@@ -44,7 +44,6 @@ pub fn rail(input: RailInput<'_>) -> Value {
     }
     add("browser", "Browser", "globe", "work", "w", None);
     add("terminal", "Terminal", "terminal", "tools", "`", None);
-    add("commands", "Commands", "search", "tools", "", None);
     Value::Array(entries)
 }
 
@@ -55,11 +54,11 @@ mod tests {
     #[test]
     fn rail_availability_and_selection() {
         for board in [false, true] { for schematic in [false, true] { for mech in [false, true] {
-            for page in ["", "board", "schematic", "3d", "split", "mech", "files", "diff", "review", "browser", "terminal", "commands"] {
+            for page in ["", "board", "schematic", "3d", "split", "mech", "files", "diff", "review", "browser", "terminal"] {
                 for diff in [false, true] {
                     let rows = rail(RailInput { board, schematic, mech, page, diff, ..Default::default() });
-                    let ids = ["board", "schematic", "3d", "split", "mech", "files", "diff", "review", "browser", "terminal", "commands"];
-                    let enabled = [board, schematic, board, board && schematic, mech, true, true, true, true, true, true];
+                    let ids = ["board", "schematic", "3d", "split", "mech", "files", "diff", "review", "browser", "terminal"];
+                    let enabled = [board, schematic, board, board && schematic, mech, true, true, true, true, true];
                     assert_eq!(rows.as_array().unwrap().len(), ids.len());
                     for ((row, id), enabled) in rows.as_array().unwrap().iter().zip(ids).zip(enabled) {
                         assert_eq!(row["id"], id);
@@ -79,8 +78,7 @@ mod tests {
             for field in ["id", "label", "icon"] {
                 assert!(row[field].as_str().is_some_and(|s| !s.is_empty()), "{row} lacks {field}");
             }
-            // Commands opens the palette with its configurable platform shortcut.
-            let key = if row["id"] == "commands" { "palette" } else { row["key"].as_str().unwrap() };
+            let key = row["key"].as_str().unwrap();
             assert!(!key.is_empty() && keys.insert(key), "{row}");
         }
     }
@@ -108,7 +106,7 @@ mod tests {
             altium: false, page: "files", diff: true, no_project: true, present: &[],
         });
         let ids: Vec<_> = rows.as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["files", "browser", "terminal", "commands"]);
+        assert_eq!(ids, ["files", "browser", "terminal"]);
         assert_eq!(rows[0]["state"], "on");
     }
 }
