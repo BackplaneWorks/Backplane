@@ -1184,10 +1184,16 @@ fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &
     } else { schematic_for_board(selected) };
     let sheet_path = if matches!(kind, "schematic"|"split") && !sheet.is_empty() { sheet }
         else if kind == "schematic" && !file.is_empty() { file } else { &root_sheet };
-    let doc = |path| {
-        let rel = viewer_identity::relative(root,path).unwrap_or_default();
-        let exists = !rel.is_empty() && Path::new(root).join(&rel).is_file();
-        (rel, exists)
+    let doc = |path: &str| {
+        let rel = viewer_identity::relative(root, path).unwrap_or_default();
+        if !rel.is_empty() {
+            let exists = Path::new(root).join(&rel).is_file();
+            (rel, exists)
+        } else if !path.is_empty() && Path::new(path).is_absolute() && Path::new(path).is_file() {
+            (path.to_string(), true)
+        } else {
+            (String::new(), false)
+        }
     };
     let (pcb, board) = doc(board_path);
     let (sch, schematic) = doc(sheet_path);
