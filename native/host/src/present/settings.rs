@@ -1166,7 +1166,8 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
         "browser" => browser(st, session), "keys" => keys(st, session, info), "ordering" => ordering(st), "devices" => devices_and_web(st, session, info), "machines" => { let mut r = crate::net::machinespage::rows(&info["machines"], &|k| draft(session, &format!("@f.{k}")).to_string());
             r.extend(crate::net::homemove::rows(!set(st, "uber.bot", "").is_empty(), set(st, "home.at", ""), info["home.move"].as_str().unwrap_or(""), &info["machines"]["linked"]));
             r.extend(crate::net::alwayson::rows::machines_rows(info, set(st, crate::net::alwayson::other::STAYS_ON, "") == "on"));
-            r.extend(super::signin_there::open_rows(info)); r }, "rules" => rules(st, session), "privacy" => privacy(st, info),
+            r.extend(super::signin_there::open_rows(info));
+            r.extend(crate::net::enterprise_hub::rows(info, &|k| draft(session, &format!("@f.{k}")).to_string())); r }, "rules" => rules(st, session), "privacy" => privacy(st, info),
         "voice" => { let mut r = voice(st, session, info); r.push(head("Ring")); r.extend(ring(st, session, info)); r }
         "usage" => usage(st), "mcp" => mcp(session, info), "skills" => skills(session, info), _ => vec![] };
     mark_adv(p, rows)
@@ -1186,7 +1187,7 @@ const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silenc
     ("Board 3D", "render model cad pcb 3d"), ("Open designs in", "viewer kicad editor cad pcb schematic"), ("Plan before routing", "routing plan approve"),
     ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Ordering", "buy it order boards parts purchase"),
     ("Price estimates", "buy it quote cost"), ("Add a device", "pair phone qr code link android iphone"), ("Browser access", "web ui https tailscale proxy network remote"),
-    ("Pair a machine", "link computer code"), ("Update channel", "updates version stable beta nightly upgrade proxy offline firewall"), ("Pairing link", "network tailscale proxy vpn remote pair"),
+    ("Pair a machine", "link computer code"), ("Backplane Enterprise", "enterprise sso login remote vm hub credentials vault bridge"), ("Update channel", "updates version stable beta nightly upgrade proxy offline firewall"), ("Pairing link", "network tailscale proxy vpn remote pair"),
     ("Share anonymous usage", "telemetry analytics privacy data"), ("Replay first run", "setup onboarding again"), ("Standing rules", "instructions always")];
 fn also(label: &str) -> &'static str {
     if let Some((_, a)) = ALSO.iter().find(|(l, _)| *l == label) { return a; }
@@ -1370,6 +1371,19 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             let fields = json!({"addr": draft(session, "@f.aonaddr"), "code": draft(session, "@f.aoncode")});
             send(session, hub, "alwayson.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
             if a == "alwayson-other-pair" { json!({"drafts": {"@f.aonaddr": "", "@f.aoncode": ""}}) } else { json!({}) }
+        }
+        a if a.starts_with("enterprise-") => {
+            let fields = json!({
+                "ent_url": draft(session, "@f.ent_url"),
+                "ent_org": draft(session, "@f.ent_org"),
+                "ent_token": draft(session, "@f.ent_token"),
+            });
+            send(session, hub, "enterprise.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
+            if !draft(session, "@f.ent_token").is_empty() || a == "enterprise-token" {
+                json!({"drafts": {"@f.ent_token": ""}})
+            } else {
+                json!({})
+            }
         }
         // MCP: a press that only moves the page stays here; the rest go to the hub as mcp.page.act with the page state and what is typed (the phones send the same)
         a if a.starts_with("mcp-") => {
