@@ -40,7 +40,7 @@ pub fn parse(line: &str) -> Option<Vec<u64>> {
     }
     None
 }
-fn cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+pub(crate) fn cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
     for i in 0..a.len().max(b.len()) { let o = a.get(i).unwrap_or(&0).cmp(b.get(i).unwrap_or(&0)); if o.is_ne() { return o } }
     std::cmp::Ordering::Equal
 }

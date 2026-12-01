@@ -36,8 +36,18 @@ impl Cli {
                 if exec && cp.starts_with(&cd) { Ok(cp) } else { Err(format!("{} has no runnable {cli}", d.display())) }
             }
             None if self.copy => Err(format!("a copy of a log runs agents only as stand-ins: {cli} refused")),
-            None => resolve_in(search_dirs(), cli, cfg!(windows), &windows_store_codex_dirs)
-                .ok_or_else(|| format!("{cli} is not installed (looked in the hub's PATH, the login shell's and the usual install directories)")),
+            None => {
+                let tools = crate::settings::tools_install::tools_dir();
+                resolve_in_with_managed(
+                    search_dirs(),
+                    cli,
+                    cfg!(windows),
+                    Some(tools.as_path()),
+                    &windows_store_codex_dirs,
+                    &|p| probe_cli_version(p, search_dirs(), cfg!(windows)),
+                )
+                .ok_or_else(|| format!("{cli} is not installed (looked in the hub's PATH, the login shell's and the usual install directories)"))
+            }
         }
     }
     /// The PATH a probe of an agent CLI runs with (`--version`, its model list), the one a turn gets: the merged search directories, or in test mode the
@@ -49,10 +59,11 @@ impl Cli {
             None if self.copy => None,
             None => {
                 let extra = if cfg!(windows) { windows_store_codex_dirs() } else { vec![] };
-                if extra.is_empty() {
+                let front = codex_managed_front();
+                if front.is_none() && extra.is_empty() {
                     std::env::join_paths(search_dirs()).ok()
                 } else {
-                    std::env::join_paths(effective_dirs(search_dirs(), extra)).ok()
+                    std::env::join_paths(effective_dirs_with_front(front, search_dirs(), extra)).ok()
                 }
             }
         }
@@ -168,13 +179,170 @@ pub fn windows_store_codex_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-fn resolve_in(base: &[PathBuf], cli: &str, windows: bool, store_codex: &dyn Fn() -> Vec<PathBuf>) -> Option<PathBuf> {
-    find_in(base, cli, windows)
-        .or_else(|| (windows && cli == "codex").then(|| find_in(&store_codex(), cli, true)).flatten())
+static CLI_VERSION_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<u64>>>> = std::sync::Mutex::new(None);
+
+fn probe_cli_version(p: &Path, base: &[PathBuf], windows: bool) -> Option<Vec<u64>> {
+    let stamp = path_stamp(p);
+    if let Ok(g) = CLI_VERSION_CACHE.lock() {
+        if let Some(hit) = g.as_ref().and_then(|m| m.get(&stamp)) {
+            return Some(hit.clone());
+        }
+    }
+    let ver = run_cli_version(p, base, windows)?;
+    if let Ok(mut g) = CLI_VERSION_CACHE.lock() {
+        let map = g.get_or_insert_with(std::collections::HashMap::new);
+        if map.len() >= 64 { map.clear(); }
+        map.insert(stamp, ver.clone());
+    }
+    Some(ver)
 }
 
+fn run_cli_version(p: &Path, base: &[PathBuf], windows: bool) -> Option<Vec<u64>> {
+    use std::io::Read;
+    let args = vec!["--version".to_string()];
+    let (prog, pre) = plan_for(p, &args, windows, &|| find_in(base, "node", true), false).ok()?;
+    let mut c = crate::proc::std_cmd(crate::proc::Kind::Agent, &prog);
+    c.args(&pre).args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Ok(joined) = std::env::join_paths(base) { c.env("PATH", joined); }
+    crate::plat::proc::own_group(&mut c);
+    let mut child = {
+        let mut tries = 0;
+        loop {
+            match c.spawn() {
+                Err(e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) && tries < 10 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Ok(ch) => break ch,
+                Err(_) => return None,
+            }
+        }
+    };
+    let so = child.stdout.take();
+    let se = child.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
+    std::thread::spawn(move || {
+        let se_handle = std::thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(mut r) = se { let _ = r.take(4096).read_to_string(&mut s); }
+            s
+        });
+        let mut out = String::new();
+        if let Some(mut r) = so { let _ = r.take(4096).read_to_string(&mut out); }
+        let err = se_handle.join().unwrap_or_default();
+        let _ = tx.send((out, err));
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(5)).ok() {
+        Some((out, err)) => {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            let st = loop {
+                match child.try_wait() {
+                    Ok(Some(s)) => break Some(s),
+                    Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    _ => {
+                        crate::plat::proc::kill_group(child.id(), crate::plat::proc::KILL);
+                        let _ = child.kill();
+                        break child.wait().ok();
+                    }
+                }
+            };
+            if st.is_some_and(|s| s.success()) {
+                let text = if out.trim().is_empty() { err } else { out };
+                crate::settings::agent_versions::parse(&text)
+            } else {
+                None
+            }
+        }
+        None => {
+            crate::plat::proc::kill_group(child.id(), crate::plat::proc::KILL);
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
+}
+
+/// Decides between an external `codex` found on PATH/usual_dirs (`ext`) and Backplane's managed `codex`
+/// in `tools_dir` (`managed`). Managed wins when it is newer, when `ext` has no readable version, or on
+/// equal versions when `ext` is a known non-self-updatable bundle (Codex Desktop / Store on Windows).
+/// When `ext` is strictly newer, `ext` wins so users who intentionally installed/updated a newer external
+/// CLI keep using it.
+fn pick_codex_binary(
+    ext: PathBuf,
+    managed: PathBuf,
+    windows: bool,
+    version_of: &dyn Fn(&Path) -> Option<Vec<u64>>,
+) -> PathBuf {
+    match (version_of(&managed), version_of(&ext)) {
+        (Some(mv), Some(ev)) => match crate::settings::agent_versions::cmp(&mv, &ev) {
+            std::cmp::Ordering::Greater => managed,
+            std::cmp::Ordering::Less => ext,
+            std::cmp::Ordering::Equal => {
+                if crate::settings::tools_install::is_unupdatable_codex_path(&ext, windows) {
+                    managed
+                } else {
+                    ext
+                }
+            }
+        },
+        (Some(_), None) => managed,
+        (None, Some(_)) | (None, None) => ext,
+    }
+}
+
+fn resolve_in_with_managed(
+    base: &[PathBuf],
+    cli: &str,
+    windows: bool,
+    tools: Option<&Path>,
+    store_codex: &dyn Fn() -> Vec<PathBuf>,
+    version_of: &dyn Fn(&Path) -> Option<Vec<u64>>,
+) -> Option<PathBuf> {
+    let ext = find_in(base, cli, windows);
+    if cli == "codex" {
+        if let Some(tools_dir) = tools {
+            if let Some(managed) = find_in(&[tools_dir.to_path_buf()], cli, windows) {
+                return Some(match ext {
+                    None => managed,
+                    Some(e) if crate::settings::tools_install::path_in_dir(&e, tools_dir, windows) => e,
+                    Some(e) => pick_codex_binary(e, managed, windows, version_of),
+                });
+            }
+        }
+    }
+    ext.or_else(|| (windows && cli == "codex").then(|| find_in(&store_codex(), cli, true)).flatten())
+}
+
+#[cfg(test)]
+fn resolve_in(base: &[PathBuf], cli: &str, windows: bool, store_codex: &dyn Fn() -> Vec<PathBuf>) -> Option<PathBuf> {
+    resolve_in_with_managed(base, cli, windows, None, store_codex, &|_| None)
+}
+
+fn codex_managed_front() -> Option<PathBuf> {
+    let tools = crate::settings::tools_install::tools_dir();
+    let resolved = resolve_in_with_managed(
+        search_dirs(),
+        "codex",
+        cfg!(windows),
+        Some(tools.as_path()),
+        &windows_store_codex_dirs,
+        &|p| probe_cli_version(p, search_dirs(), cfg!(windows)),
+    )?;
+    crate::settings::tools_install::path_in_dir(&resolved, &tools, cfg!(windows)).then_some(tools)
+}
+
+#[cfg(test)]
 fn effective_dirs(base: &[PathBuf], extra: Vec<PathBuf>) -> Vec<PathBuf> {
-    if extra.is_empty() { base.to_vec() } else { merge_dirs(&[base.to_vec(), extra]) }
+    effective_dirs_with_front(None, base, extra)
+}
+
+fn effective_dirs_with_front(front: Option<PathBuf>, base: &[PathBuf], extra: Vec<PathBuf>) -> Vec<PathBuf> {
+    match (front, extra.is_empty()) {
+        (None, true) => base.to_vec(),
+        (None, false) => merge_dirs(&[base.to_vec(), extra]),
+        (Some(f), true) => merge_dirs(&[vec![f], base.to_vec()]),
+        (Some(f), false) => merge_dirs(&[vec![f], base.to_vec(), extra]),
+    }
 }
 
 /// CliPath.usual: the usual install directories that exist, for this platform (see [`usual_dirs_for`]).
@@ -578,6 +746,12 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     let api_vars = no_api_key(program, extra_path.is_some()); // by the CLI asked for, before an npm shim or bp-sh stands in for it; test hubs only
     let (program, pre) = plan_for(program, &args, cfg!(windows), &|| find_in(search_dirs(), "node", true), standin).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     check_cmdline(&program, &pre, &args, cfg!(windows)).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let managed_front = if person.is_none() && extra_path.is_none() {
+        let tools = crate::settings::tools_install::tools_dir();
+        crate::settings::tools_install::path_in_dir(&program, &tools, cfg!(windows)).then_some(tools)
+    } else {
+        None
+    };
     // its own memory scope (memscope.rs): a runaway it starts is killed alone, never the hub's scope with every agent in it
     // a launch that fails for its scope (an older systemd, no user manager) starts again unscoped (memscope::spawn), never failing the agent
     let make = |wrap: Option<Vec<String>>| {
@@ -586,7 +760,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     // production: the agent runs with the merged PATH (its own children find node, git...); a test's stand-in folder comes first on the hub's own
     let mut path: Option<Vec<PathBuf>> = if person.is_none() && extra_path.is_none() {
         let extra = if cfg!(windows) { windows_store_codex_dirs() } else { vec![] };
-        Some(effective_dirs(search_dirs(), extra))
+        Some(effective_dirs_with_front(managed_front.clone(), search_dirs(), extra))
     } else {
         None
     };
@@ -784,6 +958,110 @@ mod tests {
         let merged = effective_dirs(&base, vec![store_v2.clone(), store_v2.clone()]);
         assert_eq!(merged, vec![npm, scoop, agent_bin, store_v2.clone()]);
         assert_eq!(find_in(&merged, "codex-code-mode-host", true), Some(store_v2.join("codex-code-mode-host.exe")));
+    }
+    #[test] fn managed_codex_beats_older_external_path_and_preserves_newer_external() {
+        let h = dir("win-managed-codex");
+        let desktop = mk(&h.join("AppData/Local/OpenAI/Codex/bin/build123"));
+        let npm = mk(&h.join("AppData/Roaming/npm"));
+        let tools = mk(&h.join("AppData/Local/Backplane/tools/bin"));
+        let desktop_codex = desktop.join("codex.exe");
+        let npm_codex = npm.join("codex.cmd");
+        let managed_codex = tools.join("codex.exe");
+        std::fs::write(&desktop_codex, "MZ").unwrap();
+        std::fs::write(desktop.join("codex-code-mode-host.exe"), "MZ").unwrap();
+        std::fs::write(&npm_codex, "@echo off").unwrap();
+
+        // Before Backplane installs managed Codex, external PATH entry wins as before
+        let base_desktop = vec![desktop.clone(), tools.clone()];
+        assert_eq!(
+            resolve_in_with_managed(&base_desktop, "codex", true, Some(&tools), &|| vec![], &|_| None),
+            Some(desktop_codex.clone()),
+        );
+
+        // Once Backplane installs managed Codex (0.170.0) while outdated Codex Desktop (0.167.0) stays on PATH,
+        // managed Codex wins without requiring the user to edit Windows PATH.
+        std::fs::write(&managed_codex, "MZ").unwrap();
+        std::fs::write(tools.join("codex-code-mode-host.exe"), "MZ").unwrap();
+        let ver_older_desktop = |p: &Path| {
+            if p == managed_codex { Some(vec![0, 170, 0]) }
+            else if p == desktop_codex { Some(vec![0, 167, 0]) }
+            else { None }
+        };
+        assert_eq!(
+            resolve_in_with_managed(&base_desktop, "codex", true, Some(&tools), &|| vec![], &ver_older_desktop),
+            Some(managed_codex.clone()),
+        );
+
+        // Promoting tools_dir to the front of effective PATH ensures managed codex-code-mode-host.exe wins too
+        let promoted = effective_dirs_with_front(Some(tools.clone()), &base_desktop, vec![]);
+        assert_eq!(promoted, vec![tools.clone(), desktop.clone()]);
+        assert_eq!(find_in(&promoted, "codex-code-mode-host", true), Some(tools.join("codex-code-mode-host.exe")));
+
+        // Equal versions: Codex Desktop and Store (unupdatable) still yield to managed; normal npm stays on PATH
+        let ver_equal = |_: &Path| Some(vec![0, 170, 0]);
+        assert_eq!(
+            resolve_in_with_managed(&base_desktop, "codex", true, Some(&tools), &|| vec![], &ver_equal),
+            Some(managed_codex.clone()),
+        );
+        let store = mk(&store_codex_resources_dir(&h.join("WindowsApps/OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0")));
+        std::fs::write(store.join("codex.exe"), "MZ").unwrap();
+        let base_store = vec![store.clone(), tools.clone()];
+        assert_eq!(
+            resolve_in_with_managed(&base_store, "codex", true, Some(&tools), &|| vec![], &ver_equal),
+            Some(managed_codex.clone()),
+        );
+        let base_npm = vec![npm.clone(), tools.clone()];
+        assert_eq!(
+            resolve_in_with_managed(&base_npm, "codex", true, Some(&tools), &|| vec![], &ver_equal),
+            Some(npm_codex.clone()),
+        );
+
+        // If the user intentionally installs/updates an external CLI to a newer version, external wins
+        let ver_newer_npm = |p: &Path| {
+            if p == managed_codex { Some(vec![0, 170, 0]) }
+            else if p == npm_codex { Some(vec![0, 180, 0]) }
+            else { None }
+        };
+        assert_eq!(
+            resolve_in_with_managed(&base_npm, "codex", true, Some(&tools), &|| vec![], &ver_newer_npm),
+            Some(npm_codex.clone()),
+        );
+
+        // Unreadable external binary yields to readable managed binary; unreadable managed yields to readable external
+        assert_eq!(
+            resolve_in_with_managed(&base_npm, "codex", true, Some(&tools), &|| vec![], &|p| (p == managed_codex).then(|| vec![0, 170, 0])),
+            Some(managed_codex.clone()),
+        );
+        assert_eq!(
+            resolve_in_with_managed(&base_npm, "codex", true, Some(&tools), &|| vec![], &|p| (p == npm_codex).then(|| vec![0, 167, 0])),
+            Some(npm_codex.clone()),
+        );
+
+        // Non-codex CLIs never prefer tools_dir over PATH
+        std::fs::write(npm.join("claude.exe"), "MZ").unwrap();
+        std::fs::write(tools.join("claude.exe"), "MZ").unwrap();
+        assert_eq!(
+            resolve_in_with_managed(&base_npm, "claude", true, Some(&tools), &|| vec![], &|_| Some(vec![9, 9, 9])),
+            Some(npm.join("claude.exe")),
+        );
+    }
+    #[cfg(unix)]
+    #[test] fn probe_cli_version_reads_and_refreshes_when_binary_changes() {
+        let d = dir("probe-ver");
+        let bin = script(&d, "codex", "echo 'codex-cli 0.167.0-alpha.4.1'");
+        wait_execs(&bin);
+        assert_eq!(probe_cli_version(&bin, &[d.to_path_buf()], false), Some(vec![0, 167, 0]));
+        // Updating the binary changes path_stamp (size) and invalidates the cached version
+        script(&d, "codex", "echo 'codex-cli 0.170.0' # updated binary");
+        wait_execs(&bin);
+        assert_eq!(probe_cli_version(&bin, &[d.to_path_buf()], false), Some(vec![0, 170, 0]));
+        // A transient probe failure must not be cached permanently
+        let ready = d.join("ready");
+        let flaky = script(&d, "codex-flaky", &format!("[ -f '{}' ] && echo 'codex-cli 0.180.0' || exit 1", ready.display()));
+        wait_execs(&flaky);
+        assert_eq!(probe_cli_version(&flaky, &[d.to_path_buf()], false), None);
+        std::fs::write(&ready, "1").unwrap();
+        assert_eq!(probe_cli_version(&flaky, &[d.to_path_buf()], false), Some(vec![0, 180, 0]));
     }
     #[cfg(windows)]
     #[test] fn windows_store_package_lookup_runs_unprivileged() {
