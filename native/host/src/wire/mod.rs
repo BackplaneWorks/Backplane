@@ -226,6 +226,10 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
             // DEFAULT-DENY: the credential is checked here for every route unless its handler says `own_auth`
             Some(h) if h.own_auth() || hub.auth.allowed(&req) => { let r = h.call_with(&hub.arc(), &req, hub.fresh_client()).await; response_for(r.status, &r.ctype, &r.extra, &r.body) }
             Some(_) => response_for("401 Unauthorized", "text/plain; charset=utf-8", &format!("Cache-Control: private, no-store\r\n{}", crate::files::serve::MEDIA_SECURITY_HEADERS), b"this Backplane needs its pairing token"),
+            // The routes between the owner's machines (/far/rpc, /far/push, /far/log, /far/tunnel) are registered a moment after the hub
+            // starts serving, once the mirrors are open (net::farhttp_start). A linked machine that asks in that moment is told "not yet",
+            // which it tries again; "not found" would be the owner's answer, and a message held for this machine would be given up for good.
+            None if other.starts_with("/far/") => response("503 Service Unavailable", "text/plain; charset=utf-8", "Retry-After: 2\r\nCache-Control: no-store\r\n", b"not ready yet"),
             None => response("404 Not Found", "text/plain; charset=utf-8", "", b"not found"),
         },
     };
