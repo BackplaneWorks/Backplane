@@ -134,18 +134,42 @@ async fn post(s: &Resolved, session: &str, body: &Value) -> Result<(u16, String,
     let sid = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("mcp-session-id")).map(|(_, v)| v.trim().to_string())).unwrap_or_default();
     Ok((code, sid, messages(rest)))
 }
-fn http_err(code: u16) -> String { match code { 401 | 403 => format!("{code}: it wants a key or a sign-in (add an Authorization header from the vault; sign-in flows are not supported)"), 404 => "404: no MCP server at that URL".into(), 405 => "405: that URL does not take MCP POSTs (try SSE)".into(), c => format!("it answered HTTP {c}") } }
+fn has_auth_header(s: &Resolved) -> bool {
+    s.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("authorization") && !v.trim().is_empty())
+}
+fn probe_http_err(code: u16, has_auth: bool, is_sse: bool) -> String {
+    match code {
+        401 | 403 if has_auth => format!(
+            "HTTP {code}: the hub test was rejected using the headers configured on this card. Check the Authorization header or vault secret; if this server uses OAuth sign-in in Codex or Claude, signed-in chats may still work (verify by calling a tool in chat)."
+        ),
+        401 | 403 => format!(
+            "HTTP {code}: the hub test sent no Authorization header. For header-based auth, add an Authorization header from the vault. If this server uses OAuth sign-in in Codex or Claude, signed-in chats may still work (verify by calling a tool in chat)."
+        ),
+        404 => "404: no MCP server at that URL".into(),
+        405 if is_sse => "405: that URL refused the SSE request".into(),
+        405 => "405: that URL does not take MCP POSTs (try SSE)".into(),
+        c => format!("it answered HTTP {c}"),
+    }
+}
+fn call_http_err(code: u16) -> String {
+    match code {
+        401 | 403 => format!("HTTP {code}: unauthorized"),
+        404 => "404: no MCP server at that URL".into(),
+        405 => "405: that URL does not take MCP POSTs".into(),
+        c => format!("it answered HTTP {c}"),
+    }
+}
 
 async fn http(s: &Resolved) -> Report {
-    let mut r = Report::default(); let mut answers = vec![];
+    let mut r = Report::default(); let mut answers = vec![]; let has_auth = has_auth_header(s);
     let go = async {
-        let (code, sid, m) = post(s, "", &init()).await?; if !(200..300).contains(&code) { return Err(http_err(code)) }
+        let (code, sid, m) = post(s, "", &init()).await?; if !(200..300).contains(&code) { return Err(probe_http_err(code, has_auth, false)) }
         answers.extend(m);
         let caps = answers.iter().find(|a| a["id"] == 1).and_then(|a| a.pointer("/result/capabilities")).cloned().unwrap_or(json!({}));
         if answers.iter().any(|a| a["id"] == 1 && a.get("error").is_some()) { return Ok(()) }
         let _ = post(s, &sid, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
         for (id, m, need) in [(2, "tools/list", true), (3, "resources/list", caps.get("resources").is_some()), (4, "prompts/list", caps.get("prompts").is_some())] {
-            if !need { continue } let (c, _, mm) = post(s, &sid, &req(id, m)).await?; if (200..300).contains(&c) { answers.extend(mm) } else if id == 2 { return Err(http_err(c)) } }
+            if !need { continue } let (c, _, mm) = post(s, &sid, &req(id, m)).await?; if (200..300).contains(&c) { answers.extend(mm) } else if id == 2 { return Err(probe_http_err(c, has_auth, false)) } }
         Ok::<(), String>(())
     };
     match tokio::time::timeout(TIMEOUT, go).await { Ok(Err(e)) => r.error = e, Err(_) => r.error = format!("no answer in {} s", TIMEOUT.as_secs()), Ok(Ok(())) => {} }
@@ -158,12 +182,12 @@ async fn http(s: &Resolved) -> Report {
 pub async fn call_tool(url: &str, tool: &str, args: &Value) -> Result<Value, String> {
     let s = Resolved { transport: "http".into(), url: url.into(), ..Default::default() };
     let go = async {
-        let (code, sid, m) = post(&s, "", &init()).await?; if code == 429 { return Err(rate_limited(&m)) } if !(200..300).contains(&code) { return Err(http_err(code)) }
+        let (code, sid, m) = post(&s, "", &init()).await?; if code == 429 { return Err(rate_limited(&m)) } if !(200..300).contains(&code) { return Err(call_http_err(code)) }
         if let Some(e) = m.iter().find(|a| a["id"] == 1).and_then(|a| a.get("error")) { return Err(format!("initialize failed: {}", e["message"].as_str().unwrap_or(""))) }
         let _ = post(&s, &sid, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
         let (code, _, m) = post(&s, &sid, &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":args}})).await?;
         if code == 429 { return Err(rate_limited(&m)) }
-        if !(200..300).contains(&code) { return Err(http_err(code)) }
+        if !(200..300).contains(&code) { return Err(call_http_err(code)) }
         let a = m.into_iter().find(|a| a["id"] == 2).ok_or("no answer to tools/call")?;
         tool_result(&a)
     };
@@ -186,14 +210,36 @@ pub fn tool_result(a: &Value) -> Result<Value, String> {
     Ok(serde_json::from_str(text).unwrap_or_else(|_| json!(text)))
 }
 
+/// Reads HTTP response header blocks from `curl -D -` up to the final (non-1xx) blank line and returns its status code.
+async fn read_http_status<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> Option<u16> {
+    let mut code = None;
+    while let Ok(Some(raw)) = lines.next_line().await {
+        let l = raw.trim_end_matches('\r');
+        if l.starts_with("HTTP/") {
+            code = l.split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok());
+            continue;
+        }
+        if l.is_empty() {
+            match code {
+                Some(c) if (100..200).contains(&c) => { code = None; continue }
+                _ => return code,
+            }
+        }
+    }
+    code
+}
+
 /// The older SSE transport: GET the stream, wait for its `endpoint` event, POST there; the answers come on the stream.
 async fn sse(s: &Resolved) -> Report {
-    let mut r = Report::default(); let mut answers = vec![];
+    let mut r = Report::default(); let mut answers = vec![]; let has_auth = has_auth_header(s);
     let cfg = match curl_cfg(s, &[("Accept".into(), "text/event-stream".into())]) { Ok(c) => c, Err(e) => { r.error = e.to_string(); return r } };
-    let mut ch = match crate::proc::tokio_cmd(crate::proc::Kind::Net, "curl").args(["-sSN", "--max-time", "120", "--proto", "=https,http", "-K"]).arg(&cfg.0).arg("--url").arg(&s.url)
+    let mut ch = match crate::proc::tokio_cmd(crate::proc::Kind::Net, "curl").args(["-sSN", "-D", "-", "--max-time", "120", "--proto", "=https,http", "-K"]).arg(&cfg.0).arg("--url").arg(&s.url)
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn() { Ok(c) => c, Err(e) => { r.error = format!("could not run curl: {e}"); return r } };
     let mut lines = BufReader::new(ch.stdout.take().unwrap()).lines();
     let go = async {
+        if let Some(code) = read_http_status(&mut lines).await {
+            if !(200..300).contains(&code) { return Err(probe_http_err(code, has_auth, true)) }
+        }
         let (mut ev, mut data) = (String::new(), String::new());
         let mut endpoint = String::new(); let mut want: Vec<u64> = vec![1]; let mut sent_rest = false;
         while let Ok(Some(l)) = lines.next_line().await {
@@ -204,13 +250,20 @@ async fn sse(s: &Resolved) -> Report {
             let (e, d) = (std::mem::take(&mut ev), std::mem::take(&mut data));
             if e == "endpoint" {
                 endpoint = if d.starts_with("http") { d } else { let base: String = s.url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/"); format!("{base}{}", if d.starts_with('/') { d } else { format!("/{d}") }) };
-                let s2 = Resolved { url: endpoint.clone(), ..s.clone() }; post(&s2, "", &init()).await?;
+                let s2 = Resolved { url: endpoint.clone(), ..s.clone() };
+                let (code, _, _) = post(&s2, "", &init()).await?;
+                if !(200..300).contains(&code) { return Err(probe_http_err(code, has_auth, true)) }
             } else if let Ok(v) = serde_json::from_str::<Value>(&d) {
                 let id = v["id"].as_u64().unwrap_or(0); if !want.contains(&id) { continue } answers.push(v.clone()); want.retain(|x| *x != id);
                 if id == 1 && !sent_rest { sent_rest = true; if v.get("error").is_some() { break }
                     let s2 = Resolved { url: endpoint.clone(), ..s.clone() }; let _ = post(&s2, "", &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
                     let caps = v.pointer("/result/capabilities").cloned().unwrap_or(json!({}));
-                    for (i, m, need) in [(2, "tools/list", true), (3, "resources/list", caps.get("resources").is_some()), (4, "prompts/list", caps.get("prompts").is_some())] { if need { want.push(i); post(&s2, "", &req(i, m)).await?; } } }
+                    for (i, m, need) in [(2, "tools/list", true), (3, "resources/list", caps.get("resources").is_some()), (4, "prompts/list", caps.get("prompts").is_some())] {
+                        if !need { continue }
+                        let (code, _, _) = post(&s2, "", &req(i, m)).await?;
+                        if (200..300).contains(&code) { want.push(i) } else if i == 2 { return Err(probe_http_err(code, has_auth, true)) }
+                    }
+                }
                 if want.is_empty() { break }
             }
         }
@@ -258,5 +311,112 @@ mod tests {
         let bad = check(&Resolved { transport: "stdio".into(), command: "sh".into(), args: vec!["-c".into(), "echo boom >&2; exit 3".into()], ..Default::default() }, 0).await;
         assert!(!bad.ok); assert!(bad.error.contains("code 3"), "{}", bad.error); assert_eq!(bad.stderr, "boom");
         let none = check(&Resolved { transport: "stdio".into(), command: "/nonexistent/x".into(), ..Default::default() }, 0).await; assert!(none.error.starts_with("could not start"));
+    }
+    #[test] fn http_error_wording_distinguishes_probe_auth_and_internal_calls() {
+        let mut s = Resolved::default();
+        assert!(!has_auth_header(&s));
+        s.headers = vec![("X-Api-Key".into(), "1".into()), ("Authorization".into(), "   ".into())];
+        assert!(!has_auth_header(&s));
+        s.headers = vec![("authorization".into(), "Bearer tok".into())];
+        assert!(has_auth_header(&s));
+
+        for code in [401, 403] {
+            let no_auth = probe_http_err(code, false, false);
+            assert!(no_auth.contains(&format!("HTTP {code}")), "{no_auth}");
+            assert!(no_auth.contains("sent no Authorization header"), "{no_auth}");
+            assert!(no_auth.contains("vault"), "{no_auth}");
+            assert!(no_auth.contains("OAuth sign-in"), "{no_auth}");
+            assert!(!no_auth.contains("not supported"), "{no_auth}");
+
+            let with_auth = probe_http_err(code, true, false);
+            assert!(with_auth.contains(&format!("HTTP {code}")), "{with_auth}");
+            assert!(with_auth.contains("configured on this card"), "{with_auth}");
+            assert!(with_auth.contains("OAuth sign-in"), "{with_auth}");
+            assert!(!with_auth.contains("not supported"), "{with_auth}");
+
+            let internal = call_http_err(code);
+            assert_eq!(internal, format!("HTTP {code}: unauthorized"));
+            assert!(!internal.contains("vault") && !internal.contains("OAuth"));
+        }
+        assert_eq!(probe_http_err(404, false, false), "404: no MCP server at that URL");
+        assert_eq!(probe_http_err(405, false, false), "405: that URL does not take MCP POSTs (try SSE)");
+        assert_eq!(probe_http_err(405, false, true), "405: that URL refused the SSE request");
+        assert_eq!(probe_http_err(500, false, false), "it answered HTTP 500");
+        assert_eq!(call_http_err(405), "405: that URL does not take MCP POSTs");
+        assert_eq!(call_http_err(500), "it answered HTTP 500");
+    }
+    #[tokio::test] async fn read_http_status_parses_headers_and_1xx() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: endpoint\n";
+        let mut lines = BufReader::new(&raw[..]).lines();
+        assert_eq!(read_http_status(&mut lines).await, Some(200));
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("event: endpoint"));
+
+        let cont = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\n\r\n";
+        let mut lines = BufReader::new(&cont[..]).lines();
+        assert_eq!(read_http_status(&mut lines).await, Some(401));
+
+        let h2 = b"HTTP/2 403 \r\n\r\n";
+        let mut lines = BufReader::new(&h2[..]).lines();
+        assert_eq!(read_http_status(&mut lines).await, Some(403));
+
+        let mut lines = BufReader::new(&b""[..]).lines();
+        assert_eq!(read_http_status(&mut lines).await, None);
+    }
+    /// Drives `curl` against a local TCP mock for HTTP 401, SSE GET 401, SSE POST 401, and `call_tool` 401.
+    #[cfg(unix)] #[tokio::test] async fn http_and_sse_401_report_accurate_hub_test_message() {
+        async fn read_req_line(s: &mut tokio::net::TcpStream) -> String {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 512];
+            let head_end = loop {
+                if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break p + 4 }
+                match s.read(&mut tmp).await { Ok(0) | Err(_) => return String::new(), Ok(n) => buf.extend_from_slice(&tmp[..n]) }
+            };
+            let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+            let clen = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<usize>().ok())).unwrap_or(0);
+            while buf.len() < head_end + clen {
+                match s.read(&mut tmp).await { Ok(0) | Err(_) => break, Ok(n) => buf.extend_from_slice(&tmp[..n]) }
+            }
+            head.lines().next().unwrap_or("").to_string()
+        }
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = l.accept().await else { break };
+                tokio::spawn(async move {
+                    let req_line = read_req_line(&mut s).await;
+                    if req_line.starts_with("GET /sse-post-401 ") {
+                        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /messages\n\n").await;
+                        // keep stream open briefly until the client closes after the POST 401
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    } else {
+                        let _ = s.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    }
+                });
+            }
+        });
+        let run = tokio::time::timeout(Duration::from_secs(15), async {
+            let url = format!("{base}/mcp");
+            let r_no_auth = check(&Resolved { transport: "http".into(), url: url.clone(), ..Default::default() }, 1).await;
+            assert!(!r_no_auth.ok);
+            assert!(r_no_auth.error.contains("HTTP 401") && r_no_auth.error.contains("sent no Authorization header") && r_no_auth.error.contains("OAuth sign-in"), "{}", r_no_auth.error);
+
+            let r_with_auth = check(&Resolved { transport: "http".into(), url: url.clone(), headers: vec![("Authorization".into(), "Bearer bad".into())], ..Default::default() }, 2).await;
+            assert!(!r_with_auth.ok);
+            assert!(r_with_auth.error.contains("HTTP 401") && r_with_auth.error.contains("configured on this card") && r_with_auth.error.contains("OAuth sign-in"), "{}", r_with_auth.error);
+
+            let r_sse_get = check(&Resolved { transport: "sse".into(), url: url.clone(), ..Default::default() }, 3).await;
+            assert!(!r_sse_get.ok);
+            assert!(r_sse_get.error.contains("HTTP 401") && r_sse_get.error.contains("sent no Authorization header") && r_sse_get.error.contains("OAuth sign-in"), "{}", r_sse_get.error);
+
+            let r_sse_post = check(&Resolved { transport: "sse".into(), url: format!("{base}/sse-post-401"), ..Default::default() }, 4).await;
+            assert!(!r_sse_post.ok);
+            assert!(r_sse_post.error.contains("HTTP 401") && r_sse_post.error.contains("sent no Authorization header") && r_sse_post.error.contains("OAuth sign-in"), "{}", r_sse_post.error);
+
+            let r_call = call_tool(&url, "ping", &json!({})).await.unwrap_err();
+            assert_eq!(r_call, "HTTP 401: unauthorized");
+        }).await;
+        srv.abort();
+        run.expect("401 probe test timed out");
     }
 }
