@@ -309,6 +309,8 @@ async fn run_stdout_bytes(cwd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
 /// index. The real index's listing is captured as raw stdout bytes (no stderr merged, no UTF-8 mangling), the private index removed and
 /// refilled from it; a repository with no index yet (nothing ever staged) leaves none.
 pub async fn index_seed(cwd: &str, idx: &str) -> Result<(), String> {
+    // writes a private index inside the real repository's git dir: never on a copy hub (F-014)
+    if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
     let src = seq(run(cwd, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).await, false)?;
     if !Path::new(&src).is_file() { let _ = std::fs::remove_file(idx); return Ok(()) }
     let listing = run_stdout_bytes(cwd, &["ls-files", "--full-name", "--stage", "-z", "--", ":/"]).await?;
@@ -319,6 +321,8 @@ pub async fn index_seed(cwd: &str, idx: &str) -> Result<(), String> {
 }
 /// Git.snapshot: the work tree (tracked, ignored tracked, untracked non-ignored) as a tree id, through the thread's private index.
 pub async fn snapshot(cwd: &str, thread: &str) -> Result<String, String> {
+    // `add -A` / `write-tree` write the private index and loose objects into the real repository: never on a copy hub (F-014)
+    if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
     let gd = seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)?;
     let idx = format!("{gd}/backplane-{}.index", b64url(thread));
     seed(cwd, &idx).await?;
@@ -715,7 +719,10 @@ mod tests {
         rt.block_on(async {
             // writes and unknowns: refused with code 126, nothing created
             for r in [proc("touch", &["w1"], &cwd, &[]).await, proc("sh", &["-c", "touch w2"], &cwd, &[]).await, run(&cwd, &["init", "-q"]).await, run_idx(&cwd, "i", &["add", "-A"]).await,
-                      sh("touch w3", &[], &cwd, &[]).await, checkpoint_capture(&cwd, "t", 0).await.map_or_else(|e| Ran { code: 126, out: e }, |s| Ran { code: 0, out: s }),
+                      sh("touch w3", &[], &cwd, &[]).await, run_idx_in(&cwd, "i", &["update-index", "--index-info"], b"").await,
+                      index_seed(&cwd, "i").await.map_or_else(|e| Ran { code: 126, out: e }, |_| Ran { code: 0, out: String::new() }),
+                      snapshot(&cwd, "t").await.map_or_else(|e| Ran { code: 126, out: e }, |s| Ran { code: 0, out: s }),
+                      checkpoint_capture(&cwd, "t", 0).await.map_or_else(|e| Ran { code: 126, out: e }, |s| Ran { code: 0, out: s }),
                       step_init(&cwd).await.map_or_else(|e| Ran { code: 126, out: e }, |s| Ran { code: 0, out: s })] { assert_eq!(r.code, 126, "{}", r.out); }
             assert!(!d.join("w1").exists() && !d.join("w2").exists() && !d.join("w3").exists() && !d.join(".git").exists(), "something was written");
             // listed reads still run
