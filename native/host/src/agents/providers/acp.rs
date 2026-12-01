@@ -87,7 +87,20 @@ pub fn plan(es: &Value) -> Value { Value::Array(es.as_array().map(|a| a.iter().m
 /// Acp.update.k: the four session updates (the caller checks the session is open).
 pub fn update(a: &mut Acp, u: &Value) -> Vec<Value> {
     match s(u, "sessionUpdate") {
-        "agent_message_chunk" => { let t = u.get("content").map(|c| s(c, "text")).unwrap_or(""); a.buf.push_str(t); vec![event("item.delta", json!({"text":t}))] }
+        "agent_message_chunk" => {
+            let t = u.get("content").map(|c| s(c, "text")).unwrap_or("");
+            // opencode speaks its step preambles ("Let me check…") as one chunk each, and its own UI draws each on a line of
+            // its own; run together they read as one wall ("…with it.Let me verify…"). A chunk that opens a new sentence right
+            // where the last one closed (closed punctuation, no space, an upper-case opener) is broken onto its own paragraph.
+            if !t.is_empty() && !a.buf.is_empty() {
+                let (last, first) = (a.buf.chars().last(), t.chars().next());
+                if let (Some('.' | '!' | '?'), Some(c)) = (last, first) {
+                    if c.is_uppercase() { a.buf.push_str("\n\n") }
+                }
+            }
+            a.buf.push_str(t);
+            vec![event("item.delta", json!({"text":t}))]
+        }
         "tool_call" => vec![event("item.completed", json!({"item":{"type":"command_execution","id":s(u, "toolCallId"),"command":gs(u, "title", gs(u, "kind", "tool"))}}))],
         "plan" => vec![event("item.updated", json!({"item":{"type":"todo_list","items":plan(u.get("entries").unwrap_or(&Value::Null))}}))],
         "tool_call_update" => if matches!(s(u, "status"), "completed" | "failed") { vec![event("tool.done", json!({"id":s(u, "toolCallId")}))] } else { vec![] },
@@ -206,6 +219,20 @@ mod tests {
         let ob = ln(&mut a, &old, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#); assert_eq!(method(&ob.send[0]), "session/load");
         let orp = ln(&mut a, &old, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"OLD","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}}}}"#); assert_eq!(outs(&orp), "");
         let o = ln(&mut a, &old, r#"{"jsonrpc":"2.0","id":2,"result":{}}"#); assert!(!o.send[0].contains("<backplane_instructions>") && o.shapes[0]["thread_id"] == "OLD");
+    }
+    // opencode's per-step preambles arrive as one chunk each ("Let me check…"), and run together they read as one wall;
+    // a chunk that opens a sentence where the last closed is broken onto its own paragraph
+    #[test] fn a_new_sentence_chunk_starts_its_own_paragraph() {
+        let tt = t("S1"); let mut a = Acp::new(); opened(&mut a, &tt, "S1");
+        let u = |x: &str| format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"S1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{x}"}}}}}}}}"#);
+        ln(&mut a, &tt, &u("Let me check the outline."));
+        ln(&mut a, &tt, &u("Let me verify its shape."));
+        ln(&mut a, &tt, &u("e.g. like this."));
+        ln(&mut a, &tt, &u(" still the same sentence"));
+        ln(&mut a, &tt, &u("Next step begins here"));
+        ln(&mut a, &tt, &u(", then folded"));
+        assert_eq!(a.buf, "Let me check the outline.\n\nLet me verify its shape.e.g. like this. still the same sentenceNext step begins here, then folded",
+            "a break at each closed sentence an upper-case chunk opens (Let/Let); lowercase openers (e.g.), space-led ones and joins without closing punctuation flow on as they arrived");
     }
     #[test] fn a_sign_in_error_says_how_to_fix_it() {
         let mut a = Acp::new(); let o = ln(&mut a, &t(""), r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#);
