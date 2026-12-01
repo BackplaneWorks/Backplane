@@ -458,7 +458,30 @@ impl Mcp {
                 } else { None };
                 // #1163: a write of the project's files is snapshotted first (the turn's first), and refused for a design file in a review (snapguard.rs)
                 let gate = match gate { Some(g) => Some(g), None if matches!(n, "files_write" | "files_mkdir" | "files_rename" | "files_delete") => ag.files_write_guard(thread, &[sv(&a, "path"), sv(&a, "to")]).await.err(), None => None };
-                match gate { Some(why) => fail(&why), None => { let s = ag.tool_sets().into_iter().find(|s| s.owns(n)).unwrap(); s.call(thread, n, &a).await } }
+                let gate = match gate {
+                    Some(g) => Some(g),
+                    None if matches!(n, "files_write" | "files_mkdir" | "files_rename" | "files_delete") => {
+                        let cwd = ag.world().await.cwd(thread);
+                        super::guardrails::check_write(&cwd, sv(&a, "path"))
+                            .and_then(|_| super::guardrails::check_write(&cwd, sv(&a, "to")))
+                            .err()
+                    }
+                    None => None,
+                };
+                match gate {
+                    Some(why) => fail(&why),
+                    None => {
+                        let s = ag.tool_sets().into_iter().find(|s| s.owns(n)).unwrap();
+                        let (ok, mut body) = s.call(thread, n, &a).await;
+                        if ok && n == "files_read" {
+                            let range = format!("{}..{}", a.get("offset").and_then(Value::as_u64).unwrap_or(0), a.get("limit").and_then(Value::as_u64).unwrap_or(0));
+                            if let Some(nudge) = super::guardrails::note_read(thread, sv(&a, "path"), &range) {
+                                if let Some(o) = body.as_object_mut() { o.insert("nudge".into(), json!(nudge)); }
+                            }
+                        }
+                        (ok, body)
+                    }
+                }
             }
             _ => fail("unknown tool"),
         };
