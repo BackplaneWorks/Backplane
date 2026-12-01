@@ -88,15 +88,27 @@ pub fn view(state: &Inspector, cx: &mut Context<Backplane>, light: bool, viewpor
     if loaded {
         match state.tab {
             0 => {
+                for (i, w) in rows(data, "conflicts").enumerate() {
+                    let summary = string(w, "summary");
+                    let other = string(w, "other_path");
+                    body = body.child(div().id(("intent-conflict", i)).p_3().flex().flex_col().gap_1().border_1().border_color(c("warn")).bg(c("raise"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("warn")).child(summary))
+                        .child(div().text_size(px(11.)).text_color(c("dim")).child(other)));
+                }
                 if data["instructions"].as_array().is_some_and(Vec::is_empty) { body = body.child(trs("No project instructions found.")); }
                 for (i, f) in rows(data, "instructions").enumerate() {
                     let path = string(f, "path");
                     let key = path.clone();
                     let expanded = state.expanded == path;
+                    let mtime = f["mtime"].as_u64().unwrap_or_default();
+                    let meta = {
+                        let base = crate::i18n::tf("thread.context.size", &[("bytes", f["bytes"].as_u64().unwrap_or_default().into()), ("tokens", f["estimated_tokens"].as_u64().unwrap_or_default().into())]);
+                        if mtime > 0 { format!("{base} · mtime {mtime}") } else { base }
+                    };
                     let row = div().id(("instruction", i)).p_3().flex().flex_col().gap_2().border_1().border_color(c("line"))
                         .cursor_pointer().hover(|d| d.bg(c("raise")))
                         .child(div().flex().justify_between().gap_2().child(div().min_w_0().child(path)).child(badge(f["status"].as_str().unwrap_or(""), light)))
-                        .child(div().text_size(px(11.)).text_color(c("dim")).child(crate::i18n::tf("thread.context.size", &[("bytes", f["bytes"].as_u64().unwrap_or_default().into()), ("tokens", f["estimated_tokens"].as_u64().unwrap_or_default().into())])))
+                        .child(div().text_size(px(11.)).text_color(c("dim")).child(meta))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.screens.thread_context.expanded = if expanded { String::new() } else { key.clone() };
                             cx.notify();
