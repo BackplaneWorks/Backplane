@@ -6,6 +6,7 @@ import {
   SETTINGS_PAGES,
   filterSearchItems,
   filterSettingsNav,
+  formatEnterpriseAutolink,
   parseBudgetUsd,
   parseLocalePref,
   parseQuotaStopPct,
@@ -265,5 +266,75 @@ describe("Web Settings model", () => {
     expect(rankSearchItems(rows, "max cost")[0]?.item.rowId).toBe("limits-budget");
     expect(rankSearchItems(rows, "five hour reserve")[0]?.item.rowId).toBe("limits-quota-5h");
     expect(rankSearchItems(rows, "7-day allowance")[0]?.item.rowId).toBe("limits-quota-weekly");
+  });
+
+  test("formatEnterpriseAutolink returns null when flag is off and strips internal branding when on", () => {
+    expect(formatEnterpriseAutolink(undefined)).toBeNull();
+    expect(formatEnterpriseAutolink(null)).toBeNull();
+    expect(formatEnterpriseAutolink({ enabled: false, state: "connected" })).toBeNull();
+
+    const connected = formatEnterpriseAutolink({
+      enabled: true,
+      state: "connected",
+      machineName: "workstation",
+    });
+    expect(connected).toEqual({
+      text: "Desktop hub: workstation · Connected",
+      tone: "ok",
+    });
+
+    const reconn = formatEnterpriseAutolink({
+      enabled: true,
+      state: "reconnecting",
+      machineName: "desk",
+      reason: "tunnel dropped",
+    });
+    expect(reconn).toEqual({
+      text: "Desktop hub: desk · Reconnecting… — tunnel dropped",
+      tone: "warn",
+    });
+
+    const expired = formatEnterpriseAutolink({
+      enabled: true,
+      state: "auth_expired",
+      machineName: "desk",
+    });
+    expect(expired).toEqual({
+      text: "Desktop hub: Sign-in expired",
+      tone: "bad",
+    });
+
+    expect(
+      formatEnterpriseAutolink({
+        enabled: true,
+        state: "unlinked",
+        machineName: "desk",
+        reason: "Unlinked from web",
+      }),
+    ).toEqual({
+      text: "Desktop hub: desk · Unlinked — Unlinked from web",
+      tone: "dim",
+    });
+
+    expect(
+      formatEnterpriseAutolink({
+        enabled: true,
+        state: "unlinked_by_admin",
+        machineName: "desk",
+        reason: "Unlinked by admin",
+      }),
+    ).toEqual({
+      text: "Desktop hub: desk · Unlinked — Unlinked by admin",
+      tone: "bad",
+    });
+
+    const sanitized = formatEnterpriseAutolink({
+      enabled: true,
+      state: "error",
+      machineName: "boat-desk",
+      reason: "boat error",
+    });
+    expect(sanitized?.tone).toBe("bad");
+    expect(sanitized?.text.toLowerCase()).not.toContain("boat");
   });
 });

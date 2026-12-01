@@ -105,6 +105,53 @@ pub fn remote_hub_line(v: &Value) -> Option<String> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutolinkDisplay {
+    pub line: String,
+    pub tone: &'static str,
+    pub can_reconnect: bool,
+    pub is_unlinked: bool,
+    pub can_unlink: bool,
+}
+
+/// Sanitized desktop-hub auto-link state for Settings -> Accounts.
+/// Returns `None` whenever the hub flag is off (`autolink` absent or `enabled != true`)
+/// or the account is signed out, keeping release/nightly UI pixel-identical.
+pub fn autolink_display(v: &Value) -> Option<AutolinkDisplay> {
+    if !is_connected(v) { return None }
+    let al = v.get("autolink")?;
+    if !al.is_object() || al["enabled"] != true { return None }
+    let raw_name = string(al, "machineName");
+    let name = if raw_name.trim().is_empty() || raw_name.to_ascii_lowercase().contains("boat") {
+        t("enterprise.autolink.this.desktop")
+    } else {
+        raw_name.trim().to_string()
+    };
+    let state = string(al, "state");
+    let raw_reason = string(al, "reason");
+    let reason = if raw_reason.to_ascii_lowercase().contains("boat") {
+        String::new()
+    } else {
+        raw_reason.trim().to_string()
+    };
+    let with_reason = |base: String| -> String {
+        if reason.is_empty() { base } else { format!("{base} — {reason}") } // i18n-ok: joins catalog text with hub reason
+    };
+    let join_state = |key: &str| format!("{name} · {}", t(key)); // i18n-ok: joins machine name with catalog state
+    let (line, tone, can_reconnect, is_unlinked, can_unlink) = match state.as_str() {
+        "connected" => (join_state("enterprise.autolink.connected"), "ok", false, false, true),
+        "linking" => (join_state("enterprise.autolink.linking"), "accent", false, false, false),
+        "reconnecting" => (with_reason(join_state("enterprise.autolink.reconnecting")), "warn", true, false, true),
+        "idle" | "" => (join_state("enterprise.autolink.starting"), "dim", true, false, false),
+        "unlinked" => (with_reason(join_state("enterprise.autolink.unlinked")), "faint", true, true, false),
+        "unlinked_by_admin" => (with_reason(join_state("enterprise.autolink.unlinked")), "bad", false, true, false),
+        "disabled_on_server" => (t("enterprise.autolink.disabled.server"), "faint", false, false, false),
+        "auth_expired" => (t("enterprise.autolink.auth.expired"), "bad", false, false, false),
+        "conflict" | "no_relay_url" | "error" | _ => (with_reason(t("enterprise.autolink.error")), "bad", true, false, false),
+    };
+    Some(AutolinkDisplay { line, tone, can_reconnect, is_unlinked, can_unlink })
+}
+
 pub fn backup_line(v: &Value) -> String {
     let b = &v["backup"];
     if !b.is_object() { return t("enterprise.sync.never") }
@@ -299,6 +346,20 @@ fn sync_now(this: &mut Backplane) {
     ask(this, json!({"op": "sync_now"}));
 }
 
+fn autolink_reconnect(this: &mut Backplane) {
+    this.screens.acct.enterprise.error.clear();
+    this.screens.acct.enterprise.info.clear();
+    this.screens.acct.enterprise.busy_action = true;
+    ask(this, json!({"op": "autolink_reconnect"}));
+}
+
+fn autolink_unlink(this: &mut Backplane) {
+    this.screens.acct.enterprise.error.clear();
+    this.screens.acct.enterprise.info.clear();
+    this.screens.acct.enterprise.busy_action = true;
+    ask(this, json!({"op": "autolink_unlink"}));
+}
+
 fn press_signout(this: &mut Backplane) {
     if this.screens.acct.enterprise.armed_signout {
         this.screens.acct.enterprise.armed_signout = false;
@@ -328,6 +389,9 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
     }
     if !is_signin_busy(&v) {
         stop_listener(e);
+    }
+    if !is_connected(&v) {
+        e.armed_signout = false;
     }
     let signin_err = string(&v["signin"], "error");
     if !signin_err.is_empty() && v["signin"]["status"] == "failed" && e.error.is_empty() {
@@ -447,6 +511,26 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
                 .child(format!("{}: {}", t("enterprise.sync.label"), backup_line(v))),
         );
 
+        // Desktop hub auto-link status line (only when hub feature flag is enabled)
+        let autolink = autolink_display(v);
+        if let Some(ref al) = autolink {
+            let text_tok = if al.tone == "bad" || al.tone == "warn" { al.tone } else { "dim" };
+            card = card.child(
+                div()
+                    .id("ent-autolink-status")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().size(px(7.)).flex_shrink_0().bg(c(al.tone)))
+                    .child(
+                        div()
+                            .text_size(crate::scale::tpx(12.))
+                            .text_color(c(text_tok))
+                            .child(format!("{}: {}", t("enterprise.autolink.label"), al.line)),
+                    ),
+            );
+        }
+
         // Cloud Hub / Cloud VM status line (if configured)
         if let Some(rh_line) = remote_hub_line(v) {
             card = card.child(
@@ -459,7 +543,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
 
         // Action buttons
         let signout_label = if st.armed_signout { t("enterprise.signout.confirm") } else { t("enterprise.signout") };
-        let btns = div()
+        let mut btns = div()
             .pt_1()
             .flex()
             .flex_wrap()
@@ -472,11 +556,26 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
             .child(button(cx, light, "ent-refresh".into(), &t("enterprise.refresh"), false, false, |this, cx| {
                 ask(this, json!({"op": "refresh"}));
                 cx.notify();
-            }))
-            .child(button(cx, light, "ent-signout".into(), &signout_label, false, st.armed_signout, |this, cx| {
-                press_signout(this);
-                cx.notify();
             }));
+        if let Some(ref al) = autolink {
+            if al.can_reconnect {
+                let lbl = t(if al.is_unlinked { "enterprise.autolink.link" } else { "enterprise.autolink.reconnect" });
+                btns = btns.child(button(cx, light, "ent-autolink-reconnect".into(), &lbl, false, false, |this, cx| {
+                    autolink_reconnect(this);
+                    cx.notify();
+                }));
+            }
+            if al.can_unlink {
+                btns = btns.child(button(cx, light, "ent-autolink-unlink".into(), &t("enterprise.autolink.unlink"), false, false, |this, cx| {
+                    autolink_unlink(this);
+                    cx.notify();
+                }));
+            }
+        }
+        btns = btns.child(button(cx, light, "ent-signout".into(), &signout_label, false, st.armed_signout, |this, cx| {
+            press_signout(this);
+            cx.notify();
+        }));
         card = card.child(btns);
     } else {
         card = card.child(
@@ -596,5 +695,75 @@ mod tests {
         let rh = remote_hub_line(&json!({"remote_hub": {"configured": true, "label": "Cloud VM", "status": "up", "url": "https://hub.example.ts.net"}})).unwrap();
         assert!(!rh.to_ascii_lowercase().contains("boat"));
         assert!(rh.contains("Cloud VM"));
+    }
+
+    #[test]
+    fn autolink_display_is_none_when_flag_off_or_signed_out() {
+        assert_eq!(autolink_display(&json!({"connected": true})), None);
+        assert_eq!(autolink_display(&json!({"connected": true, "autolink": null})), None);
+        assert_eq!(autolink_display(&json!({"connected": true, "autolink": {"enabled": false, "state": "connected"}})), None);
+        assert_eq!(autolink_display(&json!({"connected": false, "autolink": {"enabled": true, "state": "connected"}})), None);
+    }
+
+    #[test]
+    fn autolink_display_maps_all_states_and_strips_internal_branding() {
+        let mk = |st: &str, name: &str, reason: &str| {
+            json!({
+                "connected": true,
+                "autolink": {
+                    "enabled": true,
+                    "state": st,
+                    "machineName": name,
+                    "reason": reason,
+                }
+            })
+        };
+
+        let conn = autolink_display(&mk("connected", "workstation", "")).unwrap();
+        assert_eq!(conn.tone, "ok");
+        assert!(conn.line.contains("workstation"));
+        assert!(!conn.can_reconnect && conn.can_unlink && !conn.is_unlinked);
+
+        let linking = autolink_display(&mk("linking", "", "")).unwrap();
+        assert_eq!(linking.tone, "accent");
+        assert!(!linking.can_reconnect && !linking.can_unlink);
+
+        let reconn = autolink_display(&mk("reconnecting", "desk", "tunnel closed")).unwrap();
+        assert_eq!(reconn.tone, "warn");
+        assert!(reconn.line.contains("desk") && reconn.line.contains("tunnel closed"));
+        assert!(reconn.can_reconnect && reconn.can_unlink);
+
+        let idle = autolink_display(&mk("idle", "desk", "")).unwrap();
+        assert_eq!(idle.tone, "dim");
+        assert!(idle.can_reconnect && !idle.can_unlink);
+
+        let unlinked = autolink_display(&mk("unlinked", "desk", "Unlinked from web")).unwrap();
+        assert_eq!(unlinked.tone, "faint");
+        assert!(unlinked.line.contains("Unlinked from web"));
+        assert!(unlinked.can_reconnect && unlinked.is_unlinked && !unlinked.can_unlink);
+
+        let unlinked_admin = autolink_display(&mk("unlinked_by_admin", "desk", "Unlinked by admin")).unwrap();
+        assert_eq!(unlinked_admin.tone, "bad");
+        assert!(unlinked_admin.line.contains("Unlinked by admin"));
+        assert!(!unlinked_admin.can_reconnect && unlinked_admin.is_unlinked && !unlinked_admin.can_unlink);
+
+        let disabled = autolink_display(&mk("disabled_on_server", "desk", "")).unwrap();
+        assert_eq!(disabled.tone, "faint");
+        assert!(!disabled.can_reconnect && !disabled.can_unlink);
+
+        let expired = autolink_display(&mk("auth_expired", "desk", "")).unwrap();
+        assert_eq!(expired.tone, "bad");
+        assert!(!expired.can_reconnect && !expired.can_unlink);
+
+        for st in ["conflict", "no_relay_url", "error"] {
+            let err = autolink_display(&mk(st, "boat-host", "boat failed")).unwrap();
+            assert_eq!(err.tone, "bad");
+            assert!(err.can_reconnect);
+            assert!(!err.line.to_ascii_lowercase().contains("boat"));
+        }
+        let clean = autolink_display(&mk("error", "boat-desk", "boat error")).unwrap();
+        assert!(!clean.line.to_ascii_lowercase().contains("boat"));
+        let clean_conn = autolink_display(&mk("connected", "My Boat", "")).unwrap();
+        assert!(!clean_conn.line.to_ascii_lowercase().contains("boat"));
     }
 }

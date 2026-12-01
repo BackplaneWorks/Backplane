@@ -30,6 +30,68 @@ export interface SettingsSearchItem {
   keywords?: string[];
 }
 
+export interface EnterpriseAutolinkStatus {
+  enabled?: boolean;
+  state?: string;
+  machineId?: string;
+  machineName?: string;
+  certExpiresAt?: string;
+  reason?: string;
+  updatedAt?: number;
+}
+
+export interface EnterpriseAutolinkView {
+  text: string;
+  tone: "ok" | "warn" | "bad" | "dim";
+}
+
+export interface EnterpriseAutolinkLabels {
+  label?: string;
+  thisDesktop?: string;
+  connected?: string;
+  linking?: string;
+  reconnecting?: string;
+  starting?: string;
+  unlinked?: string;
+  disabledServer?: string;
+  authExpired?: string;
+  error?: string;
+}
+
+/**
+ * Formats the desktop-hub auto-link status line when enabled by the hub flag.
+ * Returns `null` when `autolink` is absent or `enabled !== true`.
+ */
+export function formatEnterpriseAutolink(
+  al: EnterpriseAutolinkStatus | null | undefined,
+  labels: EnterpriseAutolinkLabels = {},
+): EnterpriseAutolinkView | null {
+  if (!al || al.enabled !== true) return null;
+  const prefix = labels.label ?? "Desktop hub";
+  const rawName = (al.machineName ?? "").trim();
+  const name = !rawName || rawName.toLowerCase().includes("boat")
+    ? (labels.thisDesktop ?? "This desktop")
+    : rawName;
+  const rawReason = (al.reason ?? "").trim();
+  const reason = rawReason.toLowerCase().includes("boat") ? "" : rawReason;
+  // one line: the prefix, the desktop's name (unless the state is the server's), the state, and the reason where it explains the state
+  const row = (label: string, tone: EnterpriseAutolinkView["tone"], named = true, why = false): EnterpriseAutolinkView => ({
+    text: `${prefix}: ${named ? `${name} · ` : ""}${label}${why && reason ? ` — ${reason}` : ""}`,
+    tone,
+  });
+  switch (al.state || "idle") {
+    case "connected": return row(labels.connected ?? "Connected", "ok");
+    case "linking": return row(labels.linking ?? "Linking…", "dim");
+    case "reconnecting": return row(labels.reconnecting ?? "Reconnecting…", "warn", true, true);
+    case "idle": return row(labels.starting ?? "Starting…", "dim");
+    case "unlinked": return row(labels.unlinked ?? "Unlinked", "dim", true, true);
+    case "unlinked_by_admin": return row(labels.unlinked ?? "Unlinked", "bad", true, true);
+    case "disabled_on_server": return row(labels.disabledServer ?? "Unavailable on server", "dim", false);
+    case "auth_expired": return row(labels.authExpired ?? "Sign-in expired", "bad", false);
+    default: return row(labels.error ?? "Link error", "bad", false, true);
+  }
+}
+
 export interface SettingsSearchMatch {
   item: SettingsSearchItem;
   rank: number;
