@@ -952,6 +952,9 @@ fn vm_peer_key(vm_id: &str) -> String {
 }
 
 fn preferred_vm_port(vm_id: &str) -> u16 {
+    if let Ok(u) = Uuid::parse_str(vm_id) {
+        return 41000 + (u.as_u128() % 9000) as u16;
+    }
     let digest = Sha256::digest(format!("bp-ent-vm-port:{vm_id}").as_bytes());
     41000 + (u16::from_be_bytes([digest[0], digest[1]]) % 9000)
 }
@@ -1166,8 +1169,22 @@ async fn allocate_peer_listen_for_vm(hub: &Arc<Hub>, vm_id: &str) -> Result<Stri
 
     let pref = preferred_vm_port(vm_id);
     let pref_addr = format!("127.0.0.1:{pref}");
-    let chosen = if let Ok(l) = TcpListener::bind(&pref_addr).await {
-        l.local_addr().map(|a| a.to_string()).unwrap_or(pref_addr)
+    let pref_url = format!("http://{pref_addr}");
+    let pref_taken_by_peer = super::start::peering().is_some_and(|p| {
+        let hp = super::machines::hostport(&pref_url);
+        p.table
+            .with(|t| t.live().iter().any(|x| super::machines::hostport(&x.url) == hp))
+    });
+    let chosen = if !pref_taken_by_peer {
+        if let Ok(l) = TcpListener::bind(&pref_addr).await {
+            l.local_addr().map(|a| a.to_string()).unwrap_or(pref_addr)
+        } else {
+            let l = TcpListener::bind("127.0.0.1:0")
+                .await
+                .map_err(|e| format!("allocate local bridge port: {e}"))?;
+            let addr = l.local_addr().map_err(|e| format!("read bridge port: {e}"))?;
+            addr.to_string()
+        }
     } else {
         let l = TcpListener::bind("127.0.0.1:0")
             .await
@@ -2177,18 +2194,20 @@ mod tests {
 
     #[tokio::test]
     async fn deterministic_vm_port_is_stable_and_distinct_per_vm() {
-        let vm_a = rand_uuid();
-        let vm_b = rand_uuid();
-        assert_eq!(preferred_vm_port(&vm_a), preferred_vm_port(&vm_a));
-        assert!((41000..=49999).contains(&preferred_vm_port(&vm_a)));
-        assert_ne!(preferred_vm_port(&vm_a), preferred_vm_port(&vm_b));
+        let nil_id = "00000000-0000-0000-0000-000000000000";
+        let vm_a = "11110000-0000-0000-0000-000000000001";
+        let vm_b = "11110000-0000-0000-0000-000000000002";
+        assert_eq!(preferred_vm_port(nil_id), 41000);
+        assert_eq!(preferred_vm_port(vm_a), preferred_vm_port(vm_a));
+        assert!((41000..=49999).contains(&preferred_vm_port(vm_a)));
+        assert_ne!(preferred_vm_port(vm_a), preferred_vm_port(vm_b));
 
         let th = test_hub("vmport").await;
-        let p_a = allocate_peer_listen_for_vm(&th.hub, &vm_a).await.unwrap();
-        let p_b = allocate_peer_listen_for_vm(&th.hub, &vm_b).await.unwrap();
+        let p_a = allocate_peer_listen_for_vm(&th.hub, vm_a).await.unwrap();
+        let p_b = allocate_peer_listen_for_vm(&th.hub, vm_b).await.unwrap();
         assert_ne!(p_a, p_b, "two distinct VMs must not collide on the same loopback port");
         assert_eq!(
-            th.hub.setting(&vm_port_key(&vm_a)).await.as_deref(),
+            th.hub.setting(&vm_port_key(vm_a)).await.as_deref(),
             p_a.rsplit(':').next()
         );
     }
