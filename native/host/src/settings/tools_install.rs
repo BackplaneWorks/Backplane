@@ -528,14 +528,78 @@ pub fn command(p: &Plan) -> Option<(String, Vec<String>)> {
     }
 }
 
+fn norm_path(p: &Path, windows: bool) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.trim_end_matches('/');
+    if windows { s.to_ascii_lowercase() } else { s.to_string() }
+}
+/// Whether `path` is `dir` or inside `dir`, normalizing separators and ASCII case on Windows.
+pub fn path_in_dir(path: &Path, dir: &Path, windows: bool) -> bool {
+    let (p, d) = (norm_path(path, windows), norm_path(dir, windows));
+    !d.is_empty() && (p == d || p.starts_with(&format!("{d}/")))
+}
+/// Whether `path` points to an external Codex bundle that cannot self-update via `codex update`
+/// (Windows Codex Desktop `%LOCALAPPDATA%\OpenAI\Codex\bin\<build>\codex.exe` or Microsoft Store `WindowsApps\OpenAI.Codex_*`).
+pub fn is_unupdatable_codex_path(path: &Path, windows: bool) -> bool {
+    if !windows { return false }
+    let p = norm_path(path, true);
+    let local_desktop = std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .map(|d| format!("{}/openai/codex/bin/", norm_path(Path::new(&d), true)))
+        .is_some_and(|prefix| p.starts_with(&prefix));
+    local_desktop
+        || p.contains("/appdata/local/openai/codex/bin/")
+        || p.contains("/windowsapps/openai.codex_")
+}
+/// Whether updating `codex` at `path` should install Backplane's pinned managed Codex bundle directly
+/// instead of invoking `codex update`.
+pub fn codex_uses_managed_install(path: &Path, tools: &Path, os: &str) -> bool {
+    let windows = os == "windows";
+    path_in_dir(path, tools, windows) || is_unupdatable_codex_path(path, windows)
+}
+/// Whether `codex update` output reports that the binary cannot detect its own installation method.
+pub fn codex_update_unknown_method(output: &str) -> bool {
+    let low = output.to_ascii_lowercase();
+    low.contains("could not detect the codex installation method")
+        || low.contains("could not determine the codex installation method")
+}
+
 /// What an agent's Update button (`update:<agent>`) does: the CLI's own updater found where the hub finds the CLI (agent_versions.rs `TABLE`); Codex placed
-/// by setup's own install (in the tools folder, where `codex update` cannot replace it) gets that install again; a CLI with no updater, its page.
-/// None: the CLI is not found here.
+/// by setup's own install (in the tools folder, where `codex update` cannot replace it) or a non-self-updatable external bundle (Codex Desktop / Store on
+/// Windows) gets Backplane's pinned managed install; a CLI with no updater, its page. None: the CLI is not found here.
 pub fn update_plan(id: &str, path: &Path, tools: &Path, os: &str, arch: &str, node: bool) -> Option<Plan> {
     let s = super::agent_versions::of(id)?;
-    if id == "codex" && path.starts_with(tools) { return plan("codex", os, arch, false, node) }
+    if id == "codex" && codex_uses_managed_install(path, tools, os) {
+        return match codex_bundle(os, arch) {
+            Some(b) => Some(codex_plan_for(tools, CODEX_TAG, &[b.codex, b.code_mode_host])),
+            None => plan("codex", os, arch, false, node),
+        };
+    }
     if s.update.is_empty() { return Some(Plan::Link(s.page)) }
     Some(Plan::Run(path.to_string_lossy().into_owned(), s.update.iter().map(|a| a.to_string()).collect()))
+}
+
+/// Runs an installer/updater command, falling back to Backplane's managed Codex bundle if `codex update`
+/// fails because the external binary cannot detect its installation method.
+async fn run_with_codex_fallback(
+    hub: &Arc<Hub>,
+    tool: &str,
+    prog: &str,
+    args: &[String],
+    cli_path: Option<&std::ffi::OsStr>,
+    fallback: Option<(String, Vec<String>, Option<std::ffi::OsString>)>,
+    log: &Path,
+) -> Result<(), String> {
+    let r = run(hub, tool, prog, args, cli_path, log).await;
+    if let (Err(_), Some((fb_prog, fb_args, fb_path))) = (&r, fallback) {
+        let log_text = std::fs::read_to_string(log).unwrap_or_default();
+        if codex_update_unknown_method(&log_text) {
+            say(hub, tool, "running", "External Codex cannot self-update; installing Backplane's managed Codex.").await;
+            return run(hub, tool, &fb_prog, &fb_args, fb_path.as_deref(), log).await;
+        }
+    }
+    r
 }
 
 /// `onboard.install {tool}`: started, or refused with the reason. How it goes is the info key `onboard.installs`; `after` runs the checks again at the end.
@@ -568,13 +632,21 @@ pub async fn start(hub: &Arc<Hub>, tool: &str, winget: bool, node: bool, after: 
     }
     // Agent updaters can invoke their package manager by name (Codex uses brew for a Homebrew cask).
     let cli_path = matches!(&p, Plan::Run(..)).then(|| crate::agents::proc::Cli::from_env().child_path()).flatten();
+    // If an external `codex update` fails with an unknown installation method, fall back to Backplane's managed bundle.
+    let codex_fallback = if tool == "update:codex" && matches!(&p, Plan::Run(..)) {
+        codex_bundle(&hub.cfg.os, &hub.cfg.arch)
+            .and_then(|b| command(&codex_plan_for(&tools_dir(), CODEX_TAG, &[b.codex, b.code_mode_host])))
+            .map(|(fp, fa)| (fp, fa, None))
+    } else {
+        None
+    };
     let Some((prog, args)) = command(&p) else { return Err("open its download page".into()) };
     let tool = tool.to_string(); let name = tool.clone();
     say(hub, &tool, "running", "Starting.").await;
     let h = hub.clone();
     let log = hub.cfg.home.join("installs"); let _ = std::fs::create_dir_all(&log); let log = log.join(format!("{}.log", tool.replace(':', "-")));
     tokio::spawn(async move {
-        let r = run(&h, &tool, &prog, &args, cli_path.as_deref(), &log).await;
+        let r = run_with_codex_fallback(&h, &tool, &prog, &args, cli_path.as_deref(), codex_fallback, &log).await;
         match r { Ok(()) => say(&h, &tool, "done", "Installed.").await, Err(why) => {
             eprintln!("onboard: {tool} failed: {why}");
             say(&h, &tool, "failed", &why).await;
@@ -1116,4 +1188,96 @@ mod tests {
         assert_eq!(download_dir(false, Some(std::ffi::OsStr::new("/l")), Path::new("/h")), Path::new("/h/downloads"));
     }
     #[test] fn the_last_line_is_what_the_row_says() { assert_eq!(last_line("a\n\n b \n\n"), "b"); assert_eq!(last_line(""), ""); }
+    #[test] fn windows_codex_desktop_and_store_update_plans_use_managed_bundle() {
+        let tools = Path::new(r"C:\Users\Alex\AppData\Local\Backplane\tools\bin");
+        let desktop = Path::new(r"C:\Users\Alex\AppData\Local\OpenAI\Codex\bin\a1b2c3d4\codex.exe");
+        let store = Path::new(r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0\app\resources\codex.exe");
+        let managed_lower = Path::new(r"c:\users\alex\appdata\local\backplane\tools\bin\codex.exe");
+        let npm = Path::new(r"C:\Users\Alex\AppData\Roaming\npm\codex.cmd");
+
+        for p in [desktop, store, managed_lower] {
+            let Some(Plan::Sh(script, args)) = update_plan("codex", p, tools, "windows", "x64", false) else {
+                panic!("expected managed CODEX_SH plan for {}", p.display());
+            };
+            assert_eq!(script, CODEX_SH);
+            assert_eq!(args[0], tools.to_string_lossy());
+            assert_eq!(args[1], CODEX_TAG);
+            assert_eq!(args[3], "codex.exe");
+            assert_eq!(args[8], "codex-code-mode-host.exe");
+        }
+        assert_eq!(
+            update_plan("codex", npm, tools, "windows", "x64", false),
+            Some(Plan::Run(npm.to_string_lossy().into_owned(), vec!["update".into()])),
+            "npm-installed Codex still runs its own updater first",
+        );
+        let dev_checkout = Path::new(r"C:\src\openai\codex\codex-rs\target\release\codex.exe");
+        assert!(!is_unupdatable_codex_path(dev_checkout, true), "dev checkout must not false-positive as Codex Desktop");
+        assert_eq!(
+            update_plan("codex", dev_checkout, tools, "windows", "x64", false),
+            Some(Plan::Run(dev_checkout.to_string_lossy().into_owned(), vec!["update".into()])),
+        );
+        assert!(codex_update_unknown_method("Error: Could not detect the Codex installation method. Please update manually: https://developers.openai.com/codex/cli/"));
+        assert!(codex_update_unknown_method("Error: could not determine the Codex installation method"));
+        assert!(!codex_update_unknown_method("Error: connection timed out"));
+    }
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn codex_update_falls_back_to_managed_bundle_on_unknown_install_method() {
+        let r = tmp("codex-fallback");
+        let home = r.join("hub"); std::fs::create_dir_all(&home).unwrap();
+        let hub = Hub::start(crate::hub::Cfg { home: home.clone(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "darwin".into(), arch: "arm64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let serve = r.join("serve"); std::fs::create_dir_all(&serve).unwrap();
+        let codex_asset_name = "codex-aarch64-apple-darwin.tar.gz";
+        let host_asset = "codex-code-mode-host-aarch64-apple-darwin.tar.gz";
+        let (codex_sum, codex_size) = tar_gz_fixture(&serve, codex_asset_name, "codex-aarch64-apple-darwin", "#!/bin/sh\necho codex-cli 0.170.0\n");
+        let (host_sum, host_size) = tar_gz_fixture(&serve, host_asset, "codex-code-mode-host-aarch64-apple-darwin", "#!/bin/sh\necho code-mode-host 0.170.0\n");
+        let codex_sum: &'static str = Box::leak(codex_sum.into_boxed_str());
+        let host_sum: &'static str = Box::leak(host_sum.into_boxed_str());
+        let bin = serve_curl(&r, &serve);
+        let fb_path = std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
+
+        let tools_ok = r.join("tools-ok");
+        let fb_plan = codex_plan_for(&tools_ok, "rust-v0.170.0", &[
+            (codex_asset_name, "codex", "tar.gz", codex_sum, codex_size),
+            (host_asset, "codex-code-mode-host", "tar.gz", host_sum, host_size),
+        ]);
+        let (fb_prog, fb_args) = command(&fb_plan).unwrap();
+
+        // External codex fails with "Could not detect the Codex installation method" -> falls back to managed install
+        let fake_ext = r.join("ext-codex");
+        exe(&fake_ext, "#!/bin/sh\necho 'Error: Could not detect the Codex installation method. Please update manually: https://developers.openai.com/codex/cli/' >&2\nexit 1\n");
+        let log1 = home.join("update-codex-1.log");
+        run_with_codex_fallback(
+            &hub,
+            "update:codex",
+            fake_ext.to_str().unwrap(),
+            &["update".into()],
+            None,
+            Some((fb_prog.clone(), fb_args.clone(), Some(fb_path.clone()))),
+            &log1,
+        ).await.unwrap();
+        assert!(tools_ok.join("codex").is_file(), "fallback installed managed codex");
+        assert!(tools_ok.join("codex-code-mode-host").is_file(), "fallback installed managed codex-code-mode-host");
+
+        // Unrelated update error does NOT trigger fallback
+        let tools_no = r.join("tools-no");
+        let fb_plan_no = codex_plan_for(&tools_no, "rust-v0.170.0", &[
+            (codex_asset_name, "codex", "tar.gz", codex_sum, codex_size),
+            (host_asset, "codex-code-mode-host", "tar.gz", host_sum, host_size),
+        ]);
+        let (fb_prog_no, fb_args_no) = command(&fb_plan_no).unwrap();
+        let fake_net = r.join("ext-codex-net");
+        exe(&fake_net, "#!/bin/sh\necho 'Error: network unreachable' >&2\nexit 1\n");
+        let log2 = home.join("update-codex-2.log");
+        let err = run_with_codex_fallback(
+            &hub,
+            "update:codex",
+            fake_net.to_str().unwrap(),
+            &["update".into()],
+            None,
+            Some((fb_prog_no, fb_args_no, Some(fb_path))),
+            &log2,
+        ).await.unwrap_err();
+        assert!(err.contains("network unreachable"), "{err}");
+        assert!(!tools_no.join("codex").exists(), "unrelated failure must not silently install managed codex");
+        let _ = std::fs::remove_dir_all(&r);
+    }
 }
