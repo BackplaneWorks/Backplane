@@ -6,7 +6,7 @@ import { t, trs } from "./i18n";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
 import { parseProposal, ProposalModalController } from "./proposal-modal";
 import type { NoProviderNotice } from "./provider-notice";
-import type { ThreadItem } from "./sidebar";
+import { CHATS, type ThreadItem } from "./sidebar";
 import { splitUserModelRefs, type MessageRef } from "./user-refs";
 
 export interface EntryTool { name: string; summary?: string; state?: string; }
@@ -334,6 +334,11 @@ export class ChatView {
     container.append(this.bannerEl, this.scrollEl);
   }
 
+  private allowsRelativePaths(): boolean {
+    const p = this.thread?.project ?? "";
+    return Boolean(p && p !== CHATS && p !== "scratch");
+  }
+
   public showProposalError(askId: string, msg: string): boolean {
     return this.proposalModal.setError(askId, msg);
   }
@@ -511,7 +516,7 @@ export class ChatView {
     entry.live = true;
     const node = this.liveNodes.get(entryId);
     if (node) {
-      node.replaceChildren(renderMarkdown(entry.text, { onOpenLink: this.cb.onOpenLink, files: entry.files }));
+      node.replaceChildren(renderMarkdown(entry.text, { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
       if (atBottom) this.scrollToBottom();
     } else {
       this.renderEntries(atBottom);
@@ -613,7 +618,7 @@ export class ChatView {
       q.className = "bp-dim";
       q.textContent = `/btw ${this.btwNote.q}`;
       const a = document.createElement("div");
-      a.appendChild(renderMarkdown(this.btwNote.a, { onOpenLink: this.cb.onOpenLink }));
+      a.appendChild(renderMarkdown(this.btwNote.a, { onOpenLink: this.cb.onOpenLink, allowRelativePaths: this.allowsRelativePaths() }));
       body.append(q, a);
       const close = document.createElement("button");
       close.type = "button";
@@ -910,7 +915,7 @@ export class ChatView {
         if (entry.kind === "user") {
           body.appendChild(renderUserBody(entry.text || "", entry.refs));
         } else {
-          body.appendChild(renderMarkdown(entry.text || "", { onOpenLink: this.cb.onOpenLink, files: entry.files }));
+          body.appendChild(renderMarkdown(entry.text || "", { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
         }
         if (entry.live) this.liveNodes.set(entry.id, body);
         row.appendChild(body);
@@ -1137,7 +1142,7 @@ export class ChatView {
     const body = document.createElement("div");
     body.className = "bp-plan-body" + (expanded ? " is-expanded" : "");
     body.setAttribute("data-testid", "plan-body");
-    body.appendChild(renderMarkdown(ask.question || "", { onOpenLink: this.cb.onOpenLink }));
+    body.appendChild(renderMarkdown(ask.question || "", { onOpenLink: this.cb.onOpenLink, allowRelativePaths: this.allowsRelativePaths() }));
     card.appendChild(body);
 
     if (ask.state === "open") {

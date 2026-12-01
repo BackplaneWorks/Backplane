@@ -87,3 +87,20 @@ fn open(thread: &str, pid: &str, action: &'static str, value: &str) -> Plan { Pl
     assert_eq!(find_named(&root, "other.kicad_sch"), None, "a hidden folder (a worktree's copy) is not looked in");
     assert_eq!(find_named(&root, "x.rs"), None); assert_eq!(find_named(&root, "boards/main/main.kicad_sch"), None);
 }
+#[test] fn bot_and_unbound_threads_have_no_root_and_refuse_relative_paths() {
+    let mut s = st();
+    for e in [
+        json!({"$":"ThreadCreated","id":"tb_bot","project":"","title":"Bub","env":"local","branch":"","worktree":"/home/user/.backplane/bots/b1","provider":"claude","model":"","at":10}),
+        json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tb_bot","look":0,"persona":"","at":11}),
+        json!({"$":"ThreadCreated","id":"tc_chat","project":"chats","title":"Quick","env":"local","branch":"","worktree":"/home/user/chats/tc_chat","provider":"claude","model":"","at":12}),
+    ] { assert!(s.apply(&e)); }
+    assert_eq!(root_of(&s, "tb_bot"), "");
+    assert_eq!(root_of(&s, "tc_chat"), "");
+    assert_eq!(plan(&s, "tb_bot", "mech/case_top.stl", "/home/me", &files), Plan::Note("That link does not open here."));
+    assert_eq!(plan(&s, "tc_chat", "docs/PLACEMENT_GUIDE.md", "/home/me", &files), Plan::Note("That link does not open here."));
+    // Absolute paths from a bot thread route to the owning registered project (longest prefix wins).
+    assert_eq!(plan(&s, "tb_bot", "/w/amp/mech/case_top.stl", "/home/me", &files), open("tb", "pa", "view", "mech\t/w/amp/mech/case_top.stl"));
+    assert_eq!(plan(&s, "tb_bot", "/w/amp/kit/k.kicad_sch", "/home/me", &files), open("tk", "pk", "fm-open", "k.kicad_sch"));
+    // Registered project with no open threads gives a specific note from an unbound bot thread.
+    assert_eq!(plan(&s, "tb_bot", "/w/empty/e.kicad_sch", "/home/me", &files), Plan::Note("That project has no open thread yet; open a thread in it first."));
+}

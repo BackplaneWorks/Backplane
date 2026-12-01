@@ -769,7 +769,19 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     let mut entries = entries;
     // `#123` and `OWNER/REPO#123` in the messages' text link to GitHub's issues, in the project's repository on GitHub, or the default one for a project with none and a bot's conversation (md/issues.rs)
     let repo = if st.bot_threads_has(thread) || is_chat { String::new() } else { st.projects.get(&t.project).and_then(|p| md::issues::repo_of(&crate::mirror::origin_of_root(&p.root))).unwrap_or_default() };
-    { for e in entries.iter_mut() { if let Some(Value::Array(b)) = e.get_mut("blocks") { md::issues::link_nodes(b, &repo) } } }
+    let unbound = bot || is_chat || t.project == crate::sidebar::SCRATCH || t.project.is_empty() || st.runs.contains_key(thread);
+    let proj_root = if unbound { "" } else { st.projects.get(&t.project).filter(|p| !p.removed).map(|p| p.root.as_str()).unwrap_or("") };
+    let mut rel_roots: Vec<&str> = Vec::new();
+    if !t.worktree.is_empty() { rel_roots.push(t.worktree.as_str()); }
+    if !proj_root.is_empty() && !rel_roots.contains(&proj_root) { rel_roots.push(proj_root); }
+    let filter_blocks = |b: &mut Vec<Value>| {
+        if unbound || proj_root.is_empty() {
+            md::links::filter_file_links(b, &|_| false);
+        } else if !thread.contains('~') {
+            md::links::filter_file_links(b, &|href| md::links::rel_exists_in_roots(&rel_roots, href));
+        }
+    };
+    { for e in entries.iter_mut() { if let Some(Value::Array(b)) = e.get_mut("blocks") { md::issues::link_nodes(b, &repo); filter_blocks(b); } } }
     // halt cards (agents/halt.rs): a turn ended out of memory or out of context, its row drawn as a card with its actions
     for e in entries.iter_mut() { if e["kind"] == "act" { let id = e["id"].as_str().unwrap_or("").to_string();
         if let Some(c) = st.settings.get(&crate::agents::halt::key(thread, &id)).and_then(|c| serde_json::from_str::<Value>(c).ok()) { *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c) } } }
@@ -812,7 +824,11 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     let c = crate::session::composer::fields_at(draft, caret, running, !atts.is_empty(), t.provider == "claude", &refs, lang).ok_or("composer.language")?;
     for (k, v) in state_keys { o.insert(k, v); }
     if caret != draft.len() { o.insert("draftCaret".into(), json!(caret)); }
-    o.insert("asks".into(), Value::Array(asks_json(st, thread, draft)?));
+    let mut asks = asks_json(st, thread, draft)?;
+    for a in asks.iter_mut() {
+        if let Some(Value::Array(b)) = a.get_mut("blocks") { filter_blocks(b); }
+    }
+    o.insert("asks".into(), Value::Array(asks));
     // #1304: the person's mid-turn message the agent has not answered after a minute (agents/unanswered.rs): a notice over the composer, Interrupt or Send again
     o.insert("unanswered".into(), crate::agents::unanswered::picture(st.settings.get(&crate::agents::unanswered::key(thread)).map(String::as_str).unwrap_or(""), running));
     // Optional per-task spend budget (agents/budget.rs; off by default): non-destructive prompt when paused at the cap, null otherwise
@@ -1270,5 +1286,56 @@ mod tests {
         assert_eq!((bs[0]["label"].as_str(), bs[0]["description"].as_str(), bs[0]["selected"].as_bool()), (Some("I2C"), Some("Sensors"), Some(true)));
         assert_eq!((bs[1]["label"].as_str(), bs[1]["selected"].as_bool()), (Some("SPI"), Some(false)));
         assert_eq!((bs[2]["label"].as_str(), bs[2]["value"].as_str(), bs[2]["primary"].as_bool()), (Some("Submit"), Some("q9|submit"), Some(true)));
+    }
+    #[test] fn relative_file_links_are_stripped_in_bots_and_chats_and_checked_in_projects() {
+        let dir = crate::plat::tmp::canonical("thread-rel-links");
+        let proj = dir.join("proj");
+        let bot_dir = dir.join("bots/b1");
+        std::fs::create_dir_all(proj.join("docs")).unwrap();
+        std::fs::create_dir_all(bot_dir.join("mech")).unwrap();
+        std::fs::write(proj.join("docs/EXISTS.md"), "ok").unwrap();
+        // Even if the bot's own directory happens to have a file at the relative path, it must NOT be linkified.
+        std::fs::write(bot_dir.join("mech/case_top.stl"), "solid").unwrap();
+
+        let mut st = State::new();
+        for l in [
+            json!({"$":"ProjectCreated","id":"p1","title":"Proj","root":proj.to_string_lossy(),"at":1}),
+            json!({"$":"ThreadCreated","id":"tp","project":"p1","title":"ProjTh","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+            json!({"$":"ThreadCreated","id":"tb","project":"","title":"Bot","env":"local","branch":"","worktree":bot_dir.to_string_lossy(),"provider":"claude","model":"","at":3}),
+            json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":4}),
+            json!({"$":"ThreadCreated","id":"tc","project":"chats","title":"Chat","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":5}),
+        ] {
+            assert!(st.apply(&l));
+        }
+
+        let abs_ok = format!("{}/docs/EXISTS.md", proj.to_string_lossy());
+        let bot_text = format!(
+            "Check `mech/case_top.stl` and `docs/PLACEMENT_GUIDE.md` or mech/case_base.stl, plus `{abs_ok}` and [Guide](file://{abs_ok})."
+        );
+        let mk_page = |th: &str, text: &str| json!({
+            "page": {"thread": th, "rows": [[1, 0, "m1", th, "", "msg", "assistant", "", text, 10]]},
+            "session": {"sel": th},
+            "now": 5000,
+        });
+
+        let bot_obj = thread_object(&st, "h", "tb", &mk_page("tb", &bot_text), "").unwrap();
+        let bot_blocks = bot_obj["entries"][0]["blocks"].to_string();
+        assert!(!bot_blocks.contains(r#""href":"mech/case_top.stl""#), "{bot_blocks}");
+        assert!(!bot_blocks.contains(r#""href":"docs/PLACEMENT_GUIDE.md""#), "{bot_blocks}");
+        assert!(!bot_blocks.contains(r#""href":"mech/case_base.stl""#), "{bot_blocks}");
+        assert!(bot_blocks.contains(r#"{"tag":"code","kids":[{"text":"mech/case_top.stl"}],"copy":"path"}"#), "{bot_blocks}");
+        assert!(bot_blocks.contains(&format!(r#""href":"{abs_ok}","file":true"#)), "{bot_blocks}");
+
+        let chat_obj = thread_object(&st, "h", "tc", &mk_page("tc", &bot_text), "").unwrap();
+        let chat_blocks = chat_obj["entries"][0]["blocks"].to_string();
+        assert!(!chat_blocks.contains(r#""href":"mech/case_top.stl""#), "{chat_blocks}");
+        assert!(chat_blocks.contains(&format!(r#""href":"{abs_ok}","file":true"#)), "{chat_blocks}");
+
+        let proj_text = format!("See `docs/EXISTS.md` and `docs/MISSING.md` and `{abs_ok}`.");
+        let proj_obj = thread_object(&st, "h", "tp", &mk_page("tp", &proj_text), "").unwrap();
+        let proj_blocks = proj_obj["entries"][0]["blocks"].to_string();
+        assert!(proj_blocks.contains(r#""href":"docs/EXISTS.md","file":true"#), "{proj_blocks}");
+        assert!(!proj_blocks.contains(r#""href":"docs/MISSING.md""#), "{proj_blocks}");
+        assert!(proj_blocks.contains(&format!(r#""href":"{abs_ok}","file":true"#)), "{proj_blocks}");
     }
 }

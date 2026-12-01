@@ -309,13 +309,21 @@ fn link_file_of(st: &State,p: &Value,href: &str) -> LinkFile {
     let hub=text(p,"hub").to_string();
     let mut session=p.get("session").filter(|s|s.is_object()).cloned().unwrap_or(json!({}));
     for k in ["open","drafts"] { if !session[k].is_object() { session[k]=json!({}); } }
-    let shown=if p["target"]["kind"]=="thread" { text(&p["target"],"id").to_string() } else { text(&session,"sel").to_string() };
+    let shown=match p["target"]["kind"].as_str() {
+        Some("thread") => text(&p["target"],"id").to_string(),
+        Some("bot") => {
+            let chat=text(&p["botPage"],"chat");
+            if !chat.is_empty() { chat.to_string() } else { st.bots_nav.get(text(&p["target"],"id")).map(|b|b.thread.clone()).unwrap_or_default() }
+        }
+        Some("room") => super::swarmform::viewer_thread(&p["roomPage"]),
+        _ => String::new(),
+    };
     let shown=shown.rsplit_once('|').map_or(shown.as_str(),|(_,r)|r).to_string();
     let home=crate::plat::dirs::home_or_empty();
     // a design file named alone (`main.kicad_sch`) that is not at the thread's root: the one of that name below it
     let base=super::filelink::root_of(st,&shown);
     let bare=crate::data::link::split_line(href.trim()).0.to_string();
-    let found=if !bare.contains('/') && !std::path::Path::new(&format!("{base}/{bare}")).is_file() { super::filelink::find_named(&base,&bare) } else { None };
+    let found=if !base.is_empty() && !bare.contains('/') && !std::path::Path::new(&format!("{base}/{bare}")).is_file() { super::filelink::find_named(&base,&bare) } else { None };
     let href=found.as_deref().unwrap_or(href);
     let (thread,out)=match plan(st,&shown,href,&home,&|x| std::path::Path::new(x).is_file()) {
         Plan::Note(n) => return LinkFile::Note(n),
@@ -346,7 +354,7 @@ fn link_file(st: &State,far: &[(String,&State)],un: &Unified,p: &Value,href: &st
             if let Some(a)=v["cmds"].as_array_mut() { a.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"file.open","p":{"path":path,"how":"open"}}).to_string()})); }
             v["session"]["rid"]=json!(rid+1); Some(v)
         }
-        LinkFile::Open { thread, shown, session, cmds } if thread!=shown =>
+        LinkFile::Open { thread, shown, session, cmds } if p["target"]["kind"]!="thread" || thread!=shown =>
             Some(json!({"remoteReady":false,"nextTarget":{"kind":"thread","id":thread},"session":session,"cmds":cmds,"local":p.get("local").cloned().unwrap_or(json!({"local.native.sidebar.pages":"","local.native.sidebar.context":"","local.native.sidebar.key":"","local.native.sidebar.budget":""}))})),
         LinkFile::Open { session, cmds: first, .. } => {
             c["session"]=session;
@@ -1213,6 +1221,24 @@ mod state_tests {
         // a backplane://file link is the same as its path
         let mut q=params(); q["target"]=json!({"kind":"thread","id":"to"}); q["action"]=json!("link-open"); q["value"]=json!("backplane://file/pa/boards/main/main.kicad_pcb");
         let v=recent_unified(&st,&[],&un,&q).unwrap(); assert_eq!(v["nextTarget"]["id"],"ta"); assert_eq!(v["session"]["drafts"]["@view:ta"],"board");
+        // from a bot screen (even when session["sel"] previously held "ta"): clicking an absolute project file switches target to the owning thread
+        event(&mut st,json!({"$":"ThreadCreated","id":"tb","project":"","title":"Bub","env":"local","branch":"","worktree":"/home/user/.backplane/bots/b1","provider":"claude","model":"","at":7}));
+        event(&mut st,json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":8}));
+        let mut q=params();
+        q["target"]=json!({"kind":"bot","id":"b1"});
+        q["botPage"]=json!({"chat":"tb"});
+        q["session"]=json!({"sel":"ta","open":{},"drafts":{}});
+        q["action"]=json!("link-file");
+        q["value"]=json!(format!("file://{amp}/boards/main/main.kicad_pcb"));
+        let v=recent_unified(&st,&[],&un,&q).unwrap();
+        assert_eq!(v["nextTarget"],json!({"kind":"thread","id":"ta"}),"{v}");
+        assert_eq!(v["session"]["drafts"]["@view:ta"],"board");
+        // relative path from a bot screen does not resolve against stale session["sel"]
+        let mut q_rel=params();
+        q_rel["target"]=json!({"kind":"bot","id":"b1"});
+        q_rel["botPage"]=json!({"chat":"tb"});
+        q_rel["session"]=json!({"sel":"ta","open":{},"drafts":{}});
+        assert!(matches!(link_file_of(&st,&q_rel,"boards/main/main.kicad_pcb"),LinkFile::Note("That link does not open here.")));
         let _=std::fs::remove_dir_all(&d);
     }
     #[test] fn one_repository_on_two_machines_is_one_project() {

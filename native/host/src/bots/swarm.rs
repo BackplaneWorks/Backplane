@@ -623,9 +623,10 @@ impl Bots {
 
     /// The board as the clients and room_read show it: the room, its members with their live state, the posts (after `since`), the open claims.
     pub async fn board(&self, room: &str, since: &str, limit: usize, for_agent: bool) -> Option<Value> {
-        let (r, members, lines, cl, need_rec) = { let w = self.world().await; let r = w.room(room)?.clone(); let nr = need_rec(&w, room);
+        let (r, members, lines, cl, need_rec, proj_root) = { let w = self.world().await; let r = w.room(room)?.clone(); let nr = need_rec(&w, room);
             let members: Vec<(String, String, Value)> = names(&w, &r).into_iter().map(|(m, n)| { let meta = member_meta(&w, &r.id, &m); (m, n, meta) }).collect();
-            (r.clone(), members, w.room_lines.get(room).cloned().unwrap_or_default(), claims(&w, room), nr) };
+            let pr = w.projects.get(&r.project).filter(|(_, root, rem)| !rem && !root.is_empty()).map(|(_, root, _)| root.clone()).unwrap_or_default();
+            (r.clone(), members, w.room_lines.get(room).cloned().unwrap_or_default(), claims(&w, room), nr, pr) };
         let used = self.world().await.room_used.get(room).copied().unwrap_or_default();
         let mut posts: Vec<Value> = vec![];
         for l in lines.iter().rev() { let Ok(raw) = self.hub.store.get(l - 1) else { continue }; let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
@@ -650,7 +651,14 @@ impl Bots {
                 let text = e["text"].as_str().unwrap_or("");
                 let c = crate::md::copy::spans(text); if !c.is_empty() { p["copy"] = json!(c); }
                 if e["guard"] != true {
-                    p["blocks"] = json!(crate::present::thread::md_blocks(text));
+                    let mut blocks = crate::present::thread::md_blocks(text);
+                    if proj_root.is_empty() {
+                        crate::md::links::filter_file_links(&mut blocks, &|_| false);
+                    } else if !room.contains('~') {
+                        let roots = [proj_root.as_str()];
+                        crate::md::links::filter_file_links(&mut blocks, &|href| crate::present::filelink::rel_exists_in_roots(&roots, href));
+                    }
+                    p["blocks"] = json!(blocks);
                     if crate::files::mimg::may(text) {
                         let imgs = crate::files::mimg::paths(text);
                         if !imgs.is_empty() { p["images"] = json!(imgs); }

@@ -80,10 +80,18 @@ pub fn owner<'a>(st: &'a State, path: &str) -> Option<(&'a str, String)> {
         .map(|(_, id, rel)| (id, rel))
 }
 /// The folder a thread's files are from (its worktree's design root, else its project's).
+/// Empty for bot threads, mailroom runs, unbound chats/scratch threads, and threads without a live project folder.
 pub fn root_of(st: &State, sel: &str) -> String {
+    if st.bot_threads_has(sel) || st.runs.contains_key(sel) { return String::new() }
     let Some(t) = st.threads.get(sel) else { return String::new() };
+    if t.deleted || t.project.is_empty() || t.project == crate::sidebar::CHATS || t.project == crate::sidebar::SCRATCH {
+        return String::new();
+    }
+    let Some(p) = st.projects.get(&t.project).filter(|p| !p.removed && !p.root.is_empty()) else {
+        return String::new();
+    };
     if !t.worktree.is_empty() { return crate::files::kicad::canonical::design_root(&t.worktree) }
-    st.projects.get(&t.project).map(|p| p.root.clone()).unwrap_or_default()
+    p.root.clone()
 }
 /// The thread a file of project `pid` opens in: the one on show when it is that project's, else the project's newest (pinned first).
 pub fn thread_for(st: &State, pid: &str, sel: &str) -> Option<String> {
@@ -120,43 +128,29 @@ pub fn plan(st: &State, sel: &str, href: &str, home: &str, exists: &dyn Fn(&str)
         }
     }
     // in no project, or one with no thread yet: a design file is drawn in the thread on show, scoped to itself
+    let owned = owner(st, &path).is_some();
     let scoped = match kind { "board" => "board", "schematic" => "schematic", "model" => "mech", "project" => {
             let stem = path.strip_suffix(".kicad_pro").unwrap_or(&path);
-            if exists(&format!("{stem}.kicad_pcb")) { return scoped_plan(st, sel, "board", format!("{stem}.kicad_pcb")) }
-            if exists(&format!("{stem}.kicad_sch")) { return scoped_plan(st, sel, "schematic", format!("{stem}.kicad_sch")) }
+            if exists(&format!("{stem}.kicad_pcb")) { return scoped_plan(st, sel, "board", format!("{stem}.kicad_pcb"), owned) }
+            if exists(&format!("{stem}.kicad_sch")) { return scoped_plan(st, sel, "schematic", format!("{stem}.kicad_sch"), owned) }
             return Plan::Note("That KiCad project has no board or schematic beside it.") }
         "gerber" => "board",
         _ => "" };
     if scoped.is_empty() { return Plan::Os(path) }
-    scoped_plan(st, sel, scoped, path)
+    scoped_plan(st, sel, scoped, path, owned)
 }
-fn scoped_plan(st: &State, sel: &str, kind: &'static str, path: String) -> Plan {
-    if root_of(st, sel).is_empty() { return Plan::Note("Open a thread first: that file is in no project here.") }
+fn scoped_plan(st: &State, sel: &str, kind: &'static str, path: String, owned: bool) -> Plan {
+    if root_of(st, sel).is_empty() {
+        return Plan::Note(if owned {
+            "That project has no open thread yet; open a thread in it first."
+        } else {
+            "Open a thread first: that file is in no project here."
+        });
+    }
     Plan::Scoped { thread: sel.to_string(), kind, path }
 }
 
-/// A design file named alone (`main.kicad_sch`, no folder) that is not at the root: the first of that name below it (breadth first, four levels,
-/// hidden folders and build trees skipped), as an absolute path. Agents name a board by its file name; it lives in `boards/<name>/`.
-pub fn find_named(root: &str, name: &str) -> Option<String> {
-    if root.is_empty() || name.is_empty() || name.contains('/') || design_kind(name).is_empty() { return None }
-    let mut level = vec![std::path::PathBuf::from(root)];
-    for _ in 0..5 {
-        let mut next = vec![];
-        for d in level {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            let mut es: Vec<_> = rd.flatten().collect(); es.sort_by_key(|e| e.file_name());
-            for e in es {
-                let n = e.file_name().to_string_lossy().to_string();
-                let Ok(ft) = e.file_type() else { continue };
-                if ft.is_file() && n == name { return Some(e.path().to_string_lossy().into_owned()) }
-                if ft.is_dir() && !n.starts_with('.') && !matches!(n.as_str(), "target" | "node_modules" | "build" | "backup" | "backups") { next.push(e.path()); }
-            }
-            if next.len() > 400 { next.truncate(400); }
-        }
-        level = next;
-    }
-    None
-}
+pub use crate::md::links::{find_named, rel_exists_in_roots};
 
 /// A `backplane://file/<project or thread id>/<path…>` link as a path: from that project's (or thread's) folder.
 pub fn file_ref(st: &State, rest: &[String]) -> Option<String> {

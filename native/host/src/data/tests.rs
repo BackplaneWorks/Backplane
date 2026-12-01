@@ -1785,6 +1785,53 @@ fn probed_models(installed: &[&str]) -> Value {
     assert_eq!(r5["result"]["kind"], "none", "{r5}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn bot_thread_rejects_relative_paths_and_routes_absolute_to_longest_project() {
+    let base = crate::plat::tmp::canonical("bot-rel-resolve");
+    let bot_dir = base.join("bots/b1");
+    let parent_proj = base.join("parent");
+    let nested_proj = parent_proj.join("sub");
+    for d in [bot_dir.join("mech"), parent_proj.join("docs"), nested_proj.join("mech")] {
+        std::fs::create_dir_all(&d).unwrap();
+    }
+    std::fs::write(bot_dir.join("mech/case_top.stl"), b"solid").unwrap();
+    let parent_guide = parent_proj.join("docs/GUIDE.md");
+    let nested_stl = nested_proj.join("mech/case_top.stl");
+    std::fs::write(&parent_guide, b"# Parent\n").unwrap();
+    std::fs::write(&nested_stl, b"solid nested").unwrap();
+
+    let more = format!(
+        "{{\"$\":\"ProjectCreated\",\"id\":\"pp\",\"title\":\"Parent\",\"root\":{},\"at\":1700000100}}\n\
+         {{\"$\":\"ProjectCreated\",\"id\":\"pn\",\"title\":\"Nested\",\"root\":{},\"at\":1700000101}}\n\
+         {{\"$\":\"ThreadCreated\",\"id\":\"tp\",\"project\":\"pp\",\"title\":\"ParentTh\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000110}}\n\
+         {{\"$\":\"ThreadCreated\",\"id\":\"tn\",\"project\":\"pn\",\"title\":\"NestedTh\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000111}}\n\
+         {{\"$\":\"ThreadCreated\",\"id\":\"bot_th\",\"project\":\"\",\"title\":\"Bot\",\"env\":\"local\",\"branch\":\"\",\"worktree\":{},\"provider\":\"claude\",\"model\":\"\",\"at\":1700000112}}\n\
+         {{\"$\":\"BotSet\",\"id\":\"b1\",\"name\":\"Bub\",\"thread\":\"bot_th\",\"look\":0,\"persona\":\"\",\"at\":1700000113}}\n",
+        json!(parent_proj.to_string_lossy()),
+        json!(nested_proj.to_string_lossy()),
+        json!(bot_dir.to_string_lossy()),
+    );
+    let (_h, port) = up_with("bot-rel", &more).await;
+    let mut ws = open(port, "&enc=json").await;
+    next(&mut ws).await;
+
+    // Relative path from bot thread with a real bot worktree containing that path must still return kind: "none"
+    let r_rel = ask(&mut ws, 1, "link.resolve", json!({"url": "mech/case_top.stl", "thread": "bot_th"})).await;
+    assert_eq!(r_rel["result"]["kind"], "none", "{r_rel}");
+
+    // Absolute path resolves to the longest matching project root (nested over parent)
+    let r_nested = ask(&mut ws, 2, "link.resolve", json!({"url": nested_stl.to_string_lossy(), "thread": "bot_th"})).await;
+    assert_eq!(r_nested["result"]["kind"], "file", "{r_nested}");
+    assert_eq!(r_nested["result"]["project"], "pn", "{r_nested}");
+    assert_eq!(r_nested["result"]["thread"], "tn", "{r_nested}");
+    assert_eq!(r_nested["result"]["path"], "mech/case_top.stl", "{r_nested}");
+
+    let r_parent = ask(&mut ws, 3, "link.resolve", json!({"url": format!("file://{}", parent_guide.to_string_lossy()), "thread": "bot_th"})).await;
+    assert_eq!(r_parent["result"]["kind"], "file", "{r_parent}");
+    assert_eq!(r_parent["result"]["project"], "pp", "{r_parent}");
+    assert_eq!(r_parent["result"]["thread"], "tp", "{r_parent}");
+    assert_eq!(r_parent["result"]["path"], "docs/GUIDE.md", "{r_parent}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn cross_project_file_links_and_shares_resolve_and_serve_safely() {
     let base = crate::plat::tmp::canonical("cross-proj-links");
     let proj_a = base.join("alpha");

@@ -569,7 +569,7 @@ fn talk_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
         reg.borrow_mut().enter(i, &pid);
         let blocks_rc = match raw_posts.get(i).and_then(|x| x["blocks"].as_array()) {
             Some(b) if !b.is_empty() => parsed.get(&pid, &p.text, b),
-            _ => std::rc::Rc::new(super::md::plain_fallback(&p.text)),
+            _ => std::rc::Rc::new(super::md::plain_fallback_scoped(&p.text, false)),
         };
         let body_els = super::timeline::blocks(cx, reg, light, &blocks_rc, &pid);
         list = list.child(div().flex().flex_col().gap_1().child(div().flex().gap_2().child(div().font_weight(FontWeight::BOLD).child(who)).child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(p.ago.clone()))).child(div().flex().flex_col().gap_1().children(body_els)));

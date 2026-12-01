@@ -600,7 +600,7 @@ export class SwarmView {
     head.appendChild(copyBtn);
 
     const body = el("div", "bp-swarm-post-body bp-msg-md");
-    body.appendChild(renderMarkdown(p.text));
+    body.appendChild(renderMarkdown(p.text, { allowRelativePaths: Boolean(this.board?.room?.project) }));
     highlightSwarmMentions(body, p.mentions, memberMap);
 
     inner.append(head, body);

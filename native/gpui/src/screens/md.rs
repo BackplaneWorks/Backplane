@@ -67,15 +67,17 @@ pub struct Item { pub spans: Vec<Span>, pub sub: Vec<Block>, pub checked: Option
 const MAX_DEPTH: usize = 16;
 
 /// A person's own text (their message) cut into spans with web addresses and absolute file paths as links, as the other clients do
-///` left out, an optional `:12` kept). Pure.
-pub fn linkify(text: &str) -> Vec<Span> {
+/// (`allow_relative` controls whether bare relative design filenames/paths like `mech/case_top.stl` or `main.kicad_sch` are linkified). Pure.
+pub fn linkify(text: &str) -> Vec<Span> { linkify_scoped(text, true) }
+
+pub fn linkify_scoped(text: &str, allow_relative: bool) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new(); let mut plain = String::new();
     let flush = |plain: &mut String, out: &mut Vec<Span>| if !plain.is_empty() { out.push(Span { text: std::mem::take(plain), style: Style::default() }); };
     let b = text.as_bytes(); let mut i = 0;
     while i < text.len() {
         let rest = &text[i..];
         let at_word = i == 0 || b[i - 1].is_ascii_whitespace() || matches!(b[i - 1], b'(' | b'[' | b'"' | b'\'' | b'`' | b'<');
-        let kind = if !at_word { 0 } else if rest.starts_with("http://") || rest.starts_with("https://") || rest.starts_with("backplane://") { 1 } else if (rest.starts_with('/') && rest.len() > 1 && !rest[1..].starts_with(|c: char| c.is_whitespace() || c == '/')) || rest.starts_with("~/") || rest.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) || design_word(rest) { 2 } else { 0 };
+        let kind = if !at_word { 0 } else if rest.starts_with("http://") || rest.starts_with("https://") || rest.starts_with("backplane://") { 1 } else if (rest.starts_with('/') && rest.len() > 1 && !rest[1..].starts_with(|c: char| c.is_whitespace() || c == '/')) || rest.starts_with("~/") || rest.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) || (allow_relative && design_word(rest)) { 2 } else { 0 };
         if kind == 0 { let ch = rest.chars().next().unwrap(); plain.push(ch); i += ch.len_utf8(); continue; }
         let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '\'')).unwrap_or(rest.len());
         let mut word = &rest[..end];
@@ -125,7 +127,11 @@ pub enum UserSeg { Span(Span), Model(ModelChip) }
 /// A person's message cut into styled text runs (`linkify` + `chips` for non-model references) and inline `ModelChip`s for resolved `&provider/model` mentions.
 /// Preserves every character of `text` in order (`Span.text` and `ModelChip.word` concatenate to `text`).
 pub fn user_segments(text: &str, other_refs: &[String], models: &[ModelChip]) -> Vec<UserSeg> {
-    let linked = linkify(text);
+    user_segments_scoped(text, other_refs, models, true)
+}
+
+pub fn user_segments_scoped(text: &str, other_refs: &[String], models: &[ModelChip], allow_relative: bool) -> Vec<UserSeg> {
+    let linked = linkify_scoped(text, allow_relative);
     if models.is_empty() {
         return chips(linked, other_refs).into_iter().map(UserSeg::Span).collect();
     }
@@ -334,13 +340,15 @@ pub fn plain(spans: &[Span]) -> String { spans.iter().map(|s| s.text.as_str()).c
 
 /// Fallback Markdown blocks when an older hub sends raw `text` without rendered `blocks` (a room post or notice):
 /// extracts fenced ```` ``` ```` blocks into `Block::Code` and inline `` `...` `` spans into code-styled `Span`s (with `linkify` on plain runs).
-pub fn plain_fallback(text: &str) -> Vec<Block> {
+pub fn plain_fallback(text: &str) -> Vec<Block> { plain_fallback_scoped(text, true) }
+
+pub fn plain_fallback_scoped(text: &str, allow_relative: bool) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut para = Vec::<String>::new();
     let flush_para = |para: &mut Vec<String>, blocks: &mut Vec<Block>| {
         if para.is_empty() { return }
         let joined = std::mem::take(para).join("\n");
-        let spans = fallback_inline(&joined);
+        let spans = fallback_inline(&joined, allow_relative);
         if !spans.is_empty() { blocks.push(Block::Para(spans)); }
     };
     let mut lines = text.replace("\r\n", "\n").split('\n').map(str::to_string).collect::<Vec<_>>().into_iter();
@@ -368,25 +376,25 @@ pub fn plain_fallback(text: &str) -> Vec<Block> {
     blocks
 }
 
-fn fallback_inline(s: &str) -> Vec<Span> {
+fn fallback_inline(s: &str, allow_relative: bool) -> Vec<Span> {
     let mut out = Vec::new();
     let mut rest = s;
     while !rest.is_empty() {
-        let Some(i) = rest.find('`') else { out.extend(linkify(rest)); break };
-        if i > 0 { out.extend(linkify(&rest[..i])); }
+        let Some(i) = rest.find('`') else { out.extend(linkify_scoped(rest, allow_relative)); break };
+        if i > 0 { out.extend(linkify_scoped(&rest[..i], allow_relative)); }
         let inner = &rest[i + 1..];
         if let Some(end) = inner.find('`') {
             let code = &inner[..end];
             if !code.is_empty() {
                 let mut st = Style { code: true, ..Default::default() };
-                if let Some(linked) = linkify(code).into_iter().find(|sp| sp.style.link.is_some()) {
+                if let Some(linked) = linkify_scoped(code, allow_relative).into_iter().find(|sp| sp.style.link.is_some()) {
                     if linked.text == code { st.link = linked.style.link; }
                 }
                 out.push(Span { text: code.to_string(), style: st });
             }
             rest = &inner[end + 1..];
         } else {
-            out.extend(linkify(&rest[i..]));
+            out.extend(linkify_scoped(&rest[i..], allow_relative));
             break;
         }
     }
@@ -598,6 +606,17 @@ mod link_tests {
         assert!(s.iter().any(|sp| sp.text == "/etc/hosts" && sp.style.code && sp.style.link.as_ref().is_some_and(|l| l.file)));
         assert!(matches!(&bs[1], Block::Code(c, _, true) if c == "echo ok"));
         assert!(matches!(&bs[2], Block::Para(sp) if plain(sp) == "Done."));
+    }
+    #[test] fn scoped_linkify_and_fallback_keep_relative_design_paths_unlinked() {
+        let spans = linkify_scoped("Check mech/case_top.stl and main.kicad_sch vs /w/amp/mech/case_top.stl and file:///w/amp/docs/GUIDE.md", false);
+        let links: Vec<&str> = spans.iter().filter_map(|sp| sp.style.link.as_ref().map(|l| l.href.as_str())).collect();
+        assert_eq!(links, vec!["/w/amp/mech/case_top.stl", "file:///w/amp/docs/GUIDE.md"]);
+
+        let bs = plain_fallback_scoped("Print `mech/case_top.stl` or main.kicad_sch and `/w/amp/mech/case_top.stl`", false);
+        let Block::Para(s) = &bs[0] else { panic!("{bs:?}") };
+        assert!(s.iter().any(|sp| sp.text == "mech/case_top.stl" && sp.style.code && sp.style.link.is_none()));
+        assert!(!s.iter().any(|sp| sp.text == "main.kicad_sch" && sp.style.link.is_some()));
+        assert!(s.iter().any(|sp| sp.text == "/w/amp/mech/case_top.stl" && sp.style.code && sp.style.link.as_ref().is_some_and(|l| l.file)));
     }
 }
 

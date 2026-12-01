@@ -1142,18 +1142,26 @@ pub fn bubble_full_width_with_chips(text: &str, attachments: &Value, has_model_c
 }
 
 /// A user's message text.
-pub fn user_text(reg: &Reg, light: bool, s: &str, refs: &[String]) -> AnyElement { text(reg, light, md::chips(md::linkify(s), refs), Kind::Body) }
+pub fn user_text(reg: &Reg, light: bool, s: &str, refs: &[String]) -> AnyElement { user_text_scoped(reg, light, s, refs, true) }
+
+pub fn user_text_scoped(reg: &Reg, light: bool, s: &str, refs: &[String], allow_relative: bool) -> AnyElement {
+    text(reg, light, md::chips(md::linkify_scoped(s, allow_relative), refs), Kind::Body)
+}
 
 /// A user's message text with resolved `&provider/model` references embedded inline as chips, plus the set of model ref words embedded inline.
 pub fn user_text_with_models(reg: &Reg, light: bool, s: &str, other_refs: &[String], models: &[ModelChip]) -> (AnyElement, std::collections::HashSet<String>) {
-    if models.is_empty() { return (user_text(reg, light, s, other_refs), Default::default()) }
-    let segs = md::user_segments(s, other_refs, models);
+    user_text_with_models_scoped(reg, light, s, other_refs, models, true)
+}
+
+pub fn user_text_with_models_scoped(reg: &Reg, light: bool, s: &str, other_refs: &[String], models: &[ModelChip], allow_relative: bool) -> (AnyElement, std::collections::HashSet<String>) {
+    if models.is_empty() { return (user_text_scoped(reg, light, s, other_refs, allow_relative), Default::default()) }
+    let segs = md::user_segments_scoped(s, other_refs, models, allow_relative);
     let inline_words: std::collections::HashSet<String> = segs.iter().filter_map(|seg| match seg {
         UserSeg::Model(m) => Some(m.word.clone()),
         _ => None,
     }).collect();
     if inline_words.is_empty() {
-        return (user_text(reg, light, s, other_refs), inline_words);
+        return (user_text_scoped(reg, light, s, other_refs, allow_relative), inline_words);
     }
     (FlowText::new(reg, s, segs, light).into_any_element(), inline_words)
 }

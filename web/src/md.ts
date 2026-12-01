@@ -18,6 +18,8 @@ export interface MarkdownFileLink {
 export interface RenderMarkdownOptions {
   onOpenLink?: (href: string, project?: string) => void;
   files?: MarkdownFileLink[];
+  /** Whether bare relative paths (e.g. `mech/case_top.stl`) are auto-linkified. False in bot / unbound conversations. */
+  allowRelativePaths?: boolean;
   /** Run in terminal: the chat's terminal opens with the command typed in, not run. Default: the `bp-run-in-terminal` window event. */
   onRunInTerminal?: (cmd: string) => void;
 }
@@ -161,6 +163,15 @@ export function parseFileUrl(raw: string): string | null {
   return decoded + anchor;
 }
 
+export function isAbsoluteOrSelfRootedPath(raw: string): boolean {
+  const t = raw.trim();
+  if (!t) return false;
+  if (parseShareRoute(t) !== null || parseFileUrl(t) !== null) return true;
+  if (t.startsWith("backplane://")) return true;
+  if ((t.startsWith("/") && !t.startsWith("//")) || t.startsWith("~/")) return true;
+  return /^[A-Za-z]:[/\\]/.test(t) || t.startsWith("\\\\");
+}
+
 export function isHubPath(raw: string): boolean {
   const t = raw.trim();
   if (!t || t.includes("://")) return false;
@@ -270,6 +281,11 @@ function appendPlainWithPaths(parent: HTMLElement, text: string, opts?: RenderMa
     }
     const resolvedInput = fileUrlTarget ?? path;
     const matched = matchFileLink(resolvedInput, opts?.files);
+    if (opts?.allowRelativePaths === false && !isAbsoluteOrSelfRootedPath(resolvedInput) && !matched?.absPath) {
+      parent.appendChild(document.createTextNode(raw));
+      last = start + raw.length;
+      continue;
+    }
     const wrap = document.createElement("span");
     wrap.className = "bp-path-wrap";
     const span = document.createElement("span");
@@ -486,19 +502,23 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
           } else if (hubPath) {
             const target = fileUrl ?? normalizeHubTarget(dest);
             const matched = matchFileLink(target, opts?.files);
-            const a = document.createElement("a");
-            a.className = "bp-md-link bp-md-file";
-            a.href = "#";
-            a.setAttribute("data-bp-link", target);
-            a.title = target;
-            if (matched?.project) a.setAttribute("data-bp-project", matched.project);
-            a.addEventListener("click", (ev) => {
-              ev.preventDefault();
-              const resolved = matched?.absPath ? withLineAnchor(matched.absPath, target) : target;
-              opts?.onOpenLink?.(resolved, matched?.project);
-            });
-            appendInline(a, m.label || target, opts, true);
-            parent.appendChild(a);
+            if (opts?.allowRelativePaths === false && !isAbsoluteOrSelfRootedPath(dest) && !matched?.absPath) {
+              appendInline(parent, m.label || m.rawDest, opts, true);
+            } else {
+              const a = document.createElement("a");
+              a.className = "bp-md-link bp-md-file";
+              a.href = "#";
+              a.setAttribute("data-bp-link", target);
+              a.title = target;
+              if (matched?.project) a.setAttribute("data-bp-project", matched.project);
+              a.addEventListener("click", (ev) => {
+                ev.preventDefault();
+                const resolved = matched?.absPath ? withLineAnchor(matched.absPath, target) : target;
+                opts?.onOpenLink?.(resolved, matched?.project);
+              });
+              appendInline(a, m.label || target, opts, true);
+              parent.appendChild(a);
+            }
           } else {
             const code = document.createElement("code");
             code.className = "bp-code-inline";

@@ -550,6 +550,10 @@ impl Backplane {
         let stamp = string(&e, "stamp");
         // a reply whose stream was on screen takes the streamed row's place as it is: no fade, no slide
         let was_streamed = kind == "assistant" && !id.starts_with('@') && !self.screens.streamed.is_empty() && { let a: String = self.screens.streamed.trim().chars().take(60).collect(); text.trim_start().starts_with(&a) };
+        let allow_rel = {
+            let pid = string(&self.data["thread"]["project"], "id");
+            !pid.is_empty() && pid != "chats" && pid != "scratch" && self.data["bot"]["kind"].as_str().unwrap_or("").is_empty()
+        };
         let row: AnyElement = match kind {
             "user" => {
                 let mut model_chips = Vec::new();
@@ -564,7 +568,7 @@ impl Backplane {
                         other_ref_words.push(word);
                     }
                 }
-                let (body, inline_models) = crate::screens::timeline::user_text_with_models(&reg, light, &text, &other_ref_words, &model_chips);
+                let (body, inline_models) = crate::screens::timeline::user_text_with_models_scoped(&reg, light, &text, &other_ref_words, &model_chips, allow_rel);
                 let wide = crate::screens::timeline::bubble_full_width_with_chips(&text, &e["attachments"], !inline_models.is_empty());
                 let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, self.screens.attacher.target.as_ref(), &self.screens.images);
                 let tools = msg_tools(cx, light, &id, &text);
@@ -621,7 +625,7 @@ impl Backplane {
                 let mut col = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().flex_col().gap_2();
                 match e["blocks"].as_array() {
                     Some(blocks) if !blocks.is_empty() => { let parsed = self.screens.parsed.get(&id, &text, blocks); for el in crate::screens::timeline::blocks(cx, &reg, light, &parsed, &id) { col = col.child(el); } }
-                    _ => { col = col.child(crate::screens::timeline::user_text(&reg, light, &text, &[])); }
+                    _ => { col = col.child(crate::screens::timeline::user_text_scoped(&reg, light, &text, &[], allow_rel)); }
                 }
                 if let Some(im) = crate::screens::timeline::images(cx, light, &e["images"], &id, self.screens.attacher.target.as_ref(), &self.screens.images) { col = col.child(im); }
                 // the reply being streamed: no Copy/Reply until its message lands
@@ -656,7 +660,7 @@ impl Backplane {
             // a thought (#1325): folded to its first line, opened by a click or Enter on it (screens/thought.rs), as a run of tool calls is
             _ if e["folds"] == true && !text.is_empty() => {
                 let body = match e["blocks"].as_array() { Some(b) if e["open"] == true && !b.is_empty() => { let parsed = self.screens.parsed.get(&id, &text, b); crate::screens::timeline::blocks(cx, &reg, light, &parsed, &id) }
-                    _ if e["open"] == true => vec![crate::screens::timeline::user_text(&reg, light, &text, &[])], _ => vec![] };
+                    _ if e["open"] == true => vec![crate::screens::timeline::user_text_scoped(&reg, light, &text, &[], allow_rel)], _ => vec![] };
                 crate::screens::thought::row(self, cx, light, &e, body)
             }
             // an activity: its kind faint, what it did on one line (a heredoc's first line, "…"), as 0.14's .act; an error, a warning or a restart says all of it
