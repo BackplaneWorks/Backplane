@@ -35,6 +35,7 @@ use std::{io::Write, path::PathBuf, sync::{Arc, Mutex}};
 pub mod screen;
 pub mod merged;
 pub mod sections;
+pub mod home;
 pub mod linkopen;
 pub mod filelink;
 mod native_sidebar;

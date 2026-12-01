@@ -149,6 +149,7 @@ impl Bots {
         { let g = b.world.lock().await; b.refresh_threads(&g); }
         { let me = b.clone(); crate::ckpt::register(move |store| me.world.blocking_lock().save(store)); }
         { let me = b.clone(); tokio::spawn(async move { loop { tokio::time::sleep(std::time::Duration::from_secs(20)).await; me.owner_outbox().await } }); } // OwnerJob: the outbox is walked again
+        { let me = Arc::downgrade(&b); tokio::spawn(async move { loop { let Some(b) = me.upgrade() else { break }; b.agenda_refresh().await; drop(b); tokio::time::sleep(std::time::Duration::from_secs(20)).await } }); } // the Inbox's Reminders & tasks (present/home.rs)
         let _ = b.router.set(Arc::new(super::mail::run::MailRouter(Arc::downgrade(&b))));
         b.swarm_start();
         b.start_after();

@@ -243,6 +243,24 @@ impl Bots {
         let lines: Vec<(String, u32)> = { let m = self.hub.model().await; m.settings_with_prefix(pre).map(|(k, s)| (k.to_string(), s)).collect() };
         lines.into_iter().filter_map(|(k, s)| { let v: Value = serde_json::from_str(&self.hub.store.get(s as usize - 1).ok()?).ok()?; Some((k, v["value"].as_str()?.to_string())) }).collect()
     }
+    /// The Inbox's Reminders & tasks (present/home.rs `agenda`): the reminders still to come, soonest first, then the open items of the task board in
+    /// the board's own order (doing, blocked, todo; earliest due first). Kept for the presenter, which reads no log: the ticker calls this.
+    pub(crate) async fn agenda_refresh(&self) {
+        const REMINDERS: usize = 4; const TASKS: usize = 5;
+        let now = super::rpc::now_s();
+        let w = self.world().await;
+        let z = super::clock::Zones { settings: &w.settings }; let rule = super::sched_text::person_rule(&z, now);
+        let mut rs: Vec<&super::world::Routine> = w.routines.values().filter(|r| !r.deleted && r.on && !r.done && r.kind == "remind" && r.once > 0).collect();
+        rs.sort_by(|a, b| a.once.cmp(&b.once).then(a.id.cmp(&b.id)));
+        let mut rows: Vec<Value> = rs.into_iter().take(REMINDERS).map(|r| {
+            let text = if trim(&r.prompt).is_empty() { r.name.as_str() } else { r.prompt.as_str() };
+            json!({"id":format!("reminder:{}",r.id),"kind":"reminder","title":take(trim(text.lines().next().unwrap_or("")), 140),"when":format!("{} ({})", rule.show(r.once), super::sched_text::rel(now, r.once)),
+                "status":if r.once <= now { "due" } else { "" },"project":"","owner":w.bot(&r.bot).map_or(String::new(), |b| b.name.clone()),"nav":w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone())}) }).collect();
+        let mut xs = self.board_all().await; xs.retain(|t| rank(&t.status) < 3); order(&mut xs);
+        rows.extend(xs.iter().take(TASKS).map(|t| json!({"id":format!("task:{}",t.id),"kind":"task","title":take(trim(&t.title), 140),"when":if t.due.is_empty() { String::new() } else { format!("due {}", t.due) },
+            "status":t.status,"project":Self::proj_name(&w, &t.project),"owner":Self::owner_name(&w, &t.owner),"nav":""})));
+        crate::present::home::agenda_set(rows);
+    }
     /// Told.all: every record, newest first
     pub(super) async fn told_all(&self) -> Vec<Told> {
         let mut v: Vec<Told> = self.family("told.").await.iter().rev().filter_map(|(_, x)| { let o: Value = serde_json::from_str(x).ok()?;

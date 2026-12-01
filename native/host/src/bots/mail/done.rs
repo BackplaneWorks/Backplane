@@ -97,16 +97,27 @@ pub fn first_lines(text: &str, max_lines: usize, max_chars: usize) -> String {
         joined
     }
 }
-/// Plain fallback tell for a completion that went untold past `FALLBACK_AFTER`: title, link, and first lines of reply.
+/// Done.facts: what a finished thread's reply gives the person to act on, on one line (the person, 2026-12-01: "bub doesn't report enough info"): the
+/// pull requests and commits it names (with their links when it gave them), how its checks went, and the decision it leaves them ("Next: …").
+/// The same reading the Inbox rows have (present/home.rs). "" when the reply says none of it.
+pub fn facts(reply: &str) -> String {
+    use crate::present::home;
+    let mut parts: Vec<String> = home::refs(reply, "").iter().map(|r| { let (l, u) = (r["label"].as_str().unwrap_or(""), r["url"].as_str().unwrap_or("")); if u.is_empty() { l.to_string() } else { format!("{l} ({u})") } }).collect();
+    match home::checks(reply) { "passed" => parts.push("checks passed".into()), "failed" => parts.push("checks failed".into()), _ => {} }
+    let next = home::next(reply); if !next.is_empty() { parts.push(format!("Next: {next}")) }
+    parts.join(" \u{b7} ")
+}
+/// Plain fallback tell for a completion that went untold past `FALLBACK_AFTER`: title, link, the first lines of the reply and its facts (`facts`).
 pub fn fallback_text(title: &str, reply: &str, thread: &str) -> String {
     let title = if title.trim().is_empty() { thread } else { title.trim() };
     let link = ref_uri("thread", thread);
-    let preview = first_lines(reply, 3, 300);
-    if preview.is_empty() {
-        format!("Finished: {title} ({link})")
-    } else {
-        format!("Finished: {title} ({link})\n{preview}")
-    }
+    let preview = first_lines(reply, 4, 420);
+    let facts = facts(reply);
+    let mut out = format!("Finished: {title} ({link})");
+    if !preview.is_empty() { out.push('\n'); out.push_str(&preview); }
+    // a fact the preview already says in full is not said twice
+    if !facts.is_empty() && !preview.contains(&facts) { out.push('\n'); out.push_str(&facts); }
+    out
 }
 
 /// Done.report: the launcher's report of a launched thread whose turn completed (`launch::note` with `word` "completed"): (thread, title).
@@ -130,7 +141,8 @@ fn items(v: &str) -> Vec<Value> { serde_json::from_str::<Value>(v).ok().and_then
 fn line(i: &Value) -> String {
     let (title, sum, th) = (i["title"].as_str().unwrap_or(""), i["summary"].as_str().unwrap_or(""), i["thread"].as_str().unwrap_or(""));
     let title = if title.is_empty() { th } else { title };
-    format!("{title}{} ({})", if sum.is_empty() { " finished".to_string() } else { format!(": {sum}") }, ref_uri("thread", th))
+    let facts = i["facts"].as_str().unwrap_or("");
+    format!("{title}{} ({}){}", if sum.is_empty() { " finished".to_string() } else { format!(": {sum}") }, ref_uri("thread", th), if facts.is_empty() { String::new() } else { format!(" \u{2014} {facts}") })
 }
 /// Done.digest: the hub's own words when the lane said nothing: one line for one finish, a line each for several
 pub fn digest(xs: &[Value]) -> String {
@@ -140,7 +152,7 @@ pub fn digest(xs: &[Value]) -> String {
 pub fn running_build() -> String {
     std::env::current_exe().ok().and_then(|p| p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string())).filter(|n| n.matches('-').count() >= 2).unwrap_or_default()
 }
-const DONE_HEAD: &str = "[Private mailroom: threads ended a turn. Each item below is a thread (launched or user-requested) that ended a turn; most recurring-lead turn-ends are progress, not news. The person's rules in <owner_preferences> (pref.fewer-progress-notes among them) rule here: speak only when something landed on main, was released for them to try, a non-PR deliverable/user-requested thread actually finished (local firmware build, CAD/PDF render, hardware BOM, local analysis/task with no PR/commit/release ref), or something needs their decision, approval or answer. Never use completed for intermediate progress turns of recurring software leads. For each item, thread_read it if unsure. If one is material, call tell_person ONCE with the key given below, its kind (landed, release, completed or needs_you) and its ref (owner/repo#N merged, commit:owner/repo@sha, release:owner/repo@tag published, thread:<id> local or <link>~<id> completed, ask:<id> open: the hub verifies it and refuses a tell without one): one short plain line per material item, what landed and whether it is in their running build, what deliverable/task finished, or exactly what they must decide. If nothing is material, end silently with no tell: that is the right outcome. Never tell \"nothing landed\", \"nothing to try\", \"still waiting\", \"in review\", \"queued\" or \"rebased\": the hub refuses it. Landings, releases and completed deliverables are collected and reach the person at most every 30 minutes; needs_you goes at once.]\n";
+const DONE_HEAD: &str = "[Private mailroom: threads ended a turn. Each item below is a thread (launched or user-requested) that ended a turn; most recurring-lead turn-ends are progress, not news. The person's rules in <owner_preferences> (pref.fewer-progress-notes among them) rule here: speak only when something landed on main, was released for them to try, a non-PR deliverable/user-requested thread actually finished (local firmware build, CAD/PDF render, hardware BOM, local analysis/task with no PR/commit/release ref), or something needs their decision, approval or answer. Never use completed for intermediate progress turns of recurring software leads. For each item, thread_read it if unsure. If one is material, call tell_person ONCE with the key given below, its kind (landed, release, completed or needs_you) and its ref (owner/repo#N merged, commit:owner/repo@sha, release:owner/repo@tag published, thread:<id> local or <link>~<id> completed, ask:<id> open: the hub verifies it and refuses a tell without one): for each material item say, in plain words and at most three short lines: (1) what changed for them, concretely (the behaviour, screen, file or deliverable, never just \"finished\" or the thread's title) and whether it is in their running build; (2) where it is: the pull request or commit, with its link when the item gives one, or the file's path; (3) how it was checked (which tests or gate ran and their result; say so plainly when nothing was run or something failed); (4) the decision or follow-up it leaves them, if any, as one line starting \"Next:\". Each item's line below ends with the refs, check result and Next the hub read from its reply: verify them with thread_read and use them. A bare one-liner that names no change and no ref is not a report. If nothing is material, end silently with no tell: that is the right outcome. Never tell \"nothing landed\", \"nothing to try\", \"still waiting\", \"in review\", \"queued\" or \"rebased\": the hub refuses it. Landings, releases and completed deliverables are collected and reach the person at most every 30 minutes; needs_you goes at once.]\n";
 
 impl<'a> Ctx<'a> {
     /// Done.admit (Mail.route, the owner's inbound launch or `triage-end:` completion): the report joins the batch instead of a triage run;
@@ -388,6 +400,9 @@ impl<'a> Ctx<'a> {
                     if !s.is_empty() {
                         if let Some(o) = i.as_object_mut() { o.insert("summary".into(), json!(s)); }
                     }
+                    // the refs, the checks and the decision its reply names: the lane starts from them, and the plain digest says them
+                    let fx = facts(last_r);
+                    if !fx.is_empty() { if let Some(o) = i.as_object_mut() { o.insert("facts".into(), json!(fx)); } }
                 }
             }
         }
@@ -706,5 +721,14 @@ mod laws {
         let a = json!({"thread":"t1","title":"A","summary":"landed"}); let b = json!({"thread":"t2","title":"B","summary":""});
         assert_eq!(digest(&[a.clone()]), "Done: A: landed (backplane://thread/t1)");
         assert_eq!(digest(&[a, b]), "Done:\n- A: landed (backplane://thread/t1)\n- B finished (backplane://thread/t2)");
+        // an item whose reply named refs, a check result or a decision says them after its link
+        let c = json!({"thread":"t3","title":"C","summary":"the row draws its detail","facts":"#1437 \u{b7} checks passed"});
+        assert_eq!(digest(&[c]), "Done: C: the row draws its detail (backplane://thread/t3) \u{2014} #1437 \u{b7} checks passed");
+        let reply = "The Inbox row now says the step a thread is on.\nLanded in https://github.com/acme/widget/pull/1437. All hub tests pass.\nShould I port it to the phones too?";
+        assert_eq!(facts(reply), "#1437 (https://github.com/acme/widget/pull/1437) \u{b7} checks passed \u{b7} Next: Should I port it to the phones too?");
+        assert_eq!(facts("Nothing to see."), "");
+        let f = fallback_text("Inbox rows", reply, "t9");
+        assert!(f.starts_with("Finished: Inbox rows (backplane://thread/t9)\nThe Inbox row now says the step a thread is on.") && f.ends_with("Next: Should I port it to the phones too?"), "{f}");
+        assert_eq!(fallback_text("Quiet", "", "t9"), "Finished: Quiet (backplane://thread/t9)");
     }
 }
