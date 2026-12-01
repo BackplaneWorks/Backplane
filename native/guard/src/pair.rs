@@ -7,19 +7,20 @@ use std::{fs, path::PathBuf, time::Duration};
 pub const USAGE: &str = "usage: backplane pair                          a link, a short code and a QR code for a new phone or computer
        backplane pair --machine                make a code another machine's hub enters to ask to pair with this one
        backplane pair --join ADDRESS CODE      ask the hub at ADDRESS (http://host:port) to pair, with the code it made
+                      [--over-link]            ADDRESS is a one-way door (a relay bridge on this computer): that hub reaches this one over this one's own requests
        backplane pair --requests               machines waiting for you to approve, and your own attempts
        backplane pair --approve ID             approve a request (after checking its check code matches the other machine's)
        backplane pair --deny ID                refuse it
 Which hub: --home DIR, else $BACKPLANE_HOME, else the one started with --default; --port N overrides the port the hub's home names.
 ";
 
-pub struct Opts { pub home: Option<PathBuf>, pub port: Option<u16>, pub mode: Mode }
+pub struct Opts { pub home: Option<PathBuf>, pub port: Option<u16>, pub mode: Mode, pub over_link: bool }
 #[derive(Debug, PartialEq)]
 pub enum Mode { Device, Machine, Join(String, String), Requests, Approve(String), Deny(String) }
 
 /// The command line after `pair`. Err is the text to say before exit 2.
 pub fn parse(a: &[String]) -> Result<Opts, String> {
-    let (mut home, mut port, mut mode) = (None, None, Mode::Device);
+    let (mut home, mut port, mut mode, mut over_link) = (None, None, Mode::Device, false);
     let mut i = 0;
     let mut next = |i: &mut usize| -> Result<String, String> { *i += 1; a.get(*i).cloned().ok_or_else(|| USAGE.to_string()) };
     while i < a.len() {
@@ -27,6 +28,7 @@ pub fn parse(a: &[String]) -> Result<Opts, String> {
             "--home" => home = Some(next(&mut i)?.into()),
             "--port" => port = Some(next(&mut i)?.parse::<u16>().map_err(|_| USAGE.to_string())?),
             "--machine" => mode = Mode::Machine,
+            "--over-link" => over_link = true,
             "--requests" => mode = Mode::Requests,
             "--join" => { let (x, y) = (next(&mut i)?, next(&mut i)?); mode = Mode::Join(x, y) }
             "--approve" => mode = Mode::Approve(next(&mut i)?),
@@ -36,7 +38,8 @@ pub fn parse(a: &[String]) -> Result<Opts, String> {
         }
         i += 1;
     }
-    Ok(Opts { home, port, mode })
+    if over_link && !matches!(mode, Mode::Join(..)) { return Err(USAGE.to_string()) }
+    Ok(Opts { home, port, mode, over_link })
 }
 
 /// The home to talk to, and the port its hub listens on (hub.lock says "<pid> <port> flock"; the guard's status has it too).
@@ -124,7 +127,7 @@ pub fn run(a: &[String]) -> i32 {
             }
             Err(e) => fail(e),
         },
-        Mode::Join(addr, code) => match ask(&home, port, json!({"op": "join", "address": addr, "code": code})) {
+        Mode::Join(addr, code) => match ask(&home, port, json!({"op": "join", "address": addr, "code": code, "overLink": o.over_link})) {
             Ok(j) => {
                 if let Some(n) = j["linked"].as_str() { println!("Linked with {n} (an invite pasted in is not a pairing: mark it Mine in Settings, Machines)."); return 0 }
                 println!("Check code {}: it must be the same on the other machine's request. Waiting for it to be approved there...", j["check"].as_str().unwrap_or(""));
@@ -156,6 +159,9 @@ mod tests {
     #[test] fn the_command_line_reads() {
         assert_eq!(parse(&v(&[])).unwrap().mode, Mode::Device);
         assert_eq!(parse(&v(&["--machine"])).unwrap().mode, Mode::Machine);
+        assert_eq!(parse(&v(&["--join", "http://127.0.0.1:3796", "ABCD2345", "--over-link"])).map(|o| (o.mode, o.over_link)).unwrap(), (Mode::Join("http://127.0.0.1:3796".into(), "ABCD2345".into()), true));
+        assert!(!parse(&v(&["--join", "http://b:1", "ABCD2345"])).unwrap().over_link, "an ordinary pairing announces this hub's own address");
+        assert!(parse(&v(&["--machine", "--over-link"])).is_err(), "--over-link is for --join only");
         assert_eq!(parse(&v(&["--join", "http://b:1", "ABCD2345", "--port", "9"])).map(|o| (o.mode, o.port)).unwrap(), (Mode::Join("http://b:1".into(), "ABCD2345".into()), Some(9)));
         assert_eq!(parse(&v(&["--approve", "x1"])).unwrap().mode, Mode::Approve("x1".into()));
         assert_eq!(parse(&v(&["--deny", "x1", "--home", "/h"])).map(|o| (o.mode, o.home)).unwrap(), (Mode::Deny("x1".into()), Some("/h".into())));
@@ -163,7 +169,7 @@ mod tests {
     }
     #[test] fn the_port_comes_from_the_homes_lock_or_the_override() {
         let d = crate::tmp::dir("pair-cli");
-        let o = |port| Opts { home: Some(d.to_path_buf()), port, mode: Mode::Device };
+        let o = |port| Opts { home: Some(d.to_path_buf()), port, mode: Mode::Device, over_link: false };
         assert!(locate(&o(None)).is_err(), "no hub, no port");
         fs::write(d.join("hub.lock"), "123 3811 flock\n").unwrap();
         assert_eq!(locate(&o(None)).unwrap().1, 3811);

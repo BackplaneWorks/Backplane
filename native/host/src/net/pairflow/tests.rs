@@ -245,3 +245,13 @@ async fn press_pair(n: &Node, addr: &str, code: &str) -> Result<Value, String> {
     assert_eq!(rows[form + 1]["label"], "Pairing", "{rows:?}");
     assert!(rows[form + 1]["note"].as_str().unwrap().starts_with("that is not an address"));
 }
+
+// pairing through a one-way door: the reverse link is announced when the other machine has it, and the reason is said when it cannot be
+#[test] fn pairing_over_a_link_announces_the_reverse_link_or_says_why_not() {
+    assert_eq!(announce_over_link(401, "not a linked machine"), Ok(crate::net::peering::TUNNEL_URL), "a build with /far/tunnel: an unsigned request is told it is not linked");
+    assert!(announce_over_link(0, "").unwrap_err().contains("does not answer"));
+    assert!(announce_over_link(503, "not ready yet").unwrap_err().contains("still starting"), "a hub whose far routes are not there yet");
+    for (c, b) in [(404, "not found"), (401, "this Backplane needs its pairing token"), (200, "{}"), (403, "not a linked machine")] {
+        assert!(announce_over_link(c, b).unwrap_err().contains("older"), "{c} {b}: never a loopback address in its place");
+    }
+}
