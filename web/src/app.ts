@@ -539,6 +539,11 @@ function mountApp(): void {
         .then(() => refreshSections())
         .catch(() => {});
     },
+    onFolderAct: (action, value) => {
+      void hub.rpc("sidebar.act", { action, value })
+        .then(() => refreshSections())
+        .catch(() => {});
+    },
     onCollapseSidebar: () => {
       sidebarEl.classList.remove("bp-sidebar-open");
       sidebarEl.classList.add("bp-sidebar-collapsed");

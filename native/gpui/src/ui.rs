@@ -420,8 +420,10 @@ impl Backplane {
                 // only a project's tree unfolds: an Active-view or Conversation-history row with subthreads has no rows to show under it, so no chevron
                 // a row under its project row (`under`, the sections) is one of its few fixed rows: no tree of its own either
                 let under = t["under"] == true;
+                let in_folder = t["inFolder"] == true;
+                let folder_indent = if in_folder { 14. } else { 0. };
                 let tree = sub.is_empty() && !pid.is_empty() && !under;
-                let gutter = if under { 44. + depth * 14. } else { 6. + depth * 14. + 16. }; // the indent and the chevron's slot (under a project: its title lines up with the project's name, the L hangs from the project's icon; a subthread's one step further, from its parent's dot)
+                let gutter = if under { 44. + depth * 14. + folder_indent } else { 6. + depth * 14. + 16. }; // the indent and the chevron's slot (under a project: its title lines up with the project's name, the L hangs from the project's icon; a subthread's or filed row's one step further)
                 // the chevron's target is the row's full height and the whole gutter left of the dot (the arrow alone, 16 x 14, was easy to miss: a near miss selected the thread)
                 let toggle = (kids > 0 && tree).then(|| {
                     let tid = id.clone();
@@ -449,16 +451,37 @@ impl Backplane {
                     .border_l_2().border_color(if selected && !under { c("accent") } else { transparent_black().into() })
                     .bg(if selected && !under { c("raise") } else { transparent_black().into() }).hover(|s| s.bg(c("raise"))).cursor_pointer()
                     .when(t["off"] != true && !sub.is_empty(), |d| d.on_mouse_down(gpui::MouseButton::Left, cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })))
-                    .when(t["off"] != true && sub.is_empty(), |d| d.on_click(cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })) // (a thread of a machine that is off: listed from the registry, nothing to open)
-                        .on_drag(DragRow { id: raw.to_string(), label: string(t, "title") }, |d, _, _, cx| { let l = d.label.clone(); cx.new(|_| Ghost(l)) })
-                        .drag_over::<DragRow>({ let a = c("accent"); move |s, _, _, _| s.border_t_2().border_color(a) }))
-                    .on_drop(cx.listener({ let target = raw.to_string(); move |this, d: &DragRow, _, cx| { let _ = this.tx.try_send(Command::Action("reorder".into(), format!("{}\u{1f}{}", d.id, target))); cx.notify(); } }))
+                    .when(t["off"] != true && sub.is_empty(), |d| {
+                        let (dp, df) = (string(t, "projectKey"), string(t, "folder"));
+                        d.on_click(cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })) // (a thread of a machine that is off: listed from the registry, nothing to open)
+                            .on_drag(DragRow { id: raw.to_string(), label: string(t, "title"), project: dp.clone(), folder: df.clone() }, |d, _, _, cx| { let l = d.label.clone(); cx.new(|_| Ghost(l)) })
+                            .drag_over::<DragRow>({ let a = c("accent"); let (tp, tf) = (dp.clone(), df.clone()); move |s, d: &DragRow, _, _| {
+                                if !tp.is_empty() && !d.project.is_empty() && d.project != tp { return s }
+                                // folders sort by (done, activity), so same-folder reorder is a no-op: suppress the top line
+                                if !tf.is_empty() && d.folder == tf { return s }
+                                s.border_t_2().border_color(a)
+                            } })
+                    })
+                    .on_drop(cx.listener({
+                        let (target, tp, tf) = (raw.to_string(), string(t, "projectKey"), string(t, "folder"));
+                        move |this, d: &DragRow, _, cx| {
+                            if !tp.is_empty() && !d.project.is_empty() && d.project != tp { return }
+                            if under && !tp.is_empty() && d.project == tp && d.folder != tf {
+                                let _ = this.tx.try_send(Command::Action("thread-file".into(), format!("{}\u{1f}{}", d.id, tf)));
+                                cx.notify();
+                                return;
+                            }
+                            if !tf.is_empty() && d.folder == tf { return }
+                            let _ = this.tx.try_send(Command::Action("reorder".into(), format!("{}\u{1f}{}", d.id, target)));
+                            cx.notify();
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Right, { let (row, pid2) = (t.clone(), pid.to_string()); cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::thread_items(&row, &pid2); this.ctx_open(e.position, items, cx); }) })
                     // a row under its project row: a small faint L in the indent (half a row down, then right to the dot), so it reads
                     // as the project's own; the open one's L a shade brighter
                     .child(toggle.map_or_else(|| div().w(px(gutter)).h_full().flex_shrink_0().relative().when(under, |d| { let l = c(if selected { "dim" } else { "line" });
-                        d.child(div().absolute().left(px(36. + depth * 14.)).top_0().w(px(1.)).h(relative(0.5)).bg(l))
-                         .child(div().absolute().left(px(36. + depth * 14.)).top(relative(0.5)).w(px(11.)).h(px(1.)).bg(l)) }).into_any_element(), |t| t.into_any_element())).children((!labelled).then(|| crate::screens::siderow::dot(light, t))).child(if renaming { crate::screens::siderow::field(light, &self.screens.fields, &id, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()) } else if inbox {
+                        d.child(div().absolute().left(px(36. + depth * 14. + folder_indent)).top_0().w(px(1.)).h(relative(0.5)).bg(l))
+                         .child(div().absolute().left(px(36. + depth * 14. + folder_indent)).top(relative(0.5)).w(px(11.)).h(px(1.)).bg(l)) }).into_any_element(), |t| t.into_any_element())).children((!labelled).then(|| crate::screens::siderow::dot(light, t))).child(if renaming { crate::screens::siderow::field(light, &self.screens.fields, &id, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()) } else if inbox {
                         let (proj, ago) = (sub.trim().to_string(), trs(&string(t, "ago")));
                         div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.)).relative()
                             .child(div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().line_height(crate::scale::tpx(18.)).child(string(t, "title")))
@@ -1784,7 +1807,7 @@ impl Render for Backplane {
 }
 
 /// A thread row being dragged (the sidebar's reorder: dropped on another row of its shelf), and a project header being dragged.
-#[derive(Clone)] pub struct DragRow { pub id: String, pub label: String }
+#[derive(Clone)] pub struct DragRow { pub id: String, pub label: String, pub project: String, pub folder: String }
 #[derive(Clone)] pub struct DragProj { pub id: String, pub label: String }
 /// What follows the pointer while dragging: the label in a small box.
 pub struct Ghost(pub String);

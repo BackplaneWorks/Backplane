@@ -302,16 +302,16 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     let v = build(&s, &rows, &Value::Null, &ctx(&open));
     let p1 = sec(&v, "group:folder:/w/acme")["rows"].as_array().unwrap().iter().find(|r| r["title"] == "P1").unwrap().clone();
     let m = &p1["menu"];
-    assert_eq!(menu_ids(m), ["pin", "swarm", "rename", "badge", "open", "move", "quiet", "remove"]);
+    assert_eq!(menu_ids(m), ["pin", "swarm", "new-folder", "rename", "badge", "open", "move", "quiet", "remove"]);
     let labels: Vec<&str> = m.as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect();
-    assert_eq!(labels, ["Pin project", "New swarm", "Rename", "Badge", "Open folder", "Move to group", "Make quiet", "Remove project"]);
-    let rm = &m[7]; assert_eq!((rm["action"].as_str(), rm["value"].as_str(), rm["confirm"].as_bool()), (Some("proj-remove"), Some("p1"), Some(true)), "Remove asks first and names the project here");
-    assert_eq!(m[4]["value"], "/w/acme/one");
+    assert_eq!(labels, ["Pin project", "New swarm", "New folder\u{2026}", "Rename", "Badge", "Open folder", "Move to group", "Make quiet", "Remove project"]);
+    let rm = &m[8]; assert_eq!((rm["action"].as_str(), rm["value"].as_str(), rm["confirm"].as_bool()), (Some("proj-remove"), Some("p1"), Some(true)), "Remove asks first and names the project here");
+    assert_eq!(m[5]["value"], "/w/acme/one");
     // Move to group: every other group once, never the one it is in, then New group…
-    let sub: Vec<&str> = m[5]["sub"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect();
+    let sub: Vec<&str> = m[6]["sub"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect();
     assert_eq!(sub, ["American Embedded", "Nordic", "New group\u{2026}"]);
-    assert_eq!(m[5]["sub"][0]["value"], format!("{}\u{1f}folder:/w/ae", p1["nav"].as_str().unwrap()));
-    assert_eq!(m[5]["sub"][2]["action"], "group-new-start");
+    assert_eq!(m[6]["sub"][0]["value"], format!("{}\u{1f}folder:/w/ae", p1["nav"].as_str().unwrap()));
+    assert_eq!(m[6]["sub"][2]["action"], "group-new-start");
     // New group… asks a name in the rename bar; its save makes the group with the project in it
     let key = p1["nav"].as_str().unwrap();
     let a = act(&s, &rows, "group-new-start", key, &json!({}), NOW).unwrap();
@@ -943,4 +943,123 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     let s_settled = st(&[pc("p1", "Beta", "/nowhere/beta", NOW - 200), tc("c3", "chats", NOW - 80), json!({"$":"ThreadSettled","id":"c3","manual":true,"at":NOW - 70})]);
     let rows_settled = merged_projects(&s_settled, &[], &|_| false, &|_| String::new(), "desk", &[]);
     assert!(sec(&build(&s_settled, &rows_settled, &Value::Null, &ctx(&none)), "chats").is_null());
+}
+
+#[test] fn task_folders_crud_filing_attention_and_stale_guards() {
+    let mut s = st(&[
+        pc("p1", "Alpha", "/nowhere/alpha", NOW - 500),
+        pc("p2", "Beta", "/nowhere/beta", NOW - 500),
+        tc("t1", "p1", NOW - 400),
+        tc("t2", "p1", NOW - 300),
+        json!({"$":"ThreadSettled","id":"t2","manual":true,"at":NOW - 250}),
+        tc("t3", "p1", NOW - 200),
+        json!({"$":"ThreadPinned","id":"t3","pinned":true,"at":NOW - 190}),
+        tc("t4", "p2", NOW - 100),
+    ]);
+    let (key1, key2) = {
+        let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        (rows.iter().find(|p| p.name == "Alpha").unwrap().key.clone(), rows.iter().find(|p| p.name == "Beta").unwrap().key.clone())
+    };
+    let do_act = |s: &State, action: &str, value: &str| {
+        let rows = merged_projects(s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        act(s, &rows, action, value, &json!({}), NOW)
+    };
+    // 1. Create folder (blank title -> "New folder"), plus a named folder with >40 chars truncated
+    let a0 = do_act(&s, "folder-new", &format!("{key1}\u{1f}   ")).unwrap();
+    for (k, v) in &a0.sets { s.apply(&set(k, v, NOW)); }
+    let f_list = folders_of(&s, &key1);
+    assert_eq!(f_list.len(), 1);
+    assert_eq!(f_list[0].title, "New folder");
+    let fid1 = f_list[0].id.clone();
+
+    let long = "A".repeat(60);
+    let a1 = do_act(&s, "folder-new", &format!("{key1}\u{1f}  {long}  ")).unwrap();
+    for (k, v) in &a1.sets { s.apply(&set(k, v, NOW)); }
+    let f_list = folders_of(&s, &key1);
+    assert_eq!(f_list.len(), 2);
+    assert_eq!(f_list[1].title.chars().count(), 40);
+    let fid2 = f_list[1].id.clone();
+    assert_ne!(fid1, fid2, "same-second folder creations get unique ids");
+
+    // 2. Rename folder (blank = no-op; valid trims & caps)
+    let noop = do_act(&s, "folder-rename", &format!("{fid1}\u{1f}   ")).unwrap();
+    assert!(noop.sets.is_empty(), "blank rename is a no-op");
+    let ren = do_act(&s, "folder-rename", &format!("{fid1}\u{1f}  Bring-up  ")).unwrap();
+    for (k, v) in &ren.sets { s.apply(&set(k, v, NOW)); }
+    assert_eq!(folder_get(&s, &fid1).unwrap().title, "Bring-up");
+
+    // 3. File active t1 and settled t2 into fid1; pinned t3 and cross-project t4 are refused
+    let f1 = do_act(&s, "thread-file", &format!("h|t1\u{1f}{fid1}")).unwrap();
+    for (k, v) in &f1.sets { s.apply(&set(k, v, NOW)); }
+    let f2 = do_act(&s, "thread-file", &format!("t2\u{1f}{fid1}")).unwrap();
+    for (k, v) in &f2.sets { s.apply(&set(k, v, NOW)); }
+    assert!(do_act(&s, "thread-file", &format!("t3\u{1f}{fid1}")).is_none(), "pinned thread cannot be filed");
+    assert!(do_act(&s, "thread-file", &format!("t4\u{1f}{fid1}")).is_none(), "cross-project filing is refused");
+
+    // 4. In default attention-only mode, open folder lists ALL its filed threads (active + settled/faded) and count == threads.len()
+    let none = HashSet::new();
+    {
+        let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        let v = build(&s, &rows, &Value::Null, &ctx(&none));
+        let p1 = sec(&v, "active")["rows"].as_array().unwrap().iter().find(|r| r["title"] == "Alpha").unwrap();
+        let folders = p1["folders"].as_array().expect("folders present in attention-only mode");
+        assert_eq!(folders.len(), 2);
+        assert_eq!((folders[0]["title"].as_str(), folders[0]["count"].as_u64(), folders[0]["open"].as_bool()), (Some("Bring-up"), Some(2), Some(true)));
+        let f_threads = folders[0]["threads"].as_array().unwrap();
+        assert_eq!(f_threads.len(), 2);
+        assert_eq!(f_threads[0]["id"], "h|t1");
+        assert_eq!(f_threads[0]["folder"], fid1);
+        assert_eq!(f_threads[1]["id"], "h|t2");
+        assert_eq!(f_threads[1]["faded"], true, "settled thread inside folder renders faded");
+        // thread menu has Move to folder… and Remove from folder
+        let t1_menu = f_threads[0]["menu"].as_array().unwrap();
+        assert!(t1_menu.iter().any(|m| m["id"] == "file" && m["sub"].as_array().unwrap().len() == 2));
+        assert!(t1_menu.iter().any(|m| m["id"] == "unfile" && m["action"] == "thread-file" && m["value"] == "h|t1\u{1f}"));
+        // loose threads do not duplicate filed threads, while pinned t3 stays at top
+        let loose: Vec<&str> = p1["threads"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert_eq!(loose, ["h|t3"]);
+    }
+
+    // 5. Collapse folder -> threads empty, count stays 2; selecting t2 inside collapsed folder keeps open: false (chevron-right) and exposes only the selected row
+    let fold = do_act(&s, "folder-fold", &fid1).unwrap();
+    for (k, v) in &fold.sets { s.apply(&set(k, v, NOW)); }
+    {
+        let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        let v_col = build(&s, &rows, &Value::Null, &ctx(&none));
+        let f0_col = &sec(&v_col, "active")["rows"].as_array().unwrap().iter().find(|r| r["title"] == "Alpha").unwrap()["folders"][0];
+        assert_eq!((f0_col["open"].as_bool(), f0_col["count"].as_u64(), f0_col["threads"].as_array().unwrap().len()), (Some(false), Some(2), 0));
+        let v_sel = build(&s, &rows, &Value::Null, &Ctx { selected: "t2", ..ctx(&none) });
+        let f0_sel = &sec(&v_sel, "active")["rows"].as_array().unwrap().iter().find(|r| r["title"] == "Alpha").unwrap()["folders"][0];
+        assert_eq!((f0_sel["open"].as_bool(), f0_sel["count"].as_u64(), f0_sel["threads"].as_array().unwrap().len()), (Some(false), Some(2), 1));
+        assert_eq!(f0_sel["threads"][0]["id"], "h|t2");
+    }
+
+    // 6. Filing into a collapsed folder auto-opens it
+    let refile = do_act(&s, "thread-file", &format!("t1\u{1f}{fid1}")).unwrap();
+    assert!(refile.sets.contains(&(format!("{FOLDER_FOLD}{fid1}"), String::new())), "drop onto collapsed folder auto-opens it");
+    for (k, v) in &refile.sets { s.apply(&set(k, v, NOW)); }
+    assert_eq!(folder_folded_at(&s, &fid1), 0);
+
+    // 7. Stale filings: mismatched project key is ignored; deleting folder clears def/name/fold/of.* and returns threads to top-level
+    s.apply(&set(&format!("{FOLDER_OF}t4"), &fid1, NOW));
+    assert_eq!(thread_folder(&s, "t4", &key2), "", "folder from another project is ignored");
+    assert_eq!(thread_folder(&s, "t1", &key1), fid1);
+
+    let del = do_act(&s, "folder-delete", &fid1).unwrap();
+    for (k, v) in &del.sets { s.apply(&set(k, v, NOW)); }
+    assert!(folder_get(&s, &fid1).is_none());
+    assert_eq!(thread_folder(&s, "t1", &key1), "");
+    assert_eq!(thread_folder(&s, "t2", &key1), "");
+    assert!(!s.threads["t1"].deleted && !s.threads["t2"].deleted, "deleting folder never deletes threads");
+
+    // 8. Prefix safety: sidebar.fold. does not swallow sidebar.folder.*, and lean_keeps / settings_sync cover folder keys
+    assert!(!"sidebar.folder.def.f1".starts_with("sidebar.fold."));
+    assert!(crate::state::fam::policy::lean_keeps("sidebar.folder.def.f1"));
+    assert!(crate::state::fam::policy::lean_keeps("sidebar.folder.name.f1"));
+    assert!(crate::state::fam::policy::lean_keeps("sidebar.folder.of.t1"));
+    assert!(crate::state::fam::policy::lean_keeps("sidebar.folder.fold.f1"));
+    assert!(crate::net::settings_sync::is_shared("sidebar.folder.def.f1"));
+    assert!(crate::net::settings_sync::is_shared("sidebar.folder.name.f1"));
+    assert!(crate::net::settings_sync::is_shared("sidebar.folder.fold.f1"));
+    assert!(!crate::net::settings_sync::is_shared("sidebar.folder.of.t1"), "per-machine thread ids do not sync");
 }

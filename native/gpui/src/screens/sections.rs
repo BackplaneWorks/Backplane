@@ -86,13 +86,24 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
                 .child(svg().path(SharedString::from(format!("icon/{}.svg", if folded { "chevron-right" } else { "chevron-down" }))).size(px(12.)).text_color(dim).group_hover(g, move |s| s.text_color(text))))
             .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); w.focus(&this.screens.side_focus); this.go(&a, k.clone(), cx); })) });
     /* i18n-ok: a ctl label */ ctl.push(CtlEntry { id: format!("project-pin:{pid}"), label: if pinned { "Unpin project".into() } else { "Pin project".into() }, ctl: Ctl::Node("project-pin".into(), key.clone()) });
+    let proj_group = SharedString::from(format!("sproj-g-{pid}"));
+    let accent = c("accent");
+    let drop_tint = accent_tint(light);
     crate::ui::with_rect(div().id(SharedString::from(format!("sproj-{pid}"))), { let p = pid.clone(); move || format!("project:{p}") })
+        .group(proj_group.clone())
         .when(faded || p["off"] == true, |d| d.opacity(0.55)).flex().items_center().gap_2().pl(px(6.)).pr_3().h(crate::scale::tpx(30.)).text_size(crate::scale::tpx(13.))
-        .border_l_2().border_color(if on_page { c("accent") } else { transparent_black().into() }).when(on_page, |d| d.bg(c("raise"))).cursor_pointer().hover(|s| s.bg(c("raise")))
+        .border_l_2().border_color(if on_page { accent } else { transparent_black().into() }).when(on_page, |d| d.bg(c("raise"))).cursor_pointer().hover(|s| s.bg(c("raise")))
+        .can_drop({ let k = key.clone(); move |d: &dyn std::any::Any, _, _| d.downcast_ref::<crate::ui::DragRow>().is_some_and(|r| can_drop_unfile_on_project(&r.project, &r.folder, &k)) })
+        .drag_over::<crate::ui::DragRow>({ let k = key.clone(); move |s, d: &crate::ui::DragRow, _, _| if can_drop_unfile_on_project(&d.project, &d.folder, &k) { s.bg(drop_tint).border_t_1().border_b_1().border_r_1().border_l_2().border_color(accent).text_color(accent) } else { s } })
+        .on_drop(cx.listener({ let k = key.clone(); move |this, d: &crate::ui::DragRow, _, cx| {
+            if can_drop_unfile_on_project(&d.project, &d.folder, &k) {
+                this.go("thread-file", format!("{}\u{1f}", d.id), cx);
+            }
+        } }))
         .on_hover({ let p = pid.clone(); cx.listener(move |this, on: &bool, _, _| { if *on { this.screens.side_hover = Some(p.clone()) } else if this.screens.side_hover.as_deref() == Some(p.as_str()) { this.screens.side_hover = None } }) })
         .on_click(cx.listener(move |this, _, w, cx| { w.focus(&this.screens.side_focus); this.open_project(pid2.clone(), cx); }))
         .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-            // the hub's menu (Pin, New swarm, Rename, Badge, Open folder, Move to group ›, Make quiet, Remove project); an older hub sends none
+            // the hub's menu (Pin, New swarm, New folder, Rename, Badge, Open folder, Move to group ›, Make quiet, Remove project); an older hub sends none
             let hub_menu = crate::screens::ctxmenu::section_items(&menu);
             if !hub_menu.is_empty() { this.ctx_open(e.position, hub_menu, cx); return }
             /* i18n-ok: menu labels, drawn through trs */ let mut items = vec![crate::screens::ctxmenu::Item { label: if pinned { "Unpin project".into() } else { "Pin project".into() }, action: "project-pin".into(), value: key3.clone(), confirm: false, note: String::new() },
@@ -117,10 +128,86 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
         // what of it waits on the person (its rows are in Needs you, folded or not)
         .children((needs_n > 0).then(|| div().px(px(5.)).h(px(16.)).flex().items_center().bg(c("bad")).text_size(crate::scale::tpx(10.)).text_color(c("bg")).child(needs_n.to_string())))
         .when(pinned, |d| d.child(crate::ui::ic(light, "pin", 12., "dim")))
+        // New task folder in this project (hover-only beside + so the row stays uncluttered)
+        .when(p["off"] != true && !key.is_empty(), |d| {
+            let kf = key.clone();
+            /* i18n-ok: a ctl label */ ctl.push(CtlEntry { id: format!("new-folder:{pid}"), label: "New folder".into(), ctl: Ctl::Node("folder-new-start".into(), kf.clone()) });
+            d.child(crate::ui::with_rect(div().id(SharedString::from(format!("new-folder-{pid}"))), { let p = pid.clone(); move || format!("new-folder:{p}") })
+                .invisible().group_hover(proj_group, |s| s.visible()).cursor_pointer()
+                .tooltip(crate::keys::tip_raw(&crate::i18n::t("gpui.sections.folder.new"), "", light))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.go("folder-new-start", kf.clone(), cx); }))
+                .child(crate::ui::ic(light, "folder-plus", 14., "dim")))
+        })
         // New thread in this project (a project also on linked machines: the + asks which machine)
         /* i18n-ok: a ctl id the drivers press */ .child(crate::ui::with_rect(div().id(SharedString::from(format!("new-{pid}"))), || "ui:New thread".to_string()).cursor_pointer().tooltip(crate::keys::tip("New thread", "", light)).on_click({ let (new_on, pidn) = (p["newOn"].clone(), pid.clone()); cx.listener(move |this, e: &ClickEvent, _, cx| { cx.stop_propagation();
             let items = crate::screens::ctxmenu::new_items(&pidn, &new_on); if items.len() > 1 { this.ctx_open(e.position(), items, cx); return }
             this.arm_new(); let _ = this.tx.try_send(crate::hub::Command::Action("new-thread".into(), pidn.clone())); cx.notify(); }) }).child(crate::ui::ic(light, "plus", 16., "dim")))
+        .into_any_element()
+}
+
+/// Subtle ~14% alpha tint of the theme's accent colour, for square-corner drop-target highlighting.
+pub fn accent_tint(light: bool) -> gpui::Rgba {
+    let mut col = theme::color(light, "accent");
+    col.a = 0.14;
+    col
+}
+
+/// Whether a dragged thread row may be dropped into this task folder (same project, not already in this folder).
+pub fn can_drop_into_folder(drag_project: &str, drag_folder: &str, folder_project: &str, folder_id: &str) -> bool {
+    !folder_project.is_empty() && drag_project == folder_project && drag_folder != folder_id
+}
+
+/// Whether a dragged thread row may be dropped onto this project header to un-file it back to top-level.
+pub fn can_drop_unfile_on_project(drag_project: &str, drag_folder: &str, project_key: &str) -> bool {
+    !project_key.is_empty() && drag_project == project_key && !drag_folder.is_empty()
+}
+
+/// A task folder row under a project: chevron + folder icon + name (or inline rename field) + plain count.
+/// Dragging a thread of the same project over it highlights the row with an accent fill + 1px accent outline (square corners).
+fn folder_row(this: &Backplane, cx: &mut Context<Backplane>, light: bool, fld: &Value, faded: bool, ctl: &mut Vec<CtlEntry>) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let fid = string(fld, "id");
+    let pkey = string(fld, "project");
+    let title = crate::streamer::group_shown(&string(fld, "title"));
+    let open = fld["open"] == true;
+    let count = fld["count"].as_u64().unwrap_or(0);
+    let menu = fld["menu"].clone();
+    let renaming = crate::screens::siderow::renaming(&this.data, &fid, "folder");
+    ctl.push(CtlEntry { id: format!("folder:{fid}"), label: title.clone(), ctl: Ctl::Node("folder-fold".into(), fid.clone()) });
+    let accent = c("accent");
+    let drop_tint = accent_tint(light);
+    let (fid_click, fid_drop, pk_can, fid_can, pk_over, fid_over, pk_drop) = (fid.clone(), fid.clone(), pkey.clone(), fid.clone(), pkey.clone(), fid.clone(), pkey.clone());
+    crate::ui::with_rect(div().id(SharedString::from(format!("pfolder-{fid}"))), { let f = fid.clone(); move || format!("folder:{f}") })
+        .when(faded, |d| d.opacity(0.55))
+        .flex().items_center().gap(px(5.)).pl(px(36.)).pr_3().h(crate::scale::tpx(28.))
+        .border_1().border_color(transparent_black())
+        .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
+        .hover(|s| s.bg(c("raise")).text_color(c("text")))
+        .can_drop(move |d: &dyn std::any::Any, _, _| d.downcast_ref::<crate::ui::DragRow>().is_some_and(|r| can_drop_into_folder(&r.project, &r.folder, &pk_can, &fid_can)))
+        .drag_over::<crate::ui::DragRow>(move |s, d: &crate::ui::DragRow, _, _| {
+            if can_drop_into_folder(&d.project, &d.folder, &pk_over, &fid_over) {
+                s.bg(drop_tint).border_1().border_color(accent).text_color(accent)
+            } else { s }
+        })
+        .on_drop(cx.listener(move |this, d: &crate::ui::DragRow, _, cx| {
+            if can_drop_into_folder(&d.project, &d.folder, &pk_drop, &fid_drop) {
+                this.go("thread-file", format!("{}\u{1f}{fid_drop}", d.id), cx);
+            }
+        }))
+        .on_click(cx.listener(move |this, _, _, cx| { this.go("folder-fold", fid_click.clone(), cx); }))
+        .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+            let items = crate::screens::ctxmenu::section_items(&menu);
+            if !items.is_empty() { this.ctx_open(e.position, items, cx); }
+        }))
+        .child(crate::ui::ic(light, if open { "chevron-down" } else { "chevron-right" }, 12., "dim"))
+        .child(crate::ui::ic(light, "folder", 13., "dim"))
+        .child(if renaming {
+            crate::screens::siderow::field(light, &this.screens.fields, &fid, this.screens.ctx.is_some() || this.screens.ctx_field.is_some())
+        } else {
+            div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title).into_any_element()
+        })
+        .children((!renaming && count > 0).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(count.to_string())))
         .into_any_element()
 }
 
@@ -188,6 +275,15 @@ impl Backplane {
                         rows.extend(crate::screens::swarm::project_side_rows(cx, light, p, &open_room, ctl));
                         let qid = string(p, "id"); let pid = qid.rsplit_once('|').map_or(qid.as_str(), |(_, r)| r).to_string();
                         for t in p["threads"].as_array().into_iter().flatten() { let mut t = t.clone(); t["under"] = serde_json::json!(true); rows.push(self.side_thread(cx, light, &t, &pid, "", faded, ctl)); }
+                        for fld in p["folders"].as_array().into_iter().flatten() {
+                            rows.push(folder_row(self, cx, light, fld, faded, ctl));
+                            for t in fld["threads"].as_array().into_iter().flatten() {
+                                let mut t = t.clone();
+                                t["under"] = serde_json::json!(true);
+                                t["inFolder"] = serde_json::json!(true);
+                                rows.push(self.side_thread(cx, light, &t, &pid, "", faded || t["faded"] == true, ctl));
+                            }
+                        }
                         if let Some((done_n, done_open, done_toggle)) = project_done_fold(p) {
                             /* i18n-ok: a ctl label */ ctl.push(CtlEntry { id: format!("project-done:{pid}"), label: format!("Done ({done_n})"), ctl: Ctl::Node("side-section".into(), done_toggle.clone()) });
                             let toggle_click = done_toggle.clone();
@@ -285,5 +381,17 @@ mod tests {
         assert_eq!(project_done_fold(&folded), None);
         let empty = json!({"id":"h|p1","folded":false,"doneCount":0,"doneOpen":false,"doneToggle":""});
         assert_eq!(project_done_fold(&empty), None);
+    }
+    #[test] fn folder_drop_predicates_gate_same_project_and_unfile_targets() {
+        assert!(can_drop_into_folder("k1", "", "k1", "f1"));
+        assert!(can_drop_into_folder("k1", "f2", "k1", "f1"));
+        assert!(!can_drop_into_folder("k1", "f1", "k1", "f1"), "dropping onto own folder does not highlight");
+        assert!(!can_drop_into_folder("k2", "", "k1", "f1"), "cross-project folder does not highlight");
+        assert!(!can_drop_into_folder("k1", "", "", "f1"));
+        assert!(can_drop_unfile_on_project("k1", "f1", "k1"));
+        assert!(!can_drop_unfile_on_project("k1", "", "k1"), "unfiled thread does not highlight project row");
+        assert!(!can_drop_unfile_on_project("k2", "f1", "k1"), "cross-project thread does not highlight project row");
+        let dark = accent_tint(false); let light = accent_tint(true);
+        assert!((dark.a - 0.14).abs() < 1e-4 && (light.a - 0.14).abs() < 1e-4);
     }
 }
