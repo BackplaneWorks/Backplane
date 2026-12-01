@@ -132,6 +132,64 @@ pub fn pill(light: bool, t: &Value) -> Option<Pill> {
     let token = pill_token(t["tone"].as_str().unwrap_or(""));
     Some(Pill { filled: t["word"] == "needs", text, token, light })
 }
+/// The lines an Inbox row has under its title and its label line: the hub's `detail` (what it asks, the step it is on, what it did) and `next`
+/// (the decision it leaves the person). Present/home.rs writes them; a row with neither is the two lines it was.
+pub fn inbox_extra(t: &Value) -> usize { ["detail", "next"].iter().filter(|k| !string(t, k).trim().is_empty()).count() }
+/// An Inbox row's height at scale 1: title and label line, and 16 for each line of `inbox_extra`.
+pub fn inbox_height(t: &Value) -> f32 { 42. + 16. * inbox_extra(t) as f32 }
+/// How the hub's `checks` word reads on a row: its mark and colour token ("passed": a tick in the ok colour, "failed": a cross in the bad one).
+pub fn checks_mark(word: &str) -> Option<(&'static str, &'static str)> { match word { "passed" => Some(("\u{2713}", "ok")), "failed" => Some(("\u{d7}", "bad")), _ => None } }
+/// What a row's label line says after its age: how its checks went, then the pull requests and commits it names (`refs`), each opening its link
+/// in the browser when it has one (a press on one does not select the row).
+pub fn inbox_facts(light: bool, t: &Value, id: &str) -> Vec<AnyElement> {
+    let mut out = vec![];
+    if let Some((mark, token)) = checks_mark(&string(t, "checks")) {
+        out.push(div().flex_shrink_0().text_color(theme::color(light, token)).child(/* i18n-ok: a mark and a catalog word */ format!("{mark} {}", crate::i18n::t("review.checks"))).into_any_element());
+    }
+    for (i, r) in t["refs"].as_array().into_iter().flatten().take(3).enumerate() {
+        let (label, url) = (string(r, "label"), string(r, "url")); if label.is_empty() { continue }
+        let chip = div().id(SharedString::from(format!("ref-{id}-{i}"))).flex_shrink_0().px(px(3.)).border_1().border_color(theme::color(light, "line")).text_size(crate::scale::tpx(10.)).text_color(theme::color(light, "dim")).child(label);
+        out.push(if url.is_empty() { chip.into_any_element() } else {
+            let (accent, u) = (theme::color(light, "accent"), url.clone());
+            chip.cursor_pointer().hover(move |s| s.text_color(accent).border_color(accent)).tooltip(crate::keys::tip_raw(&url, "", light))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(move |_, _, cx| { cx.open_url(&u); cx.stop_propagation(); }).into_any_element() });
+    }
+    out
+}
+/// The lines of `inbox_extra`: the detail in the dim colour, then "Next: …" with its word in the accent colour. One line each, cut with an ellipsis.
+pub fn inbox_lines(light: bool, t: &Value) -> Vec<AnyElement> {
+    let line = || div().w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.));
+    let (detail, next) = (string(t, "detail"), string(t, "next"));
+    let mut out = vec![];
+    if !detail.trim().is_empty() { out.push(line().text_color(theme::color(light, "dim")).child(crate::streamer::shown(&detail)).into_any_element()); }
+    if !next.trim().is_empty() { out.push(line().flex().gap(px(4.)).text_color(theme::color(light, "text"))
+        .child(div().flex_shrink_0().text_color(theme::color(light, "accent")).child(format!("{}:", crate::i18n::t("gpui.f.next"))))
+        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::streamer::shown(&next))).into_any_element()); }
+    out
+}
+/// An agenda row's status as a label and its colour token: a task's doing, blocked or to do, a reminder that is due. None for a reminder still to come.
+pub fn agenda_label(kind: &str, status: &str) -> Option<(&'static str, &'static str)> {
+    match (kind, status) { ("task", "doing") => Some(("inbox.task.doing", "accent")), ("task", "blocked") => Some(("inbox.task.blocked", "bad")), ("task", _) => Some(("inbox.task.todo", "dim")),
+        ("reminder", "due") => Some(("inbox.reminder.due", "waiting")), _ => None }
+}
+/// A row of Reminders & tasks (the hub's `agenda` section: present/home.rs): a bell for a reminder, a tick for a task, its title, then its label,
+/// when it is due and the project or bot it belongs to. A reminder opens its bot's thread (`nav`); a task opens nothing.
+pub fn agenda_row(cx: &mut Context<Backplane>, light: bool, r: &Value) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let (id, kind, nav) = (string(r, "id"), string(r, "kind"), string(r, "nav"));
+    let place = { let p = string(r, "project"); if p.is_empty() { string(r, "owner") } else { crate::streamer::project_shown(&p) } };
+    let label = agenda_label(&kind, &string(r, "status"));
+    let row = div().id(SharedString::from(format!("agenda-{id}"))).flex().items_center().gap_2().pl(px(10.)).pr_3().h(crate::scale::tpx(42.))
+        .child(div().flex_shrink_0().w(px(14.)).flex().justify_center().child(crate::art::icon(if kind == "reminder" { "bell" } else { "check" }, 12., c("dim"))))
+        .child(div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.))
+            .child(div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().line_height(crate::scale::tpx(18.)).child(crate::streamer::shown(&string(r, "title"))))
+            .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
+                .children(label.map(|(key, token)| div().flex_shrink_0().h(px(15.)).px(px(4.)).flex().items_center().text_size(crate::scale::tpx(10.)).line_height(px(13.)).border_1().border_color(c(token)).text_color(c(token)).child(crate::i18n::t(key))))
+                .children(Some(string(r, "when")).filter(|w| !w.is_empty()).map(|w| div().flex_shrink_0().text_color(c("dim")).child(w)))
+                .children((!place.is_empty()).then(|| div().min_w_0().overflow_hidden().text_ellipsis().child(place)))));
+    if nav.is_empty() { return row.into_any_element() }
+    row.cursor_pointer().hover(move |s| s.bg(theme::color(light, "raise"))).on_click(cx.listener(move |this, _, window, cx| this.select(nav.clone(), window, cx))).into_any_element()
+}
 /// The colour token of a label's tone.
 pub fn pill_token(tone: &str) -> &'static str { match tone { "bad" => "bad", "run" => "accent", "wait" => "waiting", "ok" => "ok", _ => "dim" } }
 pub trait PillEl { fn clone_el(&self) -> Option<AnyElement>; }
@@ -260,6 +318,17 @@ impl Backplane {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn an_inbox_row_grows_a_line_for_its_detail_and_one_for_what_is_next() {
+        use serde_json::json;
+        assert_eq!(super::inbox_height(&json!({"title":"t"})), 42., "a row the hub says nothing more about is the two lines it was");
+        assert_eq!(super::inbox_height(&json!({"detail":"Running the tests (2/3)","next":""})), 58.);
+        assert_eq!(super::inbox_height(&json!({"detail":"Landed the fix","next":"Port it to the phones?"})), 74.);
+        assert_eq!(super::inbox_extra(&json!({"detail":"  ","next":null})), 0);
+        assert_eq!(super::agenda_label("task", "blocked"), Some(("inbox.task.blocked", "bad")));
+        assert_eq!(super::agenda_label("task", "todo"), Some(("inbox.task.todo", "dim")));
+        assert_eq!((super::agenda_label("reminder", "due"), super::agenda_label("reminder", "")), (Some(("inbox.reminder.due", "waiting")), None));
+        assert_eq!((super::checks_mark("passed"), super::checks_mark("failed"), super::checks_mark("")), (Some(("\u{2713}", "ok")), Some(("\u{d7}", "bad")), None));
+    }
     use super::*; use core::prelude::v1::test; use serde_json::json;
     #[test] fn a_rows_pin_unpins_a_pinned_thread_and_pins_the_others() {
         assert_eq!(pin_press(&serde_json::json!({"id":"http://h:1|t7","pinned":true})), ("row-unpin", "http://h:1|t7".to_string()));

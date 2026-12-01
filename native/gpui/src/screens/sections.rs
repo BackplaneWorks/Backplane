@@ -31,7 +31,7 @@ fn head(this: &Backplane, cx: &mut Context<Backplane>, light: bool, s: &Value, c
     let toggle = string(s, "toggle");
     let gid = string(s, "group");
     let shown_title = if !gid.is_empty() || id.starts_with("group:") { crate::streamer::group_shown(&title) } else { trs(&title) };
-    let label = if fold || s["kind"] == "threads" { format!("{} {n}", shown_title.to_uppercase()) } else { shown_title.to_uppercase() };
+    let label = if fold || s["kind"] == "threads" || s["kind"] == "agenda" { format!("{} {n}", shown_title.to_uppercase()) } else { shown_title.to_uppercase() };
     if fold { ctl.push(CtlEntry { id: format!("section:{id}"), label: title.clone(), ctl: Ctl::Node("side-section".into(), toggle.clone()) }); }
     let needs = id == "needs";
     let mut d = crate::ui::with_rect(div().id(SharedString::from(format!("sec-{id}"))), { let id = id.clone(); move || format!("section:{id}") })
@@ -171,6 +171,11 @@ impl Backplane {
                         let sub = if t["chat"] == true { String::new() } else { let s = string(&t, "project"); if s.is_empty() { s } else { crate::streamer::project_shown(&s) } };
                         rows.push(self.side_thread(cx, light, &t, "", if sub.is_empty() { " " } else { &sub }, t["off"] == true, ctl));
                     }
+                }
+                // Reminders & tasks: what is coming up, each row drawn by screens/siderow.rs
+                "agenda" => {
+                    rows.push(head(self, cx, light, s, ctl));
+                    for r in s["rows"].as_array().into_iter().flatten() { rows.push(crate::screens::siderow::agenda_row(cx, light, r)); }
                 }
                 _ => {
                     let empty = s["rows"].as_array().map_or(true, |r| r.is_empty());
