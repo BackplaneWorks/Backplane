@@ -97,7 +97,10 @@ fn render_side_rows<'a>(cx: &mut Context<Backplane>, light: bool, rows: impl Ite
         let sel = room == open_room;
         // what it wants of the person, in the hub's one line (present/swarm_need.rs), with the buttons that resolve it; else its members at work
         let need = &r["need"];
-        let line = if need.is_object() { string(need, "line") } else { tf("gpui.swarm.row", &[("n", r["members"].as_u64().unwrap_or(0).into()), ("w", r["working"].as_u64().unwrap_or(0).into())]) };
+        let line = if need.is_object() { string(need, "line") } else {
+            // its members at work, then what the one that worked last is doing (the hub's `detail`: present/home.rs `swarm_detail`)
+            let base = tf("gpui.swarm.row", &[("n", r["members"].as_u64().unwrap_or(0).into()), ("w", r["working"].as_u64().unwrap_or(0).into())]); let d = string(r, "detail");
+            if d.trim().is_empty() { base } else { /* i18n-ok: two texts and a dot */ format!("{base} \u{b7} {}", crate::streamer::shown(&d)) } };
         let rid = string(r, "id");
         let btns: Vec<AnyElement> = need_buttons(r).into_iter().enumerate().map(|(i, (label, v))| {
             ctl.push(CtlEntry { id: format!("swarm-need:{name}:{i}"), label: label.clone(), ctl: Ctl::Node("swarm-need".into(), v.clone()) });

@@ -5390,3 +5390,10 @@ enterprise.remote.offline = Offline
 enterprise.remote.configured = Configured
 enterprise.err.hub.unreachable = The hub is not reachable. Try again.
 enterprise.web.manage.desktop = Sign in and manage Backplane Cloud credentials in the Backplane desktop app under Settings → Accounts.
+# The Inbox's rows: what finished, and what is coming up (present/home.rs)
+inbox.recent = Recently finished
+inbox.agenda = Reminders & tasks
+inbox.task.doing = Doing
+inbox.task.blocked = Blocked
+inbox.task.todo = To do
+inbox.reminder.due = Due now

@@ -5244,6 +5244,12 @@ enterprise.remote.offline	Offline	オフライン	Sin conexión
 enterprise.remote.configured	Configured	設定済み	Configurado
 enterprise.err.hub.unreachable	The hub is not reachable. Try again.	ハブに接続できません。もう一度お試しください。	El hub no está accesible. Inténtalo de nuevo.
 enterprise.web.manage.desktop	Sign in and manage Backplane Cloud credentials in the Backplane desktop app under Settings → Accounts.	Backplane Cloud のサインインと認証情報の管理は、デスクトップアプリの「設定 → アカウント」で行ってください。	Inicia sesión y gestiona las credenciales de Backplane Cloud en la app de escritorio en Ajustes → Cuentas.
+inbox.recent	Recently finished	最近完了	Terminados hace poco
+inbox.agenda	Reminders & tasks	リマインダーとタスク	Recordatorios y tareas
+inbox.task.doing	Doing	進行中	En curso
+inbox.task.blocked	Blocked	ブロック中	Bloqueada
+inbox.task.todo	To do	未着手	Pendiente
+inbox.reminder.due	Due now	期限です	Vence ahora
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

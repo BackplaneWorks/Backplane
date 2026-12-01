@@ -5390,3 +5390,10 @@ enterprise.remote.offline = Sin conexión
 enterprise.remote.configured = Configurado
 enterprise.err.hub.unreachable = El hub no está accesible. Inténtalo de nuevo.
 enterprise.web.manage.desktop = Inicia sesión y gestiona las credenciales de Backplane Cloud en la app de escritorio en Ajustes → Cuentas.
+# The Inbox's rows: what finished, and what is coming up (present/home.rs)
+inbox.recent = Terminados hace poco
+inbox.agenda = Recordatorios y tareas
+inbox.task.doing = En curso
+inbox.task.blocked = Bloqueada
+inbox.task.todo = Pendiente
+inbox.reminder.due = Vence ahora

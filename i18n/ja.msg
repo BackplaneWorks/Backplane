@@ -5413,3 +5413,10 @@ enterprise.remote.offline = オフライン
 enterprise.remote.configured = 設定済み
 enterprise.err.hub.unreachable = ハブに接続できません。もう一度お試しください。
 enterprise.web.manage.desktop = Backplane Cloud のサインインと認証情報の管理は、デスクトップアプリの「設定 → アカウント」で行ってください。
+# The Inbox's rows: what finished, and what is coming up (present/home.rs)
+inbox.recent = 最近完了
+inbox.agenda = リマインダーとタスク
+inbox.task.doing = 進行中
+inbox.task.blocked = ブロック中
+inbox.task.todo = 未着手
+inbox.reminder.due = 期限です
