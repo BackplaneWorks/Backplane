@@ -185,7 +185,12 @@ pub fn scoped_view(st: &State, hub: &str, session: &Value, kind: &str, path: &st
     for k in ["@pick", "@card", "@pick.rid"] { drafts.insert(k.into(), json!("")); }
     let mut before = vec![];
     if want != session["drafts"]["@view.at"].as_str().unwrap_or("") {
-        let p = json!({"kind": kind, "root": root, "path": path, "tree": ""});
+        let tree = if kind == "schematic" && !sel.contains('~') {
+            super::viewer::owning_top(&root, &super::layout::sanitize_rel(&root, path))
+        } else {
+            String::new()
+        };
+        let p = json!({"kind": kind, "root": root, "path": path, "tree": tree});
         before.push(json!({"type": "send", "hub": hub, "text": json!({"id": rid, "m": "kicad.watch", "p": p}).to_string()}));
         rid += 1; drafts.insert("@view.at".into(), json!(want));
     }

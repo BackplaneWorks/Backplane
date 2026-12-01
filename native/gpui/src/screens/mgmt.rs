@@ -13,8 +13,14 @@ use std::{collections::HashMap, time::{Duration, Instant}};
 pub struct View { pub id: &'static str, pub body: fn(&mut Backplane, &Value, bool, &mut Context<Backplane>) -> AnyElement }
 pub const VIEWS: &[View] = &[View { id: "bom", body: super::mgmt_bom::body }, View { id: "fab", body: super::mgmt_fab::body }, View { id: "checks", body: super::mgmt_checks::body }, View { id: "life", body: super::mgmt_life::body }, View { id: "plan", body: super::mgmt_plan::body }];
 
-/// The `mgmt.watch` answer's tag (Command::Ask).
-pub const WATCH_TAG: u64 = 0x6d67_6d74;
+/// The `mgmt.watch` answer's tag range (Command::Ask): a fresh tag per request rejects stale answers after rapid board switches.
+pub const WATCH_TAG_BASE: u64 = 0x6d67_0000;
+pub const WATCH_TAG_END: u64 = 0x6d67_ffff;
+fn is_watch_tag(id: u64) -> bool { (WATCH_TAG_BASE..=WATCH_TAG_END).contains(&id) }
+fn next_watch_tag() -> u64 {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    WATCH_TAG_BASE + (SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xffff)
+}
 /// The strip's height, the drag handle's thickness, and the room the design keeps beside an open panel.
 pub const STRIP_H: f32 = 24.0;
 pub const HANDLE: f32 = 5.0;
@@ -29,8 +35,8 @@ pub struct Mgmt {
     panel_placeholder: Option<(&'static str, String)>,
     /// every `mgmt.*` info the hub published, by key (JSON values)
     pub infos: HashMap<String, Value>,
-    /// the project shown and its digest (from `mgmt.watch`'s answer); the project last asked about
-    pub project: String, pub digest: String, asked: String,
+    /// the project shown and its digest (from `mgmt.watch`'s answer); the project last asked about and its request tag
+    pub project: String, pub digest: String, asked: String, watch_tag: u64,
     /// the state a press asked for, until the hub's says the same (at most 2 s)
     pending: Option<(Value, Instant)>,
     /// a drag of the panel's edge: where it started (pointer px, size), the size drawn now, and a counter so only the last move saves
@@ -117,14 +123,26 @@ impl Mgmt {
         self.pending = None; hub
     }
     pub fn data(&self, id: &str) -> Value { self.infos.get(&format!("mgmt.{id}.{}", self.digest)).cloned().unwrap_or(Value::Null) }
+    /// Apply a `mgmt.watch` reply only if its tag matches the latest request (drops stale replies from earlier board switches).
+    pub fn apply_watch_reply(&mut self, id: u64, reply: &Value) -> bool {
+        if self.watch_tag == 0 || id != self.watch_tag { return false }
+        let r = if reply["result"].is_object() { &reply["result"] } else { reply };
+        if reply["ok"] == false { self.error = crate::hub::rpc_error(reply); }
+        if let Some(d) = r["digest"].as_str() { self.digest = d.to_string(); self.project = r["project"].as_str().unwrap_or(&self.asked).to_string(); }
+        if let (Some(d), true) = (r["digest"].as_str(), r["state"].is_object()) { self.infos.entry(format!("mgmt.state.{d}")).or_insert(r["state"].clone()); }
+        if let (Some(d), Some(data)) = (r["digest"].as_str(), r["data"].as_object()) { for (id, v) in data { self.infos.entry(format!("mgmt.{id}.{d}")).or_insert(v.clone()); } }
+        true
+    }
 }
 
 /// The shown project changed: ask the hub (its state, and its panels start publishing for it). Again for a new project only.
 fn want(app: &mut Backplane, project: &str) {
     if app.screens.mgmt.asked == project { return }
+    let tag = next_watch_tag();
     app.screens.mgmt.asked = project.to_string();
+    app.screens.mgmt.watch_tag = tag;
     if app.screens.mgmt.project != project { app.screens.mgmt.digest.clear(); app.screens.mgmt.bom = Default::default(); app.screens.mgmt.checks.reset(); app.screens.mgmt.error.clear(); app.screens.mgmt.plan_sel = None; app.screens.mgmt.plan_stackup_open = false; app.screens.mgmt.plan_ui.reset(); }
-    let _ = app.tx.try_send(Command::Ask("mgmt.watch".into(), json!({"project": project}), WATCH_TAG));
+    let _ = app.tx.try_send(Command::Ask("mgmt.watch".into(), json!({"project": project}), tag));
 }
 /// `mgmt.watch`'s answer: the project's digest (what its info keys end in).
 pub fn answered(app: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
@@ -132,12 +150,8 @@ pub fn answered(app: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Ba
     if id == super::mgmt_life::PART_TAG { super::mgmt_life::answered(app, reply, cx); return true }
     if id == super::mgmt_bom::ALTS_TAG { super::mgmt_bom::alts_answered(app, reply, cx); return true }
     if super::mgmt_plan_canvas::is_board_tag(id) { super::mgmt_plan_canvas::board_answered(app, id, reply, cx); return true }
-    if id != WATCH_TAG { return false }
-    let r = if reply["result"].is_object() { &reply["result"] } else { reply };
-    if reply["ok"] == false { app.screens.mgmt.error = crate::hub::rpc_error(reply); }
-    if let Some(d) = r["digest"].as_str() { app.screens.mgmt.digest = d.to_string(); app.screens.mgmt.project = r["project"].as_str().unwrap_or(&app.screens.mgmt.asked).to_string(); }
-    if let (Some(d), true) = (r["digest"].as_str(), r["state"].is_object()) { app.screens.mgmt.infos.entry(format!("mgmt.state.{d}")).or_insert(r["state"].clone()); }
-    if let (Some(d), Some(data)) = (r["digest"].as_str(), r["data"].as_object()) { for (id, v) in data { app.screens.mgmt.infos.entry(format!("mgmt.{id}.{d}")).or_insert(v.clone()); } }
+    if !is_watch_tag(id) { return false }
+    if !app.screens.mgmt.apply_watch_reply(id, reply) { return true }
     cx.notify(); true
 }
 /// A change of the panel state, sent to the hub and drawn at once.
@@ -414,5 +428,31 @@ mod tests {
     #[test] fn badges() {
         assert_eq!(badge(&json!({"badge": {"n": 3, "tone": "warn"}})), Some(("3".into(), "warn"))); assert_eq!(badge(&json!({"badge": {"n": 0}})), None);
         assert_eq!(badge(&json!({"badge": {"n": 120, "tone": "bad"}})), Some(("99+".into(), "bad"))); assert_eq!(badge(&Value::Null), None);
+    }
+    #[test] fn stale_watch_reply_is_ignored_after_board_switch() {
+        let mut m = Mgmt::default();
+        let tag_a = next_watch_tag();
+        let tag_b = next_watch_tag();
+        assert_ne!(tag_a, tag_b);
+        assert!(is_watch_tag(tag_a) && is_watch_tag(tag_b));
+        m.asked = "/p/front/front.kicad_pro".into();
+        m.watch_tag = tag_b;
+
+        // Late reply for board A arrives after switching to board B: ignored completely
+        let stale_ok = json!({"ok": true, "result": {"digest": "aaa", "project": "/p/main/main.kicad_pro", "state": {"open": "bom"}, "data": {"bom": {"rows": [1]}}}});
+        assert!(!m.apply_watch_reply(tag_a, &stale_ok));
+        assert!(m.digest.is_empty() && m.project.is_empty() && m.infos.is_empty());
+
+        // Late error for board A also does not pollute board B
+        let stale_err = json!({"ok": false, "error": "stale failure"});
+        assert!(!m.apply_watch_reply(tag_a, &stale_err));
+        assert!(m.error.is_empty());
+
+        // Current reply for board B is accepted
+        let fresh_ok = json!({"ok": true, "result": {"digest": "bbb", "project": "/p/front/front.kicad_pro", "state": {"open": "bom"}, "data": {"bom": {"rows": [2]}}}});
+        assert!(m.apply_watch_reply(tag_b, &fresh_ok));
+        assert_eq!(m.digest, "bbb");
+        assert_eq!(m.project, "/p/front/front.kicad_pro");
+        assert_eq!(m.data("bom"), json!({"rows": [2]}));
     }
 }
