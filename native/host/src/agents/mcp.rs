@@ -294,7 +294,9 @@ impl Mcp {
                 // behind a tool search, a request of its own before the first edit)
                 if has_design { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render");
                     // and `kicad_sim` (kicad/ksim.rs) where the KiCad runtime simulates
-                    if crate::files::kicad::ksim_tool::available(&ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
+                    if crate::files::kicad::ksim_tool::available(&ag).await { tools.push(crate::files::kicad::ksim_tool::def()) }
+                    tools.push(crate::files::kicad::checkpoint::def_checkpoint());
+                    tools.push(crate::files::kicad::checkpoint::def_restore()); }
                 // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
                 if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
                 Some(result(&id, json!({"tools":tools}))) }
@@ -442,6 +444,8 @@ impl Mcp {
             n if crate::term::tools::NAMES.contains(&n) => crate::term::tools::call(&ag.hub, thread, n, &a).await.unwrap_or_else(|| fail("unknown tool")),
             "viewer_show" => if a.get("render").and_then(Value::as_bool) == Some(true) { ag.viewer_show_and_render(thread, &a).await } else { ag.viewer_show(thread, sv(&a, "path"), sv(&a, "kind"), true, true).await },
             "viewer_render" => ag.viewer_render(thread, &a).await,
+            "checkpoint" => { let cwd = ag.world().await.cwd(thread); crate::files::kicad::checkpoint::call_checkpoint(&cwd, &a) }
+            "restore" => { let cwd = ag.world().await.cwd(thread); crate::files::kicad::checkpoint::call_restore(&cwd, &a) }
             n if ag.tool_sets().iter().any(|s| s.owns(n)) => {
                 // a board or schematic written/renamed/deleted directly holds its document's lock and refuses over unsaved KiCad edits
                 let gate = if matches!(n, "files_write" | "files_rename" | "files_delete") {
