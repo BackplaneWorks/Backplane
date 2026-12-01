@@ -287,9 +287,13 @@ pub fn centerline(s: &Shape) -> Ring {
 
 // Outline joining ---------------------------------------------------------------------------------------------------------------
 
-/// Joins strokes (segments, arcs, circles, rects, polygons) into closed loops by matching endpoints within 1 um. Closed shapes
-/// are loops by themselves. Returns the loops and whether anything was left open.
-pub fn join_outline(shapes: &[Shape]) -> (Vec<Ring>, bool) {
+/// Joins strokes (segments, arcs, circles, rects, polygons) into closed loops by matching endpoints. Closed shapes are loops by
+/// themselves. Endpoints are matched first within 1 um, then — a second pass over what is still open — within 10 um: a board whose
+/// outline was drawn or edited by a script can carry a seam a couple of microns wide (two endpoints that differ in their last
+/// decimal), too wide for the exact match and invisible at board scale. The wider pass only runs when the strict one left chains
+/// open, and its tolerance stays far below anything a person could see (KiCad's own 3D viewer snaps endpoints at 10 um too).
+/// Returns the closed loops and the chains that stayed open.
+pub fn join_outline(shapes: &[Shape]) -> (Vec<Ring>, Vec<Ring>) {
     let mut loops = Vec::new();
     let mut open: Vec<Ring> = Vec::new();
     for s in shapes {
@@ -301,35 +305,74 @@ pub fn join_outline(shapes: &[Shape]) -> (Vec<Ring>, bool) {
             Shape::Poly { pts, .. } => if pts.len() >= 3 { loops.push(pts.iter().map(|p| pt(*p)).collect()) } else if pts.len() == 2 { open.push(pts.iter().map(|p| pt(*p)).collect()) },
         }
     }
-    const E: f64 = 1e-3;
-    let near = |a: Pt, b: Pt| (a[0] - b[0]).abs() <= E && (a[1] - b[1]).abs() <= E;
-    let mut leftover = false;
-    while let Some(mut cur) = open.pop() {
-        loop {
-            if cur.len() > 2 && near(cur[0], *cur.last().unwrap()) { cur.pop(); loops.push(cur); break }
-            let end = *cur.last().unwrap();
-            let mut found = None;
-            for (i, o) in open.iter().enumerate() {
-                if near(o[0], end) { found = Some((i, false)); break }
-                if near(*o.last().unwrap(), end) { found = Some((i, true)); break }
-            }
-            match found {
-                Some((i, rev)) => { let mut o = open.swap_remove(i); if rev { o.reverse() } cur.pop(); cur.extend(o) }
-                None => {
-                    // try the other end
-                    let start = cur[0];
-                    let mut f2 = None;
-                    for (i, o) in open.iter().enumerate() {
-                        if near(*o.last().unwrap(), start) { f2 = Some((i, false)); break }
-                        if near(o[0], start) { f2 = Some((i, true)); break }
-                    }
-                    match f2 {
-                        Some((i, rev)) => { let mut o = open.swap_remove(i); if rev { o.reverse() } o.pop(); o.extend(cur); cur = o }
-                        None => { leftover = true; break }
+    let near = |e: f64| move |a: Pt, b: Pt| (a[0] - b[0]).abs() <= e && (a[1] - b[1]).abs() <= e;
+    // each pass drains `open`; what a pass could not place waits in `left` for the next (wider) one. The chains start in `open`.
+    let mut left: Vec<Ring> = open;
+    for (_k, e) in [1e-3, 1e-2].into_iter().enumerate() {
+        let near = near(e);
+        let mut open = std::mem::take(&mut left);
+        while let Some(mut cur) = open.pop() {
+            loop {
+                if cur.len() > 2 && near(cur[0], *cur.last().unwrap()) { cur.pop(); loops.push(cur); break }
+                let end = *cur.last().unwrap();
+                let mut found = None;
+                for (i, o) in open.iter().enumerate() {
+                    if near(o[0], end) { found = Some((i, false)); break }
+                    if near(*o.last().unwrap(), end) { found = Some((i, true)); break }
+                }
+                match found {
+                    Some((i, rev)) => { let mut o = open.swap_remove(i); if rev { o.reverse() } cur.pop(); cur.extend(o) }
+                    None => {
+                        // try the other end
+                        let start = cur[0];
+                        let mut f2 = None;
+                        for (i, o) in open.iter().enumerate() {
+                            if near(*o.last().unwrap(), start) { f2 = Some((i, false)); break }
+                            if near(o[0], start) { f2 = Some((i, true)); break }
+                        }
+                        match f2 {
+                            Some((i, rev)) => { let mut o = open.swap_remove(i); if rev { o.reverse() } o.pop(); o.extend(cur); cur = o }
+                            None => { left.push(cur); break }
+                        }
                     }
                 }
             }
         }
+        left.extend(open);
+        if left.is_empty() { break }
     }
-    (loops, leftover)
+    let open = left;
+    (loops, open)
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    fn seg(a: (f64, f64), b: (f64, f64)) -> Shape { Shape::Seg { a: P2::new(a.0, a.1), b: P2::new(b.0, b.1), w: 0.05 } }
+
+    #[test]
+    fn a_micron_wide_seam_closes_on_the_wider_pass() {
+        // a square whose last corner was left 2.5 um short (two endpoints that differ in the fourth decimal): the exact pass
+        // cannot close it, the 10 um one does, so the whole square comes back as one loop and nothing is left open
+        let shapes = vec![seg((0.0, 0.0), (10.0, 0.0)), seg((10.0, 0.0), (10.0, 10.0)), seg((10.0, 10.0), (0.0, 10.0)), seg((0.0, 9.9975), (0.0, 0.0))];
+        let (loops, open) = join_outline(&shapes);
+        assert_eq!(loops.len(), 1, "one loop: {loops:?}");
+        assert!(open.is_empty());
+        assert!((area2(&loops[0]) / 2.0 - 100.0).abs() < 0.5, "{}", area2(&loops[0]) / 2.0);
+    }
+
+    #[test]
+    fn the_exact_pass_still_wins_and_genuinely_open_edges_stay_open() {
+        // 1 um is inside the first pass: the loop closes there, the wider pass never runs
+        let shapes = vec![seg((0.0, 0.0), (10.0, 0.0)), seg((10.0, 0.0), (10.0, 10.0)), seg((10.0, 10.0), (0.0, 10.0)), seg((0.0, 10.0), (0.0, 0.0))];
+        let (loops, open) = join_outline(&shapes);
+        assert_eq!(loops.len(), 1);
+        assert!(open.is_empty());
+        // three sides only: no pass can close it
+        let shapes = vec![seg((0.0, 0.0), (10.0, 0.0)), seg((10.0, 0.0), (10.0, 10.0)), seg((10.0, 10.0), (0.0, 10.0))];
+        let (loops, open) = join_outline(&shapes);
+        assert!(loops.is_empty());
+        assert_eq!(open.len(), 1);
+    }
 }
