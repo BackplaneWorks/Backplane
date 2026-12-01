@@ -5209,6 +5209,41 @@ native.demo.model.wireframe	Wireframe	ワイヤーフレーム	Alambre
 native.demo.model.reset	Reset view	視点をリセット	Restablecer vista
 native.demo.zoom.in	Zoom in	拡大	Acercar
 native.demo.zoom.out	Zoom out	縮小	Alejar
+enterprise.title	Backplane Cloud / Enterprise	Backplane Cloud / Enterprise	Backplane Cloud / Enterprise
+enterprise.subtitle	Sign in with your browser to sync settings across machines and connect to your organization.	ブラウザーでサインインして、マシン間で設定を同期し、組織に接続します。	Inicia sesión con tu navegador para sincronizar ajustes entre equipos y conectar con tu organización.
+enterprise.status.connected	Connected	接続済み	Conectado
+enterprise.status.disconnected	Not signed in	未サインイン	Sin sesión
+enterprise.status.expired	Sign-in expired	サインイン期限切れ	Sesión expirada
+enterprise.status.error	Connection error	接続エラー	Error de conexión
+enterprise.url.label	Server URL	サーバー URL	URL del servidor
+enterprise.org.label	Organization	組織	Organización
+enterprise.org.optional	Organization slug (optional)	組織スラッグ（任意）	Slug de organización (opcional)
+enterprise.org.placeholder	Auto-discovered if left blank	空欄の場合は自動検出されます	Se detecta automáticamente si se deja vacío
+enterprise.signin.browser	Sign in with Browser	ブラウザーでサインイン	Iniciar sesión con navegador
+enterprise.signin.waiting	Waiting for browser sign-in to complete…	ブラウザーでのサインイン完了を待機しています…	Esperando a que finalice el inicio de sesión en el navegador…
+enterprise.paste.placeholder	Or paste the callback address from your browser	またはブラウザーのリダイレクト先アドレスを貼り付け	O pega la dirección de retorno de tu navegador
+enterprise.paste.finish	Complete sign-in	サインインを完了	Completar inicio de sesión
+enterprise.cancel	Cancel	キャンセル	Cancelar
+enterprise.token.advanced	Advanced / Use API token	詳細 / API トークンを使用	Avanzado / Usar token API
+enterprise.token.hide	Hide API token	API トークンを隠す	Ocultar token API
+enterprise.token.placeholder	Personal API token (bpe_u_…)	個人用 API トークン (bpe_u_…)	Token API personal (bpe_u_…)
+enterprise.token.connect	Connect with token	トークンで接続	Conectar con token
+enterprise.token.empty	Enter an API token.	API トークンを入力してください。	Introduce un token API.
+enterprise.sync.label	Settings sync	設定の同期	Sincronización de ajustes
+enterprise.sync.now	Sync settings now	今すぐ設定を同期	Sincronizar ajustes ahora
+enterprise.sync.never	Not synced yet	未同期	Aún sin sincronizar
+enterprise.sync.synced	Synced	同期済み	Sincronizado
+enterprise.sync.done	Settings synced	設定を同期しました	Ajustes sincronizados
+enterprise.refresh	Refresh	更新	Actualizar
+enterprise.signout	Sign out	サインアウト	Cerrar sesión
+enterprise.signout.confirm	Confirm sign out	サインアウトを確認	Confirmar cierre de sesión
+enterprise.remote.label	Remote Hub	リモートハブ	Hub remoto
+enterprise.remote.cloud.vm	Cloud VM	クラウド VM	VM en la nube
+enterprise.remote.online	Online	オンライン	En línea
+enterprise.remote.offline	Offline	オフライン	Sin conexión
+enterprise.remote.configured	Configured	設定済み	Configurado
+enterprise.err.hub.unreachable	The hub is not reachable. Try again.	ハブに接続できません。もう一度お試しください。	El hub no está accesible. Inténtalo de nuevo.
+enterprise.web.manage.desktop	Sign in and manage Backplane Cloud credentials in the Backplane desktop app under Settings → Accounts.	Backplane Cloud のサインインと認証情報の管理は、デスクトップアプリの「設定 → アカウント」で行ってください。	Inicia sesión y gestiona las credenciales de Backplane Cloud en la app de escritorio en Ajustes → Cuentas.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

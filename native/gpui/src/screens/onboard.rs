@@ -59,6 +59,7 @@ pub fn press(this: &mut Backplane, b: &settings::Btn, cx: &mut Context<Backplane
         ("ob-home", _) => { crate::launch::forget(); if let Ok(me) = std::env::current_exe() { let _ = std::process::Command::new(me).args(std::env::args().skip(1)).spawn(); } cx.quit(); true }
         // Connect: the hub signs in at once (or uses the login already there); the press still goes on, so the step shows the account's card
         ("ob-connect", v @ ("claude" | "codex")) => { super::accounts::connect(this, v); false }
+        ("ob-open-accounts", _) => { this.open_accounts(cx); true }
         ("ob-try", "palette") => { let _ = this.tx.try_send(settings::press(b)); this.palette_open(cx); true }
         _ => false,
     }

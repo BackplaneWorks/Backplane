@@ -75,6 +75,6 @@ mod tests {
     use super::*;
     #[test] fn only_the_routes_that_prove_themselves_are_open() {
         for r in ["/healthz", "/", "/pair", "/hello", "/hook/h1", "/ring/audio/a1.m4a", "/auth/enroll", "/far/rpc", "/far/push", "/bots/pair/request", "/bots/pair/poll", "/bots/link", "/hub/status"] { assert!(open_route(r), "{r}") }
-        for r in ["/ws", "/bots/pair/local", "/bots/pair", "/oauth/google", "/client/capabilities", "/voice/in", "/files/x", "/mcp/t1", "/hook/", "/far/", "/hook/../ws", "//ws", "/healthz/x", "/auth"] { assert!(!open_route(r), "{r}") }
+        for r in ["/ws", "/bots/pair/local", "/bots/pair", "/oauth/google", "/oauth/enterprise", "/client/capabilities", "/voice/in", "/files/x", "/mcp/t1", "/hook/", "/far/", "/hook/../ws", "//ws", "/healthz/x", "/auth"] { assert!(!open_route(r), "{r}") }
     }
 }

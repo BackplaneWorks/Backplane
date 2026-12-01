@@ -152,7 +152,7 @@ export const SETTINGS_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   "limits-budget": ["budget", "spend", "limit", "cost", "cap", "max cost", "task budget", "money", "dollars", "usd", "tokens", "unlimited"],
   "limits-quota-5h": ["quota", "usage", "limit", "5-hour", "five hour", "5h", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
   "limits-quota-weekly": ["quota", "usage", "limit", "weekly", "7-day", "seven day", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
-  "providers-connections": ["accounts", "api key", "token", "secret", "credential", "vault", "claude", "codex", "antigravity", "grok", "openai", "signin", "fallback", "failover"],
+  "providers-connections": ["accounts", "api key", "token", "secret", "credential", "vault", "claude", "codex", "antigravity", "grok", "openai", "signin", "fallback", "failover", "enterprise", "cloud", "sync"],
   "skills-custom": ["skill", "skills", "custom", "skill.md", "bundled", "workflow", "autocomplete", "prompt", "instructions"],
   "ring-recordings": ["pebble", "voice", "mic", "microphone", "dictation", "whisper", "note", "recording", "play", "hear", "transcribe", "audio"],
   "devices-this-browser": ["logout", "sign out", "session", "cookie", "revoke"],
