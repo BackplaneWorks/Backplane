@@ -73,6 +73,7 @@ struct PendingLogin {
 }
 
 struct BridgeProcess {
+    gen: u64,
     vm_id: String,
     vm_name: String,
     peer_listen: String,
@@ -95,6 +96,7 @@ struct State {
     selected_vm: Option<String>,
     login: Option<PendingLogin>,
     bridge: Option<BridgeProcess>,
+    next_bridge_gen: u64,
     note: String,
     err: String,
 }
@@ -857,16 +859,23 @@ async fn stop_bridge(sh: &Arc<Shared>) {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum EscrowOutcome {
+    Code(String, String),
+    Unavailable,
+    Cancelled,
+}
+
 async fn request_escrow_code(
     url: &str,
     token: &str,
     vm_id: &str,
     is_still_active: impl Fn() -> bool,
-) -> Result<Option<(String, String)>, String> {
+) -> Result<EscrowOutcome, String> {
     let base = format!("{url}/v1/vms/{vm_id}/pairing");
     let (st, body) = api_call("POST", &base, Some(token), None).await?;
     if st == 404 {
-        return Ok(None);
+        return Ok(EscrowOutcome::Unavailable);
     }
     if !(200..300).contains(&st) {
         return Err(api_error_msg(st, &body));
@@ -888,7 +897,7 @@ async fn request_escrow_code(
     };
     for _ in 0..45 {
         if !is_still_active() {
-            return Ok(None);
+            return Ok(EscrowOutcome::Cancelled);
         }
         let (st, body) = api_call("GET", &status_url, Some(token), None).await?;
         if !(200..300).contains(&st) {
@@ -904,13 +913,13 @@ async fn request_escrow_code(
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "Pairing escrow returned an empty code".to_string())?
                     .to_string();
-                return Ok(Some((exchange_id, code)));
+                return Ok(EscrowOutcome::Code(exchange_id, code));
             }
             Some("wanted") => tokio::time::sleep(poll_every).await,
             _ => return Err("Pairing request was interrupted or expired".into()),
         }
     }
-    Err("Remote hub did not publish a pairing code in time".into())
+    Err("Remote hub did not publish a pairing code in time (ensure bp-vm-pairing.service is running on the VM)".into())
 }
 
 async fn deposit_escrow_check(
@@ -934,8 +943,27 @@ async fn deposit_escrow_check(
     Ok(())
 }
 
+fn vm_port_key(vm_id: &str) -> String {
+    format!("enterprise.vm.port.{vm_id}")
+}
+
+fn vm_peer_key(vm_id: &str) -> String {
+    format!("enterprise.vm.peer.{vm_id}")
+}
+
+fn preferred_vm_port(vm_id: &str) -> u16 {
+    let digest = Sha256::digest(format!("bp-ent-vm-port:{vm_id}").as_bytes());
+    41000 + (u16::from_be_bytes([digest[0], digest[1]]) % 9000)
+}
+
+async fn save_vm_setting(hub: &Arc<Hub>, key: &str, value: &str) {
+    let ev = json!({"$": "SettingSet", "key": key, "value": value, "at": now_ms() / 1000});
+    let _ = hub.commit(&ev).await;
+}
+
 fn set_bridge_pair_state(
     sh: &Arc<Shared>,
+    bridge_gen: u64,
     vm_id: &str,
     bridge_url: &str,
     status: &str,
@@ -943,11 +971,13 @@ fn set_bridge_pair_state(
     note: Option<String>,
 ) {
     let mut g = sh.st.lock().unwrap();
-    if let Some(b) = g
-        .bridge
-        .as_mut()
-        .filter(|b| b.vm_id == vm_id && b.peer_listen == bridge_url)
-    {
+    let matches = g.bridge.as_ref().is_some_and(|b| {
+        b.gen == bridge_gen && b.vm_id == vm_id && b.peer_listen == bridge_url
+    });
+    if !matches {
+        return;
+    }
+    if let Some(b) = g.bridge.as_mut() {
         b.status = status.into();
         if let Some(e) = last_error {
             b.last_error = redact_enterprise_tokens(&e);
@@ -961,6 +991,7 @@ fn set_bridge_pair_state(
 async fn auto_pair_bridge(
     hub: Arc<Hub>,
     sh: Arc<Shared>,
+    bridge_gen: u64,
     url: String,
     token: String,
     vm_id: String,
@@ -971,7 +1002,7 @@ async fn auto_pair_bridge(
         let g = sh.st.lock().unwrap();
         g.bridge
             .as_ref()
-            .is_some_and(|b| b.vm_id == vm_id && b.peer_listen == bridge_url)
+            .is_some_and(|b| b.gen == bridge_gen && b.vm_id == vm_id && b.peer_listen == bridge_url)
     };
     let Some(peering) = super::start::peering() else {
         return;
@@ -996,27 +1027,40 @@ async fn auto_pair_bridge(
     }
 
     let target_hp = super::machines::hostport(&bridge_url);
-    if peering
-        .table
-        .with(|t| t.live().iter().any(|x| super::machines::hostport(&x.url) == target_hp))
+    let saved_peer = hub.setting(&vm_peer_key(&vm_id)).await.unwrap_or_default();
+    if !saved_peer.is_empty()
+        && peering.table.with(|t| {
+            t.live()
+                .iter()
+                .any(|x| x.id == saved_peer && super::machines::hostport(&x.url) == target_hp)
+        })
     {
-        set_bridge_pair_state(&sh, &vm_id, &bridge_url, "paired", Some(String::new()), None);
+        set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "paired", Some(String::new()), None);
         sh.publish(&hub).await;
         return;
     }
 
-    set_bridge_pair_state(&sh, &vm_id, &bridge_url, "pairing", Some(String::new()), None);
+    set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "pairing", Some(String::new()), None);
     sh.publish(&hub).await;
 
     let (exchange_id, code) = match request_escrow_code(&url, &token, &vm_id, still_active).await {
-        Ok(Some(pair)) => pair,
-        Ok(None) => {
-            set_bridge_pair_state(&sh, &vm_id, &bridge_url, "connected", Some(String::new()), None);
+        Ok(EscrowOutcome::Code(id, code)) => (id, code),
+        Ok(EscrowOutcome::Unavailable) => {
+            set_bridge_pair_state(
+                &sh,
+                bridge_gen,
+                &vm_id,
+                &bridge_url,
+                "connected",
+                Some("Automatic pairing unavailable (VM not assigned or server predates pairing)".into()),
+                None,
+            );
             sh.publish(&hub).await;
             return;
         }
+        Ok(EscrowOutcome::Cancelled) => return,
         Err(e) => {
-            set_bridge_pair_state(&sh, &vm_id, &bridge_url, "connected", Some(e), None);
+            set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "connected", Some(e), None);
             sh.publish(&hub).await;
             return;
         }
@@ -1027,18 +1071,14 @@ async fn auto_pair_bridge(
     let (attempt_id, check_code) = match pair_res {
         Ok(res) => res,
         Err(e) => {
-            if e.contains("already linked") {
-                set_bridge_pair_state(&sh, &vm_id, &bridge_url, "paired", Some(String::new()), None);
-            } else {
-                set_bridge_pair_state(&sh, &vm_id, &bridge_url, "connected", Some(e), None);
-            }
+            set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "connected", Some(e), None);
             sh.publish(&hub).await;
             return;
         }
     };
 
     if let Err(e) = deposit_escrow_check(&url, &token, &vm_id, &exchange_id, &check_code).await {
-        set_bridge_pair_state(&sh, &vm_id, &bridge_url, "connected", Some(e), None);
+        set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "connected", Some(e), None);
         sh.publish(&hub).await;
         return;
     }
@@ -1050,12 +1090,21 @@ async fn auto_pair_bridge(
         let st = peering.attempt(&attempt_id);
         match st["state"].as_str() {
             Some("linked") => {
+                if let Some(peer_id) = peering.table.with(|t| {
+                    t.live()
+                        .iter()
+                        .find(|x| super::machines::hostport(&x.url) == target_hp)
+                        .map(|x| x.id.clone())
+                }) {
+                    save_vm_setting(&hub, &vm_peer_key(&vm_id), &peer_id).await;
+                }
                 let name = st["name"]
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .unwrap_or("remote hub");
                 set_bridge_pair_state(
                     &sh,
+                    bridge_gen,
                     &vm_id,
                     &bridge_url,
                     "paired",
@@ -1070,7 +1119,7 @@ async fn auto_pair_bridge(
                     .as_str()
                     .unwrap_or("Remote hub pairing did not complete")
                     .to_string();
-                set_bridge_pair_state(&sh, &vm_id, &bridge_url, "connected", Some(err), None);
+                set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "connected", Some(err), None);
                 sh.publish(&hub).await;
                 return;
             }
@@ -1079,6 +1128,7 @@ async fn auto_pair_bridge(
     }
     set_bridge_pair_state(
         &sh,
+        bridge_gen,
         &vm_id,
         &bridge_url,
         "connected",
@@ -1088,15 +1138,47 @@ async fn auto_pair_bridge(
     sh.publish(&hub).await;
 }
 
-async fn allocate_peer_listen() -> Result<String, String> {
-    if let Ok(l) = TcpListener::bind("127.0.0.1:3796").await {
-        return Ok(l.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| "127.0.0.1:3796".into()));
-    }
-    let l = TcpListener::bind("127.0.0.1:0")
+async fn allocate_peer_listen_for_vm(hub: &Arc<Hub>, vm_id: &str) -> Result<String, String> {
+    let saved_port = hub
+        .setting(&vm_port_key(vm_id))
         .await
-        .map_err(|e| format!("allocate local bridge port: {e}"))?;
-    let addr = l.local_addr().map_err(|e| format!("read bridge port: {e}"))?;
-    Ok(addr.to_string())
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .filter(|&p| p >= 1024);
+    let has_saved_peer = hub
+        .setting(&vm_peer_key(vm_id))
+        .await
+        .is_some_and(|s| !s.trim().is_empty());
+
+    if let Some(port) = saved_port {
+        let addr = format!("127.0.0.1:{port}");
+        match TcpListener::bind(&addr).await {
+            Ok(l) => {
+                return Ok(l.local_addr().map(|a| a.to_string()).unwrap_or(addr));
+            }
+            Err(e) if has_saved_peer => {
+                return Err(format!(
+                    "Local bridge port {addr} for this VM is in use ({e}); free it before reconnecting"
+                ));
+            }
+            Err(_) => {}
+        }
+    }
+
+    let pref = preferred_vm_port(vm_id);
+    let pref_addr = format!("127.0.0.1:{pref}");
+    let chosen = if let Ok(l) = TcpListener::bind(&pref_addr).await {
+        l.local_addr().map(|a| a.to_string()).unwrap_or(pref_addr)
+    } else {
+        let l = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("allocate local bridge port: {e}"))?;
+        let addr = l.local_addr().map_err(|e| format!("read bridge port: {e}"))?;
+        addr.to_string()
+    };
+    if let Some((_, p)) = chosen.rsplit_once(':') {
+        save_vm_setting(hub, &vm_port_key(vm_id), p).await;
+    }
+    Ok(chosen)
 }
 
 pub async fn act(
@@ -1241,7 +1323,7 @@ pub async fn act(
             let _ = refresh_account_with(&url, &token, sh).await;
             stop_bridge(sh).await;
 
-            let peer_listen = allocate_peer_listen().await?;
+            let peer_listen = allocate_peer_listen_for_vm(hub, &vm_id).await?;
             let local_hub = hub_local_url(hub);
             let relay_bin = resolve_relay_bin();
             let token_file = secret_path(&hub.cfg.home);
@@ -1282,9 +1364,12 @@ pub async fn act(
                     .unwrap_or_else(|| "Remote VM".into())
             };
             let (stop_tx, mut stop_rx) = oneshot::channel();
-            {
+            let bridge_gen = {
                 let mut g = sh.st.lock().unwrap();
+                g.next_bridge_gen += 1;
+                let bg = g.next_bridge_gen;
                 g.bridge = Some(BridgeProcess {
+                    gen: bg,
                     vm_id: vm_id.clone(),
                     vm_name,
                     peer_listen: format!("http://{peer_listen}"),
@@ -1293,7 +1378,8 @@ pub async fn act(
                     stop_tx: Some(stop_tx),
                 });
                 g.err.clear();
-            }
+                bg
+            };
 
             let h = hub.clone();
             let s = sh.clone();
@@ -1315,7 +1401,10 @@ pub async fn act(
                         };
                         {
                             let mut g = s.st.lock().unwrap();
-                            if g.bridge.as_ref().is_some_and(|b| b.vm_id == vm_id_owned) {
+                            if g.bridge
+                                .as_ref()
+                                .is_some_and(|b| b.gen == bridge_gen && b.vm_id == vm_id_owned)
+                            {
                                 g.bridge = None;
                                 if !msg.is_empty() {
                                     g.err = msg;
@@ -1330,6 +1419,7 @@ pub async fn act(
             tokio::spawn(auto_pair_bridge(
                 hub.clone(),
                 sh.clone(),
+                bridge_gen,
                 url,
                 token,
                 vm_id.clone(),
@@ -2060,26 +2150,82 @@ mod tests {
         ]));
         let url = spawn_mock_enterprise(routes.clone()).await;
 
-        let got = request_escrow_code(&url, "bpe_u_test", &vm_id, || true)
+        let (rx_id, rx_code) = match request_escrow_code(&url, "bpe_u_test", &vm_id, || true)
             .await
             .unwrap()
-            .expect("expected escrow exchange id and code");
-        assert_eq!(got.0, ex_id);
-        assert_eq!(got.1, code);
+        {
+            EscrowOutcome::Code(id, code) => (id, code),
+            other => panic!("expected escrow code, got {other:?}"),
+        };
+        assert_eq!(rx_id, ex_id);
+        assert_eq!(rx_code, code);
         assert!(
             !sh.view().to_string().contains(code),
             "pairing code must never be placed into Shared::view"
         );
 
-        deposit_escrow_check(&url, "bpe_u_test", &vm_id, &got.0, check)
+        deposit_escrow_check(&url, "bpe_u_test", &vm_id, &rx_id, check)
             .await
             .unwrap();
 
         let fallback = request_escrow_code(&url, "bpe_u_test", &vm_id, || true)
             .await
             .unwrap();
-        assert!(fallback.is_none(), "404 must degrade gracefully when escrow endpoint is absent");
+        assert_eq!(fallback, EscrowOutcome::Unavailable, "404 must return EscrowOutcome::Unavailable");
         assert!(routes.lock().unwrap().is_empty(), "all mock routes should have been consumed");
+    }
+
+    #[tokio::test]
+    async fn deterministic_vm_port_is_stable_and_distinct_per_vm() {
+        let vm_a = rand_uuid();
+        let vm_b = rand_uuid();
+        assert_eq!(preferred_vm_port(&vm_a), preferred_vm_port(&vm_a));
+        assert!((41000..=49999).contains(&preferred_vm_port(&vm_a)));
+        assert_ne!(preferred_vm_port(&vm_a), preferred_vm_port(&vm_b));
+
+        let th = test_hub("vmport").await;
+        let p_a = allocate_peer_listen_for_vm(&th.hub, &vm_a).await.unwrap();
+        let p_b = allocate_peer_listen_for_vm(&th.hub, &vm_b).await.unwrap();
+        assert_ne!(p_a, p_b, "two distinct VMs must not collide on the same loopback port");
+        assert_eq!(
+            th.hub.setting(&vm_port_key(&vm_a)).await.as_deref(),
+            p_a.rsplit(':').next()
+        );
+    }
+
+    #[test]
+    fn stale_bridge_generation_cannot_overwrite_newer_bridge_state() {
+        let sh = Arc::new(Shared::default());
+        {
+            let mut g = sh.st.lock().unwrap();
+            g.next_bridge_gen = 2;
+            g.bridge = Some(BridgeProcess {
+                gen: 2,
+                vm_id: "vm-b".into(),
+                vm_name: "VM B".into(),
+                peer_listen: "http://127.0.0.1:42002".into(),
+                status: "paired".into(),
+                last_error: String::new(),
+                stop_tx: None,
+            });
+            g.note = "Paired with VM B over reverse link.".into();
+        }
+
+        // Stale gen 1 task tries to overwrite state/error/note: must be ignored.
+        set_bridge_pair_state(
+            &sh,
+            1,
+            "vm-b",
+            "http://127.0.0.1:42002",
+            "connected",
+            Some("stale timeout".into()),
+            Some("stale note".into()),
+        );
+        let g = sh.st.lock().unwrap();
+        let b = g.bridge.as_ref().unwrap();
+        assert_eq!(b.status, "paired");
+        assert!(b.last_error.is_empty());
+        assert_eq!(g.note, "Paired with VM B over reverse link.");
     }
 
     #[test]
