@@ -46,6 +46,16 @@ pub fn normalize(a: &str) -> Option<String> {
     let full = if a.starts_with("http://") || a.starts_with("https://") { a.to_string() } else { format!("{scheme}://{a}") };
     (botnet::url_ok(&full) && !full.contains(['?', '#']) && full.len() > 8).then_some(full)
 }
+/// What a hub that pairs over its reverse link announces, from what the other machine's `/far/tunnel` said to an unsigned request:
+/// the reverse link when that machine has it ("not a linked machine"), else why not (no answer; a build without it).
+fn announce_over_link(code: u16, body: &str) -> Result<&'static str, String> {
+    match (code, body.contains("not a linked machine")) {
+        (401, true) => Ok(super::peering::TUNNEL_URL),
+        (0, _) => Err("that address does not answer".into()),
+        (503, _) => Err("the other machine is still starting: try again in a moment".into()),
+        _ => Err("the other machine cannot be reached over a reverse link (its Backplane is older): update it, or pair by an address it can call".into()),
+    }
+}
 /// What a refused claim says.
 fn claim_reason(e: &str) -> (&'static str, &'static str) {
     match e {
@@ -162,11 +172,19 @@ impl Peering {
 
     /// Ask the hub at `address` to pair with `code`. Ok((attempt id, check code)): the check code is shown here and on the other
     /// machine's request; the link is made in the background if the person there approves (`attempt` tells how it went).
-    pub async fn pair_with(self: &Arc<Self>, hub: &Arc<Hub>, address: &str, code: &str) -> Result<(String, String), String> {
+    pub async fn pair_with(self: &Arc<Self>, hub: &Arc<Hub>, address: &str, code: &str) -> Result<(String, String), String> { self.pair_as(hub, address, code, false).await }
+    /// `pair_with` for a machine reached through a door that leads one way only (a relay bridge on this computer's loopback, say): this hub
+    /// has no address that machine could call, whatever its own address is, so it announces the reverse link and everything that machine
+    /// sends comes over this hub's own poll through the same door. Refused when that machine's build does not take the reverse link.
+    pub async fn pair_over_link(self: &Arc<Self>, hub: &Arc<Hub>, address: &str, code: &str) -> Result<(String, String), String> { self.pair_as(hub, address, code, true).await }
+    async fn pair_as(self: &Arc<Self>, hub: &Arc<Hub>, address: &str, code: &str, over_link: bool) -> Result<(String, String), String> {
         let Some(base) = normalize(address) else { return Err("that is not an address (like http://box.example:3787)".into()) };
         if code.trim().is_empty() { return Err("enter the code the other machine shows".into()) }
         let here = botnet::url_here(self.tailnet, &self.host, self.port).await;
-        let here = super::peering::announce(&self.home, &here, &base).await.map_err(String::from)?;
+        let here = if over_link {
+            let r = botnet::post_json(&self.home, &format!("{}/far/tunnel", botnet::url_base(&base)), "{}").await;
+            announce_over_link(r.code, &r.body)?.to_string()
+        } else { super::peering::announce(&self.home, &here, &base).await.map_err(String::from)? };
         if self.table.with(|p| p.live().iter().any(|x| machines::hostport(&x.url) == machines::hostport(&base))) { return Err("already linked to that machine".into()) }
         let (me, check) = (botnet::name().await, digits6());
         let body = json!({"code": code.trim(), "name": me, "url": here, "check": check}).to_string();
@@ -187,7 +205,7 @@ impl Peering {
         self.attempt_push(Outgoing { id: id.clone(), address: base.clone(), check: check.clone(), at: self.now_s(), state: Out::Waiting });
         let (me, hub) = (self.clone(), hub.clone());
         let attempt = id.clone();
-        tokio::spawn(async move { let end = me.wait_for(&hub, &base, &rid, &poll).await; me.finish(&attempt, end) });
+        tokio::spawn(async move { let end = me.wait_for(&hub, &base, &rid, &poll, over_link).await; me.finish(&attempt, end) });
         Ok((id, check))
     }
     /// A new attempt: it replaces the finished row for the same address, and finished refusals before it go, so an old answer
@@ -207,7 +225,7 @@ impl Peering {
         let now = self.now_s();
         if let Some(o) = g.outgoing.iter_mut().find(|o| o.id == id) { o.state = end; o.at = now }
     }
-    async fn wait_for(&self, hub: &Arc<Hub>, base: &str, rid: &str, poll: &str) -> Out {
+    async fn wait_for(&self, hub: &Arc<Hub>, base: &str, rid: &str, poll: &str, over_link: bool) -> Out {
         let every = std::time::Duration::from_millis(if cfg!(test) { 60 } else { 1500 });
         let started = std::time::Instant::now();
         let body = json!({"id": rid, "poll": poll}).to_string();
@@ -221,7 +239,7 @@ impl Peering {
                 (200, "approved") => {
                     let Some(mut inv) = sign::invite_parse(j["invite"].as_str().unwrap_or("")) else { return Out::Refused("the other machine sent an unusable invite".into()) };
                     inv.url = base.to_string(); // (the address just reached is the one that works from here)
-                    return match self.join(hub, &inv, "approved").await { Ok((_, name)) => Out::Linked(name), Err(e) => Out::Refused(e) };
+                    return match self.join_as(hub, &inv, "approved", over_link).await { Ok((_, name)) => Out::Linked(name), Err(e) => Out::Refused(e) };
                 }
                 (200, "denied") => return Out::Refused("the other machine refused, or did not answer in time".into()),
                 _ => return Out::Refused("the other machine forgot the request".into()),
@@ -289,7 +307,8 @@ impl Peering {
                 }
                 // (the hub is behind an Arc owned by the server; pair_with needs it, so the route reaches it through start::peering)
                 let Some(me) = super::start::peering() else { return fail("pairing is not running".into()) };
-                match me.pair_with(hub, &a, &c).await { Ok((id, check)) => jreply("200 OK", &json!({"ok": true, "id": id, "check": check})), Err(e) => fail(e) }
+                let made = if o["overLink"] == true { me.pair_over_link(hub, &a, &c).await } else { me.pair_with(hub, &a, &c).await };
+                match made { Ok((id, check)) => jreply("200 OK", &json!({"ok": true, "id": id, "check": check})), Err(e) => fail(e) }
             }
             "status" => { let mut j = self.attempt(&s("id")); j["ok"] = json!(true); jreply("200 OK", &j) }
             "requests" => { let d = self.page_data(); jreply("200 OK", &json!({"ok": true, "requests": d["requests"], "outgoing": d["outgoing"]})) }

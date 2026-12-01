@@ -128,11 +128,14 @@ impl Peering {
 
     /// BotJob.join: keep the invite's secret, tell the inviter where we are (signed POST /bots/link), and link once
     /// it answers with its name. Err: why it did not link.
-    pub async fn join(&self, hub: &Arc<Hub>, i: &sign::Inv, how: &str) -> Result<(String, String), String> {
+    pub async fn join(&self, hub: &Arc<Hub>, i: &sign::Inv, how: &str) -> Result<(String, String), String> { self.join_as(hub, i, how, false).await }
+    /// `join`, and with `over_link` the address given is the reverse link whatever this hub's own address is (a pairing through a one-way
+    /// door, net/pairflow.rs `pair_over_link`); the link is then marked (`peer.overlink.<id>`) so this hub never tells it an address later.
+    pub async fn join_as(&self, hub: &Arc<Hub>, i: &sign::Inv, how: &str, over_link: bool) -> Result<(String, String), String> {
         if !botnet::url_ok(&i.url) || !botnet::safe(&i.id) { return Err("not a usable invite".into()) }
         if self.table.with(|p| p.peer(&i.id).map_or(false, |x| !x.revoked)) { return Err("already linked to that machine".into()) }
         let here = botnet::url_here(self.tailnet, &self.host, self.port).await;
-        let here = announce(&self.home, &here, &i.url).await.map_err(String::from)?;
+        let here = if over_link { TUNNEL_URL.to_string() } else { announce(&self.home, &here, &i.url).await.map_err(String::from)? };
         if !botnet::peer_save(&self.home, &i.id, &i.secret) { return Err("not a usable invite".into()) }
         let me = botnet::name().await;
         let now = (self.now)();
@@ -143,6 +146,7 @@ impl Peering {
             let shown = if name.is_empty() { i.id.clone() } else { name };
             let mut evs = vec![];
             if !how.is_empty() { evs.push(json!({"$":"SettingSet","key":format!("peer.own.{}", i.id),"value":how,"at":now})) }
+            if over_link { evs.push(json!({"$":"SettingSet","key":over_link_key(&i.id),"value":"1","at":now})) }
             evs.push(json!({"$":"PeerSet","id":i.id,"name":shown,"url":i.url,"revoked":false,"at":now}));
             let _ = hub.commit_many(&evs).await;
             Ok((i.id.clone(), shown))
@@ -170,6 +174,8 @@ pub async fn announce(home: &std::path::Path, here: &str, target: &str) -> Resul
     let r = botnet::post_json(home, &format!("{}/far/tunnel", botnet::url_base(target)), "{}").await;
     if r.code == 401 && r.body.contains("not a linked machine") { Ok(TUNNEL_URL.to_string()) } else { Err(why) }
 }
+/// The setting that marks a link this hub made over its reverse link on purpose (through a one-way door): it has no address to tell that machine.
+pub fn over_link_key(link: &str) -> String { format!("peer.overlink.{link}") }
 /// A peer address that is the reverse link's, not a place to call.
 pub fn over_link(url: &str) -> bool { url == TUNNEL_URL }
 /// Why a hub may not announce `here` to the hub at `target`: it would hand a machine across the network an address that is

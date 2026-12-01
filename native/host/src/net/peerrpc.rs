@@ -28,7 +28,7 @@ impl RpcHandler for PeerRpc {
                     let r = crate::present::settings::mark_adv("machines", r); ok(id, json!({"rows": r, "busy": crate::present::signin_there::busy(&info)})) }
                 "machines.page.act" => match super::machinespage::act(&self.0, hub, &s("action"), &s("value"), &p["fields"]).await { Ok(x) => ok(id, x), Err(e) => err(id, &e) },
                 "machines.code" => match self.0.make_code().await { Ok(x) => ok(id, x), Err(e) => err(id, &e) },
-                "machines.pair" => match self.0.pair_with(hub, &s("address"), &s("code")).await { Ok((a, c)) => ok(id, json!({"attempt": a, "check": c})), Err(e) => err(id, &e) },
+                "machines.pair" => match if p["overLink"] == true { self.0.pair_over_link(hub, &s("address"), &s("code")).await } else { self.0.pair_with(hub, &s("address"), &s("code")).await } { Ok((a, c)) => ok(id, json!({"attempt": a, "check": c})), Err(e) => err(id, &e) },
                 "machines.attempt" => ok(id, self.0.attempt(&s("attempt"))),
                 "machines.requests" => { let d = self.0.page_data(); ok(id, json!({"requests": d["requests"], "outgoing": d["outgoing"]})) }
                 "machines.approve" => match self.0.approve(hub, &s("request")).await { Ok(()) => ok(id, json!({})), Err(e) => err(id, &e) },
