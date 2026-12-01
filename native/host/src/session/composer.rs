@@ -68,12 +68,12 @@ fn say(text: &str) -> ActOut { ActOut { session_patch: json!({}), cmds: vec![jso
 /// What the composer holds now: `keep` for the kept copy, `compose` for the box itself.
 fn compose(hub: &str, sel: &str, text: &str) -> Vec<Value> { vec![json!({"type": "keep", "thread": format!("{hub}|{sel}"), "text": text}), json!({"type": "compose", "thread": sel, "text": text})] }
 /// The composer's own commands, none of them ever a message: `(word, the Send button's label, what it does)`. The clients match a draft against these (`command_is`).
-pub const WORDS: [(&str, &str, &str); 7] = [("/btw", "Ask", super::slash::OWN[0].1), ("/give", "Give", super::slash::OWN[1].1), ("/secret", "Send", super::slash::OWN[2].1), ("/intent", "Save", "Save this project's intent"), ("/settle", "Settle", super::slash::OWN[3].1),
+pub const WORDS: [(&str, &str, &str); 8] = [("/btw", "Ask", super::slash::OWN[0].1), ("/give", "Give", super::slash::OWN[1].1), ("/secret", "Send", super::slash::OWN[2].1), ("/intent", "Save", "Save this project's intent"), ("/settle", "Settle", super::slash::OWN[3].1), ("/goal", "Goal", super::slash::OWN[4].1),
     ("/project", "Create", super::slash::OWN[5].1), ("/new-project", "Create", super::slash::OWN[6].1)];
 /// The same table as data, for the phones (`hello.commands`) and the desktop (`thread.commands`).
 pub fn words() -> Value { Value::Array(WORDS.iter().map(|(w, l, d)| json!({"word": w, "label": l, "desc": d})).collect()) }
 /// A draft read as one of the composer's commands, and what follows the word.
-#[derive(Debug, PartialEq)] pub enum Word { Btw(String), Give, Secret(String), Intent(String), Settle, Project(String) }
+#[derive(Debug, PartialEq)] pub enum Word { Btw(String), Give, Secret(String), Intent(String), Settle, Goal(String), Project(String) }
 pub fn word_of(draft: &str) -> Option<Word> {
     let rest = |w: &str| draft.trim().get(w.len()..).unwrap_or("").trim().to_string();
     // Sbox.is, Intent.is, Give.is, Btw.is, in the order Ui.send asks them
@@ -82,6 +82,7 @@ pub fn word_of(draft: &str) -> Option<Word> {
     if command_is(draft, "/give") { return Some(Word::Give) }
     if command_is(draft, "/btw") { return Some(Word::Btw(rest("/btw"))) }
     if command_is(draft, "/settle") { return Some(Word::Settle) }
+    if command_is(draft, "/goal") { return Some(Word::Goal(rest("/goal"))) }
     for w in ["/project", "/new-project"] { if command_is(draft, w) { return Some(Word::Project(rest(w))) } }
     None
 }
@@ -127,6 +128,7 @@ fn bound_says(marker: &str) -> String {
     format!("This draft is {} KB. A message can be at most 128 KB.", n.div_ceil(1024))
 }
 pub const BTW_EMPTY: &str = "Type your question after /btw.";
+pub const GOAL_EMPTY: &str = "Type the goal after /goal. /goal <text> sets this thread's standing goal; /goal clear removes it.";
 /// Intent.edit: what Edit puts in the composer: `/intent` and the text to change, the template for a project with none.
 pub fn intent_edit(intent: &str) -> String { format!("/intent\n{}", if intent.trim().is_empty() { "# Goal\n\n# Parts\n\n# Notes\n" } else { intent }) }
 
@@ -156,6 +158,14 @@ fn run(cx: &SendCtx, session: &Value, sel: &str, w: Word) -> ActOut {
         }
         // settles the thread (its turn, work, tasks and locks stop with it); the composer is emptied at once
         Word::Settle => { let mut drafts = Map::new(); drafts.insert(sel.to_string(), json!("")); let mut cmds = compose(cx.hub, sel, ""); cmds.push(req("thread.settle", json!({"thread": sel}))); ActOut { session_patch: json!({"rid": rid + 1, "drafts": drafts}), cmds } }
+        // the thread's standing goal: the hub keeps it in `goal.<thread>` and hands it to every new turn's prompt; "clear" or "off" removes it
+        Word::Goal(text) if text.is_empty() => say(GOAL_EMPTY),
+        Word::Goal(text) => {
+            let t = if text.eq_ignore_ascii_case("clear") || text.eq_ignore_ascii_case("off") { String::new() } else { text };
+            let mut drafts = Map::new(); drafts.insert(sel.to_string(), json!(""));
+            let mut cmds = compose(cx.hub, sel, ""); cmds.push(req("thread.goal", json!({"thread": sel, "text": t})));
+            ActOut { session_patch: json!({"rid": rid + 1, "drafts": drafts}), cmds }
+        }
         Word::Give => ActOut { session_patch: json!({"rid": rid + 1}), cmds: vec![req("bots.give", json!({"thread": sel, "text": draft_of(session, sel).trim()}))] },
         Word::Secret(name) => ActOut { session_patch: json!({"drafts": {sel: "", "@sbox": if name.is_empty() { "+" } else { name.as_str() }, "@sbox.th": sel, "@sbox.err": "", "@f.sname": name}}), cmds: compose(cx.hub, sel, "") },
         // `/intent` alone has nothing to save, and saving nothing would empty the file: it opens the intent to edit
@@ -552,6 +562,16 @@ mod tests {
         assert_eq!(word_of("/settle"), Some(Word::Settle)); assert_eq!(word_of(" /settle \n"), Some(Word::Settle)); assert_eq!(word_of("/settled"), None);
         assert_eq!(word_of("/give >x note"), Some(Word::Give)); assert_eq!(word_of("/secret"), Some(Word::Secret("".into()))); assert_eq!(word_of("/secret github-token"), Some(Word::Secret("github-token".into())));
         assert_eq!(word_of("/intent\n# Goal\nlamp"), Some(Word::Intent("# Goal\nlamp".into()))); assert_eq!(word_of("/compact"), None); assert_eq!(word_of("hi /btw"), None); assert_eq!(word_of("/btwx"), None);
+    }
+    // /goal: the thread's standing goal — the text goes to thread.goal, the box empties at once; bare /goal asks for the words; clear/off empties the goal
+    #[test] fn slash_goal_sets_clears_and_refuses_nothing() {
+        assert_eq!(word_of("/goal build the antenna"), Some(Word::Goal("build the antenna".into()))); assert_eq!(word_of("/goal"), Some(Word::Goal("".into()))); assert_eq!(word_of("/goals"), None);
+        let o = send(&cx(), &with("/goal build the antenna into the board")).unwrap();
+        let (m, p) = sent_method(&o).unwrap(); assert_eq!((m.as_str(), p["thread"].as_str(), p["text"].as_str()), ("thread.goal", Some(T), Some("build the antenna into the board")));
+        assert_eq!(o.session_patch["drafts"][T], "", "the box empties at once");
+        for w in ["clear", "off", "CLEAR"] { let o = send(&cx(), &with(&format!("/goal {w}"))).unwrap(); let (_, p) = sent_method(&o).unwrap(); assert_eq!(p["text"], "", "{w}: the goal is emptied"); }
+        let o = send(&cx(), &with("/goal")).unwrap(); assert_eq!(says(&o), GOAL_EMPTY);
+        assert!(words().as_array().unwrap().iter().any(|w| w["word"] == "/goal" && w["label"] == "Goal"));
     }
     // `/project <address>`: Add project on Clone from git, at its destination step, the rest kept as the first message; owner/repo stays a folder
     #[test] fn slash_project_with_an_address_opens_clone_from_git() {

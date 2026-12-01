@@ -142,6 +142,16 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
         "thread.unarchive" => done(vec![json!({"$":"ThreadArchived","id":th,"archived":false,"at":at})], id),
         // a rename: the title trimmed; a blank one changes nothing (Rename.changes)
         "thread.rename" => { let t = s(p, "title", ""); let t = t.trim(); done(if t.is_empty() || th.is_empty() { vec![] } else { vec![json!({"$":"ThreadRenamed","id":th,"title":t,"at":at}), json!({"$":"SettingSet","key":format!("title.person.{th}"),"value":"1","at":at})] }, id) } // the person's own title: no titler replaces it
+        // /goal: the thread's standing goal, kept in `goal.<thread>` and handed to every new turn's prompt (prompt_text::goal_block). An empty text clears it;
+        // the timeline says it happened, so the row never stands without the words
+        "thread.goal" => {
+            let t = s(p, "text", "").trim().to_string();
+            if th.is_empty() || !f.threads.get(&th).map_or(false, |x| !x.deleted) { return Some(Plan { events: vec![], reply: err(id, "unknown thread"), stop: None, wt: None, scratch: None, chat: None, act: None }) }
+            let line = if t.is_empty() { "Goal cleared".to_string() } else { format!("Goal set: {}", t.chars().take(300).collect::<String>()) };
+            let ev = vec![json!({"$":"SettingSet","key":format!("goal.{th}"),"value":t,"at":at}),
+                json!({"$":"ActivityLogged","thread":th,"act":format!("g{at}"),"tone":"info","kind":"goal","summary":line,"at":at})];
+            done(ev, id)
+        }
         "thread.delete" => {
             let stop = Some(th.clone()); // Retire: AgentStop every time, a running turn is interrupted first (see mod.rs)
             Some(Plan { events: retire(f, &th, at, json!({"$":"ThreadDeleted","id":th,"at":at}), false), reply: ok(id), stop, wt: None, scratch: None, chat: None, act: None })
@@ -669,6 +679,18 @@ fn start(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
         f.threads.insert("t1".into(), T { project: "p".into(), title: "Work".into(), provider: "claude".into(), model: "m".into(), env: "worktree".into(), branch: "b".into(), worktree: "/r/wt".into(), ..Default::default() }); f }
     fn on() -> Buy { Buy { on: true, ..Default::default() } }
     fn go(f: &Fold, at: u64, b: &Buy) -> Plan { buy(f, at, &json!(1), "t1", b).unwrap() }
+    // /goal: the setting is written under goal.<thread>, the timeline says it happened, an unknown thread is refused; empty clears
+    #[test] fn a_threads_goal_is_kept_cleared_and_refused_for_an_unknown_thread() {
+        let f = fold();
+        let pl = plan(&f, 500, &json!(7), "thread.goal", &json!({"thread": "t1", "text": " build the antenna "}), &Ctx::default()).unwrap();
+        assert_eq!(pl.reply["ok"], true);
+        assert_eq!(pl.events[0], json!({"$":"SettingSet","key":"goal.t1","value":"build the antenna","at":500}));
+        assert_eq!((pl.events[1]["$"].as_str(), pl.events[1]["kind"].as_str(), pl.events[1]["summary"].as_str()), (Some("ActivityLogged"), Some("goal"), Some("Goal set: build the antenna")));
+        let pl = plan(&f, 501, &json!(8), "thread.goal", &json!({"thread": "t1", "text": ""}), &Ctx::default()).unwrap();
+        assert_eq!(pl.events[0]["value"], ""); assert_eq!(pl.events[1]["summary"], "Goal cleared");
+        let pl = plan(&f, 502, &json!(9), "thread.goal", &json!({"thread": "nope", "text": "x"}), &Ctx::default()).unwrap();
+        assert_eq!(pl.reply["ok"], false); assert!(pl.events.is_empty());
+    }
     #[test] fn a_buy_thread_works_in_its_sources_folder_and_says_the_persons_buy_it() {
         let p = go(&fold(), 100, &on()); let th = p.reply["thread"].as_str().unwrap().to_string();
         let c = &p.events[0]; assert_eq!((c["title"].as_str(), c["env"].as_str(), c["branch"].as_str(), c["worktree"].as_str()), (Some("Buy: Lamp"), Some("worktree"), Some("b"), Some("/r/wt")));

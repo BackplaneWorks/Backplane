@@ -196,7 +196,8 @@ impl Agents {
     /// The exact context Backplane prepares for this provider, shared by the launch paths and inspector.
     async fn prompt_context(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool) -> context::Prompt {
         let bot_prompt = match self.mailroom() { Some(m) => m.prompt(th).await, None => String::new() };
-        let base = format!("{}{bot_prompt}", self.prompt_base(th, cwd).await);
+        let goal = self.hub.setting(&format!("goal.{th}")).await.unwrap_or_default();
+        let base = crate::agents::prompt_text::with_goal(&format!("{}{bot_prompt}", self.prompt_base(th, cwd).await), &goal);
         let (project, bot_id) = {
             let w = self.world().await;
             (
@@ -1376,6 +1377,7 @@ impl Actor {
         let resumed_session = session.clone();
         let orig_text = text.to_string();
         let text = if fresh { let v = self.ag.recall_view(&th).await; if v.is_empty() { text.to_string() } else { format!("{v}\n\n{text}") } } else { text.to_string() };
+        let text = if !session.is_empty() { let g = self.ag.hub.setting(&format!("goal.{th}")).await.unwrap_or_default(); crate::agents::prompt_text::goal_prefix(&g, &text) } else { text };
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let t_ctx = Instant::now();
         // Resumed standalone `agy` CLI turns do not send `a.prompt` (`agy_cli::input` only prepends instructions when session is empty).
@@ -1566,7 +1568,9 @@ impl Actor {
         // the speed dial too: a thread turned to Fast starts Claude again at its next turn with fast mode in its settings, on the same session
         let model = crate::settings::models::sanitize_model_now("claude", &t.model);
         let want = self.ag.world().await.setting(&format!("speed.{th}")).to_string(); let tier = speed::effective(&speed::info_now(), "claude", &model, &want);
-        let key = format!("{}|speed:{tier}|mcp:{}|skills:{}{}|cli:{}", rules::agent_key(&model, &t.runtime, &t.interaction, self.cx.think), crate::mcpx::svc::fingerprint(&th, "claude", &cwd).await, crate::skillx::svc::fingerprint(&th, "claude").await, if self.ag.in_review(&th).await { "|review" } else { "" }, // a review runs with deny rules for design files (snapguard.rs): a change of mode starts Claude again
+        let goal_key = self.ag.hub.setting(&format!("goal.{th}")).await.unwrap_or_default();
+        let key = format!("{}|speed:{tier}|mcp:{}|skills:{}{}|goal:{}|cli:{}", rules::agent_key(&model, &t.runtime, &t.interaction, self.cx.think), crate::mcpx::svc::fingerprint(&th, "claude", &cwd).await, crate::skillx::svc::fingerprint(&th, "claude").await, if self.ag.in_review(&th).await { "|review" } else { "" }, // a review runs with deny rules for design files (snapguard.rs): a change of mode starts Claude again
+            crate::files::kicad::watch::fnv(&goal_key),
             if self.person { self.person_prog("claude").map(|p| proc::path_stamp(&p)).unwrap_or_default() } else { self.ag.cli.cli_stamp("claude") }); // a CLI updated while the hub runs starts again at its next turn
         self.tier_set(&th, tier, now).await; self.cx.tier_want = tier.to_string(); self.cx.tier = tier.to_string();
         // a live process with a command still open (a turn in flight) is never replaced for a changed model/mode key: the message goes on its input (the CLI queues it) and the new key applies from the next process
