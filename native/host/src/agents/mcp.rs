@@ -167,15 +167,42 @@ async fn busy(mut s: TcpStream) { let b = error(&Value::Null, -32000, "the hub i
     let mut sink = [0u8; 4096]; let _ = tokio::time::timeout(Duration::from_secs(2), async { while matches!(s.read(&mut sink).await, Ok(n) if n > 0) {} }).await; } // the request read and dropped, so the close sends no reset over the answer
 pub struct Parked { pub thread: String, pub tool: String, pub input: Value, pub id: Value, pub tx: oneshot::Sender<String> }
 
-pub struct Mcp { pub port: u16, secret: String, ag: Weak<Agents>, tools: Vec<Value>, sem: Arc<Semaphore> }
+pub struct Mcp { pub port: u16, pub(crate) secret: String, ag: Weak<Agents>, tools: Vec<Value>, sem: Arc<Semaphore> }
 
 impl Mcp {
     pub async fn start(ag: &Arc<Agents>) -> anyhow::Result<Arc<Mcp>> {
-        let l = TcpListener::bind("127.0.0.1:0").await?; let port = l.local_addr()?.port();
-        let mut b = [0u8; 32]; crate::plat::fs::random(&mut b)?;
+        // The endpoint survives a hub restart: an ACP session is given its MCP URL once, at session/new, and a resume
+        // (session/load) never re-sends it — so a new port or secret would leave every resumed session's tools 401ing
+        // forever (Nov 30: a restart mid-job killed the running thread's kicad_edit and the agent fell back to editing
+        // the board as text). Port and secret are kept in <home>/mcp/endpoint.json and reused; only when the recorded
+        // port cannot be bound (another process took it) does the endpoint move, and the file says so.
+        let home = ag.hub.cfg.home.clone();
+        let file = home.join("mcp").join("endpoint.json");
+        let saved: Value = tokio::task::spawn_blocking(move || std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)).await.unwrap_or(Value::Null);
+        let want_port = saved["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
+        let mut secret = saved["secret"].as_str().filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())).map(str::to_string);
+        // a restart that follows a stop within milliseconds can race the old listener's release: the saved port is tried a few
+        // times before the endpoint moves (a moved endpoint is a resumed session's tools dead, never taken lightly)
+        let mut l = None;
+        if want_port != 0 {
+            for _ in 0..10 {
+                match tokio::net::TcpListener::bind(("127.0.0.1", want_port)).await {
+                    Ok(x) => { l = Some(x); break }
+                    Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+                }
+            }
+        }
+        if l.is_none() { let mut b = [0u8; 32]; crate::plat::fs::random(&mut b)?; secret = Some(hex::encode(b)); }
+        let secret = match secret { Some(s) => s, None => { let mut b = [0u8; 32]; crate::plat::fs::random(&mut b)?; hex::encode(b) } };
+        let l = match l { Some(l) => l, None => TcpListener::bind("127.0.0.1:0").await? };
+        let port = l.local_addr()?.port();
         let all: Value = serde_json::from_str(TOOLS_JSON)?;
         let tools: Vec<Value> = all["result"]["tools"].as_array().cloned().unwrap_or_default().into_iter().filter(|t| IMPLEMENTED.contains(&sv(t, "name"))).collect();
-        let m = Arc::new(Mcp { port, secret: hex::encode(b), ag: Arc::downgrade(ag), tools, sem: Arc::new(Semaphore::new(MAX_CONNS)) });
+        let m = Arc::new(Mcp { port, secret, ag: Arc::downgrade(ag), tools, sem: Arc::new(Semaphore::new(MAX_CONNS)) });
+        if m.port != want_port || saved["secret"].as_str() != Some(m.secret.as_str()) {
+            let (file, body) = (home.join("mcp").join("endpoint.json"), json!({"port": m.port, "secret": m.secret}).to_string());
+            let _ = tokio::task::spawn_blocking(move || { let _ = std::fs::create_dir_all(file.parent().unwrap_or(std::path::Path::new("."))); let _ = std::fs::write(&file, body); }).await;
+        }
         let mm = m.clone();
         tokio::spawn(async move { loop { let (s, _) = match l.accept().await { Ok(x) => x, Err(e) => { trace(port, 0, &format!("accept error {e}")); continue } }; let cid = CID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1; trace(port, cid, &format!("accepted ({} free)", mm.sem.available_permits())); let Ok(p) = mm.sem.clone().try_acquire_owned() else { trace(port, cid, "busy: 503"); tokio::spawn(busy(s)); continue }; let m2 = mm.clone(); tokio::spawn(async move { let t0 = std::time::Instant::now(); let r = m2.conn(s, cid).await; trace(port, cid, &format!("closed after {}ms: {:?}", t0.elapsed().as_millis(), r.as_ref().err())); drop(p) }); } });
         Ok(m)

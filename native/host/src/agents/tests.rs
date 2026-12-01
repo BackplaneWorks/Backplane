@@ -594,6 +594,30 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     let other = path_of(&m.url("t1700001001-1", "")); assert_eq!(post(m.port, &other.replace("t1700001001-1", T1), body).await.0, 401); // another thread's key
     assert_eq!(post(m.port, &path_of(&m.url(T1, "")), "{not json").await.1, json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}).to_string());
 }
+/// The MCP endpoint is recorded in the home and reused: an ACP session is given its URL once (session/new) and a resume never
+/// re-sends it, so a new port or secret would leave every resumed session's tools dead (Nov 30: a restart mid-job did exactly
+/// that). The listener itself dies with the old process (its accept task has no shutdown), so the cross-process reuse is what
+/// the file must carry: port and secret, exactly what `url()` would serve. A second start in the same runtime cannot bind the
+/// held port, and moves (new secret, file updated) — the fallback the file also has to record.
+#[tokio::test(flavor = "multi_thread")] async fn the_mcp_endpoint_is_recorded_and_moved_well() {
+    let sd = dir("m4-bin"); perf_standin(&sd, 1);
+    let (_hub, ag, home, _w) = start("m4", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let file = home.join("mcp").join("endpoint.json");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let (port, secret) = (saved["port"].as_u64().unwrap(), saved["secret"].as_str().unwrap().to_string());
+    let m = ag.mcp.get().unwrap();
+    assert_eq!(m.port as u64, port, "the file says what serves");
+    assert_eq!(m.url(T1, ""), format!("http://127.0.0.1:{port}/mcp/{T1}?k={}", mcp::mcp_key(&secret, &mcp::Mcp::seg(T1, ""))), "the URL the file's fields rebuild is the URL that serves");
+    // a start whose saved port is taken (this runtime still holds it): the endpoint moves, and the file says the new one
+    let hub2 = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let ag2 = Agents::start_with(hub2.clone(), Cli::standin(&sd)).await.unwrap();
+    let m2 = ag2.mcp.get().unwrap();
+    let saved2: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_ne!(m2.port, m.port, "the held port was given up");
+    assert_eq!(m2.port as u64, saved2["port"].as_u64().unwrap(), "the move is recorded");
+    assert_ne!(m2.secret.as_str(), secret.as_str(), "a moved endpoint takes a new secret");
+    assert_eq!(saved2["secret"].as_str(), Some(m2.secret.as_str()), "and the file says it");
+}
 /// #1287: with every connection taken, the next caller is told the hub is busy (503 and a JSON-RPC error), never a connection closed with nothing said
 #[tokio::test(flavor = "multi_thread")] async fn a_full_mcp_endpoint_says_it_is_busy() {
     let sd = dir("m5-bin"); perf_standin(&sd, 1);
