@@ -11,7 +11,7 @@ use rayon::prelude::*;
 
 /// Where the board's outline came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutlineFrom { /** closed Edge.Cuts loops */ Joined, /** the box of the (unclosed) edge shapes */ EdgeBox, /** the box of all copper */ CopperBox, /** nothing to go on */ Nothing }
+pub enum OutlineFrom { /** closed Edge.Cuts loops */ Joined, /** Edge.Cuts chains that never closed, taken in as they are */ EdgeOpen, /** the box of the (unclosed) edge shapes */ EdgeBox, /** the box of all copper */ CopperBox, /** nothing to go on */ Nothing }
 
 const KICAD_MASK: Rgba = Rgba { r: 22.0 / 255.0, g: 86.0 / 255.0, b: 48.0 / 255.0, a: 235.0 / 255.0 };
 const KICAD_SILK: Rgba = Rgba { r: 244.0 / 255.0, g: 244.0 / 255.0, b: 242.0 / 255.0, a: 1.0 };
@@ -97,7 +97,21 @@ impl M {
 
 /// The outline as shapes (outer loops and their cutouts nested even-odd) and where it came from.
 pub fn outline(b: &Board) -> (Shapes, OutlineFrom) {
-    let (loops, _open) = geom::join_outline(&b.outline);
+    let (loops, open) = geom::join_outline(&b.outline);
+    let mut loops = loops;
+    // strokes that never closed (a seam past the join's tolerance) are taken in only when closed loops exist too — a seam in an
+    // otherwise complete outline: with them the board is bigger than without, and every drill and copper outside the bare loops
+    // comes back. Chains with no loop at all are a genuinely partial edge: the box below says the board better than they would.
+    if !loops.is_empty() && !open.is_empty() {
+        let mut kept = loops.clone();
+        for r in &open { if r.len() > 2 { kept.push(r.clone()) } }
+        if geom::area(&geom::even_odd(&kept)) > geom::area(&geom::even_odd(&loops)) {
+            let union = geom::even_odd(&loops);
+            let open_rings: Vec<Ring> = open.iter().filter(|r| r.len() > 2).cloned().collect();
+            let open_shapes = geom::even_odd(&open_rings);
+            return ([union, open_shapes].concat(), OutlineFrom::EdgeOpen);
+        }
+    }
     if !loops.is_empty() { return (geom::even_odd(&loops), OutlineFrom::Joined) }
     let boxed = |rs: &[Ring], from| geom::bounds(rs).map(|(x0, y0, x1, y1)| (vec![vec![geom::norm(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]])]], from));
     // the box of the edge shapes' own geometry (their stroke width does not count)
@@ -463,7 +477,7 @@ mod tests {
         ];
         let (loops, open) = geom::join_outline(&shapes);
         assert_eq!(loops.len(), 1);
-        assert!(!open);
+        assert!(open.is_empty());
         let b = Board { outline: shapes, ..Default::default() };
         let (s, from) = outline(&b);
         assert_eq!(from, OutlineFrom::Joined);
@@ -488,6 +502,39 @@ mod tests {
         let (_, from) = outline(&b);
         assert_eq!(from, OutlineFrom::CopperBox);
         assert_eq!(outline(&Board::default()).1, OutlineFrom::Nothing);
+    }
+
+    #[test]
+    fn open_chains_are_taken_in_when_they_enlarge_the_board() {
+        // three closed loops (closed footprint outlines that joined on their own) plus the board's real edge left open with a
+        // seam past the join's tolerance: the open chains are taken in, because with them the outline is far bigger than without
+        let mut o = square(100.0, 60.0);
+        // break the outer ring: cut one side into two strokes whose endpoints sit 30 um apart (past the 10 um pass)
+        o.clear();
+        o.push(seg((0.0, 0.0), (100.0, 0.0)));
+        o.push(seg((100.0, 0.0), (100.0, 60.0)));
+        o.push(seg((100.0, 60.0), (0.0, 60.0)));
+        o.push(seg((0.0, 60.03), (0.0, 0.0)));
+        // an unrelated closed loop inside: a footprint's own closed outline
+        let mut fp = vec![];
+        for (a, b) in [((10.0, 10.0), (14.0, 10.0)), ((14.0, 10.0), (14.0, 14.0)), ((14.0, 14.0), (10.0, 14.0)), ((10.0, 14.0), (10.0, 10.0))] { fp.push(seg(a, b)) }
+        o.extend(fp);
+        let (s, from) = outline(&Board { outline: o, ..Default::default() });
+        assert_eq!(from, OutlineFrom::EdgeOpen, "the seam is 30 um: past the 10 um pass");
+        // the outline covers the whole board again (about 100 x 60, the footprint's square a dent in it), not the bare loops
+        let a = geom::area(&s);
+        assert!(a > 5900.0 && a < 6100.0, "{a}");
+    }
+
+    #[test]
+    fn open_chains_are_dropped_when_taking_them_in_shrinks_the_board() {
+        // a closed board outline plus a big open V that would cover most of it if taken in: kept loops win, the V is left out
+        let mut o = square(20.0, 20.0);
+        o.push(seg((2.0, 2.0), (18.0, 2.0)));
+        o.push(seg((18.0, 2.0), (10.0, 18.0)));
+        let (s, from) = outline(&Board { outline: o, ..Default::default() });
+        assert_eq!(from, OutlineFrom::Joined);
+        assert!((geom::area(&s) - 400.0).abs() < 0.5, "{}", geom::area(&s));
     }
 
     #[test]

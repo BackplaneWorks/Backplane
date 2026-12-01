@@ -264,7 +264,7 @@ pub fn board_dir(path: &str) -> PathBuf { Path::new(path).parent().map(Path::to_
 /// Where a board's own GLB is kept: the models cache, by the board's path and exact revision.
 pub fn glb_path(path: &str, rev: &str) -> PathBuf {
     let rev: String = rev.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '.' }).collect();
-    PathBuf::from(super::super::stepglb::cache_file(&format!("board-native-v2-{:08x}.{rev}.glb", super::super::stepglb::fnv(path))))
+    PathBuf::from(super::super::stepglb::cache_file(&format!("board-native-v3-{:08x}.{rev}.glb", super::super::stepglb::fnv(path))))
 }
 /// The board's GLB into the cache (through a staged file and a rename), its older revisions removed: one a board.
 pub fn keep_glb(layers: &[super::Layer], name: &str, path: &str, rev: &str) {
@@ -275,7 +275,7 @@ pub fn keep_glb(layers: &[super::Layer], name: &str, path: &str, rev: &str) {
     if bytes.is_empty() { return }
     let stage = out.with_extension(format!("glb.{}.part", std::process::id()));
     if std::fs::write(&stage, &bytes).is_err() || crate::plat::fs::rename(&stage, &out).is_err() { let _ = std::fs::remove_file(&stage); return }
-    let prefix = format!("board-native-v2-{:08x}.", super::super::stepglb::fnv(path));
+    let prefix = format!("board-native-v3-{:08x}.", super::super::stepglb::fnv(path));
     let own = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if let Ok(rd) = std::fs::read_dir(dir) { for e in rd.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.starts_with(&prefix) && n.ends_with(".glb") && n != own { let _ = std::fs::remove_file(e.path()); } } }
 }
@@ -506,7 +506,7 @@ mod tests {
             let got = summary(&root.join(format!("test/files/fixtures/plot/{name}.kicad_pcb")));
             let gold = root.join(format!("test/pcb3d/golden/{name}.txt"));
             if std::env::var("BACKPLANE_GOLDEN_UPDATE").is_ok() { std::fs::create_dir_all(gold.parent().unwrap()).unwrap(); std::fs::write(&gold, &got).unwrap(); continue }
-            let want = std::fs::read_to_string(&gold).unwrap_or_default();
+            let want = std::fs::read_to_string(&gold).unwrap_or_default().replace("\r\n", "\n"); // a Windows checkout has the goldens with CRLF
             assert_eq!(got, want, "{name}: the model differs from {} (BACKPLANE_GOLDEN_UPDATE=1 writes it)", gold.display());
         }
     }
