@@ -457,11 +457,23 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
         flushPlain(i);
         if (m.isImg) {
           const src = normalizeLinkDest(m.rawDest);
-          if (/^\/blob\/[A-Za-z0-9._-]+$/.test(src) && !src.includes("..")) {
+          const shareSrc = parseShareRoute(src);
+          const blobSrc = /^\/blob\/[A-Za-z0-9._-]+$/.test(src) && !src.includes("..") ? src : null;
+          const imgSrc = shareSrc ?? blobSrc;
+          if (imgSrc) {
             const img = document.createElement("img");
-            img.className = "bp-md-img";
-            img.alt = m.label || src;
-            img.src = src;
+            img.className = shareSrc ? "bp-md-img bp-md-img-share" : "bp-md-img";
+            img.alt = m.label || imgSrc;
+            img.src = imgSrc;
+            if (shareSrc) {
+              img.setAttribute("data-bp-share", shareSrc);
+              if (opts?.onOpenLink) {
+                img.addEventListener("click", (e) => {
+                  e.preventDefault();
+                  opts.onOpenLink?.(shareSrc);
+                });
+              }
+            }
             parent.appendChild(img);
           } else {
             const span = document.createElement("code");

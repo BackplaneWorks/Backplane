@@ -17,7 +17,12 @@ const EXTS: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
 fn sep(c: char) -> bool { matches!(c, ' ' | '\n' | '\t' | '\r' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '`' | '"' | '\'' | ',' | ';' | '|') }
 fn abs_or_home(p: &str) -> bool { crate::plat::fs::is_abs(p) || p.starts_with("~/") }
 /// Img.is_image
-pub fn is_image(p: &str) -> bool { abs_or_home(p) && has_ext(p) }
+pub fn is_image(p: &str) -> bool {
+    abs_or_home(p)
+        && has_ext(p)
+        && crate::md::links::share_route(p).is_none()
+        && crate::md::links::blob_route(p).is_none()
+}
 fn has_ext(p: &str) -> bool { let l = p.to_lowercase(); EXTS.iter().any(|e| l.ends_with(e)) }
 /// Img.bare: "file://" dropped, bold/strike marks (* ~) around it dropped, trailing . : ! ? dropped (each, repeatedly).
 fn bare(w: &str) -> String {
@@ -277,5 +282,10 @@ Wide chip — {dir}/h.png;\n\nFolder: `{dir}`\n- i.png — the last\n- missing.p
         assert_eq!(ref_name("e", "/p.png").len(), 64 + 5); assert_eq!(ref_name("e", "/p.png"), format!("{}.json", sha_hex(b"e\0/p.png")));
         // m1's own snapshot (not "the first .png in the folder": read_dir order differs between hosts) is replaced by another image: its hash no longer fits its name
         std::fs::write(&s.path, png(9, 9)).unwrap(); assert!(snapshot(&home, "m1", &fs, "t1").is_err());
+    }
+    #[test] fn share_and_blob_routes_are_not_extracted_as_local_message_images() {
+        let tok = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert!(paths(&format!("![x](/s/{tok}/foo.png) and ![b](/blob/abc.png)")).is_empty());
+        assert_eq!(paths("/home/user/foo.png"), vec!["/home/user/foo.png".to_string()]);
     }
 }
