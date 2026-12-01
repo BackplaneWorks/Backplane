@@ -857,6 +857,237 @@ async fn stop_bridge(sh: &Arc<Shared>) {
     }
 }
 
+async fn request_escrow_code(
+    url: &str,
+    token: &str,
+    vm_id: &str,
+    is_still_active: impl Fn() -> bool,
+) -> Result<Option<(String, String)>, String> {
+    let base = format!("{url}/v1/vms/{vm_id}/pairing");
+    let (st, body) = api_call("POST", &base, Some(token), None).await?;
+    if st == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&st) {
+        return Err(api_error_msg(st, &body));
+    }
+    let parsed: Value =
+        serde_json::from_str(&body).map_err(|e| format!("invalid pairing response: {e}"))?;
+    let exchange_id = parsed["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Pairing escrow response missing exchange id".to_string())?
+        .to_string();
+
+    let status_url = format!("{base}?id={}", pct_encode(&exchange_id));
+    let poll_every = if cfg!(test) {
+        Duration::from_millis(20)
+    } else {
+        Duration::from_secs(1)
+    };
+    for _ in 0..45 {
+        if !is_still_active() {
+            return Ok(None);
+        }
+        let (st, body) = api_call("GET", &status_url, Some(token), None).await?;
+        if !(200..300).contains(&st) {
+            return Err(api_error_msg(st, &body));
+        }
+        let v: Value = serde_json::from_str(&body)
+            .map_err(|e| format!("invalid pairing status JSON: {e}"))?;
+        match v["state"].as_str() {
+            Some("code") => {
+                let code = v["code"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Pairing escrow returned an empty code".to_string())?
+                    .to_string();
+                return Ok(Some((exchange_id, code)));
+            }
+            Some("wanted") => tokio::time::sleep(poll_every).await,
+            _ => return Err("Pairing request was interrupted or expired".into()),
+        }
+    }
+    Err("Remote hub did not publish a pairing code in time".into())
+}
+
+async fn deposit_escrow_check(
+    url: &str,
+    token: &str,
+    vm_id: &str,
+    exchange_id: &str,
+    check: &str,
+) -> Result<(), String> {
+    let check_url = format!("{url}/v1/vms/{vm_id}/pairing/check");
+    let (st, body) = api_call(
+        "PUT",
+        &check_url,
+        Some(token),
+        Some(&json!({"id": exchange_id, "check": check})),
+    )
+    .await?;
+    if !(200..300).contains(&st) {
+        return Err(api_error_msg(st, &body));
+    }
+    Ok(())
+}
+
+fn set_bridge_pair_state(
+    sh: &Arc<Shared>,
+    vm_id: &str,
+    bridge_url: &str,
+    status: &str,
+    last_error: Option<String>,
+    note: Option<String>,
+) {
+    let mut g = sh.st.lock().unwrap();
+    if let Some(b) = g
+        .bridge
+        .as_mut()
+        .filter(|b| b.vm_id == vm_id && b.peer_listen == bridge_url)
+    {
+        b.status = status.into();
+        if let Some(e) = last_error {
+            b.last_error = redact_enterprise_tokens(&e);
+        }
+    }
+    if let Some(n) = note {
+        g.note = n;
+    }
+}
+
+async fn auto_pair_bridge(
+    hub: Arc<Hub>,
+    sh: Arc<Shared>,
+    url: String,
+    token: String,
+    vm_id: String,
+    peer_listen: String,
+) {
+    let bridge_url = format!("http://{peer_listen}");
+    let still_active = || {
+        let g = sh.st.lock().unwrap();
+        g.bridge
+            .as_ref()
+            .is_some_and(|b| b.vm_id == vm_id && b.peer_listen == bridge_url)
+    };
+    let Some(peering) = super::start::peering() else {
+        return;
+    };
+
+    let mut bridge_up = false;
+    for _ in 0..120 {
+        if !still_active() {
+            return;
+        }
+        if matches!(
+            api_call("GET", &format!("{bridge_url}/hello"), None, None).await,
+            Ok((200, _))
+        ) {
+            bridge_up = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    if !bridge_up || !still_active() {
+        return;
+    }
+
+    let target_hp = super::machines::hostport(&bridge_url);
+    if peering
+        .table
+        .with(|t| t.live().iter().any(|x| super::machines::hostport(&x.url) == target_hp))
+    {
+        set_bridge_pair_state(&sh, &vm_id, &bridge_url, "paired", Some(String::new()), None);
+        sh.publish(&hub).await;
+        return;
+    }
+
+    set_bridge_pair_state(&sh, &vm_id, &bridge_url, "pairing", Some(String::new()), None);
+    sh.publish(&hub).await;
+
+    let (exchange_id, code) = match request_escrow_code(&url, &token, &vm_id, still_active).await {
+        Ok(Some(pair)) => pair,
+        Ok(None) => {
+            set_bridge_pair_state(&sh, &vm_id, &bridge_url, "connected", Some(String::new()), None);
+            sh.publish(&hub).await;
+            return;
+        }
+        Err(e) => {
+            set_bridge_pair_state(&sh, &vm_id, &bridge_url, "connected", Some(e), None);
+            sh.publish(&hub).await;
+            return;
+        }
+    };
+
+    let pair_res = peering.pair_over_link(&hub, &bridge_url, &code).await;
+    drop(code);
+    let (attempt_id, check_code) = match pair_res {
+        Ok(res) => res,
+        Err(e) => {
+            if e.contains("already linked") {
+                set_bridge_pair_state(&sh, &vm_id, &bridge_url, "paired", Some(String::new()), None);
+            } else {
+                set_bridge_pair_state(&sh, &vm_id, &bridge_url, "connected", Some(e), None);
+            }
+            sh.publish(&hub).await;
+            return;
+        }
+    };
+
+    if let Err(e) = deposit_escrow_check(&url, &token, &vm_id, &exchange_id, &check_code).await {
+        set_bridge_pair_state(&sh, &vm_id, &bridge_url, "connected", Some(e), None);
+        sh.publish(&hub).await;
+        return;
+    }
+
+    for _ in 0..120 {
+        if !still_active() {
+            return;
+        }
+        let st = peering.attempt(&attempt_id);
+        match st["state"].as_str() {
+            Some("linked") => {
+                let name = st["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("remote hub");
+                set_bridge_pair_state(
+                    &sh,
+                    &vm_id,
+                    &bridge_url,
+                    "paired",
+                    Some(String::new()),
+                    Some(format!("Paired with {name} over reverse link.")),
+                );
+                sh.publish(&hub).await;
+                return;
+            }
+            Some("refused") | Some("failed") => {
+                let err = st["error"]
+                    .as_str()
+                    .unwrap_or("Remote hub pairing did not complete")
+                    .to_string();
+                set_bridge_pair_state(&sh, &vm_id, &bridge_url, "connected", Some(err), None);
+                sh.publish(&hub).await;
+                return;
+            }
+            _ => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    }
+    set_bridge_pair_state(
+        &sh,
+        &vm_id,
+        &bridge_url,
+        "connected",
+        Some("Timed out waiting for remote hub pairing approval".into()),
+        None,
+    );
+    sh.publish(&hub).await;
+}
+
 async fn allocate_peer_listen() -> Result<String, String> {
     if let Ok(l) = TcpListener::bind("127.0.0.1:3796").await {
         return Ok(l.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| "127.0.0.1:3796".into()));
@@ -1096,6 +1327,15 @@ pub async fn act(
                 }
             });
 
+            tokio::spawn(auto_pair_bridge(
+                hub.clone(),
+                sh.clone(),
+                url,
+                token,
+                vm_id.clone(),
+                peer_listen.clone(),
+            ));
+
             Ok(json!({"peerListen": format!("http://{peer_listen}"), "vmId": vm_id}))
         }
         "enterprise-vm-disconnect" => {
@@ -1295,6 +1535,8 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
 
     let bridge_vm = v["bridge"]["vmId"].as_str().unwrap_or("");
     let bridge_listen = v["bridge"]["peerListen"].as_str().unwrap_or("");
+    let bridge_status = v["bridge"]["status"].as_str().unwrap_or("");
+    let bridge_err = v["bridge"]["lastError"].as_str().unwrap_or("");
     let selected_vm = v["selectedVm"].as_str().unwrap_or("");
     let vms = v["vms"].as_array().cloned().unwrap_or_default();
 
@@ -1320,6 +1562,16 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         }
         if is_connected && !bridge_listen.is_empty() {
             parts.push(format!("local bridge {bridge_listen}"));
+        }
+        if is_connected {
+            match bridge_status {
+                "paired" => parts.push("paired over reverse link".into()),
+                "pairing" => parts.push("pairing…".into()),
+                _ => {}
+            }
+            if !bridge_err.is_empty() {
+                parts.push(bridge_err.to_string());
+            }
         }
         let mut buttons = if is_connected {
             vec![btn("Disconnect", "enterprise-vm-disconnect", id, true)]
@@ -1445,12 +1697,13 @@ mod tests {
                     let first = req.lines().next().unwrap_or("");
                     let mut parts = first.split_whitespace();
                     let method = parts.next().unwrap_or("").to_string();
-                    let path = parts.next().unwrap_or("").split('?').next().unwrap_or("").to_string();
+                    let raw_target = parts.next().unwrap_or("").to_string();
+                    let path = raw_target.split('?').next().unwrap_or("").to_string();
                     let (_, body_part) = req.split_once("\r\n\r\n").unwrap_or(("", ""));
                     let reply = {
                         let mut reply = (404u16, json!({"error": {"message": "not found"}}));
                         let mut guard = routes.lock().unwrap();
-                        if let Some(pos) = guard.iter().position(|(m, p, _, _)| m == &method && p == &path) {
+                        if let Some(pos) = guard.iter().position(|(m, p, _, _)| m == &method && (p == &raw_target || p == &path)) {
                             let (_, _, code, mut val) = guard.remove(pos);
                             if let Some(obj) = val.as_object_mut() {
                                 if obj.remove("__echoBody").is_some() {
@@ -1789,5 +2042,66 @@ mod tests {
     fn copy_mode_refuses_enterprise_network_actions() {
         assert!(copy::is_on("1"));
         assert!(!copy::is_on("0"));
+    }
+
+    #[tokio::test]
+    async fn escrow_pairing_flow_binds_exchange_id_and_never_leaks_code() {
+        let vm_id = rand_uuid();
+        let ex_id = rand_uuid();
+        let code = "PAIR999Z";
+        let check = "616010";
+        let sh = Arc::new(Shared::default());
+        let routes = Arc::new(Mutex::new(vec![
+            ("POST".into(), format!("/v1/vms/{vm_id}/pairing"), 200, json!({"id": ex_id})),
+            ("GET".into(), format!("/v1/vms/{vm_id}/pairing?id={ex_id}"), 200, json!({"state": "wanted"})),
+            ("GET".into(), format!("/v1/vms/{vm_id}/pairing?id={ex_id}"), 200, json!({"state": "code", "code": code})),
+            ("PUT".into(), format!("/v1/vms/{vm_id}/pairing/check"), 204, json!({"__echoBody": true})),
+            ("POST".into(), format!("/v1/vms/{vm_id}/pairing"), 404, json!({"error": {"message": "not found"}})),
+        ]));
+        let url = spawn_mock_enterprise(routes.clone()).await;
+
+        let got = request_escrow_code(&url, "bpe_u_test", &vm_id, || true)
+            .await
+            .unwrap()
+            .expect("expected escrow exchange id and code");
+        assert_eq!(got.0, ex_id);
+        assert_eq!(got.1, code);
+        assert!(
+            !sh.view().to_string().contains(code),
+            "pairing code must never be placed into Shared::view"
+        );
+
+        deposit_escrow_check(&url, "bpe_u_test", &vm_id, &got.0, check)
+            .await
+            .unwrap();
+
+        let fallback = request_escrow_code(&url, "bpe_u_test", &vm_id, || true)
+            .await
+            .unwrap();
+        assert!(fallback.is_none(), "404 must degrade gracefully when escrow endpoint is absent");
+        assert!(routes.lock().unwrap().is_empty(), "all mock routes should have been consumed");
+    }
+
+    #[test]
+    fn rows_show_paired_over_reverse_link_status() {
+        let info = json!({
+            "enterprise": serde_json::to_string(&json!({
+                "signedIn": true,
+                "url": DEFAULT_URL,
+                "email": "dev@acme.test",
+                "vms": [{"id": "vm-1", "name": "pcb-worker", "state": "running", "tunnelState": "connected_mtls"}],
+                "bridge": {
+                    "vmId": "vm-1",
+                    "vmName": "pcb-worker",
+                    "peerListen": "http://127.0.0.1:3796",
+                    "status": "paired",
+                    "lastError": ""
+                }
+            })).unwrap()
+        });
+        let r = rows(&info, &|_| String::new());
+        let vm_row = r.iter().find(|row| row["label"] == "Remote VM: pcb-worker").unwrap();
+        let note = vm_row["note"].as_str().unwrap();
+        assert!(note.contains("paired over reverse link"), "unexpected VM row note: {note}");
     }
 }
