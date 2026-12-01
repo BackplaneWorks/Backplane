@@ -288,10 +288,10 @@ pub fn centerline(s: &Shape) -> Ring {
 // Outline joining ---------------------------------------------------------------------------------------------------------------
 
 /// Joins strokes (segments, arcs, circles, rects, polygons) into closed loops by matching endpoints. Closed shapes are loops by
-/// themselves. Endpoints are matched first within 1 um, then — a second pass over what is still open — within 10 um: a board whose
-/// outline was drawn or edited by a script can carry a seam a couple of microns wide (two endpoints that differ in their last
-/// decimal), too wide for the exact match and invisible at board scale. The wider pass only runs when the strict one left chains
-/// open, and its tolerance stays far below anything a person could see (KiCad's own 3D viewer snaps endpoints at 10 um too).
+/// themselves. Endpoints are matched first within 1 um, then — over what is still open — within 10 um, and finally within 100 um
+/// (0.1 mm): a board whose outline was drawn or edited by a script, DXF import, or arc-endpoint rounding can carry a seam tens of
+/// microns wide, too wide for an exact match and invisible at board scale. Each wider pass only runs when the stricter ones left
+/// chains open, matching KiCad's own 0.1 mm outline tolerance without risking closing a real gap.
 /// Returns the closed loops and the chains that stayed open.
 pub fn join_outline(shapes: &[Shape]) -> (Vec<Ring>, Vec<Ring>) {
     let mut loops = Vec::new();
@@ -308,7 +308,7 @@ pub fn join_outline(shapes: &[Shape]) -> (Vec<Ring>, Vec<Ring>) {
     let near = |e: f64| move |a: Pt, b: Pt| (a[0] - b[0]).abs() <= e && (a[1] - b[1]).abs() <= e;
     // each pass drains `open`; what a pass could not place waits in `left` for the next (wider) one. The chains start in `open`.
     let mut left: Vec<Ring> = open;
-    for (_k, e) in [1e-3, 1e-2].into_iter().enumerate() {
+    for (_k, e) in [1e-3, 1e-2, 1e-1].into_iter().enumerate() {
         let near = near(e);
         let mut open = std::mem::take(&mut left);
         while let Some(mut cur) = open.pop() {
@@ -371,6 +371,20 @@ mod join_tests {
         assert!(open.is_empty());
         // three sides only: no pass can close it
         let shapes = vec![seg((0.0, 0.0), (10.0, 0.0)), seg((10.0, 0.0), (10.0, 10.0)), seg((10.0, 10.0), (0.0, 10.0))];
+        let (loops, open) = join_outline(&shapes);
+        assert!(loops.is_empty());
+        assert_eq!(open.len(), 1);
+    }
+
+    #[test]
+    fn a_fifty_micron_seam_closes_on_the_hundred_micron_pass_while_a_real_gap_stays_open() {
+        // 50 um seam (common from DXF/arc rounding): 1 um and 10 um leave it open, 100 um closes it
+        let shapes = vec![seg((0.0, 0.0), (10.0, 0.0)), seg((10.0, 0.0), (10.0, 10.0)), seg((10.0, 10.0), (0.0, 10.0)), seg((0.0, 9.95), (0.0, 0.0))];
+        let (loops, open) = join_outline(&shapes);
+        assert_eq!(loops.len(), 1, "50 um seam should close: {loops:?}");
+        assert!(open.is_empty());
+        // 2 mm gap: stays open even after the 100 um pass
+        let shapes = vec![seg((0.0, 0.0), (10.0, 0.0)), seg((10.0, 0.0), (10.0, 10.0)), seg((10.0, 10.0), (0.0, 10.0)), seg((0.0, 8.0), (0.0, 0.0))];
         let (loops, open) = join_outline(&shapes);
         assert!(loops.is_empty());
         assert_eq!(open.len(), 1);
