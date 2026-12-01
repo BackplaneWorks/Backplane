@@ -73,16 +73,21 @@ fn disposition(provider: &str, name: &str, dir: &Path, has_agents: bool, claude:
 
 #[cfg(test)]
 fn instructions(cwd: &str, provider: &str) -> (Vec<Instruction>, String) {
-    instructions_for(cwd, provider, ClaudeFiles::default())
+    instructions_for(cwd, provider, ClaudeFiles::default(), None)
 }
 
-fn instructions_for(cwd: &str, provider: &str, claude: ClaudeFiles) -> (Vec<Instruction>, String) {
+fn instructions_for(cwd: &str, provider: &str, claude: ClaudeFiles, home: Option<&Path>) -> (Vec<Instruction>, String) {
     let dirs = super::skills::directories(Path::new(cwd));
     let root = dirs.first();
+    let home = home
+        .filter(|h| !h.as_os_str().is_empty())
+        .map(|h| crate::plat::fs::canonicalize(h).unwrap_or_else(|_| h.to_path_buf()));
     let has_agents = dirs.iter().any(|p| p.join("AGENTS.md").is_file());
-    let has_claude = dirs.last().is_some_and(|cwd| cwd.ancestors().any(|p| {
-        ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"].iter().any(|name| p.join(name).is_file())
-    }));
+    let has_claude = dirs.last().is_some_and(|cwd| {
+        cwd.ancestors()
+            .take_while(|p| home.as_deref() != Some(*p))
+            .any(|p| ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"].iter().any(|name| p.join(name).is_file()))
+    });
     let mut candidates = Vec::new();
     let mut native = std::collections::HashSet::new();
     for dir in dirs.iter().rev() {
@@ -206,20 +211,24 @@ mod tests {
     #[test]
     fn claude_native_fallback_respects_its_version_mode_and_imports() {
         use serde_json::{json, Value};
-        let dir = crate::plat::tmp::dir("claude-instructions");
+        let home = crate::plat::tmp::dir("claude-instructions");
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::write(home.join(".claude/CLAUDE.md"), "USER MEMORY").unwrap();
+        let dir = home.join("project");
+        fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("AGENTS.md"), "TEAM GUIDANCE").unwrap();
         let cwd = dir.to_string_lossy();
         let mode = |v| ClaudeFiles::configured(v, &Value::Null);
-        assert!(instructions_for(&cwd, "claude", mode("2.1.268")).1.contains("TEAM GUIDANCE"));
-        assert!(instructions_for(&cwd, "claude", mode("2.1.328")).1.is_empty());
+        assert!(instructions_for(&cwd, "claude", mode("2.1.268"), Some(&home)).1.contains("TEAM GUIDANCE"));
+        assert!(instructions_for(&cwd, "claude", mode("2.1.328"), Some(&home)).1.is_empty());
         fs::write(dir.join("CLAUDE.md"), "Additional memory").unwrap();
-        assert!(instructions_for(&cwd, "claude", mode("2.1.328")).1.contains("TEAM GUIDANCE"));
+        assert!(instructions_for(&cwd, "claude", mode("2.1.328"), Some(&home)).1.contains("TEAM GUIDANCE"));
         let both = ClaudeFiles::configured("2.1.328", &json!({
             "pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"claude-md-and-agents-md"}}}
         }));
-        assert!(instructions_for(&cwd, "claude", both).1.is_empty());
+        assert!(instructions_for(&cwd, "claude", both, Some(&home)).1.is_empty());
         fs::write(dir.join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
-        assert!(instructions_for(&cwd, "claude", mode("2.1.268")).1.is_empty());
+        assert!(instructions_for(&cwd, "claude", mode("2.1.268"), Some(&home)).1.is_empty());
     }
 
     #[test]
@@ -252,7 +261,7 @@ impl Prompt {
     pub fn build_scoped(base: String, env: &super::skills::Env, cwd: &str, provider: &str, model: &str, project: &str, bot: &str, isolated: bool, claude: ClaudeFiles) -> Self {
         use super::skills;
         use serde_json::json;
-        let (instructions, project_text) = instructions_for(cwd, provider, claude);
+        let (instructions, project_text) = instructions_for(cwd, provider, claude, Some(Path::new(&env.home)));
         let discovered = skills::index(env, cwd);
         let active = skills::for_thread(&discovered, provider, model, project, bot);
         let index = if base.contains("</kistack_skills>") {
