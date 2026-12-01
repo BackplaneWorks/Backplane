@@ -3315,7 +3315,11 @@ gpui.follow.edit = 追従中: {page} · {what} を編集
 gpui.follow.near = {ref} の近く
 gpui.follow.wait = 追従中: エージェントの次の編集を待っています
 gpui.follow.paused = 追従を一時停止中
+gpui.follow.paused.moved = 追従を一時停止中 · 表示を移動しました
+gpui.follow.paused.watch = 追従を一時停止中 · ファイルを読み込めませんでした
 gpui.follow.resume = 再開
+gpui.follow.banner = エージェントは表示されていない {board} を編集中です
+gpui.follow.switch = 切り替え
 gpui.follow.held = 追従中: {page} · 選択中のものがあるため待機しています
 
 # ---- android: new entries go here ----

@@ -98,6 +98,29 @@ pub fn saves_design(msg: &serde_json::Value, path: &str) -> bool {
 /// What a skipped save says.
 pub const NOTHING_CHANGED: &str = "nothing to save: KiCad says the document is unmodified, and a save would write only KiCad's own rewrite of it (its file format, its load-time changes), so it was not saved";
 
+/// The viewer loaded `path`, or itself wrote it, at its mtime now. A later agent write of the file is then newer than this copy.
+pub fn remember_disk(path: &str) {
+    if path.is_empty() { return }
+    let Ok(t) = std::fs::metadata(path).and_then(|m| m.modified()) else { return };
+    super::follow::viewer_loaded(path, t);
+}
+/// A save of the viewer's copy over a file that changed on disk after the viewer loaded it. `unsaved`: the viewer still has edits of its own.
+/// True would replace the newer file. Pure.
+pub fn clobber(loaded: std::time::SystemTime, disk: Option<std::time::SystemTime>, unsaved: bool) -> bool {
+    unsaved && disk.is_some_and(|d| d > loaded)
+}
+/// Why a save of `path` must not go ahead: the file on disk is newer than the copy the viewer loaded, an agent wrote it since, and the viewer
+/// still has unsaved edits. None when a save may replace the file.
+pub fn refuse_over_newer(path: &str, unsaved: bool) -> Option<String> {
+    if path.is_empty() || !unsaved { return None }
+    let wrote = super::follow::wrote_time(path)?;
+    let loaded = super::follow::loaded_time(path)?;
+    if wrote <= loaded { return None }
+    let disk = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if !clobber(loaded, disk, true) { return None }
+    Some(format!("not saved: {path} changed on disk after the viewer opened it, and the viewer still has unsaved edits. Saving would replace the newer file. Reload the file from disk."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,5 +141,28 @@ mod tests {
         assert!(!saves_design(&json!({"document": {"type": "DOCTYPE_SYMBOL"}}), "/p/x.kicad_pcb") && saves_design(&json!({}), "/p/x.kicad_sch") && !saves_design(&json!({}), "/p/x.kicad_sym"));
         assert!(wrote_nothing(&json!({"ok": true, "message": {"_status": "not modified: nothing written"}})) && !wrote_nothing(&json!({"ok": true, "message": {}})));
         assert_eq!(norm_rel_join(Path::new("/p/board"), "./sheets/power.kicad_sch"), norm_rel_join(Path::new("/p/board"), "sheets/power.kicad_sch"));
+    }
+    #[test] fn a_save_does_not_replace_a_file_that_changed_after_the_viewer_opened_it() {
+        use std::time::{Duration, SystemTime};
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let t1 = t0 + Duration::from_secs(30);
+        assert!(clobber(t0, Some(t1), true), "unsaved edits and a newer file: saving would lose the newer file");
+        assert!(!clobber(t0, Some(t1), false), "nothing unsaved: the view reloads the file");
+        assert!(!clobber(t1, Some(t0), true), "the viewer's copy is the newer one");
+        assert!(!clobber(t0, None, true));
+        let d = crate::plat::tmp::dir("save-newer");
+        let pcb = d.join("a.kicad_pcb");
+        std::fs::write(&pcb, "(kicad_pcb old)\n").unwrap();
+        let p = pcb.to_string_lossy().into_owned();
+        remember_disk(&p);
+        assert!(refuse_over_newer(&p, true).is_none(), "nobody has written it since the viewer loaded it");
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&pcb, "(kicad_pcb agent)\n").unwrap();
+        super::super::follow::note_board("t-save-newer", &p);
+        let why = refuse_over_newer(&p, true).expect("the agent's write is newer");
+        assert!(why.contains("changed on disk") && why.contains(&p), "{why}");
+        assert!(refuse_over_newer(&p, false).is_none(), "no unsaved edits: do not block a reload");
+        remember_disk(&p);
+        assert!(refuse_over_newer(&p, true).is_none(), "the viewer took the newer file");
     }
 }

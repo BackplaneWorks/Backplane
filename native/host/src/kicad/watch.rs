@@ -829,7 +829,8 @@ impl Plots {
                         if st.srcs.get(&ky).is_some_and(|s| s.read_gen == my_gen) {
                             for (c, subs) in st.subs.iter_mut() { for s in subs.iter_mut().filter(|s| s.key == ky) { s.held.clear(); if !hub.push(*c, frame.clone()) { gone.push(*c) } } }
                         }
-                        drop(st); for c in gone { me.stop(c) } }
+                        drop(st); for c in gone { me.stop(c) }
+                        if kind == 0 && file.ends_with(".kicad_pcb") && super::follow::watch_failed(&file, &why) { hub.bump_views(); } }
                 }
                 if matches!(code, 0 | 2) && (ky.starts_with("2|") || ky.starts_with("3|")) { me.note(&hub, &ky, None) } // Pv.handle PGot
                 if solid3 { say("") }
@@ -1138,7 +1139,7 @@ impl RpcHandler for KicadRpc {
                     // kept: "<key>\t<id>" (an older phone sends the id alone)
                     let k = s("kept");
                     // (a board picked in the Boards menu must be a file of this folder)
-                    let board = s("board"); if !board.is_empty() && !((board.ends_with(".kicad_pcb") || is_altium_board(&board)) && board_under_root(&root, &board)) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that board is not in this project"})] }
+                    let board = s("board"); if !board.is_empty() && !((board.ends_with(".kicad_pcb") || is_altium_board(&board)) && (board_under_root(&root, &board) || (!board.contains("..") && super::follow::is_written_board(&board)))) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that board is not in this project"})] }
                     let force = p.get("force").and_then(Value::as_bool) == Some(true);
                     if p.get("fresh").and_then(Value::as_bool) == Some(true) { self.0.forget(who.client) }
                     // a connection's set is let go by the presenter's leave to one tile, or when the connection shows another thread; any other plain watch is folded into it

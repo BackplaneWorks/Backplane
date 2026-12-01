@@ -1523,7 +1523,7 @@ impl Actor {
             let end = turn_end(&fx.events);
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await;
             let (drop_end, vevents) = (verdict.drop_turn_end, verdict.events); if verdict.act.is_some() { act = verdict.act } dropped |= drop_end;
-            if let Some(id) = codex::step_for(&v) { self.jobs_step(&id) }
+            if let Some(id) = codex::step_for(&v) { self.jobs_step(&id); self.notice_board_write(""); }
             for d in &fx.deltas {
                 self.ag.stats.deltas.fetch_add(1, Relaxed);
                 if self.live.is_empty() { self.live_gen = now_ms() }
@@ -1533,7 +1533,10 @@ impl Actor {
             for mut e in fx.events {
                 if drop_end && failure_row(&e) { continue }
                 if MARK_ENDS && e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) }
-                if e["$"] == "ActivityLogged" && e["tone"] == "tool" { if let Some(a) = e["act"].as_str() { self.jobs_step(a) } }
+                if e["$"] == "ActivityLogged" && e["tone"] == "tool" {
+                    if let Some(a) = e["act"].as_str() { self.jobs_step(a) }
+                    if let Some(s) = e["summary"].as_str() { self.notice_board_write(s) }
+                }
                 if e["$"] == "TurnChanged" && e["state"] != "running" {
                     self.cx.running = false; ended = true; clear = true; self.jobs_end();
                     if e["state"] == "failed" && !self.last_user.is_empty() { events.push(e); events.push(set(format!("failed.{}", self.last_user), "1".into(), at)); continue }
@@ -1622,6 +1625,21 @@ impl Actor {
     fn jobs_start(&mut self, cwd: &str, entry: &str) { self.hist(HistJob::Start(cwd.to_string(), entry.to_string())) }
     /// A tool call ended (Steps.claude): a step after it. A turn ended (Ended.out): a step and a checkpoint.
     fn jobs_step(&mut self, entry: &str) { let cwd = self.cwd.clone(); self.hist(HistJob::Step(cwd, entry.to_string())) }
+    /// Notice a `.kicad_pcb` written by a shell or file tool (even outside the project root), update the follow banner/list, and switch if Follow is active.
+    fn notice_board_write(&self, summary: &str) {
+        if !summary.is_empty() { crate::files::kicad::follow::remember_command(&self.th, summary); }
+        if self.cwd.is_empty() { return }
+        let (th, cwd, summary, ag) = (self.th.clone(), self.cwd.clone(), summary.to_string(), self.ag.clone());
+        tokio::spawn(async move {
+            let th2 = th.clone();
+            let noted = tokio::task::spawn_blocking(move || crate::files::kicad::follow::notice_tool(&th2, &summary, &cwd)).await.unwrap_or_default();
+            if noted.is_empty() { return }
+            ag.hub.bump_views();
+            if let Some(n) = noted.iter().rev().find(|n| n.open) {
+                let _ = ag.viewer_show(&th, &n.path, "board", false, false).await;
+            }
+        });
+    }
     fn jobs_end(&mut self) { let cwd = self.cwd.clone(); self.hist(HistJob::End(cwd)); let (ag, th) = (self.ag.clone(), self.th.clone());
         let guard = ag.turn_guards.lock().unwrap().remove(&th); // this turn's (#1163), taken now: the next turn's may be in place before the task below runs
         tokio::spawn(async move { if let Some(g) = guard { ag.turn_guard_end_with(&th, g).await } ag.design_turn_end(&th).await }); }
@@ -1956,7 +1974,7 @@ impl Actor {
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await; // a provider quota/limit line: hold, switch, start the same request again (Fallback.line)
             let (drop_end, vevents) = (verdict.drop_turn_end, verdict.events); if verdict.act.is_some() { act = verdict.act } dropped |= drop_end;
             if v["type"] == "user" && v["parent_tool_use_id"].as_str().unwrap_or("").is_empty() { // Steps.claude: a step after the first tool result of a line
-                if let Some(id) = v["message"]["content"].as_array().and_then(|a| a.iter().find(|b| b["type"] == "tool_result")).and_then(|b| b["tool_use_id"].as_str()) { if !id.is_empty() { self.jobs_step(id) } } }
+                if let Some(id) = v["message"]["content"].as_array().and_then(|a| a.iter().find(|b| b["type"] == "tool_result")).and_then(|b| b["tool_use_id"].as_str()) { if !id.is_empty() { self.jobs_step(id); self.notice_board_write(""); } } }
             if !drop_end && fx.events.iter().any(|e| e["$"] == "TurnChanged" && (e["state"] == "completed" || e["state"] == "failed" || e["state"] == "interrupted")) { self.jobs_end() }
             for d in &fx.deltas {
                 self.ag.stats.deltas.fetch_add(1, Relaxed);
@@ -1967,6 +1985,7 @@ impl Actor {
             for mut e in fx.events {
                 if drop_end && failure_row(&e) { continue } // the driver commits Interrupted and the switch itself
                 if MARK_ENDS && e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) } // Ended.out runs for a turn an agent line ends (state's policy writes the end records and removes the marker)
+                if e["$"] == "ActivityLogged" && e["tone"] == "tool" { if let Some(s) = e["summary"].as_str() { self.notice_board_write(s) } }
                 if e["$"] == "MessagePosted" && e["role"] == "assistant" && !e["msg"].as_str().unwrap_or("").ends_with(":before") {
                     // Steer.whole: after a reply posted ahead, only what streamed after the cut is posted
                     let mut e = e; let text = e["text"].as_str().unwrap_or("").to_string();

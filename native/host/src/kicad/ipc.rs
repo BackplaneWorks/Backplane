@@ -1558,6 +1558,8 @@ pub async fn save_gate(gui: &super::embed::GuiRoute, msg: &Value, path: &str, sa
         Err(why) if coedit => return Err(skip(format!("not saved (fail-closed): could not verify whether KiCad holds unsaved edits ({why})"))),
         _ => {}
     }
+    // the file on disk is newer than the copy this KiCad loaded (an agent's shell write, or KiCad itself): saving the open copy would replace it
+    if let Some(why) = super::savegate::refuse_over_newer(path, true) { return Err(skip(why)) }
     if saves_board {
         if let Some((fp, zones, 0)) = super::coedit::load_migration_full(gui).await {
             return Err(skip(format!("{}; that is the board's only change since it opened, so it was not saved. Save your own change first (it is then saved with KiCad's, and the result says so).", super::coedit::load_migration_words(fp, zones))))
@@ -1637,10 +1639,11 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
         // did nothing, so going again is safe. Past READ_TASK_WAIT the agent is told in words what KiCad is busy with and to ask again.
         let o = if patient_of(ty) { super::embed::gui_call_patient(&gui, ty, msg, &actor, super::embed::READ_TASK_WAIT).await } else { super::embed::gui_call_as(&gui, ty, msg, &actor).await };
         if let Some(note) = held { log_fallback(hub, thread, &note).await; }
-        if commits && o["ok"].as_bool().unwrap_or(false) { super::embed::unsaved_update(&pro, |u| u.agent_committed()); }
-        // the hub's own record of an agent's change not on disk (KiCad does not mark a document modified for it)
-        if o["ok"].as_bool().unwrap_or(false) && thread.is_some_and(|t| !t.is_empty()) && writes_items(short, &msg_doc, commits) { super::embed::agent_changed(&pro, &doc_file(path, &pro)) }
         let ok = o["ok"].as_bool().unwrap_or(false);
+        if commits && ok { super::embed::unsaved_update(&pro, |u| u.agent_committed()); }
+        if ok && short == "SaveDocument" { super::savegate::remember_disk(path); }
+        // the hub's own record of an agent's change not on disk (KiCad does not mark a document modified for it)
+        if ok && thread.is_some_and(|t| !t.is_empty()) && writes_items(short, &msg_doc, commits) { super::embed::agent_changed(&pro, &doc_file(path, &pro)) }
         if !ok && short == "BeginCommit" { unpin() }
         if !ok && is_conn_error(&o) { super::embed::check_exited(&pro); }
         if !status && !ok && short == "BeginCommit" && is_timeout_error(&o) {

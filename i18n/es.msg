@@ -3294,7 +3294,11 @@ gpui.follow.edit = Siguiendo: {page} · editó {what}
 gpui.follow.near = cerca de {ref}
 gpui.follow.wait = Siguiendo: esperando la próxima edición del agente
 gpui.follow.paused = Seguimiento en pausa
+gpui.follow.paused.moved = Seguimiento en pausa · moviste la vista
+gpui.follow.paused.watch = Seguimiento en pausa · no se pudo leer el archivo
 gpui.follow.resume = Reanudar
+gpui.follow.banner = El agente está editando {board}, que no se muestra
+gpui.follow.switch = Cambiar
 gpui.follow.held = Siguiendo: {page} · en espera mientras tienes algo seleccionado
 # ---- android: new entries go here ----
 android.mgmt.all = Todo

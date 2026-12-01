@@ -150,6 +150,9 @@ pub async fn known_root(hub: &Arc<Hub>, root: &str, path: &str) -> bool {
     if let Some(mirror) = far_kicad_mirror_root(&hub.cfg.home, root) {
         roots.push(mirror);
     }
+    // a board the agent wrote this session, including one outside the project (a sibling rigid-flex copy): the root is still a
+    // project the hub knows, and the path is one that write recorded, never an arbitrary file
+    if !path.is_empty() && (follow::is_written_board(path) || follow::is_written_sibling(path)) && allowed(&roots, root, "") { return true }
     // (a design file in no project the person opened by a link is drawn from the thread on show: present/filelink.rs `allow`)
     allowed(&roots, root, path) || (allowed(&roots, root, "") && crate::present::filelink::allowed(path))
 }
