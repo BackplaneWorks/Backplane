@@ -236,7 +236,8 @@ impl Plots {
           self.gc(&mut st);
           if !st.polling { st.polling = true; let me = self.clone(); let hub = hub.clone(); tokio::spawn(async move { me.poll(hub).await }); } }
         for ky in todo { self.fan_one(hub, &ky, Some(client)) }
-        if !sch.is_empty() { self.sheets(hub, client, root, path, tree) }
+        let split_tree = if tree.is_empty() && picked { own_sch.as_str() } else { tree };
+        if !sch.is_empty() { self.sheets(hub, client, root, path, split_tree) }
         keys
     }
     /// The keys one source of a watch set subscribes: its own, and (a 3D view of a board) the board's plot beside it, as `watch` does.
@@ -296,12 +297,12 @@ impl Plots {
             let (tile, path, tree) = (src["tile"].as_str().unwrap_or(""), src["path"].as_str().unwrap_or(""), src["tree"].as_str().unwrap_or(""));
             if src["kind"] != "schematic" || is_version(path) || tile.is_empty() { continue }
             present.insert(tile.to_string());
-            let file = tree_root(&own_sch, path, tree);
+            let file = resolve_tree_file(root, &own_sch, path, tree);
             let stamp = if file.is_empty() { Stamp::default() } else { stamp_in(&file, Some(std::path::Path::new(root))) };
-            let want = (key(1, root, path), tree.to_string(), stamp);
+            let want = (key(1, root, path), file.clone(), stamp);
             let held = self.st.lock().unwrap().sheet_sent.get(&(client, tile.to_string())) == Some(&want);
             // (what the slot holds is recorded when the frame has been pushed, not before the tree is read)
-            if !held || src["force"] == true { self.sheets_slot(hub, client, root, path, tree, tile.to_string(), Some(((client, tile.to_string()), want))) }
+            if !held || src["force"] == true { self.sheets_slot(hub, client, root, path, &file, tile.to_string(), Some(((client, tile.to_string()), want))) }
         }
         self.st.lock().unwrap().sheet_sent.retain(|(c, tile), _| *c != client || present.contains(tile));
     }
@@ -773,10 +774,17 @@ impl Plots {
     /// `mark`: the record of what the slot holds, made only once the frame has been pushed (a list that could not be read or pushed is owed again).
     fn sheets_slot(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, root: &str, path: &str, tree: &str, slot: String, mark: Option<((u64, String), (String, String, Stamp))>) {
         let gen = self.gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let file = tree_root(&project::read(root).sch, path, tree);
-        if file.is_empty() { return }
-        let (me, hub, root) = (self.clone(), hub.clone(), root.to_string());
+        let own_sch = project::read(root).sch;
+        if tree.is_empty() && path.is_empty() && own_sch.is_empty() { return }
+        let (me, hub, root, path, tree) = (self.clone(), hub.clone(), root.to_string(), path.to_string(), tree.to_string());
         tokio::spawn(async move {
+            let file = if tree.is_empty() && !path.is_empty() && !root.is_empty() {
+                let (r, p, os) = (root.clone(), path.clone(), own_sch.clone());
+                tokio::task::spawn_blocking(move || resolve_tree_file(&r, &os, &p, "")).await.unwrap_or_default()
+            } else {
+                tree_root(&own_sch, &path, &tree)
+            };
+            if file.is_empty() { return }
             if native() {
                 let f = file.clone();
                 let Ok(Ok(t)) = tokio::task::spawn_blocking(move || std::panic::catch_unwind(|| plotread::tree(&f))).await else { return };
@@ -846,12 +854,28 @@ pub fn tree_root(sch: &str, path: &str, tree: &str) -> String {
 }
 /// Pv.tree.slot: which tree it is: "" the live design's, else "<gitdir>\t<commit>" of the version watched.
 pub fn tree_slot(path: &str) -> String { if hist_kind(path) == 1 { let f: Vec<&str> = path.split('\t').collect(); format!("{}\t{}", f.get(1).unwrap_or(&""), f.get(2).unwrap_or(&"")) } else { String::new() } }
+/// The live file path underlying a live, `git\t...`, or `diff\n...` watch path.
+fn live_path(p: &str) -> &str {
+    if let Some(rest) = p.strip_prefix("git\t") { rest.split('\t').nth(3).unwrap_or("") }
+    else if let Some(rest) = p.strip_prefix("diff\n") {
+        let new = rest.split('\n').nth(1).unwrap_or("");
+        new.strip_prefix("git\t").and_then(|x| x.split('\t').nth(3)).unwrap_or(new)
+    } else { p }
+}
+/// Resolve the schematic tree root file for `(root, own_sch, path, tree)`, inferring the owning board's top schematic
+/// when `tree` is empty and `path` belongs to a non-default board's hierarchy.
+fn resolve_tree_file(root: &str, own_sch: &str, path: &str, tree: &str) -> String {
+    if !tree.is_empty() || path.is_empty() || root.is_empty() {
+        return tree_root(own_sch, path, tree);
+    }
+    let rel = crate::present::layout::sanitize_rel(root, live_path(path));
+    let inferred = if rel.is_empty() { String::new() } else { crate::present::viewer::owning_top(root, &rel) };
+    tree_root(own_sch, path, &inferred)
+}
 /// Hist.key.family for a live source: "kind|root|path" with the path's family (the live file a version is of).
 pub fn family(ky: &str) -> String {
     let mut it = ky.splitn(3, '|'); let (k, r, p) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
-    let fam = if let Some(rest) = p.strip_prefix("git\t") { rest.split('\t').nth(3).map(|x| x.to_string()).unwrap_or_default() }
-              else if let Some(rest) = p.strip_prefix("diff\n") { let new = rest.split('\n').nth(1).unwrap_or(""); new.strip_prefix("git\t").and_then(|x| x.split('\t').nth(3)).map(|x| x.to_string()).unwrap_or_else(|| new.to_string()) } else { p.to_string() };
-    format!("{k}|{r}|{fam}")
+    format!("{k}|{r}|{}", live_path(p))
 }
 
 /// What each thread's viewer shows, as the client reports it (`viewer.state`): kind, source key, part, sheet, layer, selection; with a counter that moves at every report.
@@ -897,10 +921,11 @@ impl RpcHandler for KicadRpc {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             match method {
                 "kicad.watch" => {
-                    let (kind, root, path) = (s("kind"), s("root"), s("path"));
+                    let (kind, root, path, tree) = (s("kind"), s("root"), s("path"), s("tree"));
                     // PR #960: an active request with neither an absolute root nor an absolute source has no folder and is refused (Hub.folder.out Watch)
                     if !kind.is_empty() && !(crate::files::threadpath::absolute(&root) || crate::files::threadpath::absolute(&path)) { return vec![crate::files::threadpath::refusal(id)] }
                     if !kind.is_empty() && !super::known_root(hub, &root, &path).await { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that folder is not in this project"})] }
+                    if !kind.is_empty() && !tree.is_empty() && !super::known_root(hub, &root, &tree).await { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that folder is not in this project"})] }
                     // kept: "<key>\t<id>" (an older phone sends the id alone)
                     let k = s("kept");
                     // (a board picked in the Boards menu must be a file of this folder)
@@ -916,8 +941,8 @@ impl RpcHandler for KicadRpc {
                         let hashes: std::collections::HashSet<u64> = arr.iter().take(4096).filter_map(|v| v.as_str()).filter_map(|h| u64::from_str_radix(h, 16).ok()).collect();
                         self.0.set_kept_chunks(who.client, hashes);
                     }
-                    let keys = if kind == "split" { self.0.watch_split(hub, who.client, &root, &path, &s("tree"), &board, force) }
-                    else { self.0.watch(hub, who.client, kind_of(&kind), &root, &path, &s("tree"), kept_of(&k), force) };
+                    let keys = if kind == "split" { self.0.watch_split(hub, who.client, &root, &path, &tree, &board, force) }
+                    else { self.0.watch(hub, who.client, kind_of(&kind), &root, &path, &tree, kept_of(&k), force) };
                     if crate::session::finish_watch(who.client, ticket, p) { hub.bump_views(); }
                     vec![json!({"t":"reply","id":id,"ok":true,"result":{"keys":keys}})]
                 }
@@ -1476,5 +1501,95 @@ mod tests {
         plots.stop(1);
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn multiboard_watch_pushes_selected_boards_sheet_list() {
+        use crate::{api::{Caller, RpcHandler}, hub::{Cfg, Out}, presenter::Canned};
+        let (home, proj) = (crate::plat::tmp::dir("mb-watch-home"), crate::plat::tmp::dir("mb-watch-proj"));
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.15.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let plots = Plots::new(&home);
+        let rpc = KicadRpc(plots.clone());
+        let root = proj.to_string_lossy().into_owned();
+
+        // Multi-board project: default board `main_b` with sheet `MainSub`, second board `front` with sheet `FrontSub`
+        std::fs::create_dir_all(proj.join("main_b")).unwrap();
+        std::fs::create_dir_all(proj.join("front")).unwrap();
+        std::fs::write(proj.join(".backplane.json"), r#"{"project":"main_b/main_b.kicad_pro"}"#).unwrap();
+        std::fs::write(proj.join("main_b/main_b.kicad_pro"), "{}").unwrap();
+        std::fs::write(proj.join("main_b/main_b.kicad_pcb"), "(kicad_pcb (version 20240108))").unwrap();
+        std::fs::write(proj.join("main_b/main_b.kicad_sch"),
+            "(kicad_sch (version 20231120) (sheet (at 10 10) (size 20 20) (property \"Sheetname\" \"MainSub\") (property \"Sheetfile\" \"main_sub.kicad_sch\")))"
+        ).unwrap();
+        std::fs::write(proj.join("main_b/main_sub.kicad_sch"), "(kicad_sch (version 20231120))").unwrap();
+        std::fs::write(proj.join("front/front.kicad_pro"), "{}").unwrap();
+        std::fs::write(proj.join("front/front.kicad_pcb"), "(kicad_pcb (version 20240108))").unwrap();
+        std::fs::write(proj.join("front/front.kicad_sch"),
+            "(kicad_sch (version 20231120) (sheet (at 10 10) (size 20 20) (property \"Sheetname\" \"FrontSub\") (property \"Sheetfile\" \"front_sub.kicad_sch\")))"
+        ).unwrap();
+        std::fs::write(proj.join("front/front_sub.kicad_sch"), "(kicad_sch (version 20231120))").unwrap();
+
+        hub.commit_many(&[json!({"$":"ProjectCreated","id":"p","title":"MB","root":root,"at":1})]).await.unwrap();
+        let mut out = hub.attach(9);
+        let who = Caller { gen: "1".into(), client: 9 };
+        let front_pcb = proj.join("front/front.kicad_pcb").to_string_lossy().into_owned();
+        let front_sch = proj.join("front/front.kicad_sch").to_string_lossy().into_owned();
+        let front_sub = proj.join("front/front_sub.kicad_sch").to_string_lossy().into_owned();
+
+        async fn recv_sheets(out: &mut crate::hub::Outbox) -> Option<String> {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                let mut last = None;
+                while let Ok(o) = out.try_recv() {
+                    if let Out::Value(f) = o {
+                        if f["t"] == "sheets" { last = f["rows"].as_str().map(str::to_string); }
+                    }
+                }
+                if last.is_some() || tokio::time::Instant::now() >= deadline { return last }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        // 1. Explicit tree for non-default board schematic pushes front's sheets (not main_b's)
+        let r = rpc.call(&hub, &who, &json!(1), "kicad.watch", &json!({"kind": "schematic", "root": root, "path": front_sch, "tree": front_sch})).await;
+        assert_eq!(r[0]["ok"], true, "{r:?}");
+        let rows = recv_sheets(&mut out).await.expect("sheets frame pushed for explicit tree");
+        assert!(rows.contains("FrontSub") && !rows.contains("MainSub"), "expected FrontSub only, got: {rows}");
+
+        // 2. Empty tree fallback for non-default board sub-sheet still resolves front's hierarchy
+        let r = rpc.call(&hub, &who, &json!(2), "kicad.watch", &json!({"kind": "schematic", "root": root, "path": front_sub, "tree": ""})).await;
+        assert_eq!(r[0]["ok"], true, "{r:?}");
+        let rows = recv_sheets(&mut out).await.expect("sheets frame pushed for inferred tree");
+        assert!(rows.contains("FrontSub") && !rows.contains("MainSub"), "expected FrontSub only, got: {rows}");
+
+        // 3. Split watch with non-default board and empty tree still pushes front's sheets
+        let r = rpc.call(&hub, &who, &json!(3), "kicad.watch", &json!({"kind": "split", "root": root, "path": "", "tree": "", "board": front_pcb})).await;
+        assert_eq!(r[0]["ok"], true, "{r:?}");
+        let rows = recv_sheets(&mut out).await.expect("sheets frame pushed for split board");
+        assert!(rows.contains("FrontSub") && !rows.contains("MainSub"), "expected FrontSub only, got: {rows}");
+
+        // 4. kicad.watch.set with non-default board schematic (even with empty tree) pushes front's sheets
+        let set = json!({"root": root, "sources": [{"tile": "tfront", "kind": "schematic", "path": front_sub}]});
+        let r = rpc.call(&hub, &who, &json!(4), "kicad.watch.set", &set).await;
+        assert_eq!(r[0]["ok"], true, "{r:?}");
+        let rows = recv_sheets(&mut out).await.expect("sheets frame pushed for watch.set tile");
+        assert!(rows.contains("FrontSub") && !rows.contains("MainSub"), "expected FrontSub only in watch.set, got: {rows}");
+
+        // 5. History version path (`git\t...`) for non-default board rebases onto front.kicad_sch, not main_b
+        let main_sch = proj.join("main_b/main_b.kicad_sch").to_string_lossy().into_owned();
+        let hist_sub = format!("git\t{root}/.git\tabc123\t{}\t{front_sub}", root.len());
+        let resolved_hist = resolve_tree_file(&root, &main_sch, &hist_sub, "");
+        assert!(resolved_hist.ends_with("/front/front.kicad_sch") && resolved_hist.starts_with(&format!("git\t{root}/.git\tabc123\t")), "expected rebased front.kicad_sch, got: {resolved_hist}");
+
+        // 6. Rejects `tree` outside project root or with `..` traversal
+        let r = rpc.call(&hub, &who, &json!(5), "kicad.watch", &json!({"kind": "schematic", "root": root, "path": front_sch, "tree": "/etc/passwd"})).await;
+        assert_eq!(r[0]["ok"], false, "outside-project tree must be refused");
+        let r = rpc.call(&hub, &who, &json!(6), "kicad.watch", &json!({"kind": "schematic", "root": root, "path": front_sch, "tree": format!("{root}/../outside.kicad_sch")})).await;
+        assert_eq!(r[0]["ok"], false, "traversal tree must be refused");
+
+        plots.stop(9);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&proj);
     }
 }

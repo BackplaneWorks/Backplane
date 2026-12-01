@@ -395,6 +395,13 @@ fn strip_removed_commands_rail(v: &mut Value) {
 fn legacy_single_page_flows_match_origin_main_snapshot() {
     let mut expected = load_snapshot()["flows"].clone();
     strip_removed_commands_rail(&mut expected);
+    // #1882: picked-board Split now passes the selected board's root schematic as `tree` instead of `""`.
+    if let Some(cmd) = expected["picked_board_split"][1]["cmds"][0]["text"].as_str().map(str::to_string) {
+        expected["picked_board_split"][1]["cmds"][0]["text"] = json!(cmd.replace(
+            "\"tree\":\"\",\"board\":\"<ROOT>/alt/alt.kicad_pcb\"",
+            "\"tree\":\"<ROOT>/alt/alt.kicad_sch\",\"board\":\"<ROOT>/alt/alt.kicad_pcb\""
+        ));
+    }
     let actual = record_all_flows();
     let mut diffs = Vec::new();
     diff_paths(&expected, &actual, "", &mut diffs);
