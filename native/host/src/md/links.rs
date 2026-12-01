@@ -104,6 +104,117 @@ fn file_url_rest_ok(s: &str, allow_spaces: bool) -> bool {
 /// A `file:///abs/path` address (a design file's or any): a link to that file.
 pub fn file_url(s: &str) -> bool { file_url_rest_ok(s, false) }
 
+/// Strip `#L<digits>` or up to two `:<digits>` line/col suffixes from a path/href.
+fn strip_line_suffix(t: &str) -> &str {
+    if let Some((p, f)) = t.rsplit_once("#L") {
+        if !p.is_empty() && f.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return p;
+        }
+    }
+    let mut p = t;
+    for _ in 0..2 {
+        match p.rsplit_once(':') {
+            Some((a, b)) if !a.is_empty() && !b.is_empty() && b.chars().all(|c| c.is_ascii_digit()) => p = a,
+            _ => break,
+        }
+    }
+    p
+}
+
+/// Whether `href` is an absolute filesystem path, `~/...`, `file://...`, `/s/<token>/<name>` share route, or `backplane://...`.
+pub fn is_abs_or_share_href(href: &str) -> bool {
+    let h = href.trim();
+    if h.is_empty() { return false }
+    if h.starts_with("backplane://") || share_route(h).is_some() { return true }
+    if h.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) && file_url_rest_ok(h, true) { return true }
+    let no_line = strip_line_suffix(h);
+    let p = no_line.split(['?', '#']).next().unwrap_or(no_line);
+    if (p.starts_with('/') && !p.starts_with("//")) || p.starts_with("~/") { return true }
+    let b = p.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')) || p.starts_with("\\\\")
+}
+
+/// A design file named alone (`main.kicad_sch`, no folder) that is not at the root: the first of that name below it (breadth first, four levels,
+/// hidden folders and build trees skipped), as an absolute path. Agents name a board by its file name; it lives in `boards/<name>/`.
+pub fn find_named(root: &str, name: &str) -> Option<String> {
+    if root.is_empty() || name.is_empty() || name.contains('/') || design_kind(name).is_empty() { return None }
+    let mut level = vec![std::path::PathBuf::from(root)];
+    for _ in 0..5 {
+        let mut next = vec![];
+        for d in level {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            let mut es: Vec<_> = rd.flatten().collect(); es.sort_by_key(|e| e.file_name());
+            for e in es {
+                let n = e.file_name().to_string_lossy().to_string();
+                let Ok(ft) = e.file_type() else { continue };
+                if ft.is_file() && n == name { return Some(e.path().to_string_lossy().into_owned()) }
+                if ft.is_dir() && !n.starts_with('.') && !matches!(n.as_str(), "target" | "node_modules" | "build" | "backup" | "backups") { next.push(e.path()); }
+            }
+            if next.len() > 400 { next.truncate(400); }
+        }
+        level = next;
+    }
+    None
+}
+
+/// Whether a relative link `href` resolves to an existing file inside one of `roots` (a project or its worktree).
+pub fn rel_exists_in_roots(roots: &[&str], href: &str) -> bool {
+    let h = href.trim();
+    if h.is_empty() || h.contains(['\0', '\n']) || h.contains("://") { return false }
+    let no_line = strip_line_suffix(h);
+    let no_frag = no_line.split(['?', '#']).next().unwrap_or(no_line);
+    let decoded = refs::unpct(no_frag);
+    let normalized = if cfg!(windows) && decoded.contains('\\') {
+        std::borrow::Cow::Owned(decoded.replace('\\', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(decoded.as_str())
+    };
+    let rel = normalized.trim_start_matches("./");
+    let safe_rel = !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.starts_with('\\')
+        && !rel.contains('\0')
+        && rel.split(['/', '\\']).all(|p| p != "..")
+        && !(cfg!(windows) && rel.contains(':'));
+    if !safe_rel { return false }
+    for r in roots {
+        if !r.is_empty() && std::path::Path::new(r).join(rel).is_file() { return true }
+    }
+    if !rel.contains('/') && !design_kind(rel).is_empty() {
+        for r in roots {
+            if !r.is_empty() && find_named(r, rel).is_some() { return true }
+        }
+    }
+    false
+}
+
+/// Remove relative `file: true` links from rendered Markdown nodes when `allow_rel(href)` returns `false`,
+/// unwrapping the `<a>` node to its inner `kids` (so inline code stays `<code>` with copy affordances, and prose stays text).
+pub fn filter_file_links(nodes: &mut Vec<serde_json::Value>, allow_rel: &dyn Fn(&str) -> bool) {
+    let mut out = Vec::with_capacity(nodes.len());
+    for mut n in std::mem::take(nodes) {
+        let is_file_link = n.get("tag").and_then(serde_json::Value::as_str) == Some("a")
+            && n.get("file").and_then(serde_json::Value::as_bool) == Some(true)
+            && n.get("ref").is_none();
+        if is_file_link {
+            if let Some(href) = n.get("href").and_then(serde_json::Value::as_str) {
+                if !is_abs_or_share_href(href) && !allow_rel(href) {
+                    if let Some(serde_json::Value::Array(mut kids)) = n.get_mut("kids").map(serde_json::Value::take) {
+                        filter_file_links(&mut kids, allow_rel);
+                        out.extend(kids);
+                    }
+                    continue;
+                }
+            }
+        }
+        if let Some(serde_json::Value::Array(kids)) = n.get_mut("kids") {
+            filter_file_links(kids, allow_rel);
+        }
+        out.push(n);
+    }
+    *nodes = out;
+}
+
 fn url_path(r: &str) -> String {
     let r = r.strip_prefix("localhost").filter(|rest| rest.starts_with(['/', '\\'])).unwrap_or(r);
     let r = refs::unpct(r);
@@ -394,4 +505,48 @@ mod tests {
         for plain in ["version 1.2 done", "e.g. this", "a .kicad_pcb file", "x.rs alone"] { assert!(t(plain).iter().all(|p| matches!(p, Piece::Text(_))), "{plain}: {:?}", t(plain)); }
     }
     #[test] fn bare_ids() { assert!(matches!(t("see t1700000000-1.")[1], Piece::Ref(..))); }
+    #[test] fn filter_file_links_strips_relative_but_keeps_absolute_and_share_links() {
+        for abs in [
+            "/home/user/proj/mech/case_top.stl",
+            "~/proj/docs/GUIDE.md:12",
+            "file:///home/user/proj/dist/EMAIL_DRAFT.md",
+            "C:\\work\\proj\\mech\\case.step",
+            "/s/0123456789abcdef0123456789abcdef0123456789abcdef/bundle.zip",
+            "backplane://thread/t1",
+        ] {
+            assert!(is_abs_or_share_href(abs), "expected abs/share: {abs}");
+        }
+        for rel in [
+            "mech/case_top.stl",
+            "docs/PLACEMENT_GUIDE.md",
+            "dist/EMAIL_DRAFT.md",
+            "./a.md",
+            "../b.rs",
+            "main.kicad_sch",
+        ] {
+            assert!(!is_abs_or_share_href(rel), "expected relative: {rel}");
+        }
+        let tok = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let md_text = format!(
+            "Code `mech/case_top.stl` and `docs/PLACEMENT_GUIDE.md` and `dist/EMAIL_DRAFT.md`, bare mech/case_base.stl, [Guide](docs/PLACEMENT_GUIDE.md), abs `/home/user/proj/mech/case_top.stl`, home ~/proj/docs/GUIDE.md, [Draft](file:///home/user/proj/dist/EMAIL_DRAFT.md), [Zip](/s/{tok}/f.zip), [Th](backplane://thread/t1), [Web](https://example.com)."
+        );
+        let mut nodes = crate::md::nodes_json(&crate::md::render(&md_text));
+        filter_file_links(&mut nodes, &|_| false);
+        let s = serde_json::to_string(&nodes).unwrap();
+        // Relative inline code unwraps to plain <code> with copy="path", no <a> wrapper
+        assert!(s.contains(r#"{"tag":"code","kids":[{"text":"mech/case_top.stl"}],"copy":"path"}"#), "{s}");
+        assert!(s.contains(r#"{"tag":"code","kids":[{"text":"docs/PLACEMENT_GUIDE.md"}],"copy":"path"}"#), "{s}");
+        assert!(s.contains(r#"{"tag":"code","kids":[{"text":"dist/EMAIL_DRAFT.md"}],"copy":"path"}"#), "{s}");
+        assert!(!s.contains(r#""href":"mech/case_top.stl""#), "{s}");
+        assert!(!s.contains(r#""href":"mech/case_base.stl""#), "{s}");
+        assert!(!s.contains(r#""href":"docs/PLACEMENT_GUIDE.md""#), "{s}");
+        assert!(!s.contains(r#""href":"dist/EMAIL_DRAFT.md""#), "{s}");
+        // Absolute, ~/, file://, /s/, backplane://, and https:// links remain clickable
+        assert!(s.contains(r#""href":"/home/user/proj/mech/case_top.stl","file":true"#), "{s}");
+        assert!(s.contains(r#""href":"~/proj/docs/GUIDE.md","file":true"#), "{s}");
+        assert!(s.contains(r#""href":"/home/user/proj/dist/EMAIL_DRAFT.md","file":true"#), "{s}");
+        assert!(s.contains(&format!(r#""href":"/s/{tok}/f.zip","file":true"#)), "{s}");
+        assert!(s.contains(r#""ref":"backplane://thread/t1""#), "{s}");
+        assert!(s.contains(r#""href":"https://example.com","file":false"#), "{s}");
+    }
 }

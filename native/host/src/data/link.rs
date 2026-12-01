@@ -158,12 +158,27 @@ pub(super) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
         use crate::present::filelink as fl;
         let roots = crate::files::share::roots_of(&g, &home, &extra);
         let projects = crate::files::share::projects_of(&g);
-        let th_root = crate::files::threadpath::resolve(
-            th,
-            |i| g.threads.get(i).map(|t| crate::files::threadpath::T { project: &t.project, worktree: &t.worktree, deleted: t.deleted }),
-            |i| g.projects.get(i).map(|p| crate::files::threadpath::P { root: &p.root, removed: p.removed }),
-        ).unwrap_or_default();
-        let th_proj_root = g.threads.get(th).filter(|t| !t.deleted).and_then(|t| g.projects.get(&t.project)).filter(|p| !p.removed).map(|p| p.root.clone()).unwrap_or_default();
+        let th_unbound = g.threads.get(th).map_or(true, |t| {
+            t.deleted
+                || t.project.is_empty()
+                || t.project == crate::sidebar::CHATS
+                || t.project == crate::sidebar::SCRATCH
+                || g.projects.get(&t.project).map_or(true, |p| p.removed || p.root.is_empty())
+        }) || crate::data::bot_chat(th);
+        let th_root = if th_unbound {
+            String::new()
+        } else {
+            crate::files::threadpath::resolve(
+                th,
+                |i| g.threads.get(i).map(|t| crate::files::threadpath::T { project: &t.project, worktree: &t.worktree, deleted: t.deleted }),
+                |i| g.projects.get(i).map(|p| crate::files::threadpath::P { root: &p.root, removed: p.removed }),
+            ).unwrap_or_default()
+        };
+        let th_proj_root = if th_unbound {
+            String::new()
+        } else {
+            g.threads.get(th).filter(|t| !t.deleted).and_then(|t| g.projects.get(&t.project)).filter(|p| !p.removed).map(|p| p.root.clone()).unwrap_or_default()
+        };
         let hint_root = if !hint_proj.is_empty() && !hint_proj.contains('~') {
             g.projects.get(&hint_proj).filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).unwrap_or_default()
         } else { String::new() };

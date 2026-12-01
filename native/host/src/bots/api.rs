@@ -228,7 +228,9 @@ pub fn rows_of(w: &super::world::World, uber: &str, mark: &Value) -> (Vec<Value>
 /// A post as a room's page shows it, with its Markdown blocks and code to copy (md/copy.rs: `copy`, [{text, cmd}]) when it has any.
 fn post_json(p: &Value, from: &str, now: u64) -> Value {
     let txt = p["text"].as_str().unwrap_or("");
-    let mut o = json!({"id":p["id"],"from":from,"text":p["text"],"ago":ago(now, p["at"].as_u64().unwrap_or(0)),"mine":from == "you","blocks":crate::present::thread::md_blocks(txt)});
+    let mut blocks = crate::present::thread::md_blocks(txt);
+    crate::md::links::filter_file_links(&mut blocks, &|_| false);
+    let mut o = json!({"id":p["id"],"from":from,"text":p["text"],"ago":ago(now, p["at"].as_u64().unwrap_or(0)),"mine":from == "you","blocks":blocks});
     let c = crate::md::copy::spans(txt); if !c.is_empty() { o["copy"] = json!(c) }
     o
 }
@@ -244,7 +246,7 @@ pub async fn room_page(hub: &Arc<Hub>, room: &str, now: u64) -> Option<Value> {
         return Some(json!({"kind":"room","id":room,"name":name,"title":name,"members":members.join(", "),"posts":posts,"mark":mark,"ephemeral":life.0,"closed":life.1,"keep":false}))
     }
     let b = of(hub)?;
-    let (name, members, life, swarm) = { let w = b.world().await; let r = w.room(room).filter(|r| !r.deleted)?; (r.name.clone(), super::swarm::names(&w, r).into_iter().map(|x| x.1).collect::<Vec<_>>(), (r.ephemeral, r.closed), r.swarm()) };
+    let (name, members, life, swarm, proj_root) = { let w = b.world().await; let r = w.room(room).filter(|r| !r.deleted)?; let pr = w.projects.get(&r.project).filter(|(_, root, rem)| !rem && !root.is_empty()).map(|(_, root, _)| root.clone()).unwrap_or_default(); (r.name.clone(), super::swarm::names(&w, r).into_iter().map(|x| x.1).collect::<Vec<_>>(), (r.ephemeral, r.closed), r.swarm(), pr) };
     let posts: Vec<Value> = if swarm { vec![] } else {
         room_posts(hub, room, 200).await?.into_iter().map(|p| { let from = p["from"].as_str().unwrap_or("").to_string();
             post_json(&p, &from, now) }).collect()
@@ -267,7 +269,23 @@ pub async fn room_page(hub: &Arc<Hub>, room: &str, now: u64) -> Option<Value> {
             if !guard {
                 let text = p["text"].as_str().unwrap_or("").to_string();
                 let id = p["id"].as_str().unwrap_or("").to_string();
-                if !p["blocks"].is_array() { p["blocks"] = json!(crate::present::thread::md_blocks(&text)); }
+                if !p["blocks"].is_array() {
+                    let mut blocks = crate::present::thread::md_blocks(&text);
+                    if proj_root.is_empty() {
+                        crate::md::links::filter_file_links(&mut blocks, &|_| false);
+                    } else if !room.contains('~') {
+                        let roots = [proj_root.as_str()];
+                        crate::md::links::filter_file_links(&mut blocks, &|href| crate::present::filelink::rel_exists_in_roots(&roots, href));
+                    }
+                    p["blocks"] = json!(blocks);
+                } else if let Some(Value::Array(blocks)) = p.get_mut("blocks") {
+                    if proj_root.is_empty() {
+                        crate::md::links::filter_file_links(blocks, &|_| false);
+                    } else if !room.contains('~') {
+                        let roots = [proj_root.as_str()];
+                        crate::md::links::filter_file_links(blocks, &|href| crate::present::filelink::rel_exists_in_roots(&roots, href));
+                    }
+                }
                 if i + 30 >= n_posts && crate::files::mimg::may(&text) {
                     let imgs = crate::present::thread::images(&id, &text);
                     if !imgs.is_empty() { p["images"] = json!(imgs); }

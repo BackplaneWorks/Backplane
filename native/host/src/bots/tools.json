@@ -478,7 +478,7 @@
    "properties": {
     "text": {
      "type": "string",
-     "description": "What they should know, short: the first line is what the alert shows."
+     "description": "What they should know, short: the first line is what the alert shows. Any file references must be full absolute paths under their project folder, never bare relative paths."
     },
     "reason": {
      "type": "string",

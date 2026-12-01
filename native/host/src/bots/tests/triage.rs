@@ -331,12 +331,18 @@ fn triage_view(ev: &[Value]) -> Vec<String> {
     until(&hub, |l| l.iter().filter(|e| e["$"] == "WorktreeSet").count() == 2).await;
     let at = bots.world().await.bot(&ada).unwrap().thread.clone();
     let p = bots.bot_prompt(&at).await; assert!(p.contains("# You are ada, a Backplane bot") && p.contains("dry and brief") && crate::plat::tmp::sl(&p).contains(&format!("/bots/{ada})")), "{p}"); assert!(!p.contains("You are the uberbot"));
+    assert!(p.contains("full absolute path under that project's folder"), "regular bot prompt instructs absolute paths: {p}");
     assert!(p.contains("A room pauses after 12 messages in a row") && p.contains("in their time zone, which is "), "{p}"); // the zone itself is the host's, or whatever TZ another test of this process set
     let u = bots.bot_prompt(&chat).await; assert!(u.contains("# You are the uberbot") && u.contains("<recent_private_triage_assessments>"), "{u}");
+    assert!(u.contains("full absolute paths rooted in the owning project's folder"), "uberbot prompt instructs absolute paths: {u}");
     assert_eq!(bots.bot_prompt("t-plain").await, "", "a plain thread has no bot part");
     routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await; settle(&bots).await;
     let th = runs(&hub)[0]["thread"].as_str().unwrap().to_string(); let r = bots.bot_prompt(&th).await;
     assert!(r.starts_with("\n# Private coordinator mailroom") && !r.contains("# You are bub"), "a triage run borrows no persona: {r}");
+    assert!(r.contains("full absolute project-rooted file paths"), "triage run prompt instructs absolute paths: {r}");
+    assert!(crate::bots::mail::escalate::PRIVATE_BRIEF.contains("full absolute paths rooted in the owning project folder"));
+    assert!(crate::bots::mail::tools::tool("tell_person")["inputSchema"]["properties"]["text"]["description"].as_str().unwrap().contains("full absolute paths"));
+    assert!(include_str!("../tools.json").contains("full absolute paths under their project folder"));
     assert_eq!(rpc(&hub, "bots.remember", json!({"bot":ada,"key":"tea","kind":"pref","text":"likes tea"})).await["ok"], true);
     assert!(crate::bots::mail::prompt::memory(&*bots.world().await, &at, "anything", now_s()).contains("likes tea"), "what a turn starts with");
 }
@@ -408,7 +414,7 @@ fn lanes(hub: &Arc<Hub>, bub: &str) -> Vec<String> { runs(hub).iter().filter_map
     due_now(&hub, &bots, &bub).await;
     let ls = lanes(&hub, &bub); assert_eq!(ls.len(), 1, "one lane for the batch");
     let ride = rec.rides.lock().unwrap().iter().find(|r| r.0 == ls[0]).cloned().unwrap();
-    assert!(ride.2.contains("pref.fewer-progress-notes") && ride.2.contains("KiCad embed") && ride.2.contains("Running hub build:") && ride.2.contains("tell_person key: done:"), "{}", ride.2);
+    assert!(ride.2.contains("pref.fewer-progress-notes") && ride.2.contains("KiCad embed") && ride.2.contains("Running hub build:") && ride.2.contains("tell_person key: done:") && ride.2.contains("full absolute path under its project folder"), "{}", ride.2);
     let key = ride.2.split("tell_person key: ").nth(1).unwrap().lines().next().unwrap().to_string();
     running(&hub, &ls[0]).await; settle(&bots).await;
     let line = "KiCad embed landed (1a2b3c4): not in your running build yet, it needs a hub restart; then open a board and press Open in KiCad.";
@@ -1301,4 +1307,19 @@ async fn bots_flush_mirrored_fallback(hb: &Arc<Hub>, bb: &Arc<Bots>, ubb: &str, 
     settle(bb).await;
     bb.done_tick_at(ts + crate::bots::mail::done::FALLBACK_AFTER + crate::bots::mail::gate::BATCH + 10).await;
     settle(bb).await;
+}
+
+#[tokio::test] async fn done_batch_brief_includes_thread_project_root() {
+    let (hub, bots, rec, bub, chat) = uber("done-proj").await;
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p_hw","title":"Hardware","root":"/w/hardware","at":now_s()}),
+        json!({"$":"ThreadCreated","id":"t_hw","project":"p_hw","title":"Case STL","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now_s()}),
+    ]).await.unwrap();
+    let text = crate::agents::launch::note("t_hw", "Case STL", "completed", "Exported /w/hardware/mech/case_top.stl.");
+    report(&bots, &chat, "t_hw", "launch", &text).await; settle(&bots).await;
+    due_now(&hub, &bots, &bub).await;
+    let ls = lanes(&hub, &bub);
+    assert_eq!(ls.len(), 1);
+    let ride = rec.rides.lock().unwrap().iter().find(|r| r.0 == ls[0]).cloned().unwrap();
+    assert!(ride.2.contains("project /w/hardware"), "{}", ride.2);
 }
