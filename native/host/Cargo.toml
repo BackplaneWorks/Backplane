@@ -12,6 +12,8 @@ path = "src/main.rs"
 [features]
 # test/update only: trust one more update key, read at run time (update/rel.rs). Never in a release: release.yml refuses a binary carrying it.
 e2e-trust = []
+# local-only dev flag: automatic desktop-hub linking to Backplane Enterprise. Never in release or nightly: scripts/enterprise-autolink-gate.sh refuses binaries carrying its mark.
+enterprise-autolink = []
 
 [dependencies]
 anyhow = "1"

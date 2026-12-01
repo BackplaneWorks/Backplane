@@ -41,6 +41,8 @@ struct CredFile {
 pub struct VmSummary {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
     pub state: String,
     pub tunnel_state: String,
     pub region: String,
@@ -97,6 +99,7 @@ struct State {
     login: Option<PendingLogin>,
     bridge: Option<BridgeProcess>,
     next_bridge_gen: u64,
+    autolink: super::enterprise_autolink::AutolinkState,
     note: String,
     err: String,
 }
@@ -118,6 +121,14 @@ pub fn shared() -> Arc<Shared> {
 }
 
 impl Shared {
+    pub(crate) fn with_autolink<R>(
+        &self,
+        f: impl FnOnce(&mut super::enterprise_autolink::AutolinkState) -> R,
+    ) -> R {
+        let mut g = self.st.lock().unwrap();
+        f(&mut g.autolink)
+    }
+
     /// Sanitized JSON published under `hub.info["enterprise"]`.
     /// Never includes bearer tokens, PKCE verifiers, or secret values.
     pub fn view(&self) -> Value {
@@ -128,7 +139,7 @@ impl Shared {
             .and_then(|id| g.vm_grants.get(id))
             .cloned()
             .unwrap_or_default();
-        json!({
+        let mut out = json!({
             "signedIn": g.signed_in,
             "url": g.url,
             "org": g.org,
@@ -149,7 +160,11 @@ impl Shared {
             })),
             "note": g.note,
             "err": g.err,
-        })
+        });
+        if let Some(al) = super::enterprise_autolink::view_value(&g.autolink) {
+            out["autolink"] = al;
+        }
+        out
     }
 
     pub async fn publish(&self, hub: &Arc<Hub>) {
@@ -200,7 +215,7 @@ pub fn install(hub: &Arc<Hub>) {
     install_with(hub, shared());
 }
 
-fn install_with(hub: &Arc<Hub>, sh: Arc<Shared>) {
+pub(crate) fn install_with(hub: &Arc<Hub>, sh: Arc<Shared>) {
     hub.register_rpc(Arc::new(Rpc(sh.clone())));
     if let Ok(Some((url, _))) = read_credentials(&hub.cfg.home) {
         {
@@ -213,6 +228,7 @@ fn install_with(hub: &Arc<Hub>, sh: Arc<Shared>) {
         tokio::spawn(async move {
             s.publish(&h).await;
             if !copy::on() {
+                super::enterprise_autolink::ensure_started(&h, &s).await;
                 let _ = refresh_account(&h, &s).await;
                 s.publish(&h).await;
             }
@@ -265,6 +281,90 @@ fn secret_path(home: &Path) -> PathBuf {
     home.join("secrets").join("enterprise.json")
 }
 
+pub(crate) fn secret_path_pub(home: &Path) -> PathBuf {
+    secret_path(home)
+}
+
+pub(crate) fn read_credentials_pub(home: &Path) -> Result<Option<(String, String)>, String> {
+    read_credentials(home)
+}
+
+pub(crate) fn redact_text(s: &str) -> String {
+    redact_enterprise_tokens(s)
+}
+
+pub(crate) fn extra_ca_cert_path_pub() -> Option<String> {
+    extra_ca_cert_path()
+}
+
+pub(crate) fn hub_local_url_pub(hub: &Arc<Hub>) -> String {
+    hub_local_url(hub)
+}
+
+pub(crate) fn resolve_relay_bin_pub() -> String {
+    resolve_relay_bin()
+}
+
+/// Returns the sanitized `autolink` status object for `sh` when enabled; `None` otherwise.
+pub(crate) fn autolink_view_with(sh: &Arc<Shared>) -> Option<Value> {
+    let g = sh.st.lock().unwrap();
+    super::enterprise_autolink::view_value(&g.autolink)
+}
+
+/// Returns the sanitized `autolink` status object when `enterprise-autolink` is enabled; `None` otherwise.
+pub fn autolink_view() -> Option<Value> {
+    autolink_view_with(&shared())
+}
+
+/// Called by `crate::enterprise::Enterprise` after PKCE or token sign-in so `enterprise_hub`
+/// stays in sync and triggers desktop auto-link when the feature flag is enabled.
+pub async fn sync_after_signin(hub: &Arc<Hub>) {
+    sync_after_signin_with(hub, &shared()).await;
+}
+
+pub(crate) async fn sync_after_signin_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
+    if let Ok(Some((url, _))) = read_credentials(&hub.cfg.home) {
+        {
+            let mut g = sh.st.lock().unwrap();
+            g.signed_in = true;
+            g.url = url;
+            g.err.clear();
+        }
+        sh.publish(hub).await;
+        if !copy::on() && super::enterprise_autolink::enabled_for(sh) {
+            super::enterprise_autolink::ensure_started(hub, sh).await;
+        }
+    }
+}
+
+/// Called by `crate::enterprise::Enterprise` before removing `secrets/enterprise.json` on sign-out.
+pub async fn sync_before_signout(hub: &Arc<Hub>) {
+    sync_before_signout_with(hub, &shared()).await;
+}
+
+pub(crate) async fn sync_before_signout_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
+    stop_bridge(sh).await;
+    super::enterprise_autolink::unlink_and_stop(hub, sh, false).await;
+    {
+        let mut g = sh.st.lock().unwrap();
+        let cancel_tx = g.login.take().and_then(|mut l| l.cancel_tx.take());
+        if let Some(tx) = cancel_tx {
+            let _ = tx.send(());
+        }
+        g.signed_in = false;
+        g.email.clear();
+        g.tenant_name.clear();
+        g.role.clear();
+        g.vms.clear();
+        g.vault_secrets.clear();
+        g.vm_grants.clear();
+        g.selected_vm = None;
+        g.note.clear();
+        g.err.clear();
+    }
+    sh.publish(hub).await;
+}
+
 pub fn write_credentials(home: &Path, url: &str, token: &str) -> Result<(), String> {
     let clean_url = normalize_enterprise_url(url)?;
     let tok = token.trim();
@@ -277,11 +377,17 @@ pub fn write_credentials(home: &Path, url: &str, token: &str) -> Result<(), Stri
         .mode(0o700)
         .create(&dir)
         .map_err(|e| format!("create secrets directory: {e}"))?;
-    let payload = serde_json::to_string_pretty(&CredFile {
-        url: clean_url,
-        token: tok.to_string(),
-    })
-    .map_err(|e| format!("serialize Enterprise credentials: {e}"))?;
+    let payload = {
+        let mut obj = std::fs::read_to_string(secret_path(home))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        obj.insert("url".into(), Value::String(clean_url));
+        obj.insert("token".into(), Value::String(tok.to_string()));
+        serde_json::to_string_pretty(&Value::Object(obj))
+            .map_err(|e| format!("serialize Enterprise credentials: {e}"))?
+    };
     let suffix = hex::encode(urandom(8));
     let tmp = dir.join(format!(".enterprise.json.tmp.{suffix}"));
     {
@@ -559,6 +665,7 @@ async fn refresh_account_with(url: &str, token: &str, sh: &Arc<Shared>) -> Resul
             Some(VmSummary {
                 id,
                 name: v["name"].as_str().unwrap_or("Remote VM").to_string(),
+                kind: v["kind"].as_str().unwrap_or("").to_string(),
                 state: v["state"].as_str().unwrap_or("unknown").to_string(),
                 tunnel_state: v["tunnelState"].as_str().unwrap_or("offline").to_string(),
                 region: v["region"].as_str().unwrap_or("").to_string(),
@@ -834,6 +941,10 @@ async fn finish_pkce_callback(
             }
             let _ = refresh_account_with(&url, &tok, &sh).await;
             let _ = settings_backup::sync(&hub).await;
+            super::enterprise_autolink::ensure_started(&hub, &sh).await;
+            if let Some(ent) = crate::enterprise::get() {
+                ent.notify_external_change().await;
+            }
         }
         Ok((st, body)) => {
             let mut g = sh.st.lock().unwrap();
@@ -847,6 +958,7 @@ async fn finish_pkce_callback(
         }
     }
     sh.publish(&hub).await;
+    hub.push_all(&json!({"t": "enterprise"}));
 }
 
 async fn stop_bridge(sh: &Arc<Shared>) {
@@ -1287,6 +1399,11 @@ pub async fn act(
             write_credentials(&hub.cfg.home, &url, tok)?;
             sh.st.lock().unwrap().note = "Connected to Backplane Enterprise.".into();
             let _ = settings_backup::sync(hub).await;
+            super::enterprise_autolink::ensure_started(hub, sh).await;
+            if let Some(ent) = crate::enterprise::get() {
+                ent.notify_external_change().await;
+            }
+            hub.push_all(&json!({"t": "enterprise"}));
             Ok(json!({}))
         }
         "enterprise-refresh" => {
@@ -1298,6 +1415,7 @@ pub async fn act(
         }
         "enterprise-logout" => {
             stop_bridge(sh).await;
+            super::enterprise_autolink::unlink_and_stop(hub, sh, false).await;
             if let Ok(Some((url, token))) = read_credentials(&hub.cfg.home) {
                 if !copy::on() {
                     let _ = api_call("POST", &format!("{url}/v1/auth/logout"), Some(&token), None).await;
@@ -1321,6 +1439,10 @@ pub async fn act(
                 g.note.clear();
                 g.err.clear();
             }
+            if let Some(ent) = crate::enterprise::get() {
+                ent.notify_external_change().await;
+            }
+            hub.push_all(&json!({"t": "enterprise"}));
             Ok(json!({}))
         }
         "enterprise-vm-connect" => {
@@ -1525,6 +1647,19 @@ pub async fn act(
             refresh_vm_secrets_with(&url, &token, &vm_id, sh).await?;
             Ok(json!({}))
         }
+        #[cfg(feature = "enterprise-autolink")]
+        "enterprise-autolink-reconnect" if super::enterprise_autolink::enabled_for(sh) => {
+            super::enterprise_autolink::reconnect(hub, sh).await?;
+            Ok(json!({}))
+        }
+        #[cfg(feature = "enterprise-autolink")]
+        "enterprise-autolink-unlink" if super::enterprise_autolink::enabled_for(sh) => {
+            if copy::on() {
+                return Err(copy::refusal("enterprise"));
+            }
+            super::enterprise_autolink::unlink_and_stop(hub, sh, true).await;
+            Ok(json!({}))
+        }
         _ => Err(format!("unknown Enterprise action {action:?}")),
     }
 }
@@ -1650,14 +1785,65 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         r.push(warn_row);
     }
 
+    let autolink_id = if let Some(al) = v.get("autolink").filter(|x| x.is_object()) {
+        let st = al["state"].as_str().unwrap_or("idle");
+        let name = al["machineName"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("This desktop");
+        let reason = al["reason"].as_str().unwrap_or("").trim();
+        let mut parts = vec![name.to_string()];
+        let status_word = match st {
+            "connected" => "linked & connected",
+            "linking" => "linking to Enterprise…",
+            "reconnecting" => "reconnecting…",
+            "unlinked" => "unlinked",
+            "unlinked_by_admin" => "unlinked by admin",
+            "auth_expired" => "sign-in expired or revoked",
+            "disabled_on_server" => "disabled on Enterprise server",
+            "error" | "conflict" | "no_relay_url" => "link error",
+            _ => "ready to link",
+        };
+        parts.push(status_word.to_string());
+        if !reason.is_empty() {
+            parts.push(reason.to_string());
+        }
+        let buttons = match st {
+            "connected" | "linking" => vec![btn("Unlink", "enterprise-autolink-unlink", "", false)],
+            "reconnecting" => vec![
+                btn("Reconnect", "enterprise-autolink-reconnect", "", true),
+                btn("Unlink", "enterprise-autolink-unlink", "", false),
+            ],
+            "unlinked" | "error" | "conflict" | "no_relay_url" | "idle" => {
+                vec![btn("Reconnect", "enterprise-autolink-reconnect", "", true)]
+            }
+            _ => Vec::new(),
+        };
+        let mut al_row = row("Desktop hub", &parts.join(" · "), buttons);
+        if matches!(st, "auth_expired" | "unlinked_by_admin" | "error" | "conflict" | "no_relay_url") {
+            al_row["tone"] = json!("warn");
+        }
+        r.push(al_row);
+        al["machineId"].as_str().unwrap_or("")
+    } else {
+        ""
+    };
+
     let bridge_vm = v["bridge"]["vmId"].as_str().unwrap_or("");
     let bridge_listen = v["bridge"]["peerListen"].as_str().unwrap_or("");
     let bridge_status = v["bridge"]["status"].as_str().unwrap_or("");
     let bridge_err = v["bridge"]["lastError"].as_str().unwrap_or("");
     let selected_vm = v["selectedVm"].as_str().unwrap_or("");
     let vms = v["vms"].as_array().cloned().unwrap_or_default();
+    let visible_vms: Vec<&Value> = vms
+        .iter()
+        .filter(|vm| {
+            let id = vm["id"].as_str().unwrap_or("");
+            autolink_id.is_empty() || id != autolink_id
+        })
+        .collect();
 
-    if vms.is_empty() {
+    if visible_vms.is_empty() {
         r.push(row(
             "Cloud Hubs",
             "No Cloud Hubs provisioned yet. Create one in Backplane Enterprise Admin.",
@@ -1666,14 +1852,24 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         return r;
     }
 
-    for vm in &vms {
+    for vm in visible_vms {
         let id = vm["id"].as_str().unwrap_or("");
-        let name = vm["name"].as_str().unwrap_or("Cloud Hub");
+        let is_desktop = vm["kind"].as_str() == Some("desktop");
+        let name = vm["name"]
+            .as_str()
+            .unwrap_or(if is_desktop { "Desktop hub" } else { "Cloud Hub" });
         let state = vm["state"].as_str().unwrap_or("unknown");
         let tunnel = vm["tunnelState"].as_str().unwrap_or("offline");
         let region = vm["region"].as_str().unwrap_or("");
         let is_connected = !id.is_empty() && id == bridge_vm;
-        let mut parts = vec![format!("VM {state}"), format!("relay {tunnel}")];
+        let mut parts = vec![
+            if is_desktop {
+                format!("Desktop hub {state}")
+            } else {
+                format!("VM {state}")
+            },
+            format!("relay {tunnel}"),
+        ];
         if !region.is_empty() {
             parts.push(region.to_string());
         }
@@ -1695,11 +1891,18 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         } else {
             vec![btn("Connect", "enterprise-vm-connect", id, true)]
         };
-        if state == "running" {
+        if !is_desktop && state == "running" {
             buttons.push(btn("Stop VM", "enterprise-vm-stop", id, false));
         }
-        buttons.push(btn("Credentials", "enterprise-vm-secrets", id, selected_vm == id));
-        r.push(row(&format!("Cloud Hub: {name}"), &parts.join(" · "), buttons));
+        if !is_desktop {
+            buttons.push(btn("Credentials", "enterprise-vm-secrets", id, selected_vm == id));
+        }
+        let row_label = if is_desktop {
+            format!("Desktop hub: {name}")
+        } else {
+            format!("Cloud Hub: {name}")
+        };
+        r.push(row(&row_label, &parts.join(" · "), buttons));
     }
 
     if !selected_vm.is_empty() {

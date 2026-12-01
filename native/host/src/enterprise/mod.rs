@@ -69,6 +69,7 @@ pub struct Enterprise {
     pub hub: Arc<Hub>,
     attempts: Mutex<Vec<Attempt>>,
     health: Mutex<CachedHealth>,
+    net_shared: Arc<crate::net::enterprise_hub::Shared>,
 }
 
 /// Normalize and validate an Enterprise server URL.
@@ -370,10 +371,18 @@ pub fn start(hub: &Arc<Hub>) -> Arc<Enterprise> {
 
 impl Enterprise {
     pub fn new(hub: &Arc<Hub>) -> Arc<Enterprise> {
+        Self::new_with_shared(hub, crate::net::enterprise_hub::shared())
+    }
+
+    pub(crate) fn new_with_shared(
+        hub: &Arc<Hub>,
+        net_shared: Arc<crate::net::enterprise_hub::Shared>,
+    ) -> Arc<Enterprise> {
         let e = Arc::new(Enterprise {
             hub: hub.clone(),
             attempts: Mutex::new(Vec::new()),
             health: Mutex::new(CachedHealth::default()),
+            net_shared,
         });
         hub.register_rpc(Arc::new(EnterpriseRpc(Arc::downgrade(&e))));
         hub.register_http(Arc::new(Route(Arc::downgrade(&e))));
@@ -436,7 +445,7 @@ impl Enterprise {
                 .unwrap_or_else(|| json!({"busy": false}))
         };
 
-        match sec {
+        let mut out = match sec {
             Some(s) => {
                 let conn_status = if health.status.is_empty() { "connected" } else { health.status.as_str() };
                 json!({
@@ -470,7 +479,11 @@ impl Enterprise {
                 "remote_hub": remote_hub,
                 "signin": signin,
             }),
+        };
+        if let Some(al) = crate::net::enterprise_hub::autolink_view_with(&self.net_shared) {
+            out["autolink"] = al;
         }
+        out
     }
 
     /// Start a PKCE S256 browser sign-in flow.
@@ -588,6 +601,7 @@ impl Enterprise {
             x.error.clear();
         });
         self.publish_info().await;
+        crate::net::enterprise_hub::sync_after_signin_with(&self.hub, &self.net_shared).await;
         let hub = self.hub.clone();
         tokio::spawn(async move {
             let _ = crate::net::settings_backup::sync(&hub).await;
@@ -625,6 +639,7 @@ impl Enterprise {
             checked_at: now_s(),
         };
         self.publish_info().await;
+        crate::net::enterprise_hub::sync_after_signin_with(&self.hub, &self.net_shared).await;
         let hub = self.hub.clone();
         tokio::spawn(async move {
             let _ = crate::net::settings_backup::sync(&hub).await;
@@ -669,8 +684,26 @@ impl Enterprise {
         }
     }
 
-    /// Sign out: revoke token remotely (best-effort) and remove `<home>/secrets/enterprise.json`.
+    /// Notify `Enterprise` after `enterprise_hub` wrote or removed `secrets/enterprise.json`.
+    pub async fn notify_external_change(&self) {
+        if read_secrets(&self.home()).is_some() {
+            *self.health.lock().unwrap() = CachedHealth {
+                status: "connected".into(),
+                error: String::new(),
+                checked_at: now_s(),
+            };
+        } else {
+            *self.health.lock().unwrap() = CachedHealth::default();
+            self.attempts.lock().unwrap().clear();
+        }
+        self.publish_info().await;
+        self.hub.push_all(&json!({"t": "enterprise"}));
+    }
+
+    /// Sign out: unlink desktop auto-link while credentials exist, revoke token remotely (best-effort),
+    /// and remove `<home>/secrets/enterprise.json`.
     pub async fn sign_out(&self) -> Result<(), String> {
+        crate::net::enterprise_hub::sync_before_signout_with(&self.hub, &self.net_shared).await;
         if let Some(s) = read_secrets(&self.home()) {
             if !crate::copy::on() {
                 let home = self.home();
@@ -746,6 +779,24 @@ impl RpcHandler for EnterpriseRpc {
                     Ok(()) => ok(ent.status_view().await),
                     Err(e) => err(e),
                 },
+                #[cfg(feature = "enterprise-autolink")]
+                "autolink_reconnect" if crate::net::enterprise_autolink::enabled_for(&ent.net_shared) => {
+                    let r = crate::net::enterprise_hub::act(&ent.hub, &ent.net_shared, "enterprise-autolink-reconnect", "", &json!({})).await;
+                    ent.net_shared.publish(&ent.hub).await;
+                    match r {
+                        Ok(_) => ok(ent.status_view().await),
+                        Err(e) => err(e),
+                    }
+                }
+                #[cfg(feature = "enterprise-autolink")]
+                "autolink_unlink" if crate::net::enterprise_autolink::enabled_for(&ent.net_shared) => {
+                    let r = crate::net::enterprise_hub::act(&ent.hub, &ent.net_shared, "enterprise-autolink-unlink", "", &json!({})).await;
+                    ent.net_shared.publish(&ent.hub).await;
+                    match r {
+                        Ok(_) => ok(ent.status_view().await),
+                        Err(e) => err(e),
+                    }
+                }
                 other => err(format!("unknown enterprise op {other:?}")),
             }
         })
