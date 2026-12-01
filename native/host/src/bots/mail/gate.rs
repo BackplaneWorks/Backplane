@@ -300,7 +300,8 @@ impl<'a> Ctx<'a> {
         let t = |i: &Value| i["text"].as_str().unwrap_or("").trim().to_string();
         // the urgent ones first
         let mut xs = xs; xs.sort_by_key(|i| i["kind"] != "needs_you");
-        let text = match xs.as_slice() { [one] => t(one), _ => xs.iter().map(|i| format!("- {}", t(i).replace('\n', " "))).collect::<Vec<_>>().join("\n") };
+        let texts: Vec<String> = xs.iter().map(t).collect();
+        let text = format_tell_batch(&texts);
         let key = format!("tell-batch:{}", self.id("tb"));
         let told = self.private_tell_as(bot, &lane, &text, &key);
         Step { cs, outs: vec![] }.cat(told)
@@ -309,6 +310,20 @@ impl<'a> Ctx<'a> {
     pub fn tell_due(&self) -> Vec<String> {
         let ub = self.w.uber_bot(); let due = num(self.setting(&due_key(&ub), ""));
         if ub.is_empty() || due == 0 || self.now < due { vec![] } else { vec![ub] }
+    }
+}
+
+/// Format one or more batched tells into a single chat message.
+/// Single-line batches stay compact (`- a\n- b`); any batch containing a multi-line tell
+/// separates items with a horizontal rule (`\n\n---\n\n`) so headings, sub-bullets and
+/// paragraphs keep their markdown structure instead of collapsing into a wall of text.
+pub(crate) fn format_tell_batch(texts: &[String]) -> String {
+    let items: Vec<String> = texts.iter().map(|s| s.replace("\r\n", "\n").trim().to_string()).filter(|s| !s.is_empty()).collect();
+    match items.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        many if many.iter().any(|s| s.contains('\n')) => many.join("\n\n---\n\n"),
+        many => many.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n"),
     }
 }
 
@@ -501,5 +516,22 @@ mod laws {
         assert!(quiet_report("The Follow lane's fix build is written, compiled for Windows, and queued with Carbon. No results yet."));
         assert!(!quiet_report("Landed 1a2b3c4 on main: KiCad opens inside the Board tab."));
         assert!(!quiet_report("Nothing landed, but the bp.13.x licence decision needs your answer."));
+    }
+    #[test] fn tell_batch_preserves_multiline_markdown_structure() {
+        // Single-line items stay compact bulleted list.
+        assert_eq!(
+            format_tell_batch(&["PR #101 landed on main.".into(), "PR #102 landed on main.".into()]),
+            "- PR #101 landed on main.\n- PR #102 landed on main."
+        );
+        // Multi-line tell (e.g. Morning Summary with headings & bullets) keeps its newlines and blocks.
+        let summary = "## Morning Summary\n- Overnight: all checks green\n- Next: review #103";
+        let other = "PR #101 landed on main.";
+        let out = format_tell_batch(&[other.into(), summary.into()]);
+        assert_eq!(out, format!("{other}\n\n---\n\n{summary}"));
+        assert!(out.contains("\n- Overnight: all checks green\n- Next: review #103"));
+        // Verify the hub's markdown renderer produces real blocks (p, hr, h4, ul) rather than a flattened paragraph.
+        let nodes = crate::md::render(&out);
+        let tags: Vec<&str> = nodes.iter().filter_map(|n| match n { crate::md::Node::El { tag, .. } => Some(*tag), _ => None }).collect();
+        assert_eq!(tags, vec!["p", "hr", "h4", "ul"]);
     }
 }
