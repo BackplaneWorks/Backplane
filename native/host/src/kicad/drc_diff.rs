@@ -23,13 +23,20 @@ fn finding_key(section: &str, v: &Value) -> (String, Value) {
     }).unwrap_or_default();
     items.sort();
     let key = format!("{section}|{ty}|{sev}|{desc}|{}", items.join(";"));
-    let compact = json!({
+    let mut compact = json!({
         "section": section,
         "type": ty,
         "severity": sev,
         "description": desc,
         "items": items,
     });
+    if section == "parity" && ty == "missing_footprint" {
+        compact["suggested_actions"] = json!([
+            "delete_from_schematic",
+            "mark_dnp_exclude_from_board",
+            "accept_known_difference"
+        ]);
+    }
     (key, compact)
 }
 
@@ -100,7 +107,8 @@ pub fn diff_reports(current: &Value, baseline: Option<&Value>) -> Value {
 }
 
 fn run_kicad_drc(cli: &str, board: &Path, refill_zones: bool, schematic_parity: bool) -> Result<Value, String> {
-    let tmp = std::env::temp_dir().join(format!("bp-drc-{}-{}.json", std::process::id(), crate::files::kicad::watch::fnv(&board.to_string_lossy())));
+    let tmp_dir = crate::plat::tmp::dir("bp-drc");
+    let tmp = tmp_dir.join(format!("drc-{}.json", crate::files::kicad::watch::fnv(&board.to_string_lossy())));
     let mut cmd = crate::proc::std_cmd(crate::proc::Kind::Local, cli);
     cmd.args(["pcb", "drc", "--format", "json", "--severity-all", "-o"]).arg(&tmp);
     if refill_zones { cmd.arg("--refill-zones"); }
@@ -108,7 +116,6 @@ fn run_kicad_drc(cli: &str, board: &Path, refill_zones: bool, schematic_parity: 
     cmd.arg(board);
     let out = cmd.output().map_err(|e| format!("could not run kicad-cli: {e}"))?;
     let bytes = std::fs::read(&tmp);
-    let _ = std::fs::remove_file(&tmp);
     let bytes = bytes.map_err(|_| {
         let err = String::from_utf8_lossy(&out.stderr);
         format!("kicad-cli pcb drc produced no report (exit {:?}): {}", out.status.code(), err.trim())
@@ -210,6 +217,10 @@ mod tests {
         assert_eq!(d["new_vs_baseline_count"], 1);
         assert_eq!(d["gone_vs_baseline_count"], 1);
         assert_eq!(d["new_vs_baseline"][0]["type"], "missing_footprint");
+        assert_eq!(
+            d["new_vs_baseline"][0]["suggested_actions"],
+            json!(["delete_from_schematic", "mark_dnp_exclude_from_board", "accept_known_difference"])
+        );
         assert_eq!(d["gone_vs_baseline"][0]["items"][0], "J1");
     }
 }
