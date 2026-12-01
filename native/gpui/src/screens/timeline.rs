@@ -274,12 +274,57 @@ pub fn line_rects(a: Point<Pixels>, b: Point<Pixels>, lh: Pixels, left: Pixels, 
 }
 struct Chip { range: Range<usize>, text: SharedString, cmd: bool, id: SharedString, el: Option<AnyElement>, hot: Vec<Bounds<Pixels>>, shown: bool }
 
-/// The room a code span's buttons take after its end (they show over what follows while the pointer is there): one icon, or two for a command.
+/// The room a code span's buttons take: one icon, or two for a command.
 fn chip_room(cmd: bool) -> f32 { if cmd { 52. } else { 28. } }
 /// Where the pointer keeps a span's buttons shown: over the span itself (`rects`: where it is drawn, row by row) and over the room after its end
 /// (`b`, lines `lh` tall) where the buttons go.
 pub fn chip_hot(mut rects: Vec<Bounds<Pixels>>, b: Point<Pixels>, lh: Pixels, room: Pixels) -> Vec<Bounds<Pixels>> {
     rects.push(Bounds::from_corners(point(b.x, b.y - px(3.)), point(b.x + room, b.y + lh + px(3.))));
+    rects
+}
+/// Where an inline code span's copy bar sits (`last`: the span's last wrapped-row bounds,
+/// `bar_size`: the laid-out button bar size, `lh`: line height, `vw`: viewport width,
+/// `following_x`: the left edge of the next non-whitespace glyph on the same line, if any).
+/// Never overlaps text outside the code span on the same line.
+pub fn chip_bar_bounds(
+    last: Bounds<Pixels>,
+    bar_size: Size<Pixels>,
+    lh: Pixels,
+    vw: Pixels,
+    following_x: Option<Pixels>,
+) -> Bounds<Pixels> {
+    let mid_y = last.top() + (lh - bar_size.height) / 2.;
+    let fits_after = match following_x {
+        None => last.right() + px(2.) + bar_size.width <= vw - px(4.),
+        Some(nx) => last.right() + px(2.) + bar_size.width <= nx - px(2.),
+    };
+    if fits_after {
+        return Bounds::new(point((last.right() + px(2.)).max(px(0.)), mid_y), bar_size);
+    }
+    if last.size.width >= bar_size.width {
+        let x = (last.right() - bar_size.width).max(last.left()).min((vw - bar_size.width - px(4.)).max(px(0.)));
+        return Bounds::new(point(x, mid_y), bar_size);
+    }
+    let x = last.left().min((vw - bar_size.width - px(4.)).max(px(0.))).max(px(0.));
+    let y = if last.top() >= bar_size.height + px(2.) {
+        last.top() - bar_size.height - px(2.)
+    } else {
+        last.bottom() + px(2.)
+    };
+    Bounds::new(point(x, y), bar_size)
+}
+fn chip_hot_for(mut rects: Vec<Bounds<Pixels>>, last: Bounds<Pixels>, bar: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+    let pad = px(3.);
+    let inside = bar.left() >= last.left() && bar.right() <= last.right() && bar.top() >= last.top() - pad && bar.bottom() <= last.bottom() + pad;
+    if !inside {
+        if bar.left() >= last.right() {
+            rects.push(Bounds::from_corners(point(last.right(), bar.top().min(last.top()) - pad), point(bar.right() + pad, bar.bottom().max(last.bottom()) + pad)));
+        } else {
+            let min_y = bar.top().min(last.top()) - pad;
+            let max_y = bar.bottom().max(last.bottom()) + pad;
+            rects.push(Bounds::from_corners(point(bar.left() - pad, min_y), point(bar.right() + pad, max_y)));
+        }
+    }
     rects
 }
 
@@ -379,11 +424,21 @@ impl Element for SelText {
                 out.push((window.insert_hitbox(rect, HitboxBehavior::Normal), CursorStyle::PointingHand));
             }
         }
-        // a code span's copy button (and Run in terminal for a command), after its end, while the pointer is over it or a button has the keyboard
+        // a code span's copy button (and Run in terminal for a command), placed without overlapping following text, while the pointer is over it or a button has the keyboard
+        let plain_text = md::plain(&self.spans);
         let mouse = window.mouse_position(); let app = self.reg.borrow().app.clone(); let light = self.light;
+        let vw = window.viewport_size().width;
         for ch in self.chips.iter_mut() {
-            let Some(pb) = layout.position_for_index(ch.range.end) else { ch.el = None; continue };
-            ch.hot = chip_hot(layout.range_rects(ch.range.clone()), pb, lh, px(chip_room(ch.cmd)));
+            let span_rects = layout.range_rects(ch.range.clone());
+            let Some(last) = span_rects.last().copied() else { ch.el = None; continue };
+            let following_x = plain_text.get(ch.range.end..).and_then(|tail| {
+                let ws = tail.len() - tail.trim_start().len();
+                let next_start = ch.range.end + ws;
+                let ch_len = plain_text.get(next_start..)?.chars().next()?.len_utf8();
+                layout.range_rects(next_start..next_start + ch_len).into_iter().find(|r| (r.top() - last.top()).abs() < px(1.)).map(|r| r.left())
+            });
+            let est_bar = chip_bar_bounds(last, size(px(chip_room(ch.cmd)), px(20.)), lh, vw, following_x);
+            ch.hot = chip_hot_for(span_rects, last, est_bar);
             let run_id = SharedString::from(format!("run:{}", ch.id));
             ch.shown = ch.hot.iter().any(|h| h.contains(&mouse)) || super::copyable::focused(&ch.id, window) || super::copyable::focused(&run_id, window) || super::copyable::just_copied(&ch.id)
                 || crate::art::rects_on();   // check runs draw every button, so the window tests find them where the pointer has not been
@@ -393,10 +448,10 @@ impl Element for SelText {
             if let (true, Some(app)) = (ch.cmd, app.clone()) { bar = bar.child(super::copyable::run_button(light, ch.id.clone(), ch.text.clone(), false, app, cx)); }
             bar = bar.child(super::copyable::button(light, ch.id.clone(), ch.text.clone(), super::copyable::Opts { word: false, always: true }, cx));
             let mut el = bar.into_any_element();
-            let size = el.layout_as_root(size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
-            let vw = window.viewport_size().width;
-            let x = (pb.x + px(2.)).min(vw - size.width - px(4.)).max(px(0.));
-            el.prepaint_at(point(x, pb.y + (lh - size.height) / 2.), window, cx);
+            let bar_size = el.layout_as_root(size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
+            let bar_bounds = chip_bar_bounds(last, bar_size, lh, vw, following_x);
+            ch.hot = chip_hot_for(layout.range_rects(ch.range.clone()), last, bar_bounds);
+            el.prepaint_at(bar_bounds.origin, window, cx);
             ch.el = Some(el);
         }
         out
@@ -2100,5 +2155,73 @@ mod tests {
         let runs = st.runs(&TextStyle::default());
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].len, "hello\nworld".len());
+    }
+
+    #[test] fn wrapped_link_ending_at_wrap_boundary_emits_no_phantom_underline_stub() {
+        // Simulates "(t1796122897-2815)" where the link "t1796122897-2815" is underlined and
+        // wraps right before the closing ")".
+        let text = "(t1796122897-2815)";
+        let glyph_w = 10.0f32;
+        let glyphs: Vec<ShapedGlyph> = (0..text.len())
+            .map(|i| ShapedGlyph { id: GlyphId::default(), position: point(px(i as f32 * glyph_w), px(0.)), index: i, is_emoji: false })
+            .collect();
+        let layout = LineLayout {
+            font_size: px(14.),
+            width: px(text.len() as f32 * glyph_w),
+            ascent: px(11.),
+            descent: px(3.),
+            runs: vec![ShapedRun { font_id: FontId(0), glyphs }],
+            len: text.len(),
+        };
+        let ul = UnderlineStyle { color: Some(gpui::blue()), thickness: px(1.), wavy: false };
+        let decs = vec![
+            DecorationRun { len: 1, color: gpui::black(), background_color: None, underline: None, strikethrough: None },
+            DecorationRun { len: 16, color: gpui::blue(), background_color: None, underline: Some(ul), strikethrough: None },
+            DecorationRun { len: 1, color: gpui::black(), background_color: None, underline: None, strikethrough: None },
+        ];
+        // Wrap right at the closing ")" (glyph_ix = 17, right where the underlined link ends).
+        let wraps = [WrapBoundary { run_ix: 0, glyph_ix: 17 }];
+        let segs = wrapped_underline_segments(point(px(20.), px(10.)), &layout, px(20.), TextAlign::Left, None, &decs, &wraps, px(10.));
+        assert_eq!(segs.len(), 1, "must not emit a phantom underline stub on the wrapped line before ')': {segs:?}");
+        assert_eq!(segs[0].0.x, px(30.), "underline starts at 't' (origin.x + 1 glyph)");
+        assert_eq!(segs[0].1, px(160.), "underline spans the 16 link glyphs only");
+
+        // When the link itself wraps mid-link (at glyph 8) AND ends at a second wrap (glyph 17),
+        // we get two underline segments (line 1 + line 2) and still no stub on line 3.
+        let wraps_mid = [WrapBoundary { run_ix: 0, glyph_ix: 8 }, WrapBoundary { run_ix: 0, glyph_ix: 17 }];
+        let segs_mid = wrapped_underline_segments(point(px(20.), px(10.)), &layout, px(20.), TextAlign::Left, None, &decs, &wraps_mid, px(10.));
+        assert_eq!(segs_mid.len(), 2, "mid-link wrap emits exactly two segments, no stub on line 3: {segs_mid:?}");
+        assert_eq!((segs_mid[0].0.x, segs_mid[0].1), (px(30.), px(70.)));
+        assert_eq!((segs_mid[1].0.x, segs_mid[1].1), (px(20.), px(90.)));
+    }
+
+    #[test] fn inline_code_copy_bar_never_overlaps_following_text() {
+        let lh = px(20.);
+        let bar = size(px(24.), px(20.));
+        let vw = px(800.);
+
+        // Wide inline code span (`enterprise.backplaneworks.com`) followed by `(r1796109321-3402850)` on the same line:
+        // copy bar must sit flush-right inside the code span, never crossing into following text.
+        let wide_span = Bounds::from_corners(point(px(100.), px(50.)), point(px(320.), px(70.)));
+        let following_x = px(326.); // single space after the span
+        let placed = chip_bar_bounds(wide_span, bar, lh, vw, Some(following_x));
+        assert!(placed.left() >= wide_span.left(), "must not overlap preceding text: {placed:?}");
+        assert!(placed.right() <= wide_span.right(), "must stay inside code span right edge: {placed:?}");
+        assert!(placed.right() <= following_x, "must never overlap following text: {placed:?}");
+        // Hot zone for an in-span bar must not protrude into following text either.
+        let hot = chip_hot_for(vec![wide_span], wide_span, placed);
+        assert!(hot.iter().all(|h| h.right() <= wide_span.right()), "hot zone must not cover following text: {hot:?}");
+
+        // Narrow inline code span (`x`) followed by text on the same line:
+        // copy bar must float above the span so it overlaps neither preceding nor following text on that line.
+        let narrow_span = Bounds::from_corners(point(px(100.), px(50.)), point(px(110.), px(70.)));
+        let placed_narrow = chip_bar_bounds(narrow_span, bar, lh, vw, Some(px(114.)));
+        assert!(placed_narrow.bottom() <= narrow_span.top(), "narrow span bar floats above line, never overlapping neighbors: {placed_narrow:?}");
+
+        // Inline code span at the end of a line (no following text on the same line):
+        // copy bar sits cleanly to the right of the span.
+        let placed_eol = chip_bar_bounds(wide_span, bar, lh, vw, None);
+        assert!(placed_eol.left() >= wide_span.right(), "at EOL, bar sits to the right of the span: {placed_eol:?}");
+        assert!(placed_eol.right() <= vw, "stays within viewport: {placed_eol:?}");
     }
 }

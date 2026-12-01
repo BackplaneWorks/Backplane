@@ -755,7 +755,7 @@ impl TextRun {
 }
 
 /// An identifier for a specific glyph, as returned by [`WindowTextSystem::layout_line`].
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
 #[repr(C)]
 pub struct GlyphId(pub(crate) u32);
 

@@ -64,3 +64,6 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
 - `src/elements/text.rs`: `TextLayout::range_rects` and the pure `wrapped_range_rects` (public so the client tests it): the rectangles a byte range is drawn in,
   row by wrapped row, each from the range's first glyph on the row to its last. `position_for_index` puts an index on a wrap point at the end of the row before,
   so a code span that wrapped whole onto the next row was shaded from the end of the row above to the text's edge (the client's `screens/timeline.rs` `SelText`).
+- `src/text_system/line.rs`: `paint_line` (via `visit_line_decorations`, exposed for tests as `wrapped_underline_segments`) and `paint_line_background` skip painting a
+  finished underline, strikethrough or background stub on the new line when the decoration run ended right at a `WrapBoundary`, and carry continuing wrapped
+  decorations to the next line's aligned x instead of unaligned `origin.x`.
