@@ -428,6 +428,20 @@ mod auth_wire_tests {
         assert!(post(port, "/closed", "Content-Length: 5\r\n", b"hello").await.starts_with("HTTP/1.1 401"), "a handler that does not opt out gets no body and no credential-free answer");
     }
 
+    // a linked machine that asks before the far routes exist is told "not yet" (it tries again), never "not found" (it would give up)
+    #[tokio::test] async fn a_far_route_asked_before_it_is_registered_answers_not_yet_and_any_other_unknown_path_not_found() {
+        let (_hub, port, _reg) = up("farearly").await; // (this hub has no far routes: the moment between "serving" and net::farhttp_start's end)
+        for path in ["/far/rpc", "/far/push", "/far/log", "/far/tunnel"] {
+            let r = post(port, path, "Content-Length: 2\r\n", b"{}").await;
+            assert!(r.starts_with("HTTP/1.1 503") && r.contains("Retry-After: 2") && r.ends_with("not ready yet"), "{path}: {r}");
+        }
+        let h = crate::net::farsend::Held { msg: "m".into(), thread: "L~t".into(), link: "L".into(), p: json!({}), since: 0, next: 0, tries: 0, state: String::new(), why: String::new(), m: "turn.start".into() };
+        assert_eq!(crate::net::farsend::outcome(&h, 503, "not ready yet", 5).unwrap().state, "away", "the held message is tried again");
+        assert_eq!(crate::net::farsend::outcome(&h, 404, "not found", 5).unwrap().state, "refused", "which a 404 would not be");
+        assert!(post(port, "/nowhere", "", b"").await.starts_with("HTTP/1.1 404"), "an unknown path is still not found");
+        assert!(post(port, "/farther", "", b"").await.starts_with("HTTP/1.1 404"), "and so is one that only begins like the far routes");
+    }
+
     struct Up(&'static str);
     impl HttpHandler for Up {
         fn routes(&self) -> &'static [&'static str] { &["/upload"] }
