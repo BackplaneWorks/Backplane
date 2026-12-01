@@ -24,6 +24,7 @@ impl RpcHandler for PeerRpc {
                     r.extend(super::alwayson::rows::machines_rows(&hub.info_now(), hub.setting(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on")));
                     // `busy`: a sign-in panel there changes by itself now; the phones read the page again every 2 s while it says so
                     let info = hub.info_now(); r.extend(crate::present::signin_there::open_rows(&info));
+                    r.extend(super::enterprise_hub::rows(&info, &|_| String::new()));
                     // the rarely needed ones marked and last, as on the desktop's Machines page
                     let r = crate::present::settings::mark_adv("machines", r); ok(id, json!({"rows": r, "busy": crate::present::signin_there::busy(&info)})) }
                 "machines.page.act" => match super::machinespage::act(&self.0, hub, &s("action"), &s("value"), &p["fields"]).await { Ok(x) => ok(id, x), Err(e) => err(id, &e) },
