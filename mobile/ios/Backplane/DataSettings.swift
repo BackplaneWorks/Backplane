@@ -222,7 +222,7 @@ struct DataSettingsPageView: View {
                     if let h = client.home {
                         VStack(alignment: .leading, spacing: 6) {
                             DHeading(text: Tr.k("home.machine"))
-                            let whereText = h.kind == "local" ? "\(h.name.isEmpty ? "This machine" : h.name) (this machine)" : (h.kind == "boat" ? "\(h.name.isEmpty ? "Boat" : h.name) (Boat)" : (h.name.isEmpty ? "Linked machine" : h.name))
+                            let whereText = h.kind == "local" ? "\(h.name.isEmpty ? "This machine" : h.name) (this machine)" : (h.kind == "boat" ? "\(h.name.isEmpty ? "Cloud VM" : h.name) (Cloud VM)" : (h.name.isEmpty ? "Linked machine" : h.name))
                             Text(whereText).dmono(13)
                             if let away = h.awayLine() {
                                 Text(away.text).dmono(11).foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)

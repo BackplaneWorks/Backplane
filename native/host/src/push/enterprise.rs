@@ -16,7 +16,7 @@ fn is_loopback_http(url: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost")
 }
 
-fn allowed_url(url: &str) -> bool {
+pub fn allowed_url(url: &str) -> bool {
     let u = url.trim_end_matches('/');
     (u.starts_with("https://") && u.len() > "https://".len()) || is_loopback_http(u)
 }

@@ -113,6 +113,20 @@ export interface HubLimitsSnapshot {
   timeZoneAuto?: string;
 }
 
+export interface EnterpriseStatus {
+  connected: boolean;
+  url?: string;
+  org_slug?: string;
+  email?: string;
+  org_name?: string;
+  display_name?: string;
+  connection_status?: string;
+  error?: string;
+  backup?: { at?: number; sent?: number; restored?: number; error?: string | null } | null;
+  remote_hub?: { configured?: boolean; status?: string; label?: string; url?: string } | null;
+  sync_result?: { sent?: number; restored?: number } | null;
+}
+
 export interface SettingsCallbacks {
   onLoadDevices: () => Promise<SettingsRow[]>;
   onDevicesAct: (action: string, value: string) => Promise<void>;
@@ -151,6 +165,9 @@ export interface SettingsCallbacks {
   hasSkills?: () => boolean;
   onSkillsPage?: (ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
   onSkillsAct?: (action: string, value: string, ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
+  /** Backplane Cloud / Enterprise connection status & settings sync (never returns raw tokens). */
+  onLoadEnterprise?: () => Promise<EnterpriseStatus>;
+  onSyncEnterprise?: () => Promise<EnterpriseStatus>;
   /** Where a note went: its thread. */
   onOpenThread?: (threadId: string) => void;
 }
@@ -262,6 +279,9 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
 }
 
 export class SettingsModal {
+  private enterpriseStatus: EnterpriseStatus | null = null;
+  private enterpriseBusy = false;
+  private enterpriseMsg: { text: string; bad: boolean } | null = null;
   private backdrop: HTMLElement;
   private titleEl: HTMLElement;
   private badgeEl: HTMLElement;
@@ -493,6 +513,7 @@ export class SettingsModal {
     void this.loadDevices();
     if (this.activePage === "ring") void this.loadRing();
     if (this.activePage === "skills") void this.loadSkills();
+    if (this.activePage === "providers") void this.loadEnterprise();
     if (this.activePage === "appearance" || this.activePage === "limits") void this.loadLimits();
     window.setTimeout(() => {
       if (this.openState) this.searchInput.focus();
@@ -926,6 +947,7 @@ export class SettingsModal {
         this.render();
         if (p.id === "ring") void this.loadRing();
         if (p.id === "skills") void this.loadSkills();
+        if (p.id === "providers") void this.loadEnterprise();
         if (p.id === "limits" || p.id === "appearance") void this.loadLimits();
       });
       frag.appendChild(btn);
@@ -951,6 +973,7 @@ export class SettingsModal {
     this.render();
     if (item.pageId === "ring") void this.loadRing();
     if (item.pageId === "skills") void this.loadSkills();
+    if (item.pageId === "providers") void this.loadEnterprise();
     if (item.pageId === "limits" || item.pageId === "appearance") void this.loadLimits();
     if (this.litRowId) {
       const litId = this.litRowId;
@@ -1590,11 +1613,131 @@ export class SettingsModal {
     return row;
   }
 
+  private async loadEnterprise(): Promise<void> {
+    if (!this.cb.onLoadEnterprise) return;
+    try {
+      this.enterpriseStatus = await this.cb.onLoadEnterprise();
+      if (this.openState && this.activePage === "providers") this.renderPane();
+    } catch {
+      // Older hubs may not implement the `enterprise` RPC; fail silently.
+    }
+  }
+
+  private renderEnterpriseCard(sec: HTMLElement): void {
+    if (!this.cb.onLoadEnterprise) return;
+    const st = this.enterpriseStatus;
+    const row = document.createElement("div");
+    row.className = "bp-settings-row";
+    row.setAttribute("data-testid", "settings-enterprise-card");
+
+    const info = document.createElement("div");
+    info.className = "bp-settings-row-info";
+
+    const titleRow = document.createElement("div");
+    titleRow.className = "bp-settings-row-title-wrap";
+    const title = document.createElement("span");
+    title.className = "bp-settings-row-title";
+    title.textContent = t("enterprise.title", "Backplane Cloud / Enterprise");
+
+    const pill = document.createElement("span");
+    if (st?.connected) {
+      const expired = st.connection_status === "expired";
+      pill.className = "bp-status-pill " + (expired ? "bad" : "ok");
+      pill.textContent = expired
+        ? t("enterprise.status.expired", "Sign-in expired")
+        : t("enterprise.status.connected", "Connected");
+    } else {
+      pill.className = "bp-status-pill";
+      pill.textContent = t("enterprise.status.disconnected", "Not signed in");
+    }
+    titleRow.append(title, pill);
+    info.appendChild(titleRow);
+
+    const detail = document.createElement("div");
+    detail.className = "bp-settings-row-detail";
+    if (st?.connected) {
+      const parts: string[] = [];
+      if (st.email) parts.push(st.email);
+      if (st.org_name) parts.push(st.org_name);
+      if (st.url) parts.push(st.url);
+      if (st.remote_hub?.configured) {
+        const rhLabel = st.remote_hub.label || t("enterprise.remote.cloud.vm", "Cloud VM");
+        const rhSt = st.remote_hub.status === "up" || st.remote_hub.status === "online"
+          ? t("enterprise.remote.online", "Online")
+          : t("enterprise.remote.configured", "Configured");
+        parts.push(`${t("enterprise.remote.label", "Remote Hub")}: ${rhLabel} (${rhSt})`);
+      }
+      detail.textContent = parts.join(" · ");
+    } else {
+      detail.textContent = t(
+        "enterprise.web.manage.desktop",
+        "Sign in and manage Backplane Cloud credentials in the Backplane desktop app under Settings → Accounts.",
+      );
+    }
+    info.appendChild(detail);
+
+    if (this.enterpriseMsg) {
+      const msg = document.createElement("div");
+      msg.className = "bp-settings-row-detail" + (this.enterpriseMsg.bad ? " bp-bad" : "");
+      msg.textContent = this.enterpriseMsg.text;
+      info.appendChild(msg);
+    }
+
+    const btns = document.createElement("div");
+    btns.className = "bp-set-btns";
+    if (st?.connected && this.cb.onSyncEnterprise) {
+      const syncBtn = document.createElement("button");
+      syncBtn.type = "button";
+      syncBtn.className = "bp-link-btn primary";
+      syncBtn.disabled = this.enterpriseBusy;
+      syncBtn.setAttribute("data-testid", "enterprise-sync-now");
+      syncBtn.textContent = t("enterprise.sync.now", "Sync settings now");
+      syncBtn.addEventListener("click", () => {
+        if (!this.cb.onSyncEnterprise || this.enterpriseBusy) return;
+        this.enterpriseBusy = true;
+        this.enterpriseMsg = null;
+        this.renderPane();
+        void this.cb.onSyncEnterprise()
+          .then((res) => {
+            this.enterpriseStatus = res;
+            const sent = res.sync_result?.sent ?? 0;
+            const restored = res.sync_result?.restored ?? 0;
+            this.enterpriseMsg = {
+              text: `${t("enterprise.sync.done", "Settings synced")} (${sent} / ${restored})`,
+              bad: false,
+            };
+          })
+          .catch((e: unknown) => {
+            this.enterpriseMsg = {
+              text: e instanceof Error ? e.message : String(e),
+              bad: true,
+            };
+          })
+          .finally(() => {
+            this.enterpriseBusy = false;
+            if (this.openState && this.activePage === "providers") this.renderPane();
+          });
+      });
+      btns.appendChild(syncBtn);
+    } else {
+      const link = document.createElement("a");
+      link.className = "bp-link-btn";
+      link.href = "backplane://settings/accounts";
+      link.setAttribute("data-testid", "enterprise-open-accounts");
+      link.textContent = t("provider.notice.button", "Open Settings → Accounts");
+      btns.appendChild(link);
+    }
+
+    row.append(info, btns);
+    sec.appendChild(row);
+  }
+
   private renderProvidersPage(frag: DocumentFragment): void {
     const noProvider = this.cb.onGetNoProvider?.() ?? null;
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-providers");
+    this.renderEnterpriseCard(sec);
 
     if (noProvider || this.forceProviders) {
       const notice = document.createElement("div");

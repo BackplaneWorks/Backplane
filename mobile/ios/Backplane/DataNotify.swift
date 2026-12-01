@@ -42,7 +42,7 @@ struct DataNotifySection: View {
 struct EnterprisePushSection: View {
     @Bindable var client: DataClient
     private let ep = EnterprisePush.shared
-    @State private var url = ""
+    @State private var url = "https://enterprise.backplaneworks.com"
     @State private var token = ""
     @State private var err = ""
 
@@ -57,7 +57,7 @@ struct EnterprisePushSection: View {
     }
 
     @ViewBuilder private var form: some View {
-        TextField("https://enterprise.example.com", text: $url).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+        TextField("https://enterprise.backplaneworks.com", text: $url).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
             .padding(.horizontal, 10).frame(height: 38).dbox().accessibilityIdentifier("notify.enterprise.url")
         SecureField("bpe_u_…", text: $token).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
             .padding(.horizontal, 10).frame(height: 38).dbox().accessibilityIdentifier("notify.enterprise.token")

@@ -1711,7 +1711,7 @@ private fun SettingsScreen(back: () -> Unit, hub: () -> Unit, accounts: () -> Un
                 SettingsSection("home", Msg.home_machine)
                 val whereText = when (h.kind) {
                     "local" -> "${h.name.ifEmpty { "This machine" }} (this machine)"
-                    "boat" -> "${h.name.ifEmpty { "Boat" }} (Boat)"
+                    "boat" -> "${h.name.ifEmpty { "Cloud VM" }} (Cloud VM)"
                     else -> h.name.ifEmpty { "Linked machine" }
                 }
                 DMono(whereText, dcs.onSurface, 13)

@@ -1,0 +1,600 @@
+//! Backplane Cloud / Enterprise sign-in card in Settings → Accounts.
+//!
+//! Talks to the hub's `enterprise` RPC (never receives or stores the raw token).
+//! Browser sign-in uses PKCE S256 with a loopback `127.0.0.1` callback (`/oauth/enterprise`),
+//! catching the redirect and handing the callback URL to the hub to exchange and write
+//! `<home>/secrets/enterprise.json` (`0600`).
+use super::accounts::button;
+use super::composer::{Composer, ComposerEvent};
+use super::settings::Secret;
+use crate::{hub::Command, i18n::{t, trs}, string, theme, Backplane};
+use gpui::{prelude::*, *};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+pub const DEFAULT_URL: &str = "https://enterprise.backplaneworks.com";
+pub const PATH: &str = "/oauth/enterprise";
+
+#[derive(Default)]
+pub struct Enterprise {
+    /// Latest status view from the hub (never contains a bearer token).
+    pub view: Value,
+    /// Last error notice shown in the card.
+    pub error: String,
+    /// Last info/success notice shown in the card.
+    pub info: String,
+    /// Sign-in attempt whose browser URL was already opened.
+    pub opened: String,
+    /// True after the user pressed "Sign in with Browser" until the browser opens.
+    pub want_open: bool,
+    /// Whether the "Advanced / Use API token" section is expanded.
+    pub show_token: bool,
+    /// Two-step confirmation for Sign out.
+    pub armed_signout: bool,
+    /// True while a sync_now or set_token request is in flight.
+    pub busy_action: bool,
+    /// Stops the local loopback listener when sign-in finishes or is cancelled.
+    pub stop: Option<Arc<AtomicBool>>,
+    pub url_input: Option<Entity<Composer>>,
+    pub org_input: Option<Entity<Composer>>,
+    pub token_input: Option<Entity<Composer>>,
+    pub paste_input: Option<Entity<Composer>>,
+}
+
+// ---- pure helpers ----------------------------------------------------------------------------------------------------------------------------------
+
+pub fn redirect_for(port: u16) -> String { format!("http://127.0.0.1:{port}{PATH}") }
+
+pub fn request_target(head: &str) -> Option<String> {
+    let line = head.lines().next()?;
+    let mut p = line.split(' ');
+    let (method, target) = (p.next()?, p.next()?);
+    let (path, query) = target.split_once('?')?;
+    (method == "GET" && path == PATH && !query.is_empty()).then(|| target.to_string())
+}
+
+pub fn host_ok(head: &str, port: u16) -> bool {
+    let host = head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case("host").then(|| v.trim().to_string())
+    });
+    matches!(host, Some(h) if h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}"))
+}
+
+pub fn caught(port: u16, target: &str) -> Option<String> {
+    let (_, q) = target.split_once('?')?;
+    Some(format!("{}?{q}", redirect_for(port)))
+}
+
+pub fn classify(head: &str, port: u16) -> Option<String> {
+    if !host_ok(head, port) { return None }
+    caught(port, &request_target(head)?)
+}
+
+pub fn is_connected(v: &Value) -> bool { v["connected"] == true }
+pub fn is_signin_busy(v: &Value) -> bool { v["signin"]["busy"] == true }
+
+pub fn status_badge(v: &Value) -> (&'static str, &'static str) {
+    if !is_connected(v) { return ("enterprise.status.disconnected", "faint") }
+    match v["connection_status"].as_str().unwrap_or("connected") {
+        "expired" => ("enterprise.status.expired", "bad"),
+        "error" => ("enterprise.status.error", "warn"),
+        _ => ("enterprise.status.connected", "ok"),
+    }
+}
+
+pub fn remote_hub_line(v: &Value) -> Option<String> {
+    let rh = &v["remote_hub"];
+    if rh["configured"] != true { return None }
+    let label = string(rh, "label");
+    let status = string(rh, "status");
+    let url = string(rh, "url");
+    let name = if label.is_empty() { t("enterprise.remote.cloud.vm") } else { label };
+    let st = match status.as_str() {
+        "up" | "online" | "running" => t("enterprise.remote.online"),
+        "down" | "offline" => t("enterprise.remote.offline"),
+        _ => t("enterprise.remote.configured"),
+    };
+    if url.is_empty() {
+        Some(format!("{}: {}", name, st))
+    } else {
+        Some(format!("{} ({}) — {}", name, st, url))
+    }
+}
+
+pub fn backup_line(v: &Value) -> String {
+    let b = &v["backup"];
+    if !b.is_object() { return t("enterprise.sync.never") }
+    let err = string(b, "error");
+    if !err.is_empty() { return trs(&err) }
+    let sent = b["sent"].as_u64().unwrap_or(0);
+    let restored = b["restored"].as_u64().unwrap_or(0);
+    format!("{} ({} / {})", t("enterprise.sync.synced"), sent, restored)
+}
+
+// ---- loopback listener -----------------------------------------------------------------------------------------------------------------------------
+
+/* i18n-ok: HTTP response text for local loopback callback */ const PAGE: &str = "<!doctype html><meta charset=utf-8><title>Signed in</title><body style=\"font:16px system-ui,sans-serif;margin:3em\">Signed in to Backplane Cloud. You can close this tab.</body>";
+fn answer(mut s: TcpStream, status: &str, body: &str) {
+    /* i18n-ok: HTTP response header */ let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\r\n{body}", body.len());
+}
+
+fn serve_one(mut s: TcpStream, port: u16) -> Option<String> {
+    let _ = s.set_nonblocking(false);
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while buf.len() < 8192 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    match classify(&String::from_utf8_lossy(&buf), port) {
+        /* i18n-ok: HTTP status */ Some(url) => { answer(s, "200 OK", PAGE); Some(url) }
+        /* i18n-ok: HTTP status */ None => { answer(s, "404 Not Found", "Not found"); None }
+    }
+}
+
+fn listen(l: TcpListener, port: u16, stop: Arc<AtomicBool>, tx: async_channel::Sender<String>) {
+    let _ = l.set_nonblocking(true);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(15 * 60);
+    while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < end {
+        match l.accept() {
+            Ok((s, _)) => if let Some(url) = serve_one(s, port) { let _ = tx.send_blocking(url); return },
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
+// ---- hub requests & events -------------------------------------------------------------------------------------------------------------------------
+
+pub fn ask(this: &mut Backplane, params: Value) {
+    if this.tx.try_send(Command::Rpc("enterprise".into(), Secret(params), "enterprise")).is_err() {
+        this.screens.acct.enterprise.error = t("enterprise.err.hub.unreachable");
+    }
+}
+
+pub fn refresh_status(this: &mut Backplane) { ask(this, json!({"op": "status"})) }
+fn stop_listener(e: &mut Enterprise) { if let Some(s) = e.stop.take() { s.store(true, Ordering::Relaxed) } }
+
+pub fn open_page(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    ensure_inputs(this, cx);
+    this.screens.acct.enterprise.armed_signout = false;
+    this.screens.acct.enterprise.error.clear();
+    refresh_status(this);
+}
+
+fn ensure_inputs(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let e = &mut this.screens.acct.enterprise;
+    if e.url_input.is_none() {
+        let input = cx.new(|cx| {
+            let mut c = Composer::with_context(cx, "AskInput");
+            c.set_placeholder(DEFAULT_URL);
+            c
+        });
+        input.update(cx, |i, cx| i.set(DEFAULT_URL.to_string(), cx));
+        e.url_input = Some(input);
+    }
+    if e.org_input.is_none() {
+        let input = cx.new(|cx| {
+            let mut c = Composer::with_context(cx, "AskInput");
+            c.set_placeholder(&t("enterprise.org.placeholder"));
+            c
+        });
+        e.org_input = Some(input);
+    }
+    if e.token_input.is_none() {
+        let input = cx.new(|cx| {
+            let mut c = Composer::with_context(cx, "AskInput");
+            c.set_placeholder(&t("enterprise.token.placeholder"));
+            c.masked = true;
+            c
+        });
+        cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| {
+            if matches!(ev, ComposerEvent::Submit) { submit_token(this, cx); }
+        }).detach();
+        e.token_input = Some(input);
+    }
+    if e.paste_input.is_none() {
+        let input = cx.new(|cx| {
+            let mut c = Composer::with_context(cx, "AskInput");
+            c.set_placeholder(&t("enterprise.paste.placeholder"));
+            c.masked = true;
+            c
+        });
+        cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| {
+            if matches!(ev, ComposerEvent::Submit) { submit_paste(this, cx); }
+        }).detach();
+        e.paste_input = Some(input);
+    }
+}
+
+fn read_url_org(this: &Backplane, cx: &Context<Backplane>) -> (String, String) {
+    let e = &this.screens.acct.enterprise;
+    let url = e.url_input.as_ref().map(|i| i.read(cx).content.to_string()).unwrap_or_else(|| DEFAULT_URL.into());
+    let org = e.org_input.as_ref().map(|i| i.read(cx).content.to_string()).unwrap_or_default();
+    (url.trim().to_string(), org.trim().to_string())
+}
+
+fn start_browser_signin(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    stop_listener(&mut this.screens.acct.enterprise);
+    let (url, org) = read_url_org(this, cx);
+    let e = &mut this.screens.acct.enterprise;
+    e.error.clear();
+    e.info.clear();
+    e.opened.clear();
+    e.want_open = true;
+
+    let mut params = json!({"op": "begin", "url": url, "org_slug": org});
+    if let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) {
+        let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+        if port > 0 {
+            let stop = Arc::new(AtomicBool::new(false));
+            e.stop = Some(stop.clone());
+            let (tx, rx) = async_channel::bounded::<String>(1);
+            std::thread::spawn(move || listen(listener, port, stop, tx));
+            cx.spawn(async move |me, cx| {
+                if let Ok(cb_url) = rx.recv().await {
+                    let _ = me.update(cx, |this, cx| {
+                        send_callback(this, &cb_url);
+                        cx.notify();
+                    });
+                }
+            }).detach();
+            params["redirect"] = json!(redirect_for(port));
+        }
+    }
+    ask(this, params);
+}
+
+fn send_callback(this: &mut Backplane, code_url: &str) {
+    let attempt = string(&this.screens.acct.enterprise.view["signin"], "attempt");
+    ask(this, json!({"op": "finish", "attempt": attempt, "code": code_url}));
+}
+
+fn submit_paste(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let Some(input) = this.screens.acct.enterprise.paste_input.clone() else { return };
+    let text = input.read(cx).content.to_string();
+    if text.trim().is_empty() {
+        this.screens.acct.enterprise.error = t("enterprise.paste.placeholder");
+        cx.notify();
+        return;
+    }
+    send_callback(this, text.trim());
+    input.update(cx, |i, cx| i.set(String::new(), cx));
+}
+
+fn submit_token(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let (url, org) = read_url_org(this, cx);
+    let Some(input) = this.screens.acct.enterprise.token_input.clone() else { return };
+    let token = input.read(cx).content.to_string();
+    if token.trim().is_empty() {
+        this.screens.acct.enterprise.error = t("enterprise.token.empty");
+        cx.notify();
+        return;
+    }
+    this.screens.acct.enterprise.error.clear();
+    this.screens.acct.enterprise.info.clear();
+    this.screens.acct.enterprise.busy_action = true;
+    ask(this, json!({"op": "set_token", "url": url, "org_slug": org, "token": token.trim()}));
+    input.update(cx, |i, cx| i.set(String::new(), cx));
+    cx.notify();
+}
+
+fn cancel_signin(this: &mut Backplane) {
+    let attempt = string(&this.screens.acct.enterprise.view["signin"], "attempt");
+    stop_listener(&mut this.screens.acct.enterprise);
+    this.screens.acct.enterprise.want_open = false;
+    ask(this, json!({"op": "cancel", "attempt": attempt}));
+}
+
+fn sync_now(this: &mut Backplane) {
+    this.screens.acct.enterprise.error.clear();
+    this.screens.acct.enterprise.info.clear();
+    this.screens.acct.enterprise.busy_action = true;
+    ask(this, json!({"op": "sync_now"}));
+}
+
+fn press_signout(this: &mut Backplane) {
+    if this.screens.acct.enterprise.armed_signout {
+        this.screens.acct.enterprise.armed_signout = false;
+        this.screens.acct.enterprise.error.clear();
+        this.screens.acct.enterprise.info.clear();
+        ask(this, json!({"op": "sign_out"}));
+    } else {
+        this.screens.acct.enterprise.armed_signout = true;
+    }
+}
+
+pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
+    if !v.is_object() { return }
+    let e = &mut this.screens.acct.enterprise;
+    e.busy_action = false;
+    if v["sync_result"].is_object() {
+        let sent = v["sync_result"]["sent"].as_u64().unwrap_or(0);
+        let restored = v["sync_result"]["restored"].as_u64().unwrap_or(0);
+        e.info = format!("{} ({} / {})", t("enterprise.sync.done"), sent, restored);
+    }
+    let attempt = string(&v["signin"], "attempt");
+    let auth_url = string(&v["signin"], "url");
+    if !attempt.is_empty() && !auth_url.is_empty() && e.opened != attempt && e.want_open && is_signin_busy(&v) {
+        e.opened = attempt;
+        e.want_open = false;
+        cx.open_url(&auth_url);
+    }
+    if !is_signin_busy(&v) {
+        stop_listener(e);
+    }
+    let signin_err = string(&v["signin"], "error");
+    if !signin_err.is_empty() && v["signin"]["status"] == "failed" && e.error.is_empty() {
+        e.error = trs(&signin_err);
+    }
+    e.view = v;
+    cx.notify();
+}
+
+pub fn done(this: &mut Backplane, ok: bool, why: &str) {
+    let e = &mut this.screens.acct.enterprise;
+    e.busy_action = false;
+    if !ok && !why.is_empty() {
+        e.error = trs(why);
+    }
+}
+
+pub fn changed(this: &mut Backplane) {
+    if super::settings::is_open(this) && this.screens.settings_ui.accounts {
+        refresh_status(this);
+    }
+}
+
+// ---- view ------------------------------------------------------------------------------------------------------------------------------------------
+
+pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec<AnyElement> {
+    let c = |n: &str| theme::color(light, n);
+    let v = &st.view;
+    let connected = is_connected(v);
+    let waiting = is_signin_busy(v);
+    let (badge_key, badge_color) = status_badge(v);
+
+    let mut card = div()
+        .id("enterprise-card")
+        .mb_4()
+        .p_3()
+        .bg(c("panel"))
+        .border_1()
+        .border_color(c("line"))
+        .flex()
+        .flex_col()
+        .gap_2();
+
+    // Header row: title + status pill
+    let head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .text_size(crate::scale::tpx(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c("text"))
+                .child(t("enterprise.title")),
+        )
+        .child(
+            div()
+                .px_2()
+                .py(px(2.))
+                .bg(c("raise"))
+                .border_1()
+                .border_color(c(badge_color))
+                .text_size(crate::scale::tpx(11.))
+                .text_color(c(badge_color))
+                .child(t(badge_key)),
+        );
+    card = card.child(head);
+
+    if !st.error.is_empty() {
+        card = card.child(
+            div()
+                .p_2()
+                .bg(c("raise"))
+                .border_l_2()
+                .border_color(c("bad"))
+                .text_size(crate::scale::tpx(12.))
+                .text_color(c("bad"))
+                .child(st.error.clone()),
+        );
+    }
+    if !st.info.is_empty() {
+        card = card.child(
+            div()
+                .p_2()
+                .bg(c("raise"))
+                .border_l_2()
+                .border_color(c("ok"))
+                .text_size(crate::scale::tpx(12.))
+                .text_color(c("text"))
+                .child(st.info.clone()),
+        );
+    }
+
+    if connected {
+        let email = string(v, "email");
+        let org = string(v, "org_name");
+        let url = string(v, "url");
+        let who = if !email.is_empty() { email } else { url.clone() };
+        card = card.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_size(crate::scale::tpx(13.)).text_color(c("text")).child(who))
+                .when(!org.is_empty(), |d| {
+                    d.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(format!("{}: {}", t("enterprise.org.label"), org)))
+                })
+                .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(url)),
+        );
+
+        // Settings sync line
+        card = card.child(
+            div()
+                .text_size(crate::scale::tpx(12.))
+                .text_color(c("dim"))
+                .child(format!("{}: {}", t("enterprise.sync.label"), backup_line(v))),
+        );
+
+        // Remote Hub / Cloud VM status line (if configured)
+        if let Some(rh_line) = remote_hub_line(v) {
+            card = card.child(
+                div()
+                    .text_size(crate::scale::tpx(12.))
+                    .text_color(c("dim"))
+                    .child(format!("{}: {}", t("enterprise.remote.label"), rh_line)),
+            );
+        }
+
+        // Action buttons
+        let signout_label = if st.armed_signout { t("enterprise.signout.confirm") } else { t("enterprise.signout") };
+        let btns = div()
+            .pt_1()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(button(cx, light, "ent-sync-now".into(), &t("enterprise.sync.now"), true, false, |this, cx| {
+                sync_now(this);
+                cx.notify();
+            }))
+            .child(button(cx, light, "ent-refresh".into(), &t("enterprise.refresh"), false, false, |this, cx| {
+                ask(this, json!({"op": "refresh"}));
+                cx.notify();
+            }))
+            .child(button(cx, light, "ent-signout".into(), &signout_label, false, st.armed_signout, |this, cx| {
+                press_signout(this);
+                cx.notify();
+            }));
+        card = card.child(btns);
+    } else {
+        card = card.child(
+            div()
+                .text_size(crate::scale::tpx(12.))
+                .text_color(c("dim"))
+                .child(t("enterprise.subtitle")),
+        );
+
+        // Server URL + optional org slug inputs
+        if let Some(url_in) = &st.url_input {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(t("enterprise.url.label")))
+                    .child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).border_1().border_color(c("line")).child(url_in.clone())),
+            );
+        }
+        if let Some(org_in) = &st.org_input {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(t("enterprise.org.optional")))
+                    .child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).border_1().border_color(c("line")).child(org_in.clone())),
+            );
+        }
+
+        if waiting {
+            let mut wait_box = div()
+                .pt_1()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(t("enterprise.signin.waiting")));
+            if let Some(paste_in) = &st.paste_input {
+                wait_box = wait_box.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).border_1().border_color(c("line")).child(paste_in.clone()))
+                        .child(button(cx, light, "ent-paste-ok".into(), &t("enterprise.paste.finish"), true, false, |this, cx| submit_paste(this, cx)))
+                        .child(button(cx, light, "ent-cancel".into(), &t("enterprise.cancel"), false, false, |this, cx| {
+                            cancel_signin(this);
+                            cx.notify();
+                        })),
+                );
+            }
+            card = card.child(wait_box);
+        } else {
+            let adv_label = if st.show_token { t("enterprise.token.hide") } else { t("enterprise.token.advanced") };
+            card = card.child(
+                div()
+                    .pt_1()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(button(cx, light, "ent-signin-browser".into(), &t("enterprise.signin.browser"), true, false, |this, cx| {
+                        start_browser_signin(this, cx);
+                        cx.notify();
+                    }))
+                    .child(button(cx, light, "ent-toggle-token".into(), &adv_label, false, false, |this, cx| {
+                        this.screens.acct.enterprise.show_token = !this.screens.acct.enterprise.show_token;
+                        cx.notify();
+                    })),
+            );
+
+            if st.show_token {
+                if let Some(tok_in) = &st.token_input {
+                    card = card.child(
+                        div()
+                            .pt_1()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).border_1().border_color(c("line")).child(tok_in.clone()))
+                            .child(button(cx, light, "ent-connect-token".into(), &t("enterprise.token.connect"), false, false, |this, cx| submit_token(this, cx))),
+                    );
+                }
+            }
+        }
+    }
+
+    vec![card.into_any_element()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn loopback_classifier_validates_host_and_path() {
+        let ok = "GET /oauth/enterprise?state=abc&code=t1.xyz HTTP/1.1\r\nHost: 127.0.0.1:49152\r\n\r\n";
+        assert_eq!(classify(ok, 49152), Some("http://127.0.0.1:49152/oauth/enterprise?state=abc&code=t1.xyz".into()));
+
+        let bad_host = "GET /oauth/enterprise?state=abc&code=t1.xyz HTTP/1.1\r\nHost: evil.example:49152\r\n\r\n";
+        assert_eq!(classify(bad_host, 49152), None);
+
+        let bad_path = "GET /other?state=abc&code=t1.xyz HTTP/1.1\r\nHost: 127.0.0.1:49152\r\n\r\n";
+        assert_eq!(classify(bad_path, 49152), None);
+
+        let no_query = "GET /oauth/enterprise HTTP/1.1\r\nHost: 127.0.0.1:49152\r\n\r\n";
+        assert_eq!(classify(no_query, 49152), None);
+    }
+
+    #[test]
+    fn status_badge_and_remote_hub_line_have_no_internal_branding() {
+        assert_eq!(status_badge(&json!({"connected": false})), ("enterprise.status.disconnected", "faint"));
+        assert_eq!(status_badge(&json!({"connected": true, "connection_status": "connected"})), ("enterprise.status.connected", "ok"));
+        assert_eq!(status_badge(&json!({"connected": true, "connection_status": "expired"})), ("enterprise.status.expired", "bad"));
+        let rh = remote_hub_line(&json!({"remote_hub": {"configured": true, "label": "Cloud VM", "status": "up", "url": "https://hub.example.ts.net"}})).unwrap();
+        assert!(!rh.to_ascii_lowercase().contains("boat"));
+        assert!(rh.contains("Cloud VM"));
+    }
+}

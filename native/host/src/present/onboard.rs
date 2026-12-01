@@ -168,13 +168,30 @@ fn welcome(f: &Facts, c: &Client) -> Step {
     let body = "Backplane runs coding agents on your boards, schematics and mechanical parts. Six short steps set it up. Skip any you do not need, and come back to them from Settings, Setup.".to_string();
     let mut folder = row("Data folder", &format!("{}. Your threads, settings, bots and keys are kept here, and the hub runs your agents from it.", f.home), vec![]);
     if c.launcher { folder["buttons"] = json!([btn("Choose another", "ob-home", "", false)]); }
-    let mut rows = vec![folder, usage_row(f)];
+    let mut rows = vec![folder, enterprise_row(f.info), usage_row(f)];
     if let Some(v) = import_info(f.info) {
         let from = s(&v, "from");
         rows.push(row("Backplane 0.14", &if from.is_empty() { "Your 0.14 data was copied into this hub.".to_string() } else { format!("Your 0.14 data is in {from}. This hub can copy its projects, threads, bots and settings. The 0.14 folder is only read.") }, vec![]));
         rows.extend(import_rows(f.info));
     }
     Step { id: "welcome", group: "", title: "Welcome to Backplane".into(), body, rows, choices: vec![], panel: String::new(), done: !f.home.is_empty(), task: false, accept: false }
+}
+
+/// Backplane Cloud / Enterprise sign-in entry point on Welcome, driven by hub info `enterprise.status`.
+fn enterprise_row(info: &Value) -> Value {
+    let v: Value = serde_json::from_str(s(info, "enterprise.status")).unwrap_or(Value::Null);
+    if v["connected"] == true {
+        let email = s(&v, "email");
+        let org = s(&v, "org_name");
+        let who = match (email.is_empty(), org.is_empty()) {
+            (false, false) => format!("Signed in as {email} ({org}). Settings sync automatically."),
+            (false, true) => format!("Signed in as {email}. Settings sync automatically."),
+            _ => "Connected. Settings sync automatically.".into(),
+        };
+        row("Backplane Cloud", &who, vec![btn("Manage", "ob-open-accounts", "", false)])
+    } else {
+        row("Backplane Cloud", "Sign in to sync settings across machines and connect to your organization.", vec![btn("Sign in", "ob-open-accounts", "", false)])
+    }
 }
 
 /// The anonymous-usage switch, one row: On is preselected, and finishing setup with it on is the choice (docs/telemetry.md).

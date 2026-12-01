@@ -29,6 +29,8 @@ pub struct Accounts {
     pub label: Option<Entity<Composer>>,
     pub codes: HashMap<String, Entity<Composer>>,
     pub polling: bool,
+    /// The Backplane Cloud / Enterprise card at the top of Settings → Accounts (screens/enterprise.rs).
+    pub enterprise: super::enterprise::Enterprise,
     /// The Google accounts section under the profiles (screens/google.rs).
     pub google: super::google::Google,
     /// Attempts whose code was sent and not yet answered (the hub checks the sign-in before it says).
@@ -290,6 +292,7 @@ pub fn open_page(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
     this.screens.acct.armed.clear();
     list(this);
+    super::enterprise::open_page(this, cx);
     super::google::open_page(this);
 }
 /// One Add button per provider, each naming the account it makes (`add_provider`, set by onboarding, only picks which is primary and what Enter in the name box adds; "" is Claude).
@@ -465,6 +468,7 @@ pub const ADD_ROW_MIN: f32 = 380.0;
 pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32, fold_open: bool) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let mut out: Vec<AnyElement> = vec![];
+    out.extend(super::enterprise::section(cx, light, &st.enterprise));
     out.push(super::settings::words(cx, light, div().pb_3().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs("Each account is a separate Claude or Codex subscription sign-in kept on this machine. A thread uses the account picked beside its model; when one runs out of allowance the thread carries on with the next account that has some left.")).into_any_element());
     // adding an account first, under the page's words: no scrolling past every provider's card to it
     if let Some(input) = &st.label {

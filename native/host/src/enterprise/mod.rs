@@ -1,0 +1,1023 @@
+//! Backplane Cloud / Enterprise sign-in, session management, settings sync, and remote hub status.
+//!
+//! OAuth/OIDC PKCE S256 flow with a loopback `127.0.0.1` callback (`/oauth/enterprise`), matching
+//! Backplane Enterprise's desktop hand-off (`POST /v1/auth/desktop/token`, `GET /v1/me`,
+//! `POST /v1/auth/logout`, `PUT /v1/me/settings-backup`).
+//!
+//! Credentials live exclusively in `<home>/secrets/enterprise.json` (`0600` inside `0700` dir)
+//! and are NEVER returned to any client (desktop, web, or mobile) and NEVER passed on a CLI arg.
+use crate::api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler};
+use crate::auth::Req;
+use crate::google::oauth;
+use crate::hub::{now_ms, Hub};
+use crate::plat::fs::{DirBuilderExt, OpenOptionsExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+pub const DEFAULT_URL: &str = "https://enterprise.backplaneworks.com";
+pub const CALLBACK_PATH: &str = "/oauth/enterprise";
+const WAIT_S: u64 = 900;
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+static ME: OnceLock<Arc<Enterprise>> = OnceLock::new();
+
+pub fn get() -> Option<Arc<Enterprise>> { ME.get().cloned() }
+fn now_s() -> u64 { now_ms() / 1000 }
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Secrets {
+    pub url: String,
+    pub token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub org_slug: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub email: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub org_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expires_at: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Attempt {
+    pub id: String,
+    pub verifier: String,
+    pub state: String,
+    pub redirect: String,
+    pub base_url: String,
+    pub org_slug: String,
+    pub authorize_url: String,
+    pub at: u64,
+    pub status: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CachedHealth {
+    status: String, // "connected" | "expired" | "error" | ""
+    error: String,
+    checked_at: u64,
+}
+
+pub struct Enterprise {
+    pub hub: Arc<Hub>,
+    attempts: Mutex<Vec<Attempt>>,
+    health: Mutex<CachedHealth>,
+}
+
+/// Normalize and validate an Enterprise server URL.
+/// Empty defaults to `DEFAULT_URL`. Requires `https://` (or loopback `http://127.0.0.1:...` / `http://localhost:...` for local tests).
+pub fn normalize_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let candidate = if trimmed.is_empty() { DEFAULT_URL } else { trimmed };
+    if candidate.chars().any(char::is_control) || candidate.contains(' ') {
+        return Err("Server URL contains invalid characters.".into());
+    }
+    if !crate::push::enterprise::allowed_url(candidate) {
+        return Err("Server URL must use https://.".into());
+    }
+    Ok(candidate.trim_end_matches('/').to_string())
+}
+
+/// Validate an optional organization slug (`a-z`, `0-9`, `-`, 2-63 chars when non-empty).
+pub fn normalize_org_slug(raw: &str) -> Result<String, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() { return Ok(String::new()) }
+    let ok = s.len() >= 2
+        && s.len() <= 63
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("--");
+    if !ok {
+        return Err("Organization slug must be 2–63 lowercase letters, digits, or single dashes.".into());
+    }
+    Ok(s)
+}
+
+/// Valid loopback redirect for a client's own listener: `http://127.0.0.1:<1-65535>/oauth/enterprise`.
+pub fn loopback_redirect(url: &str) -> bool {
+    url.strip_prefix("http://127.0.0.1:")
+        .and_then(|r| r.strip_suffix(CALLBACK_PATH))
+        .map_or(false, |p| {
+            !p.is_empty()
+                && p.len() <= 5
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u32>().map_or(false, |n| n > 0 && n <= 65535)
+        })
+}
+
+/// Build the browser sign-in URL for Backplane Enterprise's desktop PKCE hand-off.
+pub fn build_authorize_url(base_url: &str, org_slug: &str, idp_id: Option<&str>, redirect_with_state: &str, challenge: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    if !org_slug.is_empty() {
+        if let Some(id) = idp_id.filter(|s| !s.is_empty()) {
+            return format!(
+                "{base}/v1/auth/oauth/start?{}&{}&{}&{}",
+                oauth::pair("orgSlug", org_slug),
+                oauth::pair("idpId", id),
+                oauth::pair("desktopRedirect", redirect_with_state),
+                oauth::pair("desktopChallenge", challenge),
+            );
+        }
+        return format!(
+            "{base}/signup?{}&{}&{}",
+            oauth::pair("org", org_slug),
+            oauth::pair("desktopRedirect", redirect_with_state),
+            oauth::pair("desktopChallenge", challenge),
+        );
+    }
+    format!(
+        "{base}/signup?{}&{}",
+        oauth::pair("desktopRedirect", redirect_with_state),
+        oauth::pair("desktopChallenge", challenge),
+    )
+}
+
+/// Extract `(code, state)` from a callback URL or query string.
+pub fn parse_callback(text: &str) -> Result<(String, String), String> {
+    let q = oauth::query(text.trim());
+    let err = oauth::param(q, "error");
+    if !err.is_empty() {
+        let desc = oauth::param(q, "error_description");
+        return Err(if desc.is_empty() { format!("Sign-in failed: {err}") } else { format!("Sign-in failed: {err} ({desc})") });
+    }
+    let code = oauth::param(q, "code");
+    let state = oauth::param(q, "state");
+    if code.is_empty() {
+        return Err("No authorization code in callback.".into());
+    }
+    if state.is_empty() {
+        return Err("Missing state parameter in callback.".into());
+    }
+    Ok((code, state))
+}
+
+fn secrets_path(home: &Path) -> PathBuf {
+    home.join("secrets").join("enterprise.json")
+}
+
+/// Read `<home>/secrets/enterprise.json` if present and valid.
+pub fn read_secrets(home: &Path) -> Option<Secrets> {
+    let text = std::fs::read_to_string(secrets_path(home)).ok()?;
+    let mut s: Secrets = serde_json::from_str(&text).ok()?;
+    let url = normalize_url(&s.url).ok()?;
+    let token = s.token.trim().to_string();
+    if token.is_empty() { return None }
+    s.url = url;
+    s.token = token;
+    Some(s)
+}
+
+/// Atomically write `<home>/secrets/enterprise.json` with `0600` permissions (parent dir `0700`).
+pub fn write_secrets(home: &Path, s: &Secrets) -> Result<(), String> {
+    let dir = home.join("secrets");
+    if !dir.exists() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| format!("could not create secrets folder: {e}"))?;
+    }
+    let body = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!(".enterprise-{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
+    let write_res = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(body.as_bytes())?;
+            f.write_all(b"\n")?;
+            f.sync_all()
+        });
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not write enterprise credentials: {e}"));
+    }
+    let dest = secrets_path(home);
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not save enterprise credentials: {e}"));
+    }
+    Ok(())
+}
+
+/// Remove `<home>/secrets/enterprise.json` if it exists.
+pub fn remove_secrets(home: &Path) -> Result<(), String> {
+    let p = secrets_path(home);
+    match std::fs::remove_file(&p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("could not remove enterprise credentials: {e}")),
+    }
+}
+
+// ---- HTTP client via curl (token passed via stdin header, never on CLI) ----
+
+fn curl_request(home: &Path, method: &str, url: &str, token: Option<&str>, body: Option<&str>) -> Result<(u16, String), String> {
+    let tmp = home.join("tmp");
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let d = tmp.join(format!("ent-http-{}-{:x}-{}", now_ms(), std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
+    std::fs::DirBuilder::new().mode(0o700).create(&d).map_err(|e| e.to_string())?;
+    let r = (|| {
+        let mut c = crate::proc::std_cmd(crate::proc::Kind::Net, "curl");
+        c.args(["-sS", "--proto", "=http,https", "--max-time", "15", "--max-redirs", "0", "-X", method, "-H", "@-"]);
+        let mut headers = String::new();
+        if let Some(t) = token {
+            headers.push_str(&format!("Authorization: Bearer {t}\n"));
+        }
+        if let Some(b) = body {
+            let file = d.join("body.json");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&file)
+                .and_then(|mut f| f.write_all(b.as_bytes()))
+                .map_err(|e| e.to_string())?;
+            c.arg("--data-binary").arg(format!("@{}", file.display()));
+            headers.push_str("Content-Type: application/json\n");
+        }
+        headers.push_str("Accept: application/json\n");
+        c.args(["-w", "\n%{http_code}", "--url", url])
+            .current_dir(&d)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().map_err(|_| "curl is missing".to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(headers.as_bytes());
+        }
+        let out = child.wait_with_output().map_err(|_| "The Enterprise server did not answer.".to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (resp_body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_ref()));
+        Ok((code.trim().parse::<u16>().unwrap_or(0), resp_body.to_string()))
+    })();
+    let _ = std::fs::remove_dir_all(&d);
+    r
+}
+
+#[derive(Clone, Debug, Default)]
+struct MeProfile {
+    email: String,
+    org_name: String,
+    org_slug: String,
+    display_name: String,
+}
+
+async fn fetch_first_idp(home: PathBuf, base_url: String, org_slug: String) -> Option<String> {
+    if org_slug.is_empty() { return None }
+    let url = format!("{base_url}/v1/auth/providers?{}", oauth::pair("org", &org_slug));
+    let (code, body) = tokio::task::spawn_blocking(move || curl_request(&home, "GET", &url, None, None)).await.ok()?.ok()?;
+    if code != 200 { return None }
+    let v: Value = serde_json::from_str(&body).ok()?;
+    v.as_array()?.first()?.get("id")?.as_str().map(str::to_string)
+}
+
+async fn exchange_desktop_code(home: PathBuf, base_url: String, code: String, verifier: String) -> Result<(String, String), String> {
+    let url = format!("{base_url}/v1/auth/desktop/token");
+    let body = json!({
+        "code": code,
+        "codeVerifier": verifier,
+        "deviceName": "Backplane Desktop",
+    })
+    .to_string();
+    let (status, resp) = tokio::task::spawn_blocking(move || curl_request(&home, "POST", &url, None, Some(&body)))
+        .await
+        .map_err(|_| "Sign-in exchange task failed.".to_string())??;
+    match status {
+        200 => {
+            let v: Value = serde_json::from_str(&resp).map_err(|_| "Unreadable token response from Enterprise server.".to_string())?;
+            let token = v["token"].as_str().filter(|s| !s.is_empty()).ok_or("Enterprise server returned no token.")?.to_string();
+            let expires_at = v["expiresAt"].as_str().unwrap_or("").to_string();
+            Ok((token, expires_at))
+        }
+        401 | 403 => Err("Sign-in code was rejected or expired. Please try again.".into()),
+        429 => Err("Too many sign-in attempts. Please wait a minute and try again.".into()),
+        0 => Err("Could not reach the Enterprise server.".into()),
+        c => Err(format!("Enterprise server returned HTTP {c} during sign-in.")),
+    }
+}
+
+async fn fetch_me(home: PathBuf, base_url: String, token: String) -> Result<MeProfile, (u16, String)> {
+    let url = format!("{base_url}/v1/me");
+    let (status, resp) = tokio::task::spawn_blocking(move || curl_request(&home, "GET", &url, Some(&token), None))
+        .await
+        .map_err(|_| (0, "Profile check task failed.".to_string()))?
+        .map_err(|e| (0, e))?;
+    match status {
+        200 => {
+            let v: Value = serde_json::from_str(&resp).map_err(|_| (200, "Unreadable profile response from Enterprise server.".to_string()))?;
+            Ok(MeProfile {
+                email: v["email"].as_str().unwrap_or("").to_string(),
+                org_name: v["tenantName"].as_str().or_else(|| v["orgName"].as_str()).unwrap_or("").to_string(),
+                org_slug: v["tenantSlug"].as_str().or_else(|| v["orgSlug"].as_str()).unwrap_or("").to_string(),
+                display_name: v["displayName"].as_str().unwrap_or("").to_string(),
+            })
+        }
+        401 | 403 => Err((status, "Sign-in expired or token revoked.".into())),
+        429 => Err((status, "Rate limited by Enterprise server.".into())),
+        0 => Err((0, "Could not reach the Enterprise server.".into())),
+        c => Err((c, format!("Enterprise server returned HTTP {c}."))),
+    }
+}
+
+async fn remote_logout(home: PathBuf, base_url: String, token: String) {
+    let url = format!("{base_url}/v1/auth/logout");
+    let _ = tokio::task::spawn_blocking(move || curl_request(&home, "POST", &url, Some(&token), Some("{}"))).await;
+}
+
+// ---- Remote Hub / Cloud VM status (zero "Boat" branding) ----
+
+async fn remote_hub_status(hub: &Arc<Hub>) -> Value {
+    let saved_raw = hub.setting(crate::net::alwayson::SETTING).await.unwrap_or_default();
+    let saved: Value = serde_json::from_str(&saved_raw).unwrap_or(Value::Null);
+    let info_all = hub.info_now();
+    let info_raw = info_all["alwayson"].as_str().unwrap_or("");
+    let info: Value = serde_json::from_str(&info_raw).unwrap_or(Value::Null);
+    let url = saved["url"].as_str().unwrap_or("").to_string();
+    let configured = !url.is_empty() || !saved["id"].as_str().unwrap_or("").is_empty();
+    let raw_status = info["status"].as_str().unwrap_or("");
+    let status = if !configured {
+        "none"
+    } else if raw_status.is_empty() {
+        "configured"
+    } else {
+        raw_status
+    };
+    let mut name = saved["name"].as_str().unwrap_or("").to_string();
+    if name.to_ascii_lowercase().contains("boat") {
+        name = "Cloud VM".to_string();
+    }
+    json!({
+        "configured": configured,
+        "status": status,
+        "label": if name.is_empty() { "Cloud VM".to_string() } else { name },
+        "url": url,
+    })
+}
+
+/// Start the Enterprise service: registers the `enterprise` RPC and `/oauth/enterprise` HTTP route.
+pub fn start(hub: &Arc<Hub>) -> Arc<Enterprise> {
+    let e = Enterprise::new(hub);
+    let _ = ME.set(e.clone());
+    e
+}
+
+impl Enterprise {
+    pub fn new(hub: &Arc<Hub>) -> Arc<Enterprise> {
+        let e = Arc::new(Enterprise {
+            hub: hub.clone(),
+            attempts: Mutex::new(Vec::new()),
+            health: Mutex::new(CachedHealth::default()),
+        });
+        hub.register_rpc(Arc::new(EnterpriseRpc(Arc::downgrade(&e))));
+        hub.register_http(Arc::new(Route(Arc::downgrade(&e))));
+        let e2 = e.clone();
+        tokio::spawn(async move { e2.publish_info().await });
+        e
+    }
+
+    fn home(&self) -> PathBuf { self.hub.cfg.home.clone() }
+
+    fn own_redirect(&self) -> String {
+        let port = self.hub.cfg.listen.rsplit(':').next().unwrap_or("");
+        format!("http://127.0.0.1:{port}{CALLBACK_PATH}")
+    }
+
+    async fn publish_info(&self) {
+        let sec = read_secrets(&self.home());
+        let summary = match sec {
+            Some(s) => json!({
+                "connected": true,
+                "url": s.url,
+                "email": s.email,
+                "org_name": s.org_name,
+                "org_slug": s.org_slug,
+            }),
+            None => json!({ "connected": false }),
+        };
+        self.hub.set_info("enterprise.status", &summary.to_string()).await;
+    }
+
+    /// Build the safe status payload (NEVER includes the bearer token).
+    pub async fn status_view(&self) -> Value {
+        let sec = read_secrets(&self.home());
+        let health = self.health.lock().unwrap().clone();
+        let backup = crate::net::settings_backup::last_status().map(|l| {
+            json!({
+                "at": l.at,
+                "sent": l.sent,
+                "restored": l.restored,
+                "error": l.error,
+            })
+        });
+        let remote_hub = remote_hub_status(&self.hub).await;
+        let signin = {
+            let now = now_s();
+            let v = self.attempts.lock().unwrap();
+            v.iter()
+                .rev()
+                .find(|a| now.saturating_sub(a.at) < WAIT_S * 2)
+                .map(|a| {
+                    let busy = a.status == "waiting" || a.status == "trading";
+                    json!({
+                        "busy": busy,
+                        "attempt": a.id,
+                        "url": if a.status == "waiting" { a.authorize_url.as_str() } else { "" },
+                        "status": a.status,
+                        "error": a.error,
+                    })
+                })
+                .unwrap_or_else(|| json!({"busy": false}))
+        };
+
+        match sec {
+            Some(s) => {
+                let conn_status = if health.status.is_empty() { "connected" } else { health.status.as_str() };
+                json!({
+                    "connected": true,
+                    "url": s.url,
+                    "default_url": DEFAULT_URL,
+                    "org_slug": s.org_slug,
+                    "email": s.email,
+                    "org_name": s.org_name,
+                    "display_name": s.display_name,
+                    "expires_at": s.expires_at,
+                    "connection_status": conn_status,
+                    "error": health.error,
+                    "backup": backup,
+                    "remote_hub": remote_hub,
+                    "signin": signin,
+                })
+            }
+            None => json!({
+                "connected": false,
+                "url": DEFAULT_URL,
+                "default_url": DEFAULT_URL,
+                "org_slug": "",
+                "email": "",
+                "org_name": "",
+                "display_name": "",
+                "expires_at": "",
+                "connection_status": "disconnected",
+                "error": "",
+                "backup": backup,
+                "remote_hub": remote_hub,
+                "signin": signin,
+            }),
+        }
+    }
+
+    /// Start a PKCE S256 browser sign-in flow.
+    pub async fn begin(&self, raw_url: &str, raw_org: &str, client_redirect: &str) -> Result<Attempt, String> {
+        if crate::copy::on() {
+            return Err("A hub on a copied log (BACKPLANE_COPY=1) cannot sign in.".into());
+        }
+        let base_url = normalize_url(raw_url)?;
+        let org_slug = normalize_org_slug(raw_org)?;
+        let redirect_base = if loopback_redirect(client_redirect) {
+            client_redirect.to_string()
+        } else {
+            self.own_redirect()
+        };
+        let verifier = oauth::nonce(48)?;
+        let state = oauth::nonce(24)?;
+        let challenge = oauth::challenge(&verifier);
+        let redirect_with_state = format!("{redirect_base}?{}", oauth::pair("state", &state));
+        let idp_id = fetch_first_idp(self.home(), base_url.clone(), org_slug.clone()).await;
+        let authorize_url = build_authorize_url(&base_url, &org_slug, idp_id.as_deref(), &redirect_with_state, &challenge);
+
+        let a = Attempt {
+            id: format!("e{}", oauth::nonce(6)?.replace(['-', '_'], "x")),
+            verifier,
+            state,
+            redirect: redirect_with_state,
+            base_url,
+            org_slug,
+            authorize_url,
+            at: now_s(),
+            status: "waiting".into(),
+            error: String::new(),
+        };
+        let mut v = self.attempts.lock().unwrap();
+        let now = now_s();
+        v.retain(|x| now.saturating_sub(x.at) < WAIT_S * 2);
+        v.push(a.clone());
+        if v.len() > 16 {
+            let k = v.len() - 16;
+            v.drain(..k);
+        }
+        Ok(a)
+    }
+
+    fn take_waiting(&self, state: &str, attempt_id: &str) -> Option<Attempt> {
+        let now = now_s();
+        let mut v = self.attempts.lock().unwrap();
+        let idx = v.iter().rposition(|a| {
+            a.status == "waiting"
+                && now.saturating_sub(a.at) < WAIT_S
+                && a.state == state
+                && (attempt_id.is_empty() || a.id == attempt_id)
+        })?;
+        v[idx].status = "trading".into();
+        Some(v[idx].clone())
+    }
+
+    fn set_attempt(&self, id: &str, f: impl FnOnce(&mut Attempt)) {
+        if let Some(a) = self.attempts.lock().unwrap().iter_mut().find(|a| a.id == id) {
+            f(a);
+        }
+    }
+
+    pub fn cancel(&self, attempt_id: &str) {
+        let mut v = self.attempts.lock().unwrap();
+        for a in v.iter_mut() {
+            if a.status == "waiting" && (attempt_id.is_empty() || a.id == attempt_id) {
+                a.status = "failed".into();
+                a.error = "Cancelled.".into();
+            }
+        }
+    }
+
+    /// Finish a PKCE browser sign-in from the loopback callback URL/query.
+    pub async fn finish(&self, callback_text: &str, attempt_id: &str) -> Result<String, String> {
+        let (code, state) = parse_callback(callback_text)?;
+        let Some(a) = self.take_waiting(&state, attempt_id) else {
+            return Err("This sign-in was not started here, already finished, or expired. Please start again.".into());
+        };
+        let (token, expires_at) = match exchange_desktop_code(self.home(), a.base_url.clone(), code, a.verifier.clone()).await {
+            Ok(v) => v,
+            Err(e) => {
+                self.set_attempt(&a.id, |x| {
+                    x.status = "failed".into();
+                    x.error = e.clone();
+                });
+                self.hub.push_all(&json!({"t": "enterprise"}));
+                return Err(e);
+            }
+        };
+        let profile = fetch_me(self.home(), a.base_url.clone(), token.clone()).await.unwrap_or_default();
+        let secrets = Secrets {
+            url: a.base_url.clone(),
+            token,
+            org_slug: if !profile.org_slug.is_empty() { profile.org_slug.clone() } else { a.org_slug.clone() },
+            email: profile.email.clone(),
+            org_name: profile.org_name.clone(),
+            display_name: profile.display_name.clone(),
+            expires_at,
+        };
+        if let Err(e) = write_secrets(&self.home(), &secrets) {
+            self.set_attempt(&a.id, |x| {
+                x.status = "failed".into();
+                x.error = e.clone();
+            });
+            return Err(e);
+        }
+        *self.health.lock().unwrap() = CachedHealth {
+            status: "connected".into(),
+            error: String::new(),
+            checked_at: now_s(),
+        };
+        self.set_attempt(&a.id, |x| {
+            x.status = "done".into();
+            x.error.clear();
+        });
+        self.publish_info().await;
+        let hub = self.hub.clone();
+        tokio::spawn(async move {
+            let _ = crate::net::settings_backup::sync(&hub).await;
+            hub.push_all(&json!({"t": "enterprise"}));
+        });
+        self.hub.push_all(&json!({"t": "enterprise"}));
+        Ok(if secrets.email.is_empty() { secrets.url } else { secrets.email })
+    }
+
+    /// Connect using a personal API token (fallback under "Advanced / Use API token").
+    pub async fn set_token(&self, raw_url: &str, raw_org: &str, raw_token: &str) -> Result<(), String> {
+        if crate::copy::on() {
+            return Err("A hub on a copied log (BACKPLANE_COPY=1) cannot sign in.".into());
+        }
+        let base_url = normalize_url(raw_url)?;
+        let org_slug = normalize_org_slug(raw_org)?;
+        let token = raw_token.trim().to_string();
+        if token.is_empty() || token.chars().any(char::is_control) {
+            return Err("Enter a valid API token.".into());
+        }
+        let profile = fetch_me(self.home(), base_url.clone(), token.clone()).await.map_err(|(_, e)| e)?;
+        let secrets = Secrets {
+            url: base_url,
+            token,
+            org_slug: if !profile.org_slug.is_empty() { profile.org_slug } else { org_slug },
+            email: profile.email,
+            org_name: profile.org_name,
+            display_name: profile.display_name,
+            expires_at: String::new(),
+        };
+        write_secrets(&self.home(), &secrets)?;
+        *self.health.lock().unwrap() = CachedHealth {
+            status: "connected".into(),
+            error: String::new(),
+            checked_at: now_s(),
+        };
+        self.publish_info().await;
+        let hub = self.hub.clone();
+        tokio::spawn(async move {
+            let _ = crate::net::settings_backup::sync(&hub).await;
+            hub.push_all(&json!({"t": "enterprise"}));
+        });
+        self.hub.push_all(&json!({"t": "enterprise"}));
+        Ok(())
+    }
+
+    /// Refresh profile and check token validity against `GET /v1/me`.
+    pub async fn refresh(&self) -> Result<(), String> {
+        let Some(mut s) = read_secrets(&self.home()) else {
+            *self.health.lock().unwrap() = CachedHealth::default();
+            return Ok(());
+        };
+        match fetch_me(self.home(), s.url.clone(), s.token.clone()).await {
+            Ok(p) => {
+                if !p.email.is_empty() { s.email = p.email; }
+                if !p.org_name.is_empty() { s.org_name = p.org_name; }
+                if !p.org_slug.is_empty() { s.org_slug = p.org_slug; }
+                if !p.display_name.is_empty() { s.display_name = p.display_name; }
+                let _ = write_secrets(&self.home(), &s);
+                *self.health.lock().unwrap() = CachedHealth {
+                    status: "connected".into(),
+                    error: String::new(),
+                    checked_at: now_s(),
+                };
+                self.publish_info().await;
+                self.hub.push_all(&json!({"t": "enterprise"}));
+                Ok(())
+            }
+            Err((code, msg)) => {
+                let st = if code == 401 || code == 403 { "expired" } else { "error" };
+                *self.health.lock().unwrap() = CachedHealth {
+                    status: st.into(),
+                    error: msg.clone(),
+                    checked_at: now_s(),
+                };
+                self.hub.push_all(&json!({"t": "enterprise"}));
+                Err(msg)
+            }
+        }
+    }
+
+    /// Sign out: revoke token remotely (best-effort) and remove `<home>/secrets/enterprise.json`.
+    pub async fn sign_out(&self) -> Result<(), String> {
+        if let Some(s) = read_secrets(&self.home()) {
+            if !crate::copy::on() {
+                let home = self.home();
+                tokio::spawn(async move { remote_logout(home, s.url, s.token).await });
+            }
+        }
+        remove_secrets(&self.home())?;
+        *self.health.lock().unwrap() = CachedHealth::default();
+        self.attempts.lock().unwrap().clear();
+        self.publish_info().await;
+        self.hub.push_all(&json!({"t": "enterprise"}));
+        Ok(())
+    }
+}
+
+struct EnterpriseRpc(Weak<Enterprise>);
+impl RpcHandler for EnterpriseRpc {
+    fn methods(&self) -> &'static [&'static str] { &["enterprise"] }
+    fn call<'a>(&'a self, _hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let ok = |r: Value| vec![json!({"t":"reply","id":id,"ok":true,"result":r})];
+            let err = |e: String| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
+            let Some(ent) = self.0.upgrade() else {
+                return err("Enterprise sign-in service is not running.".into());
+            };
+            match p["op"].as_str().unwrap_or("status") {
+                "status" => ok(ent.status_view().await),
+                "refresh" => {
+                    let _ = ent.refresh().await;
+                    ok(ent.status_view().await)
+                }
+                "begin" => {
+                    let url = p["url"].as_str().unwrap_or("");
+                    let org = p["org_slug"].as_str().or_else(|| p["org"].as_str()).unwrap_or("");
+                    let redirect = p["redirect"].as_str().unwrap_or("");
+                    match ent.begin(url, org, redirect).await {
+                        Ok(_) => ok(ent.status_view().await),
+                        Err(e) => err(e),
+                    }
+                }
+                "finish" => {
+                    let code = p["code"].as_str().unwrap_or("");
+                    let attempt = p["attempt"].as_str().unwrap_or("");
+                    match ent.finish(code, attempt).await {
+                        Ok(_) => ok(ent.status_view().await),
+                        Err(e) => err(e),
+                    }
+                }
+                "set_token" => {
+                    let url = p["url"].as_str().unwrap_or("");
+                    let org = p["org_slug"].as_str().or_else(|| p["org"].as_str()).unwrap_or("");
+                    let token = p["token"].as_str().unwrap_or("");
+                    match ent.set_token(url, org, token).await {
+                        Ok(()) => ok(ent.status_view().await),
+                        Err(e) => err(e),
+                    }
+                }
+                "sync_now" => match crate::net::settings_backup::sync(&ent.hub).await {
+                    None => err("Not signed in to Backplane Cloud / Enterprise.".into()),
+                    Some(Err(e)) => err(e),
+                    Some(Ok((sent, restored))) => {
+                        let mut view = ent.status_view().await;
+                        view["sync_result"] = json!({"sent": sent, "restored": restored});
+                        ent.hub.push_all(&json!({"t": "enterprise"}));
+                        ok(view)
+                    }
+                },
+                "cancel" => {
+                    ent.cancel(p["attempt"].as_str().unwrap_or(""));
+                    ok(ent.status_view().await)
+                }
+                "sign_out" => match ent.sign_out().await {
+                    Ok(()) => ok(ent.status_view().await),
+                    Err(e) => err(e),
+                },
+                other => err(format!("unknown enterprise op {other:?}")),
+            }
+        })
+    }
+}
+
+struct Route(Weak<Enterprise>);
+fn html_page(status: &'static str, msg: &str) -> HttpReply {
+    let esc = msg.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    HttpReply {
+        status,
+        ctype: "text/html; charset=utf-8".into(),
+        extra: "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n".into(),
+        body: format!("<!doctype html><meta charset=\"utf-8\"><title>Backplane</title><body style=\"font:14px system-ui,sans-serif;margin:40px\"><p>{esc}</p></body>").into_bytes(),
+    }
+}
+
+impl HttpHandler for Route {
+    fn routes(&self) -> &'static [&'static str] { &[CALLBACK_PATH] }
+    fn own_auth(&self) -> bool { true }
+    fn call<'a>(&'a self, _hub: &'a Arc<Hub>, req: &'a Req) -> Fut<'a, HttpReply> {
+        Box::pin(async move {
+            if !crate::google::navigation(req) {
+                return HttpReply::text("403 Forbidden", "not a sign-in");
+            }
+            let Some(ent) = self.0.upgrade() else {
+                return html_page("503 Service Unavailable", "Backplane sign-in is not running.");
+            };
+            match ent.finish(&req.target, "").await {
+                Ok(who) => html_page("200 OK", &format!("Signed in to Backplane Cloud as {who}. You can close this tab.")),
+                Err(m) => html_page("400 Bad Request", &format!("Sign-in did not finish: {m}")),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{hub::Cfg, presenter::Canned};
+    use std::io::Read;
+
+    async fn test_hub(tag: &str) -> crate::hub::TestHub {
+        let dir = crate::plat::tmp::dir(&format!("ent-signin-{tag}"));
+        std::fs::write(dir.join("events.jsonl"), "").unwrap();
+        std::fs::write(dir.join("token"), "tok").unwrap();
+        let h = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.15.0".into(), commit: "c".into(), listen: "127.0.0.1:3799".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+        crate::hub::TestHub::new(h, dir)
+    }
+
+    fn nav_req(target: &str, host: &str) -> Req {
+        Req {
+            method: "GET".into(),
+            target: target.into(),
+            headers: vec![
+                ("Host".into(), host.into()),
+                ("Sec-Fetch-Mode".into(), "navigate".into()),
+                ("Sec-Fetch-Dest".into(), "document".into()),
+            ],
+            body: Vec::new(),
+            trusted: false,
+            peer: Some("127.0.0.1:54321".parse().unwrap()),
+        }
+    }
+
+    /// Tiny HTTP server that serves `n` sequential requests using a closure `(method, path, raw_req) -> (status, body)`.
+    fn mock_server<F>(n: usize, handler: F) -> (String, std::thread::JoinHandle<Vec<String>>)
+    where
+        F: Fn(&str, &str, &str) -> (u16, String) + Send + 'static,
+    {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..n {
+                let (mut s, _) = l.accept().unwrap();
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let read = s.read(&mut buf).unwrap();
+                    got.extend_from_slice(&buf[..read]);
+                    let text = String::from_utf8_lossy(&got).to_string();
+                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                        let len = head
+                            .lines()
+                            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                            .unwrap_or(0);
+                        if rest.len() >= len {
+                            break;
+                        }
+                    }
+                    if read == 0 {
+                        break;
+                    }
+                }
+                let raw = String::from_utf8_lossy(&got).to_string();
+                let first = raw.lines().next().unwrap_or("");
+                let mut parts = first.split(' ');
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+                let (status, body) = handler(method, path, &raw);
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                seen.push(raw);
+            }
+            seen
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn url_validation_enforces_https_except_loopback() {
+        assert_eq!(normalize_url("").unwrap(), DEFAULT_URL);
+        assert_eq!(normalize_url("  https://enterprise.example.com/ ").unwrap(), "https://enterprise.example.com");
+        assert_eq!(normalize_url("http://127.0.0.1:8080/").unwrap(), "http://127.0.0.1:8080");
+        assert_eq!(normalize_url("http://localhost:9000").unwrap(), "http://localhost:9000");
+        assert!(normalize_url("http://enterprise.example.com").is_err(), "plain http rejected outside loopback");
+        assert!(normalize_url("ftp://enterprise.example.com").is_err());
+        assert!(normalize_url("https://").is_err());
+        assert!(normalize_url("https://example.com\nX-Inject: 1").is_err());
+    }
+
+    #[test]
+    fn org_slug_and_loopback_redirect_validation() {
+        assert_eq!(normalize_org_slug("").unwrap(), "");
+        assert_eq!(normalize_org_slug("  Acme-Lab ").unwrap(), "acme-lab");
+        assert!(normalize_org_slug("a").is_err());
+        assert!(normalize_org_slug("-acme").is_err());
+        assert!(normalize_org_slug("acme--lab").is_err());
+        assert!(normalize_org_slug("acme/lab").is_err());
+
+        assert!(loopback_redirect("http://127.0.0.1:49152/oauth/enterprise"));
+        for bad in [
+            "http://127.0.0.1:0/oauth/enterprise",
+            "http://127.0.0.1:99999/oauth/enterprise",
+            "https://127.0.0.1:49152/oauth/enterprise",
+            "http://evil.example:49152/oauth/enterprise",
+            "http://127.0.0.1:49152/other",
+        ] {
+            assert!(!loopback_redirect(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pkce_loopback_flow_writes_0600_secrets_and_never_leaks_token() {
+        let h = test_hub("pkce").await;
+        let ent = Enterprise::new(&h.hub);
+
+        let (srv_url, srv) = mock_server(3, |method, path, raw| {
+            if method == "GET" && path.starts_with("/v1/auth/providers") {
+                (200, r#"[{"id":"11111111-1111-1111-1111-111111111111","provider":"google","displayName":"Google"}]"#.into())
+            } else if method == "POST" && path == "/v1/auth/desktop/token" {
+                let body: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert_eq!(body["code"], "tenant1.one_time_code");
+                assert!(!body["codeVerifier"].as_str().unwrap_or("").is_empty());
+                (
+                    200,
+                    json!({"token": "bpe_u_super_secret_token", "tokenId": "22222222-2222-2222-2222-222222222222", "expiresAt": "2027-01-01T00:00:00Z"}).to_string(),
+                )
+            } else if method == "GET" && path == "/v1/me" {
+                assert!(raw.to_ascii_lowercase().contains("authorization: bearer bpe_u_super_secret_token"));
+                (
+                    200,
+                    json!({"email": "alex@example.com", "tenantName": "Acme Hardware", "tenantSlug": "acme", "displayName": "Alex"}).to_string(),
+                )
+            } else {
+                (404, "{}".into())
+            }
+        });
+
+        let a = ent.begin(&srv_url, "acme", "").await.unwrap();
+        assert!(a.authorize_url.contains("/v1/auth/oauth/start?"));
+        assert!(a.authorize_url.contains("orgSlug=acme"));
+        assert!(a.authorize_url.contains("desktopChallenge="));
+
+        // Simulate browser landing on /oauth/enterprise with state and code
+        let route = h.hub.http_for(CALLBACK_PATH).unwrap();
+        let target = format!("{CALLBACK_PATH}?state={}&code=tenant1.one_time_code", oauth::enc(&a.state));
+        let reply = route.call(&h.hub, &nav_req(&target, "127.0.0.1:3799")).await;
+        assert_eq!(reply.status, "200 OK");
+        assert!(String::from_utf8_lossy(&reply.body).contains("alex@example.com"));
+
+        // Replay of the same state/code is refused
+        let replay = route.call(&h.hub, &nav_req(&target, "127.0.0.1:3799")).await;
+        assert_eq!(replay.status, "400 Bad Request");
+
+        // Verify secrets/enterprise.json written with 0600 permissions
+        let sec_path = h.cfg.home.join("secrets/enterprise.json");
+        assert!(sec_path.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&sec_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "enterprise.json must be 0600, got {mode:o}");
+        }
+        assert_eq!(
+            crate::push::enterprise::credentials(&h.hub).await,
+            Some((srv_url.clone(), "bpe_u_super_secret_token".into()))
+        );
+
+        // Status view has profile info and NEVER exposes the raw token
+        let st = ent.status_view().await;
+        assert_eq!(st["connected"], true);
+        assert_eq!(st["email"], "alex@example.com");
+        assert_eq!(st["org_name"], "Acme Hardware");
+        assert_eq!(st["org_slug"], "acme");
+        assert!(!st.to_string().contains("bpe_u_super_secret_token"), "token must never appear in status");
+        assert!(!st.to_string().to_ascii_lowercase().contains("boat"), "never expose internal codename");
+
+        srv.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn csrf_state_mismatch_and_non_loopback_callback_are_rejected() {
+        let h = test_hub("csrf").await;
+        let ent = Enterprise::new(&h.hub);
+        let _a = ent.begin("https://enterprise.example.com", "", "").await.unwrap();
+        let route = h.hub.http_for(CALLBACK_PATH).unwrap();
+
+        // Wrong state rejected
+        let r = route.call(&h.hub, &nav_req("/oauth/enterprise?state=wrong&code=abc", "127.0.0.1:3799")).await;
+        assert_eq!(r.status, "400 Bad Request");
+
+        // Origin header rejected (CSRF)
+        let mut with_origin = nav_req("/oauth/enterprise?state=x&code=y", "127.0.0.1:3799");
+        with_origin.headers.push(("Origin".into(), "https://evil.example".into()));
+        assert_eq!(route.call(&h.hub, &with_origin).await.status, "403 Forbidden");
+
+        // Non-loopback peer rejected
+        let mut remote = nav_req("/oauth/enterprise?state=x&code=y", "127.0.0.1:3799");
+        remote.peer = Some("100.64.0.9:1234".parse().unwrap());
+        assert_eq!(route.call(&h.hub, &remote).await.status, "403 Forbidden");
+    }
+
+    #[tokio::test]
+    async fn api_token_fallback_and_sign_out_lifecycle() {
+        let h = test_hub("token").await;
+        let ent = Enterprise::new(&h.hub);
+
+        let (srv_url, srv) = mock_server(2, |method, path, _raw| {
+            if method == "GET" && path == "/v1/me" {
+                (200, json!({"email": "sam@example.com", "tenantName": "Lab", "tenantSlug": "lab", "displayName": "Sam"}).to_string())
+            } else if method == "PUT" && path == "/v1/me/settings-backup" {
+                (200, json!({"v": 1, "entries": {}}).to_string())
+            } else if method == "POST" && path == "/v1/auth/logout" {
+                (204, String::new())
+            } else {
+                (404, "{}".into())
+            }
+        });
+
+        let who = Caller { gen: String::new(), client: 1 };
+        let rpc = EnterpriseRpc(Arc::downgrade(&ent));
+        let res = rpc.call(&h.hub, &who, &json!(1), "enterprise", &json!({"op": "set_token", "url": srv_url, "token": "bpe_u_manual_tok"})).await;
+        assert_eq!(res[0]["ok"], true);
+        assert_eq!(res[0]["result"]["connected"], true);
+        assert_eq!(res[0]["result"]["email"], "sam@example.com");
+        assert!(!res[0].to_string().contains("bpe_u_manual_tok"));
+
+        let out = rpc.call(&h.hub, &who, &json!(2), "enterprise", &json!({"op": "sign_out"})).await;
+        assert_eq!(out[0]["ok"], true);
+        assert_eq!(out[0]["result"]["connected"], false);
+        assert!(!h.cfg.home.join("secrets/enterprise.json").exists());
+
+        let _ = tokio::task::spawn_blocking(move || srv.join().unwrap()).await.unwrap();
+    }
+}
