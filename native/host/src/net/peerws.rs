@@ -54,6 +54,19 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_MIN: Duration = Duration::from_secs(2);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
+/// The dial loop's round: `DIAL_EVERY` plus up to `DIAL_JITTER_MS` chosen anew each round.
+const DIAL_EVERY: Duration = Duration::from_secs(3);
+const DIAL_JITTER_MS: u64 = 2000;
+
+/// How long the dial loop waits before its next round, from two random bytes.
+/// Two linked `http://` hubs each dial the other. A new session replaces the one a hub already holds for that link, so when
+/// both dial inside the same few milliseconds each end shuts down the socket the other end kept and both die at once. On a
+/// fixed round the two then dial together again, every round, for good (seen through a relay bridge: a socket every 3 s, each
+/// closed within 40 ms, and everything on the slow HTTP fallback). A round of a different length each time, on each hub,
+/// takes the two out of step, so a collision is not repeated.
+fn dial_pause(r: [u8; 2]) -> Duration {
+    DIAL_EVERY + Duration::from_millis(u64::from(u16::from_le_bytes(r)) % (DIAL_JITTER_MS + 1))
+}
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -215,7 +228,8 @@ pub fn start(hub: &Arc<Hub>, sync: Arc<FarSync>) {
         tokio::spawn(async move {
             let mut dialing: HashMap<String, std::time::Instant> = HashMap::new();
             loop {
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                let r = super::pairing::urandom(2);
+                tokio::time::sleep(dial_pause([r[0], r[1]])).await;
                 let Some(hub) = hub_w.upgrade() else { return };
                 let links = super::rpc::machines_of(&sync);
                 for (link, _, url) in links {
@@ -593,6 +607,18 @@ async fn dispatch_req(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dial_round_is_never_shorter_than_before_and_differs_from_round_to_round() {
+        assert_eq!(dial_pause([0, 0]), DIAL_EVERY);
+        let all: std::collections::BTreeSet<Duration> = (0..=u16::MAX).map(|n| dial_pause(n.to_le_bytes())).collect();
+        assert_eq!(all.first(), Some(&DIAL_EVERY));
+        assert_eq!(all.last(), Some(&(DIAL_EVERY + Duration::from_millis(DIAL_JITTER_MS))));
+        // every millisecond of the spread can come up: two hubs that collided are back in step only by a 1-in-2001 draw
+        assert_eq!(all.len() as u64, DIAL_JITTER_MS + 1);
+        // and the reconnect floor still holds for a link that was just dialed
+        assert!(DIAL_EVERY >= RECONNECT_MIN);
+    }
 
     #[test]
     fn binary_frames_round_trip_small_compressed_and_viewer_raw() {
