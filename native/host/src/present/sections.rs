@@ -110,14 +110,17 @@ fn qid(hub: &str, id: &str) -> String { if hub.is_empty() { id.to_string() } els
 fn thread_row(hub: &str, now: u64, p: &MergedProject, f: &Th) -> Value {
     let t = f.t; let off = t.src.is_none();
     let provider = t.src.and_then(|s| s.threads.get(&t.id)).map_or("", |x| x.provider.as_str());
-    json!({"id":qid(hub,&t.id),"title":if t.title.is_empty() { "New thread" } else { t.title.as_str() },"provider":provider,"word":f.word,"say":say(f.word),"want":want(t,f.word),
+    let mut r = json!({"id":qid(hub,&t.id),"title":if t.title.is_empty() { "New thread" } else { t.title.as_str() },"provider":provider,"word":f.word,"say":say(f.word),"want":want(t,f.word),
         "status":dot_word(f.word),"state":turn_word(f.word),"depth":0,"children":0,"expanded":false,"agents":"",
         "ago":crate::sidebar::ago(now,t.activity),"activity":t.activity,"pinned":t.pinned,"machine":t.machine,"mark":mark_of(p,&t.machine),
         "project":p.name,"projectKey":p.key,"off":off,"nav":if off { String::new() } else { qid(hub,&t.id) },
         // another machine's thread can be hidden here (its menu's first item on the desktop, a long press on the phones)
         "hide":hide_of(hub,t),"lead":if hide_of(hub,t).is_empty() { json!([]) } else { json!([{"label":"Hide","action":"thread-hide","value":hide_of(hub,t),"tone":"settle","options":[]}]) },
         "label":badge(f.word,want(t,f.word)).0,"tone":badge(f.word,want(t,f.word)).1,"snooze":snooze_of(hub,f),
-        "settle":settle_of(hub,f),"menu":thread_menu(hub,f)})
+        "settle":settle_of(hub,f),"menu":thread_menu(hub,f)});
+    // what it asks, the step it is on or what it did, with the pull requests and commits it names (present/home.rs)
+    super::home::enrich(&mut r, t.src, &t.id, f.word, &p.origin);
+    r
 }
 /// A row's status as a word and its tone (`bad`, `run`, `wait`, `ok`): every client draws it as a label beside the title, where a coloured dot
 /// alone said almost nothing at a glance (the person, 2026-11-23). ("", "") for a thread with nothing to say (idle).
@@ -368,7 +371,7 @@ fn swarms_of(p: &MergedProject, c: &Ctx) -> Vec<SwarmEntry> {
                     "id": qid(c.hub, room), "name": nav.name, "state": state_str, "members": nav.threads.len(),
                     "working": l.working, "monitoring": l.monitoring, "settled": l.settled,
                     "ago": crate::sidebar::ago(c.now, nav.last), "nav": format!("@room:{room}"),
-                    "kind": "swarm", "word": word, "title": l.title,
+                    "kind": "swarm", "word": word, "title": l.title, "detail": super::home::swarm_detail(s, &nav.threads),
                     "say": l.need.as_ref().map_or_else(|| say(word).to_string(), |n| n.line.clone()),
                     "need": l.need.as_ref().map_or(Value::Null, |n| n.json(&if c.hub.is_empty() { String::new() } else { format!("{}|", c.hub) }, room)),
                     "want": want_str, "label": label, "tone": tone, "status": dot_word(word),
@@ -401,7 +404,7 @@ fn ended_swarms_of(p: &MergedProject, c: &Ctx) -> Vec<Value> {
                     "id": qid(c.hub, room), "name": nav.name, "state": nav.state, "members": nav.threads.len(),
                     "working": 0, "monitoring": false, "settled": true,
                     "ago": crate::sidebar::ago(c.now, nav.last), "nav": format!("@room:{room}"),
-                    "kind": "swarm", "word": word, "title": nav.name, "say": say_w,
+                    "kind": "swarm", "word": word, "title": nav.name, "say": say_w, "detail": super::home::swarm_detail(s, &nav.threads),
                     "need": Value::Null, "want": "", "label": label, "tone": tone, "status": status,
                     "settle": "", "menu": [],
                     "machine": machine, "mark": mark_of(p, machine),
@@ -582,7 +585,7 @@ fn chat_row(st: &State, c: &Ctx, id: &str, t: &crate::state::Thread) -> Value {
         json!([{"label":"1 hour","value":format!("{q}|1h")},{"label":"Tomorrow","value":format!("{q}|tomorrow")},{"label":"1 week","value":format!("{q}|1w")}])
     };
     let settle = if t.archived || se || live(w) || w == "needs" { String::new() } else { q.clone() };
-    json!({
+    let mut r = json!({
         "id": q, "title": if t.title.is_empty() { "New chat" } else { t.title.as_str() }, "provider": t.provider,
         "word": w, "say": say(w), "want": wn, "status": dot_word(w), "state": turn_word(w),
         "depth": 0, "children": 0, "expanded": false, "agents": "",
@@ -590,7 +593,9 @@ fn chat_row(st: &State, c: &Ctx, id: &str, t: &crate::state::Thread) -> Value {
         "machine": "", "mark": Value::Null, "project": crate::sidebar::CHATS_TITLE, "projectKey": "",
         "chat": true, "canChild": false, "off": false, "nav": q, "hide": "", "lead": [],
         "label": lbl, "tone": tone, "snooze": snooze, "settle": settle, "menu": menu,
-    })
+    });
+    super::home::enrich(&mut r, Some(st), id, w, "");
+    r
 }
 
 /// The sections, top to bottom. `bub` is the uberbot's sidebar row (screen.rs `bots`), or null.
@@ -624,8 +629,10 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
           let mt = MergedThread { machine: machine.clone(), id: id.clone(), title: t.title.clone(), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), status: String::new() };
           let w = want(&mt, "needs");
           let mark = if machine.is_empty() { Value::Null } else { crate::mirror::mark_of(&machine, false) };
-          needs.push((if w == "approval" { 0 } else { 1 }, t.activity, json!({"id":qid(c.hub,id),"title":t.title,"provider":t.provider,"word":"needs","say":say("needs"),"want":w,"status":"blocked","state":"idle","depth":0,"children":0,"expanded":false,"agents":"",
-              "ago":crate::sidebar::ago(c.now,t.activity),"activity":t.activity,"pinned":t.pinned,"machine":machine,"mark":mark,"project":place,"projectKey":"","chat":is_chat,"off":false,"nav":qid(c.hub,id)})));
+          let mut r = json!({"id":qid(c.hub,id),"title":t.title,"provider":t.provider,"word":"needs","say":say("needs"),"want":w,"status":"blocked","state":"idle","depth":0,"children":0,"expanded":false,"agents":"",
+              "ago":crate::sidebar::ago(c.now,t.activity),"activity":t.activity,"pinned":t.pinned,"machine":machine,"mark":mark,"project":place,"projectKey":"","chat":is_chat,"off":false,"nav":qid(c.hub,id)});
+          super::home::enrich(&mut r, Some(s), id, "needs", "");
+          needs.push((if w == "approval" { 0 } else { 1 }, t.activity, r));
       } } }
     needs.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     if !needs.is_empty() { out.push(json!({"id":"needs","kind":"threads","title":"Needs you","count":needs.len(),"rows":needs.into_iter().map(|x| x.2).collect::<Vec<_>>()})); }
@@ -652,6 +659,29 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
         running.sort_by(|a, b| b.0.cmp(&a.0));
         if !running.is_empty() { out.push(json!({"id":"running","kind":"threads","title":"Running","count":running.len(),"rows":running.into_iter().map(|x| x.1).collect::<Vec<_>>()})); }
     }
+    // Recently finished: what completed in the last two days, newest first, each row saying what it did (present/home.rs). The person reads results
+    // here without opening every thread; a row leaves by age, not by being settled
+    { let mut recent: Vec<(u64, Value)> = vec![];
+      for (p, ths) in rows.iter().zip(&facts_of) {
+          for f in ths.iter().filter(|f| super::home::is_recent(f.word, f.t.activity, c.now, f.kid) && !f.t.archived && !snoozed(f, c.now)) {
+              if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
+              recent.push((f.t.activity, thread_row(c.hub, c.now, p, f)));
+          }
+          for r in ended_swarms_of(p, c) { let at = r["activity"].as_u64().unwrap_or(0);
+              if r["state"] != "done" || c.now.saturating_sub(at) > super::home::RECENT { continue }
+              if !c.query.is_empty() && !hit(text_of(&r, "title"), c.query) && !hit(&p.name, c.query) { continue }
+              recent.push((at, r)); }
+      }
+      for (id, t) in st.threads.iter().filter(|(id, t)| t.project == crate::sidebar::CHATS && !t.deleted && !t.archived && !st.run_hidden(id) && !crate::state::visible::swarm_member(st, id)) {
+          if !super::home::is_recent(status(st, id), t.activity, c.now, false) || st.snooze_until.get(id).copied().unwrap_or(0) > c.now { continue }
+          if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(crate::sidebar::CHATS_TITLE, c.query) { continue }
+          recent.push((t.activity, chat_row(st, c, id, t)));
+      }
+      recent.sort_by(|a, b| b.0.cmp(&a.0));
+      recent.truncate(super::home::RECENT_MAX);
+      if !recent.is_empty() { out.push(json!({"id":"recent","kind":"threads","title":"Recently finished","count":recent.len(),"rows":recent.into_iter().map(|x| x.1).collect::<Vec<_>>()})); } }
+    // Reminders & tasks: what is coming up (the reminders set, the open items of the task board), as the bots' ticker last read them
+    { let a = super::home::agenda_section(super::home::agenda(), c.query, |t| qid(c.hub, t)); if !a.is_null() { out.push(a); } }
     // Snoozed: what the person put off (a stop, or work they do not want to watch), soonest to wake first; folded, and gone when empty
     { let mut snz: Vec<(u64, Value)> = vec![];
       for (p, ths) in rows.iter().zip(&facts_of) { for f in ths.iter().filter(|f| snoozed(f, c.now) && !f.kid && (f.show || f.needs)) {

@@ -150,7 +150,7 @@ fn world() -> State {
     let mut s = world(); s.apply(&set(GROUPS, "", NOW)); let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
     assert!(!groups_on(&s) && groups_on(&world()));
     let v = build(&s, &rows, &Value::Null, &ctx(&HashSet::new()));
-    assert_eq!(ids(&v), ["needs", "active", "quiet"], "no group section");
+    assert_eq!(ids(&v), ["needs", "recent", "active", "quiet"], "no group section");
     assert_eq!(titles(sec(&v, "active")), ["Alive", "Failing", "Grouped", "Recent"], "the grouped one is in the list, by name like the rest");
     assert!(groups_due(&s, &rows).is_empty(), "nothing asks Haiku for a name");
     let g = sec(&v, "active")["rows"].as_array().unwrap().iter().find(|r| r["title"] == "Grouped").unwrap().clone(); assert_eq!(g["group"], "");
@@ -161,7 +161,7 @@ fn world() -> State {
     for (k, val) in new_group_sets(&key, "Clients").unwrap() { s.apply(&set(&k, &val, NOW)); }
     let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
     let open: HashSet<String> = ["sec:group:custom:clients".to_string()].into(); let v = build(&s, &rows, &Value::Null, &ctx(&open));
-    assert_eq!(ids(&v), ["needs", "active", "group:custom:clients", "quiet"]); assert_eq!(titles(sec(&v, "group:custom:clients")), ["Grouped"]);
+    assert_eq!(ids(&v), ["needs", "recent", "active", "group:custom:clients", "quiet"]); assert_eq!(titles(sec(&v, "group:custom:clients")), ["Grouped"]);
     let g = sec(&v, "group:custom:clients")["rows"][0].clone(); assert_eq!(sub(&g), ["No group", "New group\u{2026}"]);
     let back = g["menu"].as_array().unwrap().iter().find(|i| i["id"] == "move").unwrap()["sub"][0]["value"].as_str().unwrap().to_string();
     assert_eq!(act(&s, &rows, "group-move", &back, &json!({}), NOW).unwrap().sets, vec![(format!("sidebar.group.of.{key}"), String::new())]);
@@ -170,7 +170,7 @@ fn world() -> State {
     let s = world(); let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
     let bub = json!({"id":"h|bub","name":"Bub","uber":true});
     let open = HashSet::new(); let v = build(&s, &rows, &bub, &ctx(&open));
-    assert_eq!(ids(&v), ["bub", "needs", "active", "group:folder:/w/acme", "quiet"]);
+    assert_eq!(ids(&v), ["bub", "needs", "recent", "active", "group:folder:/w/acme", "quiet"]);
     // Needs you: the approval, then the failure (twenty days old, never looked at)
     assert_eq!(titles(sec(&v, "needs")), ["T ta", "T tf"]);
     assert_eq!(sec(&v, "needs")["rows"][0]["want"], "approval"); assert_eq!(sec(&v, "needs")["rows"][1]["want"], "failed");
@@ -197,7 +197,15 @@ fn world() -> State {
 }
 #[test] fn needs_you_is_gone_when_empty_and_bub_only_when_there_is_one() {
     let s = one(&[turn("t1", "completed", NOW - 50)]); let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
-    assert_eq!(ids(&build(&s, &rows, &Value::Null, &ctx(&HashSet::new()))), ["active"]);
+    let v = build(&s, &rows, &Value::Null, &ctx(&HashSet::new()));
+    // nothing waits, so no Needs you; the turn that completed a minute ago is in Recently finished, saying what it did
+    assert_eq!(ids(&v), ["recent", "active"]);
+    let r = &sec(&v, "recent")["rows"][0];
+    assert_eq!((r["word"].as_str(), r["label"].as_str()), (Some("done"), Some("Done")));
+    for k in ["detail", "refs", "checks", "next", "model"] { assert!(!r[k].is_null(), "{k}: every thread row carries the words of present/home.rs"); }
+    // two days on it has left the list (it stays on its project's page)
+    let open = HashSet::new(); let mut c = ctx(&open); c.now = NOW + 50 + crate::present::home::RECENT + 1;
+    assert!(sec(&build(&s, &rows, &Value::Null, &c), "recent").is_null());
 }
 #[test] fn a_pinned_project_leads_and_the_pin_toggles() {
     let s = world(); let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
@@ -205,7 +213,7 @@ fn world() -> State {
     let a = act(&s, &rows, "project-pin", &key, &json!({}), NOW).unwrap(); assert_eq!(a.sets, vec![(format!("sidebar.pin.{key}"), NOW.to_string())]);
     let mut s2 = world(); s2.apply(&set(&format!("sidebar.pin.{key}"), &NOW.to_string(), NOW)); let rows2 = merged_projects(&s2, &[], &|_| false, &|_| String::new(), "desk", &[]);
     let v = build(&s2, &rows2, &Value::Null, &ctx(&HashSet::new()));
-    assert_eq!(ids(&v)[1], "pinned"); assert_eq!(titles(sec(&v, "pinned")), ["Quiet one"]); assert!(sec(&v, "quiet").is_null(), "it left Quiet");
+    assert_eq!(ids(&v)[2], "pinned"); assert_eq!(titles(sec(&v, "pinned")), ["Quiet one"]); assert!(sec(&v, "quiet").is_null(), "it left Quiet");
     assert_eq!(act(&s2, &rows2, "project-pin", &key, &json!({}), NOW).unwrap().sets[0].1, "", "pressed again: unpinned");
     assert!(act(&s, &rows, "project-pin", "no-such-key", &json!({}), NOW).is_none());
 }
