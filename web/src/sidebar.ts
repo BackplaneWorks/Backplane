@@ -180,6 +180,8 @@ export interface SectionThreadRow {
   pinned?: boolean;
   project?: string;
   projectKey?: string;
+  folder?: string;
+  faded?: boolean;
   off?: boolean;
   nav?: string;
   kind?: string;
@@ -226,6 +228,16 @@ export function agendaMetaText(row: SectionAgendaRow): string {
   return [row.status, row.project].filter((s): s is string => Boolean(s && s.trim())).join(" · ");
 }
 
+export interface SectionFolderRow {
+  id: string;
+  title: string;
+  project: string;
+  count: number;
+  open: boolean;
+  toggle?: string;
+  threads?: SectionThreadRow[];
+}
+
 export interface SectionProjectRow {
   id: string;
   title: string;
@@ -237,6 +249,7 @@ export interface SectionProjectRow {
   hasBoard?: boolean;
   hasSchematic?: boolean;
   threads?: SectionThreadRow[];
+  folders?: SectionFolderRow[];
   done?: SectionThreadRow[];
   doneCount?: number;
   doneOpen?: boolean;
@@ -281,6 +294,8 @@ export interface SidebarCallbacks {
   onSnoozeRow?: (value: string) => void;
   onToggleSection?: (toggle: string) => void;
   onToggleProjectFold?: (projectKey: string) => void;
+  /** Task folder actions (`folder-new`, `folder-rename`, `folder-delete`, `folder-fold`, `thread-file`). */
+  onFolderAct?: (action: "folder-new" | "folder-rename" | "folder-delete" | "folder-fold" | "thread-file", value: string) => void;
   onCollapseSidebar?: () => void;
   /** a press of a swarm need's button; it rejects with the hub's words when the hub refuses */
   onNeedAct?: (a: NeedAction) => Promise<void>;
@@ -551,6 +566,9 @@ export class SidebarView {
   private filterText = "";
   private allFilter: "all" | "hw" | "sw" = "all";
   private snoozeMenuRowId = "";
+  private draggingThread: { id: string; projectKey: string; folder: string } | null = null;
+  private creatingFolderForProject = "";
+  private renamingFolderId = "";
   private collapsedProjects = new Set<string>();
   private addShown = false;
 
@@ -1212,6 +1230,42 @@ export class SidebarView {
       }
     }
 
+    if (showTreeBranch && !row.off && row.kind !== "swarm" && !row.pinned && row.projectKey && this.cb.onFolderAct) {
+      const tid = rawThreadId(row.id);
+      const pkey = row.projectKey;
+      const folder = row.folder ?? "";
+      el.draggable = true;
+      el.addEventListener("dragstart", (e) => {
+        this.draggingThread = { id: tid, projectKey: pkey, folder };
+        el.classList.add("bp-dragging");
+        e.dataTransfer?.setData("text/plain", tid);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      });
+      el.addEventListener("dragend", () => {
+        this.draggingThread = null;
+        el.classList.remove("bp-dragging");
+      });
+      el.addEventListener("dragover", (e) => {
+        const d = this.draggingThread;
+        if (!d || d.projectKey !== pkey || d.folder === folder) return;
+        e.preventDefault();
+        el.classList.add("bp-drop-into");
+      });
+      el.addEventListener("dragleave", (e) => {
+        if (!(e.relatedTarget instanceof Node && el.contains(e.relatedTarget))) {
+          el.classList.remove("bp-drop-into");
+        }
+      });
+      el.addEventListener("drop", (e) => {
+        el.classList.remove("bp-drop-into");
+        const d = this.draggingThread;
+        if (!d || d.projectKey !== pkey || d.folder === folder) return;
+        e.preventDefault();
+        this.draggingThread = null;
+        this.cb.onFolderAct?.("thread-file", `${d.id}\u001f${folder}`);
+      });
+    }
+
     const showSnoozeBar = this.snoozeMenuRowId === row.id && Array.isArray(row.snooze) && row.snooze.length > 0;
     const need = row.kind === "swarm" ? parseNeed(row.need) : null;
     if (!need && !showSnoozeBar) return el;
@@ -1583,6 +1637,44 @@ export class SidebarView {
               }
             }
 
+            const projKey = proj.nav || proj.key || "";
+            if (!proj.off && projKey && this.cb.onFolderAct) {
+              const fBtn = document.createElement("button");
+              fBtn.type = "button";
+              fBtn.className = "bp-proj-quick";
+              fBtn.title = t("gpui.sections.folder.new", "New folder");
+              fBtn.setAttribute("aria-label", `${t("gpui.sections.folder.new", "New folder")} (${proj.title})`);
+              fBtn.setAttribute("data-testid", `new-folder-${proj.id}`);
+              fBtn.appendChild(makeFolderIcon());
+              fBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                this.renamingFolderId = "";
+                this.creatingFolderForProject = projKey;
+                this.render();
+              });
+              acts.appendChild(fBtn);
+
+              header.addEventListener("dragover", (e) => {
+                const d = this.draggingThread;
+                if (!d || d.projectKey !== projKey || !d.folder) return;
+                e.preventDefault();
+                header.classList.add("bp-drop-into");
+              });
+              header.addEventListener("dragleave", (e) => {
+                if (!(e.relatedTarget instanceof Node && header.contains(e.relatedTarget))) {
+                  header.classList.remove("bp-drop-into");
+                }
+              });
+              header.addEventListener("drop", (e) => {
+                header.classList.remove("bp-drop-into");
+                const d = this.draggingThread;
+                if (!d || d.projectKey !== projKey || !d.folder) return;
+                e.preventDefault();
+                this.draggingThread = null;
+                this.cb.onFolderAct?.("thread-file", `${d.id}\u001f`);
+              });
+            }
+
             const addBtn = document.createElement("button");
             addBtn.type = "button";
             addBtn.className = "icon bp-proj-add";
@@ -1626,6 +1718,145 @@ export class SidebarView {
                   pinned: selectedMeta.pinned,
                   nav: selectedMeta.id,
                 }, true));
+              }
+              if (!q) {
+                if (this.creatingFolderForProject === projKey && this.cb.onFolderAct) {
+                  const newRow = document.createElement("div");
+                  newRow.className = "bp-folder-row";
+                  const inp = document.createElement("input");
+                  inp.type = "text";
+                  inp.className = "bp-side-search";
+                  inp.placeholder = t("gpui.sections.folder.new", "New folder");
+                  inp.maxLength = 40;
+                  let committed = false;
+                  const finish = (save: boolean): void => {
+                    if (committed) return;
+                    committed = true;
+                    const val = inp.value.trim();
+                    this.creatingFolderForProject = "";
+                    if (save && val) this.cb.onFolderAct?.("folder-new", `${projKey}\u001f${val}`);
+                    else this.render();
+                  };
+                  inp.addEventListener("keydown", (ev) => {
+                    if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
+                    else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+                  });
+                  inp.addEventListener("blur", () => finish(false));
+                  newRow.append(makeFolderIcon(), inp);
+                  group.appendChild(newRow);
+                  queueMicrotask(() => inp.focus());
+                }
+                for (const fld of proj.folders ?? []) {
+                  const fRow = document.createElement("div");
+                  fRow.className = "bp-folder-row";
+                  fRow.setAttribute("data-folder-id", fld.id);
+                  fRow.setAttribute("data-testid", `folder-${fld.id}`);
+
+                  if (this.renamingFolderId === fld.id && this.cb.onFolderAct) {
+                    const inp = document.createElement("input");
+                    inp.type = "text";
+                    inp.className = "bp-side-search";
+                    inp.value = fld.title;
+                    inp.maxLength = 40;
+                    let committed = false;
+                    const finish = (save: boolean): void => {
+                      if (committed) return;
+                      committed = true;
+                      const val = inp.value.trim();
+                      this.renamingFolderId = "";
+                      if (save && val && val !== fld.title) this.cb.onFolderAct?.("folder-rename", `${fld.id}\u001f${val}`);
+                      else this.render();
+                    };
+                    inp.addEventListener("keydown", (ev) => {
+                      if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
+                      else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+                    });
+                    inp.addEventListener("blur", () => finish(false));
+                    fRow.append(makeFolderIcon(), inp);
+                    group.appendChild(fRow);
+                    queueMicrotask(() => { inp.focus(); inp.select(); });
+                    continue;
+                  }
+
+                  const fToggle = document.createElement("button");
+                  fToggle.type = "button";
+                  fToggle.className = "bp-folder-toggle";
+                  const fChev = document.createElement("span");
+                  fChev.className = "bp-folder-chev";
+                  fChev.textContent = fld.open ? "▾" : "▸";
+                  const fIcon = makeFolderIcon();
+                  const fName = document.createElement("span");
+                  fName.className = "bp-folder-name";
+                  fName.textContent = fld.title;
+                  fToggle.append(fChev, fIcon, fName);
+                  fToggle.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    this.cb.onFolderAct?.("folder-fold", fld.id);
+                  });
+                  fRow.appendChild(fToggle);
+
+                  if (fld.count > 0) {
+                    const fCount = document.createElement("span");
+                    fCount.className = "bp-folder-count";
+                    fCount.textContent = String(fld.count);
+                    fRow.appendChild(fCount);
+                  }
+
+                  if (this.cb.onFolderAct) {
+                    const fActs = document.createElement("div");
+                    fActs.className = "bp-folder-acts";
+                    const renBtn = document.createElement("button");
+                    renBtn.type = "button";
+                    renBtn.className = "bp-folder-act";
+                    renBtn.title = t("gpui.sections.folder.rename", "Rename folder");
+                    renBtn.textContent = "✎";
+                    renBtn.addEventListener("click", (e) => {
+                      e.stopPropagation();
+                      this.creatingFolderForProject = "";
+                      this.renamingFolderId = fld.id;
+                      this.render();
+                    });
+                    const delBtn = document.createElement("button");
+                    delBtn.type = "button";
+                    delBtn.className = "bp-folder-act";
+                    delBtn.title = t("gpui.sections.folder.delete.tip", "Threads move back to the project");
+                    delBtn.textContent = "×";
+                    delBtn.addEventListener("click", (e) => {
+                      e.stopPropagation();
+                      this.cb.onFolderAct?.("folder-delete", fld.id);
+                    });
+                    fActs.append(renBtn, delBtn);
+                    fRow.appendChild(fActs);
+
+                    fRow.addEventListener("dragover", (e) => {
+                      const d = this.draggingThread;
+                      if (!d || d.projectKey !== fld.project || d.folder === fld.id) return;
+                      e.preventDefault();
+                      fRow.classList.add("bp-drop-into");
+                    });
+                    fRow.addEventListener("dragleave", (e) => {
+                      if (!(e.relatedTarget instanceof Node && fRow.contains(e.relatedTarget))) {
+                        fRow.classList.remove("bp-drop-into");
+                      }
+                    });
+                    fRow.addEventListener("drop", (e) => {
+                      fRow.classList.remove("bp-drop-into");
+                      const d = this.draggingThread;
+                      if (!d || d.projectKey !== fld.project || d.folder === fld.id) return;
+                      e.preventDefault();
+                      this.draggingThread = null;
+                      this.cb.onFolderAct?.("thread-file", `${d.id}\u001f${fld.id}`);
+                    });
+                  }
+
+                  group.appendChild(fRow);
+                  for (const th of fld.threads ?? []) {
+                    const row = this.renderSectionThreadRow(th, true);
+                    row.classList.add("bp-thread-in-folder");
+                    if (th.faded) row.classList.add("bp-thread-settled");
+                    group.appendChild(row);
+                  }
+                }
               }
               const doneCount = proj.doneCount ?? 0;
               const doneOpen = Boolean(proj.doneOpen);

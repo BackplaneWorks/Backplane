@@ -108,19 +108,23 @@ fn mark_of(p: &MergedProject, machine: &str) -> Value {
 /// A qualified id as the window keys rows (`<hub>|<id>`); the phones' (`hub` ""), the id alone.
 fn qid(hub: &str, id: &str) -> String { if hub.is_empty() { id.to_string() } else { format!("{hub}|{id}") } }
 fn thread_row(hub: &str, now: u64, p: &MergedProject, f: &Th) -> Value {
+    thread_row_with(hub, now, p, f, &[], "")
+}
+fn thread_row_with(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[TaskFolder], folder_id: &str) -> Value {
     let t = f.t; let off = t.src.is_none();
     let provider = t.src.and_then(|s| s.threads.get(&t.id)).map_or("", |x| x.provider.as_str());
-    let mut r = json!({"id":qid(hub,&t.id),"title":if t.title.is_empty() { "New thread" } else { t.title.as_str() },"provider":provider,"word":f.word,"say":say(f.word),"want":want(t,f.word),
+    let mut row = json!({"id":qid(hub,&t.id),"title":if t.title.is_empty() { "New thread" } else { t.title.as_str() },"provider":provider,"word":f.word,"say":say(f.word),"want":want(t,f.word),
         "status":dot_word(f.word),"state":turn_word(f.word),"depth":0,"children":0,"expanded":false,"agents":"",
         "ago":crate::sidebar::ago(now,t.activity),"activity":t.activity,"pinned":t.pinned,"machine":t.machine,"mark":mark_of(p,&t.machine),
         "project":p.name,"projectKey":p.key,"off":off,"nav":if off { String::new() } else { qid(hub,&t.id) },
         // another machine's thread can be hidden here (its menu's first item on the desktop, a long press on the phones)
         "hide":hide_of(hub,t),"lead":if hide_of(hub,t).is_empty() { json!([]) } else { json!([{"label":"Hide","action":"thread-hide","value":hide_of(hub,t),"tone":"settle","options":[]}]) },
         "label":badge(f.word,want(t,f.word)).0,"tone":badge(f.word,want(t,f.word)).1,"snooze":snooze_of(hub,f),
-        "settle":settle_of(hub,f),"menu":thread_menu(hub,f)});
+        "settle":settle_of(hub,f),"menu":thread_menu_with(hub,f,&p.key,folders,folder_id)});
     // what it asks, the step it is on or what it did, with the pull requests and commits it names (present/home.rs)
-    super::home::enrich(&mut r, t.src, &t.id, f.word, &p.origin);
-    r
+    super::home::enrich(&mut row, t.src, &t.id, f.word, &p.origin);
+    if !folder_id.is_empty() { row["folder"] = json!(folder_id); }
+    row
 }
 /// A row's status as a word and its tone (`bad`, `run`, `wait`, `ok`): every client draws it as a label beside the title, where a coloured dot
 /// alone said almost nothing at a glance (the person, 2026-11-23). ("", "") for a thread with nothing to say (idle).
@@ -154,11 +158,148 @@ fn settle_of(hub: &str, f: &Th) -> String {
 /// fixed row under its project, and the clock never settles it), Settle or Unsettle (Archive was folded into Settle). `id` is the `thread.act` action a phone sends;
 /// `action` and `value` are what GPUI sends. Another machine's thread has Hide (`hide`) instead; a row from the registry has nothing.
 pub fn thread_menu(hub: &str, f: &Th) -> Value {
+    thread_menu_with(hub, f, "", &[], "")
+}
+pub fn thread_menu_with(hub: &str, f: &Th, project_key: &str, folders: &[TaskFolder], folder_id: &str) -> Value {
     let t = f.t;
     if !t.machine.is_empty() || t.src.is_none() || t.archived { return json!([]) }
     let q = qid(hub, &t.id);
     let it = |id: &str, label: &str| json!({"id":id,"label":label,"action":format!("row-{id}"),"value":q});
-    json!([if t.pinned { it("unpin", "Unpin") } else { it("pin", "Pin") }, if f.settled { it("unsettle", "Unsettle") } else { it("settle", "Settle") }])
+    let mut v = vec![if t.pinned { it("unpin", "Unpin") } else { it("pin", "Pin") }, if f.settled { it("unsettle", "Unsettle") } else { it("settle", "Settle") }];
+    if !t.pinned && !project_key.is_empty() && !folders.is_empty() {
+        let mut sub: Vec<Value> = folders.iter().filter(|fld| fld.id != folder_id)
+            .map(|fld| json!({"id":"folder","label":fld.title,"action":"thread-file","value":format!("{q}\u{1f}{}", fld.id)}))
+            .collect();
+        sub.push(json!({"id":"new-folder","label":"New folder\u{2026}","action":"folder-new-start","value":format!("{project_key}\u{1f}{}", t.id)}));
+        v.push(json!({"id":"file","label":"Move to folder\u{2026}","action":"","value":"","sub":sub}));
+        if !folder_id.is_empty() {
+            v.push(json!({"id":"unfile","label":"Remove from folder","action":"thread-file","value":format!("{q}\u{1f}")}));
+        }
+    }
+    json!(v)
+}
+
+// ---- sidebar task folders ---------------------------------------------------------------------------------------------------
+/// Settings prefixes for per-project task folders in the sidebar:
+/// - `sidebar.folder.def.<fid>` = `{"p":"<projectKey>","at":<ts>}` (empty when deleted)
+/// - `sidebar.folder.name.<fid>` = folder display title (trimmed, max 40 chars)
+/// - `sidebar.folder.of.<threadId>` = `<fid>` (empty when unfiled)
+/// - `sidebar.folder.fold.<fid>` = `<ts>` (non-zero when collapsed; empty when open)
+pub const FOLDER_DEF: &str = "sidebar.folder.def.";
+pub const FOLDER_NAME: &str = "sidebar.folder.name.";
+pub const FOLDER_OF: &str = "sidebar.folder.of.";
+pub const FOLDER_FOLD: &str = "sidebar.folder.fold.";
+pub const FOLDER_TITLE_MAX: usize = 40;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskFolder {
+    pub id: String,
+    pub project: String,
+    pub title: String,
+    pub at: u64,
+}
+
+/// Clean a folder title: trim whitespace and cap at 40 characters.
+pub fn clean_folder_title(raw: &str) -> String { raw.trim().chars().take(FOLDER_TITLE_MAX).collect() }
+
+/// Look up a live task folder by id. Returns `None` if missing, blank (deleted), or malformed.
+pub fn folder_get(st: &State, fid: &str) -> Option<TaskFolder> {
+    if fid.is_empty() { return None }
+    let raw = get(st, &format!("{FOLDER_DEF}{fid}"));
+    if raw.is_empty() { return None }
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let project = v["p"].as_str().unwrap_or("").to_string();
+    if project.is_empty() { return None }
+    let at = v["at"].as_u64().unwrap_or(0);
+    let name = clean_folder_title(get(st, &format!("{FOLDER_NAME}{fid}")));
+    let title = if name.is_empty() { "New folder".to_string() } else { name };
+    Some(TaskFolder { id: fid.to_string(), project, title, at })
+}
+
+/// All live task folders belonging to `project_key`, ordered by creation time then id.
+pub fn folders_of(st: &State, project_key: &str) -> Vec<TaskFolder> {
+    if project_key.is_empty() { return vec![] }
+    let mut out: Vec<TaskFolder> = st.settings.keys()
+        .filter_map(|k| k.strip_prefix(FOLDER_DEF))
+        .filter_map(|fid| folder_get(st, fid))
+        .filter(|f| f.project == project_key)
+        .collect();
+    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+    out
+}
+
+/// When a task folder was collapsed (`sidebar.folder.fold.<fid>`), 0 for open.
+pub fn folder_folded_at(st: &State, fid: &str) -> u64 { num(st, &format!("{FOLDER_FOLD}{fid}")) }
+
+/// The live folder id a thread is filed in for `project_key`, or `""` if unfiled, deleted, or belonging to a different project.
+pub fn thread_folder(st: &State, tid: &str, project_key: &str) -> String {
+    let fid = get(st, &format!("{FOLDER_OF}{tid}"));
+    if fid.is_empty() { return String::new() }
+    match folder_get(st, fid) {
+        Some(f) if f.project == project_key => f.id,
+        _ => String::new(),
+    }
+}
+
+/// Settings to create a new task folder (and optionally file `thread_to_file` into it). Blank title defaults to `"New folder"`.
+pub fn new_folder_sets(st: &State, project_key: &str, title: &str, now: u64, thread_to_file: Option<&str>) -> Option<(String, Vec<(String, String)>)> {
+    if project_key.is_empty() { return None }
+    let clean = clean_folder_title(title);
+    let name = if clean.is_empty() { "New folder".to_string() } else { clean };
+    let mut fid = format!("f{now}");
+    let mut n = 1u32;
+    while !get(st, &format!("{FOLDER_DEF}{fid}")).is_empty() {
+        fid = format!("f{now}-{n}");
+        n += 1;
+    }
+    let mut sets = vec![
+        (format!("{FOLDER_DEF}{fid}"), json!({"p": project_key, "at": now}).to_string()),
+        (format!("{FOLDER_NAME}{fid}"), name),
+    ];
+    if let Some(tid) = thread_to_file.filter(|t| !t.is_empty()) {
+        sets.push((format!("{FOLDER_OF}{tid}"), fid.clone()));
+    }
+    Some((fid, sets))
+}
+
+/// Settings to create a new task folder from a stateless action (`commands/actions.rs` `rename-save` for `"folder-new"`).
+/// Uses a deterministic hash of `(project_key, title, salt)` plus wall-clock `at` so ids never collide.
+pub fn new_folder_sets_stateless(project_key: &str, title: &str, salt: u64, thread_to_file: Option<&str>) -> Option<Vec<(String, String)>> {
+    if project_key.is_empty() { return None }
+    let clean = clean_folder_title(title);
+    let name = if clean.is_empty() { "New folder".to_string() } else { clean };
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in project_key.as_bytes().iter().chain(b"\x1f").chain(name.as_bytes()).chain(&salt.to_le_bytes()) {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    let fid = format!("f{at}-{:06x}", h & 0xff_ffff);
+    let mut sets = vec![
+        (format!("{FOLDER_DEF}{fid}"), json!({"p": project_key, "at": at}).to_string()),
+        (format!("{FOLDER_NAME}{fid}"), name),
+    ];
+    if let Some(tid) = thread_to_file.filter(|t| !t.is_empty()) {
+        sets.push((format!("{FOLDER_OF}{tid}"), fid));
+    }
+    Some(sets)
+}
+
+/// Settings to delete a task folder: clears its def, name, fold, and unfiles any threads currently pointing to it.
+pub fn delete_folder_sets(st: &State, fid: &str) -> Option<Vec<(String, String)>> {
+    folder_get(st, fid)?;
+    let mut sets = vec![
+        (format!("{FOLDER_DEF}{fid}"), String::new()),
+        (format!("{FOLDER_NAME}{fid}"), String::new()),
+        (format!("{FOLDER_FOLD}{fid}"), String::new()),
+    ];
+    let mut unfiled: Vec<String> = st.settings.iter()
+        .filter(|(k, v)| k.starts_with(FOLDER_OF) && v.as_str() == fid)
+        .map(|(k, _)| k.clone())
+        .collect();
+    unfiled.sort();
+    for k in unfiled { sets.push((k, String::new())); }
+    Some(sets)
 }
 /// Where a pinned thread stands under its project: the pins first, in the order they were pinned (a thread of this machine by its pin's time,
 /// one the registry holds after them), then the rest as they came (newest first).
@@ -300,7 +441,7 @@ pub fn project_menu(st: &State, p: &MergedProject, gid: &str, groups: &Groups, n
     let key = &p.key; let pid = pid_of(p);
     let pinned = pinned_at(st, key) > 0;
     let it = |id: &str, label: &str, action: &str, value: &str| json!({"id":id,"label":label,"action":action,"value":value});
-    let mut v = vec![it("pin", if pinned { "Unpin project" } else { "Pin project" }, "project-pin", key), it("swarm", "New swarm", "swarm-new", &pid)];
+    let mut v = vec![it("pin", if pinned { "Unpin project" } else { "Pin project" }, "project-pin", key), it("swarm", "New swarm", "swarm-new", &pid), it("new-folder", "New folder\u{2026}", "folder-new-start", key)];
     if let Some(here) = &p.here {
         v.push(it("rename", "Rename", "proj-rename", here));
         v.push(it("badge", "Badge", "look", here));
@@ -443,6 +584,21 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], gid: &str, gr
     let on_show = |f: &Th| !c.selected.is_empty() && f.t.id == c.selected;
     let sw = swarms_of(p, c);
     let sw_unfolded: Vec<&SwarmEntry> = sw.iter().filter(|x| !x.settled && (x.word == "running" || (x.word == "idle" && c.now.saturating_sub(x.activity) < crate::sidebar::SWARM_STALE))).collect();
+    // Filed non-pinned threads are grouped into their folder; in attention-only mode, a filed thread that needs the person
+    // still appears in the top-level `Needs you` section (so asks are never hidden) as well as inside its folder.
+    let proj_folders = folders_of(st, &p.key);
+    let mut by_folder: HashMap<String, Vec<&Th>> = HashMap::new();
+    let mut filed_ids: HashSet<&str> = HashSet::new();
+    if q.is_empty() && !proj_folders.is_empty() {
+        for f in ths.iter().filter(|f| !f.kid && !f.t.archived && !f.t.pinned) {
+            let fid = thread_folder(st, &f.t.id, &p.key);
+            if !fid.is_empty() {
+                filed_ids.insert(f.t.id.as_str());
+                by_folder.entry(fid).or_default().push(f);
+            }
+        }
+    }
+    let has_selected_in_folder = by_folder.values().any(|v| v.iter().any(|f| on_show(f)));
     let (rows, done_rows, done_count, done_open, done_toggle, folded, under) = if every && q.is_empty() {
         // Settings' "Only threads that need attention" off: active threads stay directly under the project, while completed (`done`)
         // and settled threads collapse into a collapsed-by-default `Done (N)` fold under the project.
@@ -450,7 +606,7 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], gid: &str, gr
         let done_open_req = c.open.contains(&done_toggle);
         let mut active_ths: Vec<&Th> = vec![];
         let mut done_ths: Vec<&Th> = vec![];
-        for f in ths.iter().filter(|f| (!f.kid && !f.t.archived) || on_show(f)) {
+        for f in ths.iter().filter(|f| ((!f.kid && !f.t.archived) || on_show(f)) && !filed_ids.contains(f.t.id.as_str())) {
             if is_done_fold(f) {
                 if on_show(f) && !done_open_req { active_ths.push(f); } else { done_ths.push(f); }
             } else {
@@ -458,18 +614,18 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], gid: &str, gr
             }
         }
         active_ths.sort_by_key(|f| pin_rank(f));
-        let has_selected = active_ths.iter().any(|f| on_show(f)) || done_ths.iter().any(|f| on_show(f));
+        let has_selected = has_selected_in_folder || active_ths.iter().any(|f| on_show(f)) || done_ths.iter().any(|f| on_show(f));
         let folded = folded_at(st, &p.key) > 0 && !has_selected;
         let under_active = active_ths.len().min(PAGE);
         let done_total = done_ths.len();
         let done_count = if folded { 0 } else { done_total };
         let done_open = !folded && done_total > 0 && done_open_req;
-        let rows: Vec<Value> = if folded { vec![] } else { active_ths.iter().take(under_active).map(|f| thread_row(c.hub, c.now, p, f)).collect() };
-        let done_rows: Vec<Value> = if done_open { done_ths.iter().take(PAGE).map(|f| thread_row(c.hub, c.now, p, f)).collect() } else { vec![] };
-        let under = under_active + done_total + sw_unfolded.len();
+        let rows: Vec<Value> = if folded { vec![] } else { active_ths.iter().take(under_active).map(|f| thread_row_with(c.hub, c.now, p, f, &proj_folders, "")).collect() };
+        let done_rows: Vec<Value> = if done_open { done_ths.iter().take(PAGE).map(|f| thread_row_with(c.hub, c.now, p, f, &proj_folders, "")).collect() } else { vec![] };
+        let under = under_active + done_total + sw_unfolded.len() + proj_folders.len();
         (rows, done_rows, done_count, done_open, if done_count > 0 { done_toggle } else { String::new() }, folded, under)
     } else {
-        let mut shown: Vec<&Th> = ths.iter().filter(|f| if q.is_empty() { (!f.needs || snoozed(f, c.now)) && ((f.show && !f.kid && !snoozed(f, c.now)) || on_show(f)) } else { crate::sidebar::word_hit(&f.t.title, q) }).collect();
+        let mut shown: Vec<&Th> = ths.iter().filter(|f| if q.is_empty() { !filed_ids.contains(f.t.id.as_str()) && (!f.needs || snoozed(f, c.now)) && ((f.show && !f.kid && !snoozed(f, c.now)) || on_show(f)) } else { crate::sidebar::word_hit(&f.t.title, q) }).collect();
         // a pinned thread is a fixed row of its project: first, where it was pinned, whatever runs or stops below it (and never cut by UNDER)
         if q.is_empty() { shown.sort_by_key(|f| pin_rank(f)); }
         // At most its two pins and one other: the one on show, else the newest stop that still wants a look. Nothing folds: the rows under a project are few and fixed, so there is no chevron (the person, 2026-11-15: "the
@@ -483,21 +639,64 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], gid: &str, gr
             shown = pins.into_iter().chain(other.into_iter().take(1)).collect();
         }
         let under_threads = shown.len().min(if every { PAGE } else { UNDER });
-        let rows: Vec<Value> = shown.iter().take(under_threads).map(|f| thread_row(c.hub, c.now, p, f)).collect();
+        let rows: Vec<Value> = shown.iter().take(under_threads).map(|f| thread_row_with(c.hub, c.now, p, f, &proj_folders, "")).collect();
         (rows, vec![], 0, false, String::new(), false, 0)
+    };
+    let folders_json: Vec<Value> = if q.is_empty() && !folded && !proj_folders.is_empty() {
+        proj_folders.iter().map(|fld| {
+            let mut fths: Vec<&Th> = by_folder.remove(&fld.id).unwrap_or_default();
+            fths.sort_by_key(|f| (is_done_fold(f), std::cmp::Reverse(f.t.activity)));
+            let open = folder_folded_at(st, &fld.id) == 0;
+            let capped: Vec<&Th> = fths.into_iter().take(PAGE).collect();
+            let count = capped.len();
+            let render_row = |f: &&Th| {
+                let mut row = thread_row_with(c.hub, c.now, p, f, &proj_folders, &fld.id);
+                if is_done_fold(f) { row["faded"] = json!(true); }
+                row
+            };
+            // When collapsed and holding the selected thread, keep open: false (chevron-right, count unchanged)
+            // while still exposing just the selected row so the open thread is never hidden.
+            let frows: Vec<Value> = if open {
+                capped.iter().map(render_row).collect()
+            } else {
+                capped.iter().filter(|f| on_show(f)).map(render_row).collect()
+            };
+            let menu = json!([
+                {"id":"rename","label":"Rename folder","action":"folder-rename-start","value":fld.id},
+                {"id":"fold","label":if open { "Collapse" } else { "Expand" },"action":"folder-fold","value":fld.id},
+                {"id":"delete","label":"Delete folder","action":"folder-delete","value":fld.id,"note":"Threads move back to the project"},
+            ]);
+            json!({
+                "id": fld.id,
+                "title": fld.title,
+                "project": p.key,
+                "count": count,
+                "open": open,
+                "toggle": fld.id,
+                "fold": "folder-fold",
+                "threads": frows,
+                "menu": menu,
+            })
+        }).collect()
+    } else {
+        vec![]
     };
     let rows = nest_on_show(c, p, ths, rows);
     r["id"] = json!(qid(c.hub, &pid_of(p)));
     r["title"] = json!(p.name);
     r["pinned"] = json!(pinned_at(st, &p.key) > 0);
     r["threads"] = json!(rows);
+    if !folders_json.is_empty() {
+        r["folders"] = json!(folders_json);
+    }
     if done_count > 0 {
         r["done"] = json!(done_rows);
         r["doneCount"] = json!(done_count);
         r["doneOpen"] = json!(done_open);
         r["doneToggle"] = json!(done_toggle);
     }
-    r["more"] = json!(ths.len().saturating_sub(r["threads"].as_array().map_or(0, Vec::len) + r["done"].as_array().map_or(0, Vec::len)));
+    let folder_shown: usize = r["folders"].as_array().map_or(0, |fs| fs.iter().map(|f| f["threads"].as_array().map_or(0, Vec::len)).sum());
+    r["more"] = json!(ths.len().saturating_sub(r["threads"].as_array().map_or(0, Vec::len) + r["done"].as_array().map_or(0, Vec::len) + folder_shown));
     // no count of the threads it does not list: a bare number on the row read as noise (the person, 2026-11-15); they are on its page
     r["rest"] = json!(0);
     // its live swarms (a swarm that needs the person is in Needs you, not repeated here; collapsed projects only keep running swarms; stale 0-working swarms stay off the sidebar)
@@ -922,6 +1121,67 @@ pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts
             if !known(value) { return None }
             if rows.iter().find(|p| p.key == value).map_or(false, |p| made_quiet(st, p)) { return Some(Act { sets: vec![(format!("sidebar.archived.{value}"), String::new())], ..none() }) }
             Some(Act { sets: vec![(format!("sidebar.archived.{value}"), now.to_string()), (format!("sidebar.pin.{value}"), String::new())], ..none() })
+        }
+        // Task folders: create directly (`<projectKey>\u{1f}<title>` or `<projectKey>\u{1f}<title>\u{1f}<threadId>`)
+        "folder-new" => {
+            let mut parts = value.split('\u{1f}');
+            let key = parts.next().unwrap_or("");
+            let title = parts.next().unwrap_or("");
+            let tid = parts.next().map(|s| s.rsplit_once('|').map_or(s, |(_, r)| r)).filter(|s| !s.is_empty());
+            if !known(key) { return None }
+            let (_, sets) = new_folder_sets(st, key, title, now, tid)?;
+            Some(Act { sets, ..none() })
+        }
+        // Task folders (GPUI): open the rename bar to name a new folder (`<projectKey>` or `<projectKey>\u{1f}<threadId>`)
+        "folder-new-start" => {
+            let (key, tid) = value.split_once('\u{1f}').unwrap_or((value, ""));
+            if !known(key) { return None }
+            let raw_tid = tid.rsplit_once('|').map_or(tid, |(_, r)| r);
+            Some(Act { drafts: vec![("@ren".into(), key.into()), ("@ren.kind".into(), "folder-new".into()), ("@ren.inline".into(), String::new()), ("@ren.owner".into(), raw_tid.into()), ("@f.title".into(), String::new())], ..none() })
+        }
+        // Task folders: rename directly (`<fid>\u{1f}<title>`); blank title is a no-op
+        "folder-rename" => {
+            let (fid, raw_title) = value.split_once('\u{1f}')?;
+            folder_get(st, fid)?;
+            let name = clean_folder_title(raw_title);
+            if name.is_empty() { return Some(none()) }
+            Some(Act { sets: vec![(format!("{FOLDER_NAME}{fid}"), name)], ..none() })
+        }
+        // Task folders (GPUI): open inline/bar rename on a folder (`<fid>`)
+        "folder-rename-start" => {
+            let fld = folder_get(st, value)?;
+            Some(Act { drafts: vec![("@ren".into(), fld.id), ("@ren.kind".into(), "folder".into()), ("@ren.inline".into(), String::new()), ("@ren.owner".into(), String::new()), ("@f.title".into(), fld.title)], ..none() })
+        }
+        // Task folders: delete folder (non-destructive; its threads return to top-level)
+        "folder-delete" => {
+            let sets = delete_folder_sets(st, value)?;
+            Some(Act { sets, ..none() })
+        }
+        // Task folders: collapse or expand a folder (persisted in hub settings)
+        "folder-fold" => {
+            folder_get(st, value)?;
+            let on = folder_folded_at(st, value) > 0;
+            Some(Act { sets: vec![(format!("{FOLDER_FOLD}{value}"), if on { String::new() } else { now.max(1).to_string() })], ..none() })
+        }
+        // Task folders: file a thread into a folder (`<threadId>\u{1f}<fid>`) or unfile (`<threadId>\u{1f}`).
+        // Dropping onto a collapsed folder auto-opens it so the thread is immediately visible.
+        "thread-file" => {
+            let (raw_th, fid) = value.split_once('\u{1f}')?;
+            let tid = raw_th.rsplit_once('|').map_or(raw_th, |(_, r)| r);
+            if tid.is_empty() { return None }
+            let proj = rows.iter().find(|p| p.threads.iter().any(|t| t.id == tid && t.machine.is_empty() && !t.archived && !t.pinned))?;
+            let mut sets = vec![];
+            if !fid.is_empty() {
+                let fld = folder_get(st, fid)?;
+                if fld.project != proj.key { return None }
+                sets.push((format!("{FOLDER_OF}{tid}"), fld.id.clone()));
+                if folder_folded_at(st, &fld.id) > 0 {
+                    sets.push((format!("{FOLDER_FOLD}{}", fld.id), String::new()));
+                }
+            } else {
+                sets.push((format!("{FOLDER_OF}{tid}"), String::new()));
+            }
+            Some(Act { sets, ..none() })
         }
         _ => None,
     }

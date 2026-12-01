@@ -4456,6 +4456,13 @@ sidebar.sections.remove.ask	Remove {project} from Backplane? Its folder and file
 gpui.sections.running	{n, number} running	{n, number}件実行中	{n, number} ejecutándose
 gpui.sections.done	Done ({n, number})	完了（{n, number}）	Hechos ({n, number})
 gpui.sections.rest	{n, plural, one {# thread not listed here, on the project page} other {# threads not listed here, on the project page}}	{n, plural, other {ここにないスレッド#件（プロジェクトページにあります）}}	{n, plural, one {# hilo no listado aquí, en la página del proyecto} other {# hilos no listados aquí, en la página del proyecto}}
+gpui.sections.folder.new	New folder	新規フォルダ	Nueva carpeta
+gpui.sections.folder.new.menu	New folder…	新規フォルダ…	Nueva carpeta…
+gpui.sections.folder.rename	Rename folder	フォルダ名を変更	Renombrar carpeta
+gpui.sections.folder.delete	Delete folder	フォルダを削除	Eliminar carpeta
+gpui.sections.folder.delete.tip	Threads move back to the project	スレッドはプロジェクトに戻ります	Los hilos vuelven al proyecto
+gpui.sections.folder.move.to	Move to folder…	フォルダへ移動…	Mover a carpeta…
+gpui.sections.folder.remove.from	Remove from folder	フォルダから外す	Quitar de la carpeta
 gpui.projects.mech	MECHANICAL ({n})	機構部品（{n}）	MECÁNICO ({n})
 gpui.open.folder	Open folder	フォルダを開く	Abrir carpeta
 gpui.picker.none	No folders	フォルダなし	Sin carpetas

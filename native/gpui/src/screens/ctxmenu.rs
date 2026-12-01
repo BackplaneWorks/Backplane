@@ -118,6 +118,14 @@ pub fn move_item(menu: &Value) -> Option<Item> {
     let m = menu.as_array()?.iter().find(|x| x["id"] == "move" && x["sub"].as_array().map_or(false, |a| !a.is_empty()))?;
     section_items(&Value::Array(vec![m.clone()])).into_iter().next()
 }
+/// Task-folder items from the hub's thread `menu`: `Move to folder…` (`file` submenu) and `Remove from folder` (`unfile`).
+pub fn folder_items(menu: &Value) -> Vec<Item> {
+    let picked: Vec<Value> = menu.as_array().into_iter().flatten()
+        .filter(|x| (x["id"] == "file" && x["sub"].as_array().map_or(false, |a| !a.is_empty())) || x["id"] == "unfile")
+        .cloned().collect();
+    if picked.is_empty() { return vec![] }
+    section_items(&Value::Array(picked))
+}
 /// The items for a thread row of the sidebar (`t` is its row, `project` the raw id of the project it is in).
 pub fn thread_items(t: &Value, project: &str) -> Vec<Item> {
     let qid = s(t, "id");
@@ -130,6 +138,7 @@ pub fn thread_items(t: &Value, project: &str) -> Vec<Item> {
     // a chat in no project (the hub's `chat`): Move to project… (the hub's `menu` item, a second menu of the projects), and no subthread: it has no project to be under
     let chat = t["chat"] == true;
     v.extend(move_item(&t["menu"]));
+    v.extend(folder_items(&t["menu"]));
     /* i18n-ok: menu labels, tested; drawn through trs in render */ if !chat && t["canChild"].as_bool().unwrap_or(true) { v.push(item("New subthread", "thread-child", &format!("{}|{}", raw(&qid), project), false)); }
     /* i18n-ok: menu labels, tested; drawn through trs in render */ if t["depth"].as_u64().unwrap_or(0) > 0 { v.push(item("Move to top level", "row-detach", raw(&qid), false)); }
     /* i18n-ok: menu labels, tested; drawn through trs in render */ if t["depth"].is_u64() && !project.is_empty() { v.push(item("Move under\u{2026}", LOCAL_MOVE, &format!("{}|{}", raw(&qid), project), false)); }
@@ -212,7 +221,7 @@ pub fn project_items_of(pid_raw: &str, project: &Value) -> Vec<Item> {
 pub fn section_items(menu: &Value) -> Vec<Item> {
     fn one(i: &Value) -> Item {
         let (id, label, action, value) = (s(i, "id"), s(i, "label"), s(i, "action"), s(i, "value"));
-        let label = if id == "group" && action == "group-move" && !value.ends_with('\u{1f}') {
+        let label = if (id == "group" && action == "group-move" && !value.ends_with('\u{1f}')) || (id == "folder" && action == "thread-file") {
             crate::streamer::group_shown(&label)
         } else if action == "row-move-project" {
             crate::streamer::project_shown(&label)
@@ -613,5 +622,24 @@ mod tests {
         assert_eq!(crate::i18n::t("menu.quote"), "Quote");
         crate::i18n::with_lang("es", || assert_eq!(crate::i18n::t("menu.quote"), "Citar"));
         crate::i18n::with_lang("ja", || assert_eq!(crate::i18n::t("menu.quote"), "引用"));
+    }
+    #[test] fn filed_thread_menu_has_remove_from_folder_and_no_move_to_top_level() {
+        let row = serde_json::json!({
+            "id": "h|t1", "title": "Bring-up", "pinned": false, "depth": 0, "inFolder": true, "folder": "f1",
+            "menu": [
+                {"id": "pin", "label": "Pin", "action": "row-pin", "value": "h|t1"},
+                {"id": "settle", "label": "Settle", "action": "row-settle", "value": "h|t1"},
+                {"id": "file", "label": "Move to folder\u{2026}", "action": "", "value": "", "sub": [
+                    {"id": "folder", "label": "Other", "action": "thread-file", "value": "h|t1\u{1f}f2"},
+                    {"id": "new-folder", "label": "New folder\u{2026}", "action": "folder-new-start", "value": "k1\u{1f}t1"}
+                ]},
+                {"id": "unfile", "label": "Remove from folder", "action": "thread-file", "value": "h|t1\u{1f}"}
+            ]
+        });
+        let items = thread_items(&row, "p1");
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"Move to folder\u{2026}"), "{labels:?}");
+        assert!(labels.contains(&"Remove from folder"), "{labels:?}");
+        assert!(!labels.contains(&"Move to top level"), "filed rows must not get bogus Move to top level: {labels:?}");
     }
 }

@@ -100,6 +100,7 @@ impl RpcHandler for PrivacyIds {
                 let allowance_keys: Vec<String> = m.settings_with_prefix("allowance.").map(|(k, _)| k.to_string()).collect();
                 let group_keys: Vec<String> = m.settings_with_prefix("sidebar.group.name.")
                     .chain(m.settings_with_prefix("sidebar.group.pick."))
+                    .chain(m.settings_with_prefix("sidebar.folder.name."))
                     .map(|(k, _)| k.to_string())
                     .collect();
                 (projects, allowance_keys, group_keys)
@@ -135,7 +136,7 @@ impl RpcHandler for PrivacyIds {
                         }
                     }
                     for (k, v) in &st.settings {
-                        if k.starts_with("sidebar.group.name.") || k.starts_with("sidebar.group.pick.") {
+                        if k.starts_with("sidebar.group.name.") || k.starts_with("sidebar.group.pick.") || k.starts_with("sidebar.folder.name.") {
                             groups.push(v.clone());
                         }
                     }
