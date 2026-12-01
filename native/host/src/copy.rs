@@ -41,7 +41,7 @@ pub const TURN_LINE: &str = "a hub on a copied log (BACKPLANE_COPY=1) starts a t
 pub fn passive_from(person_turn_allowed: bool) -> Option<bool> { person_turn_allowed.then_some(true) }
 
 /// Copy.note: said in the first log lines.
-pub const NOTE: &str = "BACKPLANE_COPY=1: a copy of a log; no watched work, deploys, pushes, far pushes, network commands or git that writes; agents are stand-in blocks, and a turn starts only when the person sends a message";
+pub const NOTE: &str = "BACKPLANE_COPY=1: a copy of a log; no watched work, deploys, pushes, far pushes, network commands or git that writes (checkpoint snapshots and their private index included); agents are stand-in blocks, and a turn starts only when the person sends a message";
 /// What a client that asked for git that writes is told (it would wait for an answer that never comes).
 pub const GIT_TOLD: &str = "a hub on a copied log (BACKPLANE_COPY=1) runs no git that writes";
 
