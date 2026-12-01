@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
-const { statusPillOf, isSwarmVisibleUnderProject, moveTargets, homeBannerState, CHATS, SIDEBAR_CACHE_KEY, loadSidebarCache, saveSidebarCache, clearSidebarCache } = await import("../src/sidebar");
+const { statusPillOf, isSwarmVisibleUnderProject, moveTargets, homeBannerState, inboxMetaParts, agendaMetaText, CHATS, SIDEBAR_CACHE_KEY, loadSidebarCache, saveSidebarCache, clearSidebarCache } = await import("../src/sidebar");
 
 const root = join(import.meta.dir, "..");
 const sidebarSrc = readFileSync(join(root, "src/sidebar.ts"), "utf8");
@@ -131,5 +131,27 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(loadSidebarCache(storage)).toBeNull();
     expect(appSrc).toContain("loadSidebarCache(");
     expect(appSrc).toContain("clearSidebarCache(");
+  });
+
+  test("Rich Inbox rows render detail, refs, checks, next, model/swarm meta, and agenda sections", () => {
+    expect(inboxMetaParts({ id: "t1", title: "Fix USB", project: "Mainboard", model: "claude-sonnet-4" }))
+      .toEqual(["Mainboard", "claude-sonnet-4"]);
+    expect(inboxMetaParts({ id: "s1", title: "Inbox Swarm", kind: "swarm", project: "Backplane", members: 4, working: 2 }))
+      .toEqual(["Backplane", "2/4"]);
+    expect(inboxMetaParts({ id: "c1", title: "Quick chat", chat: true, project: "Chats" }))
+      .toEqual([]);
+    expect(agendaMetaText({ id: "r1", kind: "reminder", title: "Check quote", status: "upcoming", project: "Mainboard" }))
+      .toEqual("upcoming · Mainboard");
+    expect(agendaMetaText({ id: "k1", kind: "task", title: "Verify thermal", status: "open" }))
+      .toEqual("open");
+
+    expect(sidebarSrc).toContain("bp-inbox-detail");
+    expect(sidebarSrc).toContain("bp-inbox-checks");
+    expect(sidebarSrc).toContain("bp-inbox-ref");
+    expect(sidebarSrc).toContain("bp-inbox-next");
+    expect(sidebarSrc).toContain('sec.kind === "agenda"');
+    expect(sidebarSrc).toContain("renderAgendaRow");
+    expect(shellCss).toContain(".bp-inbox-detail");
+    expect(shellCss).toContain(".bp-agenda-row");
   });
 });

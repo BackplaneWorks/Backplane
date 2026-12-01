@@ -148,6 +148,21 @@ export interface SnoozeOption {
   value: string;
 }
 
+export interface SectionRef {
+  label: string;
+  url?: string;
+}
+
+export interface SectionAgendaRow {
+  id: string;
+  kind: "reminder" | "task" | string;
+  title: string;
+  when?: string;
+  status?: string;
+  project?: string;
+  nav?: string;
+}
+
 export interface SectionThreadRow {
   id: string;
   title: string;
@@ -182,6 +197,33 @@ export interface SectionThreadRow {
   members?: number;
   monitoring?: boolean;
   settled?: boolean;
+  /** Concrete 1-line detail: ask/failure reason (needs), active step (running), or what changed (recent/done). */
+  detail?: string;
+  /** PR/commit reference chips pulled from the latest reply. */
+  refs?: SectionRef[];
+  /** Verification check state (`"" | "passed" | "failed"`). */
+  checks?: string;
+  /** Explicit follow-up decision needed from the person. */
+  next?: string;
+  /** Model label for running/recent threads. */
+  model?: string;
+}
+
+/** Pure metadata parts for an Inbox thread/swarm row (project, swarm active/total, model). */
+export function inboxMetaParts(row: SectionThreadRow): string[] {
+  const parts: string[] = [];
+  if (row.project && !row.chat) parts.push(row.project);
+  if (row.kind === "swarm" && typeof row.members === "number" && row.members > 0) {
+    const w = typeof row.working === "number" ? row.working : 0;
+    parts.push(w > 0 ? `${w}/${row.members}` : `${row.members}`);
+  }
+  if (row.model) parts.push(row.model);
+  return parts;
+}
+
+/** Pure subtitle line for an Agenda (reminder/task) row. */
+export function agendaMetaText(row: SectionAgendaRow): string {
+  return [row.status, row.project].filter((s): s is string => Boolean(s && s.trim())).join(" · ");
 }
 
 export interface SectionProjectRow {
@@ -218,7 +260,7 @@ export interface SidebarSection {
   open?: boolean;
   toggle?: string;
   hint?: string;
-  rows: Array<SectionProjectRow | SectionThreadRow>;
+  rows: Array<SectionProjectRow | SectionThreadRow | SectionAgendaRow>;
 }
 
 export interface SidebarCallbacks {
@@ -968,6 +1010,60 @@ export class SidebarView {
     return acts;
   }
 
+  private renderAgendaRow(row: SectionAgendaRow): HTMLElement {
+    const isReminder = row.kind === "reminder";
+    const target = row.nav || "";
+    const isRoomNav = target.startsWith("@room:");
+    const el = document.createElement("div");
+    el.className = "bp-agenda-row" + (target ? " bp-agenda-clickable" : "");
+    el.setAttribute("data-agenda-id", row.id);
+    el.setAttribute("data-testid", `agenda-row-${row.id}`);
+
+    const icon = document.createElement("span");
+    icon.className = "bp-agenda-icon " + (isReminder ? "bp-agenda-reminder" : "bp-agenda-task");
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = isReminder ? "◷" : "☐";
+
+    const main = document.createElement("div");
+    main.className = "bp-agenda-main";
+
+    const top = document.createElement("div");
+    top.className = "bp-agenda-top";
+    const title = document.createElement("div");
+    title.className = "bp-agenda-title";
+    title.textContent = row.title;
+    title.title = row.title;
+    top.appendChild(title);
+    if (row.when) {
+      const when = document.createElement("span");
+      when.className = "bp-agenda-when";
+      when.textContent = row.when;
+      top.appendChild(when);
+    }
+    main.appendChild(top);
+
+    const metaText = agendaMetaText(row);
+    if (metaText) {
+      const meta = document.createElement("div");
+      meta.className = "bp-agenda-meta";
+      meta.textContent = metaText;
+      main.appendChild(meta);
+    }
+
+    el.append(icon, main);
+
+    if (target) {
+      if (isRoomNav) {
+        if (this.cb.hasRoomView) {
+          el.addEventListener("click", () => this.cb.onSelectSwarm?.(rawThreadId(target.slice(6))));
+        }
+      } else {
+        el.addEventListener("click", () => this.cb.onSelectThread(rawThreadId(target)));
+      }
+    }
+    return el;
+  }
+
   private renderSectionThreadRow(row: SectionThreadRow, showTreeBranch: boolean, isInbox = false): HTMLElement {
     const target = row.nav || row.id;
     const isRoomNav = target.startsWith("@room:");
@@ -988,9 +1084,12 @@ export class SidebarView {
     const acts = this.renderRowActions(row);
 
     if (isInbox) {
-      // 2-line Inbox row:
+      // High-signal Inbox row:
       // Line 1: Full-width Title + hover Snooze/Wake/Settle actions
-      // Line 2: Explicit [Status Pill] + Project name + right-aligned age
+      // Optional detail line (reason / active step / what changed)
+      // Optional badges row (checks status + clickable PR/commit ref chips)
+      // Optional next-decision line
+      // Meta line: Explicit [Status Pill] + Project · swarm · model + right-aligned age
       const main = document.createElement("div");
       main.className = "bp-inbox-main";
 
@@ -1001,14 +1100,70 @@ export class SidebarView {
       title.textContent = row.title || "Untitled thread";
       line1.appendChild(title);
       if (acts) line1.appendChild(acts);
+      main.appendChild(line1);
+
+      if (row.detail) {
+        const detail = document.createElement("div");
+        detail.className = "bp-inbox-detail" + (row.word === "needs" || row.word === "failed" ? " bp-inbox-detail-alert" : "");
+        detail.textContent = row.detail;
+        detail.title = row.detail;
+        main.appendChild(detail);
+      }
+
+      const refs = Array.isArray(row.refs) ? row.refs.filter((r) => r && r.label).slice(0, 3) : [];
+      const hasChecks = row.checks === "passed" || row.checks === "failed";
+      if (hasChecks || refs.length > 0) {
+        const chips = document.createElement("div");
+        chips.className = "bp-inbox-chips";
+        if (hasChecks) {
+          const ok = row.checks === "passed";
+          const chk = document.createElement("span");
+          chk.className = `bp-inbox-checks ${ok ? "ok" : "bad"}`;
+          chk.textContent = `${ok ? "✓" : "×"} ${t("review.checks", "Checks")}`;
+          chips.appendChild(chk);
+        }
+        for (const ref of refs) {
+          if (ref.url) {
+            const a = document.createElement("a");
+            a.className = "bp-inbox-ref bp-inbox-ref-link";
+            a.href = ref.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = ref.label;
+            a.addEventListener("click", (e) => e.stopPropagation());
+            chips.appendChild(a);
+          } else {
+            const sp = document.createElement("span");
+            sp.className = "bp-inbox-ref";
+            sp.textContent = ref.label;
+            chips.appendChild(sp);
+          }
+        }
+        main.appendChild(chips);
+      }
+
+      if (row.next) {
+        const nextEl = document.createElement("div");
+        nextEl.className = "bp-inbox-next";
+        const lbl = document.createElement("span");
+        lbl.className = "bp-inbox-next-lbl";
+        lbl.textContent = `${t("gpui.f.next", "Next")}:`;
+        const txt = document.createElement("span");
+        txt.className = "bp-inbox-next-txt";
+        txt.textContent = row.next;
+        nextEl.append(lbl, txt);
+        main.appendChild(nextEl);
+      }
 
       const line2 = document.createElement("div");
       line2.className = "bp-inbox-meta";
       if (pill) line2.appendChild(this.renderStatusPill(pill, row.say));
-      if (row.project && !row.chat) {
+      const metaText = inboxMetaParts(row).join(" · ");
+      if (metaText) {
         const proj = document.createElement("span");
         proj.className = "bp-inbox-proj";
-        proj.textContent = row.project;
+        proj.textContent = metaText;
+        proj.title = metaText;
         line2.appendChild(proj);
       }
       if (row.ago) {
@@ -1019,7 +1174,7 @@ export class SidebarView {
         line2.appendChild(age);
       }
 
-      main.append(line1, line2);
+      main.appendChild(line2);
       el.appendChild(main);
     } else {
       // Nested Bench project row: optional tree branch + explicit compact status pill + title + hover actions + age
@@ -1170,7 +1325,7 @@ export class SidebarView {
         const isFoldable = Boolean(sec.fold && sec.toggle);
         const rows = (sec.rows as SectionThreadRow[]).filter((r) => {
           if (!q) return true;
-          return `${r.title} ${r.project ?? ""}`.toLowerCase().includes(q);
+          return `${r.title} ${r.project ?? ""} ${r.detail ?? ""} ${r.next ?? ""}`.toLowerCase().includes(q);
         });
         if (!isFoldable && rows.length === 0) continue;
         if (isFoldable && q && rows.length === 0) continue;
@@ -1220,6 +1375,49 @@ export class SidebarView {
         if (!isFoldable || Boolean(sec.open) || Boolean(q)) {
           for (const r of rows) {
             secWrap.appendChild(this.renderSectionThreadRow(r, false, true));
+          }
+        }
+        frag.appendChild(secWrap);
+        continue;
+      }
+
+      if (sec.kind === "agenda") {
+        const isFoldable = Boolean(sec.fold && sec.toggle);
+        const rows = (sec.rows as SectionAgendaRow[]).filter((r) => {
+          if (!q) return true;
+          return `${r.title} ${r.project ?? ""} ${r.status ?? ""} ${r.when ?? ""}`.toLowerCase().includes(q);
+        });
+        if (!isFoldable && rows.length === 0) continue;
+        if (isFoldable && q && rows.length === 0) continue;
+        if (isFoldable && !q && (sec.count ?? rows.length) === 0) continue;
+
+        const secWrap = document.createElement("section");
+        secWrap.className = `bp-side-section bp-side-inbox bp-sec-${sec.id}`;
+        secWrap.setAttribute("data-section-id", sec.id);
+
+        if (isFoldable) {
+          const headBtn = document.createElement("button");
+          headBtn.type = "button";
+          headBtn.className = "bp-side-section-head bp-side-section-toggle";
+          const count = q ? rows.length : (sec.count ?? rows.length);
+          const arrow = sec.open || Boolean(q) ? "▾" : "▸";
+          headBtn.textContent = `${arrow} ${t("inbox.agenda", sec.title).toUpperCase()} (${count})`;
+          if (sec.hint) headBtn.title = sec.hint;
+          headBtn.setAttribute("data-testid", `section-toggle-${sec.id}`);
+          headBtn.addEventListener("click", () => {
+            if (sec.toggle) this.cb.onToggleSection?.(sec.toggle);
+          });
+          secWrap.appendChild(headBtn);
+        } else {
+          const head = document.createElement("div");
+          head.className = "bp-side-section-head";
+          head.textContent = `${t("inbox.agenda", sec.title).toUpperCase()} ${rows.length}`;
+          secWrap.appendChild(head);
+        }
+
+        if (!isFoldable || Boolean(sec.open) || Boolean(q)) {
+          for (const r of rows) {
+            secWrap.appendChild(this.renderAgendaRow(r));
           }
         }
         frag.appendChild(secWrap);

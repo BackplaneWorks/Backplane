@@ -3,7 +3,19 @@ import SwiftUI
 // The sidebar's sections (docs/ALWAYS-ON.md section 8, the hub's present/sections.rs through data/1 `sidebar.sections`): Needs you, Pinned,
 // Active, the groups (by git owner, then folder) and Quiet. The hub decides what is in each; the app draws them as they come.
 
-/// One row of a section: a thread (kind "threads") or a project with its visible threads under it (kind "projects").
+/// One PR or commit reference chip attached to a thread/swarm row (`refs`).
+struct DSecRef: Codable, Equatable, Identifiable {
+    var label: String; var url: String
+    var id: String { label + "|" + url }
+    enum CodingKeys: String, CodingKey { case label, url }
+    init(label: String, url: String) { self.label = label; self.url = url }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        label = c.str(.label); url = c.str(.url)
+    }
+}
+
+/// One row of a section: a thread (kind "threads"), a project with its visible threads under it (kind "projects"), or an agenda item (kind "agenda").
 struct DSecRow: Codable, Identifiable, Equatable {
     var id: String; var title: String
     // a thread's
@@ -30,7 +42,10 @@ struct DSecRow: Codable, Identifiable, Equatable {
     var provider: String
     /// collapsed-by-default Done (N) fold under a project
     var doneCount: Int; var doneOpen: Bool; var doneToggle: String; var done: [DSecRow]
-    enum CodingKeys: String, CodingKey { case id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done }
+    /// high-signal Inbox fields: concrete detail line, PR/commit refs, check status, next decision, model, swarm counts, agenda schedule/status
+    var detail: String; var refs: [DSecRef]; var checks: String; var next: String; var model: String
+    var members: Int; var working: Int; var when: String; var status: String
+    enum CodingKeys: String, CodingKey { case id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, detail, refs, checks, next, model, members, working, when, status }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); title = c.str(.title); word = c.str(.word); say = c.str(.say); want = c.str(.want); ago = c.str(.ago); machine = c.str(.machine)
@@ -43,6 +58,8 @@ struct DSecRow: Codable, Identifiable, Equatable {
         label = c.str(.label); badgeTone = c.str(.badgeTone); snooze = (try? c.decode([DSnoozeOpt].self, forKey: .snooze)) ?? []; settle = c.str(.settle); wake = c.str(.wake)
         hasBoard = c.bool(.hasBoard); provider = c.str(.provider)
         doneCount = c.int(.doneCount); doneOpen = c.bool(.doneOpen); doneToggle = c.str(.doneToggle); done = (try? c.decode([DSecRow].self, forKey: .done)) ?? []
+        detail = c.str(.detail); refs = (try? c.decode([DSecRef].self, forKey: .refs)) ?? []; checks = c.str(.checks); next = c.str(.next); model = c.str(.model)
+        members = c.int(.members); working = c.int(.working); when = c.str(.when); status = c.str(.status)
     }
     var isProject: Bool { !key.isEmpty }
     /// a chevron on the row: something is under it, or it is folded (an older hub sends no fold)
@@ -104,7 +121,7 @@ struct DataSectionHead: View {
             HStack(spacing: 6) {
                 if s.fold { Image(systemName: s.open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 12, alignment: .leading) }
                 Text(Tr.t(s.title).uppercased()).dmono(11, bold: s.id == "needs").foregroundStyle(s.id == "needs" ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(1)
-                if (s.fold || s.kind == "threads") && !hasCountInTitle { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                if (s.fold || s.kind == "threads" || s.kind == "agenda") && !hasCountInTitle { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
                 Spacer(minLength: 0)
             }.padding(.leading, 14).padding(.trailing, 12).padding(.top, 10).frame(minHeight: s.fold ? 44 : 34).contentShape(Rectangle())
         }.buttonStyle(.plain).dChromeCap().accessibilityIdentifier("data.section." + s.id)
@@ -145,15 +162,23 @@ struct DBoardBadge: View {
 struct DataSectionThread: View {
     let r: DSecRow; var indent: CGFloat = 14; var showProject = false; let open: (String) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.openURL) private var openURL
     private var meta: String {
         var parts: [String] = []
         if showProject && !r.project.isEmpty { parts.append(r.project) }
+        if r.kind == "swarm" && r.members > 0 {
+            parts.append(r.working > 0 ? "\(r.working)/\(r.members)" : "\(r.members)")
+        }
+        if !r.model.isEmpty { parts.append(r.model) }
         if let m = r.mark { parts.append(dAway(m.short, m.away)) }
         return parts.joined(separator: " · ")
     }
     private var timeText: String {
         if !r.wake.isEmpty { return Tr.mobile_snooze_wakes(time: r.ago) }
         return r.ago
+    }
+    private var detailColor: Color {
+        (r.word == "needs" || r.word == "failed") ? BackplaneDesign.text : BackplaneDesign.dim
     }
     var body: some View {
         Button { if !r.off { open(r.nav) } } label: {
@@ -175,11 +200,81 @@ struct DataSectionThread: View {
                         Spacer(minLength: 0)
                     }.dChromeCap()
                 }
+                if !r.detail.isEmpty {
+                    Text(r.detail).dui(13).foregroundStyle(detailColor).lineLimit(2).multilineTextAlignment(.leading)
+                        .accessibilityIdentifier("data.section.detail." + r.id)
+                }
+                if !r.checks.isEmpty || !r.refs.isEmpty {
+                    HStack(spacing: 6) {
+                        if r.checks == "passed" || r.checks == "failed" {
+                            let ok = r.checks == "passed"
+                            HStack(spacing: 3) {
+                                Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill").font(.system(size: 10, weight: .semibold))
+                                Text(Tr.t("Checks")).dmono(10, bold: true).lineLimit(1)
+                            }
+                            .foregroundStyle(ok ? BackplaneDesign.ok : BackplaneDesign.bad)
+                            .padding(.horizontal, 6).frame(minHeight: 18)
+                            .background((ok ? BackplaneDesign.ok : BackplaneDesign.bad).opacity(0.12), in: Capsule())
+                        }
+                        ForEach(r.refs.prefix(3)) { ref in
+                            if let u = URL(string: ref.url), !ref.url.isEmpty {
+                                Button { openURL(u) } label: {
+                                    Text(ref.label).dmono(10, bold: true).foregroundStyle(BackplaneDesign.accent).lineLimit(1)
+                                        .padding(.horizontal, 6).frame(minHeight: 18)
+                                        .background(BackplaneDesign.accent.opacity(0.12), in: Capsule())
+                                }.buttonStyle(.plain)
+                            } else if !ref.label.isEmpty {
+                                Text(ref.label).dmono(10, bold: true).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                                    .padding(.horizontal, 6).frame(minHeight: 18)
+                                    .background(BackplaneDesign.dim.opacity(0.12), in: Capsule())
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }.dChromeCap()
+                }
+                if !r.next.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(Tr.t("Next") + ":").dmono(11, bold: true).foregroundStyle(BackplaneDesign.warn)
+                        Text(r.next).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
+                    }.accessibilityIdentifier("data.section.next." + r.id)
+                }
                 if !meta.isEmpty {
                     Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle).dChromeCap()
                 }
             }.padding(.leading, indent).padding(.trailing, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off ? 0.55 : 1)
         }.buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
+    }
+}
+
+/// An agenda row (Reminders & tasks section): reminder or open task-board item with schedule, status, and optional jump target.
+struct DataAgendaRow: View {
+    let r: DSecRow; let open: (String) -> Void
+    private var isReminder: Bool { r.kind == "reminder" }
+    private var meta: String {
+        [r.status, r.project].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    var body: some View {
+        Button { if !r.nav.isEmpty { open(r.nav) } } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: isReminder ? "bell.fill" : "checklist")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isReminder ? BackplaneDesign.warn : BackplaneDesign.accent)
+                    .frame(width: 18, height: 20, alignment: .center)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(r.title).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
+                        Spacer(minLength: 6)
+                        if !r.when.isEmpty {
+                            Text(r.when).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize().dChromeCap()
+                        }
+                    }
+                    if !meta.isEmpty {
+                        Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle).dChromeCap()
+                    }
+                }
+            }
+            .padding(.leading, 14).padding(.trailing, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(r.nav.isEmpty).accessibilityIdentifier("data.section.agenda." + r.id)
     }
 }
 /// A swarm row that wants the person (its `need`): the row, the need's line, and one small button per action under it. A press on the row or on
