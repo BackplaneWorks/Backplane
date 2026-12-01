@@ -209,6 +209,47 @@ pub fn sch_quality_lint(stats: &SchQualityStats, symbols_added: usize, bulk_pin_
     }))
 }
 
+/// Merge wall-of-labels quality lint and deterministic schematic geometry/text-overlap findings into `schematic_lint`.
+fn merge_schematic_lint(quality: Option<Value>, stats: Option<&SchQualityStats>, geom: Option<&super::schlint::Report>) -> Option<Value> {
+    let geom_active = geom.filter(|g| !g.is_empty());
+    let Some(g) = geom_active else {
+        return quality;
+    };
+
+    let mut warnings: Vec<String> = quality
+        .as_ref()
+        .and_then(|q| q["warnings"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    warnings.extend(g.warning_lines(super::schlint::MAX_FINDINGS));
+
+    let mut out = Map::new();
+    out.insert("warnings".into(), json!(warnings));
+    if let Some(s) = stats {
+        out.insert(
+            "stats".into(),
+            json!({
+                "components": s.components,
+                "connecting_wires": s.connecting_wires,
+                "stub_wires": s.stub_wires,
+                "labels": s.labels,
+                "boxes": s.boxes,
+            }),
+        );
+    }
+    if let Some(gj) = g.to_json(super::schlint::MAX_FINDINGS) {
+        out.insert("geometry".into(), gj);
+    }
+    out.insert(
+        "next".into(),
+        json!("Follow KiStack's kicad-schematic skill: resolve all schematic overlap, text/label collision, wire-through-symbol, and out-of-bounds warnings reported above before proceeding to PCB layout, then run ERC and visually inspect rendered PNGs (viewer_render / viewer_show)."),
+    );
+    Some(Value::Object(out))
+}
+
 /// A check report's findings as one line each: DRC violations, unconnected items and parity, or ERC violations of every sheet.
 pub fn findings(report: &Value) -> Vec<String> {
     let line = |kind: &str, v: &Value| { let items: Vec<String> = v["items"].as_array().into_iter().flatten().map(|i| i["description"].as_str().unwrap_or("").chars().take(70).collect()).collect();
@@ -1300,6 +1341,7 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
     if r.refill_all { r.refill.clear(); r.refill_every_zone().await?; }
     if !r.refill.is_empty() { let zs = std::mem::take(&mut r.refill); r.c.call(&format!("{B}RefillZones"), json!({"board": r.doc, "zones": zs})).await?; }
     let mut out = json!({"results": results});
+    let mut saved_texts: Option<Vec<String>> = None;
     if r.wrote && a["save"].as_bool().unwrap_or(true) {
         // the edit is committed (and its zones refilled) before the save: a refused or failed save is said with it, never as the call's
         // error, which reads as "nothing happened" and has the agent make every change a second time (#1169)
@@ -1311,9 +1353,10 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
         // the save gate's word (nothing to write; only KiCad's own load change) is not a save; a save says what else it wrote
         if s["not_saved"].is_string() { out["saved"] = json!(false); out["not_saved"] = s["not_saved"].clone() } else { out["saved"] = json!(path) }
         for k in ["format_upgrade", "kicad_load_changes", "detached_kicad"] { if s[k].is_string() { out[k] = s[k].clone() } }
+        if out["saved"].is_string() && !r.board { saved_texts = r.c.sheet_texts(); }
         // what was set on symbols is read back from the saved sheet files, never taken on the API's word (a sub-sheet's symbol most of all)
-        if out["saved"].is_string() && r.deferred == 0 { if let Some(texts) = r.c.sheet_texts() {
-            let wrong: Vec<String> = r.expect.iter().filter(|(rf, n, v)| !file_prop(&texts, rf, n, v)).map(|(rf, n, _)| format!("{rf} {n}")).collect();
+        if r.deferred == 0 { if let Some(ref texts) = saved_texts {
+            let wrong: Vec<String> = r.expect.iter().filter(|(rf, n, v)| !file_prop(texts, rf, n, v)).map(|(rf, n, _)| format!("{rf} {n}")).collect();
             if !wrong.is_empty() { return Err(format!("saved, but the schematic's files do not show: {}. KiCad did not take those; read them with find and set them again.", wrong.join(", "))) }
         } }
         // the parts this call added, with the net each pin is now on (the saved schematic's own netlist)
@@ -1326,10 +1369,16 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
             out["check"] = check_delta(&before, &now, if r.touch_all || !r.board { &[] } else { &r.touched })
         } } }
     }
-    if r.wrote && !r.board && r.sch_added {
-        let texts = if out["saved"].is_string() { r.c.sheet_texts() } else { None };
-        let stats = texts.as_deref().map(sch_quality_from_texts).unwrap_or_default();
-        if let Some(lint) = sch_quality_lint(&stats, r.symbols_added, r.pin_stubs_added, r.explicit_wires_added) {
+    if r.wrote && !r.board {
+        let stats = saved_texts.as_deref().map(sch_quality_from_texts);
+        let quality = if r.sch_added {
+            let s = stats.clone().unwrap_or_default();
+            sch_quality_lint(&s, r.symbols_added, r.pin_stubs_added, r.explicit_wires_added)
+        } else {
+            None
+        };
+        let geom = saved_texts.as_deref().map(super::schlint::check_sheets);
+        if let Some(lint) = merge_schematic_lint(quality, stats.as_ref(), geom.as_ref()) {
             out["schematic_lint"] = lint;
         }
     }
@@ -1886,5 +1935,69 @@ mod tests {
             ]}]
         })).unwrap();
         assert!(out_unsaved["schematic_lint"]["warnings"][0].as_str().unwrap().contains("Bulk pin-label dump detected"), "{out_unsaved}");
+    }
+
+    #[test] fn schematic_edit_surfaces_geometry_and_text_overlaps_on_add_and_move() {
+        let overlap_sheet = r##"(kicad_sch
+            (paper "A4")
+            (lib_symbols
+                (symbol "Device:R"
+                    (symbol "R_0_1" (rectangle (start -1.016 2.54) (end 1.016 -2.54)))
+                    (symbol "R_1_1"
+                        (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+                        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))
+                    )
+                )
+            )
+            (rectangle (start 40 30) (end 120 90))
+            (symbol (lib_id "Device:R") (at 60 60 0) (unit 1)
+                (property "Reference" "R1" (at 62 59 0) (effects (font (size 1.27 1.27))))
+                (property "Value" "10k" (at 62 62 0) (effects (font (size 1.27 1.27))))
+            )
+            (symbol (lib_id "Device:R") (at 60.5 60 0) (unit 1)
+                (property "Reference" "R2" (at 62.1 59 0) (effects (font (size 1.27 1.27))))
+                (property "Value" "10k" (at 66 62 0) (effects (font (size 1.27 1.27))))
+            )
+        )"##.to_string();
+
+        // Emits geometry findings on `add`.
+        let f_add = Fake { texts: Some(vec![overlap_sheet.clone()]), ..fake(None) };
+        let out_add = go_on(&f_add, "/p/b.kicad_sch", json!({"ops": [{"add": [{"symbol": {"lib": "Device:R", "ref": "R2", "at": [60.5, 60]}}]}]})).unwrap();
+        let geom = &out_add["schematic_lint"]["geometry"];
+        assert!(geom["counts"]["symbol_overlaps"].as_u64().unwrap() >= 1, "{out_add}");
+        assert!(geom["counts"]["text_overlaps"].as_u64().unwrap() >= 1, "{out_add}");
+
+        // Also emits geometry findings on `move` / `set` (even without `add`).
+        let f_move = Fake { texts: Some(vec![overlap_sheet]), ..fake(None) };
+        let out_move = go_on(&f_move, "/p/b.kicad_sch", json!({"ops": [{"move": "R1", "by": [0.5, 0]}]})).unwrap();
+        let warnings: Vec<&str> = out_move["schematic_lint"]["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(warnings.iter().any(|w| w.contains("Symbol overlap") && w.contains("R1") && w.contains("R2")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("Text overlap") && w.contains("R1 ref") && w.contains("R2 ref")), "{warnings:?}");
+
+        // Clean schematic omits `schematic_lint`.
+        let clean_sheet = r##"(kicad_sch
+            (paper "A4")
+            (lib_symbols
+                (symbol "Device:R"
+                    (symbol "R_0_1" (rectangle (start -1.016 2.54) (end 1.016 -2.54)))
+                    (symbol "R_1_1"
+                        (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+                        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))
+                    )
+                )
+            )
+            (rectangle (start 40 30) (end 120 90))
+            (symbol (lib_id "Device:R") (at 60 60 0) (unit 1)
+                (property "Reference" "R1" (at 62.5 59 0) (effects (font (size 1.27 1.27)) (justify left)))
+                (property "Value" "10k" (at 62.5 62 0) (effects (font (size 1.27 1.27)) (justify left)))
+            )
+            (symbol (lib_id "Device:R") (at 85 60 0) (unit 1)
+                (property "Reference" "R2" (at 87.5 59 0) (effects (font (size 1.27 1.27)) (justify left)))
+                (property "Value" "10k" (at 87.5 62 0) (effects (font (size 1.27 1.27)) (justify left)))
+            )
+        )"##.to_string();
+        let f_clean = Fake { texts: Some(vec![clean_sheet]), ..fake(None) };
+        let out_clean = go_on(&f_clean, "/p/b.kicad_sch", json!({"ops": [{"move": "R1", "by": [0, 0]}]})).unwrap();
+        assert!(out_clean.get("schematic_lint").is_none(), "clean schematic should emit no lint: {out_clean}");
     }
 }
