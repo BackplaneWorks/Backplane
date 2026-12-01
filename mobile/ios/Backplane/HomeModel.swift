@@ -24,15 +24,15 @@ struct HomePill: Equatable { var label: String; var tone: String; var symbol: St
 
 enum Home {
     /// The sections of the Inbox tab, in the hub's order.
-    static let inbox: Set<String> = ["needs", "running", "chats", "snoozed"]
+    static let inbox: Set<String> = ["needs", "running", "recent", "agenda", "chats", "snoozed"]
     /// The place of the chats that belong to no project (the hub's `sidebar::CHATS`): `thread.create` with it starts one, in a folder of its own.
     static let chats = "chats"
-    /// Whether the Inbox says All clear: nothing waits and nothing runs. The chats and the snoozed rows stay listed under it.
-    static func allClear(_ sections: [String]) -> Bool { !sections.contains { $0 != "snoozed" && $0 != chats } }
+    /// Whether the Inbox says All clear: nothing waits and nothing runs. Recent completions, reminders/tasks, chats and snoozed rows stay listed under it.
+    static func allClear(_ sections: [String]) -> Bool { !sections.contains { $0 == "needs" || $0 == "running" } }
     static func tab(section id: String, kind: String) -> HomeTab? {
         if kind == "bub" { return .crew }
         if inbox.contains(id) { return .inbox }
-        return kind == "projects" ? .bench : (kind == "threads" ? .inbox : nil)
+        return kind == "projects" ? .bench : ((kind == "threads" || kind == "agenda") ? .inbox : nil)
     }
     /// The hub's `badge` (sections.rs) for a hub that sends no `label`: the same table, so an older hub's rows read alike.
     static func badge(word: String, want: String) -> (label: String, tone: String) {

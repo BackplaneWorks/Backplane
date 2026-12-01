@@ -148,4 +148,41 @@ class MobileSectionsTest {
         val listed = DSection.list(JSONArray("""[{"id":"active","kind":"projects","title":"Recent","count":1,"rows":[{"id":"p1","key":"k1","title":"BoardA"}]}]"""))
         assertTrue(benchShows(listed))
     }
+
+    @Test fun parsesRichInboxFieldsAndRecentAndAgendaSections() {
+        val raw = JSONArray(
+            """[
+                {"id":"recent","kind":"threads","title":"Recently finished","count":1,"rows":[
+                    {"id":"t9","title":"Fix USB-C power","word":"done","label":"Done","tone":"ok","ago":"12m","project":"Mainboard","nav":"t9",
+                     "detail":"Updated buck feedback divider and verified DRC",
+                     "refs":[{"label":"#1437","url":"https://github.com/BackplaneWorks/Backplane/pull/1437"}],
+                     "checks":"passed","next":"Review BOM before ordering","model":"claude-sonnet-4"}
+                ]},
+                {"id":"agenda","kind":"agenda","title":"Reminders & tasks","count":2,"rows":[
+                    {"id":"rem1","kind":"reminder","title":"Check fab quote","when":"09:00","status":"upcoming","project":"Mainboard","nav":"t-bub"},
+                    {"id":"tsk1","kind":"task","title":"Verify thermal relief","when":"","status":"open","project":"Mainboard","nav":""}
+                ]}
+            ]"""
+        )
+        val sections = DSection.list(raw)
+        val p = partitionSections(sections)
+        assertEquals(listOf("recent", "agenda"), p.inbox.map { it.id })
+        assertTrue("recent and agenda alone keep All clear", p.inboxEmpty)
+        assertEquals(listOf("recent", "agenda"), quietInbox(p.inbox).map { it.id })
+
+        val r = p.inbox[0].rows[0]
+        assertEquals("Updated buck feedback divider and verified DRC", r.detail)
+        assertEquals(1, r.refs.size)
+        assertEquals("#1437", r.refs[0].label)
+        assertEquals("https://github.com/BackplaneWorks/Backplane/pull/1437", r.refs[0].url)
+        assertEquals("passed", r.checks)
+        assertEquals("Review BOM before ordering", r.next)
+        assertEquals("claude-sonnet-4", r.model)
+
+        val rem = p.inbox[1].rows[0]
+        assertEquals("reminder", rem.kind)
+        assertEquals("09:00", rem.whenText)
+        assertEquals("upcoming", rem.status)
+        assertEquals("t-bub", rem.nav)
+    }
 }

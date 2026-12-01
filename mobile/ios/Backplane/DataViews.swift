@@ -417,7 +417,16 @@ struct DataThreadsView: View {
             if Home.allClear(inboxSections.map(\.id)) { allClear }
             ForEach(inboxSections) { s in
                 DataSectionHead(s: s) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
-                ForEach(s.rows) { r in inboxRow(r) }
+                ForEach(s.rows) { r in
+                    if s.kind == "agenda" {
+                        DataAgendaRow(r: r) { nav in
+                            if nav.hasPrefix("@room:") { path.append(DSwarmRoute(id: String(nav.dropFirst(6)), name: r.title)) }
+                            else if !nav.isEmpty { path.append(nav) }
+                        }.dataRow(BackplaneDesign.background)
+                    } else {
+                        inboxRow(r)
+                    }
+                }
             }
         }
         .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)

@@ -13,13 +13,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeveloperBoard
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PriorityHigh
 import androidx.compose.material.icons.filled.PushPin
@@ -44,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpOffset
@@ -69,7 +74,19 @@ data class DSnoozeOpt(val label: String, val value: String) {
     }
 }
 
-/** A row of a section: a thread, or a project (its `key` set) with its visible threads under it. */
+/** One PR or commit reference chip attached to a thread/swarm row (`refs`). */
+data class DSecRef(val label: String, val url: String) {
+    companion object {
+        fun list(a: JSONArray?): List<DSecRef> = (0 until (a?.length() ?: 0)).mapNotNull { i ->
+            a!!.optJSONObject(i)?.let { o ->
+                val l = o.optString("label"); val u = o.optString("url")
+                if (l.isNotEmpty()) DSecRef(l, u) else null
+            }
+        }
+    }
+}
+
+/** A row of a section: a thread, a project (its `key` set) with its visible threads under it, or an agenda item (reminder/task). */
 data class DSecRow(val id: String, val title: String, val word: String, val say: String, val want: String, val ago: String, val mark: DMark?, val project: String,
     val off: Boolean, val nav: String, val pinned: Boolean, val key: String, val running: Int, val threads: List<DSecRow>, val css: String, val dots: List<Pair<Boolean, Boolean>>, val kind: String = "", val hide: String = "", val icon: String = "", val menu: List<DMenuItem> = emptyList(),
     /** the fold the hub keeps for a project row (`sidebar.fold.<key>`): the action its chevron sends, folded now, the rows it hides or would hide */
@@ -87,7 +104,10 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
     /** thread provider id (e.g. claude, codex, antigravity) */
     val provider: String = "",
     /** collapsed-by-default Done (N) fold under a project */
-    val doneCount: Int = 0, val doneOpen: Boolean = false, val doneToggle: String = "", val done: List<DSecRow> = emptyList()) {
+    val doneCount: Int = 0, val doneOpen: Boolean = false, val doneToggle: String = "", val done: List<DSecRow> = emptyList(),
+    /** high-signal Inbox fields: concrete detail line, PR/commit refs, check status, next decision, model, swarm counts, agenda schedule/status */
+    val detail: String = "", val refs: List<DSecRef> = emptyList(), val checks: String = "", val next: String = "", val model: String = "",
+    val members: Int = 0, val working: Int = 0, val whenText: String = "", val status: String = "") {
     companion object {
         fun of(o: JSONObject): DSecRow = DSecRow(o.optString("id"), o.optString("title"), o.optString("word"), o.optString("say"), o.optString("want"), o.optString("ago"),
             parseMark(o.optJSONObject("mark")), o.optString("project"), o.optBoolean("off"), o.optString("nav"), o.optBoolean("pinned"), o.optString("key"), o.optInt("running"),
@@ -95,7 +115,9 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
             o.optString("fold"), o.optBoolean("folded"), o.optInt("under"), o.optInt("needsCount"), o.optInt("rest"), DNeed.of(o.optJSONObject("need")),
             o.optString("label"), o.optString("tone"), DSnoozeOpt.list(o.optJSONArray("snooze")), o.optString("wake"), o.optString("settle"),
             o.optBoolean("hasBoard"), o.optBoolean("hasSchematic"), o.optString("provider"),
-            o.optInt("doneCount"), o.optBoolean("doneOpen"), o.optString("doneToggle"), list(o.optJSONArray("done")))
+            o.optInt("doneCount"), o.optBoolean("doneOpen"), o.optString("doneToggle"), list(o.optJSONArray("done")),
+            o.optString("detail"), DSecRef.list(o.optJSONArray("refs")), o.optString("checks"), o.optString("next"), o.optString("model"),
+            o.optInt("members"), o.optInt("working"), o.optString("when"), o.optString("status"))
         fun list(a: JSONArray?): List<DSecRow> = (0 until (a?.length() ?: 0)).map { of(a!!.getJSONObject(it)) }
     }
     /** a chevron on the row: something is under it, or it is folded (an older hub sends no fold) */
@@ -184,13 +206,13 @@ data class MobilePartition(
     }
 }
 
-/** The Inbox tab's sections, in the hub's order. Chats (the threads in no project) is listed here too: it is a list of threads, and the Bench is projects. */
-private val INBOX_IDS = setOf("needs", "running", "chats", "snoozed")
-/** What stays under the Inbox's All clear card: nothing waits or runs, but the chats and the snoozed rows are still reachable. */
-fun quietInbox(inbox: List<DSection>): List<DSection> = inbox.filter { it.id == "chats" || it.id == "snoozed" }
+/** The Inbox tab's sections, in the hub's order. Chats, recently finished and reminders/tasks live here too; Bench is projects. */
+private val INBOX_IDS = setOf("needs", "running", "recent", "agenda", "chats", "snoozed")
+/** What stays under the Inbox's All clear card: nothing waits or runs, but recent completions, reminders/tasks, chats and snoozed rows stay reachable. */
+fun quietInbox(inbox: List<DSection>): List<DSection> = inbox.filter { it.id == "recent" || it.id == "agenda" || it.id == "chats" || it.id == "snoozed" }
 
 fun partitionSections(sections: List<DSection>): MobilePartition {
-    val inbox = sections.filter { it.id in INBOX_IDS }
+    val inbox = sections.filter { it.id in INBOX_IDS || it.kind == "agenda" }
     val bench = sections.filter { it.kind == "projects" && !(it.id == "active" && it.rows.isEmpty()) }
     val needs = sections.firstOrNull { it.id == "needs" }?.let { maxOf(it.count, it.rows.size) } ?: 0
     val running = sections.firstOrNull { it.id == "running" }?.let { maxOf(it.count, it.rows.size) } ?: 0
@@ -315,7 +337,7 @@ fun SectionHead(s: DSection, onLong: (() -> Unit)?) {
         Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
             if (s.fold) { Icon(if (s.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)) }
             DMono(Tr.t(s.title).uppercase(), if (s.id == "needs") dcs.error else dcs.onSurfaceVariant, 11, bold = s.id == "needs")
-            if (s.fold || s.kind == "threads") { Spacer(Modifier.width(6.dp)); DMono("${s.count}", dfaint, 11) }
+            if (s.fold || s.kind == "threads" || s.kind == "agenda") { Spacer(Modifier.width(6.dp)); DMono("${s.count}", dfaint, 11) }
         }
         if (s.hint.isNotEmpty() && s.open) DMono(Tr.t(s.hint), dfaint, 10, Modifier.padding(top = 2.dp))
     }
@@ -336,8 +358,11 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, op
     val canSwipeEnd = r.snooze.isNotEmpty()
     val hasMenu = r.hide.isNotEmpty() || acts.isNotEmpty() || canSwipeEnd || r.wake.isNotEmpty()
 
+    val uriHandler = LocalUriHandler.current
     val meta = buildList {
         if (showProject && r.project.isNotEmpty()) add(r.project)
+        if (r.kind == "swarm" && r.members > 0) add(if (r.working > 0) "${r.working}/${r.members}" else "${r.members}")
+        if (r.model.isNotEmpty()) add(r.model)
         r.mark?.let { add(it.short + if (it.away) " · " + Msg.android_away else "") }
         if (r.ago.isNotEmpty()) add(if (r.wake.isNotEmpty()) Msg.mobile_snooze_wakes(r.ago) else r.ago)
     }.joinToString(" · ")
@@ -378,6 +403,64 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, op
                             if (r.pinned) {
                                 Spacer(Modifier.width(6.dp))
                                 Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = dcs.primary, modifier = Modifier.padding(top = 4.dp).size(12.dp).testTag("home.section.pinned.${r.id}"))
+                            }
+                        }
+                        if (r.detail.isNotEmpty()) {
+                            Text(
+                                r.detail,
+                                color = if (r.word == "needs" || r.word == "failed") dcs.onSurface else dcs.onSurfaceVariant,
+                                fontFamily = BpUi,
+                                fontSize = 13.sp,
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("home.section.detail.${r.id}"),
+                            )
+                        }
+                        if (r.checks == "passed" || r.checks == "failed" || r.refs.isNotEmpty()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (r.checks == "passed" || r.checks == "failed") {
+                                    val ok = r.checks == "passed"
+                                    val tint = if (ok) dok else dcs.error
+                                    Row(
+                                        Modifier
+                                            .background(tint.copy(alpha = 0.14f), CircleShape)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Icon(if (ok) Icons.Default.CheckCircle else Icons.Default.Cancel, null, tint = tint, modifier = Modifier.size(11.dp))
+                                        DMono(Msg.review_checks, tint, 10, bold = true)
+                                    }
+                                }
+                                r.refs.take(3).forEach { ref ->
+                                    val clickableMod = if (ref.url.isNotEmpty()) Modifier.clickable { runCatching { uriHandler.openUri(ref.url) } } else Modifier
+                                    val tint = if (ref.url.isNotEmpty()) dcs.primary else dcs.onSurfaceVariant
+                                    Box(
+                                        clickableMod
+                                            .background(tint.copy(alpha = 0.12f), CircleShape)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        DMono(ref.label, tint, 10, bold = true)
+                                    }
+                                }
+                            }
+                        }
+                        if (r.next.isNotEmpty()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Top) {
+                                DMono("${Msg.android_find_next}:", dwarn, 11, bold = true)
+                                Text(
+                                    r.next,
+                                    color = dcs.onSurface,
+                                    fontFamily = BpUi,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false).testTag("home.section.next.${r.id}"),
+                                )
                             }
                         }
                         if (meta.isNotEmpty()) DMono(meta, dcs.onSurfaceVariant, 11)
@@ -556,15 +639,67 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
     }
 }
 
-/** Inbox tab items: Needs you → Running → Snoozed (collapsible), each row naming its project. */
+/** An agenda row (Reminders & tasks section): reminder or open task-board item with schedule, status, and optional jump target. */
+@Composable
+fun AgendaRow(r: DSecRow, open: (String) -> Unit, openSwarm: (String) -> Unit = {}) {
+    val isReminder = r.kind == "reminder"
+    val meta = listOf(r.status, r.project).filter { it.isNotEmpty() }.joinToString(" · ")
+    val onClick: () -> Unit = {
+        when {
+            r.nav.startsWith("@room:") -> openSwarm(r.nav.removePrefix("@room:"))
+            r.nav.isNotEmpty() -> open(r.nav)
+        }
+    }
+    Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .then(if (r.nav.isNotEmpty()) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("home.section.agenda.${r.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                if (isReminder) Icons.Default.Notifications else Icons.Default.Checklist,
+                null,
+                tint = if (isReminder) dwarn else dcs.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    r.title,
+                    color = dcs.onSurface,
+                    fontFamily = BpUi,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                if (meta.isNotEmpty()) DMono(meta, dcs.onSurfaceVariant, 11)
+            }
+            if (r.whenText.isNotEmpty()) {
+                DMono(r.whenText, dcs.onSurfaceVariant, 11)
+            }
+        }
+        DLine()
+    }
+}
+
+/** Inbox tab items: Needs you → Running → Recently finished → Reminders & tasks → Chats → Snoozed (collapsible). */
 fun LazyListScope.inboxItems(inbox: List<DSection>, open: (String) -> Unit, openSwarm: (String) -> Unit = {}) {
     for (s in inbox) {
         if (s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
         item("sec:${s.id}") { SectionHead(s, null) }
         items(s.rows, key = { "sn:${s.id}:${it.id}" }) { r ->
-            val room = r.swarmRoom
-            if (room != null) SectionThread(r, showProject = true, openThread = open) { openSwarm(room) }
-            else SectionThread(r, showProject = true, open = open)
+            if (s.kind == "agenda") {
+                AgendaRow(r, open = open, openSwarm = openSwarm)
+            } else {
+                val room = r.swarmRoom
+                if (room != null) SectionThread(r, showProject = true, openThread = open) { openSwarm(room) }
+                else SectionThread(r, showProject = true, open = open)
+            }
         }
     }
 }
