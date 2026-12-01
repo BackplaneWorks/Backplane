@@ -60,8 +60,9 @@ pub struct VaultSecretSummary {
 pub struct VmGrantSummary {
     pub secret_id: String,
     pub name: String,
+    pub env_name: String,
     pub status: String,
-    pub last_delivered_at: Option<String>,
+    pub synced_at: Option<String>,
     pub last_error: Option<String>,
 }
 
@@ -349,6 +350,44 @@ fn curl_escape(s: &str) -> String {
     out
 }
 
+fn curl_argv() -> &'static [&'static str] {
+    // `-q` MUST be the very first argument so user `~/.curlrc` (e.g. verbose/trace) is ignored.
+    &["-q", "--globoff", "-sS", "--max-time", HTTP_TIMEOUT_SECS, "-w", "\n%{http_code}", "-K", "-"]
+}
+
+fn curl_exit_error(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(6) => "Enterprise request failed: DNS resolution error".into(),
+        Some(7) => "Enterprise request failed: could not connect to control plane".into(),
+        Some(28) => "Enterprise request failed: request timed out".into(),
+        Some(35 | 51 | 58 | 60) => "Enterprise request failed: TLS certificate verification error".into(),
+        Some(code) => format!("Enterprise request failed (network status {code})"),
+        None => "Enterprise request interrupted by signal".into(),
+    }
+}
+
+fn redact_enterprise_tokens(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(idx) = rest.find("bpe_") {
+        out.push_str(&rest[..idx]);
+        out.push_str("bpe_[redacted]");
+        let after = &rest[idx + 4..];
+        let end = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn extra_ca_cert_path() -> Option<String> {
+    ["BP_EXTRA_CA_CERT_FILE", "BP_ENT_CA_CERT"]
+        .into_iter()
+        .find_map(|k| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+}
+
 async fn api_call(
     method: &str,
     url: &str,
@@ -364,6 +403,10 @@ async fn api_call(
         curl_escape(url),
         curl_escape(method)
     );
+    if let Some(ca) = extra_ca_cert_path() {
+        check_header_safe(&ca, "CA cert path")?;
+        cfg.push_str(&format!("cacert = \"{}\"\n", curl_escape(&ca)));
+    }
     if let Some(tok) = token {
         check_header_safe(tok, "token")?;
         cfg.push_str(&format!("header = \"Authorization: Bearer {}\"\n", curl_escape(tok)));
@@ -375,10 +418,10 @@ async fn api_call(
     }
 
     let mut cmd = tokio_cmd(Kind::Net, "curl");
-    cmd.args(["-sS", "--max-time", HTTP_TIMEOUT_SECS, "-w", "\n%{http_code}", "-K", "-"])
+    cmd.args(curl_argv())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("start curl: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
@@ -391,12 +434,7 @@ async fn api_call(
         .await
         .map_err(|e| format!("wait curl: {e}"))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("curl exited with {}", out.status)
-        } else {
-            err
-        });
+        return Err(curl_exit_error(out.status));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let (resp_body, code_str) = text
@@ -412,8 +450,9 @@ async fn api_call(
 fn api_error_msg(status: u16, body: &str) -> String {
     if let Ok(v) = serde_json::from_str::<Value>(body) {
         if let Some(m) = v["error"]["message"].as_str().or_else(|| v["message"].as_str()) {
-            if !m.trim().is_empty() {
-                return format!("HTTP {status}: {}", m.trim());
+            let trimmed = m.trim();
+            if !trimmed.is_empty() {
+                return format!("HTTP {status}: {}", redact_enterprise_tokens(trimmed));
             }
         }
     }
@@ -609,8 +648,12 @@ async fn refresh_vm_secrets_with(
             Some(VmGrantSummary {
                 secret_id,
                 name: v["name"].as_str().unwrap_or("").to_string(),
+                env_name: v["envName"].as_str().unwrap_or("").to_string(),
                 status: v["status"].as_str().unwrap_or("pending").to_string(),
-                last_delivered_at: v["lastDeliveredAt"].as_str().map(str::to_string),
+                synced_at: v["syncedAt"]
+                    .as_str()
+                    .or_else(|| v["lastDeliveredAt"].as_str())
+                    .map(str::to_string),
                 last_error: v["lastError"].as_str().map(str::to_string),
             })
         })
@@ -993,7 +1036,7 @@ pub async fn act(
             }
             cmd.stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped());
+                .stderr(std::process::Stdio::null());
 
             let mut child = cmd
                 .spawn()
@@ -1025,7 +1068,6 @@ pub async fn act(
             let s = sh.clone();
             let vm_id_owned = vm_id.clone();
             tokio::spawn(async move {
-                let stderr = child.stderr.take();
                 tokio::select! {
                     _ = &mut stop_rx => {
                         let _ = child.kill().await;
@@ -1034,18 +1076,11 @@ pub async fn act(
                     res = child.wait() => {
                         let msg = match res {
                             Ok(st) if st.success() => String::new(),
-                            Ok(st) => {
-                                let mut err_tail = String::new();
-                                if let Some(mut se) = stderr {
-                                    use tokio::io::AsyncReadExt;
-                                    let mut buf = vec![0u8; 512];
-                                    if let Ok(n) = se.read(&mut buf).await {
-                                        err_tail = String::from_utf8_lossy(&buf[..n]).trim().to_string();
-                                    }
-                                }
-                                if err_tail.is_empty() { format!("bridge exited ({st})") } else { err_tail }
-                            }
-                            Err(e) => format!("bridge failed: {e}"),
+                            Ok(st) => match st.code() {
+                                Some(code) => format!("Remote hub bridge exited (code {code})"),
+                                None => "Remote hub bridge stopped by signal".into(),
+                            },
+                            Err(_) => "Remote hub bridge failed to wait for exit".into(),
                         };
                         {
                             let mut g = s.st.lock().unwrap();
@@ -1272,7 +1307,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         return r;
     }
 
-    for vm in vms {
+    for vm in &vms {
         let id = vm["id"].as_str().unwrap_or("");
         let name = vm["name"].as_str().unwrap_or("Remote VM");
         let state = vm["state"].as_str().unwrap_or("unknown");
@@ -1301,17 +1336,32 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
     if !selected_vm.is_empty() {
         let grants = v["selectedGrants"].as_array().cloned().unwrap_or_default();
         let vault_secrets = v["vaultSecrets"].as_array().cloned().unwrap_or_default();
+        let selected_running = vms
+            .iter()
+            .find(|vm| vm["id"].as_str() == Some(selected_vm))
+            .is_some_and(|vm| vm["state"].as_str() == Some("running"));
         for g in &grants {
             let sid = g["secretId"].as_str().unwrap_or("");
             let sname = g["name"].as_str().unwrap_or("Secret");
+            let env_name = g["envName"].as_str().unwrap_or("");
             let st = g["status"].as_str().unwrap_or("pending");
-            let note = match g["lastError"].as_str().filter(|s| !s.is_empty()) {
-                Some(e) => format!("Status: {st} · {e}"),
-                None => match g["lastDeliveredAt"].as_str().filter(|s| !s.is_empty()) {
-                    Some(ts) => format!("Status: {st} · synced {ts}"),
-                    None => format!("Status: {st}"),
-                },
-            };
+            let synced_at = g["syncedAt"]
+                .as_str()
+                .or_else(|| g["lastDeliveredAt"].as_str())
+                .filter(|s| !s.is_empty());
+            let mut parts = Vec::new();
+            if !env_name.is_empty() {
+                parts.push(format!("env {env_name}"));
+            }
+            parts.push(format!("Status: {st}"));
+            if let Some(e) = g["lastError"].as_str().filter(|s| !s.is_empty()) {
+                parts.push(e.to_string());
+            } else if let Some(ts) = synced_at {
+                parts.push(format!("synced {ts}"));
+            } else if !selected_running && st == "pending" {
+                parts.push("VM is stopped — arrives when it next runs".to_string());
+            }
+            let note = parts.join(" · ");
             r.push(row(
                 &format!("VM secret: {sname}"),
                 &note,
@@ -1660,13 +1710,13 @@ mod tests {
         let tok = "bpe_u_secrets_token";
 
         let routes = Arc::new(Mutex::new(vec![
-            ("GET".into(), "/v1/vault/secrets".into(), 200, json!([{"id": sec_id, "scope": "org", "name": "ANTHROPIC_API_KEY", "description": "Claude"}])),
+            ("GET".into(), "/v1/vault/secrets".into(), 200, json!([{"id": sec_id, "scope": "org", "name": "anthropic-api-key", "description": "Claude"}])),
             ("GET".into(), format!("/v1/vms/{vm_id}/secrets"), 200, json!([])),
             ("PUT".into(), format!("/v1/vms/{vm_id}/secrets/{sec_id}"), 200, json!({"ok": true})),
-            ("GET".into(), "/v1/vault/secrets".into(), 200, json!([{"id": sec_id, "scope": "org", "name": "ANTHROPIC_API_KEY", "description": "Claude"}])),
-            ("GET".into(), format!("/v1/vms/{vm_id}/secrets"), 200, json!([{"secretId": sec_id, "name": "ANTHROPIC_API_KEY", "status": "pending"}])),
+            ("GET".into(), "/v1/vault/secrets".into(), 200, json!([{"id": sec_id, "scope": "org", "name": "anthropic-api-key", "description": "Claude"}])),
+            ("GET".into(), format!("/v1/vms/{vm_id}/secrets"), 200, json!([{"secretId": sec_id, "name": "anthropic-api-key", "envName": "ANTHROPIC_API_KEY", "status": "delivered", "syncedAt": "2026-12-01T00:00:00Z"}])),
             ("DELETE".into(), format!("/v1/vms/{vm_id}/secrets/{sec_id}"), 200, json!({"ok": true})),
-            ("GET".into(), "/v1/vault/secrets".into(), 200, json!([{"id": sec_id, "scope": "org", "name": "ANTHROPIC_API_KEY", "description": "Claude"}])),
+            ("GET".into(), "/v1/vault/secrets".into(), 200, json!([{"id": sec_id, "scope": "org", "name": "anthropic-api-key", "description": "Claude"}])),
             ("GET".into(), format!("/v1/vms/{vm_id}/secrets"), 200, json!([])),
         ]));
         let url = spawn_mock_enterprise(routes).await;
@@ -1677,7 +1727,9 @@ mod tests {
 
         act(&th, &sh, "enterprise-vm-secret-grant", &format!("{vm_id}:{sec_id}"), &json!({})).await.unwrap();
         assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id].len(), 1);
-        assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id][0].status, "pending");
+        assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id][0].status, "delivered");
+        assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id][0].env_name, "ANTHROPIC_API_KEY");
+        assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id][0].synced_at.as_deref(), Some("2026-12-01T00:00:00Z"));
 
         act(&th, &sh, "enterprise-vm-secret-revoke", &format!("{vm_id}:{sec_id}"), &json!({})).await.unwrap();
         assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id].len(), 0);
@@ -1694,11 +1746,11 @@ mod tests {
                 "email": "dev@acme.test",
                 "tenantName": "Acme",
                 "role": "org_admin",
-                "vms": [{"id": "vm-1", "name": "pcb-worker", "state": "running", "tunnelState": "online", "region": "us-east-2"}],
+                "vms": [{"id": "vm-1", "name": "pcb-worker", "state": "stopped", "tunnelState": "offline", "region": "us-east-2"}],
                 "selectedVm": "vm-1",
-                "selectedGrants": [{"secretId": "sec-1", "name": "ANTHROPIC_API_KEY", "status": "delivered", "lastDeliveredAt": "2026-12-01T00:00:00Z"}],
+                "selectedGrants": [{"secretId": "sec-1", "name": "anthropic-api-key", "envName": "ANTHROPIC_API_KEY", "status": "pending"}],
                 "vaultSecrets": [
-                    {"id": "sec-1", "scope": "org", "name": "ANTHROPIC_API_KEY", "description": "Claude"},
+                    {"id": "sec-1", "scope": "org", "name": "anthropic-api-key", "description": "Claude"},
                     {"id": "sec-2", "scope": "org", "name": "OPENAI_API_KEY", "description": "Codex"}
                 ],
                 "bridge": {"vmId": "vm-1", "vmName": "pcb-worker", "peerListen": "http://127.0.0.1:3796", "status": "connected", "lastError": ""}
@@ -1710,8 +1762,27 @@ mod tests {
         assert!(!dumped.contains("bpe_"), "rows must never leak tokens");
         assert!(in_rows.iter().any(|r| r["label"] == "Backplane Enterprise"));
         assert!(in_rows.iter().any(|r| r["label"] == "Remote VM: pcb-worker"));
-        assert!(in_rows.iter().any(|r| r["label"] == "VM secret: ANTHROPIC_API_KEY"));
+        let grant_row = in_rows.iter().find(|r| r["label"] == "VM secret: anthropic-api-key").unwrap();
+        let grant_note = grant_row["note"].as_str().unwrap();
+        assert!(grant_note.contains("env ANTHROPIC_API_KEY"));
+        assert!(grant_note.contains("stopped"));
         assert!(in_rows.iter().any(|r| r["label"] == "Vault secret: OPENAI_API_KEY"));
+    }
+
+    #[test]
+    fn curl_args_disable_rc_and_globbing_and_errors_are_sanitized() {
+        let argv = curl_argv();
+        assert_eq!(argv.first().copied(), Some("-q"));
+        assert!(argv.contains(&"--globoff"));
+        assert!(argv.contains(&"-K"));
+
+        let err = api_error_msg(
+            401,
+            r#"{"error":{"message":"invalid token bpe_u_secret12345"}}"#,
+        );
+        assert!(err.starts_with("HTTP 401: "));
+        assert!(!err.contains("bpe_u_secret12345"));
+        assert!(err.contains("bpe_[redacted]"));
     }
 
     #[test]
