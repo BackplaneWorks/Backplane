@@ -3707,7 +3707,8 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-md-task { list-style: none; display: flex; align-items: baseline; gap: 6px; margin-left: -16px; }
 .bp-md-check { display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 13px; border: 1px solid var(--rule); font-size: 10px; line-height: 1; flex-shrink: 0; }
 .bp-md-check.checked { border-color: var(--ok); color: var(--ok); }
-.bp-md-img { max-width: 100%; max-height: 320px; border: 1px solid var(--line); display: block; margin: 4px 0; }
+.bp-md-img { max-width: 100%; max-height: 320px; border: 1px solid var(--line); border-radius: 4px; display: block; margin: 4px 0; }
+.bp-md-img-share { cursor: pointer; }
 
 /* Swarm room view */
 .bp-center.bp-swarm-open > :not(.bp-swarm-view) { display: none !important; }

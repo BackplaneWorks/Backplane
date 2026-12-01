@@ -455,10 +455,12 @@ impl Backplane {
             .child(list_el)
             .child(canvas({
                 let (me, reg) = (cx.entity().downgrade(), reg.clone());
-                move |_, _, cx| {
+                move |_, window, cx| {
                     let Some(this) = me.upgrade() else { return };
                     let rows = this.read(cx).active_rows();
                     reg.borrow_mut().resolve_by(|id| rows.iter().position(|e| e["id"].as_str() == Some(id)));
+                    let needs_poll = { let r = this.read(cx); !r.screens.img_poll && r.screens.images.loading() };
+                    if needs_poll { window.refresh(); }
                 }
             }, |_, _, _, _| {}).absolute().size_0())
             .child(canvas({
@@ -532,16 +534,17 @@ impl Backplane {
         let mentions: Vec<String> = arr(&p, "mentions").filter_map(|m| m.as_str().map(str::to_string)).collect();
 
         let mhash = mentions_fingerprint(&mentions, &meta.names);
+        let target = self.screens.attacher.target.as_ref();
         let body_els: Vec<AnyElement> = match p["blocks"].as_array() {
             Some(blocks) if !blocks.is_empty() => {
                 let blocks_rc = self.screens.parsed.get_with(&id, &text, blocks, mhash, |bs| {
                     *bs = highlight_mentions(bs, &mentions, &meta.names);
                 });
-                super::timeline::blocks(cx, &reg, light, &blocks_rc, &id)
+                super::timeline::chat_blocks(cx, &reg, light, &blocks_rc, &id, &self.screens.images, target)
             }
             _ => {
                 let bs = highlight_mentions(&md::plain_fallback(&text), &mentions, &meta.names);
-                super::timeline::blocks(cx, &reg, light, &bs, &id)
+                super::timeline::chat_blocks(cx, &reg, light, &bs, &id, &self.screens.images, target)
             }
         };
 

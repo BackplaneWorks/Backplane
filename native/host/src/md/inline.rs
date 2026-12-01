@@ -27,7 +27,12 @@ fn dlink(label: &str, url: &str) -> Node {
 fn text(acc: &[char], out: &mut Vec<Node>) {
     if acc.is_empty() { return }
     for p in links::pieces(&st(acc)) {
-        out.push(match p { links::Piece::Text(s) => Node::Txt(s), links::Piece::Link(l, u) => dlink(&l, &u), links::Piece::Ref(l, u, b) => dref(&l, &u, b) });
+        out.push(match p {
+            links::Piece::Text(s) => Node::Txt(s),
+            links::Piece::Link(l, u) => dlink(&l, &u),
+            links::Piece::Ref(l, u, b) => dref(&l, &u, b),
+            links::Piece::Img(alt, src) => Node::El { tag: "img", attrs: vec![("src", src), ("alt", alt)], kids: vec![] },
+        });
     }
 }
 

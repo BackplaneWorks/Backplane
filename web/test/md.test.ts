@@ -316,4 +316,28 @@ describe("web md in-place copy", () => {
     plainPaths[0].click();
     expect(opened).toEqual([{ href: absPath, project: "p1" }]);
   });
+
+  test("renders /s/ share inline images and invokes onOpenLink on click while rejecting unsafe image sources", () => {
+    makeFakeDom();
+    const opened: Array<{ href: string; project?: string }> = [];
+    const tok = "0123456789abcdef0123456789abcdef0123456789abcdef";
+    const share = `/s/${tok}/chart.png`;
+    const frag = renderMarkdown(
+      `![chart](${share}?inline=1) ![bad-short](/s/short/a.png) ![ext](https://evil.example/leak.png) ![bad](javascript:alert(1))`,
+      { onOpenLink: (href, project) => opened.push({ href, project }) }
+    );
+    const imgs = findAll(frag, (el) => el.tagName === "IMG");
+    expect(imgs.length).toBe(1);
+    expect(imgs[0].classList.contains("bp-md-img")).toBe(true);
+    expect(imgs[0].classList.contains("bp-md-img-share")).toBe(true);
+    expect((imgs[0] as any).src).toBe(share);
+    expect((imgs[0] as any).alt).toBe("chart");
+    expect(imgs[0].getAttribute("data-bp-share")).toBe(share);
+
+    const badCodes = findAll(frag, (el) => el.classList.contains("bp-code-inline"));
+    expect(badCodes.length).toBe(3);
+
+    imgs[0].click();
+    expect(opened).toEqual([{ href: share, project: undefined }]);
+  });
 });

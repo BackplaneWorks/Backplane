@@ -734,7 +734,7 @@ pub fn readme_block(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
         .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
         .on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
         .on_mouse_move(cx.listener(|this, e, _, cx| this.doc_move(e, cx)))
-        .child(super::timeline::block_el(cx, reg, light, b, &key, Some(doc))).into_any_element()
+        .child(super::timeline::block_el(cx, reg, light, b, &key, Some(super::timeline::Media::Doc(doc)))).into_any_element()
 }
 
 pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, data: &Value, home: &Home, pid: &str, ctl: &mut Vec<crate::script::CtlEntry>, doc: &super::timeline::Doc, part: Part) -> Vec<AnyElement> {

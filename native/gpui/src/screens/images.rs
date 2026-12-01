@@ -57,8 +57,11 @@ fn svg_dims(b: &[u8]) -> Option<(u32, u32)> {
     (w >= 1. && h >= 1.).then(|| (w.round() as u32, h.round() as u32))
 }
 
-/// A GET request for a path on the hub, with the token appended to the query.
+/// A GET request for a path on the hub, with the token appended to the query (except `/s/` shares, which carry their own token).
 pub fn request(t: &Target, url: &str) -> String {
+    if url.starts_with("/s/") || t.token.is_empty() {
+        /* i18n-ok: file signatures and an HTTP request */ return format!("GET {url} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", t.addr);
+    }
     let sep = if url.contains('?') { '&' } else { '?' };
     /* i18n-ok: file signatures and an HTTP request */ format!("GET {url}{sep}token={} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", t.token, t.addr)
 }
@@ -632,6 +635,8 @@ mod tests {
         let t = Target { addr: "h:1".into(), token: "tok".into(), tls: false };
         assert!(request(&t, "/message-image?entry=e1&path=%2Fa.png").starts_with("GET /message-image?entry=e1&path=%2Fa.png&token=tok HTTP/1.1\r\nHost: h:1\r\n"));
         assert!(request(&t, "/img").starts_with("GET /img?token=tok "));
+        let share = "/s/0123456789abcdef0123456789abcdef0123456789abcdef/a.png";
+        assert_eq!(request(&t, share), format!("GET {share} HTTP/1.1\r\nHost: h:1\r\nConnection: close\r\n\r\n"));
     }
     #[test] fn responses_split_into_status_and_body() {
         assert_eq!(split(b"HTTP/1.1 200 OK\r\nA: b\r\n\r\nBODY"), Some((200, &b"BODY"[..]))); assert_eq!(split(b"HTTP/1.1 404 Not Found\r\n\r\n").unwrap().0, 404); assert!(split(b"HTTP/1.1 200").is_none());

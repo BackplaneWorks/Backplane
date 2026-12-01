@@ -4,7 +4,7 @@
 use super::refs::{self, Ref};
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Piece { Text(String), Link(String, String), Ref(String, String, bool) }
+pub enum Piece { Text(String), Link(String, String), Ref(String, String, bool), Img(String, String) }
 
 type S = Vec<char>;
 fn st(s: &[char]) -> String { s.iter().collect() }
@@ -88,6 +88,22 @@ pub fn share_route(u: &str) -> Option<String> {
     let decoded = refs::unpct(name);
     if decoded.is_empty() || decoded == "." || decoded == ".." || decoded.contains(['/', '\\', '\0']) { return None }
     Some(format!("/s/{token}/{name}"))
+}
+
+/// A `/blob/<id>` content-addressed image route (mirrors `web/src/md.ts`).
+pub fn blob_route(u: &str) -> Option<String> {
+    let s = u.trim().split('#').next().unwrap_or(u);
+    let s = s.split('?').next().unwrap_or(s);
+    let id = s.strip_prefix("/blob/")?;
+    if id.is_empty() || id == "." || id == ".." || id.contains("..") { return None }
+    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) { return None }
+    Some(format!("/blob/{id}"))
+}
+
+/// A hub-served inline image route allowed in chat markdown (`![alt](/s/...)` or `![alt](/blob/...)`).
+pub fn inline_img_route(u: &str) -> Option<String> {
+    let (u, _) = unwrap_angle(u);
+    share_route(u).or_else(|| blob_route(u))
 }
 
 fn file_url_rest_ok(s: &str, allow_spaces: bool) -> bool {
@@ -331,7 +347,20 @@ fn scan(s: &[char]) -> Vec<Piece> {
             Scan::Href(acc, l, mut u, pd) => {
                 if c == ')' && pd == 0 {
                     let us = st(&u);
-                    if href_ok(&us, &acc) {
+                    if bang(&acc) {
+                        if let Some(src) = inline_img_route(&us) {
+                            let mut before = acc;
+                            before.pop();
+                            text(&before, &mut out);
+                            out.push(Piece::Img(st(&l), src));
+                            Scan::Text(vec![])
+                        } else if href_ok(&us, &acc) {
+                            text(&acc, &mut out);
+                            let label = if l.is_empty() { us.clone() } else { st(&l) };
+                            let (clean_u, _) = unwrap_angle(&us);
+                            out.push(piece(refs::parse(clean_u), label, target(&us))); Scan::Text(vec![])
+                        } else { let mut a = href_raw(&acc, &l, &u); a.push(')'); Scan::Text(a) }
+                    } else if href_ok(&us, &acc) {
                         text(&acc, &mut out);
                         let label = if l.is_empty() { us.clone() } else { st(&l) };
                         let (clean_u, _) = unwrap_angle(&us);
@@ -548,5 +577,17 @@ mod tests {
         assert!(s.contains(&format!(r#""href":"/s/{tok}/f.zip","file":true"#)), "{s}");
         assert!(s.contains(r#""ref":"backplane://thread/t1""#), "{s}");
         assert!(s.contains(r#""href":"https://example.com","file":false"#), "{s}");
+    }
+    #[test] fn inline_share_and_blob_images_emit_img_nodes_and_survive_filter() {
+        let tok = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(t(&format!("![diagram](/s/{tok}/foo.png)")), vec![Piece::Img("diagram".into(), format!("/s/{tok}/foo.png"))]);
+        assert_eq!(t(&format!("![pic](/s/{tok}/my%20pic.png?inline=1)")), vec![Piece::Img("pic".into(), format!("/s/{tok}/my%20pic.png"))]);
+        assert_eq!(t("![b](/blob/abc123)"), vec![Piece::Img("b".into(), "/blob/abc123".into())]);
+        assert_eq!(t("![bad](/blob/../secret)"), vec![Piece::Text("![bad](/blob/../secret)".into())]);
+        let md_text = format!("See ![chart](/s/{tok}/chart.png).");
+        let mut nodes = crate::md::nodes_json(&crate::md::render(&md_text));
+        filter_file_links(&mut nodes, &|_| false);
+        let s = serde_json::to_string(&nodes).unwrap();
+        assert!(s.contains(&format!(r#"{{"tag":"img","kids":[],"src":"/s/{tok}/chart.png","alt":"chart"}}"#)), "{s}");
     }
 }

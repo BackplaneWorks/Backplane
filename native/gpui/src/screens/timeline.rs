@@ -1173,8 +1173,8 @@ fn copy_probe(reg: &Reg, ix: usize) -> impl IntoElement {
 }
 
 /// A list: a marker column and the item, its nested lists below it one step in. Bullets change with the level (• ◦ ▪), numbers keep their own count.
-fn list_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: &str, level: usize, doc: Option<&Doc>) -> AnyElement {
-    let Block::List { ordered, start, items } = b else { return block_el(cx, reg, light, b, key, doc) };
+fn list_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: &str, level: usize, media: Option<Media<'_>>) -> AnyElement {
+    let Block::List { ordered, start, items } = b else { return block_el(cx, reg, light, b, key, media) };
     let c = |n: &str| theme::color(light, n);
     let mut col = div().flex().flex_col().gap_1();
     if level == 0 { col = col.pl(px(8.)); }
@@ -1182,28 +1182,29 @@ fn list_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: 
         let mark = match it.checked { Some(true) => "☑".to_string(), Some(false) => "☐".to_string(), None if *ordered => format!("{}.", start + i as u64), None => ["•", "◦", "▪"][level % 3].to_string() };
         let mut body = div().flex_1().min_w_0().flex().flex_col().gap_1();
         if !it.spans.is_empty() || it.sub.is_empty() { body = body.child(text(reg, light, it.spans.clone(), Kind::Body)); }
-        for (k, s) in it.sub.iter().enumerate() { body = body.child(list_el(cx, reg, light, s, &format!("{key}-{i}-{k}"), if matches!(s, Block::List { .. }) { level + 1 } else { level }, doc)); }
+        for (k, s) in it.sub.iter().enumerate() { body = body.child(list_el(cx, reg, light, s, &format!("{key}-{i}-{k}"), if matches!(s, Block::List { .. }) { level + 1 } else { level }, media)); }
         col = col.child(div().flex().gap_2().child(div().min_w(px(18.)).flex_shrink_0().text_color(c(if it.checked == Some(true) { "ok" } else { "dim" })).child(mark)).child(body));
     }
     col.into_any_element()
 }
 
-pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: &str, doc: Option<&Doc>) -> AnyElement {
+pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: &str, media: Option<Media<'_>>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
+    let is_doc = matches!(media, Some(Media::Doc(_)));
     match b {
         Block::Para(s) => text(reg, light, s.clone(), Kind::Body),
         Block::Heading(l, s) => {
             // a document's h1 and h2 are underlined, as GitHub draws them
-            let h = div().text_size(crate::scale::tpx(if doc.is_some() { doc_heading_size(*l) } else { heading_size(*l) })).mt_1().child(text(reg, light, s.clone(), Kind::Head));
-            if doc.is_some() && *l <= 2 { h.pb_1().border_b_1().border_color(c("line")).into_any_element() } else { h.into_any_element() }
+            let h = div().text_size(crate::scale::tpx(if is_doc { doc_heading_size(*l) } else { heading_size(*l) })).mt_1().child(text(reg, light, s.clone(), Kind::Head));
+            if is_doc && *l <= 2 { h.pb_1().border_b_1().border_color(c("line")).into_any_element() } else { h.into_any_element() }
         }
-        Block::Flow(parts, level) => flow_el(cx, reg, light, parts, *level, key, doc, Align::Left),
+        Block::Flow(parts, level) => flow_el(cx, reg, light, parts, *level, key, media, Align::Left),
         Block::Aligned(a, bs) => {
             let mut col = div().w_full().flex().flex_col().gap_2();
             col = match a { Align::Center => col.text_center(), Align::Right => col.text_right(), Align::Left => col };
             for (i, b) in bs.iter().enumerate() {
                 let k = format!("{key}-{i}");
-                col = col.child(match b { Block::Flow(p, l) => flow_el(cx, reg, light, p, *l, &k, doc, *a), _ => block_el(cx, reg, light, b, &k, doc) });
+                col = col.child(match b { Block::Flow(p, l) => flow_el(cx, reg, light, p, *l, &k, media, *a), _ => block_el(cx, reg, light, b, &k, media) });
             }
             col.into_any_element()
         }
@@ -1211,7 +1212,7 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
             let (word, tone) = kind.as_deref().map(alert_of).map_or((None, "line"), |(w, t)| (Some(w), t));
             let mut col = div().border_l_2().border_color(c(tone)).pl_3().flex().flex_col().gap_2();
             if let Some(w) = word { col = col.child(div().font_weight(FontWeight::BOLD).text_color(c(tone)).child(crate::i18n::t(w))); }
-            for (i, b) in bs.iter().enumerate() { col = col.child(block_el(cx, reg, light, b, &format!("{key}-{i}"), doc)); }
+            for (i, b) in bs.iter().enumerate() { col = col.child(block_el(cx, reg, light, b, &format!("{key}-{i}"), media)); }
             col.into_any_element()
         }
         Block::Details { summary, open, blocks } => {
@@ -1224,13 +1225,13 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
                     DETAILS.with(|d| { let mut d = d.borrow_mut(); if !d.remove(&k) { d.insert(k.clone()); } }); cx.notify();
                 }));
             let mut col = div().flex().flex_col().gap_2().child(head);
-            if shown { let mut inner = div().pl_4().flex().flex_col().gap_2(); for (i, b) in blocks.iter().enumerate() { inner = inner.child(block_el(cx, reg, light, b, &format!("{key}-{i}"), doc)); } col = col.child(inner); }
+            if shown { let mut inner = div().pl_4().flex().flex_col().gap_2(); for (i, b) in blocks.iter().enumerate() { inner = inner.child(block_el(cx, reg, light, b, &format!("{key}-{i}"), media)); } col = col.child(inner); }
             col.into_any_element()
         }
         Block::Anchor(id) => { let id = id.clone(); canvas(|_, _, _| (), move |b, _, _, _| { ANCHORS.with(|a| { a.borrow_mut().insert(id.clone(), b); }); }).w_full().h(px(0.)).into_any_element() }
         Block::Quote(s) => div().border_l_2().border_color(c("line")).pl_3().child(text(reg, light, s.clone(), Kind::Quote)).into_any_element(),
         Block::Rule => div().h(px(1.)).w_full().bg(c("line")).my_1().into_any_element(),
-        Block::List { .. } => list_el(cx, reg, light, b, key, 0, doc),
+        Block::List { .. } => list_el(cx, reg, light, b, key, 0, media),
         Block::Code(t, tokens, cmd) => {
             let copy_ix = { let mut r = reg.borrow_mut(); let n = r.copy_seen; r.copy_seen += 1; n };
             let id = SharedString::from(format!("code-{key}"));
@@ -1288,22 +1289,71 @@ impl ParseCache {
     }
 }
 
+/// Where markdown pictures get their cache + hub target.
+#[derive(Clone, Copy)]
+pub enum Media<'a> {
+    Doc(&'a Doc<'a>),
+    Chat { imgs: &'a super::images::Images, target: Option<&'a super::attach::Target> },
+}
+
 /// An assistant message's blocks.
 pub fn blocks(cx: &mut Context<Backplane>, reg: &Reg, light: bool, parsed: &[Block], key: &str) -> Vec<AnyElement> {
     parsed.iter().enumerate().map(|(i, b)| block_el(cx, reg, light, b, &format!("{key}-{i}"), None)).collect()
+}
+/// A chat/bot/room timeline message's blocks: renders inline `/s/` and `/blob/` images with click-to-lightbox.
+pub fn chat_blocks(cx: &mut Context<Backplane>, reg: &Reg, light: bool, parsed: &[Block], key: &str, imgs: &super::images::Images, target: Option<&super::attach::Target>) -> Vec<AnyElement> {
+    parsed.iter().enumerate().map(|(i, b)| block_el(cx, reg, light, b, &format!("{key}-{i}"), Some(Media::Chat { imgs, target }))).collect()
 }
 /// What a document's pictures need (a README, a note in the file viewer): the image cache, the hub they come from, and the width the page
 /// gives the document (a `width="50%"` is a share of it).
 pub struct Doc<'a> { pub imgs: &'a super::images::Images, pub target: Option<&'a super::attach::Target>, pub width: f32 }
 /// A document's blocks: as `blocks`, with its pictures drawn.
 pub fn doc_blocks(cx: &mut Context<Backplane>, reg: &Reg, light: bool, parsed: &[Block], key: &str, doc: &Doc) -> Vec<AnyElement> {
-    parsed.iter().enumerate().map(|(i, b)| block_el(cx, reg, light, b, &format!("{key}-{i}"), Some(doc))).collect()
+    parsed.iter().enumerate().map(|(i, b)| block_el(cx, reg, light, b, &format!("{key}-{i}"), Some(Media::Doc(doc)))).collect()
 }
 
-/// Where a document's picture is fetched from on the hub: a web address through the hub's cache (`/webimg`), a file through `/img`.
+fn blob_img_route(src: &str) -> Option<String> {
+    let s = src.trim().split('#').next().unwrap_or(src);
+    let s = s.split('?').next().unwrap_or(s);
+    let id = s.strip_prefix("/blob/")?;
+    if id.is_empty() || id == "." || id == ".." || id.contains("..") { return None }
+    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) { return None }
+    Some(format!("/blob/{id}"))
+}
+
+/// Where a document's picture is fetched from on the hub: `/s/` and `/blob/` directly, a web address through `/webimg`, a file through `/img`.
 pub fn doc_img_url(src: &str) -> String {
-    let l = src.to_ascii_lowercase();
-    if l.starts_with("https://") || l.starts_with("http://") { format!("/webimg?url={}", super::attach::enc(src)) } else { format!("/img?path={}", super::attach::enc(src)) }
+    let s = src.trim();
+    if super::linkroute::share_name(s).is_some() { return s.split(['?', '#']).next().unwrap_or(s).to_string() }
+    if let Some(b) = blob_img_route(s) { return b }
+    let l = s.to_ascii_lowercase();
+    if l.starts_with("https://") || l.starts_with("http://") { format!("/webimg?url={}", super::attach::enc(s)) } else { format!("/img?path={}", super::attach::enc(s)) }
+}
+
+/// Hub-served image routes allowed inline in chat/bot/room timelines (`/s/<token>/<name>`, `/blob/<id>`, `/message-image?...`).
+pub fn chat_img_url(src: &str) -> Option<String> {
+    let s = src.trim();
+    if super::linkroute::share_name(s).is_some() { return Some(s.split(['?', '#']).next().unwrap_or(s).to_string()) }
+    if let Some(b) = blob_img_route(s) { return Some(b) }
+    if s.starts_with("/message-image?") && super::images::safe_url(s) { return Some(s.to_string()) }
+    None
+}
+
+pub const CHAT_IMG_MAX_W: f32 = 480.;
+pub const CHAT_IMG_MAX_H: f32 = 360.;
+
+/// Box dimensions for an inline chat image, preserving aspect ratio within `CHAT_IMG_MAX_W` x `CHAT_IMG_MAX_H`.
+pub fn chat_img_size(img: &Img, natural: Option<(f32, f32)>) -> (f32, f32) {
+    if img.width.is_some() || img.height.is_some() {
+        if let Some((w, h)) = doc_img_size(img, natural, CHAT_IMG_MAX_W) {
+            let k = if h > CHAT_IMG_MAX_H { CHAT_IMG_MAX_H / h } else { 1. };
+            return ((w * k).max(1.), (h * k).max(1.));
+        }
+    }
+    match natural {
+        Some((nw, nh)) if nw > 0. && nh > 0. => super::images::fit(nw.round().max(1.) as u32, nh.round().max(1.) as u32, CHAT_IMG_MAX_W, CHAT_IMG_MAX_H),
+        _ => (240., 160.),
+    }
 }
 /// The box a document's picture is drawn in: the size it asks for (a share of `avail` for a percentage, its own aspect for the side it leaves
 /// out), else its own pixels; never wider than `avail`. None while neither the picture nor its attributes say.
@@ -1376,15 +1426,83 @@ fn doc_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, doc: 
     }
 }
 
+/// An inline picture in a chat/bot/room timeline (e.g. `/s/<token>/<name>` or `/blob/<id>`): fetches through the authenticated hub client,
+/// shows a subtle loading placeholder, opens in the lightbox on click, and falls back to a clickable link on error.
+fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs: &super::images::Images, target: Option<&super::attach::Target>) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let src = img.source(light).to_string();
+    let Some(url) = chat_img_url(&src) else {
+        let label = if img.alt.is_empty() { src } else { img.alt.clone() };
+        return div().text_color(c("dim")).child(label).into_any_element();
+    };
+    let name = if img.alt.is_empty() {
+        super::linkroute::share_name(&url).unwrap_or_else(|| url.rsplit('/').next().unwrap_or("").to_string())
+    } else {
+        img.alt.clone()
+    };
+    let file_name = super::linkroute::share_name(&url).unwrap_or_else(|| {
+        let s = url.rsplit('/').next().unwrap_or("").split(['?', '#']).next().unwrap_or("");
+        if s.is_empty() { name.clone() } else { s.to_string() }
+    });
+    let id = SharedString::from(format!("cimg-{key}"));
+    match imgs.get(target, &url) {
+        Slot::Ready(pic) => {
+            let natural = super::images::dims(&pic.bytes).map(|(w, h)| (w as f32, h as f32));
+            let (bw, bh) = chat_img_size(img, natural);
+            let mut frame = div().id(id).w(px(bw)).max_w_full().flex_none().rounded(px(4.)).border_1().border_color(c("line")).overflow_hidden().cursor_pointer();
+            frame.style().aspect_ratio = Some(bw / bh.max(1.0));
+            let (shown, link) = (pic.clone(), img.link.clone());
+            let src_img = imgs.decoded(&url).map_or(ImageSource::Image(pic), ImageSource::Render);
+            let open = super::images::Shown { img: shown, name: file_name, file: String::new(), src: target.cloned().map(|t| (t, url.clone())), shrunk: imgs.shrunk(&url) };
+            let open2 = open.clone();
+            frame
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let s = &open2;
+                    this.screens.ctx_img = Some(s.img.clone());
+                    this.screens.ctx_save = Some(super::images::Save { img: s.img.clone(), name: s.name.clone(), src: s.src.clone(), shrunk: s.shrunk.is_some() });
+                    this.ctx_open(e.position, super::ctxmenu::image_items(""), cx);
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    match &link { Some(l) => this.open_link(l, cx), None => this.lightbox_open(open.clone(), window, cx) }
+                    cx.notify();
+                }))
+                .child(gpui::img(src_img).id(SharedString::from(format!("cimg-pic-{key}"))).size_full().object_fit(ObjectFit::Contain))
+                .into_any_element()
+        }
+        Slot::Loading => {
+            div().id(id).px_2().py_1().rounded(px(4.)).border_1().border_color(c("line")).bg(c("raise"))
+                .text_size(crate::scale::tpx(12.)).text_color(c("dim"))
+                .child(crate::i18n::tf("gpui.timeline.loading", &[("name", name.as_str().into())]))
+                .into_any_element()
+        }
+        Slot::Failed => {
+            let fallback_link = img.link.clone().unwrap_or_else(|| Link { href: url.clone(), file: false });
+            div().id(id).px_2().py_1().rounded(px(4.)).border_1().border_color(c("line"))
+                .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")))
+                .child(name)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| { this.open_link(&fallback_link, cx); cx.notify(); }))
+                .into_any_element()
+        }
+    }
+}
+
 /// A paragraph or heading with pictures: its text and pictures in a row that wraps, aligned as asked.
-fn flow_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, parts: &[Inline], level: u8, key: &str, doc: Option<&Doc>, align: Align) -> AnyElement {
+fn flow_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, parts: &[Inline], level: u8, key: &str, media: Option<Media<'_>>, align: Align) -> AnyElement {
     let mut row = div().w_full().flex().flex_wrap().items_end().gap_1();
     row = match align { Align::Center => row.justify_center(), Align::Right => row.justify_end(), Align::Left => row };
-    if level > 0 { row = row.text_size(crate::scale::tpx(if doc.is_some() { doc_heading_size(level) } else { heading_size(level) })).mt_1(); }
+    let is_doc = matches!(media, Some(Media::Doc(_)));
+    if level > 0 { row = row.text_size(crate::scale::tpx(if is_doc { doc_heading_size(level) } else { heading_size(level) })).mt_1(); }
     for (i, p) in parts.iter().enumerate() {
         row = match p {
             Inline::Text(s) => row.child(div().max_w_full().child(text(reg, light, s.clone(), if level > 0 { Kind::Head } else { Kind::Body }))),
-            Inline::Img(img) => match doc { Some(d) => row.child(doc_img(cx, light, img, &format!("{key}-{i}"), d)), None => row.child(div().text_color(theme::color(light, "dim")).child(img.alt.clone())) },
+            Inline::Img(img) => match media {
+                Some(Media::Doc(d)) => row.child(doc_img(cx, light, img, &format!("{key}-{i}"), d)),
+                Some(Media::Chat { imgs, target }) => row.child(chat_img(cx, light, img, &format!("{key}-{i}"), imgs, target)),
+                None => row.child(div().text_color(theme::color(light, "dim")).child(img.alt.clone())),
+            },
             Inline::Break => row.child(div().w_full().h(px(0.))),
         };
     }
@@ -1864,6 +1982,25 @@ mod tests {
         assert_eq!(doc_img_size(&img(None, None), None, 800.), None);
         assert_eq!(doc_img_url("https://x.io/a b.svg"), format!("/webimg?url={}", super::super::attach::enc("https://x.io/a b.svg")));
         assert!(doc_img_url("/p/img/a.png").starts_with("/img?path="));
+        let tok = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let share = format!("/s/{tok}/chart.png");
+        assert_eq!(doc_img_url(&format!("{share}?inline=1")), share);
+        assert_eq!(doc_img_url("/blob/abc123"), "/blob/abc123");
+    }
+    #[test] fn inline_chat_images_allow_share_and_blob_routes_and_fit_within_bounds() {
+        let tok = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let share = format!("/s/{tok}/render.png");
+        assert_eq!(chat_img_url(&format!("{share}?inline=1#top")).as_deref(), Some(share.as_str()));
+        assert_eq!(chat_img_url("/blob/img-1.png").as_deref(), Some("/blob/img-1.png"));
+        assert_eq!(chat_img_url("/message-image?entry=e1&path=%2Fa.png").as_deref(), Some("/message-image?entry=e1&path=%2Fa.png"));
+        for bad in ["https://evil.example/a.png", "/etc/passwd", "/blob/../secret", "/s/short/a.png", "javascript:alert(1)"] {
+            assert_eq!(chat_img_url(bad), None, "{bad}");
+        }
+        let img = |w: Option<Dim>, h: Option<Dim>| Img { width: w, height: h, ..Default::default() };
+        assert_eq!(chat_img_size(&img(None, None), Some((1920., 1080.))), (480., 270.));
+        assert_eq!(chat_img_size(&img(None, None), Some((400., 800.))), (180., 360.));
+        assert_eq!(chat_img_size(&img(None, None), Some((120., 80.))), (120., 80.));
+        assert_eq!(chat_img_size(&img(None, None), None), (240., 160.));
     }
     #[test] fn history_is_asked_for_within_the_runway_of_the_top() {
         assert!(near_top(0., 5000.)); assert!(near_top(RUNWAY - 1., 5000.)); assert!(!near_top(RUNWAY, 5000.));
