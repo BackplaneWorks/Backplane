@@ -33,9 +33,9 @@ pub(crate) fn rail_rows(viewer: &Value, simulation: bool) -> Vec<RailRow<'_>> {
     }
     // Older hubs send choices and simFrame. Keep their existing rail and grouping.
     [("board", "Board", "circuit-board", "design"), ("schematic", "Schematic", "cpu", "design"), // i18n-ok: fallback labels drawn through trs
-     ("3d", "3D", "box", "design"), ("gerbers", "Gerbers", "layers", "design"), // i18n-ok: fallback labels drawn through trs
+     ("3d", "3D", "box", "design"), ("mech", "Mech", "wrench", "design"), ("gerbers", "Gerbers", "layers", "design"), // i18n-ok: fallback labels drawn through trs
      ("simulation", "Simulation", "gauge", "design"), ("split", "Split", "layout-panel-left", "layout"), // i18n-ok: fallback labels drawn through trs
-     ("mech", "Mech", "wrench", "layout"), ("files", "Files", "folder", "work"), ("diff", "Diff", "diff", "work"), // i18n-ok: fallback labels drawn through trs
+     ("files", "Files", "folder", "work"), ("diff", "Diff", "diff", "work"), // i18n-ok: fallback labels drawn through trs
      ("review", "Review", "circle-check", "work"), ("browser", "Browser", "globe", "work"), // i18n-ok: fallback labels drawn through trs
      ("terminal", "Terminal", "terminal", "tools")] // i18n-ok: fallback labels drawn through trs
         .into_iter().filter(|(id, ..)| *id != "simulation" || simulation)
@@ -128,10 +128,15 @@ fn kicad_lit_id(rows: &[RailRow], local: bool, holds_editor: bool, diff_on: bool
 /// mapped from `KicadPane::tab()` / `wanted_kind()` to an enabled drawn row), its wanted frame leads
 /// without waiting on a hub round trip; otherwise the hub's `row.state` (or `active_kind` on older hubs) leads.
 fn viewer_row_on(row: &RailRow, kicad_on: Option<&str>, pending: Option<&str>, active_kind: &str) -> bool {
-    if let Some(pending) = pending { return pending == row.id; }
+    if let Some(pending) = pending { return pending == row.id || split_shows(pending, row.id); }
     if let Some(id) = kicad_on { return id == row.id; }
+    if split_shows(active_kind, row.id) { return true; }
     if row.state.is_empty() { active_kind == row.id } else { row.state == "on" }
 }
+/// Split is a layout, not a rail button (the hub's group "layout"): while it is on show the rail lights the three views it lays out.
+fn split_shows(open: &str, id: &str) -> bool { open == "split" && matches!(id, "board" | "schematic" | "3d") }
+/// A rail row the rail does not draw: the hub's layout rows (Split), offered from the pane's layout menu and their key instead.
+pub(crate) fn rail_row_hidden(group: &str) -> bool { group == "layout" }
 
 /// Whether `BACKPLANE_GPUI_RECTS` is enabled for the process (checked once; off in normal use).
 pub(crate) fn rail_rects_on() -> bool {
@@ -1346,6 +1351,11 @@ impl Render for Backplane {
         let emit_rail = rail_rects_on();
         let (mut m_page_lit, mut m_page_entries, mut m_page_disabled): (Vec<&str>, Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new(), Vec::new());
         let (mut m_tool_lit, mut m_tool_entries, mut m_tool_disabled): (Vec<&str>, Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new(), Vec::new());
+        // a layout row has no button: a script still reaches it by its old id (`rail:Split`)
+        for row in rows.iter().filter(|row| rail_row_hidden(row.group) && row.state != "disabled") {
+            ctl.push(CtlEntry { id: format!("rail:{}", row.label), label: row.label.into(), ctl: Ctl::Rail(row.id.into()) });
+        }
+        let rows: Vec<_> = rows.into_iter().filter(|row| !rail_row_hidden(row.group)).collect();
         let labels: Vec<_> = rows.iter().map(|row| trs(row.label)).collect();
         let (label_size, ellipsis) = self.screens.rail_labels.size(&labels, &self.local.font, f32::from(crate::scale::tpx(11.)), window);
         for (row, label) in rows.into_iter().zip(labels) {
@@ -2023,7 +2033,14 @@ mod tests {
         assert!(viewer_row_on(&files, Some("board"), Some("files"), "board"));
         assert!(!viewer_row_on(&board, Some("board"), Some("files"), "board"));
         assert!(viewer_row_on(&split, Some("board"), Some("split"), "schematic"));
-        assert!(!viewer_row_on(&board, Some("board"), Some("split"), "schematic"));
+        // Split has no rail button: the three views it lays out light instead, pressed or on show
+        for id in ["board", "schematic", "3d"] {
+            let row = RailRow { id, state: "off", ..Default::default() };
+            assert!(viewer_row_on(&row, Some("board"), Some("split"), "schematic"), "{id}");
+            assert!(viewer_row_on(&row, None, None, "split"), "{id}");
+        }
+        assert!(!viewer_row_on(&files, None, None, "split"));
+        assert!(crate::ui::rail_row_hidden("layout") && !crate::ui::rail_row_hidden("design") && !crate::ui::rail_row_hidden("tools"));
         // 2) pressing Schematic while pane is on Board lights Schematic and unlights Board
         assert!(viewer_row_on(&sch, Some("board"), Some("schematic"), "board"));
         assert!(!viewer_row_on(&board, Some("board"), Some("schematic"), "board"));

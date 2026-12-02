@@ -108,6 +108,8 @@ pub enum Action {
         kind: String,
         side: Option<&'static str>,
     },
+    /// The Split layout from the menu: on, or back to the board when it is on show.
+    Split,
 }
 
 impl Action {
@@ -140,6 +142,12 @@ impl Action {
                 send_add(this, owner, kind, *side, cx);
                 return;
             }
+            Self::Split => {
+                this.screens.tile_menu.open = None;
+                this.screens.tile_menu.nav = None;
+                let on = split_on(&this.data["thread"], this.screens.rail_pending.as_deref());
+                this.rail_press("view-kind", if on { "board" } else { "split" }, cx);
+            }
             Self::Send(action, payload) => {
                 this.screens.tile_menu.open = None;
                 this.screens.tile_menu.nav = None;
@@ -151,6 +159,21 @@ impl Action {
         this.ui_epoch += 1;
         cx.notify();
     }
+}
+
+/// Whether the Split layout is on show (or was just asked for) in this thread.
+fn split_on(thread: &Value, pending: Option<&str>) -> bool {
+    !thread["diff"].is_object()
+        && pending.unwrap_or_else(|| thread["viewer"]["open"].as_str().unwrap_or("")) == "split"
+}
+
+/// The hub's layout rows (group "layout": Split), which the rail does not draw and this menu offers.
+fn layout_rows(viewer: &Value) -> impl Iterator<Item = &Value> {
+    viewer["rail"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["group"] == "layout" && r["id"] == "split")
 }
 
 fn send_add(
@@ -297,10 +320,12 @@ fn popup(
     viewer: &Value,
     owner: &Owner,
     nav: &Navigation,
+    split: bool,
 ) -> AnyElement {
     let c = |token| theme::color(light, token);
     let tile = owner.1.as_str();
     let mut options = Vec::new();
+    let mut drawn = 0;
     let mut list = div()
         .id("add-beside-options")
         .flex()
@@ -399,6 +424,71 @@ fn popup(
             line = line.child(arrows);
         }
         list = list.child(line);
+        drawn += 1;
+    }
+    // Split is a layout, not a view to add: its own row closes the list, lit while it is on show.
+    for row in layout_rows(viewer) {
+        let label = trs(row["label"].as_str().unwrap_or("Split"));
+        let on = split;
+        let icon = row["icon"]
+            .as_str()
+            .and_then(crate::art::icon_name)
+            .map(|icon| crate::art::icon(icon, 14., c(if on { "accent" } else { "dim" })));
+        let key = row["key"].as_str().unwrap_or("").to_uppercase();
+        let caption = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(icon)
+            .child(label.clone());
+        let mut line = div()
+            .flex()
+            .items_center()
+            .px_1()
+            .h(crate::scale::tpx(27.));
+        if row["state"] == "disabled" {
+            let why = trs(row["why"].as_str().unwrap_or(""));
+            line = line.child(
+                div()
+                    .id("disabled-split")
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .opacity(0.55)
+                    .tooltip(crate::keys::tip(&why, "", light))
+                    .child(caption),
+            );
+        } else {
+            let focused = nav.keyboard && nav.row == options.len();
+            options.push((drawn + 1, "split".to_owned()));
+            line = line
+                .when(focused, |d| d.bg(c("raise")))
+                .when(on, |d| d.text_color(c("accent")))
+                .hover(|s| s.bg(c("raise")))
+                .child(
+                    entry(
+                        cx,
+                        light,
+                        tile,
+                        "layout:split".into(),
+                        label,
+                        Press::Tile(Action::Split),
+                    )
+                    .flex_1()
+                    .child(caption),
+                )
+                .child(
+                    div()
+                        .px_1()
+                        .text_size(crate::scale::tpx(10.))
+                        .text_color(c("dim"))
+                        .child(key),
+                );
+        }
+        list = list
+            .child(div().my_1().h(px(1.)).flex_shrink_0().bg(c("line")))
+            .child(line);
     }
     let owner = owner.clone();
     let entity = cx.entity().downgrade();
@@ -466,6 +556,10 @@ fn popup(
                     "down" => nav.row = (nav.row + 1) % options.len(),
                     "left" => nav.column = (nav.column + SIDES.len()) % (SIDES.len() + 1),
                     "right" => nav.column = (nav.column + 1) % (SIDES.len() + 1),
+                    _ if options[nav.row].1 == "split" => {
+                        Press::Tile(Action::Split).run(app, w, cx);
+                        return;
+                    }
                     _ => {
                         let press = add(&owner, &options[nav.row].1, nav.column);
                         press.run(app, w, cx);
@@ -508,7 +602,7 @@ fn add_tool(
         .nav
         .as_ref()
         .filter(|_| open)
-        .map(|nav| popup(cx, light, viewer, owner, nav));
+        .map(|nav| popup(cx, light, viewer, owner, nav, viewer["open"] == "split"));
     let mut tool = picker(
         cx,
         &format!("tile:{}:add-beside", owner.1),
