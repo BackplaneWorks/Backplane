@@ -571,6 +571,8 @@ final class DataClient {
         case "info":
             if let info = o["info"] as? [String: Any] {
                 if let v = info["hub.offer"] as? String { heardOffer(v) }
+                // back after a crash, said while this app stayed joined (Android: heardBack): once per note, as at hello
+                if let b = HubRestart.back(info["hub.back"]), b.at != backShown { backShown = b.at; hubBack = HubRestart.Note(text: b.text, heard: Date()); restartStrip() }
                 if info.keys.contains("provider.notice") { noProvider = DNoProvider.of(info["provider.notice"]) }
                 heardMgmt(info)
             }
