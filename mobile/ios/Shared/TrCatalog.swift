@@ -524,6 +524,39 @@ ios.accounts.usage.unavailable	Usage unavailable	使用状況を取得できま�
 ios.picker.title	Model & effort	モデルと推論レベル	Modelo y esfuerzo
 ios.thread.agent.stopped	Agent stopped unexpectedly	エージェントが予期せず停止しました	El agente se detuvo inesperadamente
 ios.effort.xhigh	Extra high	最高	Muy alto
+mobile.enterprise.title	Backplane Enterprise	Backplane Enterprise	Backplane Enterprise
+mobile.enterprise.blurb	Sign in to see your Cloud Hubs, wake them and connect from this phone.	サインインすると、Cloud Hub の一覧表示、起動、この電話からの接続ができます。	Inicia sesión para ver tus Cloud Hubs, activarlos y conectarte desde este teléfono.
+mobile.enterprise.signin	Sign in with Backplane Enterprise	Backplane Enterprise でサインイン	Iniciar sesión con Backplane Enterprise
+mobile.enterprise.server	Server address	サーバーのアドレス	Dirección del servidor
+mobile.enterprise.org	Organization (optional)	組織(任意)	Organización (opcional)
+mobile.enterprise.org.hint	Leave the organization empty to sign in with Google or GitHub.	組織を空のままにすると、Google または GitHub でサインインします。	Deja la organización vacía para iniciar sesión con Google o GitHub.
+mobile.enterprise.sso	Continue with single sign-on	シングルサインオンで続ける	Continuar con inicio de sesión único
+mobile.enterprise.google	Continue with Google	Google で続ける	Continuar con Google
+mobile.enterprise.github	Continue with GitHub	GitHub で続ける	Continuar con GitHub
+mobile.enterprise.token.use	Use an account token instead	代わりにアカウントのトークンを使う	Usar un token de cuenta
+mobile.enterprise.token.hide	Hide account token	アカウントのトークンを隠す	Ocultar el token de cuenta
+mobile.enterprise.token.signin	Sign in with token	トークンでサインイン	Iniciar sesión con token
+mobile.enterprise.signout	Sign out	サインアウト	Cerrar sesión
+mobile.enterprise.signing	Waiting for sign-in…	サインインを待っています…	Esperando el inicio de sesión…
+mobile.enterprise.cancelled	Sign-in was cancelled	サインインはキャンセルされました	Se canceló el inicio de sesión
+mobile.enterprise.failed	Sign-in did not complete	サインインが完了しませんでした	El inicio de sesión no se completó
+mobile.enterprise.org.unknown	No sign-in method was found for that organization	その組織のサインイン方法が見つかりませんでした	No se encontró ningún método de inicio de sesión para esa organización
+mobile.enterprise.expired	Sign-in expired. Sign in again.	サインインの期限が切れました。もう一度サインインしてください。	La sesión caducó. Vuelve a iniciar sesión.
+mobile.enterprise.hubs	Cloud Hubs	Cloud Hub	Cloud Hubs
+mobile.enterprise.hubs.none	No Cloud Hub is assigned to you yet	割り当てられた Cloud Hub はまだありません	Aún no tienes ningún Cloud Hub asignado
+mobile.enterprise.hub.online	Online	オンライン	En línea
+mobile.enterprise.hub.starting	Starting…	起動中…	Iniciando…
+mobile.enterprise.hub.stopping	Stopping…	停止中…	Deteniendo…
+mobile.enterprise.hub.stopped	Stopped	停止	Detenido
+mobile.enterprise.hub.wake	Wake	起動	Activar
+mobile.enterprise.hub.connect	Connect	接続	Conectar
+mobile.enterprise.hub.inuse	In use	使用中	En uso
+mobile.enterprise.refresh	Refresh	更新	Actualizar
+mobile.enterprise.err.unreachable	The server could not be reached	サーバーに接続できませんでした	No se pudo contactar con el servidor
+mobile.enterprise.err.wake	The Cloud Hub could not be woken	Cloud Hub を起動できませんでした	No se pudo activar el Cloud Hub
+mobile.enterprise.err.notyours	That Cloud Hub is not assigned to you	その Cloud Hub はあなたに割り当てられていません	Ese Cloud Hub no está asignado a ti
+mobile.enterprise.push.note	Alerts for this phone are registered with this account.	この電話の通知はこのアカウントに登録されます。	Las alertas de este teléfono se registran con esta cuenta.
+mobile.enterprise.cloud	Cloud Hub	Cloud Hub	Cloud Hub
 common.cancel	Cancel	キャンセル	Cancelar
 common.delete	Delete	削除	Eliminar
 common.save	Save	保存	Guardar
