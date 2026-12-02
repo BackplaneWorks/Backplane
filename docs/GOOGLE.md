@@ -17,7 +17,8 @@ Where the browser comes back:
 - **The hub's own route**: without a client redirect the sign-in comes back to the hub's port on the machine the browser runs on. `GET /oauth/google` answers only
   a top-level navigation with no `Origin`, to `127.0.0.1`/`localhost`, from a loopback peer; the state and PKCE are checked there. A state that names another hub
   (`<nonce>.<base64url of its tailnet URL>`) is sent on to that hub once (`hop=1`), and only to a `https?://<name>.ts.net[:port]` address.
-- **Paste**: the address the browser landed on (or the bare code) can always be pasted back (`code`).
+- **Paste**: the address the browser landed on (or the bare code) can always be pasted back (`code`). A paired browser (the web client) signs in this way: its Accounts page shows the link and a box (`account.act {provider: "google", action: add | signin | code | cancel}`; removing an account and a bot's grant stay native).
+- **Another machine's hub** (Sign in there, docs/multiple-provider-accounts.md): a sign-in started on a linked machine from here names this hub's own route as its redirect; when the browser lands here with a state this hub relayed, the address goes to that machine over the signed far link (`settings/accounts_there.rs` `relay`), which checks it and keeps its own refresh token. This works off the tailnet too (an Enterprise bridge), where the `hop` below does not.
 
 A sign-in waits 15 minutes. Tokens: the refresh token goes in the vault as `hub.google.<id>` (`id` = the first 16 hex of the SHA-256 of the address in lower case),
 with `{email, refresh, scopes, client, at, state, why}`; access tokens stay in memory and are refreshed a minute before they expire. A refresh that Google refuses
@@ -52,7 +53,7 @@ most 100 test users can sign in; a project in **Testing** gives refresh tokens t
 
 Google is a third provider of `accounts.page`: `{provider: "google", title: "Google", add: "Add Google account", accounts: [...]}`, each account
 `{id: "google:<id>", provider: "google", label: <email>, email, state, line, tone, limits: <scopes>, hold: ""}`. A sign-in not yet done is `google:new`.
-`account.view {profile: "google:<id>"|"google:new"}` → `{account}` as for Claude and Codex, plus `loopback: true` (the app may catch the redirect itself):
+`account.view {profile: "google:<id>"|"google:new"}` → `{account}` as for Claude and Codex, plus `loopback: true` (the app may catch the redirect itself; `google:new` offers Cancel sign-in while it waits):
 `message` names the bots allowed it, `actions` are `signin` ("Sign in again"), one `bot:<bot id>` per bot ("Calendar: allowed" / "Calendar: not allowed", which
 toggles it), and `remove`; `signin` is the attempt (`paste: true`).
 `account.act {profile?, provider: "google", action, redirect?, code?}`: `add` and `signin` start a sign-in (`redirect` the app's own loopback); `code` sends the

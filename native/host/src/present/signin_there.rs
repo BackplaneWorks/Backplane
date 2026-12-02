@@ -32,6 +32,7 @@ pub fn open_button(link: &str) -> Value { btn("Sign in there", "machine-signin-o
 pub fn provider_row(link: &str, name: &str, p: &Value, keymode: bool) -> Value {
     let (id, title) = (s(p, "id"), s(p, "title"));
     let v = val(link, id);
+    if s(p, "kind") == "google" { return google_row(&v, name, p) }
     let sess = &p["session"]; let inst = &p["install"];
     if sess["running"] == true {
         let mut note = vec![];
@@ -65,6 +66,29 @@ pub fn provider_row(link: &str, name: &str, p: &Value, keymode: bool) -> Value {
         "no" => row(title, &format!("Installed on {name}{ver}, not signed in.{after}"), vec![{ let mut b = start("Sign in there"); b["on"] = json!(true); b }]),
         _ => row(title, &format!("Installed on {name}{ver}. Backplane cannot ask it whether it is signed in.{after}"), vec![start("Sign in there"), btn("Open a terminal there", "machine-signin-shell", &v, false)]),
     }
+}
+
+/// Google's row (Gmail and Calendar for that machine's bots): the machine there signs in for itself and keeps its own refresh token. Its link opens
+/// here; the browser then goes to an address on this computer, which Backplane sends on by itself when the browser runs beside this hub, and which
+/// the person pastes in the box otherwise (a phone, a browser on another machine).
+pub fn google_row(v: &str, name: &str, p: &Value) -> Value {
+    let title = if s(p, "title").is_empty() { "Google" } else { s(p, "title") };
+    let sess = &p["session"];
+    if sess["running"] == true {
+        let mut b = vec![];
+        if !s(sess, "url").is_empty() { b.push(btn("Open the link", "open-url", s(sess, "url"), true)); b.push(btn("Copy the link", "copy", s(sess, "url"), false)) }
+        b.push(btn("Send", "secret-save", &format!("@signin\u{1f}{v}"), false));
+        b.push(btn("Stop", "machine-signin-stop", v, false));
+        let mut r = toned(row(&format!("{title}: signing in on {name}"), "Open the link and allow access. If the page that opens after it does not load, copy its address and send it here.", b), "warn");
+        r["fields"] = json!([masked("sikeys", "The address the browser ended on")]);
+        return r
+    }
+    if p["ready"] != true { return toned(row(title, &format!("Google sign-in is not set up on {name}. {}", s(p, "line")), vec![]), "dim") }
+    let failed = sess["lines"].as_array().and_then(|a| a.first()).and_then(Value::as_str).filter(|_| s(sess, "state") == "failed").map(|e| format!(" The last sign-in there did not finish: {e}.")).unwrap_or_default();
+    let start = |label: &str, on: bool| btn(label, "machine-signin", v, on);
+    if s(p, "who").is_empty() { return row(title, &format!("No Google account on {name} yet (Gmail and Calendar for its bots).{failed}"), vec![start("Sign in there", true)]) }
+    let tone = if p["expired"] == true { "bad" } else { "ok" };
+    toned(row(title, &format!("Signed in on {name} as {}.{failed}", s(p, "who")), vec![start(if p["expired"] == true { "Sign in again" } else { "Add a Google account" }, p["expired"] == true)]), tone)
 }
 
 /// The Claude sync token's row: made here, it reaches every linked machine by itself; or the sign-in making it, with its link and the code box.
@@ -130,6 +154,22 @@ mod tests {
         {"id":"muse","title":"Muse","installed":false,"installable":false}],
         "sync":[{"id":"s1","state":"connected"}]}) }
 
+    #[test] fn google_there_shows_its_link_a_box_for_the_address_and_who_is_signed_in() {
+        let g = |sess: Value, who: &str, expired: bool, ready: bool| json!({"id":"google","kind":"google","title":"Google","installed":true,"ready":ready,"line":"no client yet","signed":if who.is_empty() { "no" } else { "yes" },"who":who,"expired":expired,"session":sess});
+        let row_of = |p: Value| { let mut d = data(); d["providers"].as_array_mut().unwrap().push(p); rows("p1", &info(d, json!({}), "")).pop().unwrap() };
+        let none = row_of(g(Value::Null, "", false, true));
+        assert_eq!((none["label"].as_str().unwrap(), actions(&none)), ("Google", vec!["machine-signin".to_string()])); assert_eq!(none["buttons"][0]["value"], "p1\u{1f}google"); assert_eq!(none["buttons"][0]["on"], true);
+        let run = row_of(g(json!({"state":"running","running":true,"url":"https://accounts.google.com/o/oauth2/v2/auth?state=s","code":"","lines":[]}), "", false, true));
+        assert_eq!(run["label"], "Google: signing in on boat-hub"); assert_eq!(actions(&run), ["open-url", "copy", "secret-save", "machine-signin-stop"], "one press opens it; no terminal keys, no key mode");
+        assert_eq!(run["buttons"][0]["value"], "https://accounts.google.com/o/oauth2/v2/auth?state=s"); assert_eq!(run["buttons"][2]["value"], "@signin\u{1f}p1\u{1f}google");
+        assert_eq!(run["fields"][0]["name"], "sikeys"); assert_eq!(run["fields"][0]["secret"], true);
+        let i = { let mut d = data(); d["providers"] = json!([g(json!({"running":true,"url":"https://x"}), "", false, true)]); info(d, json!({}), "") }; assert!(busy(&i), "read again while it waits, so Signed in shows by itself");
+        let done = row_of(g(Value::Null, "a@example.org", false, true));
+        assert_eq!((done["note"].as_str().unwrap(), done["tone"].as_str().unwrap(), done["buttons"][0]["label"].as_str().unwrap()), ("Signed in on boat-hub as a@example.org.", "ok", "Add a Google account"));
+        let old = row_of(g(Value::Null, "a@example.org (sign-in expired)", true, true)); assert_eq!((old["tone"].as_str().unwrap(), old["buttons"][0]["label"].as_str().unwrap()), ("bad", "Sign in again"));
+        let failed = row_of(g(json!({"state":"failed","running":false,"lines":["Google was not allowed access"]}), "", false, true)); assert!(failed["note"].as_str().unwrap().ends_with("The last sign-in there did not finish: Google was not allowed access."), "{}", failed["note"]);
+        let unset = row_of(g(Value::Null, "", false, false)); assert!(unset["buttons"].as_array().unwrap().is_empty() && unset["note"].as_str().unwrap().starts_with("Google sign-in is not set up on boat-hub. no client yet"), "{unset}");
+    }
     #[test] fn only_the_open_machines_panel_is_drawn() {
         let i = info(data(), json!({}), "");
         assert!(rows("p2", &i).is_empty()); assert!(rows("", &json!({})).is_empty());

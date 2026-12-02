@@ -281,6 +281,9 @@ impl RpcHandler for AccountsRpc {
                 return vec![json!({"t":"reply","id":id,"ok":false,"error":"Stop this account's active turns before changing its login."})]
             }
             let (kind, origin) = self.mgr.kind_of(pid);
+            // a sign-in that sends the browser back to a localhost port of this machine is only for a window on this machine with a screen (signin_remote.rs)
+            let turned = super::signin_remote::turned(p, super::signin_remote::is_local(who.client), super::signin_remote::headless());
+            let p = turned.as_ref().unwrap_or(p);
             let mut snap = self.mgr.request(p).await;
             // a sync account another machine made, removed here: that machine is asked to remove it too, so it leaves every machine
             if op == "remove" && kind == super::accounts_io::SYNC && !origin.is_empty() && snap["error"].as_str().unwrap_or("").is_empty() { super::accounts_sync::dropped(hub, &origin, pid).await; }

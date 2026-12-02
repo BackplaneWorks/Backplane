@@ -1062,6 +1062,9 @@ function mountApp(): void {
     onSkillsAct: async (action, value, ui, fields) => hub.rpc("skill.page.act", { action, value, ui, fields }),
     onLoadLimits: async () => hub.rpc("limits.get", {}),
     onLoadEnterprise: async () => hub.rpc("enterprise", { op: "status" }),
+    onAccountsPage: async () => hub.rpc("accounts.page", {}),
+    onAccountView: async (profile) => hub.rpc("account.view", { profile }),
+    onAccountAct: async (params) => hub.rpc("account.act", params),
     onSyncEnterprise: async () => hub.rpc("enterprise", { op: "sync_now" }),
     onSetLimit: async (key, value) => {
       await hub.rpc("limits.set", { key, value });

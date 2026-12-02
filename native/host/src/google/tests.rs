@@ -264,3 +264,42 @@ async fn a_phone_signs_in_with_its_own_loopback_and_the_paste_finishes_it() {
     let yes = rpc.call(&r.hub, &Caller { gen: "x".into(), client: 99 }, &json!(1), "google", &json!({"op":"view"})).await.remove(0); assert_eq!(yes["ok"], true); assert_eq!(yes["result"]["bots"][0]["name"], "Calendar");
     crate::settings::accounts_hub::revoke_client(99);
 }
+
+/// Sign in there (settings/accounts_there.rs): a client on another of the person's machines signs this hub in to Google. The link goes back to that
+/// client, nothing opens here, the address its browser ended on comes over the far link, and this hub trades the code itself and keeps its own token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_machine_signs_this_hub_in_to_google_and_this_hub_keeps_its_own_refresh_token() {
+    use crate::settings::accounts_there as there;
+    let r = rig("there").await;
+    let google = |v: &Value| v["result"]["providers"].as_array().unwrap().iter().find(|p| p["id"] == "google").cloned().unwrap();
+    let st = there::serve(&r.hub, "p1", "signin.state", &json!({})).await;
+    let g0 = google(&st); assert_eq!((g0["kind"].as_str(), g0["ready"].as_bool(), g0["signed"].as_str(), g0["who"].as_str()), (Some("google"), Some(true), Some("no"), Some("")), "{g0}"); assert!(g0["session"].is_null());
+    // started from there, with the loopback address the asking hub listens on: the link names it, and is all that goes back
+    let asked = "http://127.0.0.1:4000/oauth/google";
+    let s1 = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"start","text":asked})).await; assert_eq!(s1["ok"], true, "{s1}");
+    let g1 = google(&s1); let url = g1["session"]["url"].as_str().unwrap().to_string();
+    assert!(g1["session"]["running"] == true && url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Foauth%2Fgoogle") && url.contains("code_challenge_method=S256") && url.contains("access_type=offline"), "{g1}");
+    assert!(!s1.to_string().contains("test-client-secret") && !s1.to_string().contains("code_verifier"), "neither the client's secret nor the verifier leaves this hub");
+    let state = there::google_state(&s1["result"]); assert!(!state.is_empty());
+    // an address with another sign-in's state finishes nothing; a second start replaces the first, whose state then finishes nothing either
+    let bad = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"keys","text":format!("{asked}?state=nope&code=4%2F0-test-code")})).await; assert_eq!(bad["ok"], false, "{bad}");
+    assert!(store::accounts().is_empty());
+    let s2 = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"start","text":asked})).await; let state2 = there::google_state(&s2["result"]); assert_ne!(state, state2);
+    let old = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"keys","text":format!("{asked}?state={}&code=4%2F0-test-code", oauth::enc(&state))})).await; assert_eq!(old["ok"], false, "{old}");
+    // the address the browser ended on, relayed or pasted: traded here with this hub's verifier and the redirect it was started with
+    let done = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"keys","text":format!("{asked}?state={}&code=4%2F0-test-code&scope=email", oauth::enc(&state2))})).await; assert_eq!(done["ok"], true, "{done}");
+    let g2 = google(&done); assert_eq!((g2["signed"].as_str(), g2["who"].as_str()), (Some("yes"), Some("bub@example.org")), "{g2}"); assert!(g2["session"].is_null(), "nothing waits any more");
+    let a = store::get(&store::id_of("bub@example.org")).unwrap(); assert_eq!((a.refresh.as_str(), a.state.as_str()), (REFRESH, "ok"), "its own refresh token, in its own vault");
+    assert!(!done.to_string().contains(REFRESH) && !done.to_string().contains("ya29"), "no token goes back to the machine that asked");
+    let traded = r.mock.saw("POST", "/token"); assert!(traded.last().unwrap().2.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Foauth%2Fgoogle"), "{:?}", traded.last());
+    // stop ends a waiting one; an empty line, two lines and an unknown press are refused
+    let s3 = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"start","text":""})).await;
+    assert!(google(&s3)["session"]["url"].as_str().unwrap().contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A3799%2Foauth%2Fgoogle"), "no loopback named: this hub's own");
+    let s4 = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"stop"})).await; assert!(google(&s4)["session"].is_null(), "{s4}");
+    for (action, text) in [("keys", ""), ("keys", "a\nb"), ("key", "enter"), ("install", "")] { assert_eq!(there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":action,"text":text})).await["ok"], false, "{action} {text:?}"); }
+    // a redirect that is not a loopback of the right shape is never taken from another machine
+    let s5 = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"start","text":"https://evil.example/oauth/google"})).await;
+    assert!(google(&s5)["session"]["url"].as_str().unwrap().contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A3799%2Foauth%2Fgoogle"), "{s5}");
+    // the hub that asked: a state it never relayed is not its to send anywhere
+    assert!(there::relay(&r.hub, "never-relayed", "/oauth/google?state=never-relayed&code=x").await.is_none());
+}

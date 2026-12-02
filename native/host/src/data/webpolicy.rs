@@ -151,10 +151,17 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "voice.page"
         | "voice.view"
         | "solidcraft.web.status" => Passive,
-        // Native provider account administration.
-        "account.act"
-        | "account.view"
-        | "accounts.page" => Denied,
+        // Signing this hub in (docs/web-pairing-threat-model.md, "Signing in from a paired browser"): the accounts and their state are read, and a
+        // sign-in is started, answered, cancelled or checked. The browser is given a link, a device code and a box for the code or address the
+        // provider's page ends on; the hub keeps the credential and no reply carries one. Removing an account, a bot's grant of a Google account
+        // (`bot:<id>`), making a Claude sync token (it travels to every linked machine) and gateway keys stay native.
+        "account.view"
+        | "accounts.page" => Passive,
+        "account.act" => match params["action"].as_str() {
+            Some("add") if params["provider"].as_str() == Some("claude-sync") => Denied,
+            Some("signin" | "add" | "code" | "cancel" | "check") => Activity,
+            _ => Denied,
+        },
         // Changes hub software, installation or update channel.
         "app.update"
         | "update.channel"
@@ -235,7 +242,27 @@ mod tests {
     fn allowed(m: &str, p: &Value) -> bool { matches!(policy(m, p), Policy::Passive | Policy::Activity) }
 
     #[test]
-    fn browser_can_manage_threads_without_changing_provider_credentials() {
+    fn browser_signs_this_hub_in_and_administers_nothing_else_of_its_accounts() {
+        use serde_json::json;
+        assert_eq!(policy("accounts.page", &Value::Null), Policy::Passive);
+        assert_eq!(policy("account.view", &json!({"profile":"p1"})), Policy::Passive);
+        for action in ["signin", "add", "code", "cancel", "check"] {
+            assert_eq!(policy("account.act", &json!({"profile":"p1","action":action})), Policy::Activity, "{action}");
+        }
+        assert_eq!(policy("account.act", &json!({"provider":"google","action":"add","redirect":"http://127.0.0.1:1/oauth/google"})), Policy::Activity);
+        assert_eq!(policy("account.act", &json!({"profile":"google:new","provider":"google","action":"code","code":"http://127.0.0.1:1/oauth/google?code=c&state=s"})), Policy::Activity);
+        // what ends access, hands a Google account to a bot, or mints a credential that travels stays native
+        for action in ["remove", "bot:b1", "disconnect", "select", ""] {
+            assert_eq!(policy("account.act", &json!({"profile":"p1","action":action})), Policy::Denied, "{action:?}");
+        }
+        assert_eq!(policy("account.act", &json!({"provider":"claude-sync","action":"add"})), Policy::Denied);
+        assert_eq!(policy("account.act", &Value::Null), Policy::Denied);
+        // the hub's own account requests, the vault and the machines page are not reachable from a browser at all
+        for m in ["accounts", "google", "secret.set", "machines.page", "machines.page.act", "onboard.act"] { assert_eq!(policy(m, &json!({"op":"login"})), Policy::Denied, "{m}"); }
+    }
+
+    #[test]
+    fn browser_can_manage_threads_without_changing_the_account_a_thread_runs_on() {
         use serde_json::json;
         assert_eq!(policy("thread.act", &json!({"action":"fork"})), Policy::Activity);
         assert!(allowed("thread.act", &json!({"action":"rename"})));

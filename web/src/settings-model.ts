@@ -87,10 +87,10 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     id: "providers",
     group: "ai",
     title: "AI providers",
-    subtitle: "Account sign-ins live in the desktop or mobile app.",
+    subtitle: "Sign this hub in to its AI providers and Google.",
     icon: "cpu",
     keywords: [
-      "accounts", "api key", "token", "secret", "credential", "vault",
+      "accounts", "api key", "token", "secret", "credential", "vault", "sign in", "login", "oauth", "device code", "google", "gmail", "calendar",
       "claude", "codex", "antigravity", "grok", "openai", "anthropic",
       "signin", "login", "model", "fallback", "failover", "usage limit",
     ],

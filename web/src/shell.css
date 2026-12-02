@@ -3676,3 +3676,14 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-swarm-composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--bg); }
 .bp-swarm-input { flex: 1; min-height: 36px; max-height: 120px; resize: vertical; background: var(--panel); color: var(--text); border: 1px solid var(--line); padding: 6px 8px; font-family: inherit; font-size: 13px; }
 .bp-swarm-empty { padding: 14px 4px; font-size: 12px; }
+
+/* Settings > AI providers > Accounts (accounts.ts) */
+.bp-accounts { margin-top: 14px; }
+.bp-accounts-group { margin-top: 10px; border-top: 1px solid var(--line); }
+.bp-accounts-row { padding-left: 12px; }
+.bp-accounts-detail { margin: 0 0 8px 12px; padding: 8px 12px; border-left: 2px solid var(--accent); background: color-mix(in srgb, var(--panel) 60%, transparent); display: flex; flex-direction: column; gap: 8px; }
+.bp-accounts-step { margin-top: 0; }
+.bp-accounts-code { font-family: var(--mono); font-size: 18px; letter-spacing: 2px; color: var(--text); user-select: all; margin-top: 4px; }
+.bp-accounts-error { color: var(--bad); }
+.bp-accounts-paste { display: flex; gap: 6px; align-items: center; }
+.bp-accounts-actions { flex-wrap: wrap; }

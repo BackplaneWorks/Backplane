@@ -24,7 +24,9 @@ impl Google {
             let a = newest.filter(|a| a.account.is_empty())?;
             return Some(json!({"id":NEW,"provider":"google","title":"Google","label":"New account","email":a.email,"plan":"","state":if a.status == "done" { "connected" } else { "connecting" },
                 "line":if a.status == "done" { "connected" } else if a.status == "failed" { "not signed in" } else { "signing in" },"tone":if a.status == "done" { "ok" } else if a.status == "failed" { "dim" } else { "warn" },
-                "message":"","limits":[],"hold":"","signin":self.signin_json(&a),"actions":[],"remove":"","loopback":true}))
+                "message":"","limits":[],"hold":"","signin":self.signin_json(&a),
+                // a sign-in still waiting for its browser can be given up (every client draws the hub's buttons)
+                "actions":if a.status == "waiting" { json!([{"label":"Cancel sign-in","action":"cancel","danger":false}]) } else { json!([]) },"remove":"","loopback":true}))
         }
         let id = id_of(profile);
         let a = v["accounts"].as_array()?.iter().find(|x| s(x, "id") == id)?.clone();

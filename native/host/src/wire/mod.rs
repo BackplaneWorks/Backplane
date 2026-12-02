@@ -273,6 +273,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     let (mut conn, mut greeting) = hub.connect(cbor_wanted);
     if let (Some(c), Some(o)) = (z, greeting.as_object_mut()) { o.insert("z".into(), json!(c)); }
     conn.local_view_socket = local_view_socket;
+    if local_view_socket { crate::settings::signin_remote::note_local(conn.client) }
     let mut outbox = hub.attach(conn.client);
     struct Detach(Arc<Hub>, u64); impl Drop for Detach { fn drop(&mut self) { self.0.detach(self.1) } }
     let _detach = Detach(hub.clone(), conn.client);
