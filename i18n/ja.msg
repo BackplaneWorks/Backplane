@@ -5629,6 +5629,7 @@ web.machines.yours = あなたのマシン
 web.machines.hint.title = {here} のスリープ中も Uberbot を動かし続ける
 web.machines.hint = クラウド VM は常時稼働する小さなサーバーです。3 つの手順で Uberbot をそこで動かせます。
 web.machines.footnote = ペアリング、エージェントのサインイン、Uberbot の移動は、Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。
+web.machines.do = これらは Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。
 web.machines.kind.here = このコンピューター
 web.machines.hint.pair = 1. クラウド VM をペアリング
 web.machines.hint.pair.note = そのスレッドとプロジェクトがサイドバーに表示されます。
