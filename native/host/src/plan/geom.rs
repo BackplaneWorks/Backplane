@@ -493,7 +493,8 @@ pub fn parse_board(bytes: &[u8]) -> Option<CachedBoard> {
                             let net_name = if !n.arg(1).is_empty() {
                                 n.arg(1).to_string()
                             } else {
-                                nets.get(n.arg(0)).cloned().unwrap_or_default()
+                                // KiCad 10 writes the name alone: `(net "GND")`
+                                nets.get(n.arg(0)).cloned().unwrap_or_else(|| if n.arg(0).parse::<u32>().is_ok() { String::new() } else { n.arg(0).to_string() })
                             };
                             if !net_name.is_empty() {
                                 pad_nets

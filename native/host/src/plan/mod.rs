@@ -8,9 +8,11 @@
 //! it (`changes`). Approval is the person's alone: an agent's `plan_approve` only asks them; `plan.approve` (the Plan panel, a phone) sends
 //! KiCad's ApprovePlan as the person. `plan_route` is refused here, before KiCad is asked, unless what it would route is approved.
 //! Laws `plan_*`.
+pub mod auto;
 pub mod events;
 pub mod geom;
 pub mod panel;
+pub mod place;
 
 use crate::{agents::mcp::ToolSet, api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
@@ -55,7 +57,7 @@ pub fn not_recorded(plan: &Value, layer: &str, ids: &[String]) -> Vec<String> {
 }
 /// The agents' instructions for a project with a KiCad board on Backplane KiCad (agents/prompt.rs adds it).
 pub fn guidance() -> String {
-    format!("<backplane_routing_plan>The person turned on Plan before routing (Settings › CAD, or the Plan panel beside the board). Plan before copper on a board with {LAYERS} or more copper layers or more than {NETS} nets (fewer: route as asked): before routing anything, read the stackup with the backplane tool `fab_profile` (its `stackup.layers`: each copper layer's reference planes above and below with the dielectric height and Er, and the trace widths for the project's impedances) and the plan with `plan_get`; then propose with `plan_propose`: on signal layers, one corridor per bus or net group (its nets, the parts it runs between, a path and a width, vias and escapes, the routing order), each next to a solid reference plane, impedance nets at the stackup's widths; on power layers, plane regions per net with their reference; one layer at a time is fine. Ask the person to approve with `plan_approve` and end your turn: Backplane tells you when they have decided. Their edits, locks, notes and constraints win: read `changes` from `plan_get` and never undo them. Route only what they approved, with `plan_route` (one step per call, until done), inside its corridor; nothing else, and no copper outside the plan. `plan_stop` stops; `plan_verify` checks the routed groups. The plan needs the board open in KiCad.</backplane_routing_plan>")
+    format!("<backplane_routing_plan>The person turned on Plan before routing (Settings › CAD, or the Plan panel beside the board). Plan before copper on a board with {LAYERS} or more copper layers or more than {NETS} nets (fewer: route as asked): before routing anything, read the stackup with the backplane tool `fab_profile` (its `stackup.layers`: each copper layer's reference planes above and below with the dielectric height and Er, and the trace widths for the project's impedances) and the plan with `plan_get`; then propose with `plan_propose`: on signal layers, one corridor per bus or net group (its nets, the parts it runs between, a path and a width, vias and escapes, the routing order), each next to a solid reference plane, impedance nets at the stackup's widths; on power layers, plane regions per net with their reference; one layer at a time is fine. `plan_get` on a board with no plan answers a `starting_floorplan` made from the board: start from it. `placements` are the component groups (parts and the bounds they go in): place a group's parts inside its bounds, and propose groups for parts that have none. Ask the person to approve with `plan_approve` and end your turn: Backplane tells you when they have decided. Their edits, locks, notes and constraints win: read `changes` from `plan_get` and never undo them. Route only what they approved, with `plan_route` (one step per call, until done), inside its corridor; nothing else, and no copper outside the plan. `plan_stop` stops; `plan_verify` checks the routed groups. The plan needs the board open in KiCad.</backplane_routing_plan>")
 }
 /// The agents' words while the person has Plan before routing off (the default).
 pub fn guidance_off() -> &'static str {
@@ -149,6 +151,8 @@ pub fn diff(old: &Value, new: &Value) -> Vec<Value> {
         let ids: Vec<&str> = old[k].as_array().into_iter().flatten().map(|n| st(n, "id")).collect();
         for n in new[k].as_array().into_iter().flatten().filter(|n| !ids.contains(&st(n, "id"))) { out.push(json!({"id": st(n, "id"), "change": if k == "notes" { "note" } else { "constraint" }, "text": n["text"], "author": n["author"], "target": n["target"]})) }
     }
+    // component groups (place.rs), when both readings carry them
+    if old["placements"].is_array() && new["placements"].is_array() { out.extend(place::diff(&old["placements"], &new["placements"])) }
     out
 }
 /// What a plan says at a glance: items by status, what awaits the person.
@@ -171,13 +175,13 @@ fn def(name: &str, desc: &str, props: Value) -> Value { json!({"name": name, "de
 pub fn defs() -> Vec<Value> {
     let path = || s("the board (.kicad_pcb) or project; default the thread's project's board");
     vec![
-        def("plan_get", "The board's routing plan (the floorplan before copper: corridors per net group on signal layers, plane regions per net on power layers), with its derived data (stack-up per layer, audit, progress) and `changes`: what changed since you last read it (the person's edits, approvals, rejections, notes and constraints, progress). Read it before proposing and after each wait.", json!({"path": path(), "derived": {"type": "boolean", "description": "default true"}})),
-        def("plan_propose", "Propose a plan or part of one (JSON as the plan file: layers, groups, corridors, planes, splits, notes; mm, board coordinates). mode merge (default: upsert by id) or replace (drop your unlocked, still-proposed items first). Items the person locked or edited are never replaced: they come back in `refused` with the reason. Then ask the person to approve (plan_approve) and wait.", json!({"path": path(), "plan": {"type": "object", "description": "the plan JSON (any subset)"}, "mode": s("merge or replace")})),
-        def("plan_update", "Change plan items: ops as the plan API's JSON array ({op: set|add|delete|status|progress, id, ...}), with base = the revision you read. An op on an item the person changed after base, or a locked one, is refused (the person's edit wins).", json!({"path": path(), "base": {"type": "number"}, "ops": {"type": "array", "items": {"type": "object"}}})),
+        def("plan_get", "The board's routing plan (the floorplan before copper: corridors per net group on signal layers, plane regions per net on power layers, and `placements`: the component groups, which parts go together and where), with its derived data (stack-up per layer, audit, progress) and `changes`: what changed since you last read it (the person's edits, approvals, rejections, notes and constraints, progress, groups they moved or locked). A board with no plan yet answers `starting_floorplan`: one made from the board (groups around the ICs and connectors, a corridor per net bundle between them, the rails shared out on the power layer), to improve on and propose. Read it before proposing and after each wait.", json!({"path": path(), "derived": {"type": "boolean", "description": "default true"}})),
+        def("plan_propose", "Propose a plan or part of one (JSON as the plan file: layers, groups, corridors, planes, splits, notes, and placements: [{id, name, parts: [refs], bounds: [x0, y0, x1, y1]}] for the component groups; mm, board coordinates), or with auto: true the starting floorplan made from the board. mode merge (default: upsert by id) or replace (drop your unlocked, still-proposed items first). Items the person locked or edited are never replaced: they come back in `refused` with the reason. Then ask the person to approve (plan_approve) and wait.", json!({"path": path(), "plan": {"type": "object", "description": "the plan JSON (any subset)"}, "auto": {"type": "boolean", "description": "propose the starting floorplan made from the board instead of `plan`"}, "mode": s("merge or replace")})),
+        def("plan_update", "Change plan items: ops as the plan API's JSON array ({op: set|add|delete|status|progress, id, ...}), with base = the revision you read. Component groups take the same ops (add with kind placement, set {bounds, parts, name, note}, delete) and merge {ids} / split {id, parts}; a group the person locked is refused. An op on an item the person changed after base, or a locked one, is refused (the person's edit wins).", json!({"path": path(), "base": {"type": "number"}, "ops": {"type": "array", "items": {"type": "object"}}})),
         def("plan_approve", "Ask the person to approve the plan (a layer, items, or all). Approval is theirs alone: this only asks them on their screen; they approve in the Plan panel or in KiCad. Then wait (plan_get tells you when they did).", json!({"path": path(), "layer": s("a layer to approve, e.g. In1.Cu"), "ids": {"type": "array", "items": {"type": "string"}}, "note": s("one line on what to look at")})),
         def("plan_route", "Route the approved plan, one step (up to max_nets nets of the next approved corridor); call again until done. Refused unless what it would route is approved by the person (the ids given, or with none at least one approved item).", json!({"path": path(), "ids": {"type": "array", "items": {"type": "string"}}, "max_nets": {"type": "number"}})),
         def("plan_stop", "Stop routing the plan (back to planning): finished copper stays.", json!({"path": path()})),
-        def("plan_verify", "Check the routed groups (DRC on their nets, unrouted connections, length and skew against their targets); groups that pass become verified.", json!({"path": path()})),
+        def("plan_verify", "Check the routed groups (DRC on their nets, unrouted connections, length and skew against their targets); groups that pass become verified. `placement_problems` names the parts that are outside their component group's bounds.", json!({"path": path()})),
     ]
 }
 
@@ -210,7 +214,8 @@ pub async fn read_plan(hub: &Arc<Hub>, thread: Option<&str>, pcb: &str, derived:
 }
 /// Read the plan and answer it with what changed since this thread last read it.
 async fn read_with_changes(hub: &Arc<Hub>, thread: &str, pcb: &str, derived: bool) -> Result<(Value, Vec<Value>), String> {
-    let p = read_plan(hub, Some(thread), pcb, derived).await?;
+    let mut p = read_plan(hub, Some(thread), pcb, derived).await?;
+    p["placements"] = json!(placements_now(pcb).await);
     let key = (thread.to_string(), pcb.to_string());
     let old = seen().lock().unwrap().insert(key, p.clone());
     let ch = match old { Some(o) => diff(&o, &p), None => vec![] };
@@ -227,10 +232,46 @@ pub async fn tool(hub: &Arc<Hub>, thread: &str, name: &str, a: &Value) -> Result
         let link = review_link(&root, &pcb);
         return Ok(json!({"asked": true, "what": what, "link": link, "next": format!("The person approves in the Plan panel beside the board or in KiCad. End your turn with one short line for them that ends with exactly this link (Backplane draws it as a button that opens the plan): [Review the routing plan]({link}). Once they have judged it, Backplane sends you a message saying what they approved or rejected (plan_get answers the details in `changes`).")}))
     }
+    // component groups are the hub's (place.rs): their ops never go to KiCad
+    let mut a = a.clone();
+    let mut groups_reply = Value::Null;
+    if name == "plan_update" {
+        let ops = a["ops"].as_array().cloned().unwrap_or_default();
+        let list = placements_now(&pcb).await;
+        let (mine, rest): (Vec<Value>, Vec<Value>) = ops.into_iter().partition(|o| place::is_op(o, &list));
+        if !mine.is_empty() {
+            groups_reply = place_ops(&pcb, mine, false).await?;
+            events::changed(hub, &pcb).await;
+            if rest.is_empty() { return Ok(json!({"reply": groups_reply, "placements": placements_now(&pcb).await})) }
+            a["ops"] = json!(rest);
+        }
+    }
+    if name == "plan_propose" {
+        if a["auto"] == true {
+            let r = seed_save(hub, &pcb, sv(&a, "mode") == "replace").await?;
+            return Ok(json!({"reply": r, "placements": placements_now(&pcb).await, "next": "plan_get answers the plan as proposed; improve it with plan_update, then ask the person (plan_approve)"}))
+        }
+        if let Some(pl) = a["plan"].as_object_mut().and_then(|m| m.remove("placements")) {
+            let list = placements_now(&pcb).await;
+            let ops: Vec<Value> = pl.as_array().into_iter().flatten().map(|it| if list.iter().any(|x| x["id"] == it["id"] && it["id"].is_string()) {
+                let mut f = serde_json::Map::new();
+                for k in ["bounds", "parts", "name", "color", "note"] { if !it[k].is_null() { f.insert(k.into(), it[k].clone()); } }
+                json!({"op": "set", "id": it["id"], "fields": f})
+            } else { json!({"op": "add", "kind": "placement", "item": it}) }).collect();
+            if !ops.is_empty() { groups_reply = place_ops(&pcb, ops, false).await?; events::changed(hub, &pcb).await; }
+            if a["plan"].as_object().is_some_and(|m| m.is_empty()) { return Ok(json!({"reply": groups_reply, "placements": placements_now(&pcb).await})) }
+        }
+    }
+    let a = &a;
     capable(hub, Some(thread), &pcb).await?;
     let ids: Vec<String> = a["ids"].as_array().map(|x| x.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let reply = match name {
-        "plan_get" => { let (p, ch) = read_with_changes(hub, thread, &pcb, a["derived"] != false).await?; events::changed(hub, &pcb).await; return Ok(json!({"summary": summary(&p), "changes": ch, "plan": p})) }
+        "plan_get" => {
+            let (p, ch) = read_with_changes(hub, thread, &pcb, a["derived"] != false).await?; events::changed(hub, &pcb).await;
+            let mut o = json!({"summary": summary(&p), "changes": ch, "plan": p});
+            if items(&o["plan"]).is_empty() { if let Some(s) = seed_now(&pcb).filter(|s| !auto::is_empty(s)) { o["starting_floorplan"] = s; o["next"] = json!("This board has no plan yet. `starting_floorplan` is made from the board alone: propose it as it is (plan_propose with auto: true) or a better one of your own, then ask the person (plan_approve)."); } }
+            return Ok(o)
+        }
         "plan_propose" => {
             let plan = if a["plan"].is_string() { a["plan"].as_str().unwrap_or("").to_string() } else { a["plan"].to_string() };
             if plan.len() < 3 { return Err("plan: the plan JSON to propose".into()) }
@@ -245,12 +286,19 @@ pub async fn tool(hub: &Arc<Hub>, thread: &str, name: &str, a: &Value) -> Result
             call(hub, Some(thread), &pcb, "RoutePlan", json!({"board": spec(&pcb), "ids": ids, "max_nets": a["max_nets"].as_i64().unwrap_or(0)})).await.map_err(|e| route_busy(&e))?
         }
         "plan_stop" => call(hub, Some(thread), &pcb, "StopPlanRouting", json!({"board": spec(&pcb)})).await?,
-        "plan_verify" => call(hub, Some(thread), &pcb, "VerifyPlan", json!({"board": spec(&pcb)})).await?,
+        "plan_verify" => {
+            let mut r = call(hub, Some(thread), &pcb, "VerifyPlan", json!({"board": spec(&pcb)})).await?;
+            let probs = place::check(&placements_now(&pcb).await, &part_boxes(&pcb));
+            if r.is_object() { r["placement_problems"] = json!(probs) }
+            r
+        }
         _ => return Err("unknown tool".into()),
     };
     let (p, ch) = read_with_changes(hub, thread, &pcb, false).await.unwrap_or((Value::Null, vec![]));
     events::changed(hub, &pcb).await;
-    Ok(json!({"reply": reply, "summary": if p.is_null() { Value::Null } else { summary(&p) }, "changes": ch}))
+    let mut out = json!({"reply": reply, "summary": if p.is_null() { Value::Null } else { summary(&p) }, "changes": ch});
+    if !groups_reply.is_null() { out["placements_reply"] = groups_reply }
+    Ok(out)
 }
 
 pub struct Tools(pub Arc<Hub>);
@@ -478,7 +526,7 @@ fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, Strin
             }
             "add" => {
                 let kind = op["kind"].as_str().unwrap_or("");
-                let arr_k = match kind { "note" => "notes", "constraint" => "constraints", "corridor" => "corridors", "plane" => "planes", _ => return Err(format!("unsupported add kind '{kind}'")) };
+                let arr_k = match kind { "note" => "notes", "constraint" => "constraints", "corridor" => "corridors", "plane" => "planes", "group" => "groups", _ => return Err(format!("unsupported add kind '{kind}'")) };
                 let Some(obj) = plan.as_object_mut() else { return Err("invalid plan".into()) };
                 if !obj.get(arr_k).is_some_and(Value::is_array) { obj.insert(arr_k.into(), json!([])); }
                 obj.get_mut(arr_k).and_then(Value::as_array_mut).unwrap().push(op["item"].clone());
@@ -671,6 +719,18 @@ fn merge_preserved_holes_into_ops(plan: &Value, ops: &[NormOp]) -> Vec<Value> {
 /// The person's steering edits (the Plan canvas/inspector): sends KiCad's `UpdatePlan` as the person when open,
 /// else updates `<board>.kicad_plan` atomically on disk and broadcasts the settled panel update.
 pub async fn update(hub: &Arc<Hub>, pcb: &str, base: Option<u64>, ops: &[Value]) -> Result<Value, String> {
+    // component groups first (the hub's own file); what is left is the plan's
+    let list = placements_now(pcb).await;
+    let (mine, rest): (Vec<Value>, Vec<Value>) = ops.iter().cloned().partition(|o| place::is_op(o, &list));
+    let mut groups = Value::Null;
+    if !mine.is_empty() {
+        groups = place_ops(pcb, mine, true).await?;
+        if rest.is_empty() { events::settle(hub, pcb).await; return Ok(groups) }
+    }
+    // the first edit of a starting floorplan saves it: the items the person sees then exist
+    let mut base = base;
+    if unplanned(hub, pcb).await && seed_save(hub, pcb, false).await.is_ok() { base = None }
+    let ops = &rest[..];
     let norm_ops = normalize_person_ops_checked(ops)?;
     let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
     if let Some(r) = crate::files::kicad::embed::gui_route(&pro) {
@@ -712,6 +772,18 @@ pub async fn update(hub: &Arc<Hub>, pcb: &str, base: Option<u64>, ops: &[Value])
 
 /// The person's decision (the Plan panel, a phone): `plan.approve {pro|path, layer?, ids?, approve}` -> KiCad's ApprovePlan as the person.
 pub async fn approve(hub: &Arc<Hub>, pcb: &str, layer: &str, ids: &[String], yes: bool) -> Result<Value, String> {
+    // a starting floorplan is saved before it is judged
+    if unplanned(hub, pcb).await { let _ = seed_save(hub, pcb, false).await; }
+    // component groups: the ids that are groups, or with nothing named all of them (with the whole plan)
+    let list = placements_now(pcb).await;
+    let (gids, ids): (Vec<String>, Vec<String>) = ids.iter().cloned().partition(|i| i.starts_with("pg-") || list.iter().any(|p| p["id"] == i.as_str()));
+    let ids = &ids[..];
+    if !list.is_empty() && layer.is_empty() && (!gids.is_empty() || ids.is_empty()) {
+        let (pcb_s, g2) = (pcb.to_string(), gids.clone());
+        let changed = tokio::task::spawn_blocking(move || place_edit_sync(&pcb_s, |l, _| Ok(place::judge(l, &g2, yes)))).await.map_err(|e| e.to_string())??;
+        if !gids.is_empty() && ids.is_empty() { events::settle(hub, pcb).await; return Ok(json!({"changed": changed, "saved": true})) }
+        if items(&panel::plan_now(hub, pcb).await.0).is_empty() { events::settle(hub, pcb).await; return Ok(json!({"changed": changed, "saved": true})) }
+    }
     let msg = json!({"board": spec(pcb), "layer": layer, "ids": ids, "approve": yes});
     let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
     let o = match crate::files::kicad::embed::gui_route(&pro) {
@@ -748,6 +820,128 @@ pub fn route_busy(err: &str) -> String {
     if !err.contains("AS_BUSY") { return err.to_string() }
     format!("Nothing was routed: KiCad is busy ({}). Its plan view, a dialog or a tool the person is using holds it; plan view is the person's to leave (Ctrl+Shift+R). End your turn and call plan_route again when they are done; do not report this step as routed.", err.split("AS_BUSY").nth(1).unwrap_or("").trim_start_matches(':').trim())
 }
+// ---- the starting floorplan and the component groups ----
+
+/// The board's parts by reference: their boxes (mm).
+pub fn part_boxes(pcb: &str) -> HashMap<String, [f64; 4]> { geom::load(pcb).map(|b| b.geom.parts.iter().map(|p| (p.r.clone(), p.b)).collect()).unwrap_or_default() }
+/// The starting floorplan of a board (`auto::seed`), made once per reading of the board file.
+pub fn seed_now(pcb: &str) -> Option<Value> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (usize, Value)>>> = OnceLock::new();
+    let b = geom::load(pcb)?;
+    let key = Arc::as_ptr(&b) as usize;
+    let c = CACHE.get_or_init(Default::default);
+    if let Some((k, v)) = c.lock().unwrap().get(pcb) { if *k == key { return Some(v.clone()) } }
+    let v = auto::seed(&b);
+    let mut m = c.lock().unwrap();
+    if m.len() >= 16 { m.clear() }
+    m.insert(pcb.to_string(), (key, v.clone()));
+    Some(v)
+}
+fn placements_sync(pcb: &str) -> Vec<Value> {
+    match place::read(pcb) {
+        Some(d) => d["placements"].as_array().cloned().unwrap_or_default(),
+        // none saved yet: the ones the board itself suggests
+        None => seed_now(pcb).and_then(|s| s["placements"].as_array().cloned()).unwrap_or_default(),
+    }
+}
+/// The board's component groups: the saved ones, else the starting floorplan's.
+pub async fn placements_now(pcb: &str) -> Vec<Value> {
+    let p = pcb.to_string();
+    tokio::task::spawn_blocking(move || placements_sync(&p)).await.unwrap_or_default()
+}
+/// Change the saved groups under the plan files' lock (starting from the board's own suggestion when none are saved) and write them.
+fn place_edit_sync<T>(pcb: &str, f: impl FnOnce(&mut Vec<Value>, &HashMap<String, [f64; 4]>) -> Result<T, String>) -> Result<T, String> {
+    let _guard = PLAN_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut doc = place::read(pcb).unwrap_or_else(|| json!({"revision": 0, "placements": placements_sync(pcb)}));
+    let mut list = doc["placements"].as_array().cloned().unwrap_or_default();
+    let r = f(&mut list, &part_boxes(pcb))?;
+    doc["placements"] = json!(list);
+    doc["revision"] = json!(doc["revision"].as_u64().unwrap_or(0) + 1);
+    place::write(pcb, &doc)?;
+    Ok(r)
+}
+/// Group ops, all or none: `{applied: [ids], saved: true}`.
+async fn place_ops(pcb: &str, ops: Vec<Value>, person: bool) -> Result<Value, String> {
+    let p = pcb.to_string();
+    let touched = tokio::task::spawn_blocking(move || place_edit_sync(&p, |list, boxes| {
+        let mut t = vec![];
+        for op in &ops { t.extend(place::apply(list, op, person, boxes)?) }
+        Ok(t)
+    })).await.map_err(|e| e.to_string())??;
+    Ok(json!({"applied": touched, "saved": true}))
+}
+/// Whether the board has no plan items yet (what is shown is the starting floorplan).
+async fn unplanned(hub: &Arc<Hub>, pcb: &str) -> bool { items(&panel::plan_now(hub, pcb).await.0).is_empty() && seed_now(pcb).is_some_and(|s| !auto::is_empty(&s)) }
+/// The seed merged into a saved plan document: with `redo` the untouched auto items go first (not locked, not edited, still proposed);
+/// then the seed's items whose ids are free are added. Answers the ids added.
+pub fn merge_seed(plan: &mut Value, seed: &Value, redo: bool) -> Vec<String> {
+    if !plan.is_object() { *plan = json!({}) }
+    let untouched = |v: &Value| v["author"] == "auto" && v["locked"] != true && v["edited"] != true && v["status"].as_str().unwrap_or("proposed") == "proposed";
+    if redo { for k in ["corridors", "planes"] { if let Some(a) = plan[k].as_array_mut() { a.retain(|v| !untouched(v)) } } }
+    let mut added = vec![];
+    for k in ["groups", "corridors", "planes"] {
+        let mut have = plan[k].as_array().cloned().unwrap_or_default();
+        for it in seed[k].as_array().into_iter().flatten() {
+            if let Some(i) = have.iter().position(|x| x["id"] == it["id"]) {
+                // a net group nobody kept a corridor of takes the seed's nets again
+                if k == "groups" && redo && !plan["corridors"].as_array().into_iter().flatten().any(|c| c["group"] == it["id"]) { have[i] = it.clone() }
+                continue
+            }
+            if k != "groups" { added.push(it["id"].as_str().unwrap_or("").to_string()) }
+            have.push(it.clone());
+        }
+        plan[k] = json!(have);
+    }
+    for l in seed["layers"].as_array().into_iter().flatten() { ensure_layer_entry(plan, l["layer"].as_str().unwrap_or(""), l["role"].as_str().unwrap_or("")) }
+    plan["revision"] = json!(plan["revision"].as_u64().unwrap_or(0) + 1);
+    added
+}
+/// The groups of a seed merged into the saved ones: with `redo` the untouched auto groups go first; the seed's groups whose ids are
+/// free are added, without the parts a kept group holds.
+pub fn merge_seed_groups(list: &mut Vec<Value>, seed: &Value, redo: bool) {
+    if redo { list.retain(|v| !(v["author"] == "auto" && v["locked"] != true && v["edited"] != true && v["status"].as_str().unwrap_or("proposed") == "proposed")) }
+    let held: Vec<Value> = list.iter().flat_map(|p| p["parts"].as_array().cloned().unwrap_or_default()).collect();
+    for it in seed["placements"].as_array().into_iter().flatten() {
+        if list.iter().any(|x| x["id"] == it["id"]) { continue }
+        let mut it = it.clone();
+        let parts: Vec<Value> = it["parts"].as_array().into_iter().flatten().filter(|p| !held.contains(p)).cloned().collect();
+        if parts.is_empty() { continue }
+        it["parts"] = json!(parts);
+        list.push(it);
+    }
+}
+/// Save the starting floorplan as a proposal (`plan.seed`, `plan_propose {auto}`): the groups beside the board, the corridors and planes
+/// in the open KiCad's plan (ProposePlan), else in the saved plan file. `redo`: made again, keeping what the person touched.
+pub async fn seed_save(hub: &Arc<Hub>, pcb: &str, redo: bool) -> Result<Value, String> {
+    let seed = seed_now(pcb).filter(|s| !auto::is_empty(s)).ok_or("nothing to plan from: the board has no parts with nets yet")?;
+    let (p, s2) = (pcb.to_string(), seed.clone());
+    tokio::task::spawn_blocking(move || place_edit_sync(&p, |list, _| { merge_seed_groups(list, &s2, redo); Ok(()) })).await.map_err(|e| e.to_string())??;
+    let mut body = seed.clone();
+    if let Some(m) = body.as_object_mut() { m.remove("placements"); m.remove("seed"); m.remove("revision"); }
+    let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
+    let n = |k: &str| seed[k].as_array().map_or(0, Vec::len);
+    let said = json!({"corridors": n("corridors"), "planes": n("planes"), "placements": n("placements")});
+    if crate::files::kicad::embed::gui_route(&pro).is_some() {
+        // KiCad names the author itself (the hub's actor)
+        for k in ["corridors", "planes"] { for it in body[k].as_array_mut().into_iter().flatten() { if let Some(m) = it.as_object_mut() { m.remove("author"); } } }
+        let r = call(hub, None, pcb, "ProposePlan", json!({"board": spec(pcb), "json": body.to_string(), "mode": if redo { "PM_REPLACE_PROPOSED" } else { "PM_MERGE" }})).await?;
+        events::settle(hub, pcb).await;
+        return Ok(json!({"seeded": said, "live": true, "reply": r}))
+    }
+    let p = pcb.to_string();
+    let (rev, added) = tokio::task::spawn_blocking(move || -> Result<(Value, Vec<String>), String> {
+        let f = Path::new(&p).with_extension("kicad_plan");
+        let _guard = PLAN_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if std::fs::symlink_metadata(&f).is_ok_and(|md| md.file_type().is_symlink()) { return Err("refusing to access routing plan through a symlink".into()) }
+        let mut plan: Value = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({}));
+        let added = merge_seed(&mut plan, &body, redo);
+        write_plan_file(&p, &plan)?;
+        Ok((plan["revision"].clone(), added))
+    }).await.map_err(|e| e.to_string())??;
+    events::settle(hub, pcb).await;
+    Ok(json!({"seeded": said, "saved": true, "revision": rev, "added": added}))
+}
+
 /// KiCad's refusal of the person's ApprovePlan, said in the Plan panel: a dialog KiCad shows (AS_BUSY) is named with the way out.
 pub fn refused(err: &str) -> String {
     match err.split('\'').nth(1).filter(|_| err.contains("showing the dialog")) {
@@ -757,7 +951,7 @@ pub fn refused(err: &str) -> String {
 }
 pub struct Rpc;
 impl RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["plan.approve", "plan.update", "plan.stop", "plan.verify", "plan.get", "plan.focus", "plan.enable"] }
+    fn methods(&self) -> &'static [&'static str] { &["plan.approve", "plan.update", "plan.stop", "plan.verify", "plan.get", "plan.focus", "plan.enable", "plan.seed"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let path = if !sv(p, "pro").is_empty() { sv(p, "pro") } else { sv(p, "path") };
@@ -778,11 +972,12 @@ impl RpcHandler for Rpc {
                         let ops = p["ops"].as_array().cloned().ok_or_else(|| "ops must be a JSON array".to_string())?;
                         update(hub, &pcb, p["base"].as_u64(), &ops).await
                     }
+                    "plan.seed" => seed_save(hub, &pcb, p["redo"] == true).await,
                     "plan.focus" => panel::focus(hub, if sv(p, "pro").is_empty() { sv(p, "path") } else { sv(p, "pro") }, sv(p, "id")).await,
                     "plan.stop" => { let r = call(hub, None, &pcb, "StopPlanRouting", json!({"board": spec(&pcb)})).await; events::settle(hub, &pcb).await; r }
                     "plan.verify" => { let r = call(hub, None, &pcb, "VerifyPlan", json!({"board": spec(&pcb)})).await; events::settle(hub, &pcb).await; r }
                     _ if p["board"] == true || p["panel"] == true => {
-                        let (plan, live) = panel::plan_now(hub, &pcb).await;
+                        let (plan, live, _) = panel::plan_shown(hub, &pcb).await;
                         let pan = if plan.is_null() { Value::Null } else { panel::data_with_board(&plan, &events::open_asks(&pcb), live, Some(&pcb)) };
                         Ok(json!({"plan": plan, "panel": pan, "pro": path}))
                     }

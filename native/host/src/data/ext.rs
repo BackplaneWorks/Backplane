@@ -412,7 +412,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             rpc(hub, c, "order.buy", json!({"thread":th})).await.map(|r| json!({"thread":r["thread"]})) }
         // feature "fabprofile": the project's fab profile (fab/mod.rs Fab.view), the same the desktop and the agents' fab_profile read; `action` get, pick or seen
         // feature "plan": the routing plan's person-side calls (plan/mod.rs): approve, steer/update, stop routing, verify, focus an item, read board geometry, or toggle plan-before-routing
-        "plan.approve" | "plan.update" | "plan.stop" | "plan.verify" | "plan.focus" | "plan.get" | "plan.enable" => {
+        "plan.approve" | "plan.update" | "plan.stop" | "plan.verify" | "plan.focus" | "plan.get" | "plan.enable" | "plan.seed" => {
             if m != "plan.enable" && s(p, "pro").is_empty() && s(p, "path").is_empty() {
                 return Some(Err(err("pro (the project's .kicad_pro)")))
             }
@@ -1008,6 +1008,9 @@ fn check_browser_plan_path(roots: &[std::path::PathBuf], home: &std::path::Path,
     }
     check_plan_sidecar(roots, &real_home, &pcb_path.with_extension("kicad_plan"))?;
     check_plan_sidecar(roots, &real_home, &real_pcb.with_extension("kicad_plan"))?;
+    // the component groups beside the board (plan/place.rs), by the same rule
+    check_plan_sidecar(roots, &real_home, &pcb_path.with_extension(crate::plan::place::EXT))?;
+    check_plan_sidecar(roots, &real_home, &real_pcb.with_extension(crate::plan::place::EXT))?;
     Ok((real, real_pcb))
 }
 

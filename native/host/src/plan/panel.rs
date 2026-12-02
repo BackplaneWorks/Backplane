@@ -127,7 +127,17 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
         json!(ls.iter().map(|l| json!({"layer": l["layer"], "index": l["index"], "role": l["role"], "title": l["title"], "subtitle": l["subtitle"]})).collect::<Vec<_>>())
     };
     let rev = plan["revision"].as_u64().map_or(Value::Null, |n| json!(n));
-    json!({"draw": draw, "board": board, "copper_layers": copper_layers, "notes": plan["notes"], "constraints": plan["constraints"],
+    // component groups (place.rs), as they are drawn: under the parts, by state
+    let boxes: std::collections::HashMap<String, [f64; 4]> = geom.map(|g| g.parts.iter().map(|p| (p.r.clone(), p.b)).collect()).unwrap_or_default();
+    let list = plan["placements"].as_array().cloned().unwrap_or_default();
+    let stray = if boxes.is_empty() { vec![] } else { super::place::check(&list, &boxes) };
+    let placements: Vec<Value> = list.iter().map(|p| {
+        let out: Vec<&Value> = stray.iter().filter(|s| s["group"] == p["id"]).map(|s| &s["part"]).collect();
+        json!({"id": p["id"], "name": p["name"], "color": p["color"].as_str().unwrap_or("#7aa2f7"), "parts": p["parts"], "bounds": p["bounds"], "locked": p["locked"] == true,
+            "edited": p["edited"] == true, "state": super::place::state(p), "note": p["note"].as_str().unwrap_or(""), "outside": out})
+    }).collect();
+    let groups_awaiting = placements.iter().filter(|p| matches!(p["state"].as_str(), Some("proposed" | "edited"))).count();
+    json!({"placements": placements, "groups_awaiting": groups_awaiting, "seed": plan["seed"] == true, "draw": draw, "board": board, "copper_layers": copper_layers, "notes": plan["notes"], "constraints": plan["constraints"],
         "badge": {"n": awaiting + blocked, "tone": if blocked > 0 { "bad" } else if awaiting > 0 { "warn" } else { "" }}, "revision": rev, "live": live,
         "total": total, "awaiting": awaiting, "approved": approved, "blocked": blocked, "routing": routing, "done": done, "routed": routed, "verified": verified, "rejected": rejected,
         "status": status, "stackup_summary": stackup_summary, "impedances": impedances, "asks": asks, "layers": ls, "empty": rows.is_empty()})
@@ -163,7 +173,8 @@ fn draw_enriched(plan: &Value, rows: &[(String, Value)], guides: &std::collectio
             left -= take_n;
             Value::Array(a.iter().take(take_n).cloned().collect())
         }).unwrap_or_else(|| c["vias"].clone());
-        Some(json!({"id": id, "layer": c["layer"], "width": c["width"].as_f64().unwrap_or(1.0), "path": path, "state": state(id), "color": colour(id), "nets": nets(id), "vias": vias,
+        let names: Vec<Value> = plan["groups"].as_array().into_iter().flatten().find(|x| st(x, "id") == st(c, "group")).and_then(|x| x["nets"].as_array()).map(|a| a.iter().take(16).cloned().collect()).unwrap_or_default();
+        Some(json!({"id": id, "layer": c["layer"], "net_names": names, "width": c["width"].as_f64().unwrap_or(1.0), "path": path, "state": state(id), "color": colour(id), "nets": nets(id), "vias": vias,
             "name": r.map(|v| v["name"].clone()).unwrap_or(json!(id)), "group": c["group"], "locked": c["locked"] == true, "edited": c["edited"] == true, "order": c["order"],
             "from": c["from"], "to": c["to"], "impedance": r.map(|v| v["impedance"].clone()).unwrap_or(Value::Null), "guides": g,
             "problem_text": r.map(|v| v["problem_text"].clone()).unwrap_or(json!(""))}))
@@ -184,7 +195,9 @@ fn draw_enriched(plan: &Value, rows: &[(String, Value)], guides: &std::collectio
                 break;
             }
         }
-        Some(json!({"id": id, "layer": p["layer"], "net": p["net"], "outline": outer, "holes": holes, "state": state(id), "color": colour(id),
+        let area = |r: &Value| -> f64 { let a = r.as_array().cloned().unwrap_or_default(); (0..a.len()).map(|i| { let (p, q) = (&a[i], &a[(i + 1) % a.len()]); p[0].as_f64().unwrap_or(0.0) * q[1].as_f64().unwrap_or(0.0) - q[0].as_f64().unwrap_or(0.0) * p[1].as_f64().unwrap_or(0.0) }).sum::<f64>().abs() * 0.5 };
+        let mm2 = (area(&outer) - holes.iter().map(&area).sum::<f64>()).max(0.0).round();
+        Some(json!({"id": id, "layer": p["layer"], "net": p["net"], "rail": p["net"], "area_mm2": mm2, "outline": outer, "holes": holes, "state": state(id), "color": colour(id),
             "locked": p["locked"] == true, "edited": p["edited"] == true, "reference": p["reference"], "priority": p["priority"],
             "problem_text": r.map(|v| v["problem_text"].clone()).unwrap_or(json!(""))}))
     }).collect();
@@ -218,6 +231,10 @@ pub fn fit_info_budget(d: &mut Value) {
         if d.to_string().len() <= BUDGET { return }
     }
 
+    if let Some(ps) = d["placements"].as_array_mut() {
+        for p in ps.iter_mut() { if let Some(a) = p["parts"].as_array_mut() { a.truncate(12) } p["outside"] = json!([]); }
+    }
+    if d.to_string().len() <= BUDGET { return }
     if let Some(regions) = d["draw"]["regions"].as_array_mut() {
         for r in regions.iter_mut() { r["holes"] = json!([]); }
     }
@@ -236,6 +253,7 @@ pub fn fit_info_budget(d: &mut Value) {
     if d.to_string().len() <= BUDGET { return }
 
     if let Some(obj) = d.as_object_mut() {
+        obj.insert("placements".into(), json!([]));
         obj.insert("notes".into(), json!([]));
         obj.insert("constraints".into(), json!([]));
         obj.insert("impedances".into(), json!([]));
@@ -325,10 +343,27 @@ pub async fn plan_now(hub: &Arc<Hub>, pcb: &str) -> (Value, bool) {
         std::fs::read_to_string(f).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
     }).await.ok().flatten().unwrap_or(Value::Null), false)
 }
+/// The plan as the panel shows it, with its component groups: the plan as it is now; for a board with no plan items yet, the starting
+/// floorplan made from the board (`seed: true`, nothing of it saved). Answers (plan, live, seed).
+pub async fn plan_shown(hub: &Arc<Hub>, pcb: &str) -> (Value, bool, bool) {
+    let (mut plan, live) = plan_now(hub, pcb).await;
+    let mut seeded = false;
+    if super::items(&plan).is_empty() {
+        let p = pcb.to_string();
+        if let Some(s) = tokio::task::spawn_blocking(move || super::seed_now(&p)).await.ok().flatten().filter(|s| !super::auto::is_empty(s)) {
+            // the person's notes and constraints stay
+            let (notes, cons) = (plan["notes"].clone(), plan["constraints"].clone());
+            plan = s; seeded = true;
+            if notes.is_array() { plan["notes"] = notes } if cons.is_array() { plan["constraints"] = cons }
+        }
+    }
+    if !plan.is_null() { plan["placements"] = json!(super::placements_now(pcb).await); plan["seed"] = json!(seeded); }
+    (plan, live, seeded)
+}
 /// Publish the panel for a project (its .kicad_pro): the open KiCad's plan, else the saved one.
 pub async fn publish(hub: &Arc<Hub>, pro: &str) {
     let pcb = pcb_of(pro); if pcb.is_empty() { return }
-    let (plan, live) = plan_now(hub, &pcb).await;
+    let (plan, live, _) = plan_shown(hub, &pcb).await;
     let mut d = if plan.is_null() { json!({"badge": {"n": 0, "tone": ""}, "empty": true, "live": live, "layers": []}) } else { data_with_board(&plan, &super::events::open_asks(&pcb), live, Some(&pcb)) };
     // the person's switch, and plans an agent asked about on the project's other boards (the viewer shows one board; the plan may be another's)
     d["on"] = json!(super::is_on(hub.setting(super::SETTING).await.as_deref().unwrap_or("")));
