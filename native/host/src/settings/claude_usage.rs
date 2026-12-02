@@ -38,6 +38,28 @@ pub type Get = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<(u16, Va
 pub fn curl() -> Get { curl_at(URL) }
 /// The same request for the models list.
 pub fn curl_models() -> Get { curl_at(MODELS_URL) }
+/// Request an OpenAI-compatible endpoint's models list (`GET <url>`) with an optional Bearer token passed on curl's stdin.
+pub type GetUrl = Arc<dyn Fn(String, String) -> Pin<Box<dyn Future<Output = Result<(u16, Value), String>> + Send>> + Send + Sync>;
+pub fn curl_openai_models() -> GetUrl {
+    Arc::new(move |url: String, token: String| Box::pin(async move {
+        let proto = if url.starts_with("http://") { "=http" } else { "=https" };
+        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Net, "curl");
+        c.args(["-sS", "--proto", proto, "--max-time", "15", "--max-filesize", "2097152", "-K", "-"]);
+        c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+        let mut child = c.spawn().map_err(|_| "curl could not be started to query the OpenAI-compatible endpoint.".to_string())?;
+        let mut cfg = format!("url = \"{url}\"\nheader = \"Content-Type: application/json\"\nheader = \"User-Agent: backplane-hub\"\nwrite-out = \"\\n%{{http_code}}\"\n");
+        if !token.is_empty() { cfg.push_str(&format!("header = \"Authorization: Bearer {token}\"\n")); }
+        drop(token);
+        { let mut stdin = child.stdin.take().ok_or("curl could not be started.")?; stdin.write_all(cfg.as_bytes()).await.map_err(|_| "curl closed before the request.".to_string())?; }
+        drop(cfg);
+        let mut out = child.stdout.take().ok_or("curl could not be started.")?;
+        let mut buf = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(20), async { let mut chunk = [0u8; 8192]; loop { let n = out.read(&mut chunk).await.map_err(|_| ())?; if n == 0 { break } buf.extend_from_slice(&chunk[..n]); if buf.len() > 2 << 20 { return Err(()) } } Ok::<(), ()>(()) }).await;
+        let _ = child.wait().await;
+        if !matches!(read, Ok(Ok(()))) { return Err("The OpenAI-compatible endpoint did not answer within 20 seconds.".into()) }
+        answer(&buf)
+    }))
+}
 fn curl_at(url: &'static str) -> Get {
     Arc::new(move |token: String| Box::pin(async move {
         let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Net, "curl");

@@ -155,10 +155,48 @@ pub struct Profile { pub id: String, pub provider: String, pub label: String, pu
     pub origin: String,
     /// A sync token's issue and end (seconds; 0 unknown): its end raises the renewal alert a month ahead (accounts_hub.rs `renew_alert`).
     pub made_at: u64, pub expires_at: u64,
-    /// A [`GATEWAY`] account's base URL (`ANTHROPIC_BASE_URL`); "" for every other kind.
-    pub base_url: String }
+    /// A [`GATEWAY`] or [`OPENAI_COMPAT`] account's base URL; "" for every other kind.
+    pub base_url: String,
+    /// Optional user-specified model IDs for an `OPENAI_COMPAT` account (merged with `/models` discovery).
+    pub custom_models: Vec<String> }
 /// The account kind of a Claude Code long-lived token.
 pub const SYNC: &str = "sync";
+/// The account kind of a user-configured OpenAI-compatible endpoint (Ollama, vLLM, LM Studio, LiteLLM, etc.; #1690).
+pub const OPENAI_COMPAT: &str = "openai_compat";
+
+/// Validate and normalize an OpenAI-compatible endpoint base URL (#1690).
+/// Allows `https://` to any host, or `http://` strictly to loopback (`localhost`, `127.0.0.1`, `[::1]`).
+pub fn valid_openai_base_url(raw: &str) -> Result<String, &'static str> {
+    let s = raw.trim().trim_end_matches('/');
+    if s.is_empty() || s.len() > 512 || s.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\\') {
+        return Err("Enter a valid OpenAI-compatible base URL (https://..., or http://localhost:... for a local server).");
+    }
+    let (is_http, rest) = if let Some(r) = s.strip_prefix("https://") { (false, r) }
+        else if let Some(r) = s.strip_prefix("http://") { (true, r) }
+        else { return Err("Base URL must start with https:// (or http:// for localhost/127.0.0.1).") };
+    let host_port = rest.split('/').next().unwrap_or("");
+    if host_port.is_empty() || host_port.contains('@') || rest.contains('?') || rest.contains('#') {
+        return Err("Base URL must not contain credentials, query parameters, or fragments.");
+    }
+    let host = if let Some(b) = host_port.strip_prefix('[') {
+        b.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() { return Err("Base URL is missing a host."); }
+    if is_http && !matches!(host.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1") {
+        return Err("Plaintext http:// is only allowed for local loopback endpoints (localhost, 127.0.0.1, [::1]); use https:// for remote servers.");
+    }
+    Ok(s.to_string())
+}
+fn openai_models_url(base_url: &str) -> String {
+    let b = base_url.trim_end_matches('/');
+    if b.ends_with("/v1") { format!("{b}/models") } else { format!("{b}/v1/models") }
+}
+fn host_of_url(url: &str) -> String {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
+    rest.split('/').next().unwrap_or("").to_string()
+}
 /// The vault name of a sync account's token (`hub.`: the hub's own, never listed, run or set through the secret box).
 pub fn token_name(id: &str) -> String { format!("hub.account.{id}.token") }
 /// The account kind of an Anthropic-compatible gateway (OpenRouter, a local proxy): a base URL and an API key, no sign-in and no usage limits to read. Claude Code
@@ -249,8 +287,12 @@ impl Tokens for MemTokens {
 impl Profile {
     fn public(&self) -> Value {
         let allowance = self.allowance.as_ref().map(|a| { let mut a = a.clone(); if now_s().saturating_sub(a["at"].as_u64().unwrap_or(0)) > 300 { a["state"] = json!("stale") } a });
-        json!({"id":self.id,"provider":self.provider,"label":self.label,"epoch":self.epoch,"state":self.state,"identity":self.identity,"checkedAt":self.checked_at,"catalog":self.catalog,"allowance":allowance,"message":self.message,"expiredAt":self.expired_at,
-            "kind":self.kind,"origin":self.origin,"madeAt":self.made_at,"tokenExpiresAt":self.expires_at,"baseUrl":self.base_url})
+        let mut o = json!({"id":self.id,"provider":self.provider,"label":self.label,"epoch":self.epoch,"state":self.state,"identity":self.identity,"checkedAt":self.checked_at,"catalog":self.catalog,"allowance":allowance,"message":self.message,"expiredAt":self.expired_at,
+            "kind":self.kind,"origin":self.origin,"madeAt":self.made_at,"tokenExpiresAt":self.expires_at,"baseUrl":self.base_url});
+        if self.kind == OPENAI_COMPAT && !self.custom_models.is_empty() {
+            o["customModels"] = json!(self.custom_models);
+        }
+        o
     }
 }
 // ---- the sign-in state: what a profile's state becomes on each fact ----
@@ -318,9 +360,11 @@ pub struct Accounts { root: PathBuf, inner: Mutex<Inner>, resolve: Arc<dyn Fn(&s
     usage: Mutex<Option<(super::claude_usage::Get, Option<PathBuf>)>>,
     /// The models-list request (the real hub's only: a test hub asks no API).
     models_get: Mutex<Option<super::claude_usage::Get>>,
+    /// The OpenAI-compatible `/models` discovery request (pluggable in tests).
+    openai_models_get: Mutex<Option<super::claude_usage::GetUrl>>,
     /// One usage read (and the token refresh it may need) at a time per login ("" is the CLI's own).
     usage_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Where sync accounts' tokens and gateway accounts' keys are kept (the vault; memory in a test).
+    /// Where sync accounts' tokens and gateway / OpenAI-compatible accounts' keys are kept (the vault; memory in a test).
     tokens: Mutex<Arc<dyn Tokens>>,
     /// A gateway account's models list request (claude_usage.rs `curl_gateway`); None in a unit test and a copy (the CLI's own list is all a test reads).
     gateway_get: Mutex<Option<super::claude_usage::GatewayGet>> }
@@ -340,12 +384,32 @@ fn claude_pre(p: Option<&Profile>) -> &'static [&'static str] {
     // a gateway's key is no claude.ai login either: forcing one would make the CLI refuse it
     if p.map_or(false, |p| p.kind == SYNC || p.kind == GATEWAY) { &["--setting-sources", "user"] } else { &["--setting-sources", "user", "--settings", "{\"forceLoginMethod\":\"claudeai\"}"] }
 }
-/// A registry entry's kind is one this hub knows: a CLI login, a Claude sync token, or a Claude gateway with a base URL it can use.
-fn kind_ok(p: &Value) -> bool { match p["kind"].as_str().unwrap_or("") { "" => true, SYNC => p["provider"] == "claude" && p["origin"].as_str().map_or(true, |o| o.len() <= 128),
-    GATEWAY => p["provider"] == "claude" && !gateway_url(p["baseUrl"].as_str().unwrap_or("")).is_empty(), _ => false } }
+/// A registry entry's kind is one this hub knows: a CLI login, a Claude sync token, a Claude gateway, or an OpenAI-compatible endpoint.
+fn kind_ok(p: &Value) -> bool {
+    match p["kind"].as_str().unwrap_or("") {
+        "" => true,
+        SYNC => p["provider"] == "claude" && p["origin"].as_str().map_or(true, |o| o.len() <= 128),
+        GATEWAY => p["provider"] == "claude" && !gateway_url(p["baseUrl"].as_str().unwrap_or("")).is_empty(),
+        OPENAI_COMPAT => p["provider"] == "codex" && p["baseUrl"].as_str().is_some_and(|u| valid_openai_base_url(u).is_ok()),
+        _ => false,
+    }
+}
 /// What a registry entry keeps of its kind (the rest of a profile is the caller's).
 fn saved_kind(p: &Value) -> Profile {
     if p["kind"] == GATEWAY { let url = gateway_url(p["baseUrl"].as_str().unwrap_or("")); return Profile { kind: GATEWAY.into(), identity: gateway_identity(&url), base_url: url, ..Profile::default() } }
+    if p["kind"] == OPENAI_COMPAT {
+        let base_url = p["baseUrl"].as_str().and_then(|u| valid_openai_base_url(u).ok()).unwrap_or_default();
+        let custom_models: Vec<String> = p["customModels"].as_array().into_iter().flatten()
+            .filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(50).collect();
+        let host = host_of_url(&base_url);
+        return Profile {
+            kind: OPENAI_COMPAT.into(),
+            base_url: base_url.clone(),
+            custom_models,
+            identity: json!({"baseUrl": base_url, "host": host, "auth": "api_key"}),
+            ..Profile::default()
+        };
+    }
     if p["kind"] != SYNC { return Profile { identity: json!({}), ..Profile::default() } }
     Profile { kind: SYNC.into(), origin: p["origin"].as_str().unwrap_or("").into(), made_at: p["madeAt"].as_u64().unwrap_or(0), expires_at: p["expiresAt"].as_u64().unwrap_or(0),
         identity: json!({"email":label(p["email"].as_str().unwrap_or("")),"plan":label(p["plan"].as_str().unwrap_or("")),"auth":"oauth_token"}), ..Profile::default() }
@@ -369,7 +433,7 @@ fn write_gateway_models(dir: &Path, rows: &[Value]) {
 /// #1162: a Codex sign-in that finished while the hub never took it (the hub stopped, or it missed the end) left the login in the attempt's store and the
 /// profile on none. On open such a profile takes that store (the newest, if several); the check after a restart then verifies it like any saved login.
 fn stranded_store(root: &Path, p: &Profile) -> Option<String> {
-    if p.provider != "codex" || !p.store.is_empty() || p.kind == SYNC { return None }
+    if p.provider != "codex" || !p.store.is_empty() || p.kind == SYNC || p.kind == OPENAI_COMPAT { return None }
     let base = root.join(&p.id);
     if std::fs::symlink_metadata(&base).map_or(true, |m| !m.is_dir() || m.file_type().is_symlink()) { return None }
     std::fs::read_dir(&base).ok()?.flatten().filter_map(|e| {
@@ -481,9 +545,9 @@ impl Accounts {
         // (BACKPLANE_USAGE_READ=1: a rig with stand-in agents reads the logins copied into its temp home for real; a copy never does)
         let real = !cfg!(test) && (std::env::var_os("BACKPLANE_AGENTS").map_or(true, |v| v.is_empty()) || std::env::var("BACKPLANE_USAGE_READ").map_or(false, |v| v == "1")) && std::env::var("BACKPLANE_COPY").map_or(true, |v| v != "1");
         let usage = real.then(|| (super::claude_usage::curl(), super::claude_usage::default_dir()));
-        // a gateway is the person's own endpoint: its list is read on a test hub too (a stand-in rig's fake gateway), never in a unit test or on a copy
+        // a gateway / OpenAI-compatible endpoint is the person's own endpoint: its list is read on a test hub too, never in a unit test or on a copy
         let gateway = !cfg!(test) && std::env::var("BACKPLANE_COPY").map_or(true, |v| v != "1");
-        Accounts { root, inner: Mutex::new(inner), resolve, models_get: Mutex::new(real.then(super::claude_usage::curl_models)), usage: Mutex::new(usage), usage_locks: Mutex::new(HashMap::new()), tokens: Mutex::new(Arc::new(VaultTokens)),
+        Accounts { root, inner: Mutex::new(inner), resolve, models_get: Mutex::new(real.then(super::claude_usage::curl_models)), openai_models_get: Mutex::new(gateway.then(super::claude_usage::curl_openai_models)), usage: Mutex::new(usage), usage_locks: Mutex::new(HashMap::new()), tokens: Mutex::new(Arc::new(VaultTokens)),
             gateway_get: Mutex::new(gateway.then(super::claude_usage::curl_gateway)) }
     }
     /// The registry's folder (`<home>/providers/accounts-v1`).
@@ -518,6 +582,8 @@ impl Accounts {
             if p.kind == SYNC { o["kind"] = json!(SYNC); o["origin"] = json!(p.origin); o["madeAt"] = json!(p.made_at); o["expiresAt"] = json!(p.expires_at); o["email"] = p.identity["email"].clone(); o["plan"] = p.identity["plan"].clone(); }
             // a gateway: its base URL (never its key)
             if p.kind == GATEWAY { o["kind"] = json!(GATEWAY); o["baseUrl"] = json!(p.base_url); }
+            // an OpenAI-compatible account keeps its base URL and optional custom model list; its API key lives only in the vault.
+            if p.kind == OPENAI_COMPAT { o["kind"] = json!(OPENAI_COMPAT); o["baseUrl"] = json!(p.base_url); if !p.custom_models.is_empty() { o["customModels"] = json!(p.custom_models); } }
             o }).collect::<Vec<_>>()}).to_string();
         let tmp = self.root.join(format!("profiles.json.{}.tmp", new_id()));
         let w = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).and_then(|mut f| { std::io::Write::write_all(&mut f, body.as_bytes())?; f.sync_all() }).and_then(|_| crate::plat::fs::rename(&tmp, self.root.join("profiles.json")));
@@ -561,6 +627,13 @@ impl Accounts {
         let mut env = self.store_environment(p)?;
         if p.kind == SYNC { env.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), self.token(&p.id).filter(|t| !t.is_empty()).ok_or(())?)); }
         if p.kind == GATEWAY { env.extend(gateway_env(&p.base_url, &self.token(&p.id).filter(|k| !k.is_empty()).ok_or(())?)); }
+        else if p.kind == OPENAI_COMPAT {
+            if p.base_url.is_empty() { return Err(()) }
+            let key = self.token(&p.id).filter(|t| !t.is_empty()).ok_or(())?;
+            env.push(("OPENAI_BASE_URL".into(), p.base_url.clone()));
+            env.push(("OPENAI_API_KEY".into(), key.clone()));
+            env.push(("CODEX_API_KEY".into(), key));
+        }
         Ok(env)
     }
     /// `environment` without the token (the sign-in that makes one).
@@ -670,6 +743,9 @@ impl Accounts {
     /// A test's usage request and CLI store (the real hub's are set in `open`).
     #[cfg(test)]
     pub fn set_usage(&self, get: super::claude_usage::Get, default_dir: Option<PathBuf>) { *self.usage.lock().unwrap() = Some((get, default_dir)) }
+    /// A test's OpenAI-compatible `/models` discovery hook.
+    #[cfg(test)]
+    pub fn set_openai_models_get(&self, get: super::claude_usage::GetUrl) { *self.openai_models_get.lock().unwrap() = Some(get) }
     /// The usage endpoint asked with the login's own token (claude_usage.rs), or None when this login has no token the hub can read (no store file: a keychain
     /// login, an API key) and the CLI is asked instead. An expired token is refreshed by the CLI itself first: one start of it in that store, whose startup
     /// refreshes it under the CLI's own lock; a 401 gets the same once, in case the token was replaced under the read.
@@ -813,6 +889,29 @@ impl Accounts {
             }
             // past its end the token is dead whatever the CLI says
             if p.expires_at > 0 && now_s() >= p.expires_at { fact = Fact::Refused }
+        } else if p.kind == OPENAI_COMPAT {
+            let base_url = valid_openai_base_url(&p.base_url).map_err(|e| e.to_string())?;
+            let tok = self.token(&p.id).filter(|t| !t.is_empty()).ok_or_else(|| "API key is missing from the vault for this OpenAI-compatible account.".to_string())?;
+            let host = host_of_url(&base_url);
+            identity = json!({"baseUrl": base_url, "host": host, "auth": "api_key"});
+            fp_identity = json!(["openai_compat", base_url]);
+            allowance = None;
+            let getter = self.openai_models_get.lock().unwrap().clone();
+            let mut api_body = Value::Null;
+            if let Some(get) = getter {
+                let url = openai_models_url(&base_url);
+                match get(url, tok).await {
+                    Ok((200, body)) => { fact = Fact::Proven; api_body = body; }
+                    Ok((401 | 403, _)) => { fact = Fact::Refused; }
+                    Ok((404, _)) if !p.custom_models.is_empty() => { fact = Fact::Unproven; }
+                    Ok((code, _)) => return Err(format!("OpenAI-compatible endpoint answered HTTP {code}.")),
+                    Err(e) => return Err(e),
+                }
+            } else if !p.custom_models.is_empty() {
+                fact = Fact::Unproven;
+            }
+            let discovered = super::models_probe::openai_compat_catalog(&api_body, &p.custom_models);
+            catalog = if discovered.is_empty() { p.catalog.clone() } else { discovered };
         } else if p.provider == "claude" {
             let (code, data) = self.cli(Some(&p), "claude", &["auth", "status"]).await.map_err(|_| "Claude subscription sign-in could not be verified".to_string())?;
             if code != 0 || data["loggedIn"] != true || data["authMethod"] != "claude.ai" { return Err("Claude subscription sign-in could not be verified; Console profiles and API credentials use a different store.".into()) }
@@ -990,20 +1089,70 @@ impl Accounts {
             // synctoken: a sync account made from a connected Claude account (its name and who it is), and its `claude setup-token` started at once
             let from = if op == "synctoken" { let f = self.profile(r["profile"].as_str().unwrap_or("")).map_err(|_| None)?; if f.provider != "claude" || f.kind == SYNC || f.state != "connected" { return Err(None) } Some(f) } else { None };
             let sync = from.is_some() || r["kind"] == SYNC;
-            let provider = if from.is_some() { "claude" } else { r["provider"].as_str().unwrap_or("") };
+            let oai = !sync && r["kind"] == OPENAI_COMPAT;
+            let provider = if from.is_some() { "claude" } else if oai { "codex" } else { r["provider"].as_str().unwrap_or("") };
+            let base_url = if oai {
+                valid_openai_base_url(r["baseUrl"].as_str().or_else(|| r["base_url"].as_str()).unwrap_or("")).map_err(|e| Some(e.to_string()))?
+            } else { String::new() };
+            let custom_models: Vec<String> = if oai {
+                if let Some(arr) = r["customModels"].as_array().or_else(|| r["models"].as_array()) {
+                    arr.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(50).collect()
+                } else if let Some(s) = r["customModels"].as_str().or_else(|| r["models"].as_str()) {
+                    s.split([',', '\n']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).take(50).collect()
+                } else { vec![] }
+            } else { vec![] };
+            let api_key = if oai {
+                let raw = r["apiKey"].as_str().or_else(|| r["api_key"].as_str()).unwrap_or("").trim();
+                if raw.is_empty() {
+                    if base_url.starts_with("http://") { "local".to_string() }
+                    else { return Err(Some("Enter an API key for this OpenAI-compatible endpoint.".to_string())) }
+                } else if raw.len() > 4096 || raw.chars().any(|c| c.is_control()) {
+                    return Err(Some("API key contains invalid characters.".to_string()));
+                } else { raw.to_string() }
+            } else { String::new() };
             let lab = match &from { Some(f) => label(&format!("{} sync", f.label)), None => label(r["label"].as_str().unwrap_or("")) };
+            let lab = if lab.is_empty() && oai { label(&host_of_url(&base_url)) } else { lab };
             // `unnamed`: no name was given; it is named after its email once signed in (`finish`)
             let lab = if lab.is_empty() && r["unnamed"] == true && from.is_none() { UNNAMED.to_string() } else { lab };
-            let identity = match &from { Some(f) => json!({"email":f.identity["email"],"plan":f.identity["plan"],"auth":"oauth_token"}), None if sync => json!({"email":label(r["email"].as_str().unwrap_or("")),"plan":"","auth":"oauth_token"}), None => json!({}) };
+            let identity = match &from {
+                Some(f) => json!({"email":f.identity["email"],"plan":f.identity["plan"],"auth":"oauth_token"}),
+                None if sync => json!({"email":label(r["email"].as_str().unwrap_or("")),"plan":"","auth":"oauth_token"}),
+                None if oai => json!({"baseUrl": base_url, "host": host_of_url(&base_url), "auth": "api_key"}),
+                None => json!({}),
+            };
             let p = {
                 let mut g = self.inner.lock().unwrap();
                 if !matches!(provider, "claude" | "codex") || (sync && provider != "claude") || lab.is_empty() || g.profiles.len() >= 12 { return Err(None) }
-                let p = Profile { id: new_id(), provider: provider.into(), label: lab, epoch: 1, state: "disconnected".into(), identity, kind: if sync { SYNC.into() } else { String::new() }, ..Profile::default() };
-                self.directory(&p).map_err(|_| None)?;
-                g.profiles.push(p.clone()); if self.save(&mut g).is_err() { g.profiles.pop(); return Err(None) } p
+                let id = new_id();
+                if oai {
+                    let t = self.tokens.lock().unwrap().clone();
+                    if !t.put(&id, &lab, &api_key) { return Err(Some("Could not store API key in the vault.".to_string())) }
+                }
+                let p = Profile {
+                    id, provider: provider.into(), label: lab, epoch: 1,
+                    state: if oai { "unchecked".into() } else { "disconnected".into() },
+                    identity,
+                    kind: if sync { SYNC.into() } else if oai { OPENAI_COMPAT.into() } else { String::new() },
+                    base_url, custom_models,
+                    ..Profile::default()
+                };
+                if self.directory(&p).is_err() {
+                    if oai { let t = self.tokens.lock().unwrap().clone(); t.del(&p.id); }
+                    return Err(None);
+                }
+                g.profiles.push(p.clone());
+                if self.save(&mut g).is_err() {
+                    g.profiles.pop();
+                    if oai { let t = self.tokens.lock().unwrap().clone(); t.del(&p.id); }
+                    return Err(None);
+                }
+                p
             };
             // synctoken, or an add that asks (`start`, Settings' Add Claude (sync)): its sign-in starts at once
             if from.is_some() || (sync && r["start"] == true) { self.start(&p, "sync").await.map_err(|why| why.map(str::to_string))?; }
+            else if oai && r["verify"] != false {
+                let _ = Box::pin(self.request_inner(&json!({"op":"status","profile":p.id}))).await;
+            }
             let mut s = self.snapshot(); s["made"] = json!(p.id); return Ok(s);
         }
         let pid = r["profile"].as_str().unwrap_or("").to_string();
@@ -1054,8 +1203,8 @@ impl Accounts {
                     }
                     Ok(())
                 }
-                "disconnect" if p.kind == SYNC || p.kind == GATEWAY => {
-                    // a sync token is not a login the CLI can sign out of: it is forgotten here (on a machine that made it, its linked machines forget it too)
+                "disconnect" if p.kind == SYNC || p.kind == GATEWAY || p.kind == OPENAI_COMPAT => {
+                    // a sync token or API-key endpoint is not a login the CLI can sign out of: it is forgotten here
                     if self.busy(&pid) { return turn_runs() }
                     self.update(&pid, |slot| { slot.state = "disconnected".into(); slot.catalog = vec![]; slot.allowance = None; slot.made_at = 0; slot.expires_at = 0; })?;
                     let t = self.tokens.lock().unwrap().clone(); t.del(&pid); Ok(())
@@ -1073,7 +1222,7 @@ impl Accounts {
                     if self.busy(&pid) { return turn_runs() }
                     let base = self.root.join(&pid); private_dir(&base).map_err(|_| ())?;
                     self.mutate_save(|g| { g.profiles.retain(|x| x.id != pid); g.attempts.retain(|a| a.profile != pid); })?;
-                    if p.kind == SYNC || p.kind == GATEWAY { let t = self.tokens.lock().unwrap().clone(); t.del(&pid); }
+                    if p.kind == SYNC || p.kind == GATEWAY || p.kind == OPENAI_COMPAT { let t = self.tokens.lock().unwrap().clone(); t.del(&pid); }
                     let _ = std::fs::remove_dir_all(&base); Ok(())
                 }
                 _ => Err(()),
@@ -2722,6 +2871,75 @@ if d:
         let u = a.claude_usage(Some(&a.profile(&w).unwrap())).await.unwrap();
         assert_eq!(u.source, "claude-oauth-usage");
         assert_eq!(*seen.lock().unwrap(), ["tok-revoked", "tok-fresh-2"]);
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[tokio::test]
+    async fn openai_compat_account_vault_env_discovery_and_cleanup() {
+        assert_eq!(valid_openai_base_url("https://api.example.com/v1/").unwrap(), "https://api.example.com/v1");
+        assert_eq!(valid_openai_base_url("http://127.0.0.1:11434/v1").unwrap(), "http://127.0.0.1:11434/v1");
+        assert_eq!(valid_openai_base_url("http://localhost:8000/v1").unwrap(), "http://localhost:8000/v1");
+        assert!(valid_openai_base_url("http://remote.example.com/v1").is_err(), "plaintext remote http rejected");
+        assert!(valid_openai_base_url("https://user:pass@api.example.com/v1").is_err(), "embedded credentials rejected");
+
+        let (h, sd) = dirs("openai-compat");
+        let a = mgr(&h, &sd);
+        let mem = Arc::new(MemTokens::default());
+        a.set_tokens(mem.clone());
+
+        let called = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let c2 = called.clone();
+        a.set_openai_models_get(Arc::new(move |url: String, tok: String| {
+            c2.lock().unwrap().push((url.clone(), tok.clone()));
+            Box::pin(async move {
+                if tok == "sk-bad" { return Ok((401, json!({"error": "unauthorized"}))) }
+                Ok((200, json!({"data": [
+                    {"id": "qwen2.5-coder:32b", "name": "Qwen 2.5 Coder"},
+                    {"id": "llama-3.3-70b"}
+                ]})))
+            })
+        }));
+
+        // Add OpenAI-compatible account with custom model + API key
+        let snap = a.request(&json!({
+            "op": "add",
+            "kind": OPENAI_COMPAT,
+            "label": "Local vLLM",
+            "baseUrl": "http://127.0.0.1:8000/v1/",
+            "apiKey": "sk-test-secret-key",
+            "customModels": ["my-custom-model"]
+        })).await;
+        assert_eq!(snap["error"], "", "{snap}");
+        let id = snap["made"].as_str().unwrap().to_string();
+        // API key must NEVER appear in snapshot or profiles.json
+        assert!(!snap.to_string().contains("sk-test-secret-key"));
+        let disk = std::fs::read_to_string(a.root().join("profiles.json")).unwrap();
+        assert!(!disk.contains("sk-test-secret-key"));
+        assert_eq!(mem.get(&id).as_deref(), Some("sk-test-secret-key"));
+
+        // Verify connected, catalog merged (custom + /v1/models), and env injection
+        let prof = snap["profiles"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap();
+        assert_eq!(prof["state"], "connected");
+        assert_eq!(prof["kind"], OPENAI_COMPAT);
+        assert_eq!(prof["baseUrl"], "http://127.0.0.1:8000/v1");
+        let cat_ids: Vec<&str> = prof["catalog"].as_array().unwrap().iter().filter_map(|m| m["id"].as_str()).collect();
+        assert_eq!(cat_ids, vec!["my-custom-model", "qwen2.5-coder:32b", "llama-3.3-70b"]);
+
+        let p_obj = a.profile(&id).unwrap();
+        let env = a.environment(Some(&p_obj)).unwrap();
+        assert!(env.iter().any(|(k, v)| k == "OPENAI_BASE_URL" && v == "http://127.0.0.1:8000/v1"));
+        assert!(env.iter().any(|(k, v)| k == "OPENAI_API_KEY" && v == "sk-test-secret-key"));
+        assert!(env.iter().any(|(k, v)| k == "CODEX_API_KEY" && v == "sk-test-secret-key"));
+
+        // 401 marks expired
+        mem.put(&id, "Local vLLM", "sk-bad");
+        let snap2 = a.request(&json!({"op": "status", "profile": id})).await;
+        let prof2 = snap2["profiles"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap();
+        assert_eq!(prof2["state"], "expired");
+
+        // Remove cleans up vault token
+        let _ = a.request(&json!({"op": "remove", "profile": id})).await;
+        assert!(mem.get(&id).is_none());
         let _ = std::fs::remove_dir_all(&h);
     }
 }

@@ -17,10 +17,21 @@ static LIVE: RwLock<Option<(String, String, String, Arc<Value>, Arc<Value>)>> = 
 /// them as `accepts: {claude: [...]}` only when there are some, so every sanitizer (`model_compatible`) keeps a gateway thread's model; the picker never lists them
 /// from there (a thread on the gateway gets its account's catalog, present/keys.rs `info_for_thread`).
 static ACCEPTS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// The models Codex threads may run beyond the detected list: those of the hub's OpenAI-compatible accounts (`OPENAI_COMPAT`, `set_codex_accepts`).
+static CODEX_ACCEPTS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 fn served(raw: &str) -> (String, String, String, Arc<Value>, Arc<Value>) {
     let accepts = ACCEPTS.read().map(|a| a.clone()).unwrap_or_default();
+    let codex_accepts = CODEX_ACCEPTS.read().map(|a| a.clone()).unwrap_or_default();
     let mut parsed = serde_json::from_str::<Value>(raw).unwrap_or(Value::Null);
-    let text = if accepts.is_empty() || !parsed.is_object() { raw.to_string() } else { parsed["accepts"] = json!({"claude": accepts}); parsed.to_string() };
+    let text = if (accepts.is_empty() && codex_accepts.is_empty()) || !parsed.is_object() {
+        raw.to_string()
+    } else {
+        let mut obj = serde_json::Map::new();
+        if !accepts.is_empty() { obj.insert("claude".into(), json!(accepts)); }
+        if !codex_accepts.is_empty() { obj.insert("codex".into(), json!(codex_accepts)); }
+        parsed["accepts"] = Value::Object(obj);
+        parsed.to_string()
+    };
     let all_val = all_value_of(&parsed);
     let all = all_val.to_string();
     (raw.to_string(), text, all, Arc::new(parsed), Arc::new(all_val))
@@ -29,6 +40,14 @@ fn served(raw: &str) -> (String, String, String, Arc<Value>, Arc<Value>) {
 pub fn set_accepts(mut ids: Vec<String>) -> bool {
     ids.sort(); ids.dedup();
     { let mut a = ACCEPTS.write().unwrap_or_else(|e| e.into_inner()); if *a == ids { return false } *a = ids; }
+    let mut g = LIVE.write().unwrap_or_else(|e| e.into_inner());
+    let raw = g.as_ref().map(|x| x.0.clone()).unwrap_or_else(builtin);
+    *g = Some(served(&raw)); true
+}
+/// The OpenAI-compatible accounts' models become the ones Codex threads may run beyond the detected list (`CODEX_ACCEPTS`); answers whether that changed.
+pub fn set_codex_accepts(mut ids: Vec<String>) -> bool {
+    ids.sort(); ids.dedup();
+    { let mut a = CODEX_ACCEPTS.write().unwrap_or_else(|e| e.into_inner()); if *a == ids { return false } *a = ids; }
     let mut g = LIVE.write().unwrap_or_else(|e| e.into_inner());
     let raw = g.as_ref().map(|x| x.0.clone()).unwrap_or_else(builtin);
     *g = Some(served(&raw)); true
