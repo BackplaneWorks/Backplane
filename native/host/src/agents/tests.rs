@@ -1844,6 +1844,47 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     assert!(!ok, "{r}"); assert!(lock_now(&ag, &sch_lock).await["holder"].is_null(), "{}", lock_now(&ag, &sch_lock).await);
     ag.shutdown();
 }
+/// kicad_edit's `create` (kicad/knew.rs): the first file of a new project and its project file, never over a file that is there.
+#[tokio::test(flavor = "multi_thread")] async fn kicad_edit_creates_a_new_projects_files_and_never_overwrites_one() {
+    let (_hub, ag, _h, w) = locks_up("kcreate", |_| String::new()).await;
+    let dir = format!("{}/boards/demo", w.display()); let (sch, pro, pcb) = (format!("{dir}/demo.kicad_sch"), format!("{dir}/demo.kicad_pro"), format!("{dir}/demo.kicad_pcb"));
+    // a path that is not there, without create: nothing is made, and the way to make it is said
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "ops": [{"find": {"kind": "symbol"}}]})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("does not exist") && r["error"].as_str().unwrap().contains("create: true") && !Path::new(&dir).exists(), "{r}");
+    // a setting KiCad has no value for: refused before a folder or a file is made, or a lock taken
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "create": {"paper": "A9"}})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("no paper") && !Path::new(&dir).exists(), "{r}");
+    assert!(lock_now(&ag, &crate::files::kicad::canonical::doc_lock(&sch)).await.is_null());
+    // the new schematic and its project file, the document's lock taken for the writer as any write takes it
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "create": {"paper": "A3", "title": "Demo"}, "show": false})).await;
+    assert!(ok, "{r}"); assert_eq!(r["created"], json!([pro, sch]), "{r}"); assert_eq!(r["results"], json!([]));
+    let text = std::fs::read_to_string(&sch).unwrap(); assert!(text.starts_with("(kicad_sch\n\t(version 20260306)") && text.contains("(paper \"A3\")") && text.contains("(title \"Demo\")"), "{text}");
+    let p: Value = serde_json::from_str(&std::fs::read_to_string(&pro).unwrap()).unwrap(); assert_eq!(p["meta"]["filename"], "demo.kicad_pro");
+    assert_eq!(lock_now(&ag, &crate::files::kicad::canonical::doc_lock(&sch)).await["holder"]["id"], T1);
+    // create again, with ops or without, by its writer or another thread: refused, and the file is byte for byte the person's
+    std::fs::write(&sch, "the person's schematic").unwrap();
+    for (th, a) in [(T1, json!({"path": sch, "create": true})), (T1, json!({"path": sch, "create": {"paper": "A4"}, "ops": [{"add": [{"label": {"text": "X", "at": [1, 2]}}]}]})), (T2, json!({"path": sch, "create": true}))] {
+        let (ok, r) = ag.tool_kicad_edit(th, &a).await; let e = r["error"].as_str().unwrap_or("");
+        assert!(!ok && e.contains("already exists") && e.contains("never overwrites") && e.contains("without create"), "{r}");
+        assert_eq!(std::fs::read_to_string(&sch).unwrap(), "the person's schematic");
+    }
+    // a second schematic in the project's folder is a sheet of it; a board of another name is not this project's
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": format!("{dir}/power.kicad_sch"), "create": true})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("sheet symbol") && !Path::new(&format!("{dir}/power.kicad_sch")).exists(), "{r}");
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": format!("{dir}/other.kicad_pcb"), "create": true})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("demo.kicad_pcb") && !Path::new(&format!("{dir}/other.kicad_pcb")).exists(), "{r}");
+    // the project's board: its own file alone, the project file as it was
+    let before = std::fs::read(&pro).unwrap();
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": pcb, "create": {"layers": 4, "size": [50, 40]}, "show": false})).await;
+    assert!(ok, "{r}"); assert_eq!(r["created"], json!([pcb]));
+    let text = std::fs::read_to_string(&pcb).unwrap(); assert!(text.contains("\"In2.Cu\"") && text.contains("(gr_rect") && std::fs::read(&pro).unwrap() == before, "{text}");
+    // a document another thread holds is not created under it: the lock's refusal, and no file
+    let other = format!("{}/boards/two/two.kicad_sch", w.display());
+    let (ok, _) = ag.tool_lock_acquire(T2, &json!({"name": crate::files::kicad::canonical::doc_lock(&other), "note": "mine"})).await; assert!(ok);
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": other, "create": true})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains(T2) && !Path::new(&other).exists(), "{r}");
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn a_document_lock_held_by_a_crashed_or_idle_thread_is_cleared() {
     let seed = |w: &Path| { let p = w.join("b.kicad_pcb"); std::fs::write(p, "x").unwrap(); String::new() };
     let (hub, ag, _h, w) = locks_up("lkd", seed).await;

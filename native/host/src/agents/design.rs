@@ -212,9 +212,21 @@ impl Agents {
             }) }
             fn check<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::report_of(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
             fn check_before<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::report_of_cached(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
+            // (a link that points nowhere counts as there: KiCad would write through it)
+            fn exists(&self, path: &str) -> Option<bool> { Some(std::path::Path::new(&kc::route(path)).symlink_metadata().is_ok()) }
+            fn routed(&self, path: &str) -> String { kc::route(path) }
+            fn make_dir(&self, dir: &str) { let _ = std::fs::create_dir_all(kc::route(dir)); }
         }
         let path = a["path"].as_str().unwrap_or("");
         if !crate::plat::fs::is_abs(path) { return fail("path must be the absolute path of the board (.kicad_pcb) or schematic (.kicad_sch) to edit") }
+        let creating = !a["create"].is_null() && a["create"] != json!(false);
+        let no_ops = a["ops"].as_array().map_or(a["ops"].is_null(), |o| o.is_empty());
+        // a new file is planned before anything else is asked: a path that exists, a second project in a folder or a bad setting is refused here
+        if creating { if let Err(e) = self.kicad_create_plan(path, &a["create"]).await { return fail(&e) } }
+        // (a `close` of a document that is not there is answered as already closed, kedit.rs)
+        else if (path.ends_with(".kicad_sch") || path.ends_with(".kicad_pcb")) && !a["ops"].as_array().is_some_and(|o| !o.is_empty() && o.iter().all(|x| x.get("close").is_some())) && !std::path::Path::new(&kc::route(path)).exists() && crate::files::kicad::embed::gui_route(&crate::files::kicad::ipc::pro_of(path)).is_none() {
+            return fail(&kedit::missing(path, &crate::files::kicad::ipc::pro_of(path)))
+        }
         // what an agent may never send is refused before anything is opened or locked
         for op in a["ops"].as_array().into_iter().flatten() {
             if let Some(why) = crate::files::kicad::ipc::approval_refused(&kedit::full_type(op["ipc"]["type"].as_str().unwrap_or("")), &op["ipc"]["message"]) { return fail(&why) }
@@ -222,6 +234,16 @@ impl Agents {
         // the person is at work in this KiCad: a change waits for the agent to have seen what they are doing, as after a kicad_ipc read's `person`
         if kedit::writes(&a["ops"]) && a["person_seen"].as_bool() != Some(true) {
             if let Some(p) = crate::files::kicad::coedit::person_now(&crate::files::kicad::ipc::pro_of(path)) { return (false, json!({"error": kedit::person_first(&p), "person": p})) }
+        }
+        // the new file (and its project file, in a folder that has none), written before KiCad is asked to open it
+        let created: Vec<String> = if creating { match self.kicad_create(thread, path, &a["create"]).await { Ok(c) => c, Err(e) => return fail(&e) } } else { vec![] };
+        let names = |c: &[String]| c.iter().map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).collect::<Vec<_>>();
+        if creating && no_ops {
+            // new files alone: committed to main as a save is, and shown
+            self.design_record_note(thread, "save", "").await;
+            let mut v = json!({"created": created, "results": [], "next": "The files are new and empty: send the ops for this path without create."});
+            if a["show"].as_bool().unwrap_or(true) && self.viewer_show(thread, path, "", false, false).await.0 { v["shown"] = json!(true) }
+            return (true, v)
         }
         let via = Via { ag: self, thread, path, person: std::sync::Mutex::new(Value::Null), caps: crate::files::kicad::ipc::runtime(&self.hub).await.caps };
         let spill_dir = std::path::PathBuf::from(&self.hub.cfg.home).join("cache").join("kicad-edit");
@@ -235,6 +257,7 @@ impl Agents {
         let served = json!(served);
         match r {
             Ok(mut v) => { v["served_by"] = served;
+                if !created.is_empty() { v["created"] = json!(created) }
                 let p = via.person.lock().unwrap().clone(); if !p.is_null() { v["person"] = p }
                 // a saved edit is shown: the person's viewer turns to the document, as `viewer_show` after the save would have it (show: false leaves it)
                 // (a thread whose person turned Follow agent on is brought to the edit's place even when `show` is false: kicad/follow.rs)
@@ -253,8 +276,29 @@ impl Agents {
                 kedit::cap_response(&mut v, kedit::RESPONSE_MAX_CHARS, Some(&spill_dir));
                 (true, v)
             }
+            // the new files stay (KiCad may have them open): the next call edits them, and must not ask for them again
+            Err(e) if !created.is_empty() => { self.design_record_note(thread, "save", "").await;
+                (false, json!({"error": format!("{e} This call created {} ({} there now, with nothing the ops did not save): send the ops again without create.", names(&created).join(" and "), if created.len() == 1 { "it is" } else { "they are" }), "created": created, "served_by": served})) }
             Err(e) => (false, json!({"error": e, "served_by": served})),
         }
+    }
+    /// What `kicad_edit`'s `create` would write for `path` (kicad/knew.rs): the new board or root schematic, and the project file when its
+    /// folder has none. Refused, with nothing written: a path that exists, a second project in a folder, a setting KiCad has no such value for.
+    async fn kicad_create_plan(&self, path: &str, opts: &Value) -> Result<Vec<(String, String)>, String> {
+        use crate::files::kicad::knew;
+        let (routed, opts) = (kc::route(path), opts.clone());
+        tokio::task::spawn_blocking(move || { let p = std::path::Path::new(&routed);
+            knew::plan(&routed, &opts, p.symlink_metadata().is_ok(), &p.parent().map(knew::pros_in).unwrap_or_default()) }).await.map_err(|e| e.to_string())?
+    }
+    /// `kicad_edit`'s `create`: the planned files written, each only if it is not there (`knew::write_new`), under what any write of the
+    /// thread to a design file is held to: never on a copy hub, never in a review, the turn's snapshot first, the document's lock taken.
+    async fn kicad_create(self: &Arc<Self>, thread: &str, path: &str, opts: &Value) -> Result<Vec<String>, String> {
+        if crate::copy::on() { return Err("this hub runs on a copy of a real log and writes no design files: nothing was created".into()) }
+        let files = self.kicad_create_plan(path, opts).await?;
+        let routed = kc::route(path);
+        self.write_guard(thread, &routed).await?;
+        self.kicad_gate_take(thread, path, "kiapi.common.commands.SaveDocument").await?;
+        tokio::task::spawn_blocking(move || crate::files::kicad::knew::write_new(&files)).await.map_err(|e| e.to_string())?
     }
     /// Whether the thread's project has a board or schematic (its canonical design files).
     pub async fn has_design(&self, thread: &str) -> bool {
