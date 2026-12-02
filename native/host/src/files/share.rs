@@ -72,7 +72,7 @@ pub fn owner_of(projects: &[(String, PathBuf)], real: &Path) -> Option<(String, 
 pub fn roots_of(m: &crate::model::Model, home: &Path, extra: &str) -> Vec<PathBuf> {
     let mut v: Vec<String> = m.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect();
     v.extend(m.threads.values().filter(|t| !t.deleted && !t.worktree.is_empty()).map(|t| t.worktree.clone()));
-    v.extend([home.join("attachments"), home.join("far-files")].iter().map(|p| p.to_string_lossy().into_owned()));
+    v.extend([home.join("attachments"), home.join("far-files"), home.join("cache").join("viewer-render")].iter().map(|p| p.to_string_lossy().into_owned()));
     v.extend(extra.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string));
     let mut out: Vec<PathBuf> = vec![];
     for r in v { if let Ok(c) = crate::plat::fs::canonicalize(Path::new(&r)) { if c.is_dir() && !out.contains(&c) && !too_wide(&c) { out.push(c) } } }
@@ -117,6 +117,9 @@ pub fn local_path(p: &str) -> Option<PathBuf> {
         let rest = rest.split('?').next().unwrap_or(rest);
         decoded = crate::present::filelink::url_path(rest);
         decoded.as_str()
+    } else { p };
+    let p = if p.len() >= 4 && p.starts_with('/') && p.as_bytes()[1].is_ascii_alphabetic() && p.as_bytes()[2] == b':' && matches!(p.as_bytes()[3], b'/' | b'\\') {
+        &p[1..]
     } else { p };
     if p.contains('\0') || !crate::files::mimg::no_climb(p) { return None }
     let full = match p.strip_prefix("~/") { Some(r) => PathBuf::from(crate::plat::dirs::home_or_empty()).join(r), None => PathBuf::from(p) };
@@ -183,7 +186,11 @@ pub fn open_real(who: Who, roots: &[PathBuf], home: &Path, real: &Path) -> Resul
 fn rule(who: Who, roots: &[PathBuf], home: &Path, real: &Path) -> Result<(), &'static str> {
     let real = real.to_path_buf();
     let home = crate::plat::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    let own: Vec<PathBuf> = if who == Who::Browser { vec![home.join("attachments")] } else { vec![home.join("attachments"), home.join("far-files")] };
+    let own: Vec<PathBuf> = if who == Who::Browser {
+        vec![home.join("attachments"), home.join("cache").join("viewer-render")]
+    } else {
+        vec![home.join("attachments"), home.join("far-files"), home.join("cache").join("viewer-render")]
+    };
     if real.starts_with(&home) && !own.iter().any(|o| real.starts_with(o)) { return Err("that file is not shared") }
     // the deepest root that holds it decides what is "on the way"
     let Some(root) = roots.iter().filter(|r| real.starts_with(r)).max_by_key(|r| r.components().count()) else { return Err("that file is not in a project") };

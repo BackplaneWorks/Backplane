@@ -7,8 +7,8 @@ use serde_json::Value;
 use std::sync::Mutex;
 
 /// The focus not yet shown (its page or sheet or frame is on its way) and the last `seq` of a thread seen: what is old news is never replayed.
-struct Seen { thread: String, seq: u64, pending: Option<(Value, std::time::Instant)>, pause_sent: bool }
-static SEEN: Mutex<Seen> = Mutex::new(Seen { thread: String::new(), seq: 0, pending: None, pause_sent: false });
+struct Seen { thread: String, seq: u64, pending: Option<(Value, std::time::Instant)>, pause_sent: bool, switch_sent_seq: u64 }
+static SEEN: Mutex<Seen> = Mutex::new(Seen { thread: String::new(), seq: 0, pending: None, pause_sent: false, switch_sent_seq: 0 });
 const PENDING_FOR: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Whether a person's hand on the view pauses following: it is on and not already paused.
@@ -84,8 +84,18 @@ pub fn tick(app: &mut Backplane) {
     if at.elapsed() > PENDING_FOR { s.pending = None; return }
     drop(s);
     let viewer = &app.data["thread"]["viewer"];
-    // the page is the hub's `view` push (the edit's file): wait for it to be on show
-    if viewer["open"].as_str() != focus["page"].as_str() { return }
+    // If Follow agent is active and the agent edited the other document (e.g. switched from
+    // schematic -> board), auto-switch the viewer once for this focus seq instead of waiting forever.
+    if viewer["open"].as_str() != focus["page"].as_str() {
+        let mut s = SEEN.lock().unwrap();
+        if s.switch_sent_seq != s.seq {
+            if let Some(page) = focus["page"].as_str().filter(|p| matches!(*p, "board" | "schematic")) {
+                s.switch_sent_seq = s.seq;
+                let _ = app.tx.try_send(super::viewer::view_kind(page));
+            }
+        }
+        return
+    }
     let sheet = focus["sheet"].as_str().unwrap_or("");
     if focus["page"] == "schematic" {
         let cur = viewer["key"].as_str().unwrap_or("").splitn(3, '|').nth(2).unwrap_or("");

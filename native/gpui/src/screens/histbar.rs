@@ -105,7 +105,8 @@ pub fn picture(app: &mut Backplane) {
 /// Watch `path` for the open file ("" the file itself, or its sheet): the hub draws it as a plot with this key suffix.
 fn watch(app: &mut Backplane, path: &str) {
     let Some((kind, _, root, _)) = open_file(app) else { return };
-    let _ = app.tx.try_send(Command::Rpc("kicad.watch".into(), super::settings::Secret(json!({"kind": kind, "root": root, "path": path, "tree": ""})), "cmp"));
+    let kept = super::plot::kept_chunk_hashes();
+    let _ = app.tx.try_send(Command::Rpc("kicad.watch".into(), super::settings::Secret(json!({"kind": kind, "root": root, "path": path, "tree": "", "keptChunks": kept})), "cmp"));
 }
 /// Forced watch payload for retrying a historical version or comparison currently owned by the history bar.
 pub fn retry_watch_payload(kind: &str, root: &str, cmp: &Cmp) -> serde_json::Value {
@@ -219,22 +220,35 @@ pub fn jump(app: &mut Backplane) {
     for id in [s.row.as_str(), s.entry.as_str()] { if held(app, id) { return app.timeline_goto(id) } }
 }
 
-/// Step playback: from the step after the one on show (the first from live) every 1.2 s to the newest, then back to live. A press while it plays stops it.
+/// Step playback: from the step after the one on show (the first from live) to the newest, then back to live.
+/// Waits for each step's plot frame to arrive (up to 6 s) before advancing so playback never outruns the plotter.
 pub fn play(app: &mut Backplane, cx: &mut Context<Backplane>) {
     if app.screens.plots[0].hist.playing { return stop(app) }
     let n = app.screens.plots[0].hist.steps.as_ref().map_or(0, |h| h.steps.len()); if n == 0 { return }
     app.screens.plots[0].hist.playing = true; app.screens.plots[0].hist.play += 1; let token = app.screens.plots[0].hist.play;
     let first = match app.screens.plots[0].hist.at { Some(i) if i + 1 < n => i + 1, _ => 0 };
     select(app, Some(first)); app.screens.plots[0].hist.playing = true;
-    cx.spawn(async move |weak, cx| loop {
-        cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
-        let go = weak.update(cx, |app, cx| {
-            if app.screens.plots[0].hist.play != token || !app.screens.plots[0].hist.playing { return false }
-            let n = app.screens.plots[0].hist.steps.as_ref().map_or(0, |h| h.steps.len());
-            match app.screens.plots[0].hist.at { Some(i) if i + 1 < n => { select(app, Some(i + 1)); app.screens.plots[0].hist.playing = true; } _ => { app.screens.plots[0].hist.playing = false; select(app, None); } }
-            cx.notify(); app.screens.plots[0].hist.playing
-        }).unwrap_or(false);
-        if !go { break }
+    cx.spawn(async move |weak, cx| {
+        let mut waited_ms: u64 = 0;
+        loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            waited_ms += 300;
+            let state = weak.update(cx, |app, cx| {
+                if app.screens.plots[0].hist.play != token || !app.screens.plots[0].hist.playing { return (false, false) }
+                // Wait until the requested step's frame is on screen (at least 1.2s per step, or 6s max wait if a step fails to load).
+                let want = app.screens.plots[0].compare.as_ref().map(|c| format!("{}{}", c.base, shown(c)));
+                let ready = want.as_ref().map_or(true, |w| app.screens.plot.frame.as_ref().is_some_and(|f| &f.key == w));
+                if (!ready && waited_ms < 6000) || (ready && waited_ms < 1200) {
+                    return (true, false);
+                }
+                let n = app.screens.plots[0].hist.steps.as_ref().map_or(0, |h| h.steps.len());
+                match app.screens.plots[0].hist.at { Some(i) if i + 1 < n => { select(app, Some(i + 1)); app.screens.plots[0].hist.playing = true; } _ => { app.screens.plots[0].hist.playing = false; select(app, None); } }
+                cx.notify();
+                (app.screens.plots[0].hist.playing, true)
+            }).unwrap_or((false, false));
+            if !state.0 { break }
+            if state.1 { waited_ms = 0; }
+        }
     }).detach();
 }
 

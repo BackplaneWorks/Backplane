@@ -195,17 +195,34 @@ pub struct Frame { pub key: String, pub fam: String, pub bbox: [f32; 4], pub edg
 #[derive(Default)]
 /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ pub struct Store { pub sheets: Vec<Sheet>, /** each sheet file's references (Hier.refs), for "C39 is on the sheet ..." */ pub sheet_refs: Vec<(String, Vec<String>)>, held: std::collections::HashMap<String, Vec<Arc<Chunk>>>, held_key: String, pub frame: Option<Frame>, pub frames: std::collections::HashMap<String, Frame>, /** source keys currently waiting on a Retry with their start time (cleared only by a frame for that exact key, or after 15 s) */ pub retrying: std::collections::HashMap<String, std::time::Instant> }
 
-const MAX_SOURCES: usize = 16;
+const MAX_SOURCES: usize = 64;
+
+fn source_family(key: &str) -> (&str, &str) {
+    let mut it = key.splitn(3, '|');
+    (it.next().unwrap_or(""), it.next().unwrap_or(""))
+}
 
 impl Store {
     pub fn reset(&mut self) { self.held.clear(); self.held_key.clear(); self.frame = None; self.frames.clear(); self.retrying.clear(); }
-    /// Drop sources the acknowledged watch set no longer streams, including their delta bases.
+    /// Drop displayed frames the acknowledged watch set no longer streams.
+    /// Keeps `held` delta bases intact (bounded by `MAX_SOURCES`) because the hub's `watch.rs`
+    /// carries the previous source's chunks as `base` across step/Live switches, and keeps
+    /// `self.frame` when switching between versions of the same file family so stepping does not
+    /// blink to "Loading…".
     pub fn retain_keys(&mut self, keys: &[String]) {
         self.frames.retain(|key, _| keys.contains(key));
-        self.held.retain(|key, _| keys.contains(key));
         self.retrying.retain(|key, _| keys.contains(key));
-        if !self.held.contains_key(&self.held_key) { self.held_key.clear(); }
-        if self.frame.as_ref().is_some_and(|frame| !keys.contains(&frame.key)) { self.frame = None; }
+        if self.frame.as_ref().is_some_and(|frame| {
+            !keys.contains(&frame.key) && {
+                let ff = source_family(&frame.key);
+                !keys.iter().any(|k| {
+                    let kf = source_family(k);
+                    !ff.0.is_empty() && ff == kf
+                })
+            }
+        }) {
+            self.frame = None;
+        }
     }
     fn fail(&mut self, key: String, fam: String, why: &str, retryable: Option<bool>) {
         self.retrying.remove(&key);
@@ -257,7 +274,13 @@ impl Store {
         // can never evict a chunk that appears later in the same frame's `cs` array.
         for (h, ch) in to_cache { cache_chunk(&h, &ch); }
         let four = |k: &str| -> [f32; 4] { match o.get(k) { Some(C::Arr(a)) if a.len() >= 4 => [0, 1, 2, 3].map(|i| a[i].int().unwrap_or(0) as f32), _ => [0.; 4] } };
-        if self.held.len() >= MAX_SOURCES && !self.held.contains_key(&key) { self.held.clear(); self.frames.clear(); }
+        if self.held.len() >= MAX_SOURCES && !self.held.contains_key(&key) {
+            // Evict one older source that is neither the current base nor the incoming key,
+            // instead of wiping the entire held map (which would break delta bases on Live/step switches).
+            if let Some(evict) = self.held.keys().find(|k| *k != &key && *k != &from && *k != &self.held_key).cloned() {
+                self.held.remove(&evict);
+            }
+        }
         self.held.insert(key.clone(), cs.clone()); self.held_key = key.clone();
         let f = Frame { key: key.clone(), fam, bbox: four("box"), edge: four("edge"), thick: o.get("thick").and_then(C::int).unwrap_or(1600) as f32, chunks: cs, none: String::new(), retryable: None,
             note: o.get("note").and_then(C::text).unwrap_or("").to_string(), warn: o.get("warn").and_then(C::int).unwrap_or(0) != 0 };
