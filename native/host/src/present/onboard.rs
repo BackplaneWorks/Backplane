@@ -47,7 +47,7 @@ pub struct Step { pub id: &'static str, pub group: &'static str, pub title: Stri
 
 /// The steps' ids in order. Ids of the old setup (install, home, usage, claude, codex, others, kicad, freecad, machine, phone, remote, thread,
 /// the tour's pages, uber) are ignored where they are kept (`onboard.step`, `onboard.skipped`, `onboard.seen`).
-pub const STEPS: &[&str] = &["welcome", "agents", "tools", "uber", "alwayson", "project", "done"];
+pub const STEPS: &[&str] = &["welcome", "cloud", "agents", "tools", "uber", "alwayson", "project", "done"];
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 fn set<'a>(st: &'a State, k: &str) -> &'a str { st.settings.get(k).map(String::as_str).unwrap_or("") }
@@ -165,33 +165,16 @@ impl<'a> Ask<'a> {
 // ---- the steps ----
 
 fn welcome(f: &Facts, c: &Client) -> Step {
-    let body = "Backplane runs coding agents on your boards, schematics and mechanical parts. Six short steps set it up. Skip any you do not need, and come back to them from Settings, Setup.".to_string();
+    let body = "Backplane runs coding agents on your boards, schematics and mechanical parts. Seven short steps set it up. Skip any you do not need, and come back to them from Settings, Setup.".to_string();
     let mut folder = row("Data folder", &format!("{}. Your threads, settings, bots and keys are kept here, and the hub runs your agents from it.", f.home), vec![]);
     if c.launcher { folder["buttons"] = json!([btn("Choose another", "ob-home", "", false)]); }
-    let mut rows = vec![folder, enterprise_row(f.info), usage_row(f)];
+    let mut rows = vec![folder, usage_row(f)];
     if let Some(v) = import_info(f.info) {
         let from = s(&v, "from");
         rows.push(row("Backplane 0.14", &if from.is_empty() { "Your 0.14 data was copied into this hub.".to_string() } else { format!("Your 0.14 data is in {from}. This hub can copy its projects, threads, bots and settings. The 0.14 folder is only read.") }, vec![]));
         rows.extend(import_rows(f.info));
     }
     Step { id: "welcome", group: "", title: "Welcome to Backplane".into(), body, rows, choices: vec![], panel: String::new(), done: !f.home.is_empty(), task: false, accept: false }
-}
-
-/// Backplane Cloud / Enterprise sign-in entry point on Welcome, driven by hub info `enterprise.status`.
-fn enterprise_row(info: &Value) -> Value {
-    let v: Value = serde_json::from_str(s(info, "enterprise.status")).unwrap_or(Value::Null);
-    if v["connected"] == true {
-        let email = s(&v, "email");
-        let org = s(&v, "org_name");
-        let who = match (email.is_empty(), org.is_empty()) {
-            (false, false) => format!("Signed in as {email} ({org}). Settings sync automatically."),
-            (false, true) => format!("Signed in as {email}. Settings sync automatically."),
-            _ => "Connected. Settings sync automatically.".into(),
-        };
-        row("Backplane Cloud", &who, vec![btn("Manage", "ob-open-accounts", "", false)])
-    } else {
-        row("Backplane Cloud", "Sign in to sync settings across machines and connect to your organization.", vec![btn("Sign in", "ob-open-accounts", "", false)])
-    }
 }
 
 /// The anonymous-usage switch, one row: On is preselected, and finishing setup with it on is the choice (docs/telemetry.md).
@@ -677,7 +660,7 @@ fn finish(marks: &[(String, String, Mark)]) -> Step {
 }
 
 fn all(f: &Facts, st: &State, session: &Value, c: &Client, user_home: &str) -> Vec<Step> {
-    vec![welcome(f, c), agents(f, session), tools(f, st, session), super::onboard_uber::step(f, session), alwayson(f, session, c), project(f, session, user_home)]
+    vec![welcome(f, c), super::onboard_cloud::step(f, session), agents(f, session), tools(f, st, session), super::onboard_uber::step(f, session), alwayson(f, session, c), project(f, session, user_home)]
 }
 
 fn mark(st: &State, x: &Step) -> Mark {
@@ -743,7 +726,7 @@ pub fn page(st: &State, session: &Value, info: &Value, c: &Client, user_home: &s
     // the steps are counted without Done, and Done has no number: "7 of 7" read as one more step to do
     let counter = if last { String::new() } else { format!("{} of {}", i + 1, steps.len() - 1) };
     json!({"id": x.id, "step": i, "count": steps.len(), "counter": counter, "title": x.title, "body": x.body, "next": next, "back": "Back", "skip": if last { "" } else { "Finish later" }, "first": i == 0, "off": "",
-        "end": if last { "" } else { "End setup" }, "quiet_next": quiet_next, "group": x.group, "panel": x.panel, "rows": rows, "choices": x.choices, "steps": rail, "state": mark(st, x).word(), "progress": format!("{done_n} of {} done", marks.len() - 1)})
+        "end": if last { "" } else { "End setup" }, "open_url": if x.id == "cloud" { super::onboard_cloud::open_url(info) } else { String::new() }, "quiet_next": quiet_next, "group": x.group, "panel": x.panel, "rows": rows, "choices": x.choices, "steps": rail, "state": mark(st, x).word(), "progress": format!("{done_n} of {} done", marks.len() - 1)})
 }
 
 /// The rows of Settings, Setup: where it stands, and the way back in. A phone only says where setup is.
@@ -753,7 +736,7 @@ pub fn settings_rows(st: &State, session: &Value, info: &Value, c: &Client, user
     let done = set(st, "onboard.done") == "1";
     let mut v = vec![if done { row("Setup is finished", &format!("{}. Run it again to check what changed.", s(&p, "progress")), vec![btn("Run setup again", "ob-open", "start", true)]) }
         else if !set(st, "onboard.step").is_empty() { row("Setup is not finished", &s(&p, "progress").to_string(), vec![btn("Resume setup", "ob-open", "resume", true), btn("Start again", "ob-open", "start", false)]) }
-        else { row("Setup", "Six short steps: agents, design tools, your uberbot's name, where it lives and a first project.", vec![btn("Run setup", "ob-open", "start", true)]) }];
+        else { row("Setup", "Seven short steps: an optional account, agents, design tools, your uberbot's name, where it lives and a first project.", vec![btn("Run setup", "ob-open", "start", true)]) }];
     for x in p["steps"].as_array().into_iter().flatten().filter(|x| s(x, "id") != "done") {
         let word = match s(x, "state") { "done" => "Done", "skipped" => "Skipped", _ => "Not done" };
         v.push(row(s(x, "title"), word, vec![btn("Go", "ob-go", s(x, "id"), false)]));
@@ -783,7 +766,7 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
     if !action.starts_with("ob-") && action != "bfield" && !(step4_press(action) && due(st, session)) { return None }
     if action == "bfield" {
         let (name, text) = value.split_once('\u{1f}')?;
-        if !(matches!(name, "obkicad" | "obfreecad" | "obproject" | "obfirst" | "obubername" | "obubercustom") || name.starts_with("obaon")) { return None }
+        if !(matches!(name, "obkicad" | "obfreecad" | "obproject" | "obfirst" | "obubername" | "obubercustom" | "obcloudurl") || name.starts_with("obaon")) { return None }
         return Some(Out { patch: json!({"drafts": {format!("@f.{name}"): text}}), cmds: vec![] })
     }
     let mut ask = Ask { hub, rid: session["rid"].as_u64().unwrap_or(1), cmds: vec![] };
@@ -797,13 +780,16 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
     };
     // finishing setup with the telemetry step on screen is the disclosure: recorded before setup is marked done (settings/telemetry.rs)
     let end = |ask: &mut Ask| -> Value { ask.send("telemetry.notice.act", json!({"action": "setup"})); ask.put("onboard.done", "1"); ask.put("onboard.step", ""); json!({"drafts": {"@ob.step": "", "@ob.open": "", "@ob.closed": ""}}) };
-    let mut patch = if let Some(p) = super::onboard_alwayson::act(&f, session, c, action, value, &mut ask) { p } else { match action {
+    let mut patch = if let Some(p) = super::onboard_alwayson::act(&f, session, c, action, value, &mut ask) { p } else if let Some(p) = super::onboard_cloud::act(&f, session, action, value, &mut ask) { p } else { match action {
+        // Skip, stay local: recorded, and on to the next step (only from its own step: the press names no step)
+        "ob-cloud-local" => { if steps[i].id != "cloud" { return None } ask.put(super::onboard_cloud::CHOICE, "local"); go(steps[i + 1].id, &mut ask) }
         "ob-next" => {
             let x = &steps[i];
             // Your uberbot: Next is Say hello until the uberbot is made, and stays for its arrival
             let hello = if x.id == "uber" { super::onboard_uber::next(&f, session, &mut ask) } else { None };
             if let Some(p) = hello { p } else if i + 1 == steps.len() { end(&mut ask) } else {
                 if x.id == "alwayson" { super::onboard_alwayson::next(&f, session, &mut ask); }
+                else if x.id == "cloud" { super::onboard_cloud::next(&f, &mut ask); }
                 else if x.task && !x.done { ask.put("onboard.skipped", &with(set(st, "onboard.skipped"), x.id)); }
                 else if !x.task { ask.put("onboard.seen", &with(set(st, "onboard.seen"), x.id)); }
                 go(steps[i + 1].id, &mut ask)
@@ -903,13 +889,13 @@ mod tests {
     fn row_of(p: &Value, label: &str) -> Value { p["rows"].as_array().unwrap().iter().find(|r| r["label"] == label).cloned().unwrap_or_else(|| panic!("no {label} row in {}", p["rows"])) }
     fn actions(p: &Value) -> Vec<String> { p["rows"].as_array().unwrap().iter().flat_map(|r| r["buttons"].as_array().into_iter().flatten()).map(|b| s_(b, "action")).collect() }
 
-    #[test] fn six_steps_then_done_and_nothing_of_the_tour() {
+    #[test] fn seven_steps_then_done_and_nothing_of_the_tour() {
         let d = at(&cst(blank(), &[]), "welcome", &info("linux"), &desk());
         assert_eq!(ids(&d), STEPS);
-        assert_eq!(d["count"], 7); assert_eq!(d["counter"], "1 of 6");
+        assert_eq!(d["count"], 8); assert_eq!(d["counter"], "1 of 7");
         let e = at(&cst(blank(), &[]), "done", &info("linux"), &desk());
         assert_eq!((e["counter"].as_str(), e["end"].as_str(), e["skip"].as_str(), e["next"].as_str()), (Some(""), Some(""), Some(""), Some("Done")), "Done has no number and only its own button");
-        assert_eq!(at(&cst(blank(), &[]), "project", &info("linux"), &desk())["counter"], "6 of 6");
+        assert_eq!(at(&cst(blank(), &[]), "project", &info("linux"), &desk())["counter"], "7 of 7");
         let mut every = String::new();
         for id in STEPS { every.push_str(&at(&cst(blank(), &[]), id, &info("linux"), &desk()).to_string()); }
         for gone in ["Ctrl+K", "Palette", "Routines", "Rooms", "Restarts and updates", "tour"] { assert!(!every.contains(gone), "{gone:?} left in setup"); }
@@ -1139,6 +1125,30 @@ mod tests {
         assert_eq!(p["rows"][0]["label"], "KiCad"); assert!(row_of(&p, "KiCad")["note"].as_str().unwrap().starts_with("Not found. Downloading Backplane KiCad"), "{p}");
         for (os, git) in [("windows", false), ("windows", true), ("linux", false)] { assert!(!rows(os, git)["rows"].to_string().contains("Git for Windows"), "{os} {git}") }
     }
+    #[test] fn the_account_step_is_second_and_next_or_skip_stays_local() {
+        let (s0, i) = (cst(blank(), &[]), info("linux"));
+        let p = at(&s0, "cloud", &i, &desk());
+        assert_eq!((p["title"].as_str(), p["counter"].as_str(), p["next"].as_str()), (Some("Backplane Cloud"), Some("2 of 7"), Some("Next")), "offered, never required: Next goes on");
+        assert_ne!(p["state"], "done"); assert_eq!(p["open_url"], "");
+        assert!(actions(&p).contains(&"ob-cloud-signin".to_string()) && actions(&p).contains(&"ob-cloud-local".to_string()));
+        assert!(p["rows"].as_array().unwrap().iter().flat_map(|r| r["buttons"].as_array().into_iter().flatten()).all(|b| b["on"] != true), "one accent: Next, which stays local");
+        for a in ["ob-next", "ob-cloud-local"] {
+            let o = act(&s0, "h", &sess(json!({"@ob.step": "cloud"})), &i, &desk(), "/h", a, "").unwrap();
+            assert_eq!(setting_of(&o, "onboard.cloud").as_deref(), Some("local"), "{a}"); assert_eq!(o.patch["drafts"]["@ob.step"], "agents", "{a}");
+            assert!(sent(&o, "enterprise.act").is_empty(), "staying local asks the cloud nothing");
+        }
+        assert!(act(&s0, "h", &sess(json!({"@ob.step": "tools"})), &i, &desk(), "/h", "ob-cloud-local", "").is_none(), "only from its own step");
+        // the server address is kept as typed, and goes with the sign-in
+        let f = act(&s0, "h", &sess(json!({})), &i, &desk(), "/h", "bfield", "obcloudurl\u{1f}https://cloud.example.com").unwrap(); assert_eq!(f.patch["drafts"]["@f.obcloudurl"], "https://cloud.example.com");
+        let o = act(&s0, "h", &sess(json!({"@ob.step": "cloud", "@f.obcloudurl": "https://cloud.example.com"})), &i, &desk(), "/h", "ob-cloud-signin", "github").unwrap();
+        assert_eq!(sent(&o, "enterprise.act")[0], json!({"action": "enterprise-login", "value": "github", "fields": {"ent_url": "https://cloud.example.com", "ent_org": ""}}));
+        // a sign-in in flight: its page is what the desktop opens; signed in: done, and Welcome no longer carries the account row
+        let mut j = i.clone(); j["enterprise"] = json!(json!({"signedIn": false, "login": {"url": "https://cloud.example.com/start"}}).to_string());
+        assert_eq!(at(&s0, "cloud", &j, &desk())["open_url"], "https://cloud.example.com/start"); assert_eq!(at(&s0, "welcome", &j, &desk())["open_url"], "");
+        let mut k = i.clone(); k["enterprise.status"] = json!(json!({"connected": true, "email": "alex@example.com"}).to_string());
+        assert_eq!(at(&s0, "cloud", &k, &desk())["state"], "done");
+        assert!(!at(&s0, "welcome", &i, &desk())["rows"].as_array().unwrap().iter().any(|r| r["label"] == "Backplane Cloud"));
+    }
     #[test] fn where_your_uberbot_lives_preselects_this_computer_and_next_takes_it() {
         let (s0, i) = (cst(blank(), &[]), info("linux"));
         let p = at(&s0, "alwayson", &i, &desk());
@@ -1146,7 +1156,7 @@ mod tests {
         assert!(p["body"].as_str().unwrap().starts_with("Always-on keeps") && p["body"].as_str().unwrap().contains("while this computer sleeps"), "what the uberbot is, said on Your uberbot, the step before");
         assert_ne!(p["state"], "done", "not done before a choice is saved: a new install showed it ticked before it was seen");
         let labels: Vec<String> = p["rows"].as_array().unwrap().iter().map(|r| s_(r, "label")).collect();
-        for l in ["Stay on this computer", "An always-on Boat", "Another machine of yours"] { assert!(labels.contains(&l.to_string()), "{l}"); }
+        for l in ["Stay on this computer", "An always-on Cloud VM", "Another machine of yours"] { assert!(labels.contains(&l.to_string()), "{l}"); }
         assert!(row_of(&p, "Stay on this computer")["note"].as_str().unwrap().starts_with("Chosen\n"), "preselected, said in words");
         let o = act(&s0, "h", &sess(json!({"@ob.step": "alwayson"})), &i, &desk(), "/h", "ob-next", "").unwrap();
         assert_eq!(setting_of(&o, super::super::onboard_alwayson::CHOICE).as_deref(), Some("here")); assert_eq!(setting_of(&o, "onboard.step").as_deref(), Some("project"));
@@ -1199,7 +1209,9 @@ mod tests {
         let mut c = blank(); c["agents"]["claude"] = json!({"path": "/x", "version": "2", "signed": "yes"});
         let half = cst(c.clone(), &[("onboard.step", "machine"), ("onboard.seen", "welcome,install,home,viewers"), ("onboard.skipped", "codex,kicad")]);
         assert!(due(&half, &sess(json!({}))));
-        assert_eq!(page(&half, &sess(json!({})), &i, &desk(), "/h")["id"], "tools", "welcome seen, agents done: tools is next");
+        assert_eq!(page(&half, &sess(json!({})), &i, &desk(), "/h")["id"], "cloud", "welcome seen: the account step, new since, is next");
+        let half = cst(c.clone(), &[("onboard.step", "machine"), ("onboard.seen", "welcome,install,home,viewers"), ("onboard.skipped", "codex,kicad"), ("onboard.cloud", "local")]);
+        assert_eq!(page(&half, &sess(json!({})), &i, &desk(), "/h")["id"], "tools", "welcome seen, staying local, agents done: tools is next");
         let fresh_ids = cst(c, &[("onboard.step", "palette")]);
         assert_eq!(page(&fresh_ids, &sess(json!({})), &i, &desk(), "/h")["id"], "welcome", "welcome not seen yet");
         let o = act(&half, "h", &sess(json!({})), &i, &desk(), "/h", "ob-next", "").unwrap(); assert_eq!(setting_of(&o, "onboard.step").as_deref(), Some("uber"), "Next from where it resumed");
