@@ -1016,26 +1016,29 @@ struct DataPlanFloorplannerView: View {
             ctx.fill(Path(CGRect(x: min(p0.x, p1.x), y: min(p0.y, p1.y), width: abs(p1.x - p0.x), height: abs(p1.y - p0.y))), with: .color(rgbColor(pcbBoardFillRGB)))
         }
 
-        // 2.5. Component-group placement regions (dashed tinted zones under parts)
-        for pl in placements where pl.bounds.count >= 4 {
-            let p0 = pt(pl.bounds[0], pl.bounds[1]), p1 = pt(pl.bounds[2], pl.bounds[3])
-            let rect = CGRect(x: min(p0.x, p1.x), y: min(p0.y, p1.y), width: max(2, abs(p1.x - p0.x)), height: max(2, abs(p1.y - p0.y)))
-            let col = PlanFloorplannerLogic.busColorRGB(pl.name.isEmpty ? pl.id : pl.name, fallback: pl.color)
-            ctx.fill(Path(rect), with: .color(rgbColor(col, alpha: 0.10)))
-            ctx.stroke(Path(rect), with: .color(rgbColor(col, alpha: 0.72)), style: StrokeStyle(lineWidth: 1.15, dash: [5, 3]))
-            if rect.width >= 34 && rect.height >= 18 && !pl.name.isEmpty {
-                let tag = pl.locked ? "\(pl.name) 🔒" : pl.name
-                let tw = min(rect.width - 4, max(20, CGFloat(tag.count) * 5.6 + 8))
-                let tb = CGRect(x: rect.minX + 2, y: rect.minY + 2, width: tw, height: 13.5)
-                ctx.fill(Path(tb), with: .color(rgbColor(pcbSubstrateRGB, alpha: 0.86)))
-                ctx.stroke(Path(tb), with: .color(rgbColor(col, alpha: 0.8)), lineWidth: 1.0)
-                ctx.draw(Text(tag).font(.system(size: 9, weight: .bold, design: .monospaced)).foregroundColor(rgbColor(col)), at: CGPoint(x: tb.midX, y: tb.midY), anchor: .center)
+        // 2.5. Component-group placement regions (calmer dashed tinted zones under parts on signal layers)
+        let layerRegions = draw.regions.filter { $0.layer == layer && $0.outline.count >= 3 }
+        let hasPours = !layerRegions.isEmpty
+        if !hasPours {
+            for pl in placements where pl.bounds.count >= 4 {
+                let p0 = pt(pl.bounds[0], pl.bounds[1]), p1 = pt(pl.bounds[2], pl.bounds[3])
+                let rect = CGRect(x: min(p0.x, p1.x), y: min(p0.y, p1.y), width: max(2, abs(p1.x - p0.x)), height: max(2, abs(p1.y - p0.y)))
+                let col = PlanFloorplannerLogic.busColorRGB(pl.name.isEmpty ? pl.id : pl.name, fallback: pl.color)
+                ctx.fill(Path(rect), with: .color(rgbColor(col, alpha: 0.03)))
+                ctx.stroke(Path(rect), with: .color(rgbColor(col, alpha: 0.30)), style: StrokeStyle(lineWidth: 0.9, dash: [5, 3]))
+                let showTag = !pl.name.isEmpty && (pl.locked || (pl.parts.count > 1 && !pl.parts.contains(pl.name)))
+                if showTag && rect.width >= 38 && rect.height >= 20 {
+                    let tag = pl.locked ? "\(pl.name) 🔒" : pl.name
+                    let tw = min(rect.width - 4, max(20, CGFloat(tag.count) * 6.0 + 10))
+                    let tb = CGRect(x: rect.minX + 2, y: rect.minY + 2, width: tw, height: 13.5)
+                    ctx.fill(Path(tb), with: .color(rgbColor(pcbSubstrateRGB, alpha: 0.86)))
+                    ctx.stroke(Path(tb), with: .color(rgbColor(col, alpha: 0.72)), lineWidth: 1.0)
+                    ctx.draw(Text(tag).font(.system(size: 9, weight: .bold, design: .monospaced)).foregroundColor(rgbColor(col)), at: CGPoint(x: tb.midX, y: tb.midY), anchor: .center)
+                }
             }
         }
 
         // 3. Power plane pours & in-pour labels
-        let layerRegions = draw.regions.filter { $0.layer == layer && $0.outline.count >= 3 }
-        let hasPours = !layerRegions.isEmpty
         for r in layerRegions {
             let sel = selectedId == r.id
             let col = PlanFloorplannerLogic.railColorRGB(r.net.isEmpty ? r.id : r.net, fallback: r.color)
@@ -1125,7 +1128,7 @@ struct DataPlanFloorplannerView: View {
                 gp.move(to: pt(seg[0], seg[1]))
                 gp.addLine(to: pt(seg[2], seg[3]))
             }
-            ctx.stroke(gp, with: .color(rgbColor(col, alpha: active ? 0.38 : 0.17)), lineWidth: active ? 1.0 : 0.7)
+            ctx.stroke(gp, with: .color(rgbColor(col, alpha: active ? 0.55 : 0.30)), lineWidth: active ? 1.15 : 0.85)
         }
 
         // 8 & 9. Multi-pass signal corridors & diamond vias

@@ -398,6 +398,43 @@ pub fn parts_in_bounds(board: &Value, b: [f64; 4]) -> Vec<String> {
     out
 }
 
+/// Strip KiCad net markup (`+3V3_{ISO}` -> `+3V3_ISO`, `~{RST}` -> `RST`) and split hierarchical sheet path (`/Sheet/NET` -> `("NET", "Sheet")`).
+pub fn format_net_name(raw: &str) -> (String, String) {
+    let mut clean = String::with_capacity(raw.len());
+    let chars: Vec<char> = raw.trim().chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if (chars[i] == '_' || chars[i] == '^' || chars[i] == '~') && i + 1 < chars.len() && chars[i + 1] == '{' {
+            if let Some(end) = chars[i + 2..].iter().position(|&c| c == '}') {
+                if chars[i] == '_' { clean.push('_'); }
+                for &c in &chars[i + 2..i + 2 + end] { clean.push(c); }
+                i = i + 2 + end + 1;
+                continue;
+            }
+        }
+        clean.push(chars[i]);
+        i += 1;
+    }
+    let trimmed = clean.trim_start_matches('/');
+    if let Some(slash) = trimmed.rfind('/') {
+        if slash > 0 && slash + 1 < trimmed.len() {
+            return (trimmed[slash + 1..].to_string(), trimmed[..slash].to_string());
+        }
+    }
+    ((if trimmed.is_empty() { clean } else { trimmed.to_string() }), String::new())
+}
+
+/// Show a placement group tag pill at rest only for multi-part named functional groups (not single-part or bare anchor-ref names).
+pub fn show_placement_tag(pl: &Value, selected: bool, hovered: bool) -> bool {
+    let name = pl["name"].as_str().unwrap_or("").trim();
+    if name.is_empty() { return false }
+    if selected || hovered || pl["locked"] == true { return true }
+    let parts = pl["parts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if parts.len() <= 1 { return false }
+    if parts.iter().any(|p| p.as_str() == Some(name)) { return false }
+    true
+}
+
 pub fn pts_from_val(v: &Value) -> Vec<[f64; 2]> {
     v.as_array()
         .into_iter()
@@ -1350,12 +1387,12 @@ fn paint_layer_scene(
             let ry = y0.min(y1);
             let rw = (x1 - x0).abs().max(2.0);
             let rh = (y1 - y0).abs().max(2.0);
-            let fill_a = if sel { 0x28 } else if hov { 0x1e } else { 0x11 };
+            let fill_a = if sel { 0x28 } else if hov { 0x1e } else { 0x07 };
             window.paint_quad(fill(
                 Bounds::new(point(px(ox + rx), px(oy + ry)), size(px(rw), px(rh))),
                 alpha_col(col, fill_a),
             ));
-            let sw = if sel { 1.8 } else { 1.05 };
+            let sw = if sel { 1.8 } else if hov { 1.25 } else { 0.9 };
             let mut pb = PathBuilder::stroke(px(sw)).dash_array(&[px(5.0), px(3.0)]);
             let corners = [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh), (rx, ry)];
             for (i, (px_x, px_y)) in corners.into_iter().enumerate() {
@@ -1363,7 +1400,7 @@ fn paint_layer_scene(
                 if i == 0 { pb.move_to(q); } else { pb.line_to(q); }
             }
             if let Ok(path) = pb.build() {
-                let scol = if sel { alpha_col(0xffffff, 0xe8) } else { alpha_col(col, if hov { 0xd8 } else { 0x90 }) };
+                let scol = if sel { alpha_col(0xffffff, 0xe8) } else { alpha_col(col, if hov { 0xd0 } else { 0x48 }) };
                 window.paint_path(path, scol);
             }
         }
@@ -1554,6 +1591,7 @@ fn paint_layer_scene(
             let sel = selected_id == Some(pid);
             let hov = hover.map_or(false, |x| x.item_id() == pid);
             if has_pours && !sel && !hov { continue }
+            if !show_placement_tag(pl, sel, hov) { continue }
             let (x0, y0) = cam.to_px(bb[0] as f32, bb[1] as f32, w, h);
             let (x1, y1) = cam.to_px(bb[2] as f32, bb[3] as f32, w, h);
             let rx = x0.min(x1);
@@ -1594,7 +1632,7 @@ fn paint_layer_scene(
             let id = b["id"].as_str().unwrap_or("");
             let active = selected_id == Some(id) || hover.map_or(false, |x| x.item_id() == id);
             let col = bus_color(b["name"].as_str().unwrap_or(id), b["color"].as_str().unwrap_or(""));
-            let mut gpb = PathBuilder::stroke(px(if active { 1.0 } else { 0.7 }));
+            let mut gpb = PathBuilder::stroke(px(if active { 1.15 } else { 0.85 }));
             let mut any = false;
             for seg in guides {
                 if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (seg[0].as_f64(), seg[1].as_f64(), seg[2].as_f64(), seg[3].as_f64()) {
@@ -1605,7 +1643,7 @@ fn paint_layer_scene(
             }
             if any {
                 if let Ok(path) = gpb.build() {
-                    window.paint_path(path, alpha_col(col, if active { 0x62 } else { 0x2c }));
+                    window.paint_path(path, alpha_col(col, if active { 0x8c } else { 0x4d }));
                 }
             }
         }
@@ -1804,7 +1842,7 @@ fn paint_layer_scene(
                 .iter()
                 .find(|b| b["id"] == hid)
                 .map(|b| {
-                    let name = b["name"].as_str().unwrap_or(hid);
+                    let (name, _) = format_net_name(b["name"].as_str().unwrap_or(hid));
                     let n = b["nets"].as_u64().unwrap_or(0);
                     let wd = b["width"].as_f64().unwrap_or(0.0);
                     let imp = b["impedance"].as_str().unwrap_or("");
@@ -1813,7 +1851,7 @@ fn paint_layer_scene(
                     } else {
                         format!("{name} · {n}n · {wd:.2}mm · {imp}") // i18n-ok: compact metric hud
                     };
-                    let names: Vec<&str> = b["net_names"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    let names: Vec<String> = b["net_names"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|s| format_net_name(s).0).collect();
                     let l2 = if names.is_empty() {
                         String::new()
                     } else if names.len() <= 4 {
@@ -1825,10 +1863,12 @@ fn paint_layer_scene(
                 })
                 .or_else(|| {
                     regions.iter().find(|r| r["id"] == hid).map(|r| {
-                        let rail = r["rail"].as_str().filter(|s| !s.is_empty()).or_else(|| r["net"].as_str()).unwrap_or(hid);
+                        let raw_rail = r["rail"].as_str().filter(|s| !s.is_empty()).or_else(|| r["net"].as_str()).unwrap_or(hid);
+                        let (rname, rsheet) = format_net_name(raw_rail);
+                        let rail_lbl = if rsheet.is_empty() { rname } else { format!("{rname} ({rsheet})") }; // i18n-ok: net + sheet
                         let refr = r["reference"].as_str().unwrap_or("");
                         let area = r["area_mm2"].as_f64();
-                        let mut parts_s = vec![rail.to_string()];
+                        let mut parts_s = vec![rail_lbl];
                         if let Some(a) = area {
                             parts_s.push(format!("{a:.1} mm²")); // i18n-ok: metric area
                         }
@@ -2227,7 +2267,8 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
             }
             for (net, col, rids) in grouped {
                 let is_sel = selected_id.as_deref().is_some_and(|s| rids.iter().any(|x| x == s));
-                let lbl = if rids.len() > 1 { format!("{net} ×{}", rids.len()) } else { net.clone() }; // i18n-ok: rail name + island count
+                let (clean_net, sheet) = format_net_name(&net);
+                let lbl = if rids.len() > 1 { format!("{clean_net} ×{}", rids.len()) } else { clean_net }; // i18n-ok: rail name + island count
                 let first_rid = rids[0].clone();
                 let rids_c = rids.clone();
                 legend = legend.child(
@@ -2245,6 +2286,7 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                         .hover(|s| s.bg(c("raise")))
                         .child(div().size(px(8.)).bg(rgb(col)))
                         .child(div().text_size(crate::scale::tpx(10.)).font(mono_font()).text_color(c(if is_sel { "text" } else { "dim" })).child(lbl))
+                        .when(!sheet.is_empty(), |el| el.child(div().text_size(crate::scale::tpx(9.)).font(mono_font()).text_color(c("faint")).child(sheet)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let cur_idx = this.screens.mgmt.plan_sel.as_deref().and_then(|s| rids_c.iter().position(|x| x == s));
                             let next_id = rids_c[cur_idx.map_or(0, |i| (i + 1) % rids_c.len())].clone();
@@ -2941,5 +2983,12 @@ mod tests {
             {"r": "U9", "b": [70.0, 70.0, 80.0, 80.0]},
         ]});
         assert_eq!(parts_in_bounds(&board, [10.0, 10.0, 40.0, 40.0]), vec!["U1".to_string()]);
+        assert_eq!(format_net_name("/USB_Output1/PORT_VBUS"), ("PORT_VBUS".into(), "USB_Output1".into()));
+        assert_eq!(format_net_name("+3V3_{ISO}"), ("+3V3_ISO".into(), String::new()));
+        assert_eq!(format_net_name("/VBAT"), ("VBAT".into(), String::new()));
+        assert!(!show_placement_tag(&json!({"name": "U4", "parts": ["U4", "R1"]}), false, false));
+        assert!(show_placement_tag(&json!({"name": "U4", "parts": ["U4", "R1"]}), true, false));
+        assert!(show_placement_tag(&json!({"name": "SoC Core", "parts": ["U1", "U2"]}), false, false));
+        assert!(!show_placement_tag(&json!({"name": "Power", "parts": ["U9"]}), false, false));
     }
 }

@@ -764,6 +764,32 @@ export function planPartsInBounds(board: PlanBoardGeom, b: [number, number, numb
   return out;
 }
 
+/** Strip KiCad net markup (`+3V3_{ISO}` -> `+3V3_ISO`, `~{RST}` -> `RST`) and split hierarchical sheet path (`/Sheet/NET` -> `{ name: "NET", sheet: "Sheet" }`). */
+export function planFormatNetName(raw: string): { name: string; sheet: string } {
+  const clean = raw
+    .trim()
+    .replace(/_\{([^}]*)\}/g, "_$1")
+    .replace(/\^\{([^}]*)\}/g, "$1")
+    .replace(/~\{([^}]*)\}/g, "$1");
+  const trimmed = clean.replace(/^\/+/, "");
+  const slash = trimmed.lastIndexOf("/");
+  if (slash > 0 && slash < trimmed.length - 1) {
+    return { name: trimmed.slice(slash + 1), sheet: trimmed.slice(0, slash) };
+  }
+  return { name: trimmed || clean, sheet: "" };
+}
+
+/** Show a placement group tag pill at rest only for multi-part named functional groups (not single-part or bare anchor-ref names). Always show when selected, hovered, or locked. */
+export function planShowPlacementTag(pl: PlanPlacement, selected: boolean, hovered: boolean): boolean {
+  const name = (pl.name || "").trim();
+  if (!name) return false;
+  if (selected || hovered || pl.locked) return true;
+  const parts = pl.parts ?? [];
+  if (parts.length <= 1) return false;
+  if (parts.includes(name)) return false;
+  return true;
+}
+
 export function planFitCamera(bbox: [number, number, number, number], w: number, h: number, pad = 14): PlanCamera {
   const bw = Math.max(1, Math.abs(bbox[2] - bbox[0]));
   const bh = Math.max(1, Math.abs(bbox[3] - bbox[1]));
