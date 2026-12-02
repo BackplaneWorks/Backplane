@@ -1,12 +1,16 @@
 // Minimal CBOR subset + LEB128/zigzag varint decoder for Backplane data/1 binary plot frames.
 // Mirrors native/gpui/src/screens/plot.rs and native/host/src/kicad/plot.rs.
 
+export interface CborObject {
+  [key: string]: CborValue;
+}
+
 export type CborValue =
   | number
   | string
   | Uint8Array
   | CborValue[]
-  | Record<string, CborValue>;
+  | CborObject;
 
 const MAX_NODES = 400_000;
 const textDecoder = new TextDecoder();

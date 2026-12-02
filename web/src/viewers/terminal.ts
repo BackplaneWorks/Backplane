@@ -208,7 +208,7 @@ export function mountTerminalPane(
   // Key-by-key input + paste directly to hub `term.write` as base64 bytes.
   // Gated on `sw.canSendInput()` so switching shells never routes typing/paste before the
   // selected shell's snapshot has replaced the screen.
-  const dataDisp = term.onData((data) => {
+  const dataDisp = term.onData((data: string) => {
     if (!alive || !sw.canSendInput() || !data) return;
     void api.hub.rpc("term.write", { key: sw.activeKey, b: encodeBase64Utf8(data) }).catch(() => {});
   });

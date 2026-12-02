@@ -227,7 +227,7 @@ export class HubClient {
           if (raw.length > 0 && raw[0] === 0x7b) {
             handleJson(this.textDecoder.decode(raw));
           } else {
-            const copy = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+            const copy = new Uint8Array(raw).buffer;
             for (const fn of this.binaryListeners) fn(copy);
           }
           return;

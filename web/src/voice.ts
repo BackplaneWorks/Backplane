@@ -296,7 +296,7 @@ export class VoiceController {
           method: "POST",
           credentials: "same-origin",
           headers,
-          body,
+          body: body as BodyInit,
         });
         if (!res.ok && !end && gen === this.sessionGen && this.active) {
           this.failUpload(`Voice upload failed (${res.status}).`);

@@ -188,7 +188,6 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   let mechParts: string[] = [];
   let selectedMech = "";
   let selectedPath = "";
-  let selectedLine = 0;
   let filesTarget: { path?: string; line?: number } | undefined;
 
   // Follow agent state
@@ -1104,7 +1103,6 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           (kind, relPath) => {
             page = kind;
             selectedPath = relPath;
-            selectedLine = 0;
             if (kind === "mech") selectedMech = relPath;
             void startWatch(false);
           },
@@ -1475,7 +1473,6 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       // Rule (3): switching pages sends the destination page's viewer.watch directly (no separate stop first).
       page = kind;
       selectedPath = target?.path ?? "";
-      selectedLine = target?.line ?? 0;
       filesTarget = kind === "files" && target?.path ? { path: target.path, line: target.line } : undefined;
       if (kind === "mech" && selectedPath) selectedMech = selectedPath;
       void startWatch(false);
@@ -1508,7 +1505,6 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       }
       page = "";
       selectedPath = "";
-      selectedLine = 0;
       filesTarget = undefined;
       activeKeys.clear();
       clearStage();
