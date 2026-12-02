@@ -1210,6 +1210,24 @@ html.light .bp-code-block { background: var(--panel); }
 .bp-code-block pre { margin: 0; padding: 10px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
 
 /* ---- Composer (matches GPUI native-chat.png) ---- */
+/* A thread's Background work, over the composer (work-strip.ts): the desktop's panel, the phones' strip. */
+.bp-work { flex-shrink: 0; border-top: 1px solid var(--line); background: var(--panel); padding: 4px 14px 6px; }
+.bp-work-head {
+  display: block; width: 100%; padding: 4px 0; border: 0; background: none; cursor: pointer; text-align: left;
+  font-family: var(--mono); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--dim);
+}
+.bp-work-head:hover { color: var(--text); }
+.bp-work-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bp-work-rows { display: flex; flex-direction: column; gap: 6px; max-height: 30vh; overflow-y: auto; padding: 2px 0 4px; }
+.bp-work-row { display: flex; align-items: center; gap: 10px; }
+.bp-work-text { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; }
+.bp-work-title, .bp-work-meta, .bp-work-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bp-work-title { color: var(--text); }
+.bp-work-meta { color: var(--faint); font-size: 11px; }
+.bp-work-line { color: var(--dim); font-size: 11px; }
+.bp-work-act { flex-shrink: 0; }
+.bp-work-error { color: var(--bad); font-size: 12px; }
+
 .bp-composer {
   flex-shrink: 0;
   border-top: 1px solid var(--line);

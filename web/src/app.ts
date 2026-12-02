@@ -8,6 +8,7 @@ import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from 
 import { ComposerView, type MentionItem, type SlashCommand } from "./composer";
 import { onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
+import { parseWork, WorkStrip, type Work } from "./work-strip";
 import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { MgmtStrip } from "./mgmt";
@@ -353,6 +354,7 @@ function mountApp(): void {
     unanswered: UnansweredNotice | null;
     rail: RailEntry[];
     hashes: Record<string, string>;
+    work?: Work | null;
   }>();
   function putThreadCache(
     id: string,
@@ -364,6 +366,7 @@ function mountApp(): void {
       unanswered: UnansweredNotice | null;
       rail: RailEntry[];
       hashes: Record<string, string>;
+      work?: Work | null;
     },
   ): void {
     threadCache.delete(id);
@@ -674,6 +677,11 @@ function mountApp(): void {
         }
       });
   }
+
+  // the thread's Background work, over the composer (work-strip.ts)
+  const workStrip = new WorkStrip(centerEl,
+    (a) => hub.rpc("work.act", a).then(() => undefined),
+    (thread) => { void openThread(thread); });
 
   let voice: VoiceController;
   const composer = new ComposerView(centerEl, {
@@ -1741,6 +1749,7 @@ function mountApp(): void {
       await openThread(targetId, homeProjectId !== "");
     } else {
       selectedThreadId = "";
+      workStrip.set("", null);
       railItems = [];
       rail.setItems([]);
       composer.setState(false, false);
@@ -1767,6 +1776,7 @@ function mountApp(): void {
           unanswered: prev?.unanswered ?? null,
           rail: prev?.rail ?? railItems,
           hashes: prev?.hashes ?? {},
+          work: prev?.work ?? null,
         });
       }
     }
@@ -1790,6 +1800,7 @@ function mountApp(): void {
     updateHeader();
 
     let th = threads.find((x) => x.id === threadId) ?? null;
+    workStrip.set(threadId, cached?.work ?? null);
     if (cached) {
       chat.setThread(th, cached.entries, Boolean(cached.olderCursor), cached.review, cached.unanswered);
       railItems = cached.rail;
@@ -1817,6 +1828,7 @@ function mountApp(): void {
         next?: string | null;
         unanswered?: UnansweredNotice | null;
         rail?: { rail?: RailEntry[]; items?: RailEntry[]; has?: RailHas } | RailEntry[];
+        work?: unknown;
         h?: Record<string, string>;
       };
       try {
@@ -1886,8 +1898,11 @@ function mountApp(): void {
 
       const unanswered = "unanswered" in res ? (res.unanswered ?? null) : (cached?.unanswered ?? null);
       const hashes = res.h ?? cached?.hashes ?? {};
-      putThreadCache(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes });
+      // sent only when it differs from what this tab holds (its hash is among `hashes`)
+      const work = "work" in res ? parseWork(res.work) : (cached?.work ?? null);
+      putThreadCache(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
       chat.setThread(th, entries, Boolean(olderCursor), review, unanswered);
+      workStrip.set(threadId, work);
       void watchMgmtForThread(threadId, gen);
       if (activeRailKind) openViewer(activeRailKind);
       return;
@@ -2276,6 +2291,16 @@ function mountApp(): void {
       case "entry": {
         if (p.thread === selectedThreadId && p.entry) {
           chat.upsertEntry(p.entry as EntryItem);
+        }
+        break;
+      }
+      case "work": {
+        // the thread's background work as it is now (null: none left)
+        if (typeof p.thread === "string") {
+          const work = parseWork(p.subs);
+          const held = threadCache.get(p.thread);
+          if (held) { held.work = work; delete held.hashes["@work"]; }
+          if (p.thread === selectedThreadId) workStrip.set(p.thread, work);
         }
         break;
       }
