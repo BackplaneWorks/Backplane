@@ -34,6 +34,10 @@ pub struct Google {
 }
 static ME: OnceLock<Arc<Google>> = OnceLock::new();
 pub fn get() -> Option<Arc<Google>> { ME.get().cloned() }
+/// Every Google made, by its hub (one in a running hub; a test process has one a hub).
+static ALL: Mutex<Vec<Weak<Google>>> = Mutex::new(Vec::new());
+/// The Google of this hub.
+pub fn of(hub: &Arc<Hub>) -> Option<Arc<Google>> { ALL.lock().unwrap().iter().filter_map(Weak::upgrade).find(|g| Arc::ptr_eq(&g.hub, hub)) }
 pub fn now_s() -> u64 { crate::hub::now_ms() / 1000 }
 
 /// Start: the tools join the agents', the `google` request and the `/oauth/google` route are registered.
@@ -45,6 +49,7 @@ pub fn start(hub: &Arc<Hub>, ag: &Arc<Agents>, bots: Option<Arc<Bots>>) -> Arc<G
 impl Google {
     pub fn new(hub: &Arc<Hub>, ag: &Arc<Agents>, bots: Option<Arc<Bots>>, ends: net::Ends) -> Arc<Google> {
         let g = Arc::new(Google { hub: hub.clone(), ag: Arc::downgrade(ag), bots, ends, attempts: Mutex::new(vec![]), access: Mutex::new(HashMap::new()), client_override: Mutex::new(None), here_override: Mutex::new(None), granted_cache: Default::default() });
+        { let mut all = ALL.lock().unwrap(); all.retain(|w| w.strong_count() > 0); all.push(Arc::downgrade(&g)); }
         ag.add_tools(Arc::new(tools::GoogleTools(Arc::downgrade(&g))));
         hub.register_rpc(Arc::new(GoogleRpc(Arc::downgrade(&g))));
         hub.register_http(Arc::new(Route(Arc::downgrade(&g))));
@@ -121,7 +126,7 @@ impl Google {
         let port = self.hub.cfg.listen.rsplit(':').next().unwrap_or("").to_string();
         if dns.is_empty() || port.is_empty() { String::new() } else { format!("http://{dns}:{port}") }
     }
-    fn own_redirect(&self) -> String { format!("http://127.0.0.1:{}/oauth/google", self.hub.cfg.listen.rsplit(':').next().unwrap_or("")) }
+    pub fn own_redirect(&self) -> String { format!("http://127.0.0.1:{}/oauth/google", self.hub.cfg.listen.rsplit(':').next().unwrap_or("")) }
     /// A sign-in begins: a new account (account "") or one again. `redirect` a client's own loopback, else the hub's. The attempt, its URL in `url(..)`.
     pub async fn begin(&self, redirect: &str, account: &str) -> Result<Attempt, String> {
         let c = self.client();
@@ -215,6 +220,34 @@ impl Google {
         json!({"attempt":a.id,"url":if busy { self.url(a) } else { String::new() },"redirect":a.redirect,"state":match a.status.as_str() { "trading" => "waiting", s => s },"text":text,"error":a.error,"paste":a.status == "waiting","busy":busy,"done":a.status == "done","email":a.email})
     }
 }
+// ---- sign in there (settings/accounts_there.rs): this hub's Google accounts, signed in to from a client on another of the person's machines ----
+impl Google {
+    /// This hub's Google sign-in as the panel of another machine draws it: who is signed in, and the sign-in waiting for its browser (its link; the
+    /// address the browser ends on comes back as a typed line, or relayed by the hub that asked). `session` is shaped as a provider's terminal is.
+    pub async fn there(&self) -> Value {
+        let (c, accts, now) = (self.client(), store::accounts(), now_s());
+        let who: Vec<String> = accts.iter().map(|a| if a.expired() { format!("{} (sign-in expired)", a.email) } else { a.email.clone() }).collect();
+        let session = match self.newest() {
+            Some(a) if (a.status == "waiting" || a.status == "trading") && now.saturating_sub(a.at) < WAIT_S => json!({"state":"running","running":true,"url":self.url(&a),"code":"","lines":[]}),
+            Some(a) if a.status == "failed" && a.error != "cancelled" => json!({"state":"failed","running":false,"url":"","code":"","lines":[a.error]}),
+            _ => Value::Null,
+        };
+        json!({"id":"google","kind":"google","title":"Google","hint":"","installed":true,"installable":false,"install":null,"version":"","ready":c.ready(),"line":if c.ready() { String::new() } else { no_client_text() },
+            "signed":if accts.iter().any(|a| !a.expired()) { "yes" } else { "no" },"who":who.join(", "),"expired":accts.iter().any(|a| a.expired()),"session":session})
+    }
+    /// A press made on another machine: `start` (`text` the loopback address the asking side listens on, else this hub's own), `keys` (the address the
+    /// browser ended on, or the bare code), `stop`.
+    pub async fn there_act(&self, action: &str, text: &str) -> Result<(), String> {
+        let waiting = || -> Vec<String> { let now = now_s(); self.attempts.lock().unwrap().iter().filter(|a| a.status == "waiting" && now.saturating_sub(a.at) < WAIT_S).map(|a| a.id.clone()).collect() };
+        match action {
+            "start" => { for id in waiting() { self.cancel(&id) } self.begin(text, "").await.map(|_| ()) }
+            "keys" | "secret" => { if text.trim().is_empty() { return Err("paste the address the browser ended on".into()) } self.finish(text, "").await.map(|_| ()) }
+            "stop" => { for id in waiting() { self.cancel(&id) } Ok(()) }
+            "check" => Ok(()),
+            _ => Err("Google's sign-in takes start, a pasted address, or stop".into()),
+        }
+    }
+}
 pub fn expired_text(email: &str) -> String { format!("The Google sign-in for {email} has expired: the person signs in again in Settings, Accounts, Google") }
 pub fn no_client_text() -> String { format!("Backplane has no Google OAuth client yet: it needs {} and {} in the vault (a Google Cloud OAuth client of type Desktop app)", store::CLIENT_ID, store::CLIENT_SECRET) }
 fn client_line(c: &store::Client) -> String {
@@ -282,6 +315,10 @@ impl HttpHandler for Route {
             if !navigation(req) { return HttpReply::text("403 Forbidden", "not a sign-in") }
             let Some(g) = self.0.upgrade() else { return page("503 Service Unavailable", "Backplane's Google sign-in is not running.") };
             let q = oauth::query(&req.target).to_string();
+            // a sign-in this hub started on another of the person's machines (Sign in there): the address goes to that machine over the signed link
+            if !g.mine(&oauth::param(&q, "state")) { if let Some(r) = crate::settings::accounts_there::relay(&g.hub, &oauth::param(&q, "state"), &req.target).await {
+                return match r { Ok(name) => page("200 OK", &format!("Signed in to Google on {name}. You can close this tab.")), Err(m) => page("400 Bad Request", &format!("The Google sign-in did not finish: {m}")) }
+            } }
             if let Some(to) = oauth::hop(&q, g.mine(&oauth::param(&q, "state"))) {
                 return HttpReply { status: "302 Found", ctype: "text/plain".into(), extra: format!("Location: {to}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n"), body: b"to the hub that started this sign-in".to_vec() }
             }

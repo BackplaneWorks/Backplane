@@ -19,6 +19,7 @@ pub mod accounts_phone;
 pub mod accounts_people;
 pub mod accounts_sync;
 pub mod accounts_there;
+pub mod signin_remote;
 pub mod claude_usage;
 pub mod diagnostics;
 pub mod driver;

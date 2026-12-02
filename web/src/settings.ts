@@ -39,6 +39,8 @@ import {
   type RingText,
 } from "./ring-model";
 import type { HomeInfo } from "./ws";
+import { AccountsPanel } from "./accounts";
+import type { ActParams } from "./accounts-model";
 
 export interface SettingsRowButton {
   label: string;
@@ -167,6 +169,10 @@ export interface SettingsCallbacks {
   onSkillsAct?: (action: string, value: string, ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
   /** Backplane Cloud / Enterprise connection status & settings sync (never returns raw tokens). */
   onLoadEnterprise?: () => Promise<EnterpriseStatus>;
+  /** Accounts on the connected hub (data/1 `accounts.page`, `account.view`, `account.act`): all three, or the page says they are managed in the apps. */
+  onAccountsPage?: () => Promise<unknown>;
+  onAccountView?: (profile: string) => Promise<unknown>;
+  onAccountAct?: (params: ActParams) => Promise<unknown>;
   onSyncEnterprise?: () => Promise<EnterpriseStatus>;
   /** Where a note went: its thread. */
   onOpenThread?: (threadId: string) => void;
@@ -280,6 +286,7 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
 
 export class SettingsModal {
   private enterpriseStatus: EnterpriseStatus | null = null;
+  private accountsPanel: AccountsPanel | null = null;
   private enterpriseBusy = false;
   private enterpriseMsg: { text: string; bad: boolean } | null = null;
   private backdrop: HTMLElement;
@@ -513,7 +520,7 @@ export class SettingsModal {
     void this.loadDevices();
     if (this.activePage === "ring") void this.loadRing();
     if (this.activePage === "skills") void this.loadSkills();
-    if (this.activePage === "providers") void this.loadEnterprise();
+    if (this.activePage === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
     if (this.activePage === "appearance" || this.activePage === "limits") void this.loadLimits();
     window.setTimeout(() => {
       if (this.openState) this.searchInput.focus();
@@ -538,6 +545,7 @@ export class SettingsModal {
 
   public close(): void {
     this.openState = false;
+    this.accountsPanel?.dispose();
     this.forceProviders = false;
     this.query = "";
     this.searchInput.value = "";
@@ -947,7 +955,7 @@ export class SettingsModal {
         this.render();
         if (p.id === "ring") void this.loadRing();
         if (p.id === "skills") void this.loadSkills();
-        if (p.id === "providers") void this.loadEnterprise();
+        if (p.id === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
         if (p.id === "limits" || p.id === "appearance") void this.loadLimits();
       });
       frag.appendChild(btn);
@@ -973,7 +981,7 @@ export class SettingsModal {
     this.render();
     if (item.pageId === "ring") void this.loadRing();
     if (item.pageId === "skills") void this.loadSkills();
-    if (item.pageId === "providers") void this.loadEnterprise();
+    if (item.pageId === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
     if (item.pageId === "limits" || item.pageId === "appearance") void this.loadLimits();
     if (this.litRowId) {
       const litId = this.litRowId;
@@ -1613,6 +1621,17 @@ export class SettingsModal {
     return row;
   }
 
+  /** The accounts panel, made once (its element is kept across redraws, so a code being pasted is never wiped) and read when first shown. */
+  private accountsPanelFor(): AccountsPanel | null {
+    const { onAccountsPage: page, onAccountView: view, onAccountAct: act } = this.cb;
+    if (!page || !view || !act) return null;
+    if (!this.accountsPanel) {
+      this.accountsPanel = new AccountsPanel({ page, view, act });
+      void this.accountsPanel.load();
+    }
+    return this.accountsPanel;
+  }
+
   private async loadEnterprise(): Promise<void> {
     if (!this.cb.onLoadEnterprise) return;
     try {
@@ -1738,8 +1757,27 @@ export class SettingsModal {
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-providers");
     this.renderEnterpriseCard(sec);
+    const accounts = this.accountsPanelFor();
 
-    if (noProvider || this.forceProviders) {
+    if (accounts) {
+      if (noProvider || this.forceProviders) {
+        const notice = document.createElement("div");
+        notice.className = "bp-settings-notice warn";
+        this.applyRowHighlight(notice, "providers-connections");
+        const info = document.createElement("div");
+        info.className = "bp-settings-row-info";
+        const head = document.createElement("div");
+        head.className = "bp-settings-row-title";
+        head.textContent = noProvider ? trs(noProvider.head) : t("provider.notice.head", "No AI provider connected");
+        const sub = document.createElement("div");
+        sub.className = "bp-settings-row-detail";
+        sub.textContent = t("web.accounts.below", "Sign in to a provider below: the sign-in opens in this browser.");
+        info.append(head, sub);
+        notice.appendChild(info);
+        sec.appendChild(notice);
+      }
+      sec.appendChild(accounts.root);
+    } else if (noProvider || this.forceProviders) {
       const notice = document.createElement("div");
       notice.className = "bp-settings-notice warn";
       this.applyRowHighlight(notice, "providers-connections");

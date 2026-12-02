@@ -2091,3 +2091,20 @@ fn probed_models(installed: &[&str]) -> Value {
     assert_eq!(page(&*hub.model().await), vec!["do it again".to_string(), "later".to_string()]);
     assert_eq!(page(&crate::model::Model::build(&hub.store).unwrap()), vec!["do it again".to_string(), "later".to_string()]);
 }
+
+/// A paired browser's accounts pages (webpolicy.rs): every button the hub lists for it is one it may press, and the ones that end access, hand a
+/// Google account to a bot or mint a travelling token are not listed at all.
+#[test] fn a_browsers_accounts_pages_offer_only_the_steps_of_a_sign_in() {
+    use super::webpolicy::{policy, Policy};
+    let acct = json!({"account":{"id":"p1","provider":"claude","state":"connected","remove":"Remove Work? Threads on it stop.","signin":{"attempt":"a1","url":"https://claude.ai/oauth/authorize?x=1","paste":true,"busy":true},
+        "actions":[{"label":"Sign in again","action":"signin"},{"label":"Check now","action":"check"},{"label":"Calendar: allowed","action":"bot:b1"},{"label":"Remove","action":"remove","danger":true}]}});
+    let v = super::ext::for_browser(acct.clone());
+    let acts: Vec<&str> = v["account"]["actions"].as_array().unwrap().iter().map(|a| a["action"].as_str().unwrap()).collect();
+    assert_eq!(acts, ["signin", "check"]); assert_eq!(v["account"]["remove"], ""); assert_eq!(v["account"]["web"], true);
+    assert_eq!(v["account"]["signin"], acct["account"]["signin"], "the sign-in's link and box are the same as a phone's");
+    for a in acts { assert_eq!(policy("account.act", &json!({"profile":"p1","action":a})), Policy::Activity) }
+    let busy = super::ext::for_browser(json!({"account":{"id":"p1","actions":[{"label":"Cancel sign-in","action":"cancel"}]}})); assert_eq!(busy["account"]["actions"][0]["action"], "cancel");
+    let page = super::ext::for_browser(json!({"providers":[{"provider":"claude","add":"Add a Claude account"},{"provider":"claude-sync","add":"Add a Claude sync token"},{"provider":"codex","add":"Add a Codex account"},{"provider":"google","add":"Add Google account"}]}));
+    let adds: Vec<&str> = page["providers"].as_array().unwrap().iter().map(|p| p["add"].as_str().unwrap()).collect();
+    assert_eq!(adds, ["Add a Claude account", "", "Add a Codex account", "Add Google account"]); assert_eq!(page["web"], true);
+}

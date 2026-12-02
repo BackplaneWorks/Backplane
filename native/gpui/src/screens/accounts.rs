@@ -368,6 +368,9 @@ pub fn returns_here(url: &str) -> bool {
     url.split(['?', '&']).filter_map(|p| p.strip_prefix("redirect_uri=")).any(|r| { let r = r.to_ascii_lowercase(); r.starts_with("http%3a%2f%2f127.0.0.1") || r.starts_with("http%3a%2f%2flocalhost") || r.starts_with("http://127.0.0.1") || r.starts_with("http://localhost") })
 }
 
+/// The press that opens a sign-in's link: its label, and the device code it also copies (None when the sign-in shows no code).
+pub fn open_press(code: &str) -> (String, Option<String>) { if code.trim().is_empty() { (trs("Open"), None) } else { (trs("Open & copy code"), Some(code.trim().to_string())) } }
+
 fn attempt_panel(cx: &mut Context<Backplane>, light: bool, st: &Accounts, a: &Value, pid: &str) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let (aid, url, code, msg) = (string(a, "id"), string(a, "url"), string(a, "userCode"), string(a, "message"));
@@ -380,9 +383,11 @@ fn attempt_panel(cx: &mut Context<Backplane>, light: bool, st: &Accounts, a: &Va
     if !code.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(20.)).font_weight(FontWeight::BOLD), code.clone())); }
     if !url.is_empty() {
         let (u1, u2) = (url.clone(), url.clone());
+        // a device code goes to the clipboard with the same press that opens the provider's page, ready to paste there
+        let (label, copied) = open_press(&code);
         col = col.child(div().flex().items_center().gap_2()
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(url))
-            .child(button(cx, light, format!("acct-open-{aid}"), &trs("Open"), true, false, move |_, cx| cx.open_url(&u1)))
+            .child(button(cx, light, format!("acct-open-{aid}"), &label, true, false, move |_, cx| { if let Some(code) = &copied { cx.write_to_clipboard(ClipboardItem::new_string(code.clone())) } cx.open_url(&u1) }))
             .child(button(cx, light, format!("acct-copy-{aid}"), &trs("Copy link"), false, false, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(u2.clone())))));
     }
     if let Some(input) = st.codes.get(&aid).filter(|_| code.is_empty() && ready && !back_here) {
@@ -717,6 +722,12 @@ fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_
 
 #[cfg(test)]
 mod tests {
+    #[test] fn opening_a_device_sign_in_copies_its_code_with_the_same_press() {
+        assert_eq!(super::open_press("ABCD-1234"), (trs("Open & copy code"), Some("ABCD-1234".to_string())));
+        assert_eq!(super::open_press(" ABCD-1234 ").1.as_deref(), Some("ABCD-1234"));
+        assert_eq!(super::open_press(""), (trs("Open"), None), "Claude's and Google's links show no code: nothing is put on the clipboard");
+        assert!(crate::i18n::EN_MSG.contains("= Open & copy code\n") && crate::i18n::JA_MSG.contains("signin.opencopy = "), "its words are in the catalogs");
+    }
     #[test] fn a_bar_takes_the_hubs_tone() {
         assert_eq!(["ok", "warn", "bad", "dim", ""].map(super::bar_color), ["ok", "warn", "bad", "faint", "faint"]);
     }

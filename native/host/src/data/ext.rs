@@ -187,6 +187,22 @@ async fn accounts(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Result<Va
     }
 }
 
+/// An accounts answer as a paired browser gets it: only the buttons it may press (webpolicy.rs: a sign-in's steps; never Remove, a bot's grant or a
+/// new sync token), so the page offers nothing the hub would refuse. `web: true` says so to the page.
+pub fn for_browser(mut v: Value) -> Value {
+    use super::webpolicy::{policy, Policy};
+    let may = |p: Value| policy("account.act", &p) != Policy::Denied;
+    if let Some(a) = v.get_mut("account") {
+        if let Some(acts) = a.get_mut("actions").and_then(Value::as_array_mut) { acts.retain(|x| may(json!({"action": s(x, "action")}))) }
+        a["remove"] = json!(""); a["web"] = json!(true);
+    }
+    if let Some(ps) = v.get_mut("providers").and_then(Value::as_array_mut) {
+        for pv in ps { if !may(json!({"action":"add","provider":s(pv, "provider")})) { pv["add"] = json!("") } }
+        v["web"] = json!(true);
+    }
+    v
+}
+
 pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Option<Result<Value, Value>> {
     Some(match m {
         "thread.act" => thread_act(hub, c, p).await,
@@ -223,7 +239,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             }
         }
         "badge.list" => Ok(crate::present::badge::list()),
-        "accounts.page" | "account.view" | "account.act" => accounts(hub, c, m, p).await,
+        "accounts.page" | "account.view" | "account.act" => accounts(hub, c, m, p).await.map(|v| if is_browser { for_browser(v) } else { v }),
         "search" => search(hub, p).await,
         // find in a thread (Ctrl+F on the desktop): every message with every word, oldest first, for next and previous
         "find" => { let th = s(p, "thread"); if !known_thread(&*hub.model().await, th) { return Some(Err(err("unknown thread"))) }

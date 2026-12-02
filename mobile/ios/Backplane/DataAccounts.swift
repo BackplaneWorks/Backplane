@@ -322,7 +322,8 @@ struct DataAccountView: View {
         Text(Tr.t(s.text)).dmono(13).foregroundStyle(s.done ? BackplaneDesign.ok : BackplaneDesign.text).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("account.signin.text")
         if !s.url.isEmpty, let u = URL(string: s.url) {
             HStack(spacing: 6) {
-                Button(Tr.t("Open sign-in page")) { openURL(u) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("account.signin.open")
+                // a device code goes to the clipboard with the press that opens the provider's page, ready to paste there
+                Button(Tr.t(s.code.isEmpty ? "Open sign-in page" : "Open & copy code")) { if !s.code.isEmpty { UIPasteboard.general.string = s.code }; openURL(u) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("account.signin.open")
                 DCopyButton(text: s.url, label: Tr.t("Copy link")).dbox()
             }
         }

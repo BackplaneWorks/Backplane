@@ -232,8 +232,10 @@ internal fun AccountScreen(id: String, start: Boolean, back: () -> Unit, moved: 
                     DLine()
                     Text(Tr.t(s.optString("text")), color = if (s.optBoolean("done")) dok else dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, modifier = Modifier.testTag("account.signin.text"))
                     val url = s.optString("url")
+                    // a device code goes to the clipboard with the press that opens the provider's page, ready to paste there
+                    val deviceCode = s.optString("code")
                     if (url.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DBtn(Msg.android_signin_open, true, modifier = Modifier.testTag("account.signin.open")) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        DBtn(if (deviceCode.isEmpty()) Msg.android_signin_open else Msg.signin_opencopy, true, modifier = Modifier.testTag("account.signin.open")) { if (deviceCode.isNotEmpty()) copyToClipboard(ctx, deviceCode); ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                         CopyChip(Msg.menu_copylink, url, Modifier.testTag("account.signin.copylink"))
                     }
                     val c = s.optString("code")

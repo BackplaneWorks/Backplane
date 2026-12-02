@@ -1,0 +1,296 @@
+// Settings → AI providers → Accounts in the browser: sign the connected hub in to Claude, Codex and Google with one press each.
+// The hub runs the sign-in and keeps the credential (accounts-model.ts says what each answer means); this draws it.
+import { t, trs } from "./i18n";
+import {
+  POLL_MS,
+  actRequest,
+  addRequest,
+  codeRequest,
+  ended,
+  landed,
+  parseAccount,
+  parseAccountsPage,
+  refusedForBrowser,
+  sameView,
+  stepOf,
+  type AccountRow,
+  type AccountView,
+  type AccountsPage,
+  type ActParams,
+} from "./accounts-model";
+
+export interface AccountsCallbacks {
+  page: () => Promise<unknown>;
+  view: (profile: string) => Promise<unknown>;
+  act: (params: ActParams) => Promise<unknown>;
+  /** opens a provider's page; the default is a new tab */
+  openUrl?: (url: string) => void;
+  copy?: (text: string) => void;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+
+function button(label: string, testid: string, cls: string, press: (b: HTMLButtonElement) => void): HTMLButtonElement {
+  const b = el("button", cls, label);
+  b.type = "button";
+  b.setAttribute("data-testid", testid);
+  b.addEventListener("click", () => press(b));
+  return b;
+}
+
+export class AccountsPanel {
+  readonly root: HTMLElement;
+  private page: AccountsPage | null = null;
+  private openId = "";
+  private account: AccountView | null = null;
+  private failure = "";
+  private managedElsewhere = false;
+  private loading = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private copied = false;
+
+  constructor(private readonly cb: AccountsCallbacks) {
+    this.root = el("div", "bp-accounts");
+    this.root.setAttribute("data-testid", "settings-accounts");
+  }
+
+  /** Read the list (and the open account) again and draw it. */
+  async load(): Promise<void> {
+    if (this.loading) return;
+    this.loading = true;
+    if (!this.page) this.draw();
+    try {
+      this.page = parseAccountsPage(await this.cb.page());
+      this.managedElsewhere = false;
+      if (this.openId) await this.refresh(true);
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      if (refusedForBrowser(m)) this.managedElsewhere = true; else this.failure = m;
+    } finally {
+      this.loading = false;
+    }
+    this.draw();
+  }
+
+  /** Stop asking the hub (Settings closed). */
+  dispose(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private schedule(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    if (!stepOf(this.account?.signin ?? null).poll) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      // a panel no longer on the page asks nothing more
+      if (!this.root.isConnected) return;
+      void this.refresh(false).then(() => this.schedule());
+    }, POLL_MS);
+  }
+
+  private async refresh(quiet: boolean): Promise<void> {
+    if (!this.openId) return;
+    const before = this.account;
+    try {
+      this.take(parseAccount(await this.cb.view(this.openId)));
+    } catch (e) {
+      // google:new is gone once it is signed in or cancelled: the list says the rest
+      this.openId = ""; this.account = null;
+      if (!quiet) this.failure = "";
+      void e;
+    }
+    if (ended(before, this.account) || (before && !this.account)) {
+      try { this.page = parseAccountsPage(await this.cb.page()); } catch { /* the next load says */ }
+      this.draw();
+      return;
+    }
+    if (!sameView(before, this.account)) this.draw();
+  }
+
+  private take(a: AccountView | null): void {
+    if (a) { this.openId = landed(this.openId, a); this.account = a; }
+  }
+
+  private async press(params: ActParams, b?: HTMLButtonElement): Promise<void> {
+    if (b) b.disabled = true;
+    this.failure = "";
+    this.copied = false;
+    const before = this.account;
+    try {
+      const raw = await this.cb.act(params);
+      const a = parseAccount(raw);
+      if (a) { this.openId = a.id; this.account = a; }
+      if (ended(before, this.account) || !a) this.page = parseAccountsPage(await this.cb.page());
+    } catch (e) {
+      this.failure = e instanceof Error ? e.message : String(e);
+    }
+    this.draw();
+    this.schedule();
+  }
+
+  private async open(id: string): Promise<void> {
+    if (this.openId === id) { this.openId = ""; this.account = null; this.dispose(); this.draw(); return; }
+    this.openId = id; this.account = null; this.failure = ""; this.copied = false;
+    await this.refresh(false);
+    this.draw();
+    this.schedule();
+  }
+
+  private openUrl(url: string): void {
+    if (this.cb.openUrl) return this.cb.openUrl(url);
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  private copy(text: string): void {
+    if (this.cb.copy) return this.cb.copy(text);
+    void navigator.clipboard?.writeText(text).catch(() => {});
+  }
+
+  private draw(): void {
+    const r = this.root;
+    r.textContent = "";
+    const head = el("div", "bp-settings-subhead", t("web.accounts.title", "Accounts on this hub"));
+    r.appendChild(head);
+    if (this.managedElsewhere) {
+      r.appendChild(el("div", "bp-settings-row-detail", t("web.settings.providers.browser", "Connect a provider in the Backplane desktop or mobile app under Settings → Accounts.")));
+      return;
+    }
+    r.appendChild(el("div", "bp-settings-row-detail", t("web.accounts.note", "Each hub signs in for itself. The sign-in runs on the hub and opens here; nothing is copied from your other machines.")));
+    if (this.failure) {
+      const n = el("div", "bp-settings-notice bad");
+      n.setAttribute("data-testid", "accounts-error");
+      n.appendChild(el("div", "bp-settings-row-detail", trs(this.failure)));
+      r.appendChild(n);
+    }
+    if (!this.page) { r.appendChild(el("div", "bp-settings-empty", t("web.accounts.loading", "Loading accounts…"))); return; }
+    if (this.page.error) r.appendChild(el("div", "bp-settings-row-detail", trs(this.page.error)));
+    for (const own of this.page.own) r.appendChild(this.rowOf(own));
+    for (const g of this.page.providers) {
+      // a group this page may not add to and that has no account says nothing here
+      if (!g.add && !g.note && g.accounts.length === 0) continue;
+      const bar = el("div", "bp-settings-row bp-accounts-group");
+      const info = el("div", "bp-settings-row-info");
+      info.appendChild(el("div", "bp-settings-row-title", trs(g.title)));
+      if (g.note) info.appendChild(el("div", "bp-settings-row-detail", trs(g.note)));
+      bar.appendChild(info);
+      if (g.add) {
+        const btns = el("div", "bp-set-btns");
+        btns.appendChild(button(trs(g.add), `accounts-add-${g.provider}`, "bp-chip", (b) => void this.press(addRequest(g.provider), b)));
+        bar.appendChild(btns);
+      }
+      r.appendChild(bar);
+      for (const a of g.accounts) {
+        r.appendChild(this.rowOf(a));
+        if (a.id === this.openId && this.account) r.appendChild(this.detail(this.account));
+      }
+      // an account being added is not in the list yet (google:new, or one the answer named first)
+      if (this.account && this.openId && this.account.provider === providerOf(g.provider) && !this.page.providers.some((x) => x.accounts.some((a) => a.id === this.openId)) && groupOf(this.account) === g.provider) {
+        r.appendChild(this.detail(this.account));
+      }
+    }
+  }
+
+  private rowOf(a: AccountRow): HTMLElement {
+    const row = el("div", "bp-settings-row bp-accounts-row");
+    row.setAttribute("data-testid", `account-${a.id || `own-${a.provider}`}`);
+    const info = el("div", "bp-settings-row-info");
+    const wrap = el("div", "bp-settings-row-title-wrap");
+    wrap.appendChild(el("span", "bp-settings-row-title", a.label ? trs(a.label) : a.email));
+    const pill = el("span", `bp-status-pill ${a.tone === "dim" ? "" : a.tone}`.trim(), trs(a.line));
+    pill.setAttribute("data-testid", "account-state");
+    wrap.appendChild(pill);
+    info.appendChild(wrap);
+    const sub = [a.email && a.email !== a.label ? a.email : "", a.hold || a.limits].filter((x) => x !== "").join(" · ");
+    if (sub) info.appendChild(el("div", "bp-settings-row-detail", sub));
+    row.appendChild(info);
+    if (a.open) {
+      const btns = el("div", "bp-set-btns");
+      const label = a.id === this.openId ? t("common.close", "Close") : a.state === "connected" ? t("web.accounts.manage", "Manage") : t("web.accounts.signin", "Sign in");
+      btns.appendChild(button(label, `account-open-${a.id}`, a.state === "connected" || a.id === this.openId ? "bp-chip" : "bp-chip active", () => void this.open(a.id)));
+      row.appendChild(btns);
+    }
+    return row;
+  }
+
+  private detail(a: AccountView): HTMLElement {
+    const box = el("div", "bp-accounts-detail");
+    box.setAttribute("data-testid", "account-detail");
+    if (a.message) box.appendChild(el("div", "bp-settings-row-detail", trs(a.message)));
+    for (const l of a.limits) box.appendChild(el("div", "bp-settings-row-detail", l));
+    const s = stepOf(a.signin);
+    if (s.kind !== "none") {
+      const step = el("div", `bp-settings-notice ${s.kind === "done" ? "" : s.kind === "failed" ? "bad" : "warn"}`.trim());
+      step.classList.add("bp-accounts-step");
+      step.setAttribute("data-testid", `account-step-${s.kind}`);
+      const info = el("div", "bp-settings-row-info");
+      info.appendChild(el("div", "bp-settings-row-title", trs(s.text)));
+      if (s.code) {
+        const code = el("div", "bp-accounts-code", s.code);
+        code.setAttribute("data-testid", "account-code");
+        info.appendChild(code);
+      }
+      if (s.error) info.appendChild(el("div", "bp-settings-row-detail bp-accounts-error", trs(s.error)));
+      step.appendChild(info);
+      const btns = el("div", "bp-set-btns");
+      if (s.url) {
+        // one press: the code is on the clipboard and the provider's page opens beside this one
+        const label = s.code ? t("signin.opencopy", "Open & copy code") : t("web.accounts.open", "Open sign-in page");
+        btns.appendChild(button(label, "account-open-link", "bp-chip active", () => {
+          if (s.code) { this.copy(s.code); this.copied = true; }
+          this.openUrl(s.url);
+          if (s.code) this.draw();
+        }));
+        if (s.code) btns.appendChild(button(this.copied ? t("web.accounts.copied", "Copied") : t("web.accounts.copycode", "Copy code"), "account-copy-code", "bp-chip", () => { this.copy(s.code); this.copied = true; this.draw(); }));
+        btns.appendChild(button(t("web.accounts.copylink", "Copy link"), "account-copy-link", "bp-chip", () => this.copy(s.url)));
+      }
+      step.appendChild(btns);
+      box.appendChild(step);
+      if (s.box) box.appendChild(this.codeBox(a));
+    }
+    if (a.actions.length) {
+      const btns = el("div", "bp-set-btns bp-accounts-actions");
+      for (const x of a.actions) btns.appendChild(button(trs(x.label), `account-act-${x.action}`, "bp-chip", (b) => void this.press(actRequest(a, x.action), b)));
+      box.appendChild(btns);
+    }
+    return box;
+  }
+
+  /** The box for what the provider's page ends on. What is typed lives only in the input: it leaves once, with Send, and is emptied. */
+  private codeBox(a: AccountView): HTMLElement {
+    const rowEl = el("div", "bp-accounts-paste");
+    const input = el("input", "bp-skill-input");
+    input.type = "password";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = a.provider === "google"
+      ? t("web.accounts.pasteaddress", "The address the browser ended on")
+      : t("web.accounts.pastecode", "The code the page shows");
+    input.setAttribute("aria-label", input.placeholder);
+    input.setAttribute("data-testid", "account-code-input");
+    const send = button(t("web.accounts.send", "Send"), "account-code-send", "bp-chip active", (b) => {
+      const req = codeRequest(a, input.value);
+      input.value = "";
+      if (req) void this.press(req, b);
+    });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send.click(); } });
+    rowEl.append(input, send);
+    return rowEl;
+  }
+}
+
+/** The provider an account of a group has (`claude-sync` accounts are Claude's). */
+function providerOf(group: string): string {
+  return group === "claude-sync" ? "claude" : group;
+}
+
+/** The group an account being added is drawn under. */
+function groupOf(a: AccountView): string {
+  return a.title === "Claude (sync)" ? "claude-sync" : a.provider;
+}

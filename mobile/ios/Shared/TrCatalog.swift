@@ -5275,6 +5275,20 @@ inbox.task.doing	Doing	進行中	En curso
 inbox.task.blocked	Blocked	ブロック中	Bloqueada
 inbox.task.todo	To do	未着手	Pendiente
 inbox.reminder.due	Due now	期限です	Vence ahora
+web.accounts.title	Accounts on this hub	このハブのアカウント	Cuentas en este hub
+web.accounts.note	Each hub signs in for itself. The sign-in runs on the hub and opens here; nothing is copied from your other machines.	各ハブは自分でサインインします。サインインはハブ上で実行され、ここで開きます。ほかのマシンからは何もコピーされません。	Cada hub inicia sesión por sí mismo. El inicio de sesión se ejecuta en el hub y se abre aquí; no se copia nada de tus otros equipos.
+web.accounts.loading	Loading accounts…	アカウントを読み込み中…	Cargando cuentas…
+web.accounts.below	Sign in to a provider below: the sign-in opens in this browser.	下でプロバイダーにサインインしてください。サインインはこのブラウザーで開きます。	Inicia sesión en un proveedor abajo: el inicio de sesión se abre en este navegador.
+web.accounts.manage	Manage	管理	Gestionar
+web.accounts.signin	Sign in	サインイン	Iniciar sesión
+web.accounts.open	Open sign-in page	サインインページを開く	Abrir la página de inicio de sesión
+signin.opencopy	Open & copy code	開いてコードをコピー	Abrir y copiar el código
+web.accounts.copycode	Copy code	コードをコピー	Copiar el código
+web.accounts.copied	Copied	コピーしました	Copiado
+web.accounts.copylink	Copy link	リンクをコピー	Copiar el enlace
+web.accounts.pasteaddress	The address the browser ended on	ブラウザーが最後に表示したアドレス	La dirección en la que terminó el navegador
+web.accounts.pastecode	The code the page shows	ページに表示されたコード	El código que muestra la página
+web.accounts.send	Send	送信	Enviar
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
