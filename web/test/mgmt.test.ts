@@ -41,8 +41,10 @@ import {
   planPlaceCorridorPills,
   planPourLabelPoint,
   planAllCanvasLayers,
+  planFormatNetName,
   planPartsInBounds,
   planResizeBounds,
+  planShowPlacementTag,
   unwrapPlanGetPanel,
   isPlanHydrationCurrent,
 } from "../src/mgmt-model";
@@ -369,5 +371,13 @@ describe("Management strip pure model", () => {
       { r: "U9", s: "F", b: [70, 70, 80, 80] as [number, number, number, number], o: false },
     ] };
     expect(planPartsInBounds(board, [10, 10, 40, 40])).toEqual(["U1"]);
+
+    expect(planFormatNetName("/USB_Output1/PORT_VBUS")).toEqual({ name: "PORT_VBUS", sheet: "USB_Output1" });
+    expect(planFormatNetName("+3V3_{ISO}")).toEqual({ name: "+3V3_ISO", sheet: "" });
+    expect(planFormatNetName("/VBAT")).toEqual({ name: "VBAT", sheet: "" });
+    expect(planShowPlacementTag({ id: "g1", name: "U4", parts: ["U4", "R1"] }, false, false)).toBe(false);
+    expect(planShowPlacementTag({ id: "g1", name: "U4", parts: ["U4", "R1"] }, true, false)).toBe(true);
+    expect(planShowPlacementTag({ id: "g2", name: "SoC Core", parts: ["U1", "U2"] }, false, false)).toBe(true);
+    expect(planShowPlacementTag({ id: "g3", name: "Power", parts: ["U9"] }, false, false)).toBe(false);
   });
 });

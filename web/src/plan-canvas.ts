@@ -8,6 +8,7 @@ import {
   planBusColor,
   planDefaultLayerPair,
   planFitCamera,
+  planFormatNetName,
   planHitTest,
   planInsertVertex,
   planLayerDisplayTitle,
@@ -22,6 +23,7 @@ import {
   planRailColor,
   planRemoveVertex,
   planResizeBounds,
+  planShowPlacementTag,
   planWorldToPx,
   planZoomCamera,
   type PlanBand,
@@ -422,9 +424,17 @@ export class PlanFloorplannerCanvas {
         const sw = document.createElement("span");
         sw.className = "bp-plan-legend-sw";
         sw.style.background = planRailColor(r.net || r.id, r.color || "");
+        const fmt = planFormatNetName(netName);
         const tx = document.createElement("span");
-        tx.textContent = grp.ids.length > 1 ? `${netName} ×${grp.ids.length}` : netName;
+        tx.textContent = grp.ids.length > 1 ? `${fmt.name} ×${grp.ids.length}` : fmt.name;
         chip.append(sw, tx);
+        if (fmt.sheet) {
+          const sh = document.createElement("span");
+          sh.className = "bp-dim";
+          sh.textContent = fmt.sheet;
+          chip.appendChild(sh);
+        }
+        chip.title = netName;
         chip.addEventListener("click", () => {
           const curIdx = grp.ids.indexOf(this.state?.selectedId ?? "");
           const nextId = grp.ids[(curIdx + 1) % grp.ids.length];
@@ -765,12 +775,13 @@ export class PlanFloorplannerCanvas {
     let txt = "";
     if (band) {
       const imp = band.impedance ? ` · ${band.impedance}` : "";
-      const l1 = `${band.name || hid} · ${band.nets ?? 0}n · ${(band.width ?? 1.5).toFixed(2)}mm${imp}`;
-      const names = band.net_names ?? [];
+      const l1 = `${planFormatNetName(band.name || hid).name} · ${band.nets ?? 0}n · ${(band.width ?? 1.5).toFixed(2)}mm${imp}`;
+      const names = (band.net_names ?? []).map((n) => planFormatNetName(n).name);
       const l2 = names.length > 0 ? (names.length <= 4 ? names.join(", ") : `${names.slice(0, 4).join(", ")}, +${names.length - 4}`) : "";
       txt = l2 ? `${l1}\n${l2}` : l1;
     } else if (region) {
-      const parts = [region.rail || region.net || hid];
+      const fmt = planFormatNetName(region.rail || region.net || hid);
+      const parts = [fmt.sheet ? `${fmt.name} (${fmt.sheet})` : fmt.name];
       if (typeof region.area_mm2 === "number") parts.push(`${region.area_mm2.toFixed(1)} mm²`);
       if (region.reference) parts.push(region.reference);
       txt = parts.join(" · ");
@@ -934,11 +945,11 @@ export class PlanFloorplannerCanvas {
       const [x0, y0] = toPx(bb[0], bb[1]);
       const [x1, y1] = toPx(bb[2], bb[3]);
       const rx = Math.min(x0, x1), ry = Math.min(y0, y1), rw = Math.max(2, Math.abs(x1 - x0)), rh = Math.max(2, Math.abs(y1 - y0));
-      ctx.fillStyle = hexToRgba(col, sel ? 0.16 : hov ? 0.12 : 0.065);
+      ctx.fillStyle = hexToRgba(col, sel ? 0.16 : hov ? 0.12 : 0.028);
       ctx.fillRect(rx, ry, rw, rh);
       ctx.setLineDash([5, 3]);
-      ctx.lineWidth = sel ? 1.8 : 1.05;
-      ctx.strokeStyle = sel ? "rgba(255,255,255,0.92)" : hexToRgba(col, hov ? 0.85 : 0.56);
+      ctx.lineWidth = sel ? 1.8 : hov ? 1.25 : 0.9;
+      ctx.strokeStyle = sel ? "rgba(255,255,255,0.92)" : hexToRgba(col, hov ? 0.82 : 0.28);
       ctx.strokeRect(rx, ry, rw, rh);
       ctx.setLineDash([]);
     }
@@ -1071,8 +1082,8 @@ export class PlanFloorplannerCanvas {
       const sel = s.selectedId === pl.id;
       const hov = hovHit?.id === pl.id;
       if (hasPours && !sel && !hov) continue;
+      if (!planShowPlacementTag(pl, sel, hov)) continue;
       const name = pl.name || "";
-      if (!name) continue;
       const [x0, y0] = toPx(bb[0], bb[1]);
       const [x1, y1] = toPx(bb[2], bb[3]);
       const rx = Math.min(x0, x1);
@@ -1103,14 +1114,14 @@ export class PlanFloorplannerCanvas {
       ctx.fillText(tag, bx0 + tw * 0.5, by0 + th * 0.5 + 0.5, tw - 4);
     }
 
-    // 7. Faint signal ratsnest guides
+    // 7. Bundle fan-out flightline guides (visible enough to sell "bundle" like the reference)
     for (const b of layerBands) {
       const guides = b.guides ?? [];
       if (guides.length === 0) continue;
       const active = s.selectedId === b.id || hovHit?.id === b.id;
       const col = planBusColor(b.name || b.id, b.color || "");
-      ctx.strokeStyle = hexToRgba(col, active ? 0.38 : 0.17);
-      ctx.lineWidth = active ? 1 : 0.7;
+      ctx.strokeStyle = hexToRgba(col, active ? 0.55 : 0.30);
+      ctx.lineWidth = active ? 1.15 : 0.85;
       ctx.beginPath();
       for (const seg of guides) {
         const [x1, y1] = toPx(seg[0], seg[1]);
