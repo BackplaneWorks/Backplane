@@ -206,6 +206,57 @@ impl Grid {
     }
 }
 
+/// A corridor's path over the board's grid, as a board routes a bus: straight and 45 degree runs, few bends, around the big parts in its way
+/// (`cost`: what a cell costs to cross; a cell off the board costs most). None when an end is off the grid.
+fn route(grid: &Grid, cost: &[f64], a: [f64; 2], z: [f64; 2]) -> Option<Vec<[f64; 2]>> {
+    use std::cmp::Reverse;
+    let (start, goal) = (grid.cell_of(a[0], a[1])?, grid.cell_of(z[0], z[1])?);
+    if start == goal { return None }
+    const DIRS: [(isize, isize); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+    let n = grid.nx * grid.ny;
+    let (gi, gj) = ((goal % grid.nx) as f64, (goal / grid.nx) as f64);
+    let h = |c: usize| { let (dx, dy) = (((c % grid.nx) as f64 - gi).abs(), ((c / grid.nx) as f64 - gj).abs()); dx.max(dy) + 0.4142 * dx.min(dy) };
+    // state: cell * 9 + the direction come by (8 = none yet); costs in thousandths so the heap orders whole numbers
+    let mut best = vec![u64::MAX; n * 9];
+    let mut from = vec![usize::MAX; n * 9];
+    let mut heap = std::collections::BinaryHeap::new();
+    best[start * 9 + 8] = 0;
+    heap.push(Reverse(((h(start) * 1000.0) as u64, start * 9 + 8)));
+    let mut end = None;
+    while let Some(Reverse((_, st))) = heap.pop() {
+        let (c, d) = (st / 9, st % 9);
+        if c == goal { end = Some(st); break }
+        let g = best[st];
+        let (i, j) = ((c % grid.nx) as isize, (c / grid.nx) as isize);
+        for (k, (di, dj)) in DIRS.iter().enumerate() {
+            let (x, y) = (i + di, j + dj);
+            if x < 0 || y < 0 || x as usize >= grid.nx || y as usize >= grid.ny { continue }
+            let to = y as usize * grid.nx + x as usize;
+            let step = if di * dj != 0 { 1.4142 } else { 1.0 };
+            // a bend costs; a sharp one more
+            let turn = if d == 8 { 0.0 } else { let t = (k as isize - d as isize).rem_euclid(8); let t = t.min(8 - t); match t { 0 => 0.0, 1 => 2.5, 2 => 6.0, _ => 20.0 } };
+            let ng = g + ((step * (1.0 + cost[to]) + turn) * 1000.0) as u64;
+            let ns = to * 9 + k;
+            if ng < best[ns] { best[ns] = ng; from[ns] = st; heap.push(Reverse((ng + (h(to) * 1000.0) as u64, ns))) }
+        }
+    }
+    let mut st = end?;
+    let mut cells = vec![];
+    while st != usize::MAX { cells.push(st / 9); st = from[st] }
+    cells.reverse();
+    let pt = |c: usize| [grid.x0 + ((c % grid.nx) as f64 + 0.5) * grid.cell, grid.y0 + ((c / grid.nx) as f64 + 0.5) * grid.cell];
+    let mut pts: Vec<[f64; 2]> = vec![a];
+    for k in 1..cells.len().saturating_sub(1) {
+        let (p, c, q) = (cells[k - 1] as isize, cells[k] as isize, cells[k + 1] as isize);
+        if c - p != q - c { pts.push(pt(cells[k])) }
+    }
+    pts.push(z);
+    // the ends are the pads' own centres, not cell centres: a bend within a cell of an end only kinks
+    if pts.len() > 2 && dist(pts[0], pts[1]) < grid.cell * 1.5 { pts.remove(1); }
+    if pts.len() > 2 && dist(pts[pts.len() - 1], pts[pts.len() - 2]) < grid.cell * 1.5 { pts.remove(pts.len() - 2); }
+    Some(pts.iter().map(|p| [r3(p[0]), r3(p[1])]).collect())
+}
+
 /// A ring of grid steps as the outline it stands for: the points within `tol` of the line between their neighbours kept go (Douglas-Peucker,
 /// from the ring's two far ends), so a diagonal border is one edge and not a staircase.
 fn unstair(ring: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
@@ -353,11 +404,26 @@ pub fn seed(b: &CachedBoard) -> Value {
     bl.truncate(MAX_CORRIDORS);
 
     let (sig_layers, gnd_layers, pwr_layers) = layer_roles(&g.copper_layers);
+    let grid = Grid::new(g.bbox, &g.outline);
+    // what a corridor pays to cross a cell: off the board most, a big part much (its own ends' anchors are free below)
+    let big: Vec<(&str, [f64; 4])> = g.parts.iter().filter(|p| (p.b[2] - p.b[0]) * (p.b[3] - p.b[1]) >= 9.0).map(|p| (p.r.as_str(), p.b)).collect();
+    let cell_cost = |skip: [&str; 2]| -> Vec<f64> {
+        let mut c: Vec<f64> = grid.inside.iter().map(|i| if *i { 0.0 } else { 12.0 }).collect();
+        for (r, b) in &big {
+            if skip.contains(r) { continue }
+            let (i0, j0) = ((((b[0] - grid.x0) / grid.cell).floor().max(0.0)) as usize, (((b[1] - grid.y0) / grid.cell).floor().max(0.0)) as usize);
+            let (i1, j1) = ((((b[2] - grid.x0) / grid.cell).ceil() as usize).min(grid.nx), (((b[3] - grid.y0) / grid.cell).ceil() as usize).min(grid.ny));
+            for j in j0..j1 { for i in i0..i1 { c[j * grid.nx + i] += 6.0 } }
+        }
+        c
+    };
     let side_of: HashMap<&str, &str> = g.parts.iter().map(|p| (p.r.as_str(), p.s)).collect();
     let mut groups = vec![];
     let mut corridors = vec![];
     let mut placed: Vec<(String, Vec<[f64; 2]>, usize)> = vec![];
     let mut used_layers: Vec<String> = vec![];
+    // the cells the corridors placed so far run over: the next one runs beside them, not on top
+    let mut taken = vec![0.0f64; grid.nx * grid.ny];
     for (k, ((ga, gb), ns)) in bl.iter().enumerate() {
         let set: HashSet<&str> = ns.iter().copied().collect();
         let end = |gi: usize| -> [f64; 2] {
@@ -366,7 +432,9 @@ pub fn seed(b: &CachedBoard) -> Value {
             if c > 0.0 { [sx / c, sy / c] } else { gcentre[gi] }
         };
         let (a, z) = (end(*ga), end(*gb));
-        let path = dogleg(a, z);
+        let mut cost = cell_cost([anchors[*ga], anchors[*gb]]);
+        for (c, u) in cost.iter_mut().zip(&taken) { *c += u }
+        let path = route(&grid, &cost, a, z).filter(|p| p.len() <= 12).unwrap_or_else(|| dogleg(a, z));
         let width = r3((ns.len() as f64 * 0.3).clamp(0.8, (diag * 0.05).max(1.2)));
         // the layer where it crosses the fewest nets already placed, then the least used
         let layer = sig_layers.iter().min_by_key(|l| {
@@ -399,6 +467,19 @@ pub fn seed(b: &CachedBoard) -> Value {
         corridors.push(json!({"id": format!("c-{}-{}", san(ra), san(rb)), "group": gid, "layer": layer, "order": k + 1, "path": path, "width": width, "vias": vias,
             "from": [ra], "to": [rb], "status": "proposed", "author": "auto"}));
         if !used_layers.contains(&layer) { used_layers.push(layer.clone()) }
+        for w in path.windows(2) {
+            let steps = (dist(w[0], w[1]) / (grid.cell * 0.5)).ceil().max(1.0) as usize;
+            let reach = ((width * 0.5 / grid.cell).ceil() as isize).max(1);
+            for t in 0..=steps {
+                let f = t as f64 / steps as f64;
+                let Some(c) = grid.cell_of(w[0][0] + (w[1][0] - w[0][0]) * f, w[0][1] + (w[1][1] - w[0][1]) * f) else { continue };
+                let (i, j) = ((c % grid.nx) as isize, (c / grid.nx) as isize);
+                for dj in -reach..=reach { for di in -reach..=reach {
+                    let (x, y) = (i + di, j + dj);
+                    if x >= 0 && y >= 0 && (x as usize) < grid.nx && (y as usize) < grid.ny { let k = y as usize * grid.nx + x as usize; taken[k] = taken[k].max(2.0) }
+                } }
+            }
+        }
         placed.push((layer, path, ns.len()));
     }
 
@@ -408,7 +489,6 @@ pub fn seed(b: &CachedBoard) -> Value {
     let mut rails: Vec<&str> = nets.keys().copied().filter(|n| kinds[n] == NetKind::Rail && count(n) >= 2).collect();
     rails.sort_by(|a, b| count(b).cmp(&count(a)).then(a.cmp(b)));
     rails.truncate(MAX_RAILS);
-    let grid = Grid::new(g.bbox, &g.outline);
     let all = grid.polygons(&grid.inside);
     let mut planes = vec![];
     let mut plane_layers: Vec<String> = vec![];
@@ -544,6 +624,20 @@ pub(crate) mod tests {
         s
     }
 
+    #[test] fn plan_seed_routes_around_what_is_in_the_way() {
+        let grid = Grid::new([0.0, 0.0, 40.0, 40.0], &[]);
+        let mut cost = vec![0.0; grid.nx * grid.ny];
+        // a part in the middle of the straight way
+        for j in 0..grid.ny { for i in 0..grid.nx { let (x, y) = (i as f64 * grid.cell, j as f64 * grid.cell); if (15.0..25.0).contains(&x) && (12.0..28.0).contains(&y) { cost[j * grid.nx + i] = 6.0 } } }
+        let p = route(&grid, &cost, [5.0, 20.0], [35.0, 20.0]).unwrap();
+        assert_eq!((p[0], p[p.len() - 1]), ([5.0, 20.0], [35.0, 20.0]), "from pad centre to pad centre");
+        assert!(p.len() >= 4 && p.len() <= 8, "{p:?}");
+        assert!(p.windows(2).all(|w| (0..=8).all(|t| { let f = t as f64 / 8.0; let (x, y) = (w[0][0] + (w[1][0] - w[0][0]) * f, w[0][1] + (w[1][1] - w[0][1]) * f); !((16.0..24.0).contains(&x) && (13.0..27.0).contains(&y)) })), "around the part: {p:?}");
+        // the inner runs are straight or 45 degrees
+        for w in p[1..p.len() - 1].windows(2) { let (dx, dy) = ((w[1][0] - w[0][0]).abs(), (w[1][1] - w[0][1]).abs()); assert!(dx < 1e-6 || dy < 1e-6 || (dx - dy).abs() < 1e-6, "{w:?}") }
+        // nothing in the way: one straight run
+        assert_eq!(route(&grid, &vec![0.0; grid.nx * grid.ny], [5.0, 20.2], [35.0, 20.2]).unwrap().len(), 2);
+    }
     #[test] fn plan_seed_names_nets_by_kind() {
         for n in ["GND", "/pwr/GNDA", "VSS", "AGND"] { assert_eq!(net_kind(n), NetKind::Ground, "{n}") }
         for n in ["+3V3", "+5V", "VCC", "/x/VDD_IO", "VBUS", "3V3", "1V8", "-12V", "VBAT"] { assert_eq!(net_kind(n), NetKind::Rail, "{n}") }
