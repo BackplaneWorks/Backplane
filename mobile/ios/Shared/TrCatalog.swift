@@ -5352,29 +5352,36 @@ web.accounts.title	Accounts on this hub	このハブのアカウント	Cuentas e
 web.accounts.note	Each hub signs in for itself. The sign-in runs on the hub and opens here; nothing is copied from your other machines.	各ハブは自分でサインインします。サインインはハブ上で実行され、ここで開きます。ほかのマシンからは何もコピーされません。	Cada hub inicia sesión por sí mismo. El inicio de sesión se ejecuta en el hub y se abre aquí; no se copia nada de tus otros equipos.
 web.accounts.title.on	Agents on {name}	{name} のエージェント	Agentes en {name}
 web.accounts.note.on	Sign your agents in on {name} here. Each machine signs in for itself: this does not sign in your other machines, and nothing is copied from them.	ここで {name} のエージェントにサインインします。サインインはマシンごとです。ほかのマシンはサインインされず、そこから何もコピーされません。	Inicia aquí la sesión de tus agentes en {name}. Cada máquina inicia sesión por sí misma: esto no inicia sesión en tus otras máquinas y no se copia nada de ellas.
-web.machines.sub	Where your uberbot runs, and what stays on this machine.	メインボットが動く場所と、このマシンに残るもの。	Dónde se ejecuta tu uberbot y qué se queda en esta máquina.
-web.machines.where	Where your uberbot runs	メインボットが動く場所	Dónde se ejecuta tu uberbot
-web.machines.none	This hub did not say where your uberbot runs. Update Backplane on the machine it runs on.	このハブはメインボットが動く場所を伝えていません。ハブが動いているマシンの Backplane を更新してください。	Este hub no indicó dónde se ejecuta tu uberbot. Actualiza Backplane en la máquina donde se ejecuta.
+web.machines.sub	Where Uberbot runs, and what stays on this computer.	Uberbot が動く場所と、このコンピューターに残るもの。	Dónde se ejecuta Uberbot y qué se queda en este ordenador.
+web.machines.where	Where Uberbot runs	Uberbot が動く場所	Dónde se ejecuta Uberbot
+web.machines.none	This hub did not say where Uberbot runs. Update Backplane on the computer it runs on.	このハブは Uberbot が動く場所を伝えていません。ハブが動いているコンピューターの Backplane を更新してください。	Este hub no indicó dónde se ejecuta Uberbot. Actualiza Backplane en el ordenador donde se ejecuta.
 web.machines.state.online	Online	オンライン	En línea
 web.machines.state.away	Away	応答なし	Ausente
 web.machines.state.moving	Moving	移動中	Moviendo
 web.machines.state.failed	Move failed	移動に失敗	Movimiento fallido
-web.machines.kind.peer	Your other machine	ほかのマシン	Tu otra máquina
-web.machines.local	Your uberbot, bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware are there too.	メインボット、ボット、ルーティン、リマインダー、スマホへの通知は {here} で、電源が入っている間だけ動きます。プロジェクト、KiCad、リポジトリ、ハードウェアもそこにあります。	Tu uberbot, bots, rutinas, recordatorios y alertas del teléfono se ejecutan en {here}, y solo mientras está encendida. Los proyectos, KiCad, los repositorios y el hardware también están ahí.
-web.machines.cloud	Your uberbot, bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while {here} sleeps. Projects, KiCad, repos and hardware stay on {here}.	メインボット、ボット、ルーティン、リマインダー、スマホへの通知はクラウド VM で動くため、{here} がスリープ中も動き続けます。プロジェクト、KiCad、リポジトリ、ハードウェアは {here} に残ります。	Tu uberbot, bots, rutinas, recordatorios y alertas del teléfono se ejecutan en tu VM en la nube, así que siguen funcionando mientras {here} duerme. Los proyectos, KiCad, los repositorios y el hardware se quedan en {here}.
-web.machines.peer	Your uberbot, bots, routines, reminders and phone alerts run on {name}, another of your machines. Projects, KiCad, repos and hardware stay on {here}.	メインボット、ボット、ルーティン、リマインダー、スマホへの通知は、あなたの別のマシン {name} で動きます。プロジェクト、KiCad、リポジトリ、ハードウェアは {here} に残ります。	Tu uberbot, bots, rutinas, recordatorios y alertas del teléfono se ejecutan en {name}, otra de tus máquinas. Los proyectos, KiCad, los repositorios y el hardware se quedan en {here}.
-web.machines.moving	Moving your uberbot to {to}…	メインボットを {to} に移動中…	Moviendo tu uberbot a {to}…
-web.machines.moving.step	Moving your uberbot to {to}: {step}	メインボットを {to} に移動中: {step}	Moviendo tu uberbot a {to}: {step}
-web.machines.failed	Your uberbot did not move. It still runs where it was.	メインボットは移動しませんでした。元の場所で動いています。	Tu uberbot no se movió. Sigue ejecutándose donde estaba.
-web.machines.failed.note	Your uberbot did not move: {note}	メインボットは移動しませんでした: {note}	Tu uberbot no se movió: {note}
-web.machines.away	{name} does not answer, so your uberbot is out of reach until it is back.	{name} が応答しないため、戻るまでメインボットに連絡できません。	{name} no responde, así que tu uberbot no está disponible hasta que vuelva.
-web.machines.away.queued	{name} does not answer, so your uberbot is out of reach. {n} of your messages wait for it and are sent when it is back.	{name} が応答しないため、メインボットに連絡できません。メッセージ {n} 件が待機中で、戻ったときに送信されます。	{name} no responde, así que tu uberbot no está disponible. {n} de tus mensajes esperan y se envían cuando vuelva.
-web.machines.move.back	Move uberbot back to {here}	メインボットを {here} に戻す	Devolver el uberbot a {here}
+web.machines.kind.peer	Your other computer	ほかのコンピューター	Tu otro ordenador
+web.machines.local	Uberbot, your bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware stay on {here}.	Uberbot、ボット、ルーティン、リマインダー、スマホへの通知は {here} で、電源が入っている間だけ動きます。プロジェクト、KiCad、リポジトリ、ハードウェアは {here} に残ります。	Uberbot, tus bots, rutinas, recordatorios y alertas del teléfono se ejecutan en {here}, y solo mientras está encendido. Los proyectos, KiCad, los repositorios y el hardware se quedan en {here}.
+web.machines.cloud	Uberbot, your bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while {here} sleeps. Projects, KiCad, repos and hardware stay on {here}.	Uberbot、ボット、ルーティン、リマインダー、スマホへの通知はクラウド VM で動くため、{here} がスリープ中も動き続けます。プロジェクト、KiCad、リポジトリ、ハードウェアは {here} に残ります。	Uberbot, tus bots, rutinas, recordatorios y alertas del teléfono se ejecutan en tu VM en la nube, así que siguen funcionando mientras {here} duerme. Los proyectos, KiCad, los repositorios y el hardware se quedan en {here}.
+web.machines.peer	Uberbot, your bots, routines, reminders and phone alerts run on {name}, another of your computers. Projects, KiCad, repos and hardware stay on {here}.	Uberbot、ボット、ルーティン、リマインダー、スマホへの通知は、あなたの別のコンピューター {name} で動きます。プロジェクト、KiCad、リポジトリ、ハードウェアは {here} に残ります。	Uberbot, tus bots, rutinas, recordatorios y alertas del teléfono se ejecutan en {name}, otro de tus ordenadores. Los proyectos, KiCad, los repositorios y el hardware se quedan en {here}.
+web.machines.moving	Moving Uberbot to {to}…	Uberbot を {to} に移動中…	Moviendo Uberbot a {to}…
+web.machines.moving.step	Moving Uberbot to {to}: {step}	Uberbot を {to} に移動中: {step}	Moviendo Uberbot a {to}: {step}
+web.machines.failed	Uberbot did not move. It still runs where it was.	Uberbot は移動しませんでした。元の場所で動いています。	Uberbot no se movió. Sigue ejecutándose donde estaba.
+web.machines.failed.note	Uberbot did not move: {note}	Uberbot は移動しませんでした: {note}	Uberbot no se movió: {note}
+web.machines.away	{name} does not answer, so Uberbot is out of reach until it is back.	{name} が応答しないため、戻るまで Uberbot に連絡できません。	{name} no responde, así que Uberbot no está disponible hasta que vuelva.
+web.machines.away.queued	{name} does not answer, so Uberbot is out of reach. {n} of your messages wait for it and are sent when it is back.	{name} が応答しないため、Uberbot に連絡できません。メッセージ {n} 件が待機中で、戻ったときに送信されます。	{name} no responde, así que Uberbot no está disponible. {n} de tus mensajes esperan y se envían cuando vuelva.
+web.machines.move.back	Move Uberbot back to {here}	Uberbot を {here} に戻す	Devolver Uberbot a {here}
 web.machines.steps	Finish setting up	セットアップを完了する	Termina la configuración
 web.machines.yours	Your machines	あなたのマシン	Tus máquinas
-web.machines.hint.title	Keep it running while {here} sleeps	{here} のスリープ中も動かし続ける	Mantenlo en marcha mientras {here} duerme
-web.machines.hint	A Cloud VM is a small server that stays on. Three steps: pair it, sign your agents in on it, then move your uberbot there. Your projects, KiCad and hardware stay on {here}.	クラウド VM は常時稼働する小さなサーバーです。手順は 3 つ: ペアリングし、そこでエージェントにサインインし、メインボットを移動します。プロジェクト、KiCad、ハードウェアは {here} に残ります。	Una VM en la nube es un pequeño servidor que siempre está encendido. Tres pasos: vincúlala, inicia la sesión de tus agentes en ella y mueve allí tu uberbot. Tus proyectos, KiCad y el hardware se quedan en {here}.
-web.machines.footnote	To pair a machine, sign agents in on it or move your uberbot, open the Backplane desktop or phone app: Settings, Machines. A browser only shows this page.	マシンのペアリング、エージェントのサインイン、メインボットの移動は、Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。ブラウザではこのページの表示のみです。	Para vincular una máquina, iniciar sesión de agentes en ella o mover tu uberbot, abre la app de escritorio o del teléfono de Backplane: Ajustes, Máquinas. Un navegador solo muestra esta página.
+web.machines.hint.title	Keep Uberbot running while {here} sleeps	{here} のスリープ中も Uberbot を動かし続ける	Mantén Uberbot en marcha mientras {here} duerme
+web.machines.hint	A Cloud VM is a small server that stays on. Three steps and Uberbot runs there.	クラウド VM は常時稼働する小さなサーバーです。3 つの手順で Uberbot をそこで動かせます。	Una VM en la nube es un pequeño servidor que siempre está encendido. Tres pasos y Uberbot se ejecuta allí.
+web.machines.footnote	Pairing, agent sign-in and moving Uberbot are done in the Backplane desktop or phone app: Settings → Machines.	ペアリング、エージェントのサインイン、Uberbot の移動は、Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。	La vinculación, el inicio de sesión de agentes y el traslado de Uberbot se hacen en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
+web.machines.kind.here	This computer	このコンピューター	Este ordenador
+web.machines.hint.pair	1. Pair a Cloud VM	1. クラウド VM をペアリング	1. Vincula una VM en la nube
+web.machines.hint.pair.note	Its threads and projects then show in your sidebar.	そのスレッドとプロジェクトがサイドバーに表示されます。	Sus hilos y proyectos aparecen entonces en tu barra lateral.
+web.machines.hint.sign	2. Sign in your agents on it	2. そこでエージェントにサインイン	2. Inicia la sesión de tus agentes en ella
+web.machines.hint.sign.note	Claude, Codex and the others sign in once on the Cloud VM.	Claude、Codex などはクラウド VM で一度だけサインインします。	Claude, Codex y los demás inician sesión una vez en la VM en la nube.
+web.machines.hint.move	3. Move Uberbot there	3. Uberbot をそこへ移動	3. Mueve Uberbot allí
+web.machines.hint.move.note	Moves: your always-on assistant, bots, routines, reminders and phone alerts. Stays on {here}: your projects, KiCad, repos and hardware.	移動するもの: 常時稼働のアシスタント、ボット、ルーティン、リマインダー、スマホへの通知。{here} に残るもの: プロジェクト、KiCad、リポジトリ、ハードウェア。	Se mueve: tu asistente siempre activo, bots, rutinas, recordatorios y alertas del teléfono. Se queda en {here}: tus proyectos, KiCad, repositorios y hardware.
 web.accounts.loading	Loading accounts…	アカウントを読み込み中…	Cargando cuentas…
 web.accounts.below	Sign in to a provider below: the sign-in opens in this browser.	下でプロバイダーにサインインしてください。サインインはこのブラウザーで開きます。	Inicia sesión en un proveedor abajo: el inicio de sesión se abre en este navegador.
 web.accounts.manage	Manage	管理	Gestionar
@@ -8527,36 +8534,36 @@ web.accounts.send	Send	送信	Enviar
     /// web.accounts.note.on = Sign your agents in on {name} here. Each machine signs in for itself: this does not sign in your other machines, and nothing is copied from them.
     static func web_accounts_note_on(name: String) -> String { f("web.accounts.note.on", ["name": name]) }
 
-    /// web.machines.local = Your uberbot, bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware are there too.
+    /// web.machines.local = Uberbot, your bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware stay on {here}.
     static func web_machines_local(here: String) -> String { f("web.machines.local", ["here": here]) }
 
-    /// web.machines.cloud = Your uberbot, bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while {here} sleeps. Projects, KiCad, repos and hardware stay on {here}.
+    /// web.machines.cloud = Uberbot, your bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while {here} sleeps. Projects, KiCad, repos and hardware stay on {here}.
     static func web_machines_cloud(here: String) -> String { f("web.machines.cloud", ["here": here]) }
 
-    /// web.machines.peer = Your uberbot, bots, routines, reminders and phone alerts run on {name}, another of your machines. Projects, KiCad, repos and hardware stay on {here}.
+    /// web.machines.peer = Uberbot, your bots, routines, reminders and phone alerts run on {name}, another of your computers. Projects, KiCad, repos and hardware stay on {here}.
     static func web_machines_peer(name: String, here: String) -> String { f("web.machines.peer", ["name": name, "here": here]) }
 
-    /// web.machines.moving = Moving your uberbot to {to}…
+    /// web.machines.moving = Moving Uberbot to {to}…
     static func web_machines_moving(to: String) -> String { f("web.machines.moving", ["to": to]) }
 
-    /// web.machines.moving.step = Moving your uberbot to {to}: {step}
+    /// web.machines.moving.step = Moving Uberbot to {to}: {step}
     static func web_machines_moving_step(to: String, step: String) -> String { f("web.machines.moving.step", ["to": to, "step": step]) }
 
-    /// web.machines.failed.note = Your uberbot did not move: {note}
+    /// web.machines.failed.note = Uberbot did not move: {note}
     static func web_machines_failed_note(note: String) -> String { f("web.machines.failed.note", ["note": note]) }
 
-    /// web.machines.away = {name} does not answer, so your uberbot is out of reach until it is back.
+    /// web.machines.away = {name} does not answer, so Uberbot is out of reach until it is back.
     static func web_machines_away(name: String) -> String { f("web.machines.away", ["name": name]) }
 
-    /// web.machines.away.queued = {name} does not answer, so your uberbot is out of reach. {n} of your messages wait for it and are sent when it is back.
+    /// web.machines.away.queued = {name} does not answer, so Uberbot is out of reach. {n} of your messages wait for it and are sent when it is back.
     static func web_machines_away_queued(name: String, n: String) -> String { f("web.machines.away.queued", ["name": name, "n": n]) }
 
-    /// web.machines.move.back = Move uberbot back to {here}
+    /// web.machines.move.back = Move Uberbot back to {here}
     static func web_machines_move_back(here: String) -> String { f("web.machines.move.back", ["here": here]) }
 
-    /// web.machines.hint.title = Keep it running while {here} sleeps
+    /// web.machines.hint.title = Keep Uberbot running while {here} sleeps
     static func web_machines_hint_title(here: String) -> String { f("web.machines.hint.title", ["here": here]) }
 
-    /// web.machines.hint = A Cloud VM is a small server that stays on. Three steps: pair it, sign your agents in on it, then move your uberbot there. Your projects, KiCad and hardware stay on {here}.
-    static func web_machines_hint(here: String) -> String { f("web.machines.hint", ["here": here]) }
+    /// web.machines.hint.move.note = Moves: your always-on assistant, bots, routines, reminders and phone alerts. Stays on {here}: your projects, KiCad, repos and hardware.
+    static func web_machines_hint_move_note(here: String) -> String { f("web.machines.hint.move.note", ["here": here]) }
 }

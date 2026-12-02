@@ -857,8 +857,8 @@ export class SettingsModal {
         pageId: "home",
         pageTitle: homeTitle,
         groupLabel: connectLbl,
-        rowTitle: t("web.machines.where", "Where your uberbot runs"),
-        rowDetail: home?.name ? `${home.name}` : t("web.machines.sub", "Where your uberbot runs, and what stays on this machine."),
+        rowTitle: t("web.machines.where", "Where Uberbot runs"),
+        rowDetail: home?.name ? `${home.name}` : t("web.machines.sub", "Where Uberbot runs, and what stays on this computer."),
         rowId: "home-machine",
         keywords: ["cloud vm", "cloud", "vm", "uberbot", "always-on", "home", "boat", "move", "online", "away", "queued", "machine", "pair", "server"],
       },
@@ -2180,7 +2180,7 @@ export class SettingsModal {
     if (!view) {
       const empty = document.createElement("div");
       empty.className = "bp-settings-empty";
-      empty.textContent = t("web.machines.none", "This hub did not say where your uberbot runs. Update Backplane on the machine it runs on.");
+      empty.textContent = t("web.machines.none", "This hub did not say where Uberbot runs. Update Backplane on the computer it runs on.");
       sec.appendChild(empty);
       frag.appendChild(sec);
       return;
@@ -2195,7 +2195,7 @@ export class SettingsModal {
     const subhead = (text: string): HTMLElement => el("div", "bp-settings-subhead", text);
 
     // where the uberbot runs: the one thing this page is for
-    sec.appendChild(subhead(t("web.machines.where", "Where your uberbot runs")));
+    sec.appendChild(subhead(t("web.machines.where", "Where Uberbot runs")));
     const row = el("div", "bp-settings-row");
     row.setAttribute("data-testid", "machines-where");
     this.applyRowHighlight(row, "home-machine");
@@ -2220,33 +2220,34 @@ export class SettingsModal {
     }
     sec.appendChild(row);
 
+    const stepRow = (label: string, note: string, mark: string, tone: string): HTMLElement => {
+      const r = el("div", "bp-settings-row bp-machines-step" + (mark ? ` ${mark}` : ""));
+      const m = el("span", "bp-machines-mark", mark === "done" ? "\u2713" : mark === "todo" ? "\u25CB" : "");
+      m.setAttribute("aria-hidden", "true");
+      const i = el("div", "bp-settings-row-info");
+      const title = el("span", "bp-settings-row-title", label);
+      if (mark) title.setAttribute("aria-label", `${label} (${mark === "done" ? t("tour.done", "Done") : t("inbox.task.todo", "To do")})`);
+      i.appendChild(title);
+      if (note) i.appendChild(el("div", "bp-settings-row-detail" + (tone === "bad" ? " bp-bad" : tone === "warn" ? " bp-warn" : ""), note));
+      r.append(m, i);
+      return r;
+    };
     // what is left to do, as the hub lists it (the same checklist the desktop and the phones show)
     if (view.steps.length > 0) {
       sec.appendChild(subhead(t("web.machines.steps", "Finish setting up")));
       const list = el("div", "bp-machines-steps");
       list.setAttribute("data-testid", "machines-steps");
-      for (const s of view.steps) {
-        const r = el("div", "bp-settings-row bp-machines-step" + (s.mark ? ` ${s.mark}` : ""));
-        const mark = el("span", "bp-machines-mark", s.mark === "done" ? "\u2713" : s.mark === "todo" ? "\u25CB" : "");
-        mark.setAttribute("aria-hidden", "true");
-        const i = el("div", "bp-settings-row-info");
-        const title = el("span", "bp-settings-row-title", trs(s.label));
-        if (s.mark) title.setAttribute("aria-label", `${trs(s.label)} (${s.mark === "done" ? t("tour.done", "Done") : t("inbox.task.todo", "To do")})`);
-        i.appendChild(title);
-        if (s.note) i.appendChild(el("div", "bp-settings-row-detail" + (s.tone === "bad" ? " bp-bad" : s.tone === "warn" ? " bp-warn" : ""), trs(s.note)));
-        r.append(mark, i);
-        list.appendChild(r);
-      }
+      for (const s of view.steps) list.appendChild(stepRow(trs(s.label), s.note.split("\n").map((l) => trs(l)).join("\n"), s.mark, s.tone));
       sec.appendChild(list);
     }
 
+    // nothing linked yet: the same three steps, all still to do
     if (view.hint) {
-      const r = el("div", "bp-settings-row");
-      r.setAttribute("data-testid", "machines-hint");
-      const i = el("div", "bp-settings-row-info");
-      i.append(el("span", "bp-settings-row-title", view.hint.title), el("div", "bp-settings-row-detail", view.hint.detail));
-      r.appendChild(i);
-      sec.appendChild(r);
+      sec.appendChild(subhead(view.hint.title));
+      const lead = el("div", "bp-settings-row-detail bp-machines-lead", view.hint.detail);
+      lead.setAttribute("data-testid", "machines-hint");
+      sec.appendChild(lead);
+      for (const h of view.hint.steps) sec.appendChild(stepRow(h.label, h.note, "todo", ""));
     }
 
     if (view.machines.length > 0) {

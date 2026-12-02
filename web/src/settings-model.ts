@@ -201,7 +201,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     id: "home",
     group: "connect",
     title: "Machines",
-    subtitle: "Where your uberbot runs, and what stays on this machine.",
+    subtitle: "Where Uberbot runs, and what stays on this computer.",
     icon: "globe",
     keywords: [
       "host", "home", "cloud", "vm", "cloud vm", "uberbot", "always-on", "always on", "server", "pair", "move", "online", "away", "queued", "linked",
@@ -429,7 +429,7 @@ export interface MachinesView {
   steps: Array<{ label: string; note: string; mark: "done" | "todo" | ""; tone: string }>;
   machines: Array<{ name: string; kind: string; note: string; tone: string }>;
   /** Shown when the uberbot runs on the hub's own machine and the hub lists nothing to finish: what a Cloud VM is for. */
-  hint: { title: string; detail: string } | null;
+  hint: { title: string; detail: string; steps: Array<{ label: string; note: string }> } | null;
   /** Where the pressing happens: this page only shows. */
   footnote: string;
 }
@@ -451,37 +451,37 @@ const txt = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 /** What the Machines page shows for `home` on the hub called `hub` (the machine this browser talks to); null when the hub sent no home. */
 export function machinesView(home: MachinesHome | null, hub: string, tr: MachinesTr): MachinesView | null {
   if (!home) return null;
-  const here = hub.trim() || tr("machines.self", "This machine");
+  const here = hub.trim() || tr("web.machines.kind.here", "This computer");
   const local = home.kind === "local";
   const cloud = home.kind === "boat";
   const name = home.name.trim() || (cloud ? tr("enterprise.remote.cloud.vm", "Cloud VM") : here);
   const args = { name, here };
   let state: MachinesView["state"] = { text: tr("web.machines.state.online", "Online"), tone: "ok" };
   let detail = local
-    ? tr("web.machines.local", "Your uberbot, bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware are there too.", args)
+    ? tr("web.machines.local", "Uberbot, your bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware stay on {here}.", args)
     : cloud
-      ? tr("web.machines.cloud", "Your uberbot, bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while {here} sleeps. Projects, KiCad, repos and hardware stay on {here}.", args)
-      : tr("web.machines.peer", "Your uberbot, bots, routines, reminders and phone alerts run on {name}, another of your machines. Projects, KiCad, repos and hardware stay on {here}.", args);
+      ? tr("web.machines.cloud", "Uberbot, your bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while {here} sleeps. Projects, KiCad, repos and hardware stay on {here}.", args)
+      : tr("web.machines.peer", "Uberbot, your bots, routines, reminders and phone alerts run on {name}, another of your computers. Projects, KiCad, repos and hardware stay on {here}.", args);
   let detailTone: MachinesTone = "neutral";
   const mv = home.moving;
   if (mv?.state === "moving") {
     state = { text: tr("web.machines.state.moving", "Moving"), tone: "accent" };
     const to = mv.to.trim() || name;
     detail = mv.step
-      ? tr("web.machines.moving.step", "Moving your uberbot to {to}: {step}", { to, step: mv.step })
-      : tr("web.machines.moving", "Moving your uberbot to {to}…", { to });
+      ? tr("web.machines.moving.step", "Moving Uberbot to {to}: {step}", { to, step: mv.step })
+      : tr("web.machines.moving", "Moving Uberbot to {to}…", { to });
     detailTone = "accent";
   } else if (mv?.state === "failed") {
     state = { text: tr("web.machines.state.failed", "Move failed"), tone: "bad" };
     detail = mv.note
-      ? tr("web.machines.failed.note", "Your uberbot did not move: {note}", { note: mv.note })
-      : tr("web.machines.failed", "Your uberbot did not move. It still runs where it was.");
+      ? tr("web.machines.failed.note", "Uberbot did not move: {note}", { note: mv.note })
+      : tr("web.machines.failed", "Uberbot did not move. It still runs where it was.");
     detailTone = "bad";
   } else if (!home.online) {
     state = { text: tr("web.machines.state.away", "Away"), tone: "warn" };
     detail = home.queuedCount > 0
-      ? tr("web.machines.away.queued", "{name} does not answer, so your uberbot is out of reach. {n} of your messages wait for it and are sent when it is back.", { name, n: String(home.queuedCount) })
-      : tr("web.machines.away", "{name} does not answer, so your uberbot is out of reach until it is back.", { name });
+      ? tr("web.machines.away.queued", "{name} does not answer, so Uberbot is out of reach. {n} of your messages wait for it and are sent when it is back.", { name, n: String(home.queuedCount) })
+      : tr("web.machines.away", "{name} does not answer, so Uberbot is out of reach until it is back.", { name });
     detailTone = "warn";
   }
   const steps = cleanRows(home.steps, (o) => {
@@ -498,19 +498,24 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
   const quiet = !mv && home.online;
   return {
     where: local ? here : name,
-    kind: local ? tr("machines.self", "This machine") : cloud ? tr("enterprise.remote.cloud.vm", "Cloud VM") : tr("web.machines.kind.peer", "Your other machine"),
+    kind: local ? tr("web.machines.kind.here", "This computer") : cloud ? tr("enterprise.remote.cloud.vm", "Cloud VM") : tr("web.machines.kind.peer", "Your other computer"),
     state,
     detail,
     detailTone,
-    moveBack: home.canMoveHere ? tr("web.machines.move.back", "Move uberbot back to {here}", args) : "",
+    moveBack: home.canMoveHere ? tr("web.machines.move.back", "Move Uberbot back to {here}", args) : "",
     steps,
     machines,
     hint: local && quiet && steps.length === 0
       ? {
-          title: tr("web.machines.hint.title", "Keep it running while {here} sleeps", args),
-          detail: tr("web.machines.hint", "A Cloud VM is a small server that stays on. Three steps: pair it, sign your agents in on it, then move your uberbot there. Your projects, KiCad and hardware stay on {here}.", args),
+          title: tr("web.machines.hint.title", "Keep Uberbot running while {here} sleeps", args),
+          detail: tr("web.machines.hint", "A Cloud VM is a small server that stays on. Three steps and Uberbot runs there."),
+          steps: [
+            { label: tr("web.machines.hint.pair", "1. Pair a Cloud VM"), note: tr("web.machines.hint.pair.note", "Its threads and projects then show in your sidebar.") },
+            { label: tr("web.machines.hint.sign", "2. Sign in your agents on it"), note: tr("web.machines.hint.sign.note", "Claude, Codex and the others sign in once on the Cloud VM.") },
+            { label: tr("web.machines.hint.move", "3. Move Uberbot there"), note: tr("web.machines.hint.move.note", "Moves: your always-on assistant, bots, routines, reminders and phone alerts. Stays on {here}: your projects, KiCad, repos and hardware.", args) },
+          ],
         }
       : null,
-    footnote: tr("web.machines.footnote", "To pair a machine, sign agents in on it or move your uberbot, open the Backplane desktop or phone app: Settings, Machines. A browser only shows this page."),
+    footnote: tr("web.machines.footnote", "Pairing, agent sign-in and moving Uberbot are done in the Backplane desktop or phone app: Settings → Machines."),
   };
 }
