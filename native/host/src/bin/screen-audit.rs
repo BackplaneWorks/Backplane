@@ -35,8 +35,6 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
     pub fn info() -> String { String::new() }
     pub use crate::model_compat::{model_compatible, sanitize_model};
 }
-    // the Context panel's breakdown by agent names each one (settings/fallback.rs needs the hub): the audit shows its id
-    pub mod fallback { pub fn provider_name(p: &str) -> String { p.to_string() } }
     // the dialog's picture of a settings proposal (settings/proposal.rs) needs the hub: the audit draws the plain card
     pub mod proposal { pub const TOOL: &str = "settings_proposal"; pub fn card_of(_: &str, _: &str, _: &dyn Fn(&str) -> Option<String>) -> Option<serde_json::Value> { None } }
 }

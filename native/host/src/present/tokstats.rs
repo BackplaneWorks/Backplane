@@ -128,6 +128,8 @@ fn cost_words(tv: &str, mix: &str) -> String {
     let c = format!("{}{}", if est { "~" } else { "" }, money(part(tv, 6)));
     if unpriced { format!("{c} + unpriced") } else { c }
 }
+/// An agent's name for a person ("antigravity" is "Antigravity"); settings/fallback.rs `provider_name` says the same.
+pub fn agent_name(p: &str) -> String { match p { "claude" => "Claude".into(), "codex" => "Codex".into(), "antigravity" => "Antigravity".into(), "grok" => "Grok".into(), "muse" => "Muse".into(), "opencode" => "OpenCode".into(), "pi" => "Pi".into(), "omp" => "Oh My Pi".into(), x => x.into() } }
 pub fn totals(tv: &str) -> (u64, u64) { (part(tv, 1) + part(tv, 2) + part(tv, 3) + part(tv, 4), part(tv, 6)) }
 /// Tone.ctx: how a context reading reads as it fills ("" fine, "warn" from 60%, "bad" from 85%)
 pub fn ctx_tone(pct: u64) -> &'static str { if pct >= 85 { "bad" } else if pct >= 60 { "warn" } else { "" } }
@@ -266,12 +268,12 @@ pub fn usage(x: &In) -> Value {
         let mine: Vec<_> = ml.iter().filter(|l| l.0 == *pv).collect();
         let tv = tv_sum(&mine.iter().map(|l| l.2.as_str()).collect::<Vec<_>>()); let (tok, _) = totals(&tv);
         let m = mine.iter().map(|l| format!("{}|{}\t{}/{}/{}", l.0, l.1, l.2, l.3, l.4)).collect::<Vec<_>>().join("\n");
-        json!({"name": crate::settings::fallback::provider_name(pv), "tokens": human(tok), "cost": cost_words(&tv, &m),
+        json!({"name": agent_name(pv), "tokens": human(tok), "cost": cost_words(&tv, &m),
             "tip": format!("{} turn{} · {} tokens", num(part(&tv, 0)), if part(&tv, 0) == 1 { "" } else { "s" }, num(tok))}) }).collect() };
     // the models it ran that nobody priced: their tokens count above, their cost is left out
     let mut unpriced: Vec<String> = vec![];
     for (pv, mo, _, _, u) in &ml { if *u == 0 { continue }
-        let name = if mo.is_empty() || mo == "default" { crate::settings::fallback::provider_name(pv) } else { model_nice(mo).0 };
+        let name = if mo.is_empty() || mo == "default" { agent_name(pv) } else { model_nice(mo).0 };
         let line = format!("No cost data for {name}"); if !unpriced.contains(&line) { unpriced.push(line) } }
     let mut actions = vec![];
     if x.provider == "claude" && used > 0 && !x.running { actions.push(json!({"id": "compact", "label": "Compact", "tip": "Summarize the conversation to free context (/compact)"})) }
