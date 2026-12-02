@@ -1862,6 +1862,19 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     until(&hub, from, 20, |ev| said(ev, T1, "was released") && said(ev, T2, "is yours")).await;
     ag.shutdown();
 }
+#[tokio::test(flavor = "multi_thread")] async fn kicad_gate_take_times_out_when_work_lock_is_stalled() {
+    let seed = |w: &Path| { let p = w.join("b.kicad_pcb"); std::fs::write(p, "x").unwrap(); String::new() };
+    let (_hub, ag, _h, w) = locks_up("lkt", seed).await;
+    let board = format!("{}/b.kicad_pcb", w.display());
+    // Hold work_lock to simulate a stalled lock acquisition during kicad_edit.
+    let _held = ag.work_lock.lock().await;
+    let t0 = std::time::Instant::now();
+    let err = ag.kicad_gate_take_within(T1, &board, "kiapi.common.commands.UpdateItems", Duration::from_millis(60)).await.unwrap_err();
+    assert!(t0.elapsed() < Duration::from_millis(500), "lock wait should time out promptly, took {:?}", t0.elapsed());
+    assert!(err.contains("document lock wait timed out") && err.contains("b.kicad_pcb"), "{err}");
+    drop(_held);
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn jobs_on_one_lock_never_overlap_and_run_first_come_first_served() {
     let (hub, ag, _h, w) = locks_up("lk2", |_| String::new()).await; let from = len(&hub).await; let tr = w.join("trace");
     let job = |i: usize| json!({"command":format!("echo start {i} >> '{0}'; sleep 0.15; echo end {i} >> '{0}'", tr.display()),"lock":"build","note":format!("job {i}")});
