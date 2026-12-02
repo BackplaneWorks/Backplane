@@ -999,6 +999,35 @@ pub fn start(hub: &Arc<Hub>, ag: Option<&Arc<crate::agents::Agents>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn plan_seed_merge_keeps_what_the_person_touched() {
+        let seed = json!({"layers": [{"layer": "In2.Cu", "role": "signal"}], "groups": [{"id": "g-a", "nets": ["N1", "N2"]}, {"id": "g-b", "nets": ["N3", "N4"]}],
+            "corridors": [{"id": "c-a", "group": "g-a", "author": "auto", "status": "proposed", "path": [[0, 0], [9, 9]]}, {"id": "c-b", "group": "g-b", "author": "auto", "status": "proposed"}],
+            "planes": [{"id": "p-x", "author": "auto", "status": "proposed"}],
+            "placements": [{"id": "pg-u1", "author": "auto", "parts": ["U1", "C1"]}, {"id": "pg-u2", "author": "auto", "parts": ["U2", "C2"]}]});
+        let mut plan = Value::Null;
+        assert_eq!(merge_seed(&mut plan, &seed, false), ["c-a", "c-b", "p-x"], "an empty plan takes the whole seed");
+        assert_eq!(plan["revision"], 1);
+        assert!(merge_seed(&mut plan, &seed, false).is_empty(), "twice adds nothing");
+        // the person moved c-a and approved the plane; c-b is untouched
+        plan["corridors"][0]["edited"] = json!(true); plan["corridors"][0]["path"] = json!([[1, 1], [2, 2]]);
+        plan["planes"][0]["status"] = json!("approved");
+        plan["groups"][1]["nets"] = json!(["OLD"]);
+        assert_eq!(merge_seed(&mut plan, &seed, true), ["c-b"], "redo makes only the untouched auto items again");
+        assert_eq!(plan["corridors"].as_array().unwrap().iter().find(|c| c["id"] == "c-a").unwrap()["path"], json!([[1, 1], [2, 2]]), "the person's path stays");
+        assert_eq!(plan["planes"][0]["status"], "approved");
+        assert_eq!(plan["planes"].as_array().unwrap().len(), 1);
+
+        let mut list = vec![];
+        merge_seed_groups(&mut list, &seed, false);
+        assert_eq!(list.len(), 2);
+        // the person took C2 into U1's group and locked it: a redo keeps it and gives U2's group back without C2
+        list[0]["locked"] = json!(true); list[0]["parts"] = json!(["U1", "C1", "C2"]);
+        merge_seed_groups(&mut list, &seed, true);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["parts"], json!(["U1", "C1", "C2"]));
+        assert_eq!(list[1]["parts"], json!(["U2"]));
+    }
     fn plan() -> Value { json!({"revision": 3, "layers": [{"layer": "In1.Cu", "status": "proposed"}, {"layer": "In2.Cu", "status": "rejected"}],
         "groups": [{"id": "g1", "nets": ["A", "B", "C"], "status": "proposed"}, {"id": "g2", "nets": ["D"], "status": "rejected"}],
         "corridors": [{"id": "c1", "group": "g1", "layer": "In1.Cu", "status": "approved"}, {"id": "c2", "group": "g1", "layer": "In1.Cu", "status": "proposed"},
