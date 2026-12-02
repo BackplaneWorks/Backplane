@@ -47,6 +47,8 @@ object Tr {
         synchronized(lock) { ready(l); textCache[text] = out }
         return out
     }
+    /** A note of several lines (the hub's rows: each line is one sentence of the catalog): each line in the person's language. */
+    fun lines(text: String): String = if (lang == "en" || '\n' !in text) t(text) else text.split('\n').joinToString("\n") { t(it) }
     /** The same for text the app or hub shows in capitals ("BOTS"): matched without case. */
     fun tUpper(text: String): String { val r = t(text); if (r != text || lang == "en") return r; return upperExact[text]?.let { s(it) } ?: text }
 

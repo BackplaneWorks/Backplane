@@ -187,11 +187,12 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
             Spacer(Modifier.width(8.dp))
             Text(Tr.t(label), color = if (r.optString("step") == "done") dcs.onSurfaceVariant else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
-        else if (label.isNotEmpty() || !compact) Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else 15.sp, fontWeight = FontWeight.Medium)
+        // an intro row (the hub's `intro`): what this part of the page is, a size up
+        else if (label.isNotEmpty() || !compact) Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
         // a note that is a value (a path, an id, a link: the row's `copy`) has its copy button beside it
         val noteCopy = r.optString("copy")
         if (r.optString("note").isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(Tr.t(r.optString("note")), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = if (noteCopy.isNotEmpty()) BpMono else BpUi, fontSize = if (noteCopy.isNotEmpty()) 11.sp else 13.sp,
+            Text(Tr.lines(r.optString("note")), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = if (noteCopy.isNotEmpty()) BpMono else BpUi, fontSize = if (noteCopy.isNotEmpty()) 11.sp else 13.sp,
                 lineHeight = if (noteCopy.isNotEmpty()) 15.sp else 18.sp, modifier = Modifier.weight(1f, fill = false).testTag("$tag.note.$label"))
             if (noteCopy.isNotEmpty()) { Spacer(Modifier.width(4.dp)); CopyButton(noteCopy, tag = "$tag.copy.$label", size = 14) }
         }
