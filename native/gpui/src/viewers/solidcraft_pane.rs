@@ -1755,11 +1755,14 @@ impl Render for SolidCraftPane {
                         .flex()
                         .items_center()
                         .gap_2()
+                        // one column with the words above it: in a narrow pane the line wraps instead of running past the pane's edge
+                        .max_w(px(380.))
                         .text_size(crate::scale::tpx(12.))
                         .cursor_pointer()
                         .child(
                             div()
                                 .size(px(14.))
+                                .flex_none()
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1770,7 +1773,7 @@ impl Render for SolidCraftPane {
                                 .text_size(crate::scale::tpx(10.))
                                 .child(if on { "✓" } else { "" }),
                         )
-                        .child(trs("Always view parts in Backplane (change it in Settings › CAD)"))
+                        .child(div().min_w_0().child(trs("Always view parts in Backplane (change it in Settings › CAD)")))
                         .on_click(cx.listener(|this, _, _, cx| { this.native_always = !this.native_always; cx.notify(); }))
                     })
                     .into_any_element(),
