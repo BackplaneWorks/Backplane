@@ -2095,12 +2095,13 @@ export class SettingsModal {
     titleWrap.className = "bp-settings-row-title-wrap";
     const title = document.createElement("span");
     title.className = "bp-settings-row-title";
-    title.textContent = home.name || (home.kind === "boat" ? "Boat" : "This machine");
+    title.textContent = home.name || (home.kind === "boat" ? t("enterprise.remote.cloud.vm", "Cloud VM") : t("machines.self", "This machine"));
     titleWrap.appendChild(title);
 
     const kindPill = document.createElement("span");
     kindPill.className = "bp-status-pill neutral";
-    kindPill.textContent = home.kind === "local" ? "This machine" : home.kind === "boat" ? "Boat" : "Linked machine";
+    // the same words as the phones' Settings (DataSettings.swift, DataViews.kt): the hub's kind `boat` is a Cloud VM to the person
+    kindPill.textContent = home.kind === "local" ? t("machines.self", "This machine") : home.kind === "boat" ? t("enterprise.remote.cloud.vm", "Cloud VM") : trs("Linked machine");
     titleWrap.appendChild(kindPill);
 
     const statePill = document.createElement("span");

@@ -902,13 +902,17 @@ object DataClient {
         val l = entries[tid] ?: return; val n = MessageDelete.without(l, id) { it.id }
         if (n !== l) { entries = entries + (tid to n); save() }
     }
-    /** Delete message, confirmed (feature `delete`): the hub deletes it everywhere and says why when it does not. */
+    /** Delete message, confirmed (feature `delete`): the hub deletes it everywhere and says why when it does not: its sentence is the note over the
+     *  screen (`say`). `failure` is drawn only while offline, so a refusal put there was never seen. */
     fun deleteMessage(tid: String, id: String) = scope.launch {
-        try { call("message.delete", JSONObject(MessageDelete.param(tid, id))); dropEntry(tid, id) } catch (e: Exception) { failure = Tr.t(e.message ?: "") }
+        try { call("message.delete", JSONObject(MessageDelete.param(tid, id))); dropEntry(tid, id) } catch (e: Exception) { say(MessageDelete.refusal(e.message ?: "", post = false)) }
     }
     /** A room's posts changed by a delete: the open room reads them again. */
     var roomPostsMoved by mutableStateOf(0); private set
-    suspend fun roomPostDelete(room: String, id: String) { call("room.post.delete", JSONObject(MessageDelete.postParam(room, id))); roomPostsMoved++ }
+    /** Delete post, confirmed: the hub deletes it everywhere; a refusal is its sentence, in the note over the screen (`say`), as the desktop and the web show it. */
+    suspend fun roomPostDelete(room: String, id: String) {
+        try { call("room.post.delete", JSONObject(MessageDelete.postParam(room, id))); roomPostsMoved++ } catch (e: Exception) { say(MessageDelete.refusal(e.message ?: "", post = true)) }
+    }
     /** A user message's Restore to before this, confirmed: the hub restores the project and says so in the thread. */
     fun restore(tid: String, r: DRestore) = scope.launch {
         try { call("thread.restore", JSONObject().put("thread", tid).put("turn", r.turn).put("commit", r.commit)) } catch (e: Exception) { failure = e.message ?: "" }

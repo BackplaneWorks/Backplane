@@ -1290,14 +1290,15 @@ final class DataClient {
         guard let l = entries[tid], let n = MessageDelete.without(l, id: id, idOf: { $0.id }) else { return }
         entries[tid] = n; scheduleSave()
     }
-    /// Delete message, confirmed (feature `delete`): the hub deletes it everywhere and says why when it does not.
+    /// Delete message, confirmed (feature `delete`): the hub deletes it everywhere and says why when it does not: its sentence is the note over the
+    /// screen (`say`). `failure` is drawn only while offline, so a refusal put there was never seen.
     func deleteMessage(_ tid: String, _ id: String) async {
-        do { _ = try await call("message.delete", MessageDelete.param(thread: tid, id: id), as: DEmpty.self); dropEntry(tid, id) } catch { failure = Tr.t(error.localizedDescription) }
+        do { _ = try await call("message.delete", MessageDelete.param(thread: tid, id: id), as: DEmpty.self); dropEntry(tid, id) } catch { say(MessageDelete.refusal(error.localizedDescription, post: false)) }
     }
     /// A room's posts changed by a delete: the open room reads them again.
     private(set) var roomPostsMoved = 0
     func roomPostDelete(_ room: String, _ id: String) async {
-        do { _ = try await call("room.post.delete", MessageDelete.postParam(room: room, id: id), as: DEmpty.self); roomPostsMoved += 1 } catch { failure = Tr.t(error.localizedDescription) }
+        do { _ = try await call("room.post.delete", MessageDelete.postParam(room: room, id: id), as: DEmpty.self); roomPostsMoved += 1 } catch { say(MessageDelete.refusal(error.localizedDescription, post: true)) }
     }
     /// A user message's Restore to before this, confirmed: the hub restores the project and says so in the thread.
     func restore(_ tid: String, _ r: DRestore) async {

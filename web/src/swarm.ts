@@ -247,6 +247,8 @@ export class SwarmView {
   private gen = 0;
   private board: SwarmBoardData | null = null;
   private readonly deleteAsk = new DeleteAsk();
+  /** puts the post whose Delete was pressed once back to its trash state (its row is drawn in place) */
+  private deleteAskReset: (() => void) | null = null;
 
   /** The hub deleted a post of this room (`room.post.removed`, or this view's own delete answered): it leaves the board. */
   public removePost(roomId: string, postId: string): void {
@@ -614,33 +616,44 @@ export class SwarmView {
     });
     head.appendChild(copyBtn);
 
-    // Delete post (message-delete.ts): shown on the post's hover like Copy; one press asks ("Delete?"), the second sends
+    // Delete post (message-delete.ts): shown on the post's hover like Copy; one press asks in place (Delete, Cancel: as under a thread's
+    // message and on the desktop, one post at a time), the second sends
     const room = this.board?.room?.id ?? "";
     if (this.cb.onDeletePost && this.cb.canDeletePosts?.() !== false && postDeletable(room, { id: p.id, from: p.from, guard: p.guard })) {
       const asking = this.deleteAsk.slot(p.id) === "confirm";
-      const delBtn = el("button", "bp-btn-ghost bp-swarm-del" + (asking ? " asking" : ""), asking ? t("room.post.delete.ask", "Delete this post?") : t("common.delete", "Delete"));
+      const delBtn = el("button", "bp-btn-ghost bp-swarm-del", t("common.delete", "Delete"));
       delBtn.type = "button";
       delBtn.setAttribute("data-testid", `swarm-post-delete-${p.id}`);
+      const noBtn = el("button", "bp-btn-ghost bp-swarm-del asking", t("common.cancel", "Cancel"));
+      noBtn.type = "button";
+      noBtn.style.color = "inherit";
+      noBtn.setAttribute("data-testid", `swarm-post-delete-cancel-${p.id}`);
+      const show = (ask: boolean): void => {
+        delBtn.classList.toggle("asking", ask);
+        delBtn.title = ask ? t("room.post.delete.ask", "Delete this post?") : "";
+        noBtn.style.display = ask ? "" : "none";
+      };
+      show(asking);
+      if (asking) this.deleteAskReset = () => show(false);
       delBtn.addEventListener("click", () => {
         if (this.deleteAsk.slot(p.id) !== "confirm") {
+          // asking about this one drops the confirm of another
+          this.deleteAskReset?.();
           this.deleteAsk.press(p.id);
-          delBtn.classList.add("asking");
-          delBtn.textContent = t("room.post.delete.ask", "Delete this post?");
+          this.deleteAskReset = () => show(false);
+          show(true);
           return;
         }
         this.deleteAsk.clear();
-        void this.cb.onDeletePost?.(room, p.id).then(() => this.removePost(room, p.id)).catch(() => {
-          delBtn.classList.remove("asking");
-          delBtn.textContent = t("common.delete", "Delete");
-        });
+        this.deleteAskReset = null;
+        show(false);
+        void this.cb.onDeletePost?.(room, p.id).then(() => this.removePost(room, p.id)).catch(() => {});
       });
-      delBtn.addEventListener("mouseleave", () => {
-        if (this.deleteAsk.slot(p.id) !== "confirm") return;
-        this.deleteAsk.clear();
-        delBtn.classList.remove("asking");
-        delBtn.textContent = t("common.delete", "Delete");
+      noBtn.addEventListener("click", () => {
+        if (this.deleteAsk.slot(p.id) === "confirm") { this.deleteAsk.clear(); this.deleteAskReset = null; }
+        show(false);
       });
-      head.appendChild(delBtn);
+      head.append(delBtn, noBtn);
     }
 
     const body = el("div", "bp-swarm-post-body bp-msg-md");
