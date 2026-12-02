@@ -544,6 +544,42 @@ final class Journeys: XCTestCase {
         }
     }
 
+    /// The BOM and Checks panels under the schematic (DataMgmt.swift; Android: scripts/mobile/android-mgmt.sh) against scripts/mobile/ios-mgmt-journey.sh's
+    /// hub: the tabs of the strip, the BOM's rows with stock in words, a line's MPN written into the saved schematic and put back, the findings by rule.
+    func test_mgmt() {
+        d = Driver("mgmt"); defer { d.finish() }
+        // data-hub.sh's thread "Fix the ecc83 board" (t1), opened as the app starts
+        d.app.terminate()
+        d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "t1", "BACKPLANE_PERFORMANCE": "1"]
+        d.app.launch(); d.skipTour()
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard"); if sb.buttons["Allow"].waitForExistence(timeout: 4) { sb.buttons["Allow"].tap() }
+        guard d.step("the thread is open", timeout: 30, act: {}, expect: { d.el("thread.composer").exists }) else { return }
+        guard d.step("the Viewer, from the thread's actions", timeout: 20, act: { d.tap(d.el("data.thread.more")); d.tap(d.el("data.thread.viewer")) }, expect: { d.el("data.vtab.Schematic").exists }) else { d.shot("no-viewer"); return }
+        guard d.step("its Schematic tab", timeout: 30, act: { d.tap(d.el("data.vtab.Schematic")) }, expect: { d.el("data.viewer.surface").exists }) else { d.shot("no-schematic"); return }
+        guard d.step("the strip under the schematic has BOM and Checks", timeout: 40, act: {}, expect: { d.el("mgmt.tab.bom").exists && d.el("mgmt.tab.checks").exists }) else { d.shot("no-strip"); return }
+        d.shot("strip")
+        guard d.step("BOM: its lines", timeout: 40, act: { d.tap(d.el("mgmt.tab.bom")) }, expect: { d.label("parts in").exists && d.el("mgmt.bom.filter").exists }) else { d.shot("no-bom"); return }
+        d.step("stock in words: low and out", timeout: 40, act: {}, expect: { d.label("low 3").exists && d.label("out 0").exists })
+        d.shot("bom")
+        let filter = d.el("mgmt.bom.filter")
+        d.step("the filter finds R3", act: { d.tap(filter); d.type(filter, "R3") }, expect: { d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.bom.row.' AND label CONTAINS 'R3'")).firstMatch.exists })
+        let r3 = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.bom.row.' AND label CONTAINS 'R3'")).firstMatch
+        guard d.step("a picked line offers Edit, which opens its editor", act: { d.tap(r3); d.tap(d.el("mgmt.bom.row.edit")) }, expect: { d.el("mgmt.bom.edit.mpn").exists }) else { d.shot("no-edit"); return }
+        let mpn = d.el("mgmt.bom.edit.mpn")
+        d.step("an MPN typed and saved is in the schematic", timeout: 45, act: { d.tap(mpn); d.type(mpn, "PHONE-MPN-1"); d.tap(d.el("mgmt.bom.edit.save")) }, expect: { d.label("Saved in the schematic.").exists })
+        d.shot("bom-saved")
+        d.step("Undo puts the old value back", timeout: 45, act: { d.tap(d.el("mgmt.bom.edit.undo")) }, expect: { d.label("Put back.").exists })
+        d.tap(d.el("mgmt.bom.edit.close"))
+        guard d.step("Checks: the sources and the findings", timeout: 90, act: { d.tap(d.el("mgmt.tab.checks")) }, expect: { d.el("mgmt.checks.src.all").exists }) else { d.shot("no-checks"); return }
+        Thread.sleep(forTimeInterval: 2); d.shot("checks")
+        let finding = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.row.'")).firstMatch
+        if finding.waitForExistence(timeout: 30) {
+            d.step("a picked finding offers Fix with agent", act: { d.tap(finding) }, expect: { d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.fix.'")).firstMatch.exists })
+            d.shot("checks-picked")
+        } else { d.note("no findings in this project's checks") }
+        d.step("the close button shuts the panel", act: { d.tap(d.el("mgmt.close")) }, expect: { !d.el("mgmt.checks.src.all").exists && d.el("mgmt.tab.bom").exists })
+    }
+
     // a tap on a part opens its info over the board; the viewer keeps its size, and closing or tapping empty space deselects.
     // (On the TestFlight build of Nov 6 the tap folded the viewer to its bar: the pick's JSON was pasted into the viewer's JSON.)
     // HUB_VIEWER_THREAD: a thread of a project with a board with parts (the GNSS tracker); else the first thread of the list.
