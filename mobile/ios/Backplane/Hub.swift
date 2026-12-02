@@ -18,15 +18,32 @@ enum Pairing {
     // the hub's key: host:port, the same for every link to it
     static func key(_ link: String) -> String? {
         guard let u = socket(link), let host = u.host() else { return nil }
-        return u.port.map { "\(host):\($0)" } ?? host
+        let k = u.port.map { "\(host):\($0)" } ?? host
+        // a Cloud Hub is one of several behind its Enterprise server's address: its id tells them apart
+        return cloudId(link).map { k + "~" + $0 } ?? k
     }
+
+    // A Cloud Hub's link (EnterpriseLogic.hubBase): the hub's whole surface lives under /v1/relay/hub/<id> on the person's Enterprise server,
+    // which carries it to the hub and back. mount is that path ("" for a hub reached at its own address), cloudId the id in it.
+    static func mount(_ link: String) -> String {
+        var s = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("backplane://") || s.hasPrefix(AppIdentity.scheme + "://") { return "" }
+        if !s.contains("://") { s = "http://" + s }
+        guard let path = URLComponents(string: s)?.path, path.hasPrefix(cloudPath) else { return "" }
+        let id = path.dropFirst(cloudPath.count).prefix { $0 != "/" }.lowercased()
+        return EnterpriseLogic.isUUID(id) ? cloudPath + id : ""
+    }
+    static func cloudId(_ link: String) -> String? { let m = mount(link); return m.isEmpty ? nil : String(m.dropFirst(cloudPath.count)) }
+    private static let cloudPath = "/v1/relay/hub/"
+    /// The mount of a socket address socket() made (its path without the final /ws).
+    private static func mount(of socket: URL) -> String { let p = socket.path; return p.hasSuffix("/ws") ? String(p.dropLast(3)) : "" }
 
     // where the hub serves path ("/img?path=…"), over http(s), with the link's token
     static func web(_ link: String, _ path: String) -> URL? {
         guard let w = socket(link), var c = URLComponents(url: w, resolvingAgainstBaseURL: false),
               let p = URLComponents(string: path) else { return nil }
         c.scheme = w.scheme == "wss" ? "https" : "http"
-        c.path = p.path
+        c.path = mount(of: w) + p.path
         c.percentEncodedQuery = [p.percentEncodedQuery, c.percentEncodedQuery].compactMap { $0 }.joined(separator: "&")
         return c.url
     }
@@ -35,7 +52,7 @@ enum Pairing {
     static func http(_ link: String, path: String, query: [URLQueryItem] = [], token: Bool = true) -> URL? {
         guard let w = socket(link), var c = URLComponents(url: w, resolvingAgainstBaseURL: false) else { return nil }
         c.scheme = c.scheme == "wss" ? "https" : "http"
-        c.path = path
+        c.path = mount(of: w) + path
         let q = (token ? (c.queryItems ?? []).filter { $0.name == "token" } : []) + query
         c.queryItems = q.isEmpty ? nil : q
         return c.url
@@ -57,7 +74,7 @@ enum Pairing {
         w.scheme = scheme == "https" || scheme == "wss" ? "wss" : "ws"
         w.host = host
         w.port = u.port
-        w.path = "/ws"
+        w.path = mount(link) + "/ws"
         if let token { w.queryItems = [URLQueryItem(name: "token", value: token)] }
         return w.url
     }

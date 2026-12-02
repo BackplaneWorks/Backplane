@@ -21,6 +21,7 @@ run() { # name, args for the test, then the app sources
   echo "ok $name"
 }
 run hub-list HubListTests.swift "$ROOT/test/mobile/hubs_cases.json" HubList.swift
+run enterprise EnterpriseLogicTests.swift "$ROOT/test/mobile/enterprise_cases.json" EnterpriseLogic.swift
 run thread-groups ThreadGroupsTests.swift "" ThreadGroups.swift
 run badge-symbols BadgeSymbolsTests.swift "$ROOT/native/host/src/present/badge.rs" BadgeSymbols.swift
 run provider-mark ProviderMarkTests.swift "" ProviderMark.swift

@@ -3,9 +3,12 @@ import Observation
 import Security
 import UIKit
 
-// Enterprise push: when the person's hub has no APNs key of its own, their Enterprise server holds it. The phone signs in there with an account token (bpe_u_...)
-// and registers its APNs token directly; the hub hands alerts to the server (native/host/src/push/enterprise.rs). The token lives in the Keychain, readable after the
-// first unlock and never synced or backed up; the server's URL and the account's email are not secret and stay in UserDefaults.
+// The person's Backplane Enterprise account on this phone. Signing in (in the browser, EnterpriseAuth.swift, or with a pasted account token, bpe_u_...) gives:
+//   - their Cloud Hubs: listed, woken and connected to through the Enterprise server (EnterpriseLogic.swift has the rules);
+//   - push: when a hub has no APNs key of its own the Enterprise server holds it, and the phone registers its APNs token there directly
+//     (the hub hands alerts to the server, native/host/src/push/enterprise.rs).
+// The token lives in the Keychain, readable after the first unlock and never synced or backed up; the server's URL, the org and the account's email
+// are not secret and stay in UserDefaults.
 enum EnterpriseStore {
     private static let service = (Bundle.main.bundleIdentifier ?? "dev.backplane.mobile") + ".enterprise"
     private static let account = "token"
@@ -58,81 +61,139 @@ final class EnterprisePush {
 
     private static let urlKey = "app.enterprise.url"
     private static let emailKey = "app.enterprise.email"
+    private static let orgKey = "app.enterprise.org"
 
     private(set) var baseURL: String
     private(set) var accountEmail: String
     private(set) var signedIn: Bool
+    /// The org slug the person last signed in with ("" for Google / GitHub): the form starts with it.
+    private(set) var org: String
     var busy = false
     var lastError = ""
     var lastStatus = ""
+    /// The token stopped being accepted: the person signs in again (the account and its hubs stay listed until they do or sign out).
+    private(set) var expired = false
+
+    // Cloud Hubs
+    private(set) var hubs: [EnterpriseLogic.CloudHub] = []
+    private(set) var hubsLoaded = false
+    var hubsError = ""
+    /// Hubs the person asked to wake that are not online yet.
+    private(set) var waking: Set<String> = []
+    private var watch: Task<Void, Never>?
 
     private init() {
         let d = UserDefaults.standard
         let url = d.string(forKey: Self.urlKey) ?? ""
         baseURL = url
         accountEmail = d.string(forKey: Self.emailKey) ?? ""
+        org = d.string(forKey: Self.orgKey) ?? ""
         signedIn = !url.isEmpty && EnterpriseStore.load() != nil
     }
 
     /// https:// (or http:// for loopback tests) with no trailing slash, else nil.
-    static func normalize(_ s: String) -> String? {
-        var u = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        while u.hasSuffix("/") { u.removeLast() }
-        guard let parsed = URL(string: u), let host = parsed.host?.lowercased(), !host.isEmpty else { return nil }
-        if u.hasPrefix("https://") { return u }
-        if u.hasPrefix("http://"), host == "127.0.0.1" || host == "localhost" || host == "::1" { return u }
-        return nil
-    }
+    static func normalize(_ s: String) -> String? { EnterpriseLogic.normalize(s) }
 
-    private func request(_ base: String, _ path: String, token: String, method: String = "GET", body: [String: Any]? = nil) -> URLRequest? {
+    private func request(_ base: String, _ path: String, token: String?, method: String = "GET", body: [String: Any]? = nil) -> URLRequest? {
         guard let url = URL(string: base + path) else { return nil }
         var r = URLRequest(url: url, timeoutInterval: 15)
         r.httpMethod = method
-        r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let token { r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
         return r
     }
+    /// The status and the body, 0 when the server was not reached. Never the error's own text: it can carry the address and its query.
+    private func send(_ r: URLRequest?) async -> (Int, Data) {
+        guard let r, let (d, resp) = try? await URLSession.shared.data(for: r) else { return (0, Data()) }
+        return ((resp as? HTTPURLResponse)?.statusCode ?? 0, d)
+    }
+    private func words(_ code: Int) -> String {
+        switch code {
+        case 0: return Tr.k("mobile.enterprise.err.unreachable")
+        case 401: return Tr.k("mobile.enterprise.expired")
+        case 429: return Tr.t("Too many tries, wait a moment")
+        default: return Tr.t("The server answered") + " (\(code))"
+        }
+    }
+
+    // MARK: signing in
 
     /// Checks the token against the server and keeps it. nil on success, else what to tell the person.
-    func signIn(urlString: String, token: String) async -> String? {
+    func signIn(urlString: String, token: String, org: String = "") async -> String? {
         guard let base = Self.normalize(urlString) else { return Tr.t("The server address must start with https://") }
         let t = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return Tr.t("Enter your account token") }
         guard let req = request(base, "/v1/me", token: t) else { return Tr.t("The server address is not valid") }
         busy = true; defer { busy = false }
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            switch code {
-            case 200:
-                let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                let email = o?["email"] as? String ?? ""
-                guard EnterpriseStore.save(t) else { return Tr.t("The token could not be saved on this phone") }
-                UserDefaults.standard.set(base, forKey: Self.urlKey)
-                UserDefaults.standard.set(email, forKey: Self.emailKey)
-                baseURL = base; accountEmail = email; signedIn = true; lastError = ""; lastStatus = ""
-                return nil
-            case 401, 403: return Tr.t("That token was not accepted")
-            case 429: return Tr.t("Too many tries, wait a moment")
-            default: return Tr.t("The server answered") + " (\(code))"
+        let (code, data) = await send(req)
+        switch code {
+        case 200:
+            let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let email = o?["email"] as? String ?? ""
+            let slug = EnterpriseLogic.org(org)
+            guard EnterpriseStore.save(t) else { return Tr.t("The token could not be saved on this phone") }
+            let d = UserDefaults.standard
+            d.set(base, forKey: Self.urlKey); d.set(email, forKey: Self.emailKey); d.set(slug, forKey: Self.orgKey)
+            if base != baseURL { hubs = []; hubsLoaded = false }
+            baseURL = base; accountEmail = email; self.org = slug; signedIn = true; expired = false; lastError = ""; lastStatus = ""; hubsError = ""
+            return nil
+        case 401, 403: return Tr.t("That token was not accepted")
+        default: return words(code)
+        }
+    }
+
+    /// Sign in with Backplane Enterprise, in the browser: the org's identity provider when an org is named, else Google or GitHub (provider).
+    /// nil on success, "" when the person closed the sheet, else what to tell them.
+    func signInWithBrowser(urlString: String, org: String, provider: String) async -> String? {
+        guard let base = Self.normalize(urlString) else { return Tr.t("The server address must start with https://") }
+        let slug = EnterpriseLogic.org(org)
+        busy = true; defer { busy = false }
+        var idp = ""
+        if !slug.isEmpty {
+            let q = slug.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? slug
+            let (code, data) = await send(request(base, "/v1/auth/providers?org=" + q, token: nil))
+            guard code == 200 else { return words(code) }
+            idp = EnterpriseLogic.pickProvider((try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? [], want: provider)
+            guard !idp.isEmpty else { return Tr.k("mobile.enterprise.org.unknown") }
+        }
+        let verifier = EnterpriseLogic.newVerifier()
+        let start = EnterpriseLogic.startURL(base: base, org: slug, provider: provider, idp: idp, challenge: EnterpriseLogic.challenge(verifier))
+        guard let page = URL(string: start) else { return Tr.t("The server address is not valid") }
+        let code: String
+        switch await EnterpriseAuth.run(page) {
+        case .cancelled: return ""
+        case .failed: return Tr.k("mobile.enterprise.failed")
+        case .back(let url):
+            switch EnterpriseLogic.callback(url) {
+            case .code(let c): code = c
+            case .failed(let why): return why.isEmpty ? Tr.k("mobile.enterprise.failed") : Tr.k("mobile.enterprise.failed") + " (\(why))"
+            case .other: return Tr.k("mobile.enterprise.failed")
             }
-        } catch { return error.localizedDescription }
+        }
+        let (status, data) = await send(request(base, "/v1/auth/desktop/token", token: nil, method: "POST",
+                                                body: ["code": code, "codeVerifier": verifier, "deviceName": UIDevice.current.name]))
+        guard (200..<300).contains(status) else { return status == 401 ? Tr.k("mobile.enterprise.failed") : words(status) }
+        guard let token = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["token"] as? String, !token.isEmpty else { return Tr.k("mobile.enterprise.failed") }
+        busy = false
+        return await signIn(urlString: base, token: token, org: slug)
     }
 
     /// Takes this phone off the server (best effort), then forgets the account.
     func signOut(apnsToken: String?) async {
+        watch?.cancel(); watch = nil
         let effectiveToken = apnsToken ?? EnterpriseStore.loadLastApnsToken()
-        if let effectiveToken, !baseURL.isEmpty, let t = EnterpriseStore.load(),
-           let req = request(baseURL, "/v1/push/devices/unregister", token: t, method: "POST", body: ["token": effectiveToken]) {
-            _ = try? await URLSession.shared.data(for: req)
+        if !baseURL.isEmpty, let t = EnterpriseStore.load() {
+            if let effectiveToken { _ = await send(request(baseURL, "/v1/push/devices/unregister", token: t, method: "POST", body: ["token": effectiveToken])) }
+            _ = await send(request(baseURL, "/v1/auth/logout", token: t, method: "POST"))
         }
         EnterpriseStore.delete()
         UserDefaults.standard.removeObject(forKey: Self.urlKey)
         UserDefaults.standard.removeObject(forKey: Self.emailKey)
-        baseURL = ""; accountEmail = ""; signedIn = false; lastError = ""; lastStatus = ""
+        baseURL = ""; accountEmail = ""; signedIn = false; expired = false; lastError = ""; lastStatus = ""
+        hubs = []; hubsLoaded = false; hubsError = ""; waking = []
     }
 
     /// Tells the server this phone's APNs token (and whether alerts are muted). Nothing when not signed in.
@@ -140,16 +201,64 @@ final class EnterprisePush {
         guard !baseURL.isEmpty, let t = EnterpriseStore.load() else { return }
         if !signedIn { signedIn = true }
         let body: [String: Any] = ["token": token, "platform": "ios", "kind": "alert", "env": env, "bundle": bundle, "deviceName": UIDevice.current.name, "muted": muted]
-        guard let req = request(baseURL, "/v1/push/devices", token: t, method: "POST", body: body) else { return }
-        do {
-            let (_, resp) = try await URLSession.shared.data(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if (200..<300).contains(code) {
-                EnterpriseStore.saveLastApnsToken(token)
-                lastError = ""; lastStatus = muted ? Tr.t("Registered, alerts off") : Tr.t("Registered")
-            }
-            else if code == 401 || code == 403 { lastStatus = ""; lastError = Tr.t("Sign-in expired or revoked") }
-            else { lastStatus = ""; lastError = Tr.t("The server answered") + " (\(code))" }
-        } catch { lastStatus = ""; lastError = error.localizedDescription }
+        let (code, _) = await send(request(baseURL, "/v1/push/devices", token: t, method: "POST", body: body))
+        if (200..<300).contains(code) {
+            EnterpriseStore.saveLastApnsToken(token)
+            lastError = ""; lastStatus = muted ? Tr.t("Registered, alerts off") : Tr.t("Registered")
+        }
+        else if code == 401 || code == 403 { lastStatus = ""; lastError = Tr.t("Sign-in expired or revoked"); if code == 401 { expired = true } }
+        else if code != 0 { lastStatus = ""; lastError = Tr.t("The server answered") + " (\(code))" }
     }
+
+    // MARK: Cloud Hubs
+
+    /// The person's Cloud Hubs, from the server. Keeps the list it had when the server cannot be reached.
+    func refreshHubs() async {
+        guard !baseURL.isEmpty, let t = EnterpriseStore.load() else { return }
+        let (code, data) = await send(request(baseURL, "/v1/vms", token: t))
+        guard code == 200 else {
+            if code == 401 { expired = true }
+            // 403: this account may not use Cloud Hubs at all: none to show, nothing wrong
+            if code == 403 { hubs = []; hubsLoaded = true; hubsError = "" } else { hubsError = words(code) }
+            return
+        }
+        hubs = EnterpriseLogic.hubs(try? JSONSerialization.jsonObject(with: data))
+        hubsLoaded = true; hubsError = ""; expired = false
+        waking = waking.filter { id in hubs.contains { $0.id == id && EnterpriseLogic.status($0) != .online } }
+    }
+
+    /// Starts a stopped Cloud Hub and keeps the list fresh until it is online.
+    func wake(_ id: String) async {
+        guard !baseURL.isEmpty, let t = EnterpriseStore.load(), EnterpriseLogic.isUUID(id) else { return }
+        waking.insert(id); hubsError = ""
+        let (code, _) = await send(request(baseURL, "/v1/vms/" + id + "/wake", token: t, method: "POST"))
+        guard (200..<300).contains(code) else {
+            waking.remove(id)
+            if code == 401 { expired = true }
+            hubsError = code == 404 || code == 403 ? Tr.k("mobile.enterprise.err.notyours") : code == 0 || code == 401 || code == 429 ? words(code) : Tr.k("mobile.enterprise.err.wake") + " (\(code))"
+            return
+        }
+        await refreshHubs()
+        watchWaking()
+    }
+    /// While a woken hub is still starting: the list again every few seconds, for at most five minutes.
+    private func watchWaking() {
+        guard watch == nil else { return }
+        watch = Task { [weak self] in
+            for _ in 0..<100 {
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled, let self, !self.waking.isEmpty else { break }
+                await self.refreshHubs()
+            }
+            self?.waking = []; self?.watch = nil
+        }
+    }
+
+    /// The pairing link of a Cloud Hub: its address on the Enterprise server with this account's token (Pairing.mount reads it). nil when signed out.
+    func link(for id: String) -> String? {
+        guard !baseURL.isEmpty, let t = EnterpriseStore.load(), EnterpriseLogic.isUUID(id) else { return nil }
+        return EnterpriseLogic.hubBase(base: baseURL, id: id) + "/#token=" + t
+    }
+    /// A Cloud Hub's name by its id, for the hub list ("" when it is not one of this account's).
+    func name(of id: String) -> String { hubs.first { $0.id == id }?.name ?? "" }
 }

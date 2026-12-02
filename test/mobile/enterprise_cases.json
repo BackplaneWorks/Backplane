@@ -1,0 +1,64 @@
+{
+  "normalize": [
+    {"name": "https kept", "in": "https://enterprise.backplaneworks.com", "want": "https://enterprise.backplaneworks.com"},
+    {"name": "trailing slashes and spaces dropped", "in": "  https://ent.example.com:8443//  ", "want": "https://ent.example.com:8443"},
+    {"name": "loopback http allowed", "in": "http://127.0.0.1:8080", "want": "http://127.0.0.1:8080"},
+    {"name": "localhost http allowed", "in": "http://localhost:9000/", "want": "http://localhost:9000"},
+    {"name": "remote http refused", "in": "http://ent.example.com", "want": ""},
+    {"name": "no scheme refused", "in": "ent.example.com", "want": ""},
+    {"name": "a path is refused", "in": "https://ent.example.com/portal", "want": ""},
+    {"name": "userinfo refused", "in": "https://a@ent.example.com", "want": ""},
+    {"name": "bad port refused", "in": "https://ent.example.com:abc", "want": ""},
+    {"name": "empty refused", "in": "", "want": ""}
+  ],
+  "challenge": [
+    {"name": "RFC 7636 appendix B", "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "want": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}
+  ],
+  "start": [
+    {"name": "org with a provider id", "base": "https://ent.example.com", "org": " Acme ", "provider": "", "idp": "0b0e4c2a-1111-4222-8333-444455556666", "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+     "want": "https://ent.example.com/v1/auth/oauth/start?org=acme&desktopRedirect=backplane%3A%2F%2Fenterprise%2Fcallback&desktopChallenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&idpId=0b0e4c2a-1111-4222-8333-444455556666"},
+    {"name": "org with a provider kind", "base": "https://ent.example.com", "org": "acme", "provider": "oidc", "idp": "", "challenge": "abc",
+     "want": "https://ent.example.com/v1/auth/oauth/start?org=acme&desktopRedirect=backplane%3A%2F%2Fenterprise%2Fcallback&desktopChallenge=abc&provider=oidc"},
+    {"name": "no org, google", "base": "https://ent.example.com", "org": "", "provider": "google", "idp": "", "challenge": "abc",
+     "want": "https://ent.example.com/v1/signup/start?provider=google&intent=login&desktopRedirect=backplane%3A%2F%2Fenterprise%2Fcallback&desktopChallenge=abc"},
+    {"name": "no org, anything else is github", "base": "https://ent.example.com", "org": "  ", "provider": "", "idp": "", "challenge": "abc",
+     "want": "https://ent.example.com/v1/signup/start?provider=github&intent=login&desktopRedirect=backplane%3A%2F%2Fenterprise%2Fcallback&desktopChallenge=abc"}
+  ],
+  "pick": [
+    {"name": "the wanted kind", "list": [{"id": "a", "provider": "saml"}, {"id": "b", "provider": "google"}], "want_kind": "google", "want": "b"},
+    {"name": "first when the kind is missing", "list": [{"id": "a", "provider": "saml"}, {"id": "b", "provider": "google"}], "want_kind": "oidc", "want": "a"},
+    {"name": "first when no kind is asked", "list": [{"id": "a", "provider": "saml"}], "want_kind": "", "want": "a"},
+    {"name": "none", "list": [], "want_kind": "google", "want": ""}
+  ],
+  "callback": [
+    {"name": "a code", "in": "backplane://enterprise/callback?code=0b0e4c2a.xyz_-1", "kind": "code", "value": "0b0e4c2a.xyz_-1"},
+    {"name": "a code is percent-decoded", "in": "backplane://enterprise/callback?state=s&code=a%2Eb", "kind": "code", "value": "a.b"},
+    {"name": "the provider's error", "in": "backplane://enterprise/callback?error=access_denied&error_description=No+thanks", "kind": "failed", "value": "access_denied"},
+    {"name": "nothing in it", "in": "backplane://enterprise/callback", "kind": "failed", "value": ""},
+    {"name": "an empty code", "in": "backplane://enterprise/callback?code=", "kind": "failed", "value": ""},
+    {"name": "a pairing link is not this flow", "in": "backplane://pair?url=http%3A%2F%2Fhost%3A3787%2F%23token%3Dabc", "kind": "other", "value": ""},
+    {"name": "a longer path is not this flow", "in": "backplane://enterprise/callbacks?code=x", "kind": "other", "value": ""},
+    {"name": "another scheme is not this flow", "in": "https://enterprise/callback?code=x", "kind": "other", "value": ""}
+  ],
+  "hubs": [
+    {"name": "online", "row": {"id": "0B0E4C2A-1111-4222-8333-444455556666", "name": "workstation-1", "state": "running", "tunnelState": "connected_mtls", "region": "us-east-2"},
+     "id": "0b0e4c2a-1111-4222-8333-444455556666", "label": "workstation-1", "status": "online", "wake": false, "connect": true},
+    {"name": "online, the short tunnel word", "row": {"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "w", "state": "running", "tunnelState": "connected"},
+     "id": "0b0e4c2a-1111-4222-8333-444455556666", "label": "w", "status": "online", "wake": false, "connect": true},
+    {"name": "running, link not up yet", "row": {"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "w", "state": "running", "tunnelState": "waking"},
+     "id": "0b0e4c2a-1111-4222-8333-444455556666", "label": "w", "status": "starting", "wake": false, "connect": false},
+    {"name": "provisioning", "row": {"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "w", "state": "provisioning", "tunnelState": "waking"},
+     "id": "0b0e4c2a-1111-4222-8333-444455556666", "label": "w", "status": "starting", "wake": false, "connect": false},
+    {"name": "stopping cannot be woken yet", "row": {"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "w", "state": "stopping", "tunnelState": "stopped"},
+     "id": "0b0e4c2a-1111-4222-8333-444455556666", "label": "w", "status": "stopping", "wake": false, "connect": false},
+    {"name": "stopped", "row": {"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "w", "state": "stopped", "tunnelState": "stopped"},
+     "id": "0b0e4c2a-1111-4222-8333-444455556666", "label": "w", "status": "stopped", "wake": true, "connect": false},
+    {"name": "no name: the id's start", "row": {"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "", "state": "stopped", "tunnelState": "stopped"},
+     "id": "0b0e4c2a-1111-4222-8333-444455556666", "label": "0b0e4c2a", "status": "stopped", "wake": true, "connect": false},
+    {"name": "terminated is not listed", "row": {"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "w", "state": "terminated", "tunnelState": "stopped"}, "id": ""},
+    {"name": "an id that is not a UUID is not listed", "row": {"id": "../../etc", "name": "w", "state": "running", "tunnelState": "connected_mtls"}, "id": ""}
+  ],
+  "link": [
+    {"name": "a Cloud Hub's base", "base": "https://ent.example.com", "id": "0b0e4c2a-1111-4222-8333-444455556666", "want": "https://ent.example.com/v1/relay/hub/0b0e4c2a-1111-4222-8333-444455556666"}
+  ]
+}
