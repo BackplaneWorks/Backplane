@@ -282,6 +282,49 @@ pub fn subtitle_for_layer(c: &CopperLayer, role_override: &str) -> String {
     }
 }
 
+/// The copper layers named by what the plan uses them for, where the board itself does not say (every layer typed `signal`, no user
+/// names): a layer that carries only plane regions is GNDn when they are all ground, else PWRn; the others SIGn. The neighbours in the
+/// subtitles take the same names ("Stripline between GND1 (100 µm) and PWR1 (535 µm core)").
+pub fn named_by_plan(layers: &[CopperLayer], plan: &serde_json::Value) -> Vec<CopperLayer> {
+    use super::auto::{net_kind, NetKind};
+    let on = |k: &str, l: &str| -> Vec<&serde_json::Value> { plan[k].as_array().into_iter().flatten().filter(|v| v["layer"].as_str() == Some(l)).collect() };
+    let named = |c: &CopperLayer| !c.alias.is_empty() && c.alias != "top_cu" && c.alias != "bottom_cu" && c.alias != c.layer;
+    if layers.len() < 4 || layers.iter().any(|c| named(c) || c.role == "power") { return layers.to_vec() }
+    let (mut g, mut p, mut sg) = (0usize, 0usize, 0usize);
+    let mut out: Vec<CopperLayer> = layers.to_vec();
+    let mut tags: HashMap<String, String> = HashMap::new();
+    for c in out.iter_mut() {
+        let planes = on("planes", &c.layer);
+        let tag = if !planes.is_empty() && on("corridors", &c.layer).is_empty() {
+            c.role = "power".into();
+            if planes.iter().all(|v| net_kind(v["net"].as_str().unwrap_or("")) == NetKind::Ground) { g += 1; format!("GND{g}") } else { p += 1; format!("PWR{p}") }
+        } else { sg += 1; format!("SIG{sg}") };
+        c.title = format!("L{} · {tag}", c.index);
+        tags.insert(c.layer.clone(), tag);
+    }
+    if g + p == 0 { return layers.to_vec() }
+    let order: Vec<String> = layers.iter().map(|c| tags[&c.layer].clone()).collect();
+    let plane = |t: &str| t.starts_with("GND") || t.starts_with("PWR");
+    for (i, c) in out.iter_mut().enumerate() {
+        for side in [&mut c.above, &mut c.below] { if let Some((n, _, _)) = side { if let Some(t) = tags.get(n.as_str()) { *n = t.clone() } } }
+        let (up, down) = (i.checked_sub(1).map(|k| order[k].as_str()), order.get(i + 1).map(String::as_str));
+        c.subtitle = if c.role == "power" {
+            // a plane faces the plane next to it, when there is one; else its nearest neighbour
+            let sides: Vec<&(String, f64, bool)> = [c.above.as_ref(), c.below.as_ref()].into_iter().flatten().collect();
+            match sides.iter().filter(|s| plane(&s.0)).min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)) {
+                Some((n, h, core)) => format!("Faces {n} across {}{}", fmt_um(*h), if *core { " core" } else { "" }),
+                None if !sides.is_empty() => subtitle_for_layer(c, ""),
+                None => [up, down].into_iter().flatten().find(|t| plane(t)).or(up).or(down).map(|t| format!("Faces {t}")).unwrap_or_default(),
+            }
+        } else if c.above.is_some() || c.below.is_some() { subtitle_for_layer(c, "") }
+        else {
+            // no thicknesses in the board's stackup: the neighbours alone
+            match (up, down) { (Some(a), Some(b)) => format!("Stripline between {a} and {b}"), (Some(a), None) | (None, Some(a)) => format!("Microstrip over {a}"), _ => String::new() }
+        };
+    }
+    out
+}
+
 fn parse_copper_layers(fs: &[&[u8]]) -> Vec<CopperLayer> {
     struct RawCu {
         layer: String,

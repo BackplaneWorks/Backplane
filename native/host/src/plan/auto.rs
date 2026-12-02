@@ -40,8 +40,9 @@ pub fn net_kind(name: &str) -> NetKind {
     // +3V3, +5V, -12V, 3V3, 1V8, 12V
     let volts = |s: &[u8]| !s.is_empty() && s[0].is_ascii_digit() && s.iter().any(|c| *c == b'V') && s.iter().all(|c| c.is_ascii_digit() || matches!(c, b'V' | b'.' | b'_' | b'A' | b'D'));
     if (b[0] == b'+' || b[0] == b'-') && b.len() > 1 && (b[1].is_ascii_digit() || b[1] == b'V') { return NetKind::Rail }
-    if volts(b) { return NetKind::Rail }
-    let rails = ["VCC", "VDD", "VBUS", "VBAT", "VIN", "VSYS", "VPP", "VAA", "AVDD", "DVDD", "AVCC", "VCORE", "VIO", "VDDIO", "VMOT", "VM", "PWR", "V+", "V-", "VUSB", "VREG"];
+    // 3V3, and a name that ends in one (VOUT_5V, SYS_1V8)
+    if volts(b) || u.rsplit('_').next().is_some_and(|t| t.len() >= 2 && volts(t.as_bytes())) { return NetKind::Rail }
+    let rails = ["VCC", "VDD", "VOUT", "VBUS", "VBAT", "VIN", "VSYS", "VPP", "VAA", "AVDD", "DVDD", "AVCC", "VCORE", "VIO", "VDDIO", "VMOT", "VM", "PWR", "V+", "V-", "VUSB", "VREG"];
     if rails.iter().any(|r| u == *r || u.starts_with(&format!("{r}_")) || u.ends_with(&format!("_{r}"))) || u.starts_with("VCC") || u.starts_with("VDD") || u.starts_with("VBAT") || u.starts_with("VBUS") { return NetKind::Rail }
     NetKind::Signal
 }
@@ -465,7 +466,7 @@ pub fn seed(b: &CachedBoard) -> Value {
         let mut cost = cell_cost([anchors[*ga], anchors[*gb]]);
         for (c, u) in cost.iter_mut().zip(&taken) { *c += u }
         let path = route(&grid, &cost, a, z).filter(|p| p.len() <= 12).unwrap_or_else(|| dogleg(a, z));
-        let width = r3((ns.len() as f64 * 0.3).clamp(0.8, (diag * 0.05).max(1.2)));
+        let width = r3((ns.len() as f64 * 0.45).clamp(1.2, (diag * 0.06).max(1.6)));
         // the layer where it crosses the fewest nets already placed, then the least used
         let layer = sig_layers.iter().min_by_key(|l| {
             let cross: usize = placed.iter().filter(|(pl, pp, _)| pl == *l && paths_cross(pp, &path)).map(|(_, _, n)| *n).sum();
@@ -519,6 +520,8 @@ pub fn seed(b: &CachedBoard) -> Value {
     let mut rails: Vec<&str> = nets.keys().copied().filter(|n| kinds[n] == NetKind::Rail && count(n) >= 2).collect();
     rails.sort_by(|a, b| count(b).cmp(&count(a)).then(a.cmp(b)));
     rails.truncate(MAX_RAILS);
+    // an id by the rail's short name, by its whole path when two sheets have a rail of that name (/USB_Output1/PORT_VBUS, /USB_Output2/PORT_VBUS)
+    let slug = |n: &str| if rails.iter().filter(|r| short(r) == short(n)).count() > 1 { san(n) } else { san(short(n)) };
     let all = grid.polygons(&grid.inside);
     let mut planes = vec![];
     let mut plane_layers: Vec<String> = vec![];
@@ -529,7 +532,7 @@ pub fn seed(b: &CachedBoard) -> Value {
     };
     let whole = |planes: &mut Vec<Value>, layer: &str, net: &str, color: &str, priority: usize| {
         for (i, rings) in all.iter().enumerate() {
-            planes.push(json!({"id": format!("p-{}-{}{}", san(layer), san(short(net)), if i == 0 { String::new() } else { format!("-{}", i + 1) }), "net": net, "layer": layer, "outline": rings,
+            planes.push(json!({"id": format!("p-{}-{}{}", san(layer), slug(net), if i == 0 { String::new() } else { format!("-{}", i + 1) }), "net": net, "layer": layer, "outline": rings,
                 "color": color, "priority": priority, "reference": neighbour(layer), "status": "proposed", "author": "auto"}));
         }
     };
@@ -595,7 +598,7 @@ pub fn seed(b: &CachedBoard) -> Value {
         for (ri, n) in rails.iter().enumerate() {
             let mask: Vec<bool> = owner.iter().map(|o| *o == Some(ri)).collect();
             for (i, rings) in grid.polygons(&mask).into_iter().enumerate() {
-                planes.push(json!({"id": format!("p-{}-{}{}", san(l), san(short(n)), if i == 0 { String::new() } else { format!("-{}", i + 1) }), "net": n, "layer": l, "outline": rings,
+                planes.push(json!({"id": format!("p-{}-{}{}", san(l), slug(n), if i == 0 { String::new() } else { format!("-{}", i + 1) }), "net": n, "layer": l, "outline": rings,
                     "color": RAIL_COLORS[ri % RAIL_COLORS.len()], "priority": ri + 1, "reference": neighbour(l), "status": "proposed", "author": "auto"}));
             }
         }
@@ -667,6 +670,17 @@ pub(crate) mod tests {
         for w in p[1..p.len() - 1].windows(2) { let (dx, dy) = ((w[1][0] - w[0][0]).abs(), (w[1][1] - w[0][1]).abs()); assert!(dx < 1e-6 || dy < 1e-6 || (dx - dy).abs() < 1e-6, "{w:?}") }
         // nothing in the way: one straight run
         assert_eq!(route(&grid, &vec![0.0; grid.nx * grid.ny], [5.0, 20.2], [35.0, 20.2]).unwrap().len(), 2);
+    }
+    #[test] fn plan_seed_ids_are_one_per_item() {
+        // two sheets with a rail of the same name: two regions, two ids
+        let t = board_text().replace("\"+5V\"", "\"/a/VOUT_5V\"").replace("\"+3V3\"", "\"/b/VOUT_5V\"");
+        let s = seed(&parse_board(t.as_bytes()).unwrap());
+        for k in ["corridors", "planes", "placements", "groups"] {
+            let ids: Vec<&str> = s[k].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
+            let mut u = ids.clone(); u.sort(); u.dedup();
+            assert_eq!(u.len(), ids.len(), "{k}: {ids:?}");
+        }
+        assert!(s["planes"].as_array().unwrap().iter().filter(|p| p["net"].as_str().unwrap().ends_with("VOUT_5V")).count() >= 2, "{}", s["planes"]);
     }
     #[test] fn plan_seed_names_nets_by_kind() {
         for n in ["GND", "/pwr/GNDA", "VSS", "AGND"] { assert_eq!(net_kind(n), NetKind::Ground, "{n}") }

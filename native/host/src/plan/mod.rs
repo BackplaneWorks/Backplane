@@ -1000,6 +1000,19 @@ pub fn start(hub: &Arc<Hub>, ag: Option<&Arc<crate::agents::Agents>>) {
 mod tests {
     use super::*;
 
+    /// A real board's Plan panel data, for looking at through a client's canvas: `PLAN_PANEL_BOARD=<.kicad_pcb> PLAN_PANEL_OUT=<.json> cargo test plan_panel_real -- --ignored`.
+    #[tokio::test] #[ignore] async fn plan_panel_real_board_probe() {
+        let (Ok(pcb), Ok(out)) = (std::env::var("PLAN_PANEL_BOARD"), std::env::var("PLAN_PANEL_OUT")) else { return };
+        let dir = crate::plat::tmp::dir("plan-panel-probe");
+        std::fs::write(dir.join("events.jsonl"), "").unwrap(); std::fs::write(dir.join("token"), "tok").unwrap();
+        let hub = Hub::start(crate::hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let (plan, live, _) = panel::plan_shown(&hub, &pcb).await;
+        let mut d = panel::data_with_board(&plan, &[], live, Some(&pcb));
+        panel::fit_info_budget(&mut d);
+        std::fs::write(out, serde_json::to_string(&d).unwrap()).unwrap();
+    }
+
     // The person's side on a saved board (no KiCad open): the starting floorplan is shown unsaved, saved by plan.seed, edited and judged.
     #[tokio::test] async fn plan_seed_is_shown_saved_edited_and_judged_on_a_saved_board() {
         let dir = crate::plat::tmp::dir("plan-seed-hub");

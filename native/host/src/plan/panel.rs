@@ -41,6 +41,7 @@ pub fn data(plan: &Value, asks: &[Value], live: bool) -> Value {
 pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&str>) -> Value {
     let cached = pcb.and_then(super::geom::load);
     let geom = cached.as_ref().map(|b| &b.geom);
+    let named = geom.map(|g| super::geom::named_by_plan(&g.copper_layers, plan));
     let guides = cached.as_ref().map(|b| super::geom::guides_for_plan(b, plan)).unwrap_or_default();
 
     let groups = plan["groups"].as_array().cloned().unwrap_or_default();
@@ -69,7 +70,7 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
         let lv = plan["layers"].as_array().into_iter().flatten().find(|x| st(x, "layer") == l).cloned().unwrap_or(json!({"status": "proposed", "role": ""}));
         let done = its.iter().filter(|v| matches!(v["state"].as_str(), Some("routed") | Some("verified"))).count();
         let approved = its.iter().filter(|v| v["state"] == "approved").count();
-        let cl = geom.and_then(|g| g.copper_layers.iter().find(|c| c.layer == *l));
+        let cl = named.as_ref().and_then(|g| g.iter().find(|c| c.layer == *l));
         let explicit_role = st(&lv, "role");
         let inferred_role = if !explicit_role.is_empty() {
             explicit_role
@@ -84,7 +85,7 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
         let subtitle = if !stackup_txt.is_empty() {
             stackup_txt.clone()
         } else {
-            cl.map(|c| super::geom::subtitle_for_layer(c, inferred_role)).unwrap_or_default()
+            cl.map(|c| if c.role == inferred_role || (inferred_role == "plane" && c.role == "power") { c.subtitle.clone() } else { super::geom::subtitle_for_layer(c, inferred_role) }).unwrap_or_default()
         };
         let title = cl.map(|c| c.title.clone()).unwrap_or_else(|| format!("L{} · {}", li + 1, l));
         let index = cl.map(|c| c.index).unwrap_or(li + 1);
@@ -121,8 +122,8 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
     let board = geom
         .map(|g| super::geom::board_json(g, plan, 180))
         .unwrap_or_else(|| json!({"bbox": super::geom::fallback_bbox(plan), "outline": [], "parts": []}));
-    let copper_layers: Value = if let Some(g) = geom {
-        json!(g.copper_layers)
+    let copper_layers: Value = if let Some(g) = &named {
+        json!(g)
     } else {
         json!(ls.iter().map(|l| json!({"layer": l["layer"], "index": l["index"], "role": l["role"], "title": l["title"], "subtitle": l["subtitle"]})).collect::<Vec<_>>())
     };
