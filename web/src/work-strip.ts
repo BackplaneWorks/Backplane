@@ -13,6 +13,8 @@ export interface WorkRow {
   act: string;
   value: string;
   label: string;
+  /** a subagent with a view of its own (the hub gives its row a `key` and a `detail`): "" for every other row */
+  sub: string;
 }
 export interface Work {
   word: string;
@@ -31,6 +33,7 @@ export function parseWork(v: unknown): Work | null {
   if (!Array.isArray(o.rows)) return null;
   const rows = o.rows.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === "object").map((r) => ({
     title: str(r.title), kind: str(r.kind), state: str(r.state), doing: str(r.doing), meta: str(r.meta), act: str(r.act), value: str(r.value), label: str(r.label),
+    sub: r.detail && typeof r.detail === "object" ? str(r.key) : "",
   }));
   if (!rows.length) return null;
   return { word: str(o.word), live: typeof o.live === "number" ? o.live : 0, rows };
@@ -60,7 +63,8 @@ export class WorkStrip {
   private chosen: boolean | null = null;
   private said = "";
 
-  constructor(container: HTMLElement, private onAct: (a: { thread: string; act: string; value: string }) => Promise<void>, private onOpen: (thread: string) => void) {
+  constructor(container: HTMLElement, private onAct: (a: { thread: string; act: string; value: string }) => Promise<void>, private onOpen: (thread: string) => void,
+    private onSub?: (thread: string, key: string) => void) {
     this.el = document.createElement("div");
     this.el.className = "bp-work bp-hidden";
     this.el.setAttribute("data-testid", "work-strip");
@@ -96,8 +100,16 @@ export class WorkStrip {
       const row = document.createElement("div");
       row.className = "bp-work-row";
       row.setAttribute("data-testid", "work-row");
-      const text = document.createElement("div");
-      text.className = "bp-work-text";
+      // a subagent's row opens its own view (sub-view.ts)
+      const opens = Boolean(r.sub && this.onSub);
+      const text = document.createElement(opens ? "button" : "div");
+      text.className = "bp-work-text" + (opens ? " bp-work-open" : "");
+      if (opens) {
+        (text as HTMLButtonElement).type = "button";
+        text.setAttribute("data-testid", "work-sub");
+        const thread = this.thread;
+        text.addEventListener("click", () => this.onSub?.(thread, r.sub));
+      }
       const title = document.createElement("div");
       title.className = "bp-work-title";
       title.textContent = r.title;

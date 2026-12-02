@@ -19,6 +19,9 @@ describe("background work (hub feature `work`, the desktop's panel and the phone
     expect(w.rows.map((r) => r.title)).toEqual(["Survey the connectors", "kicad-cli pcb drc", "mac-heavy", "Route the bus"]);
     expect(w.rows[0].meta).toBe("12 steps · 40 s");
     expect(parseWork({ thread: "t1", subs })!.rows.length).toBe(4);
+    // a subagent the hub gives a view (a key and its detail) opens it; a task, a lock, or a subagent without one does not
+    expect(w.rows.map((r) => r.sub)).toEqual(["", "", "", ""]);
+    expect(parseWork({ rows: [{ title: "S", kind: "subagent", state: "working", doing: "", key: "call_1", detail: { where: "x" } }, { title: "T", kind: "task", state: "working", doing: "", key: "k" }] })!.rows.map((r) => r.sub)).toEqual(["call_1", ""]);
   });
 
   test("a thread with no background work has no strip", () => {
