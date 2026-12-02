@@ -1615,6 +1615,13 @@ mod tests {
         let copy = Btn { label: "Copy".into(), action: "copy".into(), value: "x".into(), on: false };
         assert!(btn_w(&copy) >= chip_w(&trs("Copied")) + super::super::copyable::CHIP_ICON && btn_w(&copy) > chip_w("Copy"));
     }
+    #[test] fn a_set_up_step_is_a_row_with_its_mark_and_a_head_is_a_heading() {
+        let r = parse(&j(r#"{"rows":[{"label":"Your machines","note":"","buttons":[],"head":true},{"label":"1. Paired with vm","note":"","buttons":[],"step":"done","tone":"ok"},
+            {"label":"2. Sign in your agents on vm","note":"Not signed in yet: Claude.","step":"todo","buttons":[{"label":"Sign in agents","action":"machine-signin-open","value":"p1","on":true}]}]}"#));
+        assert!(is_heading(&r[0]) && r[0].raw["head"] == true);
+        assert!(!is_heading(&r[1]) && r[1].raw["step"] == "done", "a done step with no words under it is still a step, not a heading");
+        assert!(!is_heading(&r[2]) && r[2].raw["step"] == "todo" && r[2].buttons[0].on);
+    }
     #[test] fn a_row_keeps_what_the_hub_says_was_changed_and_how_to_reset_it_and_its_intro() {
         let r = parse(&j(r#"{"rows":[{"label":"Mech tab","note":"","changed":true,"reset":{"action":"setting","value":"viewer.mech=solidcraft"},"buttons":[{"label":"SolidCraft","action":"setting","value":"viewer.mech=solidcraft","on":false}]},
             {"label":"Notify me for","note":"Phone and desktop alerts.","intro":true,"buttons":[]},{"label":"Old","note":"","buttons":[]}]}"#));

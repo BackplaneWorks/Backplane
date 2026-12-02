@@ -226,11 +226,11 @@ def main():
 
     # the Claude sync token, made here
     act(A, "machine-signin-sync")
-    sy = wait(lambda: (lambda r: r if r and ("secret-save", "@signin-sync") in buttons(r) else None)(row(A, "Claude sync token")), 30)
-    check("the sync token's sign-in shows its link and a code box on A", bool(sy) and any(a == "open-url" for a, _ in buttons(sy)), json.dumps(row(A, "Claude sync token"))[:400])
+    sy = wait(lambda: (lambda r: r if r and ("secret-save", "@signin-sync") in buttons(r) else None)(row(A, "Claude on all your machines")), 30)
+    check("the sync token's sign-in shows its link and a code box on A", bool(sy) and any(a == "open-url" for a, _ in buttons(sy)), json.dumps(row(A, "Claude on all your machines"))[:400])
     act(A, "secret-save", "@signin-sync", sicode="CODE#SYNCSTATE")
-    reach = wait(lambda: (lambda r: r if r and "on hub-b" in r.get("note", "") else None)(row(A, "Claude sync token")), 60)
-    check("the sync token is said to reach B", bool(reach), json.dumps(row(A, "Claude sync token")))
+    reach = wait(lambda: (lambda r: r if r and "on hub-b" in r.get("note", "") else None)(row(A, "Claude on all your machines")), 60)
+    check("the sync token is said to reach B", bool(reach), json.dumps(row(A, "Claude on all your machines")))
     check("and B holds it (the same token, never a login file)", not os.path.exists(os.path.join(B.user, ".claude")))
 
     # an away machine says so
