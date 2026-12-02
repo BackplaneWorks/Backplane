@@ -1497,6 +1497,8 @@ impl Actor {
             }
             Err(e) => e,
         };
+        // a thread on a gateway account runs the gateway's models, which no other login has: it waits for its own account (the retry says why), never moves
+        if mgr.kind_of(id).0 == crate::settings::accounts_io::GATEWAY { return Err(e) }
         let own_session = if on_fallback { rec["session"].as_str().unwrap_or("").to_string() } else { self.ag.world().await.threads.get(&self.th).map(|t| t.session.clone()).unwrap_or_default() };
         // the session to go on in: the one it already runs on the same fallback, else a new one
         let session_for = |target: &str| if on_fallback && current == target { None } else { Some(String::new()) };

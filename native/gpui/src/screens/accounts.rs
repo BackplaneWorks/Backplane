@@ -33,6 +33,10 @@ pub struct Accounts {
     pub enterprise: super::enterprise::Enterprise,
     /// The Google accounts section under the profiles (screens/google.rs).
     pub google: super::google::Google,
+    /// Add Claude gateway: its form is open, and its address and (masked) API key boxes. The key goes to the hub in the `accounts` request and is never kept here.
+    pub gw_open: bool,
+    pub gw_url: Option<Entity<Composer>>,
+    pub gw_key: Option<Entity<Composer>>,
     /// Attempts whose code was sent and not yet answered (the hub checks the sign-in before it says).
     pub checking: std::collections::HashSet<String>,
     /// Which provider the add box makes an account for ("" is Claude).
@@ -77,8 +81,18 @@ pub fn identity(p: &Value) -> String {
     /* i18n-ok: product names */ let mut parts = vec![if p["provider"] == "codex" { "Codex".to_string() } else { "Claude".to_string() }];
     for k in ["email", "plan"] { if let Some(s) = p["identity"][k].as_str().filter(|s| !s.is_empty()) { parts.push(s.to_string()) } }
     if is_sync(p) { parts.push(sync_line(p, now_s())) }
+    if is_gateway(p) { parts.push(gateway_line(p)) }
     parts.join(" · ")
 }
+/// A gateway account: Claude Code through an Anthropic-compatible gateway (OpenRouter...), its URL and API key on the hub, its models the gateway's (host accounts_io.rs `GATEWAY`).
+pub fn is_gateway(p: &Value) -> bool { p["kind"] == "gateway" }
+/// What a gateway account's card and menu row say of it: "API gateway · openrouter.ai".
+pub fn gateway_line(p: &Value) -> String {
+    let host = p["identity"]["host"].as_str().unwrap_or("");
+    /* i18n-ok: joins a catalog word and a host */ if host.is_empty() { trs("API gateway") } else { format!("{} · {host}", trs("API gateway")) }
+}
+/// The `accounts` request that adds a gateway account: the name (empty: the hub names it after its host), the address (empty: the hub's default, OpenRouter), the key.
+pub fn gateway_add(label: &str, url: &str, key: &str) -> Value { json!({"op": "add", "provider": "claude", "kind": "gateway", "label": label.trim(), "baseUrl": url.trim(), "key": key.trim()}) }
 /// A sync account: Claude Code's long-lived token, shared with the person's linked machines (the hub's accounts_sync.rs).
 pub fn is_sync(p: &Value) -> bool { p["kind"] == "sync" }
 /// What a sync account's card says of its token: where it came from and how long it has left.
@@ -134,7 +148,7 @@ pub fn menu_rows(snap: &Value, now: u64) -> Vec<MenuRow> {
     for p in profiles(snap).iter().filter(|p| p["provider"] == provider && p["sameAsDefault"] != true) {
         let (id, ok) = (string(p, "id"), p["state"] == "connected");
         let (left, out) = left_of(holds, &id, &p["allowance"], now);
-        let detail = if ok { p["identity"]["email"].as_str().unwrap_or("").to_string() } else { trs(badge(p["state"].as_str().unwrap_or("")).0) };
+        let detail = if ok && is_gateway(p) { gateway_line(p) } else if ok { p["identity"]["email"].as_str().unwrap_or("").to_string() } else { trs(badge(p["state"].as_str().unwrap_or("")).0) };
         rows.push(MenuRow { key: None, label: string(p, "label"), detail, left, out, on: id == bound, usable: ok, profile: id, epoch: p["epoch"].as_u64().unwrap_or(0) });
     }
     for (i, r) in rows.iter_mut().enumerate().take(9) { r.key = Some(i as u8 + 1) }
@@ -290,6 +304,14 @@ pub fn open_page(this: &mut Backplane, cx: &mut Context<Backplane>) {
         cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { let p = if this.screens.acct.add_provider == "codex" { "codex" } else { "claude" }; add(this, cx, p) }).detach();
         this.screens.acct.label = Some(input);
     }
+    if this.screens.acct.gw_url.is_none() {
+        let url = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        url.update(cx, |i, _| i.set_placeholder(&trs("Gateway address (empty: https://openrouter.ai/api)")));
+        let key = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        key.update(cx, |i, _| { i.set_placeholder(&trs("Gateway API key")); i.masked = true; });
+        cx.subscribe(&key, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { add_gateway(this, cx) }).detach();
+        this.screens.acct.gw_url = Some(url); this.screens.acct.gw_key = Some(key);
+    }
     this.screens.acct.armed.clear();
     list(this);
     super::enterprise::open_page(this, cx);
@@ -311,6 +333,17 @@ fn add_sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     /* i18n-ok: drawn through tr */ if label.trim().is_empty() { this.screens.acct.notice = "Name the account first, e.g. Work or Personal.".into(); return }
     ask(this, json!({"op": "add", "provider": "claude", "kind": "sync", "label": label.trim(), "start": true}));
     input.update(cx, |i, cx| i.set(String::new(), cx));
+}
+/// Add Claude gateway: the name in the add box, the address and key in the gateway form; the key box is emptied at once (it is never kept here).
+fn add_gateway(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let (Some(input), Some(url), Some(key)) = (this.screens.acct.label.clone(), this.screens.acct.gw_url.clone(), this.screens.acct.gw_key.clone()) else { return };
+    let k = key.read(cx).content.to_string();
+    /* i18n-ok: drawn through tr */ if k.trim().is_empty() { this.screens.acct.notice = "Paste the gateway's API key first.".into(); return }
+    let (label, u) = (input.read(cx).content.to_string(), url.read(cx).content.to_string());
+    this.screens.acct.notice.clear();
+    ask(this, gateway_add(&label, &u, &k));
+    key.update(cx, |i, cx| i.set(String::new(), cx)); url.update(cx, |i, cx| i.set(String::new(), cx)); input.update(cx, |i, cx| i.set(String::new(), cx));
+    this.screens.acct.gw_open = false;
 }
 fn respond(this: &mut Backplane, attempt: &str, cx: &mut Context<Backplane>) {
     let Some(input) = this.screens.acct.codes.get(attempt).cloned() else { return };
@@ -393,7 +426,13 @@ fn controls(cx: &mut Context<Backplane>, light: bool, st: &Accounts, p: &Value, 
     let mut btn = |label: &str, key: &str, primary: bool, danger: bool, on: Box<dyn Fn(&mut Backplane, &mut Context<Backplane>)>| { row = std::mem::replace(&mut row, div()).child(button(cx, light, format!("acct-{key}-{i}"), label, primary, danger, on)); };
     let live = !attempts_of(&st.snap, &id).is_empty() || state == "connecting";
     let pid = id.clone();
-    if !live {
+    if !live && is_gateway(p) {
+        // a gateway has no sign-in: it is checked (its models read again), made the default, or deleted and added again with a new key
+        btn(&trs("Check now"), "status", state != "connected", false, Box::new({ let pid = pid.clone(); move |this, _| ask(this, json!({"op": "status", "profile": pid, "asked": true})) }));
+        if state == "connected" {
+            /* i18n-ok: drawn through tr */ if !default { let (prov, pid2) = (string(p, "provider"), pid.clone()); btn(&trs("Use for new threads"), "default", false, false, Box::new(move |this, _| { if this.tx.try_send(Command::Rpc("accounts.default".into(), Secret(json!({"provider": prov, "profile": pid2, "epoch": epoch})), "acct-default")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); } })); }
+        }
+    } else if !live {
         if state == "connected" {
             btn(&trs("Check now"), "status", false, false, Box::new({ let pid = pid.clone(); move |this, _| ask(this, json!({"op": "status", "profile": pid, "asked": true})) }));
             /* i18n-ok: drawn through tr */ if !default { let (prov, pid2) = (string(p, "provider"), pid.clone()); btn(&trs("Use for new threads"), "default", false, false, Box::new(move |this, _| { if this.tx.try_send(Command::Rpc("accounts.default".into(), Secret(json!({"provider": prov, "profile": pid2, "epoch": epoch})), "acct-default")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); } })); }
@@ -473,11 +512,21 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
     // adding an account first, under the page's words: no scrolling past every provider's card to it
     if let Some(input) = &st.label {
         let row = if avail < ADD_ROW_MIN { div().flex().flex_col().items_start().gap_2().mb_3().child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(input.clone())) }
-            else { div().flex().items_center().gap_2().mb_3().child(div().flex_1().min_w_0().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(input.clone())) };
+            else { div().flex().flex_wrap().items_center().gap_2().mb_3().child(div().flex_1().min_w(crate::scale::tpx(160.)).h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(input.clone())) };
         out.push(row
             .child(button(cx, light, "acct-add-claude".into(), &trs(add_word("claude")), st.add_provider != "codex", false, |this, cx| add(this, cx, "claude")))
             .child(button(cx, light, "acct-add-codex".into(), &trs(add_word("codex")), st.add_provider == "codex", false, |this, cx| add(this, cx, "codex")))
-            .child(button(cx, light, "acct-add-sync".into(), &trs("Add Claude (sync)"), false, false, |this, cx| add_sync(this, cx))).into_any_element());
+            .child(button(cx, light, "acct-add-sync".into(), &trs("Add Claude (sync)"), false, false, |this, cx| add_sync(this, cx)))
+            .child(button(cx, light, "acct-add-gateway".into(), &trs("Add Claude gateway"), false, false, |this, _| { this.screens.acct.gw_open = !this.screens.acct.gw_open; this.screens.acct.notice.clear(); })).into_any_element());
+    }
+    // the gateway form: its address (OpenRouter when left empty) and its API key, named by the add box above
+    if let (true, Some(url), Some(key)) = (st.gw_open, &st.gw_url, &st.gw_key) {
+        let field = |e: &Entity<Composer>| div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(e.clone());
+        out.push(div().flex().flex_col().gap_2().mb_3().p_3().border_1().border_color(c("line")).bg(c("view"))
+            .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs("Runs Claude Code through an Anthropic-compatible gateway such as OpenRouter, with the gateway's models. The key is kept in this hub's vault.")))
+            .child(field(url)).child(field(key))
+            .child(div().flex().gap_2().child(button(cx, light, "acct-gw-add".into(), &trs("Add gateway"), true, false, |this, cx| add_gateway(this, cx)))
+                .child(button(cx, light, "acct-gw-cancel".into(), &trs("Cancel"), false, false, |this, _| this.screens.acct.gw_open = false))).into_any_element());
     }
     if !st.notice.is_empty() { out.push(super::settings::words(cx, light, div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("bad")), trs(&st.notice)).into_any_element()); }
     if !st.info.is_empty() { out.push(super::settings::words(cx, light, div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("text")), st.info.clone()).into_any_element()); }
@@ -798,5 +847,14 @@ mod tests {
         assert_eq!(window_line(&json!({"scope":"seven_day","used_percent":86.0,"resets_at":10_000u64 + 2 * 86400}), 10_000).unwrap(), "Weekly  14% left · resets in 2d 0h");
         assert_eq!(window_line(&json!({"scope":"seven_day_fable","label":"Fable weekly","used_percent":0.0}), 0).unwrap(), "Fable weekly  100% left", "the hub's own name");
         assert_eq!(resets_in(5, 10), "now"); assert_eq!(resets_in(10 + 720, 10), "in 12m");
+    }
+    #[test] fn a_gateway_account_says_what_it_is_in_its_card_and_the_menu_and_its_add_names_the_kind() {
+        use super::*;
+        let g = json!({"id":"g","provider":"claude","kind":"gateway","label":"OpenRouter","epoch":2,"state":"connected","identity":{"auth":"gateway","host":"openrouter.ai"}});
+        assert!(is_gateway(&g) && !is_gateway(&json!({"kind":"sync"})));
+        assert_eq!(identity(&g), "Claude · API gateway · openrouter.ai"); assert_eq!(allowance(&g), "", "no usage reading");
+        let r = menu_rows(&json!({"profiles":[g],"thread":{"provider":"claude","binding":"{\"id\":\"g\",\"epoch\":2}"}}), 0);
+        assert_eq!((r[1].label.as_str(), r[1].detail.as_str(), r[1].left.as_str(), r[1].on, r[1].usable), ("OpenRouter", "API gateway · openrouter.ai", "", true, true));
+        assert_eq!(gateway_add(" Router ", "", " sk-or-v1-x "), json!({"op":"add","provider":"claude","kind":"gateway","label":"Router","baseUrl":"","key":"sk-or-v1-x"}));
     }
 }

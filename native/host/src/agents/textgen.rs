@@ -194,7 +194,8 @@ impl Agents {
         let raw = self.hub.setting(&crate::settings::accounts::binding_key(thread, provider)).await.unwrap_or_default();
         let b: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
         let id = b["id"].as_str().unwrap_or("").to_string();
-        if !id.is_empty() { if let Some(mgr) = self.accounts.get().cloned() {
+        // a gateway account answers only with the models it lists (the Writing model is Claude's), so a side question goes to the logins below
+        if !id.is_empty() && self.accounts.get().map_or(true, |m| m.kind_of(&id).0 != crate::settings::accounts_io::GATEWAY) { if let Some(mgr) = self.accounts.get().cloned() {
             if let Ok(pl) = mgr.launch_plan(&id, &b["epoch"].as_u64().unwrap_or(0).to_string(), provider).await {
                 if let Some(a) = self.shot(provider, &model, BTW_SYSTEM, &input, &Launch { program: Some(pl.program), args: pl.args, env: pl.env }).await { return a }
             }
@@ -219,7 +220,8 @@ impl Agents {
         let raw = self.hub.setting(&crate::settings::accounts::binding_key(thread, "claude")).await.unwrap_or_default();
         let b: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
         let id = b["id"].as_str().unwrap_or("").to_string();
-        if !id.is_empty() {
+        // a gateway account is not asked for a title (Haiku may not be one of its models, and it bills per request): the logins below are
+        if !id.is_empty() && self.accounts.get().map_or(true, |m| m.kind_of(&id).0 != crate::settings::accounts_io::GATEWAY) {
             if let Some(mgr) = self.accounts.get().cloned() {
                 match mgr.launch_plan(&id, &b["epoch"].as_u64().unwrap_or(0).to_string(), "claude").await {
                     Ok(pl) => tries.push(("claude", TITLE_MODEL.into(), Launch { program: Some(pl.program), args: pl.args, env: pl.env }, "the thread's account")),

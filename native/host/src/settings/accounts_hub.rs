@@ -37,6 +37,12 @@ pub fn models_probe_needed(prev_inventory: &str, snapshot: &Value) -> bool {
     probe_fingerprint(&prev) != probe_fingerprint(snapshot)
 }
 
+/// The models of the gateway accounts in a snapshot (accounts_io.rs `GATEWAY`, their catalogs' ids), whatever their state: a thread on one keeps its model while
+/// its account is checked again.
+pub fn gateway_models(snapshot: &Value) -> Vec<String> {
+    snapshot["profiles"].as_array().into_iter().flatten().filter(|p| p["kind"] == super::accounts_io::GATEWAY)
+        .flat_map(|p| p["catalog"].as_array().cloned().unwrap_or_default()).filter_map(|c| c["id"].as_str().filter(|i| !i.is_empty()).map(str::to_string)).collect()
+}
 /// Accounts.changes: the inventory when it moved, and a default whose profile is gone (only from a snapshot without an error).
 pub fn changes(get: &dyn Fn(&str) -> String, snapshot: &Value, at: u64) -> Vec<Value> {
     let value = public(snapshot);
@@ -136,7 +142,8 @@ pub async fn others(hub: &Arc<Hub>, mgr: &Accounts, provider: &str, except: &str
     let mut held = std::collections::HashMap::new();
     for k in keys { if let Some(v) = hub.setting(&k).await { held.insert(k, v); } }
     let get = |k: &str| held.get(k).cloned().unwrap_or_default();
-    snap["profiles"].as_array().into_iter().flatten().filter(|p| p["provider"] == provider && p["id"] != except && matches!(p["state"].as_str(), Some("connected" | "unchecked")))
+    // a gateway account is never another account's stand-in (fallback.rs `eligible`)
+    snap["profiles"].as_array().into_iter().flatten().filter(|p| p["provider"] == provider && p["id"] != except && p["kind"] != super::accounts_io::GATEWAY && matches!(p["state"].as_str(), Some("connected" | "unchecked")))
         .filter(|p| !fb::hold_current(&get, provider, p["id"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0), "", now))
         .map(|p| (p["id"].as_str().unwrap_or("").to_string(), p["epoch"].as_u64().unwrap_or(0), p["label"].as_str().unwrap_or("").to_string())).collect()
 }
@@ -340,7 +347,11 @@ pub fn start_cli(hub: &Arc<Hub>, agents: Option<Arc<Agents>>, cli: crate::agents
             // the background recheck of connected accounts: never on a copy of a log, never on a test hub (stand-in agents) unless its rig asks (BACKPLANE_USAGE_READ)
             if !crate::copy::on() && (std::env::var_os("BACKPLANE_AGENTS").is_none() || std::env::var("BACKPLANE_USAGE_READ").map_or(false, |v| v == "1")) { let m2 = m.clone(); tokio::spawn(async move { m2.refresh().await }); }
             let snap = m.snapshot(); let text = snap.to_string();
-            if text != last { last = text; found_seen(&h, &agents, &snap, &mut seen).await; h.set_info("accounts.live", &live_info(&snap)).await; }
+            if text != last {
+                last = text; found_seen(&h, &agents, &snap, &mut seen).await; h.set_info("accounts.live", &live_info(&snap)).await;
+                // a gateway account's models are ones a Claude thread may run (settings/models.rs `accepts`): told to every client, and every view drawn again
+                if super::models::set_accepts(gateway_models(&snap)) { h.push_all(&json!({"t":"info","info":{"models":super::models::info(),"models.all":super::models::all()}})); h.bump_views(); }
+            }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
@@ -479,5 +490,10 @@ mod tests {
         assert!(models_probe_needed(&prev, &mk_snap(19, d_known.clone(), json!([p_work("expired", 2, "a@example.com", 15.0, 100, "Work")]), "")), "profile state changed");
         assert!(models_probe_needed(&prev, &mk_snap(20, d_known.clone(), json!([p_work("connected", 3, "a@example.com", 15.0, 100, "Work")]), "")), "profile epoch changed");
         assert!(models_probe_needed(&prev, &mk_snap(21, d_known.clone(), json!([p_work("connected", 2, "other@example.com", 15.0, 100, "Work")]), "")), "profile identity changed");
+    }
+    #[test] fn the_gateway_accounts_models_are_the_ones_claude_threads_may_also_run() {
+        let s = json!({"profiles":[{"id":"w","kind":"","catalog":[{"id":"opus"}]},{"id":"g","kind":"gateway","catalog":[{"id":"openai/gpt-6"},{"id":""},{"id":"z-ai/glm-5"}]}]});
+        assert_eq!(gateway_models(&s), ["openai/gpt-6", "z-ai/glm-5"]);
+        assert!(gateway_models(&json!({"profiles":[{"id":"w","catalog":[{"id":"opus"}]}]})).is_empty(), "no gateway: nothing beyond the detected list");
     }
 }

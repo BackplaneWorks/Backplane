@@ -111,6 +111,8 @@ pub fn model_compatible(provider: &str, model: &str, models: Option<&Value>) -> 
     if models.is_some_and(|info| {
         catalog_contains(info, p, m)
             || (p == "antigravity" && catalog_contains(info, "antigravity", strip_agy_variant(&low)))
+            // a model of one of the hub's gateway accounts (`accepts`, settings/models.rs `set_accepts`): OpenRouter's "openai/gpt-6" on Claude Code
+            || catalog_contains(&info["accepts"], p, m)
     }) {
         return true;
     }
@@ -268,5 +270,16 @@ mod tests {
         assert!(model_compatible("claude", "m", Some(&cat)));
         assert_eq!(sanitize_model("codex", "  gpt-6.2-sol  ", Some(&cat)), "gpt-6.2-sol");
         assert_eq!(sanitize_model("codex", "opus", Some(&cat)), "");
+    }
+
+    #[test]
+    fn a_gateway_accounts_models_are_kept_on_claude_only() {
+        let mut cat = catalog();
+        assert!(!model_compatible("claude", "openai/gpt-6", Some(&cat)), "without a gateway a slash model is not Claude's");
+        cat["accepts"] = json!({"claude": ["openai/gpt-6", "z-ai/glm-5"]});
+        assert_eq!(sanitize_model("claude", "openai/gpt-6", Some(&cat)), "openai/gpt-6");
+        assert_eq!(sanitize_model("claude", "z-ai/glm-5", Some(&cat)), "z-ai/glm-5");
+        assert_eq!(sanitize_model("codex", "z-ai/glm-5", Some(&cat)), "", "accepted for Claude only");
+        assert!(model_compatible("claude", "opus", Some(&cat)) && !model_compatible("claude", "gpt-6.2-sol", Some(&cat)), "the rest as before");
     }
 }

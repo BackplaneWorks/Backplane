@@ -7,6 +7,13 @@ use super::accounts_phone::{bars, limit_lines, state_line, PROVIDERS};
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 fn provider_title(provider: &str, sync: bool) -> &'static str { if sync { "Claude (sync)" } else if provider == "codex" { "Codex" } else { "Claude" } }
+/// What a gateway account's entry says under it: where it sends its requests and that it has no limits to read (the gateway bills them), or why it is not working.
+pub fn gateway_note(p: &Value) -> String {
+    let m = s(p, "message"); if s(p, "state") != "connected" && !m.is_empty() { return m.to_string() }
+    let host = super::accounts_io::gateway_host(s(p, "baseUrl"));
+    let n = p["catalog"].as_array().map_or(0, Vec::len);
+    format!("API gateway{}: billed by the gateway, no usage limits to read{}", if host.is_empty() { String::new() } else { format!(" at {host}") }, if n > 0 { format!(" · {n} models") } else { String::new() })
+}
 /// Who a profile is: its verified email, else its label when that is an email (an account still signing in), else nobody yet.
 fn email_of(p: &Value) -> String {
     let e = s(&p["identity"], "email"); if !e.is_empty() { return e.to_string() }
@@ -74,20 +81,22 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
     for p in profiles.iter().filter(|p| p["sameAsDefault"] != true) {
         let (id, pv, state) = (s(p, "id"), s(p, "provider"), s(p, "state"));
         let sync = s(p, "kind") == super::accounts_io::SYNC;
+        let gateway = s(p, "kind") == super::accounts_io::GATEWAY;
         let (line, tone) = state_line(state);
         let hold = s(&holds[id], "text").to_string();
         let (did, de) = default_of(snap, pv);
         let al = &p["allowance"];
-        let note = if windows(al) > 0 { String::new() } else { limit_lines(p, zone, now).first().cloned().unwrap_or_else(|| if state == "connected" { "no usage reading yet".into() } else { String::new() }) };
-        let login = json!({"provider":pv,"title":provider_title(pv, sync),"kind":if sync { "sync" } else { "account" },"profile":id,"epoch":p["epoch"].as_u64().unwrap_or(0),"plan":s(&p["identity"], "plan"),"org":s(&p["identity"], "org"),
+        let note = if gateway { gateway_note(p) } else if windows(al) > 0 { String::new() } else { limit_lines(p, zone, now).first().cloned().unwrap_or_else(|| if state == "connected" { "no usage reading yet".into() } else { String::new() }) };
+        let title = if gateway { "Claude (gateway)" } else { provider_title(pv, sync) };
+        let login = json!({"provider":pv,"title":title,"kind":if gateway { "gateway" } else if sync { "sync" } else { "account" },"profile":id,"epoch":p["epoch"].as_u64().unwrap_or(0),"plan":s(&p["identity"], "plan"),"org":s(&p["identity"], "org"),
             "state":state,"line":line,"tone":tone,"hold":hold,"out":!hold.is_empty(),"default":did == id && de == p["epoch"].as_u64().unwrap_or(0),"bars":bars(al, !hold.is_empty(), zone, now),"note":note,"also":[],"label":s(p, "label")});
         let email = email_of(p);
         let (key, title) = if email.is_empty() { (format!("id:{id}"), s(p, "label").to_string()) } else { (email.to_lowercase(), email) };
         put(key, title, login);
     }
     entries.into_iter().map(|(key, title, mut logins)| {
-        // Claude before Codex, the CLI's login before an added one, a sync token last
-        let rank = |l: &Value| (if l["provider"] == "codex" { 1 } else { 0 }, match s(l, "kind") { "cli" => 0, "account" => 1, _ => 2 });
+        // Claude before Codex, the CLI's login before an added one, a sync token, then a gateway
+        let rank = |l: &Value| (if l["provider"] == "codex" { 1 } else { 0 }, match s(l, "kind") { "cli" => 0, "account" => 1, "sync" => 2, _ => 3 });
         logins.sort_by_key(|l| rank(l));
         json!({"key":key,"title":title,"logins":logins})
     }).chain(super::provider_usage::people(&snap["others"], zone, now)).collect() // then each provider without accounts, with its own reading or what was seen (#1337)
@@ -178,5 +187,18 @@ mod tests {
         assert_eq!(logins.len(), 2);
         assert_eq!((logins[0]["kind"].as_str().unwrap(), logins[0]["profile"].as_str().unwrap(), logins[0]["org"].as_str().unwrap()), ("cli", "a", "org-1"));
         assert_eq!((logins[1]["kind"].as_str().unwrap(), logins[1]["profile"].as_str().unwrap(), logins[1]["label"].as_str().unwrap(), logins[1]["org"].as_str().unwrap()), ("account", "b", "Work", "org-2"));
+    }
+    #[test] fn a_gateway_account_is_its_own_entry_with_no_bars_and_says_what_it_is() {
+        let mut s = live();
+        s["profiles"].as_array_mut().unwrap().push(json!({"id":"g","provider":"claude","kind":"gateway","label":"OpenRouter","state":"connected","epoch":2,"baseUrl":"https://openrouter.ai/api",
+            "identity":{"auth":"gateway","host":"openrouter.ai"},"catalog":[{"id":"openai/gpt-6"},{"id":"z-ai/glm-5"}],"allowance":null,"message":""}));
+        let p = people(&s, "", 1000);
+        let e = p.iter().find(|e| e["title"] == "OpenRouter").expect("an entry of its own"); let l = &e["logins"][0];
+        assert_eq!((l["title"].as_str().unwrap(), l["kind"].as_str().unwrap(), l["profile"].as_str().unwrap(), l["line"].as_str().unwrap()), ("Claude (gateway)", "gateway", "g", "connected"));
+        assert!(l["bars"].as_array().unwrap().is_empty());
+        assert_eq!(l["note"], "API gateway at openrouter.ai: billed by the gateway, no usage limits to read \u{b7} 2 models");
+        assert_eq!(p.len(), people(&live(), "", 1000).len() + 1, "the others as they were");
+        let mut bad = s.clone(); bad["profiles"][3]["state"] = json!("disconnected"); bad["profiles"][3]["message"] = json!("The gateway refused this API key (status code 401).");
+        assert_eq!(people(&bad, "", 1000).iter().find(|e| e["title"] == "OpenRouter").unwrap()["logins"][0]["note"], "The gateway refused this API key (status code 401).");
     }
 }
