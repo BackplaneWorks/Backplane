@@ -969,6 +969,18 @@ html.light .bp-v-overlay {
   }
 }
 
+.bp-v-btn.bp-v-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 7px;
+  min-width: 28px;
+}
+.bp-v-btn.bp-v-icon:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
 .bp-rail-btn.present {
   border-left-color: color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--text);

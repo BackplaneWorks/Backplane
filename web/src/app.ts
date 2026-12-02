@@ -20,7 +20,7 @@ import { parseProjectHome, rawProjectId } from "./project-home-model";
 import { parseSwarmBoard, SwarmView } from "./swarm";
 import { isLocalNoProviderError, parseNoProvider, type NoProviderNotice } from "./provider-notice";
 import { parseRingList } from "./ring-model";
-import { RailView, type RailEntry } from "./rail";
+import { RailView, railLayoutEntry, type RailEntry } from "./rail";
 import { needAfter, needPress } from "./swarm-need";
 import { SettingsModal, type SettingsRow } from "./settings";
 import {
@@ -70,6 +70,8 @@ export interface ViewerHostApi {
   openLink?: (href: string, project?: string) => void;
   setViewerFullscreen?: (on: boolean) => void;
   isViewerFullscreen?: () => boolean;
+  getSplitEntry?: () => RailEntry | undefined;
+  toggleSplit?: () => void;
 }
 
 type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
@@ -124,6 +126,7 @@ function hasForKind(has: RailHas | undefined, kind: string): boolean {
   if (!has) return true;
   if (kind === "board" || kind === "3d") return has.board !== false;
   if (kind === "schematic") return has.schematic !== false;
+  if (kind === "split") return has.board !== false && has.schematic !== false;
   if (kind === "mech") return has.mech !== false;
   if (kind === "gerbers") return has.gerbers !== false;
   return true;
@@ -343,6 +346,7 @@ function mountApp(): void {
   let threadSubId: SubId | null = null;
   let olderCursor: string | null = null;
   let activeRailKind = "";
+  let lastDesignKind = "board";
   let viewerFullscreen = false;
   let viewerWidthPx: number | null = null;
   let viewerController: ReturnType<ViewerMountFn> | null = null;
@@ -1496,6 +1500,9 @@ function mountApp(): void {
   ): void {
     const targetThread = overrideThreadId || selectedThreadId;
     railGen++;
+    if (kind === "board" || kind === "schematic" || kind === "3d") {
+      lastDesignKind = kind;
+    }
     activeRailKind = kind;
     rail.setActive(kind);
     viewerEl.classList.remove("bp-hidden");
@@ -1511,6 +1518,12 @@ function mountApp(): void {
           syncRightArea();
         },
         isViewerFullscreen: () => viewerFullscreen,
+        getSplitEntry: () => railLayoutEntry(railItems),
+        toggleSplit: () => {
+          if (!selectedThreadId) return;
+          if (activeRailKind === "split") openViewer(lastDesignKind);
+          else openViewer("split");
+        },
       });
     }
     if (viewerController) {
@@ -1556,6 +1569,7 @@ function mountApp(): void {
       const items = Array.isArray(res.rail) ? res.rail : Array.isArray(res.items) ? res.items : [];
       railItems = items;
       rail.setItems(items);
+      viewerController?.refreshHeader?.();
       // PR #1367 rule (1): reconcile open page against `has`, never against entry state.
       if (res.has) {
         viewerController?.reconcileHas?.(res.has);
@@ -1941,6 +1955,7 @@ function mountApp(): void {
       }
       railItems = nextRail;
       rail.setItems(nextRail);
+      viewerController?.refreshHeader?.();
 
       let review: ReviewBar | null = cached?.review ?? null;
       if (hub.hasFeature("reviewmode")) {

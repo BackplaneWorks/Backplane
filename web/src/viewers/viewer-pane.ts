@@ -3,8 +3,9 @@
 // Panel-C header: `page · file`, Layers, Fit, Follow agent, Close. No KiCad toggle, no Split pane, no compare kinds.
 // Shared empty/loading/error states honor the hub's `retryable` flag and send `force: true` on Retry.
 
-import { onLocaleChange, t } from "../i18n";
+import { onLocaleChange, t, trs } from "../i18n";
 import type { ViewerHostApi } from "../app";
+import type { RailEntry } from "../rail";
 import { decodeCbor, decodePlot2DFrame, isPlotFrame, type CborValue, type PlotChunk } from "./cbor";
 import { mountBrowserPane } from "./browser";
 import { mountDiffPane, mountFilesPane, mountReviewPane, type PaneHandle } from "./panes";
@@ -67,6 +68,8 @@ function pageHasBacking(page: string, has: RailHas): boolean {
       return has.board !== false;
     case "schematic":
       return has.schematic !== false;
+    case "split":
+      return has.board !== false && has.schematic !== false;
     case "mech":
       return has.mech !== false;
     case "gerbers":
@@ -74,6 +77,51 @@ function pageHasBacking(page: string, has: RailHas): boolean {
     default:
       return true;
   }
+}
+
+export interface SplitControlState {
+  active: boolean;
+  disabled: boolean;
+  label: string;
+  title: string;
+}
+
+/** Pure header state for the Split layout-toggle icon button (driven by the hub's `group == "layout"` rail row). */
+export function splitControlState(entry: RailEntry | undefined, activePage: string): SplitControlState | null {
+  if (!entry) return null;
+  if (activePage !== "board" && activePage !== "schematic" && activePage !== "3d" && activePage !== "split") {
+    return null;
+  }
+  const active = activePage === "split" || entry.state === "on";
+  const disabled = !active && entry.state === "disabled";
+  const label = trs(entry.label || "Split");
+  const why = entry.why ? trs(entry.why) : "";
+  const title = disabled
+    ? why || label
+    : entry.key
+      ? `${label} (${entry.key.toUpperCase()})`
+      : label;
+  return { active, disabled, label, title };
+}
+
+function makeSplitIcon(): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "square");
+  svg.setAttribute("stroke-linejoin", "miter");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ["M3 3h18v18H3z", "M10 3v18"]) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  }
+  return svg;
 }
 
 function basename(path: string | undefined): string {
@@ -89,6 +137,7 @@ function pageLabel(page: string): string {
     case "schematic": return t("viewer.schematic", "Schematic");
     case "3d": return t("viewer.solid", "3D");
     case "gerbers": return t("gpui.gerbers", "Gerbers");
+    case "split": return t("gpui.split", "Split");
     case "mech": return t("viewer.mech", "Mech");
     case "files": return t("viewer.files", "Files");
     case "diff": return t("viewer.diff", "Diff");
@@ -823,6 +872,23 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         renderHeader();
       });
       controlsEl.append(fsBtn);
+    }
+
+    const splitState = api.toggleSplit ? splitControlState(api.getSplitEntry?.(), page) : null;
+    if (splitState) {
+      const splitBtn = document.createElement("button");
+      splitBtn.type = "button";
+      splitBtn.className = "bp-v-btn bp-v-icon" + (splitState.active ? " is-on" : "");
+      splitBtn.disabled = splitState.disabled;
+      splitBtn.title = splitState.title;
+      splitBtn.setAttribute("aria-label", splitState.label);
+      splitBtn.setAttribute("aria-pressed", splitState.active ? "true" : "false");
+      splitBtn.setAttribute("data-testid", "viewer-split-btn");
+      splitBtn.appendChild(makeSplitIcon());
+      if (!splitState.disabled) {
+        splitBtn.addEventListener("click", () => api.toggleSplit?.());
+      }
+      controlsEl.append(splitBtn);
     }
 
     const closeBtn = document.createElement("button");

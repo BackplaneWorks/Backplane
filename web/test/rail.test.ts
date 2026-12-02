@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { railLayoutEntry, visibleRailEntries, type RailEntry } from "../src/rail";
+import { splitControlState } from "../src/viewers/viewer-pane";
 
 describe("web viewer rail filtering", () => {
   const sample: RailEntry[] = [
@@ -51,5 +52,19 @@ describe("web viewer rail filtering", () => {
       { id: "split", label: "Split", icon: "layout-panel-left", group: "design", state: "off" },
     ];
     expect(visibleRailEntries(legacy).map((e) => e.id)).toEqual(["board"]);
+  });
+
+  test("splitControlState drives pane-header Split toggle on board/schematic/3d/split only", () => {
+    const enabled: RailEntry = { id: "split", label: "Split", icon: "layout-panel-left", group: "layout", key: "v", state: "off" };
+    const disabled: RailEntry = { id: "split", label: "Split", icon: "layout-panel-left", group: "layout", key: "v", state: "disabled", why: "Split needs a board and a schematic" };
+
+    expect(splitControlState(enabled, "board")).toEqual({ active: false, disabled: false, label: "Split", title: "Split (V)" });
+    expect(splitControlState(enabled, "schematic")?.active).toBe(false);
+    expect(splitControlState(enabled, "3d")?.active).toBe(false);
+    expect(splitControlState(enabled, "split")).toEqual({ active: true, disabled: false, label: "Split", title: "Split (V)" });
+    expect(splitControlState(enabled, "mech")).toBeNull();
+    expect(splitControlState(enabled, "files")).toBeNull();
+    expect(splitControlState(disabled, "board")).toEqual({ active: false, disabled: true, label: "Split", title: "Split needs a board and a schematic" });
+    expect(splitControlState(undefined, "board")).toBeNull();
   });
 });
