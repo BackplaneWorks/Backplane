@@ -69,6 +69,7 @@ jobs:
               - '.github/workflows/ci.yml'
             ios:
               - 'mobile/ios/**'
+              - '.github/workflows/ci.yml'
               - 'scripts/mobile/ios-unit-tests.sh'
               - 'i18n/**'
               - 'scripts/i18n-check.py'
@@ -297,10 +298,12 @@ jobs:
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
 
   # The phone app: Xcode builds it for the simulator (no signing), then the Swift unit tests (swiftc, no app) run.
+  # On the Xcode 27 image (iOS 27 SDK), the SDK TestFlight uploads are built with on hs-mac-mini; macos-latest still carries Xcode 26.
   ios:
     needs: changes
     if: needs.changes.outputs.ios == 'true'
-    runs-on: macos-latest
+    runs-on: xcode-27
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: simulator build
