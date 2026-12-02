@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "unanswered", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "unanswered", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete"];
 const PREVIEW: usize = 140;
 const ASK_SCAN: usize = 4000;
 
@@ -1103,6 +1103,9 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
                 let open: Vec<(u64, String)> = subs.subs.iter().filter_map(|(i, t)| match t { Topic::Thread(x) if at.is_empty() || *x == at => Some((*i, x.clone())), _ => None }).collect(); // (an ended ask names no thread: each open thread looks again)
                 for (sub, x) in open { out.push(d(sub, "secret", json!({"thread":x}))) }
             }
+            // a message or a room's post was deleted (session/msgdel.rs): an open thread drops the entry; every list hears of the room's (a room has no subscription of its own)
+            "MessageDeleted" => { for sub in subs.threads(&th) { out.push(d(sub, "entry.removed", json!({"thread":th,"id":s(&e, "msg")}))) } }
+            "RoomPostDeleted" => { for sub in subs.lists() { out.push(d(sub, "room.post.removed", json!({"room":s(&e, "room"),"id":s(&e, "id")}))) } }
             "TurnChanged" => { for sub in subs.threads(&th) { out.push(d(sub, "turn", json!({"thread":th,"state":turn_word(s(&e, "state"))}))) }
                 if let Some(r) = swarm_of(&th) { if !swarms.contains(&r) { swarms.push(r) } } },
             // a swarm's board or members moved (docs/SWARM.md): the phone reads `swarm.get {since}` again

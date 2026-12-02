@@ -30,6 +30,13 @@ hub.register_http(Arc::new(Y))     // GET prefix match; the pairing token is che
 - `thread.find {thread, q}` → `{q, matches: [{msg, role, at, text}], total, more}`: find in one thread (Ctrl+F): every matching message, oldest first (the thread's order, for next and previous), at most 1000 (the newest 1000, `more` set, when there are more).
 - 0.14's `view.search`, `view.message` and `view.cancel` are retired: no client sends them, a newer query simply replaces an older one, and no message row is ever cut for `view.message` to continue. They answer INVALID_REQUEST like any method a view does not have.
 
+## Deleting a message
+`session/msgdel.rs`. `message.delete {thread, msg}` deletes one message of a thread (role `user` or `assistant`), `message.delete {room, post}` one post of a room → `{deleted: true}`, or `ok: false` with a sentence the client shows. Callable from code as `session::msgdel::delete_message(hub, thread, msg)` / `delete_post(hub, room, post)`.
+- The log is append-only: a delete is `MessageDeleted {thread, msg, role, at}` or `RoomPostDeleted {room, id, at}`, and the message's own line stays. The folds that list messages drop it: `Model::settle` takes its entries out of the thread's index (pages, tails, `latest_context`, hand-overs, previews; ordinals are never renumbered, so cursors already handed out stay right), `session/index.rs` stops finding it, the bots' `World` takes the post out of `room_lines` and the guards' newest posts. Each resolves the message by its id in its own log, so a rebuilt, imported or checkpointed log gives the same result. A message posted again under the same id after the delete is a new message.
+- Refused: a reply still being streamed (no message yet), a message of the running turn (its prompt and everything since) or of a turn still queued, anything that is not the person's or an agent's message, a guard's own room note, and a `<link>~<id>` thread or room.
+- Not done: the agent's own session keeps what it already read (the provider's transcript is not the hub's), and a linked machine's mirror is not told (`net/far.rs` carries no delete).
+- Clients: data/1 pushes `entry.removed` and `room.post.removed` (docs/PHONE-DATA.md, feature `delete`); the desktop's view is drawn again from the model.
+
 ## Unsolicited frames
 `hub.push(client, frame) -> bool` (one connection; `who.client` is the id of the caller), `hub.push_all(&frame)`. Frames go out in the connection's encoding (binary CBOR).
 

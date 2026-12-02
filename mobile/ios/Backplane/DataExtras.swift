@@ -305,6 +305,7 @@ struct DataRoomView: View {
     let room: DRoom
     @State private var posts: [DPost] = []
     @State private var draft = ""
+    @State private var deleting: DPost?   // Delete post (feature `delete`), pressed: its confirm is up
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
@@ -313,7 +314,10 @@ struct DataRoomView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(p.from.isEmpty ? Tr.t("you") : p.from).dmono(11, bold: true).foregroundStyle(BackplaneDesign.accent)
                             DataMarkdown(text: p.text, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")))
-                        }.accessibilityElement(children: .contain).accessibilityIdentifier("data.room.post")
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        // long-press: Delete, on the person's and the bots' posts of this hub's rooms
+                        .contextMenu { if client.has("delete"), MessageDelete.post(room: room.id, id: p.id, from: p.from) { Button(Tr.t("Delete"), systemImage: "trash", role: .destructive) { deleting = p }.accessibilityIdentifier("data.room.post.delete") } }
+                        .accessibilityElement(children: .contain).accessibilityIdentifier("data.room.post")
                     }
                 }.padding()
             }
@@ -330,6 +334,12 @@ struct DataRoomView: View {
         .environment(\.runInTerminal, dRunIn(client, chat: ChatTerm.key(room: room.id), title: "#" + room.name))
         .toolbar { ToolbarItem(placement: .topBarTrailing) { DChatTermButton(client: client, chat: ChatTerm.key(room: room.id), title: "#" + room.name) } }
         .task { while !Task.isCancelled { posts = await client.roomPosts(room.id); try? await Task.sleep(for: .seconds(2.5)) } }
+        // a post deleted, here or on another device (`room.post.removed`): the posts are read again at once
+        .onChange(of: client.roomPostsMoved) { Task { posts = await client.roomPosts(room.id) } }
+        .confirmationDialog(Tr.t("Delete this post?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { p in
+            Button(Tr.t("Delete"), role: .destructive) { Task { await client.roomPostDelete(room.id, p.id) } }.accessibilityIdentifier("data.room.post.delete.yes")
+            Button(Tr.t("Cancel"), role: .cancel) {}
+        } message: { _ in Text(Tr.t("It is removed from this conversation on every device. An agent that already read it still remembers it.")) }
     }
 }
 

@@ -82,6 +82,9 @@ pub struct World {
     pub turns: HashMap<String, String>, pub asks: HashMap<String, (String, String, bool)>,
     /// a room's posts as log lines (1-based), oldest first: the text is read from the log when a tool asks
     pub room_lines: HashMap<String, Vec<usize>>,
+    /// `RoomPostDeleted` lines not yet taken out of `room_lines`: (room, post id, the delete's own line). The posts are held as log lines, so the
+    /// post's line is found in the log right after the line is applied (`sync_to`, which has the store). Never saved.
+    #[serde(skip)] room_dead: Vec<(String, String, usize)>,
     /// what the guards read of a room's newest posts (gate::KEEP of them), oldest first
     #[serde(default)] pub room_meta: HashMap<String, std::collections::VecDeque<super::gate::PostMeta>>,
     /// a room's use against its budget: member posts, member turns started, member tokens (since the room was made)
@@ -227,18 +230,27 @@ impl World {
     pub fn sync_to(&mut self, store: &Store, total: usize) -> anyhow::Result<()> {
         while self.seen < total {
             let end = (self.seen + 4096).min(total);
-            for (i, l) in store.range(self.seen, end)?.iter().enumerate() { self.line = self.seen + i + 1; let at = self.seen + i; store.fold(at, l, |l| self.apply_line(l)) }
+            for (i, l) in store.range(self.seen, end)?.iter().enumerate() { self.line = self.seen + i + 1; let at = self.seen + i; store.fold(at, l, |l| self.apply_line(l)); if !self.room_dead.is_empty() { self.settle_rooms(store) } }
             self.seen = end;
         }
         Ok(())
+    }
+    /// A deleted room post (`RoomPostDeleted`, session/msgdel.rs) leaves the room's lines: no page, `room_read`, swarm board or mail header reads it again.
+    /// The line stays in the log, and the id stays taken (`has_post`), so the same post sent again is still the same post.
+    fn settle_rooms(&mut self, store: &Store) {
+        for (room, id, at) in std::mem::take(&mut self.room_dead) {
+            let needle = serde_json::to_string(&id).unwrap_or_default();
+            let Some(lines) = self.room_lines.get_mut(&room) else { continue };
+            lines.retain(|l| *l >= at || !store.get(*l - 1).ok().filter(|raw| raw.contains(&needle)).and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).map_or(false, |e| s(&e, "$") == "RoomPosted" && s(&e, "id") == id));
+        }
     }
     /// Fold line `line` (1-based) of another store: a linked machine's mirror (net/farstore.rs), renamed to `<link>~<id>`, whose room posts
     /// are read back from that store by the number. Nothing there is acted on: what a step would owe is dropped.
     pub fn apply_numbered(&mut self, line: usize, text: &str) { self.line = line; self.apply_line(text); self.seen = self.seen.max(line); self.steps.clear(); }
     pub fn apply_line(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
-        const READ: [&str; 48] = ["RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
-            "MemorySaved", "MemoryForgot", "SpaceSet", "SpacePageSet", "PeerSet", "RoutinePlan", "RoutineSlot", "RoutineDone", "SettingSet", "MessagePosted", "ThreadCreated", "TaskSet", "UberSet", "UberOp", "ConvSet", "MailPosted", "MailMarked", "MailTagged", "TurnChanged", "AskOpened", "AskClosed", "QueueTaken", "BotWoke", "ProjectCreated", "ProjectRemoved"];
+        const READ: [&str; 50] = ["RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
+            "MemorySaved", "MemoryForgot", "SpaceSet", "SpacePageSet", "PeerSet", "RoutinePlan", "RoutineSlot", "RoutineDone", "SettingSet", "MessagePosted", "ThreadCreated", "TaskSet", "UberSet", "UberOp", "ConvSet", "MailPosted", "MailMarked", "MailTagged", "TurnChanged", "AskOpened", "AskClosed", "QueueTaken", "BotWoke", "ProjectCreated", "ProjectRemoved", "MessageDeleted", "RoomPostDeleted"];
         if !READ.contains(&t) { return }
         // cheap tests before a parse: most lines of a big log are messages of other threads and settings nobody here reads
         if t == "SettingSet" && !["room.", "agent.", "mail.on", "uber.", "person.tz", "tz.", "machine.id", "run.", "triage.", "owner.mail.", "mail.private.", "board.", "told.", "text.", "recall."].iter().any(|k| line.contains(k)) { return }
@@ -254,7 +266,7 @@ impl World {
             let th = line.split_once("\"id\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
             if !self.bot_threads.contains(th) { return }
         }
-        if t == "MessagePosted" || t == "MessageFrom" {
+        if t == "MessagePosted" || t == "MessageFrom" || t == "MessageDeleted" {
             let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
             if !self.bot_threads.contains(th) { return }
         }
@@ -325,6 +337,11 @@ impl World {
             "AskClosed" => { if let Some(a) = self.asks.get_mut(&id) { a.2 = false } }
             "BotWoke" => { let bot = s(e, "bot").to_string(); let busy = self.bots.get(&bot).map_or(false, |b| self.turns.get(&b.thread).map_or(false, |t| t == "running")); let h = n(e, "hop");
                 let c = self.hops.entry(bot).or_default(); *c = if busy { Hops { now: c.now, wait: if c.held { c.wait.min(h) } else { h }, held: true } } else { Hops { now: h, wait: 0, held: false } }; }
+            // the person deleted a post or a message (session/msgdel.rs): the room's page and the guards' newest posts lose it; a bot thread's message is no longer one to answer
+            "RoomPostDeleted" => { let (room, id) = (s(e, "room").to_string(), s(e, "id").to_string());
+                if let Some(m) = self.room_meta.get_mut(&room) { m.retain(|p| p.id != id) }
+                self.room_dead.push((room, id, self.line)); }
+            "MessageDeleted" => { self.msgs.remove(&(s(e, "thread").to_string(), s(e, "msg").to_string())); }
             "RoomPosted" => {
                 // Room.answer: a bot that posted in the room it was asked in has answered there itself
                 if let (Some(room), Some(th)) = (self.rooms.get(s(e, "room")).map(|r| r.name.to_lowercase()), self.named(s(e, "from")).map(|b| b.thread.clone())) { if let Some(rt) = self.room_turns.get_mut(&th) { if rt.1.to_lowercase() == room { rt.1.clear() } } }

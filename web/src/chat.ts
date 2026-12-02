@@ -8,6 +8,7 @@ import { parseProposal, ProposalModalController } from "./proposal-modal";
 import type { NoProviderNotice } from "./provider-notice";
 import { CHATS, type ThreadItem } from "./sidebar";
 import { splitUserModelRefs, type MessageRef } from "./user-refs";
+import { DeleteAsk, entryDeletable } from "./message-delete";
 
 export interface EntryTool { name: string; summary?: string; state?: string; }
 export interface EntryAsk {
@@ -63,6 +64,9 @@ export interface ChatCallbacks {
   onToggleReview: (nextOn: boolean) => void;
   onUnansweredAction: (action: string, value: string) => void;
   onReplyEntry: (entry: EntryItem) => void;
+  /** feature `delete`: the confirmed Delete of a message (the hub's `message.delete`); absent or false from `canDeleteEntries`: no trash is drawn */
+  onDeleteEntry?: (entry: EntryItem) => void;
+  canDeleteEntries?: () => boolean;
   onOpenAccounts?: () => void;
   /** a reply's quote: go to the message it answers, reading older pages until it is loaded */
   onGoToEntry?: (entryId: string) => void;
@@ -496,6 +500,7 @@ export class ChatView {
   }
 
   public removeEntry(entryId: string): void {
+    if (this.deleteAsk.asking === entryId) this.deleteAsk.clear();
     const next = this.entries.filter((e) => e.id !== entryId);
     if (next.length !== this.entries.length) {
       this.entries = next;
@@ -631,6 +636,51 @@ export class ChatView {
     this.bannerEl.replaceChildren(frag);
   }
 
+  /** The message whose Delete was pressed once (message-delete.ts): Delete and Cancel show in its slot. */
+  private readonly deleteAsk = new DeleteAsk();
+
+  /** Delete under a message: a trash shown while the pointer is on the row (always laid out, so nothing moves), then Delete / Cancel in place. */
+  private makeDeleteSlot(entry: EntryItem): HTMLElement | null {
+    if (!this.cb.onDeleteEntry || this.cb.canDeleteEntries?.() === false || !entryDeletable(entry)) return null;
+    if (this.deleteAsk.slot(entry.id) === "confirm") {
+      const box = document.createElement("span");
+      box.className = "bp-entry-del-ask";
+      box.setAttribute("data-testid", `entry-delete-ask-${entry.id}`);
+      const go = document.createElement("button");
+      go.type = "button";
+      go.className = "bp-entry-act bp-entry-del-go";
+      go.textContent = t("common.delete", "Delete");
+      go.addEventListener("click", () => {
+        this.deleteAsk.clear();
+        this.renderEntries(false);
+        this.cb.onDeleteEntry?.(entry);
+      });
+      const no = document.createElement("button");
+      no.type = "button";
+      no.className = "bp-entry-act";
+      no.textContent = t("common.cancel", "Cancel");
+      no.addEventListener("click", () => {
+        this.deleteAsk.clear();
+        this.renderEntries(false);
+      });
+      box.append(go, no);
+      return box;
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "bp-entry-act bp-entry-del";
+    const label = t("thread.msg.delete", "Delete message");
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("data-testid", `entry-delete-${entry.id}`);
+    btn.append(makeTinyIcon(["M3 6h18", "M8 6V4h8v2", "M19 6l-1 14H6L5 6", "M10 11v6", "M14 11v6"]));
+    btn.addEventListener("click", () => {
+      this.deleteAsk.press(entry.id);
+      this.renderEntries(false);
+    });
+    return btn;
+  }
+
   private makeEntryActions(entry: EntryItem, isUser: boolean, prevUserAt?: number): HTMLElement {
     const foot = document.createElement("div");
     foot.className = "bp-entry-foot" + (isUser ? " user" : "");
@@ -665,12 +715,14 @@ export class ChatView {
     // not yet on the hub (still sending, or streaming): nothing a reply could name
     const replyable = !entry.live && !entry.id.startsWith("local-") && !entry.id.startsWith("live:");
 
+    const delEl = this.makeDeleteSlot(entry);
+
     const timeEl = document.createElement("span");
     timeEl.className = "bp-entry-time";
     const ts = formatTime24(entry.at);
     if (isUser) {
       timeEl.textContent = ts;
-      foot.append(copyBtn, ...(replyable ? [replyBtn] : []), timeEl);
+      foot.append(...(delEl ? [delEl] : []), copyBtn, ...(replyable ? [replyBtn] : []), timeEl);
     } else {
       const dur = prevUserAt && entry.at ? formatDuration(toMs(entry.at) - toMs(prevUserAt)) : "";
       const finished = ts
@@ -679,7 +731,7 @@ export class ChatView {
             : t("web.chat.finished", "Finished {time}", { time: ts }))
         : "";
       timeEl.textContent = entry.live ? t("web.chat.streaming", "Streaming…") : finished;
-      foot.append(timeEl, copyBtn, ...(replyable ? [replyBtn] : []));
+      foot.append(timeEl, copyBtn, ...(replyable ? [replyBtn] : []), ...(delEl ? [delEl] : []));
     }
     return foot;
   }

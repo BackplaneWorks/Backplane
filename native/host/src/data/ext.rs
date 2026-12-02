@@ -473,6 +473,10 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let mut q = json!({"room":room,"text":text}); if safe_id(s(p, "clientId")) && !s(p, "clientId").is_empty() { q["msg"] = p["clientId"].clone() }
             rpc(hub, c, "bots.post", q).await.map(|_| json!({}))
         }
+        // feature "delete": one message of a thread or a bot chat (the person's or the agent's), or one post of a room. The app asks first; the hub says why not
+        // (a reply still being written, a message of the running turn). Open threads then hear `entry.removed`, the lists `room.post.removed`.
+        "message.delete" => rpc(hub, c, "message.delete", json!({"thread":s(p, "thread"),"msg":s(p, "id")})).await.map(|_| json!({})),
+        "room.post.delete" => rpc(hub, c, "message.delete", json!({"room":s(p, "room"),"post":s(p, "id")})).await.map(|_| json!({})),
         "solidcraft.web.status" => {
             let home = hub.cfg.home.clone();
             Ok(tokio::task::spawn_blocking(move || crate::solidcraft::web::status_json(&home)).await.unwrap_or_else(|_| json!({"installed": false})))

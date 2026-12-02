@@ -6,7 +6,8 @@
 import { AddProjectDialog } from "./addproject";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import { ComposerView, type MentionItem, type SlashCommand } from "./composer";
-import { onLocaleChange, setLocale, t } from "./i18n";
+import { onLocaleChange, setLocale, t, trs } from "./i18n";
+import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { MgmtStrip } from "./mgmt";
@@ -433,6 +434,11 @@ function mountApp(): void {
     onPost: async (room, text) => {
       await hub.rpc("swarm.post", { room, text });
     },
+    canDeletePosts: () => hub.hasFeature("delete"),
+    onDeletePost: async (room, id) => {
+      try { await hub.rpc("room.post.delete", postDeleteParams(room, id)); }
+      catch (e) { composer.showError(trs(deleteError(e, "That post is not in this room (it may already be deleted)."))); throw e; }
+    },
     onAct: async (room, action, thread) => {
       await hub.rpc("swarm.act", thread ? { room, action, thread } : { room, action });
       void refreshSections();
@@ -606,6 +612,15 @@ function mountApp(): void {
       } else {
         void hub.rpc("thread.act", { thread: selectedThreadId, action, value }).catch(() => {});
       }
+    },
+    // feature `delete`: the hub deletes and pushes `entry.removed` (the row goes then); a refusal is its sentence
+    canDeleteEntries: () => hub.hasFeature("delete"),
+    onDeleteEntry: (entry) => {
+      const thread = selectedThreadId;
+      if (!thread) return;
+      hub.rpc("message.delete", deleteParams(thread, entry.id))
+        .then(() => { if (selectedThreadId === thread) chat.removeEntry(entry.id); })
+        .catch((e) => composer.showError(trs(deleteError(e, "That message is not in this thread (it may already be deleted)."))));
     },
     onReplyEntry: (entry) => {
       // feature `reply`: the hub keeps the desktop's <in_reply_to> block (docs/PHONE-DATA.md); an older hub: the first line quoted in the draft
@@ -2259,6 +2274,14 @@ function mountApp(): void {
         if (p.thread === selectedThreadId && p.entry) {
           chat.upsertEntry(p.entry as EntryItem);
         }
+        break;
+      }
+      case "entry.removed": {
+        if (p.thread === selectedThreadId && typeof p.id === "string") chat.removeEntry(p.id);
+        break;
+      }
+      case "room.post.removed": {
+        if (typeof p.room === "string" && typeof p.id === "string") swarmView.removePost(p.room, p.id);
         break;
       }
       case "text": {

@@ -378,7 +378,7 @@ fn reply_chip(cx: &mut Context<Backplane>, light: bool, replying: &Value) -> Opt
 }
 
 /// Copy and Reply under a message (a reply puts its first line over the composer and the whole text ahead of what is sent, for the agent).
-fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str) -> Div {
+fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str, del: Option<AnyElement>) -> Div {
     let c = |n: &str| theme::color(light, n);
     let (copy, reply, rid) = (text.to_string(), format!("{id}\u{1f}{text}"), id.to_string());
     let btn = |tag: &str, label: &'static str| div().id(SharedString::from(format!("{tag}-{rid}"))).px_1().cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("faint")).hover(|s| s.text_color(c("text"))).child(trs(label));
@@ -390,6 +390,32 @@ fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str) -> 
         .relative().child(crate::art::probe_rect(format!("msgcopy:{rid}"))).on_click(move |_, window, cx| { cx.stop_propagation(); crate::screens::copyable::copy(&cid, &copy, window, cx) });
     /* i18n-ok: drawn through trs in btn */ div().flex().gap_2().child(copy_btn)
         /* i18n-ok: drawn through trs in btn */ .child(btn("reply", "Reply").on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("reply".into(), reply.clone())); cx.notify(); })))
+        .children(del)
+}
+
+/// Delete under a message or a room's post (screens/msgdel.rs): a trash that shows while the pointer is on the row (`group`), in a slot that is always laid out,
+/// so nothing moves on hover. One press asks in place (Delete, Cancel); the second sends `message.delete`. What the hub deletes leaves with the next picture.
+pub(crate) fn delete_tool(cx: &mut Context<Backplane>, light: bool, ask: &str, target: crate::screens::msgdel::Target, group: SharedString) -> AnyElement {
+    use crate::screens::msgdel::{self, Slot};
+    let c = |n: &str| theme::color(light, n);
+    let key = target.key();
+    match msgdel::slot(ask, &target) {
+        Slot::Trash => { let t = target.clone();
+            div().id(SharedString::from(format!("del-{key}"))).px_1().flex().items_center().cursor_pointer().invisible().group_hover(group, |s| s.visible())
+                .relative().child(crate::art::probe_rect(format!("msgdel:{key}")))
+                .child(crate::art::icon("trash", 11., c("faint"))).hover(|s| s.bg(c("raise")))
+                /* i18n-ok: drawn through trs */ .tooltip(crate::keys::tip_raw(&trs("Delete message"), "", light))
+                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); msgdel::press(&mut this.screens.delete_ask, &t); cx.notify(); })).into_any_element() }
+        Slot::Confirm => {
+            let p = target.params(); let sent = target.clone();
+            let btn = |tag: &str, label: &'static str, bad: bool| div().id(SharedString::from(format!("{tag}-{key}"))).px_1().cursor_pointer().text_size(crate::scale::tpx(11.))
+                .text_color(c(if bad { "bad" } else { "faint" })).hover(|s| s.text_color(c("text"))).child(trs(label));
+            div().flex().items_center().gap_1().relative().child(crate::art::probe_rect(format!("msgdel-ask:{key}")))
+                /* i18n-ok: drawn through trs in btn */ .child(btn("del-go", "Delete", true).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); msgdel::clear(&mut this.screens.delete_ask); this.screens.delete_sent = Some(sent.clone());
+                    let _ = this.tx.try_send(Command::Rpc("message.delete".into(), crate::screens::settings::Secret(p.clone()), "msg-delete")); cx.notify(); })))
+                /* i18n-ok: drawn through trs in btn */ .child(btn("del-no", "Cancel", false).on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); msgdel::clear(&mut this.screens.delete_ask); cx.notify(); })))
+                .into_any_element() }
+    }
 }
 
 /// The confirm of a message's Restore to before this, under its bubble: what it does, the snapshot's short info (the hub's `restore.info`), Restore and Cancel.
@@ -571,10 +597,11 @@ impl Backplane {
                 let (body, inline_models) = crate::screens::timeline::user_text_with_models_scoped(&reg, light, &text, &other_ref_words, &model_chips, allow_rel);
                 let wide = crate::screens::timeline::bubble_full_width_with_chips(&text, &e["attachments"], !inline_models.is_empty());
                 let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, self.screens.attacher.target.as_ref(), &self.screens.images);
-                let tools = msg_tools(cx, light, &id, &text);
-                let cards = ref_cards(cx, light, &id, &e["refs"], &inline_models);
                 // r05: a follow-up the agent has not read yet: its text a step dimmer, its time ("not read yet · 06:13") in the queued colour
                 let unread = e["unread"] == true;
+                let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, false, unread).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("um-{id}"))));
+                let tools = msg_tools(cx, light, &id, &text, del);
+                let cards = ref_cards(cx, light, &id, &e["refs"], &inline_models);
                 let spoken = crate::screens::voice::bubble_mark(cx, light, &self.screens.voice, &id, &e["voice"]);
                 // Restore to before this (the hub's `restore`: the snapshot before the turn this message started): on hover; its confirm shows the snapshot
                 let group = SharedString::from(format!("um-{id}"));
@@ -630,7 +657,8 @@ impl Backplane {
                 if let Some(im) = crate::screens::timeline::images(cx, light, &e["images"], &id, self.screens.attacher.target.as_ref(), &self.screens.images) { col = col.child(im); }
                 // the reply being streamed: no Copy/Reply until its message lands
                 let streaming = e["streaming"] == true; if streaming { self.screens.streamed = text.clone(); }
-                let tools = if streaming { div() } else { msg_tools(cx, light, &id, &text) };
+                let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, streaming, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
+                let tools = if streaming { div() } else { msg_tools(cx, light, &id, &text, del) };
                 // s04: a reply inside a turn has no stamp of its own; its time (`hover`) shows while the pointer is on it
                 let hover = string(&e, "hover"); let group = SharedString::from(format!("msg-{id}"));
                 // (after Copy and Reply, so the hidden time leaves no gap in front of them)
@@ -1705,7 +1733,7 @@ impl Render for Backplane {
                             .child({ let (lbl, bg) = crate::screens::planmode::send_button(box_thread, crate::screens::voice::flashing(&self.screens.voice));
                                 crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().px_4().py_1().bg(c(bg)).text_color(c("on-accent")).cursor_pointer().child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
                     .when(has_swarm && shows_bot_overlay(has_home), |d| d.child(self.screens.parts.el(Backplane::swarm_part, StyleRefinement::default().absolute().inset_0(), cx)))
-                    .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &mut self.screens.parsed, &self.screens.images, self.screens.attacher.target.as_ref()) }).flatten())
+                    .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &mut self.screens.parsed, &self.screens.images, self.screens.attacher.target.as_ref(), &self.screens.delete_ask.clone()) }).flatten())
                     .children(crate::screens::tools::questions(cx, light, &self.screens.fields, &self.data, side_shown))
                     .children(crate::screens::projects::view(cx, light, &self.screens.projects, &self.data))
                     .children(crate::screens::bots::forms(cx, light, &self.screens.fields, &self.data))

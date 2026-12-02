@@ -980,6 +980,11 @@ final class DataClient {
             if let id = o["id"] as? String { projects.removeAll { $0.id == id }; scheduleSave() }
         case "entry":
             if let tid = o["thread"] as? String, let e = decode("entry", DEntry.self) { put(e, in: tid); if e.kind == "user", queues[tid] != nil { Task { await self.loadQueue(tid) } } }
+        // feature `delete`: the hub deleted a message of an open thread, or a room's post (the room's page reads its posts again)
+        case "entry.removed":
+            if let tid = o["thread"] as? String, let id = o["id"] as? String { dropEntry(tid, id) }
+        case "room.post.removed":
+            roomPostsMoved += 1
         case "work":
             if let tid = o["thread"] as? String { work[tid] = decode("subs", DWork.self) }
         case "sub":
@@ -1279,6 +1284,20 @@ final class DataClient {
                 l[i].ask?.state = "answered"; l[i].ask?.answered = option; entries[tid] = l
             }
         } catch { failure = error.localizedDescription }
+    }
+    /// The hub removed a message (`entry.removed`, or this phone's own delete answered): it leaves the thread's entries and the cache.
+    private func dropEntry(_ tid: String, _ id: String) {
+        guard let l = entries[tid], let n = MessageDelete.without(l, id: id, idOf: { $0.id }) else { return }
+        entries[tid] = n; scheduleSave()
+    }
+    /// Delete message, confirmed (feature `delete`): the hub deletes it everywhere and says why when it does not.
+    func deleteMessage(_ tid: String, _ id: String) async {
+        do { _ = try await call("message.delete", MessageDelete.param(thread: tid, id: id), as: DEmpty.self); dropEntry(tid, id) } catch { failure = Tr.t(error.localizedDescription) }
+    }
+    /// A room's posts changed by a delete: the open room reads them again.
+    private(set) var roomPostsMoved = 0
+    func roomPostDelete(_ room: String, _ id: String) async {
+        do { _ = try await call("room.post.delete", MessageDelete.postParam(room: room, id: id), as: DEmpty.self); roomPostsMoved += 1 } catch { failure = Tr.t(error.localizedDescription) }
     }
     /// A user message's Restore to before this, confirmed: the hub restores the project and says so in the thread.
     func restore(_ tid: String, _ r: DRestore) async {

@@ -61,9 +61,12 @@ impl Index {
 
     /// One log line (0-based `at`).
     pub fn apply(&mut self, at: usize, line: &str) {
-        if crate::session::event_type(line) != Some("MessagePosted") { return }
+        let kind = crate::session::event_type(line);
+        if !matches!(kind, Some("MessagePosted" | "MessageDeleted")) { return }
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         let s = |k: &str| v[k].as_str().unwrap_or("");
+        // a deleted message (session/msgdel.rs) is found no more: its newest doc is dead, like every older text of it
+        if kind == Some("MessageDeleted") { if let Some(t) = self.thread_ix.get(s("thread")) { if let Some(old) = self.newest.remove(&(*t, s("msg").into())) { self.docs[old as usize].live = false } } return }
         let role = s("role");
         if !matches!(role, "user" | "assistant") { return }
         let (thread, msg) = (s("thread"), s("msg"));
