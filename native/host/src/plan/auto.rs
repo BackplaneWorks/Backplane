@@ -23,7 +23,7 @@ const MAX_ANCHORS: usize = 28;
 const MAX_CORRIDORS: usize = 20;
 const MAX_RAILS: usize = 10;
 /// The grid the rails are shared out on: cells along the board's longer side.
-const GRID: f64 = 44.0;
+const GRID: f64 = 88.0;
 
 /// What a net is, by its name (the last part of a hierarchical one).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -191,7 +191,11 @@ impl Grid {
                         let (a, b, c) = (ring[(k + ring.len() - 1) % ring.len()], ring[k], ring[(k + 1) % ring.len()]);
                         if !((a.0 == b.0 && b.0 == c.0) || (a.1 == b.1 && b.1 == c.1)) { pts.push(b) }
                     }
-                    if pts.len() >= 3 { loops.push(pts.iter().map(|(i, j)| [r3(self.x0 + *i as f64 * self.cell), r3(self.y0 + *j as f64 * self.cell)]).collect()) }
+                    if pts.len() >= 3 {
+                        let ring: Vec<[f64; 2]> = pts.iter().map(|(i, j)| [self.x0 + *i as f64 * self.cell, self.y0 + *j as f64 * self.cell]).collect();
+                        let ring = unstair(&ring, self.cell * 0.75);
+                        if ring.len() >= 3 { loops.push(ring.iter().map(|p| [r3(p[0]), r3(p[1])]).collect()) }
+                    }
                 }
             }
             if loops.is_empty() { continue }
@@ -200,6 +204,28 @@ impl Grid {
         }
         out
     }
+}
+
+/// A ring of grid steps as the outline it stands for: the points within `tol` of the line between their neighbours kept go (Douglas-Peucker,
+/// from the ring's two far ends), so a diagonal border is one edge and not a staircase.
+fn unstair(ring: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
+    if ring.len() < 5 { return ring.to_vec() }
+    let far = (1..ring.len()).max_by(|a, b| dist(ring[0], ring[*a]).partial_cmp(&dist(ring[0], ring[*b])).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(ring.len() / 2);
+    fn dp(pts: &[[f64; 2]], tol: f64, out: &mut Vec<[f64; 2]>) {
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        let len = dist(a, b).max(1e-9);
+        let (mut worst, mut at) = (0.0f64, 0usize);
+        for (i, p) in pts.iter().enumerate().skip(1).take(pts.len().saturating_sub(2)) {
+            let d = ((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])).abs() / len;
+            if d > worst { worst = d; at = i }
+        }
+        if worst > tol { dp(&pts[..=at], tol, out); dp(&pts[at..], tol, out) } else { out.push(a) }
+    }
+    let mut out = vec![];
+    dp(&ring[..=far], tol, &mut out);
+    let mut back: Vec<[f64; 2]> = ring[far..].to_vec(); back.push(ring[0]);
+    dp(&back, tol, &mut out);
+    out
 }
 
 /// The starting floorplan of a board. Empty (`{}`-like, no items) for a board with no parts.
@@ -414,6 +440,22 @@ pub fn seed(b: &CachedBoard) -> Value {
             let o = owner[c];
             let mut go = |k: usize| if grid.inside[k] && owner[k].is_none() { owner[k] = o; q.push_back(k) };
             if i > 0 { go(c - 1) } if i + 1 < grid.nx { go(c + 1) } if j > 0 { go(c - grid.nx) } if j + 1 < grid.ny { go(c + grid.nx) }
+        }
+        // borders straightened: a cell most of whose eight neighbours are another rail's joins it
+        for _ in 0..3 {
+            let prev = owner.clone();
+            for c in 0..grid.nx * grid.ny {
+                let Some(o) = prev[c] else { continue };
+                let (i, j) = ((c % grid.nx) as isize, (c / grid.nx) as isize);
+                let mut cnt: HashMap<usize, usize> = HashMap::new();
+                for (di, dj) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                    let (x, y) = (i + di, j + dj);
+                    if x < 0 || y < 0 || x as usize >= grid.nx || y as usize >= grid.ny { continue }
+                    if let Some(n) = prev[y as usize * grid.nx + x as usize] { *cnt.entry(n).or_default() += 1 }
+                }
+                let all: usize = cnt.values().sum();
+                if let Some((to, n)) = cnt.into_iter().filter(|(k, _)| *k != o).max_by_key(|(k, n)| (*n, std::cmp::Reverse(*k))) { if n * 2 > all && n >= 3 { owner[c] = Some(to) } }
+            }
         }
         // a sliver with one pad of its rail in it is no region: it goes to the rail around it (a via reaches the pad)
         let total = grid.inside.iter().filter(|x| **x).count().max(1);
