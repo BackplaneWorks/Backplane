@@ -1011,18 +1011,23 @@ fn voice(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     rows
 }
 
-/// Settings > Usage: the thread totals the agents lane counts (`tok.<epoch>.t.<thread>`: "turns/in/cread/cwrite/out/reasoning/cost/costTurns/knownTurns"), added up per provider.
+/// Settings > Usage: the thread totals the agents lane counts (`tok.<epoch>.t.<thread>`: "turns/in/cread/cwrite/out/reasoning/cost/costTurns/knownTurns"), added up per provider:
+/// a thread several agents ran counts each one's turns under that agent (`tok.<epoch>.tm.<thread>`), not all of them under the agent it has now.
 fn usage(st: &State) -> Vec<Value> {
     use super::tokstats::{num, usd};
     let ep = format!("{}{}", set(st, "tok.epoch", ""), set(st, "tok.recount", ""));
     let pre = if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") };
     let mut per: std::collections::BTreeMap<String, [u64; 7]> = Default::default();
+    let mut add = |pv: &str, v: &str| {
+        let n: Vec<u64> = v.split('/').map(|x| x.parse().unwrap_or(0)).collect();
+        if n.first().copied().unwrap_or(0) == 0 { return }
+        let a = per.entry(pv.to_string()).or_default();
+        for (i, k) in [0usize, 1, 2, 3, 4, 6, 7].into_iter().enumerate() { a[i] += n.get(k).copied().unwrap_or(0); }
+    };
     for (id, t) in st.threads.iter().filter(|(_, t)| !t.deleted) {
         let Some(v) = st.settings.get(&format!("{pre}t.{id}")) else { continue };
-        let n: Vec<u64> = v.split('/').map(|x| x.parse().unwrap_or(0)).collect();
-        if n.first().copied().unwrap_or(0) == 0 { continue }
-        let a = per.entry(t.provider.clone()).or_default();
-        for (i, k) in [0usize, 1, 2, 3, 4, 6, 7].into_iter().enumerate() { a[i] += n.get(k).copied().unwrap_or(0); }
+        let mix = super::tokstats::mix_lines(st.settings.get(&format!("{pre}tm.{id}")).map(String::as_str).unwrap_or(""));
+        if mix.is_empty() { add(&t.provider, v) } else { for (pv, _, tv, _, _) in &mix { add(pv, tv) } }
     }
     let line = |a: &[u64; 7]| format!("{} turn{} · input {} · cache read {} · cache write {} · output {} · {}", num(a[0]), if a[0] == 1 { "" } else { "s" }, num(a[1]), num(a[2]), num(a[3]), num(a[4]), if a[6] == 0 { "cost not reported".to_string() } else { usd(a[5]) });
     if per.is_empty() { return vec![row("Tokens and cost", "No turns counted yet.", vec![])] }

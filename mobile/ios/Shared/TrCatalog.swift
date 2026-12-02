@@ -4599,6 +4599,9 @@ gpui.usage.left	{n} left	残り{n}	{n} restante
 gpui.usage.of	{a} of {b}	{b}中{a}	{a} de {b}
 gpui.usage.context	{n} context	コンテキスト{n}	{n} contexto
 gpui.usage.noread	No reading yet: the first turn's result reports it.	まだ値がありません。最初のターンの結果で分かります。	Sin lectura aún: el resultado del primer turno lo reporta.
+gpui.usage.byagent	This thread by agent	このスレッドのエージェント別	Este hilo por agente
+gpui.usage.nocost	No cost data for {model}	{model} のコストデータはありません	Sin datos de coste para {model}
+gpui.usage.cost.unpriced	{cost} + unpriced	{cost} + コスト不明分	{cost} + sin precio
 gpui.mgmt.bom.summary	{parts, plural, one {# part} other {# parts}} in {lines, plural, one {# line} other {# lines}}	部品{parts}点・{lines}行	{parts, plural, one {# pieza} other {# piezas}} en {lines, plural, one {# línea} other {# líneas}}
 gpui.mgmt.bom.more	{n, plural, one {# more line not shown} other {# more lines not shown}}	ほか{n}行は表示していません	{n, plural, one {# línea más no mostrada} other {# líneas más no mostradas}}
 gpui.mgmt.dock.right	Dock at the right	右に置く	Acoplar a la derecha
@@ -8201,6 +8204,12 @@ web.accounts.send	Send	送信	Enviar
 
     /// gpui.usage.context = {n} context
     static func gpui_usage_context(n: String) -> String { f("gpui.usage.context", ["n": n]) }
+
+    /// gpui.usage.nocost = No cost data for {model}
+    static func gpui_usage_nocost(model: String) -> String { f("gpui.usage.nocost", ["model": model]) }
+
+    /// gpui.usage.cost.unpriced = {cost} + unpriced
+    static func gpui_usage_cost_unpriced(cost: String) -> String { f("gpui.usage.cost.unpriced", ["cost": cost]) }
 
     /// gpui.mgmt.bom.summary = {parts, plural, one {# part} other {# parts}} in {lines, plural, one {# line} other {# lines}}
     static func gpui_mgmt_bom_summary(parts: Int, lines: Int) -> String { f("gpui.mgmt.bom.summary", ["parts": String(parts), "lines": String(lines)]) }

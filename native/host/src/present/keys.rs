@@ -491,7 +491,9 @@ pub fn usage(st: &State, id: &str, now: u64) -> Value {
     let x = ts::In { provider: &t.provider, model: &t.model, usage: get(format!("usage.{id}")), last: get(format!("turn.last.{id}")), tv: get(format!("{tok}t.{id}")), speed: get(format!("turn.speed.{id}")), tier: get(format!("turn.tier.{id}")),
         models: get(format!("turn.models.{id}")), live: &lv, ring: get(format!("{tok}tr.{id}")), today: get(format!("{tok}td.{id}")), day: &crate::state::fam::day_of(now),
         began: sess.began, handed: (sess.handed, &sess.why), now, running: t.turn == crate::state::Turn::Running, bot,
-        tasks: { let kids = task_tree(st, id); let tvs: Vec<&str> = kids.iter().map(|k| get(format!("{tok}t.{k}"))).collect(); (ts::tv_sum(&tvs), kids.len()) } };
+        tasks: { let kids = task_tree(st, id); let tvs: Vec<&str> = kids.iter().map(|k| get(format!("{tok}t.{k}"))).collect();
+            (ts::tv_sum(&tvs), kids.len(), kids.iter().map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n")) },
+        mix: get(format!("{tok}tm.{id}")) };
     let mut out = ts::usage(&x);
     let spent_nano = ts::totals(get(format!("{tok}t.{id}"))).1;
     let b = crate::agents::budget::usage_summary(
@@ -526,7 +528,8 @@ pub fn tok_chip(st: &State, id: &str) -> String {
     // its delegated tasks counted in (each its own thread): the chip says what the thread's work cost, subagents' threads included
     let kids = task_tree(st, id);
     let mut tvs: Vec<&str> = vec![get(format!("{tok}t.{id}"))]; tvs.extend(kids.iter().map(|k| get(format!("{tok}t.{k}"))));
-    super::tokstats::chip(get(format!("usage.{id}")), &super::tokstats::tv_sum(&tvs), &live(st, id))
+    let mix = std::iter::once(id).chain(kids.iter().map(String::as_str)).map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n");
+    super::tokstats::chip(get(format!("usage.{id}")), &super::tokstats::tv_sum(&tvs), &live(st, id), &mix)
 }
 /// The threads a thread delegated tasks to, and the ones those delegated to, every one once (at most 500).
 pub fn task_tree(st: &State, id: &str) -> Vec<String> {
