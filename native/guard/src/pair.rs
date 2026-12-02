@@ -50,7 +50,7 @@ pub fn locate(o: &Opts) -> Result<(PathBuf, u16), String> {
     let port = o.port.or_else(|| port_of(&home)).ok_or_else(|| format!("no hub seems to run for {}: start it, or give --port", home.display()))?;
     Ok((home, port))
 }
-fn port_of(home: &std::path::Path) -> Option<u16> {
+pub(crate) fn port_of(home: &std::path::Path) -> Option<u16> {
     let lock = fs::read_to_string(home.join("hub.lock")).ok().and_then(|t| t.split_whitespace().nth(1).and_then(|p| p.parse().ok()));
     lock.or_else(|| store::Dir::of(home).json("status.json")["port"].as_u64().map(|p| p as u16))
 }

@@ -1,6 +1,6 @@
 //! `backplane hub ...`: one command to look after a hub, the same on Windows, Linux and macOS.
 #[allow(dead_code)] mod appkeep; // shared with the desktop app (native/gpui), which uses all of it
-mod http; mod keep; mod pair; mod plan; mod run; mod store; mod sys;
+mod cloud; mod http; mod keep; mod pair; mod plan; mod run; mod store; mod sys;
 #[path = "../../host/src/scopeprobe.rs"] mod scopeprobe; // what systemd-run --user --scope takes here, shared with the hub
 // The hub's updater, compiled in by path (as scopeprobe is), for `backplane builds keep`: the same trust rules, not a copy of them. run.rs reaches
 // rel.rs as `super::rel`, so both sit at the top here.
@@ -24,6 +24,7 @@ use store::{Dir, now};
 const USAGE: &str = "usage: backplane                            the desktop app of the build that runs
        backplane --headless [--home DIR] [--port N] [--foreground]   the hub alone, for phones and other computers, in the background
        backplane pair [--machine | --join ADDRESS CODE | --requests | --approve ID | --deny ID]   pair a device or a machine (backplane pair --help)
+       backplane cloud login | status | logout | connect | link | unlink   sign in to Backplane's cloud service, reach your remote hub, link this one (backplane cloud --help)
        backplane hub status                 what the hub is doing, what failed last
        backplane hub restart [--now]          restart it (--now: cut running turns; they carry on after)
        backplane hub safe [--now]             restart with agents, routines and bots paused
@@ -255,6 +256,7 @@ fn main() {
         Some("hub") => hub(&a[1..]),
         Some("--headless") => headless(&a),
         Some("pair") => pair::run(&a[1..]),
+        Some("cloud") => cloud::run(&a[1..]),
         Some("builds") => keep::keep(&a[1..]),
         Some("--version") => { println!("backplane {}", env!("CARGO_PKG_VERSION")); 0 }
         None => open_app(),
