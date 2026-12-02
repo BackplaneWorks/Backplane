@@ -262,10 +262,9 @@ object EnterpriseLogic {
         }
     }
 
-    fun sanitizeHubName(name: String): String {
-        val trimmed = name.trim()
-        return if (trimmed.contains("boat", ignoreCase = true)) "" else trimmed
-    }
+    /** A Cloud Hub's name as the person typed it on the Enterprise page: one line, at most 80 characters, whatever words are in it (iOS:
+     *  EnterpriseLogic.swift `hub`; the desktop and the web show it as typed too). Empty: the label is the id's start. */
+    fun hubName(name: String): String = name.filter { it != '\n' && it != '\r' && it != '\u2028' && it != '\u2029' && it != '\u000B' && it != '\u000C' && it != '\u0085' }.take(80)
 
     fun parseVm(o: JSONObject): CloudHub? {
         val rawId = o.optString("id").trim()
@@ -273,7 +272,7 @@ object EnterpriseLogic {
         val id = rawId.lowercase()
         val state = o.optString("state").trim().lowercase()
         if (state == "terminated") return null
-        val name = sanitizeHubName(o.optString("name"))
+        val name = hubName(o.optString("name"))
         val tunnelState = o.optString("tunnelState").trim().lowercase()
         val region = o.optString("region").trim()
         return CloudHub(id, name, state, tunnelState, region)
