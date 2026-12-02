@@ -1698,6 +1698,11 @@ struct DataFoldRow: View {
     }
 }
 
+@MainActor private func dThreadAllowsRelativePaths(_ client: DataClient, _ thread: String) -> Bool {
+    guard let p = client.threads.first(where: { $0.id == thread })?.project else { return false }
+    return !p.isEmpty && p != "_chats" && p != "scratch" && !p.hasPrefix("_")
+}
+
 /// A thought the agent sent (data/1 `folds`, #1325): shut, its first line beside a chevron, as Settings' Show thinking says ("folded"); a tap opens the
 /// whole of it as Markdown, selectable, and shuts it again. The desktop's screens/thought.rs.
 struct DataThoughtRow: View {
@@ -1717,7 +1722,7 @@ struct DataThoughtRow: View {
             }
             .buttonStyle(.plain).accessibilityLabel(Tr.t("thinking") + ": " + DataFold.thoughtLine(entry.text)).accessibilityValue(Tr.t(open ? "open" : "shut")).accessibilityIdentifier("data.thought." + entry.id)
             if open {
-                DataMarkdown(text: entry.text, thread: thread, entry: entry.id, images: [], copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")))
+                DataMarkdown(text: entry.text, thread: thread, entry: entry.id, images: [], copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), allowRelativePaths: dThreadAllowsRelativePaths(client, thread))
                     .opacity(0.85).padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.line).frame(width: 1) }.padding(.leading, 6)
                     .accessibilityIdentifier("data.thought.body")
             }
@@ -1838,7 +1843,7 @@ struct DataEntryRow: View {
             }.padding(.vertical, 4).modifier(DReplySwipe(ref: replyRef, reply: reply)).accessibilityIdentifier("data.entry.user")
         case "assistant":
             VStack(alignment: .leading, spacing: 4) {
-                DataMarkdown(text: entry.text, thread: thread, entry: entry.id, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")))
+                DataMarkdown(text: entry.text, thread: thread, entry: entry.id, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), allowRelativePaths: dThreadAllowsRelativePaths(client, thread))
                 // the pictures the reply names (the hub lists them as attachments); tap for the full size
                 ForEach(entry.attachments) { a in DataAttachmentImage(client: client, attachment: a) }
                 if !entry.live { HStack(spacing: 8) { Text(dStamp(entry.at)).dmono(12).foregroundStyle(BackplaneDesign.faint) }.dChromeCap() }
@@ -1873,7 +1878,7 @@ struct DataEntryRow: View {
                     if entry.text.contains("`") || !(entry.copy ?? []).isEmpty {
                         DataMarkdown(text: Tr.t(entry.text), thread: thread, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")),
                                      textColor: entry.tone == "error" ? BackplaneDesign.bad : BackplaneDesign.dim,
-                                     toneKey: entry.tone == "error" ? "bad" : "dim", baseSize: 13, mono: false)
+                                     toneKey: entry.tone == "error" ? "bad" : "dim", baseSize: 13, mono: false, allowRelativePaths: dThreadAllowsRelativePaths(client, thread))
                     } else {
                         DLinkText(text: Tr.t(entry.text), size: 13, thread: thread)
                     }

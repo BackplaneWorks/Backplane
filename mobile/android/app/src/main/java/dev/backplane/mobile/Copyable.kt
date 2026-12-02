@@ -58,7 +58,7 @@ fun CopyButton(text: String, modifier: Modifier = Modifier, word: Boolean = fals
     val label = if (copied) Msg.android_copied else Msg.common_copy
     val c = if (copied) dok else dcs.onSurfaceVariant
     Row(modifier.onFocusChanged { focused = it.isFocused }.clip(dShape).border(BorderStroke(1.dp, if (focused) dcs.primary else Color.Transparent), dShape)
-        .semantics(mergeDescendants = true) { contentDescription = label; role = Role.Button }
+        .semantics(mergeDescendants = true) { if (!word) contentDescription = label; role = Role.Button }
         .clickable(onClickLabel = Msg.common_copy) { copyToClipboard(ctx, text); copied = true }
         .padding(horizontal = 4.dp, vertical = 3.dp).testTag(tag), verticalAlignment = Alignment.CenterVertically) {
         Icon(if (copied) Icons.Default.Check else Icons.Default.ContentCopy, null, tint = c, modifier = Modifier.size(size.dp))
@@ -72,7 +72,7 @@ fun RunButton(cmd: String, run: (String) -> Unit, modifier: Modifier = Modifier,
     var focused by remember { mutableStateOf(false) }
     val label = Msg.android_copy_run
     Row(modifier.onFocusChanged { focused = it.isFocused }.clip(dShape).border(BorderStroke(1.dp, if (focused) dcs.primary else Color.Transparent), dShape)
-        .semantics(mergeDescendants = true) { contentDescription = label; role = Role.Button }
+        .semantics(mergeDescendants = true) { if (!word) contentDescription = label; role = Role.Button }
         .clickable(onClickLabel = label) { run(cmd) }
         .padding(horizontal = 4.dp, vertical = 3.dp).testTag(tag), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Terminal, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(size.dp))

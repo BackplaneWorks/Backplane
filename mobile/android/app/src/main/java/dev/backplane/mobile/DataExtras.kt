@@ -61,11 +61,13 @@ import org.json.JSONObject
 @Composable
 fun ActionSheet(title: String, actions: List<Pair<String, () -> Unit>>, close: () -> Unit) {
     Dialog(onDismissRequest = close) {
-        Column(Modifier.fillMaxWidth().clip(dShapeDialog).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeDialog).testTag("sheet")) {
+        Column(Modifier.fillMaxWidth().clip(dShapeDialog).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeDialog).verticalScroll(rememberScrollState()).testTag("sheet")) {
             DText(title.ifEmpty { Msg.thread_new }, dcs.onSurfaceVariant, 13, Modifier.padding(12.dp), lines = 4)
             DLine()
             actions.forEach { (label, run) ->
-                Text(Tr.t(label), Modifier.fillMaxWidth().clickable { close(); run() }.padding(14.dp).testTag("sheet.$label"), color = if (label.startsWith("Delete") || label.startsWith("Remove")) dcs.error else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
+                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { close(); run() }.padding(horizontal = 14.dp, vertical = 12.dp).testTag("sheet.$label"), contentAlignment = Alignment.CenterStart) {
+                    Text(Tr.t(label), color = if (label.startsWith("Delete") || label.startsWith("Remove")) dcs.error else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
+                }
                 DLine()
             }
         }
@@ -340,7 +342,7 @@ private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm
         DBar("#${room.name}", back) { ChatTermButton(chatTerm) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("room.list"), contentPadding = PaddingValues(vertical = 8.dp)) {
             items(posts.size) { i -> val p = posts[i]; val press = if (canDel && MessageDelete.post(room.id, p.id, p.from)) Modifier.combinedClickable(onClick = {}, onLongClick = { deleting = p }) else Modifier
-                Column(Modifier.fillMaxWidth().then(press).padding(horizontal = 12.dp, vertical = 5.dp).testTag("room.post.row")) { DMono(p.from.ifEmpty { Msg.android_you }, dcs.primary, 11, bold = true); MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy"))) } }
+                Column(Modifier.fillMaxWidth().then(press).padding(horizontal = 12.dp, vertical = 5.dp).testTag("room.post.row")) { DMono(p.from.ifEmpty { Msg.android_you }, dcs.primary, 11, bold = true); MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false) } }
         }
         DLine()
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {

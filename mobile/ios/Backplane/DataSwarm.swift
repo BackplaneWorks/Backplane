@@ -116,7 +116,7 @@ struct DataSwarmView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if !loaded { DLoading(text: Tr.t(client.conn == .online ? "Loading the thread…" : "Connecting to the hub…")) }
-                    ForEach(board.posts) { p in DataSwarmPost(post: p, claims: board.claims, hubHasCopy: client.has("copy")).id(p.id) }
+                    ForEach(board.posts) { p in DataSwarmPost(post: p, claims: board.claims, hubHasCopy: client.has("copy"), allowRelativePaths: !board.room.project.isEmpty).id(p.id) }
                 }.padding(.horizontal, 12).padding(.vertical, 10)
             }
             .defaultScrollAnchor(.bottom)
@@ -162,6 +162,7 @@ struct DataSwarmPost: View {
     let post: DSwarmPost
     let claims: [DSwarmClaim]
     var hubHasCopy = false   // feature copy: the post's `copy` is the hub's whole list
+    var allowRelativePaths = false
     var body: some View {
         let look = Swarm.look(post)
         Group {
@@ -171,7 +172,7 @@ struct DataSwarmPost: View {
             case .synthesis:
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) { DHeading(text: Tr.t("synthesis")); Text(who).dmono(11, bold: true).foregroundStyle(dSwarmColor(post.color)) }
-                    DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy))
+                    DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths)
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(BackplaneDesign.accent, fill: BackplaneDesign.panel, radius: DRadius.card).padding(.vertical, 8)
             default:
                 HStack(alignment: .top, spacing: 8) {
@@ -183,7 +184,7 @@ struct DataSwarmPost: View {
                             Spacer(minLength: 0)
                             Text(dAgo(Swarm.ms(post.at))).dmono(10).foregroundStyle(BackplaneDesign.faint)
                         }
-                        DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy))
+                        DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths)
                         if !post.files.isEmpty { files }
                         if look == .held { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
                     }
