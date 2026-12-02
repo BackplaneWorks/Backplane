@@ -198,14 +198,33 @@ fn world() -> State {
 #[test] fn needs_you_is_gone_when_empty_and_bub_only_when_there_is_one() {
     let s = one(&[turn("t1", "completed", NOW - 50)]); let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
     let v = build(&s, &rows, &Value::Null, &ctx(&HashSet::new()));
-    // nothing waits, so no Needs you; the turn that completed a minute ago is in Recently finished, saying what it did
+    // nothing waits, so no Needs you; the turn that completed a minute ago is counted in Recently finished (folded by default)
     assert_eq!(ids(&v), ["recent", "active"]);
-    let r = &sec(&v, "recent")["rows"][0];
+    assert_eq!((sec(&v, "recent")["fold"].as_bool(), sec(&v, "recent")["open"].as_bool(), sec(&v, "recent")["count"].as_u64(), sec(&v, "recent")["rows"].as_array().unwrap().len()), (Some(true), Some(false), Some(1), 0));
+    let opened: HashSet<String> = ["sec:recent".to_string()].into();
+    let vo = build(&s, &rows, &Value::Null, &ctx(&opened));
+    let r = &sec(&vo, "recent")["rows"][0];
     assert_eq!((r["word"].as_str(), r["label"].as_str()), (Some("done"), Some("Done")));
     for k in ["detail", "refs", "checks", "next", "model"] { assert!(!r[k].is_null(), "{k}: every thread row carries the words of present/home.rs"); }
     // two days on it has left the list (it stays on its project's page)
     let open = HashSet::new(); let mut c = ctx(&open); c.now = NOW + 50 + crate::present::home::RECENT + 1;
     assert!(sec(&build(&s, &rows, &Value::Null, &c), "recent").is_null());
+}
+
+#[test] fn recently_finished_excludes_swarm_members_and_toggles_cleanly() {
+    let mut s = one(&[turn("t1", "completed", NOW - 50)]);
+    for (id, name) in [("w1", "fable-a"), ("w2", "neon-b"), ("w3", "fable-c")] {
+        s.apply(&tc(id, "p1", NOW - 40));
+        s.apply(&turn(id, "completed", NOW - 30));
+        s.threads.get_mut(id).unwrap().title = format!("{name} · Big Swarm");
+        s.swarm_of.insert(id.into(), "r1".into());
+    }
+    let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let opened: HashSet<String> = ["sec:recent".to_string()].into();
+    let v = build(&s, &rows, &Value::Null, &ctx(&opened));
+    assert_eq!(titles(sec(&v, "recent")), ["T t1"], "swarm members (live or ended) stay rolled up under their swarm room, never flooding Recently finished");
+    assert!(act(&s, &rows, "side-section", "sec:recent", &json!({}), NOW).unwrap().open_toggle.as_deref() == Some("sec:recent"));
+    assert!(act(&s, &rows, "side-section", "sec:agenda", &json!({}), NOW).unwrap().open_toggle.as_deref() == Some("sec:agenda"));
 }
 #[test] fn a_pinned_project_leads_and_the_pin_toggles() {
     let s = world(); let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);

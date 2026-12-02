@@ -151,10 +151,15 @@ static AGENDA: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 pub fn agenda() -> Vec<Value> { AGENDA.lock().map(|g| g.clone()).unwrap_or_default() }
 pub fn agenda_set(rows: Vec<Value>) { if let Ok(mut g) = AGENDA.lock() { *g = rows } }
 /// The agenda as a section, null when there is nothing on it or the person searches for something its rows do not say. `q` qualifies a thread id.
-pub fn agenda_section(rows: Vec<Value>, query: &str, q: impl Fn(&str) -> String) -> Value {
+/// Folded by default so non-due tasks do not fill the narrow sidebar; opens when the person saved it open, while searching, or whenever a reminder is due now.
+pub fn agenda_section(rows: Vec<Value>, query: &str, open_saved: bool, q: impl Fn(&str) -> String) -> Value {
     let hit = |r: &Value| query.is_empty() || ["title", "project"].iter().any(|k| crate::sidebar::fuzzy_hit(r[*k].as_str().unwrap_or(""), query));
     let rows: Vec<Value> = rows.into_iter().filter(hit).map(|mut r| { let nav = r["nav"].as_str().unwrap_or("").to_string(); if !nav.is_empty() { r["nav"] = json!(q(&nav)); } r }).collect();
-    if rows.is_empty() { Value::Null } else { json!({"id":"agenda","kind":"agenda","title":"Reminders & tasks","count":rows.len(),"rows":rows}) }
+    if rows.is_empty() { return Value::Null }
+    let has_due = rows.iter().any(|r| r["kind"] == "reminder" && r["status"] == "due");
+    let open = open_saved || !query.is_empty() || has_due;
+    let count = rows.len();
+    json!({"id":"agenda","kind":"agenda","title":"Reminders & tasks","count":count,"fold":true,"open":open,"toggle":"sec:agenda","rows":if open { rows } else { vec![] }})
 }
 
 /// A live swarm's line: the member that worked last and the step it is on ("fable-ux: Writing the tests (2/5)"). `members` are its threads.
@@ -223,14 +228,25 @@ mod tests {
 
     #[test]
     fn the_agenda_is_a_section_only_when_something_is_on_it() {
-        assert!(agenda_section(vec![], "", |t| t.to_string()).is_null());
+        assert!(agenda_section(vec![], "", false, |t| t.to_string()).is_null());
         let rows = vec![json!({"id":"reminder:o1","kind":"reminder","title":"Call the fab","when":"Tue 09:00 (in 2h)","status":"","project":"","owner":"Bub","nav":"t1"}),
             json!({"id":"task:b1","kind":"task","title":"Order stencils","when":"due 2026-12-04","status":"doing","project":"Widget","owner":"person","nav":""})];
-        let s = agenda_section(rows.clone(), "", |t| format!("h|{t}"));
-        assert_eq!((s["id"].as_str(), s["kind"].as_str(), s["count"].as_u64()), (Some("agenda"), Some("agenda"), Some(2)));
-        assert_eq!((s["rows"][0]["nav"].as_str(), s["rows"][1]["nav"].as_str()), (Some("h|t1"), Some("")), "a reminder opens its bot's thread, a task opens nothing");
-        assert_eq!(agenda_section(rows.clone(), "stencil", |t| t.to_string())["count"], 1);
-        assert!(agenda_section(rows, "zebra", |t| t.to_string()).is_null());
+        let folded = agenda_section(rows.clone(), "", false, |t| format!("h|{t}"));
+        assert_eq!((folded["id"].as_str(), folded["kind"].as_str(), folded["count"].as_u64(), folded["fold"].as_bool(), folded["open"].as_bool(), folded["toggle"].as_str()),
+            (Some("agenda"), Some("agenda"), Some(2), Some(true), Some(false), Some("sec:agenda")));
+        assert_eq!(folded["rows"].as_array().unwrap().len(), 0, "non-due agenda folds by default");
+
+        let opened = agenda_section(rows.clone(), "", true, |t| format!("h|{t}"));
+        assert_eq!(opened["open"], true);
+        assert_eq!((opened["rows"][0]["nav"].as_str(), opened["rows"][1]["nav"].as_str()), (Some("h|t1"), Some("")), "a reminder opens its bot's thread, a task opens nothing");
+
+        let with_due = vec![json!({"id":"reminder:o2","kind":"reminder","title":"Check reflow","when":"now","status":"due","project":"","owner":"Bub","nav":"t2"}), rows[1].clone()];
+        let due_sec = agenda_section(with_due, "", false, |t| t.to_string());
+        assert_eq!((due_sec["open"].as_bool(), due_sec["rows"].as_array().unwrap().len()), (Some(true), 2), "a due reminder opens the agenda automatically");
+
+        let searched = agenda_section(rows.clone(), "stencil", false, |t| t.to_string());
+        assert_eq!((searched["open"].as_bool(), searched["count"].as_u64()), (Some(true), Some(1)));
+        assert!(agenda_section(rows, "zebra", false, |t| t.to_string()).is_null());
     }
 
     #[test]

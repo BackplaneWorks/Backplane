@@ -859,10 +859,11 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
         if !running.is_empty() { out.push(json!({"id":"running","kind":"threads","title":"Running","count":running.len(),"rows":running.into_iter().map(|x| x.1).collect::<Vec<_>>()})); }
     }
     // Recently finished: what completed in the last two days, newest first, each row saying what it did (present/home.rs). The person reads results
-    // here without opening every thread; a row leaves by age, not by being settled
+    // here without opening every thread; a row leaves by age, not by being settled. Swarm members stay rolled up under their parent swarm, and the
+    // section folds by default so finished rows do not crowd active work in the narrow sidebar.
     { let mut recent: Vec<(u64, Value)> = vec![];
       for (p, ths) in rows.iter().zip(&facts_of) {
-          for f in ths.iter().filter(|f| super::home::is_recent(f.word, f.t.activity, c.now, f.kid) && !f.t.archived && !snoozed(f, c.now)) {
+          for f in ths.iter().filter(|f| super::home::is_recent(f.word, f.t.activity, c.now, f.kid) && !f.t.archived && !snoozed(f, c.now) && !st.swarm_of.contains_key(&f.t.id)) {
               if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
               recent.push((f.t.activity, thread_row(c.hub, c.now, p, f)));
           }
@@ -878,9 +879,11 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
       }
       recent.sort_by(|a, b| b.0.cmp(&a.0));
       recent.truncate(super::home::RECENT_MAX);
-      if !recent.is_empty() { out.push(json!({"id":"recent","kind":"threads","title":"Recently finished","count":recent.len(),"rows":recent.into_iter().map(|x| x.1).collect::<Vec<_>>()})); } }
+      if !recent.is_empty() {
+          let open = c.open.contains("sec:recent") || !c.query.is_empty();
+          out.push(json!({"id":"recent","kind":"threads","title":"Recently finished","count":recent.len(),"fold":true,"open":open,"toggle":"sec:recent","rows":if open { recent.into_iter().map(|x| x.1).collect::<Vec<_>>() } else { vec![] }})); } }
     // Reminders & tasks: what is coming up (the reminders set, the open items of the task board), as the bots' ticker last read them
-    { let a = super::home::agenda_section(super::home::agenda(), c.query, |t| qid(c.hub, t)); if !a.is_null() { out.push(a); } }
+    { let a = super::home::agenda_section(super::home::agenda(), c.query, c.open.contains("sec:agenda"), |t| qid(c.hub, t)); if !a.is_null() { out.push(a); } }
     // Snoozed: what the person put off (a stop, or work they do not want to watch), soonest to wake first; folded, and gone when empty
     { let mut snz: Vec<(u64, Value)> = vec![];
       for (p, ths) in rows.iter().zip(&facts_of) { for f in ths.iter().filter(|f| snoozed(f, c.now) && !f.kid && (f.show || f.needs)) {
@@ -1063,8 +1066,8 @@ pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts
     let none = || Act { open_toggle: None, page: None, sets: vec![], clear: vec![], drafts: vec![] };
     let known = |key: &str| rows.iter().any(|p| p.key == key);
     match action {
-        // a section's fold (Groups, Quiet, Archived), per-project Done (n), and the project page's Done (n) / Older (m)
-        "side-section" => { if !(value.starts_with("sec:group:") || value == "sec:quiet" || value == "sec:all" || value == "sec:snoozed" || value == "sec:archived" || value == "page-done" || value == "page-older" || value.strip_prefix("proj-done:").is_some_and(known)) { return None } Some(Act { open_toggle: Some(value.into()), ..none() }) }
+        // a section's fold (Groups, Quiet, Archived, Recently finished, Reminders & tasks), per-project Done (n), and the project page's Done (n) / Older (m)
+        "side-section" => { if !(value.starts_with("sec:group:") || value == "sec:quiet" || value == "sec:all" || value == "sec:snoozed" || value == "sec:recent" || value == "sec:agenda" || value == "sec:archived" || value == "page-done" || value == "page-older" || value.strip_prefix("proj-done:").is_some_and(known)) { return None } Some(Act { open_toggle: Some(value.into()), ..none() }) }
         "project-page" => { if !value.is_empty() && !known(value) { return None }
             // opening a project's page is a visit: it comes to the top of the bench (`bench_rank`)
             let sets = rows.iter().find(|p| p.key == value).and_then(|p| p.here.as_ref()).filter(|id| crate::state::visible::visit_due(st, id, now)).map(|id| vec![(format!("sidebar.visit.{id}"), now.to_string())]).unwrap_or_default();
