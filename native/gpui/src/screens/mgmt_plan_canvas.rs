@@ -1455,31 +1455,22 @@ fn paint_layer_scene(
                 window.paint_path(path, scol);
             }
 
-            // In-pour rail net label when plane polygon is large enough to hold it
+            // In-pour rail net label only on hover/select (matches Web; legend covers at-rest rails cleanly)
             let net_lbl = r["net"].as_str().unwrap_or("");
-            if !net_lbl.is_empty() {
-                let (mut sx0, mut sy0, mut sx1, mut sy1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-                for p in &outer {
-                    let (px_x, px_y) = cam.to_px(p[0] as f32, p[1] as f32, w, h);
-                    sx0 = sx0.min(px_x);
-                    sy0 = sy0.min(px_y);
-                    sx1 = sx1.max(px_x);
-                    sy1 = sy1.max(px_y);
-                }
-                if (sx1 - sx0).abs() >= 38.0 && (sy1 - sy0).abs() >= 18.0 {
-                    if let Some(lp) = pour_label_point(&outer, &holes_pts) {
-                        let (lx, ly) = cam.to_px(lp[0] as f32, lp[1] as f32, w, h);
-                        paint_shaped_text(
-                            window,
-                            cx,
-                            net_lbl,
-                            10.0,
-                            alpha_col(col, if sel { 0xe8 } else { 0xaa }),
-                            ox + lx,
-                            oy + ly,
-                            true,
-                        );
-                    }
+            if !net_lbl.is_empty() && (sel || hov) {
+                if let Some(lp) = pour_label_point(&outer, &holes_pts) {
+                    let (lx, ly) = cam.to_px(lp[0] as f32, lp[1] as f32, w, h);
+                    let (clean, _) = format_net_name(net_lbl);
+                    paint_shaped_text(
+                        window,
+                        cx,
+                        &clean,
+                        10.0,
+                        alpha_col(BADGE_FG, 0xeb),
+                        ox + lx,
+                        oy + ly,
+                        true,
+                    );
                 }
             }
         }
