@@ -4,8 +4,13 @@
 #   scripts/ios-archive.sh version   print the resolved MARKETING_VERSION synced with the hub
 #   scripts/ios-archive.sh check     a Release device build with GPUI_NATIVE, no signing, no upload (does it compile?)
 #   scripts/ios-archive.sh upload    archive, sign and upload to App Store Connect; prints the version and build number
-# The build number is the date and minute (monotonic: the last upload was 202611031753). BP_MEASURE is never set here: that flag takes a
-# pairing link from the environment, and an archive must not.
+#   scripts/ios-archive.sh builds [--max | --build N [--wait S]]   what App Store Connect holds (scripts/mobile/asc_builds.py on the Mac; read-only, no lock)
+# The build number is the Mac's date and minute, and always above every build Apple already holds for the app: before an upload the highest one is
+# read from App Store Connect (and from ~/bp-gpui-ios/last-build-number, what this Mac uploaded last), and a date that is not above it (two uploads
+# in a minute, a clock set back, a build uploaded from elsewhere) gives that number plus one. An upload that cannot read either stops.
+# check and upload take the Mac's own heavy lock (lockf -k /tmp/bp-mac-heavy.lockf), like scripts/mac-build.sh. BP_MEASURE is never set here: that
+# flag takes a pairing link from the environment, and an archive must not.
+# scripts/ios-testflight-auto.sh runs `upload` by itself when main's iOS sources change.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -13,8 +18,8 @@ cd "$ROOT" || exit 1
 
 MODE=${1:-check}
 case "$MODE" in
-  version|check|upload) ;;
-  *) echo "usage: $0 [version|check|upload]" >&2; exit 2 ;;
+  version|check|upload|builds) ;;
+  *) echo "usage: $0 [version|check|upload|builds]" >&2; exit 2 ;;
 esac
 
 normalize_version() {
@@ -104,10 +109,12 @@ resolve_version() {
   printf '%s\n' "$best"
 }
 
-VER=$(resolve_version)
-if [ "$MODE" = version ]; then
-  printf '%s\n' "$VER"
-  exit 0
+if [ "$MODE" != builds ]; then
+  VER=$(resolve_version)
+  if [ "$MODE" = version ]; then
+    printf '%s\n' "$VER"
+    exit 0
+  fi
 fi
 
 M=${MAC_SSH:-$ROOT/build/gpui/mac-ssh}
@@ -117,9 +124,16 @@ if [ ! -x "$M" ]; then
 fi
 [ -x "$M" ] || M=ssh
 
+"$M" hs-mac-mini 'mkdir -p ~/bp-gpui-ios/ios && cat > ~/bp-gpui-ios/asc_builds.py' < scripts/mobile/asc_builds.py
+if [ "$MODE" = builds ]; then
+  shift
+  for arg in "$@"; do case "$arg" in *[!A-Za-z0-9=-]*) echo "ios-archive: bad argument: $arg" >&2; exit 2 ;; esac; done
+  exec "$M" hs-mac-mini "python3 ~/bp-gpui-ios/asc_builds.py $*"
+fi
+
 RSYNC_RSH="$M" rsync -a --delete --exclude build --exclude signing.env --exclude Backplane/SolidCraftWeb.bundle mobile/ios/ hs-mac-mini:bp-gpui-ios/ios/
 
-"$M" hs-mac-mini sh -s -- "$MODE" "$VER" <<'REMOTE'
+"$M" hs-mac-mini "lockf -k /tmp/bp-mac-heavy.lockf sh -s -- $MODE $VER" <<'REMOTE'
 set -u
 MODE=$1
 VER=$2
@@ -143,10 +157,16 @@ check)
   ;;
 upload)
   n=$(date +%Y%m%d%H%M)
+  held=$(python3 ~/bp-gpui-ios/asc_builds.py --max 2>/dev/null | tail -1)
+  mine=$(cat ~/bp-gpui-ios/last-build-number 2>/dev/null)
+  case "$held" in ''|*[!0-9]*) held= ;; esac
+  case "$mine" in ''|*[!0-9]*) mine= ;; esac
+  [ -n "$held$mine" ] || { echo "ios-archive: cannot read the builds App Store Connect holds, and no last-build-number here: not choosing a build number blind" >&2; exit 1; }
+  for floor in $held $mine; do [ "$n" -gt "$floor" ] || n=$((floor + 1)); done
   MARKETING_VERSION="$VER" BUILD_NUMBER="$n" sh build.sh archive </dev/null >"$log" 2>&1
   rc=$?
   tail -30 "$log"
-  [ "$rc" -eq 0 ] && echo "version $VER, build number $n"
+  [ "$rc" -eq 0 ] && printf '%s\n' "$n" > ~/bp-gpui-ios/last-build-number && echo "version $VER, build number $n"
   exit "$rc"
   ;;
 *)

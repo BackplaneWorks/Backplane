@@ -42,6 +42,19 @@ From a Linux checkout, with the Mac `hs-mac-mini` reachable through
   likewise syncs `MARKETING_VERSION` / `CFBundleShortVersionString` from the hub
   version when run in a repo checkout (falling back to `project.pbxproj` when
   run standalone without env overrides).
+  `scripts/ios-archive.sh builds [--max | --build N [--wait S]]` reads what
+  App Store Connect holds (build number, version, Apple's processing state,
+  the internal TestFlight state). An upload's build number is the Mac's date
+  and minute, and always above every build Apple already holds.
+- `scripts/ios-testflight-auto.sh`: TestFlight by itself. `main-build.sh`
+  starts it for every new tip of `origin/main`; when the tip differs from the
+  last uploaded commit under `mobile/ios` or `i18n`, it waits until main has
+  stood still for 10 minutes (one upload per burst of merges, one upload at a
+  time), uploads that tip with `ios-archive.sh upload` under `mac-heavy`, and
+  asks App Store Connect until Apple has processed the build. `status` shows
+  the commit and build uploaded last, `now` uploads main's tip at once,
+  `TESTFLIGHT_AUTO=0` in the builder's environment turns it off. Its log is
+  `~/.backplane-gpui-dev/testflight.log`.
 
 Other `scripts/ios-*.sh` helpers (run, pair, shots, measure) exist; none is
 described here.
