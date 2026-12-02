@@ -567,8 +567,9 @@ pub(crate) async fn sweep_holds(hub: &Arc<Hub>, now_s: u64) {
     let inv: Value = serde_json::from_str(&hub.setting("accounts.inventory").await.unwrap_or_default()).unwrap_or(Value::Null);
     let get = |k: &str| held.get(k).cloned().unwrap_or_default(); let names: Vec<String> = held.keys().cloned().collect();
     // the CLI's own login too: its reading is the default allowance (on Nov 7 its weekly-limit hold, with no reset, outlived the limit by a day)
-    let default = fb::default_profile("claude", &hub.setting("allowance.claude").await.unwrap_or_default());
-    let profiles: Vec<&Value> = inv["profiles"].as_array().into_iter().flatten().chain(std::iter::once(&default)).collect();
+    let default_claude = fb::default_profile("claude", &hub.setting("allowance.claude").await.unwrap_or_default());
+    let default_codex = fb::default_profile("codex", &hub.setting("allowance.codex").await.unwrap_or_default());
+    let profiles: Vec<&Value> = inv["profiles"].as_array().into_iter().flatten().chain([&default_claude, &default_codex]).collect();
     let mut ev: Vec<Value> = vec![]; let mut check: Vec<String> = vec![];
     for p in &profiles {
         let gone = fb::clearable(p, &names, &get, now_s);

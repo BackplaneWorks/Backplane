@@ -149,6 +149,7 @@ impl Ids {
             if let Some(n) = d["name"].as_str() { push_unique_ci(&mut ids.names, n); }
         }
         if let Some(e) = snap["default_allowance"]["email"].as_str() { push_unique_ci(&mut ids.emails, e); }
+        if let Some(e) = snap["default_allowance_codex"]["email"].as_str() { push_unique_ci(&mut ids.emails, e); }
         ids
     }
     /// This computer's own: its home folder, login name and host name.

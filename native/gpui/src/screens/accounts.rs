@@ -137,7 +137,7 @@ pub fn menu_rows(snap: &Value, now: u64) -> Vec<MenuRow> {
     let holds = &snap["holds"];
     // the CLI's own login and any added account of the same identity are one row: its usage and holds are theirs together, and a thread on either is on it
     let twins = twins(snap, provider);
-    let own_al = if provider == "claude" { snap["default_allowance"].clone() } else { Value::Null };
+    let own_al = if provider == "claude" { snap["default_allowance"].clone() } else if provider == "codex" { snap["default_allowance_codex"].clone() } else { Value::Null };
     let al = if own_al["windows"].as_array().map_or(true, |w| w.is_empty()) { twins.first().map(|t| t["allowance"].clone()).unwrap_or(own_al) } else { own_al };
     let (mut left, mut out) = left_of(holds, "", &al, now);
     if !out { if let Some(t) = twins.iter().find(|t| holds[string(t, "id")]["text"].is_string()) { (left, out) = left_of(holds, &string(t, "id"), &Value::Null, now) } }
@@ -699,7 +699,10 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Accounts, s: f32) 
 
 fn window_name(w: &Value) -> String {
     if let Some(l) = w["label"].as_str().filter(|l| !l.is_empty()) { return l.to_string() }
-    match w["scope"].as_str().unwrap_or("") { "five_hour" => trs("5-hour"), "seven_day" => trs("Weekly"), "seven_day_opus" => trs("Weekly Opus"), "seven_day_sonnet" => trs("Weekly Sonnet"), o => o.replace('_', " ") }
+    match w["scope"].as_str().unwrap_or("") {
+        "five_hour" => trs("5-hour"), "seven_day" => trs("Weekly"), "seven_day_opus" => trs("Weekly Opus"), "seven_day_sonnet" => trs("Weekly Sonnet"),
+        o => match w["window_minutes"].as_f64().map(|m| m.round() as u64) { Some(300) => trs("5-hour"), Some(10080) => trs("Weekly"), _ => o.replace('_', " ") },
+    }
 }
 /// "in 2d 3h" / "in 4h 5m" / "in 12m" / "now" for a reset time in epoch seconds.
 pub fn resets_in(at: u64, now: u64) -> String {
@@ -797,6 +800,7 @@ mod tests {
         let ps: Vec<Value> = (0..11).map(|i| json!({"id":format!("p{i}"),"provider":"claude","label":format!("A{i}"),"epoch":1,"state":"connected","identity":{}})).chain([json!({"id":"c","provider":"codex","label":"C","epoch":1,"state":"connected"})]).collect();
         let r = menu_rows(&json!({"profiles":ps,"thread":{"provider":"claude","binding":""}}), 0); assert_eq!(r.len(), 12, "the default and eleven: codex's is not this thread's"); assert_eq!((r[8].key, r[9].key), (Some(9), None)); assert!(r[0].on, "no binding is the default account");
         let c = menu_rows(&json!({"profiles":[{"id":"c","provider":"codex","label":"C","epoch":1,"state":"connected"}],"thread":{"provider":"codex","binding":"{\"id\":\"c\",\"epoch\":1}"},"default_allowance":{"windows":[{"scope":"five_hour","used_percent":1.0}]}}), 0); assert_eq!(c[0].left, "", "the kept default reading is Claude's"); assert!(c[1].on);
+        let c2 = menu_rows(&json!({"profiles":[],"thread":{"provider":"codex","binding":""},"default_allowance_codex":{"windows":[{"name":"codex/primary","scope":"codex","window_minutes":10080.0,"used_percent":20.0}]}}), 0); assert_eq!(c2[0].left, "Weekly  80% left", "Codex's own default reading populates its menu row");
     }
     #[test] fn setup_connect_opens_the_newest_live_link_of_its_account_once() {
         let snap = json!({"attempts": [
