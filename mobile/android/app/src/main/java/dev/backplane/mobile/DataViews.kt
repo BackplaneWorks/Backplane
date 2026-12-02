@@ -269,7 +269,11 @@ private fun PairScreen(onDemo: (() -> Unit)? = null) {
         Text(if (DataClient.needsRepair) Msg.android_pair_repair else if (DataClient.adding) Msg.android_hub_add else Msg.native_pair_title, color = dcs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(4.dp))
         Text(if (DataClient.needsRepair) Msg.android_pair_revoked else Msg.android_pair_paste, color = dcs.onSurfaceVariant, fontSize = 14.sp)
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
+        EnterpriseCard(inSettings = false, onConnected = {})
+        Spacer(Modifier.height(16.dp))
+        DLine()
+        Spacer(Modifier.height(16.dp))
         // the keyboard's Done presses Pair, Next (address) moves to the code, Go (code) presses Pair with code: each only when its button is on
         val pairGo = { if (text.isNotBlank() && !DataClient.pairingBusy) DataClient.pair(text) }
         val codeGo = {
@@ -294,7 +298,7 @@ private fun PairScreen(onDemo: (() -> Unit)? = null) {
         val others = DataClient.links.drop(1).mapNotNull { Pairing.key(it) }
         if (DataClient.needsRepair && others.isNotEmpty()) {
             Spacer(Modifier.height(16.dp)); Text(Msg.android_pair_other, color = dcs.onSurfaceVariant, fontSize = 13.sp); Spacer(Modifier.height(8.dp))
-            others.forEach { k -> DBtn(k, false, modifier = Modifier.testTag("pair.use.$k")) { DataClient.useHub(k) } }
+            others.forEach { k -> DBtn(DataClient.hubLabel(k), false, modifier = Modifier.testTag("pair.use.$k")) { DataClient.useHub(k) } }
         }
         Spacer(Modifier.height(24.dp))
         Text(Msg.android_pair_code_lead, color = dcs.onSurfaceVariant, fontSize = 13.sp)
@@ -486,7 +490,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
     }
     Column(Modifier.fillMaxSize().background(dcs.surfaceVariant)) {
         DBar(DataClient.hubName.ifEmpty { "Backplane" }, null, { dismiss ->
-            DataClient.links.drop(1).mapNotNull { Pairing.key(it) }.forEach { k -> DropdownMenuItem({ Text(k, fontFamily = BpMono) }, { dismiss(); DataClient.useHub(k) }, Modifier.testTag("home.hub.use.$k")) }
+            DataClient.links.drop(1).mapNotNull { Pairing.key(it) }.forEach { k -> DropdownMenuItem({ Text(DataClient.hubLabel(k), fontFamily = BpMono) }, { dismiss(); DataClient.useHub(k) }, Modifier.testTag("home.hub.use.$k")) }
             DropdownMenuItem({ Text(Msg.android_hub_add, fontFamily = BpUi) }, { dismiss(); DataClient.pairingError = ""; DataClient.adding = true }, Modifier.testTag("home.hub.add"))
             if (termsOn()) DropdownMenuItem({ Text(Msg.android_terminals, fontFamily = BpUi) }, { dismiss(); termsOpen(null) }, Modifier.testTag("home.hub.terms"))
         }) {
@@ -1687,7 +1691,7 @@ private fun SettingsScreen(back: () -> Unit, hub: () -> Unit, accounts: () -> Un
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // the hub connected to now: the one in use, or the home hub while that one cannot be reached
                     val on = k == DataClient.usingKey
-                    Text(k, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(DataClient.hubLabel(k), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     // its state as the app's small pill, on the address's line
                     if (on) StatusPill(when (DataClient.conn) {
                         DataClient.Conn.ONLINE -> StatusPillModel(PillKind.DONE, Msg.android_online, PillTone.OK)
@@ -1706,6 +1710,9 @@ private fun SettingsScreen(back: () -> Unit, hub: () -> Unit, accounts: () -> Un
                 DBtn(Msg.android_hub, false, modifier = Modifier.testTag("settings.hub"), onClick = hub)
                 DBtn(Msg.android_hub_add, false, modifier = Modifier.testTag("settings.hub.add")) { DataClient.pairingError = ""; DataClient.adding = true }
             }
+            DLine()
+            EnterpriseCard(inSettings = true, onConnected = back)
+            DLine()
             // the uberbot's name and cat (feature cats), beside the agents' settings
             if (DataClient.has("cats")) UberSettings()
             BotsSettings()

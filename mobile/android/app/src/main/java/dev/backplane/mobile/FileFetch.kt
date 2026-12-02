@@ -19,7 +19,7 @@ object FileFetch {
     /** A share's route carries its own credential: the device's token is not sent with it. */
     fun isShare(route: String) = route.startsWith("/s/")
     /** Whether the address made from a route still asks for that route (no `..` or `\` in it took it elsewhere). */
-    fun sameRoute(encodedPath: String, route: String) = encodedPath == route
+    fun sameRoute(encodedPath: String, route: String, basePath: String = "") = encodedPath == basePath + route
 
     /** A name safe to be a file's: no folder in it, never `.` or `..`. */
     fun safeName(n: String): String { val t = n.replace('/', '_').replace('\\', '_').trim(); return if (t.isEmpty() || t == "." || t == "..") "download" else t }

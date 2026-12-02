@@ -13,6 +13,7 @@ class DataActivity : ComponentActivity() {
         AppSettings.init(this)
         // the system's language (a change of it makes the activity anew): Automatic follows it (Tr.kt)
         Tr.system = resources.configuration.locales[0].language
+        EnterpriseAuth.init(this)
         DataClient.init(this)
         DataClient.channels()
         intent?.data?.let { route(it) }
@@ -38,8 +39,9 @@ class DataActivity : ComponentActivity() {
     }
     // an alert's link: "account:<id>" opens that account's sign-in (an expired sign-in's alert) instead of the thread
     private fun linked(i: android.content.Intent?) { i?.getStringExtra("hub")?.takeIf(String::isNotEmpty)?.let { DataClient.openHub(it) }; i?.getStringExtra("link")?.takeIf { it.startsWith("account:") }?.let { DataClient.openAccount = it.removePrefix("account:"); DataClient.openFromIntent = null } }
-    // backplane://thread/<id> opens that thread, backplane://account/<id> that account's sign-in; any other link of this app's scheme asks before it pairs
+    // backplane://enterprise/callback finishes Enterprise sign-in; backplane://thread/<id> opens that thread, backplane://account/<id> that account's sign-in; any other link of this app's scheme asks before it pairs
     private fun route(u: android.net.Uri) {
+        if (EnterpriseLogic.isCallbackUri(u.toString())) { EnterpriseAuth.handleCallback(u.toString()); return }
         if (u.scheme != BuildConfig.URL_SCHEME || u.host == "google") return
         // debug builds only: bpgpui://unpair forgets the hub in this process (a test's fresh start without pm clear or force-stop: on the emulator,
         // every app process that draws and then dies leaves its rendering memory behind on the host; scripts/android-emu.sh fresh)

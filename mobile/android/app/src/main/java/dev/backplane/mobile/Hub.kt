@@ -87,6 +87,13 @@ object Pairing {
             origin + "/#token=" + token
         }
     }
+    fun basePath(link: String): String {
+        val u = Uri.parse(socket(link) ?: return "")
+        return EnterpriseLogic.relayBasePath(u.path)
+    }
+
+    fun isRelayHub(link: String): Boolean = basePath(link).isNotEmpty()
+
     fun socket(link: String): String? {
         var s = link.trim()
         if (s.isEmpty()) return null
@@ -94,10 +101,11 @@ object Pairing {
         if (!s.contains("://")) s = "http://$s"
         val u = Uri.parse(s)
         val host = u.host ?: return null
-        val token = Regex("token=([0-9a-f]+)").find((u.fragment ?: "") + "&" + (u.query ?: ""))?.groupValues?.get(1)
-        val scheme = if (u.scheme == "https") "wss" else "ws"
+        val token = EnterpriseLogic.extractToken(u.fragment, u.query)
+        val scheme = if (u.scheme == "https" || u.scheme == "wss") "wss" else "ws"
         val port = if (u.port > 0) ":${u.port}" else ""
-        return "$scheme://$host$port/ws" + (token?.let { "?token=$it" } ?: "")
+        val basePath = EnterpriseLogic.relayBasePath(u.path)
+        return "$scheme://$host$port$basePath/ws" + (token?.let { "?token=$it" } ?: "")
     }
 
     fun viewSocket(link: String): String? = socket(link)?.let {
@@ -110,17 +118,18 @@ object Pairing {
         val w = Uri.parse(socket(link) ?: return null)
         val scheme = if (w.scheme == "wss") "https" else "http"
         val port = if (w.port > 0) ":${w.port}" else ""
+        val basePath = EnterpriseLogic.relayBasePath(w.path)
         val q = listOfNotNull(if (token) w.getQueryParameter("token")?.let { "token=$it" } else null, query.ifEmpty { null })
-        return "$scheme://${w.host}$port$path" + (if (q.isEmpty()) "" else "?" + q.joinToString("&"))
+        return "$scheme://${w.host}$port$basePath$path" + (if (q.isEmpty()) "" else "?" + q.joinToString("&"))
     }
 
     fun token(link: String): String? = socket(link)?.let { Uri.parse(it).getQueryParameter("token") }
 
-    // the hub's key: host:port, the same for every link to it
+    // the hub's key: host:port (or host:port~vmId for a Cloud Hub), the same for every link to it
     fun key(link: String): String? {
         val u = Uri.parse(socket(link) ?: return null)
         val host = u.host ?: return null
-        return if (u.port > 0) "$host:${u.port}" else host
+        return EnterpriseLogic.hubKey(host, u.port, u.path)
     }
 }
 
