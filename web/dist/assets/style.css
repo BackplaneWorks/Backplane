@@ -1321,6 +1321,16 @@ html.light .bp-code-block { background: var(--panel); }
 .bp-work-act { flex-shrink: 0; }
 .bp-work-error { color: var(--bad); font-size: 12px; }
 
+/* What waits for the agent, over the composer (queue-strip.ts): the desktop's strip, the phones' rows. */
+.bp-queue { flex-shrink: 0; border-top: 1px solid var(--line); background: var(--panel); padding: 4px 14px; display: flex; flex-direction: column; gap: 2px; max-height: 30vh; overflow-y: auto; }
+.bp-queue-row { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.bp-queue-tag { flex-shrink: 0; font-family: var(--mono); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 1px 7px; }
+.bp-queue-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: var(--text); }
+.bp-queue-act { flex-shrink: 0; padding: 2px 8px; font-size: 12px; }
+.bp-queue-more { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+.bp-queue-error { color: var(--bad); font-size: 12px; }
+@media (max-width: 520px) { .bp-queue-row { flex-wrap: wrap; } .bp-queue-text { flex-basis: calc(100% - 80px); } }
+
 .bp-composer {
   flex-shrink: 0;
   border-top: 1px solid var(--line);
