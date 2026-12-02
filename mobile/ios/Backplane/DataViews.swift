@@ -63,6 +63,9 @@ struct DataRoot: View {
             if let t = ProcessInfo.processInfo.environment["BACKPLANE_SELECT"], !t.isEmpty { if t.hasPrefix("@") { path.append(DPage(name: String(t.dropFirst()))) } else if t.hasPrefix("viewer:") { let id = String(t.dropFirst(7)); path.append(id); path.append(DViewerRoute(id: id)) } else { path.append(t) } }
             // a link as if opened from outside, through the same route as onOpenURL: a simulator cannot answer iOS's own "Open in …?" before it
             if let s = ProcessInfo.processInfo.environment["BACKPLANE_OPEN_URL"], let u = URL(string: s) { try? await Task.sleep(for: .seconds(1)); route(u) }
+            // the Enterprise account without hands (scripts/mobile/ios-enterprise-journey.sh): "<server> <token> [sheet|connect]" signs in with the token,
+            // loads the Cloud Hubs, then opens the account's sheet or connects to the first hub that is online (waking a stopped one first)
+            if let e = ProcessInfo.processInfo.environment["BACKPLANE_ENTERPRISE"] { await enterpriseJourney(e.split(separator: " ").map(String.init)) }
             #endif
         }
         .onChange(of: phase) { _, p in
@@ -105,6 +108,31 @@ struct DataRoot: View {
     }
 
     /// This app's links, its one handler: backplane://thread/<id> opens that thread, backplane://account/<id> that account's sign-in; any other (a pairing link) asks first (DataClient.opened).
+    #if DEBUG
+    private func enterpriseJourney(_ a: [String]) async {
+        guard a.count >= 2 else { return }
+        let ep = EnterprisePush.shared
+        let problem = await ep.signIn(urlString: a[0], token: a[1])
+        NSLog("BPENT signin %@ email=%@", problem ?? "ok", ep.accountEmail)
+        guard problem == nil else { return }
+        client.refreshCloudLinks()
+        await ep.refreshHubs()
+        NSLog("BPENT hubs %@ %@", ep.hubs.map { "\($0.name)=\(EnterpriseLogic.status($0).rawValue)" }.joined(separator: ","), ep.hubsError)
+        let what = a.count > 2 ? a[2] : ""
+        if what == "sheet" { enterprise = true }
+        guard what == "connect" else { return }
+        if let h = ep.hubs.first(where: EnterpriseLogic.canWake), !ep.hubs.contains(where: EnterpriseLogic.canConnect) {
+            NSLog("BPENT wake %@", h.name)
+            await ep.wake(h.id)
+            for _ in 0..<60 where !ep.hubs.contains(where: EnterpriseLogic.canConnect) { try? await Task.sleep(for: .seconds(2)) }
+        }
+        guard let h = ep.hubs.first(where: EnterpriseLogic.canConnect) else { NSLog("BPENT connect none online %@", ep.hubsError); return }
+        client.connectCloud(h.id)
+        NSLog("BPENT connect %@ key=%@", h.name, client.usingKey)
+        for _ in 0..<40 where client.conn != .online { try? await Task.sleep(for: .milliseconds(500)) }
+        NSLog("BPENT conn %@ threads=%d %@", client.conn.rawValue, client.threads.count, client.failure)
+    }
+    #endif
     private func route(_ url: URL) {
         if url.isFileURL { take(url); return }
         guard url.scheme == "backplane" || url.scheme == AppIdentity.scheme else { return }
