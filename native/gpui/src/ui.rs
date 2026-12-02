@@ -162,6 +162,9 @@ pub(crate) fn rail_lit_id(thread: &Value, local: bool, pane_frame: Option<&str>,
     let rows = rail_rows(&thread["viewer"], sim_rail);
     let kicad_on = kicad_lit_id(&rows, local, crate::screens::viewer::holds_editor(thread), diff_on, pane_frame);
     let active_kind = if diff_on { "diff".to_owned() } else { crate::screens::viewer::active_kind(&thread["viewer"], pending) };
+    // Split on show lights Board, Schematic and 3D, yet the lit id is Split's own: its key pressed again (and Esc) shuts it, as on the rail before
+    let exact = |r: &RailRow| kicad_on.is_none() && rail_row_hidden(r.group) && pending.unwrap_or(&active_kind) == r.id;
+    if let Some(r) = rows.iter().find(|r| r.state != "disabled" && exact(r)) { return Some(r.id.to_string()); }
     rows.into_iter()
         .find(|r| r.id != "terminal" && r.state != "disabled" && viewer_row_on(r, kicad_on, pending, &active_kind))
         .map(|r| r.id.to_string())
@@ -2062,6 +2065,13 @@ mod tests {
         // Enabled target row on a local thread holding the editor is lit.
         assert_eq!(kicad_lit_id(&no_gerbers, true, true, false, Some("PCB")), Some("board"));
 
+        // Split open: the lit id is Split's own (its key pressed again shuts it), though the rail lights the three views it lays out
+        let split = json!({"viewer":{"open":"split","rail":[
+            {"id":"board","group":"design","state":"off"},{"id":"schematic","group":"design","state":"off"},{"id":"3d","group":"design","state":"off"},
+            {"id":"split","group":"layout","state":"on"},{"id":"files","group":"work","state":"off"}]}});
+        assert_eq!(rail_lit_id(&split, false, None, None).as_deref(), Some("split"));
+        assert_eq!(rail_lit_id(&split, false, None, Some("board")).as_deref(), Some("board"));
+        assert_eq!(rail_lit_id(&split, false, None, Some("")), None);
         // rail_lit_id end-to-end (used by both rail rendering and rail_press close check):
         let thread = json!({"viewer":{"open":"board","rail":[
             {"id":"board","state":"on"},{"id":"schematic","state":"off"},{"id":"files","state":"off"}]}});
