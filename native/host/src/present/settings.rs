@@ -1007,6 +1007,7 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     v.extend([
         row("KiCad over its API", "Edit boards live in a running KiCad instance.", chips(&["on", "off"], set(st, "kicad.ipc", "on"), "kicad.ipc")),
         row("Plan before routing", "Require routing plan approval on complex boards.", chips(&["on", "off"], onoff(crate::plan::is_on(set(st, crate::plan::SETTING, ""))), crate::plan::SETTING)),
+        row("PCB autorouter", "Built-in uses Backplane's own router (agents may opt into tscircuit when installed). tscircuit defaults multi-net routes to external @tscircuit/capacity-autorouter. Off disables external autorouters.", { let cur = set(st, "kicad.autorouter", "builtin"); vec![btn("Built-in", "setting", "kicad.autorouter=builtin", cur == "builtin"), btn("tscircuit", "setting", "kicad.autorouter=tscircuit", cur == "tscircuit"), btn("Off", "setting", "kicad.autorouter=off", cur == "off")] }),
         row("Mech tab", "Default 3D viewer for mechanical parts.", { let cur = super::thread::mech_view(st); vec![btn("SolidCraft", "setting", "viewer.mech=solidcraft", cur == "solidcraft"), btn("Backplane's viewer", "setting", "viewer.mech=backplane", cur == "backplane")] }),
         row("Board 3D", "Native live renderer or kicad-cli export.", chips(&["native", "kicad-cli"], set(st, "viewer.board3d", "native"), "viewer.board3d")),
     ]);

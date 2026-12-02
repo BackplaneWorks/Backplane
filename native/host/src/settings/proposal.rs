@@ -29,6 +29,7 @@ fn theme(v: &str, _: &Ctx) -> bool { v == "dark" || v == "light" }
 fn quiet(v: &str, _: &Ctx) -> bool { v == "off" || crate::push::window(v).is_some() }
 fn mech(v: &str, _: &Ctx) -> bool { v == "solidcraft" || v == "backplane" }
 fn eda_backend(v: &str, _: &Ctx) -> bool { matches!(v, "auto" | "kicad" | "tscircuit") }
+fn autorouter(v: &str, _: &Ctx) -> bool { matches!(v, "builtin" | "tscircuit" | "off") }
 fn files_mb(v: &str, _: &Ctx) -> bool { v.len() <= 4 && v.parse::<u64>().is_ok_and(|n| (1..=4000).contains(&n)) && !v.starts_with('0') }
 fn channel(v: &str, _: &Ctx) -> bool { matches!(v, "stable" | "beta" | "nightly") }
 pub const PROVIDERS: [&str; 8] = ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp"];
@@ -54,6 +55,7 @@ pub const SPECS: &[Spec] = &[
     Spec { key: "agent.thinking", label: "Show thinking", page: "Agents", default: "off", check: on_off },
     Spec { key: "eda.backend", label: "EDA backend", page: "Editors", default: "auto", check: eda_backend },
     Spec { key: "viewer.mech", label: "Mech tab", page: "Editors", default: "solidcraft", check: mech },
+    Spec { key: "kicad.autorouter", label: "PCB autorouter", page: "Editors", default: "builtin", check: autorouter },
     Spec { key: "files.max.mb", label: "Largest attachment (MB)", page: "General", default: "512", check: files_mb },
     Spec { key: "update.channel", label: "Update channel", page: "About", default: "stable", check: channel },
     // the switch and the order are one row in Settings (its On/Off), the order the rows under it
@@ -79,6 +81,7 @@ pub fn shown(key: &str, v: &str) -> String {
         ("agent.model", "default") => "Provider default".into(),
         ("eda.backend", "auto") => "Either (auto)".into(), ("eda.backend", "kicad") => "KiCad".into(), ("eda.backend", "tscircuit") => "tscircuit".into(),
         ("viewer.mech", "solidcraft") => "SolidCraft".into(), ("viewer.mech", "backplane") => "Backplane's viewer".into(),
+        ("kicad.autorouter", "builtin") => "Built-in (tscircuit opt-in)".into(), ("kicad.autorouter", "tscircuit") => "tscircuit".into(),
         ("files.max.mb", n) => format!("{n} MB"),
         ("update.channel", c) => { let mut s = c.to_string(); if let Some(f) = s.get_mut(0..1) { f.make_ascii_uppercase() } s }
         ("notify.quiet", w) => w.replacen('-', "–", 1),
@@ -176,7 +179,7 @@ fn lookup(v: &[(String, String)]) -> impl Fn(&str) -> String + '_ { move |k: &st
 pub async fn tool_inspect(hub: &Arc<Hub>, models: &Value) -> (bool, Value) {
     let now = now_values(hub).await; let get = lookup(&now);
     let allowed = |k: &str| -> Value { match k {
-        "ui.theme" => json!(["dark", "light"]), "eda.backend" => json!(["auto", "kicad", "tscircuit"]), "viewer.mech" => json!(["solidcraft", "backplane"]),
+        "ui.theme" => json!(["dark", "light"]), "eda.backend" => json!(["auto", "kicad", "tscircuit"]), "viewer.mech" => json!(["solidcraft", "backplane"]), "kicad.autorouter" => json!(["builtin", "tscircuit", "off"]),
         "update.channel" => json!(["stable", "beta", "nightly"]), "agent.provider" => json!(PROVIDERS),
         "notify.quiet" => json!("off, or HH:MM-HH:MM (24 hours)"), "files.max.mb" => json!("1..4000"),
         "agent.model" => json!("default, or a model of the default provider (see models)"), "fallback.chain" => json!("comma-separated installed provider/model, at most 16"),
