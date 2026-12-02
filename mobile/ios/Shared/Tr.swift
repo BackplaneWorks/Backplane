@@ -50,11 +50,6 @@ enum Tr {
     }
 
     /// English text in the language on show (see the top of this file).
-    /// A note of several lines (the hub's rows: each line is one sentence of the catalog): each line in the person's language.
-    static func lines(_ text: String) -> String {
-        if lang == "en" || !text.contains("\n") { return t(text) }
-        return text.split(separator: "\n", omittingEmptySubsequences: false).map { t(String($0)) }.joined(separator: "\n")
-    }
     static func t(_ text: String) -> String {
         let tag = lang
         if tag == "en" || text.isEmpty { return text }
