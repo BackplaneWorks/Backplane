@@ -144,7 +144,10 @@ fn read_json(p: &Path) -> Value { std::fs::read_to_string(p).ok().and_then(|t| s
 fn roots(env: &Env, cwd: &str) -> Vec<Root> {
     let home = PathBuf::from(&env.home); let mut v: Vec<Root> = vec![];
     let mut add = |dir: PathBuf, kind: Kind, group: &str, plugin: &str, scope, kistack| if !v.iter().any(|r| r.dir == dir) { v.push(Root { dir, kind, group: group.into(), plugin: plugin.into(), scope, kistack }) };
-    for dir in directories(Path::new(cwd)).into_iter().rev().filter(|d| *d != home) {
+    // `directories` answers with real paths: the home is compared as its real path too, or a home reached through a link (macOS /var, a short
+    // Windows name, a linked /home) would be read as a project folder and its skills would beat Backplane's pinned copies.
+    let real_home = crate::plat::fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+    for dir in directories(Path::new(cwd)).into_iter().rev().filter(|d| *d != home && *d != real_home) {
         for (rel, kind, group) in locations(true) { add(dir.join(rel), kind, group, "", "Project", false); }
     }
     // Backplane's pinned KiStack copy takes precedence over user-level copies (such as stale ~/.agents/skills/kicad-*),

@@ -113,6 +113,15 @@ mod tests {
             assert!(picked.kistack && picked.path.replace('\\', "/").contains("hub/kistack/skills/schematic/SKILL.md"), "{prov} picked {}", picked.path);
         }
         assert!(crate::agents::skills::prepare("$kicad-schematic draw it", &ss, "codex", false).replace('\\', "/").contains("hub/kistack/skills/schematic/SKILL.md"), "Codex is told the pinned KiStack file");
+        // a home reached through a link (macOS /var, a linked /home) is still the home: its copy stays the person's, under the pinned one
+        #[cfg(unix)] {
+            let link = h.join("linked-home"); std::os::unix::fs::symlink(&home, &link).unwrap();
+            let env = crate::agents::skills::Env { home: link.to_string_lossy().into(), hub_home: h.join("hub"), kistack: env.kistack.clone(), codex_home: None };
+            let ss = crate::agents::skills::scan_all(&env, &link.to_string_lossy());
+            let f = crate::agents::skills::lookup(&ss, "kicad-schematic").expect("listed");
+            assert_eq!((f.group.as_str(), f.kind, f.kistack), ("Backplane", crate::agents::skills::Kind::Hub, true), "a linked home is no project");
+            assert!(ss.iter().all(|f| f.group != "Agents · project"), "the home's skills are the person's, not a project's");
+        }
         // a project-scoped override still wins over pinned KiStack when cwd is inside that project
         let proj = h.join("proj"); let ovr = proj.join(".backplane/skills/schematic/SKILL.md");
         std::fs::create_dir_all(ovr.parent().unwrap()).unwrap();

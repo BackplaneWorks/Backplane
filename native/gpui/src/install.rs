@@ -202,7 +202,9 @@ pub fn shortcut_icon_repair_ps(lnk: &Path, prefix: &Path, icon_exe: &Path) -> St
     let q = |p: &Path| p.display().to_string().replace('\'', "''");
     let guard = prefix.join("backplane.exe"); // i18n-ok: Windows binary name
     let want_icon = format!("{},0", q(icon_exe)); // i18n-ok: Windows icon location
-    format!("$lnk = '{}'; $guard = '{}'; $want = '{}'; $sh = New-Object -ComObject WScript.Shell; $s = $sh.CreateShortcut($lnk); if ($s.TargetPath -ieq $guard -and $s.IconLocation -ine $want) {{ $s.IconLocation = $want; $s.Save() }}", q(lnk), q(&guard), want_icon) // i18n-ok: PowerShell shortcut migration
+    // The shell hands back TargetPath in its own spelling: a prefix written with an 8.3 short name (C:\Users\RUNNER~1\...) comes back long, so the
+    // two are also compared as the file system's short paths (the same file either way) before the shortcut is said to be someone else's.
+    format!("$lnk = '{}'; $guard = '{}'; $want = '{}'; $sh = New-Object -ComObject WScript.Shell; $s = $sh.CreateShortcut($lnk); $same = $s.TargetPath -ieq $guard; if (-not $same) {{ try {{ $fs = New-Object -ComObject Scripting.FileSystemObject; $same = $fs.GetFile($s.TargetPath).ShortPath -ieq $fs.GetFile($guard).ShortPath }} catch {{ $same = $false }} }}; if ($same -and $s.IconLocation -ine $want) {{ $s.IconLocation = $want; $s.Save() }}", q(lnk), q(&guard), want_icon) // i18n-ok: PowerShell shortcut migration
 }
 
 #[cfg(windows)]
@@ -331,7 +333,7 @@ mod tests {
         assert_eq!(choose_icon_exe(guard.clone(), false, app.clone(), true), Some(app.clone()));
         assert_eq!(choose_icon_exe(guard.clone(), false, app, false), None);
         let ps = shortcut_icon_repair_ps(&pre.join("Backplane.lnk"), &pre, &guard);
-        assert!(ps.contains("$s.TargetPath -ieq $guard") && ps.contains("backplane.exe,0"));
+        assert!(ps.contains("$s.TargetPath -ieq $guard") && ps.contains("GetFile($guard).ShortPath") && ps.contains("backplane.exe,0"));
     }
 
     #[cfg(windows)]
@@ -356,10 +358,12 @@ mod tests {
             q(&lnk), q(&guard), q(&legacy_icon));
         assert!(std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &mk]).status().unwrap().success());
         assert!(repair_start_menu_shortcut_in(&appdata, &pre, &cur_app));
-        let rd = format!("(New-Object -ComObject WScript.Shell).CreateShortcut('{}').IconLocation", q(&lnk));
+        // read back as the file system's short path on both sides: the temp dir may be spelt short (RUNNER~1) and the shell may answer long
+        let rd = format!("$i = (New-Object -ComObject WScript.Shell).CreateShortcut('{}').IconLocation; $fs = New-Object -ComObject Scripting.FileSystemObject; $fs.GetFile($i.Substring(0, $i.LastIndexOf(','))).ShortPath; $fs.GetFile('{}').ShortPath; $i.Substring($i.LastIndexOf(','))", q(&lnk), q(&guard));
         let out = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &rd]).output().unwrap();
-        let icon_loc = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        assert_eq!(icon_loc.to_ascii_lowercase(), format!("{},0", guard.display()).to_ascii_lowercase());
+        let text = String::from_utf8_lossy(&out.stdout).to_string(); let got: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        assert_eq!(got.len(), 3, "{text} {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(got[0].to_ascii_lowercase(), got[1].to_ascii_lowercase(), "the icon is the guard's"); assert_eq!(got[2], ",0");
         assert!(!repair_start_menu_shortcut_in(&appdata, &pre, &cur_app), "already migrated shortcut must not re-run repair");
     }
 }

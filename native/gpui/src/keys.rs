@@ -667,8 +667,9 @@ mod tests {
     fn pk(key: &str) -> String {
         if !mac() || !key.starts_with("ctrl-") || key.contains("alt") || key == "ctrl-enter" || TABLE.iter().any(|x| x.key == key) { key.to_string() } else { key.replacen("ctrl-", "cmd-", 1) }
     }
-    fn does(l: &Local, key: &str, ctx: &[&str]) -> String {
-        let key = &pk(key);
+    fn does(l: &Local, key: &str, ctx: &[&str]) -> String { does_as_typed(l, &pk(key), ctx) }
+    /// `does` for a chord exactly as written, on every platform: a person's own rebinding is stored as typed (Ctrl stays Ctrl on a Mac).
+    fn does_as_typed(l: &Local, key: &str, ctx: &[&str]) -> String {
         let map = Keymap::new(bindings(l));
         let stack: Vec<KeyContext> = ["Backplane"].iter().chain(ctx.iter()).map(|c| KeyContext::parse(c).unwrap()).collect();
         let ks = [Keystroke::parse(key).unwrap()];
@@ -1003,7 +1004,7 @@ mod tests {
         assert_eq!(take(&moved, "models", &k("secondary-k")), Take::Set(norm("secondary-k").unwrap()), "an entry's keys as they are now");
         assert_eq!(take(&moved, "models", &k("ctrl-alt-k")), used("ctrl-alt-k", "Commands: jump to a thread or run a command"));
         // stored, bound, and reset to its default
-        let mut l = Local::default(); assert!(l.set("shortcut", "models\u{1f}ctrl-shift-y")); assert_eq!(does(&l, "ctrl-shift-y", &[]), "keys::ModelPicker"); assert_eq!(does(&l, "ctrl-m", &[]), "");
+        let mut l = Local::default(); assert!(l.set("shortcut", "models\u{1f}ctrl-shift-y")); assert_eq!(does_as_typed(&l, "ctrl-shift-y", &[]), "keys::ModelPicker"); assert_eq!(does(&l, "ctrl-m", &[]), "");
         assert!(!l.set("shortcut", "models\u{1f}y"), "a key the app keeps is never stored"); assert!(l.set("shortcut-reset", "models")); assert_eq!(l.key("models"), "ctrl-m"); assert_eq!(does(&l, "ctrl-m", &[]), "keys::ModelPicker");
     }
     #[test] fn keys_read_per_platform() {
