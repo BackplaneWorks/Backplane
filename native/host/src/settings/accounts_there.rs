@@ -321,6 +321,7 @@ async fn publish(hub: &Arc<Hub>) {
 static SUMMARIES: Mutex<Vec<(PathBuf, String, Value)>> = Mutex::new(Vec::new());
 static SUMMARIZING: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 const SUMMARY_FOR_S: u64 = 120;
+const SUMMARY_TRIES: u32 = 6;
 /// A machine's answer cut down to what the checklist says: no session, no link, no code, no account name.
 pub fn summary_of(data: &Value, error: &str, at: u64) -> Value {
     let providers: Vec<Value> = data["providers"].as_array().into_iter().flatten().filter(|p| s(p, "kind") != GOOGLE)
@@ -336,11 +337,13 @@ fn keep_summary(hub: &Hub, link: &str, v: Value) {
 }
 async fn publish_summaries(hub: &Arc<Hub>) {
     let live: Vec<String> = hub.far_machines().into_iter().map(|x| x.0).collect();
-    let m: serde_json::Map<String, Value> = { let mut g = SUMMARIES.lock().unwrap(); g.retain(|(h, l, _)| *h != hub.cfg.home || live.contains(l)); g.iter().filter(|(h, _, _)| *h == hub.cfg.home).map(|(_, l, v)| (l.clone(), v.clone())).collect() };
+    let mut m: serde_json::Map<String, Value> = { let mut g = SUMMARIES.lock().unwrap(); g.retain(|(h, l, _)| *h != hub.cfg.home || live.contains(l)); g.iter().filter(|(h, _, _)| *h == hub.cfg.home).map(|(_, l, v)| (l.clone(), v.clone())).collect() };
+    // the provider the uberbot runs on (`@uber`): the one a machine must be signed in to before the uberbot can move there
+    m.insert("@uber".into(), json!(crate::net::homemove::uber_provider(hub).await));
     hub.set_info("signin.summary", &Value::Object(m).to_string()).await;
 }
 /// Ask every linked machine of the owner's whose summary is old (or all of them, `fresh`) what is installed and signed in there. Returns at once.
-pub fn summarize_soon(hub: &Arc<Hub>, fresh: bool) { summarize(hub, fresh, false) }
+pub fn summarize_soon(hub: &Arc<Hub>, fresh: bool) { summarize(hub, fresh, false); let hub = hub.clone(); tokio::spawn(async move { publish_summaries(&hub).await }); }
 /// The same for the machines never asked yet (one just paired): the finder's pass calls it, so a new machine's set-up list fills by itself.
 pub fn summarize_new(hub: &Arc<Hub>) { summarize(hub, false, true) }
 fn summarize(hub: &Arc<Hub>, fresh: bool, only_new: bool) {
@@ -351,7 +354,10 @@ fn summarize(hub: &Arc<Hub>, fresh: bool, only_new: bool) {
         { let mut g = SUMMARIZING.lock().unwrap(); if g.iter().any(|(h, l)| *h == hub.cfg.home && *l == link) { continue } g.push((hub.cfg.home.clone(), link.clone())); }
         let hub = hub.clone();
         tokio::spawn(async move {
-            let r = ask(&hub, &link, "signin.state", &json!({"fresh": fresh})).await;
+            // a machine just paired refuses for its first seconds (it has not yet counted this computer as the owner's), and one waking up
+            // is away for a few: asked again before the page says it could not be asked
+            let mut r = ask(&hub, &link, "signin.state", &json!({"fresh": fresh})).await;
+            for _ in 0..SUMMARY_TRIES { if r.is_ok() { break } tokio::time::sleep(Duration::from_secs(4)).await; r = ask(&hub, &link, "signin.state", &json!({"fresh": fresh})).await; }
             let at = now_ms() / 1000;
             keep_summary(&hub, &link, match &r { Ok(d) => summary_of(d, "", at), Err(e) => summary_of(&Value::Null, e, at) });
             SUMMARIZING.lock().unwrap().retain(|(h, l)| !(*h == hub.cfg.home && *l == link));

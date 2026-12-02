@@ -38,23 +38,30 @@ pub fn is_cloud(l: &Value, info: &Value) -> bool {
         || (!listen.is_empty() && super::machines::hostport(s(l, "url")) == super::machines::hostport(listen))
 }
 /// What a machine's agents are, in words, from its summary (settings/accounts_there.rs `summary_of`). `signed`: at least one is signed in;
-/// `maybe`: at least one is installed and cannot say whether it is signed in (so the machine may well be able to run the uberbot).
-pub struct Agents { pub note: String, pub signed: bool, pub maybe: bool }
-pub fn agents_note(name: &str, sum: &Value) -> Agents {
+/// `known`: the machine has answered; `uber`: whether the uberbot's own provider (`uber_id`) is signed in there (None: it cannot say, or the
+/// machine has not answered), with that provider's name.
+pub struct Agents { pub note: String, pub signed: bool, pub known: bool, pub uber: Option<bool>, pub uber_title: String }
+pub fn agents_note(name: &str, sum: &Value, uber_id: &str) -> Agents {
     let list = |f: &dyn Fn(&Value) -> bool| sum["providers"].as_array().into_iter().flatten().filter(|p| f(p)).map(|p| s(p, "title")).collect::<Vec<_>>().join(", ");
+    let uber_id = if uber_id.is_empty() { "claude" } else { uber_id };
+    let up = sum["providers"].as_array().into_iter().flatten().find(|p| s(p, "id") == uber_id);
+    let uber_title = up.map_or_else(|| crate::settings::accounts_there::provider(uber_id).map_or(uber_id, |p| p.title).to_string(), |p| s(p, "title").to_string());
     if sum["known"] != true {
-        return Agents { note: if s(sum, "error").is_empty() { format!("Checking which agents are installed and signed in on {name}.") } else { format!("{name} did not say which agents are signed in: {}", s(sum, "error")) }, signed: false, maybe: false }
+        return Agents { note: if s(sum, "error").is_empty() { format!("Checking which agents are installed and signed in on {name}.") } else { format!("Could not ask {name} which agents are signed in.\n{}", s(sum, "error")) }, signed: false, known: !s(sum, "error").is_empty(), uber: None, uber_title }
     }
     let synced = |p: &Value| s(p, "id") == "claude" && sum["synced"] == true;
-    let yes = list(&|p| p["installed"] == true && (s(p, "signed") == "yes" || synced(p)));
+    let is_yes = |p: &Value| p["installed"] == true && (s(p, "signed") == "yes" || synced(p));
+    let yes = list(&is_yes);
     let no = list(&|p| p["installed"] == true && s(p, "signed") == "no" && !synced(p));
     let maybe = list(&|p| p["installed"] == true && s(p, "signed") != "yes" && s(p, "signed") != "no" && !synced(p));
     let mut v = vec![];
     if !yes.is_empty() { v.push(format!("Signed in: {yes}.")) }
     if !no.is_empty() { v.push(format!("Not signed in yet: {no}.")) }
-    if !maybe.is_empty() { v.push(format!("Installed, sign-in not checked: {maybe}.")) }
+    // (the ones that cannot say are named only when nothing else is known: beside Claude's and Codex's answers they are noise)
+    if v.is_empty() && !maybe.is_empty() { v.push(format!("Installed, sign-in not checked: {maybe}.")) }
     if v.is_empty() { v.push(format!("No agent is installed on {name} yet. Install and sign in from here.")) }
-    Agents { note: v.join("\n"), signed: !yes.is_empty(), maybe: !maybe.is_empty() }
+    let uber = match up { Some(p) if is_yes(p) => Some(true), Some(p) if p["installed"] != true || s(p, "signed") == "no" => Some(false), Some(_) => None, None => Some(false) };
+    Agents { note: v.join("\n"), signed: !yes.is_empty(), known: true, uber, uber_title }
 }
 /// The page's data with what only the hub knows of the machines: this computer's name (`me`) and, on each linked machine, `away` while its
 /// link does not answer.
@@ -67,6 +74,8 @@ pub fn with_presence(hub: &Hub, mut d: Value) -> Value {
 fn panel_rows(id: &str, info: &Value) -> Vec<Value> {
     let mut r = crate::present::signin_there::rows(id, info);
     if let Some(b) = r.first_mut().and_then(|x| x["buttons"].as_array_mut()) { b.retain(|b| s(b, "action") != "machine-signin-close") }
+    // `sub`: drawn as the body of the row above (indented, with a rule down its left)
+    for x in &mut r { x["sub"] = json!(true) }
     r
 }
 /// The set-up list of one paired machine, shown until its agents are signed in and the uberbot lives there (or the person puts it away): what
@@ -77,7 +86,8 @@ pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
     let lives = s(&at, "link") == id;
     // the uberbot already lives on another machine: this one is not where it goes
     if s(l, "state") != "paired" || f.hidden.iter().any(|h| h == id) || (!s(&at, "link").is_empty() && !lives) { return vec![] }
-    let Agents { note: agents, signed, maybe } = agents_note(name, &parsed(f.info, "signin.summary")[id]);
+    let sums = parsed(f.info, "signin.summary");
+    let Agents { note: agents, signed, known, uber, uber_title } = agents_note(name, &sums[id], s(&sums, "@uber"));
     // all done: one closing row says so, until the person puts it away
     if signed && lives {
         return vec![step(true, &format!("{name} is set up"), &format!("Your agents are signed in on {name} and Uberbot runs there, also while this computer sleeps."), vec![btn("Done", "machine-steps-hide", id, false)])]
@@ -88,17 +98,20 @@ pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
     intro["intro"] = json!(true);
     let mut r = vec![intro, step(true, &format!("1. Paired with {name}"), "Its threads and projects show in your sidebar, and you can start threads there.", vec![])];
     r.push(step(signed, &format!("2. Sign in your agents on {name}"), &agents,
-        vec![if open { btn("Close", "machine-signin-close", id, false) } else { btn(if signed { "Manage sign-ins" } else { "Sign in agents" }, "machine-signin-open", id, !signed) }]));
+        { let mut b = vec![if open { btn("Close", "machine-signin-close", id, false) } else { btn(if signed { "Manage sign-ins" } else { "Sign in agents" }, "machine-signin-open", id, !signed) }];
+          // it did not answer (after the hub's own tries): ask it again from here
+          if !s(&sums[id], "error").is_empty() && sums[id]["known"] != true { b.push(btn("Check again", "machine-steps-check", id, false)) } b }));
     if open { r.extend(panel_rows(id, f.info)) }
     let mv = parsed(f.info, "home.move");
     let err = parsed(f.info, "alwayson")["move_err"].as_str().unwrap_or("").to_string();
     let mut m = step(lives, &format!("3. Move Uberbot to {name}"), &format!("Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts.\nStays on this computer: your projects, KiCad, repos and hardware.\nYou can move it back at any time."),
-        vec![btn(&format!("Move Uberbot to {name}"), "alwayson-move", id, signed), btn("Not now", "machine-steps-hide", id, false)]);
+        vec![btn(&format!("Move Uberbot to {name}"), "alwayson-move", id, signed && uber == Some(true)), btn("Not now", "machine-steps-hide", id, false)]);
     if lives { m["label"] = json!(format!("3. Uberbot runs on {name}")); m["note"] = json!("Bots, routines, reminders and phone alerts run there too."); m["buttons"] = json!([]); }
-    // an uberbot moved to a machine with no agent signed in could not answer: the move waits for step 2
-    else if !signed && !maybe && s(&mv, "state") != "moving" {
-        m["note"] = json!(format!("Sign in at least one agent on {name} first (step 2).
-{}", s(&m, "note"))); m["buttons"] = json!([btn("Not now", "machine-steps-hide", id, false)]);
+    // the uberbot runs on one provider, and could not answer on a machine not signed in to it: the move waits for step 2 (a provider that
+    // cannot say whether it is signed in does not hold it back; the move's own check there has the last word)
+    else if (uber == Some(false) || !known) && s(&mv, "state") != "moving" {
+        let why = if known { format!("Uberbot runs on {uber_title}. Sign in {uber_title} on {name} first (step 2).") } else { format!("Waiting for {name} to say which agents are signed in.") };
+        m["note"] = json!(format!("{why}\n{}", s(&m, "note"))); m["buttons"] = json!([btn("Not now", "machine-steps-hide", id, false)]);
     }
     else { match s(&mv, "state") {
         _ if !err.is_empty() => { m["note"] = json!(format!("The move did not start: {err}")); m["tone"] = json!("bad"); }
@@ -127,7 +140,7 @@ pub fn linked_rows(f: &Facts) -> Vec<Value> {
                 // (eight sentences, each one in the catalogs)
                 let mut n = format!("{} · {}{}", if cloud { "Cloud VM" } else { "Computer" }, if l["away"] == true { "Not answering right now" } else { "Connected" }, if s(&at, "link") == id { " · Uberbot runs here" } else { "" });
                 // (while its set-up list is up, the list says what its agents are)
-                if !setting_up { n.push('\n'); n.push_str(&agents_note(name, &sums[id]).note) }
+                if !setting_up { n.push('\n'); n.push_str(&agents_note(name, &sums[id], s(&sums, "@uber")).note) }
                 (n, if setting_up { vec![] } else if panel == id { vec![btn("Close", "machine-signin-close", id, false)] } else { vec![crate::present::signin_there::open_button(id)] })
             }
             "no" => ("Linked, but marked as not yours: nothing of yours is shared with it.".to_string(), vec![btn("It is mine", "machine-mine", id, false)]),
@@ -192,6 +205,7 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
             vec![btn("Pair", "machine-introduce", &format!("{}\u{1f}{}", s(v, "via"), s(v, "url")), true)]));
     }
     r.push(head("Add a machine"));
+    let add_at = r.len();
     if !made { r.extend(super::alwayson::rows::new_cloud_rows(&aon)) }
     r.extend(super::enterprise_hub::rows(f.info, draft));
     for x in d["found"].as_array().into_iter().flatten() {
@@ -199,7 +213,7 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         y["fields"] = json!([field("fcode", "Code from that machine", &draft("fcode"))]);
         r.push(y);
     }
-    let mut p = row("Pair another computer", "On the other computer, open Settings, Machines and press Make a code. Enter its address and that code here; it then asks you there to approve.", vec![btn("Pair", "machine-pair", "", true)]);
+    let mut p = row("Pair another computer", "On the other computer, open Settings, Machines and press Make a code. Enter its address and that code here; it then asks you there to approve.", vec![btn("Pair", "machine-pair", "", false)]);
     p["fields"] = json!([field("maddr", "Address (https://box.example.ts.net or http://box:3787)", &draft("maddr")), crate::present::settings::field_w("mcode", "Code", &draft("mcode"), 10)]);
     r.push(p);
     // attempts made from here, under the form so the form does not move when one appears. One that ended in a link says nothing more: the
@@ -222,9 +236,13 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         row("Code for this computer", &format!("{} · enter it with {} on the other machine · works once, {}. You approve its request here.", s(c, "code"), at, left_words(c["left"].as_u64().unwrap_or(0))), vec![btn("Make another", "machine-code", "", false)])
     } else { row("Let another machine pair with this one", "Makes a code to enter on the other machine. Nothing links until you approve its request here.", vec![btn("Make a code", "machine-code", "", false)]) });
     if !linked.is_empty() {
-        let mut x = row("Rename a machine", "How this computer calls another: one word or a few, never the same as another's. Agents and the composer (~name) use it.", vec![btn("Rename", "machine-rename", "", true)]);
+        let mut x = row("Rename a machine", "How this computer calls another: one word or a few, never the same as another's. Agents and the composer (~name) use it.", vec![btn("Rename", "machine-rename", "", false)]);
         x["fields"] = json!([field("rfrom", "Machine now called", &draft("rfrom")), field("rname", "New name", &draft("rname"))]);
         r.push(x);
+    }
+    // while a set-up list is up, its lit button is the page's one next thing to do: the ways to add another machine are all quiet
+    if r.iter().any(|x| x["step"] == "todo") {
+        for x in &mut r[add_at..] { for b in x["buttons"].as_array_mut().into_iter().flatten() { if matches!(s(b, "action"), "alwayson-login" | "enterprise-login" | "machine-pair" | "alwayson-make" | "machine-introduce" | "open-url") { b["on"] = json!(false) } } }
     }
     r.extend(remove_rows(d));
     r.push(super::alwayson::rows::stays_on_row(f.stays_on, super::alwayson::other::under_systemd()));
@@ -279,6 +297,7 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
         // the set-up list of a machine put away ("Not now"); the Machines page opened: the linked machines are asked about their agents
         "machine-steps-hide" => { hub.commit(&json!({"$":"SettingSet","key":hide_key(value),"value":"1","at":crate::hub::now_ms() / 1000})).await.map_err(|e| format!("{e:#}"))?; Ok(json!({})) }
         "machine-steps-refresh" => { crate::settings::accounts_there::summarize_soon(hub, false); Ok(json!({})) }
+        "machine-steps-check" => { crate::settings::accounts_there::summarize_soon(hub, true); Ok(json!({})) }
         "machine-approve" => p.approve(hub, value).await.map(|_| json!({})),
         "machine-deny" => p.deny(hub, value).await.map(|_| json!({})),
         "machine-remove" | "machine-mine" => {
@@ -376,7 +395,7 @@ mod tests {
         assert_eq!(s(&rs[3], "note"), "Not signed in yet: Claude.");
         assert_eq!(rs[3]["buttons"], json!([{"label": "Sign in agents", "action": "machine-signin-open", "value": "p1", "on": true}]), "the one lit button is the next thing to do");
         // the move waits for an agent there: no Move button yet, and the row says why
-        assert!(s(&rs[4], "note").starts_with("Sign in at least one agent on cloud-vm first (step 2).\nMoves to cloud-vm: your always-on assistant"));
+        assert!(s(&rs[4], "note").starts_with("Uberbot runs on Claude. Sign in Claude on cloud-vm first (step 2).\nMoves to cloud-vm: your always-on assistant"), "{}", rs[4]["note"]);
         assert!(s(&rs[4], "note").contains("\nStays on this computer: your projects, KiCad, repos and hardware.\n"));
         assert_eq!(rs[4]["buttons"], json!([{"label": "Not now", "action": "machine-steps-hide", "value": "p1", "on": false}]));
         // its own row says what it is and has no second Sign in button while the list is up; Remove is under Advanced
@@ -389,19 +408,30 @@ mod tests {
         assert_eq!((rs[3]["step"].as_str(), s(&rs[3], "note"), s(&rs[3]["buttons"][0], "label")), (Some("done"), "Signed in: Claude.\nNot signed in yet: Codex.", "Manage sign-ins"));
         assert_eq!(rs[4]["buttons"][0], json!({"label": "Move Uberbot to cloud-vm", "action": "alwayson-move", "value": "p1", "on": true}));
         // the summary not read yet, and a machine that did not answer
-        assert_eq!(s(&page(&facts(&d, &inf(json!({})), ""), &|_| String::new())[3], "note"), "Checking which agents are installed and signed in on cloud-vm.");
+        let rs = page(&facts(&d, &inf(json!({})), ""), &|_| String::new());
+        assert_eq!(s(&rs[3], "note"), "Checking which agents are installed and signed in on cloud-vm.");
+        assert!(s(&rs[4], "note").starts_with("Waiting for cloud-vm to say which agents are signed in.\n") && rs[4]["buttons"].as_array().unwrap().len() == 1);
+        // the uberbot on another provider: that one is the one to sign in
+        let info = inf(json!({"signin.summary": json!({"@uber": "codex", "p1": {"known": true, "providers": [{"id": "claude", "title": "Claude", "installed": true, "signed": "yes"}, {"id": "codex", "title": "Codex", "installed": true, "signed": "no"}]}}).to_string()}));
+        let rs = page(&facts(&d, &info, ""), &|_| String::new());
+        assert!(s(&rs[4], "note").starts_with("Uberbot runs on Codex. Sign in Codex on cloud-vm first (step 2).\n") && rs[3]["step"] == "done");
+        // nothing under Add a machine is lit while the list is up
+        let add = rs.iter().position(|r| s(r, "label") == "Add a machine").unwrap();
+        assert!(rs[add..].iter().filter(|r| r["adv"].is_null()).flat_map(|r| r["buttons"].as_array().cloned().unwrap_or_default()).all(|b| b["on"] != true), "{:?}", &rs[add..]);
         let info = inf(json!({"signin.summary": json!({"p1": {"known": false, "error": "that machine is away"}}).to_string()}));
-        assert_eq!(s(&page(&facts(&d, &info, ""), &|_| String::new())[3], "note"), "cloud-vm did not say which agents are signed in: that machine is away");
+        assert_eq!(s(&page(&facts(&d, &info, ""), &|_| String::new())[3], "note"), "Could not ask cloud-vm which agents are signed in.\nthat machine is away");
     }
     #[test]
     fn the_sign_in_panel_opens_right_under_its_step_and_the_move_says_how_it_goes() {
         let d = paired();
         let panel = json!({"link": "p1", "name": "cloud-vm", "data": {"providers": [{"id": "codex", "title": "Codex", "installed": true, "signed": "no"}], "sync": []}, "local": {}, "error": ""}).to_string();
-        let info = inf(json!({"signin.there": panel, "signin.summary": summary(json!([{"id": "agy", "title": "Antigravity", "installed": true, "signed": "unknown"}])), "home.move": json!({"state": "failed", "step": "checking", "note": "no room"}).to_string()}));
+        let info = inf(json!({"signin.there": panel, "signin.summary": json!({"@uber": "agy", "p1": {"known": true, "providers": [{"id": "agy", "title": "Antigravity", "installed": true, "signed": "unknown"}]}}).to_string(), "home.move": json!({"state": "failed", "step": "checking", "note": "no room"}).to_string()}));
         let rs = page(&facts(&d, &info, ""), &|_| String::new());
         assert_eq!(labels(&rs)[3..8], ["2. Sign in your agents on cloud-vm", "Agents on cloud-vm", "Claude on all your machines", "Codex", "3. Move Uberbot to cloud-vm"]);
         assert_eq!(rs[3]["buttons"][0]["action"], "machine-signin-close");
         assert_eq!((s(&rs[3], "note"), rs[7]["tone"].as_str()), ("Installed, sign-in not checked: Antigravity.", Some("bad")));
+        assert!(rs[4..7].iter().all(|r| r["sub"] == true) && rs[3]["sub"].is_null() && rs[7]["sub"].is_null(), "the panel is its step's body");
+        assert!(!rs[4]["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "machine-signin-close"), "one Close: the step's");
         assert_eq!(s(&rs[7], "note"), "The move did not finish: no room\nNothing was lost: Uberbot still runs on this computer.");
         assert_eq!(rs[7]["buttons"][0]["action"], "alwayson-move", "an agent that cannot say whether it is signed in does not hold the move back");
         let info = inf(json!({"home.move": json!({"state": "moving", "step": "log", "note": "94000 events"}).to_string()}));
