@@ -72,22 +72,55 @@ async function main(binary, output, only) {
           await Bun.sleep(50);
         }
         const credential = (await fs.readFile(path.join(home, 'token'), 'utf8')).trim();
-        const ws = new WebSocket('ws://127.0.0.1:' + nativePort + '/ws?data=1&enc=json', { headers: { Authorization: 'Bearer ' + credential } });
-        const replies = new Map();
-        let next = 0;
-        ws.onmessage = event => {
-          if (typeof event.data !== 'string') return;
-          const frame = JSON.parse(event.data);
-          if (frame.t === 'reply') replies.get(frame.id)?.(frame);
+        // a native connection to a hub: its socket and a call
+        const dial = async (port, credential) => {
+          const ws = new WebSocket('ws://127.0.0.1:' + port + '/ws?data=1&enc=json', { headers: { Authorization: 'Bearer ' + credential } });
+          const replies = new Map();
+          let next = 0;
+          ws.onmessage = event => {
+            if (typeof event.data !== 'string') return;
+            const frame = JSON.parse(event.data);
+            if (frame.t === 'reply') replies.get(frame.id)?.(frame);
+          };
+          await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(Error('native fixture connection failed')); });
+          const rpc = (method, params) => new Promise((resolve, reject) => {
+            const id = ++next;
+            const timer = setTimeout(() => { replies.delete(id); reject(Error(method + ' timed out')); }, 15000);
+            replies.set(id, frame => { clearTimeout(timer); replies.delete(id); frame.ok ? resolve(frame.result) : reject(Error(method + ': ' + JSON.stringify(frame.error))); });
+            ws.send(JSON.stringify({ id, m: method, p: params }));
+          });
+          return { ws, rpc };
         };
-        await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(Error('native fixture connection failed')); });
-        const rpc = (method, params) => new Promise((resolve, reject) => {
-          const id = ++next;
-          const timer = setTimeout(() => { replies.delete(id); reject(Error(method + ' timed out')); }, 5000);
-          replies.set(id, frame => { clearTimeout(timer); replies.delete(id); frame.ok ? resolve(frame.result) : reject(Error(method + ': ' + JSON.stringify(frame.error))); });
-          ws.send(JSON.stringify({ id, m: method, p: params }));
-        });
+        const { ws, rpc } = await dial(nativePort, credential);
+        // BP_WEB_PAIR_HUB=<backplane-hub>: a second hub ("cloud-vm", temp home, stand-in agents) paired with the fixture's, so Settings, Machines
+        // shows a linked machine and its set-up list
+        let other = null;
         try {
+          if (process.env.BP_WEB_PAIR_HUB) {
+          const bHome = path.join(temp, 'hub-b'), bUser = path.join(temp, 'home-b');
+          await fs.mkdir(bHome); await fs.mkdir(bUser);
+          const bProbe = createServer(); bProbe.listen(0, '127.0.0.1'); await once(bProbe, 'listening');
+          const bPort = bProbe.address().port; await new Promise(resolve => bProbe.close(resolve));
+          const bChild = spawn(process.env.BP_WEB_PAIR_HUB, ['--home', bHome, '--port', String(bPort), '--host', '127.0.0.1', '--no-tailscale', '--foreground', '--headless'],
+            { env: { PATH: process.env.PATH, HOME: bUser, TMPDIR: temp, BP_TMP: temp, BACKPLANE_AGENTS: agents, BP_WEB_STANDIN: standin, BACKPLANE_NO_UPDATE: '1', BACKPLANE_NAME: 'cloud-vm', BACKPLANE_VAULT_KEYRING: 'file' },
+              stdio: ['ignore', 'ignore', 'ignore'], detached: true });
+          other = { child: bChild, exited: once(bChild, 'exit') };
+          for (let i = 0; ; ++i) {
+            if (await fs.stat(path.join(bHome, 'token')).then(() => true, () => false)) break;
+            if (bChild.exitCode !== null || i >= 400) throw Error('the second hub failed to start');
+            await Bun.sleep(50);
+          }
+          let b = null;
+          for (let i = 0; !b; ++i) { try { b = await dial(bPort, (await fs.readFile(path.join(bHome, 'token'), 'utf8')).trim()); } catch (e) { if (i >= 100) throw e; await Bun.sleep(100); } }
+          other.ws = b.ws;
+          const code = await b.rpc('machines.code', {});
+          await rpc('machines.pair', { address: 'http://127.0.0.1:' + bPort, code: code.code });
+          let request = null;
+          for (let i = 0; !request && i < 150; ++i) { request = ((await b.rpc('machines.requests', {})).requests ?? [])[0]; if (!request) await Bun.sleep(200); }
+          assert.ok(request, 'the second hub saw no pairing request');
+          await b.rpc('machines.approve', { request: request.id });
+          for (let i = 0; i < 150; ++i) { if (((await rpc('machines.page', {})).rows ?? []).some(r => r.step)) break; await Bun.sleep(200); }
+      }
           await withBrowser(tls, async (context, origin) => {
             await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
             const page = await context.newPage();
@@ -224,7 +257,10 @@ async function main(binary, output, only) {
             const ids = await page.evaluate(() => [...new Set([...document.querySelectorAll('[data-testid]')].map(e => e.dataset.testid))].sort());
             await fs.writeFile(path.join(output, 'steps.json'), JSON.stringify({ steps, errors, testids: ids }, null, 1));
           });
-        } finally { ws.close(); }
+        } finally {
+          ws.close(); other?.ws?.close();
+          if (other?.child.pid && other.child.exitCode === null) { process.kill(-other.child.pid, 'SIGTERM'); await other.exited; }
+        }
       } finally {
         if (child.pid && child.exitCode === null) process.kill(-child.pid, 'SIGTERM');
         await exited;
