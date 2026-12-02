@@ -99,7 +99,7 @@ impl Boat {
     /// `GET /me` and `GET /limits`, as the account row shows them: `{email, login, plan, plan_dollars, hours_left, hours, period_end, rate_hour, types, trial}`,
     /// and what this key may do: `actions` (["*"] for a sign-in or an admin key) and `missing`, the actions the always-on Boat needs that it lacks.
     pub async fn account(&self) -> Result<Value, String> {
-        let me = self.get("/me").await.map_err(|e| if e.contains("api_key_action_forbidden") || e.contains("403") { format!("This key cannot read your Hosting account: it lacks account.read. {}", MAKE_KEY) } else { e })?;
+        let me = self.get("/me").await.map_err(|e| if e.contains("api_key_action_forbidden") || e.contains("403") { format!("This key cannot read your hosting account: it lacks account.read. {}", MAKE_KEY) } else { e })?;
         let l = self.get("/limits").await?;
         let mut a = account_of(&me, &l);
         let acts = self.get("/api-keys").await.ok().and_then(|k| key_actions(&k, &self.key));

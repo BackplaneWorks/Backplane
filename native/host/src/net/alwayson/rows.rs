@@ -120,18 +120,21 @@ pub fn after_rows(link: &str, name: &str) -> Vec<Value> { after_rows_with(link, 
 pub fn after_rows_with(link: &str, name: &str, v: &Value) -> Vec<Value> {
     if link.is_empty() { return vec![] }
     let mv = &v["move"];
-    let mut m = row("Move your uberbot there", "One press: your uberbot, the bots, rooms, reminders and phone alerts move, and its chat shows the move. With no uberbot yet, it is made first.",
-        vec![btn(&format!("Move it to {name}"), "alwayson-move", link, false)]);
+    let mut m = row(&format!("Move Uberbot to {name}"), &format!("Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts. With no Uberbot yet, it is made first.\nStays on this computer: your projects, KiCad, repos and hardware.\nYou can move it back at any time."),
+        vec![btn(&format!("Move Uberbot to {name}"), "alwayson-move", link, false)]);
+    m["step"] = json!("todo");
     match (s(mv, "state"), s(v, "move_err")) {
         (_, e) if !e.is_empty() => { m["note"] = json!(format!("The move did not start: {e}")); m["tone"] = json!("bad"); }
         ("failed", _) => { m["note"] = json!(format!("The move failed{}: {}", if s(mv, "step").is_empty() { String::new() } else { format!(" at {}", s(mv, "step")) }, if s(mv, "note").is_empty() { "no reason was given" } else { s(mv, "note") })); m["tone"] = json!("bad"); }
         ("moving", _) => { m["note"] = json!(format!("Moving to {name}: {}", if s(mv, "step").is_empty() { "starting" } else { s(mv, "step") })); m["buttons"] = json!([]); }
-        ("done", _) => { m["note"] = json!(format!("Your uberbot lives on {name} now.")); m["buttons"] = json!([]); }
+        ("done", _) => { m["note"] = json!(format!("Uberbot runs on {name} now.")); m["buttons"] = json!([]); m["step"] = json!("done"); m["tone"] = json!("ok"); }
         _ => {}
     }
     // the check's warnings (net/homemove.rs): providers of other bots not signed in there yet; the move does not wait for them
     if let Some(w) = crate::net::homemove::warn_note(mv) { let n = s(&m, "note").to_string(); m["note"] = json!(if n.is_empty() { w } else { format!("{n} {w}") }); if s(&m, "tone").is_empty() { m["tone"] = json!("warn"); } }
-    vec![row("Sign it in to your agents", &format!("{name} signs in to Claude, Codex and the others on its own. Account files never travel."), vec![crate::present::signin_there::open_button(link)]), m]
+    let mut a = row(&format!("Sign in your agents on {name}"), &format!("{name} signs in to Claude, Codex and the others on its own. Account files never travel."), vec![crate::present::signin_there::open_button(link)]);
+    a["step"] = json!("todo");
+    vec![a, m]
 }
 
 /// Step 4's "An always-on Boat": the account, then making it (or its progress), then the two sub-steps after it.

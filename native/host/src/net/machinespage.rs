@@ -63,6 +63,12 @@ pub fn with_presence(hub: &Hub, mut d: Value) -> Value {
     for l in d["linked"].as_array_mut().into_iter().flatten() { if hub.mirrors().away_since(s(l, "id")).is_some() { l["away"] = json!(true) } }
     d
 }
+/// A machine's sign-in panel as this page draws it, under the row that opened it: that row has the Close, so the panel's head has none.
+fn panel_rows(id: &str, info: &Value) -> Vec<Value> {
+    let mut r = crate::present::signin_there::rows(id, info);
+    if let Some(b) = r.first_mut().and_then(|x| x["buttons"].as_array_mut()) { b.retain(|b| s(b, "action") != "machine-signin-close") }
+    r
+}
 /// The set-up list of one paired machine, shown until its agents are signed in and the uberbot lives there (or the person puts it away): what
 /// to do next after a pairing, in order, with the sign-in panel right under its step when it is open. None once there is nothing left to do.
 pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
@@ -83,7 +89,7 @@ pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
     let mut r = vec![intro, step(true, &format!("1. Paired with {name}"), "Its threads and projects show in your sidebar, and you can start threads there.", vec![])];
     r.push(step(signed, &format!("2. Sign in your agents on {name}"), &agents,
         vec![if open { btn("Close", "machine-signin-close", id, false) } else { btn(if signed { "Manage sign-ins" } else { "Sign in agents" }, "machine-signin-open", id, !signed) }]));
-    if open { r.extend(crate::present::signin_there::rows(id, f.info)) }
+    if open { r.extend(panel_rows(id, f.info)) }
     let mv = parsed(f.info, "home.move");
     let err = parsed(f.info, "alwayson")["move_err"].as_str().unwrap_or("").to_string();
     let mut m = step(lives, &format!("3. Move Uberbot to {name}"), &format!("Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts.\nStays on this computer: your projects, KiCad, repos and hardware.\nYou can move it back at any time."),
@@ -138,7 +144,7 @@ pub fn linked_rows(f: &Facts) -> Vec<Value> {
         x["machine"] = json!(id);
         if s(l, "state") == "unpaired" || older || (l["away"] == true && s(l, "state") == "paired") { x["tone"] = json!("warn") }
         r.push(x);
-        if panel == id && !setting_up { r.extend(crate::present::signin_there::rows(id, f.info)) }
+        if panel == id && !setting_up { r.extend(panel_rows(id, f.info)) }
     }
     r
 }
@@ -393,7 +399,7 @@ mod tests {
         let panel = json!({"link": "p1", "name": "cloud-vm", "data": {"providers": [{"id": "codex", "title": "Codex", "installed": true, "signed": "no"}], "sync": []}, "local": {}, "error": ""}).to_string();
         let info = inf(json!({"signin.there": panel, "signin.summary": summary(json!([{"id": "agy", "title": "Antigravity", "installed": true, "signed": "unknown"}])), "home.move": json!({"state": "failed", "step": "checking", "note": "no room"}).to_string()}));
         let rs = page(&facts(&d, &info, ""), &|_| String::new());
-        assert_eq!(labels(&rs)[3..8], ["2. Sign in your agents on cloud-vm", "Agents on cloud-vm", "Claude sync token", "Codex", "3. Move Uberbot to cloud-vm"]);
+        assert_eq!(labels(&rs)[3..8], ["2. Sign in your agents on cloud-vm", "Agents on cloud-vm", "Claude on all your machines", "Codex", "3. Move Uberbot to cloud-vm"]);
         assert_eq!(rs[3]["buttons"][0]["action"], "machine-signin-close");
         assert_eq!((s(&rs[3], "note"), rs[7]["tone"].as_str()), ("Installed, sign-in not checked: Antigravity.", Some("bad")));
         assert_eq!(s(&rs[7], "note"), "The move did not finish: no room\nNothing was lost: Uberbot still runs on this computer.");
