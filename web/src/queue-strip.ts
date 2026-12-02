@@ -1,0 +1,111 @@
+// What waits for the agent, over the composer (hub feature `queue`; the desktop's strip, the phones' rows): the messages sent while a turn runs
+// or held after a stop, each with the hub's own buttons (session/composer.rs `queue_json`): Steer or Send, Edit (back into the composer), Up,
+// Remove, and Resume on the first held one. `thread.open` carries it as `queue`, `thread.queue {thread}` reads it again (after the `queue` and
+// `turn` pushes, a message of the person's, a send, a press); a button is `queue.act {thread, action, value}`, whose answer to Edit is the
+// message's text. The words are the hub's, shown through the catalog (trs). Model first (tested: test/queue-strip.test.ts), the view below.
+import { trs } from "./i18n";
+
+export interface QueueButton { label: string; action: string; value: string }
+export interface QueueRow { msg: string; tag: string; text: string; buttons: QueueButton[] }
+export interface Queue { rows: QueueRow[]; more: string }
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** The hub's `{rows, more}`: null when nothing waits. */
+export function parseQueue(v: unknown): Queue | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  if (!Array.isArray(o.rows)) return null;
+  const rows = o.rows.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === "object").map((r) => ({
+    msg: str(r.msg), tag: str(r.tag), text: str(r.text),
+    buttons: (Array.isArray(r.buttons) ? r.buttons : []).filter((b): b is Record<string, unknown> => Boolean(b) && typeof b === "object")
+      .map((b) => ({ label: str(b.label), action: str(b.action), value: str(b.value) })).filter((b) => b.label && b.action),
+  }));
+  if (!rows.length) return null;
+  return { rows, more: str(o.more) };
+}
+
+/** `queue.act`. */
+export function queueActParams(thread: string, b: QueueButton): { thread: string; action: string; value: string } {
+  return { thread, action: b.action, value: b.value };
+}
+
+/** The text an Edit gives back for the composer (the hub's answer), "" for every other button. */
+export function queueEditText(b: QueueButton, reply: unknown): string {
+  if (b.action !== "q-edit" && b.action !== "o-edit") return "";
+  return reply && typeof reply === "object" ? str((reply as Record<string, unknown>).text) : "";
+}
+
+/** A draft with an edited message put back: after what is being typed, as the desktop does (session/composer.rs q-edit). */
+export function draftWithEdit(draft: string, text: string): string {
+  return draft.trim() ? `${draft}\n\n${text}` : text;
+}
+
+export class QueueStrip {
+  private el: HTMLElement;
+  private queue: Queue | null = null;
+  private thread = "";
+  private said = "";
+
+  constructor(container: HTMLElement, private onAct: (thread: string, b: QueueButton) => Promise<void>) {
+    this.el = document.createElement("div");
+    this.el.className = "bp-queue bp-hidden";
+    this.el.setAttribute("data-testid", "queue-strip");
+    container.appendChild(this.el);
+  }
+
+  set(thread: string, queue: Queue | null): void {
+    if (thread !== this.thread) this.said = "";
+    this.thread = thread;
+    this.queue = queue;
+    this.render();
+  }
+
+  private render(): void {
+    const q = this.queue;
+    this.el.replaceChildren();
+    this.el.classList.toggle("bp-hidden", !q);
+    if (!q) return;
+    for (const r of q.rows) {
+      const row = document.createElement("div");
+      row.className = "bp-queue-row";
+      row.setAttribute("data-testid", "queue-row");
+      const tag = document.createElement("span");
+      tag.className = "bp-queue-tag";
+      tag.textContent = trs(r.tag);
+      const text = document.createElement("span");
+      text.className = "bp-queue-text";
+      text.textContent = r.text;
+      text.title = r.text;
+      row.append(tag, text);
+      for (const b of r.buttons) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "bp-btn bp-btn-ghost bp-queue-act";
+        btn.setAttribute("data-testid", `queue-act-${b.action}`);
+        btn.textContent = trs(b.label);
+        const thread = this.thread;
+        btn.addEventListener("click", () => {
+          for (const x of Array.from(this.el.querySelectorAll("button"))) (x as HTMLButtonElement).disabled = true;
+          this.said = "";
+          this.onAct(thread, b).catch((e) => { if (thread === this.thread) { this.said = e instanceof Error && e.message ? trs(e.message) : ""; this.render(); } });
+        });
+        row.appendChild(btn);
+      }
+      this.el.appendChild(row);
+    }
+    if (q.more) {
+      const m = document.createElement("div");
+      m.className = "bp-queue-more";
+      m.textContent = trs(q.more);
+      this.el.appendChild(m);
+    }
+    if (this.said) {
+      const e = document.createElement("div");
+      e.className = "bp-queue-error";
+      e.setAttribute("role", "alert");
+      e.textContent = this.said;
+      this.el.appendChild(e);
+    }
+  }
+}

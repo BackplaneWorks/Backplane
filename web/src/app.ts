@@ -9,6 +9,7 @@ import { ComposerView, type MentionItem, type SlashCommand } from "./composer";
 import { onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
+import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueStrip } from "./queue-strip";
 import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { MgmtStrip } from "./mgmt";
@@ -682,6 +683,23 @@ function mountApp(): void {
   const workStrip = new WorkStrip(centerEl,
     (a) => hub.rpc("work.act", a).then(() => undefined),
     (thread) => { void openThread(thread); });
+
+  // what waits for the agent, over the composer (queue-strip.ts): read again whenever it may have moved
+  async function refreshQueue(thread: string): Promise<void> {
+    if (!thread || !hub.hasFeature("queue")) return;
+    try {
+      const q = parseQueue(await hub.rpc("thread.queue", { thread }));
+      if (thread === selectedThreadId) queueStrip.set(thread, q);
+    } catch { /* the strip keeps what it shows */ }
+  }
+  const queueStrip = new QueueStrip(centerEl, async (thread, b) => {
+    try {
+      const text = queueEditText(b, await hub.rpc("queue.act", queueActParams(thread, b)));
+      if (text && thread === selectedThreadId) composer.setDraft(draftWithEdit(composer.getDraft(), text));
+    } finally {
+      await refreshQueue(thread);
+    }
+  });
 
   let voice: VoiceController;
   const composer = new ComposerView(centerEl, {
@@ -1750,6 +1768,7 @@ function mountApp(): void {
     } else {
       selectedThreadId = "";
       workStrip.set("", null);
+      queueStrip.set("", null);
       railItems = [];
       rail.setItems([]);
       composer.setState(false, false);
@@ -1801,6 +1820,8 @@ function mountApp(): void {
 
     let th = threads.find((x) => x.id === threadId) ?? null;
     workStrip.set(threadId, cached?.work ?? null);
+    queueStrip.set(threadId, null);
+    void refreshQueue(threadId);
     if (cached) {
       chat.setThread(th, cached.entries, Boolean(cached.olderCursor), cached.review, cached.unanswered);
       railItems = cached.rail;
@@ -2096,6 +2117,7 @@ function mountApp(): void {
       if (attachments.length > 0) params.attachments = attachments;
       if (reply) params.replyTo = { id: reply.id, text: reply.text };
       const res = await hub.rpc<{ entry?: EntryItem }>("message.send", params);
+      void refreshQueue(threadId);
       if (gen !== threadGen || selectedThreadId !== threadId) return;
       if (res.entry) chat.upsertEntry(res.entry);
     } catch (e) {
@@ -2291,7 +2313,13 @@ function mountApp(): void {
       case "entry": {
         if (p.thread === selectedThreadId && p.entry) {
           chat.upsertEntry(p.entry as EntryItem);
+          // a message of the person's (from here or another client) joins or leaves the queue
+          if ((p.entry as EntryItem).kind === "user") void refreshQueue(selectedThreadId);
         }
+        break;
+      }
+      case "queue": {
+        if (typeof p.thread === "string" && p.thread === selectedThreadId) void refreshQueue(p.thread);
         break;
       }
       case "work": {
@@ -2323,6 +2351,7 @@ function mountApp(): void {
           const st = String(p.state ?? "idle");
           composer.setState(true, st === "working");
           void refreshRail(selectedThreadId, threadGen);
+          void refreshQueue(selectedThreadId);
         }
         scheduleSectionsRefresh();
         break;
