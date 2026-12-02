@@ -38,7 +38,9 @@ enum FileFetch {
     /// The address of a route on the hub at `base`: a share's route as written (it is already percent-encoded), any other path encoded here.
     static func url(base: URL, route: String) -> URL? {
         guard var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
-        if isShare(route) { guard shareRoute(route) != nil else { return nil }; c.percentEncodedPath = route } else { c.path = route }
+        // a Cloud Hub's base carries the path it is mounted at (Pairing.mount); every other base has none
+        let mount = c.percentEncodedPath.hasSuffix("/") ? String(c.percentEncodedPath.dropLast()) : c.percentEncodedPath
+        if isShare(route) { guard shareRoute(route) != nil else { return nil }; c.percentEncodedPath = mount + route } else { c.path = route; c.percentEncodedPath = mount + c.percentEncodedPath }
         return c.url
     }
     /// A path as a link carries it, without `file://`, fragment, query, or the line it points at (`a.rs:12`, `a.rs:3:4`, `a.rs#L4-L9`).

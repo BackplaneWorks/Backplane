@@ -22,6 +22,8 @@ struct PairView: View {
     var repair = false
     var adding = false
     var onDemo: (() -> Void)? = nil
+    /// Opens the Backplane Enterprise account (sign in, Cloud Hubs): another way to a hub than a pairing link.
+    var onEnterprise: (() -> Void)? = nil
     @State private var code = ""
     @State private var hubAddress = ""
     @State private var scanning = false
@@ -29,8 +31,8 @@ struct PairView: View {
     @FocusState private var linkFocused: Bool
     @FocusState private var codeFocused: Bool
 
-    init(link: String, status: String = "", repair: Bool = false, adding: Bool = false, onDemo: (() -> Void)? = nil, done: @escaping (String) -> Void) {
-        self._link = State(initialValue: link);self.status = status;self.repair = repair;self.adding = adding;self.onDemo = onDemo;self.done = done
+    init(link: String, status: String = "", repair: Bool = false, adding: Bool = false, onDemo: (() -> Void)? = nil, onEnterprise: (() -> Void)? = nil, done: @escaping (String) -> Void) {
+        self._link = State(initialValue: link);self.status = status;self.repair = repair;self.adding = adding;self.onDemo = onDemo;self.onEnterprise = onEnterprise;self.done = done
     }
 
     private var canConnectLink: Bool { Pairing.key(link) != nil }
@@ -73,6 +75,18 @@ struct PairView: View {
                 }
                 .buttonStyle(PairActionStyle())
                 .accessibilityIdentifier("pair.scan")
+
+                if let onEnterprise {
+                    Button(action: onEnterprise) {
+                        Label(Tr.k("mobile.enterprise.signin"), systemImage: "cloud")
+                            .dui(15, weight: .semibold)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(BackplaneDesign.text)
+                            .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("pair.enterprise")
+                }
 
                 if let onDemo, !adding {
                     Button(action: onDemo) {

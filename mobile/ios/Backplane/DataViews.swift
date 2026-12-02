@@ -14,6 +14,7 @@ struct DataRoot: View {
     @Environment(\.scenePhase) private var phase
     @State private var path = NavigationPath()
     @State private var demoMode = false
+    @State private var enterprise = false
 
     var body: some View {
         Group {
@@ -21,7 +22,8 @@ struct DataRoot: View {
                 DemoWorkspaceView { demoMode = false }
             } else if client.links.isEmpty || client.needsRepair {
                 NavigationStack {
-                    PairView(link: "", status: client.pairingError, repair: client.needsRepair, onDemo: { demoMode = true }) { client.pair($0) }
+                    PairView(link: "", status: client.pairingError, repair: client.needsRepair, onDemo: { demoMode = true }, onEnterprise: { enterprise = true }) { client.pair($0) }
+                        .sheet(isPresented: $enterprise) { EnterpriseSheet(client: client) }
                         .safeAreaInset(edge: .bottom) {
                             // refused or not, a paired phone can still look at the hub
                             if !client.links.isEmpty {
@@ -39,7 +41,8 @@ struct DataRoot: View {
                 NavigationStack(path: $path) { DataThreadsView(client: client, path: $path) }
                     .sheet(isPresented: $client.adding) {
                         NavigationStack {
-                            PairView(link: "", status: client.pairingError, adding: true) { client.pair($0) }
+                            PairView(link: "", status: client.pairingError, adding: true, onEnterprise: { enterprise = true }) { client.pair($0) }
+                                .sheet(isPresented: $enterprise) { EnterpriseSheet(client: client) }
                                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button(Tr.t("Cancel")) { client.adding = false; client.pairingError = "" }.accessibilityIdentifier("pair.cancel") } }
                         }
                     }

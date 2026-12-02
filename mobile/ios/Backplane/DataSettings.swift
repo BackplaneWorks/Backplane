@@ -50,7 +50,7 @@ struct DataSettingsView: View {
                                                                DSettingsPage.notifications.rawValue, DSettingsPage.appearance.rawValue, DSettingsPage.updates.rawValue)
         var all: [DSettingsEntry?] = [
             e(Tr.t("Accounts"), "accounts"), e(Tr.t("Usage"), "accounts"),
-            e(Tr.t("Hubs"), hubs), e(Tr.t("Hub"), hubs), e(Tr.t("Add a hub"), hubs), e(Tr.t("Reconnect"), hubs),
+            e(Tr.t("Hubs"), hubs), e(Tr.t("Hub"), hubs), e(Tr.t("Add a hub"), hubs), e(Tr.t("Reconnect"), hubs), e(Tr.k("mobile.enterprise.title"), hubs), e(Tr.k("mobile.enterprise.hubs"), hubs),
             e(Tr.t("Alerts on this phone"), notify), e(Tr.t("Alert sound"), notify), e(Tr.t("Haptics"), notify), e(Tr.t("Quiet hours"), notify),
             e(Tr.k("settings.lang"), look), e(Tr.t("Appearance"), look), e(Tr.t("Text size"), look), e(Tr.k("ios.viewerbg"), look),
             e(Tr.t("Updates"), updates), e(Tr.t("Improvements"), "improvements"),
@@ -299,7 +299,7 @@ struct DataSettingsPageView: View {
             // the hub connected to now: the one in use, or the home hub while that one cannot be reached
             let on = k == client.usingKey
             HStack(spacing: 8) {
-                Text(k).dmono(13).lineLimit(1)
+                Text(client.hubLabel(k)).dmono(13).lineLimit(1)
                 if k == client.homeKey { Text(Tr.t("Home")).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("settings.hub.home.\(k)") }
                 Spacer()
                 // its state as the app's small pill, on the address's line
@@ -317,6 +317,8 @@ struct DataSettingsPageView: View {
             Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }.buttonStyle(DButton()).accessibilityIdentifier("settings.hub.add")
         }
         NavigationLink(value: DPage(name: "hub")) { Text(Tr.t("Hub")) }.buttonStyle(DButton()).accessibilityIdentifier("settings.hub")
+        DLine()
+        EnterpriseAccountView(client: client)
     }
 }
 

@@ -100,13 +100,15 @@ private final class HubNoRedirect: NSObject, URLSessionTaskDelegate {
 final class HubHttp {
     private let base: String
     private let token: String?
+    private let always: Bool
     private let healthTimeout: TimeInterval
     private let callTimeout: TimeInterval
     private let session: URLSession
 
     // a session of its own: nothing cached, and a hung hub does not hold a request for URLSession's minute
-    init(base: String, token: String?, healthTimeout: TimeInterval = 5, callTimeout: TimeInterval = 12) {
-        self.base = base; self.token = token; self.healthTimeout = healthTimeout; self.callTimeout = callTimeout
+    /// always: the credential goes with every request, the health check too (a Cloud Hub: its Enterprise server lets nothing through without it).
+    init(base: String, token: String?, always: Bool = false, healthTimeout: TimeInterval = 5, callTimeout: TimeInterval = 12) {
+        self.base = base; self.token = token; self.always = always; self.healthTimeout = healthTimeout; self.callTimeout = callTimeout
         let c = URLSessionConfiguration.ephemeral
         c.urlCache = nil; c.requestCachePolicy = .reloadIgnoringLocalCacheData; c.httpShouldSetCookies = false; c.timeoutIntervalForResource = callTimeout
         session = URLSession(configuration: c, delegate: HubNoRedirect(), delegateQueue: nil)
@@ -116,7 +118,7 @@ final class HubHttp {
     private func request(_ path: String, credential: Bool = true, timeout: TimeInterval) -> URLRequest? {
         guard let u = URL(string: base + path) else { return nil }
         var r = URLRequest(url: u, timeoutInterval: timeout)
-        if credential, let token, !token.isEmpty { r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        if credential || always, let token, !token.isEmpty { r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         return r
     }
     private func send(_ r: URLRequest?) async -> (Int, Data) {

@@ -23,6 +23,10 @@ check(FileFetch.url(base: base, route: "/s/\(tok)/..") == nil, "no share url for
 check(FileFetch.url(base: URL(string: "http://h:3787/?path=%2Fa%20b")!, route: "/file")?.absoluteString == "http://h:3787/file?path=%2Fa%20b", "file url")
 check(kinds("get /s/\(tok)/my%20case.step.") == ["path:/s/\(tok)/my%20case.step|/s/\(tok)/my%20case.step"], "share in text \(kinds("get /s/\(tok)/my%20case.step."))")
 check(kinds("(/s/\(tok)/README)") == ["path:/s/\(tok)/README|/s/\(tok)/README"], "share without an extension \(kinds("(/s/\(tok)/README)"))")
+// a Cloud Hub's base carries the path it is mounted at on its Enterprise server: routes go under it
+let cloud = URL(string: "https://ent.example.com/v1/relay/hub/0b0e4c2a-1111-4222-8333-444455556666/?path=%2Fa%20b")!
+check(FileFetch.url(base: cloud, route: "/file")?.absoluteString == "https://ent.example.com/v1/relay/hub/0b0e4c2a-1111-4222-8333-444455556666/file?path=%2Fa%20b", "file url under a mount \(String(describing: FileFetch.url(base: cloud, route: "/file")))")
+check(FileFetch.url(base: cloud, route: "/s/\(tok)/my%20case.step")?.path == "/v1/relay/hub/0b0e4c2a-1111-4222-8333-444455556666/s/\(tok)/my case.step", "share url under a mount")
 check(FileFetch.shareName("/s/\(tok)/my%20case.step") == "my case.step", "share name")
 check(FileFetch.safeName("a/b") == "a_b" && FileFetch.safeName("..") == "download", "safe name")
 

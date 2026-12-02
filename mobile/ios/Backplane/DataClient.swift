@@ -295,6 +295,35 @@ final class DataClient {
         if changed { reset(); loadCache() }
         connect()
     }
+    // MARK: Cloud Hubs (EnterprisePush.swift): a Cloud Hub is a hub like any other, reached at its address on the person's Enterprise server
+    /// Connect to one of the account's Cloud Hubs: it becomes the hub in use.
+    func connectCloud(_ id: String) {
+        guard let l = EnterprisePush.shared.link(for: id) else { return }
+        pairingError = ""; adopt(l)
+    }
+    /// Signing out of the account forgets its Cloud Hubs: their links carry its token.
+    func forgetCloudHubs() {
+        for k in links.filter({ Pairing.cloudId($0) != nil }).compactMap({ Pairing.key($0) }) { forgetHub(k) }
+    }
+    /// After signing in again: the Cloud Hub links take the account's new token, and the hub in use reconnects with it.
+    func refreshCloudLinks() {
+        let base = EnterprisePush.shared.baseURL
+        var changed = false
+        let next = links.map { l -> String in
+            guard let id = Pairing.cloudId(l), l.hasPrefix(EnterpriseLogic.hubBase(base: base, id: id)), let fresh = EnterprisePush.shared.link(for: id), fresh != l else { return l }
+            changed = true; return fresh
+        }
+        guard changed else { return }
+        let first = next.first != links.first
+        links = next; PairingStore.save(links)
+        if first, !onHome { needsRepair = false; pairingError = ""; connect() }
+    }
+    /// A hub's name on the screen: a Cloud Hub by its name in the account, any other by its address.
+    func hubLabel(_ key: String) -> String {
+        guard let at = key.lastIndex(of: "~") else { return key }
+        let name = EnterprisePush.shared.name(of: String(key[key.index(after: at)...]))
+        return name.isEmpty ? Tr.k("mobile.enterprise.cloud") : name
+    }
     /// Switch to another paired hub: it goes first, its disk cache paints at once, and the socket moves.
     func useHub(_ key: String) {
         guard Pairing.key(link ?? "") != key else { return }
@@ -342,7 +371,7 @@ final class DataClient {
     // MARK: the Hub screen: plain HTTP from the pairing alone, whatever the socket is doing
     func hubHttp() -> HubHttp? {
         guard let link, let base = Pairing.http(link, path: "", token: false) else { return nil }
-        return HubHttp(base: base.absoluteString, token: Pairing.token(link))
+        return HubHttp(base: base.absoluteString, token: Pairing.token(link), always: Pairing.cloudId(link) != nil)
     }
     func heardNotice(_ n: HubNotice) { notice = n }
 
@@ -505,6 +534,8 @@ final class DataClient {
     private static func answers(_ link: String) async -> Bool {
         guard let url = Pairing.http(link, path: "/hello", token: false) else { return false }
         var r = URLRequest(url: url); r.timeoutInterval = 4
+        // a Cloud Hub's Enterprise server lets nothing through without the account's token
+        if Pairing.cloudId(link) != nil, let t = Pairing.token(link) { r.setValue("Bearer " + t, forHTTPHeaderField: "Authorization") }
         return ((try? await URLSession(configuration: .ephemeral).data(for: r))?.1 as? HTTPURLResponse)?.statusCode == 200
     }
     /// the hub in use has not answered for a while: the home, when it answers (HubList.onHome decides)
