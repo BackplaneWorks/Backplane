@@ -2404,6 +2404,10 @@ body.bp-resizing iframe {
   border-left-color: var(--bad);
   background: color-mix(in srgb, var(--bad) 8%, var(--panel));
 }
+.bp-machines-step { justify-content: flex-start; align-items: flex-start; gap: 10px; }
+.bp-machines-mark { width: 14px; flex-shrink: 0; font-size: 13px; line-height: 1.35; color: var(--faint); }
+.bp-machines-step.done .bp-machines-mark { color: var(--ok); }
+.bp-machines-step.done .bp-settings-row-title { color: var(--dim); font-weight: 500; }
 .bp-settings-empty {
   padding: 14px 0;
   font-size: 12px;

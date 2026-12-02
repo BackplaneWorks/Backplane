@@ -1,6 +1,6 @@
 // Grouped, searchable Web Settings modal:
 // General (Appearance: Theme & Language), Agents and tools (AI providers),
-// Connect (Devices & browser, Home machine).
+// Connect (Devices & browser, Machines).
 import { getLocale, t, trs } from "./i18n";
 import type { NoProviderNotice } from "./provider-notice";
 import {
@@ -10,6 +10,7 @@ import {
   SETTINGS_PAGES,
   filterSettingsNav,
   formatEnterpriseAutolink,
+  machinesView,
   parseBudgetUsd,
   parseQuotaStopPct,
   rankSearchItems,
@@ -137,6 +138,8 @@ export interface SettingsCallbacks {
   onDevicesAct: (action: string, value: string) => Promise<void>;
   onLogout: () => Promise<void>;
   onGetHome?: () => HomeInfo | null;
+  /** The name of the machine this browser talks to (the hub's own). */
+  onGetHubName?: () => string;
   onMoveHomeHere?: () => Promise<void>;
   onGetNoProvider?: () => NoProviderNotice | null;
   onGetThemePref?: () => WebThemePref;
@@ -285,7 +288,7 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
     case "devices":
       return fallback;
     case "home":
-      return t("home.machine", fallback);
+      return t("bots.machines", fallback);
   }
 }
 
@@ -740,7 +743,7 @@ export class SettingsModal {
     const limitsTitle = pageTitle("limits", "Limits & budgets");
     const providersTitle = pageTitle("providers", "AI providers");
     const devicesTitle = pageTitle("devices", "Devices & browser");
-    const homeTitle = pageTitle("home", "Home machine");
+    const homeTitle = pageTitle("home", "Machines");
     const items: SettingsSearchItem[] = [
       {
         pageId: "appearance",
@@ -854,10 +857,10 @@ export class SettingsModal {
         pageId: "home",
         pageTitle: homeTitle,
         groupLabel: connectLbl,
-        rowTitle: home?.name ? `${home.name}` : homeTitle,
-        rowDetail: "Which machine hosts your always-on hub and bots.",
+        rowTitle: t("web.machines.where", "Where your uberbot runs"),
+        rowDetail: home?.name ? `${home.name}` : t("web.machines.sub", "Where your uberbot runs, and what stays on this machine."),
         rowId: "home-machine",
-        keywords: ["boat", "move", "online", "away", "queued", "machine", "proxy", "network", "backup"],
+        keywords: ["cloud vm", "cloud", "vm", "uberbot", "always-on", "home", "boat", "move", "online", "away", "queued", "machine", "pair", "server"],
       },
     ];
     for (const r of this.devicesRows) {
@@ -1022,7 +1025,7 @@ export class SettingsModal {
     h3.textContent = pageTitle(meta.id, meta.title);
     const sub = document.createElement("div");
     sub.className = "bp-settings-pane-sub";
-    sub.textContent = meta.subtitle;
+    sub.textContent = meta.id === "home" ? t("web.machines.sub", meta.subtitle) : meta.subtitle;
     header.append(h3, sub);
     frag.appendChild(header);
 
@@ -1631,7 +1634,7 @@ export class SettingsModal {
     const { onAccountsPage: page, onAccountView: view, onAccountAct: act } = this.cb;
     if (!page || !view || !act) return null;
     if (!this.accountsPanel) {
-      this.accountsPanel = new AccountsPanel({ page, view, act });
+      this.accountsPanel = new AccountsPanel({ page, view, act, hubName: () => this.cb.onGetHubName?.() ?? "" });
       void this.accountsPanel.load();
     }
     return this.accountsPanel;
@@ -1689,7 +1692,9 @@ export class SettingsModal {
         const rhSt = st.remote_hub.status === "up" || st.remote_hub.status === "online"
           ? t("enterprise.remote.online", "Online")
           : t("enterprise.remote.configured", "Configured");
-        parts.push(`${t("enterprise.remote.label", "Cloud Hub")}: ${rhLabel} (${rhSt})`);
+        // one name for it everywhere: a Cloud VM (never "Cloud Hub: Cloud VM")
+        const vm = t("enterprise.remote.cloud.vm", "Cloud VM");
+        parts.push(rhLabel === vm ? `${vm}: ${rhSt}` : `${vm} ${rhLabel}: ${rhSt}`);
       }
       detail.textContent = parts.join(" · ");
     } else {
@@ -2170,79 +2175,42 @@ export class SettingsModal {
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-home");
+    const view = machinesView(home, this.cb.onGetHubName?.() ?? "", (key, fallback, args) => t(key, fallback, args));
 
-    if (!home) {
+    if (!view) {
       const empty = document.createElement("div");
       empty.className = "bp-settings-empty";
-      empty.textContent = "Single-hub mode — this hub is running locally without linked home machines.";
+      empty.textContent = t("web.machines.none", "This hub did not say where your uberbot runs. Update Backplane on the machine it runs on.");
       sec.appendChild(empty);
       frag.appendChild(sec);
       return;
     }
+    const el = (tag: string, cls: string, text = ""): HTMLElement => {
+      const n = document.createElement(tag);
+      n.className = cls;
+      if (text) n.textContent = text;
+      return n;
+    };
+    const pill = (text: string, tone: string): HTMLElement => el("span", `bp-status-pill ${tone || "neutral"}`, text);
+    const subhead = (text: string): HTMLElement => el("div", "bp-settings-subhead", text);
 
-    const row = document.createElement("div");
-    row.className = "bp-settings-row";
+    // where the uberbot runs: the one thing this page is for
+    sec.appendChild(subhead(t("web.machines.where", "Where your uberbot runs")));
+    const row = el("div", "bp-settings-row");
+    row.setAttribute("data-testid", "machines-where");
     this.applyRowHighlight(row, "home-machine");
-
-    const info = document.createElement("div");
-    info.className = "bp-settings-row-info";
-
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "bp-settings-row-title-wrap";
-    const title = document.createElement("span");
-    title.className = "bp-settings-row-title";
-    title.textContent = home.name || (home.kind === "boat" ? t("enterprise.remote.cloud.vm", "Cloud VM") : t("machines.self", "This machine"));
-    titleWrap.appendChild(title);
-
-    const kindPill = document.createElement("span");
-    kindPill.className = "bp-status-pill neutral";
-    // the same words as the phones' Settings (DataSettings.swift, DataViews.kt): the hub's kind `boat` is a Cloud VM to the person
-    kindPill.textContent = home.kind === "local" ? t("machines.self", "This machine") : home.kind === "boat" ? t("enterprise.remote.cloud.vm", "Cloud VM") : trs("Linked machine");
-    titleWrap.appendChild(kindPill);
-
-    const statePill = document.createElement("span");
-    let stateText = "Online";
-    let stateTone = "ok";
-    if (home.moving?.state === "moving") {
-      stateText = "Moving";
-      stateTone = "accent";
-    } else if (home.moving?.state === "failed") {
-      stateText = "Move failed";
-      stateTone = "bad";
-    } else if (!home.online) {
-      stateText = "Away";
-      stateTone = "warn";
-    }
-    statePill.className = `bp-status-pill ${stateTone}`;
-    statePill.textContent = stateText;
-    titleWrap.appendChild(statePill);
-
-    const sub = document.createElement("div");
-    sub.className = "bp-settings-row-detail";
-    if (home.moving?.state === "moving") {
-      sub.textContent = home.moving.step
-        ? t("home.moving.step", "Moving home to {to}: {step}").replace("{to}", home.moving.to).replace("{step}", home.moving.step)
-        : t("home.moving", "Moving home to {to}…").replace("{to}", home.moving.to);
-    } else if (home.moving?.state === "failed") {
-      sub.textContent = home.moving.note
-        ? t("home.move.failed.note", "Home move failed: {note}").replace("{note}", home.moving.note)
-        : t("home.move.failed", "Home move failed");
-    } else if (!home.online) {
-      sub.textContent = home.queuedCount > 0
-        ? t("home.away.queued", "Home ({name}) is away · {n} queued").replace("{name}", home.name || "home").replace("{n}", String(home.queuedCount))
-        : t("home.away", "Home ({name}) is away").replace("{name}", home.name || "home");
-    } else {
-      sub.textContent = "Your active home hub is online and serving threads and bots.";
-    }
-
+    const info = el("div", "bp-settings-row-info");
+    const titleWrap = el("div", "bp-settings-row-title-wrap");
+    titleWrap.append(el("span", "bp-settings-row-title", view.where), pill(view.kind, "neutral"), pill(view.state.text, view.state.tone));
+    const sub = el("div", "bp-settings-row-detail" + (view.detailTone === "bad" ? " bp-bad" : view.detailTone === "warn" ? " bp-warn" : ""), view.detail);
+    sub.setAttribute("data-testid", "machines-where-detail");
     info.append(titleWrap, sub);
     row.appendChild(info);
-
-    if (home.canMoveHere && this.cb.onMoveHomeHere) {
+    if (view.moveBack && this.cb.onMoveHomeHere) {
       const moveBtn = document.createElement("button");
       moveBtn.type = "button";
       moveBtn.className = "primary";
-      moveBtn.textContent = t("home.move.here", "Make this machine the home");
+      moveBtn.textContent = view.moveBack;
       moveBtn.setAttribute("data-testid", "home-move-here-btn");
       moveBtn.addEventListener("click", () => {
         moveBtn.disabled = true;
@@ -2250,8 +2218,56 @@ export class SettingsModal {
       });
       row.appendChild(moveBtn);
     }
-
     sec.appendChild(row);
+
+    // what is left to do, as the hub lists it (the same checklist the desktop and the phones show)
+    if (view.steps.length > 0) {
+      sec.appendChild(subhead(t("web.machines.steps", "Finish setting up")));
+      const list = el("div", "bp-machines-steps");
+      list.setAttribute("data-testid", "machines-steps");
+      for (const s of view.steps) {
+        const r = el("div", "bp-settings-row bp-machines-step" + (s.mark ? ` ${s.mark}` : ""));
+        const mark = el("span", "bp-machines-mark", s.mark === "done" ? "\u2713" : s.mark === "todo" ? "\u25CB" : "");
+        mark.setAttribute("aria-hidden", "true");
+        const i = el("div", "bp-settings-row-info");
+        const title = el("span", "bp-settings-row-title", trs(s.label));
+        if (s.mark) title.setAttribute("aria-label", `${trs(s.label)} (${s.mark === "done" ? t("tour.done", "Done") : t("inbox.task.todo", "To do")})`);
+        i.appendChild(title);
+        if (s.note) i.appendChild(el("div", "bp-settings-row-detail" + (s.tone === "bad" ? " bp-bad" : s.tone === "warn" ? " bp-warn" : ""), trs(s.note)));
+        r.append(mark, i);
+        list.appendChild(r);
+      }
+      sec.appendChild(list);
+    }
+
+    if (view.hint) {
+      const r = el("div", "bp-settings-row");
+      r.setAttribute("data-testid", "machines-hint");
+      const i = el("div", "bp-settings-row-info");
+      i.append(el("span", "bp-settings-row-title", view.hint.title), el("div", "bp-settings-row-detail", view.hint.detail));
+      r.appendChild(i);
+      sec.appendChild(r);
+    }
+
+    if (view.machines.length > 0) {
+      sec.appendChild(subhead(t("web.machines.yours", "Your machines")));
+      for (const m of view.machines) {
+        const r = el("div", "bp-settings-row");
+        r.setAttribute("data-testid", "machines-machine");
+        const i = el("div", "bp-settings-row-info");
+        const tw = el("div", "bp-settings-row-title-wrap");
+        tw.appendChild(el("span", "bp-settings-row-title", m.name));
+        if (m.kind) tw.appendChild(pill(trs(m.kind), "neutral"));
+        i.appendChild(tw);
+        if (m.note) i.appendChild(el("div", "bp-settings-row-detail" + (m.tone === "bad" ? " bp-bad" : m.tone === "warn" ? " bp-warn" : ""), trs(m.note)));
+        r.appendChild(i);
+        sec.appendChild(r);
+      }
+    }
+
+    const foot = el("div", "bp-settings-footnote", view.footnote);
+    foot.setAttribute("data-testid", "machines-footnote");
+    sec.appendChild(foot);
     frag.appendChild(sec);
   }
 
