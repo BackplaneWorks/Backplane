@@ -2284,7 +2284,8 @@ export class SettingsModal {
       }
     }
 
-    const foot = el("div", "bp-settings-footnote", view.footnote);
+    // (said once: when the line under a list's heading already says where, the page does not end on it again)
+    const foot = el("div", "bp-settings-footnote", sec.querySelector(".bp-machines-do") ? "" : view.footnote);
     foot.setAttribute("data-testid", "machines-footnote");
     sec.appendChild(foot);
     frag.appendChild(sec);
