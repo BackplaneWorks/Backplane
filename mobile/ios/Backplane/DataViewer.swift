@@ -274,7 +274,7 @@ struct DataViewerView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .allowsHitTesting(mgmtOpen.isEmpty)
                         if client.has("mgmt") {
-                            DataMgmtHost(client: client, project: panelsOf, home: files?.root ?? "", open: $mgmtOpen)
+                            DataMgmtStrip(client: client, project: panelsOf, home: files?.root ?? "", thread: thread.id, open: $mgmtOpen)
                         }
                     }
                 case "Schematic":
@@ -283,7 +283,7 @@ struct DataViewerView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .allowsHitTesting(mgmtOpen.isEmpty)
                         if client.has("mgmt") {
-                            DataMgmtHost(client: client, project: panelsOf, home: files?.root ?? "", open: $mgmtOpen)
+                            DataMgmtStrip(client: client, project: panelsOf, home: files?.root ?? "", thread: thread.id, open: $mgmtOpen)
                         }
                     }
                 // unknown files (no hub yet) still open the 3D view: it shows the model it showed last

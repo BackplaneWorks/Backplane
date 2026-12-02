@@ -1519,6 +1519,20 @@ final class DataClient {
         let target = pro.isEmpty ? mgmtProject : pro
         _ = try await call("plan.focus", ["pro": target, "id": id], as: DEmpty.self)
     }
+    // The BOM and Checks panels (DataMgmt.swift): the hub's own data, edit and fix, the calls Android's DataClient makes.
+    func mgmtObject(_ id: String) -> [String: Any]? { mgmtRaw(id).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } }
+    /// A BOM line's MPN or DNP written as the person's own edit: into the open KiCad, else the saved schematic. The answer says where, and what it was.
+    func bomEdit(refs: [String], field: String, value: String) async throws -> [String: Any] {
+        let raw = try await callRaw("mgmt.bom.edit", ["project": mgmtProject, "refs": refs, "field": field, "value": value])
+        return ((try? JSONSerialization.jsonObject(with: raw)) as? [String: Any]) ?? [:]
+    }
+    /// The message that asks the agent to fix a finding (the hub writes it; the app sends it to the thread).
+    func checksFix(_ id: String) async throws -> String {
+        let raw = try await callRaw("kicad.checks.fix", ["project": mgmtProject, "id": id])
+        return (((try? JSONSerialization.jsonObject(with: raw)) as? [String: Any])?["text"] as? String) ?? ""
+    }
+    /// Shows a finding in the open KiCad, when there is one.
+    func checksFocus(_ id: String) async { _ = try? await callRaw("kicad.checks.focus", ["project": mgmtProject, "id": id]) }
     func mentions(_ q: String, kind: String) async -> [DMention] {
         ((try? await call("mentions.list", ["q": q, "kind": kind, "limit": 8]) as DMentions)?.items) ?? []
     }

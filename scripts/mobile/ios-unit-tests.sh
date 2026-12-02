@@ -45,6 +45,7 @@ run cat-pick CatPickTests.swift "" CatPick.swift
 run reply-images ReplyImagesTests.swift "" ReplyImages.swift
 run reply-draft ReplyDraftTests.swift "" ReplyDraft.swift
 run message-delete MessageDeleteTests.swift "" MessageDelete.swift
+run mgmt-logic MgmtLogicTests.swift "" MgmtLogic.swift
 run viewer-rail ViewerRailTests.swift "" ViewerRail.swift
 run hub-restart HubRestartTests.swift "" HubRestart.swift
 run link-grammar LinkGrammarTests.swift "" DataLinkGrammar.swift
