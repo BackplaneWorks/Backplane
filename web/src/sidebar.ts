@@ -135,12 +135,16 @@ export interface BotItem {
   mood?: string;
   note?: string;
   about?: string;
+  delete?: boolean;
+  ask?: string;
 }
 
 export interface RoomItem {
   id: string;
   name: string;
   members?: number;
+  delete?: boolean;
+  ask?: string;
 }
 
 export interface SnoozeOption {
@@ -285,6 +289,8 @@ export interface SidebarCallbacks {
   canOpenProject?: () => boolean;
   onSelectBot: (bot: BotItem) => void;
   onSelectRoom?: (room: RoomItem) => void;
+  onDeleteBot?: (bot: BotItem) => Promise<void> | void;
+  onDeleteRoom?: (room: RoomItem) => Promise<void> | void;
   onSelectSwarm?: (roomId: string) => void;
   onNewBot?: () => void;
   onNewRoom?: () => void;
@@ -856,6 +862,19 @@ export class SidebarView {
 
         tag.append(cat, label);
         tag.addEventListener("click", () => this.cb.onSelectBot(bot));
+        if (bot.delete && this.cb.onDeleteBot) {
+          tag.addEventListener("contextmenu", (ev) => {
+            ev.preventDefault();
+            const ask = bot.ask || t("native.bot.delete.ask", "Delete {name}?").replace("{name}", bot.name);
+            this.openCrewDeleteMenu(
+              tag,
+              t("bots.delete", "Delete bot"),
+              ask,
+              `crew-bot-delete-${bot.id}`,
+              () => this.cb.onDeleteBot?.(bot),
+            );
+          });
+        }
         tags.appendChild(tag);
       }
       if (this.cb.onNewBot && !q) {
@@ -896,6 +915,19 @@ export class SidebarView {
         }
         chip.title = room.members ? `#${room.name} (${room.members})` : `#${room.name}`;
         chip.addEventListener("click", () => this.cb.onSelectRoom?.(room));
+        if (room.delete && this.cb.onDeleteRoom) {
+          chip.addEventListener("contextmenu", (ev) => {
+            ev.preventDefault();
+            const ask = room.ask || t("native.bot.delete.ask", "Delete {name}?").replace("{name}", `#${room.name}`);
+            this.openCrewDeleteMenu(
+              chip,
+              t("rooms.delete", "Delete room"),
+              ask,
+              `crew-room-delete-${room.id}`,
+              () => this.cb.onDeleteRoom?.(room),
+            );
+          });
+        }
         strip.appendChild(chip);
       }
       if (this.cb.onNewRoom && !q) {
@@ -914,6 +946,122 @@ export class SidebarView {
 
     this.crewEl.classList.remove("bp-hidden");
     this.crewEl.replaceChildren(frag);
+  }
+
+  private crewMenuEl: HTMLElement | null = null;
+  private crewMenuCleanup: (() => void) | null = null;
+
+  private closeCrewMenu(): void {
+    this.crewMenuCleanup?.();
+    this.crewMenuCleanup = null;
+    this.crewMenuEl?.remove();
+    this.crewMenuEl = null;
+  }
+
+  private openCrewDeleteMenu(
+    anchor: HTMLElement,
+    actionLabel: string,
+    askText: string,
+    testPrefix: string,
+    onConfirm: () => Promise<void> | void,
+  ): void {
+    this.closeCrewMenu();
+    const pop = document.createElement("div");
+    pop.className = "bp-popover";
+    pop.setAttribute("data-testid", `${testPrefix}-menu`);
+    pop.style.position = "fixed";
+    pop.style.right = "auto";
+    const rect = anchor.getBoundingClientRect();
+    pop.style.left = `${Math.max(8, Math.round(rect.left))}px`;
+    pop.style.top = `${Math.max(8, Math.round(rect.bottom + 4))}px`;
+
+    const showAction = (): void => {
+      pop.replaceChildren();
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "bp-popover-item danger";
+      item.textContent = actionLabel;
+      item.setAttribute("data-testid", `${testPrefix}-action`);
+      item.addEventListener("click", (e) => {
+        e.stopPropagation();
+        showConfirm();
+      });
+      pop.appendChild(item);
+    };
+
+    const showConfirm = (): void => {
+      pop.replaceChildren();
+      const ask = document.createElement("div");
+      ask.className = "bp-popover-item";
+      ask.style.cursor = "default";
+      ask.textContent = askText;
+      const errEl = document.createElement("div");
+      errEl.className = "bp-popover-item danger";
+      errEl.style.display = "none";
+      errEl.style.cursor = "default";
+
+      const row = document.createElement("div");
+      row.style.display = "flex";
+      row.style.gap = "6px";
+      row.style.padding = "6px 10px";
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "bp-popover-item danger";
+      delBtn.style.width = "auto";
+      delBtn.style.padding = "4px 10px";
+      delBtn.style.borderBottom = "0";
+      delBtn.textContent = t("common.delete", "Delete");
+      delBtn.setAttribute("data-testid", `${testPrefix}-confirm`);
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "bp-popover-item";
+      cancelBtn.style.width = "auto";
+      cancelBtn.style.padding = "4px 10px";
+      cancelBtn.style.borderBottom = "0";
+      cancelBtn.textContent = t("common.cancel", "Cancel");
+      cancelBtn.setAttribute("data-testid", `${testPrefix}-cancel`);
+      cancelBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.closeCrewMenu();
+      });
+
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        delBtn.disabled = true;
+        cancelBtn.disabled = true;
+        errEl.style.display = "none";
+        void Promise.resolve(onConfirm())
+          .then(() => this.closeCrewMenu())
+          .catch((err: unknown) => {
+            errEl.textContent = err instanceof Error ? err.message : String(err);
+            errEl.style.display = "block";
+            delBtn.disabled = false;
+            cancelBtn.disabled = false;
+          });
+      });
+
+      row.append(delBtn, cancelBtn);
+      pop.append(ask, errEl, row);
+    };
+
+    showAction();
+    document.body.appendChild(pop);
+    this.crewMenuEl = pop;
+
+    const onDown = (ev: MouseEvent): void => {
+      if (!pop.contains(ev.target as Node)) this.closeCrewMenu();
+    };
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key === "Escape") this.closeCrewMenu();
+    };
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    this.crewMenuCleanup = () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
   }
 
   /** A projects heading with Add project's + at its right (the first projects heading only). */
