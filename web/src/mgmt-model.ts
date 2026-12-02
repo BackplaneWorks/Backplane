@@ -168,6 +168,7 @@ export interface PlanBand {
   state?: string;
   color?: string;
   nets?: number;
+  net_names?: string[];
   vias?: Array<[number, number]>;
   name?: string;
   group?: string;
@@ -185,6 +186,8 @@ export interface PlanRegion {
   id: string;
   layer: string;
   net?: string;
+  rail?: string;
+  area_mm2?: number;
   outline?: Array<[number, number]>;
   holes?: Array<Array<[number, number]>>;
   state?: string;
@@ -194,6 +197,17 @@ export interface PlanRegion {
   reference?: string;
   priority?: number;
   problem_text?: string;
+}
+
+export interface PlanPlacement {
+  id: string;
+  name?: string;
+  color?: string;
+  parts?: string[];
+  bounds?: [number, number, number, number];
+  locked?: boolean;
+  state?: string;
+  note?: string;
 }
 
 export interface PlanLayer {
@@ -232,6 +246,8 @@ export interface PlanInfo {
   elsewhere?: Array<{ pcb?: string; rel?: string; name?: string }>;
   board?: PlanBoardGeom;
   board_trimmed?: boolean;
+  seed?: boolean;
+  placements?: PlanPlacement[];
   copper_layers?: PlanCopperLayer[];
   notes?: Array<{ id?: string; text?: string; by?: string }>;
   constraints?: unknown;
@@ -251,8 +267,10 @@ export interface PlanCamera {
 export type PlanHit =
   | { kind: "vertex"; id: string; isPlane: boolean; idx: number }
   | { kind: "midpoint"; id: string; isPlane: boolean; segIdx: number; pos: [number, number] }
+  | { kind: "placement_handle"; id: string; corner: number }
   | { kind: "band"; id: string }
-  | { kind: "region"; id: string };
+  | { kind: "region"; id: string }
+  | { kind: "placement"; id: string };
 
 export interface PlanPlacedLabel {
   text: string;
@@ -704,6 +722,48 @@ export function planBusColor(name: string, fallback = ""): string {
   return PLAN_BUS_PALETTE[fnv1aHash(name) % PLAN_BUS_PALETTE.length];
 }
 
+const PLAN_PLACEMENT_PALETTE = ["#38bdf8", "#2dd4bf", "#f59e0b", "#c084fc", "#84cc16", "#f97316", "#ec4899", "#60a5fa"];
+
+export function planPlacementColor(name: string, fallback = ""): string {
+  const low = fallback.trim().toLowerCase();
+  if (low && low !== "#8a8a8a") return fallback;
+  return PLAN_PLACEMENT_PALETTE[fnv1aHash(name) % PLAN_PLACEMENT_PALETTE.length];
+}
+
+export function planNormBounds(b?: [number, number, number, number] | number[]): [number, number, number, number] | null {
+  if (!b || b.length < 4) return null;
+  return [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
+}
+
+export function planResizeBounds(
+  orig: [number, number, number, number],
+  corner: number,
+  wx: number,
+  wy: number,
+): [number, number, number, number] {
+  let [x0, y0, x1, y1] = orig;
+  if (corner === 0) { x0 = wx; y0 = wy; }
+  else if (corner === 1) { x1 = wx; y0 = wy; }
+  else if (corner === 2) { x1 = wx; y1 = wy; }
+  else { x0 = wx; y1 = wy; }
+  const minSpan = 2;
+  const [nx0, nx1] = x0 <= x1 ? [x0, Math.max(x1, x0 + minSpan)] : [x1, Math.max(x0, x1 + minSpan)];
+  const [ny0, ny1] = y0 <= y1 ? [y0, Math.max(y1, y0 + minSpan)] : [y1, Math.max(y0, y1 + minSpan)];
+  const r = (v: number) => Math.round(v * 1000) / 1000;
+  return [r(nx0), r(ny0), r(nx1), r(ny1)];
+}
+
+export function planPartsInBounds(board: PlanBoardGeom, b: [number, number, number, number]): string[] {
+  const out: string[] = [];
+  for (const p of board.parts ?? []) {
+    if (!p.r || !p.b || p.b.length < 4) continue;
+    const cx = (p.b[0] + p.b[2]) * 0.5;
+    const cy = (p.b[1] + p.b[3]) * 0.5;
+    if (cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3]) out.push(p.r);
+  }
+  return out;
+}
+
 export function planFitCamera(bbox: [number, number, number, number], w: number, h: number, pad = 14): PlanCamera {
   const bw = Math.max(1, Math.abs(bbox[2] - bbox[0]));
   const bh = Math.max(1, Math.abs(bbox[3] - bbox[1]));
@@ -833,8 +893,19 @@ export function planHitTest(
   h: number,
   mx: number,
   my: number,
+  placements: PlanPlacement[] = [],
 ): PlanHit | null {
   if (selectedId) {
+    for (const pl of placements) {
+      if (pl.id !== selectedId || pl.locked) continue;
+      const bb = planNormBounds(pl.bounds);
+      if (!bb) continue;
+      const corners: Array<[number, number]> = [[bb[0], bb[1]], [bb[2], bb[1]], [bb[2], bb[3]], [bb[0], bb[3]]];
+      for (let i = 0; i < corners.length; i++) {
+        const [vx, vy] = planWorldToPx(cam, corners[i][0], corners[i][1], w, h);
+        if (Math.hypot(mx - vx, my - vy) <= 10) return { kind: "placement_handle", id: selectedId, corner: i };
+      }
+    }
     for (const b of bands) {
       if (b.layer !== layer || b.id !== selectedId || b.locked) continue;
       const pts = b.path ?? [];
@@ -894,6 +965,13 @@ export function planHitTest(
     if (!pointInRing(wx, wy, outer)) continue;
     const inHole = (r.holes ?? []).some((hRing) => pointInRing(wx, wy, hRing));
     if (!inHole) return { kind: "region", id: r.id };
+  }
+  for (let i = placements.length - 1; i >= 0; i--) {
+    const pl = placements[i];
+    const bb = planNormBounds(pl.bounds);
+    if (bb && wx >= bb[0] && wx <= bb[2] && wy >= bb[1] && wy <= bb[3]) {
+      return { kind: "placement", id: pl.id };
+    }
   }
   return null;
 }
@@ -1082,7 +1160,7 @@ export function planPlaceCorridorPills(
     const name = c.b.name || "";
     const shortTxt = String(c.nets);
     const fullTxt = name ? `${name} · ${c.nets}` : shortTxt;
-    const texts = (c.sel || c.hov || c.pxLen >= 95) && name ? [fullTxt, shortTxt] : [shortTxt];
+    const texts = (c.sel || c.hov) && name ? [fullTxt, shortTxt] : [shortTxt];
     let chosen: PlanCorridorPill | null = null;
     const clampCx = (x: number, pw: number) => Math.max(pw * 0.5 + 3, Math.min(Math.max(pw * 0.5 + 3, w - pw * 0.5 - 3), x));
     const clampCy = (y: number, ph: number) => Math.max(ph * 0.5 + 3, Math.min(Math.max(ph * 0.5 + 3, h - ph * 0.5 - 3), y));

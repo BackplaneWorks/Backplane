@@ -32,6 +32,7 @@ import {
   planListLayersForView,
   planMark,
   planProgressSegments,
+  planPlacementColor,
   planRailColor,
   planStatusBadge,
   refsFit,
@@ -54,9 +55,10 @@ import {
   type PlanInfo,
   type PlanItem,
   type PlanLayer,
+  type PlanPlacement,
   type PlanRegion,
 } from "./mgmt-model";
-import { PlanFloorplannerCanvas, type PlanGridMode, type PlanViewMode } from "./plan-canvas";
+import { PlanFloorplannerCanvas, type PlanDrawTool, type PlanGridMode, type PlanViewMode } from "./plan-canvas";
 import type { HubClient } from "./ws";
 
 export interface MgmtCallbacks {
@@ -124,10 +126,15 @@ export class MgmtStrip {
   private planRenderDeferred = false;
   private planHydratedBoard: PlanBoardGeom | null = null;
   private planHydratedDraw: { bands?: PlanBand[]; regions?: PlanRegion[] } | null = null;
+  private planHydratedPlacements: PlanPlacement[] | null = null;
+  private planDrawTool: PlanDrawTool = "select";
+  private planZoneRailIdx = 0;
   private planNoteOpen = false;
   private planMoveLayerOpen = false;
   private planCanvas: PlanFloorplannerCanvas | null = null;
   private planCommitFields: ((id: string, fields: Record<string, unknown>) => void) | null = null;
+  private planAddOps: ((ops: Array<Record<string, unknown>>) => void) | null = null;
+  private planDeleteItem: ((id: string) => void) | null = null;
 
   private fabStatus = "";
 
@@ -203,6 +210,7 @@ export class MgmtStrip {
     this.planRenderDeferred = false;
     this.planHydratedBoard = null;
     this.planHydratedDraw = null;
+    this.planHydratedPlacements = null;
     this.planNoteOpen = false;
     this.planMoveLayerOpen = false;
     this.planCanvas?.destroy();
@@ -1339,6 +1347,7 @@ export class MgmtStrip {
           this.planHydratedKey = `${proj}:${panelRev}`;
           this.planHydratedBoard = panel.board ?? null;
           this.planHydratedDraw = panel.draw ?? null;
+          this.planHydratedPlacements = panel.placements ?? null;
           this.render();
         })
         .catch(() => {});
@@ -1439,7 +1448,9 @@ export class MgmtStrip {
       wrap.appendChild(bar);
     }
 
-    if (d.empty) {
+    const hasPlacements = Array.isArray(d.placements) && d.placements.length > 0;
+    const isSeed = d.seed === true;
+    if (d.empty && !hasPlacements && !isSeed) {
       const emptyBox = document.createElement("div");
       emptyBox.className = "bp-mgmt-note";
       const lead = document.createElement("div");
@@ -1448,9 +1459,39 @@ export class MgmtStrip {
       const sub = document.createElement("div");
       sub.className = "bp-mgmt-faint";
       sub.textContent = t("gpui.mgmt.plan.emptysub", "Layers, corridors, and planes appear here once a plan is proposed.");
-      emptyBox.append(lead, sub);
+      const genBtn = document.createElement("button");
+      genBtn.type = "button";
+      genBtn.className = "primary bp-mgmt-btn";
+      genBtn.style.marginTop = "6px";
+      genBtn.setAttribute("data-testid", "mgmt-plan-seed-generate");
+      genBtn.textContent = t("gpui.mgmt.plan.seed.generate", "Generate floorplan");
+      genBtn.addEventListener("click", () => sendPlan("plan.seed", {}));
+      emptyBox.append(lead, sub, genBtn);
       wrap.appendChild(emptyBox);
       return wrap;
+    }
+
+    if (isSeed) {
+      const seedBar = document.createElement("div");
+      seedBar.className = "bp-plan-elsewhere";
+      seedBar.setAttribute("data-testid", "mgmt-plan-seed-banner");
+      const stxt = document.createElement("span");
+      stxt.className = "bp-mgmt-flex1";
+      stxt.textContent = t("gpui.mgmt.plan.seed.banner", "Auto-generated starting floorplan");
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.className = "primary bp-mgmt-btn bp-plan-mini-btn";
+      useBtn.setAttribute("data-testid", "mgmt-plan-seed-use");
+      useBtn.textContent = t("gpui.mgmt.plan.seed.use", "Use this floorplan");
+      useBtn.addEventListener("click", () => sendPlan("plan.seed", {}));
+      const redoBtn = document.createElement("button");
+      redoBtn.type = "button";
+      redoBtn.className = "bp-mgmt-btn bp-plan-mini-btn";
+      redoBtn.setAttribute("data-testid", "mgmt-plan-seed-redo");
+      redoBtn.textContent = t("gpui.mgmt.plan.seed.redo", "Regenerate");
+      redoBtn.addEventListener("click", () => sendPlan("plan.seed", { redo: true }));
+      seedBar.append(stxt, useBtn, redoBtn);
+      wrap.appendChild(seedBar);
     }
 
     const stackupSum = d.stackup_summary ?? "";
@@ -1485,6 +1526,15 @@ export class MgmtStrip {
       verify.textContent = t("gpui.mgmt.plan.verify", "Verify");
       verify.addEventListener("click", () => sendPlan("plan.verify", {}));
       head.appendChild(verify);
+    }
+    if (!isSeed && !d.routing) {
+      const redo = document.createElement("button");
+      redo.type = "button";
+      redo.className = "bp-mgmt-btn";
+      redo.setAttribute("data-testid", "mgmt-plan-seed-redo");
+      redo.textContent = t("gpui.mgmt.plan.seed.redo", "Regenerate");
+      redo.addEventListener("click", () => sendPlan("plan.seed", { redo: true }));
+      head.appendChild(redo);
     }
     const spacer = document.createElement("span");
     spacer.className = "bp-mgmt-flex1";
@@ -1627,6 +1677,10 @@ export class MgmtStrip {
       fitBtn.textContent = t("gpui.mgmt.plan.fit", "Fit");
       fitBtn.addEventListener("click", () => this.planCanvas?.fitAll());
 
+      const QUICK_RAILS = ["+3V3", "+5V", "GND", "+1V8", "+12V", "VBAT"];
+      const activeRail = QUICK_RAILS[this.planZoneRailIdx % QUICK_RAILS.length];
+      const sepTools = document.createElement("span");
+      sepTools.className = "bp-plan-sep";
       viewBar.append(
         sep1,
         mkChip(t("gpui.mgmt.plan.grid.pair", "Side by side"), this.planGridMode === "pair", "mgmt-plan-grid-pair", () => {
@@ -1641,6 +1695,21 @@ export class MgmtStrip {
           this.planGridMode = "single";
           this.render();
         }),
+        sepTools,
+        mkChip(t("gpui.mgmt.plan.tool.group", "+ Group"), this.planDrawTool === "group", "mgmt-plan-tool-group", () => {
+          this.planDrawTool = this.planDrawTool === "group" ? "select" : "group";
+          this.render();
+        }),
+        mkChip(t("gpui.mgmt.plan.tool.zone", "+ Zone"), this.planDrawTool === "zone", "mgmt-plan-tool-zone", () => {
+          this.planDrawTool = this.planDrawTool === "zone" ? "select" : "zone";
+          this.render();
+        }),
+        ...(this.planDrawTool === "zone"
+          ? [mkChip(activeRail, false, "mgmt-plan-tool-rail", () => {
+              this.planZoneRailIdx = (this.planZoneRailIdx + 1) % QUICK_RAILS.length;
+              this.render();
+            })]
+          : []),
         sep2,
         mkChip(t("gpui.mgmt.plan.sync", "Link zoom"), this.planSyncZoom, "mgmt-plan-sync", () => {
           this.planSyncZoom = !this.planSyncZoom;
@@ -1697,6 +1766,15 @@ export class MgmtStrip {
       };
     });
 
+    const rawPlacements: PlanPlacement[] = isHydrated && this.planHydratedPlacements
+      ? this.planHydratedPlacements
+      : d.placements ?? [];
+    const mergedPlacements: PlanPlacement[] = [];
+    for (const pl of rawPlacements) {
+      const patch = this.planOptimistic.get(pl.id);
+      if (patch?.__deleted) continue;
+      mergedPlacements.push(patch ? { ...pl, ...patch } : { ...pl });
+    }
     const movedItems: Array<{ target: string; item: PlanItem }> = [];
     const mergedLayers: PlanLayer[] = (d.layers ?? []).map((l) => {
       const kept: PlanItem[] = [];
@@ -1788,8 +1866,94 @@ export class MgmtStrip {
       });
     };
     this.planCommitFields = commitItemFields;
+    const addPlanOps = (ops: Array<Record<string, unknown>>): void => {
+      const baseRev = typeof d.revision === "number" ? d.revision : undefined;
+      sendPlan("plan.update", {
+        ops,
+        ...(baseRev !== undefined ? { base: baseRev } : {}),
+      });
+    };
+    const deletePlanItem = (id: string): void => {
+      this.planOptimistic.set(id, { __deleted: true });
+      if (this.planSelectedId === id) this.planSelectedId = "";
+      const baseRev = typeof d.revision === "number" ? d.revision : undefined;
+      this.render();
+      sendPlan("plan.update", {
+        ops: [{ op: "delete", id }],
+        ...(baseRev !== undefined ? { base: baseRev } : {}),
+      });
+    };
+    this.planAddOps = addPlanOps;
+    this.planDeleteItem = deletePlanItem;
 
     if (this.planSelectedId) {
+      const selPl = mergedPlacements.find((p) => p.id === this.planSelectedId);
+      if (selPl) {
+        const ins = document.createElement("div");
+        ins.className = "bp-plan-inspector";
+        ins.setAttribute("data-testid", "mgmt-plan-inspector");
+        const top = document.createElement("div");
+        top.className = "bp-plan-ins-row";
+        const sw = document.createElement("span");
+        sw.className = "bp-plan-ins-sw";
+        sw.style.background = planPlacementColor(selPl.name || selPl.id, selPl.color || "");
+        const title = document.createElement("span");
+        title.className = "bp-mgmt-strong";
+        title.textContent = selPl.name || selPl.id;
+        const pCount = document.createElement("span");
+        pCount.className = "bp-dim";
+        const parts = selPl.parts ?? [];
+        pCount.textContent = `${parts.length} ${t("gpui.mgmt.plan.parts", "parts")}`;
+        top.append(sw, title, pCount);
+        if (selPl.locked) {
+          const lp = document.createElement("span");
+          lp.className = "bp-plan-ins-pill";
+          lp.textContent = t("gpui.mgmt.plan.locked", "Locked");
+          top.appendChild(lp);
+        }
+        const sp = document.createElement("span");
+        sp.className = "bp-mgmt-flex1";
+        top.appendChild(sp);
+        const lockBtn = document.createElement("button");
+        lockBtn.type = "button";
+        lockBtn.className = "bp-mgmt-btn bp-plan-mini-btn";
+        lockBtn.setAttribute("data-testid", "mgmt-plan-lock");
+        lockBtn.textContent = selPl.locked ? t("gpui.mgmt.plan.unlock", "Unlock") : t("gpui.mgmt.plan.lock", "Lock");
+        lockBtn.addEventListener("click", () => commitItemFields(selPl.id, { locked: !selPl.locked }));
+        top.appendChild(lockBtn);
+        if (!selPl.locked) {
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "bp-mgmt-btn bp-plan-mini-btn";
+          delBtn.setAttribute("data-testid", "mgmt-plan-delete");
+          delBtn.textContent = t("common.delete", "Delete");
+          delBtn.addEventListener("click", () => deletePlanItem(selPl.id));
+          top.appendChild(delBtn);
+        }
+        const closeSel = document.createElement("button");
+        closeSel.type = "button";
+        closeSel.className = "icon";
+        closeSel.textContent = "×";
+        closeSel.addEventListener("click", () => {
+          this.planSelectedId = "";
+          this.render();
+        });
+        top.appendChild(closeSel);
+        ins.appendChild(top);
+        if (parts.length > 0) {
+          const pr = document.createElement("div");
+          pr.className = "bp-plan-hint";
+          pr.textContent = parts.length <= 10 ? parts.join(", ") : `${parts.slice(0, 10).join(", ")}, +${parts.length - 10}`;
+          ins.appendChild(pr);
+        }
+        if (this.planViewMode !== "list" && !selPl.locked) {
+          const hint = document.createElement("div");
+          hint.className = "bp-plan-hint";
+          hint.textContent = t("gpui.mgmt.plan.group.hint", "Drag group to move · Drag corners to resize · Delete key removes");
+          ins.appendChild(hint);
+        }
+        wrap.appendChild(ins);
+      }
       let selLayer = "";
       let selItem: PlanItem | null = null;
       for (const l of mergedLayers) {
@@ -2185,6 +2349,16 @@ export class MgmtStrip {
           onCommitFields: (id, fields) => {
             (this.planCommitFields ?? commitItemFields)(id, fields);
           },
+          onAddOps: (ops) => {
+            (this.planAddOps ?? addPlanOps)(ops);
+          },
+          onDeleteItem: (id) => {
+            (this.planDeleteItem ?? deletePlanItem)(id);
+          },
+          onCancelDrawTool: () => {
+            this.planDrawTool = "select";
+            this.render();
+          },
           onApproveLayer: (layer, approve) => {
             sendPlan("plan.approve", { layer, ids: [], approve });
           },
@@ -2195,6 +2369,7 @@ export class MgmtStrip {
       }
       const noViewer = this.panelEl.parentElement?.classList.contains("bp-has-viewer") === false;
       const twoCols = this.planExpanded || this.panelEl.clientWidth >= 540 || noViewer;
+      const QUICK_RAILS = ["+3V3", "+5V", "GND", "+1V8", "+12V", "VBAT"];
       this.planCanvas.update(
         {
           gridMode: this.planGridMode,
@@ -2204,8 +2379,11 @@ export class MgmtStrip {
           board: rawBoard,
           bands: mergedBands,
           regions: mergedRegions,
+          placements: mergedPlacements,
           layers: canvasLayers,
           copperLayers: d.copper_layers,
+          drawTool: this.planDrawTool,
+          zoneRail: QUICK_RAILS[this.planZoneRailIdx % QUICK_RAILS.length],
         },
         twoCols,
       );

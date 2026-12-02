@@ -167,6 +167,7 @@ struct PlanBand: Codable, Equatable {
     var state: String = "proposed"
     var width: Double = 1.5
     var nets: Int = 0
+    var netNames: [String] = []
     var locked: Bool = false
     var edited: Bool = false
     var path: [[Double]] = []
@@ -176,16 +177,16 @@ struct PlanBand: Codable, Equatable {
     var to: [String] = []
 
     enum CodingKeys: String, CodingKey {
-        case id, layer, name, color, state, width, nets, locked, edited, path, vias, guides, from, to
+        case id, layer, name, color, state, width, nets, netNames = "net_names", locked, edited, path, vias, guides, from, to
     }
     init(
         id: String = "", layer: String = "", name: String = "", color: String = "",
-        state: String = "proposed", width: Double = 1.5, nets: Int = 0, locked: Bool = false,
+        state: String = "proposed", width: Double = 1.5, nets: Int = 0, netNames: [String] = [], locked: Bool = false,
         edited: Bool = false, path: [[Double]] = [], vias: [[Double]] = [], guides: [[Double]] = [],
         from: [String] = [], to: [String] = []
     ) {
         self.id = id; self.layer = layer; self.name = name; self.color = color
-        self.state = state; self.width = width; self.nets = nets; self.locked = locked
+        self.state = state; self.width = width; self.nets = nets; self.netNames = netNames; self.locked = locked
         self.edited = edited; self.path = path; self.vias = vias; self.guides = guides
         self.from = from; self.to = to
     }
@@ -198,6 +199,7 @@ struct PlanBand: Codable, Equatable {
         state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "proposed"
         width = (try? c.decodeIfPresent(Double.self, forKey: .width)) ?? 1.5
         nets = (try? c.decodeIfPresent(Int.self, forKey: .nets)) ?? 0
+        netNames = (try? c.decodeIfPresent([String].self, forKey: .netNames)) ?? []
         locked = (try? c.decodeIfPresent(Bool.self, forKey: .locked)) ?? false
         edited = (try? c.decodeIfPresent(Bool.self, forKey: .edited)) ?? false
         path = (try? c.decodeIfPresent([[Double]].self, forKey: .path)) ?? []
@@ -212,6 +214,8 @@ struct PlanRegion: Codable, Equatable {
     var id: String = ""
     var layer: String = ""
     var net: String = ""
+    var rail: String = ""
+    var areaMm2: Double? = nil
     var color: String = ""
     var state: String = "proposed"
     var locked: Bool = false
@@ -220,14 +224,14 @@ struct PlanRegion: Codable, Equatable {
     var holes: [[[Double]]] = []
 
     enum CodingKeys: String, CodingKey {
-        case id, layer, net, color, state, locked, edited, outline, holes
+        case id, layer, net, rail, areaMm2 = "area_mm2", color, state, locked, edited, outline, holes
     }
     init(
-        id: String = "", layer: String = "", net: String = "", color: String = "",
+        id: String = "", layer: String = "", net: String = "", rail: String = "", areaMm2: Double? = nil, color: String = "",
         state: String = "proposed", locked: Bool = false, edited: Bool = false,
         outline: [[Double]] = [], holes: [[[Double]]] = []
     ) {
-        self.id = id; self.layer = layer; self.net = net; self.color = color
+        self.id = id; self.layer = layer; self.net = net; self.rail = rail; self.areaMm2 = areaMm2; self.color = color
         self.state = state; self.locked = locked; self.edited = edited
         self.outline = outline; self.holes = holes
     }
@@ -236,12 +240,41 @@ struct PlanRegion: Codable, Equatable {
         id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
         layer = (try? c.decodeIfPresent(String.self, forKey: .layer)) ?? ""
         net = (try? c.decodeIfPresent(String.self, forKey: .net)) ?? ""
+        rail = (try? c.decodeIfPresent(String.self, forKey: .rail)) ?? ""
+        areaMm2 = try? c.decodeIfPresent(Double.self, forKey: .areaMm2)
         color = (try? c.decodeIfPresent(String.self, forKey: .color)) ?? ""
         state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "proposed"
         locked = (try? c.decodeIfPresent(Bool.self, forKey: .locked)) ?? false
         edited = (try? c.decodeIfPresent(Bool.self, forKey: .edited)) ?? false
         outline = (try? c.decodeIfPresent([[Double]].self, forKey: .outline)) ?? []
         holes = (try? c.decodeIfPresent([[[Double]]].self, forKey: .holes)) ?? []
+    }
+}
+
+struct PlanPlacement: Codable, Equatable, Identifiable {
+    var id: String = ""
+    var name: String = ""
+    var color: String = ""
+    var parts: [String] = []
+    var bounds: [Double] = []
+    var locked: Bool = false
+    var state: String = "proposed"
+    var note: String = ""
+
+    enum CodingKeys: String, CodingKey { case id, name, color, parts, bounds, locked, state, note }
+    init(id: String = "", name: String = "", color: String = "", parts: [String] = [], bounds: [Double] = [], locked: Bool = false, state: String = "proposed", note: String = "") {
+        self.id = id; self.name = name; self.color = color; self.parts = parts; self.bounds = bounds; self.locked = locked; self.state = state; self.note = note
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        color = (try? c.decodeIfPresent(String.self, forKey: .color)) ?? ""
+        parts = (try? c.decodeIfPresent([String].self, forKey: .parts)) ?? []
+        bounds = (try? c.decodeIfPresent([Double].self, forKey: .bounds)) ?? []
+        locked = (try? c.decodeIfPresent(Bool.self, forKey: .locked)) ?? false
+        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "proposed"
+        note = (try? c.decodeIfPresent(String.self, forKey: .note)) ?? ""
     }
 }
 
@@ -300,6 +333,7 @@ struct PlanPanel: Codable, Equatable {
     var revision: Int = 0
     var status: String = ""
     var boardTrimmed: Bool = false
+    var seed: Bool = false
     var stackupSummary: String = ""
     var impedances: [String] = []
     var keysNote: String = ""
@@ -307,14 +341,15 @@ struct PlanPanel: Codable, Equatable {
     var elsewhere: [PlanElsewhere] = []
     var layers: [PlanLayer] = []
     var copperLayers: [PlanCopperLayer] = []
+    var placements: [PlanPlacement] = []
     var board: PlanBoardGeom? = nil
     var draw: PlanDraw? = nil
 
     enum CodingKeys: String, CodingKey {
         case empty, on, live, pro, routing, awaiting, approved, done, blocked, total, revision, status
-        case boardPath = "board_path", boardRel = "board_rel", boardTrimmed = "board_trimmed"
+        case boardPath = "board_path", boardRel = "board_rel", boardTrimmed = "board_trimmed", seed
         case stackupSummary = "stackup_summary", impedances, keysNote = "keys_note", asks, elsewhere, layers
-        case copperLayers = "copper_layers", board, draw
+        case copperLayers = "copper_layers", placements, board, draw
     }
     private enum ExtraCodingKeys: String, CodingKey { case project }
     init(
@@ -351,6 +386,7 @@ struct PlanPanel: Codable, Equatable {
         revision = (try? c.decodeIfPresent(Int.self, forKey: .revision)) ?? 0
         status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? ""
         boardTrimmed = (try? c.decodeIfPresent(Bool.self, forKey: .boardTrimmed)) ?? false
+        seed = (try? c.decodeIfPresent(Bool.self, forKey: .seed)) ?? false
         stackupSummary = (try? c.decodeIfPresent(String.self, forKey: .stackupSummary)) ?? ""
         impedances = (try? c.decodeIfPresent([String].self, forKey: .impedances)) ?? []
         keysNote = (try? c.decodeIfPresent(String.self, forKey: .keysNote)) ?? ""
@@ -358,6 +394,7 @@ struct PlanPanel: Codable, Equatable {
         elsewhere = (try? c.decodeIfPresent([PlanElsewhere].self, forKey: .elsewhere)) ?? []
         layers = (try? c.decodeIfPresent([PlanLayer].self, forKey: .layers)) ?? []
         copperLayers = (try? c.decodeIfPresent([PlanCopperLayer].self, forKey: .copperLayers)) ?? []
+        placements = (try? c.decodeIfPresent([PlanPlacement].self, forKey: .placements)) ?? []
         board = try? c.decodeIfPresent(PlanBoardGeom.self, forKey: .board)
         draw = try? c.decodeIfPresent(PlanDraw.self, forKey: .draw)
     }

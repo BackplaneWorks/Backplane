@@ -5043,6 +5043,14 @@ gpui.mgmt.plan.width	Width	幅	Ancho
 gpui.mgmt.plan.addnote	Add note	メモを追加	Añadir nota
 gpui.mgmt.plan.note.placeholder	Steering note for router…	ルーターへの指示メモ…	Nota de guiado para el router…
 gpui.mgmt.plan.hint	Drag waypoints to steer · Click + on edge to insert · Right-click vertex to remove	頂点をドラッグして誘導 · 辺の + をクリックで追加 · 頂点を右クリックで削除	Arrastra vértices para guiar · Clic en + del borde para insertar · Clic derecho en vértice para quitar
+gpui.mgmt.plan.seed.generate	Generate floorplan	フロアプランを生成	Generar plano de planta
+gpui.mgmt.plan.seed.banner	Auto-generated starting floorplan	自動生成された初期フロアプラン	Plano de planta inicial autogenerado
+gpui.mgmt.plan.seed.use	Use this floorplan	このフロアプランを使用	Usar este plano
+gpui.mgmt.plan.seed.redo	Regenerate	再生成	Regenerar
+gpui.mgmt.plan.tool.group	+ Group	+ グループ	+ Grupo
+gpui.mgmt.plan.tool.zone	+ Zone	+ ゾーン	+ Zona
+gpui.mgmt.plan.parts	parts	部品	piezas
+gpui.mgmt.plan.group.hint	Drag group to move · Drag corners to resize · Delete key removes	グループをドラッグで移動 · 角をドラッグでサイズ変更 · Deleteキーで削除	Arrastra el grupo para mover · Arrastra esquinas para redimensionar · Supr elimina
 gpui.mgmt.plan.rejectlayer	Reject layer	レイヤーを却下	Rechazar capa
 gpui.mgmt.plan.edited	Edited	編集済み	Editado
 gpui.mgmt.plan.locked	Locked	ロック中	Bloqueado

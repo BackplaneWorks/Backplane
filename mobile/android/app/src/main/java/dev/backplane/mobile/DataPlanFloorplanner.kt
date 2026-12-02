@@ -710,18 +710,48 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                     drawRect(Color(PCB_BOARD_FILL), Offset(min(p0.x, p1.x), min(p0.y, p1.y)), Size(abs(p1.x - p0.x), abs(p1.y - p0.y)))
                 }
 
+                // 2.5. Component-group placement regions (dashed tinted zones under parts)
+                val dashPl = PathEffect.dashPathEffect(floatArrayOf(5f * dpScale, 3f * dpScale), 0f)
+                for (pl in panel.placements) {
+                    if (pl.bounds.size < 4) continue
+                    val p0 = pt(pl.bounds[0], pl.bounds[1]); val p1 = pt(pl.bounds[2], pl.bounds[3])
+                    val tl = Offset(min(p0.x, p1.x), min(p0.y, p1.y))
+                    val sz = Size(max(2f, abs(p1.x - p0.x)), max(2f, abs(p1.y - p0.y)))
+                    val colRgb = PlanFloorplannerModel.busColorRgb(pl.name.ifEmpty { pl.id }, pl.color)
+                    drawRect(rgbColor(colRgb, 0.10f), tl, sz)
+                    drawRect(rgbColor(colRgb, 0.72f), tl, sz, style = Stroke(1.15f * dpScale, pathEffect = dashPl))
+                    if (sz.width >= 34f * dpScale && sz.height >= 18f * dpScale && pl.name.isNotEmpty()) {
+                        val tag = if (pl.locked) "${pl.name} 🔒" else pl.name
+                        val tw = min(sz.width - 4f * dpScale, max(20f * dpScale, (tag.length * 5.6f + 8f) * dpScale))
+                        val th = 13.5f * dpScale
+                        val tbTl = Offset(tl.x + 2f * dpScale, tl.y + 2f * dpScale)
+                        drawRect(Color(0xDC111917L), tbTl, Size(tw, th))
+                        drawRect(rgbColor(colRgb, 0.8f), tbTl, Size(tw, th), style = Stroke(1f * dpScale))
+                        drawIntoCanvas { cv ->
+                            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = (0xFF shl 24) or (colRgb and 0x00FFFFFF)
+                                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                                textSize = 9f * dpScale
+                                textAlign = Paint.Align.CENTER
+                            }
+                            cv.nativeCanvas.drawText(tag, tbTl.x + tw * 0.5f, tbTl.y + th * 0.5f + 3f * dpScale, paint)
+                        }
+                    }
+                }
+
                 // 3. Power plane pours + in-pour rail labels
-                for (r in draw.regions) {
-                    if (r.layer != curLayer || r.outline.size < 3) continue
+                val layerRegions = draw.regions.filter { it.layer == curLayer && it.outline.size >= 3 }
+                val hasPours = layerRegions.isNotEmpty()
+                for (r in layerRegions) {
                     val sel = selectedId == r.id
                     val colRgb = PlanFloorplannerModel.railColorRgb(r.net.ifEmpty { r.id }, r.color)
                     val (fa, oa, bad) = when (r.state) {
-                        "approved", "routing" -> Triple(if (sel) 0.42f else 0.30f, 0.84f, false)
-                        "edited" -> Triple(if (sel) 0.45f else 0.34f, 0.90f, false)
-                        "routed", "verified" -> Triple(0.17f, 0.46f, false)
-                        "rejected", "failed" -> Triple(0.09f, 0.24f, false)
-                        "blocked" -> Triple(0.35f, 0.95f, true)
-                        else -> Triple(if (sel) 0.38f else 0.22f, 0.69f, false)
+                        "approved", "routing" -> Triple(if (sel) 0.74f else 0.64f, 0.94f, false)
+                        "edited" -> Triple(if (sel) 0.78f else 0.68f, 0.96f, false)
+                        "routed", "verified" -> Triple(0.30f, 0.64f, false)
+                        "rejected", "failed" -> Triple(0.11f, 0.30f, false)
+                        "blocked" -> Triple(0.55f, 0.96f, true)
+                        else -> Triple(if (sel) 0.68f else 0.56f, 0.88f, false)
                     }
                     val fillP = Path().apply {
                         fillType = PathFillType.EvenOdd
@@ -800,17 +830,20 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                     drawRect(Color(PCB_EDGE), Offset(min(p0.x, p1.x), min(p0.y, p1.y)), Size(abs(p1.x - p0.x), abs(p1.y - p0.y)), style = Stroke(1.25f * dpScale))
                 }
 
-                // 5. Component courtyards
+                // 5. Component courtyards (subtle dark fill on signal layers, crisp outline over power pours)
                 val dashEff = PathEffect.dashPathEffect(floatArrayOf(4f * dpScale, 3f * dpScale), 0f)
                 for (p in board.parts) {
                     if (p.b.size != 4) continue
                     val p0 = pt(p.b[0], p.b[1]); val p1 = pt(p.b[2], p.b[3])
                     val tl = Offset(min(p0.x, p1.x), min(p0.y, p1.y))
                     val sz = Size(abs(p1.x - p0.x), abs(p1.y - p0.y))
+                    if (!hasPours && !p.o && sz.width >= 3f && sz.height >= 3f) {
+                        drawRect(Color(0xB81F2D28L), tl, sz)
+                    }
                     drawRect(
-                        if (p.o) Color(PCB_OVERHANG) else Color(PCB_PART),
+                        if (p.o) Color(PCB_OVERHANG) else if (hasPours) Color(0xCC9AB0A7L) else Color(PCB_PART),
                         tl, sz,
-                        style = if (p.o) Stroke(0.95f * dpScale, pathEffect = dashEff) else Stroke(0.85f * dpScale),
+                        style = if (p.o) Stroke(0.95f * dpScale, pathEffect = dashEff) else Stroke((if (hasPours) 0.95f else 0.9f) * dpScale),
                     )
                 }
 
@@ -820,8 +853,8 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                 val pillBoxes = pills.map { it.rect.pad(1.0) }
                 val pinnedRefs = layerBands.flatMap { it.from + it.to }
                 val refPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = PCB_REFDES.toInt()
-                    typeface = Typeface.MONOSPACE
+                    color = (if (hasPours) 0xEAEAF4F0L else 0xD8C6DAD2L).toInt()
+                    typeface = Typeface.create(Typeface.MONOSPACE, if (hasPours) Typeface.BOLD else Typeface.NORMAL)
                     textSize = 9.5f * dpScale
                     textAlign = Paint.Align.CENTER
                 }
@@ -873,12 +906,12 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                     drawPath(polyP, rgbColor(col, ca), style = Stroke((wpx * 0.34f).coerceIn(1.8f * dpScale, 5f * dpScale), cap = StrokeCap.Round, join = StrokeJoin.Round))
 
                     for (v in b.vias) {
-                        val q = pt(v.first, v.second); val r = 4.2f * dpScale
+                        val q = pt(v.first, v.second); val r = 3.8f * dpScale
                         val dp = Path().apply {
                             moveTo(q.x, q.y - r); lineTo(q.x + r, q.y); lineTo(q.x, q.y + r); lineTo(q.x - r, q.y); close()
                         }
                         drawPath(dp, Color(PCB_SUBSTRATE), style = Fill)
-                        drawPath(dp, if (sel) Color.White else rgbColor(col), style = Stroke(1.5f * dpScale))
+                        drawPath(dp, if (sel) Color.White else Color(0xF5EDF5F2L), style = Stroke(1.35f * dpScale))
                     }
                 }
 
