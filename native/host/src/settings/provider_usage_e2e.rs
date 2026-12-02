@@ -1,5 +1,5 @@
 //! Remaining usage of the providers without accounts end to end (#1337): a real hub on a temp home, stand-in `agy`, `grok` and `pi` CLIs (no model runs, nothing of the
-//! person's is read), the reader taking each one's reading the way the real CLI gives it (`agy -p /quota`, Grok's ACP `_x.ai/billing`), and what Settings › Accounts
+//! person's is read), the reader taking each one's reading the way the real CLI gives it (`agy usage --json`, Grok's ACP `_x.ai/billing`), and what Settings › Accounts
 //! (the phones' `accounts.page` over data/1, the desktop's `accounts` list: the same `people`) and `account_list` show of them.
 use crate::{agents::{proc::Cli, Agents}, hub::{Cfg, Hub}, presenter::Canned, settings::{accounts_hub, provider_usage as pu}};
 use serde_json::{json, Value};
@@ -17,8 +17,13 @@ fn script(dir: &std::path::Path, name: &str, body: &str) {
     use tokio_tungstenite::tungstenite::Message;
     let (home, bin) = (crate::plat::tmp::dir("pu-home"), crate::plat::tmp::dir("pu-bin"));
     let t = now(); let (r5, r7) = (crate::google::cal::iso(t + 3 * 3600), crate::google::cal::iso(t + 5 * 86400));
-    // agy 1.5's answer to `agy -p /quota`: Gemini has room, the Claude and GPT models' 5-hour window is spent
-    script(&bin, "agy", &format!("#!/bin/sh\n[ \"$1\" = \"-p\" ] && [ \"$2\" = \"/quota\" ] || exit 9\nprintf 'Gemini Models\\tWeekly Limit Remaining\\t94%%\\t{r7}\\nGemini Models\\tFive Hour Limit Remaining\\t90%%\\t{r5}\\nClaude and GPT models\\tWeekly Limit Remaining\\t60%%\\t{r7}\\nClaude and GPT models\\tFive Hour Limit Remaining\\t0%%\\t{r5}\\n'\n"));
+    // agy 1.5.22's answer to `agy usage --json` (and to nothing else): Gemini has room, the Claude and GPT models' 5-hour window is spent and their week not used yet
+    let usage = json!({"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[
+        {"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.94,"reset_time":r7},
+            {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9,"reset_time":r5}]},
+        {"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+            {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0,"reset_time":r5}]}]}}});
+    script(&bin, "agy", &format!("#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = \"usage\" ] && [ \"$2\" = \"--json\" ] || exit 9\ncat <<'JSON'\n{usage}\nJSON\n"));
     // Grok Build's ACP server: it answers initialize, then the billing request (and only once initialize has been answered, as the reader sends it)
     script(&bin, "grok", &format!(r#"#!/usr/bin/env python3
 import sys, json
@@ -43,7 +48,8 @@ for line in sys.stdin:
     assert_eq!(pu::refresh(&hub, &Cli::standin(&bin)).await, 3);
     let al = |p: &str| { let h = hub.clone(); let k = pu::key(p); async move { serde_json::from_str::<Value>(&h.setting(&k).await.unwrap_or_default()).unwrap_or(Value::Null) } };
     let agy = al("antigravity").await;
-    assert_eq!((agy["state"].as_str(), agy["source"].as_str(), agy["windows"].as_array().map(Vec::len)), (Some("ok"), Some("agy-quota"), Some(4)), "{agy}");
+    assert_eq!((agy["state"].as_str(), agy["source"].as_str(), agy["windows"].as_array().map(Vec::len)), (Some("ok"), Some("agy-usage"), Some(4)), "{agy}");
+    assert!(agy["windows"][2].get("resets_at").is_none() && agy["windows"][1]["resets_at"].as_u64() == Some(t + 3 * 3600), "a window not used yet has no reset: {agy}");
     let grok = al("grok").await;
     assert_eq!((grok["windows"][0]["used_percent"].as_f64(), grok["windows"][0]["resets_at"].as_u64(), grok["plan"].as_str()), (Some(19.0), Some(t + 5 * 86400), Some("SuperGrok")), "{grok}");
     assert_eq!(al("pi").await["state"], "unreported");
@@ -73,6 +79,7 @@ for line in sys.stdin:
     let bars: Vec<(String, String)> = a["bars"].as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap().to_string(), b["tone"].as_str().unwrap().to_string())).collect();
     assert_eq!(bars.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["Gemini weekly", "Gemini 5-hour", "Claude and GPT weekly", "Claude and GPT 5-hour"]);
     assert_eq!(bars[3].1, "bad", "the spent window reads so"); assert!(a["bars"][1]["text"].as_str().unwrap().starts_with("10% used · resets "), "{a}");
+    assert_eq!((a["bars"][2]["text"].as_str(), a["bars"][2]["resets_at"].as_u64()), (Some("0% used"), None), "no reset said for the window not used yet: {a}");
     let g = entry("provider:grok"); assert_eq!((g["plan"].as_str(), g["bars"][0]["name"].as_str(), g["bars"][0]["used"].as_f64()), (Some("SuperGrok"), Some("Weekly"), Some(19.0)));
     let p = entry("provider:pi");
     assert_eq!((p["line"].as_str(), p["out"].as_bool(), p["note"].as_str()), (Some("usage not reported"), Some(true), Some("Usage not reported by Pi. Seen here today: 2 turns, 2k tokens")), "{p}");

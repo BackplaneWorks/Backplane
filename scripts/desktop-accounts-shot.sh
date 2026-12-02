@@ -1,5 +1,5 @@
 #!/bin/sh
-# Settings › Accounts, screenshot on a temp home (#1337): the Rust hub with stand-in agents only (agy answers `-p /quota` as agy 1.5 does, grok answers ACP
+# Settings › Accounts, screenshot on a temp home (#1337): the Rust hub with stand-in agents only (agy answers `usage --json` as agy 1.5.22 does, grok answers ACP
 # `_x.ai/billing` as Grok Build does, pi reports nothing), loopback, the client in a private Xvfb (nothing maps on a real display). The hub's own usage reader
 # reads the stand-ins after its start delay; the shot is taken once the page shows them. One shot per theme: OUTDIR/accounts-<theme>.png.
 # usage: desktop-accounts-shot.sh CLIENT_BIN HUB_BIN ASSETS_DIR OUTDIR   env: GPUI_PORT (3847), GPUI_DISP (:69), THEMES ("dark light"), XVFB, VK_ICD, SHOT_AT (40)
@@ -17,9 +17,11 @@ iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 r5, r7 = iso(now + 2 * 3600 + 1200), iso(now + 5 * 86400)
 def put(name, body):
     p = os.path.join(R, "bin", name); open(p, "w").write(body); os.chmod(p, 0o755)
-put("agy", "#!/bin/sh\n[ \"$1\" = \"-p\" ] && [ \"$2\" = \"/quota\" ] || exit 9\nprintf '"
-    f"Gemini Models\\tWeekly Limit Remaining\\t94%%\\t{r7}\\nGemini Models\\tFive Hour Limit Remaining\\t90%%\\t{r5}\\n"
-    f"Claude and GPT models\\tWeekly Limit Remaining\\t72%%\\t{r7}\\nClaude and GPT models\\tFive Hour Limit Remaining\\t8%%\\t{r5}\\n'\n")
+bucket = lambda i, n, w, left, reset: {"id": i, "name": n, "window": w, "remaining_fraction": left, "reset_time": reset}
+usage = {"conversation_id": "", "status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+    {"name": "Gemini Models", "buckets": [bucket("gemini-weekly", "Weekly Limit Remaining", "weekly", 0.94, r7), bucket("gemini-5h", "Five Hour Limit Remaining", "5h", 0.9, r5)]},
+    {"name": "Claude and GPT models", "buckets": [bucket("3p-weekly", "Weekly Limit Remaining", "weekly", 1, "1970-01-01T00:00:00Z"), bucket("3p-5h", "Five Hour Limit Remaining", "5h", 0.08, r5)]}]}}}
+put("agy", "#!/bin/sh\n[ \"$1\" = \"usage\" ] && [ \"$2\" = \"--json\" ] || exit 9\ncat <<'JSON'\n" + json.dumps(usage) + "\nJSON\n")
 put("grok", "#!/usr/bin/env python3\nimport sys, json\nif sys.argv[1:] != ['agent', 'stdio']: sys.exit(9)\nfor line in sys.stdin:\n    q = json.loads(line)\n"
     "    r = {'protocolVersion': 1} if q['method'] == 'initialize' else {'config': {'creditUsagePercent': 19.0, 'currentPeriod': {'type': 'USAGE_PERIOD_TYPE_WEEKLY', 'end': '" + r7 + "'}}, 'subscription_tier': 'SuperGrok'}\n"
     "    print(json.dumps({'jsonrpc': '2.0', 'id': q['id'], 'result': r}), flush=True)\n")

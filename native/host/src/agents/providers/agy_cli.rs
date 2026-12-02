@@ -194,7 +194,7 @@ pub fn tool_line(info: &Value, name: &str) -> String {
         _ => name.to_string(),
     }
 }
-pub const QUOTA_MSG: &str = "Antigravity's quota for this Google account is used up. Backplane does not retry or move to another account: send again once it resets (agy -p /quota shows it).";
+pub const QUOTA_MSG: &str = "Antigravity's quota for this Google account is used up. Backplane does not retry or move to another account: send again once it resets (agy usage shows it).";
 pub const BROKEN_SIG_MSG: &str = "Antigravity's saved conversation can no longer be sent to the model (lost thinking signature). The next message will start a fresh Antigravity session.";
 /// Whether `msg` reports an invalid/missing Claude thinking block signature in the saved Antigravity conversation (every later prompt on that `--conversation` fails the same way).
 pub fn invalid_thinking_signature(msg: &str) -> bool {

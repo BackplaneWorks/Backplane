@@ -1,8 +1,9 @@
 //! Remaining usage of the providers without named accounts: Antigravity, Grok, Muse, OpenCode, Pi and Oh My Pi (#1337). Each is read the way its own CLI offers,
 //! with no model turn, and kept as the setting `allowance.<provider>`, the shape the Claude and Codex readings have (`provider`, `state`, `at`, `windows` of
 //! `scope`, `label`, `used_percent`, `resets_at`), so Settings › Accounts, the model chip, `account_list` and failover read every provider the same way:
-//! - Antigravity: `agy -p /quota` (agy 1.5): `<group>\t<Five Hour|Weekly> Limit Remaining\t<n>%\t<ISO reset>`, one line a window, a group a model family
-//!   ("Gemini Models", "Claude and GPT models"); its windows name the models they bind (`models`). Only while turns run on the person's own agy: Backplane's
+//! - Antigravity: `agy usage --json` (agy 1.5.22): `command.data.groups[].buckets[]`, a bucket a window (`window` "5h" or "weekly", `remaining_fraction`,
+//!   `reset_time`), a group a model family ("Gemini Models", "Claude and GPT models"); its windows name the models they bind (`models`). No other command
+//!   of agy's and no service of its own is asked. Only while turns run on the person's own agy: Backplane's
 //!   pinned agent signs in on its own profile, which the CLI does not read.
 //! - Grok: `_x.ai/billing` on `grok agent stdio` (ACP): `creditUsagePercent` of the current period (weekly), its end, the plan tier.
 //! - Muse: `muse usage --json`: `allowance.window` (the 5-hour-class block) and `allowance.weekly`, used percent and reset in ms, the tier.
@@ -42,21 +43,47 @@ fn when_of(v: &Value) -> Option<u64> {
 fn span_label(minutes: u64) -> String { match minutes { 300 => "5-hour".into(), 10080 => "Weekly".into(), 1440 => "Daily".into(), m if (40_000..=45_000).contains(&m) => "Monthly".into(), m if m % 1440 == 0 && m > 0 => format!("{}-day", m / 1440), m if m % 60 == 0 && m > 0 => format!("{}-hour", m / 60), m => format!("{m}-minute") } }
 fn span_scope(minutes: u64) -> String { match minutes { 300 => "five_hour".into(), 10080 => "seven_day".into(), 1440 => "day".into(), m if (40_000..=45_000).contains(&m) => "month".into(), m => format!("{m}m") } }
 
-/// Antigravity's `/quota` lines. A group's words name the models it binds: "Gemini Models" binds gemini, "Claude and GPT models" claude and gpt.
-pub fn agy_quota(out: &str) -> Vec<Value> {
-    out.lines().filter_map(|l| {
-        let f: Vec<&str> = l.split('\t').map(str::trim).collect();
-        if f.len() < 4 { return None }
-        let left: f64 = f[2].trim_end_matches('%').trim().parse().ok()?;
-        let kind = f[1].to_lowercase();
-        let minutes = if kind.contains("five hour") || kind.contains("5 hour") || kind.contains("5-hour") { 300 } else if kind.contains("week") { 10080 } else if kind.contains("day") || kind.contains("daily") { 1440 } else { return None };
-        let group = f[0].trim_end_matches(" Models").trim_end_matches(" models").trim();
+/// A window's length in minutes from Antigravity's `window` ("5h", "weekly", "daily", "<n>h", "<n>d", "<n>m"), else from the bucket's name ("Five Hour Limit Remaining").
+fn agy_minutes(window: &str, name: &str) -> Option<u64> {
+    let w = window.trim().to_lowercase();
+    match w.as_str() { "weekly" | "week" => return Some(10080), "daily" | "day" => return Some(1440), "monthly" | "month" => return Some(43_200), _ => {} }
+    if let Some(u) = w.chars().last().filter(|_| w.len() > 1) {
+        let per = match u { 'm' => 1, 'h' => 60, 'd' => 1440, 'w' => 10080, _ => 0 };
+        if let Some(n) = w[..w.len() - 1].parse::<u64>().ok().filter(|n| per > 0 && *n > 0 && *n <= 100_000) { return Some(n * per) }
+    }
+    let k = name.to_lowercase();
+    if k.contains("five hour") || k.contains("5 hour") || k.contains("5-hour") { Some(300) } else if k.contains("week") { Some(10080) } else if k.contains("day") || k.contains("daily") { Some(1440) } else { None }
+}
+/// Antigravity's `agy usage --json` (agy 1.5.22): `command.data.groups[]` (a model family: "Gemini Models", "Claude and GPT models"), each with `buckets[]` of
+/// `window` ("5h", "weekly"), `remaining_fraction` 0..=1 and `reset_time` (ISO; the Unix epoch's zero for a window not used yet, which has no reset to show).
+/// A group's words name the models it binds: "Gemini Models" binds gemini, "Claude and GPT models" claude and gpt. Err: the CLI's own `status` is not SUCCESS.
+pub fn agy_usage(v: &Value) -> Result<Vec<Value>, String> {
+    let status = s(v, "status");
+    if status != "SUCCESS" {
+        let why = [s(&v["error"], "message"), s(v, "error"), s(v, "message"), s(v, "response")].into_iter().map(last_line).find(|w| !w.is_empty()).unwrap_or_default();
+        return Err(match (status.is_empty(), why.is_empty()) { (true, true) => "agy usage reported no status".into(), (true, false) => format!("agy usage: {why}"), (false, true) => format!("agy usage: {}", last_line(status)), (false, false) => format!("agy usage: {} ({why})", last_line(status)) });
+    }
+    let mut out = vec![];
+    for g in v["command"]["data"]["groups"].as_array().into_iter().flatten().take(20) {
+        let group = s(g, "name").trim(); let group = group.trim_end_matches(" Models").trim_end_matches(" models").trim();
         let models: Vec<String> = group.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty() && !matches!(*w, "and" | "models" | "model")).map(str::to_string).collect();
+        if models.is_empty() { continue }
         let slug = models.join("_");
-        let mut w = json!({"scope":format!("{}_{slug}", span_scope(minutes)),"label":format!("{group} {}", span_label(minutes).to_lowercase()),"used_percent":pct(100.0 - left),"window_minutes":minutes,"models":models});
-        if let Some(r) = super::accounts_io::parse_iso(f[3]) { w["resets_at"] = json!(r) }
-        Some(w)
-    }).collect()
+        for b in g["buckets"].as_array().into_iter().flatten().take(20) {
+            let Some(left) = b["remaining_fraction"].as_f64().filter(|f| f.is_finite()) else { continue };
+            let Some(minutes) = agy_minutes(s(b, "window"), s(b, "name")) else { continue };
+            let mut w = json!({"scope":format!("{}_{slug}", span_scope(minutes)),"label":format!("{group} {}", span_label(minutes).to_lowercase()),"used_percent":pct((1.0 - left.clamp(0.0, 1.0)) * 100.0),"window_minutes":minutes,"models":models});
+            // 1970-01-01T00:00:00Z: the window has not been used, so nothing resets (never "56 years ago")
+            if let Some(r) = super::accounts_io::parse_iso(s(b, "reset_time")).filter(|r| *r > 0) { w["resets_at"] = json!(r) }
+            out.push(w);
+        }
+    }
+    Ok(out)
+}
+/// The JSON object a CLI printed: its whole output, or its last line that is one (a notice printed before it is passed over).
+fn json_out(out: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(out.trim()).ok().filter(Value::is_object)
+        .or_else(|| out.lines().rev().map(str::trim).filter(|l| l.starts_with('{')).find_map(|l| serde_json::from_str::<Value>(l).ok()))
 }
 /// Grok's `_x.ai/billing` result: the period's credit use, and the plan tier.
 pub fn grok_billing(r: &Value) -> (Vec<Value>, String) {
@@ -185,11 +212,15 @@ pub async fn read(cli: &Cli, home: &str, provider: &str, now: u64) -> Option<Val
         // agy signed out: `agy -p` starts Google's sign-in in the person's browser ("Print mode: not authenticated ... triggering interactive OAuth"), so a look
         // every five minutes opened a browser tab on a machine where agy is installed and never used. Without a sign-in on record it is not asked.
         "antigravity" if !agy_signed_in(cli.test_mode(), &std::path::PathBuf::from(crate::plat::dirs::home_or_empty())) => json!({"provider":provider,"state":"unreported","at":0,"attempted_at":now,"source":"none","reason":"Antigravity is not signed in","windows":[]}),
-        "antigravity" => reading(provider, "agy-quota", match run_unset(&prog, &["-p", "/quota"], Duration::from_secs(45), &crate::agents::providers::agy_cli::storage_unset_here(&std::path::PathBuf::from(crate::plat::dirs::home_or_empty()))).await {
-            Some((0, o, _)) => Ok((agy_quota(&o), String::new())),
-            Some((2, o, e)) => Err(format!("Antigravity has no account quota to show ({})", { let l = last_line(&format!("{o}\n{e}")); if l.is_empty() { "an API key is in use".into() } else { l } })),
-            Some((c, o, e)) => Err(format!("agy /quota failed: {}", { let l = last_line(&format!("{e}\n{o}")); if l.is_empty() { format!("exit {c}") } else { l } })),
-            None => Err("agy /quota did not answer in time".into()),
+        // `agy usage --json` and nothing else of agy's: no model turn, no local service, no file of its own. It answers in JSON when it fails too (`status`), so
+        // its output is read before its exit code.
+        "antigravity" => reading(provider, "agy-usage", match run_unset(&prog, &["usage", "--json"], Duration::from_secs(30), &crate::agents::providers::agy_cli::storage_unset_here(&std::path::PathBuf::from(crate::plat::dirs::home_or_empty()))).await {
+            Some((c, o, e)) => match json_out(&o) {
+                Some(v) => agy_usage(&v).map(|w| (w, String::new())),
+                None if c == 0 => Err("agy usage printed no JSON".into()),
+                None => Err(format!("agy usage failed: {}", { let l = last_line(&format!("{o}\n{e}")); if l.is_empty() { format!("exit {c}") } else { l } })),
+            },
+            None => Err("agy usage did not answer in time".into()),
         }, now),
         "grok" => reading(provider, "grok-acp-billing", rpc(&prog, &["agent", "stdio"], &[json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"_x.ai/billing","params":{}})], Duration::from_secs(30)).await.map(|r| grok_billing(&r)).map_err(|e| format!("Grok did not report its usage: {e}")), now),
@@ -334,8 +365,17 @@ pub async fn others_of(hub: &Arc<Hub>, now: u64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // what agy 1.5.12 printed for `agy -p /quota` (Nov 19)
-    const AGY: &str = "Gemini Models\tWeekly Limit Remaining\t94%\t2026-11-25T21:50:30Z\nGemini Models\tFive Hour Limit Remaining\t90%\t2026-11-20T00:58:05Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t2026-11-26T21:20:45Z\nClaude and GPT models\tFive Hour Limit Remaining\t0%\t2026-11-20T02:20:45Z\n";
+    // `agy usage --json` in agy 1.5.22's shape, the Claude and GPT models' 5-hour window spent
+    const AGY: &str = r#"{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+        {"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.94,"reset_time":"2026-11-25T21:50:30Z"},
+            {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9,"reset_time":"2026-11-20T00:58:05Z"}]},
+        {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"2026-11-26T21:20:45Z"},
+            {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0,"reset_time":"2026-11-20T02:20:45Z"}]}]}}}"#;
+    // what agy 1.5.22 printed for `agy usage --json` (Dec 2), whole: the text form in `response`, the descriptions, and the Claude and GPT windows not used yet
+    const AGY_LIVE: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t83%\t2026-12-08T07:13:05Z\nGemini Models\tFive Hour Limit Remaining\t98%\t2026-12-02T23:13:05Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 5 days, 12 hours.","window":"weekly","remaining_fraction":0.8308103084564209,"reset_time":"2026-12-08T07:13:05Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"You have used some of your 5-hour limit, it will fully refresh in 4 hours, 53 minutes.","window":"5h","remaining_fraction":0.9789300560951233,"reset_time":"2026-12-02T23:13:05Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+    fn agy(text: &str) -> Vec<Value> { agy_usage(&json_out(text).expect("JSON")).expect("SUCCESS") }
     #[test] fn a_signed_out_agy_is_not_asked_for_its_quota() {
         let home = crate::plat::tmp::dir("pu-agy-signin");
         assert!(!agy_signed_in(false, &home), "no token file: never signed in, so agy would open the browser to sign in");
@@ -343,13 +383,59 @@ mod tests {
         assert!(agy_signed_in(false, &home), "a token file (even the keyring store's metadata): signed in");
         assert!(agy_signed_in(true, Path::new("/nowhere")), "a stand-in agy is always asked");
     }
-    #[test] fn antigravity_quota_lines_are_windows_per_model_family() {
-        let w = agy_quota(AGY);
+    #[test] fn antigravity_usage_buckets_are_windows_per_model_family() {
+        let w = agy(AGY);
         assert_eq!(w.len(), 4);
         assert_eq!((w[0]["scope"].as_str(), w[0]["label"].as_str(), w[0]["used_percent"].as_f64(), w[0]["resets_at"].as_u64()), (Some("seven_day_gemini"), Some("Gemini weekly"), Some(6.0), Some(1795643430)));
         assert_eq!((w[1]["scope"].as_str(), w[1]["window_minutes"].as_u64()), (Some("five_hour_gemini"), Some(300)));
         assert_eq!(w[3]["models"], json!(["claude", "gpt"])); assert_eq!(w[3]["label"], "Claude and GPT 5-hour"); assert_eq!(w[3]["used_percent"], 100.0);
-        assert!(agy_quota("Remaining credits\t0\n").is_empty(), "credits are not a window");
+    }
+    #[test] fn antigravitys_own_answer_reads_as_used_percent_and_a_window_not_used_yet_has_no_reset() {
+        let w = agy(AGY_LIVE);
+        assert_eq!(w.iter().map(|x| x["label"].as_str().unwrap()).collect::<Vec<_>>(), ["Gemini weekly", "Gemini 5-hour", "Claude and GPT weekly", "Claude and GPT 5-hour"]);
+        assert_eq!(w.iter().map(|x| x["scope"].as_str().unwrap()).collect::<Vec<_>>(), ["seven_day_gemini", "five_hour_gemini", "seven_day_claude_gpt", "five_hour_claude_gpt"]);
+        assert_eq!(w.iter().map(|x| x["used_percent"].as_f64().unwrap()).collect::<Vec<_>>(), [16.9, 2.1, 0.0, 0.0], "used is what is not remaining");
+        assert_eq!((w[0]["resets_at"].as_u64(), w[1]["resets_at"].as_u64()), (Some(1796713985), Some(1796253185)));
+        assert!(w[2].get("resets_at").is_none() && w[3].get("resets_at").is_none(), "the epoch's zero is no reset: {}", w[2]);
+        assert!(!w.iter().any(|x| x.to_string().contains("1970") || x.to_string().contains("description")), "nothing but the window is kept");
+        // every surface: the Accounts page's bars and the chip's windows say no reset for them, and their room counts for a Claude model
+        let now = 1_796_240_000; let al = reading("antigravity", "agy-usage", Ok((w, String::new())), now);
+        let bars = crate::settings::accounts_phone::bars(&al, false, "", now);
+        assert_eq!((bars[2]["text"].as_str(), bars[2]["resets_at"].as_u64(), bars[2]["tone"].as_str()), (Some("0% used"), None, Some("ok")), "{}", bars[2]);
+        assert!(bars[0]["text"].as_str().unwrap().starts_with("17% used · resets "), "{}", bars[0]);
+        assert!(!bars.iter().any(|b| b.to_string().contains("1970") || b.to_string().contains("ago")));
+        assert_eq!(remaining(&al, "claude-opus-5-5", now), Some(100.0), "a window with no reset still binds");
+        assert_eq!(remaining(&al, "gemini-4-neon", now), Some(83.1));
+    }
+    #[test] fn antigravity_usage_that_is_not_a_success_or_has_no_windows_says_so() {
+        assert_eq!(agy_usage(&json!({"status":"ERROR","error":{"message":"not signed in"}})).unwrap_err(), "agy usage: ERROR (not signed in)");
+        assert_eq!(agy_usage(&json!({"status":"FAILED","response":"first line\nquota service unavailable\n"})).unwrap_err(), "agy usage: FAILED (quota service unavailable)");
+        assert_eq!(agy_usage(&json!({"status":"FAILED"})).unwrap_err(), "agy usage: FAILED");
+        assert_eq!(agy_usage(&json!({})).unwrap_err(), "agy usage reported no status");
+        // a failed answer never has windows, whatever else it carries
+        assert!(agy_usage(&json!({"status":"ERROR","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.5}]}]}}})).is_err());
+        let bad = reading("antigravity", "agy-usage", agy_usage(&json!({"status":"ERROR"})).map(|w| (w, String::new())), 5);
+        assert_eq!((bad["state"].as_str(), bad["windows"].as_array().map(Vec::len)), (Some("unavailable"), Some(0)));
+        // no groups, empty groups, empty buckets: a good answer with no windows
+        for v in [json!({"status":"SUCCESS"}), json!({"status":"SUCCESS","command":{"name":"usage","data":{}}}), json!({"status":"SUCCESS","command":{"data":{"groups":[]}}}),
+            json!({"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[]},{"name":"Claude and GPT models"}]}}}), json!({"status":"SUCCESS","command":{"data":{"groups":"none"}}})] {
+            assert_eq!(agy_usage(&v), Ok(vec![]), "{v}");
+        }
+        assert_eq!(reading("antigravity", "agy-usage", Ok((vec![], String::new())), 5)["reason"], "Antigravity reported no limit windows");
+        // a bucket without a fraction or a window it can name, and a group without a name, are left out; a fraction out of range is held to it
+        let w = agy_usage(&json!({"status":"SUCCESS","command":{"data":{"groups":[
+            {"name":"Gemini Models","buckets":[{"window":"5h"},{"window":"5h","remaining_fraction":"0.5"},{"window":"lifetime","name":"Credits","remaining_fraction":0.5},
+                {"window":"5h","remaining_fraction":1.7},{"window":"daily","remaining_fraction":-0.2,"reset_time":"soon"},{"name":"Weekly Limit Remaining","remaining_fraction":0.25}]},
+            {"buckets":[{"window":"5h","remaining_fraction":0.5}]}]}}})).unwrap();
+        assert_eq!(w.iter().map(|x| (x["scope"].as_str().unwrap(), x["used_percent"].as_f64().unwrap(), x["resets_at"].as_u64())).collect::<Vec<_>>(),
+            [("five_hour_gemini", 0.0, None), ("day_gemini", 100.0, None), ("seven_day_gemini", 75.0, None)]);
+        assert_eq!((agy_minutes("5h", ""), agy_minutes("weekly", ""), agy_minutes("3d", ""), agy_minutes("90m", ""), agy_minutes("h", ""), agy_minutes("0h", ""), agy_minutes("", "Five Hour Limit Remaining")),
+            (Some(300), Some(10080), Some(4320), Some(90), None, None, Some(300)));
+    }
+    #[test] fn a_clis_json_is_found_after_a_notice_and_not_in_other_text() {
+        assert_eq!(json_out("A new version of agy is available.\n{\"status\":\"SUCCESS\"}\n").unwrap()["status"], "SUCCESS");
+        assert_eq!(json_out(AGY_LIVE).unwrap()["command"]["name"], "usage");
+        assert!(json_out("").is_none() && json_out("Gemini Models\tWeekly Limit Remaining\t94%\n").is_none() && json_out("[1]").is_none());
     }
     #[test] fn grok_billing_is_the_periods_credit_use() {
         let r = json!({"config":{"creditUsagePercent":19.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-11-18T08:10:26.011+00:00","end":"2026-11-25T08:10:26.011+00:00"},"prepaidBalance":{"val":0}},"subscription_tier":"SuperGrok"});
@@ -405,7 +491,7 @@ mod tests {
     }
     #[test] fn account_list_has_each_providers_remaining_and_says_when_none_is_reported() {
         let now = 1_795_100_000;
-        let o = json!({"provider":"antigravity","allowance":reading("antigravity", "agy-quota", Ok((agy_quota(AGY), String::new())), now - 3000),"observed":{"turns":2,"tokens":10}});
+        let o = json!({"provider":"antigravity","allowance":reading("antigravity", "agy-usage", Ok((agy(AGY), String::new())), now - 3000),"observed":{"turns":2,"tokens":10}});
         let r = account_row(&o, "gemini-4-neon", true, now);
         assert_eq!((r["remainingPercent"].as_f64(), r["usageReported"].as_bool(), r["current"].as_bool(), r["windows"].as_array().unwrap().len()), (Some(90.0), Some(true), Some(true), 4), "an hour-old reading still counts: {r}");
         assert_eq!(account_row(&o, "claude-opus-5-5-high", false, now)["remainingPercent"], 0.0, "its Claude and GPT window is full");
@@ -417,7 +503,7 @@ mod tests {
     #[test] fn the_accounts_page_says_what_each_provider_reports_and_what_was_seen() {
         let now = 1_795_100_000;
         let others = json!([
-            {"provider":"antigravity","allowance":reading("antigravity", "agy-quota", Ok((agy_quota(AGY), String::new())), now),"observed":{"turns":0,"tokens":0}},
+            {"provider":"antigravity","allowance":reading("antigravity", "agy-usage", Ok((agy(AGY), String::new())), now),"observed":{"turns":0,"tokens":0}},
             {"provider":"pi","allowance":unreported("pi", now),"observed":{"turns":3,"tokens":1700,"limit":{"reason":"429","at":now - 60,"until":now + 600,"active":true}}},
             {"provider":"opencode","allowance":null,"observed":{"turns":0,"tokens":0}}]);
         let p = people(&others, "", now);
