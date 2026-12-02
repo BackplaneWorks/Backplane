@@ -390,13 +390,14 @@ describe("Web Settings model", () => {
     // the hub's checklist and list are drawn as sent; junk is dropped; with steps the generic hint goes
     const withSteps = machinesView({
       ...base,
-      steps: [{ label: "Paired with cloud-vm", step: "done" }, { label: "Sign in your agents on cloud-vm", note: "Codex is not signed in", step: "todo", tone: "warn" }, { label: "" }, null as never, { label: "Later", step: "wobble" }],
+      steps: [{ label: "Set up cloud-vm", note: "cloud-vm is a Cloud VM of yours.", intro: true }, { label: "Paired with cloud-vm", step: "done" }, { label: "Sign in your agents on cloud-vm", note: "Codex is not signed in", step: "todo", tone: "warn" }, { label: "" }, null as never, { label: "Later", step: "wobble" }],
       machines: [{ name: "cloud-vm", kind: "Cloud VM", note: "Connected" }, { name: "" }],
     }, "desk", tr)!;
     expect(withSteps.steps).toEqual([
-      { label: "Paired with cloud-vm", note: "", mark: "done", tone: "" },
-      { label: "Sign in your agents on cloud-vm", note: "Codex is not signed in", mark: "todo", tone: "warn" },
-      { label: "Later", note: "", mark: "", tone: "" },
+      { label: "Set up cloud-vm", note: "cloud-vm is a Cloud VM of yours.", mark: "", tone: "", intro: true },
+      { label: "Paired with cloud-vm", note: "", mark: "done", tone: "", intro: false },
+      { label: "Sign in your agents on cloud-vm", note: "Codex is not signed in", mark: "todo", tone: "warn", intro: false },
+      { label: "Later", note: "", mark: "", tone: "", intro: false },
     ]);
     expect(withSteps.machines).toEqual([{ name: "cloud-vm", kind: "Cloud VM", note: "Connected", tone: "" }]);
     expect(withSteps.hint).toBeNull();

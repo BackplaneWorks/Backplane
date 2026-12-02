@@ -2234,10 +2234,17 @@ export class SettingsModal {
     };
     // what is left to do, as the hub lists it (the same checklist the desktop and the phones show)
     if (view.steps.length > 0) {
-      sec.appendChild(subhead(t("web.machines.steps", "Finish setting up")));
       const list = el("div", "bp-machines-steps");
       list.setAttribute("data-testid", "machines-steps");
-      for (const s of view.steps) list.appendChild(stepRow(trs(s.label), s.note.split("\n").map((l) => trs(l)).join("\n"), s.mark, s.tone));
+      const lines = (note: string): string => note.split("\n").map((l) => trs(l)).join("\n");
+      // the hub's own heading for a machine's list ("Set up cloud-vm") is the section's; without one, ours
+      if (!view.steps[0].intro) sec.appendChild(subhead(t("web.machines.steps", "Finish setting up")));
+      for (const s of view.steps) {
+        if (s.intro) {
+          list.appendChild(subhead(trs(s.label)));
+          if (s.note) list.appendChild(el("div", "bp-settings-row-detail bp-machines-lead", lines(s.note)));
+        } else list.appendChild(stepRow(trs(s.label), lines(s.note), s.mark, s.tone));
+      }
       sec.appendChild(list);
     }
 

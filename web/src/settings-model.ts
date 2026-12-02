@@ -402,7 +402,7 @@ export function filterSettingsNav(
 // browsers (data/webpolicy.rs), so this page explains and points at the desktop and phone apps. `steps` and `machines` are the hub's own rows
 // (the Machines page's checklist and list, read-only), drawn as they come.
 
-export interface HomeStepRow { label: string; note?: string; step?: string; tone?: string }
+export interface HomeStepRow { label: string; note?: string; step?: string; tone?: string; intro?: boolean }
 export interface HomeMachineRow { name: string; kind?: string; note?: string; tone?: string }
 export interface MachinesHome {
   kind: "local" | "peer" | "boat";
@@ -426,7 +426,8 @@ export interface MachinesView {
   detailTone: MachinesTone;
   /** "Move it back" is offered (the hub decides: `canMoveHere`). */
   moveBack: string;
-  steps: Array<{ label: string; note: string; mark: "done" | "todo" | ""; tone: string }>;
+  /** `intro`: the list's own heading ("Set up cloud-vm") and what it is for. */
+  steps: Array<{ label: string; note: string; mark: "done" | "todo" | ""; tone: string; intro: boolean }>;
   machines: Array<{ name: string; kind: string; note: string; tone: string }>;
   /** Shown when the uberbot runs on the hub's own machine and the hub lists nothing to finish: what a Cloud VM is for. */
   hint: { title: string; detail: string; steps: Array<{ label: string; note: string }> } | null;
@@ -489,7 +490,7 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
     if (!label) return null;
     const step = txt(o.step);
     const mark: "done" | "todo" | "" = step === "done" || step === "todo" ? step : "";
-    return { label, note: txt(o.note), mark, tone: txt(o.tone) };
+    return { label, note: txt(o.note), mark, tone: txt(o.tone), intro: o.intro === true };
   });
   const machines = cleanRows(home.machines, (o) => {
     const n = txt(o.name);
