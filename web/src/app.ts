@@ -1129,6 +1129,7 @@ function mountApp(): void {
     onAccountView: async (profile) => hub.rpc("account.view", { profile }),
     onAccountAct: async (params) => hub.rpc("account.act", params),
     onSyncEnterprise: async () => hub.rpc("enterprise", { op: "sync_now" }),
+    onEnterpriseLink: async (link) => hub.rpc("enterprise", { op: link ? "autolink_reconnect" : "autolink_unlink" }),
     onSetLimit: async (key, value) => {
       await hub.rpc("limits.set", { key, value });
     },

@@ -115,8 +115,8 @@ pub struct AutolinkDisplay {
 }
 
 /// Sanitized desktop-hub auto-link state for Settings -> Accounts.
-/// Returns `None` whenever the hub flag is off (`autolink` absent or `enabled != true`)
-/// or the account is signed out, keeping release/nightly UI pixel-identical.
+/// `None` when signed out, when the hub does not link itself (`autolink` absent: a copy hub), and when the server does not
+/// offer it (`disabled_on_server`): there is nothing to show and nothing for the person to do.
 pub fn autolink_display(v: &Value) -> Option<AutolinkDisplay> {
     if !is_connected(v) { return None }
     let al = v.get("autolink")?;
@@ -128,6 +128,7 @@ pub fn autolink_display(v: &Value) -> Option<AutolinkDisplay> {
         raw_name.trim().to_string()
     };
     let state = string(al, "state");
+    if state == "disabled_on_server" { return None }
     let raw_reason = string(al, "reason");
     let reason = if raw_reason.to_ascii_lowercase().contains("boat") {
         String::new()
@@ -143,9 +144,8 @@ pub fn autolink_display(v: &Value) -> Option<AutolinkDisplay> {
         "linking" => (join_state("enterprise.autolink.linking"), "accent", false, false, false),
         "reconnecting" => (with_reason(join_state("enterprise.autolink.reconnecting")), "warn", true, false, true),
         "idle" | "" => (join_state("enterprise.autolink.starting"), "dim", true, false, false),
-        "unlinked" => (with_reason(join_state("enterprise.autolink.unlinked")), "faint", true, true, false),
+        "unlinked" => (join_state("enterprise.autolink.unlinked"), "faint", true, true, false),
         "unlinked_by_admin" => (with_reason(join_state("enterprise.autolink.unlinked")), "bad", false, true, false),
-        "disabled_on_server" => (t("enterprise.autolink.disabled.server"), "faint", false, false, false),
         "auth_expired" => (t("enterprise.autolink.auth.expired"), "bad", false, false, false),
         "conflict" | "no_relay_url" | "error" | _ => (with_reason(t("enterprise.autolink.error")), "bad", true, false, false),
     };
@@ -511,7 +511,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
                 .child(format!("{}: {}", t("enterprise.sync.label"), backup_line(v))),
         );
 
-        // Desktop hub auto-link status line (only when hub feature flag is enabled)
+        // This desktop's own link: its state, with Unlink and Link / Reconnect among the buttons below
         let autolink = autolink_display(v);
         if let Some(ref al) = autolink {
             let text_tok = if al.tone == "bad" || al.tone == "warn" { al.tone } else { "dim" };
@@ -698,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn autolink_display_is_none_when_flag_off_or_signed_out() {
+    fn autolink_display_is_none_when_signed_out_or_the_hub_does_not_link() {
         assert_eq!(autolink_display(&json!({"connected": true})), None);
         assert_eq!(autolink_display(&json!({"connected": true, "autolink": null})), None);
         assert_eq!(autolink_display(&json!({"connected": true, "autolink": {"enabled": false, "state": "connected"}})), None);
@@ -739,7 +739,7 @@ mod tests {
 
         let unlinked = autolink_display(&mk("unlinked", "desk", "Unlinked from web")).unwrap();
         assert_eq!(unlinked.tone, "faint");
-        assert!(unlinked.line.contains("Unlinked from web"));
+        assert!(!unlinked.line.contains("Unlinked from web"), "the person unlinked it: no reason beside it");
         assert!(unlinked.can_reconnect && unlinked.is_unlinked && !unlinked.can_unlink);
 
         let unlinked_admin = autolink_display(&mk("unlinked_by_admin", "desk", "Unlinked by admin")).unwrap();
@@ -747,9 +747,7 @@ mod tests {
         assert!(unlinked_admin.line.contains("Unlinked by admin"));
         assert!(!unlinked_admin.can_reconnect && unlinked_admin.is_unlinked && !unlinked_admin.can_unlink);
 
-        let disabled = autolink_display(&mk("disabled_on_server", "desk", "")).unwrap();
-        assert_eq!(disabled.tone, "faint");
-        assert!(!disabled.can_reconnect && !disabled.can_unlink);
+        assert_eq!(autolink_display(&mk("disabled_on_server", "desk", "This server does not link desktops.")), None, "a server without it draws nothing");
 
         let expired = autolink_display(&mk("auth_expired", "desk", "")).unwrap();
         assert_eq!(expired.tone, "bad");

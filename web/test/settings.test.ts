@@ -268,10 +268,11 @@ describe("Web Settings model", () => {
     expect(rankSearchItems(rows, "7-day allowance")[0]?.item.rowId).toBe("limits-quota-weekly");
   });
 
-  test("formatEnterpriseAutolink returns null when flag is off and strips internal branding when on", () => {
+  test("formatEnterpriseAutolink: nothing where the hub or server does not link, the buttons each state offers, no internal branding", () => {
     expect(formatEnterpriseAutolink(undefined)).toBeNull();
     expect(formatEnterpriseAutolink(null)).toBeNull();
     expect(formatEnterpriseAutolink({ enabled: false, state: "connected" })).toBeNull();
+    expect(formatEnterpriseAutolink({ enabled: true, state: "disabled_on_server", reason: "This server does not link desktops." })).toBeNull();
 
     const connected = formatEnterpriseAutolink({
       enabled: true,
@@ -281,6 +282,9 @@ describe("Web Settings model", () => {
     expect(connected).toEqual({
       text: "Desktop hub: workstation · Connected",
       tone: "ok",
+      canReconnect: false,
+      isUnlinked: false,
+      canUnlink: true,
     });
 
     const reconn = formatEnterpriseAutolink({
@@ -292,6 +296,9 @@ describe("Web Settings model", () => {
     expect(reconn).toEqual({
       text: "Desktop hub: desk · Reconnecting… — tunnel dropped",
       tone: "warn",
+      canReconnect: true,
+      isUnlinked: false,
+      canUnlink: true,
     });
 
     const expired = formatEnterpriseAutolink({
@@ -302,6 +309,9 @@ describe("Web Settings model", () => {
     expect(expired).toEqual({
       text: "Desktop hub: Sign-in expired",
       tone: "bad",
+      canReconnect: false,
+      isUnlinked: false,
+      canUnlink: false,
     });
 
     expect(
@@ -312,8 +322,11 @@ describe("Web Settings model", () => {
         reason: "Unlinked from web",
       }),
     ).toEqual({
-      text: "Desktop hub: desk · Unlinked — Unlinked from web",
+      text: "Desktop hub: desk · Unlinked",
       tone: "dim",
+      canReconnect: true,
+      isUnlinked: true,
+      canUnlink: false,
     });
 
     expect(
@@ -326,6 +339,9 @@ describe("Web Settings model", () => {
     ).toEqual({
       text: "Desktop hub: desk · Unlinked — Unlinked by admin",
       tone: "bad",
+      canReconnect: false,
+      isUnlinked: true,
+      canUnlink: false,
     });
 
     const sanitized = formatEnterpriseAutolink({

@@ -1,9 +1,10 @@
-//! Local-only, flag-gated zero-friction desktop hub auto-link to Backplane Enterprise.
+//! The desktop hub links itself to Backplane Enterprise whenever it is signed in (docs/enterprise-autolink.md).
 //!
-//! Double-guarded by Cargo feature `enterprise-autolink` (off by default in release and nightly)
-//! AND runtime environment variable `BACKPLANE_ENTERPRISE_AUTOLINK=1` (also refused on copy hubs).
+//! Always built and on by default. Off on a copy hub (`BACKPLANE_COPY=1`), off while the person has unlinked this
+//! desktop (the `unlinked` marker in the state directory: it stays until they press Link), and off when a test rig
+//! sets `BACKPLANE_ENTERPRISE_AUTOLINK=0`. A signed-out hub starts no process.
 //!
-//! When active and signed in (`<home>/secrets/enterprise.json`), the hub supervises
+//! When signed in (`<home>/secrets/enterprise.json`), the hub supervises
 //! `backplane cloud link --json`, mirrors its NDJSON lifecycle events into
 //! `hub.info["enterprise"]["autolink"]` and `enterprise` RPC `status_view()["autolink"]`,
 //! and cleanly unlinks via `backplane cloud unlink` before credentials are removed on sign-out.
@@ -19,36 +20,19 @@ use crate::net::enterprise_hub::Shared;
 use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
-#[cfg(feature = "enterprise-autolink")]
 use crate::copy;
-#[cfg(feature = "enterprise-autolink")]
 use crate::hub::now_ms;
-#[cfg(feature = "enterprise-autolink")]
 use crate::net::enterprise_hub;
-#[cfg(feature = "enterprise-autolink")]
 use crate::plat::fs::{DirBuilderExt, OpenOptionsExt};
-#[cfg(feature = "enterprise-autolink")]
 use crate::plat::hub::hostname;
-#[cfg(feature = "enterprise-autolink")]
 use crate::proc::{tokio_cmd, Kind};
-#[cfg(feature = "enterprise-autolink")]
 use serde_json::json;
-#[cfg(feature = "enterprise-autolink")]
 use std::io::Write;
-#[cfg(feature = "enterprise-autolink")]
 use std::path::{Path, PathBuf};
-#[cfg(feature = "enterprise-autolink")]
 use std::time::Duration;
-#[cfg(feature = "enterprise-autolink")]
 use tokio::io::{AsyncBufReadExt, BufReader};
-#[cfg(feature = "enterprise-autolink")]
 use tokio::net::TcpListener;
-#[cfg(feature = "enterprise-autolink")]
 use tokio::sync::oneshot;
-
-/// Compiled binary mark verified by `scripts/enterprise-autolink-gate.sh`.
-/// Present ONLY when built with `--features enterprise-autolink`.
-#[cfg(feature = "enterprise-autolink")] pub const AUTOLINK_MARK: &str = "backplane-enterprise-autolink-enabled";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,93 +63,60 @@ impl Default for AutolinkSnapshot {
 #[derive(Default)]
 pub(crate) struct AutolinkState {
     pub snapshot: AutolinkSnapshot,
-    #[cfg(feature = "enterprise-autolink")]
     pub gen: u64,
-    #[cfg(feature = "enterprise-autolink")]
     pub active_url: String,
-    #[cfg(feature = "enterprise-autolink")]
     pub running: bool,
-    #[cfg(feature = "enterprise-autolink")]
     pub stop_tx: Option<oneshot::Sender<oneshot::Sender<()>>>,
-    #[cfg(all(test, feature = "enterprise-autolink"))]
+    #[cfg(test)]
     pub test_relay_bin: Option<String>,
-    #[cfg(all(test, feature = "enterprise-autolink"))]
+    #[cfg(test)]
     pub test_enabled: Option<bool>,
 }
 
-/// Pure flag evaluator: true ONLY when compiled with `enterprise-autolink`, not in copy mode,
-/// and `BACKPLANE_ENTERPRISE_AUTOLINK` is truthy (`1`, `true`, `yes`).
-#[cfg(feature = "enterprise-autolink")]
+/// On unless this is a copy hub or the environment switches it off (`BACKPLANE_ENTERPRISE_AUTOLINK` = `0`, `false`, `no`, `off`).
 fn enabled_with(copy_on: bool, env_val: Option<&str>) -> bool {
-    let _ = std::hint::black_box(AUTOLINK_MARK);
-    if copy_on {
-        return false;
-    }
-    env_val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    !copy_on && !env_val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
 }
 
-/// True ONLY when compiled with feature `enterprise-autolink`, not in copy mode,
-/// and `BACKPLANE_ENTERPRISE_AUTOLINK` is set to a truthy value (`1`, `true`, `yes`).
+/// Whether this hub links itself when signed in.
 pub fn enabled() -> bool {
-    #[cfg(feature = "enterprise-autolink")]
-    {
-        enabled_with(
-            copy::on(),
-            std::env::var("BACKPLANE_ENTERPRISE_AUTOLINK").ok().as_deref(),
-        )
-    }
-    #[cfg(not(feature = "enterprise-autolink"))]
-    {
-        false
-    }
+    enabled_with(copy::on(), std::env::var("BACKPLANE_ENTERPRISE_AUTOLINK").ok().as_deref())
 }
 
-/// True when auto-link is enabled for this `Shared` instance (honors `test_enabled` override in unit tests).
-pub(crate) fn enabled_for(sh: &Arc<Shared>) -> bool {
-    #[cfg(all(test, feature = "enterprise-autolink"))]
-    if let Some(v) = sh.with_autolink(|al| al.test_enabled) {
-        return v && !copy::on();
-    }
-    let _ = sh;
-    enabled()
-}
-
-/// Returns the sanitized `autolink` JSON object ONLY when enabled; `None` otherwise
-/// so callers omit the `"autolink"` key completely when the feature flag is off.
-pub(crate) fn view_value(st: &AutolinkState) -> Option<Value> {
-    #[cfg(all(test, feature = "enterprise-autolink"))]
-    let on = match st.test_enabled {
-        Some(v) => v && !copy::on(),
-        None => enabled(),
-    };
-    #[cfg(not(all(test, feature = "enterprise-autolink")))]
-    let on = enabled();
-
-    if !on {
-        return None;
-    }
-    #[cfg(feature = "enterprise-autolink")]
+/// `enabled()`, except in the hub's unit tests: there a `Shared` links only when its test asks (`test_enabled`), so no other
+/// test that signs in starts a link process.
+fn on(st: &AutolinkState) -> bool {
+    #[cfg(test)]
     {
-        serde_json::to_value(&st.snapshot).ok()
+        st.test_enabled == Some(true) && !copy::on()
     }
-    #[cfg(not(feature = "enterprise-autolink"))]
+    #[cfg(not(test))]
     {
         let _ = st;
-        None
+        enabled()
     }
 }
 
-#[cfg(feature = "enterprise-autolink")]
+pub(crate) fn enabled_for(sh: &Arc<Shared>) -> bool {
+    sh.with_autolink(|al| on(al))
+}
+
+/// The sanitized `autolink` object for `hub.info["enterprise"]`; `None` where this hub does not link itself, so the key is absent.
+pub(crate) fn view_value(st: &AutolinkState) -> Option<Value> {
+    if !on(st) {
+        return None;
+    }
+    serde_json::to_value(&st.snapshot).ok()
+}
+
 pub fn state_dir(home: &Path) -> PathBuf {
     home.join("secrets").join("enterprise-autolink")
 }
 
-#[cfg(feature = "enterprise-autolink")]
 fn unlinked_marker(home: &Path) -> PathBuf {
     state_dir(home).join("unlinked")
 }
 
-#[cfg(feature = "enterprise-autolink")]
 fn write_unlinked_marker(home: &Path, kind: &str) {
     let sdir = state_dir(home);
     if !sdir.exists() {
@@ -196,7 +147,6 @@ fn write_unlinked_marker(home: &Path, kind: &str) {
     }
 }
 
-#[cfg(feature = "enterprise-autolink")]
 fn read_unlinked_marker(home: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(unlinked_marker(home)).ok()?;
     let trimmed = raw.trim();
@@ -207,12 +157,10 @@ fn read_unlinked_marker(home: &Path) -> Option<String> {
     }
 }
 
-#[cfg(feature = "enterprise-autolink")]
 fn clear_unlinked_marker(home: &Path) {
     let _ = std::fs::remove_file(unlinked_marker(home));
 }
 
-#[cfg(feature = "enterprise-autolink")]
 fn sanitized_machine_name() -> String {
     let raw = hostname();
     let trimmed = raw.trim();
@@ -225,7 +173,6 @@ fn sanitized_machine_name() -> String {
     trimmed.to_string()
 }
 
-#[cfg(feature = "enterprise-autolink")]
 fn relay_url_override() -> Option<String> {
     std::env::var("BP_ENT_RELAY_URL")
         .ok()
@@ -233,7 +180,6 @@ fn relay_url_override() -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-#[cfg(feature = "enterprise-autolink")]
 fn cloud_cli_for(sh: &Arc<Shared>) -> enterprise_hub::CloudCli {
     #[cfg(test)]
     if let Some(p) = sh.with_autolink(|al| al.test_relay_bin.clone()) {
@@ -243,7 +189,6 @@ fn cloud_cli_for(sh: &Arc<Shared>) -> enterprise_hub::CloudCli {
     enterprise_hub::resolve_cloud_cli_pub()
 }
 
-#[cfg(feature = "enterprise-autolink")]
 async fn allocate_ephemeral_loopback() -> String {
     if let Ok(l) = TcpListener::bind("127.0.0.1:0").await {
         if let Ok(addr) = l.local_addr() {
@@ -253,7 +198,6 @@ async fn allocate_ephemeral_loopback() -> String {
     "127.0.0.1:0".to_string()
 }
 
-#[cfg(feature = "enterprise-autolink")]
 fn apply_stdout_event(st: &mut AutolinkState, v: &Value) -> bool {
     let Some(ev) = v["event"].as_str() else {
         return false;
@@ -327,7 +271,7 @@ fn apply_stdout_event(st: &mut AutolinkState, v: &Value) -> bool {
                 "disabled_on_server" => {
                     st.snapshot.state = "disabled_on_server".into();
                     st.snapshot.reason = if detail.is_empty() {
-                        "Desktop auto-link is not enabled on this Enterprise server.".into()
+                        "This server does not link desktops.".into()
                     } else {
                         detail
                     };
@@ -361,7 +305,7 @@ fn apply_stdout_event(st: &mut AutolinkState, v: &Value) -> bool {
                 _ => {
                     st.snapshot.state = "error".into();
                     st.snapshot.reason = if detail.is_empty() {
-                        "Desktop auto-link stopped.".into()
+                        "The link stopped.".into()
                     } else {
                         detail
                     };
@@ -374,7 +318,6 @@ fn apply_stdout_event(st: &mut AutolinkState, v: &Value) -> bool {
     true
 }
 
-#[cfg(feature = "enterprise-autolink")]
 fn backoff_durations() -> &'static [Duration] {
     #[cfg(test)]
     {
@@ -401,7 +344,6 @@ fn backoff_durations() -> &'static [Duration] {
 
 /// Stop any running desktop-link supervisor and increment generation so stale tasks cannot mutate state.
 pub fn stop(sh: &Arc<Shared>) {
-    #[cfg(feature = "enterprise-autolink")]
     {
         let stop_tx = sh.with_autolink(|al| {
             al.gen = al.gen.saturating_add(1);
@@ -414,13 +356,8 @@ pub fn stop(sh: &Arc<Shared>) {
             let _ = tx.send(ack_tx);
         }
     }
-    #[cfg(not(feature = "enterprise-autolink"))]
-    {
-        let _ = sh;
-    }
 }
 
-#[cfg(feature = "enterprise-autolink")]
 async fn stop_and_wait(sh: &Arc<Shared>) {
     let stop_tx = sh.with_autolink(|al| {
         al.gen = al.gen.saturating_add(1);
@@ -438,22 +375,16 @@ async fn stop_and_wait(sh: &Arc<Shared>) {
 
 /// Ensure the supervised `backplane cloud link` task is running when flag-enabled and signed in.
 pub async fn ensure_started(hub: &Arc<Hub>, sh: &Arc<Shared>) {
-    #[cfg(feature = "enterprise-autolink")]
     {
         start_inner(hub, sh, false, false).await;
-    }
-    #[cfg(not(feature = "enterprise-autolink"))]
-    {
-        let _ = (hub, sh);
     }
 }
 
 /// Force a fresh link attempt (used by explicit `enterprise-autolink-reconnect` / `autolink_reconnect`).
 pub async fn reconnect(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String> {
-    #[cfg(feature = "enterprise-autolink")]
     {
         if !enabled_for(sh) {
-            return Err("Desktop auto-link is disabled.".into());
+            return Err("This hub does not link itself.".into());
         }
         if copy::on() {
             return Err(copy::refusal("enterprise"));
@@ -464,14 +395,8 @@ pub async fn reconnect(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String> {
         start_inner(hub, sh, true, true).await;
         Ok(())
     }
-    #[cfg(not(feature = "enterprise-autolink"))]
-    {
-        let _ = (hub, sh);
-        Err("Desktop auto-link is disabled.".into())
-    }
 }
 
-#[cfg(feature = "enterprise-autolink")]
 async fn start_inner(hub: &Arc<Hub>, sh: &Arc<Shared>, force_restart: bool, relink: bool) {
     if !enabled_for(sh) || copy::on() {
         return;
@@ -554,7 +479,6 @@ async fn start_inner(hub: &Arc<Hub>, sh: &Arc<Shared>, force_restart: bool, reli
     let hub_bg = hub.clone();
     let sh_bg = sh.clone();
     tokio::spawn(async move {
-        eprintln!("backplane-hub: {AUTOLINK_MARK}: desktop auto-link supervisor active");
         let backoffs = backoff_durations();
         let mut attempt: usize = 0;
 
@@ -645,7 +569,7 @@ async fn start_inner(hub: &Arc<Hub>, sh: &Arc<Shared>, force_restart: bool, reli
                     c
                 }
                 Err(e) => {
-                    let msg = enterprise_hub::redact_text(&format!("Could not start desktop link helper ({e})"));
+                    let msg = enterprise_hub::redact_text(&format!("Could not start the link ({e})"));
                     let keep = sh_bg.with_autolink(|al| {
                         if al.gen != my_gen {
                             return false;
@@ -797,7 +721,7 @@ async fn start_inner(hub: &Arc<Hub>, sh: &Arc<Shared>, force_restart: bool, reli
                             }
                             Some(4) => {
                                 al.snapshot.state = "disabled_on_server".into();
-                                al.snapshot.reason = "Desktop auto-link is not enabled on this Enterprise server.".into();
+                                al.snapshot.reason = "This server does not link desktops.".into();
                             }
                             Some(5) => {
                                 al.snapshot.state = "error".into();
@@ -833,8 +757,8 @@ async fn start_inner(hub: &Arc<Hub>, sh: &Arc<Shared>, force_restart: bool, reli
                 al.snapshot.state = "reconnecting".into();
                 if al.snapshot.reason.is_empty() {
                     al.snapshot.reason = match code {
-                        Some(c) => format!("Desktop link helper exited (code {c}); reconnecting."),
-                        None => "Desktop link helper stopped unexpectedly; reconnecting.".into(),
+                        Some(_) => "The link dropped; reconnecting.".into(),
+                        None => "The link stopped; reconnecting.".into(),
                     };
                 }
                 al.snapshot.updated_at = now_ms();
@@ -864,7 +788,6 @@ async fn start_inner(hub: &Arc<Hub>, sh: &Arc<Shared>, force_restart: bool, reli
 /// Stop the running desktop-link process, invoke `backplane cloud unlink` while credentials
 /// are still on disk, and remove local key material.
 pub async fn unlink_and_stop(hub: &Arc<Hub>, sh: &Arc<Shared>, keep_unlinked_state: bool) {
-    #[cfg(feature = "enterprise-autolink")]
     {
         stop_and_wait(sh).await;
         let sdir = state_dir(&hub.cfg.home);
@@ -918,10 +841,6 @@ pub async fn unlink_and_stop(hub: &Arc<Hub>, sh: &Arc<Shared>, keep_unlinked_sta
         sh.publish(hub).await;
         hub.push_all(&json!({"t": "enterprise"}));
     }
-    #[cfg(not(feature = "enterprise-autolink"))]
-    {
-        let _ = (hub, sh, keep_unlinked_state);
-    }
 }
 
 #[cfg(test)]
@@ -955,81 +874,55 @@ mod tests {
         crate::hub::TestHub::new(hub, tmp)
     }
 
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    struct EnvGuard {
-        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-    }
-
-    impl EnvGuard {
-        fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
-            let mut saved = Vec::new();
-            for (k, v) in pairs {
-                saved.push((*k, std::env::var_os(k)));
-                match v {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
-                }
-            }
-            Self { saved }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, prev) in self.saved.drain(..).rev() {
-                match prev {
-                    Some(v) => std::env::set_var(k, v),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
-    }
-
-    #[cfg(not(feature = "enterprise-autolink"))]
+    /// A hub that does not link itself (a copy hub, the off switch, or here a `Shared` no test turned on) shows no trace of it.
     #[tokio::test]
-    async fn flag_off_disables_autolink_completely_even_with_env_set() {
-        let _lock = ENV_LOCK.lock().await;
-        let _env = EnvGuard::set(&[("BACKPLANE_ENTERPRISE_AUTOLINK", Some("1"))]);
-
-        assert!(!enabled(), "default/release build must never enable autolink");
-
-        let th = test_hub("flagoff").await;
+    async fn off_hub_publishes_nothing_and_starts_nothing() {
+        let th = test_hub("off").await;
         let sh = Arc::new(Shared::default());
-        let tok = "bpe_u_flagoff_secret_token";
-        enterprise_hub::write_credentials(&th.cfg.home, "http://127.0.0.1:9999", tok).unwrap();
-
-        let view = sh.view();
-        assert!(view.get("autolink").is_none(), "Shared::view must omit autolink when flag off");
-
-        let ent = crate::enterprise::Enterprise::new(&th.hub);
-        let st = ent.status_view().await;
-        assert!(st.get("autolink").is_none(), "Enterprise::status_view must omit autolink when flag off");
-
-        let err_reconn = enterprise_hub::act(&th.hub, &sh, "enterprise-autolink-reconnect", "", &json!({}))
-            .await
-            .unwrap_err();
-        assert!(err_reconn.contains("unknown Enterprise action"));
-
-        let err_unlink = enterprise_hub::act(&th.hub, &sh, "enterprise-autolink-unlink", "", &json!({}))
-            .await
-            .unwrap_err();
-        assert!(err_unlink.contains("unknown Enterprise action"));
-
-        let info = json!({
-            "enterprise": serde_json::to_string(&json!({
-                "signedIn": true,
-                "url": enterprise_hub::DEFAULT_URL,
-                "email": "alex@example.com",
-                "vms": []
-            })).unwrap()
-        });
-        let rows = enterprise_hub::rows(&info, &|_| String::new());
-        assert!(!rows.iter().any(|r| r["label"] == "Desktop hub"));
+        enterprise_hub::write_credentials(&th.cfg.home, "http://127.0.0.1:9999", "bpe_u_off_secret_token").unwrap();
+        ensure_started(&th.hub, &sh).await;
+        assert!(!sh.with_autolink(|al| al.running));
+        assert!(sh.view().get("autolink").is_none());
+        let ent = crate::enterprise::Enterprise::new_with_shared(&th.hub, sh.clone());
+        assert!(ent.status_view().await.get("autolink").is_none());
+        for a in ["enterprise-autolink-reconnect", "enterprise-autolink-unlink"] {
+            let e = enterprise_hub::act(&th.hub, &sh, a, "", &json!({})).await.unwrap_err();
+            assert!(e.contains("unknown Enterprise action"), "{e}");
+        }
+        assert!(!state_dir(&th.cfg.home).exists());
     }
 
-    #[cfg(feature = "enterprise-autolink")]
-    mod flag_on_tests {
+    /// Signed out: on by default, yet no process, no state directory, and no row for any client to draw.
+    #[tokio::test]
+    async fn signed_out_hub_starts_no_process_and_draws_no_row() {
+        let th = test_hub("signedout").await;
+        let sh = Arc::new(Shared::default());
+        sh.with_autolink(|al| al.test_enabled = Some(true));
+        ensure_started(&th.hub, &sh).await;
+        assert!(!sh.with_autolink(|al| al.running), "nothing to supervise without a sign-in");
+        assert!(!state_dir(&th.cfg.home).exists());
+        let v = sh.view();
+        assert_eq!(v["signedIn"], false);
+        let info = json!({"enterprise": serde_json::to_string(&v).unwrap()});
+        let rows = enterprise_hub::rows(&info, &|_| String::new());
+        assert!(!rows.iter().any(|r| r["label"] == "Desktop hub"), "{rows:?}");
+        let e = enterprise_hub::act(&th.hub, &sh, "enterprise-autolink-reconnect", "", &json!({})).await.unwrap_err();
+        assert_eq!(e, "Sign in to Backplane Enterprise first.");
+    }
+
+    #[test]
+    fn on_by_default_off_on_a_copy_hub_or_by_the_switch() {
+        assert!(enabled_with(false, None), "no variable needed");
+        assert!(enabled_with(false, Some("1")));
+        assert!(enabled_with(false, Some("")));
+        for off in ["0", "false", "no", "off", " OFF "] {
+            assert!(!enabled_with(false, Some(off)), "{off:?}");
+        }
+        assert!(!enabled_with(true, None), "a copy hub never links");
+        assert!(!enabled_with(true, Some("1")));
+    }
+
+    mod linking {
         use super::*;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1058,28 +951,6 @@ mod tests {
             })
             .await
             .unwrap_or_else(|_| panic!("timed out waiting for autolink state {target:?}; last view: {}", sh.view()))
-        }
-
-        #[tokio::test]
-        async fn runtime_env_and_copy_guard_control_enabled() {
-            let _lock = ENV_LOCK.lock().await;
-            assert!(!enabled_with(false, None));
-            assert!(!enabled_with(false, Some("0")));
-            assert!(enabled_with(false, Some("1")));
-            assert!(enabled_with(false, Some("true")));
-            assert!(!enabled_with(true, Some("1")), "copy mode must always disable autolink");
-            {
-                let _env = EnvGuard::set(&[("BACKPLANE_ENTERPRISE_AUTOLINK", None)]);
-                assert!(!enabled());
-            }
-            {
-                let _env = EnvGuard::set(&[("BACKPLANE_ENTERPRISE_AUTOLINK", Some("0"))]);
-                assert!(!enabled());
-            }
-            {
-                let _env = EnvGuard::set(&[("BACKPLANE_ENTERPRISE_AUTOLINK", Some("1"))]);
-                assert!(enabled());
-            }
         }
 
         #[tokio::test]

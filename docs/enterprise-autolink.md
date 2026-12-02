@@ -1,42 +1,32 @@
-# Enterprise auto-link (local-only, flag-gated)
+# Enterprise auto-link
 
 When you are signed in to Backplane Enterprise on the desktop, the desktop hub links itself to your account: it registers as
 a machine assigned to you, starts its tunnel and shows as connected in `Workspace -> Machines` and in Settings. No enrollment
-token, no environment variables for the tunnel, no `Enroll` / `Wake` / `Connect` step. Signing out unlinks it.
+token, no environment variables, no separate program to install, no `Enroll` / `Wake` / `Connect` step. Signing out unlinks it.
 
-This is off in every release and nightly build. It is for local development only for now.
+It is built into every hub and on by default. Sign in to Enterprise (Settings -> Accounts, Settings -> Machines, setup, or
+`backplane cloud login`). Nothing else.
 
-## Turn it on locally
+## When it does not run
 
-Hub (from `native/host`):
+| Case | What happens |
+| --- | --- |
+| Signed out | No process is started, nothing is drawn, nothing is asked. |
+| You pressed Unlink | The desktop stays unlinked, across restarts, until you press Link (the `unlinked` marker in `<home>/secrets/enterprise-autolink`). Signing out forgets it: a new sign-in links again. |
+| An admin unlinked it | It stays unlinked; Link asks the server, which decides. |
+| The server does not offer it | `POST /v1/machines/desktop/link` answers 404 (an Enterprise server without `BP_ENT_DESKTOP_AUTOLINK=1`). The hub tries once per sign-in or start, records `disabled_on_server` and draws no row. |
+| A copy hub (`BACKPLANE_COPY=1`) | Never links (`docs/COPY-GUARD.md`). |
+| `BACKPLANE_ENTERPRISE_AUTOLINK=0` (`false`, `no`, `off`) | Off for that hub process: for test rigs. No variable is needed to turn it on. |
 
-    BACKPLANE_ENTERPRISE_AUTOLINK=1 cargo run --features enterprise-autolink --bin backplane-hub
+## Where it shows
 
-Enterprise server (from the `backplane-enterprise` checkout): add `BP_ENT_DESKTOP_AUTOLINK=1` to the environment of `bp-ent-api serve`
-(and `BP_RELAY_MTLS_PUBLIC_URL=wss://<host>:<port>/v1/relay/boat/connect` if it is not already set).
+The hub publishes `autolink` in `hub.info["enterprise"]` (`state`, `machineName`, `machineId`, `certExpiresAt`, `reason`). Every
+client draws that, and none decides anything:
 
-Then sign in to Enterprise in Settings -> Accounts. Nothing else.
-
-## The flag
-
-Three switches, all off by default; all three are needed.
-
-| Where | Switch | Off means |
-| --- | --- | --- |
-| hub, compile time | cargo feature `enterprise-autolink` | the code is not in the binary |
-| hub, run time | `BACKPLANE_ENTERPRISE_AUTOLINK=1` | a feature build does nothing (also off under `BACKPLANE_COPY=1`) |
-| server | `BP_ENT_DESKTOP_AUTOLINK=1` | `POST /v1/machines/desktop/link` and `/unlink` are 404; `GET /v1/vms` keeps its old shape |
-
-The desktop app and the web client have no switch of their own: they draw the auto-link row only when the hub publishes
-`autolink` in `hub.info["enterprise"]`, which only a feature build with the run-time switch does.
-
-## Why a release cannot ship it
-
-- `release.yml` (which `nightly.yml` calls) builds the hub with plain `cargo build --release`: no features.
-- The feature's code carries the mark `backplane-enterprise-autolink-enabled`. After the build, `release.yml` runs
-  `scripts/enterprise-autolink-gate.sh` on the hub and the guard and fails if either contains it.
-- `scripts/enterprise-autolink-gate.sh --repo` fails if any crate turns the feature on by default or through another feature, or
-  if any workflow, packaging script or deploy file names the feature or the run-time switch.
+- Desktop app and web client: the Desktop hub line on the Enterprise card (Settings -> Accounts), with Unlink, and Link (after
+  an unlink) or Reconnect.
+- Phones: the Desktop hub row of the hub's Machines page (`machines.page`), with the same buttons (`enterprise-autolink-unlink`,
+  `enterprise-autolink-reconnect` through `machines.page.act`).
 
 ## How it works
 
@@ -65,16 +55,10 @@ The desktop app and the web client have no switch of their own: they draw the au
 ## Tests
 
 Here: `native/guard/tests/cloud_cli.rs` runs `backplane cloud link`, `connect` and `unlink` against a stand-in control plane and relay, and
-the hub's own tests (`cargo test --features enterprise-autolink enterprise`) cover the supervisor.
+the hub's own tests (`cargo test enterprise`) cover the supervisor.
 
-Cross-repo E2E with real processes (hub, the Enterprise server and its relay, Postgres, OIDC), from the `backplane-enterprise` checkout.
-It sets `BP_ENT_RELAY_BIN` to the Enterprise repo's own relay client, which the hub then runs with that program's command names
-(`desktop-link`, `desktop-unlink`, `desktop-bridge`) in place of `backplane cloud`:
-
-    BP_TEST_ADMIN_DATABASE_URL=postgres://... \
-    BP_HUB_BIN=<default hub build> BP_HUB_BIN_AUTOLINK=<hub built with the feature> \
-      node e2e/desktop-autolink/run.mjs
-
-It first proves the off state (default build even with the run-time switch set; feature build without the switch; feature
-build against a server with the flag off), then the on state (sign-in alone links, restart, certificate replacement,
-isolation, sign-out, re-link, revoked sign-in, no leaked secrets). See `e2e/desktop-autolink/README.md` there.
+Cross-repo E2E with real processes (hub, the Enterprise server and its relay, Postgres, OIDC) lives in the `backplane-enterprise`
+checkout (`e2e/desktop-autolink`). It sets `BP_ENT_RELAY_BIN` to the Enterprise repo's own relay client, which the hub then runs with
+that program's command names (`desktop-link`, `desktop-unlink`, `desktop-bridge`) in place of `backplane cloud`. It was written for the
+flag-gated hub (a second build with a cargo feature, and a mark in the binary); both are gone, so it has to be updated there before it
+runs against a current hub: one hub build, off through `BACKPLANE_ENTERPRISE_AUTOLINK=0`.

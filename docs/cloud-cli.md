@@ -25,8 +25,8 @@ Which hub: `--home DIR`, else `$BACKPLANE_HOME`, else the one started with `--de
 ## What runs it
 
 - A person, at a terminal.
-- The hub: `backplane cloud connect --api-url ... --vm ID --token-file ...` for a remote hub chosen in Settings, and, in a build with
-  the local-only auto-link feature (`docs/enterprise-autolink.md`), `backplane cloud link --json` and `backplane cloud unlink --json`.
+- The hub: `backplane cloud connect --api-url ... --vm ID --token-file ...` for a remote hub chosen in Settings, and, while signed in,
+  `backplane cloud link --json` and `backplane cloud unlink --json` for this desktop's own link (`docs/enterprise-autolink.md`).
   It runs the `backplane` beside itself, or the guard of its install (`<prefix>/backplane`). `BP_ENT_RELAY_BIN=<program>` makes the hub
   run that program instead, with the standalone relay client's command names (`desktop-bridge`, `desktop-link`, `desktop-unlink`): tests
   and the Enterprise repo's E2E use it.

@@ -779,7 +779,6 @@ impl RpcHandler for EnterpriseRpc {
                     Ok(()) => ok(ent.status_view().await),
                     Err(e) => err(e),
                 },
-                #[cfg(feature = "enterprise-autolink")]
                 "autolink_reconnect" if crate::net::enterprise_autolink::enabled_for(&ent.net_shared) => {
                     let r = crate::net::enterprise_hub::act(&ent.hub, &ent.net_shared, "enterprise-autolink-reconnect", "", &json!({})).await;
                     ent.net_shared.publish(&ent.hub).await;
@@ -788,7 +787,6 @@ impl RpcHandler for EnterpriseRpc {
                         Err(e) => err(e),
                     }
                 }
-                #[cfg(feature = "enterprise-autolink")]
                 "autolink_unlink" if crate::net::enterprise_autolink::enabled_for(&ent.net_shared) => {
                     let r = crate::net::enterprise_hub::act(&ent.hub, &ent.net_shared, "enterprise-autolink-unlink", "", &json!({})).await;
                     ent.net_shared.publish(&ent.hub).await;

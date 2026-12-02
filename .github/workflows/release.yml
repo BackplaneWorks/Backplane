@@ -183,12 +183,6 @@ jobs:
           check_no_e2e_trust "native/host/target/release/backplane-hub${{ runner.os == 'Windows' && '.exe' || '' }}" "backplane-hub"
           # the guard compiles the same updater for `backplane builds keep` (the desktop app's own updates where no guard runs)
           check_no_e2e_trust "native/guard/target/release/backplane${{ runner.os == 'Windows' && '.exe' || '' }}" "backplane"
-      - name: no Enterprise auto-link in a release
-        shell: bash
-        run: |
-          # the hub's Enterprise auto-link feature (see the gate script) is local-only for now: its code carries a mark, so a release or nightly that has it is refused
-          scripts/enterprise-autolink-gate.sh --repo
-          scripts/enterprise-autolink-gate.sh "native/host/target/release/backplane-hub${{ runner.os == 'Windows' && '.exe' || '' }}" "native/guard/target/release/backplane${{ runner.os == 'Windows' && '.exe' || '' }}"
       # The Bun version here is deploy/bun-version's: change them together, and update deploy/licenses/bun (NOTICE.md and Bun's LICENSE.md at that tag)
       # whenever it changes. scripts/licenses.sh refuses a package built with a Bun the notices do not name.
       # bun for the browser helper. Its download server has answered 504 more than once: a pinned version, kept in the Actions cache, and
