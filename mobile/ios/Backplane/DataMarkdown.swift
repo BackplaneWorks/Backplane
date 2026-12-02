@@ -39,7 +39,7 @@ private func isFence(_ t: String) -> Bool { t.hasPrefix("```") || t.hasPrefix("~
 private func indentOf(_ l: String) -> Int { var n = 0; for c in l { if c == " " { n += 1 } else if c == "\t" { n += 4 } else { break } }; return n }
 private func startsBlock(_ l: String, _ next: String?) -> Bool {
     let t = l.trimmed
-    if t.isEmpty || isFence(t) || t.matches(reHead) || t.matches(reRule) || l.matches(reItem) || t.hasPrefix(">") { return true }
+    if t.isEmpty || isFence(t) || t.matches(reHead) || t.matches(reRule) || l.matches(reItem) || t.hasPrefix(">") || t.matches(reImg) { return true }
     if t.contains("|"), let n = next, n.trimmed.matches(reSep), n.contains("-") { return true }
     return false
 }
@@ -90,10 +90,19 @@ private func parseBlocks(_ lines: [String]) -> [DMdBlock] {
             while i < lines.count, !lines[i].trimmed.isEmpty, lines[i].contains("|") { rows.append(dSplitCells(lines[i])); i += 1 }
             out.append(.table(head: head, aligns: aligns, rows: rows)); continue
         }
-        if let m = t.groups(reImg) { out.append(.image(alt: m[1], url: m[2])); i += 1; continue }
+        if let m = t.groups(reImg) { out.append(.image(alt: m[1], url: dInlineImageRoute(m[2]) ?? m[2])); i += 1; continue }
         var para = [l.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))]; i += 1
         while i < lines.count, !startsBlock(lines[i], i + 1 < lines.count ? lines[i + 1] : nil) { para.append(lines[i]); i += 1 }
-        out.append(.p(para.joined(separator: "\n")))
+        let joined = para.joined(separator: "\n")
+        let parts = dSplitInlineHubImages(joined)
+        if parts.contains(where: \.isImage) {
+            for part in parts {
+                if part.isImage { out.append(.image(alt: part.alt, url: part.value)) }
+                else { out.append(.p(part.value)) }
+            }
+        } else {
+            out.append(.p(joined))
+        }
     }
     return out
 }
@@ -110,7 +119,7 @@ func dMdBlocks(_ src: String) -> [DMdBlock] {
 // MARK: inline
 
 /// `ui`: prose in the system face (code spans stay mono); else every run is mono (a tool's or the hub's note).
-private struct Fmt { var bold = false, italic = false, strike = false, link: URL? = nil, showLink = true, ui = false }
+private struct Fmt { var bold = false, italic = false, strike = false, link: URL? = nil, showLink = true, ui = false, allowRelativePaths = true }
 
 private func find(_ s: [Character], _ tok: [Character], from: Int) -> Int? {
     guard from >= 0, !tok.isEmpty, s.count >= tok.count else { return nil }
@@ -155,7 +164,7 @@ private func inl(_ s: [Character], _ f: Fmt, _ size: CGFloat, _ out: inout Attri
                 if f.link == nil {
                     if let p = dFileURLPath(inner), let u = dPathURL(p) {
                         g.link = u; g.showLink = true
-                    } else if dIsPathText(inner), let u = dPathURL(inner) {
+                    } else if dIsPathText(inner), (f.allowRelativePaths || dIsAbsoluteOrSelfRootedPath(inner)), let u = dPathURL(inner) {
                         g.link = u; g.showLink = true
                     } else if let u = Copyable.copyURL(inner) {
                         g.link = u; g.showLink = false
@@ -176,7 +185,7 @@ private func inl(_ s: [Character], _ f: Fmt, _ size: CGFloat, _ out: inout Attri
                 if end > 0 {
                     let rawDest = String(s[(close + 2)..<end])
                     let label = Array(s[(st + 1)..<close])
-                    flush(); var g = f; g.link = dLinkURL(rawDest); g.showLink = true
+                    flush(); var g = f; g.link = dLinkURL(rawDest, allowRelativePaths: f.allowRelativePaths); g.showLink = g.link != nil
                     if c == "!" { let u = rawDest.trimmed; put(label.isEmpty ? u : String(label), g) } else { inl(label, g, size, &out, depth + 1, textColor) }
                     i = end + 1; continue
                 }
@@ -206,16 +215,16 @@ private func inl(_ s: [Character], _ f: Fmt, _ size: CGFloat, _ out: inout Attri
             if e > i + 1 { flush(); var g = f; g.italic = true; inl(Array(s[(i + 1)..<e]), g, size, &out, depth + 1, textColor); i = e + 1; continue }
         }
         // emails, phone numbers and file paths in running text
-        if let (e, u) = dAutoLink(s, i) { flush(); var g = f; g.link = u; g.showLink = true; put(String(s[i..<e]), g); i = e; continue }
+        if let (e, u) = dAutoLink(s, i, allowRelativePaths: f.allowRelativePaths) { flush(); var g = f; g.link = u; g.showLink = true; put(String(s[i..<e]), g); i = e; continue }
         plain.append(c); i += 1
     }
     flush()
 }
 
-func dMdInline(_ text: String, size: CGFloat, bold: Bool = false, textColor: Color = BackplaneDesign.text, toneKey: String = "text", ui: Bool = false) -> AttributedString {
-    let key = "\(size)|\(bold)|\(toneKey)|\(ui)|" + text
+func dMdInline(_ text: String, size: CGFloat, bold: Bool = false, textColor: Color = BackplaneDesign.text, toneKey: String = "text", ui: Bool = false, allowRelativePaths: Bool = true) -> AttributedString {
+    let key = "\(size)|\(bold)|\(toneKey)|\(ui)|\(allowRelativePaths)|" + text
     if let c = DMdCache.inline.object(forKey: key as NSString) { return c.v }
-    var out = AttributedString(); inl(Array(text), Fmt(bold: bold, ui: ui), size, &out, 0, textColor)
+    var out = AttributedString(); inl(Array(text), Fmt(bold: bold, ui: ui, allowRelativePaths: allowRelativePaths), size, &out, 0, textColor)
     DMdCache.inline.setObject(Box(out), forKey: key as NSString); return out
 }
 
@@ -225,8 +234,27 @@ final class DMdPics {
     nonisolated(unsafe) static let cache = NSCache<NSString, DDecodedImage>()
     static func load(_ url: String) async -> DDecodedImage? {
         if let i = cache.object(forKey: url as NSString) { return i }
-        guard let u = URL(string: url), u.scheme == "https" || u.scheme == "http", let (d, r) = try? await URLSession.shared.data(from: u),
-              (r as? HTTPURLResponse)?.statusCode == 200,
+        let data: Data?
+        if let route = dInlineImageRoute(url) {
+            let link = await MainActor.run { DataClient.shared.link }
+            guard let link, let u = Pairing.http(link, path: route, token: false) else { return nil }
+            var req = URLRequest(url: u)
+            if route.hasPrefix("/blob/"),
+               let w = Pairing.socket(link),
+               let tok = URLComponents(url: w, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "token" })?.value,
+               !tok.isEmpty {
+                req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            }
+            guard let (d, r) = try? await URLSession.shared.data(for: req),
+                  (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            data = d
+        } else {
+            guard let u = URL(string: url), u.scheme == "https" || u.scheme == "http",
+                  let (d, r) = try? await URLSession.shared.data(from: u),
+                  (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            data = d
+        }
+        guard let d = data,
               let dec = await Task.detached(priority: .userInitiated, operation: { DDecodedImage.decode(d, maxPixelSize: 1400) }).value else { return nil }
         cache.setObject(dec, forKey: url as NSString); return dec
     }
@@ -249,6 +277,8 @@ struct DataMarkdown: View {
     var baseSize: CGFloat = 13
     /// the whole of it mono at baseSize (a tool's or the hub's note); else prose is the system face a size up, code staying mono
     var mono = false
+    /// whether bare relative file paths (`src/main.rs`) auto-linkify; false in bots and unbound chats (mirrors web/GPUI)
+    var allowRelativePaths = true
     @State private var viewer: DReplyOpen?
     @Environment(\.runInTerminal) private var runInTerminal
     var body: some View {
@@ -257,7 +287,7 @@ struct DataMarkdown: View {
         let (entry, all) = (entry, images)
         let show: (String) -> Void = { viewer = DReplyOpen(entry: entry, all: all, start: ReplyImages.start($0, in: all)) }
         let pics = images.isEmpty ? nil : DMdPicPlan(blocks: blocks, entry: entry, layout: layout, open: show)
-        DMdBlocks(blocks: blocks, pics: pics, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono)
+        DMdBlocks(blocks: blocks, pics: pics, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono, allowRelativePaths: allowRelativePaths)
             .environment(\.openURL, OpenURLAction { url in
                 if let copyText = Copyable.copyFrom(url) {
                     UIPasteboard.general.string = Copyable.exact(copyText)
@@ -331,6 +361,7 @@ private struct DMdBlocks: View {
     var toneKey = "text"
     var baseSize: CGFloat = 13
     var mono = false
+    var allowRelativePaths = true
     @ScaledMetric(relativeTo: .footnote) private var body13: CGFloat = 13
     private var fontSize: CGFloat { body13 * baseSize / 13 }
     /// prose a size up in the system face
@@ -349,8 +380,8 @@ private struct DMdBlocks: View {
     @ViewBuilder private func block(_ b: DMdBlock) -> some View {
         switch b {
         case .p(let s):
-            Text(dMdInline(s, size: fontSize + up, textColor: textColor, toneKey: toneKey, ui: !mono)).foregroundStyle(textColor).lineSpacing(3).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-        case .h(let n, let s): Text(dMdInline(s, size: head(n) * fontSize / 13 + up, bold: true, textColor: textColor, toneKey: toneKey, ui: !mono)).foregroundStyle(textColor).padding(.top, 4).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Text(dMdInline(s, size: fontSize + up, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(textColor).lineSpacing(3).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        case .h(let n, let s): Text(dMdInline(s, size: head(n) * fontSize / 13 + up, bold: true, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(textColor).padding(.top, 4).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         case .li(let depth, let marker, let task, let s):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if task >= 0 {
@@ -358,13 +389,13 @@ private struct DMdBlocks: View {
                         if task == 1 { Text("✓").font(.system(size: 9, weight: .bold)).foregroundStyle(BackplaneDesign.onAccent) } }
                         .frame(width: 13, height: 13).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                 } else { Text(marker).dmono(baseSize).foregroundStyle(BackplaneDesign.dim).frame(minWidth: 16, alignment: .leading) }
-                Text(dMdInline(s, size: fontSize + up, textColor: textColor, toneKey: toneKey, ui: !mono)).foregroundStyle(task == 1 ? BackplaneDesign.dim : textColor).strikethrough(task == 1).lineSpacing(3).textSelection(.enabled)
+                Text(dMdInline(s, size: fontSize + up, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(task == 1 ? BackplaneDesign.dim : textColor).strikethrough(task == 1).lineSpacing(3).textSelection(.enabled)
             }.padding(.leading, CGFloat(depth) * 14).frame(maxWidth: .infinity, alignment: .leading)
         case .code(let lang, let s): DMdCode(lang: lang, text: s, cmd: Copyable.blockCmd(s, lang: lang, hub: copy))
-        case .quote(let inner): HStack(alignment: .top, spacing: 10) { Rectangle().fill(BackplaneDesign.dim).frame(width: 2); DMdBlocks(blocks: inner, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono) }.fixedSize(horizontal: false, vertical: true)
-        case .table(let head, let aligns, let rows): DMdTable(head: head, aligns: aligns, rows: rows, size: body13 - 1 + up, ui: !mono)
-        // a local path's image is the reply's own (drawn by the plan, through the hub); a web address is fetched here
-        case .image(let alt, let url): if pics != nil && !url.hasPrefix("http") { EmptyView() } else { DMdImage(alt: alt, url: url) }
+        case .quote(let inner): HStack(alignment: .top, spacing: 10) { Rectangle().fill(BackplaneDesign.dim).frame(width: 2); DMdBlocks(blocks: inner, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono, allowRelativePaths: allowRelativePaths) }.fixedSize(horizontal: false, vertical: true)
+        case .table(let head, let aligns, let rows): DMdTable(head: head, aligns: aligns, rows: rows, size: body13 - 1 + up, ui: !mono, allowRelativePaths: allowRelativePaths)
+        // a local path's image is the reply's own (drawn by the plan, through the hub); web addresses and hub /s/ & /blob/ routes load here
+        case .image(let alt, let url): if pics != nil && !url.hasPrefix("http") && dInlineImageRoute(url) == nil { EmptyView() } else { DMdImage(alt: alt, url: url) }
         case .rule: DLine()
         }
     }
@@ -390,6 +421,7 @@ private struct DMdCode: View {
 private struct DMdTable: View {
     let head: [String], aligns: [Int], rows: [[String]], size: CGFloat
     var ui = false
+    var allowRelativePaths = true
     var body: some View {
         let cols = max(head.count, rows.map(\.count).max() ?? 0)
         ScrollView(.horizontal, showsIndicators: false) {
@@ -411,7 +443,7 @@ private struct DMdTable: View {
     }
     private func cell(_ s: String, _ c: Int, bold: Bool) -> some View {
         let a = c < aligns.count ? aligns[c] : 0
-        return Text(dMdInline(s, size: size, bold: bold, ui: ui)).foregroundStyle(BackplaneDesign.text).lineLimit(1).fixedSize().textSelection(.enabled)
+        return Text(dMdInline(s, size: size, bold: bold, ui: ui, allowRelativePaths: allowRelativePaths)).foregroundStyle(BackplaneDesign.text).lineLimit(1).fixedSize().textSelection(.enabled)
             .padding(.horizontal, 10).padding(.vertical, 6).frame(minWidth: 0, maxWidth: .infinity, alignment: a == 1 ? .center : a == 2 ? .trailing : .leading)
     }
 }

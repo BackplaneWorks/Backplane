@@ -71,7 +71,7 @@ private fun isFence(t: String) = t.startsWith("```") || t.startsWith("~~~")
 private fun indentOf(l: String): Int { var n = 0; for (c in l) { if (c == ' ') n++ else if (c == '\t') n += 4 else break }; return n }
 private fun startsBlock(l: String, next: String?): Boolean {
     val t = l.trim()
-    return t.isEmpty() || isFence(t) || reHead.matches(t) || reRule.matches(t) || reItem.matches(l) || t.startsWith(">") ||
+    return t.isEmpty() || isFence(t) || reHead.matches(t) || reRule.matches(t) || reItem.matches(l) || t.startsWith(">") || reImg.matches(t) ||
         (t.contains('|') && next != null && reSep.matches(next.trim()) && next.contains('-'))
 }
 
@@ -125,10 +125,18 @@ private fun parse(lines: List<String>, soft: Boolean = false): List<MdBlock> {
             out += MdBlock.Table(head, aligns, rows); continue
         }
         val im = reImg.find(t)
-        if (im != null) { out += MdBlock.Img(im.groupValues[1], im.groupValues[2]); i++; continue }
+        if (im != null) { out += MdBlock.Img(im.groupValues[1], inlineImageRoute(im.groupValues[2]) ?: im.groupValues[2]); i++; continue }
         val para = StringBuilder(l.trimEnd()); var hard = l.endsWith("  "); i++
         while (i < lines.size && !startsBlock(lines[i], lines.getOrNull(i + 1))) { val lb = !soft || hard || para.endsWith('\\'); if (soft && para.endsWith('\\')) para.setLength(para.length - 1); para.append(if (lb) '\n' else ' ').append(if (soft) lines[i].trim() else lines[i].trimEnd()); hard = lines[i].endsWith("  "); i++ }
-        out += MdBlock.P(para.toString())
+        val joined = para.toString()
+        val parts = splitInlineHubImages(joined)
+        if (parts.any { it.isImage }) {
+            for (part in parts) {
+                out += if (part.isImage) MdBlock.Img(part.alt, part.value) else MdBlock.P(part.value)
+            }
+        } else {
+            out += MdBlock.P(joined)
+        }
     }
     return out
 }
@@ -159,10 +167,10 @@ object MdLinks {
 class MdPalette(val text: Color, val code: Color, val codeBg: Color, val link: Color, val dark: Boolean)
 
 private val inlineCache = LruCache<String, AnnotatedString>(512)
-fun mdInline(s: String, p: MdPalette): AnnotatedString {
-    val key = (if (p.dark) "d" else "l") + p.code.value.toString() + "\u0000" + s
+fun mdInline(s: String, p: MdPalette, allowRelativePaths: Boolean = true): AnnotatedString {
+    val key = (if (p.dark) "d" else "l") + (if (allowRelativePaths) "R" else "r") + p.code.value.toString() + "\u0000" + s
     inlineCache.get(key)?.let { return it }
-    return buildAnnotatedString { inl(s, p, 0) }.also { inlineCache.put(key, it) }
+    return buildAnnotatedString { inl(s, p, 0, allowRelativePaths = allowRelativePaths) }.also { inlineCache.put(key, it) }
 }
 
 /** What an inline run's code spans carry: the copy buttons placed after them (Copyable.kt), each an inline content `cp<i>` of [pieces]. */
@@ -170,11 +178,11 @@ private class InlCopy(val look: CopyLookup, val run: Boolean) { val pieces = Arr
 class MdRun(val text: AnnotatedString, val pieces: List<CopyPiece>, val run: Boolean)
 private val runCache = LruCache<String, MdRun>(512)
 /** An inline run with a copy button after each code span [look] names (and Run in terminal after a command, with [run]). */
-fun mdInlineCopy(s: String, p: MdPalette, look: CopyLookup, run: Boolean): MdRun {
-    val key = (if (p.dark) "d" else "l") + (if (run) "r" else "-") + p.code.value.toString() + "\u0000" + look.key + "\u0000" + s
+fun mdInlineCopy(s: String, p: MdPalette, look: CopyLookup, run: Boolean, allowRelativePaths: Boolean = true): MdRun {
+    val key = (if (p.dark) "d" else "l") + (if (run) "r" else "-") + (if (allowRelativePaths) "R" else "n") + p.code.value.toString() + "\u0000" + look.key + "\u0000" + s
     runCache.get(key)?.let { return it }
     val cx = InlCopy(look, run)
-    val t = buildAnnotatedString { inl(s, p, 0, cx) }
+    val t = buildAnnotatedString { inl(s, p, 0, cx, allowRelativePaths = allowRelativePaths) }
     return MdRun(t, cx.pieces, run).also { runCache.put(key, it) }
 }
 /** The inline buttons of a run: a copy button after each code span to copy, Run in terminal beside it for a command. */
@@ -194,7 +202,7 @@ private fun AnnotatedString.Builder.link(url: String, p: MdPalette, body: Annota
     withLink(LinkAnnotation.Clickable(url, TextLinkStyles(SpanStyle(color = p.link, textDecoration = TextDecoration.Underline))) { MdLinks.open(url) }) { body() }
 }
 
-private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx: InlCopy? = null, inLink: Boolean = false) {
+private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx: InlCopy? = null, inLink: Boolean = false, allowRelativePaths: Boolean = true) {
     var i = 0
     while (i < s.length) {
         val c = s[i]
@@ -210,7 +218,7 @@ private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx:
                 if (inLink) {
                     code()
                 } else {
-                    val codeTarget = fileUrlPath(inner)?.let { pathLink(it) } ?: if (isPathText(inner)) pathLink(inner) else null
+                    val codeTarget = fileUrlPath(inner)?.let { pathLink(it) } ?: if (isPathText(inner) && (allowRelativePaths || isAbsoluteOrSelfRootedPath(inner))) pathLink(inner) else null
                     if (codeTarget != null) {
                         link(codeTarget, p) { code() }
                         cx?.let {
@@ -236,9 +244,14 @@ private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx:
                 var pd = 0; var k = close + 1; var end = -1
                 while (k < s.length) { if (s[k] == '(') pd++ else if (s[k] == ')') { pd--; if (pd == 0) { end = k; break } }; k++ }
                 if (end > 0) {
-                    val url = linkTargetUrl(s.substring(close + 2, end))
+                    val rawDest = s.substring(close + 2, end)
+                    val url = linkTargetUrl(rawDest, allowRelativePaths)
                     val label = s.substring(st + 1, close)
-                    link(url, p) { if (c == '!') append(label.ifEmpty { url }) else inl(label, p, depth + 1, cx, true) }
+                    if (url != null) {
+                        link(url, p) { if (c == '!') append(label.ifEmpty { url }) else inl(label, p, depth + 1, cx, true, allowRelativePaths) }
+                    } else {
+                        if (c == '!') append(label.ifEmpty { rawDest.trim() }) else inl(label, p, depth + 1, cx, inLink, allowRelativePaths)
+                    }
                     i = end + 1; continue
                 }
             }
@@ -249,11 +262,11 @@ private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx:
             val tok = "$c$c"; var e = s.indexOf(tok, i + 2)
             while (e > 0 && s[e - 1].isWhitespace()) e = s.indexOf(tok, e + 2)
             while (e > 0 && e + 2 < s.length && s[e + 2] == c) e++
-            if (e > i + 2) { withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { inl(s.substring(i + 2, e), p, depth + 1, cx, inLink) }; i = e + 2; continue }
+            if (e > i + 2) { withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { inl(s.substring(i + 2, e), p, depth + 1, cx, inLink, allowRelativePaths) }; i = e + 2; continue }
         }
         if (c == '~' && s.startsWith("~~", i) && i + 2 < s.length && !s[i + 2].isWhitespace()) {
             val e = s.indexOf("~~", i + 2)
-            if (e > i + 2) { withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { inl(s.substring(i + 2, e), p, depth + 1, cx, inLink) }; i = e + 2; continue }
+            if (e > i + 2) { withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { inl(s.substring(i + 2, e), p, depth + 1, cx, inLink, allowRelativePaths) }; i = e + 2; continue }
         }
         if ((c == '*' || c == '_') && i + 1 < s.length && !s[i + 1].isWhitespace() && s[i + 1] != c && (c == '*' || i == 0 || !s[i - 1].isLetterOrDigit())) {
             var j = i + 1; var e = -1
@@ -263,10 +276,10 @@ private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx:
                 if (s[j] == c) { if (j + 1 < s.length && s[j + 1] == c) { j += 2; continue }; if (!s[j - 1].isWhitespace() && (c == '*' || j + 1 == s.length || !s[j + 1].isLetterOrDigit())) { e = j; break } }
                 j++
             }
-            if (e > i + 1) { withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inl(s.substring(i + 1, e), p, depth + 1, cx, inLink) }; i = e + 1; continue }
+            if (e > i + 1) { withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inl(s.substring(i + 1, e), p, depth + 1, cx, inLink, allowRelativePaths) }; i = e + 1; continue }
         }
         // emails, phone numbers and file paths in running text
-        val al = autoLink(s, i)
+        val al = autoLink(s, i, allowRelativePaths)
         if (al != null) {
             val t = s.substring(i, al.end); link(al.url, p) { append(t) }
             if (cx != null && al.url.startsWith(PATH_SCHEME)) {
@@ -284,8 +297,24 @@ private object MdPics {
     suspend fun load(url: String, tid: String?): ImageBitmap? {
         cache.get(url)?.let { return it }
         val bytes = withContext(Dispatchers.IO) {
-            if (url.startsWith("http://") || url.startsWith("https://")) runCatching { http.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null } }.getOrNull()
-            else if (tid != null && url.startsWith("/")) DataClient.fileBytes(tid, url) else null
+            val hubRoute = inlineImageRoute(url)
+            when {
+                hubRoute != null -> {
+                    val l = DataClient.link
+                    val u = l?.let { Pairing.http(it, hubRoute, "", token = false) }
+                    if (u == null) null else runCatching {
+                        val rb = okhttp3.Request.Builder().url(u)
+                        if (hubRoute.startsWith("/blob/")) {
+                            Pairing.token(l)?.takeIf { it.isNotEmpty() }?.let { rb.header("Authorization", "Bearer $it") }
+                        }
+                        http.newCall(rb.build()).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
+                    }.getOrNull()
+                }
+                url.startsWith("http://") || url.startsWith("https://") ->
+                    runCatching { http.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null } }.getOrNull()
+                tid != null && url.startsWith("/") -> DataClient.fileBytes(tid, url)
+                else -> null
+            }
         } ?: return null
         val bmp = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() } ?: return null
         cache.put(url, bmp); return bmp
@@ -297,7 +326,7 @@ private fun heading(level: Int) = when (level) { 1 -> 18; 2 -> 16; 3 -> 14 else 
 /** A message's Markdown. `thread` lets a picture at a path on the hub's machine load. Everything in it can be selected. */
 @Composable
 /** [mono]: the whole message in the mono face at [fontSize] (a tool's or the hub's note); else prose is the system face a size up, code staying mono. */
-fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, copy: CopyLookup = CopyLookup(null), color: Color = MaterialTheme.colorScheme.onSurface, fontSize: Int = 13, mono: Boolean = false, soft: Boolean = false) {
+fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, copy: CopyLookup = CopyLookup(null), color: Color = MaterialTheme.colorScheme.onSurface, fontSize: Int = 13, mono: Boolean = false, soft: Boolean = false, allowRelativePaths: Boolean = true) {
     val dcs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
     SideEffect { MdLinks.ctx = ctx.applicationContext; MdLinks.thread = thread ?: "" }
@@ -305,11 +334,11 @@ fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, c
     val pal = remember(dcs, dark, color) { MdPalette(color, color, dcs.surfaceContainerHigh, dcs.primary, dark) }
     val blocks = remember(src, soft) { mdBlocks(src, soft) }
     val chat = LocalChatTerm.current?.takeIf { DataClient.has("termChat") }
-    SelectionContainer { MdBlocks(blocks, pal, thread, modifier, copy, chat, fontSize, mono) }
+    SelectionContainer { MdBlocks(blocks, pal, thread, modifier, copy, chat, fontSize, mono, allowRelativePaths) }
 }
 
 @Composable
-private fun MdBlocks(blocks: List<MdBlock>, pal: MdPalette, tid: String?, modifier: Modifier = Modifier, copy: CopyLookup = CopyLookup(null), chat: ChatTerm? = null, fontSize0: Int = 13, mono: Boolean = false) {
+private fun MdBlocks(blocks: List<MdBlock>, pal: MdPalette, tid: String?, modifier: Modifier = Modifier, copy: CopyLookup = CopyLookup(null), chat: ChatTerm? = null, fontSize0: Int = 13, mono: Boolean = false, allowRelativePaths: Boolean = true) {
     val dcs = MaterialTheme.colorScheme
     // prose in the system face a size up, its line height scaled the same; code spans and blocks keep the mono face
     val face = if (mono) BpMono else BpUi
@@ -320,22 +349,22 @@ private fun MdBlocks(blocks: List<MdBlock>, pal: MdPalette, tid: String?, modifi
         blocks.forEachIndexed { idx, b ->
             key(idx) {
                 when (b) {
-                    is MdBlock.P -> { val r = mdInlineCopy(b.text, pal, copy, chat != null); Text(r.text, color = pal.text, fontSize = fontSize.sp, lineHeight = lh, fontFamily = face, inlineContent = mdInlineContent(r, chat)) }
-                    is MdBlock.H -> { val r = mdInlineCopy(b.text, pal, copy, chat != null); Text(r.text, Modifier.padding(top = 4.dp), color = pal.text, fontSize = (heading(b.level) + up).sp, lineHeight = (heading(b.level) + up + 7).sp, fontWeight = FontWeight.Bold, fontFamily = face, inlineContent = mdInlineContent(r, chat)) }
+                    is MdBlock.P -> { val r = mdInlineCopy(b.text, pal, copy, chat != null, allowRelativePaths); Text(r.text, color = pal.text, fontSize = fontSize.sp, lineHeight = lh, fontFamily = face, inlineContent = mdInlineContent(r, chat)) }
+                    is MdBlock.H -> { val r = mdInlineCopy(b.text, pal, copy, chat != null, allowRelativePaths); Text(r.text, Modifier.padding(top = 4.dp), color = pal.text, fontSize = (heading(b.level) + up).sp, lineHeight = (heading(b.level) + up + 7).sp, fontWeight = FontWeight.Bold, fontFamily = face, inlineContent = mdInlineContent(r, chat)) }
                     is MdBlock.Li -> Row(Modifier.padding(start = (b.depth * 14).dp)) {
                         if (b.task >= 0) Box(Modifier.padding(top = 3.dp, end = 8.dp).size(13.dp).border(BorderStroke(1.dp, if (b.task == 1) dcs.primary else dcs.outline)).background(if (b.task == 1) dcs.primary else Color.Transparent), contentAlignment = Alignment.Center) {
                             if (b.task == 1) Text("✓", color = dcs.onPrimary, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold)
                         } else Text(b.marker, Modifier.widthIn(min = 18.dp).padding(end = 4.dp), color = dcs.onSurfaceVariant, fontSize = fontSize.sp, lineHeight = lh, fontFamily = face)
-                        val r = mdInlineCopy(b.text, pal, copy, chat != null)
+                        val r = mdInlineCopy(b.text, pal, copy, chat != null, allowRelativePaths)
                         Text(r.text, color = if (b.task == 1) dcs.onSurfaceVariant else pal.text, fontSize = fontSize.sp, lineHeight = lh, fontFamily = face,
                             textDecoration = if (b.task == 1) TextDecoration.LineThrough else null, inlineContent = mdInlineContent(r, chat))
                     }
                     is MdBlock.Code -> CodeBlock(b, copy.blockCmd(b.text, b.lang), chat)
                     is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
                         Box(Modifier.width(2.dp).fillMaxHeight().background(dcs.outline)); Spacer(Modifier.width(10.dp))
-                        MdBlocks(b.blocks, pal, tid, copy = copy, chat = chat, fontSize0 = fontSize0, mono = mono)
+                        MdBlocks(b.blocks, pal, tid, copy = copy, chat = chat, fontSize0 = fontSize0, mono = mono, allowRelativePaths = allowRelativePaths)
                     }
-                    is MdBlock.Table -> TableBlock(b, pal, face, if (mono) 12 else 13)
+                    is MdBlock.Table -> TableBlock(b, pal, face, if (mono) 12 else 13, allowRelativePaths)
                     is MdBlock.Img -> ImageBlock(b, tid)
                     MdBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(dcs.outlineVariant))
                 }
@@ -359,15 +388,15 @@ private fun CodeBlock(b: MdBlock.Code, cmd: Boolean, chat: ChatTerm?) {
 }
 
 @Composable
-private fun TableBlock(b: MdBlock.Table, pal: MdPalette, face: androidx.compose.ui.text.font.FontFamily = BpMono, size: Int = 12) {
+private fun TableBlock(b: MdBlock.Table, pal: MdPalette, face: androidx.compose.ui.text.font.FontFamily = BpMono, size: Int = 12, allowRelativePaths: Boolean = true) {
     val dcs = MaterialTheme.colorScheme
     val cols = maxOf(b.head.size, b.rows.maxOfOrNull { it.size } ?: 0)
     Row(Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).horizontalScroll(rememberScrollState()).testTag("md.table")) {
         for (c in 0 until cols) {
             Column(Modifier.width(IntrinsicSize.Max)) {
                 fun al(): TextAlign = when (b.aligns.getOrNull(c)) { 1 -> TextAlign.Center; 2 -> TextAlign.End; else -> TextAlign.Start }
-                Text(mdInline(b.head.getOrElse(c) { "" }, pal), Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 10.dp, vertical = 6.dp), color = dcs.onSurface, fontFamily = face, fontSize = size.sp, fontWeight = FontWeight.Bold, softWrap = false, textAlign = al())
-                b.rows.forEach { r -> Text(mdInline(r.getOrElse(c) { "" }, pal), Modifier.fillMaxWidth().border(BorderStroke(.5.dp, dcs.outlineVariant)).padding(horizontal = 10.dp, vertical = 6.dp), color = dcs.onSurface, fontFamily = face, fontSize = size.sp, softWrap = false, textAlign = al()) }
+                Text(mdInline(b.head.getOrElse(c) { "" }, pal, allowRelativePaths), Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 10.dp, vertical = 6.dp), color = dcs.onSurface, fontFamily = face, fontSize = size.sp, fontWeight = FontWeight.Bold, softWrap = false, textAlign = al())
+                b.rows.forEach { r -> Text(mdInline(r.getOrElse(c) { "" }, pal, allowRelativePaths), Modifier.fillMaxWidth().border(BorderStroke(.5.dp, dcs.outlineVariant)).padding(horizontal = 10.dp, vertical = 6.dp), color = dcs.onSurface, fontFamily = face, fontSize = size.sp, softWrap = false, textAlign = al()) }
             }
         }
     }

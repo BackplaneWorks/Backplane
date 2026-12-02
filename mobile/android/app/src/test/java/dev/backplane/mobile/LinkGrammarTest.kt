@@ -48,4 +48,38 @@ class LinkGrammarTest {
         assertEquals(":12:3", lineAnchorOf("src/a.rs:12:3"))
         assertEquals("", lineAnchorOf("file:///home/user/proj/docs/a.pdf#page=2"))
     }
+    @Test fun inline_hub_images() {
+        val tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
+        assertEquals("/s/$tok/chart.png", inlineImageRoute("/s/$tok/chart.png?inline=1"))
+        assertEquals("/blob/abc123.png", inlineImageRoute("/blob/abc123.png"))
+        assertEquals(null, inlineImageRoute("/blob/../secret"))
+        assertEquals(null, inlineImageRoute("/home/user/foo.png"))
+        val segs = splitInlineHubImages("See ![chart](/s/$tok/chart.png?inline=1) and `![code](/blob/no)` and ![b](/blob/abc) now.")
+        assertEquals(
+            listOf(
+                InlineHubSegment(false, "", "See"),
+                InlineHubSegment(true, "chart", "/s/$tok/chart.png"),
+                InlineHubSegment(false, "", "and `![code](/blob/no)` and"),
+                InlineHubSegment(true, "b", "/blob/abc"),
+                InlineHubSegment(false, "", "now."),
+            ),
+            segs,
+        )
+    }
+    @Test fun relative_paths_scoped_when_disallowed() {
+        val tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
+        fun kindsNoRel(t: String) = linkRuns(t, allowRelativePaths = false).mapNotNull { (text, url) -> url?.let { "$it|$text" } }
+        assertEquals(emptyList<String>(), kindsNoRel("see src/x.rs:12 and README.md now"))
+        assertEquals(
+            listOf(
+                "bppath:/home/user/proj/a.rs|/home/user/proj/a.rs",
+                "bppath:/s/$tok/a.md|/s/$tok/a.md",
+                "https://example.com|https://example.com",
+            ),
+            kindsNoRel("see /home/user/proj/a.rs and /s/$tok/a.md and https://example.com"),
+        )
+        assertEquals(null, linkTargetUrl("src/x.rs", allowRelativePaths = false))
+        assertEquals(null, linkTargetUrl("./foo.md", allowRelativePaths = false))
+        assertEquals("bppath:/home/user/a.rs", linkTargetUrl("/home/user/a.rs", allowRelativePaths = false))
+    }
 }

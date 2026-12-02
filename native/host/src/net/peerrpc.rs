@@ -26,7 +26,9 @@ impl RpcHandler for PeerRpc {
                     let info = hub.info_now(); r.extend(crate::present::signin_there::open_rows(&info));
                     r.extend(super::enterprise_hub::rows(&info, &|_| String::new()));
                     // the rarely needed ones marked and last, as on the desktop's Machines page
-                    let r = crate::present::settings::mark_adv("machines", r); ok(id, json!({"rows": r, "busy": crate::present::signin_there::busy(&info)})) }
+                    let r = crate::present::settings::mark_adv("machines", r);
+                    let busy = crate::present::signin_there::busy(&info) || super::enterprise_hub::busy(&info);
+                    ok(id, json!({"rows": r, "busy": busy})) }
                 "machines.page.act" => match super::machinespage::act(&self.0, hub, &s("action"), &s("value"), &p["fields"]).await { Ok(x) => ok(id, x), Err(e) => err(id, &e) },
                 "machines.code" => match self.0.make_code().await { Ok(x) => ok(id, x), Err(e) => err(id, &e) },
                 "machines.pair" => match if p["overLink"] == true { self.0.pair_over_link(hub, &s("address"), &s("code")).await } else { self.0.pair_with(hub, &s("address"), &s("code")).await } { Ok((a, c)) => ok(id, json!({"attempt": a, "check": c})), Err(e) => err(id, &e) },

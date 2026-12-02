@@ -35,8 +35,121 @@ func dFileURLPath(_ s: String) -> String? {
     return decoded + anchor
 }
 
+/// A `/s/<48-hex>/<name>` share route (mirrors `native/host/src/md/links.rs::share_route`), with query/fragment stripped.
+func dShareRoute(_ raw: String) -> String? {
+    let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard full(t, reShare) else { return nil }
+    var clean = t
+    if let h = clean.firstIndex(of: "#") { clean = String(clean[..<h]) }
+    if let q = clean.firstIndex(of: "?") { clean = String(clean[..<q]) }
+    guard ![".", ".."].contains(clean.split(separator: "/").last.map(String.init) ?? "") else { return nil }
+    return clean
+}
+
+/// A `/blob/<id>` content-addressed image route (mirrors `native/host/src/md/links.rs::blob_route`).
+func dBlobRoute(_ raw: String) -> String? {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let h = s.firstIndex(of: "#") { s = String(s[..<h]) }
+    if let q = s.firstIndex(of: "?") { s = String(s[..<q]) }
+    guard s.hasPrefix("/blob/") else { return nil }
+    let id = String(s.dropFirst("/blob/".count))
+    guard !id.isEmpty, id != ".", id != "..", !id.contains("..") else { return nil }
+    guard id.utf8.allSatisfy({ b in
+        (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 46 || b == 95 || b == 45
+    }) else { return nil }
+    return "/blob/" + id
+}
+
+/// A hub-served inline image route allowed in chat markdown (`![alt](/s/...)` or `![alt](/blob/...)`).
+func dInlineImageRoute(_ raw: String) -> String? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    var dest: String
+    if trimmed.hasPrefix("<"), let gt = trimmed.dropFirst().firstIndex(of: ">") {
+        dest = String(trimmed[trimmed.index(after: trimmed.startIndex)..<gt])
+    } else {
+        dest = trimmed
+        if let sp = dest.firstIndex(of: " ") { dest = String(dest[..<sp]) }
+        dest = dest.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+    }
+    return dShareRoute(dest) ?? dBlobRoute(dest)
+}
+
+/// Whether `raw` is an absolute or self-rooted path (mirrors `web/src/md.ts::isAbsoluteOrSelfRootedPath`).
+func dIsAbsoluteOrSelfRootedPath(_ raw: String) -> Bool {
+    let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if t.isEmpty { return false }
+    if dShareRoute(t) != nil || dFileURLPath(t) != nil { return true }
+    if t.hasPrefix("backplane://") { return true }
+    if (t.hasPrefix("/") && !t.hasPrefix("//")) || t.hasPrefix("~/") { return true }
+    if t.range(of: "^[A-Za-z]:[/\\\\]", options: .regularExpression) != nil || t.hasPrefix("\\\\") { return true }
+    return false
+}
+
+/// Splits a paragraph into text segments and inline hub-served images (`![alt](/s/...)` or `![alt](/blob/...)`),
+/// skipping inline code spans so `` `![x](/blob/a)` `` stays literal text.
+func dSplitInlineHubImages(_ text: String) -> [(isImage: Bool, alt: String, value: String)] {
+    let s = Array(text)
+    var out: [(Bool, String, String)] = []
+    var plain = ""
+    func flush() {
+        let t = plain.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { out.append((false, "", t)) }
+        plain = ""
+    }
+    var i = 0
+    while i < s.count {
+        let c = s[i]
+        if c == "\\" && i + 1 < s.count {
+            plain.append(c); plain.append(s[i + 1]); i += 2; continue
+        }
+        if c == "`" {
+            var n = 0; while i + n < s.count && s[i + n] == "`" { n += 1 }
+            let tick = [Character](repeating: "`", count: n)
+            var e = i + n
+            var found = -1
+            while e + n <= s.count {
+                if Array(s[e..<(e + n)]) == tick { found = e; break }
+                e += 1
+            }
+            if found >= 0 {
+                plain += String(s[i..<(found + n)])
+                i = found + n; continue
+            }
+            plain += String(tick); i += n; continue
+        }
+        if c == "!" && i + 1 < s.count && s[i + 1] == "[" {
+            var d = 0, j = i + 1, close = -1
+            while j < s.count {
+                if s[j] == "\\" { j += 2; continue }
+                if s[j] == "[" { d += 1 } else if s[j] == "]" { d -= 1; if d == 0 { close = j; break } }
+                j += 1
+            }
+            if close > 0 && close + 1 < s.count && s[close + 1] == "(" {
+                var pd = 0, k = close + 1, end = -1
+                while k < s.count {
+                    if s[k] == "(" { pd += 1 } else if s[k] == ")" { pd -= 1; if pd == 0 { end = k; break } }
+                    k += 1
+                }
+                if end > 0 {
+                    let rawDest = String(s[(close + 2)..<end])
+                    if let route = dInlineImageRoute(rawDest) {
+                        let alt = String(s[(i + 2)..<close])
+                        flush()
+                        out.append((true, alt, route))
+                        i = end + 1; continue
+                    }
+                }
+            }
+        }
+        plain.append(c); i += 1
+    }
+    flush()
+    return out
+}
+
 /// Converts a markdown link destination into a URL (`bppath:` for `file://` and hub paths, otherwise a web/app URL).
-func dLinkURL(_ raw: String) -> URL? {
+/// When `allowRelativePaths` is false (bots / unbound chats), bare relative paths return `nil` so they stay plain text.
+func dLinkURL(_ raw: String, allowRelativePaths: Bool = true) -> URL? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     var url: String
     if trimmed.hasPrefix("<"), let gt = trimmed.dropFirst().firstIndex(of: ">") {
@@ -47,14 +160,13 @@ func dLinkURL(_ raw: String) -> URL? {
         url = url.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
     }
     if let p = dFileURLPath(url) { return dPathURL(p) }
-    if full(url, reShare) {
-        var clean = url
-        if let h = clean.firstIndex(of: "#") { clean = String(clean[..<h]) }
-        if let q = clean.firstIndex(of: "?") { clean = String(clean[..<q]) }
-        if ![".", ".."].contains(clean.split(separator: "/").last.map(String.init) ?? "") { return dPathURL(clean) }
+    if let clean = dShareRoute(url) { return dPathURL(clean) }
+    if dIsPathText(url) {
+        if !allowRelativePaths && !dIsAbsoluteOrSelfRootedPath(url) { return nil }
+        return dPathURL(url)
     }
-    if dIsPathText(url) { return dPathURL(url) }
     if (url.hasPrefix("/") && !url.hasPrefix("//")) || url.hasPrefix("~/") || url.hasPrefix("./") || url.hasPrefix("../") {
+        if !allowRelativePaths && !dIsAbsoluteOrSelfRootedPath(url) { return nil }
         var rest = url
         var anchor = ""
         if let hash = rest.firstIndex(of: "#") {
@@ -96,7 +208,7 @@ private func boundary(_ s: [Character], _ i: Int) -> Bool {
 }
 
 /// The email, phone number or path that starts at s[i], as (end, url). Web addresses are the caller's (they know their schemes).
-func dAutoLink(_ s: [Character], _ i: Int) -> (end: Int, url: URL)? {
+func dAutoLink(_ s: [Character], _ i: Int, allowRelativePaths: Bool = true) -> (end: Int, url: URL)? {
     guard i < s.count, boundary(s, i) else { return nil }
     let c = s[i]
     guard c.isLetter || c.isNumber || "+(/.~_@".contains(c) else { return nil }
@@ -109,7 +221,7 @@ func dAutoLink(_ s: [Character], _ i: Int) -> (end: Int, url: URL)? {
     if !tok.isEmpty {
         let t = String(tok)
         if full(t, reEmail), let u = URL(string: "mailto:" + t) { return (i + tok.count, u) }
-        if dIsPathText(t), let u = dPathURL(t) { return (i + tok.count, u) }
+        if dIsPathText(t), (allowRelativePaths || dIsAbsoluteOrSelfRootedPath(t)), let u = dPathURL(t) { return (i + tok.count, u) }
     }
     if c == "+" || c == "(" || c.isNumber {
         let rest = String(s[i..<min(s.count, i + 24)])
@@ -122,11 +234,11 @@ func dAutoLink(_ s: [Character], _ i: Int) -> (end: Int, url: URL)? {
 }
 
 /// Plain text cut into runs: (text, link?) — for a message that is not Markdown (a user's, a room post).
-func dLinkRuns(_ text: String) -> [(text: String, url: URL?)] {
+func dLinkRuns(_ text: String, allowRelativePaths: Bool = true) -> [(text: String, url: URL?)] {
     let s = Array(text); var out: [(String, URL?)] = []; var plain = ""; var i = 0
     func flush() { if !plain.isEmpty { out.append((plain, nil)); plain = "" } }
     while i < s.count {
-        if let (e, u) = dWebLink(s, i) ?? dAutoLink(s, i) { flush(); out.append((String(s[i..<e]), u)); i = e; continue }
+        if let (e, u) = dWebLink(s, i) ?? dAutoLink(s, i, allowRelativePaths: allowRelativePaths) { flush(); out.append((String(s[i..<e]), u)); i = e; continue }
         plain.append(s[i]); i += 1
     }
     flush(); return out

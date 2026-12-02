@@ -17,7 +17,8 @@ final class MachinesModel {
     func act(action: String, value: String, fields: [String: String]) async -> String {
         guard let client else { return "" }
         do {
-            _ = try await client.call("machines.page.act", ["action": action, "value": value, "fields": fields], as: DEmpty.self)
+            let reply: DMachinesActReply = try await client.call("machines.page.act", ["action": action, "value": value, "fields": fields])
+            if let u = reply.url, !u.isEmpty { _ = DPageLocal.run("open-url", u) }
             await load()
             return ""
         } catch { await load(); return error.localizedDescription }
@@ -52,4 +53,8 @@ struct DMachinesPage: Decodable {
         busy = (try? c.decode(Bool.self, forKey: .busy)) ?? false
     }
     enum K: String, CodingKey { case rows, busy }
+}
+
+private struct DMachinesActReply: Decodable {
+    var url: String?
 }
