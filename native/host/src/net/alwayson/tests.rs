@@ -265,7 +265,7 @@ async fn a_hub_nobody_can_reach_gets_its_calls_over_its_own_poll_within_seconds(
     let seen = seen.lock().unwrap();
     let body: Value = serde_json::from_str(&seen[0].3).unwrap();
     assert_eq!(body["actions"], json!(boat::ACTIONS)); assert_eq!(body["ttl"], "365d"); assert!(body.get("preset").is_none());
-    assert!(!seen[0].3.contains('*') && !seen[0].3.contains("admin"), "nothing more than the Boat needs");
+    assert!(!seen[0].3.contains('*') && !seen[0].3.contains("admin"), "nothing more than the Cloud VM needs");
     assert_eq!((seen[1].0.as_str(), seen[1].1.as_str(), seen[1].2.as_str()), ("POST", "/api/boat/auth/logout", "Bearer session_token_full"), "the session is ended with its own token");
 }
 
@@ -353,7 +353,7 @@ async fn a_loopback_only_hub_links_to_a_public_door_and_is_reached_over_its_own_
 }
 
 /// Move your uberbot there, on a fresh setup (step 4 comes before Done, where setup makes Bub): the uberbot is made here first, then the home move
-/// starts. On a hub with no bots running it says why instead of "the home is not on this machine" and an unchanged row.
+/// starts. On a hub with no bots running it says why instead of "Uberbot does not run on this computer" and an unchanged row.
 #[tokio::test] async fn a_fresh_home_with_no_uberbot_makes_it_then_moves() {
     use crate::bots::{Bots, Inbox};
     struct Quiet;
@@ -380,6 +380,6 @@ async fn a_loopback_only_hub_links_to_a_public_door_and_is_reached_over_its_own_
     assert!(crate::net::homemove::uber(&hub).await.is_empty(), "a fresh home has no uberbot");
     let e = move_there(&hub, "plink").await.unwrap_err();
     assert!(!crate::net::homemove::uber(&hub).await.is_empty(), "the uberbot was made first");
-    assert!(!e.contains("the home is not on this machine"), "it got past the uberbot to the move itself: {e}");
+    assert!(!e.contains("Uberbot does not run on this computer"), "it got past the uberbot to the move itself: {e}");
     assert!(e.contains("linked"), "and the move speaks for itself (no such linked machine in this test): {e}");
 }

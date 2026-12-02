@@ -163,9 +163,9 @@ fn clocked(n: &Node, host: &str, t: Arc<AtomicU64>) -> Peering {
     assert!(!a.p.table.with(|p| p.verified(pasted)), "a pasted invite nobody vouched for is not");
     let rows = crate::net::machinespage::rows(&a.p.page_data(), &|_| String::new());
     let r = rows.iter().find(|r| r["label"] == "old").unwrap();
-    assert!(r["note"].as_str().unwrap().ends_with("Paired"), "{r}");
+    assert!(r["note"].as_str().unwrap().starts_with("Computer · Connected"), "{r}");
     let r = rows.iter().find(|r| r["label"] == "pasted").unwrap();
-    assert!(r["note"].as_str().unwrap().contains("Unpaired") && r["buttons"][0]["action"] == "machine-mine" && r["buttons"][1]["action"] == "machine-remove", "{r}");
+    assert!(r["note"].as_str().unwrap().contains("Not paired") && r["buttons"][0]["action"] == "machine-mine" && r["buttons"][1]["action"] == "machine-remove", "{r}");
     let p = crate::net::peerrpc::PeerRpc(a.p.clone());
     use crate::api::{Caller, RpcHandler};
     let c = Caller { gen: String::new(), client: 1 };
@@ -173,7 +173,7 @@ fn clocked(n: &Node, host: &str, t: Arc<AtomicU64>) -> Peering {
     assert_eq!(ok["ok"], true, "{ok}"); settle().await;
     assert!(a.p.table.with(|p| p.verified(pasted)), "Mine confirms it");
     let page = p.call(&a.hub, &c, &json!(2), "machines.page", &json!({})).await.remove(0);
-    assert!(page["rows"].as_array().unwrap().iter().any(|r| r["label"] == "pasted" && r["note"].as_str().unwrap().ends_with("Paired")));
+    assert!(page["rows"].as_array().unwrap().iter().any(|r| r["label"] == "pasted" && r["note"].as_str().unwrap().starts_with("Computer · ")));
     let gone = p.call(&a.hub, &c, &json!(3), "machines.page.act", &json!({"action": "machine-remove", "value": pasted})).await.remove(0);
     assert_eq!(gone["ok"], true); settle().await; assert_eq!(live(&a).len(), 1);
 }
@@ -210,7 +210,7 @@ async fn press_pair(n: &Node, addr: &str, code: &str) -> Result<Value, String> {
     let e = press_pair(&b, "http://127.0.0.1:9", "ABCDEFGH").await.unwrap_err();
     assert!(e.contains("does not answer"), "{e}");
     let rows = page_rows(&b);
-    let form = rows.iter().position(|r| r["label"] == "Pair a machine").unwrap();
+    let form = rows.iter().position(|r| r["label"] == "Pair another computer").unwrap();
     let at = rows.iter().position(|r| r["label"] == "Pairing with http://127.0.0.1:9").expect("a row for the attempt");
     assert_eq!(at, form + 1, "directly under the form: {rows:?}");
     let note = rows[at]["note"].as_str().unwrap();
@@ -241,7 +241,7 @@ async fn press_pair(n: &Node, addr: &str, code: &str) -> Result<Value, String> {
     // nothing typed at all: no address to name
     press_pair(&b, "", "").await.unwrap_err();
     let rows = page_rows(&b);
-    let form = rows.iter().position(|r| r["label"] == "Pair a machine").unwrap();
+    let form = rows.iter().position(|r| r["label"] == "Pair another computer").unwrap();
     assert_eq!(rows[form + 1]["label"], "Pairing", "{rows:?}");
     assert!(rows[form + 1]["note"].as_str().unwrap().starts_with("that is not an address"));
 }

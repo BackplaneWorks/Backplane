@@ -75,7 +75,17 @@ pub async fn read(hub: &Arc<Hub>) -> Facts {
         me_id, me_name: NAME.get_or_init(crate::net::botnet::name).await.clone(), home_id, queued, moving }
 }
 /// The home object now (`hello.home`, `k:"home"`, `shown.home`).
-pub async fn now(hub: &Arc<Hub>) -> Value { home_of(&read(hub).await) }
+/// With the Machines page's read-only mirror for a browser (`steps`, `machines`: net/machinespage.rs `mirror`), which is refused the page itself.
+pub async fn now(hub: &Arc<Hub>) -> Value {
+    let mut h = home_of(&read(hub).await);
+    if let Some(p) = crate::net::start::peering() {
+        let rows = super::machinespage::page_now(hub, &p).await;
+        let (steps, machines) = super::machinespage::mirror(&rows, &p.page_data(), &hub.info_now());
+        if steps.as_array().is_some_and(|a| !a.is_empty()) { h["steps"] = steps }
+        if machines.as_array().is_some_and(|a| !a.is_empty()) { h["machines"] = machines }
+    }
+    h
+}
 
 #[cfg(test)]
 mod tests {
@@ -90,7 +100,7 @@ mod tests {
         assert_eq!(h, json!({"kind":"peer","id":"m-desk","name":"desktop","online":true,"queuedCount":2,"canMoveHere":true}));
         let h = home_of(&Facts { queued: 2, ..peer(Some(1_700_000_000_000)) });
         assert_eq!((h["online"].clone(), h["awaySince"].clone(), h["canMoveHere"].clone()), (json!(false), json!(1_700_000_000_000u64), json!(false)), "away: no move while it does not answer");
-        let h = home_of(&Facts { boat_link: "L1".into(), ..peer(None) }); assert_eq!(h["kind"], "boat", "the always-on Boat's link");
+        let h = home_of(&Facts { boat_link: "L1".into(), ..peer(None) }); assert_eq!(h["kind"], "boat", "the always-on Cloud VM's link");
     }
     #[test] fn a_move_running_or_failed_is_said_and_offers_no_other() {
         let h = home_of(&Facts { moving: json!({"to":"laptop","state":"moving","at":5}), ..peer(None) });

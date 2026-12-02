@@ -1785,7 +1785,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         } else {
             let mut sign_in_row = row(
                 "Backplane Enterprise",
-                "Sign in to connect to isolated managed Cloud Hubs without Tailscale or open ports.",
+                "Sign in to use the Cloud VMs your organization runs, with no Tailscale and no open ports.",
                 vec![
                     btn("Sign in with GitHub", "enterprise-login", "github", true),
                     btn("Sign in with Google", "enterprise-login", "google", false),
@@ -1836,7 +1836,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
     ));
 
     if let Some(err) = v["err"].as_str().filter(|s| !s.is_empty()) {
-        let mut warn_row = row("Enterprise Cloud Hub error", err, vec![]);
+        let mut warn_row = row("Backplane Enterprise error", err, vec![]);
         warn_row["tone"] = json!("warn");
         r.push(warn_row);
     }
@@ -1847,7 +1847,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         let name = al["machineName"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or("This desktop");
+            .unwrap_or("This computer");
         let reason = al["reason"].as_str().unwrap_or("").trim();
         let mut parts = vec![name.to_string()];
         let status_word = match st {
@@ -1877,7 +1877,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
             }
             _ => Vec::new(),
         };
-        let mut al_row = row("Desktop hub", &parts.join(" · "), buttons);
+        let mut al_row = row("This computer on Backplane Enterprise", &parts.join(" · "), buttons);
         if matches!(st, "auth_expired" | "unlinked_by_admin" | "error" | "conflict" | "no_relay_url") {
             al_row["tone"] = json!("warn");
         }
@@ -1903,8 +1903,8 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
 
     if visible_vms.is_empty() {
         r.push(row(
-            "Cloud Hubs",
-            "No Cloud Hubs provisioned yet. Create one in Backplane Enterprise Admin.",
+            "Cloud VMs",
+            "Your organization has no Cloud VM yet. Create one in the Backplane Enterprise portal.",
             vec![btn("Open Enterprise portal", "open-url", v["url"].as_str().unwrap_or(DEFAULT_URL), false)],
         ));
         return r;
@@ -1915,35 +1915,34 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         let is_desktop = vm["kind"].as_str() == Some("desktop");
         let name = vm["name"]
             .as_str()
-            .unwrap_or(if is_desktop { "Desktop hub" } else { "Cloud Hub" });
+            .unwrap_or(if is_desktop { "Computer" } else { "Cloud VM" });
         let state = vm["state"].as_str().unwrap_or("unknown");
         let tunnel = vm["tunnelState"].as_str().unwrap_or("offline");
         let region = vm["region"].as_str().unwrap_or("");
         let is_connected = !id.is_empty() && id == bridge_vm;
-        let mut parts = vec![
-            if is_desktop {
-                format!("Desktop hub {state}")
-            } else {
-                format!("VM {state}")
-            },
-            format!("relay {tunnel}"),
-        ];
+        // in plain words: how it is, then whether this computer uses it; the relay, the bridge's port and the reverse link are not the person's to read
+        let how = match (state, tunnel) {
+            ("running", "offline") | ("running", "") => "Running, not reachable right now".to_string(),
+            ("running", _) => "Running".to_string(),
+            (s, _) => { let mut c = s.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) }
+        };
+        let mut parts = vec![how];
         if !region.is_empty() {
             parts.push(region.to_string());
         }
-        if is_connected && !bridge_listen.is_empty() {
-            parts.push(format!("local bridge {bridge_listen}"));
-        }
         if is_connected {
-            match bridge_status {
-                "paired" => parts.push("paired over reverse link".into()),
-                "pairing" => parts.push("pairing…".into()),
-                _ => {}
-            }
+            parts.push(match bridge_status {
+                "paired" => "Connected and paired with this computer: it is in Your machines above".to_string(),
+                "pairing" => "Connecting: pairing with this computer…".to_string(),
+                _ => "Connected".to_string(),
+            });
             if !bridge_err.is_empty() {
                 parts.push(bridge_err.to_string());
             }
+        } else {
+            parts.push("Connect pairs it with this computer".to_string());
         }
+        let _ = bridge_listen;
         let mut buttons = if is_connected {
             vec![btn("Disconnect", "enterprise-vm-disconnect", id, true)]
         } else {
@@ -1953,12 +1952,12 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
             buttons.push(btn("Stop VM", "enterprise-vm-stop", id, false));
         }
         if !is_desktop {
-            buttons.push(btn("Credentials", "enterprise-vm-secrets", id, selected_vm == id));
+            buttons.push(btn("Secrets", "enterprise-vm-secrets", id, selected_vm == id));
         }
         let row_label = if is_desktop {
-            format!("Desktop hub: {name}")
+            format!("Computer: {name}")
         } else {
-            format!("Cloud Hub: {name}")
+            format!("Cloud VM: {name}")
         };
         r.push(row(&row_label, &parts.join(" · "), buttons));
     }
@@ -2423,7 +2422,8 @@ mod tests {
         assert!(!dumped.contains("boat"), "user-facing rows must not contain Boat copy: {dumped}");
         assert!(!dumped.contains("bpe_"), "rows must never leak tokens");
         assert!(in_rows.iter().any(|r| r["label"] == "Backplane Enterprise"));
-        assert!(in_rows.iter().any(|r| r["label"] == "Cloud Hub: pcb-worker"));
+        assert!(in_rows.iter().any(|r| r["label"] == "Cloud VM: pcb-worker"));
+        assert!(!dumped.contains("cloud hub") && !dumped.contains("relay") && !dumped.contains("bridge"), "the VM rows are in plain words: {dumped}");
         let grant_row = in_rows.iter().find(|r| r["label"] == "VM secret: anthropic-api-key").unwrap();
         let grant_note = grant_row["note"].as_str().unwrap();
         assert!(grant_note.contains("env ANTHROPIC_API_KEY"));
@@ -2586,8 +2586,8 @@ mod tests {
             })).unwrap()
         });
         let r = rows(&info, &|_| String::new());
-        let vm_row = r.iter().find(|row| row["label"] == "Cloud Hub: pcb-worker").unwrap();
+        let vm_row = r.iter().find(|row| row["label"] == "Cloud VM: pcb-worker").unwrap();
         let note = vm_row["note"].as_str().unwrap();
-        assert!(note.contains("paired over reverse link"), "unexpected VM row note: {note}");
+        assert_eq!(note, "Running · Connected and paired with this computer: it is in Your machines above", "plain words, no relay, bridge or port");
     }
 }

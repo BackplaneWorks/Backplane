@@ -99,7 +99,7 @@ mod tests {
         assert!(act(&f, &session, &c, "alwayson-move", "p1", &mut ask).is_some()); assert!(ask.cmds.last().unwrap().to_string().contains("alwayson.act"), "the move makes the uberbot first when there is none");
         assert!(act(&f, &session, &c, "kicad-path", "", &mut ask).is_none());
         let r = rows(&f, &json!({"drafts": {"@ob.aon": "boat"}}), &c);
-        assert!(r.iter().any(|x| x["label"] == "Connect your Boat account"), "{r:?}");
+        assert!(r.iter().any(|x| x["label"] == "Connect a hosting account"), "{r:?}");
         let r = rows(&f, &json!({"drafts": {"@ob.aon": "machine"}}), &c);
         assert!(r.iter().any(|x| x["label"] == "Install Backplane there"));
         assert!(!done(&f), "nothing saved: not done yet (Stay on this computer is preselected, and Next saves it)");
