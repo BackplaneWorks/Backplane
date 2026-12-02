@@ -60,6 +60,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "plan.approve"
         | "plan.enable"
         | "plan.focus"
+        | "plan.seed"
         | "plan.stop"
         | "plan.update"
         | "plan.verify"
