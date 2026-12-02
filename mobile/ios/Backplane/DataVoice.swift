@@ -56,6 +56,8 @@ struct DVoiceRow: Identifiable {
     var adv = false
     /// a section header (the hub's `head`): its label alone
     var head = false
+    /// an intro row (the hub's `intro`): what this part of the page is
+    var intro = false
     /// a checklist row (the hub's `step`): "done" or "todo"; "" for any other row
     var step = ""
     /// The mark before a checklist row's label: a check when done, an open ring when to do.
@@ -66,7 +68,7 @@ struct DVoiceRow: Identifiable {
             DVoiceRow(id: i, label: r["label"] as? String ?? "", note: r["note"] as? String ?? "", tone: r["tone"] as? String ?? "",
                       buttons: (r["buttons"] as? [[String: Any]] ?? []).map { ($0["label"] as? String ?? "", $0["action"] as? String ?? "", $0["value"] as? String ?? "", $0["on"] as? Bool ?? false) },
                       fields: (r["fields"] as? [[String: Any]] ?? []).map(DVoiceField.init),
-                      qr: r["qr"] as? [String] ?? [], qrnote: r["qrnote"] as? String ?? "", copy: r["copy"] as? String ?? "", adv: r["adv"] as? Bool ?? false, head: r["head"] as? Bool ?? false, step: r["step"] as? String ?? "")
+                      qr: r["qr"] as? [String] ?? [], qrnote: r["qrnote"] as? String ?? "", copy: r["copy"] as? String ?? "", adv: r["adv"] as? Bool ?? false, head: r["head"] as? Bool ?? false, intro: r["intro"] as? Bool ?? false, step: r["step"] as? String ?? "")
         }
     }
 }
@@ -578,7 +580,8 @@ struct DPageRowView: View {
         VStack(alignment: .leading, spacing: 6) {
             // a checklist row (the hub's `step`): a check when done, an open ring when still to do, before the label
             let mark = DVoiceRow.stepMark(r.step)
-            if mark.isEmpty { Text(Tr.t(r.label)).dui(15, weight: .medium) } else {
+            // an intro row (the hub's `intro`): what this part of the page is, a size up
+            if mark.isEmpty { Text(Tr.t(r.label)).dui(r.intro ? 17 : 15, weight: r.intro ? .semibold : .medium) } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: mark).dmono(15).foregroundStyle(r.step == "done" ? BackplaneDesign.ok : BackplaneDesign.faint).accessibilityHidden(true)
                     Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(r.step == "done" ? BackplaneDesign.dim : BackplaneDesign.text)
@@ -586,7 +589,7 @@ struct DPageRowView: View {
             }
             // a note that is a value (the hub's `copy`): the value as it is, with its copy button; else the note in the reader's words
             if !note.isEmpty, !r.copy.isEmpty, note == r.note { DCopyValue(shown: note, value: r.copy).accessibilityIdentifier(idPrefix + ".copy") }
-            else if !note.isEmpty { Text(Tr.t(note)).dui(13).foregroundStyle(noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+            else if !note.isEmpty { Text(Tr.lines(note)).dui(13).foregroundStyle(noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
             if let t = told { Text(t).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier(idPrefix + ".told") }
             if !r.qr.isEmpty { DQRCode(rows: r.qr).accessibilityIdentifier(idPrefix + ".qr") }
             if !r.qrnote.isEmpty { Text(Tr.t(r.qrnote)).dmono(12).foregroundStyle(BackplaneDesign.dim).textSelection(.enabled) }
