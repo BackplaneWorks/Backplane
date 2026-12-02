@@ -193,6 +193,10 @@ impl Agents {
                 let mut out = vec![]; walk(std::path::Path::new(&kc::route(self.path)).parent()?, 0, &mut out); Some(out)
             }
             fn nets<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::netlist_of(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
+            fn export_netlist<'b>(&'b self, sch_path: &'b str) -> kedit::Fut<'b> { Box::pin(async move {
+                let routed = kc::route(sch_path);
+                crate::files::kicad::checkrun::export_netlist(&self.ag.hub, &routed).await.map(|p| json!(p))
+            }) }
             fn check<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::report_of(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
             fn check_before<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::report_of_cached(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
         }

@@ -36,6 +36,8 @@ pub trait Call: Sync {
     fn caps(&self) -> Vec<String> { vec![] }
     /// The saved schematic's netlist as {reference: {pin: net}} (kicad-cli's export); Null: none to be had.
     fn nets<'a>(&'a self) -> Fut<'a> { Box::pin(async { Ok(Value::Null) }) }
+    /// Export a schematic to a temporary KiCad S-expression `.net` file for `import_netlist`.
+    fn export_netlist<'a>(&'a self, _sch_path: &'a str) -> Fut<'a> { Box::pin(async { Err("netlist export from schematic is not available here".into()) }) }
     /// KiCad's own check of the saved document (kicad-cli's DRC report of a board, ERC of a schematic, as JSON); Null: none to be had.
     fn check<'a>(&'a self) -> Fut<'a> { Box::pin(async { Ok(Value::Null) }) }
     /// The "before" check of the document before an edit: may reuse a fresh background check report (`checkrun::report_of_cached`),
@@ -67,15 +69,21 @@ impl Call for Patient<'_> {
     fn check<'a>(&'a self) -> Fut<'a> { self.c.check() }
     fn check_before<'a>(&'a self) -> Fut<'a> { self.c.check_before() }
     fn nets<'a>(&'a self) -> Fut<'a> { self.c.nets() }
+    fn export_netlist<'a>(&'a self, sch_path: &'a str) -> Fut<'a> { self.c.export_netlist(sch_path) }
     fn caps(&self) -> Vec<String> { self.c.caps() }
     fn served(&self) -> Option<&'static str> { self.c.served() }
 }
 /// A route's net name against a board net: as written, or a root-sheet net without its sheet's "/" ("N1" for "/N1", the name the
 /// person and the schematic's label give it).
 pub fn net_match(p: &str, n: &str) -> bool { glob(p, n) || (!p.starts_with('/') && n.starts_with('/') && !n[1..].contains('/') && glob(p, &n[1..])) }
-/// Whether the ops change anything (a call of finds and raw reads alone does not).
+/// Whether the ops change anything (a call of finds, library reloads, dry-run netlist imports and raw reads alone does not).
 pub fn writes(ops: &Value) -> bool {
-    ops.as_array().into_iter().flatten().any(|o| match verb(o) { "find" | "" => false, "ipc" => !super::ipc::is_read(&full_type(o["ipc"]["type"].as_str().unwrap_or(""))), _ => true })
+    ops.as_array().into_iter().flatten().any(|o| match verb(o) {
+        "find" | "reload_library" | "" => false,
+        "import_netlist" => o["import_netlist"]["dry_run"].as_bool() != Some(true),
+        "ipc" => !super::ipc::is_read(&full_type(o["ipc"]["type"].as_str().unwrap_or(""))),
+        _ => true,
+    })
 }
 /// What a writing call is answered while the person works in this KiCad and the call does not say it has seen that (`person_seen`):
 /// the agent asks before working over them, as it does after a `kicad_ipc` read shows `person` (docs/kicad-coedit.md).
@@ -622,6 +630,296 @@ pub fn rule_msg(v: &Value) -> Result<Value, String> {
     Ok(r)
 }
 
+/// Normalize a library kind ("symbol" | "footprint" | "design_block" | "LT_*") to KiCad's `LibraryType` enum.
+pub fn lib_type_enum(s: &str) -> Result<&'static str, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "symbol" | "symbols" | "sym" | "lt_symbol" => Ok("LT_SYMBOL"),
+        "footprint" | "footprints" | "fp" | "lt_footprint" => Ok("LT_FOOTPRINT"),
+        "design_block" | "design_blocks" | "designblock" | "lt_design_block" => Ok("LT_DESIGN_BLOCK"),
+        _ => Err(format!("unknown library type `{s}` (use symbol, footprint, or design_block)")),
+    }
+}
+/// Normalize a library table scope ("project" | "global" | "both" | "LTS_*") to KiCad's `LibraryTableScope` enum.
+pub fn lib_scope_enum(s: &str) -> Result<&'static str, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "project" | "lts_project" => Ok("LTS_PROJECT"),
+        "global" | "lts_global" => Ok("LTS_GLOBAL"),
+        "both" | "all" | "lts_both" => Ok("LTS_BOTH"),
+        _ => Err(format!("unknown library scope `{s}` (use project, global, or both)")),
+    }
+}
+/// Build `ReloadLibrary` or `LoadAllLibraries` for one `reload_library` op.
+pub fn reload_library_msg(v: &Value, board: bool) -> Result<(String, Value), String> {
+    let default_lt = if board { "LT_FOOTPRINT" } else { "LT_SYMBOL" };
+    match v {
+        Value::Bool(true) => Ok((format!("{C}LoadAllLibraries"), json!({}))),
+        Value::Bool(false) => Err("reload_library takes true, \"all\", a library nickname (or list), or {type?, scope?, nickname?, all?}".into()),
+        Value::String(s) if s.eq_ignore_ascii_case("all") => Ok((format!("{C}LoadAllLibraries"), json!({}))),
+        Value::String(s) if !s.trim().is_empty() => Ok((format!("{C}ReloadLibrary"), json!({"type": default_lt, "scope": "LTS_BOTH", "nickname": [s.trim()] }))),
+        Value::Array(a) => {
+            let nicks: Vec<String> = a.iter().map(|x| x.as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or_else(|| "reload_library list entries must be non-empty library nicknames".to_string())).collect::<Result<_, _>>()?;
+            if nicks.is_empty() { return Err("reload_library list cannot be empty".into()) }
+            Ok((format!("{C}ReloadLibrary"), json!({"type": default_lt, "scope": "LTS_BOTH", "nickname": nicks})))
+        }
+        Value::Object(o) => {
+            if o.get("all").and_then(Value::as_bool) == Some(true) {
+                let mut msg = Map::new();
+                if let Some(t) = o.get("type").or_else(|| o.get("kind")) {
+                    let types: Vec<&'static str> = match t {
+                        Value::String(s) if s.eq_ignore_ascii_case("all") => vec!["LT_SYMBOL", "LT_FOOTPRINT"],
+                        Value::String(s) => vec![lib_type_enum(s)?],
+                        Value::Array(a) => a.iter().map(|x| lib_type_enum(x.as_str().unwrap_or(""))).collect::<Result<_, _>>()?,
+                        _ => return Err("reload_library.type is symbol, footprint, design_block, all, or a list".into()),
+                    };
+                    msg.insert("type".into(), json!(types));
+                }
+                return Ok((format!("{C}LoadAllLibraries"), Value::Object(msg)));
+            }
+            let lt = match o.get("type").or_else(|| o.get("kind")) {
+                Some(Value::String(s)) => lib_type_enum(s)?,
+                Some(_) => return Err("reload_library.type is symbol, footprint, or design_block".into()),
+                None => default_lt,
+            };
+            let scope = match o.get("scope") {
+                Some(Value::String(s)) => lib_scope_enum(s)?,
+                Some(_) => return Err("reload_library.scope is project, global, or both".into()),
+                None => "LTS_BOTH",
+            };
+            let mut msg = json!({"type": lt, "scope": scope});
+            if let Some(n) = o.get("nickname").or_else(|| o.get("nicknames")).or_else(|| o.get("name")) {
+                let nicks: Vec<String> = match n {
+                    Value::String(s) if !s.trim().is_empty() => vec![s.trim().to_string()],
+                    Value::Array(a) => a.iter().map(|x| x.as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or_else(|| "reload_library.nickname entries must be non-empty strings".to_string())).collect::<Result<_, _>>()?,
+                    _ => return Err("reload_library.nickname is a string or list of strings".into()),
+                };
+                if !nicks.is_empty() { msg["nickname"] = json!(nicks); }
+            }
+            Ok((format!("{C}ReloadLibrary"), msg))
+        }
+        _ => Err("reload_library takes true, \"all\", a library nickname (or list), or {type?, scope?, nickname?, all?}".into()),
+    }
+}
+
+/// Parsed options for `import_netlist`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportNetlistSpec {
+    pub schematic: Option<String>,
+    pub netlist: Option<String>,
+    pub dry_run: bool,
+    pub match_mode: Option<&'static str>,
+    pub delete_extra_footprints: Option<bool>,
+    pub update_footprints: Option<bool>,
+    pub transfer_groups: Option<bool>,
+    pub override_locks: Option<bool>,
+}
+/// Parse an `import_netlist` op into its source (schematic or netlist file) and ImportNetlist flags.
+pub fn import_netlist_spec(v: &Value, board_path: &str) -> Result<ImportNetlistSpec, String> {
+    let default_sch = || -> Result<String, String> {
+        board_path.strip_suffix(".kicad_pcb").map(|stem| format!("{stem}.kicad_sch"))
+            .ok_or_else(|| "import_netlist is for a board (.kicad_pcb)".to_string())
+    };
+    let mut spec = ImportNetlistSpec {
+        schematic: None, netlist: None, dry_run: false, match_mode: None,
+        delete_extra_footprints: None, update_footprints: None, transfer_groups: None, override_locks: None,
+    };
+    match v {
+        Value::Bool(true) => { spec.schematic = Some(default_sch()?); }
+        Value::String(p) if !p.trim().is_empty() => {
+            let p = p.trim().to_string();
+            if p.ends_with(".kicad_sch") { spec.schematic = Some(p); } else { spec.netlist = Some(p); }
+        }
+        Value::Object(o) => {
+            if let Some(p) = o.get("netlist").or_else(|| o.get("netlist_path")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                spec.netlist = Some(p.trim().to_string());
+            } else if let Some(p) = o.get("schematic").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                spec.schematic = Some(p.trim().to_string());
+            } else if let Some(p) = o.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                let p = p.trim().to_string();
+                if p.ends_with(".kicad_sch") { spec.schematic = Some(p); } else { spec.netlist = Some(p); }
+            } else {
+                spec.schematic = Some(default_sch()?);
+            }
+            if let Some(b) = o.get("dry_run").and_then(Value::as_bool) { spec.dry_run = b; }
+            if let Some(m) = o.get("match_mode").and_then(Value::as_str) {
+                spec.match_mode = Some(match m.trim().to_ascii_lowercase().as_str() {
+                    "uuid" | "nmm_uuid" => "NMM_UUID",
+                    "reference" | "ref" | "nmm_reference" => "NMM_REFERENCE",
+                    _ => return Err(format!("unknown match_mode `{m}` (use uuid or reference)")),
+                });
+            }
+            if let Some(b) = o.get("delete_extra_footprints").and_then(Value::as_bool) { spec.delete_extra_footprints = Some(b); }
+            if let Some(b) = o.get("update_footprints").and_then(Value::as_bool) { spec.update_footprints = Some(b); }
+            if let Some(b) = o.get("transfer_groups").and_then(Value::as_bool) { spec.transfer_groups = Some(b); }
+            if let Some(b) = o.get("override_locks").and_then(Value::as_bool) { spec.override_locks = Some(b); }
+        }
+        _ => return Err("import_netlist takes true, a .net/.kicad_sch path, or {path?, schematic?, netlist?, dry_run?, match_mode?, delete_extra_footprints?, update_footprints?, transfer_groups?, override_locks?}".into()),
+    }
+    Ok(spec)
+}
+/// Build `kiapi.board.commands.ImportNetlist` from a parsed spec, open board specifier, and resolved netlist path.
+pub fn import_netlist_msg(spec: &ImportNetlistSpec, doc: &Value, netlist_path: &str) -> Value {
+    let mut msg = json!({"board": doc, "netlist_path": netlist_path});
+    if spec.dry_run { msg["dry_run"] = json!(true); }
+    if let Some(m) = spec.match_mode { msg["match_mode"] = json!(m); }
+    if let Some(b) = spec.delete_extra_footprints { msg["delete_extra_footprints"] = json!(b); }
+    if let Some(b) = spec.update_footprints { msg["update_footprints"] = json!(b); }
+    if let Some(b) = spec.transfer_groups { msg["transfer_groups"] = json!(b); }
+    if let Some(b) = spec.override_locks { msg["override_locks"] = json!(b); }
+    msg
+}
+
+/// Normalize a paper size name (e.g. "A4", "A3", "USLetter", "ANSI_B", "User", "PS_A4") to KiCad's `PageSize` enum.
+pub fn page_size_enum(s: &str) -> Result<&'static str, String> {
+    let norm: String = s.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).map(|c| c.to_ascii_lowercase()).collect();
+    match norm.as_str() {
+        "a5" | "psa5" => Ok("PS_A5"),
+        "a4" | "psa4" => Ok("PS_A4"),
+        "a3" | "psa3" => Ok("PS_A3"),
+        "a2" | "psa2" => Ok("PS_A2"),
+        "a1" | "psa1" => Ok("PS_A1"),
+        "a0" | "psa0" => Ok("PS_A0"),
+        "ansia" | "psansia" => Ok("PS_ANSI_A"),
+        "ansib" | "psansib" => Ok("PS_ANSI_B"),
+        "ansic" | "psansic" => Ok("PS_ANSI_C"),
+        "ansid" | "psansid" => Ok("PS_ANSI_D"),
+        "ansie" | "psansie" => Ok("PS_ANSI_E"),
+        "gerber" | "psgerber" => Ok("PS_GERBER"),
+        "usletter" | "letter" | "psusletter" => Ok("PS_US_LETTER"),
+        "uslegal" | "legal" | "psuslegal" => Ok("PS_US_LEGAL"),
+        "usledger" | "ledger" | "psusledger" => Ok("PS_US_LEDGER"),
+        "user" | "custom" | "psuser" => Ok("PS_USER"),
+        _ => Err(format!("unknown page size `{s}` (use A5..A0, ANSI_A..ANSI_E, USLetter, USLegal, USLedger, Gerber, or User)")),
+    }
+}
+/// Normalize a page orientation ("landscape" | "portrait" | "PO_*") to KiCad's `PageOrientation` enum.
+pub fn page_orientation_enum(s: &str) -> Result<&'static str, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "landscape" | "po_landscape" => Ok("PO_LANDSCAPE"),
+        "portrait" | "po_portrait" => Ok("PO_PORTRAIT"),
+        _ => Err(format!("unknown page orientation `{s}` (use landscape or portrait)")),
+    }
+}
+/// Merge a `page_settings` op into the current `PageSettings` object for `SetPageSettings`.
+pub fn page_settings_msg(v: &Value, cur: &Value) -> Result<Value, String> {
+    let base = cur.get("page_settings").filter(|x| x.is_object()).unwrap_or(cur);
+    let mut ps = base.as_object().cloned().unwrap_or_default();
+    match v {
+        Value::String(s) => { ps.insert("page_size".into(), json!(page_size_enum(s)?)); }
+        Value::Object(o) => {
+            if let Some(s) = o.get("size").or_else(|| o.get("page_size")) {
+                let s = s.as_str().ok_or("page_settings.size is text (e.g. A4, A3, USLetter)")?;
+                ps.insert("page_size".into(), json!(page_size_enum(s)?));
+            }
+            if let Some(us) = o.get("user_size").or_else(|| o.get("user_page_size")) {
+                ps.insert("user_page_size".into(), point(us, "user_size")?);
+                if o.get("size").is_none() && o.get("page_size").is_none() {
+                    ps.insert("page_size".into(), json!("PS_USER"));
+                }
+            }
+            if let Some(ori) = o.get("orientation") {
+                let ori = ori.as_str().ok_or("page_settings.orientation is landscape or portrait")?;
+                ps.insert("orientation".into(), json!(page_orientation_enum(ori)?));
+            } else if let Some(p) = o.get("portrait") {
+                let p = p.as_bool().ok_or("page_settings.portrait is boolean")?;
+                ps.insert("orientation".into(), json!(if p { "PO_PORTRAIT" } else { "PO_LANDSCAPE" }));
+            }
+            if let Some(ds) = o.get("drawing_sheet") {
+                let ds = ds.as_str().ok_or("page_settings.drawing_sheet is text")?;
+                ps.insert("drawing_sheet".into(), json!(ds));
+            }
+            if o.keys().all(|k| k == "sheet") {
+                return Err("page_settings needs at least one of size, user_size, orientation, portrait, or drawing_sheet".into());
+            }
+        }
+        _ => return Err("page_settings is a size string (e.g. \"A3\") or {size?, user_size?, orientation?, portrait?, drawing_sheet?}".into()),
+    }
+    Ok(Value::Object(ps))
+}
+
+/// Merge a `title_block` op into the current `TitleBlockInfo` object for `SetTitleBlockInfo`.
+pub fn title_block_msg(v: &Value, cur: &Value) -> Result<Value, String> {
+    let Some(o) = v.as_object() else { return Err("title_block is {title?, rev?, date?, company?, comments?, comment1..comment9?}".into()) };
+    let base = cur.get("title_block").filter(|x| x.is_object()).unwrap_or(cur);
+    let mut tb = base.as_object().cloned().unwrap_or_default();
+    let mut any = false;
+    for (k, val) in o {
+        match k.as_str() {
+            "sheet" => {}
+            "title" | "date" | "company" | "revision" => {
+                tb.insert(k.clone(), json!(val.as_str().ok_or_else(|| format!("title_block.{k} is text"))?));
+                any = true;
+            }
+            "rev" => {
+                tb.insert("revision".into(), json!(val.as_str().ok_or("title_block.rev is text")?));
+                any = true;
+            }
+            "comments" => {
+                match val {
+                    Value::Array(a) => {
+                        if a.len() > 9 { return Err("title_block.comments has at most 9 entries".into()) }
+                        for (idx, c) in a.iter().enumerate() {
+                            tb.insert(format!("comment{}", idx + 1), json!(c.as_str().ok_or("title_block.comments entries are text")?));
+                        }
+                    }
+                    Value::Object(m) => {
+                        for (ck, cv) in m {
+                            let n: usize = ck.strip_prefix("comment").unwrap_or(ck).parse().map_err(|_| format!("invalid comment index `{ck}` (use 1..9)"))?;
+                            if !(1..=9).contains(&n) { return Err(format!("comment index `{n}` out of range (1..9)")) }
+                            tb.insert(format!("comment{n}"), json!(cv.as_str().ok_or("title_block.comments values are text")?));
+                        }
+                    }
+                    _ => return Err("title_block.comments is a list of strings or {\"1\": \"...\", ...}".into()),
+                }
+                any = true;
+            }
+            k if k.starts_with("comment") && matches!(k[7..].parse::<usize>(), Ok(1..=9)) => {
+                tb.insert(k.to_string(), json!(val.as_str().ok_or_else(|| format!("title_block.{k} is text"))?));
+                any = true;
+            }
+            other => return Err(format!("unknown title_block key `{other}` (use title, rev, date, company, comments, or comment1..comment9)")),
+        }
+    }
+    if !any { return Err("title_block needs at least one of title, rev, date, company, or comments".into()) }
+    Ok(Value::Object(tb))
+}
+
+/// Build `PlaceFootprintFromLibrary` message and post-placement `apply("footprint", ...)` keys for one `place_footprint` entry.
+pub fn place_footprint_msg(v: &Value, header: Value) -> Result<(Value, Map<String, Value>), String> {
+    let Some(o) = v.as_object() else { return Err("place_footprint is {lib: \"Lib:Footprint\", at: [x, y], rot?, layer?, ref?, value?, fields?}".into()) };
+    let lib = o.get("lib").or_else(|| o.get("footprint")).and_then(Value::as_str).ok_or("place_footprint.lib is \"Library:Footprint\"")?;
+    let (nick, entry) = lib.split_once(':').filter(|(a, b)| !a.is_empty() && !b.is_empty()).ok_or("place_footprint.lib is \"Library:Footprint\"")?;
+    let pos = if let Some(at) = o.get("at") {
+        point(at, "at")?
+    } else if let (Some(x), Some(y)) = (o.get("x").and_then(Value::as_f64), o.get("y").and_then(Value::as_f64)) {
+        to_xy(x, y)
+    } else {
+        return Err("place_footprint needs at: [x, y] (or x and y) in mm".into());
+    };
+    let layer = layer_enum(o.get("layer").and_then(Value::as_str).unwrap_or("F.Cu"));
+    let mut msg = json!({
+        "header": header,
+        "lib_id": {"library_nickname": nick, "entry_name": entry},
+        "position": pos,
+        "layer": layer,
+    });
+    if let Some(rot) = o.get("rot").or_else(|| o.get("rotation")) {
+        let deg = rot.as_f64().ok_or("place_footprint.rot is a number (degrees)")?;
+        msg["orientation"] = json!({"value_degrees": deg});
+    }
+    let mut post = Map::new();
+    if let Some(r) = o.get("ref").or_else(|| o.get("reference")) {
+        post.insert("ref".into(), json!(r.as_str().ok_or("place_footprint.ref is text")?));
+    }
+    if let Some(val) = o.get("value") {
+        post.insert("value".into(), json!(val.as_str().ok_or("place_footprint.value is text")?));
+    }
+    if let Some(fs) = o.get("fields") {
+        if !fs.is_object() { return Err("place_footprint.fields is {name: text}".into()) }
+        post.insert("fields".into(), fs.clone());
+    }
+    Ok((msg, post))
+}
+
 /// `$doc` and `$project` in a raw message stand for the open document and its project.
 pub fn fill(msg: &mut Value, doc: &Value) {
     match msg {
@@ -652,8 +950,8 @@ pub fn full_type(ty: &str) -> String {
         "GetSchematicHierarchy" | "GetSchematicNetlist" | "PlaceSymbolFromLibrary" => S,
         "EditCustomRules" | "GetNotices" | "GetAgentChanges" | "UndoAgentChange" => "kiapi.backplane.coedit.",
         "SketchRoute" | "GetCapabilities" => "kiapi.backplane.",
-        "GetItems" | "GetItemsById" | "CreateItems" | "UpdateItems" | "DeleteItems" | "BeginCommit" | "EndCommit" | "OpenDocument" | "CloseDocument" | "SaveDocument" | "GetOpenDocuments" | "GetNetClasses" | "SetNetClasses"
-            | "GetNetClassAssignments" | "SetNetClassAssignments" | "GetBoundingBox" | "GetTitleBlockInfo" | "SetTitleBlockInfo" | "GetTextVariables" | "SetTextVariables" | "GetVersion" | "Ping" => C,
+        "GetItems" | "GetItemsById" | "CreateItems" | "UpdateItems" | "DeleteItems" | "BeginCommit" | "EndCommit" | "OpenDocument" | "CloseDocument" | "RevertDocument" | "SaveDocument" | "GetOpenDocuments" | "GetNetClasses" | "SetNetClasses"
+            | "GetNetClassAssignments" | "SetNetClassAssignments" | "GetBoundingBox" | "GetTitleBlockInfo" | "SetTitleBlockInfo" | "GetPageSettings" | "SetPageSettings" | "GetTextVariables" | "SetTextVariables" | "ReloadLibrary" | "LoadAllLibraries" | "GetLibraryStatuses" | "GetVersion" | "Ping" => C,
         _ => return ty.to_string(),
     };
     format!("{pkg}{short}")
@@ -661,7 +959,7 @@ pub fn full_type(ty: &str) -> String {
 
 // ---- the driver ------------------------------------------------------------------------------------------------------------
 
-struct Run<'a> { c: &'a dyn Call, doc: Value, board: bool, commit: Option<Value>, sheets: Option<Vec<(String, Value)>>, refill: Vec<Value>, wrote: bool, cache: std::collections::HashMap<String, Vec<(Value, Value)>>,
+struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed: bool, commit: Option<Value>, sheets: Option<Vec<(String, Value)>>, refill: Vec<Value>, wrote: bool, cache: std::collections::HashMap<String, Vec<(Value, Value)>>,
     /// The commit's name, the op (1-based) whose `find` ended a commit early, and each new symbol as KiCad itself places it (by its add entry's text).
     message: String, split: usize, templates: std::collections::HashMap<String, Value>,
     /// The new symbols of this call by reference (their templates: where their pins are), the parts it added or exchanged (the answer names
@@ -739,7 +1037,8 @@ fn kind_of(raw: &Value) -> &'static str {
     }
 }
 
-fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "place"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
+const ALL_OPS: &str = "find, move, set, add, delete, route, place, place_footprint, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
+fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "place", "place_footprint", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
 /// A selector from an op's target: an object as it is; text or a list of texts are references of the document's parts.
 fn selector(target: &Value, board: bool) -> Value {
     if target.is_object() { let mut t = target.clone(); if t["kind"].is_null() { t["kind"] = json!(if board { "footprint" } else { "symbol" }) } t }
@@ -833,6 +1132,24 @@ impl Run<'_> {
             if !self.lib_kicked { self.lib_kicked = true; let _ = self.c.call(&format!("{C}LoadAllLibraries"), json!({})).await; }
             // both kinds: they load on one thread pool, and the symbol load (Choose Symbol's first) can hold every worker while the
             // footprint rows wait their turn, INVALID with no footprint row LOADING
+            let seen = self.c.call(&format!("{C}GetLibraryStatuses"), json!({"types": ["LT_SYMBOL", "LT_FOOTPRINT"], "scope": "LTS_BOTH"})).await.ok().map(|r| lib_seen(&r, &nick, lt));
+            match wait.next(&nick, seen) {
+                LibStep::Wait => tokio::time::sleep(self.lib_step).await,
+                LibStep::Retry => {}
+                LibStep::Fail(why) => return Err(if why.is_empty() { e } else { format!("{e}; {why}") }),
+            }
+        }
+    }
+    /// Place one item from a library inside the active commit (unlike `from_library`, this keeps the placed item),
+    /// waiting out any library load in flight via `GetLibraryStatuses` / `LibWait`.
+    async fn place_from_library(&mut self, ty: &str, msg: Value) -> Result<Value, String> {
+        let nick = msg["lib_id"]["library_nickname"].as_str().unwrap_or("").to_string();
+        let lt = if ty.ends_with("PlaceSymbolFromLibrary") { "LT_SYMBOL" } else { "LT_FOOTPRINT" };
+        let mut wait = LibWait::default();
+        loop {
+            let made = self.c.call(ty, msg.clone()).await;
+            let e = match made { Ok(v) => return Ok(v["item"].clone()), Err(e) if e.contains("not found") => e, Err(e) => return Err(e) };
+            if !self.lib_kicked { self.lib_kicked = true; let _ = self.c.call(&format!("{C}LoadAllLibraries"), json!({})).await; }
             let seen = self.c.call(&format!("{C}GetLibraryStatuses"), json!({"types": ["LT_SYMBOL", "LT_FOOTPRINT"], "scope": "LTS_BOTH"})).await.ok().map(|r| lib_seen(&r, &nick, lt));
             match wait.next(&nick, seen) {
                 LibStep::Wait => tokio::time::sleep(self.lib_step).await,
@@ -996,9 +1313,14 @@ impl Run<'_> {
     }
     async fn update_body(&mut self, kind: &str, items: Vec<(Value, Value)>) -> Result<Value, String> { self.update(kind, items.into_iter().map(|(r, s)| (r, s, true)).collect()).await }
     async fn op(&mut self, i: usize, op: &Value) -> Result<Value, String> {
+        if self.closed { return Err("the document was closed by an earlier op".into()) }
         // what the check's `new` is about: the nets a route names, the parts placed, moved or set by reference, a new track's net; anything else
         // (a delete, a rule, a selector) has no such list, and then every new finding is this edit's
-        match verb(op) { "find" | "route" | "place" => {}
+        match verb(op) { "find" | "route" | "place" | "reload_library" | "revert" | "close" => {}
+            "import_netlist" => if op["import_netlist"]["dry_run"].as_bool() != Some(true) { self.touch_all = true },
+            "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
+                match it["ref"].as_str().or(it["reference"].as_str()) { Some(r) if !r.is_empty() => self.touched.push(r.to_string()), _ => self.touch_all = true }
+            },
             v @ ("move" | "set") => match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true },
             "add" => for it in match &op["add"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } { match it["track"]["net"].as_str().or(it["via"]["net"].as_str()).or(it["symbol"]["ref"].as_str()) { Some(n) if !n.is_empty() => self.touched.push(n.to_string()), _ => self.touch_all = true } },
             _ => self.touch_all = true }
@@ -1295,10 +1617,139 @@ impl Run<'_> {
                 Ok(json!({"rules": r["rules"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>()})) }
             "refill" => { self.wrote = true; self.end("CMA_COMMIT", "").await?; let zs = match &op["refill"] { Value::Array(a) => a.iter().map(|i| json!({"value": i})).collect(), _ => vec![] };
                 self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": zs})).await?; Ok(json!({"refilled": true})) }
+            "reload_library" => {
+                let (ty, msg) = reload_library_msg(&op["reload_library"], self.board)?;
+                let r = brief(self.c.call(&ty, msg.clone()).await?);
+                self.lib_kicked = false;
+                self.templates.clear();
+                let mut out = if ty.ends_with("LoadAllLibraries") {
+                    json!({"reloaded": "all"})
+                } else {
+                    let mut o = json!({"reloaded": msg.get("nickname").cloned().unwrap_or(json!("all")), "type": msg["type"], "scope": msg["scope"]});
+                    if let Some(m) = r.as_object() { for (k, v) in m { o[k.as_str()] = v.clone(); } }
+                    o
+                };
+                if ty.ends_with("LoadAllLibraries") {
+                    if let Some(t) = msg.get("type") { out["type"] = t.clone(); }
+                    if let Some(m) = r.as_object() { for (k, v) in m { out[k.as_str()] = v.clone(); } }
+                }
+                Ok(out)
+            }
+            "import_netlist" => {
+                if !self.board { return Err("import_netlist is for a board (.kicad_pcb)".into()) }
+                let spec = import_netlist_spec(&op["import_netlist"], &self.path)?;
+                self.settle(i).await?;
+                let (net_path, temp_file, source) = if let Some(ref np) = spec.netlist {
+                    (np.clone(), None, np.clone())
+                } else {
+                    let sch = spec.schematic.as_deref().unwrap_or("");
+                    let exported = self.c.export_netlist(sch).await?;
+                    let p = exported.as_str().ok_or("netlist export did not return a path")?.to_string();
+                    (p.clone(), Some(p), sch.to_string())
+                };
+                let msg = import_netlist_msg(&spec, &self.doc, &net_path);
+                let res = self.c.call(&format!("{B}ImportNetlist"), msg).await;
+                if let Some(tf) = temp_file { let _ = std::fs::remove_file(tf); }
+                let r = brief(res?);
+                if !spec.dry_run {
+                    self.wrote = true;
+                    self.refill_all = true;
+                    self.cache.clear();
+                }
+                let mut out = json!({"imported": source});
+                if spec.dry_run { out["dry_run"] = json!(true); }
+                if let Some(m) = r.as_object() { for (k, v) in m { out[k.as_str()] = v.clone(); } }
+                Ok(out)
+            }
+            "page_settings" => {
+                let sheet = self.sheet(if op["page_settings"]["sheet"].is_null() { &op["sheet"] } else { &op["page_settings"]["sheet"] }).await?;
+                let mut doc = self.doc.clone();
+                if !sheet.is_null() { doc["sheet_path"] = sheet; }
+                let cur = self.c.call(&format!("{C}GetPageSettings"), json!({"document": doc})).await.unwrap_or_else(|_| json!({}));
+                let ps = page_settings_msg(&op["page_settings"], &cur)?;
+                self.c.call(&format!("{C}SetPageSettings"), json!({"document": doc, "page_settings": ps})).await?;
+                self.wrote = true;
+                Ok(json!({"page_settings": ps}))
+            }
+            "title_block" => {
+                let sheet = self.sheet(if op["title_block"]["sheet"].is_null() { &op["sheet"] } else { &op["title_block"]["sheet"] }).await?;
+                let mut doc = self.doc.clone();
+                if !sheet.is_null() { doc["sheet_path"] = sheet; }
+                let cur = self.c.call(&format!("{C}GetTitleBlockInfo"), json!({"document": doc})).await.unwrap_or_else(|_| json!({}));
+                let tb = title_block_msg(&op["title_block"], &cur)?;
+                self.c.call(&format!("{C}SetTitleBlockInfo"), json!({"document": doc, "title_block": tb})).await?;
+                self.wrote = true;
+                Ok(json!({"title_block": tb}))
+            }
+            "place_footprint" => {
+                if !self.board { return Err("place_footprint is for a board (.kicad_pcb)".into()) }
+                let list = match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] };
+                if list.is_empty() { return Err("place_footprint needs at least one footprint entry".into()) }
+                self.begin().await?;
+                let mut placed_rows = vec![];
+                for entry in &list {
+                    let (msg, post) = place_footprint_msg(entry, self.header(&Value::Null))?;
+                    let lib = format!("{}:{}", msg["lib_id"]["library_nickname"].as_str().unwrap_or(""), msg["lib_id"]["entry_name"].as_str().unwrap_or(""));
+                    let mut item = self.place_from_library(&format!("{B}PlaceFootprintFromLibrary"), msg).await.map_err(|e| format!("footprint {lib}: {e}"))?;
+                    if !post.is_empty() {
+                        let body = apply("footprint", &mut item, &Value::Object(post.clone()))?;
+                        if self.field_fixes && post.keys().all(|k| matches!(k.as_str(), "value" | "ref")) {
+                            self.only = post.keys().map(|k| if k == "value" { "value_field" } else { "reference_field" }).collect();
+                        }
+                        self.update("footprint", vec![(item.clone(), Value::Null, body)]).await?;
+                    }
+                    let mut r = row("footprint", &item, post.contains_key("fields"));
+                    if let Some(rf) = r["ref"].as_str().filter(|s| !s.is_empty()) { self.added.push(rf.to_string()); }
+                    let pads: Vec<Value> = pad_rows(&item).into_iter().map(|mut p| { if let Some(o) = p.as_object_mut() { o.remove("id"); o.remove("pin"); } p }).collect();
+                    if !pads.is_empty() { r["pads"] = json!(pads); }
+                    placed_rows.push(r);
+                }
+                self.refill_all = true;
+                Ok(json!({"placed": placed_rows}))
+            }
+            "revert" => {
+                if op["revert"].as_bool() == Some(false) { return Err("revert takes true".into()) }
+                self.end("CMA_DROP", "").await?;
+                let ty = if self.board { "DOCTYPE_PCB" } else { "DOCTYPE_SCHEMATIC" };
+                if self.c.served() == Some(super::ipc::HEADLESS) {
+                    self.c.call(&format!("{C}CloseDocument"), json!({"document": self.doc})).await?;
+                    self.doc = self.c.call(&format!("{C}OpenDocument"), json!({"type": ty, "path": self.path})).await?["document"].clone();
+                } else {
+                    match self.c.call(&format!("{C}RevertDocument"), json!({"document": self.doc})).await {
+                        Ok(_) => {}
+                        Err(e) if self.c.served() != Some(super::ipc::EMBEDDED) && (e.contains("not available in headless KiCad") || e.contains("AS_UNIMPLEMENTED")) => {
+                            self.c.call(&format!("{C}CloseDocument"), json!({"document": self.doc})).await?;
+                            self.doc = self.c.call(&format!("{C}OpenDocument"), json!({"type": ty, "path": self.path})).await?["document"].clone();
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                self.cache.clear();
+                self.sheets = None;
+                self.refill.clear();
+                self.refill_all = false;
+                self.expect.clear();
+                self.wrote = false;
+                Ok(json!({"reverted": self.path}))
+            }
+            "close" => {
+                if op["close"].as_bool() == Some(false) { return Err("close takes true".into()) }
+                if self.c.served() == Some(super::ipc::EMBEDDED) {
+                    return Err("close is not allowed in the person's open KiCad: use revert to reload from disk, or ask the person to close it".into());
+                }
+                self.settle(i).await?;
+                self.c.call(&format!("{C}CloseDocument"), json!({"document": self.doc})).await?;
+                self.closed = true;
+                self.wrote = false;
+                self.cache.clear();
+                self.refill.clear();
+                self.refill_all = false;
+                Ok(json!({"closed": self.path}))
+            }
             "ipc" => { let ty = full_type(op["ipc"]["type"].as_str().ok_or("ipc is {type, message}")?); let mut msg = op["ipc"]["message"].clone(); if msg.is_null() { msg = json!({}) } fill(&mut msg, &self.doc);
                 if !super::ipc::is_read(&ty) { self.wrote = true; if matches!(ty.rsplit('.').next(), Some("CreateItems" | "UpdateItems" | "DeleteItems")) { self.begin().await? } }
                 Ok(brief(self.c.call(&ty, msg).await?)) }
-            _ => Err("an op is one of find, move, set, add, delete, route, place, netclass, rule, refill, ipc".into()),
+            _ => Err(format!("an op is one of {ALL_OPS}")),
         }
     }
 }
@@ -1306,14 +1757,24 @@ impl Run<'_> {
 /// The whole edit: `{path, ops: [...], message?, save?}` -> `{results: [...], saved}`. An op that fails drops the commit: nothing of this
 /// call's item changes stays (net classes, rules and raw `ipc` commands that already ran are named in the error).
 pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
-    let ops = match &a["ops"] { Value::Array(o) if !o.is_empty() => o.clone(), _ => return Err("ops is a list of edits: find, move, set, add, delete, route, place, netclass, rule, refill, ipc".into()) };
-    if let Some((i, _)) = ops.iter().enumerate().find(|(_, o)| verb(o).is_empty()) { return Err(format!("op {}: an op is one of find, move, set, add, delete, route, place, netclass, rule, refill, ipc", i + 1)) }
+    let ops = match &a["ops"] { Value::Array(o) if !o.is_empty() => o.clone(), _ => return Err(format!("ops is a list of edits: {ALL_OPS}")) };
+    if let Some((i, _)) = ops.iter().enumerate().find(|(_, o)| verb(o).is_empty()) { return Err(format!("op {}: an op is one of {ALL_OPS}", i + 1)) }
     let patient = Patient { c, step: BUSY_STEP, wait: BUSY_WAIT }; let c: &dyn Call = &patient;
-    let doc = Run::open(c, path).await?;
-    let mut r = Run { c, expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board: path.ends_with(".kicad_pcb"), doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
+    // If every op is `close`, avoid opening a document that is already closed.
+    let doc = if ops.iter().all(|o| verb(o) == "close") {
+        let ty = if path.ends_with(".kicad_pcb") { "DOCTYPE_PCB" } else if path.ends_with(".kicad_sch") { "DOCTYPE_SCHEMATIC" } else { return Err("path is the board (.kicad_pcb) or the schematic (.kicad_sch) to edit".into()) };
+        match c.call(&format!("{C}GetOpenDocuments"), json!({"type": ty})).await.ok().and_then(|r| r["documents"].get(0).cloned()) {
+            Some(d) => d,
+            None => return Ok(json!({"results": ops.iter().map(|_| json!({"closed": path, "already_closed": true})).collect::<Vec<_>>()})),
+        }
+    } else {
+        Run::open(c, path).await?
+    };
+    let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board: path.ends_with(".kicad_pcb"), closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split: 0, templates: Default::default() };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
-    let checking = writes(&a["ops"]) && a["save"].as_bool().unwrap_or(true) && a["check"].as_bool().unwrap_or(true);
+    let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "find" | "reload_library" | "revert" | "close" | ""));
+    let checking = will_save && a["save"].as_bool().unwrap_or(true) && a["check"].as_bool().unwrap_or(true);
     let before = if checking { c.check_before().await.unwrap_or(Value::Null) } else { Value::Null };
 
     let mut results = vec![];
@@ -1322,11 +1783,11 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
             Ok(v) => results.push(v),
             Err(e) => {
                 let _ = r.end("CMA_DROP", "").await;
-                let ran: Vec<&str> = ops[..i].iter().map(verb).filter(|v| matches!(*v, "netclass" | "rule" | "refill" | "ipc")).collect();
+                let ran: Vec<&str> = ops[..i].iter().map(verb).filter(|v| matches!(*v, "netclass" | "rule" | "refill" | "reload_library" | "import_netlist" | "page_settings" | "title_block" | "revert" | "close" | "ipc")).collect();
                 let ran = if ran.is_empty() { String::new() } else { format!(" (already applied, not undone: {})", ran.join(", ")) };
                 // an op that needed the changes so far in the document (a find, a delete or set of what this call added, a symbol's placement)
                 // ended that commit: what came before it stays, and is saved so the file and the document agree
-                if r.split > 0 {
+                if r.split > 0 && !r.closed {
                     let at = format!("op {} ({})", r.split, verb(&ops[r.split - 1]));
                     if !a["save"].as_bool().unwrap_or(true) { return Err(format!("op {} ({}): {e}. The changes before {at} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}.", i + 1, verb(op))) }
                     let saved = match r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc})).await { Ok(s) if s["not_saved"].is_string() => format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")), Ok(_) => "committed and are saved".to_string(), Err(se) => format!("committed in KiCad but the save failed ({se}): they are not on disk") };
@@ -1335,6 +1796,9 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
                 return Err(format!("op {} ({}): {e}. Nothing was saved; this call's item changes were dropped{ran}.", i + 1, verb(op)));
             }
         }
+    }
+    if r.closed {
+        return Ok(json!({"results": results}));
     }
     let message = r.message.clone();
     r.end("CMA_COMMIT", &message).await?;
@@ -1495,7 +1959,14 @@ mod tests {
                         "reference_field": {"visible": true, "text": {"position": {"x_nm": "5"}, "text": msg["reference"]}}, "value_field": {"visible": true, "text": {"position": {"x_nm": "6"}, "text": "R"}}, "@type": "type.googleapis.com/kiapi.schematic.types.SchematicSymbolInstance"}}) }
                 "PlaceFootprintFromLibrary" if self.libs.is_some() => { let l = self.libs.as_ref().unwrap().lock().unwrap(); let (nick, entry) = (msg["lib_id"]["library_nickname"].as_str().unwrap_or(""), msg["lib_id"]["entry_name"].as_str().unwrap_or(""));
                     if !l.rows.iter().any(|r| r.kind == "LT_FOOTPRINT" && r.nick == nick && r.now(l.polls) == "LLS_LOADED" && r.has.contains(&entry)) { return Err(format!("KiCad answered AS_BAD_REQUEST: footprint '{nick}:{entry}' not found")) }
-                    json!({"item": {"position": msg["position"], "layer": msg["layer"], "definition": {"id": msg["lib_id"], "items": []}}}) }
+                    json!({"item": {"id": {"value": "fp-lib-1"}, "@type": format!("{BT}FootprintInstance"), "position": msg["position"], "orientation": msg.get("orientation").cloned().unwrap_or(json!({"value_degrees": 0.0})), "layer": msg["layer"], "reference_field": {"text": {"text": {"text": "REF**"}}}, "value_field": {"text": {"text": {"text": entry}}}, "definition": {"id": msg["lib_id"], "items": []}}}) }
+                "PlaceFootprintFromLibrary" => json!({"item": {"id": {"value": "fp-new-1"}, "@type": format!("{BT}FootprintInstance"), "position": msg["position"], "orientation": msg.get("orientation").cloned().unwrap_or(json!({"value_degrees": 0.0})), "layer": msg["layer"],
+                    "reference_field": {"text": {"text": {"text": "REF**"}}}, "value_field": {"text": {"text": {"text": msg["lib_id"]["entry_name"]}}},
+                    "definition": {"id": msg["lib_id"], "items": [{"@type": format!("{BT}Pad"), "id": {"value": "np1"}, "number": "1", "net": {"name": ""}, "position": msg["position"]}]}}}),
+                "ImportNetlist" => json!({"error_count": 0, "warning_count": 1, "new_footprint_count": 2, "report": "Updated 2 footprints"}),
+                "GetPageSettings" => json!({"page_size": "PS_A4", "orientation": "PO_LANDSCAPE"}),
+                "GetTitleBlockInfo" => json!({"title": "Old Title", "revision": "0.1", "company": "Old Co", "comment1": "Keep me"}),
+                "CloseDocument" => { *self.open.lock().unwrap() = false; json!({}) }
                 "GetLibraryStatuses" if self.libs.is_some() => { let mut l = self.libs.as_ref().unwrap().lock().unwrap(); l.polls += 1; let p = l.polls;
                     json!({"libraries": l.rows.iter().map(|r| { let st = r.now(p); let mut e = json!({"entry": {"nickname": r.nick, "type": r.kind, "scope": "LTS_GLOBAL"}, "status": st}); if st == "LLS_ERROR" { e["error_message"] = json!("cannot read /x/A.pretty") } e }).collect::<Vec<_>>()}) }
                 "DeleteItems" => json!({"deleted_items": msg["item_ids"].as_array().unwrap().iter().map(|i| json!({"id": i, "status": "IDS_OK"})).collect::<Vec<_>>()}),
@@ -1503,6 +1974,11 @@ mod tests {
             })
         }) }
         fn sheet_texts(&self) -> Option<Vec<String>> { self.texts.clone() }
+        fn export_netlist<'a>(&'a self, sch_path: &'a str) -> Fut<'a> {
+            let p = sch_path.to_string();
+            self.log.lock().unwrap().push(("export_netlist".into(), json!({"schematic": p})));
+            Box::pin(async move { Ok(json!(format!("{p}.exported.net"))) })
+        }
         fn caps(&self) -> Vec<String> { self.caps.clone() }
         fn served(&self) -> Option<&'static str> { self.served }
     }
@@ -1999,5 +2475,200 @@ mod tests {
         let f_clean = Fake { texts: Some(vec![clean_sheet]), ..fake(None) };
         let out_clean = go_on(&f_clean, "/p/b.kicad_sch", json!({"ops": [{"move": "R1", "by": [0, 0]}]})).unwrap();
         assert!(out_clean.get("schematic_lint").is_none(), "clean schematic should emit no lint: {out_clean}");
+    }
+
+    #[test] fn new_ops_parse_and_serialize_ipc_messages() {
+        // full_type completions
+        assert_eq!(full_type("ReloadLibrary"), "kiapi.common.commands.ReloadLibrary");
+        assert_eq!(full_type("LoadAllLibraries"), "kiapi.common.commands.LoadAllLibraries");
+        assert_eq!(full_type("GetLibraryStatuses"), "kiapi.common.commands.GetLibraryStatuses");
+        assert_eq!(full_type("SetPageSettings"), "kiapi.common.commands.SetPageSettings");
+        assert_eq!(full_type("GetPageSettings"), "kiapi.common.commands.GetPageSettings");
+        assert_eq!(full_type("RevertDocument"), "kiapi.common.commands.RevertDocument");
+
+        // reload_library_msg
+        assert_eq!(reload_library_msg(&json!(true), true).unwrap(), ("kiapi.common.commands.LoadAllLibraries".into(), json!({})));
+        assert_eq!(reload_library_msg(&json!("all"), false).unwrap(), ("kiapi.common.commands.LoadAllLibraries".into(), json!({})));
+        assert_eq!(reload_library_msg(&json!({"all": true, "type": "symbol"}), true).unwrap(), ("kiapi.common.commands.LoadAllLibraries".into(), json!({"type": ["LT_SYMBOL"]})));
+        assert_eq!(reload_library_msg(&json!("MyLib"), false).unwrap(), ("kiapi.common.commands.ReloadLibrary".into(), json!({"type": "LT_SYMBOL", "scope": "LTS_BOTH", "nickname": ["MyLib"]})));
+        assert_eq!(reload_library_msg(&json!(["A", "B"]), true).unwrap(), ("kiapi.common.commands.ReloadLibrary".into(), json!({"type": "LT_FOOTPRINT", "scope": "LTS_BOTH", "nickname": ["A", "B"]})));
+        assert_eq!(reload_library_msg(&json!({"type": "footprint", "scope": "project", "nickname": "Local"}), false).unwrap(),
+            ("kiapi.common.commands.ReloadLibrary".into(), json!({"type": "LT_FOOTPRINT", "scope": "LTS_PROJECT", "nickname": ["Local"]})));
+        assert_eq!(reload_library_msg(&json!({"type": "symbol", "scope": "project"}), true).unwrap(),
+            ("kiapi.common.commands.ReloadLibrary".into(), json!({"type": "LT_SYMBOL", "scope": "LTS_PROJECT"})));
+        assert!(reload_library_msg(&json!(false), true).is_err());
+        assert!(reload_library_msg(&json!([]), true).is_err());
+
+        // import_netlist_spec & import_netlist_msg
+        let doc = json!({"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb"});
+        let s1 = import_netlist_spec(&json!(true), "/p/b.kicad_pcb").unwrap();
+        assert_eq!(s1.schematic.as_deref(), Some("/p/b.kicad_sch"));
+        assert_eq!(s1.netlist, None);
+        let s2 = import_netlist_spec(&json!({"netlist": "/p/b.net", "delete_extra_footprints": true, "update_footprints": true, "match_mode": "reference", "dry_run": true}), "/p/b.kicad_pcb").unwrap();
+        assert_eq!(import_netlist_msg(&s2, &doc, "/p/b.net"), json!({
+            "board": doc, "netlist_path": "/p/b.net", "dry_run": true, "match_mode": "NMM_REFERENCE",
+            "delete_extra_footprints": true, "update_footprints": true
+        }));
+        assert!(import_netlist_spec(&json!({"match_mode": "bogus"}), "/p/b.kicad_pcb").is_err());
+
+        // page_settings_msg
+        assert_eq!(page_size_enum("USLetter").unwrap(), "PS_US_LETTER");
+        assert_eq!(page_size_enum("ANSI-B").unwrap(), "PS_ANSI_B");
+        assert_eq!(page_size_enum("a3").unwrap(), "PS_A3");
+        assert!(page_size_enum("B5").is_err());
+        let ps = page_settings_msg(&json!({"size": "A3", "orientation": "portrait"}), &json!({"page_size": "PS_A4", "drawing_sheet": "custom.kicad_wks"})).unwrap();
+        assert_eq!(ps, json!({"page_size": "PS_A3", "orientation": "PO_PORTRAIT", "drawing_sheet": "custom.kicad_wks"}));
+        let ps_user = page_settings_msg(&json!({"user_size": [300, 200], "portrait": false}), &json!({})).unwrap();
+        assert_eq!(ps_user, json!({"page_size": "PS_USER", "user_page_size": {"x_nm": "300000000", "y_nm": "200000000"}, "orientation": "PO_LANDSCAPE"}));
+
+        // title_block_msg
+        let tb = title_block_msg(
+            &json!({"title": "Main Board", "rev": "2.0", "date": "2026-12-02", "comments": ["Line 1", "Line 2"], "comment9": "Footer"}),
+            &json!({"title": "Old", "company": "Acme"}),
+        ).unwrap();
+        assert_eq!(tb, json!({"title": "Main Board", "revision": "2.0", "date": "2026-12-02", "company": "Acme", "comment1": "Line 1", "comment2": "Line 2", "comment9": "Footer"}));
+        let tb_map = title_block_msg(&json!({"comments": {"3": "Three"}}), &json!({"comment1": "One"})).unwrap();
+        assert_eq!(tb_map, json!({"comment1": "One", "comment3": "Three"}));
+        assert!(title_block_msg(&json!({"comments": {"10": "Bad"}}), &json!({})).is_err());
+        assert!(title_block_msg(&json!({}), &json!({})).is_err());
+
+        // place_footprint_msg
+        let (msg, post) = place_footprint_msg(
+            &json!({"lib": "Resistor_SMD:R_0603_1608Metric", "at": [10.5, 20.25], "rot": 90, "layer": "B.Cu", "ref": "R10", "value": "4.7k", "fields": {"MPN": "RC0603"}}),
+            json!({"document": doc}),
+        ).unwrap();
+        assert_eq!(msg, json!({
+            "header": {"document": doc},
+            "lib_id": {"library_nickname": "Resistor_SMD", "entry_name": "R_0603_1608Metric"},
+            "position": {"x_nm": "10500000", "y_nm": "20250000"},
+            "layer": "BL_B_Cu",
+            "orientation": {"value_degrees": 90.0}
+        }));
+        assert_eq!(Value::Object(post), json!({"ref": "R10", "value": "4.7k", "fields": {"MPN": "RC0603"}}));
+        assert!(place_footprint_msg(&json!({"lib": "NoColon", "at": [0, 0]}), json!({})).is_err());
+
+        // writes() classification
+        assert!(!writes(&json!([{"reload_library": "MyLib"}])));
+        assert!(!writes(&json!([{"import_netlist": {"dry_run": true}}])));
+        assert!(writes(&json!([{"import_netlist": true}])));
+        assert!(writes(&json!([{"page_settings": "A3"}])));
+        assert!(writes(&json!([{"title_block": {"rev": "1.0"}}])));
+        assert!(writes(&json!([{"place_footprint": {"lib": "A:B", "at": [1, 2]}}])));
+        assert!(writes(&json!([{"revert": true}])));
+        assert!(writes(&json!([{"close": true}])));
+    }
+
+    #[test] fn reload_library_and_import_netlist_drive_ipc() {
+        // reload_library alone does not save or begin a commit
+        let f = fake(None);
+        let out = go_on(&f, "/p/b.kicad_sch", json!({"ops": [{"reload_library": "Custom_Sym"}, {"reload_library": true}]})).unwrap();
+        assert_eq!(out["results"][0]["reloaded"], json!(["Custom_Sym"]));
+        assert_eq!(out["results"][1]["reloaded"], json!("all"));
+        assert!(out.get("saved").is_none());
+        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "ReloadLibrary", "LoadAllLibraries"]);
+        assert_eq!(sent(&f, "ReloadLibrary"), json!({"type": "LT_SYMBOL", "scope": "LTS_BOTH", "nickname": ["Custom_Sym"]}));
+
+        // import_netlist directly from matching schematic exports via kicad-cli then calls ImportNetlist, refills zones, and saves
+        let f = fake(None);
+        let out = go(&f, json!({"ops": [{"import_netlist": {"delete_extra_footprints": true, "update_footprints": true}}]})).unwrap();
+        assert_eq!(out["saved"], "/p/b.kicad_pcb");
+        assert_eq!(out["results"][0]["imported"], "/p/b.kicad_sch");
+        assert_eq!(out["results"][0]["new_footprint_count"], 2);
+        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "export_netlist", "ImportNetlist", "RefillZones", "SaveDocument"]);
+        let imp = sent(&f, "ImportNetlist");
+        assert_eq!(imp["netlist_path"], "/p/b.kicad_sch.exported.net");
+        assert_eq!(imp["delete_extra_footprints"], true);
+        assert_eq!(imp["update_footprints"], true);
+
+        // import_netlist with explicit .net file skips export_netlist; dry_run skips RefillZones and SaveDocument
+        let f = fake(None);
+        let out = go(&f, json!({"ops": [{"import_netlist": {"netlist": "/p/custom.net", "dry_run": true}}]})).unwrap();
+        assert_eq!(out["results"][0]["dry_run"], true);
+        assert!(out.get("saved").is_none());
+        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "ImportNetlist"]);
+        assert_eq!(sent(&f, "ImportNetlist")["netlist_path"], "/p/custom.net");
+
+        // import_netlist refused on a schematic
+        let f = fake(None);
+        assert!(go_on(&f, "/p/b.kicad_sch", json!({"ops": [{"import_netlist": true}]})).unwrap_err().contains("board (.kicad_pcb)"));
+    }
+
+    #[test] fn page_settings_title_block_and_place_footprint_drive_ipc() {
+        // page_settings + title_block merge with current values and save
+        let f = fake(None);
+        let out = go_on(&f, "/p/b.kicad_sch", json!({"ops": [
+            {"page_settings": {"size": "A3", "orientation": "portrait"}},
+            {"title_block": {"title": "Sensor Board", "rev": "1.2", "comments": ["Rev note"]}}
+        ]})).unwrap();
+        assert_eq!(out["saved"], "/p/b.kicad_sch");
+        assert_eq!(sent(&f, "SetPageSettings")["page_settings"], json!({"page_size": "PS_A3", "orientation": "PO_PORTRAIT"}));
+        assert_eq!(sent(&f, "SetTitleBlockInfo")["title_block"], json!({"title": "Sensor Board", "revision": "1.2", "company": "Old Co", "comment1": "Rev note"}));
+
+        // place_footprint places from library, updates ref/value in the same commit, refills zones, and saves
+        let f = fake(None);
+        let out = go(&f, json!({"ops": [{"place_footprint": {"lib": "R_SMD:R_0603", "at": [12.5, 34.0], "rot": 90, "layer": "F.Cu", "ref": "R42", "value": "10k"}}]})).unwrap();
+        assert_eq!(out["saved"], "/p/b.kicad_pcb");
+        assert_eq!(out["results"][0]["placed"][0]["ref"], "R42");
+        assert_eq!(out["results"][0]["placed"][0]["value"], "10k");
+        assert_eq!(out["results"][0]["placed"][0]["at"], json!([12.5, 34.0]));
+        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "BeginCommit", "PlaceFootprintFromLibrary", "UpdateItems", "EndCommit", "RefillZones", "SaveDocument"]);
+        let pf = sent(&f, "PlaceFootprintFromLibrary");
+        assert_eq!(pf["lib_id"], json!({"library_nickname": "R_SMD", "entry_name": "R_0603"}));
+        assert_eq!(pf["orientation"], json!({"value_degrees": 90.0}));
+        assert_eq!(pf["layer"], json!("BL_F_Cu"));
+
+        // place_footprint waits for a loading library just like swap
+        let f = with_libs(vec![LibRow { kind: "LT_FOOTPRINT", nick: "A", before: "LLS_LOADING", after: "LLS_LOADED", at: 5, has: &["X"] }]);
+        let out = go(&f, json!({"ops": [{"place_footprint": {"lib": "A:X", "at": [1, 2], "ref": "U9"}}]})).unwrap();
+        assert_eq!(out["results"][0]["placed"][0]["ref"], "U9");
+        assert_eq!(polls(&f), 5);
+
+        // place_footprint refused on schematic
+        assert!(go_on(&fake(None), "/p/b.kicad_sch", json!({"ops": [{"place_footprint": {"lib": "A:X", "at": [1, 2]}}]})).unwrap_err().contains("board (.kicad_pcb)"));
+    }
+
+    #[test] fn revert_and_close_respect_headless_and_embedded_safety() {
+        // revert in embedded KiCad sends RevertDocument and does not save
+        let mut f = fake(None);
+        f.served = Some(crate::files::kicad::ipc::EMBEDDED);
+        let out = go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}, {"revert": true}]})).unwrap();
+        assert_eq!(out["results"][1]["reverted"], "/p/b.kicad_pcb");
+        assert!(out.get("saved").is_none());
+        assert_eq!(sent(&f, "EndCommit")["action"], "CMA_DROP");
+        assert!(names(&f).contains(&"RevertDocument".to_string()));
+        assert!(!names(&f).contains(&"SaveDocument".to_string()));
+
+        // revert in headless KiCad reloads via CloseDocument + OpenDocument
+        let mut f = fake(None);
+        f.served = Some(crate::files::kicad::ipc::HEADLESS);
+        let out = go(&f, json!({"ops": [{"revert": true}]})).unwrap();
+        assert_eq!(out["results"][0]["reverted"], "/p/b.kicad_pcb");
+        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "CloseDocument", "OpenDocument"]);
+
+        // close in headless KiCad when already closed does not open the document
+        let f = fake(None);
+        let out = go(&f, json!({"ops": [{"close": true}]})).unwrap();
+        assert_eq!(out["results"][0], json!({"closed": "/p/b.kicad_pcb", "already_closed": true}));
+        assert_eq!(names(&f), ["GetOpenDocuments"]);
+
+        // close in headless KiCad when open sends CloseDocument and skips SaveDocument
+        let f = fake(None);
+        *f.open.lock().unwrap() = true;
+        let out = go(&f, json!({"ops": [{"close": true}]})).unwrap();
+        assert_eq!(out["results"][0], json!({"closed": "/p/b.kicad_pcb"}));
+        assert!(out.get("saved").is_none());
+        assert_eq!(names(&f), ["GetOpenDocuments", "CloseDocument"]);
+
+        // ops after close are refused
+        let f = fake(None);
+        *f.open.lock().unwrap() = true;
+        assert!(go(&f, json!({"ops": [{"close": true}, {"find": "footprint"}]})).unwrap_err().contains("document was closed"));
+
+        // close is refused in the person's embedded GUI KiCad
+        let mut f = fake(None);
+        *f.open.lock().unwrap() = true;
+        f.served = Some(crate::files::kicad::ipc::EMBEDDED);
+        assert!(go(&f, json!({"ops": [{"close": true}]})).unwrap_err().contains("not allowed in the person's open KiCad"));
+        assert!(!names(&f).contains(&"CloseDocument".to_string()));
     }
 }

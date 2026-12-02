@@ -711,6 +711,29 @@ pub async fn netlist_of(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     let text = std::fs::read_to_string(&out).ok(); let _ = std::fs::remove_file(&out);
     done.ok().flatten()?; Some(netlist_pins(&text?))
 }
+/// Export a schematic to a temporary KiCad S-expression `.net` file for `kicad_edit`'s `import_netlist`.
+/// Caller is responsible for removing the returned temporary file after `ImportNetlist` finishes.
+pub async fn export_netlist(hub: &Arc<Hub>, sch_path: &str) -> Result<String, String> {
+    let rt = ipc::runtime(hub).await;
+    if rt.cli.is_empty() { return Err("kicad-cli is not available to export a netlist from the schematic".into()) }
+    let src = root_sch(sch_path);
+    if !Path::new(&src).is_file() { return Err(format!("schematic not found: {src}")) }
+    let dir = cache_dir(hub);
+    let _ = std::fs::create_dir_all(&dir);
+    let out = dir.join(format!("import-{}-{}.net", std::process::id(), ks::digest(&format!("{src}{:?}", std::time::Instant::now()))));
+    let argv: Vec<String> = [rt.cli.as_str(), "sch", "export", "netlist", "--format", "kicadsexpr", "-o", &out.to_string_lossy(), &src].iter().map(|s| s.to_string()).collect();
+    let mut cmd = low_priority(&argv);
+    cmd.kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let output = tokio::time::timeout(Duration::from_secs(90), cmd.output()).await
+        .map_err(|_| "kicad-cli sch export netlist timed out".to_string())?
+        .map_err(|e| format!("kicad-cli sch export netlist failed to start: {e}"))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&out);
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("kicad-cli sch export netlist failed: {}", if err.is_empty() { output.status.to_string() } else { err }));
+    }
+    Ok(out.to_string_lossy().into_owned())
+}
 /// {reference: {pin: net}} from KiCad's XML netlist: each `<net name="N">`'s `<node ref="R" pin="P">`.
 pub fn netlist_pins(xml: &str) -> Value {
     let attr = |tag: &str, k: &str| -> Option<String> { let i = tag.find(&format!(" {k}=\""))? + k.len() + 3; let e = tag[i..].find('"')?; Some(tag[i..i + e].replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")) };

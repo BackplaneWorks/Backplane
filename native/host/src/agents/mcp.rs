@@ -516,6 +516,9 @@ mod tests {
         let desc = sv(ke, "description");
         assert!(desc.contains("load and follow the matching KiStack skill") && desc.contains("kistack:kicad-schematic"), "{desc}");
         assert!(!desc.contains("do not read or render the sheet to find room or to check the result"), "{desc}");
+        for op in ["reload_library", "import_netlist", "page_settings", "title_block", "place_footprint", "revert", "close"] {
+            assert!(desc.contains(op), "kicad_edit description should document `{op}`");
+        }
     }
     #[test] fn altium_schdoc_lint_flags_wall_of_labels_and_stays_quiet_when_wired() {
         let wall = json!({

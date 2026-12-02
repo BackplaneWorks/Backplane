@@ -137,6 +137,13 @@ Parts are named by reference; lengths are millimetres, angles degrees, layers as
 | `{refill: true}` | Refill every zone. |
 | `{route: nets or parts, width, layers, vias, via: {size, drill}, ripup}` | Route what is unconnected on those nets (above). Answers per net: width, length, vias, layers; `failed` with why; `already_connected`. |
 | `{place: {ref: "U1.26", ...}, within, pad}` | Each part next to that pin (above). Answers its place, rotation, side and the pad's distance. |
+| `{place_footprint: {lib: "Lib:FP", at: [x, y], rot?, layer?, ref?, value?, fields?}}` | Board only: place one footprint (or a list) from a library at `(x, y)` in mm with optional rotation, layer (`F.Cu`/`B.Cu`), ref, value, and fields. Waits out any library load in flight. |
+| `{reload_library: "MyLib" or ["A", "B"] or {type?, scope?, nickname?, all?} or true}` | Reload specific symbol/footprint library tables (`ReloadLibrary`) after editing local `.kicad_sym`/`.kicad_mod` files, or load all libraries (`true`/`"all"`/`{all: true}` -> `LoadAllLibraries`). Does not save or run DRC/ERC. |
+| `{import_netlist: true or "path.net" or "path.kicad_sch" or {path?, schematic?, netlist?, dry_run?, match_mode?, delete_extra_footprints?, update_footprints?, transfer_groups?, override_locks?}}` | Board only: import a netlist into the board (`ImportNetlist`). Passing `true`, `{}` or a `.kicad_sch` exports a KiCad S-expression netlist via `kicad-cli sch export netlist` first and cleans up the temp file. |
+| `{page_settings: "A3" or {size?, user_size?: [w, h], orientation?: "landscape"\|"portrait", portrait?, drawing_sheet?, sheet?}}` | Update paper size (`A5`..`A0`, `USLetter`, `USLegal`, `USLedger`, `ANSI_A`..`ANSI_E`, `User`), orientation, or drawing sheet (`GetPageSettings` + merge + `SetPageSettings`). |
+| `{title_block: {title?, rev?, date?, company?, comments?: [...] or {"1": ...}, comment1..comment9?, sheet?}}` | Update title block metadata (`GetTitleBlockInfo` + merge + `SetTitleBlockInfo`), preserving untouched fields. |
+| `{revert: true}` | Reload the document from disk, discarding unsaved changes (`RevertDocument` in embedded KiCad, or `CloseDocument` + `OpenDocument` headless). Requires the document lock. |
+| `{close: true}` | Close the document in headless KiCad (`CloseDocument`, no-op if already closed). Refused in the person's open GUI KiCad. |
 | `{ipc: {type, message}}` | Any `kicad_ipc` command in the sequence; `"$doc"` and `"$project"` stand for the document and its project. |
 
 A selector matches a row's keys: text takes `*` and `?`, a list is any-of, `near: [x, y, radius]` is a place (a track
