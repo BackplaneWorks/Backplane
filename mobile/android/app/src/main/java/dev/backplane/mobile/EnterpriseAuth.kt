@@ -397,8 +397,8 @@ object EnterpriseAuth {
                         }
                         ensurePolling()
                     }
-                    401, 403 -> error = Msg.mobile_enterprise_expired
-                    404 -> error = Msg.mobile_enterprise_err_notyours
+                    401 -> error = Msg.mobile_enterprise_expired
+                    403, 404 -> error = Msg.mobile_enterprise_err_notyours
                     429 -> error = Msg.ios_enterprise_too_many
                     0 -> error = Msg.mobile_enterprise_err_unreachable
                     else -> error = Msg.mobile_enterprise_err_wake
