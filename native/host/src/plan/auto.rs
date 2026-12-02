@@ -512,11 +512,12 @@ fn natural(s: &str) -> (String, u64, String) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::plan::geom::parse_board;
 
-    fn board() -> CachedBoard {
+    fn board() -> CachedBoard { parse_board(board_text().as_bytes()).expect("the board parses") }
+    pub(crate) fn board_text() -> String {
         // U1 (8 signal pins) between J1 and U2; C1 decouples U1; a 4-layer stack with a cutout-free 40 x 30 outline
         let mut s = String::from(r#"(kicad_pcb (layers (0 "F.Cu" signal) (4 "In1.Cu" power "GND") (6 "In2.Cu" power "PWR") (2 "B.Cu" signal))
             (net 0 "") (net 1 "GND") (net 2 "+3V3") (net 3 "+5V")
@@ -540,7 +541,7 @@ mod tests {
         s.push_str(&fp("U2", 34.0, 8.0, &as_ref(&u2)));
         s.push_str(&fp("C1", 20.0, 19.0, &[(-0.4, 0.0, 2, "+3V3"), (0.4, 0.0, 1, "GND")]));
         s.push(')');
-        parse_board(s.as_bytes()).expect("the board parses")
+        s
     }
 
     #[test] fn plan_seed_names_nets_by_kind() {

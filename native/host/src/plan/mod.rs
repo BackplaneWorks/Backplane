@@ -1000,6 +1000,44 @@ pub fn start(hub: &Arc<Hub>, ag: Option<&Arc<crate::agents::Agents>>) {
 mod tests {
     use super::*;
 
+    // The person's side on a saved board (no KiCad open): the starting floorplan is shown unsaved, saved by plan.seed, edited and judged.
+    #[tokio::test] async fn plan_seed_is_shown_saved_edited_and_judged_on_a_saved_board() {
+        let dir = crate::plat::tmp::dir("plan-seed-hub");
+        std::fs::write(dir.join("events.jsonl"), "").unwrap(); std::fs::write(dir.join("token"), "tok").unwrap();
+        let hub = Hub::start(crate::hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let proj = dir.join("proj"); std::fs::create_dir_all(&proj).unwrap();
+        let pcb = proj.join("b.kicad_pcb"); std::fs::write(&pcb, auto::tests::board_text()).unwrap();
+        let pcb = pcb.to_string_lossy().into_owned();
+
+        let (shown, live, seed) = panel::plan_shown(&hub, &pcb).await;
+        assert!(seed && !live, "a board with no plan shows its starting floorplan");
+        assert!(!Path::new(&pcb).with_extension("kicad_plan").exists() && !place::file(&pcb).exists(), "showing it saves nothing");
+        let n_c = shown["corridors"].as_array().unwrap().len();
+        assert!(n_c >= 2 && shown["placements"].as_array().unwrap().len() == 3);
+
+        let r = seed_save(&hub, &pcb, false).await.unwrap();
+        assert_eq!(r["saved"], true, "{r}");
+        let (shown, _, seed) = panel::plan_shown(&hub, &pcb).await;
+        assert!(!seed, "once saved it is the plan");
+        assert_eq!(shown["corridors"].as_array().unwrap().len(), n_c);
+        assert!(place::file(&pcb).exists());
+
+        // the person drags a group and locks it; then judges it
+        let gid = shown["placements"][0]["id"].as_str().unwrap().to_string();
+        update(&hub, &pcb, None, &[json!({"op": "set", "id": gid, "fields": {"bounds": [1.0, 2.0, 11.0, 12.0], "locked": true}})]).await.unwrap();
+        approve(&hub, &pcb, "", &[gid.clone()], true).await.unwrap();
+        let g = placements_now(&pcb).await.into_iter().find(|p| p["id"] == gid.as_str()).unwrap();
+        assert_eq!(g["bounds"], json!([1.0, 2.0, 11.0, 12.0]));
+        assert_eq!((g["locked"].clone(), place::state(&g)), (json!(true), "approved"), "{g}");
+
+        // made again: the person's group stays as they left it
+        seed_save(&hub, &pcb, true).await.unwrap();
+        let g = placements_now(&pcb).await.into_iter().find(|p| p["id"] == gid.as_str()).unwrap();
+        assert_eq!(g["bounds"], json!([1.0, 2.0, 11.0, 12.0]));
+        assert_eq!(panel::plan_shown(&hub, &pcb).await.0["corridors"].as_array().unwrap().len(), n_c);
+    }
+
     #[test] fn plan_seed_merge_keeps_what_the_person_touched() {
         let seed = json!({"layers": [{"layer": "In2.Cu", "role": "signal"}], "groups": [{"id": "g-a", "nets": ["N1", "N2"]}, {"id": "g-b", "nets": ["N3", "N4"]}],
             "corridors": [{"id": "c-a", "group": "g-a", "author": "auto", "status": "proposed", "path": [[0, 0], [9, 9]]}, {"id": "c-b", "group": "g-b", "author": "auto", "status": "proposed"}],
