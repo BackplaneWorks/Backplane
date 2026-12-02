@@ -1548,6 +1548,16 @@ pub fn view_of(info: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Whether an Enterprise browser sign-in is in flight: phones poll `machines.page`
+/// every 2 s while `busy` is true so sign-in completion refreshes live.
+pub fn busy(info: &Value) -> bool {
+    let v = view_of(info);
+    v["signedIn"] != true
+        && v["login"]["url"]
+            .as_str()
+            .is_some_and(|u| !u.trim().is_empty())
+}
+
 /// Pure settings rows for `Settings -> Machines` (and phone `machines.page`).
 /// Always emits `"Backplane Enterprise"` when signed out or signed in, uses zero
 /// `"Boat"` copy, and never includes secret values or tokens.
@@ -1584,7 +1594,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         } else {
             let mut sign_in_row = row(
                 "Backplane Enterprise",
-                "Sign in to connect to isolated managed remote hub VMs without Tailscale or open ports.",
+                "Sign in to connect to isolated managed Cloud Hubs without Tailscale or open ports.",
                 vec![
                     btn("Sign in with GitHub", "enterprise-login", "github", true),
                     btn("Sign in with Google", "enterprise-login", "google", false),
@@ -1629,13 +1639,13 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         "Backplane Enterprise",
         &account_note,
         vec![
-            btn("Refresh VMs", "enterprise-refresh", "", false),
+            btn("Refresh", "enterprise-refresh", "", false),
             btn("Sign out", "enterprise-logout", "", false),
         ],
     ));
 
     if let Some(err) = v["err"].as_str().filter(|s| !s.is_empty()) {
-        let mut warn_row = row("Enterprise remote hub error", err, vec![]);
+        let mut warn_row = row("Enterprise Cloud Hub error", err, vec![]);
         warn_row["tone"] = json!("warn");
         r.push(warn_row);
     }
@@ -1649,8 +1659,8 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
 
     if vms.is_empty() {
         r.push(row(
-            "Remote VMs",
-            "No remote hub VMs provisioned yet. Create one in Backplane Enterprise Admin -> Remote VMs.",
+            "Cloud Hubs",
+            "No Cloud Hubs provisioned yet. Create one in Backplane Enterprise Admin.",
             vec![btn("Open Enterprise portal", "open-url", v["url"].as_str().unwrap_or(DEFAULT_URL), false)],
         ));
         return r;
@@ -1658,7 +1668,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
 
     for vm in &vms {
         let id = vm["id"].as_str().unwrap_or("");
-        let name = vm["name"].as_str().unwrap_or("Remote VM");
+        let name = vm["name"].as_str().unwrap_or("Cloud Hub");
         let state = vm["state"].as_str().unwrap_or("unknown");
         let tunnel = vm["tunnelState"].as_str().unwrap_or("offline");
         let region = vm["region"].as_str().unwrap_or("");
@@ -1689,7 +1699,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
             buttons.push(btn("Stop VM", "enterprise-vm-stop", id, false));
         }
         buttons.push(btn("Credentials", "enterprise-vm-secrets", id, selected_vm == id));
-        r.push(row(&format!("Remote VM: {name}"), &parts.join(" · "), buttons));
+        r.push(row(&format!("Cloud Hub: {name}"), &parts.join(" · "), buttons));
     }
 
     if !selected_vm.is_empty() {
@@ -2121,12 +2131,31 @@ mod tests {
         assert!(!dumped.contains("boat"), "user-facing rows must not contain Boat copy: {dumped}");
         assert!(!dumped.contains("bpe_"), "rows must never leak tokens");
         assert!(in_rows.iter().any(|r| r["label"] == "Backplane Enterprise"));
-        assert!(in_rows.iter().any(|r| r["label"] == "Remote VM: pcb-worker"));
+        assert!(in_rows.iter().any(|r| r["label"] == "Cloud Hub: pcb-worker"));
         let grant_row = in_rows.iter().find(|r| r["label"] == "VM secret: anthropic-api-key").unwrap();
         let grant_note = grant_row["note"].as_str().unwrap();
         assert!(grant_note.contains("env ANTHROPIC_API_KEY"));
         assert!(grant_note.contains("stopped"));
         assert!(in_rows.iter().any(|r| r["label"] == "Vault secret: OPENAI_API_KEY"));
+    }
+
+    #[test]
+    fn busy_is_true_only_while_signed_out_login_url_is_pending() {
+        assert!(!busy(&json!({})));
+        let pending = json!({
+            "enterprise": serde_json::to_string(&json!({
+                "signedIn": false,
+                "login": {"url": "https://enterprise.example.com/v1/auth/oauth/start?x=1"}
+            })).unwrap()
+        });
+        assert!(busy(&pending));
+        let signed_in = json!({
+            "enterprise": serde_json::to_string(&json!({
+                "signedIn": true,
+                "login": {"url": "https://enterprise.example.com/v1/auth/oauth/start?x=1"}
+            })).unwrap()
+        });
+        assert!(!busy(&signed_in));
     }
 
     #[test]
@@ -2265,7 +2294,7 @@ mod tests {
             })).unwrap()
         });
         let r = rows(&info, &|_| String::new());
-        let vm_row = r.iter().find(|row| row["label"] == "Remote VM: pcb-worker").unwrap();
+        let vm_row = r.iter().find(|row| row["label"] == "Cloud Hub: pcb-worker").unwrap();
         let note = vm_row["note"].as_str().unwrap();
         assert!(note.contains("paired over reverse link"), "unexpected VM row note: {note}");
     }

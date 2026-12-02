@@ -1,8 +1,15 @@
 package dev.backplane.mobile
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** Extracts a safe http(s) URL returned by `machines.page.act` (e.g. `enterprise-login`) for one-click browser open. */
+internal fun machinesActOpenUrl(reply: JSONObject?): String? {
+    val u = reply?.optString("url", "")?.trim().orEmpty()
+    return u.takeIf { it.isNotEmpty() && PageRow.webUrl(it) }
+}
 
 /** Settings, Machines: the hub's rows (machines.page), drawn by the same PageRows as Voice. A press goes to machines.page.act {action, value, fields}. */
 object DataMachines {
@@ -16,9 +23,10 @@ object DataMachines {
         try { val r = DataClient.call("machines.page"); rows = r.optJSONArray("rows").let { a -> if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) } }; busy = r.optBoolean("busy"); error = "" }
         catch (e: Exception) { error = e.message ?: "" }
     }
-    suspend fun act(action: String, value: String, fields: Map<String, String>) {
+    suspend fun act(action: String, value: String, fields: Map<String, String>, openUrl: ((String) -> Unit)? = null) {
         try {
-            DataClient.call("machines.page.act", JSONObject().put("action", action).put("value", value).put("fields", JSONObject(fields as Map<*, *>)))
+            val reply = DataClient.call("machines.page.act", JSONObject().put("action", action).put("value", value).put("fields", JSONObject(fields as Map<*, *>)))
+            machinesActOpenUrl(reply)?.let { openUrl?.invoke(it) }
             error = ""
         } catch (e: Exception) { error = e.message ?: "" }
         load()
@@ -27,11 +35,15 @@ object DataMachines {
 
 @Composable
 internal fun MachinesSettings() {
+    val ctx = LocalContext.current
     LaunchedEffect(DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) DataMachines.load() }
     // while a sign-in there runs, its link, code and screen change without a press: the page is read again every 2 s, as the desktop redraws
     LaunchedEffect(DataClient.conn, DataMachines.busy) {
         while (DataClient.conn == DataClient.Conn.ONLINE && DataMachines.busy) { kotlinx.coroutines.delay(2000); DataMachines.load() }
     }
     // a masked box's Send (the sign-in panel's): its text is emptied once sent, never kept
-    PageRows(Msg.android_machines_head, "machines", DataMachines.rows, DataMachines.error) { action, value, sent -> DataMachines.act(action, value, sent); if (action == "secret-save") (if (value == "@signin-sync") "sicode" else "sikeys") else null }
+    PageRows(Msg.android_machines_head, "machines", DataMachines.rows, DataMachines.error) { action, value, sent ->
+        DataMachines.act(action, value, sent) { url -> pageLocal(ctx, "open-url", url) }
+        if (action == "secret-save") (if (value == "@signin-sync") "sicode" else "sikeys") else null
+    }
 }

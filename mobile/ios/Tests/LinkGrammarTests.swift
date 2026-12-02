@@ -34,5 +34,25 @@ let shareTok = "0123456789abcdef0123456789abcdef0123456789abcdef"
 check(dPathFrom(dLinkURL("/s/\(shareTok)/POWER_TEST.md?inline=1")!) == "/s/\(shareTok)/POWER_TEST.md", "dLinkURL share strips query")
 check(dPathFrom(dLinkURL("/home/user/My%20Project/.backplane/worktrees/power-test/docs/POWER_TEST.md")!) == "/home/user/My Project/.backplane/worktrees/power-test/docs/POWER_TEST.md", "dLinkURL hub path with %20")
 check(dPathFrom(dLinkURL("/home/user/proj/Makefile")!) == "/home/user/proj/Makefile", "dLinkURL extensionless hub path")
+// inline /s/ and /blob/ image routes (parity with native/host/src/md/links.rs and web/src/md.ts)
+check(dInlineImageRoute("/s/\(shareTok)/chart.png?inline=1") == "/s/\(shareTok)/chart.png", "inline share image route")
+check(dInlineImageRoute("/blob/abc123.png") == "/blob/abc123.png", "inline blob image route")
+check(dInlineImageRoute("/blob/../secret") == nil, "reject blob traversal")
+check(dInlineImageRoute("/home/user/foo.png") == nil, "local path is not hub inline image route")
+let segs = dSplitInlineHubImages("See ![chart](/s/\(shareTok)/chart.png?inline=1) and `![code](/blob/no)` and ![b](/blob/abc) now.")
+check(segs.count == 5 && !segs[0].isImage && segs[1].isImage && segs[1].alt == "chart" && segs[1].value == "/s/\(shareTok)/chart.png" && !segs[2].isImage && segs[3].isImage && segs[3].value == "/blob/abc" && !segs[4].isImage, "split inline hub images \(segs)")
+// cross-project relative file link scoping (allowRelativePaths == false in bots/unbound chats)
+func kindsNoRel(_ t: String) -> [String] {
+    dLinkRuns(t, allowRelativePaths: false).compactMap { run in run.url.map { u in (dPathFrom(u) != nil ? "path:" + dPathFrom(u)! : u.absoluteString) + "|" + run.text } }
+}
+check(kindsNoRel("see src/x.rs:12 and README.md now") == [], "relative paths not auto-linked when disallowed")
+check(kindsNoRel("see /home/user/proj/a.rs and /s/\(shareTok)/a.md and https://example.com") == [
+    "path:/home/user/proj/a.rs|/home/user/proj/a.rs",
+    "path:/s/\(shareTok)/a.md|/s/\(shareTok)/a.md",
+    "https://example.com|https://example.com",
+], "absolute, share, and web links allowed when relative paths disallowed")
+check(dLinkURL("src/x.rs", allowRelativePaths: false) == nil, "dLinkURL rejects relative path when disallowed")
+check(dLinkURL("./foo.md", allowRelativePaths: false) == nil, "dLinkURL rejects dot-relative path when disallowed")
+check(dPathFrom(dLinkURL("/home/user/a.rs", allowRelativePaths: false)!) == "/home/user/a.rs", "dLinkURL keeps absolute path when disallowed")
 if failed == 0 { print("link grammar: ok") }
 exit(failed == 0 ? 0 : 1)

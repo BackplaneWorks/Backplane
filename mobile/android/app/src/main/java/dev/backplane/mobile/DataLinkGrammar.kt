@@ -63,8 +63,100 @@ fun fileUrlPath(s: String): String? {
     return decoded + anchor
 }
 
-/** Converts a markdown link destination into a link target (`bppath:` for `file://` and hub paths, otherwise the URL). */
-fun linkTargetUrl(raw: String): String {
+private val reBlobRoute = Regex("^/blob/[A-Za-z0-9._-]+$")
+private val reWinAbsPath = Regex("^[A-Za-z]:[/\\\\].*")
+
+/** A `/blob/<id>` content-addressed image route (mirrors `native/host/src/md/links.rs::blob_route`). */
+fun blobImageRoute(raw: String): String? {
+    val clean = raw.trim().substringBefore('#').substringBefore('?')
+    if (!reBlobRoute.matches(clean)) return null
+    val id = clean.removePrefix("/blob/")
+    if (id.isEmpty() || id == "." || id == ".." || id.contains("..")) return null
+    return clean
+}
+
+/** A hub-served inline image route allowed in chat markdown (`![alt](/s/...)` or `![alt](/blob/...)`). */
+fun inlineImageRoute(raw: String): String? {
+    val trimmed = raw.trim()
+    val dest = if (trimmed.startsWith("<") && trimmed.indexOf('>', 1) > 0) {
+        trimmed.substring(1, trimmed.indexOf('>', 1))
+    } else {
+        trimmed.substringBefore(' ').removePrefix("<").removeSuffix(">")
+    }
+    return FileFetch.shareRoute(dest) ?: blobImageRoute(dest)
+}
+
+/** Whether `raw` is an absolute or self-rooted path (mirrors `web/src/md.ts::isAbsoluteOrSelfRootedPath`). */
+fun isAbsoluteOrSelfRootedPath(raw: String): Boolean {
+    val t = raw.trim()
+    if (t.isEmpty()) return false
+    if (FileFetch.shareRoute(t) != null || fileUrlPath(t) != null) return true
+    if (t.startsWith("backplane://")) return true
+    if ((t.startsWith("/") && !t.startsWith("//")) || t.startsWith("~/")) return true
+    return reWinAbsPath.matches(t) || t.startsWith("\\\\")
+}
+
+/** A segment produced when splitting inline hub-served images (`![alt](/s/...)` or `![alt](/blob/...)`) out of a paragraph. */
+data class InlineHubSegment(val isImage: Boolean, val alt: String, val value: String)
+
+/** Splits a paragraph into text segments and inline hub-served images (`![alt](/s/...)` or `![alt](/blob/...)`), skipping inline code spans. */
+fun splitInlineHubImages(text: String): List<InlineHubSegment> {
+    val out = ArrayList<InlineHubSegment>()
+    val plain = StringBuilder()
+    fun flush() {
+        val t = plain.toString().trim()
+        if (t.isNotEmpty()) out += InlineHubSegment(false, "", t)
+        plain.setLength(0)
+    }
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        if (c == '\\' && i + 1 < text.length) {
+            plain.append(c).append(text[i + 1]); i += 2; continue
+        }
+        if (c == '`') {
+            var n = 0; while (i + n < text.length && text[i + n] == '`') n++
+            val tick = "`".repeat(n)
+            val e = text.indexOf(tick, i + n)
+            if (e > 0) {
+                plain.append(text, i, e + n); i = e + n; continue
+            }
+            plain.append(tick); i += n; continue
+        }
+        if (c == '!' && text.startsWith("![", i)) {
+            var d = 0; var j = i + 1; var close = -1
+            while (j < text.length) {
+                if (text[j] == '\\') { j += 2; continue }
+                if (text[j] == '[') d++ else if (text[j] == ']') { d--; if (d == 0) { close = j; break } }
+                j++
+            }
+            if (close > 0 && close + 1 < text.length && text[close + 1] == '(') {
+                var pd = 0; var k = close + 1; var end = -1
+                while (k < text.length) {
+                    if (text[k] == '(') pd++ else if (text[k] == ')') { pd--; if (pd == 0) { end = k; break } }
+                    k++
+                }
+                if (end > 0) {
+                    val rawDest = text.substring(close + 2, end)
+                    val route = inlineImageRoute(rawDest)
+                    if (route != null) {
+                        val alt = text.substring(i + 2, close)
+                        flush()
+                        out += InlineHubSegment(true, alt, route)
+                        i = end + 1; continue
+                    }
+                }
+            }
+        }
+        plain.append(c); i++
+    }
+    flush()
+    return out
+}
+
+/** Converts a markdown link destination into a link target (`bppath:` for `file://` and hub paths, otherwise the URL).
+ *  When [allowRelativePaths] is false (bots / unbound chats), bare relative paths return null so they stay plain text. */
+fun linkTargetUrl(raw: String, allowRelativePaths: Boolean = true): String? {
     val trimmed = raw.trim()
     val url = if (trimmed.startsWith("<") && trimmed.indexOf('>', 1) > 0) {
         trimmed.substring(1, trimmed.indexOf('>', 1))
@@ -73,8 +165,12 @@ fun linkTargetUrl(raw: String): String {
     }
     fileUrlPath(url)?.let { return pathLink(it) }
     FileFetch.shareRoute(url)?.let { return pathLink(it) }
-    if (isPathText(url)) return pathLink(url)
+    if (isPathText(url)) {
+        if (!allowRelativePaths && !isAbsoluteOrSelfRootedPath(url)) return null
+        return pathLink(url)
+    }
     if ((url.startsWith("/") && !url.startsWith("//")) || url.startsWith("~/") || url.startsWith("./") || url.startsWith("../")) {
+        if (!allowRelativePaths && !isAbsoluteOrSelfRootedPath(url)) return null
         var rest = url
         var anchor = ""
         val hash = rest.indexOf('#')
@@ -94,7 +190,7 @@ fun linkTargetUrl(raw: String): String {
 private fun boundary(s: String, i: Int) = i == 0 || s[i - 1].isWhitespace() || s[i - 1] in "([{<\"'`,;:"
 
 /** The email, phone number or path that starts at s[i]. Web addresses are [webLink]'s. */
-fun autoLink(s: String, i: Int): LinkHit? {
+fun autoLink(s: String, i: Int, allowRelativePaths: Boolean = true): LinkHit? {
     if (i >= s.length || !boundary(s, i)) return null
     val c = s[i]
     if (!(c.isLetterOrDigit() || c in "+(/.~_@")) return null
@@ -106,7 +202,7 @@ fun autoLink(s: String, i: Int): LinkHit? {
     }
     if (tok.isNotEmpty()) {
         if (reEmail.matches(tok)) return LinkHit(i + tok.length, "mailto:$tok")
-        if (isPathText(tok)) return LinkHit(i + tok.length, pathLink(tok))
+        if (isPathText(tok) && (allowRelativePaths || isAbsoluteOrSelfRootedPath(tok))) return LinkHit(i + tok.length, pathLink(tok))
     }
     if (c == '+' || c == '(' || c.isDigit()) {
         val m = rePhone.find(s.substring(i, minOf(s.length, i + 24)))
@@ -133,11 +229,11 @@ fun webLink(s: String, i: Int): LinkHit? {
 }
 
 /** Plain text cut into runs (text, link or null): a message that is not Markdown (a user's, a room post). */
-fun linkRuns(text: String): List<Pair<String, String?>> {
+fun linkRuns(text: String, allowRelativePaths: Boolean = true): List<Pair<String, String?>> {
     val out = ArrayList<Pair<String, String?>>(); val plain = StringBuilder(); var i = 0
     fun flush() { if (plain.isNotEmpty()) { out += plain.toString() to null; plain.setLength(0) } }
     while (i < text.length) {
-        val h = webLink(text, i) ?: autoLink(text, i)
+        val h = webLink(text, i) ?: autoLink(text, i, allowRelativePaths)
         if (h != null) { flush(); out += text.substring(i, h.end) to h.url; i = h.end; continue }
         plain.append(text[i]); i++
     }

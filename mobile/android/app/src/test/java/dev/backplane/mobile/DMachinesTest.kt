@@ -23,4 +23,10 @@ class DMachinesTest {
         assertEquals(listOf("", "desk"), c.map { it.value }); assertTrue(c[0].on); assertTrue(c[1].away); assertEquals("desk · away", c[1].hint)
         assertTrue(parseChips(null).isEmpty())
     }
+    @Test fun machines_act_open_url_accepts_only_http_or_https() {
+        assertEquals("https://enterprise.example.com/v1/auth/oauth/start?x=1", machinesActOpenUrl(JSONObject("""{"url":"https://enterprise.example.com/v1/auth/oauth/start?x=1"}""")))
+        assertNull(machinesActOpenUrl(JSONObject("""{"url":"javascript:alert(1)"}""")))
+        assertNull(machinesActOpenUrl(JSONObject("""{"url":""}""")))
+        assertNull(machinesActOpenUrl(JSONObject("""{}""")))
+    }
 }
