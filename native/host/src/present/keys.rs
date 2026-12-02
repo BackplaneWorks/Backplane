@@ -315,7 +315,9 @@ pub fn account_sections(st: &State, id: &str, now_s: u64) -> Vec<Value> {
     for p in serde_json::from_str::<Value>(get("accounts.inventory")).ok().and_then(|v| v["profiles"].as_array().cloned()).unwrap_or_default().into_iter().filter(|p| p["provider"] == provider) {
         let ok = p["state"] == "connected";
         let why = match p["state"].as_str().unwrap_or("") { "connected" => "", "expired" => "Sign-in expired. Sign in again in Settings, Accounts.", "unchecked" => "Not checked yet.", "connecting" => "Signing in.", _ => "Not signed in." };
-        choices.push(json!({"label":format!("{}{}", p["label"].as_str().unwrap_or(""), left(&profile_allowance(&p, provider))),"value":format!("{}\u{1f}{}", p["id"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0)),
+        // a gateway account says so (it has no allowance to show)
+        let what = if p["kind"] == crate::settings::accounts_io::GATEWAY { " \u{b7} gateway".to_string() } else { left(&profile_allowance(&p, provider)) };
+        choices.push(json!({"label":format!("{}{}", p["label"].as_str().unwrap_or(""), what),"value":format!("{}\u{1f}{}", p["id"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0)),
             "on":p["id"].as_str() == Some(bound.as_str()),"ok":ok,"why":why}));
     }
     let mut out = vec![json!({"title":"Account","action":"account","choices":choices})];
@@ -941,5 +943,20 @@ mod tests {
         for id in ["t1", "t2"] {
             assert_eq!(cache.combo_for(&st, id), combo_of(&st, id, 1_700_000_000), "mismatch for {id}");
         }
+    }
+    #[test] fn a_gateway_accounts_picker_lists_its_models_and_the_claude_ai_list_stays_as_it_is() {
+        let mut m = info();
+        let before = picker_with("claude", "opus", "", "", Some(&m))["models"].clone();
+        // the hub's gateway models are accepted (settings/models.rs `accepts`), and listed only for a thread on that account
+        m["accepts"] = json!({"claude": ["openai/gpt-6", "z-ai/glm-5"]});
+        assert_eq!(picker_with("claude", "opus", "", "", Some(&m))["models"], before, "a thread on claude.ai sees what it saw");
+        let cat = vec![json!({"id":"openai/gpt-6","label":"OpenAI: GPT-6 \u{b7} openai/gpt-6","efforts":["low","high"]}), json!({"id":"z-ai/glm-5","label":"Z.ai: GLM 5 \u{b7} z-ai/glm-5","efforts":[]})];
+        let g = with_catalog(&m, "claude", &cat);
+        let p = picker_with("claude", "z-ai/glm-5", "", "", Some(&g));
+        assert_eq!(p["models"].as_array().unwrap().iter().map(|c| (c["value"].as_str().unwrap(), c["note"].as_str().unwrap(), c["on"].as_bool().unwrap())).collect::<Vec<_>>(),
+            [("", "Claude Code's own default", false), ("openai/gpt-6", "OpenAI: GPT-6 \u{b7} openai/gpt-6", false), ("z-ai/glm-5", "Z.ai: GLM 5 \u{b7} z-ai/glm-5", true)]);
+        assert!(p["chip"].as_str().unwrap().starts_with("claude / z-ai/glm-5"), "the model is kept, not sanitized away");
+        assert_eq!(model_efforts(Some(&g), "claude", "openai/gpt-6"), ["", "low", "high"]); assert!(model_efforts(Some(&g), "claude", "z-ai/glm-5").is_empty(), "no effort chips for a model the CLI gave none");
+        assert_eq!(crate::settings::models::sanitize_model("claude", "z-ai/glm-5", Some(&m)), "z-ai/glm-5", "kept at launch, where the hub's own list is read");
     }
 }

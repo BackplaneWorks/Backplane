@@ -332,10 +332,11 @@ pub fn same_logins(profiles: &[Value], provider: &str, id: &str, epoch: u64) -> 
 pub fn login_held(get: &dyn Fn(&str) -> String, profiles: &[Value], provider: &str, id: &str, epoch: u64, model: &str, now: u64) -> bool {
     hold_current(get, provider, id, epoch, model, now) || same_logins(profiles, provider, id, epoch).iter().any(|(i, e)| hold_current(get, provider, i, *e, model, now))
 }
-/// Profile.eligible: connected, the provider's, offers the model, has allowance left, and is not held.
+/// Profile.eligible: connected, the provider's, offers the model, has allowance left, and is not held. A gateway account (accounts_io.rs `GATEWAY`) never is: it bills per
+/// request and runs its own models, so it is used only by the threads that chose it, never as another account's failover or a one-shot's login.
 pub fn eligible(get: &dyn Fn(&str) -> String, now: u64, provider: &str, model: &str, profile: &Value) -> bool {
     let id = profile["id"].as_str().unwrap_or("");
-    profile["provider"] == provider && profile["state"] == "connected" && !id.is_empty() && profile_model(profile, model) && usage_score(profile, now, model) != Some(0) && !hold_current(get, provider, id, profile["epoch"].as_u64().unwrap_or(0), model, now)
+    profile["kind"] != crate::settings::accounts_io::GATEWAY && profile["provider"] == provider && profile["state"] == "connected" && !id.is_empty() && profile_model(profile, model) && usage_score(profile, now, model) != Some(0) && !hold_current(get, provider, id, profile["epoch"].as_u64().unwrap_or(0), model, now)
 }
 /// Pick.account: the eligible profile with the most remaining allowance. A reading that is unknown ranks as zero, so it comes after every known one; a tie goes to the
 /// earliest saved profile.
@@ -638,5 +639,14 @@ mod tests {
         assert!(transient_text("mid-turn 404 from Antigravity: NOT_FOUND (code 404)"));
         assert!(!transient_text("NOT_FOUND (code 404): Model not found"));
         assert!(auth_text("No browser is available here. Run agy --login."));
+    }
+    #[test] fn a_gateway_account_is_never_another_accounts_stand_in() {
+        let ok = serde_json::json!({"state":"ok","at":1000,"windows":[{"scope":"five_hour","used_percent":10.0}]});
+        let p = |id: &str, kind: &str| serde_json::json!({"id":id,"provider":"claude","kind":kind,"epoch":1,"state":"connected","catalog":[],"allowance":ok.clone()});
+        let none = |_: &str| String::new();
+        assert!(super::eligible(&none, 1000, "claude", "", &p("w", "")) && !super::eligible(&none, 1000, "claude", "", &p("g", "gateway")));
+        let ps = vec![p("g", "gateway"), p("w", "")];
+        assert_eq!(super::pick_account(&ps, &none, 1000, "claude", "").unwrap()["id"], "w", "the claude.ai account, never the gateway");
+        assert!(super::pick_account(&ps[..1], &none, 1000, "claude", "").is_none());
     }
 }

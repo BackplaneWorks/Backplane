@@ -10,8 +10,28 @@ pub use super::model_compat::{model_compatible, sanitize_model};
 /// Claude Code's aliases, for a CLI that cannot say its own list.
 pub const CLAUDE: &[&str] = &["fable", "opus", "sonnet", "haiku"];
 
-/// The detected info, its `models.all`, and parsed `Value`, once the hub has detected (or read its cache); None: the built-in value.
-static LIVE: RwLock<Option<(String, String, Arc<Value>)>> = RwLock::new(None);
+/// The detected info as detected, as served (with `accepts`), its `models.all`, and the served one parsed, once the hub has detected (or read its cache), or a gateway
+/// account's models were accepted; None: the built-in value.
+static LIVE: RwLock<Option<(String, String, String, Arc<Value>)>> = RwLock::new(None);
+/// The models Claude threads may run beyond the detected list: those of the hub's Claude gateway accounts (accounts_io.rs `GATEWAY`, `set_accepts`). The info in force carries
+/// them as `accepts: {claude: [...]}` only when there are some, so every sanitizer (`model_compatible`) keeps a gateway thread's model; the picker never lists them
+/// from there (a thread on the gateway gets its account's catalog, present/keys.rs `info_for_thread`).
+static ACCEPTS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+fn served(raw: &str) -> (String, String, String, Arc<Value>) {
+    let accepts = ACCEPTS.read().map(|a| a.clone()).unwrap_or_default();
+    let mut parsed = serde_json::from_str::<Value>(raw).unwrap_or(Value::Null);
+    let text = if accepts.is_empty() || !parsed.is_object() { raw.to_string() } else { parsed["accepts"] = json!({"claude": accepts}); parsed.to_string() };
+    let all = all_of(&parsed);
+    (raw.to_string(), text, all, Arc::new(parsed))
+}
+/// The gateway accounts' models become the ones Claude threads may run beyond the detected list (`ACCEPTS`); answers whether that changed.
+pub fn set_accepts(mut ids: Vec<String>) -> bool {
+    ids.sort(); ids.dedup();
+    { let mut a = ACCEPTS.write().unwrap_or_else(|e| e.into_inner()); if *a == ids { return false } *a = ids; }
+    let mut g = LIVE.write().unwrap_or_else(|e| e.into_inner());
+    let raw = g.as_ref().map(|x| x.0.clone()).unwrap_or_else(builtin);
+    *g = Some(served(&raw)); true
+}
 static BUILTIN_VAL: OnceLock<Arc<Value>> = OnceLock::new();
 /// Whether the hub detects its agents' models (the binary's start, models_probe::start): a test hub keeps the built-in value and asks no CLI.
 static DETECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -24,10 +44,8 @@ pub fn mark_probed() { PROBED_HERE.store(true, std::sync::atomic::Ordering::Rela
 /// The info in force becomes `info`; answers whether it changed.
 pub fn set_live(info: &str) -> bool {
     let mut g = LIVE.write().unwrap_or_else(|e| e.into_inner());
-    if g.as_ref().map_or(false, |(i, _, _)| i == info) { return false }
-    let parsed = serde_json::from_str::<Value>(info).unwrap_or(Value::Null);
-    let all = all_of(&parsed);
-    *g = Some((info.to_string(), all, Arc::new(parsed))); true
+    if g.as_ref().map_or(false, |(i, _, _, _)| i == info) { return false }
+    *g = Some(served(info)); true
 }
 
 /// Agy.version: the pinned Antigravity agent.
@@ -47,11 +65,11 @@ pub fn about() -> Value {
 }
 
 /// The info value in force (a JSON text, as the JS hub sends it): what the hub detected, else the built-in one.
-pub fn info() -> String { LIVE.read().ok().and_then(|g| g.as_ref().map(|(i, _, _)| i.clone())).unwrap_or_else(builtin) }
+pub fn info() -> String { LIVE.read().ok().and_then(|g| g.as_ref().map(|(_, i, _, _)| i.clone())).unwrap_or_else(builtin) }
 /// Parsed `models` info value in force (cached).
 pub fn info_value() -> Arc<Value> {
     if let Ok(g) = LIVE.read() {
-        if let Some((_, _, v)) = g.as_ref() { return v.clone() }
+        if let Some((_, _, _, v)) = g.as_ref() { return v.clone() }
     }
     BUILTIN_VAL.get_or_init(|| Arc::new(serde_json::from_str::<Value>(&builtin()).unwrap_or(Value::Null))).clone()
 }
@@ -67,7 +85,7 @@ pub fn builtin() -> String {
 
 /// The `models.all` info (new, not in the JS hub): every provider's models as rows the `&` mention offers, `{provider: [{value, label, ok, why}]}`. `value` is the id the
 /// `model` actions use; `ok` is false, with `why`, when the agent cannot be used now (its CLI is not installed). Claude's list is built in and always usable.
-pub fn all() -> String { LIVE.read().ok().and_then(|g| g.as_ref().map(|(_, a, _)| a.clone())).unwrap_or_else(|| all_of(&serde_json::from_str::<Value>(&builtin()).unwrap_or(Value::Null))) }
+pub fn all() -> String { LIVE.read().ok().and_then(|g| g.as_ref().map(|(_, _, a, _)| a.clone())).unwrap_or_else(|| all_of(&serde_json::from_str::<Value>(&builtin()).unwrap_or(Value::Null))) }
 pub fn all_of(models: &Value) -> String {
     let mut out = serde_json::Map::new();
     let Some(o) = models.as_object() else { return "{}".into() };

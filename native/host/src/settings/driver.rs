@@ -45,7 +45,13 @@ impl World {
     fn inventory(&self) -> Vec<Value> { serde_json::from_str::<Value>(&self.get("accounts.inventory")).ok().and_then(|v| v["profiles"].as_array().cloned()).unwrap_or_default() }
     fn binding(&self) -> (String, u64) { let b: Value = serde_json::from_str(&self.get(&accounts::binding_key(&self.thread, &self.provider))).unwrap_or(Value::Null); (b["id"].as_str().unwrap_or("").to_string(), b["epoch"].as_u64().unwrap_or(0)) }
     /// AF.Provider.managed: the thread is on a named account, or the provider has any connected profile at all.
-    pub fn managed(&self) -> bool { !self.binding().0.is_empty() || self.inventory().iter().any(|p| p["provider"] == self.provider.as_str()) }
+    /// A thread on a gateway account is not: its models are the gateway's, which no other account runs, so it waits or follows the provider order as a provider
+    /// without accounts does (fallback.rs `eligible` keeps every other thread off a gateway).
+    pub fn managed(&self) -> bool {
+        let (id, _) = self.binding();
+        if !id.is_empty() && accounts::profile(&self.get("accounts.inventory"), &id)["kind"] == crate::settings::accounts_io::GATEWAY { return false }
+        !id.is_empty() || self.inventory().iter().any(|p| p["provider"] == self.provider.as_str() && p["kind"] != crate::settings::accounts_io::GATEWAY)
+    }
     fn chain_on(&self) -> bool { fb::chain_on(self.settings.get("fallback.on").map(String::as_str)) }
     fn chain(&self) -> Vec<fb::Target> { fb::chain_of(self.settings.get("fallback.chain").map(String::as_str)) }
     /// A target of the order can run here: its CLI lists models (and this one, if named), or it is a provider alone with an account connected.

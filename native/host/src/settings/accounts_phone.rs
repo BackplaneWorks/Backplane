@@ -82,6 +82,7 @@ pub fn own(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
 pub fn row(p: &Value, holds: &Value, zone: &str, now: u64) -> Value {
     let id = s(p, "id"); let (line, tone) = state_line(s(p, "state"));
     let line = if s(p, "kind") == super::accounts_io::SYNC && s(p, "state") == "connected" { "connected, sync token" } else { line };
+    let line = if s(p, "kind") == super::accounts_io::GATEWAY && s(p, "state") == "connected" { "connected, API gateway" } else { line };
     // the hub's own CLI login under another name: one account, said so (its usage and holds count once)
     let line = if p["sameAsDefault"] == true && s(p, "state") == "connected" { "connected, the same account as the hub's own sign-in" } else { line };
     json!({"id":id,"provider":s(p, "provider"),"label":s(p, "label"),"email":s(&p["identity"], "email"),"state":s(p, "state"),"line":line,"tone":tone,
@@ -123,6 +124,8 @@ pub fn view(snap: &Value, id: &str, zone: &str, now: u64) -> Option<Value> {
     let act = |label: &str, action: &str, danger: bool| json!({"label":label,"action":action,"danger":danger});
     let actions: Vec<Value> = if busy { vec![act("Cancel sign-in", "cancel", false)] } else {
         let sync = s(p, "kind") == super::accounts_io::SYNC;
+        // a gateway has no sign-in on the phone (its key is given on the desktop): it is checked or removed
+        if s(p, "kind") == super::accounts_io::GATEWAY { return Some(gateway_view(snap, p, id, zone, now)) }
         let mut v = vec![if sync { act(if state == "disconnected" { "Make the sync token" } else { "Renew the sync token" }, "signin", false) } else { match state { "connected" => act("Sign in again", "signin", false), "expired" => act("Sign in again", "signin", false), _ => act("Sign in", "signin", false) } }];
         if matches!(state, "connected" | "expired" | "unchecked") { v.push(act("Check now", "check", false)) }
         v.push(act("Remove", "remove", true)); v
@@ -134,6 +137,15 @@ pub fn view(snap: &Value, id: &str, zone: &str, now: u64) -> Option<Value> {
     Some(json!({"id":id,"provider":provider,"title":if s(p, "kind") == super::accounts_io::SYNC { "Claude (sync)" } else { title(provider) },"label":s(p, "label"),"email":s(&p["identity"], "email"),"plan":s(&p["identity"], "plan"),"state":state,"line":line,"tone":tone,
         "message":if msg == super::accounts_io::EXPIRED_SHORT { "" } else { msg },"limits":limits,"hold":s(&snap["holds"][id], "text"),"bars":bars(&p["allowance"], snap["holds"][id]["text"].is_string(), zone, now),"signin":sg,"actions":actions,
         "remove":format!("Remove {}? Threads on it stop and must choose another account.", s(p, "label"))}))
+}
+/// View of a gateway account: what it is and where it sends requests, no usage bars (the gateway bills per request), and Check now and Remove.
+fn gateway_view(snap: &Value, p: &Value, id: &str, _zone: &str, _now: u64) -> Value {
+    let state = s(p, "state"); let (line, tone) = state_line(state);
+    let line = if state == "connected" { "connected, API gateway" } else { line };
+    let act = |label: &str, action: &str, danger: bool| json!({"label":label,"action":action,"danger":danger});
+    json!({"id":id,"provider":"claude","title":"Claude (gateway)","label":s(p, "label"),"email":"","plan":"","state":state,"line":line,"tone":tone,"message":if state == "connected" { "" } else { s(p, "message") },
+        "limits":[super::accounts_people::gateway_note(&json!({"state":"connected","baseUrl":p["baseUrl"],"catalog":p["catalog"]}))],"hold":s(&snap["holds"][id], "text"),"bars":[],"signin":Value::Null,
+        "actions":[act("Check now", "check", false), act("Remove", "remove", true)],"remove":format!("Remove {}? Threads on it stop and must choose another account.", s(p, "label"))})
 }
 /// The label a new sync account gets when the person gives none: "Claude sync 1" for the first.
 pub fn new_sync_label(snap: &Value, given: &str) -> String {
@@ -236,4 +248,14 @@ mod tests {
         assert_eq!(b.iter().map(|x| x["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Fable weekly", "7d opus", "7d sonnet x"]);
     }
     #[test] fn a_new_account_is_named_for_the_person_when_they_give_no_name() { assert_eq!(new_label(&snap(), "claude", "  "), "Claude 3"); assert_eq!(new_label(&snap(), "codex", "Laptop"), "Laptop"); }
+    #[test] fn a_gateway_account_reads_as_one_on_the_phone_and_offers_check_and_remove_only() {
+        let mut s = snap();
+        s["profiles"].as_array_mut().unwrap().push(json!({"id":"g","provider":"claude","kind":"gateway","label":"OpenRouter","state":"connected","baseUrl":"https://openrouter.ai/api","identity":{"auth":"gateway","host":"openrouter.ai"},"catalog":[{"id":"openai/gpt-6"}],"message":""}));
+        let r = row(&s["profiles"][3], &s["holds"], "", 1000);
+        assert_eq!((r["line"].as_str().unwrap(), r["limits"].as_str().unwrap()), ("connected, API gateway", ""));
+        let v = view(&s, "g", "", 1000).unwrap();
+        assert_eq!(v["title"], "Claude (gateway)"); assert!(v["bars"].as_array().unwrap().is_empty() && v["signin"].is_null());
+        assert_eq!(v["actions"].as_array().unwrap().iter().map(|a| a["action"].as_str().unwrap()).collect::<Vec<_>>(), ["check", "remove"]);
+        assert!(v["limits"][0].as_str().unwrap().starts_with("API gateway at openrouter.ai"));
+    }
 }

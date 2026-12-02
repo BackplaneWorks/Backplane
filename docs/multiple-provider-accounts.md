@@ -71,6 +71,16 @@ A Claude Code login cannot be copied between machines: its OAuth refresh token r
 - Codex has no sync kind: its subscription sign-in is ChatGPT's device login in a file store, and an `OPENAI_API_KEY` would bill the API rather than the subscription, so the hub does not offer one.
 - Test: `test/e2e/syncaccounts/run.sh` (two linked temp hubs, `claude_standin.py` plays `setup-token`).
 
+## Gateway accounts
+
+A gateway account runs Claude Code through an Anthropic-compatible gateway (OpenRouter by default, or a proxy on this machine) with the gateway's own models, the way `ANTHROPIC_BASE_URL=... ANTHROPIC_AUTH_TOKEN=... ANTHROPIC_API_KEY="" CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1 claude` does in a shell (`accounts_io.rs` `GATEWAY`).
+
+- Added on the desktop: Settings → Accounts → Add Claude gateway (the name in the add box; the address, empty for `https://openrouter.ai/api`; the API key in a masked box). The request is `accounts` `{op: add, provider: claude, kind: gateway, label, baseUrl, key}`. The address must be https (http only to this machine). The key goes straight into the vault as `hub.account.<id>.token`, as a sync token does: never in the registry (which keeps `kind` and `baseUrl`), a snapshot, an event, a log or a reply. The phones list a gateway account and its models, pick it for a thread, and offer Check now and Remove; adding one stays on the desktop (it takes a key).
+- Its child gets its own `CLAUDE_CONFIG_DIR` (so it never touches the claude.ai login), `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` (the key), an empty `ANTHROPIC_API_KEY` and `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`, after every inherited provider variable is removed (`gateway_env`, `scrub_for`), and no `forceLoginMethod` setting.
+- Check: no sign-in and no model turn. The gateway's own models list (`GET <base>/v1/models` with the key, read-only, `claude_usage.rs` `curl_gateway`; a 401 or 403 says the key was refused) and Claude Code's `initialize` models on the gateway (2.1.333 asks the gateway's `/v1/models` but answers with its own aliases only, so the gateway's list is the one that counts). The catalog is the gateway's list in its order, models without tool use left out, at most 200, each "Name · id" with the efforts Claude Code lists for it (`models_probe.rs` `gateway_catalog`); a gateway that lists nothing gets Claude Code's rows. It is read again each hour and kept in the account's folder (`gateway-models.json`) for a restart.
+- The thread picker lists that catalog for a thread on the account (`present/keys.rs` `info_for_thread`); every other thread's list is as before. The models of every gateway account are carried in the models info as `accepts.claude`, so the hub's sanitizers keep such a thread's model (`openai/gpt-6`) at launch.
+- No usage or allowance is read (a gateway bills per request): its card says it is an API gateway, with no bars and no errors. It is never another account's failover or a one-shot's (title, side question) login (`fallback.rs` `eligible`), and a thread on it never moves to another login when it cannot start (`account_route`): its models are the gateway's.
+
 ## Ownership and storage
 
 | Item | Owner / representation |
