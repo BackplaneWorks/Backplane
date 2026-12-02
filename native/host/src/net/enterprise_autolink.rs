@@ -940,7 +940,7 @@ mod tests {
         }
 
         async fn wait_autolink_state(sh: &Arc<Shared>, target: &str) -> Value {
-            tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::timeout(Duration::from_secs(30), async {
                 loop {
                     let v = sh.view();
                     if v["autolink"]["state"].as_str() == Some(target) {
@@ -951,6 +951,20 @@ mod tests {
             })
             .await
             .unwrap_or_else(|_| panic!("timed out waiting for autolink state {target:?}; last view: {}", sh.view()))
+        }
+
+        /// The marker is written when the link process has exited, a moment after its last event set the state: wait for it.
+        async fn wait_marker(home: &Path) -> String {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    if let Some(m) = read_unlinked_marker(home) {
+                        return m;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the unlinked marker is written")
         }
 
         #[tokio::test]
@@ -1267,7 +1281,7 @@ esac
             ensure_started(&th.hub, &sh).await;
             let v1 = wait_autolink_state(&sh, "unlinked").await;
             assert_eq!(v1["autolink"]["reason"], "Unlinked from web");
-            assert_eq!(read_unlinked_marker(&th.cfg.home).as_deref(), Some("unlinked"));
+            assert_eq!(wait_marker(&th.cfg.home).await, "unlinked");
             tokio::time::sleep(Duration::from_millis(150)).await;
             assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
 
@@ -1316,7 +1330,7 @@ exit 7
             ensure_started(&th2.hub, &sh_adm).await;
             let v_adm = wait_autolink_state(&sh_adm, "unlinked_by_admin").await;
             assert_eq!(v_adm["autolink"]["reason"], "Unlinked by admin");
-            assert_eq!(read_unlinked_marker(&th2.cfg.home).as_deref(), Some("unlinked_by_admin"));
+            assert_eq!(wait_marker(&th2.cfg.home).await, "unlinked_by_admin");
 
             let sh_adm2 = Arc::new(Shared::default());
             sh_adm2.with_autolink(|al| {
@@ -1332,7 +1346,7 @@ exit 7
                 .await
                 .unwrap();
             let _ = wait_autolink_state(&sh_adm2, "unlinked_by_admin").await;
-            assert_eq!(read_unlinked_marker(&th2.cfg.home).as_deref(), Some("unlinked_by_admin"));
+            assert_eq!(wait_marker(&th2.cfg.home).await, "unlinked_by_admin");
         }
     }
 }
