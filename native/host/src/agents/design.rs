@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 /// Bound on synchronous post-save / turn-end `commit_design` so a stalled `repo_lock` or git command never hangs `SaveDocument` / `kicad_edit` for 300 s or delays releasing document locks.
 pub const DESIGN_COMMIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Bound on acquiring a free document lock in `kicad_gate_take` so a stalled `work_lock` never silently hangs `kicad_edit`.
+pub const LOCK_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 /// (agents/world.rs `cwd` reads the same key by its text: a fold input reaches nothing outside its inputs)
@@ -69,10 +71,21 @@ impl Agents {
     /// thread on the spot, as `lock_acquire` would (released when its turn ends), instead of an error that only says to call it.
     /// A document another thread holds is refused as before: nothing blocks, nobody is queued without asking.
     pub async fn kicad_gate_take(self: &Arc<Self>, thread: &str, path: &str, ty: &str) -> Result<String, String> {
+        self.kicad_gate_take_within(thread, path, ty, LOCK_WAIT_TIMEOUT).await
+    }
+    pub(crate) async fn kicad_gate_take_within(self: &Arc<Self>, thread: &str, path: &str, ty: &str, limit: std::time::Duration) -> Result<String, String> {
         match self.kicad_gate(thread, path, ty).await {
             Err(why) if why.starts_with("writes to") => {
-                let name = kc::doc_lock(&kc::doc_of(&kc::route(path)));
-                let (ok, r) = self.tool_lock_acquire(thread, &json!({"name": name, "note": "editing"})).await;
+                let doc = kc::doc_of(&kc::route(path));
+                let name = kc::doc_lock(&doc);
+                let (ok, r) = match tokio::time::timeout(limit, self.tool_lock_acquire(thread, &json!({"name": name, "note": "editing"}))).await {
+                    Ok(res) => res,
+                    Err(_) => {
+                        let secs = limit.as_secs_f64();
+                        let secs_str = if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") };
+                        return Err(format!("document lock wait timed out after {secs_str} while acquiring lock `{name}` for {doc}"));
+                    }
+                };
                 if ok && r["held"] == true { self.kicad_gate(thread, path, ty).await } else { Err(why) }
             }
             r => r,
@@ -211,9 +224,13 @@ impl Agents {
             if let Some(p) = crate::files::kicad::coedit::person_now(&crate::files::kicad::ipc::pro_of(path)) { return (false, json!({"error": kedit::person_first(&p), "person": p})) }
         }
         let via = Via { ag: self, thread, path, person: std::sync::Mutex::new(Value::Null), caps: crate::files::kicad::ipc::runtime(&self.hub).await.caps };
+        let spill_dir = std::path::PathBuf::from(&self.hub.cfg.home).join("cache").join("kicad-edit");
         // which KiCad served this call's requests, counted as they are sent (ipc::SERVED, this call's own)
         use crate::files::kicad::ipc::{Served, SERVED};
-        let (r, served) = SERVED.scope(std::cell::RefCell::new(Served::default()), async { let r = kedit::run(&via, path, a).await; (r, SERVED.with(|s| s.borrow().word())) }).await;
+        let (r, served) = SERVED.scope(std::cell::RefCell::new(Served::default()), async {
+            let r = kedit::run_with_timeouts(&via, path, a, kedit::Timeouts::default(), Some(&spill_dir)).await;
+            (r, SERVED.with(|s| s.borrow().word()))
+        }).await;
         if kedit::writes(&a["ops"]) { crate::files::kicad::coedit::agent_wrote(&crate::files::kicad::ipc::pro_of(path)) }
         let served = json!(served);
         match r {
@@ -228,8 +245,12 @@ impl Agents {
                 // the thread's page holds the embedded KiCad: the edit never switches the frame the person's KiCad shows (Follow on or off; an
                 // agent's own viewer_show still does); Follow brings KiCad's view to it in the frame on show (kicad/follow.rs `pane`)
                 let in_pane = v["saved"].as_str() == Some(path) && crate::files::kicad::follow::in_pane(thread, path);
-                if followed && in_pane { crate::files::kicad::follow::pane(&self.hub, thread, path).await; self.hub.bump_views(); }
+                if followed && in_pane {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), crate::files::kicad::follow::pane(&self.hub, thread, path)).await;
+                    self.hub.bump_views();
+                }
                 if crate::files::kicad::follow::tool_shows(v["saved"].as_str() == Some(path), in_pane, followed || a["show"].as_bool().unwrap_or(true)) { if self.viewer_show(thread, path, "", false, false).await.0 { v["shown"] = json!(true) } }
+                kedit::cap_response(&mut v, kedit::RESPONSE_MAX_CHARS, Some(&spill_dir));
                 (true, v)
             }
             Err(e) => (false, json!({"error": e, "served_by": served})),

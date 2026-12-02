@@ -25,6 +25,67 @@ pub const ROWS: usize = 200;
 /// The characters one `find` answers with at most (about six thousand tokens): a board's every pad near a point was fifty thousand, more than a
 /// tool result may carry.
 pub const FIND_CHARS: usize = 24_000;
+/// Hard character ceiling for a single `kicad_edit` JSON response (~8k tokens, well below MCP tool-result limits).
+pub const RESPONSE_MAX_CHARS: usize = 32_000;
+/// Default max items shown in capped op arrays (created, routed, placed, raw IPC items, etc.).
+pub const CAP_ITEMS: usize = 24;
+/// Max pads shown in a footprint-swap op result.
+pub const CAP_PADS: usize = 48;
+/// Max characters for a single raw item in `find` (`raw: true`) or `ipc` before summarizing.
+pub const RAW_ITEM_MAX_CHARS: usize = 4_000;
+/// Max characters for a single `ipc` op result before compacting verbose fields.
+pub const IPC_RESULT_MAX_CHARS: usize = 8_000;
+/// Max characters for the top-level `nets` summary on schematic edits.
+pub const NETS_MAX_CHARS: usize = 6_000;
+
+/// Per-step and overall wall-clock timeouts for `kicad_edit`, keeping every step bounded well under the 300 s MCP timeout.
+#[derive(Clone, Debug)]
+pub struct Timeouts {
+    /// Overall wall-clock budget for the entire `kicad_edit` call.
+    pub total: std::time::Duration,
+    /// Timeout for a single IPC command (open, get, commit, update, create, delete, refill, etc.).
+    pub ipc: std::time::Duration,
+    /// Max wait for KiCad's task gate (`AS_BUSY`) per IPC call.
+    pub busy_wait: std::time::Duration,
+    /// Poll interval while waiting on KiCad's task gate.
+    pub busy_step: std::time::Duration,
+    /// Max wall-clock wait for a single library to load in `from_library`.
+    pub lib_wait: std::time::Duration,
+    /// Max wall-clock time for the `route` blocking router.
+    pub route: std::time::Duration,
+    /// Max wait for pre-edit `check_before` (DRC/ERC).
+    pub check_before: std::time::Duration,
+    /// Max wait for `SaveDocument` (including synchronous git design commit).
+    pub save: std::time::Duration,
+    /// Max wait for post-save schematic `nets` export.
+    pub nets: std::time::Duration,
+    /// Max wait for post-save `check` (DRC/ERC).
+    pub check_after: std::time::Duration,
+    /// Max wait for cleanup (`CMA_DROP`) after an op error or timeout.
+    pub cleanup: std::time::Duration,
+}
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            total: std::time::Duration::from_secs(210),
+            ipc: std::time::Duration::from_secs(45),
+            busy_wait: std::time::Duration::from_secs(45),
+            busy_step: BUSY_STEP,
+            lib_wait: std::time::Duration::from_secs(45),
+            route: std::time::Duration::from_secs(60),
+            check_before: std::time::Duration::from_secs(45),
+            save: std::time::Duration::from_secs(60),
+            nets: std::time::Duration::from_secs(30),
+            check_after: std::time::Duration::from_secs(45),
+            cleanup: std::time::Duration::from_secs(5),
+        }
+    }
+}
+
+fn fmt_dur(d: std::time::Duration) -> String {
+    let s = d.as_secs_f64();
+    if s >= 1.0 && (s - s.round()).abs() < 0.05 { format!("{} s", s.round() as u64) } else { format!("{s:.2} s") }
+}
 
 pub type Fut<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
 /// One raw IPC command: (fully qualified type, message) -> the response's message.
@@ -55,15 +116,41 @@ pub fn task_busy(e: &str) -> bool { e.contains("AS_BUSY") && (e.contains("a task
 pub fn busy_task(e: &str) -> &str {
     if let Some(r) = e.split("KiCad is busy with ").nth(1) { return r.split(" and answers").next().unwrap_or(r).trim() } // the hub's own words (embed::busy_words)
     e.split("a task is running: ").nth(1).map(|r| r.split(" (token ").next().unwrap_or(r).split(';').next().unwrap_or(r).trim()).filter(|s| !s.is_empty()).unwrap_or("a task") }
-struct Patient<'a> { c: &'a dyn Call, step: std::time::Duration, wait: std::time::Duration }
+struct Patient<'a> {
+    c: &'a dyn Call,
+    step: std::time::Duration,
+    wait: std::time::Duration,
+    ipc: std::time::Duration,
+    save: std::time::Duration,
+    total: std::time::Duration,
+    deadline: std::time::Instant,
+}
 impl Call for Patient<'_> {
     fn call<'b>(&'b self, ty: &'b str, msg: Value) -> Fut<'b> { Box::pin(async move {
-        let until = std::time::Instant::now() + self.wait;
-        loop { match self.c.call(ty, msg.clone()).await {
-            Err(e) if task_busy(&e) && std::time::Instant::now() < until => tokio::time::sleep(self.step).await,
-            // past the wait: what KiCad is busy with, in words, and to ask again (never KiCad's token and gate text)
-            Err(e) if task_busy(&e) => return Err(super::embed::busy_words(busy_task(&e), self.wait)),
-            r => return r } }
+        let short = ty.rsplit('.').next().unwrap_or(ty);
+        let step_max = if short == "SaveDocument" { self.save } else { self.ipc };
+        let busy_until = (std::time::Instant::now() + self.wait).min(self.deadline);
+        loop {
+            let now = std::time::Instant::now();
+            if now >= self.deadline {
+                return Err(format!("kicad_edit timed out after {} before IPC call {short}", fmt_dur(self.total)));
+            }
+            let rem = self.deadline.saturating_duration_since(now);
+            let limit = step_max.min(rem);
+            let res = match tokio::time::timeout(limit, self.c.call(ty, msg.clone())).await {
+                Ok(r) => r,
+                Err(_) => return Err(format!("IPC call {short} timed out after {}", fmt_dur(limit))),
+            };
+            match res {
+                Err(e) if task_busy(&e) && std::time::Instant::now() < busy_until => {
+                    let sleep_for = self.step.min(busy_until.saturating_duration_since(std::time::Instant::now()));
+                    if !sleep_for.is_zero() { tokio::time::sleep(sleep_for).await; }
+                }
+                // past the wait: what KiCad is busy with, in words, and to ask again (never KiCad's token and gate text)
+                Err(e) if task_busy(&e) => return Err(super::embed::busy_words(busy_task(&e), self.wait)),
+                r => return r,
+            }
+        }
     }) }
     fn sheet_texts(&self) -> Option<Vec<String>> { self.c.sheet_texts() }
     fn check<'a>(&'a self) -> Fut<'a> { self.c.check() }
@@ -930,7 +1017,54 @@ pub fn fill(msg: &mut Value, doc: &Value) {
         _ => {}
     }
 }
-/// A raw response made short: created and updated items as their ids and status, empties dropped.
+/// Compact a single raw KiCad item if its JSON exceeds `max_chars`.
+pub fn compact_raw_item(raw: &Value, max_chars: usize) -> Value {
+    let len = serde_json::to_string(raw).map(|s| s.len()).unwrap_or(0);
+    if len <= max_chars { return raw.clone() }
+    let k = kind_of(raw);
+    if !k.is_empty() {
+        let mut r = row(k, raw, false);
+        if let Some(o) = r.as_object_mut() {
+            o.insert("truncated_raw_bytes".into(), json!(len));
+        }
+        return r;
+    }
+    let mut out = Map::new();
+    if let Some(t) = raw.get("@type").and_then(Value::as_str) { out.insert("@type".into(), json!(t)); }
+    if let Some(id) = raw.get("id").and_then(|v| v.get("value")).and_then(Value::as_str) { out.insert("id".into(), json!(id)); }
+    if let Some(n) = raw.get("name").and_then(Value::as_str) { out.insert("name".into(), json!(n)); }
+    out.insert("truncated_raw_bytes".into(), json!(len));
+    out.insert("note".into(), json!("raw item exceeded size limit"));
+    Value::Object(out)
+}
+
+/// Truncate a string to at most `max_chars` characters, appending an ellipsis indicator.
+fn clip_str(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    let rest = chars.count();
+    if rest == 0 { head } else { format!("{head}... (+{rest} chars)") }
+}
+
+/// Cap a JSON array in place to at most `max_items` elements and `max_chars` serialized bytes, returning the omitted count.
+fn cap_array_in_place(a: &mut Vec<Value>, max_items: usize, max_chars: usize, item_max: usize) -> usize {
+    let total = a.len();
+    let mut kept = Vec::with_capacity(total.min(max_items));
+    let mut size = 2usize;
+    for item in a.drain(..).take(max_items) {
+        let item = if item_max > 0 { compact_raw_item(&item, item_max) } else { item };
+        let ilen = serde_json::to_string(&item).map(|s| s.len()).unwrap_or(0) + 1;
+        if size + ilen > max_chars && !kept.is_empty() { break }
+        size += ilen;
+        kept.push(item);
+    }
+    let omitted = total.saturating_sub(kept.len());
+    *a = kept;
+    omitted
+}
+
+/// A raw response made short: created and updated items as their ids and status, empties dropped,
+/// and verbose arrays/blobs capped so a raw `ipc` op never overflows the tool-result limit.
 pub fn brief(mut msg: Value) -> Value {
     for k in ["created_items", "updated_items"] {
         if let Some(a) = msg.get_mut(k).and_then(Value::as_array_mut) {
@@ -939,7 +1073,175 @@ pub fn brief(mut msg: Value) -> Value {
     }
     if msg["@type"] == "google.protobuf.Empty" { return json!({}) }
     if let Some(o) = msg.as_object_mut() { o.remove("header"); }
+    // Bound raw IPC payloads (e.g. GetItems, GetItemsByNet, GetSchematicNetlist, GetNets, PlaceFootprintFromLibrary)
+    let total_len = serde_json::to_string(&msg).map(|s| s.len()).unwrap_or(0);
+    if total_len > IPC_RESULT_MAX_CHARS {
+        if let Some(o) = msg.as_object_mut() {
+            let keys: Vec<String> = o.keys().cloned().collect();
+            let mut extra: Vec<(String, Value)> = vec![];
+            for k in keys {
+                if let Some(v) = o.get_mut(&k) {
+                    match v {
+                        Value::Array(a) => {
+                            let orig = a.len();
+                            let omitted = cap_array_in_place(a, CAP_ITEMS, IPC_RESULT_MAX_CHARS / 2, RAW_ITEM_MAX_CHARS);
+                            if omitted > 0 {
+                                extra.push((format!("{k}_total"), json!(orig)));
+                                extra.push((format!("{k}_truncated"), json!(omitted)));
+                            }
+                        }
+                        Value::String(s) if s.len() > 2048 => {
+                            *s = clip_str(s, 1024);
+                        }
+                        Value::Object(_) => {
+                            let vlen = serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
+                            if vlen > RAW_ITEM_MAX_CHARS {
+                                *v = compact_raw_item(v, RAW_ITEM_MAX_CHARS);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for (k, v) in extra { o.insert(k, v); }
+        }
+    }
     msg
+}
+
+/// Recursively compact arrays and long strings inside a JSON value to fit within a budget.
+fn shrink_value(v: &mut Value, max_arr: usize, max_str: usize, max_obj_chars: usize) {
+    match v {
+        Value::Array(a) => {
+            if a.len() > max_arr {
+                let omitted = a.len() - max_arr;
+                a.truncate(max_arr);
+                for x in a.iter_mut() { shrink_value(x, max_arr, max_str, max_obj_chars); }
+                a.push(json!({"truncated": omitted}));
+            } else {
+                for x in a.iter_mut() { shrink_value(x, max_arr, max_str, max_obj_chars); }
+            }
+        }
+        Value::Object(o) => {
+            let keys: Vec<String> = o.keys().cloned().collect();
+            let mut extra: Vec<(String, Value)> = vec![];
+            for k in keys {
+                if let Some(val) = o.get_mut(&k) {
+                    match val {
+                        Value::Array(a) if a.len() > max_arr => {
+                            let orig = a.len();
+                            a.truncate(max_arr);
+                            for x in a.iter_mut() { shrink_value(x, max_arr, max_str, max_obj_chars); }
+                            extra.push((format!("{k}_total"), json!(orig)));
+                            extra.push((format!("{k}_truncated"), json!(orig - max_arr)));
+                        }
+                        Value::String(s) if s.chars().count() > max_str => {
+                            *s = clip_str(s, max_str);
+                        }
+                        Value::Object(sub) => {
+                            let slen = serde_json::to_string(sub).map(|s| s.len()).unwrap_or(0);
+                            if max_obj_chars > 0 && slen > max_obj_chars && sub.len() > max_arr {
+                                let orig = sub.len();
+                                let keep: Vec<String> = sub.keys().take(max_arr).cloned().collect();
+                                sub.retain(|sk, _| keep.contains(sk));
+                                for x in sub.values_mut() { shrink_value(x, max_arr, max_str, max_obj_chars); }
+                                extra.push((format!("{k}_total"), json!(orig)));
+                                extra.push((format!("{k}_truncated"), json!(orig - sub.len())));
+                            } else {
+                                shrink_value(val, max_arr, max_str, max_obj_chars);
+                            }
+                        }
+                        _ => shrink_value(val, max_arr, max_str, max_obj_chars),
+                    }
+                }
+            }
+            for (k, val) in extra { o.entry(k).or_insert(val); }
+        }
+        Value::String(s) if s.chars().count() > max_str => *s = clip_str(s, max_str),
+        _ => {}
+    }
+}
+
+/// Cap the final `kicad_edit` JSON response so its serialized length never exceeds `max_chars`.
+/// When `spill_dir` is provided and truncation occurs, writes the full un-capped JSON to a temp file there
+/// and records its path in `full_report_path`.
+pub fn cap_response(out: &mut Value, max_chars: usize, spill_dir: Option<&std::path::Path>) {
+    let raw_json = match serde_json::to_string(out) { Ok(s) => s, Err(_) => return };
+    if raw_json.len() <= max_chars { return }
+
+    // Best-effort spill of the full raw report so the agent can inspect it if needed
+    let spilled = spill_dir.and_then(|dir| {
+        let _ = std::fs::create_dir_all(dir);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let p = dir.join(format!("kicad-edit-{}-{nanos}.json", std::process::id()));
+        std::fs::write(&p, &raw_json).ok()?;
+        Some(p.to_string_lossy().into_owned())
+    });
+    if let Some(o) = out.as_object_mut() {
+        o.insert("truncated".into(), json!(true));
+        if let Some(p) = spilled { o.insert("full_report_path".into(), json!(p)); }
+    }
+
+    // Pass 1: compact verbose arrays/objects inside `results` and `nets`
+    if let Some(o) = out.as_object_mut() {
+        if let Some(res) = o.get_mut("results").and_then(Value::as_array_mut) {
+            for r in res.iter_mut() { shrink_value(r, 8, 512, 2048); }
+        }
+        if let Some(nets) = o.get_mut("nets") { shrink_value(nets, 8, 128, 1024); }
+    }
+    if serde_json::to_string(out).map(|s| s.len()).unwrap_or(0) <= max_chars { return }
+
+    // Pass 2: tighter compaction inside `results` and `nets`
+    if let Some(o) = out.as_object_mut() {
+        if let Some(res) = o.get_mut("results").and_then(Value::as_array_mut) {
+            for r in res.iter_mut() { shrink_value(r, 2, 160, 512); }
+        }
+        if let Some(nets) = o.get_mut("nets") {
+            let count = nets.as_object().map(|m| m.len()).unwrap_or(0);
+            *nets = json!({"truncated": count});
+        }
+    }
+    if serde_json::to_string(out).map(|s| s.len()).unwrap_or(0) <= max_chars { return }
+
+    // Pass 3: cap `results` array itself (head + tail representative entries) until under `max_chars`
+    if let Some(res) = out.get("results").and_then(Value::as_array).cloned() {
+        let orig_len = res.len();
+        let mut keep = orig_len.min(16);
+        loop {
+            let mut trimmed = Vec::new();
+            if keep >= 2 && orig_len > keep {
+                let head = keep / 2;
+                let tail = keep - head;
+                trimmed.extend(res[..head].iter().cloned());
+                trimmed.extend(res[orig_len - tail..].iter().cloned());
+            } else {
+                trimmed.extend(res.iter().take(keep).cloned());
+            }
+            let omitted = orig_len.saturating_sub(trimmed.len());
+            let mut candidate = out.clone();
+            if let Some(co) = candidate.as_object_mut() {
+                co.insert("results".into(), Value::Array(trimmed));
+                if omitted > 0 {
+                    co.insert("results_total".into(), json!(orig_len));
+                    co.insert("results_truncated".into(), json!(omitted));
+                }
+            }
+            if serde_json::to_string(&candidate).map(|s| s.len()).unwrap_or(0) <= max_chars || keep == 0 {
+                *out = candidate;
+                break;
+            }
+            keep /= 2;
+        }
+    }
+    if serde_json::to_string(out).map(|s| s.len()).unwrap_or(0) <= max_chars { return }
+
+    // Pass 4: extreme fallback if non-results fields (e.g. huge `person` or `check`) still push over `max_chars`
+    if let Some(o) = out.as_object_mut() {
+        for k in ["person", "schematic_lint", "check", "results"] {
+            if let Some(v) = o.get_mut(k) { shrink_value(v, 2, 120, 256); }
+            if serde_json::to_string(o).map(|s| s.len()).unwrap_or(0) <= max_chars { break }
+        }
+    }
 }
 /// The full command name of a short one (`GetItems`, or a wrong package before a right name).
 pub fn full_type(ty: &str) -> String {
@@ -979,7 +1281,9 @@ struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed:
     /// Copper moved or was added (a route, a placement, a track): every zone is refilled before the save, so no pour is left over the new copper.
     refill_all: bool,
     /// Schematic `add` quality tracking for wall-of-labels lint.
-    sch_added: bool, symbols_added: usize, pin_stubs_added: usize, explicit_wires_added: usize }
+    sch_added: bool, symbols_added: usize, pin_stubs_added: usize, explicit_wires_added: usize,
+    /// Per-step timeouts and overall wall-clock deadline for this `kicad_edit` call.
+    timeouts: Timeouts, deadline: std::time::Instant }
 /// Rows a change answers with: what the items are now, so nothing is read again to check it.
 /// What `from_library` does next after KiCad answered "not found": wait for the library, ask once more at once, or give up (its words, or
 /// empty for KiCad's own "not found").
@@ -1123,8 +1427,12 @@ impl Run<'_> {
     async fn from_library(&mut self, ty: &str, msg: Value) -> Result<Value, String> {
         let nick = msg["lib_id"]["library_nickname"].as_str().unwrap_or("").to_string();
         let lt = if ty.ends_with("PlaceSymbolFromLibrary") { "LT_SYMBOL" } else { "LT_FOOTPRINT" };
+        let lib_deadline = (std::time::Instant::now() + self.timeouts.lib_wait).min(self.deadline);
         let mut wait = LibWait::default();
         loop {
+            if std::time::Instant::now() >= lib_deadline {
+                return Err(format!("library load for `{nick}` timed out after {}", fmt_dur(self.timeouts.lib_wait)));
+            }
             let id = self.c.call(&format!("{C}BeginCommit"), json!({"header": self.header(&Value::Null)})).await?["id"].clone();
             let made = self.c.call(ty, msg.clone()).await;
             self.c.call(&format!("{C}EndCommit"), json!({"header": self.header(&Value::Null), "id": id, "action": "CMA_DROP"})).await?;
@@ -1134,7 +1442,11 @@ impl Run<'_> {
             // footprint rows wait their turn, INVALID with no footprint row LOADING
             let seen = self.c.call(&format!("{C}GetLibraryStatuses"), json!({"types": ["LT_SYMBOL", "LT_FOOTPRINT"], "scope": "LTS_BOTH"})).await.ok().map(|r| lib_seen(&r, &nick, lt));
             match wait.next(&nick, seen) {
-                LibStep::Wait => tokio::time::sleep(self.lib_step).await,
+                LibStep::Wait => {
+                    let rem = lib_deadline.saturating_duration_since(std::time::Instant::now());
+                    if rem.is_zero() { return Err(format!("{e}; library load for `{nick}` timed out after {}", fmt_dur(self.timeouts.lib_wait))); }
+                    tokio::time::sleep(self.lib_step.min(rem)).await;
+                }
                 LibStep::Retry => {}
                 LibStep::Fail(why) => return Err(if why.is_empty() { e } else { format!("{e}; {why}") }),
             }
@@ -1328,7 +1640,13 @@ impl Run<'_> {
             "find" => {
                 let sel = if let Some(k) = op["find"].as_str() { json!({"kind": k}) } else { selector(&op["find"], self.board) }; let kind = sel["kind"].as_str().unwrap_or("").to_string(); let limit = sel["limit"].as_u64().map_or(ROWS, |n| n as usize);
                 if kind == "net" { let r = self.c.call(&format!("{B}GetNets"), json!({"board": self.doc})).await?;
-                    let names: Vec<&str> = r["nets"].as_array().into_iter().flatten().filter_map(|n| n["name"].as_str()).filter(|n| !n.is_empty() && sel["name"].as_str().map_or(true, |p| glob(p, n))).collect(); return Ok(json!({"nets": names})) }
+                    let names: Vec<&str> = r["nets"].as_array().into_iter().flatten().filter_map(|n| n["name"].as_str()).filter(|n| !n.is_empty() && sel["name"].as_str().map_or(true, |p| glob(p, n))).collect();
+                    let total = names.len();
+                    let (mut kept, mut size) = (vec![], 0usize);
+                    for name in names.into_iter().take(limit) { size += name.len() + 3; if size > FIND_CHARS && !kept.is_empty() { break } kept.push(name) }
+                    let mut out = json!({"nets": kept});
+                    if total > kept.len() { out["total"] = json!(total); out["truncated"] = json!(total - kept.len()); out["more"] = json!(format!("{} more: narrow the selector (name glob) or give limit", total - kept.len())) }
+                    return Ok(out) }
                 // KiCad shows a commit's changes only once it ends: a find after a change ends the commit so far, and its rows are the document as changed
                 self.settle(i).await?;
                 let wf = sel["fields"].as_bool().unwrap_or(false);
@@ -1337,9 +1655,12 @@ impl Run<'_> {
                     else if sel["raw"].as_bool().unwrap_or(false) { self.pick(&sel).await?.into_iter().map(|(raw, _)| raw).collect() }
                     else { self.pick(&sel).await?.iter().map(|(raw, _)| row(&kind, raw, wf)).collect() };
                 let n = rows.len(); let (mut kept, mut size) = (vec![], 0usize);
-                for r in rows.into_iter().take(limit) { size += r.to_string().len(); if size > FIND_CHARS && !kept.is_empty() { break } kept.push(r) }
+                for r in rows.into_iter().take(limit) {
+                    let r = if r.to_string().len() > FIND_CHARS { compact_raw_item(&r, FIND_CHARS) } else { r };
+                    size += r.to_string().len(); if size > FIND_CHARS && !kept.is_empty() { break } kept.push(r)
+                }
                 let shown = kept.len(); let mut out = json!({"rows": kept});
-                if n > shown { out["more"] = json!(format!("{} more: narrow the selector (ref, net, layer, a smaller near){}", n - shown, if shown < limit.min(n) { "" } else { " or give limit" })) }
+                if n > shown { out["total"] = json!(n); out["truncated"] = json!(n - shown); out["more"] = json!(format!("{} more: narrow the selector (ref, net, layer, a smaller near){}", n - shown, if shown < limit.min(n) { "" } else { " or give limit" })) }
                 Ok(out)
             }
             v @ ("move" | "set") => {
@@ -1362,8 +1683,12 @@ impl Run<'_> {
                 let swap = if kind == "footprint" { with.remove("footprint") } else { None };
                 if let Some(lib) = &swap { let lib = lib.as_str().ok_or("footprint is Library:Footprint")?.to_string(); self.settle(i).await?; self.refill_all = true;
                     let mut done = vec![]; for (raw, sheet) in &picked { self.added.push(text3(&raw["reference_field"]).to_string()); done.push((self.swap(raw, &lib).await?, sheet.clone())) }
-                    if with.is_empty() { let pads: Vec<Value> = done.iter().flat_map(|(f, _)| pad_rows(f)).map(|mut p| { if let Some(o) = p.as_object_mut() { o.remove("id"); o.remove("pin"); } p }).collect();
-                        let n = done.len(); self.update_body("footprint", done).await?; return Ok(json!({"swapped": n, "footprint": lib, "pads": pads})) }
+                    if with.is_empty() { let mut pads: Vec<Value> = done.iter().flat_map(|(f, _)| pad_rows(f)).map(|mut p| { if let Some(o) = p.as_object_mut() { o.remove("id"); o.remove("pin"); } p }).collect();
+                        let n = done.len(); self.update_body("footprint", done).await?;
+                        let pads_total = pads.len();
+                        let mut out = json!({"swapped": n, "footprint": lib});
+                        if pads_total > CAP_PADS { pads.truncate(CAP_PADS); out["pads"] = json!(pads); out["pads_total"] = json!(pads_total); out["pads_truncated"] = json!(pads_total - CAP_PADS); } else { out["pads"] = json!(pads); }
+                        return Ok(out) }
                     return Err("footprint goes in a set of its own (then set the other keys)".into()) }
                 for (mut raw, sheet) in picked {
                     let mut w = with.clone();
@@ -1436,7 +1761,14 @@ impl Run<'_> {
                         ids.push(rw) }
                 }
                 if self.board && list.iter().any(|it| it["track"].is_object() || it["via"].is_object()) { self.refill_all = true }
-                let mut out = json!({"created": ids}); if quiet > 0 { out["and"] = json!(format!("{quiet} wires, labels and power symbols")) }
+                let total_ids = ids.len();
+                let mut out = if total_ids > CAP_ITEMS {
+                    ids.truncate(CAP_ITEMS);
+                    json!({"created": ids, "total": total_ids, "truncated": total_ids - CAP_ITEMS})
+                } else {
+                    json!({"created": ids})
+                };
+                if quiet > 0 { out["and"] = json!(format!("{quiet} wires, labels and power symbols")) }
                 for (k, v) in note { out[k.as_str()] = v }
                 Ok(out)
             }
@@ -1490,7 +1822,9 @@ impl Run<'_> {
                 let wof: std::collections::HashMap<String, f64> = nets.iter().cloned().zip(ws).collect(); let copper = board.layers.clone();
                 let stands: Vec<kr::Item> = board.items.iter().filter(|i| matches!(i.kind, kr::Kind::Pad | kr::Kind::Via) && self.vacated.iter().any(|v| v.0 == i.net)).cloned().collect();
                 type Res = Vec<(String, Result<kr::Routed, (kr::Routed, String)>)>;
-                let (res, wof) = tokio::task::spawn_blocking(move || { let mut order = nets; let mut best: Option<Res> = None;
+                let route_limit = self.timeouts.route.min(self.deadline.saturating_duration_since(std::time::Instant::now()));
+                if route_limit.is_zero() { return Err(format!("kicad_edit timed out after {} before board routing", fmt_dur(self.timeouts.total))) }
+                let (res, wof) = tokio::time::timeout(route_limit, tokio::task::spawn_blocking(move || { let mut order = nets; let mut best: Option<Res> = None;
                     let bad = |r: &Res| r.iter().filter(|x| x.1.is_err()).count();
                     for _ in 0..4 { let mut b = board.clone();
                         // a net with no way on the signal layers is tried once more with the plane layers too
@@ -1501,7 +1835,9 @@ impl Run<'_> {
                         if best.as_ref().map_or(true, |x| n < bad(x)) { best = Some(res) }
                         if order.len() < 2 { break }
                         if n == 0 || next == order { break } order = next }
-                    (best.unwrap_or_default(), wof) }).await.map_err(|e| format!("the router stopped: {e}"))?;
+                    (best.unwrap_or_default(), wof) })).await
+                    .map_err(|_| format!("board routing timed out after {} (try routing fewer nets per kicad_edit call)", fmt_dur(route_limit)))?
+                    .map_err(|e| format!("the router stopped: {e}"))?;
                 let (mut items, mut routed, mut failed) = (vec![], vec![], vec![]); self.touched.extend(wof.keys().cloned());
                 for (net, r) in res { let (r, why) = match r { Ok(r) => (r, None), Err((r, e)) => (r, Some(e)) };
                     for (a, z, l) in &r.tracks { items.push(json!({"@type": format!("{BT}Track"), "start": to_xy(a.0, a.1), "end": to_xy(z.0, z.1), "width": {"value_nm": nm(wof[&net])}, "layer": layer_enum(&copper[*l]), "net": {"name": net}})) }
@@ -1575,7 +1911,19 @@ impl Run<'_> {
                     let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": items})).await?; if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) } }
                 // nets that were already whole are counted, not listed
                 let whole = routed.iter().filter(|r| r["length"] == 0.0).count(); routed.retain(|r| r["length"] != 0.0);
-                let mut out = json!({"routed": routed}); if ripped > 0 { out["ripped_up"] = json!(ripped) } if !crossing.is_empty() { out["rerouted_off_the_pads"] = json!(crossing) } if trimmed > 0 { out["old_stubs_trimmed"] = json!(trimmed) } if whole > 0 { out["already_connected"] = json!(whole) } if !failed.is_empty() { out["failed"] = json!(failed) }
+                let routed_total = routed.len();
+                let mut out = if routed_total > CAP_ITEMS { routed.truncate(CAP_ITEMS); json!({"routed": routed, "routed_total": routed_total, "routed_truncated": routed_total - CAP_ITEMS}) } else { json!({"routed": routed}) };
+                if ripped > 0 { out["ripped_up"] = json!(ripped) }
+                if !crossing.is_empty() {
+                    let ct = crossing.len();
+                    if ct > CAP_ITEMS { crossing.truncate(CAP_ITEMS); out["rerouted_off_the_pads"] = json!(crossing); out["rerouted_off_the_pads_truncated"] = json!(ct - CAP_ITEMS); } else { out["rerouted_off_the_pads"] = json!(crossing) }
+                }
+                if trimmed > 0 { out["old_stubs_trimmed"] = json!(trimmed) }
+                if whole > 0 { out["already_connected"] = json!(whole) }
+                if !failed.is_empty() {
+                    let ft = failed.len();
+                    if ft > CAP_ITEMS { failed.truncate(CAP_ITEMS); out["failed"] = json!(failed); out["failed_total"] = json!(ft); out["failed_truncated"] = json!(ft - CAP_ITEMS); } else { out["failed"] = json!(failed) }
+                }
                 Ok(out)
             }
             "place" => {
@@ -1603,7 +1951,8 @@ impl Run<'_> {
                     rows.push(json!({"ref": r, "at": [x, y], "rot": nr, "layer": layer_name(raw["layer"].as_str().unwrap_or("")), "pad": pad, "near": target, "distance": (d * 1000.0).round() / 1000.0})); ups.push((raw, Value::Null, false));
                 }
                 self.update("footprint", ups).await?; self.refill_all = true;
-                Ok(json!({"placed": rows}))
+                let placed_total = rows.len();
+                if placed_total > CAP_ITEMS { rows.truncate(CAP_ITEMS); Ok(json!({"placed": rows, "placed_total": placed_total, "placed_truncated": placed_total - CAP_ITEMS})) } else { Ok(json!({"placed": rows})) }
             }
             "netclass" => { self.wrote = true; for (ty, msg) in netclass_msgs(&op["netclass"], &self.doc["project"])? { self.c.call(&ty, msg).await?; }
                 // answered with the class as the project now has it
@@ -1757,9 +2106,22 @@ impl Run<'_> {
 /// The whole edit: `{path, ops: [...], message?, save?}` -> `{results: [...], saved}`. An op that fails drops the commit: nothing of this
 /// call's item changes stays (net classes, rules and raw `ipc` commands that already ran are named in the error).
 pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
+    run_with_timeouts(c, path, a, Timeouts::default(), None).await
+}
+
+/// [`run`] with explicit per-step timeouts and an optional spill directory for oversized full reports.
+pub async fn run_with_timeouts(
+    c: &dyn Call,
+    path: &str,
+    a: &Value,
+    timeouts: Timeouts,
+    spill_dir: Option<&std::path::Path>,
+) -> Result<Value, String> {
     let ops = match &a["ops"] { Value::Array(o) if !o.is_empty() => o.clone(), _ => return Err(format!("ops is a list of edits: {ALL_OPS}")) };
     if let Some((i, _)) = ops.iter().enumerate().find(|(_, o)| verb(o).is_empty()) { return Err(format!("op {}: an op is one of {ALL_OPS}", i + 1)) }
-    let patient = Patient { c, step: BUSY_STEP, wait: BUSY_WAIT }; let c: &dyn Call = &patient;
+    let deadline = std::time::Instant::now() + timeouts.total;
+    let patient = Patient { c, step: timeouts.busy_step, wait: timeouts.busy_wait, ipc: timeouts.ipc, save: timeouts.save, total: timeouts.total, deadline };
+    let c: &dyn Call = &patient;
     // If every op is `close`, avoid opening a document that is already closed.
     let doc = if ops.iter().all(|o| verb(o) == "close") {
         let ty = if path.ends_with(".kicad_pcb") { "DOCTYPE_PCB" } else if path.ends_with(".kicad_sch") { "DOCTYPE_SCHEMATIC" } else { return Err("path is the board (.kicad_pcb) or the schematic (.kicad_sch) to edit".into()) };
@@ -1768,21 +2130,45 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
             None => return Ok(json!({"results": ops.iter().map(|_| json!({"closed": path, "already_closed": true})).collect::<Vec<_>>()})),
         }
     } else {
-        Run::open(c, path).await?
+        Run::open(c, path).await.map_err(|e| if e.contains("timed out") { format!("document open: {e}") } else { e })?
     };
     let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board: path.ends_with(".kicad_pcb"), closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
-        message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split: 0, templates: Default::default() };
+        message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split: 0, templates: Default::default(), timeouts: timeouts.clone(), deadline };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
     let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "find" | "reload_library" | "revert" | "close" | ""));
     let checking = will_save && a["save"].as_bool().unwrap_or(true) && a["check"].as_bool().unwrap_or(true);
-    let before = if checking { c.check_before().await.unwrap_or(Value::Null) } else { Value::Null };
+    let mut check_before_note: Option<String> = None;
+    let before = if checking {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        let lim = timeouts.check_before.min(rem);
+        if lim.is_zero() {
+            check_before_note = Some(format!("pre-edit DRC/ERC skipped (kicad_edit {} budget exhausted)", fmt_dur(timeouts.total)));
+            Value::Null
+        } else {
+            match tokio::time::timeout(lim, c.check_before()).await {
+                Ok(Ok(v)) => v,
+                Ok(Err(_)) => Value::Null,
+                Err(_) => {
+                    check_before_note = Some(format!("pre-edit DRC/ERC timed out after {}; check delta skipped", fmt_dur(lim)));
+                    Value::Null
+                }
+            }
+        }
+    } else {
+        Value::Null
+    };
 
     let mut results = vec![];
     for (i, op) in ops.iter().enumerate() {
-        match r.op(i, op).await {
+        let step_res = if std::time::Instant::now() >= deadline {
+            Err(format!("kicad_edit timed out after {}", fmt_dur(timeouts.total)))
+        } else {
+            r.op(i, op).await
+        };
+        match step_res {
             Ok(v) => results.push(v),
             Err(e) => {
-                let _ = r.end("CMA_DROP", "").await;
+                let _ = tokio::time::timeout(timeouts.cleanup, r.end("CMA_DROP", "")).await;
                 let ran: Vec<&str> = ops[..i].iter().map(verb).filter(|v| matches!(*v, "netclass" | "rule" | "refill" | "reload_library" | "import_netlist" | "page_settings" | "title_block" | "revert" | "close" | "ipc")).collect();
                 let ran = if ran.is_empty() { String::new() } else { format!(" (already applied, not undone: {})", ran.join(", ")) };
                 // an op that needed the changes so far in the document (a find, a delete or set of what this call added, a symbol's placement)
@@ -1790,7 +2176,12 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
                 if r.split > 0 && !r.closed {
                     let at = format!("op {} ({})", r.split, verb(&ops[r.split - 1]));
                     if !a["save"].as_bool().unwrap_or(true) { return Err(format!("op {} ({}): {e}. The changes before {at} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}.", i + 1, verb(op))) }
-                    let saved = match r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc})).await { Ok(s) if s["not_saved"].is_string() => format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")), Ok(_) => "committed and are saved".to_string(), Err(se) => format!("committed in KiCad but the save failed ({se}): they are not on disk") };
+                    let saved = match tokio::time::timeout(timeouts.save, r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc}))).await {
+                        Ok(Ok(s)) if s["not_saved"].is_string() => format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")),
+                        Ok(Ok(_)) => "committed and are saved".to_string(),
+                        Ok(Err(se)) => format!("committed in KiCad but the save failed ({se}): they are not on disk"),
+                        Err(_) => format!("committed in KiCad but the save timed out after {}: they may not be on disk", fmt_dur(timeouts.save)),
+                    };
                     return Err(format!("op {} ({}): {e}. The changes before {at} were already {saved}; {at}'s own and the later ones were dropped{ran}.", i + 1, verb(op)));
                 }
                 return Err(format!("op {} ({}): {e}. Nothing was saved; this call's item changes were dropped{ran}.", i + 1, verb(op)));
@@ -1801,9 +2192,9 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
         return Ok(json!({"results": results}));
     }
     let message = r.message.clone();
-    r.end("CMA_COMMIT", &message).await?;
-    if r.refill_all { r.refill.clear(); r.refill_every_zone().await?; }
-    if !r.refill.is_empty() { let zs = std::mem::take(&mut r.refill); r.c.call(&format!("{B}RefillZones"), json!({"board": r.doc, "zones": zs})).await?; }
+    r.end("CMA_COMMIT", &message).await.map_err(|e| if e.contains("timed out") { format!("commit: {e}") } else { e })?;
+    if r.refill_all { r.refill.clear(); r.refill_every_zone().await.map_err(|e| if e.contains("timed out") { format!("zone refill: {e}") } else { e })?; }
+    if !r.refill.is_empty() { let zs = std::mem::take(&mut r.refill); r.c.call(&format!("{B}RefillZones"), json!({"board": r.doc, "zones": zs})).await.map_err(|e| if e.contains("timed out") { format!("zone refill: {e}") } else { e })?; }
     let mut out = json!({"results": results});
     let mut saved_texts: Option<Vec<String>> = None;
     if r.wrote && a["save"].as_bool().unwrap_or(true) {
@@ -1812,6 +2203,7 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
         let s = match r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc})).await {
             Ok(s) => s,
             Err(e) => { out["saved"] = json!(false); out["not_saved"] = json!(format!("{e} The edit itself is made in the open editor: do not send this call again."));
+                cap_response(&mut out, RESPONSE_MAX_CHARS, spill_dir);
                 return Ok(out) }
         };
         // the save gate's word (nothing to write; only KiCad's own load change) is not a save; a save says what else it wrote
@@ -1824,14 +2216,63 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
             if !wrong.is_empty() { return Err(format!("saved, but the schematic's files do not show: {}. KiCad did not take those; read them with find and set them again.", wrong.join(", "))) }
         } }
         // the parts this call added, with the net each pin is now on (the saved schematic's own netlist)
-        if out["saved"].is_string() && !r.board && !r.added.is_empty() { if let Ok(all) = r.c.nets().await { let m: Map<String, Value> = r.added.iter().filter(|a| all[a.as_str()].is_object()).map(|a| (a.clone(), all[a.as_str()].clone())).collect(); if !m.is_empty() { out["nets"] = Value::Object(m) } } }
-        if out["saved"].is_string() && !before.is_null() { if let Ok(mut now) = r.c.check().await { if !now.is_null() {
-            // a before-list the background check kept without the library checks (its memory guard, checkrun.rs) is a smaller
-            // population than kicad-cli reports: the after loses its library findings too, so one the board or sheet had before
-            // the edit is not read as something the edit added
-            if before["lib"] == false { let src = if r.board { "drc" } else { "erc" }; library_free(&mut now, src); }
-            out["check"] = check_delta(&before, &now, if r.touch_all || !r.board { &[] } else { &r.touched })
-        } } }
+        if out["saved"].is_string() && !r.board && !r.added.is_empty() {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            let lim = timeouts.nets.min(rem);
+            if lim.is_zero() {
+                out["nets_note"] = json!(format!("schematic netlist export skipped (kicad_edit {} budget exhausted; edit was saved)", fmt_dur(timeouts.total)));
+            } else {
+                match tokio::time::timeout(lim, r.c.nets()).await {
+                    Ok(Ok(all)) => {
+                        let mut m = Map::new();
+                        let mut size = 2usize;
+                        let mut omitted = 0usize;
+                        for a_ref in &r.added {
+                            if let Some(pins) = all.get(a_ref.as_str()).filter(|v| v.is_object()) {
+                                let plen = serde_json::to_string(pins).map(|s| s.len()).unwrap_or(0) + a_ref.len() + 6;
+                                if m.len() >= CAP_ITEMS || (size + plen > NETS_MAX_CHARS && !m.is_empty()) {
+                                    omitted += 1;
+                                    continue;
+                                }
+                                size += plen;
+                                m.insert(a_ref.clone(), pins.clone());
+                            }
+                        }
+                        if !m.is_empty() { out["nets"] = Value::Object(m); }
+                        if omitted > 0 { out["nets_truncated"] = json!(omitted); }
+                    }
+                    Ok(Err(_)) => {}
+                    Err(_) => {
+                        out["nets_note"] = json!(format!("schematic netlist export timed out after {} (edit was saved)", fmt_dur(lim)));
+                    }
+                }
+            }
+        }
+        if out["saved"].is_string() {
+            if let Some(note) = check_before_note {
+                out["check_note"] = json!(note);
+            } else if !before.is_null() {
+                let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                let lim = timeouts.check_after.min(rem);
+                if lim.is_zero() {
+                    out["check"] = json!({"error": format!("post-edit DRC/ERC skipped (kicad_edit {} budget exhausted; edit was saved)", fmt_dur(timeouts.total))});
+                } else {
+                    match tokio::time::timeout(lim, r.c.check()).await {
+                        Ok(Ok(mut now)) if !now.is_null() => {
+                            // a before-list the background check kept without the library checks (its memory guard, checkrun.rs) is a smaller
+                            // population than kicad-cli reports: the after loses its library findings too, so one the board or sheet had before
+                            // the edit is not read as something the edit added
+                            if before["lib"] == false { let src = if r.board { "drc" } else { "erc" }; library_free(&mut now, src); }
+                            out["check"] = check_delta(&before, &now, if r.touch_all || !r.board { &[] } else { &r.touched });
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            out["check"] = json!({"error": format!("post-edit DRC/ERC timed out after {} (edit was saved)", fmt_dur(lim))});
+                        }
+                    }
+                }
+            }
+        }
     }
     if r.wrote && !r.board {
         let stats = saved_texts.as_deref().map(sch_quality_from_texts);
@@ -1846,6 +2287,7 @@ pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
             out["schematic_lint"] = lint;
         }
     }
+    cap_response(&mut out, RESPONSE_MAX_CHARS, spill_dir);
     Ok(out)
 }
 
@@ -2670,5 +3112,226 @@ mod tests {
         f.served = Some(crate::files::kicad::ipc::EMBEDDED);
         assert!(go(&f, json!({"ops": [{"close": true}]})).unwrap_err().contains("not allowed in the person's open KiCad"));
         assert!(!names(&f).contains(&"CloseDocument".to_string()));
+    }
+
+    #[test] fn giant_ipc_response_is_capped_well_below_token_limit() {
+        // Simulate an ~850 KB raw GetItems response (like an 80-footprint board dump).
+        let big_pad_blob = "P".repeat(9_000);
+        let items: Vec<Value> = (0..90).map(|i| json!({
+            "@type": format!("{BT}FootprintInstance"),
+            "id": {"value": format!("fp-{i}")},
+            "position": {"x_nm": format!("{}", i * 1_000_000), "y_nm": "2000000"},
+            "orientation": {"value_degrees": 0.0},
+            "layer": "BL_F_Cu",
+            "reference_field": {"text": {"text": {"text": format!("U{i}")}}},
+            "value_field": {"text": {"text": {"text": "IC"}}},
+            "definition": {"items": [{"@type": format!("{BT}Pad"), "blob": big_pad_blob}]}
+        })).collect();
+        let raw_msg = json!({"header": {}, "items": items});
+        let raw_len = serde_json::to_string(&raw_msg).unwrap().len();
+        assert!(raw_len > 800_000, "fixture should simulate >800 KB payload, got {raw_len}");
+
+        let shrunk = brief(raw_msg.clone());
+        let shrunk_len = serde_json::to_string(&shrunk).unwrap().len();
+        assert!(shrunk_len <= RESPONSE_MAX_CHARS, "brief() must cap giant IPC payload, got {shrunk_len}");
+        assert_eq!(shrunk["items_total"], 90);
+        assert!(shrunk["items_truncated"].as_u64().unwrap() > 0);
+        assert!(shrunk["items"].as_array().unwrap().len() <= CAP_ITEMS);
+
+        // Also verify full run() with a giant ipc op stays well under RESPONSE_MAX_CHARS.
+        struct GiantIpc(Value);
+        impl Call for GiantIpc {
+            fn call<'a>(&'a self, ty: &'a str, _msg: Value) -> Fut<'a> {
+                let payload = self.0.clone();
+                Box::pin(async move {
+                    Ok(match ty.rsplit('.').next().unwrap_or("") {
+                        "GetOpenDocuments" => json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}]}),
+                        "GetItems" => payload,
+                        _ => json!({}),
+                    })
+                })
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let out = rt.block_on(run(&GiantIpc(raw_msg), "/p/b.kicad_pcb", &json!({"ops": [{"ipc": {"type": "GetItems", "message": {"header": {"document": "$doc"}}}}]}))).unwrap();
+        let out_len = serde_json::to_string(&out).unwrap().len();
+        assert!(out_len <= RESPONSE_MAX_CHARS, "kicad_edit response must stay under {RESPONSE_MAX_CHARS}, got {out_len}");
+    }
+
+    #[test] fn find_nets_and_oversized_raw_item_and_bulk_add_are_capped() {
+        struct ManyNets;
+        impl Call for ManyNets {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                Box::pin(async move {
+                    Ok(match ty.rsplit('.').next().unwrap_or("") {
+                        "GetOpenDocuments" => json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}]}),
+                        "GetNets" => json!({"nets": (0..450).map(|i| json!({"name": format!("/NET_{i:04}")})).collect::<Vec<_>>()}),
+                        "GetItems" => json!({"items": [{
+                            "@type": format!("{BT}Zone"),
+                            "id": {"value": "z-huge"},
+                            "name": "GND_POUR",
+                            "type": "ZT_COPPER",
+                            "layers": ["BL_In1_Cu"],
+                            "copper_settings": {"net": {"name": "GND"}, "clearance": {"value_nm": "150000"}, "min_thickness": {"value_nm": "150000"}},
+                            "filled_polygons": vec!["X".repeat(1_000); 60],
+                        }]}),
+                        "BeginCommit" => json!({"id": {"value": "c1"}}),
+                        "CreateItems" => json!({"created_items": msg["items"].as_array().unwrap().iter().enumerate().map(|(n, _)| json!({"status": {"code": "ISC_OK"}, "item": {"id": {"value": format!("t-{n}")}}})).collect::<Vec<_>>()}),
+                        _ => json!({}),
+                    })
+                })
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        // 1. find: "net" capped to ROWS with total/truncated/more
+        let nets_out = rt.block_on(run(&ManyNets, "/p/b.kicad_pcb", &json!({"ops": [{"find": "net"}]}))).unwrap();
+        assert_eq!(nets_out["results"][0]["nets"].as_array().unwrap().len(), ROWS);
+        assert_eq!(nets_out["results"][0]["total"], 450);
+        assert_eq!(nets_out["results"][0]["truncated"], 450 - ROWS);
+
+        // 2. find raw: true on a single >60 KB zone is compacted rather than overflowing FIND_CHARS
+        let raw_out = rt.block_on(run(&ManyNets, "/p/b.kicad_pcb", &json!({"ops": [{"find": {"kind": "zone", "raw": true}}]}))).unwrap();
+        let raw_out_len = serde_json::to_string(&raw_out).unwrap().len();
+        assert!(raw_out_len < FIND_CHARS, "oversized first raw item must be compacted, got {raw_out_len}");
+        assert!(raw_out["results"][0]["rows"][0]["truncated_raw_bytes"].as_u64().unwrap() > 50_000);
+
+        // 3. bulk add > CAP_ITEMS is capped with total/truncated
+        let tracks: Vec<Value> = (0..60).map(|i| json!({"track": {"from": [0, i], "to": [10, i], "width": 0.2, "layer": "F.Cu", "net": "GND"}})).collect();
+        let add_out = rt.block_on(run(&ManyNets, "/p/b.kicad_pcb", &json!({"ops": [{"add": tracks}], "save": false}))).unwrap();
+        assert_eq!(add_out["results"][0]["created"].as_array().unwrap().len(), CAP_ITEMS);
+        assert_eq!(add_out["results"][0]["total"], 60);
+        assert_eq!(add_out["results"][0]["truncated"], 60 - CAP_ITEMS);
+    }
+
+    #[test] fn cap_response_enforces_hard_ceiling_and_spills_full_report() {
+        let spill_dir = std::env::temp_dir().join(format!("bp-kedit-cap-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&spill_dir);
+        let big_results: Vec<Value> = (0..120).map(|i| json!({
+            "rows": (0..20).map(|j| json!({"id": format!("id-{i}-{j}"), "desc": "A".repeat(200)})).collect::<Vec<_>>()
+        })).collect();
+        let mut out = json!({
+            "results": big_results,
+            "saved": "/p/b.kicad_pcb",
+            "check": {"by": "KiCad's DRC", "new": [], "left": 0},
+        });
+        let before_len = serde_json::to_string(&out).unwrap().len();
+        assert!(before_len > 500_000, "expected huge input, got {before_len}");
+
+        cap_response(&mut out, RESPONSE_MAX_CHARS, Some(&spill_dir));
+        let after_len = serde_json::to_string(&out).unwrap().len();
+        assert!(after_len <= RESPONSE_MAX_CHARS, "capped response must be <= {RESPONSE_MAX_CHARS}, got {after_len}");
+        assert_eq!(out["truncated"], true);
+        assert_eq!(out["saved"], "/p/b.kicad_pcb");
+        assert_eq!(out["check"]["left"], 0);
+        let report_path = out["full_report_path"].as_str().expect("spill file path should be set");
+        let spilled_text = std::fs::read_to_string(report_path).expect("spill file should exist");
+        assert_eq!(spilled_text.len(), before_len, "spilled file should hold the full un-capped report");
+        let _ = std::fs::remove_dir_all(&spill_dir);
+    }
+
+    #[test] fn per_step_and_overall_timeouts_fail_fast_with_actionable_errors() {
+        struct SlowCall {
+            hang_ipc: Option<&'static str>,
+            hang_check_before: bool,
+            hang_check_after: bool,
+            hang_nets: bool,
+            ipc_delay_ms: u64,
+            base: Fake,
+        }
+        impl Call for SlowCall {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                let short = ty.rsplit('.').next().unwrap_or(ty).to_string();
+                let should_hang = self.hang_ipc == Some(short.as_str());
+                let delay = self.ipc_delay_ms;
+                Box::pin(async move {
+                    if should_hang {
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    } else if delay > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    }
+                    self.base.call(ty, msg).await
+                })
+            }
+            fn check_before<'a>(&'a self) -> Fut<'a> {
+                let hang = self.hang_check_before;
+                Box::pin(async move {
+                    if hang { tokio::time::sleep(std::time::Duration::from_secs(5)).await; }
+                    Ok(json!({"violations": []}))
+                })
+            }
+            fn check<'a>(&'a self) -> Fut<'a> {
+                let hang = self.hang_check_after;
+                Box::pin(async move {
+                    if hang { tokio::time::sleep(std::time::Duration::from_secs(5)).await; }
+                    Ok(json!({"violations": []}))
+                })
+            }
+            fn nets<'a>(&'a self) -> Fut<'a> {
+                let hang = self.hang_nets;
+                Box::pin(async move {
+                    if hang { tokio::time::sleep(std::time::Duration::from_secs(5)).await; }
+                    Ok(json!({}))
+                })
+            }
+        }
+        let fast_timeouts = || Timeouts {
+            total: std::time::Duration::from_millis(600),
+            ipc: std::time::Duration::from_millis(60),
+            busy_wait: std::time::Duration::from_millis(60),
+            busy_step: std::time::Duration::from_millis(10),
+            lib_wait: std::time::Duration::from_millis(60),
+            route: std::time::Duration::from_millis(60),
+            check_before: std::time::Duration::from_millis(60),
+            save: std::time::Duration::from_millis(60),
+            nets: std::time::Duration::from_millis(60),
+            check_after: std::time::Duration::from_millis(60),
+            cleanup: std::time::Duration::from_millis(50),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+
+        // 1. Hanging IPC call (UpdateItems) times out promptly, names the command, and drops the commit.
+        let c = SlowCall { hang_ipc: Some("UpdateItems"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, base: fake(None) };
+        let t0 = std::time::Instant::now();
+        let err = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"move": "R1", "by": [1, 0]}], "check": false}), fast_timeouts(), None)).unwrap_err();
+        assert!(t0.elapsed() < std::time::Duration::from_millis(400), "should fail fast, took {:?}", t0.elapsed());
+        assert!(err.contains("op 1 (move)") && err.contains("IPC call UpdateItems timed out"), "{err}");
+        assert_eq!(sent(&c.base, "EndCommit")["action"], "CMA_DROP");
+
+        // 2. Hanging OpenDocument fails fast naming document open.
+        let c = SlowCall { hang_ipc: Some("OpenDocument"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, base: fake(None) };
+        let err = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"find": "footprint"}]}), fast_timeouts(), None)).unwrap_err();
+        assert!(err.contains("document open") && err.contains("OpenDocument timed out"), "{err}");
+
+        // 3. Hanging SaveDocument returns Ok with saved: false and actionable not_saved message (#1169).
+        let c = SlowCall { hang_ipc: Some("SaveDocument"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, base: fake(None) };
+        let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"move": "R1", "by": [1, 0]}], "check": false}), fast_timeouts(), None)).unwrap();
+        assert_eq!(out["saved"], false);
+        assert!(out["not_saved"].as_str().unwrap().contains("SaveDocument timed out"), "{out}");
+
+        // 4. Hanging check_before does not block or fail the edit; edit saves and reports check_note.
+        let c = SlowCall { hang_ipc: None, hang_check_before: true, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, base: fake(None) };
+        let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"move": "R1", "by": [1, 0]}]}), fast_timeouts(), None)).unwrap();
+        assert_eq!(out["saved"], "/p/b.kicad_pcb");
+        assert!(out["check_note"].as_str().unwrap().contains("pre-edit DRC/ERC timed out"), "{out}");
+
+        // 5. Hanging post-save check_after does not fail the saved edit; reports check.error.
+        let c = SlowCall { hang_ipc: None, hang_check_before: false, hang_check_after: true, hang_nets: false, ipc_delay_ms: 0, base: fake(None) };
+        let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"move": "R1", "by": [1, 0]}]}), fast_timeouts(), None)).unwrap();
+        assert_eq!(out["saved"], "/p/b.kicad_pcb");
+        assert!(out["check"]["error"].as_str().unwrap().contains("post-edit DRC/ERC timed out"), "{out}");
+
+        // 6. Hanging post-save schematic nets export does not fail the saved edit; reports nets_note.
+        let c = SlowCall { hang_ipc: None, hang_check_before: false, hang_check_after: false, hang_nets: true, ipc_delay_ms: 0, base: fake(None) };
+        let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_sch", &json!({"ops": [{"move": "R1", "by": [1, 0]}], "check": false}), fast_timeouts(), None)).unwrap();
+        assert_eq!(out["saved"], "/p/b.kicad_sch");
+        assert!(out["nets_note"].as_str().unwrap().contains("schematic netlist export timed out"), "{out}");
+
+        // 7. Overall wall-clock budget aborts multi-op call promptly even when each IPC call is under `ipc`.
+        let c = SlowCall { hang_ipc: None, hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 30, base: fake(None) };
+        let mut tight = fast_timeouts();
+        tight.total = std::time::Duration::from_millis(75);
+        tight.ipc = std::time::Duration::from_millis(200);
+        let err = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"find": "footprint"}, {"find": "track"}, {"find": "zone"}, {"find": "footprint"}]}), tight, None)).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
     }
 }
