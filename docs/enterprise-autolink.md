@@ -41,14 +41,15 @@ The desktop app and the web client have no switch of their own: they draw the au
 ## How it works
 
 1. On sign-in (from Settings -> Accounts or Settings -> Machines), and at hub start when already signed in, the hub starts and
-   supervises `bp-ent-relay desktop-link` with `--token-file <home>/secrets/enterprise.json` and a state directory it owns.
+   supervises `backplane cloud link --json` (the `backplane` beside it; `docs/cloud-cli.md`) with `--token-file <home>/secrets/enterprise.json`
+   and a state directory it owns. No other program has to be installed or on `PATH`.
 2. That process makes a device id and a key pair, sends a certificate request to `POST /v1/machines/desktop/link` with the
    signed-in user's bearer, and gets back a short-lived certificate. The private key never leaves the desktop. There is no
    enrollment token in this flow.
 3. It opens the mTLS tunnel and reports `linking`, `linked`, `connected`, `disconnected`, `error`, `stopped` on stdout; the hub
    turns those into `autolink.state` for the UI.
 4. Restart: the same device id links onto the same machine row. Certificate near expiry, revoked, or a server CA change: it
-   links again by itself. Sign-out: the hub runs `desktop-unlink` (certificates revoked, machine ended), stops the process and
+   links again by itself. Sign-out: the hub runs `backplane cloud unlink` (certificates revoked, machine ended), stops the process and
    the key and certificate are deleted. A sign-in revoked on the server stops the link with `auth_expired`.
 
 ## Security properties (each asserted by the E2E)
@@ -63,7 +64,12 @@ The desktop app and the web client have no switch of their own: they draw the au
 
 ## Tests
 
-Cross-repo E2E with real processes (hub, `bp-ent-api`, `bp-ent-relay`, Postgres, OIDC), from the `backplane-enterprise` checkout:
+Here: `native/guard/tests/cloud_cli.rs` runs `backplane cloud link`, `connect` and `unlink` against a stand-in control plane and relay, and
+the hub's own tests (`cargo test --features enterprise-autolink enterprise`) cover the supervisor.
+
+Cross-repo E2E with real processes (hub, the Enterprise server and its relay, Postgres, OIDC), from the `backplane-enterprise` checkout.
+It sets `BP_ENT_RELAY_BIN` to the Enterprise repo's own relay client, which the hub then runs with that program's command names
+(`desktop-link`, `desktop-unlink`, `desktop-bridge`) in place of `backplane cloud`:
 
     BP_TEST_ADMIN_DATABASE_URL=postgres://... \
     BP_HUB_BIN=<default hub build> BP_HUB_BIN_AUTOLINK=<hub built with the feature> \

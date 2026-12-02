@@ -526,10 +526,8 @@ mod tests {
         }
     }
 
-    fn tmp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("bpe-login-{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp() -> crate::tmp::TempDir {
+        crate::tmp::dir("cloud-login")
     }
 
     #[test]

@@ -306,12 +306,11 @@ mod tests {
         assert!(diff(&json!(a), &json!(a)).is_empty());
     }
     #[test] fn plan_place_keeps_the_groups_beside_the_board() {
-        let d = std::env::temp_dir().join(format!("bp-place-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap();
+        let d = crate::plat::tmp::dir("place");
         let pcb = d.join("b.kicad_pcb").to_string_lossy().into_owned();
         assert!(read(&pcb).is_none());
         write(&pcb, &json!({"revision": 1, "placements": two()})).unwrap();
         assert_eq!(read(&pcb).unwrap()["placements"].as_array().unwrap().len(), 2);
         assert!(file(&pcb).ends_with("b.kicad_floorplan"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

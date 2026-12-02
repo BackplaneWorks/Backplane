@@ -587,11 +587,6 @@ impl TunnelHandle {
         self
     }
 
-    #[cfg(test)]
-    pub async fn is_connected(&self) -> bool {
-        self.to_ws.read().await.is_some()
-    }
-
     async fn set_sender(&self, tx: Option<mpsc::Sender<RelayFrame>>) {
         let is_none = tx.is_none();
         *self.to_ws.write().await = tx;
