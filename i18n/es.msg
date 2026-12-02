@@ -4115,6 +4115,9 @@ android.hub.setup.ent.unreachable = En ejecución, no accesible en este momento
 android.hub.setup.ent.connected = Conectada y vinculada con este ordenador: está arriba en Tus máquinas
 android.hub.setup.ent.connecting = Conectando: vinculando con este ordenador…
 android.hub.setup.ent.connect.note = Conectar la vincula con este ordenador
+android.hub.setup.claude.all = Claude en todas tus máquinas
+android.hub.setup.claude.everywhere = Iniciar sesión de Claude en todas partes
+android.hub.setup.claude.everywhere.note = Una sola aprobación en tu navegador aquí inicia la sesión de Claude en {name} y en tus otras máquinas vinculadas.
 
 # ---- ios: new entries go here ----
 ios.sections.running = {n, number} ejecutándose

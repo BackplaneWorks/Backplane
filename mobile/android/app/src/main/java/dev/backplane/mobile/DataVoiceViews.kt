@@ -181,7 +181,8 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
     if (r.optBoolean("head")) { DMono(Tr.t(label).uppercase(), dfaint, modifier = Modifier.padding(top = 10.dp).testTag("$tag.head.$label")); return }
     // a checklist row (the hub's `step`): a check when done, an open ring when still to do, before the label
     val step = PageRow.stepMark(r.optString("step"))
-    Column(Modifier.fillMaxWidth().testTag("$tag.row.$label"), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
+    // a row inside the step above it (the hub's `sub`: the sign-in panel under its step): set in to the step's text
+    Column(Modifier.fillMaxWidth().padding(start = if (r.optBoolean("sub")) 22.dp else 0.dp).testTag("$tag.row.$label"), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
         if (step.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
             Text(step, color = if (r.optString("step") == "done") dok else dfaint, fontFamily = BpMono, fontSize = 15.sp, modifier = Modifier.testTag("$tag.step.$label"))
             Spacer(Modifier.width(8.dp))

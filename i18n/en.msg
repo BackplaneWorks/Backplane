@@ -4114,6 +4114,9 @@ android.hub.setup.ent.unreachable = Running, not reachable right now
 android.hub.setup.ent.connected = Connected and paired with this computer: it is in Your machines above
 android.hub.setup.ent.connecting = Connecting: pairing with this computer…
 android.hub.setup.ent.connect.note = Connect pairs it with this computer
+android.hub.setup.claude.all = Claude on all your machines
+android.hub.setup.claude.everywhere = Sign in Claude everywhere
+android.hub.setup.claude.everywhere.note = One approval in your browser here signs Claude in on {name} and on your other linked machines.
 # ---- ios: new entries go here ----
 ios.sections.running = {n, number} running
 ios.alerts.ask = Bub can alert you when a thread needs you.

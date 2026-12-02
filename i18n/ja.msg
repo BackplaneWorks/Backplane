@@ -4137,6 +4137,9 @@ android.hub.setup.ent.unreachable = 稼働中ですが、現在接続できま�
 android.hub.setup.ent.connected = 接続済みで、このコンピューターとペアリング済みです。上の「あなたのマシン」にあります
 android.hub.setup.ent.connecting = 接続中: このコンピューターとペアリングしています…
 android.hub.setup.ent.connect.note = 「接続」でこのコンピューターとペアリングします
+android.hub.setup.claude.all = すべてのマシンで Claude を使う
+android.hub.setup.claude.everywhere = すべてのマシンで Claude にサインイン
+android.hub.setup.claude.everywhere.note = ここのブラウザーで一度承認すると、{name} とほかのリンク済みマシンで Claude にサインインします。
 # ---- ios: new entries go here ----
 ios.sections.running = {n, number}件実行中
 ios.alerts.ask = スレッドがあなたを必要とするとき、Bub が通知できます。
