@@ -4503,7 +4503,7 @@ android.hub.setup.step.signin	2. Sign in your agents on {name}	2. {name} でエ�
 android.hub.setup.signin.agents	Sign in agents	エージェントにサインイン	Iniciar sesión de agentes
 android.hub.setup.signin.manage	Manage sign-ins	サインインを管理	Gestionar inicios de sesión
 android.hub.setup.step.move	3. Move Uberbot to {name}	3. Uberbot を {name} に移動	3. Mueve Uberbot a {name}
-android.hub.setup.step.move.moves	Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts.	{name} に移動するもの: 常時稼働のアシスタント、ボット、ルーティン、リマインダー、スマホへの通知。	Se mueve a {name}: tu asistente siempre activo, bots, rutinas, recordatorios y alertas del teléfono.
+android.hub.setup.step.move.moves	Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts. With no Uberbot yet, it is made first.	{name} に移動するもの: 常時稼働のアシスタント、ボット、ルーティン、リマインダー、スマホへの通知。Uberbot がまだない場合は先に作成されます。	Se mueve a {name}: tu asistente siempre activo, bots, rutinas, recordatorios y alertas del teléfono. Si aún no hay Uberbot, primero se crea.
 android.hub.setup.step.move.stays	Stays on this computer: your projects, KiCad, repos and hardware.	このコンピューターに残るもの: プロジェクト、KiCad、リポジトリ、ハードウェア。	Se queda en este ordenador: tus proyectos, KiCad, repositorios y hardware.
 android.hub.setup.step.move.back	You can move it back at any time.	いつでも元に戻せます。	Puedes devolverlo en cualquier momento.
 android.hub.setup.step.move.first	Sign in at least one agent on {name} first (step 2).	まず {name} で少なくとも 1 つのエージェントにサインインしてください (手順 2)。	Primero inicia sesión en al menos un agente en {name} (paso 2).
@@ -4546,7 +4546,7 @@ android.hub.setup.uber.runs.here	Runs on this computer, so it stops when this co
 android.hub.setup.uber.back	Move Uberbot back to this computer	Uberbot をこのコンピューターに戻す	Devolver Uberbot a este ordenador
 android.hub.setup.uber.move	Uberbot move	Uberbot の移動	Traslado de Uberbot
 android.hub.setup.uber.stayed	{error}; Uberbot stayed on this computer	{error}。Uberbot はこのコンピューターに残りました	{error}; Uberbot se quedó en este ordenador
-android.hub.setup.panel.note	Each agent signs in once on {name}: the sign-in runs there and shows here. Account files stay on their machine.	各エージェントは {name} で一度サインインします。サインインは向こうで実行され、ここに表示されます。アカウントのファイルはそのマシンに残ります。	Cada agente inicia sesión una vez en {name}: el inicio de sesión se ejecuta allí y se muestra aquí. Los archivos de cuenta se quedan en su máquina.
+android.hub.setup.panel.note	Each agent signs in once on {name}. The sign-in runs there; this computer only shows it.	各エージェントは {name} で一度サインインします。サインインは向こうで実行され、このコンピューターは表示するだけです。	Cada agente inicia sesión una vez en {name}. El inicio de sesión se ejecuta allí; este ordenador solo lo muestra.
 android.hub.setup.panel.notinstalled	Not installed on {name}	{name} に未インストール	No instalado en {name}
 android.hub.setup.panel.install	Install {agent}	{agent} をインストール	Instalar {agent}
 android.hub.setup.panel.terminal	Open a terminal there	そこでターミナルを開く	Abrir una terminal allí
@@ -4572,6 +4572,21 @@ android.hub.setup.ent.connect.note	Connect pairs it with this computer	「接続
 android.hub.setup.claude.all	Claude on all your machines	すべてのマシンで Claude を使う	Claude en todas tus máquinas
 android.hub.setup.claude.everywhere	Sign in Claude everywhere	すべてのマシンで Claude にサインイン	Iniciar sesión de Claude en todas partes
 android.hub.setup.claude.everywhere.note	One approval in your browser here signs Claude in on {name} and on your other linked machines.	ここのブラウザーで一度承認すると、{name} とほかのリンク済みマシンで Claude にサインインします。	Una sola aprobación en tu navegador aquí inicia la sesión de Claude en {name} y en tus otras máquinas vinculadas.
+android.hub.setup.link.open	1. Open the link and sign in.	1. リンクを開いてサインインします。	1. Abre el enlace e inicia sesión.
+android.hub.setup.link.code	2. Enter this code there: {code}	2. そこでこのコードを入力: {code}	2. Introduce allí este código: {code}
+android.hub.setup.link.paste	2. Paste the code the page shows into the box, then Send.	2. ページに表示されたコードをボックスに貼り付けて「送信」を押します。	2. Pega en el cuadro el código que muestra la página y pulsa Enviar.
+android.hub.setup.link.openbtn	Open the link	リンクを開く	Abrir el enlace
+android.hub.setup.link.copy	Copy the link	リンクをコピー	Copiar el enlace
+android.hub.setup.link.copycode	Copy the code	コードをコピー	Copiar el código
+android.hub.setup.agents.couldnot	Could not ask {name} which agents are signed in.	{name} にサインイン済みエージェントを問い合わせできませんでした。	No se pudo preguntar a {name} qué agentes tienen la sesión iniciada.
+android.hub.setup.agents.waiting	Waiting for {name} to say which agents are signed in.	{name} からサインイン済みエージェントの情報を待っています。	Esperando a que {name} indique qué agentes tienen la sesión iniciada.
+android.hub.setup.signin.starting	Starting the sign-in on {name}.	{name} でサインインを開始しています。	Iniciando el inicio de sesión en {name}.
+android.hub.setup.uber.now	Uberbot runs on {name} now.	Uberbot は現在 {name} で動いています。	Uberbot se ejecuta ahora en {name}.
+android.hub.setup.uber.provider.first	Uberbot runs on {agent}. Sign in {agent2} on {name} first (step 2).	Uberbot は {agent} で動きます。まず {name} で {agent2} にサインインしてください (手順 2)。	Uberbot funciona con {agent}. Primero inicia sesión de {agent2} en {name} (paso 2).
+android.hub.setup.ent.org	Backplane Enterprise: organization sign-in	Backplane Enterprise: 組織のサインイン	Backplane Enterprise: inicio de sesión de la organización
+android.hub.setup.ent.teams	For teams: sign in to use the Cloud VMs your organization runs, with no Tailscale and no open ports. Organization SSO, another server and API tokens are under Advanced.	チーム向け: サインインすると、組織が運用するクラウド VM を Tailscale もポート開放もなしで利用できます。組織の SSO、別のサーバー、API トークンは「詳細」にあります。	Para equipos: inicia sesión para usar las VM en la nube de tu organización, sin Tailscale y sin puertos abiertos. El SSO de la organización, otro servidor y los tokens de API están en Avanzado.
+android.hub.setup.ent.adv	Your organization''s slug for SSO, the server''s address when it is not Backplane''s, or an API token.	SSO 用の組織スラッグ、Backplane 以外のサーバーのアドレス、または API トークン。	El identificador de tu organización para SSO, la dirección del servidor cuando no es el de Backplane, o un token de API.
+android.hub.setup.github	Sign in with GitHub	GitHub でサインイン	Iniciar sesión con GitHub
 sidebar.sections.needs	Needs you	対応が必要	Te necesita
 sidebar.sections.pinned	Pinned	ピン留め	Fijados
 sidebar.sections.active	Active	進行中	Activos
@@ -8043,7 +8058,7 @@ web.accounts.send	Send	送信	Enviar
     /// android.hub.setup.step.move = 3. Move Uberbot to {name}
     static func android_hub_setup_step_move(name: String) -> String { f("android.hub.setup.step.move", ["name": name]) }
 
-    /// android.hub.setup.step.move.moves = Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts.
+    /// android.hub.setup.step.move.moves = Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts. With no Uberbot yet, it is made first.
     static func android_hub_setup_step_move_moves(name: String) -> String { f("android.hub.setup.step.move.moves", ["name": name]) }
 
     /// android.hub.setup.step.move.first = Sign in at least one agent on {name} first (step 2).
@@ -8100,7 +8115,7 @@ web.accounts.send	Send	送信	Enviar
     /// android.hub.setup.uber.stayed = {error}; Uberbot stayed on this computer
     static func android_hub_setup_uber_stayed(error: String) -> String { f("android.hub.setup.uber.stayed", ["error": error]) }
 
-    /// android.hub.setup.panel.note = Each agent signs in once on {name}: the sign-in runs there and shows here. Account files stay on their machine.
+    /// android.hub.setup.panel.note = Each agent signs in once on {name}. The sign-in runs there; this computer only shows it.
     static func android_hub_setup_panel_note(name: String) -> String { f("android.hub.setup.panel.note", ["name": name]) }
 
     /// android.hub.setup.panel.notinstalled = Not installed on {name}
@@ -8111,6 +8126,24 @@ web.accounts.send	Send	送信	Enviar
 
     /// android.hub.setup.claude.everywhere.note = One approval in your browser here signs Claude in on {name} and on your other linked machines.
     static func android_hub_setup_claude_everywhere_note(name: String) -> String { f("android.hub.setup.claude.everywhere.note", ["name": name]) }
+
+    /// android.hub.setup.link.code = 2. Enter this code there: {code}
+    static func android_hub_setup_link_code(code: String) -> String { f("android.hub.setup.link.code", ["code": code]) }
+
+    /// android.hub.setup.agents.couldnot = Could not ask {name} which agents are signed in.
+    static func android_hub_setup_agents_couldnot(name: String) -> String { f("android.hub.setup.agents.couldnot", ["name": name]) }
+
+    /// android.hub.setup.agents.waiting = Waiting for {name} to say which agents are signed in.
+    static func android_hub_setup_agents_waiting(name: String) -> String { f("android.hub.setup.agents.waiting", ["name": name]) }
+
+    /// android.hub.setup.signin.starting = Starting the sign-in on {name}.
+    static func android_hub_setup_signin_starting(name: String) -> String { f("android.hub.setup.signin.starting", ["name": name]) }
+
+    /// android.hub.setup.uber.now = Uberbot runs on {name} now.
+    static func android_hub_setup_uber_now(name: String) -> String { f("android.hub.setup.uber.now", ["name": name]) }
+
+    /// android.hub.setup.uber.provider.first = Uberbot runs on {agent}. Sign in {agent2} on {name} first (step 2).
+    static func android_hub_setup_uber_provider_first(agent: String, agent2: String, name: String) -> String { f("android.hub.setup.uber.provider.first", ["agent": agent, "agent2": agent2, "name": name]) }
 
     /// ios.sections.running = {n, number} running
     static func ios_sections_running(n: Int) -> String { f("ios.sections.running", ["n": String(n)]) }
