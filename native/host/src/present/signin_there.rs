@@ -140,6 +140,8 @@ pub fn rows(link: &str, info: &Value) -> Vec<Value> {
     let data = &p["data"];
     if data["providers"].as_array().is_none() { if s(&p, "error").is_empty() { r.push(toned(row("Asking it", "Checking what is installed there.", vec![]), "dim")) } return r }
     r.push(sync_row(link, name, &p["local"], data));
+    // Claude is signed in there already: its one sign-in for every machine stays, quiet, and the first agent still to sign in is the lit one
+    if data["providers"].as_array().map_or(false, |a| a.iter().any(|x| s(x, "id") == "claude" && x["installed"] == true && s(x, "signed") == "yes")) { if let Some(b) = r.last_mut().and_then(|x| x["buttons"].as_array_mut()) { for b in b { if s(b, "action") == "machine-signin-sync" { b["on"] = json!(false) } } } }
     let keymode = |id: &str| p["keymode"].as_array().map_or(false, |a| a.iter().any(|x| x.as_str() == Some(id)));
     // (Claude's own sign-in there is for a person who wants a separate account there: the sync token above is the one approval otherwise)
     // signed in first, then installed, each in the machine's order; the ones not installed there are one row at the end (one being installed, or
@@ -232,6 +234,9 @@ mod tests {
         assert_eq!(r["note"], "1. Open the link and sign in.\n2. Enter this code there: ABCD-EFGH"); assert!(r["tone"].is_null(), "a sign-in is not a warning");
         assert_eq!(r["fields"][0], json!({"name":"sikeys","hint":"The code the page shows","secret":true,"vault":true,"value":""}), "masked, held by the client, never a draft");
         assert!(r["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "secret-save" && b["value"] == "@signin\u{1f}p1\u{1f}codex"));
+        let mut d = data(); d["providers"][1]["session"] = json!(null);
+        let quiet = rows("p1", &info(d, json!({}), ""));
+        assert_eq!(quiet.iter().flat_map(|x| x["buttons"].as_array().unwrap()).filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap()).collect::<Vec<_>>(), ["p1\u{1f}codex"], "Claude is signed in there: the lit button is the first agent that is not");
         let all = rows("p1", &info(data(), json!({}), ""));
         assert_eq!(all.iter().flat_map(|x| x["buttons"].as_array().unwrap()).filter(|b| b["on"] == true).count(), 1, "the link is the one lit button while a sign-in runs");
         // no code on the screen: the page shows one to paste
