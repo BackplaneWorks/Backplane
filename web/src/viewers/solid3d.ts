@@ -6,8 +6,8 @@
 //   - Vertical linear-light Backdrop gradient (DARK #4d535e->#353a43, LIGHT #f5f6f8->#e1e4e9)
 //   - Smooth vertex normals decoded off-thread by mesh-worker.ts; zero idle repaint loops
 
-import { fnv1a64Hex, type CborValue } from "./cbor.ts";
-import { solidViewAngles, type SolidViewName } from "./viewer-tools.ts";
+import { fnv1a64Hex, type CborValue } from "./cbor";
+import { solidViewAngles, type SolidViewName } from "./viewer-tools";
 
 export interface Solid3DCallbacks {
   onStatus?: (msg: string, streaming?: boolean) => void;
