@@ -58,6 +58,8 @@ struct DVoiceRow: Identifiable {
     var head = false
     /// an intro row (the hub's `intro`): what this part of the page is
     var intro = false
+    /// a row inside the step above it (the hub's `sub`: the sign-in panel under its step)
+    var sub = false
     /// a checklist row (the hub's `step`): "done" or "todo"; "" for any other row
     var step = ""
     /// The mark before a checklist row's label: a check when done, an open ring when to do.
@@ -73,7 +75,7 @@ struct DVoiceRow: Identifiable {
             DVoiceRow(id: i, label: r["label"] as? String ?? "", note: r["note"] as? String ?? "", tone: r["tone"] as? String ?? "",
                       buttons: (r["buttons"] as? [[String: Any]] ?? []).map { ($0["label"] as? String ?? "", $0["action"] as? String ?? "", $0["value"] as? String ?? "", $0["on"] as? Bool ?? false) },
                       fields: (r["fields"] as? [[String: Any]] ?? []).map(DVoiceField.init),
-                      qr: r["qr"] as? [String] ?? [], qrnote: r["qrnote"] as? String ?? "", copy: r["copy"] as? String ?? "", adv: r["adv"] as? Bool ?? false, head: r["head"] as? Bool ?? false, intro: r["intro"] as? Bool ?? false, step: r["step"] as? String ?? "")
+                      qr: r["qr"] as? [String] ?? [], qrnote: r["qrnote"] as? String ?? "", copy: r["copy"] as? String ?? "", adv: r["adv"] as? Bool ?? false, head: r["head"] as? Bool ?? false, intro: r["intro"] as? Bool ?? false, sub: r["sub"] as? Bool ?? false, step: r["step"] as? String ?? "")
         }
     }
 }
@@ -617,6 +619,8 @@ struct DPageRowView: View {
                 }
             }
         }
+        // set in to the text of the step it belongs to
+        .padding(.leading, r.sub ? 22 : 0)
         }
     }
 }

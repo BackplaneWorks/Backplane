@@ -4569,6 +4569,9 @@ android.hub.setup.ent.unreachable	Running, not reachable right now	稼働中で�
 android.hub.setup.ent.connected	Connected and paired with this computer: it is in Your machines above	接続済みで、このコンピューターとペアリング済みです。上の「あなたのマシン」にあります	Conectada y vinculada con este ordenador: está arriba en Tus máquinas
 android.hub.setup.ent.connecting	Connecting: pairing with this computer…	接続中: このコンピューターとペアリングしています…	Conectando: vinculando con este ordenador…
 android.hub.setup.ent.connect.note	Connect pairs it with this computer	「接続」でこのコンピューターとペアリングします	Conectar la vincula con este ordenador
+android.hub.setup.claude.all	Claude on all your machines	すべてのマシンで Claude を使う	Claude en todas tus máquinas
+android.hub.setup.claude.everywhere	Sign in Claude everywhere	すべてのマシンで Claude にサインイン	Iniciar sesión de Claude en todas partes
+android.hub.setup.claude.everywhere.note	One approval in your browser here signs Claude in on {name} and on your other linked machines.	ここのブラウザーで一度承認すると、{name} とほかのリンク済みマシンで Claude にサインインします。	Una sola aprobación en tu navegador aquí inicia la sesión de Claude en {name} y en tus otras máquinas vinculadas.
 sidebar.sections.needs	Needs you	対応が必要	Te necesita
 sidebar.sections.pinned	Pinned	ピン留め	Fijados
 sidebar.sections.active	Active	進行中	Activos
@@ -8104,6 +8107,9 @@ web.accounts.send	Send	送信	Enviar
 
     /// android.hub.setup.panel.install = Install {agent}
     static func android_hub_setup_panel_install(agent: String) -> String { f("android.hub.setup.panel.install", ["agent": agent]) }
+
+    /// android.hub.setup.claude.everywhere.note = One approval in your browser here signs Claude in on {name} and on your other linked machines.
+    static func android_hub_setup_claude_everywhere_note(name: String) -> String { f("android.hub.setup.claude.everywhere.note", ["name": name]) }
 
     /// ios.sections.running = {n, number} running
     static func ios_sections_running(n: Int) -> String { f("ios.sections.running", ["n": String(n)]) }
