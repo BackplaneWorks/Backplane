@@ -377,13 +377,20 @@ fn load_snapshot() -> Value {
     snap
 }
 
-/// Drop the removed duplicate `commands` rail entry from the legacy snapshot's `rail` arrays before comparing.
+/// The rail's intended differences from the legacy snapshot, applied to its `rail` arrays before comparing: the removed duplicate
+/// `commands` entry is dropped and Mech moves into the design views.
 fn strip_removed_commands_rail(v: &mut Value) {
     match v {
         Value::Array(arr) => for x in arr { strip_removed_commands_rail(x); },
         Value::Object(map) => {
             if let Some(Value::Array(rail)) = map.get_mut("rail") {
                 rail.retain(|e| e.get("id").and_then(Value::as_str) != Some("commands"));
+                // Mech is a design view since the rail regroup: main's snapshot has it after Split in group "layout"; here it follows 3D in "design"
+                let at = |rail: &[Value], id: &str| rail.iter().position(|e| e.get("id").and_then(Value::as_str) == Some(id));
+                if let (Some(m), Some(_)) = (at(rail, "mech"), at(rail, "3d")) {
+                    let mut mech = rail.remove(m); mech["group"] = json!("design");
+                    let d = at(rail, "3d").unwrap(); rail.insert(d + 1, mech);
+                }
             }
             for x in map.values_mut() { strip_removed_commands_rail(x); }
         }
