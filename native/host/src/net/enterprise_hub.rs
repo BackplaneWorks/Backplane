@@ -1,6 +1,6 @@
 //! Native Backplane Enterprise integration for Remote VMs (remote hubs):
 //! PKCE browser sign-in or token entry, `<home>/secrets/enterprise.json` atomic
-//! 0600 storage, supervised `bp-ent-relay desktop-bridge` tunnel lifecycle,
+//! 0600 storage, supervised `backplane cloud connect` tunnel lifecycle,
 //! per-VM vault secret grants, and `Settings -> Machines` rows.
 
 use crate::api::{Caller, Fut, RpcHandler};
@@ -301,8 +301,8 @@ pub(crate) fn hub_local_url_pub(hub: &Arc<Hub>) -> String {
     hub_local_url(hub)
 }
 
-pub(crate) fn resolve_relay_bin_pub() -> String {
-    resolve_relay_bin()
+pub(crate) fn resolve_cloud_cli_pub() -> CloudCli {
+    resolve_cloud_cli()
 }
 
 /// Returns the sanitized `autolink` status object for `sh` when enabled; `None` otherwise.
@@ -621,21 +621,75 @@ fn hub_local_url(hub: &Arc<Hub>) -> String {
     "http://127.0.0.1:3797".to_string()
 }
 
-fn resolve_relay_bin() -> String {
-    if let Ok(p) = std::env::var("BP_ENT_RELAY_BIN") {
-        if !p.trim().is_empty() {
-            return p.trim().to_string();
+/// The program that holds this hub's cloud tunnels, and how its commands are spelled: Backplane's own `backplane cloud ...`
+/// (native/guard/src/cloud), or, when `BP_ENT_RELAY_BIN` names one (tests, the Enterprise repo's E2E), a standalone relay client with
+/// the names it has always had.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CloudCli {
+    pub bin: String,
+    legacy: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloudCmd {
+    /// The bridge to a remote hub, with the person's sign-in.
+    Connect,
+    /// This desktop hub's own link; its events are read from stdout, one JSON object per line.
+    Link,
+    Unlink,
+}
+
+impl CloudCli {
+    /// A standalone relay client (`desktop-bridge`, `desktop-link`, `desktop-unlink`).
+    pub(crate) fn legacy(bin: impl Into<String>) -> Self {
+        Self { bin: bin.into(), legacy: true }
+    }
+    /// The words before the flags.
+    pub(crate) fn head(&self, cmd: CloudCmd) -> &'static [&'static str] {
+        match (self.legacy, cmd) {
+            (true, CloudCmd::Connect) => &["desktop-bridge"],
+            (true, CloudCmd::Link) => &["desktop-link"],
+            (true, CloudCmd::Unlink) => &["desktop-unlink"],
+            (false, CloudCmd::Connect) => &["cloud", "connect"],
+            (false, CloudCmd::Link) => &["cloud", "link", "--json"],
+            (false, CloudCmd::Unlink) => &["cloud", "unlink", "--json"],
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join("bp-ent-relay");
-            if sibling.is_file() {
-                return sibling.to_string_lossy().into_owned();
+    /// The flag that names the remote hub's id.
+    pub(crate) fn vm_flag(&self) -> &'static str {
+        if self.legacy { "--vm-id" } else { "--vm" }
+    }
+}
+
+/// `backplane` for a hub at `exe`: beside it (a build tree, an unpacked archive), or at the prefix of a guarded install
+/// (`<prefix>/builds/<tag>/backplane-hub` with the guard at `<prefix>/backplane`, deploy/install.sh.in); else the one on PATH.
+pub(crate) fn backplane_bin_for(exe: Option<&std::path::Path>) -> String {
+    let name = if cfg!(windows) { "backplane.exe" } else { "backplane" };
+    if let Some(dir) = exe.and_then(|e| e.parent()) {
+        let sibling = dir.join(name);
+        if sibling.is_file() {
+            return sibling.to_string_lossy().into_owned();
+        }
+        if dir.parent().and_then(|b| b.file_name()).is_some_and(|n| n == "builds") {
+            if let Some(guard) = dir.parent().and_then(|b| b.parent()).map(|prefix| prefix.join(name)) {
+                if guard.is_file() {
+                    return guard.to_string_lossy().into_owned();
+                }
             }
         }
     }
-    "bp-ent-relay".to_string()
+    "backplane".to_string()
+}
+
+pub(crate) fn cloud_cli_with(relay_override: Option<&str>, exe: Option<&std::path::Path>) -> CloudCli {
+    match relay_override.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => CloudCli::legacy(p),
+        None => CloudCli { bin: backplane_bin_for(exe), legacy: false },
+    }
+}
+
+fn resolve_cloud_cli() -> CloudCli {
+    cloud_cli_with(std::env::var("BP_ENT_RELAY_BIN").ok().as_deref(), std::env::current_exe().ok().as_deref())
 }
 
 async fn refresh_account_with(url: &str, token: &str, sh: &Arc<Shared>) -> Result<(), String> {
@@ -1464,15 +1518,16 @@ pub async fn act(
 
             let peer_listen = allocate_peer_listen_for_vm(hub, &vm_id).await?;
             let local_hub = hub_local_url(hub);
-            let relay_bin = resolve_relay_bin();
+            let cli = resolve_cloud_cli();
+            let relay_bin = cli.bin.clone();
             let token_file = secret_path(&hub.cfg.home);
 
             let mut cmd = tokio_cmd(Kind::Net, &relay_bin);
+            cmd.args(cli.head(CloudCmd::Connect));
             cmd.args([
-                "desktop-bridge",
                 "--api-url",
                 &url,
-                "--vm-id",
+                cli.vm_flag(),
                 &vm_id,
                 "--token-file",
                 &token_file.to_string_lossy(),
@@ -2272,6 +2327,37 @@ mod tests {
 
         act(&th, &sh, "enterprise-vm-disconnect", "", &json!({})).await.unwrap();
         assert!(sh.st.lock().unwrap().bridge.is_none());
+    }
+
+    #[test]
+    fn the_hub_runs_backplane_cloud_itself_and_a_named_relay_client_keeps_its_old_words() {
+        let t = crate::plat::tmp::dir("cloudcli");
+        let name = if cfg!(windows) { "backplane.exe" } else { "backplane" };
+        // a build tree or an unpacked archive: `backplane` beside the hub
+        let flat = t.join("flat");
+        std::fs::create_dir_all(&flat).unwrap();
+        std::fs::write(flat.join(name), b"x").unwrap();
+        let cli = cloud_cli_with(None, Some(&flat.join("backplane-hub")));
+        assert_eq!(cli.bin, flat.join(name).to_string_lossy());
+        assert_eq!(cli.head(CloudCmd::Connect), ["cloud", "connect"]);
+        assert_eq!(cli.head(CloudCmd::Link), ["cloud", "link", "--json"]);
+        assert_eq!(cli.head(CloudCmd::Unlink), ["cloud", "unlink", "--json"]);
+        assert_eq!(cli.vm_flag(), "--vm");
+        // a guarded install: the hub in <prefix>/builds/<tag>/, the guard at <prefix>/backplane
+        let tag = t.join("prefix").join("builds").join("v1");
+        std::fs::create_dir_all(&tag).unwrap();
+        std::fs::write(t.join("prefix").join(name), b"x").unwrap();
+        assert_eq!(cloud_cli_with(Some("  "), Some(&tag.join("backplane-hub"))).bin, t.join("prefix").join(name).to_string_lossy());
+        // neither: the one on PATH; never a separate relay program
+        let bare = t.join("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert_eq!(cloud_cli_with(None, Some(&bare.join("backplane-hub"))).bin, "backplane");
+        assert_eq!(cloud_cli_with(None, None).bin, "backplane");
+        // BP_ENT_RELAY_BIN: that program, with the words it knows
+        let old = cloud_cli_with(Some("/opt/relay-client"), Some(&flat.join("backplane-hub")));
+        assert_eq!(old, CloudCli::legacy("/opt/relay-client"));
+        assert_eq!((old.head(CloudCmd::Connect), old.head(CloudCmd::Link), old.head(CloudCmd::Unlink)), (&["desktop-bridge"][..], &["desktop-link"][..], &["desktop-unlink"][..]));
+        assert_eq!(old.vm_flag(), "--vm-id");
     }
 
     #[tokio::test]

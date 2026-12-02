@@ -542,8 +542,8 @@ pub async fn run_desktop_unlink(opts: UnlinkOpts) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    fn tmp(label: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("bp-desktop-link-{label}-{}", uuid::Uuid::new_v4()));
+    fn tmp(label: &str) -> crate::tmp::TempDir {
+        let d = crate::tmp::dir(&format!("cloud-link-{label}"));
         ensure_state_dir(&d).unwrap();
         d
     }
@@ -605,7 +605,7 @@ mod tests {
         run_desktop_unlink(UnlinkOpts {
             api_url: "https://e.example".into(),
             token_file: d.join("missing.json"),
-            state_dir: d.clone(),
+            state_dir: d.to_path_buf(),
             ca_cert: None,
         })
         .await

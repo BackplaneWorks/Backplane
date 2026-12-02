@@ -4,9 +4,9 @@
 //! AND runtime environment variable `BACKPLANE_ENTERPRISE_AUTOLINK=1` (also refused on copy hubs).
 //!
 //! When active and signed in (`<home>/secrets/enterprise.json`), the hub supervises
-//! `bp-ent-relay desktop-link`, mirrors its NDJSON lifecycle events into
+//! `backplane cloud link --json`, mirrors its NDJSON lifecycle events into
 //! `hub.info["enterprise"]["autolink"]` and `enterprise` RPC `status_view()["autolink"]`,
-//! and cleanly unlinks via `bp-ent-relay desktop-unlink` before credentials are removed on sign-out.
+//! and cleanly unlinks via `backplane cloud unlink` before credentials are removed on sign-out.
 //!
 //! Security invariants:
 //! - Never places bearer tokens, enrollment tokens, or device key material in argv, logs,
@@ -234,13 +234,13 @@ fn relay_url_override() -> Option<String> {
 }
 
 #[cfg(feature = "enterprise-autolink")]
-fn relay_bin_for(sh: &Arc<Shared>) -> String {
+fn cloud_cli_for(sh: &Arc<Shared>) -> enterprise_hub::CloudCli {
     #[cfg(test)]
     if let Some(p) = sh.with_autolink(|al| al.test_relay_bin.clone()) {
-        return p;
+        return enterprise_hub::CloudCli::legacy(p);
     }
     let _ = sh;
-    enterprise_hub::resolve_relay_bin_pub()
+    enterprise_hub::resolve_cloud_cli_pub()
 }
 
 #[cfg(feature = "enterprise-autolink")]
@@ -436,7 +436,7 @@ async fn stop_and_wait(sh: &Arc<Shared>) {
     }
 }
 
-/// Ensure the supervised `bp-ent-relay desktop-link` task is running when flag-enabled and signed in.
+/// Ensure the supervised `backplane cloud link` task is running when flag-enabled and signed in.
 pub async fn ensure_started(hub: &Arc<Hub>, sh: &Arc<Shared>) {
     #[cfg(feature = "enterprise-autolink")]
     {
@@ -599,16 +599,16 @@ async fn start_inner(hub: &Arc<Hub>, sh: &Arc<Shared>, force_restart: bool, reli
                 return;
             };
 
-            let relay_bin = relay_bin_for(&sh_bg);
+            let cli = cloud_cli_for(&sh_bg);
             let token_file = enterprise_hub::secret_path_pub(&hub_bg.cfg.home);
             let sdir = state_dir(&hub_bg.cfg.home);
             let local_hub = enterprise_hub::hub_local_url_pub(&hub_bg);
             let peer_listen = allocate_ephemeral_loopback().await;
             let machine_name = sanitized_machine_name();
 
-            let mut cmd = tokio_cmd(Kind::Net, &relay_bin);
+            let mut cmd = tokio_cmd(Kind::Net, &cli.bin);
+            cmd.args(cli.head(enterprise_hub::CloudCmd::Link));
             cmd.args([
-                "desktop-link",
                 "--api-url",
                 &cur_url,
                 "--token-file",
@@ -775,7 +775,7 @@ async fn start_inner(hub: &Arc<Hub>, sh: &Arc<Shared>, force_restart: bool, reli
                 .and_then(|r| r.ok())
                 .and_then(|s| s.code());
 
-            // Terminal exit codes from `bp-ent-relay desktop-link`: stop cleanly with zero retry storm.
+            // Terminal exit codes from `backplane cloud link`: stop cleanly with zero retry storm.
             if matches!(code, Some(3 | 4 | 5 | 6 | 7)) || saw_terminal_event {
                 if unlinked_kind.is_some() || code == Some(7) {
                     write_unlinked_marker(
@@ -861,7 +861,7 @@ async fn start_inner(hub: &Arc<Hub>, sh: &Arc<Shared>, force_restart: bool, reli
     });
 }
 
-/// Stop the running desktop-link process, invoke `bp-ent-relay desktop-unlink` while credentials
+/// Stop the running desktop-link process, invoke `backplane cloud unlink` while credentials
 /// are still on disk, and remove local key material.
 pub async fn unlink_and_stop(hub: &Arc<Hub>, sh: &Arc<Shared>, keep_unlinked_state: bool) {
     #[cfg(feature = "enterprise-autolink")]
@@ -870,11 +870,11 @@ pub async fn unlink_and_stop(hub: &Arc<Hub>, sh: &Arc<Shared>, keep_unlinked_sta
         let sdir = state_dir(&hub.cfg.home);
         if !copy::on() && sdir.exists() {
             if let Ok(Some((url, _))) = enterprise_hub::read_credentials_pub(&hub.cfg.home) {
-                let relay_bin = relay_bin_for(sh);
+                let cli = cloud_cli_for(sh);
                 let token_file = enterprise_hub::secret_path_pub(&hub.cfg.home);
-                let mut cmd = tokio_cmd(Kind::Net, &relay_bin);
+                let mut cmd = tokio_cmd(Kind::Net, &cli.bin);
+                cmd.args(cli.head(enterprise_hub::CloudCmd::Unlink));
                 cmd.args([
-                    "desktop-unlink",
                     "--api-url",
                     &url,
                     "--token-file",
