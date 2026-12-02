@@ -49,7 +49,7 @@ class ViewerRailTest {
             ).isEmpty(),
         )
 
-        val staticTabs = listOf("Board", "Schematic", "3D", "Split", "Mech", "Files", "Diff", "Review", "Browser")
+        val staticTabs = listOf("Board", "Schematic", "3D", "Mech", "Files", "Diff", "Review", "Browser")
 
         val noFeat = ViewerRailState(threadId = "t1")
         assertEquals(staticTabs, noFeat.strip(hasRail = false, gerbersSupported = false).map { it.tab })
@@ -224,7 +224,7 @@ class ViewerRailTest {
         val entries = listOf(
             ViewerRailEntry("board", "Board", "design", "off"),
             ViewerRailEntry("schematic", "Schematic", "design", "disabled", "No schematic in this project"),
-            ViewerRailEntry("split", "Split", "design", "on"),
+            ViewerRailEntry("split", "Split", "layout", "on"),
         )
         val (s1, req1) = ViewerRailState(threadId = "t1").beginRequest("t1", hasRail = true)
         val out = s1.onReply(
@@ -239,5 +239,37 @@ class ViewerRailTest {
         assertTrue(out.accepted)
         assertEquals("Board", out.tab)
         assertFalse(out.stopWatch)
+    }
+
+    @Test fun layout_split_omitted_from_strip_mech_in_design_and_split_toggle_switches_cleanly() {
+        val grouped = listOf(
+            ViewerRailEntry("board", "Board", "design", "off"),
+            ViewerRailEntry("schematic", "Schematic", "design", "off"),
+            ViewerRailEntry("3d", "3D", "design", "off"),
+            ViewerRailEntry("mech", "Mech", "design", "off"),
+            ViewerRailEntry("split", "Split", "layout", "on"),
+            ViewerRailEntry("files", "Files", "work", "off"),
+        )
+        val tabs = ViewerRail.phoneTabs(grouped, gerbersSupported = false)
+        assertEquals(listOf("Board", "Schematic", "3D", "Mech", "Files"), tabs.map { it.tab })
+
+        val (s1, req1) = ViewerRailState(threadId = "t1").beginRequest("t1", hasRail = true)
+        val both = ViewerRailHas(board = true, schematic = true, mech = true, gerbers = false)
+        val keepSplit = s1.onReply(req1, grouped, has = both, hasRail = true, gerbersSupported = false, currentTab = "Split", hasFileLink = false)
+        assertTrue(keepSplit.accepted)
+        assertEquals("Split", keepSplit.tab)
+        assertFalse(keepSplit.stopWatch)
+
+        assertEquals(ViewerSplitToggle(available = true, active = false, visible = true), keepSplit.state.splitToggle(hasRail = true, currentTab = "Board"))
+        assertEquals(ViewerSplitToggle(available = true, active = false, visible = false), keepSplit.state.splitToggle(hasRail = true, currentTab = "Files"))
+        assertEquals(ViewerSplitToggle(available = true, active = true, visible = true), keepSplit.state.splitToggle(hasRail = true, currentTab = "Split"))
+
+        val enter = keepSplit.state.toggleSplit(currentTab = "Schematic", lastDesignTab = "Schematic")
+        assertEquals("Split", enter.tab)
+        assertTrue(enter.tabChanged && enter.shouldWatch && !enter.stopWatch)
+
+        val exit = enter.state.toggleSplit(currentTab = "Split", lastDesignTab = "Schematic")
+        assertEquals("Schematic", exit.tab)
+        assertTrue(exit.tabChanged && exit.shouldWatch && !exit.stopWatch)
     }
 }

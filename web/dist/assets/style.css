@@ -5611,3 +5611,17 @@ html.light .bp-v-overlay {
   }
 }
 
+.bp-rail-btn.present {
+  border-left-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--text);
+}
+.bp-rail-btn.present svg {
+  color: color-mix(in srgb, var(--accent) 70%, var(--dim));
+}
+@media (max-width: 767px) {
+  .bp-rail-btn.present {
+    border-left-color: transparent;
+    border-top-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+}
+

@@ -73,6 +73,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     // a linked file opens where it belongs: a board or schematic in its tab, a model in Mech, anything else previewed in Files
     val fx = ext(file)
     var tab by remember { mutableStateOf(when { file.isEmpty() -> "Files"; fx == "kicad_pcb" || fx == "pcbdoc" -> "Board"; fx == "kicad_sch" || fx == "schdoc" -> "Schematic"; fx in cadExt -> "Mech"; else -> "Files" }) }
+    var lastDesignTab by remember(thread.id) { mutableStateOf(if (ViewerRail.isSplitDesignTab(tab)) tab else "Board") }
     var target by remember { mutableStateOf<Target?>(when { fx == "kicad_pcb" || fx == "pcbdoc" -> Target("Board", file); fx == "kicad_sch" || fx == "schdoc" -> Target("Schematic", file); fx in cadExt -> Target("Mech", file); else -> null }) }
     var files by remember(thread.id) { mutableStateOf<DataClient.ProjectFiles?>(null) }
     var railState by remember(thread.id) { mutableStateOf(ViewerRailState(threadId = thread.id)) }
@@ -83,6 +84,12 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     val hasGerbers = DataClient.has("gerbers")
     val strip = remember(railState, hasRail, hasGerbers) {
         railState.strip(hasRail = hasRail, gerbersSupported = hasGerbers)
+    }
+    val splitToggle = remember(railState, hasRail, tab) {
+        railState.splitToggle(hasRail = hasRail, currentTab = tab)
+    }
+    LaunchedEffect(tab) {
+        if (ViewerRail.isSplitDesignTab(tab)) lastDesignTab = tab
     }
     val online = DataClient.conn == DataClient.Conn.ONLINE
     val liveThread = DataClient.threads.firstOrNull { it.id == thread.id }
@@ -167,7 +174,8 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
         var stripW by remember { mutableIntStateOf(0) }
         val selAt = tabAt[tab]
         LaunchedEffect(tab, selAt, stripW) { if (selAt != null && stripW > 0) tabScroll.animateScrollTo((selAt.first + selAt.second / 2 - stripW / 2).coerceIn(0, tabScroll.maxValue)) }
-        Box(Modifier.fillMaxWidth().onSizeChanged { stripW = it.width }) {
+        Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).onSizeChanged { stripW = it.width }) {
         Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant).horizontalScroll(tabScroll)) {
             strip.forEach { item ->
                 val t = item.tab
@@ -213,6 +221,40 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
         // drawn over the strip's ends, no pointer input of their own: a touch goes through to the tab under them
         if (tabScroll.canScrollBackward) Box(Modifier.matchParentSize().wrapContentWidth(Alignment.Start).width(24.dp).background(Brush.horizontalGradient(listOf(dcs.surfaceVariant, Color.Transparent))))
         if (tabScroll.canScrollForward) Box(Modifier.matchParentSize().wrapContentWidth(Alignment.End).width(24.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, dcs.surfaceVariant))))
+        }
+        if (splitToggle.visible) {
+            Box(Modifier.width(1.dp).height(24.dp).background(dcs.outlineVariant))
+            val splitFg = if (splitToggle.active) dcs.onPrimary else dcs.onSurface
+            val splitBg = if (splitToggle.active) dcs.primary else dcs.surfaceVariant
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .background(splitBg)
+                    .semantics {
+                        selected = splitToggle.active
+                        stateDescription = Msg.android_viewer_split
+                    }
+                    .clickable {
+                        val out = railState.toggleSplit(tab, lastDesignTab)
+                        railState = out.state
+                        if (out.tabChanged) {
+                            target = null
+                            tab = out.tab
+                        }
+                    }
+                    .testTag("vtab.Split"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    Modifier.size(16.dp).border(1.5.dp, splitFg),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.fillMaxHeight().width(1.5.dp).background(splitFg))
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
         }
         if (railState.disabledWhy.isNotEmpty()) {
             DMono(Tr.t(railState.disabledWhy), dfaint, 11, Modifier.fillMaxWidth().background(dcs.surface).padding(horizontal = 12.dp, vertical = 6.dp).testTag("vtab.why"), lines = 1)

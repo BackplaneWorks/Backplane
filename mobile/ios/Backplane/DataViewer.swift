@@ -147,6 +147,7 @@ struct DataViewerView: View {
     var openFile = ""
     var line = 0
     @State private var tab: String
+    @State private var lastDesignTab = "Board"
     @State private var target: (tab: String, path: String)?
     @State private var files: DProjectFiles?
     @State private var railState = ViewerRailState()
@@ -173,6 +174,7 @@ struct DataViewerView: View {
         let online = client.conn == .online
         let liveThread = client.threads.first { $0.id == thread.id }
         let strip = railState.strip(hasRail: hasRail, gerbersSupported: hasGerbers)
+        let splitToggle = railState.splitToggle(hasRail: hasRail, currentTab: tab)
         let railKey = [
             thread.id,
             online ? "1" : "0",
@@ -192,55 +194,86 @@ struct DataViewerView: View {
         ].joined(separator: "|")
         VStack(spacing: 0) {
             // the strip scrolls on a phone: the tab on show is brought into view (on open, on a change), and a fade at the end says there is more
-            ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
-                    ForEach(strip) { item in
-                        let t = item.tab
-                        let active = !item.disabled && t == tab
-                        let label = Tr.t(item.label.isEmpty ? t : item.label)
-                        Button {
-                            let out = railState.tap(item, currentTab: tab)
-                            railState = out.state
-                            if out.tabChanged {
-                                if out.stopWatch {
-                                    Task {
-                                        try? await client.watch(thread.id, kind: "")
+            HStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(strip) { item in
+                            let t = item.tab
+                            let active = !item.disabled && t == tab
+                            let label = Tr.t(item.label.isEmpty ? t : item.label)
+                            Button {
+                                let out = railState.tap(item, currentTab: tab)
+                                railState = out.state
+                                if out.tabChanged {
+                                    if ViewerRail.isSplitDesignTab(out.tab) { lastDesignTab = out.tab }
+                                    if out.stopWatch {
+                                        Task {
+                                            try? await client.watch(thread.id, kind: "")
+                                            target = nil
+                                            tab = out.tab
+                                        }
+                                    } else {
                                         target = nil
                                         tab = out.tab
                                     }
-                                } else {
-                                    target = nil
-                                    tab = out.tab
                                 }
+                            } label: {
+                                VStack(spacing: 0) {
+                                    Text(label).dui(15, weight: active ? .semibold : .regular)
+                                        .foregroundStyle(active ? BackplaneDesign.accent : item.disabled ? BackplaneDesign.faint : BackplaneDesign.dim)
+                                        .padding(.horizontal, 14)
+                                        .frame(minHeight: 42)
+                                    Rectangle()
+                                        .fill(active ? BackplaneDesign.accent : Color.clear)
+                                        .frame(height: 2)
+                                }
+                                .background(BackplaneDesign.panel)
                             }
-                        } label: {
-                            VStack(spacing: 0) {
-                                Text(label).dui(15, weight: active ? .semibold : .regular)
-                                    .foregroundStyle(active ? BackplaneDesign.accent : item.disabled ? BackplaneDesign.faint : BackplaneDesign.dim)
-                                    .padding(.horizontal, 14)
-                                    .frame(minHeight: 42)
-                                Rectangle()
-                                    .fill(active ? BackplaneDesign.accent : Color.clear)
-                                    .frame(height: 2)
-                            }
-                            .background(BackplaneDesign.panel)
+                            .accessibilityIdentifier("data.vtab." + t)
+                            .accessibilityAddTraits(active ? [.isSelected] : [])
+                            .accessibilityValue(item.disabled ? (item.why.isEmpty ? Tr.t("Disabled") : Tr.t("Disabled") + ": " + Tr.t(item.why)) : "")
+                            .accessibilityHint(item.disabled ? Tr.t(item.why) : "")
+                            .id(t)
                         }
-                        .accessibilityIdentifier("data.vtab." + t)
-                        .accessibilityAddTraits(active ? [.isSelected] : [])
-                        .accessibilityValue(item.disabled ? (item.why.isEmpty ? Tr.t("Disabled") : Tr.t("Disabled") + ": " + Tr.t(item.why)) : "")
-                        .accessibilityHint(item.disabled ? Tr.t(item.why) : "")
-                        .id(t)
                     }
                 }
-            }
-            .onChange(of: tab, initial: true) { _, t in withAnimation { proxy.scrollTo(t, anchor: .center) } }
+                .onChange(of: tab, initial: true) { _, t in
+                    if ViewerRail.isSplitDesignTab(t) { lastDesignTab = t }
+                    withAnimation { proxy.scrollTo(t, anchor: .center) }
+                }
+                }
+                .overlay(alignment: .trailing) {
+                    LinearGradient(colors: [BackplaneDesign.panel.opacity(0), BackplaneDesign.panel], startPoint: .leading, endPoint: .trailing).frame(width: 24).allowsHitTesting(false)
+                }
+                if splitToggle.visible {
+                    Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
+                    Button {
+                        let out = railState.toggleSplit(currentTab: tab, lastDesignTab: lastDesignTab)
+                        railState = out.state
+                        if out.tabChanged {
+                            target = nil
+                            tab = out.tab
+                        }
+                    } label: {
+                        VStack(spacing: 0) {
+                            Image(systemName: "rectangle.split.2x1")
+                                .font(.system(size: 15, weight: splitToggle.active ? .semibold : .regular))
+                                .foregroundStyle(splitToggle.active ? BackplaneDesign.accent : BackplaneDesign.dim)
+                                .frame(width: 44, height: 42)
+                            Rectangle()
+                                .fill(splitToggle.active ? BackplaneDesign.accent : Color.clear)
+                                .frame(width: 44, height: 2)
+                        }
+                        .background(BackplaneDesign.panel)
+                    }
+                    .accessibilityIdentifier("data.vtab.Split")
+                    .accessibilityLabel(Tr.t("Split"))
+                    .accessibilityAddTraits(splitToggle.active ? [.isSelected] : [])
+                }
             }
             .background(BackplaneDesign.panel)
             .dChromeCap()
-            .overlay(alignment: .trailing) {
-                LinearGradient(colors: [BackplaneDesign.panel.opacity(0), BackplaneDesign.panel], startPoint: .leading, endPoint: .trailing).frame(width: 24).allowsHitTesting(false)
-            }
             if !railState.disabledWhy.isEmpty {
                 Text(Tr.t(railState.disabledWhy)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
