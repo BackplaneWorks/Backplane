@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn truncation_preserves_utf8_and_reports_the_path() {
-        let dir = crate::plat::tmp::dir("context-truncate");
+        let dir = crate::plat::tmp::canonical("context-truncate"); // the prompt names the file's real path
         let path = dir.join("AGENTS.md");
         fs::write(&path, "€".repeat(FILE_LIMIT)).unwrap();
         let (rows, prompt) = instructions(&dir.to_string_lossy(), "claude");
@@ -470,7 +470,7 @@ mod launch_tests {
             assert!(popup.iter().any(|r| r["word"] == "$my-flow"), "{prov} missing $my-flow in autocomplete");
 
             let prep = crate::agents::skills::prepare("run $my-flow", &active, prov, false);
-            assert!(prep.contains("my-flow/SKILL.md"), "{prov} prepare missing SKILL.md instruction: {prep}");
+            assert!(prep.replace('\\', "/").contains("my-flow/SKILL.md"), "{prov} prepare missing SKILL.md instruction: {prep}");
         }
 
         // Scoping check: codex-proj only appears for codex + p1 + (no bot or b1)

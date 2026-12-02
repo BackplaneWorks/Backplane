@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn trust_is_content_addressed_and_scoped_to_the_repository() {
-        let temp = crate::plat::tmp::dir("project-mcp-trust");
+        let temp = crate::plat::tmp::canonical("project-mcp-trust"); // files are known by their real paths
         let home = temp.join("hub");
         let repo = temp.join("repo");
         let sub = repo.join("sub");
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn native_launch_conflicts_are_visible_even_before_a_file_can_be_reviewed() {
-        let d = crate::plat::tmp::dir("project-mcp-provider");
+        let d = crate::plat::tmp::canonical("project-mcp-provider"); // files are known by their real paths
         let cwd = d.to_string_lossy();
         fs::write(d.join(".mcp.json"), "not valid JSON").unwrap();
         assert!(ambient_conflict(&cwd, "claude", false).is_none());

@@ -2992,7 +2992,9 @@ mod tests {
             let strong = {
                 let (cache, cli, rem_seen_ms) = (cache.clone(), cli.clone(), rem_seen_ms.clone());
                 std::thread::spawn(move || {
-                    cache.get_or_probe_at(&cli, Duration::from_millis(200), 1, std::time::Instant::now, |_, l, a, dl| {
+                    // 600 ms of its own: the weaker probe ends at least 110 ms into them, so at most 490 are left. (With 200 ms a loaded macOS
+                    // runner spent them all before the weaker probe ended, and the waiter timed out without a continuation: nothing to measure.)
+                    cache.get_or_probe_at(&cli, Duration::from_millis(600), 1, std::time::Instant::now, |_, l, a, dl| {
                         let dl = dl.expect("expected continuation deadline after weaker probe");
                         let rem = dl.saturating_duration_since(std::time::Instant::now()).as_millis() as usize;
                         rem_seen_ms.store(rem, Ordering::SeqCst);
@@ -3010,7 +3012,7 @@ mod tests {
             assert!(matches!(weak.join().unwrap(), ProbeOutcome::Timeout { .. }));
             assert!(matches!(strong.join().unwrap(), ProbeOutcome::Timeout { .. }));
             let rem = rem_seen_ms.load(Ordering::SeqCst);
-            assert!(rem < 115, "expected remaining continuation deadline < 115ms, got {rem}ms");
+            assert!(rem < 495, "expected remaining continuation deadline < 495ms, got {rem}ms");
         }
 
         #[cfg(unix)]
