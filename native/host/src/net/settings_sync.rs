@@ -51,26 +51,31 @@ pub fn is_shared(key: &str) -> bool {
     ) {
         return true;
     }
-    if let Some(rest) = key.strip_prefix("notify.") {
-        return !rest.is_empty();
-    }
-    const PREFIXES: &[&str] = &[
-        "sidebar.pin.",
-        "sidebar.group.of.",
-        "sidebar.group.name.",
-        "sidebar.group.pick.",
-        "sidebar.archived.",
-        "sidebar.fold.",
-        "sidebar.folder.def.",
-        "sidebar.folder.name.",
-        "sidebar.folder.fold.",
-        "project.icon.",
-        "project.color.",
-        "project.pick.",
-    ];
     PREFIXES
         .iter()
         .any(|p| key.strip_prefix(p).is_some_and(|r| !r.is_empty()))
+}
+
+/// The shared settings kept one per item (a project, a thread, a folder): the key is the prefix and the item's id.
+const PREFIXES: &[&str] = &[
+    "notify.",
+    "sidebar.pin.",
+    "sidebar.group.of.",
+    "sidebar.group.name.",
+    "sidebar.group.pick.",
+    "sidebar.archived.",
+    "sidebar.fold.",
+    "sidebar.folder.def.",
+    "sidebar.folder.name.",
+    "sidebar.folder.fold.",
+    "project.icon.",
+    "project.color.",
+    "project.pick.",
+];
+
+/// The kind of shared setting `key` is: its per-item prefix (`sidebar.pin.`), or the key itself when it stands alone (`ui.theme`).
+pub fn family(key: &str) -> &str {
+    PREFIXES.iter().copied().find(|p| key.starts_with(p)).unwrap_or(key)
 }
 
 /// Validate a shared setting's value before accepting it from a peer (same rules as `setting.set`).
