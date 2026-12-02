@@ -193,8 +193,9 @@ class EnterpriseLogicTest {
         // Empty name falls back to first 8 chars of UUID
         assertEquals("6b0e4c2a", vms[6].label)
 
-        // Any name mentioning "boat" is sanitized to empty so UI falls back cleanly
-        assertEquals("", vms[7].name)
+        // A name is the person's own: shown as typed whatever words are in it (as on iOS, the desktop and the web)
+        assertEquals("My Boat VM", vms[7].name)
+        assertEquals("My Boat VM", vms[7].label)
     }
 
     @Test fun cloudHubLinkGrammarAndKeys() {
