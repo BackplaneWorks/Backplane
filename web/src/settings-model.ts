@@ -512,7 +512,7 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
           steps: [
             { label: tr("web.machines.hint.pair", "1. Pair a Cloud VM"), note: tr("web.machines.hint.pair.note", "Its threads and projects then show in your sidebar.") },
             { label: tr("web.machines.hint.sign", "2. Sign in your agents on it"), note: tr("web.machines.hint.sign.note", "Claude, Codex and the others sign in once on the Cloud VM.") },
-            { label: tr("web.machines.hint.move", "3. Move Uberbot there"), note: tr("web.machines.hint.move.note", "Moves: your always-on assistant, bots, routines, reminders and phone alerts. Stays on {here}: your projects, KiCad, repos and hardware.", args) },
+            { label: tr("web.machines.hint.move", "3. Move Uberbot there"), note: tr("web.machines.hint.move.note", "Moves: your always-on assistant, bots, routines, reminders and phone alerts.") + "\n" + tr("web.machines.hint.move.stays", "Stays on {here}: your projects, KiCad, repos and hardware.", args) },
           ],
         }
       : null,

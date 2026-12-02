@@ -5381,7 +5381,8 @@ web.machines.hint.pair.note	Its threads and projects then show in your sidebar.	
 web.machines.hint.sign	2. Sign in your agents on it	2. そこでエージェントにサインイン	2. Inicia la sesión de tus agentes en ella
 web.machines.hint.sign.note	Claude, Codex and the others sign in once on the Cloud VM.	Claude、Codex などはクラウド VM で一度だけサインインします。	Claude, Codex y los demás inician sesión una vez en la VM en la nube.
 web.machines.hint.move	3. Move Uberbot there	3. Uberbot をそこへ移動	3. Mueve Uberbot allí
-web.machines.hint.move.note	Moves: your always-on assistant, bots, routines, reminders and phone alerts. Stays on {here}: your projects, KiCad, repos and hardware.	移動するもの: 常時稼働のアシスタント、ボット、ルーティン、リマインダー、スマホへの通知。{here} に残るもの: プロジェクト、KiCad、リポジトリ、ハードウェア。	Se mueve: tu asistente siempre activo, bots, rutinas, recordatorios y alertas del teléfono. Se queda en {here}: tus proyectos, KiCad, repositorios y hardware.
+web.machines.hint.move.note	Moves: your always-on assistant, bots, routines, reminders and phone alerts.	移動するもの: 常時稼働のアシスタント、ボット、ルーティン、リマインダー、スマホへの通知。	Se mueve: tu asistente siempre activo, bots, rutinas, recordatorios y alertas del teléfono.
+web.machines.hint.move.stays	Stays on {here}: your projects, KiCad, repos and hardware.	{here} に残るもの: プロジェクト、KiCad、リポジトリ、ハードウェア。	Se queda en {here}: tus proyectos, KiCad, repositorios y hardware.
 web.accounts.loading	Loading accounts…	アカウントを読み込み中…	Cargando cuentas…
 web.accounts.below	Sign in to a provider below: the sign-in opens in this browser.	下でプロバイダーにサインインしてください。サインインはこのブラウザーで開きます。	Inicia sesión en un proveedor abajo: el inicio de sesión se abre en este navegador.
 web.accounts.manage	Manage	管理	Gestionar
@@ -8564,6 +8565,6 @@ web.accounts.send	Send	送信	Enviar
     /// web.machines.hint.title = Keep Uberbot running while {here} sleeps
     static func web_machines_hint_title(here: String) -> String { f("web.machines.hint.title", ["here": here]) }
 
-    /// web.machines.hint.move.note = Moves: your always-on assistant, bots, routines, reminders and phone alerts. Stays on {here}: your projects, KiCad, repos and hardware.
-    static func web_machines_hint_move_note(here: String) -> String { f("web.machines.hint.move.note", ["here": here]) }
+    /// web.machines.hint.move.stays = Stays on {here}: your projects, KiCad, repos and hardware.
+    static func web_machines_hint_move_stays(here: String) -> String { f("web.machines.hint.move.stays", ["here": here]) }
 }
