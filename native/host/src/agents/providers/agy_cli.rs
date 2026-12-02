@@ -55,8 +55,39 @@ pub const UNSET_VAR: &str = "BACKPLANE_AGY_UNSET";
 // So each run uses the store that holds the sign-in now: the file when it holds one (a refresh token), the keyring otherwise, when there is
 // a session bus to reach it. Backplane reads only whether the file has a refresh token, never a token's value, and never writes the file.
 pub const SSH_VARS: [&str; 3] = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
-/// agy's token file under `home`.
+/// agy's legacy / file-based token file under `home`.
 pub fn token_file(home: &Path) -> PathBuf { home.join(".gemini/antigravity-cli/antigravity-oauth-token") }
+/// Where agy 1.5.22+ writes its keyring sign-in scope marker (`credential-user-scope`), under Go's `os.UserConfigDir()/antigravity`:
+/// Linux `$XDG_CONFIG_HOME/antigravity` or `$HOME/.config/antigravity`, macOS `$HOME/Library/Application Support/antigravity`,
+/// Windows `%APPDATA%\antigravity` or `%USERPROFILE%\AppData\Roaming\antigravity`.
+pub fn credential_scope_files_in(os: crate::plat::dirs::Os, home: &Path, env: crate::plat::dirs::Env) -> Vec<PathBuf> {
+    use crate::plat::dirs::{join, win_abs, Os};
+    let mut out = vec![];
+    let mut push = |p: PathBuf| if !out.contains(&p) { out.push(p) };
+    let env_abs = |k: &str| env(k).filter(|v| match os { Os::Windows => win_abs(v), _ => v.starts_with('/') });
+    match os {
+        Os::Linux => {
+            if let Some(x) = env_abs("XDG_CONFIG_HOME") { push(PathBuf::from(join(os, &x, &["antigravity", "credential-user-scope"]))) }
+            if !home.as_os_str().is_empty() { push(home.join(".config/antigravity/credential-user-scope")) }
+        }
+        Os::Mac => {
+            if !home.as_os_str().is_empty() {
+                push(home.join("Library/Application Support/antigravity/credential-user-scope"));
+                push(home.join(".config/antigravity/credential-user-scope"));
+            }
+            if let Some(x) = env_abs("XDG_CONFIG_HOME") { push(PathBuf::from(join(os, &x, &["antigravity", "credential-user-scope"]))) }
+        }
+        Os::Windows => {
+            if let Some(a) = env_abs("APPDATA") { push(PathBuf::from(join(os, &a, &["antigravity", "credential-user-scope"]))) }
+            if !home.as_os_str().is_empty() { push(home.join("AppData").join("Roaming").join("antigravity").join("credential-user-scope")) }
+        }
+    }
+    out
+}
+/// Whether agy has a sign-in on record under `home` / `env`: either the legacy/SSH token file or agy 1.5.22+'s keyring `credential-user-scope`.
+pub fn has_sign_in_in(os: crate::plat::dirs::Os, home: &Path, env: crate::plat::dirs::Env) -> bool {
+    (!home.as_os_str().is_empty() && token_file(home).exists()) || credential_scope_files_in(os, home, env).iter().any(|p| p.exists())
+}
 /// Whether the token file's text holds the sign-in itself (a non-empty `token.refresh_token`), rather than the metadata the keyring store leaves.
 pub fn file_has_token(text: &str) -> bool {
     serde_json::from_str::<Value>(text).ok().and_then(|v| v.get("token")?.get("refresh_token")?.as_str().map(|t| !t.is_empty())).unwrap_or(false)

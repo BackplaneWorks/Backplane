@@ -67,6 +67,16 @@ pub fn allowance(get: &dyn Fn(&str) -> String, snapshot: &Value, now: u64, at: u
         Some(json!({"$":"SettingSet","key":"allowance.claude","value":o.to_string(),"at":at}))
     } else { None }
 }
+/// The default Claude and Codex logins' readings kept as `allowance.claude` / `allowance.codex`.
+pub fn allowances(get: &dyn Fn(&str) -> String, snapshot: &Value, now: u64, at: u64) -> Vec<Value> {
+    let mut out = vec![];
+    if let Some(e) = allowance(get, snapshot, now, at) { out.push(e) }
+    let c = &snapshot["default_allowance_codex"];
+    if c["provider"] == "codex" && c["source"].as_str() == Some("codex-app-server") && c["attempted_at"].as_u64().unwrap_or(0) <= now && get("allowance.codex") != c.to_string() {
+        out.push(json!({"$":"SettingSet","key":"allowance.codex","value":c.to_string(),"at":at}));
+    }
+    out
+}
 /// AccountsRpc.retired: a thread bound to a named account whose profile is gone, disconnected, or at another epoch.
 pub fn retired(binding_raw: &str, inventory: &str) -> bool {
     let b: Value = serde_json::from_str(binding_raw).unwrap_or(Value::Null);
@@ -179,10 +189,10 @@ pub async fn found(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: &Valu
 pub async fn found_seen(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: &Value, seen: &mut Seen) {
     let at = now_ms() / 1000;
     let mut settings = std::collections::HashMap::new();
-    for k in ["accounts.inventory", "account.default.claude", "account.default.codex", "allowance.claude"] { settings.insert(k.to_string(), hub.setting(k).await.unwrap_or_default()); }
+    for k in ["accounts.inventory", "account.default.claude", "account.default.codex", "allowance.claude", "allowance.codex"] { settings.insert(k.to_string(), hub.setting(k).await.unwrap_or_default()); }
     let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
     let mut evs = changes(&get, snapshot, at);
-    if let Some(e) = allowance(&get, snapshot, at, at) { evs.push(e) }
+    evs.extend(allowances(&get, snapshot, at, at));
     if !evs.is_empty() { let _ = hub.commit_many(&evs).await; }
     // a sign-in or sign-out: the CLI that did it is found again at once (one installed by hand since the last detection shows in the picker now)
     if evs.iter().any(|e| e["key"] == "accounts.inventory") && models_probe_needed(&get("accounts.inventory"), snapshot) { super::models_probe::refresh_soon(hub); }
@@ -444,9 +454,14 @@ mod tests {
         assert!(signin_alert(&dead, &|k: &str| if k == alert_key("claude") { r.to_string() } else { String::new() }, now, "w").is_some(), "a dead sign-in takes the alert over a reminder");
     }
     #[test] fn the_default_claude_allowance_is_kept_as_a_setting_once() {
-        let s = json!({"default_allowance":{"provider":"claude","source":"claude-cli-usage","attempted_at":5,"windows":[]}});
+        let s = json!({"default_allowance":{"provider":"claude","source":"claude-cli-usage","attempted_at":5,"windows":[]},
+            "default_allowance_codex":{"provider":"codex","source":"codex-app-server","attempted_at":5,"windows":[{"name":"codex/primary","scope":"codex","used_percent":12.0,"window_minutes":10080.0,"resets_at":900}]}});
         let e = allowance(&|_| String::new(), &s, 10, 10).unwrap(); assert_eq!(e["key"], "allowance.claude");
         assert!(allowance(&|_| s["default_allowance"].to_string(), &s, 10, 10).is_none()); assert!(allowance(&|_| String::new(), &s, 4, 4).is_none(), "an attempt from the future is not kept"); assert!(allowance(&|_| String::new(), &json!({}), 10, 10).is_none());
+        let evs = allowances(&|_| String::new(), &s, 10, 10);
+        assert_eq!(evs.iter().map(|e| e["key"].as_str().unwrap()).collect::<Vec<_>>(), ["allowance.claude", "allowance.codex"]);
+        assert!(allowances(&|k| if k == "allowance.claude" { s["default_allowance"].to_string() } else { s["default_allowance_codex"].to_string() }, &s, 10, 10).is_empty());
+        assert!(allowances(&|_| String::new(), &s, 4, 4).is_empty(), "future attempts are not kept");
     }
     #[test] fn models_probe_runs_on_login_or_profile_changes_not_on_allowance_polls() {
         let mk_snap = |rev: u64, dflt: Value, profiles: Value, error: &str| json!({

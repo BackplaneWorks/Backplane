@@ -201,20 +201,24 @@ async fn rpc(cmd: &Path, args: &[&str], reqs: &[Value], limit: Duration) -> Resu
     let _ = child.start_kill(); let _ = child.wait().await;
     r
 }
-/// Whether the person's agy has a sign-in on record: its token file, which agy 1.5 writes at sign-in whether the token itself stays there or moves to the
-/// OS keyring (then the file keeps its metadata). `standin`: stand-in CLIs (`BACKPLANE_AGENTS`, tests), which are not the person's agy: their answer is always taken.
-pub fn agy_signed_in(standin: bool, home: &Path) -> bool { standin || crate::agents::providers::agy_cli::token_file(home).exists() }
+/// Whether the person's agy has a sign-in on record: either the legacy/SSH token file (`antigravity-oauth-token`) or agy 1.5.22+'s keyring
+/// scope marker (`credential-user-scope` in the user config dir). `standin`: stand-in CLIs (`BACKPLANE_AGENTS`, tests), which are always asked.
+pub fn agy_signed_in_in(standin: bool, os: crate::plat::dirs::Os, home: &Path, env: crate::plat::dirs::Env) -> bool {
+    standin || crate::agents::providers::agy_cli::has_sign_in_in(os, home, env)
+}
+/// [`agy_signed_in_in`] for this OS under `home` (no process env override, so temp-home tests stay isolated).
+pub fn agy_signed_in(standin: bool, home: &Path) -> bool { agy_signed_in_in(standin, crate::plat::dirs::OS, home, &|_| None) }
 /// One provider's reading now (None: its CLI is not on this machine). `home`: the Backplane home (Antigravity's pinned agent lives there).
 pub async fn read(cli: &Cli, home: &str, provider: &str, now: u64) -> Option<Value> {
     let prog = cli.resolve(cli_of(provider)).ok()?;
+    let user_home = std::path::PathBuf::from(crate::plat::dirs::home_or_empty());
     Some(match provider {
         "antigravity" if crate::agents::providers::agy::pinned(home) => json!({"provider":provider,"state":"unreported","at":0,"attempted_at":now,"source":"none","reason":"usage not reported by Backplane's pinned Antigravity agent","windows":[]}),
-        // agy signed out: `agy -p` starts Google's sign-in in the person's browser ("Print mode: not authenticated ... triggering interactive OAuth"), so a look
-        // every five minutes opened a browser tab on a machine where agy is installed and never used. Without a sign-in on record it is not asked.
-        "antigravity" if !agy_signed_in(cli.test_mode(), &std::path::PathBuf::from(crate::plat::dirs::home_or_empty())) => json!({"provider":provider,"state":"unreported","at":0,"attempted_at":now,"source":"none","reason":"Antigravity is not signed in","windows":[]}),
+        // agy signed out: skip polling on machines where agy is installed and never signed in (never risk triggering interactive OAuth).
+        "antigravity" if !agy_signed_in_in(cli.test_mode(), crate::plat::dirs::OS, &user_home, &crate::plat::dirs::process_env) => json!({"provider":provider,"state":"unreported","at":0,"attempted_at":now,"source":"none","reason":"Antigravity is not signed in","windows":[]}),
         // `agy usage --json` and nothing else of agy's: no model turn, no local service, no file of its own. It answers in JSON when it fails too (`status`), so
         // its output is read before its exit code.
-        "antigravity" => reading(provider, "agy-usage", match run_unset(&prog, &["usage", "--json"], Duration::from_secs(30), &crate::agents::providers::agy_cli::storage_unset_here(&std::path::PathBuf::from(crate::plat::dirs::home_or_empty()))).await {
+        "antigravity" => reading(provider, "agy-usage", match run_unset(&prog, &["usage", "--json"], Duration::from_secs(30), &crate::agents::providers::agy_cli::storage_unset_here(&user_home)).await {
             Some((c, o, e)) => match json_out(&o) {
                 Some(v) => agy_usage(&v).map(|w| (w, String::new())),
                 None if c == 0 => Err("agy usage printed no JSON".into()),
@@ -377,11 +381,45 @@ mod tests {
     const AGY_LIVE: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t83%\t2026-12-08T07:13:05Z\nGemini Models\tFive Hour Limit Remaining\t98%\t2026-12-02T23:13:05Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 5 days, 12 hours.","window":"weekly","remaining_fraction":0.8308103084564209,"reset_time":"2026-12-08T07:13:05Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"You have used some of your 5-hour limit, it will fully refresh in 4 hours, 53 minutes.","window":"5h","remaining_fraction":0.9789300560951233,"reset_time":"2026-12-02T23:13:05Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
     fn agy(text: &str) -> Vec<Value> { agy_usage(&json_out(text).expect("JSON")).expect("SUCCESS") }
     #[test] fn a_signed_out_agy_is_not_asked_for_its_quota() {
+        use crate::plat::dirs::Os;
         let home = crate::plat::tmp::dir("pu-agy-signin");
-        assert!(!agy_signed_in(false, &home), "no token file: never signed in, so agy would open the browser to sign in");
+        assert!(!agy_signed_in(false, &home), "no token file or scope marker: never signed in");
         let f = crate::agents::providers::agy_cli::token_file(&home); std::fs::create_dir_all(f.parent().unwrap()).unwrap(); std::fs::write(&f, "{}").unwrap();
-        assert!(agy_signed_in(false, &home), "a token file (even the keyring store's metadata): signed in");
+        assert!(agy_signed_in(false, &home), "a legacy/SSH token file: signed in");
         assert!(agy_signed_in(true, Path::new("/nowhere")), "a stand-in agy is always asked");
+
+        // agy 1.5.22+: keyring credentials write credential-user-scope under the OS config dir (no antigravity-oauth-token)
+        let h_linux = crate::plat::tmp::dir("pu-agy-linux");
+        assert!(!agy_signed_in_in(false, Os::Linux, &h_linux, &|_| None));
+        let scope = h_linux.join(".config/antigravity/credential-user-scope");
+        std::fs::create_dir_all(scope.parent().unwrap()).unwrap(); std::fs::write(&scope, "scope").unwrap();
+        assert!(agy_signed_in_in(false, Os::Linux, &h_linux, &|_| None));
+
+        // XDG_CONFIG_HOME override on Linux
+        let h_xdg = crate::plat::tmp::dir("pu-agy-xdg");
+        let xdg = crate::plat::tmp::dir("pu-agy-xdg-cfg");
+        let xdg_s = xdg.to_string_lossy().into_owned();
+        let env_xdg = |k: &str| (k == "XDG_CONFIG_HOME").then(|| xdg_s.clone());
+        assert!(!agy_signed_in_in(false, Os::Linux, &h_xdg, &env_xdg));
+        let xscope = xdg.join("antigravity/credential-user-scope");
+        std::fs::create_dir_all(xscope.parent().unwrap()).unwrap(); std::fs::write(&xscope, "scope").unwrap();
+        assert!(agy_signed_in_in(false, Os::Linux, &h_xdg, &env_xdg));
+
+        // macOS Library/Application Support
+        let h_mac = crate::plat::tmp::dir("pu-agy-mac");
+        assert!(!agy_signed_in_in(false, Os::Mac, &h_mac, &|_| None));
+        let mscope = h_mac.join("Library/Application Support/antigravity/credential-user-scope");
+        std::fs::create_dir_all(mscope.parent().unwrap()).unwrap(); std::fs::write(&mscope, "scope").unwrap();
+        assert!(agy_signed_in_in(false, Os::Mac, &h_mac, &|_| None));
+
+        // Windows AppData\Roaming (and APPDATA env path)
+        let h_win = crate::plat::tmp::dir("pu-agy-win");
+        assert!(!agy_signed_in_in(false, Os::Windows, &h_win, &|_| None));
+        let wscope = h_win.join("AppData").join("Roaming").join("antigravity").join("credential-user-scope");
+        std::fs::create_dir_all(wscope.parent().unwrap()).unwrap(); std::fs::write(&wscope, "scope").unwrap();
+        assert!(agy_signed_in_in(false, Os::Windows, &h_win, &|_| None));
+        let win_paths = crate::agents::providers::agy_cli::credential_scope_files_in(Os::Windows, Path::new(r"C:\Users\user"), &|k| (k == "APPDATA").then(|| r"C:\Users\user\AppData\Roaming".into()));
+        assert!(win_paths.iter().any(|p| p.to_string_lossy().contains(r"AppData\Roaming\antigravity\credential-user-scope")));
     }
     #[test] fn antigravity_usage_buckets_are_windows_per_model_family() {
         let w = agy(AGY);
