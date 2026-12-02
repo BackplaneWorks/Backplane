@@ -311,13 +311,13 @@ pub(crate) fn autolink_view_with(sh: &Arc<Shared>) -> Option<Value> {
     super::enterprise_autolink::view_value(&g.autolink)
 }
 
-/// Returns the sanitized `autolink` status object when `enterprise-autolink` is enabled; `None` otherwise.
+/// The sanitized `autolink` status object; `None` where this hub does not link itself.
 pub fn autolink_view() -> Option<Value> {
     autolink_view_with(&shared())
 }
 
 /// Called by `crate::enterprise::Enterprise` after PKCE or token sign-in so `enterprise_hub`
-/// stays in sync and triggers desktop auto-link when the feature flag is enabled.
+/// stays in sync and this desktop links itself.
 pub async fn sync_after_signin(hub: &Arc<Hub>) {
     sync_after_signin_with(hub, &shared()).await;
 }
@@ -1702,15 +1702,16 @@ pub async fn act(
             refresh_vm_secrets_with(&url, &token, &vm_id, sh).await?;
             Ok(json!({}))
         }
-        #[cfg(feature = "enterprise-autolink")]
         "enterprise-autolink-reconnect" if super::enterprise_autolink::enabled_for(sh) => {
             super::enterprise_autolink::reconnect(hub, sh).await?;
             Ok(json!({}))
         }
-        #[cfg(feature = "enterprise-autolink")]
         "enterprise-autolink-unlink" if super::enterprise_autolink::enabled_for(sh) => {
             if copy::on() {
                 return Err(copy::refusal("enterprise"));
+            }
+            if read_credentials(&hub.cfg.home)?.is_none() {
+                return Err("Sign in to Backplane Enterprise first.".into());
             }
             super::enterprise_autolink::unlink_and_stop(hub, sh, true).await;
             Ok(json!({}))
@@ -1840,7 +1841,8 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         r.push(warn_row);
     }
 
-    let autolink_id = if let Some(al) = v.get("autolink").filter(|x| x.is_object()) {
+    // This desktop's own link. A server that does not offer it draws no row: there is nothing for the person to do about it.
+    let autolink_id = if let Some(al) = v.get("autolink").filter(|x| x.is_object() && x["state"] != "disabled_on_server") {
         let st = al["state"].as_str().unwrap_or("idle");
         let name = al["machineName"]
             .as_str()
@@ -1849,18 +1851,18 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         let reason = al["reason"].as_str().unwrap_or("").trim();
         let mut parts = vec![name.to_string()];
         let status_word = match st {
-            "connected" => "linked & connected",
-            "linking" => "linking to Enterprise…",
+            "connected" => "linked",
+            "linking" => "linking…",
             "reconnecting" => "reconnecting…",
             "unlinked" => "unlinked",
-            "unlinked_by_admin" => "unlinked by admin",
-            "auth_expired" => "sign-in expired or revoked",
-            "disabled_on_server" => "disabled on Enterprise server",
-            "error" | "conflict" | "no_relay_url" => "link error",
-            _ => "ready to link",
+            "unlinked_by_admin" => "unlinked by your admin",
+            "auth_expired" => "sign-in expired",
+            "error" | "conflict" | "no_relay_url" => "could not link",
+            _ => "starting…",
         };
         parts.push(status_word.to_string());
-        if !reason.is_empty() {
+        // the reason explains a fault; a link that is up, coming up or switched off by the person needs none
+        if !reason.is_empty() && !matches!(st, "connected" | "linking" | "unlinked" | "unlinked_by_admin" | "idle") {
             parts.push(reason.to_string());
         }
         let buttons = match st {
@@ -1869,7 +1871,8 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
                 btn("Reconnect", "enterprise-autolink-reconnect", "", true),
                 btn("Unlink", "enterprise-autolink-unlink", "", false),
             ],
-            "unlinked" | "error" | "conflict" | "no_relay_url" | "idle" => {
+            "unlinked" => vec![btn("Link", "enterprise-autolink-reconnect", "", true)],
+            "error" | "conflict" | "no_relay_url" | "idle" => {
                 vec![btn("Reconnect", "enterprise-autolink-reconnect", "", true)]
             }
             _ => Vec::new(),

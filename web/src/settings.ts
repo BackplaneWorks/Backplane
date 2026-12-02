@@ -177,6 +177,8 @@ export interface SettingsCallbacks {
   onAccountView?: (profile: string) => Promise<unknown>;
   onAccountAct?: (params: ActParams) => Promise<unknown>;
   onSyncEnterprise?: () => Promise<EnterpriseStatus>;
+  /** This desktop hub's own link to the account: true links it again (Link, Reconnect), false unlinks it. */
+  onEnterpriseLink?: (link: boolean) => Promise<EnterpriseStatus>;
   /** Where a note went: its thread. */
   onOpenThread?: (threadId: string) => void;
 }
@@ -1698,8 +1700,9 @@ export class SettingsModal {
     }
     info.appendChild(detail);
 
+    let linkView: ReturnType<typeof formatEnterpriseAutolink> = null;
     if (st?.connected && st.autolink?.enabled === true) {
-      const view = formatEnterpriseAutolink(st.autolink, {
+      const view = linkView = formatEnterpriseAutolink(st.autolink, {
         label: t("enterprise.autolink.label"),
         thisDesktop: t("enterprise.autolink.this.desktop"),
         connected: t("enterprise.autolink.connected"),
@@ -1707,7 +1710,6 @@ export class SettingsModal {
         reconnecting: t("enterprise.autolink.reconnecting"),
         starting: t("enterprise.autolink.starting"),
         unlinked: t("enterprise.autolink.unlinked"),
-        disabledServer: t("enterprise.autolink.disabled.server"),
         authExpired: t("enterprise.autolink.auth.expired"),
         error: t("enterprise.autolink.error"),
       });
@@ -1763,6 +1765,37 @@ export class SettingsModal {
           });
       });
       btns.appendChild(syncBtn);
+      // this desktop's link: Unlink, and Link (after an unlink) or Reconnect, as the desktop app offers them
+      const linkBtn = (testid: string, label: string, link: boolean): void => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "bp-link-btn";
+        b.disabled = this.enterpriseBusy;
+        b.setAttribute("data-testid", testid);
+        b.textContent = label;
+        b.addEventListener("click", () => {
+          if (!this.cb.onEnterpriseLink || this.enterpriseBusy) return;
+          this.enterpriseBusy = true;
+          this.enterpriseMsg = null;
+          this.renderPane();
+          void this.cb.onEnterpriseLink(link)
+            .then((res) => { this.enterpriseStatus = res; })
+            .catch((e: unknown) => {
+              this.enterpriseMsg = { text: e instanceof Error ? e.message : String(e), bad: true };
+            })
+            .finally(() => {
+              this.enterpriseBusy = false;
+              if (this.openState && this.activePage === "providers") this.renderPane();
+            });
+        });
+        btns.appendChild(b);
+      };
+      if (linkView && this.cb.onEnterpriseLink) {
+        if (linkView.canReconnect) {
+          linkBtn("enterprise-autolink-reconnect", t(linkView.isUnlinked ? "enterprise.autolink.link" : "enterprise.autolink.reconnect"), true);
+        }
+        if (linkView.canUnlink) linkBtn("enterprise-autolink-unlink", t("enterprise.autolink.unlink"), false);
+      }
     } else {
       const link = document.createElement("a");
       link.className = "bp-link-btn";
