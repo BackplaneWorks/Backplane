@@ -329,6 +329,36 @@ pub fn seed(b: &CachedBoard) -> Value {
         }
         if let Some((i, _)) = best { member.insert(r, i); }
     }
+    // a part that stretches its group's region over its neighbours goes to the group it lies in or beside: each move must make the
+    // regions' area smaller by a good part of the group's own (a part that only shares rails with its anchor moves for less)
+    for _ in 0..3 {
+        let mut moved = false;
+        for r in &refs {
+            let Some(&i) = member.get(r) else { continue };
+            let bx = boxes[r];
+            let area = |b: Option<[f64; 4]>| b.map_or(0.0, |b| (b[2] - b[0]) * (b[3] - b[1]));
+            let without = |g: usize| -> Option<[f64; 4]> {
+                let mut bb: Option<[f64; 4]> = None;
+                for (o, k) in &member { if *k == g && o != r { let x = boxes[o]; bb = Some(bb.map_or(x, |b| [b[0].min(x[0]), b[1].min(x[1]), b[2].max(x[2]), b[3].max(x[3])])) } }
+                bb
+            };
+            let with = |b: Option<[f64; 4]>| b.map_or(bx, |b| [b[0].min(bx[0]), b[1].min(bx[1]), b[2].max(bx[2]), b[3].max(bx[3])]);
+            let own = without(i);
+            let saved = area(Some(with(own))) - area(own);
+            let bound = signets.get(r).is_some_and(|ns| ns.iter().any(|n| nets[n].iter().any(|(o, _, _)| o == anchors[i])));
+            let need = area(Some(with(own))) * if bound { 0.45 } else { 0.2 };
+            if saved < need.max(2.0) { continue }
+            let mut best: Option<(usize, f64)> = None;
+            for j in 0..anchors.len() {
+                if j == i { continue }
+                let o = without(j);
+                let grow = area(Some(with(o))) - area(o);
+                if grow < saved * 0.5 && best.map_or(true, |(_, g)| grow < g) { best = Some((j, grow)) }
+            }
+            if let Some((j, _)) = best { member.insert(r, j); moved = true }
+        }
+        if !moved { break }
+    }
     // a group that lies mostly inside another is part of it (a relay bank, a key matrix, an IC beside its connector): the fewer parts join
     // the more, until the regions stand apart
     let bounds_of = |member: &HashMap<&str, usize>, n: usize| -> Vec<Option<[f64; 4]>> {
