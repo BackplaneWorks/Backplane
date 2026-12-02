@@ -330,18 +330,18 @@ export function homeBannerState(home: HomeInfo | null): HomeBannerState | null {
   if (!home) return null;
   if (home.moving?.state === "moving") {
     const text = home.moving.step
-      ? t("home.moving.step", "Moving home to {to}: {step}").replace("{to}", home.moving.to).replace("{step}", home.moving.step)
-      : t("home.moving", "Moving home to {to}…").replace("{to}", home.moving.to);
+      ? t("home.moving.step", "Moving Uberbot to {to}: {step}").replace("{to}", home.moving.to).replace("{step}", home.moving.step)
+      : t("home.moving", "Moving Uberbot to {to}…").replace("{to}", home.moving.to);
     return { text, isError: false, dismissible: false };
   }
   if (home.moving?.state === "failed") {
     const text = home.moving.note
-      ? t("home.move.failed.note", "Home move failed: {note}").replace("{note}", home.moving.note)
-      : t("home.move.failed", "Home move failed");
+      ? t("home.move.failed.note", "Uberbot did not move: {note}").replace("{note}", home.moving.note)
+      : t("home.move.failed", "Uberbot did not move");
     return { text, isError: true, dismissible: true };
   }
   if (!home.online) {
-    const name = home.name || "home";
+    const name = home.name || t("enterprise.remote.cloud.vm", "Cloud VM");
     let time = "";
     if (home.awaySince && home.awaySince > 0) {
       const d = new Date(home.awaySince);
@@ -349,16 +349,16 @@ export function homeBannerState(home: HomeInfo | null): HomeBannerState | null {
     }
     let text = "";
     if (time && home.queuedCount > 0) {
-      text = t("home.away.since.queued", "Home ({name}) is away since {time} · {n} queued")
+      text = t("home.away.since.queued", "Uberbot is on {name}, which has not answered since {time} · {n} queued")
         .replace("{name}", name).replace("{time}", time).replace("{n}", String(home.queuedCount));
     } else if (time) {
-      text = t("home.away.since", "Home ({name}) is away since {time}")
+      text = t("home.away.since", "Uberbot is on {name}, which has not answered since {time}")
         .replace("{name}", name).replace("{time}", time);
     } else if (home.queuedCount > 0) {
-      text = t("home.away.queued", "Home ({name}) is away · {n} queued")
+      text = t("home.away.queued", "Uberbot is on {name}, which does not answer · {n} queued")
         .replace("{name}", name).replace("{n}", String(home.queuedCount));
     } else {
-      text = t("home.away", "Home ({name}) is away").replace("{name}", name);
+      text = t("home.away", "Uberbot is on {name}, which does not answer").replace("{name}", name);
     }
     return { text, isError: false, dismissible: false };
   }
