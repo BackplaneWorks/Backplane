@@ -27,8 +27,9 @@ Plan panel never opens on an empty canvas:
 
 - Component groups: the parts with many pins (ICs, connectors) are anchors; each other part joins the anchor it shares the most signal
   nets with, else the nearest; a group lying mostly inside another joins it.
-- Corridors: the signal nets between two groups are one bundle; a bundle of two or more nets is a corridor between the pads' centres with
-  a 45 degree dogleg, as wide as its nets, on the signal layer where it crosses the least, with a via cluster at each end whose parts are
+- Corridors: the signal nets between two groups are one bundle; a bundle of two or more nets is a corridor between the pads' centres, found
+  over the board's grid in straight and 45 degree runs with few bends, around the big parts in its way and beside the corridors already
+  placed, as wide as its nets, on the signal layer where it crosses the least, with a via cluster at each end whose parts are
   on another layer. Named by what its nets share (`USB_D · J2–U3`).
 - Plane regions: ground takes the ground layers whole; the supply rails share the power layer, each cell of a grid going to the rail
   whose pad is nearest along the board (never across a cutout), borders straightened, slivers given to the rail around them. A net that
