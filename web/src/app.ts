@@ -530,8 +530,8 @@ function mountApp(): void {
         bots = bots.filter((b) => b.id !== bot.id);
       }
       if (selectedThreadId === bot.thread) {
-        selectedThreadId = null;
-        chat.setThread(null);
+        selectedThreadId = "";
+        chat.setThread(null, [], false, null, null);
         updateHeader();
       }
       sidebar.setData(projects, threads, bots, rooms);
