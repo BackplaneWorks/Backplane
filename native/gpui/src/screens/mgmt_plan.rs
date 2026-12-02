@@ -91,7 +91,16 @@ pub fn controls(m: &super::mgmt::Mgmt) -> Vec<(String, String, String)> {
         ("mgmt:plan:view:canvas".into(), "Canvas".into(), "plan:view:canvas".into()), ("mgmt:plan:view:split".into(), "Split".into(), "plan:view:split".into()), ("mgmt:plan:view:list".into(), "List".into(), "plan:view:list".into()), // i18n-ok: ctl ids
         ("mgmt:plan:grid:pair".into(), "Side by side".into(), "plan:grid:pair".into()), ("mgmt:plan:grid:all".into(), "All layers".into(), "plan:grid:all".into()), ("mgmt:plan:grid:single".into(), "Single".into(), "plan:grid:single".into()), // i18n-ok: ctl ids
         ("mgmt:plan:expand".into(), "Expand".into(), "plan:expand".into()), ("mgmt:plan:fit".into(), "Fit".into(), "plan:fit".into()), // i18n-ok: ctl ids
+        ("mgmt:plan:tool:group".into(), "+ Group".into(), "plan:tool:group".into()), ("mgmt:plan:tool:zone".into(), "+ Zone".into(), "plan:tool:zone".into()), // i18n-ok: ctl ids
     ];
+    if d["seed"] == true {
+        v.push(("mgmt:plan:seed-use".into(), "Use this floorplan".into(), "plan:seed".into())); // i18n-ok: ctl ids
+        v.push(("mgmt:plan:seed-redo".into(), "Regenerate".into(), "plan:seed:redo".into())); // i18n-ok: ctl ids
+    } else if d["empty"] == true {
+        v.push(("mgmt:plan:seed".into(), "Generate floorplan".into(), "plan:seed".into())); // i18n-ok: ctl ids
+    } else if d["routing"] != true {
+        v.push(("mgmt:plan:seed-redo".into(), "Regenerate".into(), "plan:seed:redo".into())); // i18n-ok: ctl ids
+    }
     if d["awaiting"].as_u64().unwrap_or(0) > 0 { v.push(("mgmt:plan:approve-all".into(), "Approve all".into(), "plan:all".into())) } // i18n-ok: ctl ids
     if d["routing"] == true { v.push(("mgmt:plan:stop".into(), "Stop routing".into(), "plan:stop".into())) } // i18n-ok: ctl ids
     if d["live"] == true && d["done"].as_u64().unwrap_or(0) > 0 { v.push(("mgmt:plan:verify".into(), "Verify".into(), "plan:verify".into())) } // i18n-ok: ctl ids
@@ -114,6 +123,16 @@ pub fn act(app: &mut Backplane, a: &str, cx: &mut Context<Backplane>) {
     else if a == "grid:single" { app.screens.mgmt.plan_ui.grid_mode = GridMode::Single; cx.notify(); }
     else if a == "expand" { toggle_expand(app, cx); }
     else if a == "fit" { app.screens.mgmt.plan_ui.fit_all(); cx.notify(); }
+    else if a == "seed" { send(app, "plan.seed", json!({}), cx) }
+    else if a == "seed:redo" { send(app, "plan.seed", json!({"redo": true}), cx) }
+    else if a == "tool:group" {
+        app.screens.mgmt.plan_ui.draw_tool = if app.screens.mgmt.plan_ui.draw_tool == DrawTool::AddGroup { DrawTool::Select } else { DrawTool::AddGroup };
+        cx.notify();
+    }
+    else if a == "tool:zone" {
+        app.screens.mgmt.plan_ui.draw_tool = if app.screens.mgmt.plan_ui.draw_tool == DrawTool::PaintZone { DrawTool::Select } else { DrawTool::PaintZone };
+        cx.notify();
+    }
     else if let Some(id) = a.strip_prefix("approve:") { approve(app, "", &[id.to_string()], true, cx) }
     else if let Some(id) = a.strip_prefix("reject:") { approve(app, "", &[id.to_string()], false, cx) }
     else if let Some(id) = a.strip_prefix("focus:") {
