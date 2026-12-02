@@ -11,7 +11,7 @@ Exactly the allowlist the owner's machines already sync over the signed owner li
 - default and favorite models (`agent.provider`, `agent.model`, `agent.thinking`, `models.favorites`)
 - project pins, icons, colors and groups (`sidebar.*` view/pin/group/fold/archived keys, `project.icon.*`, `project.color.*`, `project.pick.*`)
 
-Folders and paths, ports, KiCad/SolidCraft pane and runtime state, builds, accounts and secrets stay on the machine. As a second fence, a key whose name reads as a credential (`secret`, `token`, `password`, `apikey`, `api_key`, `credential`) is never sent even under an allowed prefix, and the server refuses any document holding a key outside its mirror of the allowlist (HTTP 400, nothing stored). A key added to `is_shared` must be added to the server's `is_shared` too before it is backed up.
+Folders and paths, ports, KiCad/SolidCraft pane and runtime state, builds, accounts and secrets stay on the machine. As a second fence, a key whose name reads as a credential (`secret`, `token`, `password`, `apikey`, `api_key`, `credential`) is never sent even under an allowed prefix, and the server refuses any document holding a key outside its mirror of the allowlist (HTTP 422, nothing stored, the key named in `error.message`). A key added to `is_shared` must be added to the server's `is_shared` too before it is backed up; until then the hub leaves that kind of key out (`settings_sync::family`), says so in `hub.log` and backs up the rest. Any other refusal is logged with the server's reason (`Enterprise settings backup: HTTP 422: ...`).
 
 ## The contract
 

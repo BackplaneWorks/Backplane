@@ -64,8 +64,24 @@ pub fn reply_of(code: u16, body: &str) -> Result<BTreeMap<String, Entry>, String
         404 => Err("Enterprise settings backup: this server does not keep settings backups yet".into()),
         429 => Err("Enterprise settings backup: rate limited".into()),
         0 => Err("Enterprise settings backup: the server did not answer".into()),
-        c => Err(format!("Enterprise settings backup: HTTP {c}")),
+        c => Err(match reason_of(body) { Some(r) => format!("Enterprise settings backup: HTTP {c}: {r}"), None => format!("Enterprise settings backup: HTTP {c}") }),
     }
+}
+
+/// Why the server refused, in its own words (`{"error":{"message"}}`): one line, bounded. It names a key or a limit, never a value or the token.
+fn reason_of(body: &str) -> Option<String> {
+    let v = serde_json::from_str::<Value>(body).ok()?;
+    let m = v["error"]["message"].as_str().or_else(|| v["error"].as_str())?;
+    let one: String = m.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(200).collect();
+    (!one.is_empty()).then_some(one)
+}
+
+/// The sent key a 422 names (the server refuses a whole document for one key it does not take: its allowlist mirrors `settings_sync::is_shared`
+/// and can be a release behind).
+fn refused_key<'a>(code: u16, body: &str, mut sent: impl Iterator<Item = &'a String>) -> Option<&'a String> {
+    if code != 422 { return None }
+    let why = reason_of(body)?;
+    sent.find(|k| why.contains(&format!("{k:?}")))
 }
 
 fn put(home: &Path, url: &str, token: &str, body: &str) -> Result<(u16, String), String> {
@@ -92,10 +108,19 @@ fn put(home: &Path, url: &str, token: &str, body: &str) -> Result<(u16, String),
 
 /// One round with the server at `url`: send this machine's copy, merge back what it answers. Ok((sent, restored)).
 pub async fn sync_to(hub: &Arc<Hub>, url: &str, token: &str) -> Result<(usize, usize), String> {
-    let doc = document(&settings_sync::collect(hub));
-    let sent = doc["entries"].as_object().map_or(0, Map::len);
-    let (home, url, token, body) = (hub.cfg.home.clone(), url.to_string(), token.to_string(), doc.to_string());
-    let (code, body) = tokio::task::spawn_blocking(move || put(&home, &url, &token, &body)).await.map_err(|_| "settings backup task failed".to_string())??;
+    let mut entries: BTreeMap<String, Entry> = settings_sync::collect(hub).into_iter().filter(|(k, _)| backed_up(k)).collect();
+    // A kind of setting the server does not take yet is left out and the rest still backs up (Dec 2: the folders' keys, new here, made every
+    // round an HTTP 422 and nothing was backed up). Each refusal drops a whole kind, so this ends within the kinds there are.
+    let mut left_out: Vec<String> = Vec::new();
+    let (sent, code, body) = loop {
+        let doc = document(&entries);
+        let (home, url, token, body) = (hub.cfg.home.clone(), url.to_string(), token.to_string(), doc.to_string());
+        let (code, body) = tokio::task::spawn_blocking(move || put(&home, &url, &token, &body)).await.map_err(|_| "settings backup task failed".to_string())??;
+        let Some(kind) = refused_key(code, &body, entries.keys()).map(|k| settings_sync::family(k).to_string()) else { break (entries.len(), code, body) };
+        entries.retain(|k, _| settings_sync::family(k) != kind);
+        left_out.push(kind);
+    };
+    if !left_out.is_empty() { eprintln!("settings: Enterprise backup: this server does not take {} yet; left out", left_out.join(", ")) }
     let merged = reply_of(code, &body)?;
     let restored = settings_sync::apply_remote(hub, &merged).await?;
     Ok((sent, restored))
@@ -183,8 +208,13 @@ mod tests {
     }
     /// A server that answers one request with `status` and `reply`, and hands back the raw request it got.
     fn serve(status: u16, reply: String) -> (String, std::thread::JoinHandle<String>) {
+        let (url, t) = serve_all(vec![(status, reply)]);
+        (url, std::thread::spawn(move || t.join().unwrap().remove(0)))
+    }
+    /// A server that answers one request with each of `replies` in turn, and hands back the raw requests it got.
+    fn serve_all(replies: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        (url, std::thread::spawn(move || {
+        (url, std::thread::spawn(move || replies.into_iter().map(|(status, reply)| {
             let (mut s, _) = l.accept().unwrap(); let mut got = Vec::new(); let mut buf = [0u8; 4096];
             loop {
                 let n = s.read(&mut buf).unwrap(); got.extend_from_slice(&buf[..n]);
@@ -197,7 +227,7 @@ mod tests {
             }
             let _ = write!(s, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
             String::from_utf8_lossy(&got).to_string()
-        }))
+        }).collect()))
     }
 
     #[test] fn only_the_shared_allowlist_is_backed_up() {
@@ -235,6 +265,36 @@ mod tests {
         assert_eq!(h.setting("ui.theme").await.as_deref(), Some("dark"), "a newer local value is never overwritten");
         assert_eq!(h.setting("lang").await.as_deref(), Some("ja"), "a new machine restores");
         assert!(std::fs::read_dir(h.cfg.home.join("tmp")).unwrap().next().is_none(), "the round's folder is removed");
+    }
+    #[test] fn a_refusal_says_the_servers_reason_in_one_bounded_line() {
+        let e = reply_of(422, r#"{"error":{"code":"invalid","message":"invalid request: \"sidebar.folder.def.f1\" is not a shared setting"}}"#).unwrap_err();
+        assert_eq!(e, r#"Enterprise settings backup: HTTP 422: invalid request: "sidebar.folder.def.f1" is not a shared setting"#);
+        assert_eq!(reply_of(422, "<html>").unwrap_err(), "Enterprise settings backup: HTTP 422");
+        assert_eq!(reply_of(500, r#"{"error":{"code":"internal","message":""}}"#).unwrap_err(), "Enterprise settings backup: HTTP 500");
+        let long = reply_of(400, &json!({"error":{"message": format!("line one\nline two {}", "x".repeat(900))}}).to_string()).unwrap_err();
+        assert!(long.starts_with("Enterprise settings backup: HTTP 400: line one line two xxx") && long.len() < 260 && !long.contains('\n'), "{long}");
+    }
+    // Dec 2: the folders' keys (sidebar.folder.*) were shared here before the server's allowlist took them: every round was "HTTP 422", nothing backed up
+    #[tokio::test] async fn a_kind_the_server_does_not_take_yet_is_left_out_and_the_rest_backs_up() {
+        let h = hub("refused-kind").await;
+        h.commit_many(&[json!({"$":"SettingSet","key":"ui.theme","value":"dark","at":100}), json!({"$":"SettingSet","key":"sidebar.folder.def.f1","value":"p1,p2","at":100}),
+            json!({"$":"SettingSet","key":"sidebar.folder.def.f2","value":"p3","at":100}), json!({"$":"SettingSet","key":"sidebar.folder.name.f1","value":"Boards","at":100})]).await.unwrap();
+        let no = |k: &str| json!({"error":{"code":"invalid","message":format!("invalid request: {k:?} is not a shared setting")}}).to_string();
+        let (url, srv) = serve_all(vec![(422, no("sidebar.folder.def.f1")), (422, no("sidebar.folder.name.f1")), (200, json!({"v":1,"entries":{"ui.theme":{"value":"dark","at":100}}}).to_string())]);
+        let (sent, restored) = sync_to(&h.hub, &url, "t").await.unwrap();
+        assert_eq!((sent, restored), (1, 0));
+        let bodies: Vec<Value> = srv.join().unwrap().iter().map(|r| serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap()).collect();
+        let keys = |b: &Value| b["entries"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&bodies[0]), ["sidebar.folder.def.f1", "sidebar.folder.def.f2", "sidebar.folder.name.f1", "ui.theme"]);
+        assert_eq!(keys(&bodies[1]), ["sidebar.folder.name.f1", "ui.theme"], "the whole refused kind goes at once, not a key a round");
+        assert_eq!(keys(&bodies[2]), ["ui.theme"]);
+        assert_eq!(h.setting("sidebar.folder.def.f1").await.as_deref(), Some("p1,p2"), "what the server does not take stays here");
+    }
+    #[tokio::test] async fn a_refusal_that_names_no_sent_key_is_the_error_with_its_reason() {
+        let h = hub("refused-other").await;
+        h.commit_many(&[json!({"$":"SettingSet","key":"ui.theme","value":"dark","at":100})]).await.unwrap();
+        let (url, srv) = serve(422, r#"{"error":{"code":"invalid","message":"invalid request: v must be 1"}}"#.into());
+        assert_eq!(sync_to(&h.hub, &url, "t").await.unwrap_err(), "Enterprise settings backup: HTTP 422: invalid request: v must be 1"); srv.join().unwrap();
     }
     #[tokio::test] async fn a_refused_token_is_an_error_and_changes_nothing() {
         let h = hub("refused").await;

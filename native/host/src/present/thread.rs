@@ -270,9 +270,12 @@ pub fn backend_replies<'a>(rows: impl IntoIterator<Item = (&'a str, bool, &'a st
 /// The state of that walk: whether the turn being written is a backend one, and whether a reply came since its last input.
 pub struct Turnk { pub backend: bool, pub fresh: bool }
 impl Turnk {
-    /// one message; answers whether the turn is a backend one after it
+    /// one message; answers whether the turn is a backend one after it. The restart's carry (agents::carry_on) starts no turn of its own: it goes on
+    /// with the turn the restart cut, so that turn stays whose it was (Dec 2: a person's turn that had already replied once was cut by a restart, and
+    /// the carried turn's reply was hidden from Bub's chat as a backend one).
     pub fn step(&mut self, id: &str, role: &str, text: &str) -> bool {
-        if role == "user" || role == "system" { let b = input_backend(id, role, text); self.backend = if self.fresh { b } else { self.backend && b }; self.fresh = false }
+        if role == "user" && text.starts_with(CARRY) { self.fresh = false }
+        else if role == "user" || role == "system" { let b = input_backend(id, role, text); self.backend = if self.fresh { b } else { self.backend && b }; self.fresh = false }
         else if role == "assistant" { self.fresh = true }
         self.backend
     }
@@ -1337,5 +1340,27 @@ mod tests {
         assert!(proj_blocks.contains(r#""href":"docs/EXISTS.md","file":true"#), "{proj_blocks}");
         assert!(!proj_blocks.contains(r#""href":"docs/MISSING.md""#), "{proj_blocks}");
         assert!(proj_blocks.contains(&format!(r#""href":"{abs_ok}","file":true"#)), "{proj_blocks}");
+    }
+    // Dec 2: Bub's turn (the person's) had replied once when a restart cut it; the carried turn's reply was hidden as a backend one, and the private
+    // restart check-in that followed hid nothing more than its own
+    #[test] fn a_turn_the_restart_carries_on_stays_the_persons_and_its_reply_shows() {
+        use super::{backend_replies, turn_of, CARRY};
+        let carry = format!("{CARRY} If a tool call was running when it stopped, its result was lost.");
+        let private = "You were restarted. Read the plane. This turn is private: nothing you write here reaches the person.";
+        let rows = [("cgpui-1-2", "user", "ok i logged in but nothing happened"), ("c10-5-5", "assistant", "Found the reason, re-cutting it now."), ("c11-8", "user", carry.as_str()),
+            ("c12-2-2", "assistant", "It is live and connected."), ("m13-9", "system", private), ("c14-2-2", "assistant", "Plane checked, nothing needs the person.")];
+        let hid = backend_replies(rows.iter().map(|(id, role, text)| (*id, true, *role, *text)), false);
+        assert_eq!(hid, ["c14-2-2".to_string()].into(), "only the private check-in's reply is left out");
+        // a page that begins at the carry reads whose turn it was from the rows before it
+        assert!(backend_replies(rows[2..4].iter().map(|(id, role, text)| (*id, true, *role, *text)), false).is_empty());
+        // a backend turn the restart carries on stays a backend one
+        let back = [("c0-1", "assistant", "an earlier reply"), ("m1-1", "system", private), ("c2-1", "assistant", "checking"), ("c3-8", "user", carry.as_str()), ("c4-1", "assistant", "nothing to say")];
+        assert_eq!(backend_replies(back.iter().map(|(id, role, text)| (*id, true, *role, *text)), false).len(), 2);
+        assert_eq!(backend_replies(back[3..].iter().map(|(id, role, text)| (*id, true, *role, *text)), true).len(), 1);
+        // the walk over the newest rows (the alert at a turn's end, the page's `backendBefore`) agrees
+        let row = |i: usize, (id, role, text): &(&str, &str, &str)| crate::model::Row { seq: i as u64, ord: i as u64, id: id.to_string(), thread: "t1".into(), src: String::new(), kind: "msg", role: role.to_string(), akind: String::new(), text: text.to_string(), at: i as u64 };
+        let newest = |n: usize| -> Vec<crate::model::Row> { rows[..n].iter().enumerate().map(|(i, r)| row(i, r)).rev().collect() };
+        assert!(!turn_of(&newest(4)).backend, "the carried turn's end alerts the person");
+        assert!(turn_of(&newest(6)).backend);
     }
 }
