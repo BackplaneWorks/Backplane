@@ -1939,3 +1939,31 @@ async fn three(tag: &str) -> Three {
     assert!(kinds(&hub, from).is_empty(), "refused bots.say must emit zero BotWoke/MessagePosted events");
     assert!(rec.got.lock().unwrap().is_empty(), "refused bots.say must deliver nothing to Inbox");
 }
+
+// A room's post deleted (session/msgdel.rs): the room's page, room_read and the guards' newest posts lose it, here and after the world is folded again; the line stays in the log.
+#[tokio::test] async fn a_deleted_room_post_leaves_the_room() {
+    use crate::session::msgdel;
+    let (hub, bots, _r) = start("post-del", "").await;
+    let ada = bot(&hub, "ada").await;
+    hub.commit_many(&[json!({"$":"RoomSet","id":"r1","name":"shop","members":ada,"at":5}),
+        json!({"$":"RoomPosted","id":"p1","room":"r1","from":"","text":"first from the person","hop":0,"at":6}),
+        json!({"$":"RoomPosted","id":"p2","room":"r1","from":"ada","text":"a bot's answer","hop":1,"at":7}),
+        json!({"$":"RoomPosted","id":"p3","room":"r1","from":"hub","text":"paused","hop":0,"guard":true,"at":8})]).await.unwrap();
+    let ids = |v: Vec<Value>| -> Vec<String> { v.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect() };
+    assert_eq!(ids(super::api::room_posts(&hub, "r1", 40).await.unwrap()), ["p1", "p2", "p3"]);
+    // the bot's post, then the person's: each is one RoomPostDeleted
+    msgdel::delete_post(&hub, "r1", "p2").await.unwrap();
+    assert_eq!(ids(super::api::room_posts(&hub, "r1", 40).await.unwrap()), ["p1", "p3"]);
+    msgdel::delete_post(&hub, "r1", "p1").await.unwrap();
+    assert_eq!(ids(super::api::room_posts(&hub, "r1", 40).await.unwrap()), ["p3"]);
+    // refused: gone already, the guard's own note, a room that is not there, a room of another machine
+    assert_eq!(msgdel::delete_post(&hub, "r1", "p2").await.unwrap_err(), msgdel::NO_POST);
+    assert_eq!(msgdel::delete_post(&hub, "r1", "p3").await.unwrap_err(), msgdel::NOT_A_MESSAGE);
+    assert_eq!(msgdel::delete_post(&hub, "nope", "p1").await.unwrap_err(), "unknown room");
+    assert_eq!(msgdel::delete_post(&hub, "L~r1", "p1").await.unwrap_err(), msgdel::ELSEWHERE);
+    let l = log(&hub); assert_eq!(l.iter().filter(|e| e["$"] == "RoomPostDeleted").count(), 2); assert_eq!(l.iter().filter(|e| e["$"] == "RoomPosted" && e["room"] == "r1").count(), 3, "no line is rewritten");
+    { let w = bots.world().await; assert!(w.has_post("p1"), "the id stays taken: the same post sent again is not a new one");
+      assert!(w.room_meta.get("r1").map_or(true, |m| m.iter().all(|p| p.id != "p1" && p.id != "p2")), "the guards read no deleted post"); }
+    // a restart: the world folded from the whole log
+    let mut w = super::world::World::default(); w.sync(&hub.store).unwrap(); assert_eq!(w.room_lines["r1"].len(), 1);
+}

@@ -70,10 +70,10 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_hello_capabilities_and_both_encodings() {
-    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "unanswered", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb"]));
+    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "unanswered", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete"]));
     let (_h, port) = up("hello").await;
     let mut ws = open(port, "&enc=json").await; let v = next(&mut ws).await;
-    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "unanswered", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
+    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "unanswered", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
     // the default is binary CBOR with plain string keys
     let mut c = open(port, "").await; let m = tokio::time::timeout(Duration::from_secs(5), c.next()).await.unwrap().unwrap().unwrap();
     let Message::Binary(b) = m else { panic!("binary") }; assert!(b.windows(5).any(|w| w == b"proto"), "plain keys, not the hub's dictionary");
@@ -2019,4 +2019,75 @@ fn probed_models(installed: &[&str]) -> Value {
     let act = ask(&mut ws, 15, "sidebar.act", json!({"action":"row-move-project","value":format!("{cid2}\u{1f}p1")})).await;
     assert_eq!(act["ok"], true, "{act}");
     assert_eq!(ask(&mut ws, 16, "chats.list", json!({})).await["result"]["count"], 0);
+}
+
+// feature "delete": one message of a thread goes for good. The delete is a log line of its own; the model, the search index, the open thread and the lists all follow it,
+// and a hub started again on the same log (from the checkpoint or from the whole log) still has it gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn message_delete_drops_the_entry_live_and_for_good() {
+    use crate::session::msgdel;
+    let (h, port) = up_with("delete", "{\"$\":\"MessagePosted\",\"thread\":\"t2\",\"msg\":\"k1\",\"role\":\"user\",\"text\":\"keep me\",\"at\":1700000040}\n").await;
+    let hub = h.hub.clone(); hub.register_rpc(Arc::new(msgdel::MsgDelete));
+    let mut ws = open(port, "&enc=json").await; let hello = next(&mut ws).await;
+    assert!(hello["features"].as_array().unwrap().iter().any(|f| f == "delete"), "{hello}");
+    let lists = ask(&mut ws, 1, "subscribe", json!({"topic":"lists"})).await["result"]["sub"].clone();
+    let thr = ask(&mut ws, 2, "subscribe", json!({"topic":"thread","thread":"t1"})).await["result"]["sub"].clone();
+    let ids = |r: &Value| -> Vec<String> { r["result"]["entries"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap().to_string()).collect() };
+    let before = ids(&ask(&mut ws, 3, "thread.entries", json!({"thread":"t1"})).await); assert!(before.contains(&"m1".to_string()) && before.contains(&"m2".to_string()), "{before:?}");
+    // the agent's reply (the thread's newest message): gone from the page, the open thread hears entry.removed, the lists get the row again with the preview that is left
+    let r = ask(&mut ws, 4, "message.delete", json!({"thread":"t1","id":"m2"})).await; assert_eq!(r["ok"], true, "{r}");
+    let mut got = vec![]; while !(got.iter().any(|v: &Value| v["k"] == "entry.removed") && got.iter().any(|v: &Value| v["k"] == "thread" && v["sub"] == lists)) { got.push(next(&mut ws).await) }
+    let gone = got.iter().find(|v| v["k"] == "entry.removed").unwrap(); assert_eq!((gone["sub"].clone(), gone["thread"].as_str(), gone["id"].as_str()), (thr.clone(), Some("t1"), Some("m2")), "{gone}");
+    let row = got.iter().find(|v| v["k"] == "thread" && v["sub"] == lists).unwrap(); assert_eq!(row["thread"]["preview"], "hello there", "the preview is the newest message left: {row}");
+    let after = ids(&ask(&mut ws, 5, "thread.entries", json!({"thread":"t1"})).await); assert!(!after.contains(&"m2".to_string()) && after.contains(&"m1".to_string()) && after.contains(&"a1".to_string()), "{after:?}");
+    // the person's own message too; then the thread has no message left and its row says so
+    let r = ask(&mut ws, 6, "message.delete", json!({"thread":"t1","id":"m1"})).await; assert_eq!(r["ok"], true, "{r}");
+    let row = loop { let v = next(&mut ws).await; if v["k"] == "thread" && v["sub"] == lists { break v } }; assert_eq!(row["thread"]["preview"], "", "{row}");
+    let after = ids(&ask(&mut ws, 7, "thread.entries", json!({"thread":"t1"})).await); assert!(!after.contains(&"m1".to_string()) && after.contains(&"a1".to_string()), "the tool row and the ask stay: {after:?}");
+    // refused, each with its sentence: gone already, a tool row, a thread that is not there, a thread of another machine
+    for (p, why) in [(json!({"thread":"t1","id":"m1"}), msgdel::NO_MESSAGE), (json!({"thread":"t1","id":"a1"}), msgdel::NO_MESSAGE), (json!({"thread":"zz","id":"m1"}), "unknown thread"), (json!({"thread":"L~t1","id":"m1"}), msgdel::ELSEWHERE)] {
+        let r = ask(&mut ws, 8, "message.delete", p.clone()).await; assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some(why)), "{p}: {r}");
+    }
+    // nothing else moved: the other thread's message, and the log still holds every line (a delete adds one, it rewrites none)
+    assert_eq!(ids(&ask(&mut ws, 9, "thread.entries", json!({"thread":"t2"})).await), vec!["k1".to_string()]);
+    let log = hub.store.all(); assert!(log.iter().any(|l| l.contains("\"msg\":\"m1\"") && l.contains("MessagePosted")), "the message's own line is kept");
+    assert_eq!(log.iter().filter(|l| l.contains("\"$\":\"MessageDeleted\"")).count(), 2);
+    // search finds it no more
+    let mut ix = crate::session::index::Index::default(); ix.sync(&hub.store);
+    let q = |ix: &crate::session::index::Index, w: &str| ix.query(&hub.store, &[w.to_string()], None, &|_| true, None, 10, true).0.len();
+    assert_eq!((q(&ix, "hello"), q(&ix, "keep")), (0, 1));
+    // a restart: the whole log folded again, and the checkpoint with the lines past it
+    let page = |m: &crate::model::Model| -> Vec<String> { m.page(&hub.store, "t1", 0, 32).unwrap().rows.iter().map(|r| r.id.clone()).collect() };
+    let fresh = crate::model::Model::build(&hub.store).unwrap(); assert_eq!(page(&fresh), vec!["a1".to_string()], "folded from the log");
+    assert_eq!((fresh.threads["t1"].last_entry.as_str(), fresh.threads["t1"].last_user_msg.as_str()), ("a1", ""));
+    assert!(hub.model().await.save(&hub.store).unwrap(), "a model with every delete settled is checkpointed");
+    hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"m3","role":"user","text":"next","at":1700000200})).await.unwrap();
+    hub.commit(&json!({"$":"MessageDeleted","thread":"t1","msg":"m3","role":"user","at":1700000201})).await.unwrap();
+    let again = crate::model::Model::open(&hub.store).unwrap(); assert_eq!(page(&again), vec!["a1".to_string()], "from the checkpoint, the delete past it folded on");
+    assert_eq!(again.digest(), crate::model::Model::build(&hub.store).unwrap().digest(), "checkpoint and whole fold agree");
+}
+
+// a turn in flight: its prompt and what it has written so far are the agent's to read, so they stay until it ends; the reply being streamed is no message yet;
+// older messages can go meanwhile. A message posted again under a deleted id is a new message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn message_delete_keeps_the_running_turn_whole() {
+    use crate::session::msgdel;
+    let (h, port) = up("delete-turn").await; let hub = h.hub.clone(); hub.register_rpc(Arc::new(msgdel::MsgDelete));
+    let mut ws = open(port, "&enc=json").await; let _ = next(&mut ws).await;
+    hub.commit_many(&[json!({"$":"MessagePosted","thread":"t1","msg":"m5","role":"user","text":"do it","at":1700000100}), json!({"$":"TurnChanged","thread":"t1","state":"running","at":1700000100}),
+        json!({"$":"MessagePosted","thread":"t1","msg":"m6","role":"assistant","text":"on it","at":1700000101})]).await.unwrap();
+    let del = |id: &str| json!({"thread":"t1","id":id});
+    for id in ["m5", "m6"] { let r = ask(&mut ws, 1, "message.delete", del(id)).await; assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some(msgdel::IN_TURN)), "{id}: {r}") }
+    let r = ask(&mut ws, 2, "message.delete", del("live:t1")).await; assert_eq!(r["error"], msgdel::STREAMING, "{r}");
+    let r = ask(&mut ws, 3, "message.delete", del("m1")).await; assert_eq!(r["ok"], true, "a message from before the turn goes while it runs: {r}");
+    hub.commit(&json!({"$":"TurnChanged","thread":"t1","state":"completed","at":1700000102})).await.unwrap();
+    for id in ["m6", "m5"] { let r = ask(&mut ws, 4, "message.delete", del(id)).await; assert_eq!(r["ok"], true, "{id} once the turn is over: {r}") }
+    // queued and not yet taken: the queue's own Remove is the way
+    hub.commit_many(&[json!({"$":"MessagePosted","thread":"t1","msg":"m7","role":"user","text":"later","at":1700000103}), json!({"$":"PendingChanged","thread":"t1","count":1,"at":1700000103})]).await.unwrap();
+    let r = ask(&mut ws, 5, "message.delete", del("m7")).await; assert_eq!(r["error"], msgdel::QUEUED, "{r}");
+    let r = ask(&mut ws, 6, "message.delete", del("m2")).await; assert_eq!(r["ok"], true, "{r}");
+    hub.commit(&json!({"$":"PendingChanged","thread":"t1","count":0,"at":1700000104})).await.unwrap();
+    // the same id posted again after its delete is a message again, here and after a refold
+    hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"m5","role":"user","text":"do it again","at":1700000105})).await.unwrap();
+    let page = |m: &crate::model::Model| -> Vec<String> { m.page(&hub.store, "t1", 0, 32).unwrap().rows.iter().filter(|r| r.kind == "msg").map(|r| r.text.clone()).collect() };
+    assert_eq!(page(&*hub.model().await), vec!["do it again".to_string(), "later".to_string()]);
+    assert_eq!(page(&crate::model::Model::build(&hub.store).unwrap()), vec!["do it again".to_string(), "later".to_string()]);
 }

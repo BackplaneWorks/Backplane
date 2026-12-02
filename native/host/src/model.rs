@@ -47,7 +47,9 @@ pub fn link_from(id: &str) -> &str {
 /// What the hub needs to know of a thread without reading its entries (agents: where to run; views: its state).
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ThreadMeta { pub project: String, pub title: String, pub env: String, pub branch: String, pub worktree: String, pub provider: String, pub model: String,
-    pub session: String, pub last_user_msg: String, pub last_entry: String, pub turn: String, pub pending: u64, pub created: u64, pub activity: u64, pub archived: bool, pub deleted: bool }
+    pub session: String, pub last_user_msg: String, pub last_entry: String, pub turn: String, pub pending: u64, pub created: u64, pub activity: u64, pub archived: bool, pub deleted: bool,
+    /// the log line (1-based) of the thread's newest TurnChanged; 0 before its first turn. What `message.delete` reads to tell the messages of a running turn.
+    #[serde(default)] pub turn_seq: u32 }
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ProjectMeta { pub title: String, pub root: String, pub removed: bool }
 
@@ -64,6 +66,10 @@ pub struct Model {
     /// setting key -> the 1-based log line of its latest value (an empty value removes the key). Bounded by the
     /// number of distinct keys, not by events; the value is read from the log on demand (Hub::setting).
     settings: std::collections::BTreeMap<String, u32>,
+    /// `MessageDeleted` lines not yet taken out of the indexes: (thread, message id, the delete's own log line). The index holds no ids, so the
+    /// message's lines are found in the log (`settle`, right after the lines are applied: every caller that applies lines has the store). Never saved:
+    /// a model with one waiting is not checkpointed.
+    dead: Vec<(String, String, u32)>,
 }
 
 fn before_seq(v: &[Ent], s: u64) -> usize { v.partition_point(|e| (e.seq as u64) < s) }
@@ -91,6 +97,7 @@ impl Model {
         let from = m.lines as usize;
         for a in (from..store.len()).step_by(4096) {
             for (i, l) in store.range(a, a + 4096)?.iter().enumerate() { store.fold(a + i, l, |l| m.apply_line((a + i + 1) as u32, l)); }
+            m.settle(store);
         }
         Ok(m)
     }
@@ -98,7 +105,7 @@ impl Model {
     /// File: a JSON header line {v, lines, fp, next_ord, meta, all, own:[[thread, n]...], sent:[...]}, `meta` bytes of JSON (threads, projects, settings),
     /// then `all` as u32 LE, then every own and sent entry as (seq, ord) u32 LE pairs, in the header's order.
     pub fn save(&self, store: &Store) -> Result<bool> {
-        if self.lines as usize != store.len() { return Ok(false) } // a write is between the log and the model: the next round
+        if self.lines as usize != store.len() || !self.dead.is_empty() { return Ok(false) } // a write is between the log and the model: the next round
         let meta = serde_json::to_vec(&json!({"threads": self.threads, "projects": self.projects, "settings": self.settings}))?;
         let mut own: Vec<(&String, &Vec<Ent>)> = self.own.iter().collect(); own.sort_by(|a, b| a.0.cmp(b.0));
         let mut sent: Vec<(&String, &Vec<Ent>)> = self.sent.iter().collect(); sent.sort_by(|a, b| a.0.cmp(b.0));
@@ -138,7 +145,7 @@ impl Model {
         let (own, sent) = (read(&h["own"])?, read(&h["sent"])?);
         if at != bin.len() { return None }
         Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, all, own, sent,
-            threads: meta.threads, projects: meta.projects, settings: meta.settings })
+            threads: meta.threads, projects: meta.projects, settings: meta.settings, dead: vec![] })
     }
     pub fn apply_line(&mut self, seq: u32, line: &str) { self.lines = self.lines.max(seq); if let Ok(e) = serde_json::from_str::<Ev>(line) { self.apply(seq, &e) } }
 
@@ -155,7 +162,7 @@ impl Model {
                 provider: t(&e.provider), model: t(&e.model), turn: "idle".into(), created: e.at.unwrap_or(0), activity: e.at.unwrap_or(0), ..Default::default() }); return }
             "ThreadRenamed" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.title = t(&e.title) } return }
             "ThreadProjectSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.project = t(&e.project); th.env = "local".into(); th.branch.clear(); th.worktree.clear(); } return }
-            "TurnChanged" => { if let Some(th) = self.threads.get_mut(&t(&e.thread)) { th.turn = t(&e.state); th.activity = e.at.unwrap_or(th.activity) } return }
+            "TurnChanged" => { if let Some(th) = self.threads.get_mut(&t(&e.thread)) { th.turn = t(&e.state); th.activity = e.at.unwrap_or(th.activity); th.turn_seq = seq } return }
             "PendingChanged" => { if let Some(th) = self.threads.get_mut(&t(&e.thread)) { th.pending = e.count.unwrap_or(0) } return }
             "SessionSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.session = t(&e.session) } return }
             "WorktreeSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.branch = t(&e.branch); th.worktree = t(&e.worktree) } return }
@@ -163,6 +170,8 @@ impl Model {
             // an archive is read as a settle (state/mod.rs says why): the thread stays listed
             "ThreadArchived" => return,
             "ThreadDeleted" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.deleted = true } return }
+            // a message the person deleted (session/msgdel.rs): its entries leave the thread's pages at `settle`
+            "MessageDeleted" => { let (th, msg) = (t(&e.thread), t(&e.msg)); if !th.is_empty() && !msg.is_empty() { self.dead.push((th, msg, seq)) } return }
             _ => return,
         };
         if let Some(th) = self.threads.get_mut(&thread) {
@@ -175,6 +184,47 @@ impl Model {
         let from = link_from(&id).to_string();
         self.own.entry(thread.clone()).or_default().push(ent);
         if !from.is_empty() && from != thread { self.sent.entry(from).or_default().push(ent); }
+    }
+
+    /// Takes every waiting `MessageDeleted` out of the indexes: the thread's `MessagePosted` lines of that id logged before the delete (a message
+    /// posted again under the same id afterwards is a new message and stays). Ordinals are never reused or renumbered, so the cursors and counts of
+    /// pages already handed out stay right; the lines stay in the log (events are never rewritten), only no page, tail or context holds them.
+    /// Call it after applying lines, with the store those lines are in.
+    pub fn settle(&mut self, store: &Store) {
+        if self.dead.is_empty() { return }
+        for (thread, msg, at) in std::mem::take(&mut self.dead) {
+            let needle = serde_json::to_string(&msg).unwrap_or_default();
+            let is = |seq: u32| -> bool {
+                let Ok(l) = store.get(seq as usize - 1) else { return false };
+                if !l.contains(&needle) { return false }
+                serde_json::from_str::<Ev>(&l).map_or(false, |v| &*v.t == "MessagePosted" && v.msg.as_deref() == Some(msg.as_str()))
+            };
+            let gone: Vec<u32> = self.own.get(&thread).map_or(vec![], |own| own.iter().take_while(|e| e.seq < at).filter(|e| is(e.seq)).map(|e| e.seq).collect());
+            if gone.is_empty() { continue }
+            if let Some(own) = self.own.get_mut(&thread) { own.retain(|e| !gone.contains(&e.seq)) }
+            let from = link_from(&msg);
+            if !from.is_empty() && from != thread { if let Some(sent) = self.sent.get_mut(from) { sent.retain(|e| !gone.contains(&e.seq)) } }
+            // the thread's newest entry and the person's newest message, when the deleted one was either
+            let (was_last, was_user) = self.threads.get(&thread).map_or((false, false), |th| (th.last_entry == msg, th.last_user_msg == msg));
+            if was_last || was_user {
+                let own = self.own.get(&thread).map(Vec::as_slice).unwrap_or(&[]);
+                let id_of = |seq: u32| -> String { store.get(seq as usize - 1).ok().and_then(|l| serde_json::from_str::<Ev>(&l).ok().map(|v| match &*v.t {
+                    "MessagePosted" => v.msg.as_deref().unwrap_or("").to_string(), "ActivityLogged" => v.act.as_deref().unwrap_or("").to_string(),
+                    _ => format!("remind:{}:{}", v.id.as_deref().unwrap_or(""), v.at.unwrap_or(0)) })).unwrap_or_default() };
+                let last = if was_last { Some(own.last().map_or(String::new(), |e| id_of(e.seq))) } else { None };
+                let user = if was_user { Some(own.iter().rev().find(|e| store.get(e.seq as usize - 1).ok().map_or(false, |l| serde_json::from_str::<Ev>(&l).map_or(false, |v| &*v.t == "MessagePosted" && v.role.as_deref() == Some("user")))).map_or(String::new(), |e| id_of(e.seq))) } else { None };
+                if let Some(th) = self.threads.get_mut(&thread) { if let Some(l) = last { th.last_entry = l } if let Some(u) = user { th.last_user_msg = u } }
+            }
+        }
+    }
+    /// The log lines (1-based, oldest first) and role of a thread's message by its id: what `message.delete` checks before it writes the delete.
+    pub fn message_lines(&self, store: &Store, thread: &str, msg: &str) -> Vec<(u32, String)> {
+        let needle = serde_json::to_string(msg).unwrap_or_default();
+        self.own.get(thread).map_or(vec![], |own| own.iter().filter_map(|e| {
+            let l = store.get(e.seq as usize - 1).ok()?; if !l.contains(&needle) { return None }
+            let v = serde_json::from_str::<Ev>(&l).ok()?;
+            (&*v.t == "MessagePosted" && v.msg.as_deref() == Some(msg)).then(|| (e.seq, v.role.as_deref().unwrap_or("").to_string()))
+        }).collect())
     }
 
     /// The full row of an entry (text not cut).

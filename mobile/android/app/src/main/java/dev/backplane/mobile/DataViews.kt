@@ -1373,10 +1373,20 @@ private fun Modifier.replySwipe(r: DReplyRef?, reply: (DReplyRef) -> Unit): Modi
 
 /** Long-press on a message: Reply and Copy (the desktop's two under a message), then whatever else it has. */
 @Composable
-private fun ReplyMenuItems(e: DEntry, r: DReplyRef?, close: () -> Unit, reply: (DReplyRef) -> Unit) {
+private fun ReplyMenuItems(e: DEntry, r: DReplyRef?, close: () -> Unit, reply: (DReplyRef) -> Unit, delete: (() -> Unit)? = null) {
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
     r?.let { DropdownMenuItem({ Text(Msg.reply_action, fontFamily = BpUi) }, { close(); reply(it) }, Modifier.testTag("thread.entry.reply.menu"), leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null) }) }
     if (e.text.isNotEmpty()) DropdownMenuItem({ Text(Msg.common_copy, fontFamily = BpUi) }, { close(); clip.setText(androidx.compose.ui.text.AnnotatedString(e.text)) }, Modifier.testTag("thread.entry.copy"), leadingIcon = { Icon(Icons.Default.ContentCopy, null) })
+    // Delete message (feature `delete`): asked first (DeleteMessageDialog)
+    delete?.let { d -> DropdownMenuItem({ Text(Msg.thread_msg_delete, fontFamily = BpUi, color = dcs.error) }, { close(); d() }, Modifier.testTag("thread.entry.delete"), leadingIcon = { Icon(Icons.Default.Delete, null, tint = dcs.error) }) }
+}
+
+/** The confirm of Delete message: what goes, and that an agent that read it still knows it. */
+@Composable
+private fun DeleteMessageDialog(title: String, dismiss: () -> Unit, go: () -> Unit) {
+    AlertDialog(shape = dShapeDialog, onDismissRequest = dismiss, title = { Text(title) }, text = { Text(Msg.thread_msg_delete_note, fontSize = 13.sp) },
+        confirmButton = { TextButton({ dismiss(); go() }, Modifier.testTag("thread.delete.yes")) { Text(Msg.common_delete, color = dcs.error) } },
+        dismissButton = { TextButton(dismiss) { Text(Msg.common_cancel) } })
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1384,6 +1394,11 @@ private fun ReplyMenuItems(e: DEntry, r: DReplyRef?, close: () -> Unit, reply: (
 private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply: (DReplyRef) -> Unit = {}) {
     val rr = if (DataClient.has("reply")) ReplyDraft.of(e.id, e.kind, e.text, e.live) else null
     val replyLink: @Composable () -> Unit = { rr?.let { DMono(Msg.reply_action, dfaint, 11, Modifier.clickable { reply(it) }.testTag("thread.entry.reply")) } }
+    // Delete message (feature `delete`): in the long-press menu of the person's and the agent's messages; the hub deletes it everywhere
+    val canDel = DataClient.has("delete") && MessageDelete.of(e.id, e.kind, e.live, e.sending)
+    var deleting by remember(e.id) { mutableStateOf(false) }
+    val del: (() -> Unit)? = if (canDel) ({ deleting = true }) else null
+    if (deleting) DeleteMessageDialog(Msg.thread_msg_delete_ask, { deleting = false }) { DataClient.deleteMessage(tid, e.id) }
     when (e.kind) {
         "user" -> Column(Modifier.fillMaxWidth().replySwipe(rr, reply).padding(start = 32.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), horizontalAlignment = Alignment.End) {
             // a reply: what it answers, a tap goes there
@@ -1393,11 +1408,11 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
             e.attached.forEach { FileChip(it.name, Modifier.padding(bottom = 4.dp).testTag("thread.entry.file")) }
             // long-press: Reply, Copy, and Restore to before this when the hub has the snapshot before the turn this message started (asked first, with the snapshot's info)
             var menu by remember { mutableStateOf(false) }; var asking by remember { mutableStateOf(false) }
-            val press = if (e.restore != null || rr != null) Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true }) else Modifier
+            val press = if (e.restore != null || rr != null || canDel) Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true }) else Modifier
             if (e.text.isNotEmpty()) Box(Modifier.clip(dShapeCard).then(press).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 10.dp, vertical = 8.dp)) {
                 LinkText(e.text, tid, color = dcs.onSurface, size = 14, lineHeight = 20, mono = false)
                 DropdownMenu(menu, { menu = false }) {
-                    ReplyMenuItems(e, rr, { menu = false }, reply)
+                    ReplyMenuItems(e, rr, { menu = false }, reply, del)
                     if (e.restore != null) DropdownMenuItem({ Text(Msg.thread_restore_action, fontFamily = BpUi) }, { menu = false; asking = true }, Modifier.testTag("thread.entry.restore"))
                 }
             }
@@ -1428,10 +1443,10 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
             e.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(e.id, it, 240) }
             // the footer: the time, Reply; a long-press on it (the text keeps its own selection) is Reply and Copy
             if (!e.live) { var menu by remember { mutableStateOf(false) }
-                Row(Modifier.padding(top = 4.dp).combinedClickable(onClick = {}, onLongClick = { if (rr != null) menu = true }), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(top = 4.dp).combinedClickable(onClick = {}, onLongClick = { if (rr != null || canDel) menu = true }), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Copy the whole message (its Markdown, as the desktop's Copy), beside Reply
                     DMono(dStamp(e.at), dfaint); replyLink(); if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "thread.entry.copy", size = 12)
-                    DropdownMenu(menu, { menu = false }) { ReplyMenuItems(e, rr, { menu = false }, reply) }
+                    DropdownMenu(menu, { menu = false }) { ReplyMenuItems(e, rr, { menu = false }, reply, del) }
                 } }
         }
         "tool", "step" -> Box(Modifier.padding(horizontal = 12.dp)) { ToolRow(e) }

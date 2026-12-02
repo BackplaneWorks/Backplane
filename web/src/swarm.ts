@@ -4,6 +4,7 @@
 // updates), sticky-bottom scroll with a "Latest" jump button, member chips,
 // synthesis cards, claim file chips, and image previews.
 import { t } from "./i18n";
+import { DeleteAsk, postDeletable, withoutEntry } from "./message-delete";
 import { renderMarkdown } from "./md";
 import { formatAge } from "./sidebar";
 
@@ -63,6 +64,9 @@ export interface SwarmBoardData {
 export interface SwarmViewCallbacks {
   onLoad: (roomId: string, since?: string) => Promise<SwarmBoardData>;
   onPost: (roomId: string, text: string) => Promise<void>;
+  /** feature `delete`: the confirmed Delete of a post (the hub's `room.post.delete`); it rejects when the hub refuses */
+  onDeletePost?: (roomId: string, postId: string) => Promise<void>;
+  canDeletePosts?: () => boolean;
   onAct: (roomId: string, action: string, thread?: string) => Promise<void>;
   onOpenThread: (threadId: string) => void;
   onLoadImage: (entryId: string, path: string) => Promise<{ url?: string; mime?: string; data?: string } | null>;
@@ -242,6 +246,17 @@ export class SwarmView {
   private roomId = "";
   private gen = 0;
   private board: SwarmBoardData | null = null;
+  private readonly deleteAsk = new DeleteAsk();
+
+  /** The hub deleted a post of this room (`room.post.removed`, or this view's own delete answered): it leaves the board. */
+  public removePost(roomId: string, postId: string): void {
+    const b = this.board;
+    if (!b || b.room?.id !== roomId) return;
+    const posts = withoutEntry(b.posts, postId);
+    if (posts === b.posts) return;
+    this.board = { ...b, posts };
+    this.renderBoard();
+  }
   private postEls = new Map<string, { sig: string; el: HTMLElement }>();
   private imageCache = new Map<string, string>();
   private pinnedToBottom = true;
@@ -598,6 +613,35 @@ export class SwarmView {
       }).catch(() => {});
     });
     head.appendChild(copyBtn);
+
+    // Delete post (message-delete.ts): shown on the post's hover like Copy; one press asks ("Delete?"), the second sends
+    const room = this.board?.room?.id ?? "";
+    if (this.cb.onDeletePost && this.cb.canDeletePosts?.() !== false && postDeletable(room, { id: p.id, from: p.from, guard: p.guard })) {
+      const asking = this.deleteAsk.slot(p.id) === "confirm";
+      const delBtn = el("button", "bp-btn-ghost bp-swarm-del" + (asking ? " asking" : ""), asking ? t("room.post.delete.ask", "Delete this post?") : t("common.delete", "Delete"));
+      delBtn.type = "button";
+      delBtn.setAttribute("data-testid", `swarm-post-delete-${p.id}`);
+      delBtn.addEventListener("click", () => {
+        if (this.deleteAsk.slot(p.id) !== "confirm") {
+          this.deleteAsk.press(p.id);
+          delBtn.classList.add("asking");
+          delBtn.textContent = t("room.post.delete.ask", "Delete this post?");
+          return;
+        }
+        this.deleteAsk.clear();
+        void this.cb.onDeletePost?.(room, p.id).then(() => this.removePost(room, p.id)).catch(() => {
+          delBtn.classList.remove("asking");
+          delBtn.textContent = t("common.delete", "Delete");
+        });
+      });
+      delBtn.addEventListener("mouseleave", () => {
+        if (this.deleteAsk.slot(p.id) !== "confirm") return;
+        this.deleteAsk.clear();
+        delBtn.classList.remove("asking");
+        delBtn.textContent = t("common.delete", "Delete");
+      });
+      head.appendChild(delBtn);
+    }
 
     const body = el("div", "bp-swarm-post-body bp-msg-md");
     body.appendChild(renderMarkdown(p.text, { allowRelativePaths: Boolean(this.board?.room?.project) }));

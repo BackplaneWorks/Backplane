@@ -726,6 +726,9 @@ object DataClient {
             "project.removed" -> { val id = o.optString("id"); projects = projects.filter { it.id != id }; save() }
             "project" -> o.optJSONObject("project")?.let { val p = parseProject(it); projects = (projects.filter { x -> x.id != p.id } + p).sortedByDescending { x -> x.updatedAt }; save() }
             "entry" -> o.optJSONObject("entry")?.let { put(parseEntry(it), o.optString("thread")) }
+            // feature `delete`: the hub deleted a message of an open thread, or a room's post (the room's page reads its posts again)
+            "entry.removed" -> dropEntry(o.optString("thread"), o.optString("id"))
+            "room.post.removed" -> roomPostsMoved++
             "work" -> setWork(o.optString("thread"), o.optJSONObject("subs"))
             "sub" -> if (subOpen == o.optString("thread") to o.optString("key")) o.optJSONObject("view")?.let {
                 val parsed = parseSubView(it)
@@ -894,6 +897,18 @@ object DataClient {
             entries = entries + (tid to (entries[tid] ?: emptyList()).map { if (it.ask?.id == ask) it.copy(ask = it.ask.copy(state = "answered", answered = option)) else it })
         } catch (e: Exception) { failure = e.message ?: "" }
     }
+    /** The hub removed a message (`entry.removed`, or this phone's own delete answered): it leaves the thread's entries and the cache. */
+    private fun dropEntry(tid: String, id: String) {
+        val l = entries[tid] ?: return; val n = MessageDelete.without(l, id) { it.id }
+        if (n !== l) { entries = entries + (tid to n); save() }
+    }
+    /** Delete message, confirmed (feature `delete`): the hub deletes it everywhere and says why when it does not. */
+    fun deleteMessage(tid: String, id: String) = scope.launch {
+        try { call("message.delete", JSONObject(MessageDelete.param(tid, id))); dropEntry(tid, id) } catch (e: Exception) { failure = Tr.t(e.message ?: "") }
+    }
+    /** A room's posts changed by a delete: the open room reads them again. */
+    var roomPostsMoved by mutableStateOf(0); private set
+    suspend fun roomPostDelete(room: String, id: String) { call("room.post.delete", JSONObject(MessageDelete.postParam(room, id))); roomPostsMoved++ }
     /** A user message's Restore to before this, confirmed: the hub restores the project and says so in the thread. */
     fun restore(tid: String, r: DRestore) = scope.launch {
         try { call("thread.restore", JSONObject().put("thread", tid).put("turn", r.turn).put("commit", r.commit)) } catch (e: Exception) { failure = e.message ?: "" }
@@ -1158,8 +1173,8 @@ object DataClient {
         if (uberAfterPair) bots.firstOrNull { it.uber && it.thread.isNotEmpty() }?.let { uberAfterPair = false; linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it.thread) }
         save()
     }
-    data class Post(val from: String, val text: String, val at: Long, val copy: List<CopyPiece>? = null)
-    suspend fun roomPosts(room: String): List<Post> = call("room.posts", JSONObject().put("room", room).put("limit", 60)).optJSONArray("posts")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Post(it.optString("from"), it.optString("text"), it.optLong("at"), parseCopy(it.optJSONArray("copy"))) } } ?: emptyList()
+    data class Post(val from: String, val text: String, val at: Long, val copy: List<CopyPiece>? = null, val id: String = "")
+    suspend fun roomPosts(room: String): List<Post> = call("room.posts", JSONObject().put("room", room).put("limit", 60)).optJSONArray("posts")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Post(it.optString("from"), it.optString("text"), it.optLong("at"), parseCopy(it.optJSONArray("copy")), it.optString("id")) } } ?: emptyList()
     suspend fun roomPost(room: String, text: String) { call("room.post", JSONObject().put("room", room).put("text", text).put("clientId", UUID.randomUUID().toString())) }
     /** Delete bot (`bot.delete`; the row asked first): the hub stops its chat, and the list is read again. */
     suspend fun botDelete(bot: String) { call("bot.delete", JSONObject().put("bot", bot)); loadBots() }

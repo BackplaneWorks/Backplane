@@ -4781,6 +4781,17 @@ thread.restore.action	Restore to before this	この時点の前に戻す	Restaur
 thread.restore.ask	Restore the project to before this message?	このメッセージの前の状態にプロジェクトを戻しますか？	¿Restaurar el proyecto a como estaba antes de este mensaje?
 thread.restore.note	Restoring makes a new commit. The project as it is now is kept as a commit too.	戻すと新しいコミットが作られます。現在のプロジェクトもコミットとして残ります。	Restaurar crea un commit nuevo. El proyecto tal como está ahora también se guarda como commit.
 thread.restore.go	Restore	戻す	Restaurar
+thread.msg.delete	Delete message	メッセージを削除	Eliminar mensaje
+thread.msg.delete.ask	Delete this message?	このメッセージを削除しますか？	¿Eliminar este mensaje?
+thread.msg.delete.note	It is removed from this conversation on every device. An agent that already read it still remembers it.	この会話からすべてのデバイスで削除されます。すでに読んだエージェントは内容を覚えています。	Se elimina de esta conversación en todos los dispositivos. Un agente que ya lo leyó aún lo recuerda.
+room.post.delete.ask	Delete this post?	この投稿を削除しますか？	¿Eliminar esta publicación?
+thread.msg.delete.streaming	This reply is still being written. Stop the turn or wait for it to finish, then delete it.	この返信はまだ書かれている途中です。ターンを停止するか終わるまで待ってから削除してください。	Esta respuesta aún se está escribiendo. Detén el turno o espera a que termine y luego elimínala.
+thread.msg.delete.inturn	This message is part of the turn that is running. Stop the turn or wait for it to finish, then delete it.	このメッセージは実行中のターンの一部です。ターンを停止するか終わるまで待ってから削除してください。	Este mensaje forma parte del turno en curso. Detén el turno o espera a que termine y luego elimínalo.
+thread.msg.delete.queued	This message is waiting in the queue. Remove it from the queue instead.	このメッセージはキューで待機中です。代わりにキューから取り除いてください。	Este mensaje está esperando en la cola. Quítalo de la cola en su lugar.
+thread.msg.delete.gone	That message is not in this thread (it may already be deleted).	そのメッセージはこのスレッドにありません（すでに削除された可能性があります）。	Ese mensaje no está en este hilo (puede que ya se haya eliminado).
+thread.msg.delete.kind	Only your messages and the agents' replies can be deleted.	削除できるのは自分のメッセージとエージェントの返信だけです。	Solo se pueden eliminar tus mensajes y las respuestas de los agentes.
+thread.msg.delete.elsewhere	This conversation lives on another machine. Delete the message there.	この会話は別のマシンにあります。そちらでメッセージを削除してください。	Esta conversación está en otra máquina. Elimina el mensaje allí.
+thread.msg.delete.nopost	That post is not in this room (it may already be deleted).	その投稿はこのルームにありません（すでに削除された可能性があります）。	Esa publicación no está en esta sala (puede que ya se haya eliminado).
 mouse.mouseandtrackpad0	Mouse and trackpad	マウスとトラックパッド	Ratón y trackpad
 mouse.zoomdirection1	Zoom direction	ズームの向き	Dirección del zoom
 mouse.appliestothewheelandatrackpads2	Applies to the wheel and a trackpad's pinch in every viewer.	すべてのビューアで、ホイールとトラックパッドのピンチに適用されます。	Se aplica a la rueda y al pellizco del trackpad en todos los visores.

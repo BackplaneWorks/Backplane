@@ -236,6 +236,14 @@ impl Backplane {
         self.find_landed();
         self.timeline_seek();
     }
+    /// The hub deleted this message (screens/msgdel.rs): it leaves the rows held at once, also where it sits above the newest page (a row read for
+    /// history, which no later picture replaces). The list drops that one row and the reader stays where they are.
+    pub(crate) fn drop_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        let old = match self.data["thread"]["entries"].take() { Value::Array(a) => a, other => { self.data["thread"]["entries"] = other; return } };
+        let (rows, at) = history::without(old, id);
+        self.data["thread"]["entries"] = Value::Array(rows);
+        if let Some(i) = at { splice_keeping(&self.timeline, i..i + 1, 0); cx.notify(); }
+    }
     /// A history page landed: laid into the rows held, the reader staying where they are.
     pub(crate) fn older_landed(&mut self, cursor: String, page: Option<Value>, cx: &mut Context<Self>) {
         // how long the page took, asked to landed (the wheel's notes say whether the reader waited for it at the top)

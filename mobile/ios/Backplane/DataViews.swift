@@ -1770,6 +1770,7 @@ struct DataEntryRow: View {
     var goTo: (String) -> Void = { _ in }   // a reply's chip: to the message it answers
     var reply: (DReplyRef) -> Void = { _ in }   // Reply on this message (feature `reply`): the composer's strip
     @State private var restoring: DRestore?   // Restore to before this, pressed: its confirm is up
+    @State private var deleting = false   // Delete message, pressed: its confirm is up
     @State private var noteOpen = false   // a long hub note (the worktree, uncommitted design files) opened whole by a tap
     private var noteLong: Bool { entry.text.count > 90 || entry.text.contains("\n") }
 
@@ -1779,6 +1780,17 @@ struct DataEntryRow: View {
     @ViewBuilder private var replyMenu: some View {
         if let r = replyRef { Button(Tr.t("Reply"), systemImage: "arrowshape.turn.up.left") { reply(r) }.accessibilityIdentifier("data.entry.reply.menu") }
         if !entry.text.isEmpty { Button(Tr.t("Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = entry.text } }
+        // Delete message (feature `delete`): asked first; the hub deletes it everywhere
+        if canDelete { Button(Tr.t("Delete message"), systemImage: "trash", role: .destructive) { deleting = true }.accessibilityIdentifier("data.entry.delete") }
+    }
+    /// Delete is offered on the person's and the agent's logged messages, when the hub takes deletes
+    private var canDelete: Bool { client.has("delete") && MessageDelete.of(id: entry.id, kind: entry.kind, live: entry.live, sending: entry.sending) }
+    var body: some View {
+        Group { row }
+            .confirmationDialog(Tr.t("Delete this message?"), isPresented: $deleting, titleVisibility: .visible) {
+                Button(Tr.t("Delete"), role: .destructive) { Task { await client.deleteMessage(thread, entry.id) } }.accessibilityIdentifier("data.entry.delete.yes")
+                Button(Tr.t("Cancel"), role: .cancel) {}
+            } message: { Text(Tr.t("It is removed from this conversation on every device. An agent that already read it still remembers it.")) }
     }
     private var replyButton: some View {
         // Copy the whole message (its Markdown, as the desktop's Copy), beside Reply
@@ -1787,7 +1799,7 @@ struct DataEntryRow: View {
             if let r = replyRef { Button(Tr.t("Reply")) { reply(r) }.dmono(11).foregroundStyle(BackplaneDesign.faint).buttonStyle(.plain).accessibilityIdentifier("data.entry.reply") }
         }
     }
-    var body: some View {
+    @ViewBuilder private var row: some View {
         switch entry.kind {
         case "user":
             HStack { Spacer(minLength: 32)

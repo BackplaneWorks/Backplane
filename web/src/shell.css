@@ -1021,6 +1021,13 @@ button.bp-proj-quick:hover { color: var(--accent); }
   font-size: 11px;
 }
 .bp-entry-act:hover { color: var(--text); }
+/* Delete message: laid out always, shown on the row's hover (no shift); on a touch screen it is always there */
+.bp-entry-del { visibility: hidden; padding: 0 2px; }
+.bp-entry:hover .bp-entry-del, .bp-entry-del:focus-visible { visibility: visible; }
+.bp-entry-del:hover { color: var(--bad); }
+.bp-entry-del-ask { display: inline-flex; align-items: center; gap: 8px; }
+.bp-entry-del-go { color: var(--bad); }
+@media (hover: none) { .bp-entry-del { visibility: visible; } }
 .bp-entry-time { color: var(--faint); }
 .bp-reply-quote { font-size: 11px; color: var(--dim); border-left: 2px solid var(--line); padding-left: 8px; cursor: pointer; }
 .bp-reply-quote:hover { color: var(--text); }
@@ -3657,6 +3664,10 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-swarm-post-held { font-size: 10px; color: var(--faint); }
 .bp-swarm-copy { opacity: 0; font-size: 11px; padding: 1px 6px; user-select: none; }
 .bp-swarm-post:hover .bp-swarm-copy, .bp-swarm-copy:focus-visible { opacity: 1; }
+.bp-swarm-del { opacity: 0; font-size: 11px; padding: 1px 6px; user-select: none; }
+.bp-swarm-post:hover .bp-swarm-del, .bp-swarm-del:focus-visible, .bp-swarm-del.asking { opacity: 1; }
+.bp-swarm-del:hover, .bp-swarm-del.asking { color: var(--bad); }
+@media (hover: none) { .bp-swarm-del { opacity: 1; } }
 .bp-swarm-post-body { font-size: 13px; line-height: 1.5; color: var(--text); user-select: text; overflow-wrap: anywhere; }
 .bp-swarm-mention { color: var(--text); font-weight: 700; }
 .bp-swarm-files { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 3px; }

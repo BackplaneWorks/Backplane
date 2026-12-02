@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 mod actor;
 pub mod search;
+pub mod msgdel;
 pub mod index;
 #[allow(dead_code)] pub mod composer;
 #[allow(dead_code)] pub mod dispatch;
@@ -22,7 +23,7 @@ pub use event_type::event_type;
 #[cfg(test)] pub use actor::set_target_for_test;
 pub use actor::{target_thread, begin_watch, finish_watch, forget, is_job, record_answer, record_read, record_read_bound, record_reply, record_reply_bound, record_reply_bound_m, replied, replied_late, take_reads};
 /// Registers this lane's handlers: `thread.search` and `thread.find` (search.rs), what was said in every thread or in one, and starts their index (index.rs).
-pub fn start(hub: &Arc<Hub>) { index::start(&hub.store); hub.register_rpc(Arc::new(search::Search)); }
+pub fn start(hub: &Arc<Hub>) { index::start(&hub.store); hub.register_rpc(Arc::new(search::Search)); hub.register_rpc(Arc::new(msgdel::MsgDelete)); }
 
 pub const REPLY_BYTES: usize = 262144;
 pub const CONTROL_CHARS: usize = 32768 / 6; // core Part.take(text, 32768): left / 6 characters a part

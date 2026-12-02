@@ -577,7 +577,10 @@ impl Backplane {
         if !held.is_empty() {
             head = head.child(div().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(tf("gpui.swarm.held", &[("why", held.clone().into())])));
         }
-        head = head.child(div().flex_1()).child(copy_btn);
+        // Delete post (msgdel.rs): beside Copy, shown on the post's hover; one press asks, the second sends
+        let room_id = string(&self.data["bot"]["swarm"]["room"], "id");
+        let del = super::msgdel::post_deletable(&room_id, &id, &string(&p, "from")).then(|| crate::ui::delete_tool(cx, light, &self.screens.delete_ask, super::msgdel::Target::Post { room: room_id.clone(), id: id.clone() }, group.clone()));
+        head = head.child(div().flex_1()).child(copy_btn).children(del);
 
         let files: Vec<String> = arr(&p, "files").filter_map(|f| f.as_str().map(str::to_string)).collect();
         let claim = meta.claims.get(&id);

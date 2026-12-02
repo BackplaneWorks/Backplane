@@ -234,6 +234,10 @@ impl Backplane {
             Event::GpNotice(v)=>self.gp_notice(&v,cx),
             Event::Rpc("project-push",ok,why)=>{ if !ok { self.error=why; } let pid=self.screens.projects.home.pid.clone(); if !pid.is_empty() { screens::projects::ask_home(self,&pid); } cx.notify(); },
             Event::Rpc("hubchk",_,_)=>{cx.spawn(async move|this,cx|{for secs in [3,17] {cx.background_executor().timer(Duration::from_secs(secs)).await;if this.update(cx,|this,cx|this.ask_hub_update(cx)).is_err(){break}}}).detach();},
+            // Delete message (screens/msgdel.rs): the hub's refusal is shown; what it deleted leaves with the view's next picture
+            Event::Rpc("msg-delete",ok,why)=>{screens::msgdel::replied(&mut self.screens.delete_ask,&mut self.error,ok,&why);
+                if let Some(screens::msgdel::Target::Message{thread,id})=self.screens.delete_sent.take() {if ok&&thread==self.selected {self.drop_row(&id,cx);}}
+                cx.notify();},
             Event::Rpc("mgmt",ok,why)=>{self.screens.mgmt.error=if ok{String::new()}else{why};cx.notify();},
             Event::Rpc("models-fav",ok,why)=>self.picker_fav_replied(ok,&why,cx),
             Event::Rpc("models-fav-migrate",ok,why)=>self.picker_fav_migrate_replied(ok,&why,cx),

@@ -51,6 +51,12 @@ pub fn merge(mut rows: Vec<Value>, fresh: Vec<Value>) -> Vec<Value> {
     }
 }
 
+/// The rows held without the message the hub just deleted (screens/msgdel.rs), and where it was: a row read for history sits above the hub's newest page,
+/// so no later picture would take it away. None: it was not held (the next picture has it gone anyway).
+pub fn without(mut rows: Vec<Value>, gone: &str) -> (Vec<Value>, Option<usize>) {
+    match rows.iter().position(|r| anchor(r) && id(r) == gone) { Some(i) => { rows.remove(i); (rows, Some(i)) } None => (rows, None) }
+}
+
 /// A history page's own rows: the hub ends every page with the thread's live rows (`@stream:`, `@working:`) while a turn runs, older pages too.
 /// Those belong to the newest page the rows held already end with; matched as shared rows they made a page replace every row held from its
 /// first shared row to the end, so two pages in, the newest rows were gone, the next picture shared nothing and the list started over, reading
@@ -132,6 +138,15 @@ pub fn page_mark(cursor: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn a_deleted_message_leaves_the_rows_held_wherever_it_was() {
+        let rows = |ids: &[&str]| -> Vec<Value> { ids.iter().map(|i| serde_json::json!({"id": i, "kind": "user"})).collect() };
+        let ids = |r: &[Value]| -> Vec<String> { r.iter().map(|x| x["id"].as_str().unwrap().to_string()).collect() };
+        let (r, at) = without(rows(&["m1", "a1", "m2", "@working:t1"]), "m1"); assert_eq!((ids(&r), at), (vec!["a1".to_string(), "m2".into(), "@working:t1".into()], Some(0)), "a row read for history, above the newest page");
+        let (r, at) = without(rows(&["m1", "a1", "m2"]), "m2"); assert_eq!((ids(&r), at), (vec!["m1".to_string(), "a1".into()], Some(2)), "the thread's last message");
+        let (r, at) = without(rows(&["m1"]), "zz"); assert_eq!((ids(&r), at), (vec!["m1".to_string()], None), "not held: nothing moves");
+        let (r, at) = without(rows(&["m1", "@working:t1"]), "@working:t1"); assert_eq!((r.len(), at), (2, None), "a live row is no message");
+    }
+
     use super::*;
     use core::prelude::v1::test;
     use serde_json::json;
