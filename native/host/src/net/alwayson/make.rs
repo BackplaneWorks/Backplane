@@ -15,7 +15,7 @@ pub const PORT: u16 = 3797;
 pub const PUBLIC_PORT: u16 = 3798;
 
 pub const STEPS: &[(&str, &str)] = &[
-    ("create", "Make the Boat"), ("ready", "Start it"), ("build", "Install Backplane"), ("service", "Keep it running"),
+    ("create", "Make the Cloud VM"), ("ready", "Start it"), ("build", "Install Backplane"), ("service", "Keep it running"),
     ("network", "Reach it"), ("start", "Start the hub"), ("link", "Link it to this computer"), ("voice", "Install dictation"),
 ];
 
@@ -69,7 +69,7 @@ async fn create(hub: &Arc<Hub>, sh: &Arc<Shared>, b: &Boat, o: &Opts) -> Result<
     let idem = format!("bp-{}", hex::encode(crate::net::pairing::urandom(8)));
     let s = b.create(&o.size, &o.name, &idem).await?;
     let id = s["id"].as_str().unwrap_or("").to_string();
-    if id.is_empty() { return Err("Boat made a sandbox but named no id".into()) }
+    if id.is_empty() { return Err("The hosting provider made a sandbox but named no id".into()) }
     let (name, size, created) = (o.name.clone(), o.size.clone(), s["createdAt"].as_str().unwrap_or("").to_string());
     super::save(hub, sh, |k| { *k = json!({"id": id, "name": name, "size": size, "created": created, "network": "", "url": "", "made": false}); }).await;
     Ok(format!("{}, {}", s["id"].as_str().unwrap_or(""), o.size))
@@ -81,7 +81,7 @@ async fn ready(b: &Boat, id: &str) -> Result<String, String> {
         match b.sandbox(id).await {
             Ok(s) => match s["state"].as_str().unwrap_or("") {
                 "ready" | "idle" | "running" => { b.keep_on(id).await?; return Ok(String::new()) }
-                "error" => return Err(format!("Boat says the sandbox failed to start{}", s["error"].as_str().map_or(String::new(), |e| format!(": {e}")))),
+                "error" => return Err(format!("The hosting provider says the sandbox failed to start{}", s["error"].as_str().map_or(String::new(), |e| format!(": {e}")))),
                 "archived" => { b.resume(id, "").await?; }
                 _ => {}
             },
@@ -135,7 +135,7 @@ pub fn source_why() -> (Source, Option<PathBuf>, String) {
     let where_ = exe.as_deref().map_or("an unknown folder".to_string(), |d| d.display().to_string());
     let why = match (&src, &dir, &id) {
         (Source::Upload, _, Some(i)) => format!("upload: this hub's main build {i}"),
-        _ if crate::update::rel::target_of(os, arch) != Some(BOAT_TARGET) => format!("release: this hub is {os}-{arch}, the Boat is {BOAT_TARGET}"),
+        _ if crate::update::rel::target_of(os, arch) != Some(BOAT_TARGET) => format!("release: this hub is {os}-{arch}, the Cloud VM is {BOAT_TARGET}"),
         (_, None, _) => format!("release: no guard beside the hub in {where_}"),
         (_, _, Some(i)) => format!("release: {i} is a release build"),
         _ => format!("release: {where_} is not a build folder"),
@@ -154,8 +154,8 @@ pub struct Fetched { pub tag: String, pub url: String, pub sha256: String, pub s
 pub fn release_for(version: &str, list: &[crate::update::run::Listed], dir: &Path, get: crate::update::run::Get, keys: &[(String, [u8; 32])]) -> Result<Fetched, String> {
     use crate::update::{rel, run::SIGNED};
     let tag = format!("v{}", version.trim().trim_start_matches('v'));
-    if !rel::tag_ok(&tag) { return Err(format!("this Backplane ({version}) is not a release, and only a release can be installed on a Boat from here")) }
-    let l = list.iter().find(|l| l.rel.tag == tag && !l.rel.draft).ok_or_else(|| format!("no release {tag} was found to install on the Boat"))?;
+    if !rel::tag_ok(&tag) { return Err(format!("this Backplane ({version}) is not a release, and only a release can be installed on a Cloud VM from here")) }
+    let l = list.iter().find(|l| l.rel.tag == tag && !l.rel.draft).ok_or_else(|| format!("no release {tag} was found to install on the Cloud VM"))?;
     if !l.rel.signed { return Err(format!("the release {tag} is not fully published yet")) }
     let read = |n: &str| -> Result<Vec<u8>, String> { let p = dir.join(n); get(&l.urls[n], &p, 1 << 20)?; let b = std::fs::read(&p).map_err(|e| format!("{n}: {e}")); let _ = std::fs::remove_file(&p); b };
     let (body, sig, kid) = (read(SIGNED[0])?, read(SIGNED[1])?, read(SIGNED[2])?);
@@ -183,7 +183,7 @@ printf '%s\\n' '{expect}' > builds/.in-{t}/EXPECT; mv builds/.in-{t} builds/{t}"
 
 async fn build(hub: &Arc<Hub>, b: &Boat, id: &str, net: &str) -> Result<String, String> {
     let (src, dir, why) = source_why();
-    eprintln!("backplane-hub: always-on Boat {id}: the build comes by {why}");
+    eprintln!("backplane-hub: always-on Cloud VM {id}: the build comes by {why}");
     b.sh(id, &layout(), 30).await?;
     let bid = if src == Source::Release {
         let (home, version) = (hub.cfg.home.clone(), release_version(&hub.cfg.version));
@@ -277,7 +277,7 @@ n=$(( $(cat $f 2>/dev/null || echo 0) + 1 )); echo $n > $f; echo \"$(date -Is) h
 pub fn self_updates(info: &Value) -> bool { std::env::var("BACKPLANE_NO_UPDATE").map_or(true, |v| v != "1") && !matches!(info["update"].as_str().unwrap_or(""), "package" | "off" | "") }
 
 async fn service(hub: &Arc<Hub>, b: &Boat, id: &str, o: &Opts) -> Result<String, String> {
-    b.sh(id, "sudo -n true", 30).await.map_err(|_| "no sudo on the Boat".to_string())?;
+    b.sh(id, "sudo -n true", 30).await.map_err(|_| "no sudo on the Cloud VM".to_string())?;
     b.sh(id, &layout(), 30).await?;
     b.write(id, &format!("{R}/health.sh"), &health_sh()).await?;
     b.sh(id, &format!("chmod +x {R}/health.sh"), 30).await?;
@@ -314,7 +314,7 @@ async fn network(hub: &Arc<Hub>, sh: &Arc<Shared>, b: &Boat, o: &Opts) -> Result
         up.map_err(|e| format!("tailscale up failed: {e}"))?;
         let st = b.sh(&id, "tailscale status --json --self --peers=false", 30).await?;
         let dns = serde_json::from_str::<Value>(&st).ok().and_then(|v| v["Self"]["DNSName"].as_str().map(|s| s.trim_end_matches('.').to_string())).unwrap_or_default();
-        if dns.is_empty() { return Err("the Boat joined the tailnet but has no name there".into()) }
+        if dns.is_empty() { return Err("the Cloud VM joined the tailnet but has no name there".into()) }
         format!("https://{dns}")
     } else {
         let u = b.host(&id, PUBLIC_PORT, true).await?;
@@ -345,12 +345,12 @@ async fn start_hub(b: &Boat, id: &str, net: &str) -> Result<String, String> {
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
     let log = b.sh(id, &format!("tail -5 {R}/hub.log 2>/dev/null; systemctl is-active bp-hub"), 30).await.unwrap_or_default();
-    Err(format!("the hub did not answer on the Boat within three minutes: {}", log.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect::<String>()))
+    Err(format!("the hub did not answer on the Cloud VM within three minutes: {}", log.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect::<String>()))
 }
 
 /// What a public Boat says when its build has no door (a release from before it: v0.15.2 and older).
 pub fn no_door(build: &str) -> String {
-    format!("Backplane {build} on the Boat has no public address yet: it came with a later release. Use your tailnet, or wait for the next release.")
+    format!("Backplane {build} on the Cloud VM has no public address yet: it came with a later release. Use your tailnet, or wait for the next release.")
 }
 
 /// The machine code `backplane pair --machine` prints on the Boat: "On the other machine: backplane pair --join <address> <code>".
@@ -368,7 +368,7 @@ pub fn request_of(out: &str, check: &str) -> Option<String> {
 async fn link(hub: &Arc<Hub>, sh: &Arc<Shared>, b: &Boat) -> Result<String, String> {
     let id = sh.box_id();
     let url = sh.saved()["url"].as_str().unwrap_or("").to_string();
-    if url.is_empty() { return Err("no address for the Boat yet: Try again from Reach it".into()) }
+    if url.is_empty() { return Err("no address for the Cloud VM yet: Try again from Reach it".into()) }
     let p = crate::net::start::peering().ok_or("this hub's machine links are not running")?;
     let hp = crate::net::machines::hostport(&url).to_string();
     if let Some(l) = p.table.with(|t| t.live().into_iter().find(|x| crate::net::machines::hostport(&x.url) == hp)) {
@@ -377,7 +377,7 @@ async fn link(hub: &Arc<Hub>, sh: &Arc<Shared>, b: &Boat) -> Result<String, Stri
     }
     let pair = format!("BACKPLANE_HOME={R}/home {R}/backplane pair");
     let out = b.sh(&id, &format!("{pair} --machine"), 60).await?;
-    let (said, code) = code_of(&out).ok_or("the Boat made no machine code")?;
+    let (said, code) = code_of(&out).ok_or("the Cloud VM made no machine code")?;
     // the address this hub pairs with: the one recorded at Reach it, else the one the Boat's hub gives for itself, whichever answers first
     // (a tailnet name's HTTPS can take a minute to come up after the Boat joins)
     let mut tries: Vec<String> = vec![url.clone()];
@@ -390,7 +390,7 @@ async fn link(hub: &Arc<Hub>, sh: &Arc<Shared>, b: &Boat) -> Result<String, Stri
         }
         tokio::time::sleep(Duration::from_secs(4)).await;
     }
-    if url.is_empty() { return Err(format!("this computer cannot reach the Boat at {}", tries.join(" or "))) }
+    if url.is_empty() { return Err(format!("this computer cannot reach the Cloud VM at {}", tries.join(" or "))) }
     let u2 = url.clone(); super::save(hub, sh, |k| { k["url"] = json!(u2); }).await;
     let hp = crate::net::machines::hostport(&url).to_string();
     let (attempt, check) = p.pair_with(hub, &url, &code).await?;
@@ -401,7 +401,7 @@ async fn link(hub: &Arc<Hub>, sh: &Arc<Shared>, b: &Boat) -> Result<String, Stri
         if let Some(rid) = request_of(&reqs, &check) { b.sh(&id, &format!("{pair} --approve {rid}"), 30).await?; approved = true; break }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    if !approved { return Err("the Boat never saw this computer's request".into()) }
+    if !approved { return Err("the Cloud VM never saw this computer's request".into()) }
     for _ in 0..40 {
         let a = p.attempt(&attempt);
         match a["state"].as_str().unwrap_or("") {
@@ -450,10 +450,10 @@ mod tests {
         assert!(t[0].1.contains("-- --tailnet-only --foreground --headless") && t[0].1.contains("BACKPLANE_NO_UPDATE=1") && t[0].1.contains("tailscaled.service") && t[0].1.contains("Restart=always"));
         let p = units("public", "bp-x", "https://abc-3798.on.boat.dev", true);
         assert!(p[0].1.contains("--no-tailscale") && p[0].1.contains("BACKPLANE_URL=https://abc-3798.on.boat.dev") && p[0].1.contains("BACKPLANE_PUBLIC_PORT=3798") && !p[0].1.contains("NO_UPDATE"));
-        assert!(p[0].1.contains("--host 127.0.0.1"), "the hub's own listener never leaves the Boat's loopback");
-        assert!(units_on("public", "x", "https://u", true, "beta")[0].1.contains("BACKPLANE_UPDATE_CHANNEL=beta"), "a beta hub's Boat starts on beta");
+        assert!(p[0].1.contains("--host 127.0.0.1"), "the hub's own listener never leaves the Cloud VM's loopback");
+        assert!(units_on("public", "x", "https://u", true, "beta")[0].1.contains("BACKPLANE_UPDATE_CHANNEL=beta"), "a beta hub's Cloud VM starts on beta");
         assert!(!units_on("public", "x", "https://u", true, "stable")[0].1.contains("UPDATE_CHANNEL"));
-        assert!(units_on("public", "x", "https://u", false, "beta")[0].1.contains("BACKPLANE_NO_UPDATE=1"), "a Boat this hub feeds does not update itself");
+        assert!(units_on("public", "x", "https://u", false, "beta")[0].1.contains("BACKPLANE_NO_UPDATE=1"), "a Cloud VM this hub feeds does not update itself");
         assert!(health_sh().contains("http://127.0.0.1:3797/healthz") && health_sh().contains("systemctl restart bp-hub"));
     }
     #[test] fn the_pair_commands_output_is_read() {
@@ -466,9 +466,9 @@ mod tests {
     #[test] fn the_boats_build_comes_from_a_release_unless_this_is_a_linux_x64_main_build() {
         let main = Some("20261111-001717-483154793");
         assert_eq!(source_of("linux", "x86_64", main), Source::Upload, "the person's main builds: no release carries them");
-        assert_eq!(source_of("linux", "x86_64", Some("v0.15.2")), Source::Release, "a release user's build is fetched by the Boat itself");
+        assert_eq!(source_of("linux", "x86_64", Some("v0.15.2")), Source::Release, "a release user's build is fetched by the Cloud VM itself");
         assert_eq!(source_of("linux", "x86_64", None), Source::Release, "a hub from a system package has no build folder");
-        assert_eq!(source_of("linux", "aarch64", main), Source::Release, "an arm64 build does not run on the Boat");
+        assert_eq!(source_of("linux", "aarch64", main), Source::Release, "an arm64 build does not run on the Cloud VM");
         assert_eq!(source_of("macos", "aarch64", main), Source::Release);
         assert_eq!(source_of("macos", "aarch64", Some("v0.15.2")), Source::Release);
         assert_eq!(source_of("windows", "x86_64", main), Source::Release);
@@ -492,19 +492,19 @@ mod tests {
         let get = |u: &str, p: &Path, _max: u64| -> Result<(), String> { std::fs::write(p, files.borrow().get(u).ok_or("404")?).map_err(|e| e.to_string()) };
         let f = release_for("0.15.2", &list, &d, &get, &keys).unwrap();
         assert_eq!((f.tag.as_str(), f.url.as_str(), f.sha256.as_str(), f.size, f.commit.as_str()), ("v0.15.2", "https://github.com/x/v0.15.2.tgz", sha.as_str(), 1234, "c0ffee"), "linux-x64, never this machine's own target");
-        assert_eq!(release_for("0.16.0-beta.1", &list, &d, &get, &keys).unwrap().tag, "v0.16.0-beta.1", "a beta hub's Boat gets the same beta");
+        assert_eq!(release_for("0.16.0-beta.1", &list, &d, &get, &keys).unwrap().tag, "v0.16.0-beta.1", "a beta hub's Cloud VM gets the same beta");
         assert!(release_for("0.15.3", &list, &d, &get, &keys).unwrap_err().contains("signature"), "a tampered manifest is refused");
         assert!(release_for("0.15.2", &list, &d, &get, &[("k".into(), [1; 32])]).is_err(), "only this build's key");
         assert!(release_for("0.17.0", &list, &d, &get, &keys).unwrap_err().contains("no release v0.17.0"));
         let sh = release_script(&f);
-        assert!(sh.starts_with(&format!("set -e; mkdir -p {R}/builds {R}/home {R}/units; cd {R};")), "a fresh Boat has no layout: the install makes its own first");
+        assert!(sh.starts_with(&format!("set -e; mkdir -p {R}/builds {R}/home {R}/units; cd {R};")), "a fresh Cloud VM has no layout: the install makes its own first");
         assert!(sh.contains(&format!("echo '{sha}  .in-v0.15.2.tgz' | sha256sum -c")) && sh.contains("--max-filesize 1234") && sh.contains("--no-same-owner") && sh.contains("mv builds/.in-v0.15.2 builds/v0.15.2"));
         assert!(sh.contains(r#"{"version":"0.15.2","commit":"c0ffee"}"#), "EXPECT from the signed manifest");
     }
     #[test] fn the_source_says_why() {
         let (src, _, why) = source_why();
         assert!(why.starts_with(if src == Source::Upload { "upload: " } else { "release: " }), "{why}");
-        assert!(no_door("v0.15.0").starts_with("Backplane v0.15.0 on the Boat has no public address yet"));
+        assert!(no_door("v0.15.0").starts_with("Backplane v0.15.0 on the Cloud VM has no public address yet"));
     }
     #[test] fn a_build_folder_name_is_the_guards_id() {
         assert_eq!(build_id(Path::new("/x/builds/20261111-001717-483154793")).as_deref(), Some("20261111-001717-483154793"));

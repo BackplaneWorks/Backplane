@@ -1062,9 +1062,9 @@ esac
             let r = enterprise_hub::rows(&info_with_vms, &|_| String::new());
             let dumped_rows = serde_json::to_string(&r).unwrap().to_ascii_lowercase();
             assert!(!dumped_rows.contains("boat"));
-            assert!(r.iter().any(|row| row["label"] == "Desktop hub"));
-            assert!(!r.iter().any(|row| row["label"] == "Cloud Hub: dev-box"));
-            assert!(r.iter().any(|row| row["label"] == "Cloud Hub: cloud-pcb"));
+            assert!(r.iter().any(|row| row["label"] == "This computer on Backplane Enterprise"));
+            assert!(!r.iter().any(|row| row["label"] == "Cloud VM: dev-box"));
+            assert!(r.iter().any(|row| row["label"] == "Cloud VM: cloud-pcb"));
 
             enterprise_hub::act(&th.hub, &sh, "enterprise-autolink-unlink", "", &json!({}))
                 .await

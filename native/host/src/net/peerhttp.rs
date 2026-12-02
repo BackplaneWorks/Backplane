@@ -40,6 +40,8 @@ async fn find_with(hub: &Arc<Hub>, peering: &Peering, table: &PeerTable, status:
     // the machines list clients switch between (info "machines": {"self":{name,url,domain},"peers":[...]}; self.name is "" with no tailnet)
     hub.set_info("machines", &j.to_string()).await;
     peering.routes.machines(j, verified);
+    // a machine paired since the last pass is asked what agents it has, for its set-up list (Settings, Machines)
+    crate::settings::accounts_there::summarize_new(hub);
 }
 /// Whether a hub answers GET /hello at `url` (http or https; the link's own address, not a guess)
 pub(super) async fn link_up(url: &str) -> bool {
