@@ -158,5 +158,17 @@ class PlanFloorplannerTest {
         val noPreview = PlanFloorplannerModel.foldPatches(listOf("c1" to PlanOptimisticPatch(width = 2.0)))
         assertEquals(2.0, noPreview["c1"]?.width)
         assertNull(noPreview["c1"]?.path)
+
+        val seedObj = JSONObject(
+            """{"seed":true,"placements":[{"id":"g1","name":"MCU","color":"#38bdf8","parts":["U1","C1"],"bounds":[10,10,40,40],"locked":true}],"draw":{"bands":[{"id":"c1","layer":"F.Cu","nets":2,"net_names":["SDA","SCL"],"path":[[0,0],[10,0]]}],"regions":[{"id":"p1","layer":"In1.Cu","net":"+3V3","rail":"+3V3","area_mm2":120.5,"outline":[[0,0],[10,0],[10,10]]}]}}""",
+        )
+        val parsedSeed = PlanFloorplannerModel.parsePanel(seedObj)
+        assertTrue(parsedSeed.seed)
+        assertEquals(1, parsedSeed.placements.size)
+        assertEquals("MCU", parsedSeed.placements[0].name)
+        assertEquals(listOf("U1", "C1"), parsedSeed.placements[0].parts)
+        assertEquals(listOf("SDA", "SCL"), parsedSeed.draw?.bands?.first()?.netNames)
+        assertEquals("+3V3", parsedSeed.draw?.regions?.first()?.rail)
+        assertEquals(120.5, parsedSeed.draw?.regions?.first()?.areaMm2)
     }
 }

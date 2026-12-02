@@ -189,7 +189,13 @@ function buildCss(): string {
   if (existsSync(respCss)) {
     parts.push(readFileSync(respCss, "utf8"));
   }
-  return parts.join("\n\n") + "\n";
+  return parts
+    .join("\n")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\s*\n\s*/g, "")
+    .replace(/\s*([{};,])\s*/g, "$1")
+    .replace(/:\s+/g, ":")
+    .replace(/;}/g, "}") + "\n";
 }
 
 async function buildInto(outDir: string): Promise<void> {

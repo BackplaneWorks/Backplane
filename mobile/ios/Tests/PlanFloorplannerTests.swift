@@ -156,5 +156,18 @@ check(folded["c1"]?.width == 2.0 && folded["c1"]?.path == [[1, 1], [2, 2]], "pre
 let withoutPreview = PlanFloorplannerLogic.foldPatches([("c1", PlanOptimisticPatch(width: 2.0))])
 check(withoutPreview["c1"]?.width == 2.0 && withoutPreview["c1"]?.path == nil, "cancelled drag leaves accepted patch intact")
 
+// 12. Placement groups, seed flag, and hover metadata decode cleanly
+let seedJSON = """
+{"seed":true,"placements":[{"id":"g1","name":"MCU","color":"#38bdf8","parts":["U1","C1"],"bounds":[10,10,40,40],"locked":true}],"draw":{"bands":[{"id":"c1","layer":"F.Cu","nets":2,"net_names":["SDA","SCL"],"path":[[0,0],[10,0]]}],"regions":[{"id":"p1","layer":"In1.Cu","net":"+3V3","rail":"+3V3","area_mm2":120.5,"outline":[[0,0],[10,0],[10,10]]}]}}
+""".data(using: .utf8)!
+if let decoded = try? JSONDecoder().decode(PlanPanel.self, from: seedJSON) {
+    check(decoded.seed == true, "seed flag decodes")
+    check(decoded.placements.count == 1 && decoded.placements[0].name == "MCU" && decoded.placements[0].parts == ["U1", "C1"], "placements decode")
+    check(decoded.draw?.bands.first?.netNames == ["SDA", "SCL"], "band net_names decode")
+    check(decoded.draw?.regions.first?.rail == "+3V3" && decoded.draw?.regions.first?.areaMm2 == 120.5, "region rail and area_mm2 decode")
+} else {
+    check(false, "seedJSON should decode")
+}
+
 print("plan-floorplanner: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

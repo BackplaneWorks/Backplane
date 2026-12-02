@@ -21,14 +21,23 @@ const SIDE_BY_SIDE_MIN_W: f32 = 540.0;
 const SUBSTRATE_BG: u32 = 0x111917;
 const BOARD_FILL: u32 = 0x16201d;
 const EDGE_STROKE: u32 = 0xd4e0db;
-const PART_STROKE: u32 = 0x3d5049;
-const PART_OVERHANG: u32 = 0x526b61;
-const REFDES_COLOR: u32 = 0x8fa39b;
+const PART_FILL_SIG: u32 = 0x1f2d28;
+const PART_STROKE: u32 = 0x4b6159;
+const PART_STROKE_PWR: u32 = 0x9ab0a7;
+const PART_OVERHANG: u32 = 0x627d72;
+const REFDES_COLOR: u32 = 0xc6dad2;
+const REFDES_COLOR_PWR: u32 = 0xeaf4f0;
+const VIA_STROKE: u32 = 0xedf5f2;
 const BADGE_BG: u32 = 0x111917;
-const BADGE_FG: u32 = 0xeef5f2;
+const BADGE_FG: u32 = 0xf4faf7;
 const HANDLE_BG: u32 = 0xeef5f2;
 const HANDLE_ACTIVE: u32 = 0xf59e0b;
 const BAD_RED: u32 = 0xef4444;
+
+const PLACEMENT_PALETTE: &[u32] = &[
+    0x38bdf8, 0x2dd4bf, 0xf59e0b, 0xc084fc, 0x84cc16, 0xf97316, 0xec4899, 0x60a5fa,
+];
+const QUICK_RAILS: &[&str] = &["+3V3", "+5V", "GND", "+1V8", "+12V", "VBAT"]; // i18n-ok: power rail net names
 
 const RAIL_PALETTE: &[u32] = &[
     0xf59e0b, 0x38bdf8, 0xc084fc, 0x2dd4bf, 0xef4444, 0xa3e635, 0xf97316, 0xec4899,
@@ -117,18 +126,35 @@ impl Camera {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawTool {
+    Select,
+    AddGroup,
+    PaintZone,
+}
+impl Default for DrawTool {
+    fn default() -> Self { Self::Select }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
     Vertex { id: String, is_plane: bool, idx: usize },
     Midpoint { id: String, is_plane: bool, seg_idx: usize, pos: [f64; 2] },
+    PlacementHandle { id: String, corner: usize },
     Band { id: String },
     Region { id: String },
+    Placement { id: String },
 }
 
 impl Hit {
     pub fn item_id(&self) -> &str {
         match self {
-            Hit::Vertex { id, .. } | Hit::Midpoint { id, .. } | Hit::Band { id } | Hit::Region { id } => id,
+            Hit::Vertex { id, .. }
+            | Hit::Midpoint { id, .. }
+            | Hit::PlacementHandle { id, .. }
+            | Hit::Band { id }
+            | Hit::Region { id }
+            | Hit::Placement { id } => id,
         }
     }
 }
@@ -137,6 +163,9 @@ impl Hit {
 pub enum DragAction {
     Pan { last_x: f32, last_y: f32 },
     Vertex { id: String, is_plane: bool, idx: usize },
+    PlacementMove { id: String, start_wx: f64, start_wy: f64, orig_bounds: [f64; 4] },
+    PlacementResize { id: String, corner: usize, orig_bounds: [f64; 4] },
+    DrawBox { tool: DrawTool, start_wx: f64, start_wy: f64, cur_wx: f64, cur_wy: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,6 +199,9 @@ pub struct State {
     pub hydrated_key: String,
     pub hydrated_board: Option<Value>,
     pub hydrated_draw: Option<Value>,
+    pub hydrated_placements: Option<Value>,
+    pub draw_tool: DrawTool,
+    pub zone_rail_idx: usize,
     pub note_open: bool,
     pub move_layer_open: bool,
     pub note_input: Option<Entity<super::composer::Composer>>,
@@ -202,6 +234,9 @@ impl Default for State {
             hydrated_key: String::new(),
             hydrated_board: None,
             hydrated_draw: None,
+            hydrated_placements: None,
+            draw_tool: DrawTool::Select,
+            zone_rail_idx: 0,
             note_open: false,
             move_layer_open: false,
             note_input: None,
@@ -231,6 +266,8 @@ impl State {
         self.hydrated_key.clear();
         self.hydrated_board = None;
         self.hydrated_draw = None;
+        self.hydrated_placements = None;
+        self.draw_tool = DrawTool::Select;
         self.note_open = false;
         self.move_layer_open = false;
         self.note_input = None;
@@ -300,6 +337,65 @@ pub fn bus_color(name: &str, fallback: &str) -> u32 {
         return parse_hex_rgb(fallback, 0x14b8a6);
     }
     BUS_PALETTE[stable_hash(name) % BUS_PALETTE.len()]
+}
+
+/// Distinct semantic colors for component-group placement regions.
+pub fn placement_color(name: &str, fallback: &str) -> u32 {
+    let lower = fallback.trim().to_ascii_lowercase();
+    if !lower.is_empty() && lower != "#8a8a8a" {
+        return parse_hex_rgb(fallback, 0x38bdf8);
+    }
+    PLACEMENT_PALETTE[stable_hash(name) % PLACEMENT_PALETTE.len()]
+}
+
+pub fn active_zone_rail(ui: &State) -> &'static str {
+    QUICK_RAILS[ui.zone_rail_idx % QUICK_RAILS.len()]
+}
+
+pub fn cycle_zone_rail(ui: &mut State) {
+    ui.zone_rail_idx = (ui.zone_rail_idx + 1) % QUICK_RAILS.len();
+}
+
+pub fn bounds_from_val(v: &Value) -> Option<[f64; 4]> {
+    let a = v.as_array()?;
+    if a.len() < 4 { return None }
+    let (x0, y0, x1, y1) = (a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?, a[3].as_f64()?);
+    Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+}
+
+pub fn resize_bounds(orig: [f64; 4], corner: usize, wx: f64, wy: f64) -> [f64; 4] {
+    let [mut x0, mut y0, mut x1, mut y1] = orig;
+    match corner {
+        0 => { x0 = wx; y0 = wy; }
+        1 => { x1 = wx; y0 = wy; }
+        2 => { x1 = wx; y1 = wy; }
+        _ => { x0 = wx; y1 = wy; }
+    }
+    let min_span = 2.0;
+    let (nx0, nx1) = if x0 <= x1 { (x0, x1.max(x0 + min_span)) } else { (x1, x0.max(x1 + min_span)) };
+    let (ny0, ny1) = if y0 <= y1 { (y0, y1.max(y0 + min_span)) } else { (y1, y0.max(y1 + min_span)) };
+    [
+        (nx0 * 1000.0).round() / 1000.0,
+        (ny0 * 1000.0).round() / 1000.0,
+        (nx1 * 1000.0).round() / 1000.0,
+        (ny1 * 1000.0).round() / 1000.0,
+    ]
+}
+
+pub fn parts_in_bounds(board: &Value, b: [f64; 4]) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in board["parts"].as_array().into_iter().flatten() {
+        let r = p["r"].as_str().unwrap_or("");
+        if r.is_empty() { continue }
+        if let Some(pb) = bounds_from_val(&p["b"]) {
+            let cx = (pb[0] + pb[2]) * 0.5;
+            let cy = (pb[1] + pb[3]) * 0.5;
+            if cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3] {
+                out.push(r.to_string());
+            }
+        }
+    }
+    out
 }
 
 pub fn pts_from_val(v: &Value) -> Vec<[f64; 2]> {
@@ -463,7 +559,7 @@ fn band_stroke_px(width_mm: f64, scale: f32) -> f32 {
     ((width_mm as f32) * scale).clamp(5.0, 32.0)
 }
 
-/// Priority hit-test on a layer canvas: Vertex > Midpoint > Band > Region (respecting polygon holes).
+/// Priority hit-test on a layer canvas: Vertex/Midpoint/PlacementHandle > Band > Region > Placement.
 pub fn hit_test(
     bands: &[Value],
     regions: &[Value],
@@ -475,8 +571,37 @@ pub fn hit_test(
     mx: f32,
     my: f32,
 ) -> Option<Hit> {
+    hit_test_full(bands, regions, &[], layer, selected_id, cam, w, h, mx, my)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn hit_test_full(
+    bands: &[Value],
+    regions: &[Value],
+    placements: &[Value],
+    layer: &str,
+    selected_id: Option<&str>,
+    cam: &Camera,
+    w: f32,
+    h: f32,
+    mx: f32,
+    my: f32,
+) -> Option<Hit> {
     // 1 & 2: Handles for currently selected unlocked item on this layer
     if let Some(sel) = selected_id {
+        for p in placements.iter().filter(|p| p["id"] == sel) {
+            if p["locked"] != true {
+                if let Some(bb) = bounds_from_val(&p["bounds"]) {
+                    let corners = [(bb[0], bb[1]), (bb[2], bb[1]), (bb[2], bb[3]), (bb[0], bb[3])];
+                    for (ci, (cx_w, cy_w)) in corners.into_iter().enumerate() {
+                        let (vx, vy) = cam.to_px(cx_w as f32, cy_w as f32, w, h);
+                        if (mx - vx).hypot(my - vy) <= 10.0 {
+                            return Some(Hit::PlacementHandle { id: sel.to_string(), corner: ci });
+                        }
+                    }
+                }
+            }
+        }
         for b in bands.iter().filter(|b| b["layer"] == layer && b["id"] == sel) {
             if b["locked"] != true {
                 let pts = pts_from_val(&b["path"]);
@@ -561,6 +686,17 @@ pub fn hit_test(
         if !in_hole {
             if let Some(id) = r["id"].as_str() {
                 return Some(Hit::Region { id: id.to_string() });
+            }
+        }
+    }
+
+    // 5: Component-group placement regions (reverse order so top-painted wins)
+    for p in placements.iter().rev() {
+        if let Some(bb) = bounds_from_val(&p["bounds"]) {
+            if wx >= bb[0] && wx <= bb[2] && wy >= bb[1] && wy <= bb[3] {
+                if let Some(id) = p["id"].as_str() {
+                    return Some(Hit::Placement { id: id.to_string() });
+                }
             }
         }
     }
@@ -689,7 +825,8 @@ pub fn place_corridor_pills(
         let name = c.b["name"].as_str().unwrap_or("");
         let short_txt = c.nets.to_string();
         let full_txt = if !name.is_empty() { format!("{name} · {}", c.nets) } else { short_txt.clone() }; // i18n-ok: bus name and net count
-        let try_full = (c.sel || c.hov || c.px_len >= 95.0) && !name.is_empty();
+        // Lukas Henkel style: crisp compact net-count badge by default; expand to `{name} · {nets}` on select/hover.
+        let try_full = (c.sel || c.hov) && !name.is_empty();
         let texts: Vec<&str> = if try_full { vec![&full_txt, &short_txt] } else { vec![&short_txt] };
         let mut chosen: Option<PlacedPill> = None;
 
@@ -880,6 +1017,48 @@ pub fn merge_optimistic_into_layers(layers: &Value, optimistic: &HashMap<String,
     Value::Array(arr)
 }
 
+pub fn merge_optimistic_into_placements(placements: &Value, optimistic: &HashMap<String, Value>) -> Vec<Value> {
+    let mut arr = placements.as_array().cloned().unwrap_or_default();
+    if optimistic.is_empty() {
+        return arr;
+    }
+    arr.retain_mut(|item| {
+        if let Some(id) = item["id"].as_str() {
+            if let Some(patch) = optimistic.get(id) {
+                if patch["__deleted"] == true {
+                    return false;
+                }
+                if let Some(obj) = patch.as_object() {
+                    for (k, v) in obj {
+                        item[k] = v.clone();
+                    }
+                    if item["state"] == "proposed" {
+                        item["state"] = json!("edited");
+                    }
+                }
+            }
+        }
+        true
+    });
+    arr
+}
+
+pub fn resolved_placements(app: &Backplane, d: &Value) -> Vec<Value> {
+    let ui = &app.screens.mgmt.plan_ui;
+    let pro = &app.screens.mgmt.project;
+    let rev = d["revision"].as_u64().unwrap_or(0);
+    let key = format!("{pro}:{rev}");
+    let use_hyd = ui.hydrated_placements.is_some()
+        && ui.hydrated_key.starts_with(&format!("{pro}:"))
+        && (ui.hydrated_key == key || ui.hydrated_rev.map_or(false, |hr| hr >= rev));
+    let raw = if use_hyd {
+        ui.hydrated_placements.as_ref().unwrap_or(&d["placements"])
+    } else {
+        &d["placements"]
+    };
+    merge_optimistic_into_placements(raw, &ui.optimistic)
+}
+
 pub fn resolved_board_and_draw(app: &Backplane, d: &Value) -> (Value, Value) {
     let ui = &app.screens.mgmt.plan_ui;
     let pro = &app.screens.mgmt.project;
@@ -948,7 +1127,11 @@ pub fn board_answered(app: &mut Backplane, tag: u64, reply: &Value, cx: &mut Con
     let Some((rev, board, draw)) = accept_hydration_reply(app.screens.mgmt.plan_ui.hydrated_req_tag, tag, &pro, reply) else {
         return;
     };
+    let placements = unwrap_board_panel(reply).and_then(|p| p.get("placements")).cloned();
     if record_hydrated_panel(&mut app.screens.mgmt.plan_ui, &pro, rev, board, draw) {
+        if let Some(pl) = placements {
+            app.screens.mgmt.plan_ui.hydrated_placements = Some(pl);
+        }
         cx.notify();
     }
 }
@@ -1037,19 +1220,19 @@ fn band_alphas(state: &str, selected: bool, hovered: bool) -> (u32, u32, u32, bo
 
 fn region_alphas(state: &str, selected: bool, hovered: bool) -> (u32, u32, bool) {
     let (mut fill_a, mut edge_a, bad) = match state {
-        "approved" | "routing" => (0x5c, 0xe8, false),
-        "edited" => (0x62, 0xf2, false),
-        "routed" | "verified" => (0x28, 0x8a, false),
-        "rejected" | "failed" => (0x14, 0x45, false),
-        "blocked" => (0x50, 0xf0, true),
-        _ => (0x46, 0xd4, false),
+        "approved" | "routing" => (0xa4, 0xf2, false),
+        "edited" => (0xae, 0xf8, false),
+        "routed" | "verified" => (0x4c, 0xa4, false),
+        "rejected" | "failed" => (0x1c, 0x4c, false),
+        "blocked" => (0x8c, 0xf4, true),
+        _ => (0x92, 0xe4, false),
     };
     if selected {
-        fill_a = (fill_a + 0x1e).min(0x88);
+        fill_a = (fill_a + 0x1c).min(0xcc);
         edge_a = 0xff;
     } else if hovered {
-        fill_a = (fill_a + 0x10).min(0x74);
-        edge_a = (edge_a + 0x18).min(0xff);
+        fill_a = (fill_a + 0x10).min(0xbc);
+        edge_a = (edge_a + 0x14).min(0xff);
     }
     (fill_a, edge_a, bad)
 }
@@ -1095,10 +1278,12 @@ fn paint_layer_scene(
     layer: &str,
     board: &Value,
     draw: &Value,
+    placements: &[Value],
     cam: &Camera,
     selected_id: Option<&str>,
     selected_vertex: Option<(&str, usize)>,
     hover: Option<&Hit>,
+    draw_preview: Option<(DrawTool, [f64; 4], u32)>,
 ) {
     let w = f32::from(bounds.size.width).max(1.0);
     let h = f32::from(bounds.size.height).max(1.0);
@@ -1141,13 +1326,49 @@ fn paint_layer_scene(
             window.paint_quad(fill(rect, rgb(BOARD_FILL)));
         }
 
-        // 3. Power plane pours (on this layer, under parts & Edge.Cuts)
+        // 2.5. Component-group placement regions (dashed tinted zones under parts on signal layers; subtle on power layers unless selected)
         let regions: Vec<&Value> = draw["regions"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|r| r["layer"] == layer)
             .collect();
+        let has_pours = !regions.is_empty();
+        for pl in placements {
+            let Some(bb) = bounds_from_val(&pl["bounds"]) else { continue };
+            let pid = pl["id"].as_str().unwrap_or("");
+            let name = pl["name"].as_str().unwrap_or(pid);
+            let col = placement_color(name, pl["color"].as_str().unwrap_or(""));
+            let sel = selected_id == Some(pid);
+            let hov = hover.map_or(false, |x| x.item_id() == pid);
+            if has_pours && !sel && !hov {
+                continue;
+            }
+            let (x0, y0) = cam.to_px(bb[0] as f32, bb[1] as f32, w, h);
+            let (x1, y1) = cam.to_px(bb[2] as f32, bb[3] as f32, w, h);
+            let rx = x0.min(x1);
+            let ry = y0.min(y1);
+            let rw = (x1 - x0).abs().max(2.0);
+            let rh = (y1 - y0).abs().max(2.0);
+            let fill_a = if sel { 0x28 } else if hov { 0x1e } else { 0x11 };
+            window.paint_quad(fill(
+                Bounds::new(point(px(ox + rx), px(oy + ry)), size(px(rw), px(rh))),
+                alpha_col(col, fill_a),
+            ));
+            let sw = if sel { 1.8 } else { 1.05 };
+            let mut pb = PathBuilder::stroke(px(sw)).dash_array(&[px(5.0), px(3.0)]);
+            let corners = [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh), (rx, ry)];
+            for (i, (px_x, px_y)) in corners.into_iter().enumerate() {
+                let q = point(px(ox + px_x), px(oy + px_y));
+                if i == 0 { pb.move_to(q); } else { pb.line_to(q); }
+            }
+            if let Ok(path) = pb.build() {
+                let scol = if sel { alpha_col(0xffffff, 0xe8) } else { alpha_col(col, if hov { 0xd8 } else { 0x90 }) };
+                window.paint_path(path, scol);
+            }
+        }
+
+        // 3. Power plane pours (on this layer, under parts & Edge.Cuts)
         for r in &regions {
             let id = r["id"].as_str().unwrap_or("");
             let outer = pts_from_val(&r["outline"]);
@@ -1257,15 +1478,27 @@ fn paint_layer_scene(
             }
         }
 
-        // 5. Component courtyard/body outlines (solid top, dashed bottom/overhang)
+        // 5. Component courtyard/body outlines (subtle dark fill on signal layers, crisp bright outline over power pours)
         let parts = board["parts"].as_array().cloned().unwrap_or_default();
-        let mut solid_pb = PathBuilder::stroke(px(0.85));
+        let mut solid_pb = PathBuilder::stroke(px(if has_pours { 0.95 } else { 0.9 }));
         let mut dash_pb = PathBuilder::stroke(px(0.95)).dash_array(&[px(4.0), px(3.0)]);
         let (mut has_solid, mut has_dash) = (false, false);
         for p in &parts {
             let Some(arr) = p["b"].as_array().filter(|a| a.len() == 4) else { continue };
             let (x0, y0) = (arr[0].as_f64().unwrap_or(0.0) as f32, arr[1].as_f64().unwrap_or(0.0) as f32);
             let (x1, y1) = (arr[2].as_f64().unwrap_or(0.0) as f32, arr[3].as_f64().unwrap_or(0.0) as f32);
+            if !has_pours && p["o"] != true {
+                let (px0, py0) = cam.to_px(x0, y0, w, h);
+                let (px1, py1) = cam.to_px(x1, y1, w, h);
+                let bw = (px1 - px0).abs();
+                let bh = (py1 - py0).abs();
+                if bw >= 3.0 && bh >= 3.0 {
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(ox + px0.min(px1)), px(oy + py0.min(py1))), size(px(bw), px(bh))),
+                        alpha_col(PART_FILL_SIG, 0xb8),
+                    ));
+                }
+            }
             let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
             let target = if p["o"] == true { has_dash = true; &mut dash_pb } else { has_solid = true; &mut solid_pb };
             for (i, (cx_w, cy_w)) in corners.into_iter().enumerate() {
@@ -1274,7 +1507,8 @@ fn paint_layer_scene(
             }
         }
         if has_solid {
-            if let Ok(path) = solid_pb.build() { window.paint_path(path, alpha_col(PART_STROKE, 0xb8)); }
+            let col = if has_pours { alpha_col(PART_STROKE_PWR, 0xcc) } else { alpha_col(PART_STROKE, 0xd8) };
+            if let Ok(path) = solid_pb.build() { window.paint_path(path, col); }
         }
         if has_dash {
             if let Ok(path) = dash_pb.build() { window.paint_path(path, alpha_col(PART_OVERHANG, 0xd8)); }
@@ -1297,8 +1531,58 @@ fn paint_layer_scene(
                 }
             }
         }
+        let ref_col = if has_pours { alpha_col(REFDES_COLOR_PWR, 0xe8) } else { alpha_col(REFDES_COLOR, 0xd8) };
         for lbl in layout_labels_avoiding(&parts, cam, w, h, &pinned_refs, &pill_boxes) {
-            paint_shaped_text(window, cx, &lbl.text, 9.5, alpha_col(REFDES_COLOR, 0xbb), ox + lbl.cx, oy + lbl.cy, false);
+            paint_shaped_text(window, cx, &lbl.text, 9.5, ref_col, ox + lbl.cx, oy + lbl.cy, has_pours);
+        }
+
+        // 6.5. Collision-avoiding placement group tag pills (before corridors so bus ribbons & net badges stay on top)
+        let mut placed_tag_boxes: Vec<[f32; 4]> = pill_boxes.clone();
+        let mut sorted_pls: Vec<&Value> = placements.iter().collect();
+        sorted_pls.sort_by(|a, b| {
+            let aid = a["id"].as_str().unwrap_or("");
+            let bid = b["id"].as_str().unwrap_or("");
+            let pa = u8::from(selected_id == Some(aid) || hover.map_or(false, |x| x.item_id() == aid));
+            let pb = u8::from(selected_id == Some(bid) || hover.map_or(false, |x| x.item_id() == bid));
+            pb.cmp(&pa)
+        });
+        for pl in sorted_pls {
+            let Some(bb) = bounds_from_val(&pl["bounds"]) else { continue };
+            let pid = pl["id"].as_str().unwrap_or("");
+            let name = pl["name"].as_str().unwrap_or(pid);
+            if name.is_empty() { continue }
+            let sel = selected_id == Some(pid);
+            let hov = hover.map_or(false, |x| x.item_id() == pid);
+            if has_pours && !sel && !hov { continue }
+            let (x0, y0) = cam.to_px(bb[0] as f32, bb[1] as f32, w, h);
+            let (x1, y1) = cam.to_px(bb[2] as f32, bb[3] as f32, w, h);
+            let rx = x0.min(x1);
+            let ry = y0.min(y1);
+            let rw = (x1 - x0).abs();
+            let rh = (y1 - y0).abs();
+            if rw < 38.0 || rh < 20.0 { continue }
+            let col = placement_color(name, pl["color"].as_str().unwrap_or(""));
+            let locked = pl["locked"] == true;
+            let tag = if locked { format!("{name} 🔒") } else { name.to_string() }; // i18n-ok: group label
+            let tw = (tag.chars().count() as f32 * 6.2 + 12.0).min(rw - 4.0).max(24.0);
+            let th = 14.0f32;
+            let bx0 = rx + 2.0;
+            let by0 = ry + 2.0;
+            let tbox = [bx0 - 1.0, by0 - 1.0, bx0 + tw + 1.0, by0 + th + 1.0];
+            if !sel && !hov && placed_tag_boxes.iter().any(|o| rects_overlap(&tbox, o)) {
+                continue;
+            }
+            placed_tag_boxes.push(tbox);
+            let tb = Bounds::new(point(px(ox + bx0), px(oy + by0)), size(px(tw), px(th)));
+            window.paint_quad(gpui::quad(
+                tb,
+                px(0.),
+                alpha_col(SUBSTRATE_BG, 0xdc),
+                px(1.0),
+                alpha_col(if sel { 0xffffff } else { col }, 0xb8),
+                BorderStyle::Solid,
+            ));
+            paint_shaped_text(window, cx, &tag, 9.0, alpha_col(if sel { 0xffffff } else { col }, 0xf8), ox + bx0 + tw * 0.5, oy + by0 + th * 0.5, true);
         }
 
         // 7. Faint color-tinted signal ratsnest guides
@@ -1374,11 +1658,11 @@ fn paint_layer_scene(
                 window.paint_path(p, alpha_col(col, core_a));
             }
 
-            // 9. Diamond via/escape markers
+            // 9. Crisp white-outlined diamond via/escape markers (Lukas Henkel cluster style)
             for via in b["vias"].as_array().into_iter().flatten() {
                 if let (Some(vx), Some(vy)) = (via[0].as_f64(), via[1].as_f64()) {
                     let (px_x, px_y) = cam.to_px(vx as f32, vy as f32, w, h);
-                    let r = 4.2f32;
+                    let r = 3.8f32;
                     let dpts = [
                         point(px(ox + px_x), px(oy + px_y - r)),
                         point(px(ox + px_x + r), px(oy + px_y)),
@@ -1393,18 +1677,18 @@ fn paint_layer_scene(
                     if let Ok(path) = fpb.build() {
                         window.paint_path(path, alpha_col(SUBSTRATE_BG, 0xf2));
                     }
-                    let mut spb = PathBuilder::stroke(px(1.5));
+                    let mut spb = PathBuilder::stroke(px(1.35));
                     for (i, q) in dpts.iter().chain(dpts.first()).enumerate() {
                         if i == 0 { spb.move_to(*q); } else { spb.line_to(*q); }
                     }
                     if let Ok(path) = spb.build() {
-                        window.paint_path(path, alpha_col(if sel { 0xffffff } else { col }, 0xff));
+                        window.paint_path(path, alpha_col(if sel { 0xffffff } else { VIA_STROKE }, 0xf5));
                     }
                 }
             }
         }
 
-        // 10. Collision-avoiding corridor pills along polylines
+        // 10. Collision-avoiding corridor pills (clean Lukas Henkel floating numerals; crisp white border when selected)
         for pill in &pills {
             let badge_bounds = Bounds::new(
                 point(px(ox + pill.cx - pill.pw * 0.5), px(oy + pill.cy - pill.ph * 0.5)),
@@ -1413,12 +1697,12 @@ fn paint_layer_scene(
             window.paint_quad(gpui::quad(
                 badge_bounds,
                 px(0.),
-                alpha_col(BADGE_BG, 0xf2),
-                px(1.2),
-                alpha_col(if pill.sel { 0xffffff } else { pill.col }, 0xee),
+                alpha_col(BADGE_BG, if pill.sel { 0xf5 } else { 0xc8 }),
+                px(if pill.sel { 1.25 } else { 0.0 }),
+                alpha_col(0xffffff, if pill.sel { 0xff } else { 0x00 }),
                 BorderStyle::Solid,
             ));
-            paint_shaped_text(window, cx, &pill.text, 10.0, alpha_col(BADGE_FG, 0xff), ox + pill.cx, oy + pill.cy, true);
+            paint_shaped_text(window, cx, &pill.text, 10.5, alpha_col(BADGE_FG, 0xff), ox + pill.cx, oy + pill.cy, true);
         }
 
         // 11. Interactive vertex & midpoint handles on selected item (if unlocked)
@@ -1468,39 +1752,125 @@ fn paint_layer_scene(
                     paint_handles(&pts_from_val(&r["outline"]), true, window);
                 }
             }
+            for pl in placements {
+                if pl["id"] == sel && pl["locked"] != true {
+                    if let Some(bb) = bounds_from_val(&pl["bounds"]) {
+                        let corners = [(bb[0], bb[1]), (bb[2], bb[1]), (bb[2], bb[3]), (bb[0], bb[3])];
+                        for (ci, (cx_w, cy_w)) in corners.into_iter().enumerate() {
+                            let (vx, vy) = cam.to_px(cx_w as f32, cy_w as f32, w, h);
+                            let is_hov = matches!(hover, Some(Hit::PlacementHandle { id, corner }) if id == sel && *corner == ci);
+                            let s = if is_hov { 9.5f32 } else { 7.5f32 };
+                            let vb = Bounds::new(point(px(ox + vx - s * 0.5), px(oy + vy - s * 0.5)), size(px(s), px(s)));
+                            window.paint_quad(gpui::quad(
+                                vb,
+                                px(0.),
+                                alpha_col(if is_hov { HANDLE_ACTIVE } else { HANDLE_BG }, 0xff),
+                                px(1.2),
+                                alpha_col(SUBSTRATE_BG, 0xff),
+                                BorderStyle::Solid,
+                            ));
+                        }
+                    }
+                }
+            }
         }
 
-        // 12. Subtle top-right hover HUD pill
+        // 11.5. Live draw-box preview when painting a new zone or group
+        if let Some((_tool, bb, col)) = draw_preview {
+            let (x0, y0) = cam.to_px(bb[0] as f32, bb[1] as f32, w, h);
+            let (x1, y1) = cam.to_px(bb[2] as f32, bb[3] as f32, w, h);
+            let rx = x0.min(x1);
+            let ry = y0.min(y1);
+            let rw = (x1 - x0).abs().max(2.0);
+            let rh = (y1 - y0).abs().max(2.0);
+            window.paint_quad(fill(
+                Bounds::new(point(px(ox + rx), px(oy + ry)), size(px(rw), px(rh))),
+                alpha_col(col, 0x44),
+            ));
+            let mut pb = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.0), px(3.0)]);
+            for (i, (px_x, px_y)) in [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh), (rx, ry)].into_iter().enumerate() {
+                let q = point(px(ox + px_x), px(oy + px_y));
+                if i == 0 { pb.move_to(q); } else { pb.line_to(q); }
+            }
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, alpha_col(col, 0xf5));
+            }
+        }
+
+        // 12. Subtle top-right hover HUD card (supports net_names, rail+area_mm2, and placement parts)
         if let Some(h_item) = hover {
             let hid = h_item.item_id();
-            let hud_txt = bands
+            let hud_lines: Option<(String, String)> = bands
                 .iter()
                 .find(|b| b["id"] == hid)
                 .map(|b| {
                     let name = b["name"].as_str().unwrap_or(hid);
                     let n = b["nets"].as_u64().unwrap_or(0);
                     let wd = b["width"].as_f64().unwrap_or(0.0);
-                    format!("{name} · {n}n · {wd:.2}mm") // i18n-ok: compact metric hud
+                    let imp = b["impedance"].as_str().unwrap_or("");
+                    let l1 = if imp.is_empty() {
+                        format!("{name} · {n}n · {wd:.2}mm") // i18n-ok: compact metric hud
+                    } else {
+                        format!("{name} · {n}n · {wd:.2}mm · {imp}") // i18n-ok: compact metric hud
+                    };
+                    let names: Vec<&str> = b["net_names"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    let l2 = if names.is_empty() {
+                        String::new()
+                    } else if names.len() <= 4 {
+                        names.join(", ")
+                    } else {
+                        format!("{}, +{}", names[..4].join(", "), names.len() - 4) // i18n-ok: net list preview
+                    };
+                    (l1, l2)
                 })
                 .or_else(|| {
                     regions.iter().find(|r| r["id"] == hid).map(|r| {
-                        let net = r["net"].as_str().unwrap_or(hid);
+                        let rail = r["rail"].as_str().filter(|s| !s.is_empty()).or_else(|| r["net"].as_str()).unwrap_or(hid);
                         let refr = r["reference"].as_str().unwrap_or("");
-                        if refr.is_empty() { net.to_string() } else { format!("{net} · {refr}") } // i18n-ok: compact metric hud
+                        let area = r["area_mm2"].as_f64();
+                        let mut parts_s = vec![rail.to_string()];
+                        if let Some(a) = area {
+                            parts_s.push(format!("{a:.1} mm²")); // i18n-ok: metric area
+                        }
+                        if !refr.is_empty() {
+                            parts_s.push(refr.to_string());
+                        }
+                        (parts_s.join(" · "), String::new())
+                    })
+                })
+                .or_else(|| {
+                    placements.iter().find(|p| p["id"] == hid).map(|p| {
+                        let name = p["name"].as_str().unwrap_or(hid);
+                        let ps: Vec<&str> = p["parts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                        let dim = bounds_from_val(&p["bounds"]).map(|bb| format!(" · {:.1}×{:.1}mm", (bb[2] - bb[0]).abs(), (bb[3] - bb[1]).abs())).unwrap_or_default(); // i18n-ok: metric dims
+                        let l1 = format!("{name} · {}p{dim}", ps.len()); // i18n-ok: compact metric hud
+                        let l2 = if ps.is_empty() {
+                            String::new()
+                        } else if ps.len() <= 6 {
+                            ps.join(", ")
+                        } else {
+                            format!("{}, +{}", ps[..6].join(", "), ps.len() - 6) // i18n-ok: refdes list preview
+                        };
+                        (l1, l2)
                     })
                 });
-            if let Some(txt) = hud_txt {
-                let pw = (txt.len() as f32 * 6.0 + 12.0).max(48.0);
-                let hb = Bounds::new(point(px(ox + w - pw - 8.0), px(oy + 8.0)), size(px(pw), px(18.0)));
+            if let Some((l1, l2)) = hud_lines {
+                let max_chars = l1.chars().count().max(l2.chars().count());
+                let pw = (max_chars as f32 * 5.9 + 14.0).clamp(54.0, (w - 16.0).max(54.0));
+                let ph = if l2.is_empty() { 19.0 } else { 33.0 };
+                let hb = Bounds::new(point(px(ox + w - pw - 8.0), px(oy + 8.0)), size(px(pw), px(ph)));
                 window.paint_quad(gpui::quad(
                     hb,
                     px(0.),
-                    alpha_col(SUBSTRATE_BG, 0xee),
+                    alpha_col(SUBSTRATE_BG, 0xf2),
                     px(1.0),
                     alpha_col(PART_OVERHANG, 0xee),
                     BorderStyle::Solid,
                 ));
-                paint_shaped_text(window, cx, &txt, 10.0, alpha_col(BADGE_FG, 0xff), ox + w - pw * 0.5 - 8.0, oy + 17.0, false);
+                paint_shaped_text(window, cx, &l1, 10.0, alpha_col(BADGE_FG, 0xff), ox + w - pw * 0.5 - 8.0, oy + 17.0, true);
+                if !l2.is_empty() {
+                    paint_shaped_text(window, cx, &l2, 9.0, alpha_col(REFDES_COLOR, 0xee), ox + w - pw * 0.5 - 8.0, oy + 31.0, false);
+                }
             }
         }
     });
@@ -1642,6 +2012,7 @@ fn layer_status_badge(l: &Value) -> (String, &'static str) {
 pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backplane>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let (board, draw) = resolved_board_and_draw(app, d);
+    let placements = resolved_placements(app, d);
     let layers_val = merge_optimistic_into_layers(&d["layers"], &app.screens.mgmt.plan_ui.optimistic);
     let raw_layers = layers_val.as_array().cloned().unwrap_or_default();
     let copper_arr = d["copper_layers"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -1662,9 +2033,11 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
         (app.screens.mgmt.panel_w - 18.0).max(240.0)
     };
     let canvas_h = if app.screens.mgmt.plan_ui.view_mode == ViewMode::Canvas && shown.len() == 1 {
-        (avail_card_w * aspect).clamp(260.0, 480.0)
+        (avail_card_w * aspect).clamp(300.0, 560.0)
+    } else if app.screens.mgmt.plan_ui.view_mode == ViewMode::Canvas {
+        (avail_card_w * aspect).clamp(240.0, 440.0)
     } else {
-        (avail_card_w * aspect).clamp(190.0, 340.0)
+        (avail_card_w * aspect).clamp(210.0, 380.0)
     };
 
     let selected_id = app.screens.mgmt.plan_sel.clone();
@@ -1690,6 +2063,7 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
         let entity_paint = entity.clone();
         let board_c = board.clone();
         let draw_c = draw.clone();
+        let placements_c = placements.clone();
         let bb_c = bb;
 
         let el = canvas(|b, _, _| b, move |_, b, window, cx| {
@@ -1701,7 +2075,17 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                 let cam = active_cam(ui, &ln_paint, bb_c, w, h);
                 let hov = ui.hover.as_ref().filter(|(l, _)| l == &ln_paint).map(|(_, h)| h.clone());
                 let sv = ui.selected_vertex.clone();
-                (cam, app.screens.mgmt.plan_sel.clone(), sv, hov)
+                let preview = match &ui.drag {
+                    Some((dl, DragAction::DrawBox { tool, start_wx, start_wy, cur_wx, cur_wy })) if dl == &ln_paint => {
+                        let col = match tool {
+                            DrawTool::PaintZone => rail_color(active_zone_rail(ui), ""),
+                            _ => 0x38bdf8,
+                        };
+                        Some((*tool, [start_wx.min(*cur_wx), start_wy.min(*cur_wy), start_wx.max(*cur_wx), start_wy.max(*cur_wy)], col))
+                    }
+                    _ => None,
+                };
+                (cam, app.screens.mgmt.plan_sel.clone(), sv, hov, preview)
             });
             paint_layer_scene(
                 window,
@@ -1710,10 +2094,12 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                 &ln_paint,
                 &board_c,
                 &draw_c,
+                &placements_c,
                 &snap.0,
                 snap.1.as_deref(),
                 snap.2.as_ref().map(|(i, idx)| (i.as_str(), *idx)),
                 snap.3.as_ref(),
+                snap.4,
             );
         }).size_full();
 
@@ -1743,8 +2129,14 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                 handle_left_up(this, &ln_up, e, cx);
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if let Some((_l, DragAction::Vertex { id, is_plane, .. })) = this.screens.mgmt.plan_ui.drag.take() {
-                    commit_optimistic_geometry(this, &id, is_plane, cx);
+                match this.screens.mgmt.plan_ui.drag.take() {
+                    Some((_l, DragAction::Vertex { id, is_plane, .. })) => {
+                        commit_optimistic_geometry(this, &id, is_plane, cx);
+                    }
+                    Some((_l, DragAction::PlacementMove { id, .. } | DragAction::PlacementResize { id, .. })) => {
+                        commit_optimistic_placement(this, &id, cx);
+                    }
+                    _ => {}
                 }
                 this.screens.mgmt.plan_ui.drag = None;
                 this.screens.mgmt.plan_ui.down_pos = None;
@@ -1821,15 +2213,26 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                 .bg(c("panel"))
                 .border_t_1()
                 .border_color(c("line"));
+            // Deduplicate multi-island rails in the legend (e.g. `VBUS ×5`) while preserving order.
+            let mut grouped: Vec<(String, u32, Vec<String>)> = Vec::new();
             for r in regions_on_layer {
                 let rid = r["id"].as_str().unwrap_or("").to_string();
-                let net = r["net"].as_str().unwrap_or(&rid).to_string();
+                let net = r["rail"].as_str().filter(|s| !s.is_empty()).or_else(|| r["net"].as_str()).unwrap_or(&rid).to_string();
                 let col = rail_color(&net, r["color"].as_str().unwrap_or(""));
-                let is_sel = selected_id.as_deref() == Some(rid.as_str());
-                let rid_c = rid.clone();
+                if let Some(existing) = grouped.iter_mut().find(|(n, _, _)| n == &net) {
+                    existing.2.push(rid);
+                } else {
+                    grouped.push((net, col, vec![rid]));
+                }
+            }
+            for (net, col, rids) in grouped {
+                let is_sel = selected_id.as_deref().is_some_and(|s| rids.iter().any(|x| x == s));
+                let lbl = if rids.len() > 1 { format!("{net} ×{}", rids.len()) } else { net.clone() }; // i18n-ok: rail name + island count
+                let first_rid = rids[0].clone();
+                let rids_c = rids.clone();
                 legend = legend.child(
                     div()
-                        .id(SharedString::from(format!("plan-legend-{layer_name}-{rid}")))
+                        .id(SharedString::from(format!("plan-legend-{layer_name}-{first_rid}")))
                         .flex()
                         .items_center()
                         .gap(px(4.))
@@ -1841,10 +2244,12 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                         .bg(if is_sel { c("raise") } else { c("bg") })
                         .hover(|s| s.bg(c("raise")))
                         .child(div().size(px(8.)).bg(rgb(col)))
-                        .child(div().text_size(crate::scale::tpx(10.)).font(mono_font()).text_color(c(if is_sel { "text" } else { "dim" })).child(net))
+                        .child(div().text_size(crate::scale::tpx(10.)).font(mono_font()).text_color(c(if is_sel { "text" } else { "dim" })).child(lbl))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.screens.mgmt.plan_sel = Some(rid_c.clone());
-                            mgmt_plan::send(this, "plan.focus", json!({"id": rid_c}), cx);
+                            let cur_idx = this.screens.mgmt.plan_sel.as_deref().and_then(|s| rids_c.iter().position(|x| x == s));
+                            let next_id = rids_c[cur_idx.map_or(0, |i| (i + 1) % rids_c.len())].clone();
+                            this.screens.mgmt.plan_sel = Some(next_id.clone());
+                            mgmt_plan::send(this, "plan.focus", json!({"id": next_id}), cx);
                         })),
                 );
             }
@@ -1925,11 +2330,12 @@ fn canvas_hit_at(app: &Backplane, layer: &str, abs_x: f32, abs_y: f32) -> Option
     let ly = abs_y - f32::from(b.origin.y);
     let d = app.screens.mgmt.data("plan");
     let (board, draw) = resolved_board_and_draw(app, &d);
+    let placements = resolved_placements(app, &d);
     let bb = board_bbox_f32(&board);
     let cam = active_cam(ui, layer, bb, w, h);
     let bands = draw["bands"].as_array().cloned().unwrap_or_default();
     let regions = draw["regions"].as_array().cloned().unwrap_or_default();
-    let hit = hit_test(&bands, &regions, layer, app.screens.mgmt.plan_sel.as_deref(), &cam, w, h, lx, ly);
+    let hit = hit_test_full(&bands, &regions, &placements, layer, app.screens.mgmt.plan_sel.as_deref(), &cam, w, h, lx, ly);
     Some((b, cam, hit, lx, ly))
 }
 
@@ -1940,7 +2346,27 @@ fn handle_left_down(app: &mut Backplane, layer: &str, e: &MouseDownEvent, cx: &m
     let w = f32::from(b.size.width).max(1.0);
     let h = f32::from(b.size.height).max(1.0);
 
+    let tool = app.screens.mgmt.plan_ui.draw_tool;
+    if tool != DrawTool::Select {
+        let (wx, wy) = cam.to_world(lx, ly, w, h);
+        app.screens.mgmt.plan_ui.drag = Some((
+            layer.to_string(),
+            DragAction::DrawBox { tool, start_wx: wx as f64, start_wy: wy as f64, cur_wx: wx as f64, cur_wy: wy as f64 },
+        ));
+        cx.notify();
+        return;
+    }
+
     match hit {
+        Some(Hit::PlacementHandle { id, corner }) => {
+            let d = app.screens.mgmt.data("plan");
+            let pls = resolved_placements(app, &d);
+            if let Some(orig) = pls.iter().find(|p| p["id"] == id).and_then(|p| bounds_from_val(&p["bounds"])) {
+                app.screens.mgmt.plan_sel = Some(id.clone());
+                app.screens.mgmt.plan_ui.selected_vertex = None;
+                app.screens.mgmt.plan_ui.drag = Some((layer.to_string(), DragAction::PlacementResize { id, corner, orig_bounds: orig }));
+            }
+        }
         Some(Hit::Vertex { id, is_plane, idx }) => {
             app.screens.mgmt.plan_sel = Some(id.clone());
             app.screens.mgmt.plan_ui.selected_vertex = Some((id.clone(), idx));
@@ -1961,6 +2387,25 @@ fn handle_left_down(app: &mut Backplane, layer: &str, e: &MouseDownEvent, cx: &m
             app.screens.mgmt.plan_sel = Some(id.clone());
             app.screens.mgmt.plan_ui.selected_vertex = Some((id.clone(), inserted_idx));
             app.screens.mgmt.plan_ui.drag = Some((layer.to_string(), DragAction::Vertex { id, is_plane, idx: inserted_idx }));
+        }
+        Some(Hit::Placement { id }) => {
+            let d = app.screens.mgmt.data("plan");
+            let pls = resolved_placements(app, &d);
+            app.screens.mgmt.plan_sel = Some(id.clone());
+            app.screens.mgmt.plan_ui.selected_vertex = None;
+            if let Some(pl) = pls.iter().find(|p| p["id"] == id) {
+                if pl["locked"] != true {
+                    if let Some(orig) = bounds_from_val(&pl["bounds"]) {
+                        let (wx, wy) = cam.to_world(lx, ly, w, h);
+                        app.screens.mgmt.plan_ui.drag = Some((
+                            layer.to_string(),
+                            DragAction::PlacementMove { id, start_wx: wx as f64, start_wy: wy as f64, orig_bounds: orig },
+                        ));
+                    }
+                } else {
+                    app.screens.mgmt.plan_ui.drag = Some((layer.to_string(), DragAction::Pan { last_x: lx, last_y: ly }));
+                }
+            }
         }
         Some(Hit::Band { id } | Hit::Region { id }) => {
             app.screens.mgmt.plan_sel = Some(id.clone());
@@ -2034,6 +2479,48 @@ fn handle_mouse_move(app: &mut Backplane, layer: &str, e: &MouseMoveEvent, cx: &
                     }
                     return;
                 }
+                DragAction::PlacementMove { id, start_wx, start_wy, orig_bounds } => {
+                    let d = app.screens.mgmt.data("plan");
+                    let (board, _) = resolved_board_and_draw(app, &d);
+                    let bb = board_bbox_f32(&board);
+                    let cam = active_cam(&app.screens.mgmt.plan_ui, layer, bb, w, h);
+                    let (wx, wy) = cam.to_world(lx, ly, w, h);
+                    let dx = wx as f64 - start_wx;
+                    let dy = wy as f64 - start_wy;
+                    let nb = [
+                        ((orig_bounds[0] + dx) * 1000.0).round() / 1000.0,
+                        ((orig_bounds[1] + dy) * 1000.0).round() / 1000.0,
+                        ((orig_bounds[2] + dx) * 1000.0).round() / 1000.0,
+                        ((orig_bounds[3] + dy) * 1000.0).round() / 1000.0,
+                    ];
+                    apply_optimistic(app, &id, json!({ "bounds": nb }));
+                    cx.notify();
+                    return;
+                }
+                DragAction::PlacementResize { id, corner, orig_bounds } => {
+                    let d = app.screens.mgmt.data("plan");
+                    let (board, _) = resolved_board_and_draw(app, &d);
+                    let bb = board_bbox_f32(&board);
+                    let cam = active_cam(&app.screens.mgmt.plan_ui, layer, bb, w, h);
+                    let (wx, wy) = cam.to_world(lx, ly, w, h);
+                    let nb = resize_bounds(orig_bounds, corner, wx as f64, wy as f64);
+                    apply_optimistic(app, &id, json!({ "bounds": nb }));
+                    cx.notify();
+                    return;
+                }
+                DragAction::DrawBox { tool, start_wx, start_wy, .. } => {
+                    let d = app.screens.mgmt.data("plan");
+                    let (board, _) = resolved_board_and_draw(app, &d);
+                    let bb = board_bbox_f32(&board);
+                    let cam = active_cam(&app.screens.mgmt.plan_ui, layer, bb, w, h);
+                    let (wx, wy) = cam.to_world(lx, ly, w, h);
+                    app.screens.mgmt.plan_ui.drag = Some((
+                        drag_layer,
+                        DragAction::DrawBox { tool, start_wx, start_wy, cur_wx: wx as f64, cur_wy: wy as f64 },
+                    ));
+                    cx.notify();
+                    return;
+                }
             }
         }
     }
@@ -2055,13 +2542,88 @@ fn commit_optimistic_geometry(app: &mut Backplane, id: &str, is_plane: bool, cx:
     }
 }
 
+fn commit_optimistic_placement(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
+    if let Some(bounds) = app.screens.mgmt.plan_ui.optimistic.get(id).and_then(|p| p.get("bounds")).cloned() {
+        commit_item_fields(app, id, json!({ "bounds": bounds }), cx);
+    }
+}
+
+pub fn delete_item(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
+    apply_optimistic(app, id, json!({ "__deleted": true }));
+    let d = app.screens.mgmt.data("plan");
+    let mut payload = json!({"ops": [{"op": "delete", "id": id}]});
+    if let Some(b) = d["revision"].as_u64() {
+        payload["base"] = json!(b);
+    }
+    if app.screens.mgmt.plan_sel.as_deref() == Some(id) {
+        app.screens.mgmt.plan_sel = None;
+    }
+    mgmt_plan::send(app, "plan.update", payload, cx);
+}
+
 fn handle_left_up(app: &mut Backplane, layer: &str, e: &MouseUpEvent, cx: &mut Context<Backplane>) {
     let (ax, ay) = (f32::from(e.position.x), f32::from(e.position.y));
     let down = app.screens.mgmt.plan_ui.down_pos.take();
     let drag = app.screens.mgmt.plan_ui.drag.take();
-    if let Some((_, DragAction::Vertex { id, is_plane, .. })) = drag {
-        commit_optimistic_geometry(app, &id, is_plane, cx);
-        return;
+    match drag {
+        Some((_, DragAction::Vertex { id, is_plane, .. })) => {
+            commit_optimistic_geometry(app, &id, is_plane, cx);
+            return;
+        }
+        Some((_, DragAction::PlacementMove { id, .. } | DragAction::PlacementResize { id, .. })) => {
+            if let Some((dx, dy)) = down {
+                if (dx - ax).hypot(dy - ay) >= 2.0 {
+                    commit_optimistic_placement(app, &id, cx);
+                    return;
+                }
+            }
+            cx.notify();
+            return;
+        }
+        Some((dl, DragAction::DrawBox { tool, start_wx, start_wy, cur_wx, cur_wy })) => {
+            let x0 = (start_wx.min(cur_wx) * 1000.0).round() / 1000.0;
+            let y0 = (start_wy.min(cur_wy) * 1000.0).round() / 1000.0;
+            let x1 = (start_wx.max(cur_wx) * 1000.0).round() / 1000.0;
+            let y1 = (start_wy.max(cur_wy) * 1000.0).round() / 1000.0;
+            if (x1 - x0).abs() >= 1.5 && (y1 - y0).abs() >= 1.5 {
+                let d = app.screens.mgmt.data("plan");
+                let (board, _) = resolved_board_and_draw(app, &d);
+                let mut payload = match tool {
+                    DrawTool::AddGroup => {
+                        let pls = resolved_placements(app, &d);
+                        let n = pls.len() + 1;
+                        let parts = parts_in_bounds(&board, [x0, y0, x1, y1]);
+                        let name = parts.first().map(|r| format!("{r} group")).unwrap_or_else(|| format!("Group {n}")); // i18n-ok: auto group name
+                        let col = format!("#{:06x}", PLACEMENT_PALETTE[n % PLACEMENT_PALETTE.len()]);
+                        json!({"ops": [{"op": "add", "kind": "placement", "item": {
+                            "name": name, "parts": parts, "bounds": [x0, y0, x1, y1], "color": col
+                        }}]})
+                    }
+                    DrawTool::PaintZone => {
+                        let rail = active_zone_rail(&app.screens.mgmt.plan_ui);
+                        let col = format!("#{:06x}", rail_color(rail, ""));
+                        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |x| x.as_millis() % 100_000);
+                        let pid = format!("p_ui_{ts}");
+                        json!({"ops": [{"op": "add", "kind": "plane", "item": {
+                            "id": pid, "net": rail, "layer": dl, "color": col, "status": "proposed",
+                            "outline": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+                        }}]})
+                    }
+                    DrawTool::Select => json!({}),
+                };
+                if payload["ops"].is_array() {
+                    if let Some(b) = d["revision"].as_u64() {
+                        payload["base"] = json!(b);
+                    }
+                    app.screens.mgmt.plan_ui.draw_tool = DrawTool::Select;
+                    mgmt_plan::send(app, "plan.update", payload, cx);
+                    return;
+                }
+            }
+            cx.notify();
+            return;
+        }
+        _ => {}
     }
     if e.click_count >= 2 {
         app.screens.mgmt.plan_ui.fit_all();
@@ -2075,6 +2637,10 @@ fn handle_left_up(app: &mut Backplane, layer: &str, e: &MouseUpEvent, cx: &mut C
                     Some(Hit::Band { id } | Hit::Region { id }) => {
                         app.screens.mgmt.plan_sel = Some(id.clone());
                         mgmt_plan::send(app, "plan.focus", json!({"id": id}), cx);
+                    }
+                    Some(Hit::Placement { id }) => {
+                        app.screens.mgmt.plan_sel = Some(id);
+                        cx.notify();
                     }
                     None => {
                         app.screens.mgmt.plan_sel = None;
@@ -2114,6 +2680,12 @@ fn handle_key_down(app: &mut Backplane, e: &KeyDownEvent, cx: &mut Context<Backp
             return;
         }
         "escape" => {
+            if app.screens.mgmt.plan_ui.draw_tool != DrawTool::Select {
+                app.screens.mgmt.plan_ui.draw_tool = DrawTool::Select;
+                app.screens.mgmt.plan_ui.drag = None;
+                cx.notify();
+                return;
+            }
             app.screens.mgmt.plan_sel = None;
             app.screens.mgmt.plan_ui.selected_vertex = None;
             cx.notify();
@@ -2123,6 +2695,16 @@ fn handle_key_down(app: &mut Backplane, e: &KeyDownEvent, cx: &mut Context<Backp
     }
     let Some(sel_id) = app.screens.mgmt.plan_sel.clone() else { return };
     let d = app.screens.mgmt.data("plan");
+    let placements = resolved_placements(app, &d);
+    if let Some(pl) = placements.iter().find(|p| p["id"] == sel_id) {
+        let locked = pl["locked"] == true;
+        match key {
+            "l" => commit_item_fields(app, &sel_id, json!({"locked": !locked}), cx),
+            "delete" | "backspace" if !locked => delete_item(app, &sel_id, cx),
+            _ => {}
+        }
+        return;
+    }
     let layers = merge_optimistic_into_layers(&d["layers"], &app.screens.mgmt.plan_ui.optimistic);
     let mut locked = false;
     let mut width = 1.5f64;
@@ -2333,5 +2915,31 @@ mod tests {
                 assert!(!rects_overlap(&crowded_pills[i].rect(0.0), &crowded_pills[j].rect(0.0)));
             }
         }
+    }
+
+    #[test]
+    fn placement_hit_test_resize_and_part_collection() {
+        let cam = Camera::fit([0.0, 0.0, 100.0, 100.0], 200.0, 200.0, 0.0);
+        let pls = vec![json!({
+            "id": "g1", "name": "MCU", "color": "#38bdf8", "parts": ["U1", "C1"],
+            "bounds": [10.0, 10.0, 40.0, 40.0], "locked": false, "state": "proposed"
+        })];
+        // Interior hit -> Placement
+        let h_in = hit_test_full(&[], &[], &pls, "F.Cu", None, &cam, 200.0, 200.0, 50.0, 50.0);
+        assert_eq!(h_in, Some(Hit::Placement { id: "g1".into() }));
+        // Selected corner 0 (10,10 -> px 20,20) -> PlacementHandle
+        let h_c0 = hit_test_full(&[], &[], &pls, "F.Cu", Some("g1"), &cam, 200.0, 200.0, 21.0, 19.0);
+        assert_eq!(h_c0, Some(Hit::PlacementHandle { id: "g1".into(), corner: 0 }));
+        // Resize enforces minimum 2mm span
+        let r = resize_bounds([10.0, 10.0, 40.0, 40.0], 2, 55.0, 60.0);
+        assert_eq!(r, [10.0, 10.0, 55.0, 60.0]);
+        let r_min = resize_bounds([10.0, 10.0, 40.0, 40.0], 2, 10.5, 10.5);
+        assert!((r_min[2] - r_min[0]) >= 2.0 && (r_min[3] - r_min[1]) >= 2.0);
+        // Parts inside bounds
+        let board = json!({"parts": [
+            {"r": "U1", "b": [15.0, 15.0, 25.0, 25.0]},
+            {"r": "U9", "b": [70.0, 70.0, 80.0, 80.0]},
+        ]});
+        assert_eq!(parts_in_bounds(&board, [10.0, 10.0, 40.0, 40.0]), vec!["U1".to_string()]);
     }
 }

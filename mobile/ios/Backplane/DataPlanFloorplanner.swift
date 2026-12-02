@@ -526,6 +526,7 @@ struct DataPlanFloorplannerView: View {
                         layer: curLayer,
                         board: board,
                         draw: draw,
+                        placements: panel.placements,
                         selectedId: selectedId,
                         selectedVertex: selectedVertex
                     )
@@ -989,6 +990,7 @@ struct DataPlanFloorplannerView: View {
         layer: String,
         board: PlanBoardGeom,
         draw: PlanDraw,
+        placements: [PlanPlacement],
         selectedId: String,
         selectedVertex: (id: String, idx: Int)?
     ) {
@@ -1014,18 +1016,37 @@ struct DataPlanFloorplannerView: View {
             ctx.fill(Path(CGRect(x: min(p0.x, p1.x), y: min(p0.y, p1.y), width: abs(p1.x - p0.x), height: abs(p1.y - p0.y))), with: .color(rgbColor(pcbBoardFillRGB)))
         }
 
+        // 2.5. Component-group placement regions (dashed tinted zones under parts)
+        for pl in placements where pl.bounds.count >= 4 {
+            let p0 = pt(pl.bounds[0], pl.bounds[1]), p1 = pt(pl.bounds[2], pl.bounds[3])
+            let rect = CGRect(x: min(p0.x, p1.x), y: min(p0.y, p1.y), width: max(2, abs(p1.x - p0.x)), height: max(2, abs(p1.y - p0.y)))
+            let col = PlanFloorplannerLogic.busColorRGB(pl.name.isEmpty ? pl.id : pl.name, fallback: pl.color)
+            ctx.fill(Path(rect), with: .color(rgbColor(col, alpha: 0.10)))
+            ctx.stroke(Path(rect), with: .color(rgbColor(col, alpha: 0.72)), style: StrokeStyle(lineWidth: 1.15, dash: [5, 3]))
+            if rect.width >= 34 && rect.height >= 18 && !pl.name.isEmpty {
+                let tag = pl.locked ? "\(pl.name) 🔒" : pl.name
+                let tw = min(rect.width - 4, max(20, CGFloat(tag.count) * 5.6 + 8))
+                let tb = CGRect(x: rect.minX + 2, y: rect.minY + 2, width: tw, height: 13.5)
+                ctx.fill(Path(tb), with: .color(rgbColor(pcbSubstrateRGB, alpha: 0.86)))
+                ctx.stroke(Path(tb), with: .color(rgbColor(col, alpha: 0.8)), lineWidth: 1.0)
+                ctx.draw(Text(tag).font(.system(size: 9, weight: .bold, design: .monospaced)).foregroundColor(rgbColor(col)), at: CGPoint(x: tb.midX, y: tb.midY), anchor: .center)
+            }
+        }
+
         // 3. Power plane pours & in-pour labels
-        for r in draw.regions where r.layer == layer && r.outline.count >= 3 {
+        let layerRegions = draw.regions.filter { $0.layer == layer && $0.outline.count >= 3 }
+        let hasPours = !layerRegions.isEmpty
+        for r in layerRegions {
             let sel = selectedId == r.id
             let col = PlanFloorplannerLogic.railColorRGB(r.net.isEmpty ? r.id : r.net, fallback: r.color)
             let (fa, oa, bad): (Double, Double, Bool) = {
                 switch r.state {
-                case "approved", "routing": return (sel ? 0.42 : 0.30, 0.84, false)
-                case "edited": return (sel ? 0.45 : 0.34, 0.90, false)
-                case "routed", "verified": return (0.17, 0.46, false)
-                case "rejected", "failed": return (0.09, 0.24, false)
-                case "blocked": return (0.35, 0.95, true)
-                default: return (sel ? 0.38 : 0.22, 0.69, false)
+                case "approved", "routing": return (sel ? 0.74 : 0.64, 0.94, false)
+                case "edited": return (sel ? 0.78 : 0.68, 0.96, false)
+                case "routed", "verified": return (0.30, 0.64, false)
+                case "rejected", "failed": return (0.11, 0.30, false)
+                case "blocked": return (0.55, 0.96, true)
+                default: return (sel ? 0.68 : 0.56, 0.88, false)
                 }
             }()
             var fillP = Path()
@@ -1073,14 +1094,17 @@ struct DataPlanFloorplannerView: View {
             ctx.stroke(Path(CGRect(x: min(p0.x, p1.x), y: min(p0.y, p1.y), width: abs(p1.x - p0.x), height: abs(p1.y - p0.y))), with: .color(rgbColor(pcbEdgeStrokeRGB, alpha: 0.91)), lineWidth: 1.25)
         }
 
-        // 5. Component courtyards
+        // 5. Component courtyards (subtle dark fill on signal layers, bright outline over power pours)
         var solidP = Path(), dashP = Path()
         for p in board.parts where p.b.count == 4 {
             let p0 = pt(p.b[0], p.b[1]), p1 = pt(p.b[2], p.b[3])
             let rect = CGRect(x: min(p0.x, p1.x), y: min(p0.y, p1.y), width: abs(p1.x - p0.x), height: abs(p1.y - p0.y))
             if p.o { dashP.addRect(rect) } else { solidP.addRect(rect) }
         }
-        ctx.stroke(solidP, with: .color(rgbColor(pcbPartStrokeRGB, alpha: 0.72)), lineWidth: 0.85)
+        if !hasPours {
+            ctx.fill(solidP, with: .color(rgbColor(0x1F2D28, alpha: 0.72)))
+        }
+        ctx.stroke(solidP, with: .color(rgbColor(hasPours ? 0x9AB0A7 : pcbPartStrokeRGB, alpha: hasPours ? 0.82 : 0.85)), lineWidth: hasPours ? 0.95 : 0.9)
         ctx.stroke(dashP, with: .color(rgbColor(pcbOverhangRGB, alpha: 0.85)), style: StrokeStyle(lineWidth: 0.95, dash: [4, 3]))
 
         // 6. Refdes labels avoiding corridor pills
@@ -1089,7 +1113,7 @@ struct DataPlanFloorplannerView: View {
         let pillBoxes = pills.map { $0.rect.insetBy(dx: -1, dy: -1) }
         let pinnedRefs = layerBands.flatMap { $0.from + $0.to }
         for lbl in PlanFloorplannerLogic.layoutLabels(parts: board.parts, cam: cam, width: w, height: h, pinned: pinnedRefs, blocked: pillBoxes) {
-            ctx.draw(Text(lbl.text).font(.system(size: 9.5, design: .monospaced)).foregroundColor(rgbColor(pcbRefdesRGB, alpha: 0.72)), at: CGPoint(x: lbl.cx, y: lbl.cy), anchor: .center)
+            ctx.draw(Text(lbl.text).font(.system(size: 9.5, weight: hasPours ? .bold : .regular, design: .monospaced)).foregroundColor(rgbColor(hasPours ? 0xEAF4F0 : 0xC6DAD2, alpha: hasPours ? 0.92 : 0.85)), at: CGPoint(x: lbl.cx, y: lbl.cy), anchor: .center)
         }
 
         // 7. Signal ratsnest guides
@@ -1131,12 +1155,12 @@ struct DataPlanFloorplannerView: View {
             ctx.stroke(polyP, with: .color(rgbColor(col, alpha: ca)), style: StrokeStyle(lineWidth: min(5, max(1.8, wpx * 0.34)), lineCap: .round, lineJoin: .round))
 
             for v in b.vias where v.count >= 2 {
-                let q = pt(v[0], v[1]); let r = 4.2
+                let q = pt(v[0], v[1]); let r = 3.8
                 var dp = Path()
                 dp.move(to: CGPoint(x: q.x, y: q.y - r)); dp.addLine(to: CGPoint(x: q.x + r, y: q.y))
                 dp.addLine(to: CGPoint(x: q.x, y: q.y + r)); dp.addLine(to: CGPoint(x: q.x - r, y: q.y)); dp.closeSubpath()
                 ctx.fill(dp, with: .color(rgbColor(pcbSubstrateRGB, alpha: 0.95)))
-                ctx.stroke(dp, with: .color(sel ? .white : rgbColor(col)), lineWidth: 1.5)
+                ctx.stroke(dp, with: .color(sel ? .white : rgbColor(0xEDF5F2, alpha: 0.95)), lineWidth: 1.35)
             }
         }
 

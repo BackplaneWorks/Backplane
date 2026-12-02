@@ -12,12 +12,16 @@ import {
   planInsertVertex,
   planLayerDisplayTitle,
   planLayoutLabels,
+  planNormBounds,
   planPanCamera,
+  planPartsInBounds,
   planPlaceCorridorPills,
+  planPlacementColor,
   planPourLabelPoint,
   planPxToWorld,
   planRailColor,
   planRemoveVertex,
+  planResizeBounds,
   planWorldToPx,
   planZoomCamera,
   type PlanBand,
@@ -26,11 +30,13 @@ import {
   type PlanCopperLayer,
   type PlanHit,
   type PlanLayer,
+  type PlanPlacement,
   type PlanRegion,
 } from "./mgmt-model";
 
 export type PlanViewMode = "canvas" | "split" | "list";
 export type PlanGridMode = "pair" | "all" | "single";
+export type PlanDrawTool = "select" | "group" | "zone";
 
 export interface PlanCanvasStateSnapshot {
   gridMode: PlanGridMode;
@@ -40,8 +46,11 @@ export interface PlanCanvasStateSnapshot {
   board: PlanBoardGeom;
   bands: PlanBand[];
   regions: PlanRegion[];
+  placements?: PlanPlacement[];
   layers: PlanLayer[];
   copperLayers?: PlanCopperLayer[];
+  drawTool?: PlanDrawTool;
+  zoneRail?: string;
 }
 
 export interface PlanCanvasCallbacks {
@@ -49,6 +58,9 @@ export interface PlanCanvasCallbacks {
   onFocusItem: (id: string) => void;
   onDragEnd?: () => void;
   onCommitFields: (id: string, fields: Record<string, unknown>) => void;
+  onAddOps?: (ops: Array<Record<string, unknown>>) => void;
+  onDeleteItem?: (id: string) => void;
+  onCancelDrawTool?: () => void;
   onApproveLayer: (layer: string, approve: boolean) => void;
   onQuickApprove: (ids: string[], approve: boolean) => void;
 }
@@ -56,9 +68,13 @@ export interface PlanCanvasCallbacks {
 const SUBSTRATE_BG = "#111917";
 const BOARD_FILL = "#16201d";
 const EDGE_STROKE = "rgba(212, 224, 219, 0.92)";
-const PART_STROKE = "rgba(61, 80, 73, 0.72)";
-const PART_OVERHANG = "rgba(82, 107, 97, 0.85)";
-const REFDES_COLOR = "rgba(143, 163, 155, 0.88)";
+const PART_FILL_SIG = "rgba(31, 45, 40, 0.72)";
+const PART_STROKE = "rgba(75, 97, 89, 0.85)";
+const PART_STROKE_PWR = "rgba(154, 176, 167, 0.82)";
+const PART_OVERHANG = "rgba(98, 125, 114, 0.88)";
+const REFDES_COLOR = "rgba(198, 218, 210, 0.86)";
+const REFDES_COLOR_PWR = "rgba(234, 244, 240, 0.92)";
+const VIA_STROKE = "#edf5f2";
 const HANDLE_ACTIVE = "#f59e0b";
 const HANDLE_BG = "#eef5f2";
 const BAD_RED = "#ef4444";
@@ -108,30 +124,30 @@ function bandAlphas(state: string, selected: boolean, hovered: boolean): { glow:
 }
 
 function regionAlphas(state: string, selected: boolean, hovered: boolean): { fill: number; edge: number; bad: boolean } {
-  let fill = 0.27;
-  let edge = 0.83;
+  let fill = 0.57;
+  let edge = 0.89;
   let bad = false;
   switch (state) {
     case "approved":
     case "routing":
-      fill = 0.36; edge = 0.91; break;
+      fill = 0.64; edge = 0.95; break;
     case "edited":
-      fill = 0.38; edge = 0.95; break;
+      fill = 0.68; edge = 0.97; break;
     case "routed":
     case "verified":
-      fill = 0.16; edge = 0.54; break;
+      fill = 0.30; edge = 0.64; break;
     case "rejected":
     case "failed":
-      fill = 0.08; edge = 0.27; break;
+      fill = 0.11; edge = 0.30; break;
     case "blocked":
-      fill = 0.31; edge = 0.94; bad = true; break;
+      fill = 0.55; edge = 0.96; bad = true; break;
   }
   if (selected) {
-    fill = Math.min(0.53, fill + 0.12);
+    fill = Math.min(0.80, fill + 0.11);
     edge = 1.0;
   } else if (hovered) {
-    fill = Math.min(0.45, fill + 0.06);
-    edge = Math.min(1.0, edge + 0.10);
+    fill = Math.min(0.74, fill + 0.06);
+    edge = Math.min(1.0, edge + 0.08);
   }
   return { fill, edge, bad };
 }
@@ -175,6 +191,9 @@ export class PlanFloorplannerCanvas {
   private drag:
     | { layer: string; kind: "pan"; lastX: number; lastY: number }
     | { layer: string; kind: "vertex"; id: string; isPlane: boolean; idx: number; pts: Array<[number, number]>; origPts: Array<[number, number]>; moved: boolean }
+    | { layer: string; kind: "placement_move"; id: string; startWx: number; startWy: number; origBounds: [number, number, number, number]; bounds: [number, number, number, number]; moved: boolean }
+    | { layer: string; kind: "placement_resize"; id: string; corner: number; origBounds: [number, number, number, number]; bounds: [number, number, number, number]; moved: boolean }
+    | { layer: string; kind: "draw_box"; tool: PlanDrawTool; startWx: number; startWy: number; curWx: number; curWy: number }
     | null = null;
   private downPos: { x: number; y: number } | null = null;
   private rafPending = 0;
@@ -386,20 +405,31 @@ export class PlanFloorplannerCanvas {
     } else {
       slot.legendEl.classList.remove("bp-hidden");
       const frag = document.createDocumentFragment();
+      // Deduplicate multi-island rails in the legend (e.g. `VBUS ×5`) while preserving order.
+      const byNet = new Map<string, { first: PlanRegion; ids: string[] }>();
       for (const r of regions) {
+        const key = r.rail || r.net || r.id;
+        const entry = byNet.get(key);
+        if (entry) entry.ids.push(r.id);
+        else byNet.set(key, { first: r, ids: [r.id] });
+      }
+      for (const [netName, grp] of byNet) {
+        const r = grp.first;
         const chip = document.createElement("button");
         chip.type = "button";
-        const isSel = this.state?.selectedId === r.id;
+        const isSel = grp.ids.includes(this.state?.selectedId ?? "");
         chip.className = "bp-plan-legend-chip" + (isSel ? " active" : "");
         const sw = document.createElement("span");
         sw.className = "bp-plan-legend-sw";
         sw.style.background = planRailColor(r.net || r.id, r.color || "");
         const tx = document.createElement("span");
-        tx.textContent = r.net || r.id;
+        tx.textContent = grp.ids.length > 1 ? `${netName} ×${grp.ids.length}` : netName;
         chip.append(sw, tx);
         chip.addEventListener("click", () => {
-          this.cb.onSelect(r.id);
-          this.cb.onFocusItem(r.id);
+          const curIdx = grp.ids.indexOf(this.state?.selectedId ?? "");
+          const nextId = grp.ids[(curIdx + 1) % grp.ids.length];
+          this.cb.onSelect(nextId);
+          this.cb.onFocusItem(nextId);
         });
         frag.appendChild(chip);
       }
@@ -421,7 +451,8 @@ export class PlanFloorplannerCanvas {
       const w = Math.max(1, rect.width);
       const h = Math.max(1, rect.height);
       const cam = this.getCam(layer, w, h);
-      const hit = planHitTest(s.bands, s.regions, layer, s.selectedId, cam, w, h, mx, my);
+      const placements = s.placements ?? [];
+      const hit = planHitTest(s.bands, s.regions, layer, s.selectedId, cam, w, h, mx, my, placements);
 
       if (e.button === 2) {
         if (hit?.kind === "vertex") {
@@ -439,7 +470,23 @@ export class PlanFloorplannerCanvas {
       canvas.setPointerCapture(e.pointerId);
       this.downPos = { x: e.clientX, y: e.clientY };
 
-      if (hit?.kind === "vertex") {
+      const tool = s.drawTool ?? "select";
+      if (tool !== "select") {
+        const [wx, wy] = planPxToWorld(cam, mx, my, w, h);
+        this.drag = { layer, kind: "draw_box", tool, startWx: wx, startWy: wy, curWx: wx, curWy: wy };
+        this.scheduleDraw();
+        return;
+      }
+
+      if (hit?.kind === "placement_handle") {
+        const pl = placements.find((p) => p.id === hit.id);
+        const orig = planNormBounds(pl?.bounds);
+        if (orig) {
+          this.selectedVertex = null;
+          this.drag = { layer, kind: "placement_resize", id: hit.id, corner: hit.corner, origBounds: orig, bounds: [...orig], moved: false };
+          this.scheduleDraw();
+        }
+      } else if (hit?.kind === "vertex") {
         const pts = this.getItemPts(hit.id, hit.isPlane);
         const origPts = pts.map((p) => [p[0], p[1]] as [number, number]);
         this.selectedVertex = { id: hit.id, idx: hit.idx };
@@ -454,6 +501,16 @@ export class PlanFloorplannerCanvas {
         this.patchLocalItem(hit.id, hit.isPlane, newPts);
         this.drag = { layer, kind: "vertex", id: hit.id, isPlane: hit.isPlane, idx: insertedIdx, pts: newPts, origPts, moved: true };
         this.scheduleDraw();
+      } else if (hit?.kind === "placement") {
+        const pl = placements.find((p) => p.id === hit.id);
+        const orig = planNormBounds(pl?.bounds);
+        this.selectedVertex = null;
+        if (pl && !pl.locked && orig) {
+          const [wx, wy] = planPxToWorld(cam, mx, my, w, h);
+          this.drag = { layer, kind: "placement_move", id: hit.id, startWx: wx, startWy: wy, origBounds: orig, bounds: [...orig], moved: false };
+        } else {
+          this.drag = { layer, kind: "pan", lastX: mx, lastY: my };
+        }
       } else {
         this.selectedVertex = null;
         this.drag = { layer, kind: "pan", lastX: mx, lastY: my };
@@ -478,6 +535,42 @@ export class PlanFloorplannerCanvas {
           this.scheduleDraw();
           return;
         }
+        if (this.drag.kind === "draw_box") {
+          const cam = this.getCam(layer, w, h);
+          const [wx, wy] = planPxToWorld(cam, mx, my, w, h);
+          this.drag.curWx = wx;
+          this.drag.curWy = wy;
+          this.scheduleDraw();
+          return;
+        }
+        if (this.drag.kind === "placement_move") {
+          if (this.downPos && Math.hypot(e.clientX - this.downPos.x, e.clientY - this.downPos.y) < 1.5 && !this.drag.moved) return;
+          const cam = this.getCam(layer, w, h);
+          const [wx, wy] = planPxToWorld(cam, mx, my, w, h);
+          const dx = wx - this.drag.startWx;
+          const dy = wy - this.drag.startWy;
+          const r = (v: number) => Math.round(v * 1000) / 1000;
+          const nb: [number, number, number, number] = [
+            r(this.drag.origBounds[0] + dx), r(this.drag.origBounds[1] + dy),
+            r(this.drag.origBounds[2] + dx), r(this.drag.origBounds[3] + dy),
+          ];
+          this.drag.moved = true;
+          this.drag.bounds = nb;
+          this.patchLocalPlacement(this.drag.id, nb);
+          this.scheduleDraw();
+          return;
+        }
+        if (this.drag.kind === "placement_resize") {
+          if (this.downPos && Math.hypot(e.clientX - this.downPos.x, e.clientY - this.downPos.y) < 1.5 && !this.drag.moved) return;
+          const cam = this.getCam(layer, w, h);
+          const [wx, wy] = planPxToWorld(cam, mx, my, w, h);
+          const nb = planResizeBounds(this.drag.origBounds, this.drag.corner, wx, wy);
+          this.drag.moved = true;
+          this.drag.bounds = nb;
+          this.patchLocalPlacement(this.drag.id, nb);
+          this.scheduleDraw();
+          return;
+        }
         if (this.downPos && Math.hypot(e.clientX - this.downPos.x, e.clientY - this.downPos.y) < 1.5 && !this.drag.moved) {
           return;
         }
@@ -493,7 +586,7 @@ export class PlanFloorplannerCanvas {
       }
 
       const cam = this.getCam(layer, w, h);
-      const hit = planHitTest(s.bands, s.regions, layer, s.selectedId, cam, w, h, mx, my);
+      const hit = planHitTest(s.bands, s.regions, layer, s.selectedId, cam, w, h, mx, my, s.placements ?? []);
       const prevId = this.hover?.hit ? ("id" in this.hover.hit ? this.hover.hit.id : "") : "";
       const prevKind = this.hover?.hit.kind ?? "";
       const nextId = hit ? hit.id : "";
@@ -521,6 +614,8 @@ export class PlanFloorplannerCanvas {
       if (d.kind === "vertex" && d.moved) {
         const copy = d.origPts.map((p) => [p[0], p[1]] as [number, number]);
         this.patchLocalItem(d.id, d.isPlane, copy);
+      } else if ((d.kind === "placement_move" || d.kind === "placement_resize") && d.moved) {
+        this.patchLocalPlacement(d.id, [...d.origBounds]);
       }
       this.cb.onDragEnd?.();
       this.scheduleDraw();
@@ -546,6 +641,43 @@ export class PlanFloorplannerCanvas {
         }
         return;
       }
+      if (d && (d.kind === "placement_move" || d.kind === "placement_resize") && d.layer === layer) {
+        if (d.moved) {
+          this.cb.onCommitFields(d.id, { bounds: d.bounds });
+        } else {
+          this.cb.onSelect(d.id);
+          this.cb.onDragEnd?.();
+          this.scheduleDraw();
+        }
+        return;
+      }
+      if (d && d.kind === "draw_box" && d.layer === layer && s) {
+        const r = (v: number) => Math.round(v * 1000) / 1000;
+        const x0 = r(Math.min(d.startWx, d.curWx));
+        const y0 = r(Math.min(d.startWy, d.curWy));
+        const x1 = r(Math.max(d.startWx, d.curWx));
+        const y1 = r(Math.max(d.startWy, d.curWy));
+        if (Math.abs(x1 - x0) >= 1.5 && Math.abs(y1 - y0) >= 1.5) {
+          if (d.tool === "group") {
+            const parts = planPartsInBounds(s.board, [x0, y0, x1, y1]);
+            const n = (s.placements?.length ?? 0) + 1;
+            const name = parts[0] ? `${parts[0]} group` : `Group ${n}`;
+            const col = planPlacementColor(name);
+            this.cb.onAddOps?.([{ op: "add", kind: "placement", item: { name, parts, bounds: [x0, y0, x1, y1], color: col } }]);
+          } else if (d.tool === "zone") {
+            const rail = s.zoneRail || "+3V3";
+            const col = planRailColor(rail);
+            const pid = `p_ui_${Date.now() % 100000}`;
+            this.cb.onAddOps?.([{
+              op: "add", kind: "plane",
+              item: { id: pid, net: rail, layer, color: col, status: "proposed", outline: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] },
+            }]);
+          }
+          this.cb.onCancelDrawTool?.();
+        }
+        this.scheduleDraw();
+        return;
+      }
       if (s && down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4.5) {
         const rect = canvas.getBoundingClientRect();
         const mx = e.clientX - rect.left;
@@ -553,10 +685,14 @@ export class PlanFloorplannerCanvas {
         const w = Math.max(1, rect.width);
         const h = Math.max(1, rect.height);
         const cam = this.getCam(layer, w, h);
-        const hit = planHitTest(s.bands, s.regions, layer, s.selectedId, cam, w, h, mx, my);
+        const hit = planHitTest(s.bands, s.regions, layer, s.selectedId, cam, w, h, mx, my, s.placements ?? []);
         if (hit && (hit.kind === "band" || hit.kind === "region")) {
           this.cb.onSelect(hit.id);
           this.cb.onFocusItem(hit.id);
+          return;
+        }
+        if (hit && hit.kind === "placement") {
+          this.cb.onSelect(hit.id);
           return;
         }
         if (!hit && s.selectedId) {
@@ -597,6 +733,13 @@ export class PlanFloorplannerCanvas {
     }
   }
 
+  private patchLocalPlacement(id: string, bounds: [number, number, number, number]): void {
+    const s = this.state;
+    if (!s || !s.placements) return;
+    const pl = s.placements.find((x) => x.id === id);
+    if (pl) { pl.bounds = bounds; if (pl.state === "proposed") pl.state = "edited"; }
+  }
+
   private getItemPts(id: string, isPlane: boolean): Array<[number, number]> {
     const s = this.state;
     if (!s) return [];
@@ -618,16 +761,32 @@ export class PlanFloorplannerCanvas {
     const hid = this.hover.hit.id;
     const band = s.bands.find((b) => b.id === hid);
     const region = s.regions.find((r) => r.id === hid);
+    const placement = (s.placements ?? []).find((p) => p.id === hid);
     let txt = "";
     if (band) {
-      txt = `${band.name || hid} · ${band.nets ?? 0}n · ${(band.width ?? 1.5).toFixed(2)}mm`;
+      const imp = band.impedance ? ` · ${band.impedance}` : "";
+      const l1 = `${band.name || hid} · ${band.nets ?? 0}n · ${(band.width ?? 1.5).toFixed(2)}mm${imp}`;
+      const names = band.net_names ?? [];
+      const l2 = names.length > 0 ? (names.length <= 4 ? names.join(", ") : `${names.slice(0, 4).join(", ")}, +${names.length - 4}`) : "";
+      txt = l2 ? `${l1}\n${l2}` : l1;
     } else if (region) {
-      txt = region.reference ? `${region.net || hid} · ${region.reference}` : region.net || hid;
+      const parts = [region.rail || region.net || hid];
+      if (typeof region.area_mm2 === "number") parts.push(`${region.area_mm2.toFixed(1)} mm²`);
+      if (region.reference) parts.push(region.reference);
+      txt = parts.join(" · ");
+    } else if (placement) {
+      const ps = placement.parts ?? [];
+      const bb = planNormBounds(placement.bounds);
+      const dim = bb ? ` · ${Math.abs(bb[2] - bb[0]).toFixed(1)}×${Math.abs(bb[3] - bb[1]).toFixed(1)}mm` : "";
+      const l1 = `${placement.name || hid} · ${ps.length}p${dim}`;
+      const l2 = ps.length > 0 ? (ps.length <= 6 ? ps.join(", ") : `${ps.slice(0, 6).join(", ")}, +${ps.length - 6}`) : "";
+      txt = l2 ? `${l1}\n${l2}` : l1;
     }
     if (!txt) {
       slot.hoverHudEl.classList.add("bp-hidden");
     } else {
       slot.hoverHudEl.classList.remove("bp-hidden");
+      slot.hoverHudEl.style.whiteSpace = "pre";
       slot.hoverHudEl.textContent = txt;
     }
   }
@@ -641,11 +800,29 @@ export class PlanFloorplannerCanvas {
       return;
     }
     if (e.key === "Escape") {
+      if ((s.drawTool ?? "select") !== "select") {
+        this.drag = null;
+        this.cb.onCancelDrawTool?.();
+        this.scheduleDraw();
+        return;
+      }
       this.selectedVertex = null;
       this.cb.onSelect("");
       return;
     }
     if (!s.selectedId) return;
+    const placement = (s.placements ?? []).find((p) => p.id === s.selectedId);
+    if (placement) {
+      const k = e.key.toLowerCase();
+      if (k === "l") {
+        e.preventDefault();
+        this.cb.onCommitFields(s.selectedId, { locked: !placement.locked });
+      } else if ((e.key === "Delete" || e.key === "Backspace") && !placement.locked) {
+        e.preventDefault();
+        this.cb.onDeleteItem?.(s.selectedId);
+      }
+      return;
+    }
     const band = s.bands.find((b) => b.id === s.selectedId);
     const region = s.regions.find((r) => r.id === s.selectedId);
     const locked = Boolean(band?.locked ?? region?.locked);
@@ -695,7 +872,7 @@ export class PlanFloorplannerCanvas {
       const wrap = slot.canvas.parentElement;
       if (!wrap) continue;
       const cssW = Math.max(120, Math.round(wrap.clientWidth));
-      const cssH = Math.max(165, Math.min(250, Math.round(cssW * aspect)));
+      const cssH = Math.max(210, Math.min(440, Math.round(cssW * aspect)));
       slot.canvas.style.height = `${cssH}px`;
       const dpr = Math.max(1, window.devicePixelRatio || 1);
       const pw = Math.round(cssW * dpr);
@@ -713,6 +890,18 @@ export class PlanFloorplannerCanvas {
     const cam = this.getCam(layer, w, h);
     const toPx = (x: number, y: number): [number, number] => planWorldToPx(cam, x, y, w, h);
 
+    const traceRing = (ring: Array<[number, number]>, close = true) => {
+      for (let i = 0; i < ring.length; i++) {
+        const [px, py] = toPx(ring[i][0], ring[i][1]);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      if (close) ctx.closePath();
+    };
+    const tracePolys = (polys: Array<Array<[number, number]>>) => {
+      ctx.beginPath();
+      for (const poly of polys) traceRing(poly, true);
+    };
+
     // 1. Dark PCB substrate
     ctx.fillStyle = SUBSTRATE_BG;
     ctx.fillRect(0, 0, w, h);
@@ -721,14 +910,7 @@ export class PlanFloorplannerCanvas {
     const outline = (s.board.outline ?? []).filter((p) => p.length >= 3);
     ctx.fillStyle = BOARD_FILL;
     if (outline.length > 0) {
-      ctx.beginPath();
-      for (const poly of outline) {
-        for (let i = 0; i < poly.length; i++) {
-          const [px, py] = toPx(poly[i][0], poly[i][1]);
-          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-      }
+      tracePolys(outline);
       ctx.fill("evenodd");
     } else {
       const bb = this.effectiveBbox(s.board);
@@ -737,67 +919,68 @@ export class PlanFloorplannerCanvas {
       ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
     }
 
-    // 3. Power plane pours (on this layer, beneath components)
+    // 2.5. Component-group placement regions (dashed tinted zones under parts on signal layers; subtle outline only on power layers unless selected)
+    const placements = s.placements ?? [];
     const layerRegions = s.regions.filter((r) => r.layer === layer);
+    const hasPours = layerRegions.length > 0;
     const hovHit = this.hover?.layer === layer ? this.hover.hit : null;
-    for (const r of layerRegions) {
-      const outer = r.outline ?? [];
-      if (outer.length < 3) continue;
-      const sel = s.selectedId === r.id;
-      const hov = hovHit?.id === r.id;
-      const al = regionAlphas(r.state || "proposed", sel, hov);
-      const col = planRailColor(r.net || r.id, r.color || "");
+    for (const pl of placements) {
+      const bb = planNormBounds(pl.bounds);
+      if (!bb) continue;
+      const sel = s.selectedId === pl.id;
+      const hov = hovHit?.id === pl.id;
+      if (hasPours && !sel && !hov) continue;
+      const col = planPlacementColor(pl.name || pl.id, pl.color || "");
+      const [x0, y0] = toPx(bb[0], bb[1]);
+      const [x1, y1] = toPx(bb[2], bb[3]);
+      const rx = Math.min(x0, x1), ry = Math.min(y0, y1), rw = Math.max(2, Math.abs(x1 - x0)), rh = Math.max(2, Math.abs(y1 - y0));
+      ctx.fillStyle = hexToRgba(col, sel ? 0.16 : hov ? 0.12 : 0.065);
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.setLineDash([5, 3]);
+      ctx.lineWidth = sel ? 1.8 : 1.05;
+      ctx.strokeStyle = sel ? "rgba(255,255,255,0.92)" : hexToRgba(col, hov ? 0.85 : 0.56);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
+    }
 
-      ctx.beginPath();
-      for (let i = 0; i < outer.length; i++) {
-        const [px, py] = toPx(outer[i][0], outer[i][1]);
-        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    // 3. Power plane pours (on this layer, clipped to board outline, beneath components)
+    if (hasPours) {
+      ctx.save();
+      if (outline.length > 0) {
+        tracePolys(outline);
+        ctx.clip("evenodd");
       }
-      ctx.closePath();
-      for (const hole of r.holes ?? []) {
-        if (hole.length < 3) continue;
-        for (let i = 0; i < hole.length; i++) {
-          const [px, py] = toPx(hole[i][0], hole[i][1]);
-          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-      }
-      ctx.fillStyle = hexToRgba(col, al.fill);
-      ctx.fill("evenodd");
-
-      ctx.beginPath();
-      for (let i = 0; i < outer.length; i++) {
-        const [px, py] = toPx(outer[i][0], outer[i][1]);
-        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.lineWidth = sel || al.bad ? 2 : 1.25;
-      ctx.lineJoin = "round";
-      ctx.strokeStyle = al.bad ? BAD_RED : sel ? "#ffffff" : hexToRgba(col, al.edge);
-      ctx.stroke();
-
-      const netLbl = r.net || "";
-      if (netLbl) {
-        let sx0 = Infinity, sy0 = Infinity, sx1 = -Infinity, sy1 = -Infinity;
-        for (const p of outer) {
-          const [px, py] = toPx(p[0], p[1]);
-          if (px < sx0) sx0 = px;
-          if (py < sy0) sy0 = py;
-          if (px > sx1) sx1 = px;
-          if (py > sy1) sy1 = py;
-        }
-        if (Math.abs(sx1 - sx0) >= 38 && Math.abs(sy1 - sy0) >= 18) {
+      for (const r of layerRegions) {
+        const outer = r.outline ?? [];
+        if (outer.length < 3) continue;
+        const sel = s.selectedId === r.id;
+        const hov = hovHit?.id === r.id;
+        const al = regionAlphas(r.state || "proposed", sel, hov);
+        const col = planRailColor(r.net || r.id, r.color || "");
+        ctx.beginPath();
+        traceRing(outer, true);
+        for (const hole of r.holes ?? []) if (hole.length >= 3) traceRing(hole, true);
+        ctx.fillStyle = hexToRgba(col, al.fill);
+        ctx.fill("evenodd");
+        ctx.beginPath();
+        traceRing(outer, true);
+        ctx.lineWidth = sel || al.bad ? 2 : 1.1;
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = al.bad ? BAD_RED : sel ? "#ffffff" : hexToRgba(col, al.edge * 0.85);
+        ctx.stroke();
+        if (r.net && (sel || hov)) {
           const lp = planPourLabelPoint(outer, r.holes ?? []);
           if (lp) {
             const [lx, ly] = toPx(lp[0], lp[1]);
-            ctx.fillStyle = hexToRgba(col, sel ? 0.91 : 0.67);
+            ctx.fillStyle = "rgba(244, 250, 247, 0.92)";
             ctx.font = "bold 10px ui-monospace, 'SFMono-Regular', Menlo, monospace";
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            ctx.fillText(netLbl, lx, ly);
+            ctx.fillText(r.net, lx, ly);
           }
         }
       }
+      ctx.restore();
     }
 
     // 4. Crisp Edge.Cuts outline
@@ -806,14 +989,7 @@ export class PlanFloorplannerCanvas {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     if (outline.length > 0) {
-      ctx.beginPath();
-      for (const poly of outline) {
-        for (let i = 0; i < poly.length; i++) {
-          const [px, py] = toPx(poly[i][0], poly[i][1]);
-          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-      }
+      tracePolys(outline);
       ctx.stroke();
     } else {
       const bb = this.effectiveBbox(s.board);
@@ -822,10 +998,21 @@ export class PlanFloorplannerCanvas {
       ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
     }
 
-    // 5. Component courtyard/body outlines (solid top, dashed bottom/overhang)
+    // 5. Component courtyard/body outlines (subtle dark fill on signal layers, crisp bright outline over power pours)
     const parts = s.board.parts ?? [];
-    ctx.lineWidth = 0.85;
-    ctx.strokeStyle = PART_STROKE;
+    if (!hasPours) {
+      ctx.fillStyle = PART_FILL_SIG;
+      for (const p of parts) {
+        if (p.o) continue;
+        const [x0, y0] = toPx(p.b[0], p.b[1]);
+        const [x1, y1] = toPx(p.b[2], p.b[3]);
+        const bw = Math.abs(x1 - x0);
+        const bh = Math.abs(y1 - y0);
+        if (bw >= 3 && bh >= 3) ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), bw, bh);
+      }
+    }
+    ctx.lineWidth = hasPours ? 0.95 : 0.9;
+    ctx.strokeStyle = hasPours ? PART_STROKE_PWR : PART_STROKE;
     ctx.setLineDash([]);
     ctx.beginPath();
     for (const p of parts) {
@@ -863,12 +1050,57 @@ export class PlanFloorplannerCanvas {
       for (const r of b.from ?? []) pinnedRefs.push(r);
       for (const r of b.to ?? []) pinnedRefs.push(r);
     }
-    ctx.fillStyle = "rgba(143, 163, 155, 0.72)";
-    ctx.font = "9.5px ui-monospace, 'SFMono-Regular', Menlo, monospace";
+    ctx.fillStyle = hasPours ? REFDES_COLOR_PWR : REFDES_COLOR;
+    ctx.font = `${hasPours ? "bold " : ""}9.5px ui-monospace, 'SFMono-Regular', Menlo, monospace`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const lbl of planLayoutLabels(parts, cam, w, h, pinnedRefs, pillBoxes)) {
       ctx.fillText(lbl.text, lbl.cx, lbl.cy);
+    }
+
+    // 6.5. Collision-avoiding placement group tag pills (drawn BEFORE corridors so bus ribbons & net badges stay on top)
+    const placedTagBoxes: Array<[number, number, number, number]> = [...pillBoxes];
+    const sortedPls = [...placements].sort((a, b) => {
+      const pa = s.selectedId === a.id || hovHit?.id === a.id ? 1 : 0;
+      const pb = s.selectedId === b.id || hovHit?.id === b.id ? 1 : 0;
+      return pb - pa;
+    });
+    for (const pl of sortedPls) {
+      const bb = planNormBounds(pl.bounds);
+      if (!bb) continue;
+      const sel = s.selectedId === pl.id;
+      const hov = hovHit?.id === pl.id;
+      if (hasPours && !sel && !hov) continue;
+      const name = pl.name || "";
+      if (!name) continue;
+      const [x0, y0] = toPx(bb[0], bb[1]);
+      const [x1, y1] = toPx(bb[2], bb[3]);
+      const rx = Math.min(x0, x1);
+      const ry = Math.min(y0, y1);
+      const rw = Math.abs(x1 - x0);
+      const rh = Math.abs(y1 - y0);
+      if (rw < 38 || rh < 20) continue;
+      const col = planPlacementColor(name, pl.color || "");
+      const tag = pl.locked ? `${name} 🔒` : name;
+      ctx.font = "bold 9px ui-monospace, 'SFMono-Regular', Menlo, monospace";
+      const tw = Math.min(rw - 4, Math.ceil(ctx.measureText(tag).width) + 10);
+      const th = 14;
+      const bx0 = rx + 2;
+      const by0 = ry + 2;
+      const box: [number, number, number, number] = [bx0 - 1, by0 - 1, bx0 + tw + 1, by0 + th + 1];
+      if (!sel && !hov && placedTagBoxes.some((o) => !(box[2] <= o[0] || box[0] >= o[2] || box[3] <= o[1] || box[1] >= o[3]))) {
+        continue;
+      }
+      placedTagBoxes.push(box);
+      ctx.fillStyle = "rgba(17, 25, 23, 0.86)";
+      ctx.fillRect(bx0, by0, tw, th);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = sel ? "#ffffff" : hexToRgba(col, 0.72);
+      ctx.strokeRect(bx0, by0, tw, th);
+      ctx.fillStyle = sel ? "#ffffff" : col;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(tag, bx0 + tw * 0.5, by0 + th * 0.5 + 0.5, tw - 4);
     }
 
     // 7. Faint signal ratsnest guides
@@ -935,10 +1167,10 @@ export class PlanFloorplannerCanvas {
       ctx.lineWidth = Math.max(1.8, Math.min(5, wpx * 0.34));
       ctx.stroke();
 
-      // 9. Diamond vias
+      // 9. Crisp white-outlined diamond vias (Lukas Henkel cluster style)
       for (const v of b.vias ?? []) {
         const [vx, vy] = toPx(v[0], v[1]);
-        const r = 4.2;
+        const r = 3.8;
         ctx.beginPath();
         ctx.moveTo(vx, vy - r);
         ctx.lineTo(vx + r, vy);
@@ -947,21 +1179,28 @@ export class PlanFloorplannerCanvas {
         ctx.closePath();
         ctx.fillStyle = "rgba(17, 25, 23, 0.95)";
         ctx.fill();
-        ctx.lineWidth = 1.5;
-        ctx.strokeStyle = sel ? "#ffffff" : col;
+        ctx.lineWidth = 1.35;
+        ctx.strokeStyle = sel ? "#ffffff" : VIA_STROKE;
         ctx.stroke();
       }
     }
 
-    // 10. Collision-avoiding corridor pills
+    // 10. Collision-avoiding corridor pills (clean Lukas Henkel floating numerals; crisp border when selected)
     for (const pill of pills) {
-      ctx.fillStyle = "rgba(17, 25, 23, 0.94)";
-      ctx.fillRect(pill.cx - pill.pw * 0.5, pill.cy - pill.ph * 0.5, pill.pw, pill.ph);
-      ctx.lineWidth = 1.2;
-      ctx.strokeStyle = pill.sel ? "#ffffff" : pill.col;
-      ctx.strokeRect(pill.cx - pill.pw * 0.5, pill.cy - pill.ph * 0.5, pill.pw, pill.ph);
-      ctx.fillStyle = "#eef5f2";
-      ctx.font = "bold 10px ui-monospace, 'SFMono-Regular', Menlo, monospace";
+      const r = 4;
+      const x = pill.cx - pill.pw * 0.5;
+      const y = pill.cy - pill.ph * 0.5;
+      ctx.beginPath();
+      ctx.roundRect(x, y, pill.pw, pill.ph, r);
+      ctx.fillStyle = pill.sel ? "rgba(17, 25, 23, 0.96)" : "rgba(17, 25, 23, 0.78)";
+      ctx.fill();
+      if (pill.sel) {
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#f4faf7";
+      ctx.font = "bold 10.5px ui-monospace, 'SFMono-Regular', Menlo, monospace";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(pill.text, pill.cx, pill.cy + 0.5);
@@ -1001,6 +1240,38 @@ export class PlanFloorplannerCanvas {
       for (const r of layerRegions) {
         if (r.id === s.selectedId && !r.locked) paintHandles(r.outline ?? [], true);
       }
+      for (const pl of placements) {
+        if (pl.id === s.selectedId && !pl.locked) {
+          const bb = planNormBounds(pl.bounds);
+          if (bb) {
+            const corners: Array<[number, number]> = [[bb[0], bb[1]], [bb[2], bb[1]], [bb[2], bb[3]], [bb[0], bb[3]]];
+            for (let i = 0; i < corners.length; i++) {
+              const [vx, vy] = toPx(corners[i][0], corners[i][1]);
+              const isHov = hovHit?.kind === "placement_handle" && hovHit.id === s.selectedId && hovHit.corner === i;
+              const sz = isHov ? 9.5 : 7.5;
+              ctx.fillStyle = isHov ? HANDLE_ACTIVE : HANDLE_BG;
+              ctx.fillRect(vx - sz * 0.5, vy - sz * 0.5, sz, sz);
+              ctx.lineWidth = 1.2;
+              ctx.strokeStyle = SUBSTRATE_BG;
+              ctx.strokeRect(vx - sz * 0.5, vy - sz * 0.5, sz, sz);
+            }
+          }
+        }
+      }
+    }
+
+    // 11.5. Live draw-box preview
+    if (this.drag && this.drag.kind === "draw_box" && this.drag.layer === layer) {
+      const [x0, y0] = toPx(Math.min(this.drag.startWx, this.drag.curWx), Math.min(this.drag.startWy, this.drag.curWy));
+      const [x1, y1] = toPx(Math.max(this.drag.startWx, this.drag.curWx), Math.max(this.drag.startWy, this.drag.curWy));
+      const col = this.drag.tool === "zone" ? planRailColor(s.zoneRail || "+3V3") : "#38bdf8";
+      ctx.fillStyle = hexToRgba(col, 0.28);
+      ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = col;
+      ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+      ctx.setLineDash([]);
     }
   }
 }

@@ -71,6 +71,7 @@ data class PlanBand(
     val state: String = "proposed",
     val width: Double = 1.5,
     val nets: Int = 0,
+    val netNames: List<String> = emptyList(),
     val locked: Boolean = false,
     val edited: Boolean = false,
     val path: List<Pair<Double, Double>> = emptyList(),
@@ -84,12 +85,25 @@ data class PlanRegion(
     val id: String,
     val layer: String,
     val net: String = "",
+    val rail: String = "",
+    val areaMm2: Double? = null,
     val color: String = "",
     val state: String = "proposed",
     val locked: Boolean = false,
     val edited: Boolean = false,
     val outline: List<Pair<Double, Double>> = emptyList(),
     val holes: List<List<Pair<Double, Double>>> = emptyList(),
+)
+
+data class PlanPlacement(
+    val id: String,
+    val name: String = "",
+    val color: String = "",
+    val parts: List<String> = emptyList(),
+    val bounds: List<Double> = emptyList(),
+    val locked: Boolean = false,
+    val state: String = "proposed",
+    val note: String = "",
 )
 
 data class PlanDraw(
@@ -116,6 +130,7 @@ data class PlanPanel(
     val revision: Int = 0,
     val status: String = "",
     val boardTrimmed: Boolean = false,
+    val seed: Boolean = false,
     val stackupSummary: String = "",
     val impedances: List<String> = emptyList(),
     val keysNote: String = "",
@@ -123,6 +138,7 @@ data class PlanPanel(
     val elsewhere: List<PlanElsewhere> = emptyList(),
     val layers: List<PlanLayer> = emptyList(),
     val copperLayers: List<PlanCopperLayer> = emptyList(),
+    val placements: List<PlanPlacement> = emptyList(),
     val board: PlanBoardGeom? = null,
     val draw: PlanDraw? = null,
 )
@@ -457,6 +473,7 @@ object PlanFloorplannerModel {
                     state = b.optString("state", "proposed"),
                     width = b.optDouble("width", 1.5),
                     nets = b.optInt("nets", 0),
+                    netNames = parseStrs(b.optJSONArray("net_names")),
                     locked = b.optBoolean("locked", false),
                     edited = b.optBoolean("edited", false),
                     path = parsePts(b.optJSONArray("path")),
@@ -475,6 +492,8 @@ object PlanFloorplannerModel {
                     id = r.optString("id"),
                     layer = r.optString("layer"),
                     net = r.optString("net"),
+                    rail = r.optString("rail"),
+                    areaMm2 = if (r.has("area_mm2") && !r.isNull("area_mm2")) r.optDouble("area_mm2") else null,
                     color = r.optString("color"),
                     state = r.optString("state", "proposed"),
                     locked = r.optBoolean("locked", false),
@@ -484,6 +503,20 @@ object PlanFloorplannerModel {
                 )
             }
             PlanDraw(bands, regions)
+        }
+        val plArr = o.optJSONArray("placements")
+        val placements = (0 until (plArr?.length() ?: 0)).mapNotNull { i ->
+            val p = plArr?.optJSONObject(i) ?: return@mapNotNull null
+            PlanPlacement(
+                id = p.optString("id"),
+                name = p.optString("name"),
+                color = p.optString("color"),
+                parts = parseStrs(p.optJSONArray("parts")),
+                bounds = parseNums(p.optJSONArray("bounds")),
+                locked = p.optBoolean("locked", false),
+                state = p.optString("state", "proposed"),
+                note = p.optString("note"),
+            )
         }
         val asksArr = o.optJSONArray("asks")
         val asks = (0 until (asksArr?.length() ?: 0)).mapNotNull { i ->
@@ -509,6 +542,7 @@ object PlanFloorplannerModel {
             revision = o.optInt("revision", 0),
             status = o.optString("status"),
             boardTrimmed = o.optBoolean("board_trimmed", false),
+            seed = o.optBoolean("seed", false),
             stackupSummary = o.optString("stackup_summary"),
             impedances = parseStrs(o.optJSONArray("impedances")),
             keysNote = o.optString("keys_note"),
@@ -516,6 +550,7 @@ object PlanFloorplannerModel {
             elsewhere = elsewhere,
             layers = layers,
             copperLayers = copper,
+            placements = placements,
             board = boardObj,
             draw = drawObj,
         )

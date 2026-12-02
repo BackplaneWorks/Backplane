@@ -2,7 +2,7 @@
 //! corridor and plane region with its state in the floorplanner's language, net count, width/impedance, reference plane, routing progress,
 //! and blocker details; Approve or Reject an item, a layer or all (`plan.approve`), Stop routing (`plan.stop`), Verify (`plan.verify`),
 //! Hide done; a row press selects the item (`plan_sel`) and zooms its nets in KiCad (`plan.focus`). Pure rules first, tested.
-use crate::{hub::Command, i18n::{tf, trs}, screens::{composer::{Composer, ComposerEvent}, mgmt_plan_canvas::{self, GridMode, ViewMode}, settings::Secret}, theme, ui::ic, Backplane};
+use crate::{hub::Command, i18n::{tf, trs}, screens::{composer::{Composer, ComposerEvent}, mgmt_plan_canvas::{self, DrawTool, GridMode, ViewMode}, settings::Secret}, theme, ui::ic, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -250,11 +250,15 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     let c = |n: &str| theme::color(light, n);
     if d.is_null() { return div().p_3().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs("Reading the routing plan…")).into_any_element() }
     let head = heading(app, d, light, cx);
-    if d["empty"] == true {
+    let has_placements = d["placements"].as_array().map_or(false, |a| !a.is_empty());
+    let is_seed = d["seed"] == true;
+    if d["empty"] == true && !has_placements && !is_seed {
         return div().size_full().flex().flex_col().children(head)
-            .child(div().p_3().flex().flex_col().gap_1()
+            .child(div().p_3().flex().flex_col().gap_2()
                 .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs("No routing plan for this board.")))
-                .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Layers, corridors, and planes appear here once a plan is proposed."))))
+                .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Layers, corridors, and planes appear here once a plan is proposed.")))
+                .child(div().flex().items_center().gap_2().pt_1()
+                    .child(btn(cx, light, "mgmt:plan:seed".into(), trs("Generate floorplan"), true, |a, cx| send(a, "plan.seed", json!({}), cx)))))
             .into_any_element()
     }
     mgmt_plan_canvas::sync_revision_and_hydrate(app, d);
@@ -274,6 +278,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     if awaiting > 0 { act_row = act_row.child(btn(cx, light, "mgmt:plan:approve-all".into(), trs("Approve all"), true, |a, cx| approve(a, "", &[], true, cx))) }
     if d["routing"] == true { act_row = act_row.child(btn(cx, light, "mgmt:plan:stop".into(), trs("Stop routing"), false, |a, cx| send(a, "plan.stop", json!({}), cx))) }
     if d["live"] == true && done_n > 0 { act_row = act_row.child(btn(cx, light, "mgmt:plan:verify".into(), trs("Verify"), false, |a, cx| send(a, "plan.verify", json!({}), cx))) }
+    if !is_seed && d["routing"] != true { act_row = act_row.child(btn(cx, light, "mgmt:plan:seed-redo".into(), trs("Regenerate"), false, |a, cx| send(a, "plan.seed", json!({"redo": true}), cx))) }
     act_row = act_row.child(div().flex_1());
     if has_stackup {
         act_row = act_row.child(chip(cx, light, "plan-stackup-toggle", format!("{} {}", trs("Stackup"), if stackup_open { "▾" } else { "▸" }), stackup_open, |a, cx| {
@@ -282,6 +287,15 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
         }));
     }
     act_row = act_row.child(btn(cx, light, "mgmt:plan:hide".into(), if hide { trs("Show done") } else { trs("Hide done") }, false, |_, cx| { HIDE_DONE.fetch_xor(true, Ordering::Relaxed); cx.notify(); }));
+
+    let seed_banner = is_seed.then(|| {
+        div().flex_shrink_0().flex().flex_wrap().items_center().gap_2().px_2().py(px(5.)).border_b_1().border_color(c("rule")).bg(c("panel")).text_size(crate::scale::tpx(11.))
+            .child(div().w(px(2.)).h(px(14.)).flex_shrink_0().bg(c("accent")))
+            .child(div().flex_1().min_w_0().text_color(c("text")).child(trs("Auto-generated starting floorplan")))
+            .child(btn(cx, light, "mgmt:plan:seed-use".into(), trs("Use this floorplan"), true, |a, cx| send(a, "plan.seed", json!({}), cx)))
+            .child(btn(cx, light, "mgmt:plan:seed-redo".into(), trs("Regenerate"), false, |a, cx| send(a, "plan.seed", json!({"redo": true}), cx)))
+            .into_any_element()
+    });
 
     let asks = d["asks"].as_array().cloned().unwrap_or_default();
     let ask_banner = (!asks.is_empty()).then(|| {
@@ -302,6 +316,8 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
             .into_any_element()
     });
 
+    let draw_tool = app.screens.mgmt.plan_ui.draw_tool;
+    let zone_rail = mgmt_plan_canvas::active_zone_rail(&app.screens.mgmt.plan_ui);
     let view_bar = div()
         .flex_shrink_0()
         .flex()
@@ -322,6 +338,21 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                 .child(chip(cx, light, "mgmt:plan:grid:pair", trs("Side by side"), grid_mode == GridMode::Pair, |a, cx| { a.screens.mgmt.plan_ui.grid_mode = GridMode::Pair; cx.notify(); }))
                 .child(chip(cx, light, "mgmt:plan:grid:all", trs("All layers"), grid_mode == GridMode::All, |a, cx| { a.screens.mgmt.plan_ui.grid_mode = GridMode::All; cx.notify(); }))
                 .child(chip(cx, light, "mgmt:plan:grid:single", trs("Single"), grid_mode == GridMode::Single, |a, cx| { a.screens.mgmt.plan_ui.grid_mode = GridMode::Single; cx.notify(); }))
+                .child(div().w(px(1.)).h(px(12.)).bg(c("line")))
+                .child(chip(cx, light, "mgmt:plan:tool:group", trs("+ Group"), draw_tool == DrawTool::AddGroup, |a, cx| {
+                    a.screens.mgmt.plan_ui.draw_tool = if a.screens.mgmt.plan_ui.draw_tool == DrawTool::AddGroup { DrawTool::Select } else { DrawTool::AddGroup };
+                    cx.notify();
+                }))
+                .child(chip(cx, light, "mgmt:plan:tool:zone", trs("+ Zone"), draw_tool == DrawTool::PaintZone, |a, cx| {
+                    a.screens.mgmt.plan_ui.draw_tool = if a.screens.mgmt.plan_ui.draw_tool == DrawTool::PaintZone { DrawTool::Select } else { DrawTool::PaintZone };
+                    cx.notify();
+                }))
+                .when(draw_tool == DrawTool::PaintZone, |b| {
+                    b.child(chip(cx, light, "mgmt:plan:tool:rail", zone_rail.to_string(), false, |a, cx| {
+                        mgmt_plan_canvas::cycle_zone_rail(&mut a.screens.mgmt.plan_ui);
+                        cx.notify();
+                    }))
+                })
                 .child(div().w(px(1.)).h(px(12.)).bg(c("line")))
                 .child(chip(cx, light, "mgmt:plan:sync", trs("Link zoom"), sync_zoom, |a, cx| { a.screens.mgmt.plan_ui.sync_zoom = !a.screens.mgmt.plan_ui.sync_zoom; cx.notify(); }))
                 .child(btn(cx, light, "mgmt:plan:fit".into(), trs("Fit"), false, |a, cx| { a.screens.mgmt.plan_ui.fit_all(); cx.notify(); }))
@@ -373,8 +404,54 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
         row.into_any_element()
     });
 
+    let placements = mgmt_plan_canvas::resolved_placements(app, d);
     let move_layer_open = app.screens.mgmt.plan_ui.move_layer_open;
     let sel_inspector = app.screens.mgmt.plan_sel.as_ref().and_then(|sel_id| {
+        if let Some(pl) = placements.iter().find(|p| p["id"].as_str() == Some(sel_id.as_str())) {
+            let id = sel_id.clone();
+            let name = s(pl, "name").to_string();
+            let locked = pl["locked"] == true;
+            let col = mgmt_plan_canvas::placement_color(&name, s(pl, "color"));
+            let parts: Vec<&str> = pl["parts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let parts_preview = if parts.len() <= 8 {
+                parts.join(", ")
+            } else {
+                format!("{}, +{}", parts[..8].join(", "), parts.len() - 8) // i18n-ok: refdes list
+            };
+            let id_lock = id.clone();
+            let id_del = id.clone();
+            let mut box_el = div()
+                .flex_shrink_0().flex().flex_col().gap(px(4.)).px_2().py(px(6.)).border_b_1().border_color(c("rule")).bg(c("panel")).text_size(crate::scale::tpx(11.))
+                .child(
+                    div().flex().flex_wrap().items_center().gap(px(6.))
+                        .child(div().size(px(10.)).bg(rgb(col)))
+                        .child(div().font_weight(FontWeight::BOLD).text_color(c("text")).child(name))
+                        .child(div().text_color(c("dim")).child(format!("{} {}", parts.len(), trs("parts")))) // i18n-ok: part count
+                        .when(locked, |x| x.child(div().px_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(trs("Locked"))))
+                        .child(div().flex_1())
+                        .child(btn(cx, light, "mgmt:plan:ins:lock".into(), if locked { trs("Unlock") } else { trs("Lock") }, false, move |a, cx| {
+                            mgmt_plan_canvas::commit_item_fields(a, &id_lock, json!({"locked": !locked}), cx);
+                        }))
+                        .when(!locked, |x| {
+                            let did = id_del.clone();
+                            x.child(btn(cx, light, "mgmt:plan:ins:del".into(), trs("Delete"), false, move |a, cx| {
+                                mgmt_plan_canvas::delete_item(a, &did, cx);
+                            }))
+                        })
+                        .child(div().id("plan-ins-close").cursor_pointer().px_1().text_color(c("dim")).hover(|s| s.text_color(c("text"))).child("\u{d7}")
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                a.screens.mgmt.plan_sel = None;
+                                cx.notify();
+                            }))),
+                );
+            if !parts_preview.is_empty() {
+                box_el = box_el.child(div().text_size(crate::scale::tpx(10.)).font(crate::art::mono_font()).text_color(c("dim")).child(parts_preview));
+            }
+            if view_mode != ViewMode::List && !locked {
+                box_el = box_el.child(div().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(trs("Drag group to move · Drag corners to resize · Delete key removes")));
+            }
+            return Some(box_el.into_any_element());
+        }
         let mut found: Option<(String, Value)> = None;
         for l in &all_layers_arr {
             for it in l["items"].as_array().into_iter().flatten() {
@@ -697,7 +774,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
             .into_any_element(),
         ViewMode::List => list.into_any_element(),
     };
-    div().size_full().flex().flex_col().children(head).child(act_row).child(view_bar).children(layer_bar).children(ask_banner).children(refused).children(keys).children(stackup_box).children(sel_inspector).child(main_body).children(drawn).into_any_element()
+    div().size_full().flex().flex_col().children(head).children(seed_banner).child(act_row).child(view_bar).children(layer_bar).children(ask_banner).children(refused).children(keys).children(stackup_box).children(sel_inspector).child(main_body).children(drawn).into_any_element()
 }
 
 #[cfg(test)]
