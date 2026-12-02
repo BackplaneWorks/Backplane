@@ -35,19 +35,28 @@ pub fn provider_row(link: &str, name: &str, p: &Value, keymode: bool) -> Value {
     if s(p, "kind") == "google" { return google_row(&v, name, p) }
     let sess = &p["session"]; let inst = &p["install"];
     if sess["running"] == true {
+        let (url, code) = (s(sess, "url"), s(sess, "code"));
+        let send = btn(if keymode { "Send the key" } else { "Send" }, "secret-save", &format!("{}\u{1f}{v}", if keymode { "@signin-key" } else { "@signin" }), false);
+        // a sign-in with a link is two steps in words: its screen, the terminal keys and the key mode are for the ones with none (a CLI
+        // that signs in only in its own terminal)
+        if !url.is_empty() {
+            let second = if code.is_empty() { "2. Paste the code the page shows into the box, then Send.".to_string() } else { format!("2. Enter this code there: {code}") };
+            let mut b = vec![btn("Open the link", "open-url", url, true), btn("Copy the link", "copy", url, false)];
+            if !code.is_empty() { b.push(btn("Copy the code", "copy", code, false)) }
+            b.push(send); b.push(btn("Stop", "machine-signin-stop", &v, false));
+            let mut r = row(&format!("{title}: signing in on {name}"), &format!("1. Open the link and sign in.\n{second}"), b);
+            r["fields"] = json!([masked("sikeys", "The code the page shows")]);
+            return r
+        }
         let mut note = vec![];
-        if !s(sess, "code").is_empty() { note.push(format!("Code: {}", s(sess, "code"))) }
         if !s(p, "hint").is_empty() { note.push(s(p, "hint").to_string()) }
         let lines: Vec<&str> = sess["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         if !lines.is_empty() { note.push(lines.join("\n")) }
-        let mut b = vec![];
-        if !s(sess, "url").is_empty() { b.push(btn("Open the link", "open-url", s(sess, "url"), true)); b.push(btn("Copy the link", "copy", s(sess, "url"), false)) }
-        if !s(sess, "code").is_empty() { b.push(btn("Copy the code", "copy", s(sess, "code"), false)) }
-        b.push(btn("This is a key", "machine-signin-keymode", &v, keymode));
-        b.push(btn(if keymode { "Send the key" } else { "Send" }, "secret-save", &format!("{}\u{1f}{v}", if keymode { "@signin-key" } else { "@signin" }), false));
+        if note.is_empty() { note.push(format!("Starting the sign-in on {name}.")) }
+        let mut b = vec![btn("This is a key", "machine-signin-keymode", &v, keymode), send];
         for (k, l) in [("enter", "Enter"), ("up", "↑"), ("down", "↓"), ("esc", "Esc")] { b.push(btn(l, "machine-signin-key", &format!("{v}\u{1f}{k}"), false)) }
         b.push(btn("Stop", "machine-signin-stop", &v, false));
-        let mut r = toned(row(&format!("{title}: signing in on {name}"), &note.join("\n"), b), "warn");
+        let mut r = row(&format!("{title}: signing in on {name}"), &note.join("\n"), b);
         r["fields"] = json!([masked("sikeys", if keymode { "The key: kept in that machine's vault and typed from there" } else { "Type there (a code, an answer), then Send" })]);
         return r
     }
@@ -123,7 +132,7 @@ pub fn rows(link: &str, info: &Value) -> Vec<Value> {
     let p = of(info);
     if s(&p, "link") != link || link.is_empty() { return vec![] }
     let name = if s(&p, "name").is_empty() { "that machine" } else { s(&p, "name") };
-    let mut r = vec![row(&format!("Agents on {name}"), &format!("Each agent signs in once on {name}: the sign-in runs there and shows here. Account files stay on their machine."),
+    let mut r = vec![row(&format!("Agents on {name}"), &format!("Each agent signs in once on {name}. The sign-in runs there; this computer only shows it."),
         vec![btn("Check again", "machine-signin-open", link, false), btn("Close", "machine-signin-close", link, false)])];
     // a terminal there, for anything a sign-in's own steps do not cover
     if let Some(first) = p["data"]["providers"].as_array().and_then(|a| a.iter().find(|x| x["installed"] == true && s(x, "kind") != "google")) { if let Some(b) = r[0]["buttons"].as_array_mut() { b.insert(1, btn("Open a terminal there", "machine-signin-shell", &val(link, s(first, "id")), false)) } }
@@ -151,6 +160,11 @@ pub fn rows(link: &str, info: &Value) -> Vec<Value> {
         if let Some(p) = gone.iter().find(|p| p["installable"] != true) { b.push(btn("Open a terminal there", "machine-signin-shell", &val(link, s(p, "id")), false)) }
         r.push(toned(row(&format!("Not installed on {name}"), &gone.iter().map(|p| s(p, "title")).collect::<Vec<_>>().join(", "), b), "dim"));
     }
+    // one lit button in the panel: the link of a sign-in that runs, else the first way to sign in that is still to do (the rest stay, quiet)
+    let mut lit = r.iter().any(|x| x["buttons"].as_array().map_or(false, |b| b.iter().any(|b| s(b, "action") == "open-url" && b["on"] == true)));
+    for x in &mut r { for b in x["buttons"].as_array_mut().into_iter().flatten() {
+        if matches!(s(b, "action"), "machine-signin" | "machine-signin-sync" | "machine-signin-install") && b["on"] == true { if lit { b["on"] = json!(false) } lit = true }
+    } }
     r
 }
 /// The open panel's rows, whichever machine it is for (Settings, Machines puts them under the linked machines).
@@ -177,7 +191,8 @@ mod tests {
         let g = |sess: Value, who: &str, expired: bool, ready: bool| json!({"id":"google","kind":"google","title":"Google","installed":true,"ready":ready,"line":"no client yet","signed":if who.is_empty() { "no" } else { "yes" },"who":who,"expired":expired,"session":sess});
         let row_of = |p: Value| { let mut d = data(); d["providers"].as_array_mut().unwrap().push(p); rows("p1", &info(d, json!({}), "")).into_iter().find(|r| r["label"].as_str().unwrap().starts_with("Google")).unwrap() };
         let none = row_of(g(Value::Null, "", false, true));
-        assert_eq!((none["label"].as_str().unwrap(), actions(&none)), ("Google", vec!["machine-signin".to_string()])); assert_eq!(none["buttons"][0]["value"], "p1\u{1f}google"); assert_eq!(none["buttons"][0]["on"], true);
+        assert_eq!((none["label"].as_str().unwrap(), actions(&none)), ("Google", vec!["machine-signin".to_string()])); assert_eq!(none["buttons"][0]["value"], "p1\u{1f}google"); assert_eq!(none["buttons"][0]["on"], false, "one lit button in the panel, and Claude's one sign-in above has it");
+        { let mut d = data(); d["providers"] = json!([g(Value::Null, "", false, true)]); let local = json!({"sync":[{"id":"s1","label":"Claude sync 1","state":"connected"}]}); let r = rows("p1", &info(d, local, "")); assert_eq!(r.last().unwrap()["buttons"][0]["on"], true, "alone, it is the lit one"); }
         let run = row_of(g(json!({"state":"running","running":true,"url":"https://accounts.google.com/o/oauth2/v2/auth?state=s","code":"","lines":[]}), "", false, true));
         assert_eq!(run["label"], "Google: signing in on boat-hub"); assert_eq!(actions(&run), ["open-url", "copy", "secret-save", "machine-signin-stop"], "one press opens it; no terminal keys, no key mode");
         assert_eq!(run["buttons"][0]["value"], "https://accounts.google.com/o/oauth2/v2/auth?state=s"); assert_eq!(run["buttons"][2]["value"], "@signin\u{1f}p1\u{1f}google");
@@ -211,18 +226,26 @@ mod tests {
         let mut d = data(); d["providers"][3]["install"] = json!({"state":"failed","note":"Could not download"});
         let r = rows("p1", &info(d, json!({}), "")); assert_eq!((actions(&r[5]), r[5]["tone"].as_str().unwrap()), (vec!["machine-signin-install".to_string()], "bad"));
     }
-    #[test] fn a_sign_in_running_there_shows_its_link_code_and_a_box_to_type_in() {
+    #[test] fn a_sign_in_running_there_is_two_steps_with_its_link_and_a_box_and_a_terminal_only_one_shows_its_screen() {
         let r = &rows("p1", &info(data(), json!({}), ""))[3];
-        let a = actions(r);
-        assert_eq!(&a[..3], ["open-url", "copy", "copy"]); assert!(a.contains(&"secret-save".to_string()) && a.last().unwrap() == "machine-signin-stop");
-        assert!(r["note"].as_str().unwrap().starts_with("Code: ABCD-EFGH\nOpen the link\nEnter this code"), "{}", r["note"]);
-        assert_eq!(r["fields"][0], json!({"name":"sikeys","hint":"Type there (a code, an answer), then Send","secret":true,"vault":true,"value":""}), "masked, held by the client, never a draft");
+        assert_eq!(actions(r), ["open-url", "copy", "copy", "secret-save", "machine-signin-stop"], "the link, the code, Send and Stop: no terminal keys");
+        assert_eq!(r["note"], "1. Open the link and sign in.\n2. Enter this code there: ABCD-EFGH"); assert!(r["tone"].is_null(), "a sign-in is not a warning");
+        assert_eq!(r["fields"][0], json!({"name":"sikeys","hint":"The code the page shows","secret":true,"vault":true,"value":""}), "masked, held by the client, never a draft");
         assert!(r["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "secret-save" && b["value"] == "@signin\u{1f}p1\u{1f}codex"));
-        let mut i = info(data(), json!({}), ""); let mut p = of(&i); p["keymode"] = json!(["codex"]); i["signin.there"] = json!(p.to_string());
+        let all = rows("p1", &info(data(), json!({}), ""));
+        assert_eq!(all.iter().flat_map(|x| x["buttons"].as_array().unwrap()).filter(|b| b["on"] == true).count(), 1, "the link is the one lit button while a sign-in runs");
+        // no code on the screen: the page shows one to paste
+        let mut d = data(); d["providers"][1]["session"]["code"] = json!("");
+        assert_eq!(rows("p1", &info(d, json!({}), ""))[3]["note"], "1. Open the link and sign in.\n2. Paste the code the page shows into the box, then Send.");
+        // no link: the CLI signs in in its own terminal, so its last lines and the keys are shown
+        let mut d = data(); d["providers"][1]["session"]["url"] = json!(""); d["providers"][1]["session"]["code"] = json!("");
+        let mut i = info(d, json!({}), "");
+        let t = rows("p1", &i)[3].clone();
+        assert_eq!(t["note"], "Open the link\nEnter this code"); assert!(t["buttons"].as_array().unwrap().iter().any(|b| b["value"] == "p1\u{1f}codex\u{1f}enter"));
+        let mut p = of(&i); p["keymode"] = json!(["codex"]); i["signin.there"] = json!(p.to_string());
         let k = &rows("p1", &i)[3];
         assert!(k["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "machine-signin-keymode" && b["on"] == true), "the toggle is lit");
         assert!(k["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "secret-save" && b["value"] == "@signin-key\u{1f}p1\u{1f}codex"), "its Send goes through the vault there");
-        assert!(r["buttons"].as_array().unwrap().iter().any(|b| b["value"] == "p1\u{1f}codex\u{1f}enter"));
     }
     #[test] fn the_sync_token_is_made_here_and_said_to_reach_that_machine() {
         let none = sync_row("p1", "boat-hub", &json!({"sync":[]}), &json!({}));

@@ -556,7 +556,7 @@ pub fn warnings(name: &str, st: &Value, uber: &str, need: &[String]) -> Vec<Stri
     need.iter().filter(|p| p.as_str() != uber).filter_map(|p| provider_issue(name, st, p)).map(|w| format!("{w}: the bots on it use the next provider in the fallback order until you sign in there")).collect()
 }
 /// The provider the uberbot's own thread runs on now ("claude" when it names none, or there is no uberbot).
-async fn uber_provider(hub: &Arc<Hub>) -> String {
+pub async fn uber_provider(hub: &Arc<Hub>) -> String {
     let th = match crate::bots::api::of(hub) { Some(b) => { let w = b.world().await; let u = w.uber_bot(); if u.is_empty() { String::new() } else { w.bot(&u).map(|x| x.thread.clone()).unwrap_or_default() } } None => String::new() };
     let p = hub.model().await.threads.get(&th).map(|t| t.provider.clone()).unwrap_or_default();
     if p.is_empty() { "claude".into() } else { p }
@@ -928,8 +928,9 @@ pub fn rows(uber: bool, at: &str, mv: &str, offer: &Value) -> Vec<Value> {
     } else if uber && !targets.is_empty() {
         r.push(row("Uberbot", "Runs on this computer, so it stops when this computer sleeps. Bots, routines, reminders and phone alerts run here too.", if moving { vec![] } else { targets.iter().map(|l| btn(&format!("Move Uberbot to {}", gs(l, "name")), gs(l, "id"))).collect() }));
     } else { return r }
-    if !gs(&mv, "state").is_empty() && gs(&mv, "state") != "idle" {
-        let note = match gs(&mv, "state") { "moving" => format!("Moving now: {} {}", gs(&mv, "step"), gs(&mv, "note")), "done" => format!("Moved to {}.", gs(&mv, "note")), _ => format!("The move did not finish: {}", gs(&mv, "note")) };
+    // (a move that is done says nothing more: the row above says where the uberbot runs now)
+    if !matches!(gs(&mv, "state"), "" | "idle" | "done") {
+        let note = match gs(&mv, "state") { "moving" => format!("Moving now: {} {}", gs(&mv, "step"), gs(&mv, "note")), _ => format!("The move did not finish: {}", gs(&mv, "note")) };
         let mut x = row("Uberbot move", note.trim(), vec![]); if gs(&mv, "state") == "failed" { x["tone"] = json!("bad") } r.push(x);
         if let Some(w) = warn_note(&mv) { let mut x = row("Not signed in there yet", &w, vec![]); x["tone"] = json!("warn"); r.push(x); }
     }

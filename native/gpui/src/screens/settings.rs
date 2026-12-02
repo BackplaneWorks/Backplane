@@ -34,7 +34,7 @@ pub fn parse(settings: &Value) -> Vec<Row> {
         fields: r["fields"].as_array().into_iter().flatten().map(|f| { let vault = f["vault"].as_bool().unwrap_or(false); Field { name: string(f, "name"), hint: string(f, "hint"), secret: f["secret"].as_bool().unwrap_or(false), value: if vault { String::new() } else { string(f, "value") }, vault } }).collect(),
         qr: r["qr"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect(),
         qrnote: string(r, "qrnote"), local: r["local"].as_bool().unwrap_or(false), tone: string(r, "tone"),
-        kind: string(r, "kind"), raw: if r["kind"].is_string() || r["in"] == true || r["progress"].is_number() || r["sublink"].is_object() || r["adv"] == true || r["changed"] == true || r["intro"] == true || r["step"].is_string() || r["head"] == true
+        kind: string(r, "kind"), raw: if r["kind"].is_string() || r["in"] == true || r["progress"].is_number() || r["sublink"].is_object() || r["adv"] == true || r["changed"] == true || r["intro"] == true || r["step"].is_string() || r["head"] == true || r["sub"] == true
             || r["select"].is_object()
             || r["fields"].as_array().map_or(false, |f| f.iter().any(|f| f["w"].is_u64())) { r.clone() } else { Value::Null },
     }).collect()
@@ -864,6 +864,8 @@ pub fn structure(settings: &Value) -> String {
     serde_json::json!({"keys": settings.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(), "rows": rows}).to_string()
 }
 
+/// How far a `sub` row is set in from its rule.
+const SUB_IN: f32 = 15.;
 /// The most chips on one line of a row's controls.
 const CHIPS_PER_LINE: usize = 6;
 /// A hub row as a dialog row: label and muted note on the left, the controls on the right, a hairline under it. A row that is only a label is a
@@ -872,6 +874,10 @@ const CHIPS_PER_LINE: usize = 6;
 /// `changed` has a mark after its label, and Reset when it says how (`reset`).
 /// `avail`: the width the row is laid out in (`Fit::rows`); `row_fit` decides from it whether the controls go beside the words or under them.
 pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, select_ui: Option<&super::dropdown::SelectUi>, r: &Row, i: usize, avail: f32) -> AnyElement {
+    // a row that is the body of the one above it (the hub's `sub`: a machine's sign-in panel under its step): the row as usual, set in by the
+    // step's mark with a rule down its left
+    if r.raw["sub"] == true { let mut inner = r.clone(); inner.raw["sub"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, &inner, i, avail - SUB_IN - 13.);
+        return div().ml(px(6.)).pl(px(SUB_IN)).border_l_1().border_color(theme::color(light, "rule")).child(e).into_any_element() }
     // a row drawn inside the card above it (a server's details): the row as usual, framed as the card's continuation
     if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
     if !r.kind.is_empty() { if let Some(e) = super::cards::el(cx, light, fields, r, i, avail) { return e } }

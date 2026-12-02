@@ -1783,22 +1783,31 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
                 ],
             ));
         } else {
-            let mut sign_in_row = row(
+            let sign_in_row = row(
                 "Backplane Enterprise",
-                "Sign in to use the Cloud VMs your organization runs, with no Tailscale and no open ports.",
+                "For teams: sign in to use the Cloud VMs your organization runs, with no Tailscale and no open ports. Organization SSO, another server and API tokens are under Advanced.",
                 vec![
-                    btn("Sign in with GitHub", "enterprise-login", "github", true),
+                    btn("Sign in with GitHub", "enterprise-login", "github", false),
                     btn("Sign in with Google", "enterprise-login", "google", false),
+                ],
+            );
+            r.push(sign_in_row);
+            // rarely needed: an organization's own sign-in, another server, a pasted token
+            let mut more = row(
+                "Backplane Enterprise: organization sign-in",
+                "Your organization's slug for SSO, the server's address when it is not Backplane's, or an API token.",
+                vec![
                     btn("Sign in with Org SSO", "enterprise-login", "sso", false),
                     btn("Save API token", "enterprise-token", "", false),
                 ],
             );
-            sign_in_row["fields"] = json!([
+            more["fields"] = json!([
                 field("ent_url", DEFAULT_URL, false, &ent_url),
                 field("ent_org", "Organization slug (for Enterprise SSO)", false, &ent_org),
                 field("ent_token", "Or paste API token (bpe_...)", true, ""),
             ]);
-            r.push(sign_in_row);
+            more["adv"] = json!(true);
+            r.push(more);
         }
         if let Some(err) = v["err"].as_str().filter(|s| !s.is_empty()) {
             let mut warn_row = row("Enterprise sign-in error", err, vec![]);

@@ -2370,8 +2370,8 @@ mod tests {
         let r = crate::net::machinespage::page(&crate::net::machinespage::Facts { d: &json!({"linked": linked}), info: &json!({"home.move": r#"{"state":"failed","note":"no room"}"#}), uber: true, home_at: "", stays_on: false, hidden: vec!["m1".into()] }, &|_| String::new());
         let m = mark_adv("machines", r.clone());
         let adv: Vec<&Value> = m.iter().filter(|x| x["adv"] == true).collect();
-        assert_eq!(adv.iter().map(|x| s(x, "label")).collect::<Vec<_>>(), ["Rename a machine", "Remove Rename a machine", "This machine stays on"], "{m:?}");
-        assert_eq!(adv[0]["buttons"][0]["action"], "machine-rename", "the rename, not the machine");
+        assert_eq!(adv.iter().map(|x| s(x, "label")).collect::<Vec<_>>(), ["Backplane Enterprise: organization sign-in", "Rename a machine", "Remove Rename a machine", "This machine stays on"], "{m:?}");
+        assert_eq!(adv[1]["buttons"][0]["action"], "machine-rename", "the rename, not the machine");
         assert!(m.iter().any(|x| x["label"] == "Rename a machine" && x["adv"].is_null() && x["machine"] == "m1") && m.iter().any(|x| x["label"] == "Uberbot" && x["adv"].is_null()) && m.iter().any(|x| x["label"] == "Uberbot move" && x["adv"].is_null()));
         assert_eq!(m.len(), r.len());
         // the other phone pages are as they were
