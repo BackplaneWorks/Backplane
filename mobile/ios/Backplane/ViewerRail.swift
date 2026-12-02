@@ -72,6 +72,14 @@ struct DViewerRailTab: Equatable, Identifiable {
     var why: String
 }
 
+/// Split layout toggle state derived from the hub's `group == "layout"` (`id == "split"`) rail entry.
+struct DViewerSplitToggle: Equatable {
+    var available: Bool
+    var active: Bool
+    var visible: Bool
+    var why: String = ""
+}
+
 enum ViewerRailStatus: Equatable { case noFeature, loading, loaded, failed }
 
 struct ViewerRailRequest: Equatable {
@@ -185,6 +193,36 @@ struct ViewerRailState: Equatable {
         )
     }
 
+    func splitToggle(hasRail: Bool, currentTab: String) -> DViewerSplitToggle {
+        let active = currentTab == "Split"
+        let entry = entries.first { $0.id == "split" }
+        let available: Bool
+        if !hasRail || (status == .failed && !hasGood) {
+            available = true
+        } else if let entry {
+            available = entry.state != "disabled" && (has?.available("Split") ?? true)
+        } else if let has {
+            available = has.available("Split")
+        } else {
+            available = false
+        }
+        let visible = active || (available && ViewerRail.isSplitDesignTab(currentTab))
+        return DViewerSplitToggle(available: available, active: active, visible: visible, why: entry?.why ?? "")
+    }
+
+    func toggleSplit(currentTab: String, lastDesignTab: String) -> ViewerRailTapOutcome {
+        let fallback = ViewerRail.isSplitDesignTab(lastDesignTab) ? lastDesignTab : "Board"
+        let target = currentTab == "Split" ? fallback : "Split"
+        let changed = target != currentTab
+        return ViewerRailTapOutcome(
+            state: onLocalSelect(),
+            tab: target,
+            tabChanged: changed,
+            shouldWatch: changed && ViewerRail.watchesPlot(target),
+            stopWatch: false
+        )
+    }
+
     func onReply(
         _ token: ViewerRailRequest,
         entries: [DViewerRailEntry],
@@ -203,17 +241,23 @@ struct ViewerRailState: Equatable {
         }
         let tabs = ViewerRail.phoneTabs(entries, gerbersSupported: gerbersSupported)
         func isAvailable(_ t: DViewerRailTab) -> Bool { !t.disabled && (has == nil || has!.available(t.tab)) }
+        let splitEntry = entries.first { $0.id == "split" }
+        let splitAvailable: Bool = {
+            if let splitEntry { return splitEntry.state != "disabled" && (has == nil || has!.available("Split")) }
+            return has != nil && has!.available("Split")
+        }()
         let currentEntry = tabs.first { $0.tab == currentTab }
-        let currentValid = currentEntry != nil && isAvailable(currentEntry!)
+        let currentValid = currentTab == "Split" ? splitAvailable : (currentEntry != nil && isAvailable(currentEntry!))
+        let hubOnTab = tabs.first { $0.on && isAvailable($0) }?.tab ?? ((splitEntry?.state == "on" && splitAvailable) ? "Split" : nil)
         let nextTab: String
         if !currentValid {
-            nextTab = tabs.first { $0.on && isAvailable($0) }?.tab
+            nextTab = hubOnTab
                 ?? tabs.first { isAvailable($0) }?.tab
                 ?? ""
         } else if hasFileLink || localSelectionSeq > 0 {
             nextTab = currentTab
         } else {
-            nextTab = tabs.first { $0.on && isAvailable($0) }?.tab ?? currentTab
+            nextTab = hubOnTab ?? currentTab
         }
         var next = self
         next.status = .loaded
@@ -317,11 +361,13 @@ enum ViewerRail {
     ]
     private static let tabToId: [String: String] = Dictionary(uniqueKeysWithValues: idToTab.map { ($0.value, $0.key) })
     private static let watchTabs: Set<String> = ["Board", "Schematic", "3D", "Gerbers", "Split", "Mech"]
+    private static let splitDesignTabs: Set<String> = ["Board", "Schematic", "3D"]
 
     static func watchesPlot(_ tab: String) -> Bool { watchTabs.contains(tab) }
+    static func isSplitDesignTab(_ tab: String) -> Bool { splitDesignTabs.contains(tab) }
 
     static let fallbackTabs: [DViewerRailTab] = [
-        "board", "schematic", "3d", "split", "mech", "files", "diff", "review", "browser",
+        "board", "schematic", "3d", "mech", "files", "diff", "review", "browser",
     ].map { id in
         let tab = idToTab[id]!
         return DViewerRailTab(id: id, tab: tab, label: tab, disabled: false, on: false, why: "")
@@ -331,11 +377,12 @@ enum ViewerRail {
     static func idForTab(_ tab: String) -> String { tabToId[tab] ?? tab.lowercased() }
 
     /// Filter and map the hub's ordered `viewer.rail` entries to the phone strip.
-    /// Preserves hub order, drops `group == "tools"` and unsupported ids (`simulation`, `gerbers` unless supported).
+    /// Preserves hub order, drops `group == "tools"`, `group == "layout"` (Split lives in the header layout toggle),
+    /// and unsupported ids (`simulation`, `gerbers` unless supported).
     /// Does NOT substitute `fallbackTabs` when empty: an authoritative empty reply stays empty.
     static func phoneTabs(_ entries: [DViewerRailEntry], gerbersSupported: Bool) -> [DViewerRailTab] {
         entries.compactMap { e in
-            if e.group == "tools" { return nil }
+            if e.group == "tools" || e.group == "layout" || e.id == "split" { return nil }
             if e.id == "simulation" { return nil }
             if e.id == "gerbers" && !gerbersSupported { return nil }
             guard let tab = idToTab[e.id] else { return nil }

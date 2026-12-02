@@ -44,6 +44,14 @@ data class ViewerRailTab(
     val why: String = "",
 )
 
+/** Split layout toggle state derived from the hub's `group == "layout"` (`id == "split"`) rail entry. */
+data class ViewerSplitToggle(
+    val available: Boolean,
+    val active: Boolean,
+    val visible: Boolean,
+    val why: String = "",
+)
+
 enum class ViewerRailStatus { NO_FEATURE, LOADING, LOADED, FAILED }
 
 data class ViewerRailRequest(
@@ -157,6 +165,32 @@ data class ViewerRailState(
         )
     }
 
+    fun splitToggle(hasRail: Boolean, currentTab: String): ViewerSplitToggle {
+        val active = currentTab == "Split"
+        val entry = entries.firstOrNull { it.id == "split" }
+        val available = when {
+            !hasRail || (status == ViewerRailStatus.FAILED && !hasGood) -> true
+            entry != null -> entry.state != "disabled" && (has?.available("Split") ?: true)
+            has != null -> has.available("Split")
+            else -> false
+        }
+        val visible = active || (available && ViewerRail.isSplitDesignTab(currentTab))
+        return ViewerSplitToggle(available = available, active = active, visible = visible, why = entry?.why.orEmpty())
+    }
+
+    fun toggleSplit(currentTab: String, lastDesignTab: String): ViewerRailTapOutcome {
+        val fallback = if (ViewerRail.isSplitDesignTab(lastDesignTab)) lastDesignTab else "Board"
+        val target = if (currentTab == "Split") fallback else "Split"
+        val changed = target != currentTab
+        return ViewerRailTapOutcome(
+            state = onLocalSelect(),
+            tab = target,
+            tabChanged = changed,
+            shouldWatch = changed && ViewerRail.watchesPlot(target),
+            stopWatch = false,
+        )
+    }
+
     fun onReply(
         token: ViewerRailRequest,
         entries: List<ViewerRailEntry>,
@@ -175,16 +209,24 @@ data class ViewerRailState(
         }
         val tabs = ViewerRail.phoneTabs(entries, gerbersSupported)
         fun isAvailable(t: ViewerRailTab): Boolean = !t.disabled && (has == null || has.available(t.tab))
+        val splitEntry = entries.firstOrNull { it.id == "split" }
+        val splitAvailable = if (splitEntry != null) {
+            splitEntry.state != "disabled" && (has == null || has.available("Split"))
+        } else {
+            has != null && has.available("Split")
+        }
         val currentEntry = tabs.firstOrNull { it.tab == currentTab }
-        val currentValid = currentEntry != null && isAvailable(currentEntry)
+        val currentValid = if (currentTab == "Split") splitAvailable else (currentEntry != null && isAvailable(currentEntry))
+        val hubOnTab = tabs.firstOrNull { it.on && isAvailable(it) }?.tab
+            ?: if (splitEntry?.state == "on" && splitAvailable) "Split" else null
         val nextTab = if (!currentValid) {
-            tabs.firstOrNull { it.on && isAvailable(it) }?.tab
+            hubOnTab
                 ?: tabs.firstOrNull { isAvailable(it) }?.tab
                 ?: ""
         } else if (hasFileLink || localSelectionSeq > 0) {
             currentTab
         } else {
-            tabs.firstOrNull { it.on && isAvailable(it) }?.tab ?: currentTab
+            hubOnTab ?: currentTab
         }
         val nextState = copy(
             status = ViewerRailStatus.LOADED,
@@ -293,12 +335,14 @@ object ViewerRail {
     private val tabToId = idToTab.entries.associate { (k, v) -> v to k }
 
     private val watchTabs = setOf("Board", "Schematic", "3D", "Gerbers", "Split", "Mech")
+    private val splitDesignTabs = setOf("Board", "Schematic", "3D")
 
     fun watchesPlot(tab: String): Boolean = tab in watchTabs
+    fun isSplitDesignTab(tab: String): Boolean = tab in splitDesignTabs
 
     /** Fallback static strip for hubs without feature `rail` (or failed request with no prior good list). */
     val fallbackTabs: List<ViewerRailTab> = listOf(
-        "board", "schematic", "3d", "split", "mech", "files", "diff", "review", "browser",
+        "board", "schematic", "3d", "mech", "files", "diff", "review", "browser",
     ).map { id ->
         val tab = idToTab.getValue(id)
         ViewerRailTab(id = id, tab = tab, label = tab, disabled = false, on = false)
@@ -338,11 +382,12 @@ object ViewerRail {
         ViewerRailReply(entries = parse(obj.optJSONArray("rail")), has = parseHas(obj.optJSONObject("has")))
 
     /** Filter and map the hub's ordered `viewer.rail` entries to the phone strip.
-     *  Preserves hub order, drops `group == "tools"` and unsupported ids (`simulation`, `gerbers` unless supported).
+     *  Preserves hub order, drops `group == "tools"`, `group == "layout"` (Split lives in the header layout toggle),
+     *  and unsupported ids (`simulation`, `gerbers` unless supported).
      *  Does NOT substitute `fallbackTabs` when empty: an authoritative empty reply stays empty. */
     fun phoneTabs(entries: List<ViewerRailEntry>, gerbersSupported: Boolean): List<ViewerRailTab> =
         entries.mapNotNull { e ->
-            if (e.group == "tools") return@mapNotNull null
+            if (e.group == "tools" || e.group == "layout" || e.id == "split") return@mapNotNull null
             if (e.id == "simulation") return@mapNotNull null
             if (e.id == "gerbers" && !gerbersSupported) return@mapNotNull null
             val tab = idToTab[e.id] ?: return@mapNotNull null

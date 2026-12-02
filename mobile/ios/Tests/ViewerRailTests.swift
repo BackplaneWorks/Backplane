@@ -36,7 +36,7 @@ check(ViewerRail.phoneTabs([
     DViewerRailEntry(id: "simulation", label: "Simulation", group: "design", state: "off"),
 ], gerbersSupported: false).isEmpty, "only tools/simulation stays empty")
 
-let staticTabs = ["Board", "Schematic", "3D", "Split", "Mech", "Files", "Diff", "Review", "Browser"]
+let staticTabs = ["Board", "Schematic", "3D", "Mech", "Files", "Diff", "Review", "Browser"]
 let noFeat = ViewerRailState(threadId: "t1")
 check(noFeat.strip(hasRail: false, gerbersSupported: false).map(\.tab) == staticTabs, "no feature uses static strip")
 
@@ -165,11 +165,36 @@ check(DViewerRailHas(board: true, schematic: true, mech: false, gerbers: false).
 let splitStale = [
     DViewerRailEntry(id: "board", label: "Board", group: "design", state: "off"),
     DViewerRailEntry(id: "schematic", label: "Schematic", group: "design", state: "disabled", why: "No schematic in this project"),
-    DViewerRailEntry(id: "split", label: "Split", group: "design", state: "on"),
+    DViewerRailEntry(id: "split", label: "Split", group: "layout", state: "on"),
 ]
 let (ss, sr) = ViewerRailState(threadId: "t1").beginRequest(threadId: "t1", hasRail: true)
 let splitOut = ss.onReply(sr, entries: splitStale, has: DViewerRailHas(board: true, schematic: false, mech: false, gerbers: false), hasRail: true, gerbersSupported: false, currentTab: "Split", hasFileLink: false)
 check(splitOut.accepted && splitOut.tab == "Board" && !splitOut.stopWatch, "reconciles away from Split to Board without stopWatch when schematic missing", splitOut)
+
+// Split (group == "layout") is omitted from strip tabs, Mech stays in design after 3D, and Split toggle drives Split <-> last design tab
+let grouped = [
+    DViewerRailEntry(id: "board", label: "Board", group: "design", state: "off"),
+    DViewerRailEntry(id: "schematic", label: "Schematic", group: "design", state: "off"),
+    DViewerRailEntry(id: "3d", label: "3D", group: "design", state: "off"),
+    DViewerRailEntry(id: "mech", label: "Mech", group: "design", state: "off"),
+    DViewerRailEntry(id: "split", label: "Split", group: "layout", state: "on"),
+    DViewerRailEntry(id: "files", label: "Files", group: "work", state: "off"),
+]
+let groupedTabs = ViewerRail.phoneTabs(grouped, gerbersSupported: false)
+check(groupedTabs.map(\.tab) == ["Board", "Schematic", "3D", "Mech", "Files"], "layout split omitted from strip, mech in design after 3D", groupedTabs.map(\.tab))
+
+let (sb, rb) = ViewerRailState(threadId: "t1").beginRequest(threadId: "t1", hasRail: true)
+let bothHas = DViewerRailHas(board: true, schematic: true, mech: true, gerbers: false)
+let keepSplit = sb.onReply(rb, entries: grouped, has: bothHas, hasRail: true, gerbersSupported: false, currentTab: "Split", hasFileLink: false)
+check(keepSplit.accepted && keepSplit.tab == "Split" && !keepSplit.stopWatch, "active Split stays on Split when board and schematic exist", keepSplit)
+check(keepSplit.state.splitToggle(hasRail: true, currentTab: "Board") == DViewerSplitToggle(available: true, active: false, visible: true, why: ""), "split toggle visible on Board")
+check(keepSplit.state.splitToggle(hasRail: true, currentTab: "Files") == DViewerSplitToggle(available: true, active: false, visible: false, why: ""), "split toggle hidden on Files")
+check(keepSplit.state.splitToggle(hasRail: true, currentTab: "Split") == DViewerSplitToggle(available: true, active: true, visible: true, why: ""), "split toggle active on Split")
+
+let enterSplit = keepSplit.state.toggleSplit(currentTab: "Schematic", lastDesignTab: "Schematic")
+check(enterSplit.tab == "Split" && enterSplit.tabChanged && enterSplit.shouldWatch && !enterSplit.stopWatch, "toggleSplit enters Split")
+let exitSplit = enterSplit.state.toggleSplit(currentTab: "Split", lastDesignTab: "Schematic")
+check(exitSplit.tab == "Schematic" && exitSplit.tabChanged && exitSplit.shouldWatch && !exitSplit.stopWatch, "toggleSplit returns to last design tab")
 
 print("viewer-rail: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -1,7 +1,8 @@
 // Right viewer rail: 72px wide, 48px vertical items, 2px left accent bar when active.
 // Renders verbatim from the hub's `viewer.rail` model (PR #1367 / #1376):
 // hub order, disabled entry dimmed via --rail-disabled / --rail-disabled-icon with hub `why`,
-// tools group separated by --rail-rule at bottom, Split pane omitted until docking tiles land.
+// tools group separated by --rail-rule at bottom, layout entries (e.g. Split) omitted from the rail
+// and read by pane-header layout controls instead.
 import { trs } from "./i18n";
 
 export interface RailEntry {
@@ -12,6 +13,17 @@ export interface RailEntry {
   key?: string;
   state: "on" | "off" | "disabled";
   why?: string;
+  present?: boolean;
+}
+
+/** Rail entries drawn as buttons on the right rail (drops legacy `commands` and `layout` actions like Split). */
+export function visibleRailEntries(items: RailEntry[]): RailEntry[] {
+  return items.filter((it) => it.id !== "commands" && it.group !== "layout" && it.id !== "split");
+}
+
+/** Layout action entry (e.g. `split`, group `"layout"`) kept on the wire for pane-header layout controls. */
+export function railLayoutEntry(items: RailEntry[], id = "split"): RailEntry | undefined {
+  return items.find((it) => it.id === id);
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -68,8 +80,8 @@ export class RailView {
   }
 
   public setItems(items: RailEntry[]): void {
-    // Draw the hub's `viewer.rail` list (omitting legacy duplicate `commands` entry).
-    this.items = items.filter((it) => it.id !== "commands");
+    // Draw the hub's `viewer.rail` list, omitting legacy `commands` and `layout` actions (e.g. Split).
+    this.items = visibleRailEntries(items);
     this.render();
   }
 
@@ -81,12 +93,14 @@ export class RailView {
   private renderButton(item: RailEntry): HTMLButtonElement {
     const isDisabled = item.state === "disabled";
     const isOn = !isDisabled && (item.state === "on" || (this.activeId !== "" && item.id === this.activeId));
+    const isPresent = !isDisabled && !isOn && item.present === true;
     const label = trs(item.label);
     const why = item.why ? trs(item.why) : "";
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "bp-rail-btn" + (isOn ? " active" : "") + (isDisabled ? " disabled" : "");
+    btn.className =
+      "bp-rail-btn" + (isOn ? " active" : "") + (isPresent ? " present" : "") + (isDisabled ? " disabled" : "");
     btn.disabled = isDisabled;
     btn.setAttribute("aria-pressed", isOn ? "true" : "false");
     if (isDisabled) {
