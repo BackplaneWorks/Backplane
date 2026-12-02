@@ -80,7 +80,8 @@ object DataClient {
     var pairingError by mutableStateOf(""); var pairingBusy by mutableStateOf(false)
     /** a pairing link that came from outside the app: nothing happens until the person says so */
     var askLink by mutableStateOf<String?>(null)
-    val hubName get() = link?.let { Pairing.key(it) } ?: ""
+    fun hubLabel(key: String): String = EnterpriseAuth.displayNameForKey(key) ?: key
+    val hubName get() = link?.let { Pairing.key(it)?.let(::hubLabel) } ?: ""
 
     private var ws: WebSocket? = null
     private var inflater: java.util.zip.Inflater? = null
@@ -138,6 +139,15 @@ object DataClient {
         if (Pairing.malformedInvitation(text)) { pairingError = Msg.android_pair_link_partial; return }
         adopt(text.trim())
     }
+    fun connectEnterpriseHub(link: String) {
+        pairingError = ""
+        adopt(link)
+    }
+    fun forgetEnterpriseHubs(baseUrl: String) {
+        val origin = HubList.origin(baseUrl) ?: return
+        val toForget = links.filter { Pairing.isRelayHub(it) && HubList.origin(it) == origin }.mapNotNull { Pairing.key(it) }.distinct()
+        toForget.forEach { forgetHub(it) }
+    }
     private fun save(next: List<String>) { links = next; prefs().edit().putString("links", HubList.encode(next)).remove("link").apply() }
     private fun adopt(l: String) {
         if (Pairing.key(l) == null) { pairingError = Msg.android_pair_link_none; return }
@@ -192,7 +202,9 @@ object DataClient {
         conn = Conn.CONNECTING
         heard = System.currentTimeMillis(); strip()
         val url = base + (if (base.contains("?")) "&" else "?") + "data=1&enc=json&z=deflate"
-        ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+        val rb = Request.Builder().url(url)
+        Pairing.token(l)?.takeIf { it.isNotEmpty() }?.let { rb.header("Authorization", "Bearer $it") }
+        ws = http.newWebSocket(rb.build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) { scope.launch { if (g == gen) { heard = System.currentTimeMillis(); handle(text, g) } } }
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) { val b = bytes.toByteArray(); scope.launch { if (g == gen) { heard = System.currentTimeMillis(); handleBinary(b, g) } } }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { scope.launch { lost(g, "closed") } }
@@ -352,8 +364,15 @@ object DataClient {
         val r = probe.newCall(Request.Builder().url(Pairing.http(l, "/client/capabilities", token = false) ?: throw Exception("no address")).header("Authorization", "Bearer " + (Pairing.token(l) ?: "")).header("X-Backplane-Client", "native").build()).execute()
         r.use { if (it.code != 200) throw Exception("HTTP ${it.code}") }
     }
-    /** whether a hub answers at all (/hello needs no credential) */
-    private suspend fun answers(l: String) = withContext(Dispatchers.IO) { runCatching { probe.newCall(Request.Builder().url(Pairing.http(l, "/hello", token = false)!!).build()).execute().use { it.code == 200 } }.getOrDefault(false) }
+    /** whether a hub answers at all (/hello needs no credential on local/tailnet; Enterprise relay requires Bearer) */
+    private suspend fun answers(l: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val u = Pairing.http(l, "/hello", token = false) ?: return@runCatching false
+            val rb = Request.Builder().url(u)
+            if (Pairing.isRelayHub(l)) Pairing.token(l)?.takeIf { it.isNotEmpty() }?.let { rb.header("Authorization", "Bearer $it") }
+            probe.newCall(rb.build()).execute().use { it.code == 200 }
+        }.getOrDefault(false)
+    }
     /** the hub in use has not answered for a while: the home, when it answers (HubList.onHome decides) */
     private fun failover() {
         if (onHome || probing || downSince == 0L) return
@@ -1370,8 +1389,11 @@ object DataClient {
     }
     suspend fun browser(tid: String, op: String, extra: JSONObject.() -> Unit = {}) { call("browser", JSONObject().put("thread", tid).put("op", op).apply(extra)) }
     private fun httpGet(path: String, query: String): ByteArray? = runCatching {
-        val u = Pairing.http(link ?: return null, path, query) ?: return null
-        http.newCall(Request.Builder().url(u).build()).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
+        val l = link ?: return null
+        val u = Pairing.http(l, path, query, token = false) ?: return null
+        val rb = Request.Builder().url(u)
+        Pairing.token(l)?.takeIf { it.isNotEmpty() }?.let { rb.header("Authorization", "Bearer $it") }
+        http.newCall(rb.build()).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
     }.getOrNull()
     /** Choose a file: the picked document goes to the hub as it is (`POST /attach`, streamed, the hub's `files.max.mb` limit), into the thread's
      *  attachments folder; the answer is its path there. A refusal throws with the hub's words (over the limit: upload.cap). */
@@ -1382,7 +1404,8 @@ object DataClient {
             if (c.moveToFirst()) { name = c.getString(0).orEmpty(); if (!c.isNull(1)) size = c.getLong(1) } }
         name = name.ifEmpty { uri.lastPathSegment?.substringAfterLast('/').orEmpty() }.ifEmpty { "file" }
         val key = java.lang.Long.toHexString(System.nanoTime() and 0xffffffffL)
-        val u = Pairing.http(link ?: throw Exception(Msg.upload_network), "/attach", "thread=" + android.net.Uri.encode(tid) + "&key=" + key + "&name=" + android.net.Uri.encode(name)) ?: throw Exception(Msg.upload_network)
+        val l = link ?: throw Exception(Msg.upload_network)
+        val u = Pairing.http(l, "/attach", "thread=" + android.net.Uri.encode(tid) + "&key=" + key + "&name=" + android.net.Uri.encode(name), token = false) ?: throw Exception(Msg.upload_network)
         // a provider that does not say the size: read whole first (the hub takes a Content-Length body only)
         if (size < 0) size = runCatching { cr.openInputStream(uri)?.use { it.readBytes().size.toLong() } }.getOrNull() ?: throw Exception(Msg.upload_failed)
         val body = object : okhttp3.RequestBody() {
@@ -1390,7 +1413,9 @@ object DataClient {
             override fun contentLength() = size
             override fun writeTo(sink: okio.BufferedSink) { (cr.openInputStream(uri) ?: throw java.io.IOException()).use { i -> sink.writeAll(i.source()) } }
         }
-        val r = try { http.newCall(Request.Builder().url(u).post(body).build()).execute() } catch (e: java.io.IOException) { throw Exception(Msg.upload_network) }
+        val rb = Request.Builder().url(u).post(body)
+        Pairing.token(l)?.takeIf { it.isNotEmpty() }?.let { rb.header("Authorization", "Bearer $it") }
+        val r = try { http.newCall(rb.build()).execute() } catch (e: java.io.IOException) { throw Exception(Msg.upload_network) }
         val j = r.use { runCatching { JSONObject(it.body?.string().orEmpty()) }.getOrNull() } ?: throw Exception(Msg.upload_failed)
         val path = j.optString("attached")
         if (path.isEmpty()) throw Exception(if (j.optString("uiError") == "upload.cap") Msg.upload_cap(j.optString("uiDetail")) else j.optString("text").takeIf { it.isNotEmpty() }?.let(Tr::t) ?: Msg.upload_failed)

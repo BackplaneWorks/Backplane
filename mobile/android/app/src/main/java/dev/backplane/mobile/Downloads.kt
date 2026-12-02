@@ -92,8 +92,8 @@ object Downloads {
             val where = {
                 DataClient.link?.let { l -> Pairing.http(l, route, query, token = false)?.toHttpUrlOrNull()
                     // an address that no longer asks for the route (it climbed out of it) is never asked
-                    ?.takeIf { FileFetch.sameRoute(it.encodedPath, route) }
-                    ?.let { FileFetchRun.Where(it.toString(), if (FileFetch.isShare(route)) null else Pairing.token(l)) } }
+                    ?.takeIf { FileFetch.sameRoute(it.encodedPath, route, Pairing.basePath(l)) }
+                    ?.let { FileFetchRun.Where(it.toString(), if (FileFetch.isShare(route) && !Pairing.isRelayHub(l)) null else Pairing.token(l)) } }
             }
             when (val r = FileFetchRun.fetch(http, where, part, tagFile, size, Msg.android_link_offline, Msg.android_link_failed, { have, total -> show(DownloadRow(key, name, have, total, DownloadRow.State.RUN)) })) {
                 is FileFetchRun.Out.Fail -> DownloadRow(key, name, if (part.exists()) part.length() else 0, size, DownloadRow.State.FAIL, r.why)
