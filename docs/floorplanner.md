@@ -20,6 +20,33 @@ the viewer's bands, and what agents are told.
   (`plan_gate_*`) and end to end (`test/kicad_embed/embed_plan_e2e.sh`, bp.12: propose, refused, ask, the person approves, the agent is
   told, the approved corridor routes 2/2 with 0 DRC).
 
+## The starting floorplan (`plan/auto.rs`)
+
+A board with no plan is shown with one made from the board file alone (`auto::seed`, pure, tens of milliseconds; laws `plan_seed_*`), so the
+Plan panel never opens on an empty canvas:
+
+- Component groups: the parts with many pins (ICs, connectors) are anchors; each other part joins the anchor it shares the most signal
+  nets with, else the nearest; a group lying mostly inside another joins it.
+- Corridors: the signal nets between two groups are one bundle; a bundle of two or more nets is a corridor between the pads' centres with
+  a 45 degree dogleg, as wide as its nets, on the signal layer where it crosses the least, with a via cluster at each end whose parts are
+  on another layer. Named by what its nets share (`USB_D · J2–U3`).
+- Plane regions: ground takes the ground layers whole; the supply rails share the power layer, each cell of a grid going to the rail
+  whose pad is nearest along the board (never across a cutout), borders straightened, slivers given to the rail around them. A net that
+  only measures or switches a rail (`*_SENSE`, `*_EN`) is a signal.
+
+Nothing of it is approved or saved: the panel says `seed: true`, `plan_get` answers it as `starting_floorplan`. `plan.seed {pro|path}`
+(the panel's "Use this floorplan"), `plan_propose {auto: true}`, or the first `plan.update` / `plan.approve` on it saves it as a proposal
+(`author: auto`); `plan.seed {redo: true}` makes the untouched auto items again and keeps what the person locked, edited or judged.
+`PLAN_SEED_BOARD=<.kicad_pcb> PLAN_SEED_OUT=<.json> cargo test plan_seed_real -- --ignored` runs a real board through it.
+
+## Component groups (`plan/place.rs`)
+
+Which parts go together and where: `placements: [{id, name, color, parts, bounds: [x0, y0, x1, y1], locked, status, note, author,
+edited}]`, the hub's, kept beside the board as `<board>.kicad_floorplan` (the plan file is KiCad's and knows corridors and planes only).
+They take the plan's own ops (`plan.update`, `plan_update`): `add` kind `placement`, `set {bounds, parts, name, note, locked}`, `delete`,
+`status`, `merge {ids}`, `split {id, parts}`; approval is `plan.approve` with their ids. A group the person locked refuses an agent's op.
+`plan_get`'s `changes` says what the person moved, locked or judged. Laws `plan_place_*`.
+
 ## Events (`plan/events.rs`)
 
 KiCad's `ET_PLAN_CHANGED` (the editor's event stream, `kicad/embed.rs`) is taken in after 1.5 s of quiet (a drag is one change). The plan is
