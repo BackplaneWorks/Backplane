@@ -180,6 +180,7 @@ jobs:
       matrix:
         sim: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["iPhone SE (3rd generation)"]') || fromJSON('["iPhone SE (3rd generation)","iPhone 16","iPhone 16 Pro Max","iPad (10th generation)"]') }}
     name: sizes ios ${{ matrix.sim }}
+    # Stays on macos-latest (Xcode 26) for now: it boots simulators by name (iPhone 16, iPad 10th gen), not yet confirmed on the xcode-27 image.
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
