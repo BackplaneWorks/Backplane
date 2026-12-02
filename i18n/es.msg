@@ -5606,6 +5606,7 @@ web.machines.yours = Tus máquinas
 web.machines.hint.title = Mantén Uberbot en marcha mientras {here} duerme
 web.machines.hint = Una VM en la nube es un pequeño servidor que siempre está encendido. Tres pasos y Uberbot se ejecuta allí.
 web.machines.footnote = La vinculación, el inicio de sesión de agentes y el traslado de Uberbot se hacen en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
+web.machines.do = Haz estos pasos en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
 web.machines.kind.here = Este ordenador
 web.machines.hint.pair = 1. Vincula una VM en la nube
 web.machines.hint.pair.note = Sus hilos y proyectos aparecen entonces en tu barra lateral.

@@ -2239,10 +2239,19 @@ export class SettingsModal {
       const lines = (note: string): string => note.split("\n").map((l) => trs(l)).join("\n");
       // the hub's own heading for a machine's list ("Set up cloud-vm") is the section's; without one, ours
       if (!view.steps[0].intro) sec.appendChild(subhead(t("web.machines.steps", "Finish setting up")));
+      // a step still to do has no button here: where it is done is said right under the heading, never only at the page's end
+      const whereTo = (): HTMLElement => {
+        const n = el("div", "bp-settings-row-detail bp-machines-lead bp-machines-do", t("web.machines.do", "Do these in the Backplane desktop or phone app: Settings → Machines."));
+        n.setAttribute("data-testid", "machines-do");
+        return n;
+      };
+      const todo = view.steps.some((s) => s.mark === "todo");
+      if (!view.steps[0].intro && todo) list.appendChild(whereTo());
       for (const s of view.steps) {
         if (s.intro) {
           list.appendChild(subhead(trs(s.label)));
           if (s.note) list.appendChild(el("div", "bp-settings-row-detail bp-machines-lead", lines(s.note)));
+          if (todo) list.appendChild(whereTo());
         } else list.appendChild(stepRow(trs(s.label), lines(s.note), s.mark, s.tone));
       }
       sec.appendChild(list);
@@ -2254,6 +2263,8 @@ export class SettingsModal {
       const lead = el("div", "bp-settings-row-detail bp-machines-lead", view.hint.detail);
       lead.setAttribute("data-testid", "machines-hint");
       sec.appendChild(lead);
+      const where = el("div", "bp-settings-row-detail bp-machines-lead bp-machines-do", t("web.machines.do", "Do these in the Backplane desktop or phone app: Settings → Machines."));
+      sec.appendChild(where);
       for (const h of view.hint.steps) sec.appendChild(stepRow(h.label, h.note, "todo", ""));
     }
 

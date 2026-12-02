@@ -5606,6 +5606,7 @@ web.machines.yours = Your machines
 web.machines.hint.title = Keep Uberbot running while {here} sleeps
 web.machines.hint = A Cloud VM is a small server that stays on. Three steps and Uberbot runs there.
 web.machines.footnote = Pairing, agent sign-in and moving Uberbot are done in the Backplane desktop or phone app: Settings → Machines.
+web.machines.do = Do these in the Backplane desktop or phone app: Settings → Machines.
 web.machines.kind.here = This computer
 web.machines.hint.pair = 1. Pair a Cloud VM
 web.machines.hint.pair.note = Its threads and projects then show in your sidebar.

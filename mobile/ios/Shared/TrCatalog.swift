@@ -5458,6 +5458,7 @@ web.machines.yours	Your machines	あなたのマシン	Tus máquinas
 web.machines.hint.title	Keep Uberbot running while {here} sleeps	{here} のスリープ中も Uberbot を動かし続ける	Mantén Uberbot en marcha mientras {here} duerme
 web.machines.hint	A Cloud VM is a small server that stays on. Three steps and Uberbot runs there.	クラウド VM は常時稼働する小さなサーバーです。3 つの手順で Uberbot をそこで動かせます。	Una VM en la nube es un pequeño servidor que siempre está encendido. Tres pasos y Uberbot se ejecuta allí.
 web.machines.footnote	Pairing, agent sign-in and moving Uberbot are done in the Backplane desktop or phone app: Settings → Machines.	ペアリング、エージェントのサインイン、Uberbot の移動は、Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。	La vinculación, el inicio de sesión de agentes y el traslado de Uberbot se hacen en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
+web.machines.do	Do these in the Backplane desktop or phone app: Settings → Machines.	これらは Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。	Haz estos pasos en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
 web.machines.kind.here	This computer	このコンピューター	Este ordenador
 web.machines.hint.pair	1. Pair a Cloud VM	1. クラウド VM をペアリング	1. Vincula una VM en la nube
 web.machines.hint.pair.note	Its threads and projects then show in your sidebar.	そのスレッドとプロジェクトがサイドバーに表示されます。	Sus hilos y proyectos aparecen entonces en tu barra lateral.
