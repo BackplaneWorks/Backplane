@@ -333,7 +333,7 @@ private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm
     LaunchedEffect(DataClient.roomPostsMoved) { if (DataClient.roomPostsMoved > 0) load() }
     var deleting by remember { mutableStateOf<DataClient.Post?>(null) }
     deleting?.let { p -> AlertDialog(shape = dShapeDialog, onDismissRequest = { deleting = null }, title = { Text(Msg.room_post_delete_ask) }, text = { Text(Msg.thread_msg_delete_note, fontSize = 13.sp) },
-        confirmButton = { TextButton({ deleting = null; scope.launch { runCatching { DataClient.roomPostDelete(room.id, p.id) }; load() } }, Modifier.testTag("room.post.delete.yes")) { Text(Msg.common_delete, color = dcs.error) } },
+        confirmButton = { TextButton({ deleting = null; scope.launch { DataClient.roomPostDelete(room.id, p.id); load() } }, Modifier.testTag("room.post.delete.yes")) { Text(Msg.common_delete, color = dcs.error) } },
         dismissButton = { TextButton({ deleting = null }) { Text(Msg.common_cancel) } }) }
     val canDel = DataClient.has("delete")
     Column(Modifier.fillMaxSize()) {

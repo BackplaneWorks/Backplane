@@ -15,6 +15,8 @@ check(!MessageDelete.post(room: "r1", id: "p1", from: "hub"), "a guard's own not
 check(!MessageDelete.post(room: "L~r1", id: "p1", from: "") && !MessageDelete.post(room: "r1", id: "", from: "") && !MessageDelete.post(room: "", id: "p1", from: ""), "another machine's room, or nothing to name: none", "")
 check(MessageDelete.param(thread: "t1", id: "m1") == ["thread": "t1", "id": "m1"], "message.delete carries the thread and the entry's id", MessageDelete.param(thread: "t1", id: "m1"))
 check(MessageDelete.postParam(room: "r1", id: "p1") == ["room": "r1", "id": "p1"], "room.post.delete carries the room and the post's id", MessageDelete.postParam(room: "r1", id: "p1"))
+check(MessageDelete.refusal(" This reply is still being written. Stop the turn or wait for it to finish, then delete it. ", post: false) == "This reply is still being written. Stop the turn or wait for it to finish, then delete it.", "a refusal is the hub's sentence", "")
+check(MessageDelete.refusal("", post: false) == "That message is not in this thread (it may already be deleted)." && MessageDelete.refusal("  ", post: true) == "That post is not in this room (it may already be deleted).", "no sentence: it is not there", "")
 let l = ["m1", "a1", "m2"]
 check(MessageDelete.without(l, id: "a1") { $0 } == ["m1", "m2"], "the hub's entry.removed drops that entry and nothing else", MessageDelete.without(l, id: "a1") { $0 } as Any)
 check(MessageDelete.without(l, id: "zz") { $0 } == nil, "nothing to remove: nothing to redraw", "")

@@ -15,6 +15,13 @@ enum MessageDelete {
     static func param(thread: String, id: String) -> [String: String] { ["thread": thread, "id": id] }
     /// `room.post.delete`.
     static func postParam(room: String, id: String) -> [String: String] { ["room": room, "id": id] }
+    /// What a refused delete says: the hub's sentence, or (it gave none) that the message or post is not there. In English: the note translates it.
+    static func refusal(_ said: String, post: Bool) -> String {
+        let s = said.trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? (post ? noPost : noMessage) : s
+    }
+    static let noMessage = "That message is not in this thread (it may already be deleted)."
+    static let noPost = "That post is not in this room (it may already be deleted)."
     /// The ids without the one the hub removed; nil when it was not there (nothing to redraw or save).
     static func without<T>(_ l: [T], id: String, idOf: (T) -> String) -> [T]? {
         let n = l.filter { idOf($0) != id }

@@ -15,6 +15,10 @@ object MessageDelete {
     fun param(thread: String, id: String): Map<String, String> = mapOf("thread" to thread, "id" to id)
     /** `room.post.delete` */
     fun postParam(room: String, id: String): Map<String, String> = mapOf("room" to room, "id" to id)
+    /** What a refused delete says: the hub's sentence, or (it gave none) that the message or post is not there. In English: the note translates it. */
+    fun refusal(said: String, post: Boolean): String = said.trim().ifEmpty { if (post) NO_POST else NO_MESSAGE }
+    const val NO_MESSAGE = "That message is not in this thread (it may already be deleted)."
+    const val NO_POST = "That post is not in this room (it may already be deleted)."
     /** the entries without the one the hub removed; the same list when it was not there */
     fun <T> without(l: List<T>, id: String, idOf: (T) -> String): List<T> { val n = l.filter { idOf(it) != id }; return if (n.size == l.size) l else n }
 }
