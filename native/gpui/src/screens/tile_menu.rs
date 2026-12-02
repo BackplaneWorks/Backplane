@@ -428,7 +428,7 @@ fn popup(
     }
     // Split is a layout, not a view to add: its own row closes the list, lit while it is on show.
     for row in layout_rows(viewer) {
-        let label = trs(row["label"].as_str().unwrap_or("Split"));
+        let label = trs(row["label"].as_str().unwrap_or(""));
         let on = split;
         let icon = row["icon"]
             .as_str()
