@@ -9,6 +9,7 @@ import { ComposerView, type MentionItem, type SlashCommand } from "./composer";
 import { onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
+import { SubViewPane } from "./sub-view";
 import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueStrip } from "./queue-strip";
 import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
@@ -709,7 +710,12 @@ function mountApp(): void {
   // the thread's Background work, over the composer (work-strip.ts)
   const workStrip = new WorkStrip(centerEl,
     (a) => hub.rpc("work.act", a).then(() => undefined),
-    (thread) => { void openThread(thread); });
+    (thread) => { void openThread(thread); },
+    (thread, key) => { if (hub.hasFeature("subview")) subView.show(thread, key); });
+  // one subagent's own view, over the thread (sub-view.ts)
+  const subView = new SubViewPane(centerEl,
+    (thread, key) => hub.rpc("thread.sub", { thread, key }),
+    (a) => hub.rpc("work.act", a).then(() => undefined));
 
   // what waits for the agent, over the composer (queue-strip.ts): read again whenever it may have moved
   async function refreshQueue(thread: string): Promise<void> {
@@ -1795,6 +1801,7 @@ function mountApp(): void {
     } else {
       selectedThreadId = "";
       workStrip.set("", null);
+      subView.moved("");
       queueStrip.set("", null);
       railItems = [];
       rail.setItems([]);
@@ -1847,6 +1854,7 @@ function mountApp(): void {
 
     let th = threads.find((x) => x.id === threadId) ?? null;
     workStrip.set(threadId, cached?.work ?? null);
+    subView.moved(threadId);
     queueStrip.set(threadId, null);
     void refreshQueue(threadId);
     if (cached) {
@@ -2355,7 +2363,7 @@ function mountApp(): void {
           const work = parseWork(p.subs);
           const held = threadCache.get(p.thread);
           if (held) { held.work = work; delete held.hashes["@work"]; }
-          if (p.thread === selectedThreadId) workStrip.set(p.thread, work);
+          if (p.thread === selectedThreadId) { workStrip.set(p.thread, work); subView.moved(p.thread); }
         }
         break;
       }

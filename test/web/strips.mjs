@@ -201,6 +201,21 @@ async function main(binary, output) {
             await testId('work-head').click();
             assert.ok(await testId('work-row').count() >= 2, 'unfolded');
 
+            // 9. a subagent's row opens its own view: its head, what it was asked, its steps as they come; Close goes back to the thread
+            await testId('work-sub').first().click();
+            await testId('sub-view').waitFor();
+            await page.waitForFunction(() => /Subagent [0-9]/.test(document.querySelector('[data-testid="sub-title"]')?.textContent ?? ''), null, { timeout: 10000 });
+            await testId('sub-entry-asked').first().waitFor({ timeout: 10000 });
+            await testId('sub-entry-tool').first().waitFor({ timeout: 20000 });
+            // Stop is offered in the view exactly while the subagent works (the other one was stopped above, or has ended by itself)
+            const live = /working/i.test(await testId('sub-state').innerText());
+            assert.equal(await testId('sub-act').count(), live ? 1 : 0, 'Stop in the view goes with a subagent at work');
+            await shot('strips-4-sub-view');
+            await page.setViewportSize({ width: 390, height: 844 }); await shot('strips-4-sub-view-390'); await page.setViewportSize({ width: 1280, height: 860 });
+            await testId('sub-close').click();
+            await testId('sub-view').waitFor({ state: 'hidden' });
+            await testId('composer-input').waitFor();
+
             assert.deepEqual(errors, [], 'page errors: ' + errors.join('\n'));
             console.log('web strips: ok');
           });
