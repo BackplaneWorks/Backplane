@@ -105,7 +105,7 @@ thread_local! {
 }
 
 fn header_alias(id: &str) -> Option<&str> {
-    if id.starts_with("tile:") || id.starts_with("add-beside:") { return Some(id); }
+    if id.starts_with("tile:") || id.starts_with("add-beside:") || id.starts_with("layout:") { return Some(id); }
     // i18n-ok: stable script control IDs
     Some(match id {
         "kicad-edit" => "ui:Edit",
