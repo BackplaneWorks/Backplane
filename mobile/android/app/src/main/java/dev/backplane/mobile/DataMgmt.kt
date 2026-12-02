@@ -27,7 +27,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // The management panels beside the phone's viewers (the desktop's strip under the pane; docs/MANAGEMENT.md): a row of tabs under the board or
-// schematic (BOM, Checks, Lifecycle, Fab, with the hub's badges) opens a panel over the lower part of the screen, the drawing still in view above
+// schematic (BOM, Checks, Plan, with the hub's badges; Lifecycle and Fab stay on the desktop and the web, as on iOS) opens a panel over the lower part of the screen, the drawing still in view above
 // it. Everything comes from the hub's `mgmt.*` and `kicad.checks.*` info (DataClient.mgmt); the rules are the hub's, the app only lays rows out.
 
 /** The theme's tones (DataViews' dok/dwarn/dfaint, from assets/web/style.css); bad is the scheme's error. */
@@ -90,7 +90,7 @@ internal fun MgmtHost(
     val d = DataClient.mgmtDigest
     val state = if (d.isEmpty()) null else DataClient.mgmt["mgmt.state.$d"]
     // the panels this app draws (a panel the hub has that the phone has no view for stays on the desktop)
-    val panels = Mgmt.objs(state?.optJSONArray("panels")).filter { it.optString("id") in setOf("bom", "checks", "life", "plan", "fab") }
+    val panels = Mgmt.objs(state?.optJSONArray("panels")).filter { it.optString("id") in setOf("bom", "checks", "plan") }
     // (kept above the return: while another board's panels come there are none for a moment, and the open one must not be forgotten)
     var open by rememberSaveable(home) { mutableStateOf("") }
     LaunchedEffect(panels.isNotEmpty(), open) { onStateChanged(panels.isNotEmpty(), open) }
@@ -100,7 +100,7 @@ internal fun MgmtHost(
             val panelMod = if (open == "plan") Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().fillMaxHeight(.55f)
             Column(panelMod.background(dcs.background).testTag("mgmt.panel.$open")) {
                 DLine()
-                when (open) { "bom" -> BomPanel(); "checks" -> ChecksPanel(); "life" -> LifePanel(); "plan" -> key(project) { PlanFloorplannerPanel(project) }; "fab" -> FabPanel(); else -> {} }
+                when (open) { "bom" -> BomPanel(); "checks" -> ChecksPanel(); "plan" -> key(project) { PlanFloorplannerPanel(project) }; else -> {} }
             }
         }
         DLine()
@@ -272,5 +272,3 @@ private fun ChecksPanel() {
     }
 }
 
-@Composable private fun LifePanel() { DText(Msg.android_nothing, dcs.onSurfaceVariant, 13, Modifier.padding(12.dp)) }
-@Composable private fun FabPanel() { DText(Msg.android_nothing, dcs.onSurfaceVariant, 13, Modifier.padding(12.dp)) }
