@@ -520,6 +520,33 @@ function mountApp(): void {
     onOpenProject: (projectId) => openProjectHome(rawProjectId(projectId)),
     canOpenProject: () => hub.hasFeature("projecthome"),
     onSelectBot: (bot) => { void openThread(bot.thread); },
+    onDeleteBot: async (bot) => {
+      await hub.rpc("bot.delete", { bot: bot.id });
+      const res = await hub.rpc<{ bots?: BotItem[]; rooms?: RoomItem[] }>("bots.list", {}).catch(() => null);
+      if (res) {
+        bots = res.bots ?? [];
+        rooms = res.rooms ?? [];
+      } else {
+        bots = bots.filter((b) => b.id !== bot.id);
+      }
+      if (selectedThreadId === bot.thread) {
+        selectedThreadId = null;
+        chat.setThread(null);
+        updateHeader();
+      }
+      sidebar.setData(projects, threads, bots, rooms);
+    },
+    onDeleteRoom: async (room) => {
+      await hub.rpc("room.delete", { room: room.id });
+      const res = await hub.rpc<{ bots?: BotItem[]; rooms?: RoomItem[] }>("bots.list", {}).catch(() => null);
+      if (res) {
+        bots = res.bots ?? [];
+        rooms = res.rooms ?? [];
+      } else {
+        rooms = rooms.filter((r) => r.id !== room.id);
+      }
+      sidebar.setData(projects, threads, bots, rooms);
+    },
     onQuickOpenViewer: (projectId, kind) => {
       const existing = threads.find((th) => th.project === projectId && !th.archived && !th.swarm);
       const go = async (): Promise<void> => {
@@ -1204,7 +1231,7 @@ function mountApp(): void {
     modal.append(head, bodyEl);
     backdrop.appendChild(modal);
     backdrop.addEventListener("click", (e) => { if (e.target === backdrop) backdrop.remove(); });
-    root.appendChild(backdrop);
+    root?.appendChild(backdrop);
 
     try {
       const res = await hub.rpc<{ project?: string; projects?: Array<{ id: string; title?: string; name?: string }> }>("improvements.projects", {});
@@ -1294,7 +1321,7 @@ function mountApp(): void {
     modal.append(head, bodyEl);
     backdrop.appendChild(modal);
     backdrop.addEventListener("click", (e) => { if (e.target === backdrop) backdrop.remove(); });
-    root.appendChild(backdrop);
+    root?.appendChild(backdrop);
   }
 
   impBtn.addEventListener("click", () => { void openImprovementsModal(); });
