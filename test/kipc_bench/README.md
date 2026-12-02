@@ -35,6 +35,8 @@ runtime's own demo boards. Never on a person's project, and only with their go (
   `KIPC_BENCH_TASKS=.../tasks2.json` runs `bench.py run`, `e2e` and `table` on them (`e2e`: `edit_e2e.py`'s `DESIGN`, the fewest calls).
 - `routebench.py`: the routing benchmark, no model: the fork's `SketchRoute` against the hub's router on fixed boards (cases, both
   arms, scoring by KiCad's DRC); `docs/kicad-route-bench.md` has the cases, the numbers and how to run it.
+- `create_e2e.sh HUB RUNTIME [PORT]`: `kicad_edit`'s `create` and new sheets against a real KiCad, no model: a hub of its own, a project built from an
+  empty folder (`create_e2e.py`: schematic, two sheets, board, every refusal, `kicad-cli sch erc` and `pcb drc`), last line `PASS n checks`.
 - `bench.py`: `ref` (the references), `e2e` (each task as one `kicad_edit` call must equal the reference), `run`
   (real turns; a line per run in `WORK/results.jsonl`), `table`.
 

@@ -106,6 +106,12 @@ pub trait Call: Sync {
     fn check_before<'a>(&'a self) -> Fut<'a> { self.check() }
     /// The KiCad this edit's requests were actually dispatched to so far (`ipc::EMBEDDED` or `ipc::HEADLESS`; None: not known).
     fn served(&self) -> Option<&'static str> { None }
+    /// Whether a file is on disk (an absolute path): what a new sheet's file is asked before KiCad is given it. None: cannot be told (a stand-in).
+    fn exists(&self, _path: &str) -> Option<bool> { None }
+    /// The file KiCad itself has for a path of the call's (a canonical document named by its worktree twin is main's copy).
+    fn routed(&self, path: &str) -> String { path.to_string() }
+    /// A new sheet's folder, made before KiCad is to write the sheet's file there (KiCad makes one level at most).
+    fn make_dir(&self, _dir: &str) {}
 }
 /// KiCad's task gate (a check or refill is running: AS_BUSY "a task is running: ...") is waited out, asked again every BUSY_STEP for at most
 /// BUSY_WAIT, so a check that happens to run does not fail a whole edit. Any other refusal (an open dialog, which the answer names) is the answer.
@@ -159,6 +165,9 @@ impl Call for Patient<'_> {
     fn export_netlist<'a>(&'a self, sch_path: &'a str) -> Fut<'a> { self.c.export_netlist(sch_path) }
     fn caps(&self) -> Vec<String> { self.c.caps() }
     fn served(&self) -> Option<&'static str> { self.c.served() }
+    fn exists(&self, path: &str) -> Option<bool> { self.c.exists(path) }
+    fn routed(&self, path: &str) -> String { self.c.routed(path) }
+    fn make_dir(&self, dir: &str) { self.c.make_dir(dir) }
 }
 /// A route's net name against a board net: as written, or a root-sheet net without its sheet's "/" ("N1" for "/N1", the name the
 /// person and the schematic's label give it).
@@ -456,6 +465,9 @@ pub fn row(kind: &str, raw: &Value, with_fields: bool) -> Value {
             "unit": raw["unit"]["unit"].as_u64().unwrap_or(1), "sheet": raw["path"]["path_human_readable"].as_str().unwrap_or("/")}),
         "wire" => json!({"id": id, "from": xy(&raw["start"]), "to": xy(&raw["end"]), "type": raw["type"].as_str().unwrap_or("")}),
         "label" => json!({"id": id, "text": text2(raw), "at": xy(&raw["position"]), "type": raw["@type"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("")}),
+        // a sheet symbol: its sheet's name and file, its box, and where each of its pins is (what a wire in the sheet above joins)
+        "sheet" => json!({"id": id, "name": text2(&raw["name_field"]), "file": text2(&raw["filename_field"]), "at": xy(&raw["position"]), "size": xy(&raw["size"]), "page": raw["page_number"].as_str().unwrap_or(""),
+            "pins": raw["pins"].as_array().into_iter().flatten().map(|p| (text2(p).to_string(), xy(&p["position"]))).collect::<Map<String, Value>>(), "sheet": raw["path"]["path_human_readable"].as_str().unwrap_or("/")}),
         "junction" | "no_connect" => json!({"id": id, "at": xy(&raw["position"])}),
         _ => return raw.clone(),
     };
@@ -634,7 +646,8 @@ fn slim(kind: &str, mut raw: Value, body: bool) -> Value {
 /// The raw items one `add` entry becomes (board or schematic).
 pub fn build(item: &Value) -> Result<Vec<Value>, String> {
     if item["@type"].is_string() { return Ok(vec![item.clone()]) }
-    let Some((k, v)) = item.as_object().and_then(|o| o.iter().find(|(k, _)| k.as_str() != "sheet")) else { return Err("an item to add is {track|via|wire|label|junction|no_connect|symbol: ...} or KiCad's own item with @type".into()) };
+    if item["sheet"].is_object() { return Ok(vec![build_sheet(&item["sheet"])?]) }
+    let Some((k, v)) = item.as_object().and_then(|o| o.iter().find(|(k, _)| k.as_str() != "sheet")) else { return Err("an item to add is {track|via|wire|label|junction|no_connect|symbol|sheet: ...} or KiCad's own item with @type".into()) };
     let text = |key: &str| v[key].as_str().unwrap_or("").to_string();
     Ok(match k.as_str() {
         "track" => vec![json!({"@type": format!("{BT}Track"), "start": point(&v["from"], "from")?, "end": point(&v["to"], "to")?, "width": {"value_nm": nm(v["width"].as_f64().ok_or("track.width in mm")?)},
@@ -657,8 +670,67 @@ pub fn build(item: &Value) -> Result<Vec<Value>, String> {
             if let Some(f) = v["footprint"].as_str() { fs.retain(|x| x["name"] != "Footprint"); fs.push(sch_field("Footprint", f, &s)) }
             if !fs.is_empty() { s["user_fields"] = json!(fs) }
             vec![s] }
-        other => return Err(format!("cannot add `{other}`: track, via, wire, label, junction, no_connect, symbol, or KiCad's own item with @type")),
+        other => return Err(format!("cannot add `{other}`: track, via, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type")),
     })
+}
+/// What a call is told whose `path` is not there and that does not ask for it to be made (`create`).
+pub fn missing(path: &str, pro: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let root = pro.strip_suffix(".kicad_pro").map(|p| format!("{p}.kicad_sch"));
+    match root.filter(|r| name.ends_with(".kicad_sch") && r != path) {
+        Some(r) => format!("{name} does not exist. Its folder is the project {}: {}", pro.rsplit('/').next().unwrap_or(pro), super::knew::sheet_way(&r)),
+        None => format!("{name} does not exist. To make it, send the call with create: true (or create: {{paper: \"A3\", title: \"...\"}}; a board also takes layers, thickness and size: [w, h]): the new file, and its project file when the folder has none, are written and the ops run on it in the same call. Nothing was changed"),
+    }
+}
+/// What an add of new sheets alone is answered with them.
+pub const NEW_SHEETS: &str = "each new sheet's file is written at this call's save; draw in one with sheet: \"its name\" on an op, and give every sheet pin a hierarchical label of the same text inside it ({label: {text, at, type: \"hier\"}})";
+/// The keys of a new sheet (`{sheet: {...}}` in an add).
+pub const SHEET_KEYS: &[&str] = &["name", "file", "at", "size", "pins", "page", "parent", "paper", "portrait", "title", "date", "rev", "company", "comments"];
+/// A new hierarchical sheet's symbol (`{sheet: {name, file, at, size?, pins?, page?}}`): a box at `at` (its top left corner) of `size`
+/// ([25.4, enough for its pins] when not given), the sheet's name above it and its file below, and its pins on the 2.54 mm grid down the
+/// side each names (left when not said; a pin's own `at` is taken as given).
+pub fn build_sheet(v: &Value) -> Result<Value, String> {
+    let name = v["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).ok_or("sheet.name is the new sheet's name")?;
+    if name.contains('/') { return Err("sheet.name has no `/` (it is one step of the sheet's path)".into()) }
+    let file = v["file"].as_str().unwrap_or("");
+    let (x, y) = pair(&v["at"]).ok_or("sheet.at is the top left corner [x, y] in mm")?;
+    let pins: &[Value] = match &v["pins"] { Value::Null => &[], Value::Array(a) => a, _ => return Err("sheet.pins is a list of {name, side, type}".into()) };
+    let side_of = |p: &Value| -> Result<usize, String> { match p["side"].as_str().unwrap_or("left") { "left" => Ok(0), "right" => Ok(1), "top" => Ok(2), "bottom" => Ok(3), o => Err(format!("a sheet pin's side is left, right, top or bottom, not `{o}`")) } };
+    let mut count = [0usize; 4]; for p in pins { count[side_of(p)?] += 1 }
+    // the box fits its pins: one each 2.54 mm, a step clear of the corners
+    let fit = |n: usize| (n as f64 + 1.0) * 2.54;
+    let (w, h) = match &v["size"] { Value::Null => (fit(count[2].max(count[3])).max(25.4), fit(count[0].max(count[1])).max(10.16)), s => pair(s).filter(|(w, h)| *w >= 2.54 && *h >= 2.54).ok_or("sheet.size is [width, height] in mm, each 2.54 or more")? };
+    if fit(count[0].max(count[1])) > h + 1e-6 || fit(count[2].max(count[3])) > w + 1e-6 { return Err(format!("the sheet's box ({w} x {h} mm) is too small for its pins at 2.54 mm each: {} down a side need {} mm, {} along one {} mm (leave size out and it is made to fit)", count[0].max(count[1]), fit(count[0].max(count[1])), count[2].max(count[3]), fit(count[2].max(count[3])))) }
+    let size = json!({"x_nm": "1270000", "y_nm": "1270000"});
+    let field = |n: &str, t: &str, at: (f64, f64), va: &str| json!({"name": n, "visible": true, "text": {"text": t, "position": to_xy(at.0, at.1), "attributes": {"size": size, "horizontal_alignment": "HA_LEFT", "vertical_alignment": va}}});
+    let mut next = [0usize; 4]; let mut ps = vec![]; let mut seen: Vec<&str> = vec![];
+    for p in pins {
+        let n = p["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).ok_or("a sheet pin has a name (its hierarchical label's text in the sheet)")?;
+        if seen.contains(&n) { return Err(format!("two sheet pins are named `{n}`")) } seen.push(n);
+        let s = side_of(p)?; next[s] += 1; let k = next[s] as f64 * 2.54;
+        let at = match pair(&p["at"]) { Some(a) => a, None if !p["at"].is_null() => return Err("a sheet pin's at is [x, y] in mm".into()), None => match s { 0 => (x, y + k), 1 => (x + w, y + k), 2 => (x + k, y), _ => (x + k, y + h) } };
+        let shape = match p["type"].as_str().unwrap_or("input") { "input" => "SLSH_INPUT", "output" => "SLSH_OUTPUT", "bidirectional" | "bidi" => "SLSH_BIDI", "tri_state" | "tristate" => "SLSH_TRISTATE", "passive" => "SLSH_PASSIVE", o => return Err(format!("a sheet pin's type is input, output, bidirectional, tri_state or passive, not `{o}`")) };
+        // (the text of a pin on the left edge reads to the right, into the box, as KiCad's own SetSide has it)
+        ps.push(json!({"position": to_xy(at.0, at.1), "text": {"text": n, "position": to_xy(at.0, at.1), "attributes": {"size": size}}, "shape": shape,
+            "side": (["SHS_LEFT", "SHS_RIGHT", "SHS_TOP", "SHS_BOTTOM"][s]), "spin_style": (["SLSS_RIGHT", "SLSS_LEFT", "SLSS_BOTTOM", "SLSS_UP"][s])}));
+    }
+    let mut s = json!({"@type": format!("{ST}SheetSymbol"), "position": to_xy(x, y), "size": to_xy(w, h), "name_field": field("Sheetname", name, (x, y - 0.7116), "VA_BOTTOM"), "filename_field": field("Sheetfile", file, (x, y + h + 0.5846), "VA_TOP"), "pins": ps});
+    if let Some(p) = v["page"].as_str() { s["page_number"] = json!(p) } else if let Some(p) = v["page"].as_u64() { s["page_number"] = json!(p.to_string()) }
+    Ok(s)
+}
+/// A new sheet's file as asked (`file`, beside the sheet above it or in a folder under that) and where it then is: (as KiCad is given
+/// it, its absolute path). A path that leaves the folder, an absolute one and anything but a .kicad_sch are refused.
+pub fn sheet_file(dir: &str, file: &str) -> Result<(String, String), String> {
+    let f = file.trim().replace('\\', "/");
+    if f.is_empty() { return Err("sheet.file is the new sheet's file, e.g. \"power.kicad_sch\"".into()) }
+    if !f.ends_with(".kicad_sch") || f.ends_with("/.kicad_sch") || f == ".kicad_sch" { return Err(format!("sheet.file `{file}` must be a .kicad_sch file name")) }
+    if f.starts_with('/') || f.as_bytes().get(1) == Some(&b':') || f.split('/').any(|c| c == ".." || c.is_empty() || c == ".") || f.contains(['$', '{']) { return Err(format!("sheet.file `{file}` is a plain path below the schematic's folder (power.kicad_sch, sheets/power.kicad_sch): no `..`, no absolute path, no variables")) }
+    Ok((f.clone(), format!("{}/{f}", dir.trim_end_matches('/'))))
+}
+/// What a new sheet is told when its file is already there. KiCad's API gives a new sheet symbol an empty sheet of that file name without
+/// reading the file (api_handler_sch.cpp), so the save that follows would write the empty sheet over it.
+pub fn sheet_exists(file: &str) -> String {
+    format!("{file} already exists, and a new sheet is never pointed at an existing file: KiCad would attach an empty sheet to that name and the save would overwrite the file. Nothing was changed. Give the new sheet a file name that is free; a sheet that is already in the schematic is edited with sheet: \"its name\" on an op; a second copy of an existing sheet is placed by the person in KiCad")
 }
 
 /// A new symbol from KiCad's own placement of it (`Run::templates`) and what the add entry asks: its reference, value and fields.
@@ -1264,6 +1336,9 @@ pub fn full_type(ty: &str) -> String {
 struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed: bool, commit: Option<Value>, sheets: Option<Vec<(String, Value)>>, refill: Vec<Value>, wrote: bool, cache: std::collections::HashMap<String, Vec<(Value, Value)>>,
     /// The commit's name, the op (1-based) whose `find` ended a commit early, and each new symbol as KiCad itself places it (by its add entry's text).
     message: String, split: usize, templates: std::collections::HashMap<String, Value>,
+    /// The root schematic's folder, the files of the sheets this call made (absolute), and whether the commit that ended early ended after
+    /// its op's new sheets (they are kept with what came before) rather than before the op.
+    dir: String, new_sheets: Vec<String>, split_incl: bool,
     /// The new symbols of this call by reference (their templates: where their pins are), the parts it added or exchanged (the answer names
     /// their nets), whether LoadAllLibraries was sent (once; headless it starts a load, the live editor refuses it), and how long apart a
     /// library's status is asked while it loads.
@@ -1337,7 +1412,7 @@ const SHOWN: usize = 24;
 fn kind_of(raw: &Value) -> &'static str {
     match raw["@type"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("") {
         "Track" => "track", "Arc" => "arc", "Via" => "via", "Zone" => "zone", "FootprintInstance" => "footprint", "SchematicSymbolInstance" => "symbol", "SchematicLine" => "wire",
-        "LocalLabel" | "GlobalLabel" | "HierarchicalLabel" => "label", "Junction" => "junction", "NoConnect" => "no_connect", _ => "",
+        "LocalLabel" | "GlobalLabel" | "HierarchicalLabel" => "label", "Junction" => "junction", "NoConnect" => "no_connect", "SheetSymbol" => "sheet", _ => "",
     }
 }
 
@@ -1560,7 +1635,8 @@ impl Run<'_> {
                 "wire" => if let (Some(a), Some(z)) = (pair(&rw["from"]), pair(&rw["to"])) { out.push(((a.0.min(z.0) - 0.3, a.1.min(z.1) - 0.3, a.0.max(z.0) + 0.3, a.1.max(z.1) + 0.3), format!("the wire {},{} to {},{}", r2(a.0), r2(a.1), r2(z.0), r2(z.1)))) },
                 "label" => if let Some((x, y)) = at { let t = rw["text"].as_str().unwrap_or(""); out.push(((x - 0.5, y - 1.5, x + t.len() as f64 * 1.1, y + 0.5), format!("the label {t}"))) },
                 "junction" => if let Some((x, y)) = at { out.push(((x - 0.3, y - 0.3, x + 0.3, y + 0.3), format!("the junction {},{}", r2(x), r2(y)))) },
-                _ => { let (x, y, w, h) = (mm(&raw["position"]["x_nm"]), mm(&raw["position"]["y_nm"]), mm(&raw["size"]["x_nm"]), mm(&raw["size"]["y_nm"])); out.push(((x, y, x + w, y + h), "a sheet symbol".into())) }
+                // (a hair inside its border: a wire that ends on one of its pins joins it, and does not lie over it)
+                _ => { let (x, y, w, h) = (mm(&raw["position"]["x_nm"]), mm(&raw["position"]["y_nm"]), mm(&raw["size"]["x_nm"]), mm(&raw["size"]["y_nm"])); out.push(((x + 0.35, y + 0.35, x + w - 0.35, y + h - 0.35), "a sheet symbol".into())) }
             }
         } }
         Ok(out)
@@ -1589,8 +1665,84 @@ impl Run<'_> {
     }
     /// KiCad shows a commit's changes only once it ends: what reads the document after a change (a find, a route, a placement) ends the commit so far.
     async fn settle(&mut self, i: usize) -> Result<(), String> {
-        if self.commit.is_some() { let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.split = i + 1; self.cache.clear() }
+        if self.commit.is_some() { let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.split = i + 1; self.split_incl = false; self.cache.clear() }
         Ok(())
+    }
+    /// The folder of the file a sheet is drawn in (Null: the root schematic's): where a new sheet's `file` is looked for, as KiCad resolves it
+    /// against the file of the sheet above. Each step of the sheet's path after the root is a sheet symbol, whose file names the next folder.
+    async fn sheet_dir(&mut self, sheet: &Value) -> Result<String, String> {
+        let mut dir = self.dir.clone();
+        let ids: Vec<String> = sheet["path"].as_array().into_iter().flatten().skip(1).filter_map(|k| k["value"].as_str().map(str::to_string)).collect();
+        if ids.is_empty() { return Ok(dir) }
+        let all = self.items("sheet").await?;
+        for id in ids {
+            let Some((raw, _)) = all.iter().find(|(r, _)| r["id"]["value"].as_str() == Some(id.as_str())) else { return Err("the sheet above the new one was not found among the schematic's sheet symbols".into()) };
+            let f = text2(&raw["filename_field"]).replace('\\', "/"); let full = if f.starts_with('/') { f } else { format!("{dir}/{f}") };
+            dir = std::path::Path::new(&full).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or(dir);
+        }
+        Ok(dir)
+    }
+    /// New hierarchical sheets (`{sheet: {...}}` in an add): each one's symbol on the sheet above it (`parent`, else the op's `sheet`, else
+    /// the root), its file a new one KiCad writes at the save. They go first and end the commit so far, as a find does, so the op's other
+    /// items and the ops after it can name the new sheet (`sheet: "Power"`); a new sheet's `paper` and title block are set once it is there.
+    async fn add_sheets(&mut self, i: usize, op: &Value, items: &[Value]) -> Result<Vec<Value>, String> {
+        if self.board { return Err("a sheet is added to a schematic, not a board".into()) }
+        struct New { parent: Value, raw: Value, file: String, full: String, below: String, paper: Option<super::knew::Paper>, title: Option<[String; 13]> }
+        let mut plan: Vec<New> = vec![];
+        for it in items {
+            let v = &it["sheet"];
+            if let Some(bad) = v.as_object().into_iter().flatten().map(|(k, _)| k.as_str()).find(|k| !SHEET_KEYS.contains(k)) { return Err(format!("a new sheet has no `{bad}`: {}", SHEET_KEYS.join(", "))) }
+            let parent = self.sheet(if v["parent"].is_null() { &op["sheet"] } else { &v["parent"] }).await?;
+            let dir = self.sheet_dir(&parent).await?;
+            let (file, full) = sheet_file(&dir, v["file"].as_str().unwrap_or(""))?; let full = self.c.routed(&full);
+            if self.new_sheets.contains(&full) { return Err(format!("two new sheets name the file {file}: each new sheet has a file of its own")) }
+            if self.c.exists(&full) == Some(true) { return Err(sheet_exists(&file)) }
+            // KiCad is given the file's whole path: it resolves a relative name against the FILE of the sheet above, not its folder
+            // (bp.13.5 api_handler_sch.cpp: Normalize(..., LastScreen()->GetFileName())), "demo.kicad_sch/power.kicad_sch", and the save
+            // of that sheet then fails. The symbol's Sheetfile is set to the name as asked right after, below.
+            let mut raw = build_sheet(v)?; raw["filename_field"]["text"]["text"] = json!(full);
+            let name = v["name"].as_str().unwrap_or("").trim();
+            let all = self.sheets().await?;
+            let above = if parent.is_null() { all.first().map(|(h, _)| h.clone()).unwrap_or_else(|| "/".into()) } else { all.iter().find(|(_, p)| *p == parent).map(|(h, _)| h.clone()).unwrap_or_else(|| "/".into()) };
+            let below = format!("{}/{name}", above.trim_end_matches('/'));
+            if all.iter().any(|(h, _)| h.trim_end_matches('/') == below) || plan.iter().any(|n| n.below == below) { return Err(format!("the sheet {below} is already there: a new sheet has a name no other sheet beside it has")) }
+            let (paper, title) = (super::knew::paper(v)?, super::knew::title(v)?);
+            self.new_sheets.push(full.clone()); plan.push(New { parent, raw, file, full, below, paper, title });
+        }
+        self.begin().await?; let mut out = vec![]; let mut made: Vec<(Value, Value)> = vec![];
+        for n in &plan {
+            if let Some(d) = std::path::Path::new(&n.full).parent() { self.c.make_dir(&d.to_string_lossy()) }
+            let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&n.parent), "items": [n.raw]})).await?;
+            if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
+            for c in r["created_items"].as_array().into_iter().flatten() { let mut it = c["item"].clone(); it["filename_field"]["text"]["text"] = json!(n.file);
+                let mut rw = row("sheet", &it, false); if let Some(o) = rw.as_object_mut() { o.remove("id"); if o.get("page").is_some_and(|p| p == "") { o.remove("page"); } } out.push(rw); made.push((n.parent.clone(), it)) }
+        }
+        // the hierarchy has them once the commit ends: what comes next in this call draws in them
+        let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.split = i + 1; self.split_incl = true; self.cache.clear(); self.sheets = None;
+        // each symbol's Sheetfile as it was asked (the sheet keeps the file it was made with): a commit of its own, so nothing that fails
+        // later in the call can leave a whole path in the schematic
+        self.begin().await?;
+        let mut named = Ok(());
+        for (parent, it) in &made {
+            named = match self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(parent), "items": [slim("sheet", it.clone(), true)]})).await { Ok(r) => status_bad(&r, "updated_items").map_or(Ok(()), Err), Err(e) => Err(e) };
+            if named.is_err() { break }
+        }
+        if let Err(e) = named {
+            // the new sheets are taken out again rather than left naming their files by whole paths
+            let _ = self.end("CMA_DROP", "").await; self.begin().await?;
+            for (parent, it) in &made { let _ = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(parent), "item_ids": [it["id"]]})).await; }
+            let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.new_sheets.clear(); self.sheets = None; self.cache.clear();
+            return Err(format!("the new sheets were made, but KiCad did not take their file names ({e}), so they were removed again"));
+        }
+        self.end("CMA_COMMIT", &m).await?; self.cache.clear();
+        for (k, n) in plan.iter().enumerate() {
+            if n.paper.is_none() && n.title.is_none() { continue }
+            let Some((_, at)) = self.sheets().await?.into_iter().find(|(h, _)| h.trim_end_matches('/') == n.below) else { return Err(format!("the new sheet {} was made, but KiCad's hierarchy does not show it yet, so its paper and title block were not set", n.below)) };
+            let mut doc = self.doc.clone(); doc["sheet_path"] = at;
+            if let Some(p) = &n.paper { self.c.call(&format!("{C}SetPageSettings"), json!({"document": doc, "page_settings": p.settings()})).await.map_err(|e| format!("the new sheet {}'s paper: {e}", n.below))?; if let Some(o) = out.get_mut(k) { o["paper"] = json!(p.sexpr().replace('"', "")) } }
+            if let Some(t) = &n.title { self.c.call(&format!("{C}SetTitleBlockInfo"), json!({"document": doc, "title_block": super::knew::title_info(t)})).await.map_err(|e| format!("the new sheet {}'s title block: {e}", n.below))?; }
+        }
+        Ok(out)
     }
     /// The board as shapes (kroute.rs), each net's class, and the copper layers' names top to bottom.
     async fn model(&mut self) -> Result<(super::kroute::Board, Value), String> {
@@ -1709,6 +1861,13 @@ impl Run<'_> {
             }
             "add" => {
                 let mut list = match &op["add"] { Value::Array(a) => a.clone(), o => vec![o.clone()] }; let mut note = Map::new();
+                // new sheets first: what else this op adds may be drawn in them
+                let mut sheets_made = vec![];
+                if list.iter().any(|it| it["sheet"].is_object()) {
+                    let (sh, rest): (Vec<Value>, Vec<Value>) = list.into_iter().partition(|it| it["sheet"].is_object());
+                    sheets_made = self.add_sheets(i, op, &sh).await?; self.sch_added = true; list = rest;
+                    if list.is_empty() { return Ok(json!({"created": sheets_made, "new_sheets": NEW_SHEETS})) }
+                }
                 if !self.board {
                     self.sch_added = true;
                     self.explicit_wires_added += list.iter().filter(|it| it["wire"].is_array()).count();
@@ -1745,7 +1904,7 @@ impl Run<'_> {
                         } else if was.is_empty() { note.insert("room".into(), json!("lies over nothing on the sheet")); } else { note.insert("lies_over".into(), json!(was.iter().take(8).collect::<Vec<_>>())); }
                     }
                 }
-                self.begin().await?; let mut ids = vec![]; let mut by: Vec<(Value, Vec<Value>)> = vec![]; let mut quiet = 0usize;
+                self.begin().await?; let mut ids = std::mem::take(&mut sheets_made); let mut by: Vec<(Value, Vec<Value>)> = vec![]; let mut quiet = 0usize;
                 for it in &list { let sheet = self.sheet(if it["sheet"].is_null() { &op["sheet"] } else { &it["sheet"] }).await?;
                     let raws = match self.templates.get(&it.to_string()) { Some(t) if !self.field_fixes => vec![placed(t, &it["symbol"])], _ => build(it)? }; match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.extend(raws), None => by.push((sheet, raws)) } }
                 for (sheet, raws) in by {
@@ -2133,7 +2292,8 @@ pub async fn run_with_timeouts(
         Run::open(c, path).await.map_err(|e| if e.contains("timed out") { format!("document open: {e}") } else { e })?
     };
     let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board: path.ends_with(".kicad_pcb"), closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
-        message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split: 0, templates: Default::default(), timeouts: timeouts.clone(), deadline };
+        message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split: 0, templates: Default::default(), timeouts: timeouts.clone(), deadline,
+        dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![], split_incl: false };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
     let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "find" | "reload_library" | "revert" | "close" | ""));
     let checking = will_save && a["save"].as_bool().unwrap_or(true) && a["check"].as_bool().unwrap_or(true);
@@ -2175,6 +2335,13 @@ pub async fn run_with_timeouts(
                 // ended that commit: what came before it stays, and is saved so the file and the document agree
                 if r.split > 0 && !r.closed {
                     let at = format!("op {} ({})", r.split, verb(&ops[r.split - 1]));
+                    // (new sheets end the commit after themselves: they are kept with what came before them)
+                    if r.split_incl {
+                        let kept = format!("The new sheets of {at} and the changes before them");
+                        if !a["save"].as_bool().unwrap_or(true) { return Err(format!("op {} ({}): {e}. {kept} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}. Do not add those sheets again.", i + 1, verb(op))) }
+                        let saved = match r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc})).await { Ok(s) if s["not_saved"].is_string() => format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")), Ok(_) => "committed and are saved".to_string(), Err(se) => format!("committed in KiCad but the save failed ({se}): they are not on disk") };
+                        return Err(format!("op {} ({}): {e}. {kept} were already {saved}; what else {at} adds and the later ops were dropped{ran}. Do not add those sheets again: send the rest, with sheet: \"name\" for what goes in one.", i + 1, verb(op)));
+                    }
                     if !a["save"].as_bool().unwrap_or(true) { return Err(format!("op {} ({}): {e}. The changes before {at} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}.", i + 1, verb(op))) }
                     let saved = match tokio::time::timeout(timeouts.save, r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc}))).await {
                         Ok(Ok(s)) if s["not_saved"].is_string() => format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")),
@@ -2363,6 +2530,118 @@ mod tests {
         assert_eq!(msg, json!({"board": {"type": "DOCTYPE_PCB", "project": p}, "x": [{"project": p}]}));
         assert_eq!(brief(json!({"header": {}, "status": "IRS_OK", "created_items": [{"status": {"code": "ISC_OK"}, "item": {"id": {"value": "a"}, "big": 1}}, {"status": {"code": "ISC_INVALID_DATA"}, "item": {}}]})), json!({"status": "IRS_OK", "created_items": ["a", {"id": null, "status": {"code": "ISC_INVALID_DATA"}}]}));
         assert_eq!(brief(json!({"@type": "google.protobuf.Empty", "bytes": ""})), json!({}));
+    }
+
+    /// A stand-in schematic for new sheets: the root sheet, the sheet symbols created so far (in the hierarchy once their commit has
+    /// ended, as in KiCad), the files that are on disk, and every command.
+    struct Sheets { log: Mutex<Vec<(String, Value)>>, made: Mutex<Vec<Value>>, live: Mutex<usize>, on_disk: Vec<&'static str>, dirs: Mutex<Vec<String>>, fail: Option<&'static str> }
+    impl Call for Sheets {
+        fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> { Box::pin(async move {
+            let short = ty.rsplit('.').next().unwrap_or(""); self.log.lock().unwrap().push((short.to_string(), msg.clone()));
+            if self.fail == Some(short) { return Err(format!("KiCad answered AS_BAD_REQUEST: no {short}")) }
+            Ok(match short {
+                "GetOpenDocuments" => json!({"documents": [{"type": "DOCTYPE_SCHEMATIC", "project": {"name": "demo", "path": "/p"}}]}),
+                "GetSchematicHierarchy" => { let n = *self.live.lock().unwrap();
+                    json!({"top_level_sheets": [{"path": {"path": [{"value": "root"}], "path_human_readable": "/"}, "children": self.made.lock().unwrap().iter().take(n).map(|s| json!({"path": {"path": [{"value": "root"}, s["id"]], "path_human_readable": format!("/{}/", text2(&s["name_field"]))}})).collect::<Vec<_>>()}]}) }
+                "GetItems" if msg["types"][0] == "KOT_SCH_SHEET" => json!({"items": self.made.lock().unwrap().clone()}),
+                "GetItems" => json!({"items": []}),
+                "BeginCommit" => json!({"id": {"value": "c"}}),
+                "EndCommit" => { if msg["action"] == "CMA_COMMIT" { *self.live.lock().unwrap() = self.made.lock().unwrap().len() } else { let n = *self.live.lock().unwrap(); self.made.lock().unwrap().truncate(n) } json!({}) }
+                "CreateItems" => json!({"created_items": msg["items"].as_array().unwrap().iter().map(|i| { let mut it = i.clone(); let mut m = self.made.lock().unwrap();
+                    if kind_of(&it) == "sheet" { it["id"] = json!({"value": format!("sheet-{}", m.len() + 1)}); it["page_number"] = json!((m.len() + 2).to_string()); m.push(it.clone()) } else { it["id"] = json!({"value": "item"}) }
+                    json!({"status": {"code": "ISC_OK"}, "item": it}) }).collect::<Vec<_>>()}),
+                "UpdateItems" => { let mut m = self.made.lock().unwrap(); for i in msg["items"].as_array().unwrap() { if let Some(s) = m.iter_mut().find(|s| s["id"] == i["id"]) { *s = i.clone() } }
+                    json!({"updated_items": msg["items"].as_array().unwrap().iter().map(|i| json!({"status": {"code": "ISC_OK"}, "item": i})).collect::<Vec<_>>()}) }
+                "DeleteItems" => { self.made.lock().unwrap().retain(|s| !msg["item_ids"].as_array().unwrap().contains(&s["id"])); json!({"deleted_items": []}) }
+                _ => json!({}),
+            })
+        }) }
+        fn exists(&self, path: &str) -> Option<bool> { Some(self.on_disk.contains(&path)) }
+        fn routed(&self, path: &str) -> String { path.replace("/wt/", "/main/") }
+        fn make_dir(&self, dir: &str) { self.dirs.lock().unwrap().push(dir.to_string()) }
+    }
+    fn sheets(on_disk: &[&'static str], fail: Option<&'static str>) -> Sheets { Sheets { log: Mutex::new(vec![]), made: Mutex::new(vec![]), live: Mutex::new(0), on_disk: on_disk.to_vec(), dirs: Mutex::new(vec![]), fail } }
+    fn said(k: &Sheets) -> Vec<String> { k.log.lock().unwrap().iter().map(|(t, m)| if t == "EndCommit" { format!("EndCommit {}", m["action"].as_str().unwrap_or("")) } else { t.clone() }).filter(|t| !t.starts_with("Get")).collect() }
+
+    #[test] fn a_new_sheets_symbol_has_its_box_its_two_texts_and_its_pins_on_the_grid() {
+        let s = build_sheet(&json!({"name": "Power", "file": "power.kicad_sch", "at": [50.8, 50.8], "pins": [{"name": "VIN", "type": "input"}, {"name": "VOUT", "side": "right", "type": "output"}, {"name": "EN"}, {"name": "CLK", "side": "top", "type": "bidi"}], "page": 4})).unwrap();
+        assert_eq!((s["@type"].as_str(), xy(&s["position"]), xy(&s["size"]), s["page_number"].as_str()), (Some("type.googleapis.com/kiapi.schematic.types.SheetSymbol"), json!([50.8, 50.8]), json!([25.4, 10.16]), Some("4")));
+        assert_eq!((s["name_field"]["name"].as_str(), text2(&s["name_field"]), s["name_field"]["text"]["attributes"]["vertical_alignment"].as_str(), mm(&s["name_field"]["text"]["position"]["y_nm"]) < 50.8), (Some("Sheetname"), "Power", Some("VA_BOTTOM"), true));
+        assert_eq!((s["filename_field"]["name"].as_str(), text2(&s["filename_field"]), mm(&s["filename_field"]["text"]["position"]["y_nm"]) > 60.96), (Some("Sheetfile"), "power.kicad_sch", true));
+        let pins: Vec<(&str, Value, &str, &str, &str)> = s["pins"].as_array().unwrap().iter().map(|p| (text2(p), xy(&p["position"]), p["side"].as_str().unwrap(), p["shape"].as_str().unwrap(), p["spin_style"].as_str().unwrap())).collect();
+        assert_eq!(pins, vec![("VIN", json!([50.8, 53.34]), "SHS_LEFT", "SLSH_INPUT", "SLSS_RIGHT"), ("VOUT", json!([76.2, 53.34]), "SHS_RIGHT", "SLSH_OUTPUT", "SLSS_LEFT"), ("EN", json!([50.8, 55.88]), "SHS_LEFT", "SLSH_INPUT", "SLSS_RIGHT"), ("CLK", json!([53.34, 50.8]), "SHS_TOP", "SLSH_BIDI", "SLSS_BOTTOM")]);
+        // the row an agent reads: where each pin is, in the sheet above
+        assert_eq!(row("sheet", &s, false)["pins"], json!({"VIN": [50.8, 53.34], "VOUT": [76.2, 53.34], "EN": [50.8, 55.88], "CLK": [53.34, 50.8]}));
+        assert_eq!(kind_of(&s), "sheet");
+        // a box made to fit seven pins down a side; a given one too small for them is said, with what they need
+        let seven: Vec<Value> = (0..7).map(|i| json!({"name": format!("D{i}")})).collect();
+        assert_eq!(xy(&build_sheet(&json!({"name": "Bus", "file": "b.kicad_sch", "at": [0, 0], "pins": seven})).unwrap()["size"]), json!([25.4, 20.32]));
+        let e = build_sheet(&json!({"name": "Bus", "file": "b.kicad_sch", "at": [0, 0], "size": [20, 10], "pins": seven})).unwrap_err(); assert!(e.contains("too small") && e.contains("20.32"), "{e}");
+        for (bad, why) in [(json!({"file": "a.kicad_sch", "at": [0, 0]}), "sheet.name"), (json!({"name": "a/b", "file": "a.kicad_sch", "at": [0, 0]}), "no `/`"), (json!({"name": "A", "file": "a.kicad_sch"}), "sheet.at"), (json!({"name": "A", "file": "a.kicad_sch", "at": [0, 0], "pins": [{"name": "X", "side": "west"}]}), "left, right, top or bottom"),
+            (json!({"name": "A", "file": "a.kicad_sch", "at": [0, 0], "pins": [{"name": "X"}, {"name": "X"}]}), "two sheet pins"), (json!({"name": "A", "file": "a.kicad_sch", "at": [0, 0], "pins": [{"name": "X", "type": "power"}]}), "input, output"), (json!({"name": "A", "file": "a.kicad_sch", "at": [0, 0], "size": [1, 1]}), "sheet.size")] {
+            assert!(build_sheet(&bad).unwrap_err().contains(why), "{bad}") }
+        assert_eq!(build(&json!({"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0]}})).unwrap().len(), 1);
+    }
+    #[test] fn a_new_sheets_file_stays_below_the_schematics_folder() {
+        assert_eq!(sheet_file("/p/boards/demo", "power.kicad_sch").unwrap(), ("power.kicad_sch".into(), "/p/boards/demo/power.kicad_sch".into()));
+        assert_eq!(sheet_file("/p/boards/demo/", " sheets/leds.kicad_sch ").unwrap(), ("sheets/leds.kicad_sch".into(), "/p/boards/demo/sheets/leds.kicad_sch".into()));
+        for bad in ["", "power.sch", "power", ".kicad_sch", "sheets/.kicad_sch", "../power.kicad_sch", "a/../../b.kicad_sch", "/etc/x.kicad_sch", "C:/x.kicad_sch", "C:\\x.kicad_sch", "a//b.kicad_sch", "./b.kicad_sch", "${KIPRJMOD}/b.kicad_sch"] { assert!(sheet_file("/p", bad).is_err(), "{bad}") }
+        // what a call without create is told of a path that is not there: the way to make it, or (a second schematic of a project) the sheet way
+        let m = missing("/p/new/new.kicad_sch", ""); assert!(m.contains("new.kicad_sch does not exist") && m.contains("create: true") && m.contains("Nothing was changed"), "{m}");
+        assert!(missing("/p/b/b.kicad_pcb", "/p/b/b.kicad_pro").contains("create: true"));
+        let m = missing("/p/b/power.kicad_sch", "/p/b/b.kicad_pro"); assert!(m.contains("sheet symbol") && m.contains("/p/b/b.kicad_sch") && !m.contains("create: true"), "{m}");
+    }
+    #[tokio::test] async fn a_new_sheet_is_made_by_its_files_whole_path_named_as_asked_and_drawn_in_by_the_same_call() {
+        let k = sheets(&[], None);
+        let r = run(&k, "/wt/boards/demo/demo.kicad_sch", &json!({"ops": [
+            {"add": [{"sheet": {"name": "Power", "file": "sheets/power.kicad_sch", "at": [50.8, 50.8], "pins": [{"name": "VIN"}], "paper": "A3", "title": "Power", "rev": "B"}}, {"label": {"text": "VIN", "at": [40.64, 53.34]}}]},
+            {"sheet": "Power", "add": [{"label": {"text": "VIN", "at": [50.8, 50.8], "type": "hier"}}]}]})).await.unwrap();
+        // the sheet first, in a commit of its own, then its Sheetfile, then its page; only then the rest of the op and the next op
+        assert_eq!(said(&k), ["BeginCommit", "CreateItems", "EndCommit CMA_COMMIT", "BeginCommit", "UpdateItems", "EndCommit CMA_COMMIT", "SetPageSettings", "SetTitleBlockInfo", "BeginCommit", "CreateItems", "EndCommit CMA_COMMIT", "BeginCommit", "CreateItems", "EndCommit CMA_COMMIT", "SaveDocument"]);
+        let log = k.log.lock().unwrap(); let of = |t: &str, n: usize| log.iter().filter(|(x, _)| x == t).nth(n).unwrap().1.clone();
+        // KiCad is given the file's whole path (of the document it has: main's), and the symbol then carries the name as asked
+        assert_eq!((text2(&of("CreateItems", 0)["items"][0]["filename_field"]), text2(&of("UpdateItems", 0)["items"][0]["filename_field"]), of("UpdateItems", 0)["items"][0]["id"]["value"].as_str()), ("/main/boards/demo/sheets/power.kicad_sch", "sheets/power.kicad_sch", Some("sheet-1")));
+        assert_eq!(*k.dirs.lock().unwrap(), ["/main/boards/demo/sheets"]);
+        assert!(of("CreateItems", 0)["header"]["document"].get("sheet_path").is_none(), "on the root sheet");
+        let sp = json!({"path": [{"value": "root"}, {"value": "sheet-1"}]});
+        assert_eq!((of("SetPageSettings", 0)["document"]["sheet_path"].clone(), of("SetPageSettings", 0)["page_settings"].clone()), (sp.clone(), json!({"page_size": "PS_A3", "orientation": "PO_LANDSCAPE"})));
+        assert_eq!(of("SetTitleBlockInfo", 0)["title_block"], json!({"title": "Power", "date": "", "revision": "B", "company": ""}));
+        // the op's own label goes on the root sheet, the next op's into the new one
+        assert!(of("CreateItems", 1)["header"]["document"].get("sheet_path").is_none() && of("CreateItems", 2)["header"]["document"]["sheet_path"] == sp, "{}", of("CreateItems", 2));
+        assert_eq!(r["results"][0]["created"][0], json!({"name": "Power", "file": "sheets/power.kicad_sch", "at": [50.8, 50.8], "size": [25.4, 10.16], "page": "2", "pins": {"VIN": [50.8, 53.34]}, "sheet": "/", "paper": "A3"}));
+        assert_eq!(r["saved"], json!("/wt/boards/demo/demo.kicad_sch"));
+        // sheets alone: the answer says what to do with them
+        let k = sheets(&[], None);
+        let r = run(&k, "/p/demo.kicad_sch", &json!({"ops": [{"add": {"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0]}}}]})).await.unwrap();
+        assert!(r["results"][0]["new_sheets"].as_str().unwrap().contains("hierarchical label") && k.dirs.lock().unwrap()[0] == "/p");
+    }
+    #[tokio::test] async fn a_new_sheet_never_takes_a_file_that_exists_and_what_fails_after_one_says_it_is_kept() {
+        // the file is there: refused before KiCad is asked to change anything (it would attach an empty sheet and the save would write over it)
+        let k = sheets(&["/p/power.kicad_sch"], None);
+        let e = run(&k, "/p/demo.kicad_sch", &json!({"ops": [{"add": [{"sheet": {"name": "Power", "file": "power.kicad_sch", "at": [0, 0]}}]}]})).await.unwrap_err();
+        assert!(e.contains("power.kicad_sch already exists") && e.contains("never pointed at an existing file") && e.contains("Nothing was saved"), "{e}");
+        assert!(said(&k).is_empty(), "{:?}", said(&k));
+        // two new sheets of one file, a name taken, a key it has not, a board: all before any change
+        for (ops, why) in [(json!([{"add": [{"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0]}}, {"sheet": {"name": "B", "file": "a.kicad_sch", "at": [0, 30]}}]}]), "two new sheets name the file"),
+            (json!([{"add": [{"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0]}}, {"sheet": {"name": "A", "file": "b.kicad_sch", "at": [0, 30]}}]}]), "already there"),
+            (json!([{"add": [{"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0], "colour": "red"}}]}]), "no `colour`"),
+            (json!([{"add": [{"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0], "paper": "A9"}}]}]), "no paper"),
+            (json!([{"add": [{"sheet": {"name": "A", "file": "../a.kicad_sch", "at": [0, 0]}}]}]), "no `..`")] {
+            let k = sheets(&[], None); let e = run(&k, "/p/demo.kicad_sch", &json!({"ops": ops})).await.unwrap_err(); assert!(e.contains(why), "{e}"); assert!(said(&k).is_empty(), "{why}: {:?}", said(&k)); }
+        assert!(run(&fake(None), "/p/b.kicad_pcb", &json!({"ops": [{"add": [{"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0]}}]}]})).await.unwrap_err().contains("not a board"));
+        // the same name in a later call: the hierarchy has it
+        let k = sheets(&[], None); run(&k, "/p/demo.kicad_sch", &json!({"ops": [{"add": [{"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0]}}]}]})).await.unwrap();
+        assert!(run(&k, "/p/demo.kicad_sch", &json!({"ops": [{"add": [{"sheet": {"name": "A", "file": "b.kicad_sch", "at": [0, 30]}}]}]})).await.unwrap_err().contains("the sheet /A is already there"));
+        // an op that fails after the sheet was made: the sheet is kept and saved, and the agent is told not to add it again
+        let k = sheets(&[], None);
+        let e = run(&k, "/p/demo.kicad_sch", &json!({"ops": [{"add": [{"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0]}}]}, {"add": [{"label": {"text": "X", "at": [1, 2]}}], "sheet": "Nope"}]})).await.unwrap_err();
+        assert!(e.starts_with("op 2 (add): no sheet `Nope`") && e.contains("The new sheets of op 1 (add) and the changes before them were already committed and are saved") && e.contains("Do not add those sheets again"), "{e}");
+        assert_eq!(said(&k).last().map(String::as_str), Some("SaveDocument"));
+        // KiCad does not take the file name as asked: the sheet is removed again rather than left naming a whole path
+        let k = sheets(&[], Some("UpdateItems"));
+        let e = run(&k, "/p/demo.kicad_sch", &json!({"ops": [{"add": [{"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0]}}]}]})).await.unwrap_err();
+        assert!(e.contains("did not take their file names") && e.contains("removed again"), "{e}");
+        assert!(k.made.lock().unwrap().is_empty() && said(&k).contains(&"DeleteItems".to_string()), "{:?}", said(&k));
     }
 
     /// A stand-in KiCad: a board with two footprints, a track and a zone; it records every command.
