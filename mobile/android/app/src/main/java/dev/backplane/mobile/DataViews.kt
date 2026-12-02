@@ -1268,6 +1268,11 @@ private fun FoldRow(f: DFold, open: Boolean, toggle: () -> Unit) {
     }
 }
 
+private fun threadAllowsRelativePaths(tid: String): Boolean {
+    val p = DataClient.threads.firstOrNull { it.id == tid }?.project.orEmpty()
+    return p.isNotEmpty() && p != "_chats" && p != "scratch" && !p.startsWith("_")
+}
+
 /** A thought the agent sent (data/1 `folds`, #1325): shut, its first line beside a chevron, as Settings' Show thinking says ("folded"); a tap opens the
  *  whole of it as Markdown and shuts it again. The desktop's screens/thought.rs. */
 @Composable
@@ -1280,7 +1285,7 @@ private fun ThoughtRow(tid: String, e: DEntry, open: Boolean, toggle: () -> Unit
         }
         if (open) Row(Modifier.padding(start = 6.dp, top = 2.dp, bottom = 4.dp).height(IntrinsicSize.Min)) {
             Box(Modifier.width(1.dp).fillMaxHeight().background(dcs.outlineVariant)); Spacer(Modifier.width(10.dp))
-            Box(Modifier.alpha(.85f).testTag("thought.body.${e.id}")) { MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy"), false)) }
+            Box(Modifier.alpha(.85f).testTag("thought.body.${e.id}")) { MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy"), false), allowRelativePaths = threadAllowsRelativePaths(tid)) }
         }
     }
 }
@@ -1437,7 +1442,7 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
             }
         }
         "assistant" -> Column(Modifier.fillMaxWidth().replySwipe(rr, reply).padding(horizontal = 14.dp, vertical = 6.dp)) {
-            MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy"), e.live))
+            MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy"), e.live), allowRelativePaths = threadAllowsRelativePaths(tid))
             // the pictures the reply names (the hub lists them as attachments or `images`), tap for the full size
             e.attachments.forEach { Spacer(Modifier.height(6.dp)); PicById(it.id, 240, zoom = true) }
             e.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(e.id, it, 240) }
@@ -1465,7 +1470,7 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
                 Column(Modifier.weight(1f)) {
                     if (long != false && !open) Text(if (md) e.text.replace("`", "") else e.text, color = c, fontFamily = BpMono, fontSize = 12.sp, lineHeight = if (md) 18.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                         maxLines = 2, overflow = TextOverflow.Ellipsis, onTextLayout = { if (long == null) long = it.hasVisualOverflow })
-                    else if (md) MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy")), color = c, fontSize = 12, mono = true)
+                    else if (md) MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy")), color = c, fontSize = 12, mono = true, allowRelativePaths = threadAllowsRelativePaths(tid))
                     else LinkText(e.text, tid, color = c, size = 12)
                 }
             }

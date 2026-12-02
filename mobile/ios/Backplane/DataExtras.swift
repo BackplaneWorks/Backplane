@@ -313,7 +313,7 @@ struct DataRoomView: View {
                     ForEach(posts) { p in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(p.from.isEmpty ? Tr.t("you") : p.from).dmono(11, bold: true).foregroundStyle(BackplaneDesign.accent)
-                            DataMarkdown(text: p.text, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")))
+                            DataMarkdown(text: p.text, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false)
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         // long-press: Delete, on the person's and the bots' posts of this hub's rooms
                         .contextMenu { if client.has("delete"), MessageDelete.post(room: room.id, id: p.id, from: p.from) { Button(Tr.t("Delete"), systemImage: "trash", role: .destructive) { deleting = p }.accessibilityIdentifier("data.room.post.delete") } }
