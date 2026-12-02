@@ -355,7 +355,7 @@ ios.improve.search	Search projects…	プロジェクトを検索…	Buscar proy
 android.notify.head	NOTIFICATIONS	通知	NOTIFICACIONES
 gpui.keysheet.note	Settings, Keyboard changes them. Esc closes this.	設定 → キーボードで変更できます。Escで閉じます。	Ajustes, Teclado los cambia. Esc cierra esto.
 gpui.keys.help	Keyboard shortcuts: this list. ? outside a text box, F1 anywhere	キーボードショートカット：この一覧。テキスト欄の外では ?、どこでも F1	Atajos de teclado: esta lista. ? fuera de un cuadro de texto, F1 en cualquier sitio
-gpui.f2.welcome.body	Backplane runs coding agents on your boards, schematics and mechanical parts. Six short steps set it up. Skip any you do not need, and come back to them from Settings, Setup.	Backplaneは基板・回路図・機構部品の上でコーディングエージェントを動かします。6つの短いステップで準備します。不要なステップは飛ばし、あとで「設定」の「セットアップ」から戻れます。	Backplane ejecuta agentes de programación sobre tus placas, esquemáticos y piezas mecánicas. Seis pasos cortos lo configuran. Salta los que no necesites y vuelve a ellos desde Ajustes, Configuración.
+gpui.f2.welcome.body	Backplane runs coding agents on your boards, schematics and mechanical parts. Seven short steps set it up. Skip any you do not need, and come back to them from Settings, Setup.	Backplaneは基板・回路図・機構部品の上でコーディングエージェントを動かします。7つの短いステップで準備します。不要なステップは飛ばし、あとで「設定」の「セットアップ」から戻れます。	Backplane ejecuta agentes de programación sobre tus placas, esquemáticos y piezas mecánicas. Siete pasos cortos lo configuran. Salta los que no necesites y vuelve a ellos desde Ajustes, Configuración.
 gpui.f2.data.folder.note	{home}. Your threads, settings, bots and keys are kept here, and the hub runs your agents from it.	{home}。スレッド・設定・ボット・キーはここに保存され、ハブはここからエージェントを動かします。	{home}. Tus hilos, ajustes, bots y claves se guardan aquí, y el hub ejecuta tus agentes desde ahí.
 gpui.f2.choose.another	Choose another	別のフォルダを選ぶ	Elegir otra
 gpui.f2.usage.note	On unless you turn it off. Backplane sends anonymous counts: installs, updates, daily activity, and daily totals of threads, messages, model tokens, bot traffic, boards made and boards ordered, with a random install id, the version, the system and the day. Never your conversations, projects, files, names, paths or keys. Settings, Privacy changes it.	オフにしない限りオンです。Backplaneは匿名の集計を送ります：インストール、更新、日々の利用、そしてスレッド、メッセージ、モデルのトークン、ボットの通信量、作成した基板、注文した基板の1日ごとの合計で、ランダムなインストールID、バージョン、OS、日付が付きます。会話、プロジェクト、ファイル、名前、パス、キーを送ることはありません。設定 → プライバシーで変更できます。	Activado salvo que lo desactives. Backplane envía conteos anónimos: instalaciones, actualizaciones, actividad diaria y totales diarios de hilos, mensajes, tokens de modelo, tráfico de bots, placas creadas y placas pedidas, con un ID de instalación aleatorio, la versión, el sistema y el día. Nunca tus conversaciones, proyectos, archivos, nombres, rutas ni claves. Ajustes, Privacidad lo cambia.
@@ -394,8 +394,8 @@ gpui.f2.alwayson	Where your uberbot lives	メインボットの置き場所	Dón
 gpui.f2.alwayson.body	Always-on keeps your uberbot, reminders, bots and phone alerts running while this computer sleeps. Hardware and code still run here.	常時稼働にすると、このコンピュータがスリープ中もメインボット・リマインダー・ボット・スマホへの通知が動き続けます。ハードウェアとコードは引き続きここで動きます。	Siempre activo mantiene tu uberbot, recordatorios, bots y alertas telefónicas funcionando mientras este ordenador duerme. El hardware y el código siguen ejecutándose aquí.
 gpui.f2.aon.here	Stay on this computer	このコンピュータのまま	Quedarse en este ordenador
 gpui.f2.aon.here.note	Your uberbot runs here, while this computer is on. You can move it later in Settings, Machines.	メインボットはこのコンピュータが動いている間ここで動きます。後で 設定 → マシン から移せます。	Tu uberbot se ejecuta aquí, mientras este ordenador está encendido. Puedes moverlo luego en Ajustes, Máquinas.
-gpui.f2.aon.boat	An always-on Boat	常時稼働のBoat	Un Boat siempre activo
-gpui.f2.aon.boat.note	A small cloud server on your own Boat account, set up and managed by Backplane. Boat bills you, not Backplane; plans start at $20 a month, and you can move back later.	ご自身のBoatアカウント上の小さなクラウドサーバーで、Backplaneが用意して管理します。請求はBackplaneではなくBoatから届きます。プランは月20ドルからで、後で戻せます。	Un pequeño servidor en la nube en tu propia cuenta de Boat, configurado y mantenido por Backplane. Boat te factura a ti, no Backplane; los planes empiezan en 20 $ al mes, y puedes volver más tarde.
+gpui.f2.aon.boat	An always-on Cloud VM	常時稼働のCloud VM	Una Cloud VM siempre activa
+gpui.f2.aon.boat.note	A small cloud server that stays on, set up and managed by Backplane. It runs on your own account with the hosting provider, which bills you, not Backplane; plans start at $20 a month, and you can move back later.	常時稼働する小さなクラウドサーバーで、Backplaneが用意して管理します。ホスティング事業者のご自身のアカウントで動き、請求はBackplaneではなくその事業者から届きます。プランは月20ドルからで、後で戻せます。	Un pequeño servidor en la nube que sigue encendido, configurado y mantenido por Backplane. Funciona en tu propia cuenta con el proveedor de alojamiento, que te factura a ti, no Backplane; los planes empiezan en 20 $ al mes, y puedes volver más tarde.
 gpui.f2.aon.machine	Another machine of yours	お持ちの別のマシン	Otra máquina tuya
 gpui.f2.aon.machine.note	A home server or a desktop that stays on runs your uberbot.	自宅サーバーや電源を入れたままのデスクトップがメインボットを動かします。	Un servidor casero o un escritorio que permanece encendido ejecuta tu uberbot.
 gpui.f2.chosen	Chosen	選択中	Elegido
@@ -414,7 +414,29 @@ gpui.f2.done.body	Everything is set up. Open the uberbot to start, and press F1 
 gpui.f2.done.body.open	Setup is over for now. The steps below are still open: finish them now or later from Settings, Setup. Optional per-task spend budgets live in Settings, Threads and git, off by default. Press F1 any time for keys.	セットアップはいったん終わりです。下のステップはまだ終わっていません。今すぐ、またはあとで「設定」の「セットアップ」から終えられます。タスクごとの任意の予算上限は設定、スレッドと git にあり、既定ではオフです。F1 でいつでもキー一覧を表示できます。	La configuración termina por ahora. Los pasos de abajo siguen abiertos: termínalos ahora o más tarde desde Ajustes, Configuración. Los presupuestos opcionales por tarea están en Ajustes, Hilos y git, desactivados por defecto. Pulsa F1 en cualquier momento para ver los atajos.
 gpui.f2.open.uber	Open the uberbot	メインボットを開く	Abrir el uberbot
 gpui.f2.setup.phone	Setup runs on a computer, in Settings, Setup there. This phone is paired with it.	セットアップはコンピュータの 設定 → セットアップ で行います。このスマホはそのコンピュータとペアリングされています。	La configuración se ejecuta en un ordenador, en Ajustes, Configuración allí. Este teléfono está vinculado a él.
-gpui.f2.setup.five	Six short steps: agents, design tools, your uberbot's name, where it lives and a first project.	6つの短いステップ：エージェント、設計ツール、メインボットの名前、置き場所、最初のプロジェクト。	Seis pasos cortos: agentes, herramientas de diseño, el nombre de tu uberbot, dónde vive y un primer proyecto.
+gpui.f2.setup.five	Seven short steps: an optional account, agents, design tools, your uberbot''s name, where it lives and a first project.	7つの短いステップ：任意のアカウント、エージェント、設計ツール、メインボットの名前、置き場所、最初のプロジェクト。	Siete pasos cortos: una cuenta opcional, agentes, herramientas de diseño, el nombre de tu uberbot, dónde vive y un primer proyecto.
+gpui.f2.cloud	Backplane Cloud	Backplane Cloud	Backplane Cloud
+gpui.f2.cloud.body	Optional. Backplane works fully on this computer with no account. An account links this computer, connects your phone without Tailscale, and can keep your uberbot running on an always-on Cloud VM.	任意です。Backplaneはアカウントなしでもこのコンピュータだけで完全に動きます。アカウントがあると、このコンピュータがリンクされ、スマートフォンをTailscaleなしで接続でき、常時稼働のCloud VMでメインボットを動かし続けられます。	Opcional. Backplane funciona por completo en este ordenador sin cuenta. Una cuenta vincula este ordenador, conecta tu teléfono sin Tailscale y puede mantener tu uberbot en marcha en una Cloud VM siempre activa.
+gpui.f2.cloud.signin	Sign in or create an account	サインインまたはアカウント作成	Inicia sesión o crea una cuenta
+gpui.f2.cloud.signin.note	One sign-in does both: new here, it makes your account. This computer then links itself. Running your own server? Put its address in the box.	1回のサインインで両方できます。初めての場合はアカウントが作成されます。その後、このコンピュータは自動でリンクされます。自分のサーバーを使う場合は、そのアドレスを欄に入力してください。	Un solo inicio de sesión hace ambas cosas: si eres nuevo, crea tu cuenta. Después este ordenador se vincula solo. ¿Tienes tu propio servidor? Pon su dirección en el cuadro.
+gpui.f2.cloud.other	Use single sign-on or an API token	シングルサインオンまたはAPIトークンを使う	Usar inicio de sesión único o un token de API
+gpui.f2.cloud.finish.note	Sign in or make your account on the page in your browser. This page carries on by itself.	ブラウザのページでサインインするかアカウントを作成してください。この画面は自動で先に進みます。	Inicia sesión o crea tu cuenta en la página de tu navegador. Esta página continúa sola.
+gpui.f2.cloud.open	Open the sign-in page	サインインページを開く	Abrir la página de inicio de sesión
+gpui.f2.cloud.failed	The sign-in did not finish	サインインが完了しませんでした	El inicio de sesión no terminó
+gpui.f2.cloud.local	Stay local	ローカルのまま使う	Seguir en local
+gpui.f2.cloud.local.note	No account. Everything stays on this computer and nothing is sent to Backplane Cloud. You can sign in later in Settings, Accounts.	アカウントなし。すべてこのコンピュータに残り、Backplane Cloudには何も送信されません。後で 設定 → アカウント からサインインできます。	Sin cuenta. Todo se queda en este ordenador y no se envía nada a Backplane Cloud. Puedes iniciar sesión más tarde en Ajustes, Cuentas.
+gpui.f2.cloud.skip	Skip, stay local	スキップしてローカルのまま	Omitir, seguir en local
+gpui.f2.cloud.account	Your account	あなたのアカウント	Tu cuenta
+gpui.f2.cloud.who.org	Signed in as {email} ({org}).	{email}（{org}）としてサインイン済み。	Sesión iniciada como {email} ({org}).
+gpui.f2.cloud.who	Signed in as {email}.	{email}としてサインイン済み。	Sesión iniciada como {email}.
+gpui.f2.cloud.linked	Linked to your account. Your other devices reach it without Tailscale.	アカウントにリンク済み。他のデバイスからTailscaleなしで接続できます。	Vinculado a tu cuenta. Tus otros dispositivos llegan a él sin Tailscale.
+gpui.f2.cloud.linking	Linking to your account.	アカウントにリンクしています。	Vinculando con tu cuenta.
+gpui.f2.cloud.unlinked	Not linked. Link it in Settings, Accounts.	リンクされていません。設定 → アカウント でリンクしてください。	Sin vincular. Vincúlalo en Ajustes, Cuentas.
+gpui.f2.cloud.notyet	Not linked yet. Settings, Accounts says why.	まだリンクされていません。理由は 設定 → アカウント に表示されます。	Aún sin vincular. Ajustes, Cuentas dice por qué.
+gpui.f2.cloud.phone	Your phone	あなたのスマートフォン	Tu teléfono
+gpui.f2.cloud.phone.note	Sign in with the same account in the Backplane app on your phone. It connects without Tailscale.	スマートフォンのBackplaneアプリで同じアカウントにサインインしてください。Tailscaleなしで接続されます。	Inicia sesión con la misma cuenta en la app de Backplane de tu teléfono. Se conecta sin Tailscale.
+gpui.f2.cloud.vm	Always-on Cloud VM	常時稼働のCloud VM	Cloud VM siempre activa
+gpui.f2.cloud.vm.note	Optional. It keeps your uberbot running while this computer is off. Choose it in Where your uberbot lives, later in setup.	任意です。このコンピュータの電源が切れている間もメインボットを動かし続けます。セットアップの後半「メインボットの置き場所」で選べます。	Opcional. Mantiene tu uberbot en marcha mientras este ordenador está apagado. Elígela en Dónde vive tu uberbot, más adelante en la configuración.
 gpui.swarm.row	{n, plural, one {# member} other {# members}} · {w, number} working	メンバー{n, number}人 · 作業中{w, number}	{n, plural, one {# miembro} other {# miembros}} · {w, number} trabajando
 gpui.swarm.held	held: {why}	保留：{why}	retenido: {why}
 gpui.swarm.state.why	{state}: {why}	{state}：{why}	{state}: {why}
@@ -1315,7 +1337,6 @@ thread.snooze.week.tip	Snooze for a week	1週間スヌーズ	Posponer una semana
 thread.title.keep	Keep this title	この名前を保存	Mantener este título
 thread.title.cancel	Leave the title as it was	名前を元に戻す	Dejar el título como estaba
 thread.title.rename	Click to rename	クリックで名前を変更	Clic para renombrar
-thread.boat.settings	Boat usage in Settings	設定でBoatの使用状況を表示	Uso de Boat en Ajustes
 subagents.cancel.tip	Cancel this subscription or stop work	待機をキャンセル、または作業を停止	Cancelar esta suscripción o detener el trabajo
 subagents.hide	Hide the subthreads	サブスレッドを隠す	Ocultar los subhilos
 subagents.show	Show the subthreads	サブスレッドを表示	Mostrar los subhilos
@@ -1343,7 +1364,6 @@ settings.tz.follow.utc	Go back to UTC until your phone or this machine reports a
 settings.tz.auto.phone	Automatic: following your phone''s time zone	自動: スマートフォンのタイムゾーンに従っています	Automático: siguiendo la zona horaria de tu teléfono
 settings.tz.auto.machine	Automatic: following this machine''s time zone	自動: このマシンのタイムゾーンに従っています	Automático: siguiendo la zona horaria de esta máquina
 settings.tz.auto.utc	Automatic: UTC until your phone or this machine reports a time zone	自動: スマートフォンかこのマシンが報告するまで UTC	Automático: UTC hasta que tu teléfono o esta máquina reporten una zona horaria
-settings.boat.refresh	Read Boat''s status again	Boatの状態を再取得	Leer el estado de Boat de nuevo
 settings.tz.choose	Use this time zone	このタイムゾーンを使用	Usar esta zona horaria
 settings.keys.add.tip	Add an API key	APIキーを追加	Añadir una clave API
 settings.keys.names	The names kept	保存したキー名	Los nombres guardados
@@ -3558,7 +3578,7 @@ gpui.f.quote.files	Send these files for a quote?	これらのファイルを送�
 gpui.f.dictate	Dictate with this device's microphone	このデバイスのマイクで音声入力	Dictar con el micrófono de este dispositivo
 gpui.f.inactive	Inactive: no confirmed active work	非アクティブ: 確認できる作業はありません	Inactivo: sin trabajo activo confirmado
 gpui.f.tool.runs.nover	{name}  runs from {path}.	{name}が{path}で動作します。	{name}  se ejecuta desde {path}.
-gpui.f2.aon.boat.learn	Learn more about Boat	Boatについて詳しく	Más información sobre Boat
+gpui.f2.aon.boat.learn	Pricing and details	料金と詳細	Precios y detalles
 gpui.f2.uberbot.what	Your uberbot is the assistant you talk to first. It answers you, starts and follows your threads and bots across projects and machines, and keeps your reminders and phone alerts going.	メインボットは最初に話しかけるアシスタントです。返事をし、プロジェクトやマシンをまたいでスレッドとボットを始めて見守り、リマインダーとスマホへの通知を動かし続けます。	Tu uberbot es el asistente con el que hablas primero. Te responde, inicia y sigue tus hilos y bots en todos tus proyectos y máquinas, y mantiene tus recordatorios y alertas del teléfono en marcha.
 gpui.acct.account.name.optional	Account name (optional: its email once signed in)	アカウントの名前（省略可：サインイン後はメールアドレス）	Nombre de la cuenta (opcional: su correo una vez iniciada la sesión)
 gpui.follow.button	Follow agent	エージェントを追う	Seguir al agente
@@ -8091,6 +8111,12 @@ web.accounts.send	Send	送信	Enviar
 
     /// gpui.f2.path.to = Path to {tool}
     static func gpui_f2_path_to(tool: String) -> String { f("gpui.f2.path.to", ["tool": tool]) }
+
+    /// gpui.f2.cloud.who.org = Signed in as {email} ({org}).
+    static func gpui_f2_cloud_who_org(email: String, org: String) -> String { f("gpui.f2.cloud.who.org", ["email": email, "org": org]) }
+
+    /// gpui.f2.cloud.who = Signed in as {email}.
+    static func gpui_f2_cloud_who(email: String) -> String { f("gpui.f2.cloud.who", ["email": email]) }
 
     /// gpui.swarm.row = {n, plural, one {# member} other {# members}} · {w, number} working
     static func gpui_swarm_row(n: Int, w: Int) -> String { f("gpui.swarm.row", ["n": String(n), "w": String(w)]) }

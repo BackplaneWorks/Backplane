@@ -15,6 +15,8 @@ pub struct Setup {
     pub step: String,
     /// The accounts panel last opened (the Agents step's Connect), so a new one opens the Accounts page's own for that provider.
     pub panel: String,
+    /// Continue was pressed on the account step: the sign-in page the hub then names (`open_url`) is opened once, so signing in is one press.
+    pub want_open: bool,
     /// The connected accounts last seen, so a new sign-in runs the checks again.
     pub connected: usize,
     pub want_focus: bool,
@@ -41,9 +43,13 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let t = &this.data["tour"];
     let id = string(t, "id"); let panel = string(t, "panel");
     if !this.screens.setup.up { this.screens.setup.up = true; let _ = this.tx.try_send(Command::Action("ob-check".into(), String::new())); }
+    if this.screens.setup.want_open { if let Some(url) = open_once(&id, &string(t, "open_url")) { this.screens.setup.want_open = false; cx.open_url(&url); } else if id != "cloud" { this.screens.setup.want_open = false; } }
     if this.screens.setup.step != id { this.screens.setup.step = id; this.screens.setup.want_focus = true; this.screens.setup.scroll.set_offset(point(px(0.), px(0.))); }
     if this.screens.setup.panel != panel { this.screens.setup.panel = panel.clone(); if !panel.is_empty() { this.screens.acct.add_provider = panel; super::accounts::open_page(this, cx); } }
 }
+
+/// The sign-in page to open after Continue: the hub's, on the account step only, and only a web address.
+pub fn open_once(step: &str, url: &str) -> Option<String> { (step == "cloud" && settings::openable(url)).then(|| url.to_string()) }
 
 /// A sign-in finished while setup is up: the checks run again, so the step turns done.
 pub fn accounts_changed(this: &mut Backplane) {
@@ -60,6 +66,9 @@ pub fn press(this: &mut Backplane, b: &settings::Btn, cx: &mut Context<Backplane
         // Connect: the hub signs in at once (or uses the login already there); the press still goes on, so the step shows the account's card
         ("ob-connect", v @ ("claude" | "codex")) => { super::accounts::connect(this, v); false }
         ("ob-open-accounts", _) => { this.open_accounts(cx); true }
+        // Continue with ...: the hub starts the sign-in and names its page; it is opened when it comes (sync), and the press goes on
+        ("ob-cloud-signin", _) => { this.screens.setup.want_open = true; false }
+        ("ob-cloud-cancel", _) | ("ob-cloud-local", _) => { this.screens.setup.want_open = false; false }
         ("ob-try", "palette") => { let _ = this.tx.try_send(settings::press(b)); this.palette_open(cx); true }
         _ => false,
     }
@@ -147,6 +156,11 @@ pub fn resume_row(cx: &mut Context<Backplane>, light: bool, data: &Value) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn the_sign_in_page_opens_only_on_the_account_step_and_only_a_web_address() {
+        assert_eq!(open_once("cloud", "https://cloud.example.com/start?x=1").as_deref(), Some("https://cloud.example.com/start?x=1"));
+        assert_eq!(open_once("cloud", ""), None); assert_eq!(open_once("agents", "https://cloud.example.com/start"), None);
+        assert_eq!(open_once("cloud", "file:///etc/passwd"), None); assert_eq!(open_once("cloud", "backplane://settings"), None);
+    }
     #[test] fn setup_fits_a_small_window() {
         assert_eq!(fit(1400.), (230., 760.)); assert_eq!(fit(1024.), (230., 744.)); assert_eq!(fit(860.), (170., 640.)); assert_eq!(fit(800.), (170., 580.));
         let chips = [settings::chip_w("Noto Sans Mono"); 5];
