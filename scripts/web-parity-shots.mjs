@@ -113,12 +113,18 @@ async function main(binary, output, only) {
           let b = null;
           for (let i = 0; !b; ++i) { try { b = await dial(bPort, (await fs.readFile(path.join(bHome, 'token'), 'utf8')).trim()); } catch (e) { if (i >= 100) throw e; await Bun.sleep(100); } }
           other.ws = b.ws;
-          const code = await b.rpc('machines.code', {});
-          await rpc('machines.pair', { address: 'http://127.0.0.1:' + bPort, code: code.code });
-          let request = null;
-          for (let i = 0; !request && i < 150; ++i) { request = ((await b.rpc('machines.requests', {})).requests ?? [])[0]; if (!request) await Bun.sleep(200); }
-          assert.ok(request, 'the second hub saw no pairing request');
-          await b.rpc('machines.approve', { request: request.id });
+          // as a person does it on Settings, Machines: a code made there, entered here, approved there
+          const made = await b.rpc('machines.page.act', { action: 'machine-code', value: '', fields: {} });
+          const code = made?.code ?? ((await b.rpc('machines.page', {})).rows ?? []).map(r => /^(\S+) · enter it/.exec(r.note ?? '')?.[1]).find(Boolean);
+          assert.ok(code, 'the second hub made no code: ' + JSON.stringify(made));
+          await rpc('machines.page.act', { action: 'machine-pair', value: '', fields: { maddr: 'http://127.0.0.1:' + bPort, mcode: code } });
+          let approve = null;
+          for (let i = 0; !approve && i < 150; ++i) {
+            approve = ((await b.rpc('machines.page', {})).rows ?? []).flatMap(r => r.buttons ?? []).find(x => x.action === 'machine-approve');
+            if (!approve) await Bun.sleep(200);
+          }
+          assert.ok(approve, 'the second hub saw no pairing request');
+          await b.rpc('machines.page.act', { action: 'machine-approve', value: approve.value, fields: {} });
           for (let i = 0; i < 150; ++i) { if (((await rpc('machines.page', {})).rows ?? []).some(r => r.step)) break; await Bun.sleep(200); }
       }
           await withBrowser(tls, async (context, origin) => {
@@ -182,6 +188,12 @@ async function main(binary, output, only) {
                 await id('settings-modal').locator('[data-testid^="settings-nav-"]').filter({ hasText: label }).first().click({ timeout: 2500 });
                 await page.waitForTimeout(700);
               }]),
+              // the end of the Machines page (a paired machine's list is longer than the pane)
+              ['settings-machines-end', async () => {
+                await id('settings-btn').click({ timeout: 3000 }); await id('settings-modal').waitFor({ timeout: 3000 });
+                await id('settings-modal').locator('[data-testid^="settings-nav-"]').filter({ hasText: 'Machines' }).first().click({ timeout: 2500 });
+                await id('machines-footnote').scrollIntoViewIfNeeded({ timeout: 2500 }); await page.waitForTimeout(400);
+              }],
               ...['board', 'schematic', '3d', 'mech', 'files', 'terminal', 'browser', 'diff'].map(view => ['viewer-' + view, async () => {
                 await id('rail-' + view).click({ timeout: 3000 });
                 await page.waitForTimeout(view === '3d' || view === 'mech' ? 5000 : 2500);

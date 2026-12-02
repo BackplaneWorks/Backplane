@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 309833,
+  "totalAssetGzipBytes": 309866,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -527,8 +527,8 @@
     "web/src/rail.ts": "ee4806213ad9e68606aec0a35a9da4c0ab951b1800235565d55593aa6ec2833f",
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/settings-model.ts": "c2a57a60c902d13cbfa07473438b0c41226192293f2e0ae77211e97ccf1f1e7c",
-    "web/src/settings.ts": "18c23ee0ff12cb747b35d29e18f6b2a8cc60a368124070361484e18ee17a8997",
-    "web/src/shell.css": "a43e1020189c4dfdd118aa5d1692452f33b39ddddfb56376512f5fc36f5708e2",
+    "web/src/settings.ts": "45253bc566a20de9b1f2ab64570a996c208ee698259235fbeccbce560d51ec51",
+    "web/src/shell.css": "c95e9fc71300e599da4a0d41ae02a915cd6640b4f0abf5908c444cc5c5723c6a",
     "web/src/sidebar.ts": "ad5182851aab402196a97443bd56ce55e72da6f33642893a10e9a7ba4d6dc07a",
     "web/src/streamer.ts": "6a9199ee7bb50d1c12aa87dc7ff76b1842ca2aa4662fc7fe63da33e20870856f",
     "web/src/sub-view.ts": "8781feb9d33ffcb443f03ceb284f7eb87003758c092a6823f95c7716082f5ebb",
@@ -575,9 +575,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 667763,
-      "gzipBytes": 186503,
-      "sha256": "18a21e147d7af6bf6fad34019408114c1021a2ec1506d7f9721a638e352189c0"
+      "bytes": 667804,
+      "gzipBytes": 186513,
+      "sha256": "646a56e9289103acedd6e79c5b2129ef47d1ed172a50574681cc3b81fe9e27c1"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -600,9 +600,9 @@
       "sha256": "1850c9d2e2dd6b2bc7d43a49eb8f2af29bf66b9dea1c32381c78b814fc0ee74d"
     },
     "assets/style.css": {
-      "bytes": 117127,
-      "gzipBytes": 18922,
-      "sha256": "9c199935573f8bd56c2fab096837ed1dc2dcd5f8b3b29c3e5181bf90e723b452"
+      "bytes": 117198,
+      "gzipBytes": 18945,
+      "sha256": "30ac68c1c32708f0d13e23b2cb44a9ac7e8d99f2f5e04993d4bb04332433e019"
     },
     "assets/terminal.js": {
       "bytes": 300931,

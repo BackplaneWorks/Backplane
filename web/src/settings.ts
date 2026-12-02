@@ -2264,10 +2264,10 @@ export class SettingsModal {
         r.setAttribute("data-testid", "machines-machine");
         const i = el("div", "bp-settings-row-info");
         const tw = el("div", "bp-settings-row-title-wrap");
+        // (what it is, a Cloud VM or a computer, leads the hub's note: no pill saying it twice)
         tw.appendChild(el("span", "bp-settings-row-title", m.name));
-        if (m.kind) tw.appendChild(pill(trs(m.kind), "neutral"));
         i.appendChild(tw);
-        if (m.note) i.appendChild(el("div", "bp-settings-row-detail" + (m.tone === "bad" ? " bp-bad" : m.tone === "warn" ? " bp-warn" : ""), trs(m.note)));
+        if (m.note) i.appendChild(el("div", "bp-settings-row-detail bp-machines-note" + (m.tone === "bad" ? " bp-bad" : m.tone === "warn" ? " bp-warn" : ""), m.note.split("\n").map((l) => l.split(" · ").map((x) => trs(x)).join(" · ")).join("\n")));
         r.appendChild(i);
         sec.appendChild(r);
       }

@@ -2405,7 +2405,7 @@ body.bp-resizing iframe {
   background: color-mix(in srgb, var(--bad) 8%, var(--panel));
 }
 .bp-machines-lead { padding: 2px 0 6px; }
-.bp-machines-step .bp-settings-row-detail { white-space: pre-line; }
+.bp-machines-step .bp-settings-row-detail, .bp-machines-note { white-space: pre-line; }
 .bp-machines-step { justify-content: flex-start; align-items: flex-start; gap: 10px; }
 .bp-machines-mark { width: 14px; flex-shrink: 0; font-size: 13px; line-height: 1.35; color: var(--faint); }
 .bp-machines-step.done .bp-machines-mark { color: var(--ok); }
@@ -2500,6 +2500,7 @@ body.bp-resizing iframe {
   .bp-settings-pane { padding: 14px; }
   .bp-settings-row { flex-direction: column; align-items: flex-start; gap: 10px; }
   .bp-settings-notice { flex-direction: column; align-items: flex-start; }
+  .bp-settings-row.bp-machines-step { flex-direction: row; }
 }
 
 /* ---- Command Palette (matches GPUI native/gpui/src/screens/palette.rs) ---- */
