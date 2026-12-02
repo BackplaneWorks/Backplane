@@ -447,7 +447,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
                 .child(format!("{}: {}", t("enterprise.sync.label"), backup_line(v))),
         );
 
-        // Remote Hub / Cloud VM status line (if configured)
+        // Cloud Hub / Cloud VM status line (if configured)
         if let Some(rh_line) = remote_hub_line(v) {
             card = card.child(
                 div()

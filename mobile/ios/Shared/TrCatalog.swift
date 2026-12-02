@@ -5262,7 +5262,7 @@ enterprise.sync.done	Settings synced	設定を同期しました	Ajustes sincron
 enterprise.refresh	Refresh	更新	Actualizar
 enterprise.signout	Sign out	サインアウト	Cerrar sesión
 enterprise.signout.confirm	Confirm sign out	サインアウトを確認	Confirmar cierre de sesión
-enterprise.remote.label	Remote Hub	リモートハブ	Hub remoto
+enterprise.remote.label	Cloud Hub	Cloud Hub	Cloud Hub
 enterprise.remote.cloud.vm	Cloud VM	クラウド VM	VM en la nube
 enterprise.remote.online	Online	オンライン	En línea
 enterprise.remote.offline	Offline	オフライン	Sin conexión

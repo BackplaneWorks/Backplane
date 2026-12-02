@@ -1684,7 +1684,7 @@ export class SettingsModal {
         const rhSt = st.remote_hub.status === "up" || st.remote_hub.status === "online"
           ? t("enterprise.remote.online", "Online")
           : t("enterprise.remote.configured", "Configured");
-        parts.push(`${t("enterprise.remote.label", "Remote Hub")}: ${rhLabel} (${rhSt})`);
+        parts.push(`${t("enterprise.remote.label", "Cloud Hub")}: ${rhLabel} (${rhSt})`);
       }
       detail.textContent = parts.join(" · ");
     } else {
