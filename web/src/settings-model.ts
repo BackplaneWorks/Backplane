@@ -200,11 +200,11 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
   {
     id: "home",
     group: "connect",
-    title: "Home machine",
-    subtitle: "Which machine hosts your always-on hub and bots.",
+    title: "Machines",
+    subtitle: "Where your uberbot runs, and what stays on this machine.",
     icon: "globe",
     keywords: [
-      "host", "boat", "move", "online", "away", "queued", "linked",
+      "host", "home", "cloud", "vm", "cloud vm", "uberbot", "always-on", "always on", "server", "pair", "move", "online", "away", "queued", "linked",
       "proxy", "network", "backup", "tailscale", "tailnet", "remote",
     ],
   },
@@ -227,7 +227,7 @@ export const SETTINGS_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   "ring-recordings": ["pebble", "voice", "mic", "microphone", "dictation", "whisper", "note", "recording", "play", "hear", "transcribe", "audio"],
   "devices-this-browser": ["logout", "sign out", "session", "cookie", "revoke"],
   "devices-paired": ["phone", "pair", "pair phone", "qr code", "android", "iphone", "revoke", "browser", "proxy", "network", "tailscale", "remote"],
-  "home-machine": ["boat", "move", "online", "away", "queued", "machine", "proxy", "network", "backup", "tailscale", "tailnet"],
+  "home-machine": ["cloud vm", "uberbot", "always-on", "home", "move", "online", "away", "queued", "machine", "proxy", "network", "backup", "tailscale", "tailnet"],
 };
 
 export function parseThemePref(raw: string | null | undefined): WebThemePref {
@@ -395,4 +395,122 @@ export function filterSettingsNav(
     }
   }
   return out;
+}
+
+// ---- Settings › Machines: where the uberbot runs and what is left to set up, in plain words ----
+// The hub's `home` object (net/home.rs) is all a browser gets: pairing a machine, signing agents in on it and moving the uberbot are refused to
+// browsers (data/webpolicy.rs), so this page explains and points at the desktop and phone apps. `steps` and `machines` are the hub's own rows
+// (the Machines page's checklist and list, read-only), drawn as they come.
+
+export interface HomeStepRow { label: string; note?: string; step?: string; tone?: string }
+export interface HomeMachineRow { name: string; kind?: string; note?: string; tone?: string }
+export interface MachinesHome {
+  kind: "local" | "peer" | "boat";
+  name: string;
+  online: boolean;
+  queuedCount: number;
+  canMoveHere: boolean;
+  moving?: { to: string; state: "moving" | "failed"; step?: string; note?: string };
+  steps?: HomeStepRow[];
+  machines?: HomeMachineRow[];
+}
+export type MachinesTone = "ok" | "warn" | "bad" | "accent" | "neutral";
+export interface MachinesView {
+  /** The machine the uberbot runs on, as its row's title. */
+  where: string;
+  /** What kind of machine that is. */
+  kind: string;
+  state: { text: string; tone: MachinesTone };
+  /** What runs there and what stays on the machine this browser talks to. */
+  detail: string;
+  detailTone: MachinesTone;
+  /** "Move it back" is offered (the hub decides: `canMoveHere`). */
+  moveBack: string;
+  steps: Array<{ label: string; note: string; mark: "done" | "todo" | ""; tone: string }>;
+  machines: Array<{ name: string; kind: string; note: string; tone: string }>;
+  /** Shown when the uberbot runs on the hub's own machine and the hub lists nothing to finish: what a Cloud VM is for. */
+  hint: { title: string; detail: string } | null;
+  /** Where the pressing happens: this page only shows. */
+  footnote: string;
+}
+/** `tr(key, English, args)`: the catalog's message for the key, else the English, with `{name}` arguments filled. */
+export type MachinesTr = (key: string, fallback: string, args?: Record<string, string>) => string;
+
+function cleanRows<T>(raw: unknown, each: (o: Record<string, unknown>) => T | null): T[] {
+  if (!Array.isArray(raw)) return [];
+  const out: T[] = [];
+  for (const r of raw) {
+    if (!r || typeof r !== "object") continue;
+    const v = each(r as Record<string, unknown>);
+    if (v) out.push(v);
+  }
+  return out;
+}
+const txt = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+
+/** What the Machines page shows for `home` on the hub called `hub` (the machine this browser talks to); null when the hub sent no home. */
+export function machinesView(home: MachinesHome | null, hub: string, tr: MachinesTr): MachinesView | null {
+  if (!home) return null;
+  const here = hub.trim() || tr("machines.self", "This machine");
+  const local = home.kind === "local";
+  const cloud = home.kind === "boat";
+  const name = home.name.trim() || (cloud ? tr("enterprise.remote.cloud.vm", "Cloud VM") : here);
+  const args = { name, here };
+  let state: MachinesView["state"] = { text: tr("web.machines.state.online", "Online"), tone: "ok" };
+  let detail = local
+    ? tr("web.machines.local", "Your uberbot, bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware are there too.", args)
+    : cloud
+      ? tr("web.machines.cloud", "Your uberbot, bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while {here} sleeps. Projects, KiCad, repos and hardware stay on {here}.", args)
+      : tr("web.machines.peer", "Your uberbot, bots, routines, reminders and phone alerts run on {name}, another of your machines. Projects, KiCad, repos and hardware stay on {here}.", args);
+  let detailTone: MachinesTone = "neutral";
+  const mv = home.moving;
+  if (mv?.state === "moving") {
+    state = { text: tr("web.machines.state.moving", "Moving"), tone: "accent" };
+    const to = mv.to.trim() || name;
+    detail = mv.step
+      ? tr("web.machines.moving.step", "Moving your uberbot to {to}: {step}", { to, step: mv.step })
+      : tr("web.machines.moving", "Moving your uberbot to {to}…", { to });
+    detailTone = "accent";
+  } else if (mv?.state === "failed") {
+    state = { text: tr("web.machines.state.failed", "Move failed"), tone: "bad" };
+    detail = mv.note
+      ? tr("web.machines.failed.note", "Your uberbot did not move: {note}", { note: mv.note })
+      : tr("web.machines.failed", "Your uberbot did not move. It still runs where it was.");
+    detailTone = "bad";
+  } else if (!home.online) {
+    state = { text: tr("web.machines.state.away", "Away"), tone: "warn" };
+    detail = home.queuedCount > 0
+      ? tr("web.machines.away.queued", "{name} does not answer, so your uberbot is out of reach. {n} of your messages wait for it and are sent when it is back.", { name, n: String(home.queuedCount) })
+      : tr("web.machines.away", "{name} does not answer, so your uberbot is out of reach until it is back.", { name });
+    detailTone = "warn";
+  }
+  const steps = cleanRows(home.steps, (o) => {
+    const label = txt(o.label);
+    if (!label) return null;
+    const step = txt(o.step);
+    const mark: "done" | "todo" | "" = step === "done" || step === "todo" ? step : "";
+    return { label, note: txt(o.note), mark, tone: txt(o.tone) };
+  });
+  const machines = cleanRows(home.machines, (o) => {
+    const n = txt(o.name);
+    return n ? { name: n, kind: txt(o.kind), note: txt(o.note), tone: txt(o.tone) } : null;
+  });
+  const quiet = !mv && home.online;
+  return {
+    where: local ? here : name,
+    kind: local ? tr("machines.self", "This machine") : cloud ? tr("enterprise.remote.cloud.vm", "Cloud VM") : tr("web.machines.kind.peer", "Your other machine"),
+    state,
+    detail,
+    detailTone,
+    moveBack: home.canMoveHere ? tr("web.machines.move.back", "Move uberbot back to {here}", args) : "",
+    steps,
+    machines,
+    hint: local && quiet && steps.length === 0
+      ? {
+          title: tr("web.machines.hint.title", "Keep it running while {here} sleeps", args),
+          detail: tr("web.machines.hint", "A Cloud VM is a small server that stays on. Three steps: pair it, sign your agents in on it, then move your uberbot there. Your projects, KiCad and hardware stay on {here}.", args),
+        }
+      : null,
+    footnote: tr("web.machines.footnote", "To pair a machine, sign agents in on it or move your uberbot, open the Backplane desktop or phone app: Settings, Machines. A browser only shows this page."),
+  };
 }

@@ -26,6 +26,8 @@ export interface AccountsCallbacks {
   /** opens a provider's page; the default is a new tab */
   openUrl?: (url: string) => void;
   copy?: (text: string) => void;
+  /** the name of the machine these accounts are on (the hub's own) */
+  hubName?: () => string;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
@@ -156,13 +158,18 @@ export class AccountsPanel {
   private draw(): void {
     const r = this.root;
     r.textContent = "";
-    const head = el("div", "bp-settings-subhead", t("web.accounts.title", "Accounts on this hub"));
+    // the machine by its name: on a Cloud VM this page is where its agents are signed in, and "this hub" says nothing to someone who has two
+    const name = (this.cb.hubName?.() ?? "").trim();
+    const head = el("div", "bp-settings-subhead", name ? t("web.accounts.title.on", "Agents on {name}", { name }) : t("web.accounts.title", "Accounts on this hub"));
+    head.setAttribute("data-testid", "accounts-head");
     r.appendChild(head);
     if (this.managedElsewhere) {
       r.appendChild(el("div", "bp-settings-row-detail", t("web.settings.providers.browser", "Connect a provider in the Backplane desktop or mobile app under Settings → Accounts.")));
       return;
     }
-    r.appendChild(el("div", "bp-settings-row-detail", t("web.accounts.note", "Each hub signs in for itself. The sign-in runs on the hub and opens here; nothing is copied from your other machines.")));
+    r.appendChild(el("div", "bp-settings-row-detail", name
+      ? t("web.accounts.note.on", "Sign your agents in on {name} here. Each machine signs in for itself: this does not sign in your other machines, and nothing is copied from them.", { name })
+      : t("web.accounts.note", "Each hub signs in for itself. The sign-in runs on the hub and opens here; nothing is copied from your other machines.")));
     if (this.failure) {
       const n = el("div", "bp-settings-notice bad");
       n.setAttribute("data-testid", "accounts-error");

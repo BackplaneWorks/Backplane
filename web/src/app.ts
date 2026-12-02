@@ -1094,6 +1094,7 @@ function mountApp(): void {
       await hub.rpc("devices.page.act", { action, value });
     },
     onGetHome: () => homeInfo,
+    onGetHubName: () => hostDisplayName,
     onMoveHomeHere: async () => {
       await hub.rpc("home.move", { to: "back" });
     },
