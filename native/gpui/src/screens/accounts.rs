@@ -512,7 +512,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
     // adding an account first, under the page's words: no scrolling past every provider's card to it
     if let Some(input) = &st.label {
         let row = if avail < ADD_ROW_MIN { div().flex().flex_col().items_start().gap_2().mb_3().child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(input.clone())) }
-            else { div().flex().items_center().gap_2().mb_3().child(div().flex_1().min_w_0().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(input.clone())) };
+            else { div().flex().flex_wrap().items_center().gap_2().mb_3().child(div().flex_1().min_w(crate::scale::tpx(160.)).h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(input.clone())) };
         out.push(row
             .child(button(cx, light, "acct-add-claude".into(), &trs(add_word("claude")), st.add_provider != "codex", false, |this, cx| add(this, cx, "claude")))
             .child(button(cx, light, "acct-add-codex".into(), &trs(add_word("codex")), st.add_provider == "codex", false, |this, cx| add(this, cx, "codex")))

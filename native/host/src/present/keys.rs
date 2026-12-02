@@ -316,7 +316,7 @@ pub fn account_sections(st: &State, id: &str, now_s: u64) -> Vec<Value> {
         let ok = p["state"] == "connected";
         let why = match p["state"].as_str().unwrap_or("") { "connected" => "", "expired" => "Sign-in expired. Sign in again in Settings, Accounts.", "unchecked" => "Not checked yet.", "connecting" => "Signing in.", _ => "Not signed in." };
         // a gateway account says so (it has no allowance to show)
-        let what = if p["kind"] == crate::settings::accounts_io::GATEWAY { " \u{b7} gateway".to_string() } else { left(&profile_allowance(&p, provider)) };
+        let what = if p["kind"] == "gateway" { " \u{b7} gateway".to_string() } else { left(&profile_allowance(&p, provider)) };
         choices.push(json!({"label":format!("{}{}", p["label"].as_str().unwrap_or(""), what),"value":format!("{}\u{1f}{}", p["id"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0)),
             "on":p["id"].as_str() == Some(bound.as_str()),"ok":ok,"why":why}));
     }

@@ -2300,6 +2300,13 @@ gpui.acct.renew.the.sync.token	Renew the sync token	同期トークンを更新	
 gpui.acct.make.a.sync.token	Make a sync token	同期トークンを作成	Crear un token de sincronización
 gpui.acct.make.the.sync.token	Make the sync token	同期トークンを作成する	Crear el token de sincronización
 gpui.acct.add.claude.sync	Add Claude (sync)	Claude（同期）を追加	Añadir Claude (sincronización)
+gpui.acct.add.claude.gateway	Add Claude gateway	Claude ゲートウェイを追加	Añadir pasarela de Claude
+gpui.acct.api.gateway	API gateway	API ゲートウェイ	Pasarela de API
+gpui.acct.gateway.address	Gateway address (empty: https://openrouter.ai/api)	ゲートウェイのアドレス（空欄: https://openrouter.ai/api）	Dirección de la pasarela (vacía: https://openrouter.ai/api)
+gpui.acct.gateway.api.key	Gateway API key	ゲートウェイの API キー	Clave de API de la pasarela
+gpui.acct.paste.the.gateway.key	Paste the gateway's API key first.	先にゲートウェイの API キーを貼り付けてください。	Pega primero la clave de API de la pasarela.
+gpui.acct.gateway.about	Runs Claude Code through an Anthropic-compatible gateway such as OpenRouter, with the gateway's models. The key is kept in this hub's vault.	OpenRouter などの Anthropic 互換ゲートウェイを通して、そのゲートウェイのモデルで Claude Code を実行します。キーはこのハブの保管庫に保存されます。	Ejecuta Claude Code a través de una pasarela compatible con Anthropic, como OpenRouter, con los modelos de la pasarela. La clave se guarda en la bóveda de este hub.
+gpui.acct.add.gateway	Add gateway	ゲートウェイを追加	Añadir pasarela
 gpui.acct.signed.out	signed out	サインアウト中	sesión cerrada
 gpui.acct.can.t.tell.who.is	can't tell who is signed in	誰がサインインしているか分かりません	no se sabe quién inició sesión
 gpui.acct.also.added.as	Also added as	次の名前でも追加済み:	También añadido como
