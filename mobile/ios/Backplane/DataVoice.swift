@@ -62,6 +62,11 @@ struct DVoiceRow: Identifiable {
     var step = ""
     /// The mark before a checklist row's label: a check when done, an open ring when to do.
     static func stepMark(_ step: String) -> String { step == "done" ? "\u{2713}" : step == "todo" ? "\u{25CB}" : "" }
+    /// A note of several lines (each line is one sentence of the catalog): each line in the person's language.
+    static func noteText(_ note: String) -> String {
+        if !note.contains("\n") { return Tr.t(note) }
+        return note.split(separator: "\n", omittingEmptySubsequences: false).map { Tr.t(String($0)) }.joined(separator: "\n")
+    }
     /// the hub's `rows` array (voice.page, machines.page, devices.page)
     static func parse(_ v: Any?) -> [DVoiceRow] {
         (v as? [[String: Any]] ?? []).enumerated().map { i, r in
@@ -589,7 +594,7 @@ struct DPageRowView: View {
             }
             // a note that is a value (the hub's `copy`): the value as it is, with its copy button; else the note in the reader's words
             if !note.isEmpty, !r.copy.isEmpty, note == r.note { DCopyValue(shown: note, value: r.copy).accessibilityIdentifier(idPrefix + ".copy") }
-            else if !note.isEmpty { Text(Tr.lines(note)).dui(13).foregroundStyle(noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+            else if !note.isEmpty { Text(DVoiceRow.noteText(note)).dui(13).foregroundStyle(noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
             if let t = told { Text(t).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier(idPrefix + ".told") }
             if !r.qr.isEmpty { DQRCode(rows: r.qr).accessibilityIdentifier(idPrefix + ".qr") }
             if !r.qrnote.isEmpty { Text(Tr.t(r.qrnote)).dmono(12).foregroundStyle(BackplaneDesign.dim).textSelection(.enabled) }
