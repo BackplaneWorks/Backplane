@@ -134,16 +134,16 @@ if [ "$GATE" = 1 ]; then
 fi
 if [ -n "$BX" ]; then boat_core
 elif [ "$GATE" = 1 ]; then
-  if [ "${SKIP[guard]:-0}" != 1 ]; then mark "guard tests"; CG "$ROOT/native/guard" "$UT" test $OFFLINE -j "$J" > "$LOG" 2>&1 || fail "guard tests"
-    [ "${ok:-0}" = 1 ] && gok_put guard "${KEY[guard]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "gate: guard tests passed"; fi
-  mark "compiling tests"; LH=$(mktemp "$DEV/.t.XXXX"); LW=$(mktemp "$DEV/.t.XXXX"); LV=$(mktemp "$DEV/.t.XXXX"); ph=; pw=; pv=
+  mark "compiling tests"; LH=$(mktemp "$DEV/.t.XXXX"); LW=$(mktemp "$DEV/.t.XXXX"); LV=$(mktemp "$DEV/.t.XXXX"); LG=$(mktemp "$DEV/.t.XXXX"); ph=; pw=; pv=; pg=
   [ "${SKIP[hub]}" = 1 ] || { CG "$ROOT/native/host" "$HT" test $OFFLINE -j "$J" --no-run > "$LH" 2>&1 & ph=$!; }
   [ "${SKIP[window]}" = 1 ] || { CG "$ROOT/native/gpui" "$GT" test $OFFLINE -j "$J" --no-run > "$LW" 2>&1 & pw=$!; }
   # the voice tests take env!("CARGO_BIN_EXE_backplane-voice"), which came out undefined through sccache ("not defined at compile time") and is fine without it; its deps are already built in $VT
   [ "${SKIP[voice]}" = 1 ] || { RUSTC_WRAPPER= CG "$ROOT/native/voice" "$VT" test $OFFLINE -j "$J" --no-run > "$LV" 2>&1 & pv=$!; }
-  [ -z "$ph" ] || wait $ph || { cp "$LH" "$LOG"; rm -f "$LH" "$LW" "$LV"; fail "hub tests"; }
-  [ -z "$pw" ] || wait $pw || { cp "$LW" "$LOG"; rm -f "$LH" "$LW" "$LV"; fail "window tests"; }
-  [ -z "$pv" ] || wait $pv || { cp "$LV" "$LOG"; rm -f "$LH" "$LW" "$LV"; fail "voice tests"; }
+  [ "${SKIP[guard]:-0}" = 1 ] || { CG "$ROOT/native/guard" "$UT" test $OFFLINE -j "$J" --no-run > "$LG" 2>&1 & pg=$!; }
+  [ -z "$ph" ] || wait $ph || { cp "$LH" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "hub tests"; }
+  [ -z "$pw" ] || wait $pw || { cp "$LW" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "window tests"; }
+  [ -z "$pv" ] || wait $pv || { cp "$LV" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "voice tests"; }
+  [ -z "$pg" ] || wait $pg || { cp "$LG" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "guard tests"; }
   mark "testing"; names=(); pids=(); logs=(); st=()
   # each test program gets its own TMPDIR (tests make dirs under temp_dir() and never remove them; lib-buildslot.sh bpt_new), removed after a pass, kept (bounded) after a failure
   run() { n=$1; dir=$2; shift 2; l=$(mktemp "$DEV/.t.XXXX"); t=$(bpt_new); tds+=("$t"); ( cd "$dir" && TMPDIR=$t CARGO_MANIFEST_DIR="$dir" "$@" ) > "$l" 2>&1 9>&- & pids+=($!); names+=("$n"); logs+=("$l")
@@ -152,13 +152,14 @@ elif [ "$GATE" = 1 ]; then
   if [ "${SKIP[hub]}" != 1 ]; then for x in $(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$LH"); do run "hub tests" "$ROOT/native/host" "$x" "${skips[@]}"; done; fi
   if [ "${SKIP[window]}" != 1 ]; then for x in $(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$LW"); do run "window tests" "$ROOT/native/gpui" "$x"; done; fi
   if [ "${SKIP[voice]}" != 1 ]; then for x in $(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$LV"); do run "voice tests" "$ROOT/native/voice" "$x"; done; fi
-  rm -f "$LH" "$LW" "$LV"
+  if [ "${SKIP[guard]:-0}" != 1 ]; then for x in $(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$LG"); do run "guard tests" "$ROOT/native/guard" "$x"; done; fi
+  rm -f "$LH" "$LW" "$LV" "$LG"
   bad=; for i in "${!pids[@]}"; do { if [ -n "${st[$i]+x}" ]; then [ "${st[$i]}" = 0 ]; else wait "${pids[$i]}"; fi; } && bpt_end "${tds[$i]}" 0 || { [ -n "$bad" ] || bad=$i; bpt_end "${tds[$i]}" 1; }; done
   if [ -n "$bad" ]; then cp "${logs[$bad]}" "$LOG"; rm -f "${logs[@]}"; fail "${names[$bad]}"; fi
   # what ran, per suite (so two runs, here and on a Boat box, can be compared): "gate: hub tests 1234 passed, 0 failed, 3 ignored"
-  GL=$(for n in "hub tests" "window tests" "voice tests"; do [ "${SKIP[${n% tests}]}" = 1 ] && continue; for i in "${!names[@]}"; do [ "${names[$i]}" = "$n" ] && cat "${logs[$i]}"; done | awk -v n="$n" '/^test result:/ {p+=$4; f+=$6; g+=$8} END {printf "gate: %s %d passed, %d failed, %d ignored\n", n, p, f, g}'; done); [ -z "$GL" ] || echo "$GL"
+  GL=$(for n in "hub tests" "window tests" "voice tests" "guard tests"; do [ "${SKIP[${n% tests}]:-0}" = 1 ] && continue; for i in "${!names[@]}"; do [ "${names[$i]}" = "$n" ] && cat "${logs[$i]}"; done | awk -v n="$n" '/^test result:/ {p+=$4; f+=$6; g+=$8} END {printf "gate: %s %d passed, %d failed, %d ignored\n", n, p, f, g}'; done); [ -z "$GL" ] || echo "$GL"
   rm -f "${logs[@]}"
-  if [ "$ok" = 1 ]; then for k in hub window voice; do [ "${SKIP[$k]}" = 1 ] || gok_put "$k" "${KEY[$k]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "$(printf %s "$GL" | grep "^gate: $k tests")"; done; fi
+  if [ "$ok" = 1 ]; then for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] || gok_put "$k" "${KEY[$k]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "$(printf %s "$GL" | grep "^gate: $k tests")"; done; fi
   # the builds come after the tests, not beside them: a build at -j28 starves the timing-sensitive hub tests (reconnect_loses_nothing_under_streaming_load and others fail under that load)
   buildall
 else
