@@ -15,7 +15,7 @@ pub fn is_job(name: &str) -> bool { name.to_ascii_lowercase().ends_with(".gbrjob
 pub fn is_fab_file(name: &str) -> bool { is_gerber(name) || is_drill(name) || is_job(name) }
 
 /// Canonicalise `p` only if it resolves inside `canon_root` (skips symlinks escaping the project root).
-pub(crate) fn canon_in(p: &Path, canon_root: &Path) -> Option<PathBuf> {
+pub fn canon_in(p: &Path, canon_root: &Path) -> Option<PathBuf> {
     let c = crate::plat::fs::canonicalize(p).ok()?;
     c.starts_with(canon_root).then_some(c)
 }

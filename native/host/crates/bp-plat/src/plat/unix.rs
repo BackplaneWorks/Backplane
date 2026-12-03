@@ -107,7 +107,7 @@ pub mod proc {
     pub fn kill_group(pid: u32, sig: i32) -> bool { if !signalable(pid) { return false } unsafe { libc::kill(-(pid as i32), sig) == 0 } }
     /// Signal one process. True if it was sent. The same refusals as `kill_group`.
     pub fn kill(pid: u32, sig: i32) -> bool { if !signalable(pid) { return false } unsafe { libc::kill(pid as i32, sig) == 0 } }
-    pub(crate) fn signalable(pid: u32) -> bool {
+    pub fn signalable(pid: u32) -> bool {
         let me = std::process::id();
         let ok = pid > 1 && pid <= i32::MAX as u32 && pid != me && pid as i32 != unsafe { libc::getpgrp() };
         if !ok && pid > 1 { eprintln!("backplane-hub: refused to signal pid {pid}: it is this hub or its process group"); }

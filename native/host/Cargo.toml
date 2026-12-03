@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/bp-md", "crates/bp-bundled"]
-default-members = [".", "crates/bp-md", "crates/bp-bundled"]
+members = [".", "crates/bp-md", "crates/bp-bundled", "crates/bp-plat", "crates/bp-kicad-core"]
+default-members = [".", "crates/bp-md", "crates/bp-bundled", "crates/bp-plat", "crates/bp-kicad-core"]
 
 [package]
 name = "backplane-hub"
@@ -58,6 +58,8 @@ e2e-trust = []
 [dependencies]
 bp-md = { path = "crates/bp-md" }
 bp-bundled = { path = "crates/bp-bundled" }
+bp-plat = { path = "crates/bp-plat" }
+bp-kicad-core = { path = "crates/bp-kicad-core" }
 anyhow = "1"
 libc = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

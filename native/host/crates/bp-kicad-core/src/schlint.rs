@@ -1872,14 +1872,14 @@ mod tests {
 
     #[test]
     fn real_kicad_fixture_rectifier_sanity() {
-        let rectifier = include_str!("../../../../test/files/fixtures/plot/rectifier.kicad_sch");
+        let rectifier = include_str!("../../../../../test/files/fixtures/plot/rectifier.kicad_sch");
         let r = check_sheet(rectifier);
         assert_eq!(r.symbol_overlaps, 0, "rectifier should have 0 symbol overlaps: {:?}", r.findings);
         assert_eq!(r.out_of_bounds, 0, "rectifier should have 0 out-of-bounds: {:?}", r.findings);
         assert_eq!(r.wire_through_symbol, 0, "rectifier should have 0 wire-through-symbol: {:?}", r.findings);
         assert_eq!(r.label_overlaps, 0, "rectifier should have 0 label overlaps: {:?}", r.findings);
 
-        let ecc83 = include_str!("../../../../test/files/fixtures/plot/ecc83-pp.kicad_sch");
+        let ecc83 = include_str!("../../../../../test/files/fixtures/plot/ecc83-pp.kicad_sch");
         let e = check_sheet(ecc83);
         assert_eq!(e.symbol_overlaps, 0, "ecc83-pp should have 0 symbol overlaps: {:?}", e.findings);
         assert_eq!(e.out_of_bounds, 0, "ecc83-pp should have 0 out-of-bounds: {:?}", e.findings);

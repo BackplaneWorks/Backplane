@@ -4,17 +4,9 @@
 //! BACKPLANE_KICAD_CLI, the mesher as the hub picks it, BACKPLANE_HOME for its managed FreeCAD); bp-plot --render MODEL... is `backplane --render`.
 //! bp-plot --frame MODEL.glb OUT writes the model as the client's solid frame ({key, n, mesh}), past the hub's size limit: what `backplane-gpui --solid-demo FILE` measures.
 #![allow(dead_code)]
-// the process gate (proc.rs, copy.rs): the helper makes its git / kicad-cli / step children through it like the hub
-#[path = "../copy.rs"] mod copy;
-#[path = "../proc.rs"] mod proc;
-#[path = "../plat/mod.rs"] #[allow(dead_code)] mod plat;
-#[path = "../kicad/fl.rs"] mod fl;
-#[path = "../kicad/sexpr.rs"] mod sexpr;
-#[path = "../kicad/strokefont.rs"] mod strokefont;
-#[path = "../kicad/strokefont_data.rs"] mod strokefont_data;
-#[path = "../kicad/board.rs"] mod board;
-#[path = "../kicad/schematic.rs"] mod schematic;
-#[path = "../kicad/plot.rs"] mod plot;
+// the process gate (proc, copy) and pure KiCad core come from workspace crates
+use bp_plat::{copy, plat, proc};
+use bp_kicad_core::{board, fl, glb, mesh, plot, png, schematic, sexpr, stepglb, strokefont, strokefont_data};
 #[path = "../kicad/plotgen.rs"] mod plotgen;
 #[path = "../kicad/plotread.rs"] mod plotread;
 /// The Altium readers are the hub's (altium/): this helper reads KiCad files only, so an Altium file is "not one of ours" here
@@ -28,13 +20,9 @@ mod altium_hook {
     pub fn refdes(_: &[u8]) -> Vec<String> { vec![] }
 }
 #[path = "../kicad/gerber/mod.rs"] mod gerber;
-#[path = "../kicad/glb.rs"] mod glb;
-#[path = "../kicad/mesh.rs"] mod mesh;
-#[path = "../kicad/png.rs"] mod png;
 #[path = "../kicad/render.rs"] mod render;
 #[path = "../kicad/solid.rs"] mod solid;
 #[path = "../kicad/solidread.rs"] mod solidread;
-#[path = "../kicad/stepglb.rs"] mod stepglb;
 use std::io::Write;
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();

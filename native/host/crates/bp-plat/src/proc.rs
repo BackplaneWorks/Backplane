@@ -461,9 +461,27 @@ pub fn probe_output_result(c: std::process::Command, limit: std::time::Duration)
     probe_output_until(c, std::time::Instant::now() + limit, None, limit)
 }
 
-#[cfg(all(test, unix))]
-#[allow(dead_code)] // bp-plot includes this file
-pub(crate) fn is_live_non_zombie(pid: &str) -> bool { tests::is_live_non_zombie(pid) }
+#[cfg(unix)]
+#[allow(dead_code)] // used by host tests (checkrun.rs)
+pub fn is_live_non_zombie(pid: &str) -> bool {
+    let ok = std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok { return false; }
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        if let Some((_, rest)) = stat.rsplit_once(')') {
+            if rest.trim_start().starts_with('Z') { return false; }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(o) = std::process::Command::new("ps").args(["-o", "state=", "-p", pid]).output() {
+        if String::from_utf8_lossy(&o.stdout).trim().starts_with('Z') { return false; }
+    }
+    true
+}
 
 /// Run a probe `c` (stdin on /dev/null, stdout/stderr captured) for at most `limit`: `Some(output)` when it exited in time, None when
 /// it could not start or ran over (then its process group is killed and the child is reaped).
@@ -926,7 +944,8 @@ mod tests {
     /// The gate is the only way to make a process: no other non-test `Command::new` anywhere under src/ (src/bin has its own crates' helpers).
     #[test] fn every_child_process_is_made_through_proc() {
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) { for e in std::fs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.is_dir() { if p.file_name().map_or(false, |n| n == "bin") { continue } walk(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) } } }
-        let mut files = vec![]; walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = vec![]; walk(&host.join("src"), &mut files); walk(&host.join("crates"), &mut files);
         let mut bad = vec![];
         for f in files {
             if f.ends_with("proc.rs") { continue }
@@ -948,9 +967,10 @@ mod tests {
         // net/webprovision.rs: `system_proxy_identity` reads peer_cred() on /run/tailscale/tailscaled.sock (sends no bytes; returns PermissionDenied immediately on a copy);
         // net/peerws.rs: `start` and `connect_outbound` return at once on a copy, never opening an outbound socket;
         // solidcraft/embed.rs: `call`, 127.0.0.1 only, to the control channel of a SolidCraft this hub started (refused on a copy, which starts none)
-        const ALLOWED: [&str; 8] = ["presenter.rs", "kicad/nng.rs", "net/tailnet.rs", "agents/mcp_stdio.rs", "net/alwayson/tunnel.rs", "net/webprovision.rs", "net/peerws.rs", "solidcraft/embed.rs"];
+        const ALLOWED: [&str; 9] = ["presenter.rs", "kicad/nng.rs", "bp-kicad-core/src/nng.rs", "net/tailnet.rs", "agents/mcp_stdio.rs", "net/alwayson/tunnel.rs", "net/webprovision.rs", "net/peerws.rs", "solidcraft/embed.rs"];
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) { for e in std::fs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.is_dir() { if p.file_name().map_or(false, |n| n == "bin") { continue } walk(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) } } }
-        let mut files = vec![]; walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = vec![]; walk(&host.join("src"), &mut files); walk(&host.join("crates"), &mut files);
         let mut bad = vec![];
         for f in files {
             let name = f.to_string_lossy().replace('\\', "/");
@@ -1009,20 +1029,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    pub(super) fn is_live_non_zombie(pid: &str) -> bool {
-        if !pid_signal_ok(pid) { return false; }
-        #[cfg(target_os = "linux")]
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            if let Some((_, rest)) = stat.rsplit_once(')') {
-                if rest.trim_start().starts_with('Z') { return false; }
-            }
-        }
-        #[cfg(target_os = "macos")]
-        if let Ok(o) = std::process::Command::new("ps").args(["-o", "state=", "-p", pid]).output() {
-            if String::from_utf8_lossy(&o.stdout).trim().starts_with('Z') { return false; }
-        }
-        true
-    }
+    pub(super) fn is_live_non_zombie(pid: &str) -> bool { super::is_live_non_zombie(pid) }
 
     #[cfg(unix)]
     #[test]

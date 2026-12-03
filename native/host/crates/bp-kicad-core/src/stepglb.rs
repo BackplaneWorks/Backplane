@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const FREECAD_GUI_PY: &str = include_str!("../files/scripts/freecad_gui.py");
-const FREECAD_PY: &str = include_str!("../files/scripts/freecad_console.py");
+const FREECAD_GUI_PY: &str = include_str!("../../../src/files/scripts/freecad_gui.py");
+const FREECAD_PY: &str = include_str!("../../../src/files/scripts/freecad_console.py");
 const FREECAD_SECS: u64 = 600;
 pub const NO_MESHER: &str = "a STEP needs backplane-step2glb beside the hub (or FreeCAD on the hub's machine)";
 /// The longest a native conversion may take before it is stopped (a 9 MB board takes about a second).
