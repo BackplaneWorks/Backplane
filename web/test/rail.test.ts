@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 mock.module("virtual:i18n", () => ({ CATALOGS: { en: {}, es: {}, ja: {} } }));
-const { pickOffscreenBadge, railBadgeSpec, railLayoutEntry, railOwnerActive, visibleRailEntries } = await import("../src/rail");
+const { frameAffectsRail, infoAffectsRail, pickOffscreenBadge, railBadgeSpec, railLayoutEntry, railOwnerActive, visibleRailEntries } = await import("../src/rail");
 import type { RailEntry } from "../src/rail";
 const { gerbersControlState, splitControlState } = await import("../src/viewers/viewer-pane");
 
@@ -120,6 +120,19 @@ describe("web viewer rail filtering", () => {
     expect(gerbersControlState(true, "gerbers")).toEqual({ active: true, label: "Gerbers", title: "Gerbers (G)" });
     expect(gerbersControlState(false, "board")).toBeNull();
     expect(gerbersControlState(true, "schematic")).toBeNull();
+  });
+
+  test("infoAffectsRail and frameAffectsRail trigger live rail refresh on kicad.checks, rail.diff, browser.tabs, and terminal lifecycle without reload", () => {
+    expect(infoAffectsRail({ "provider.notice": null })).toBe(false);
+    expect(infoAffectsRail({ "kicad.checks.abc123": { errors: 0, warnings: 12 } })).toBe(true);
+    expect(infoAffectsRail({ "rail.diff": { t1: 3 } })).toBe(true);
+    expect(infoAffectsRail({ "browser.tabs.t1": { url: "http://127.0.0.1:8080" } })).toBe(true);
+    expect(frameAffectsRail({ t: "info", info: { "kicad.checks.deadbeef": { warnings: 12 } } })).toBe(true);
+    expect(frameAffectsRail({ t: "info", info: { "provider.notice": {} } })).toBe(false);
+    expect(frameAffectsRail({ t: "term.exit", id: "t1" })).toBe(true);
+    expect(frameAffectsRail({ t: "d", k: "term", state: "running" })).toBe(true);
+    expect(frameAffectsRail({ t: "d", k: "term", b: "aGVsbG8=" })).toBe(false);
+    expect(frameAffectsRail({ t: "voice" })).toBe(false);
   });
 
   test("splitControlState drives pane-header Split toggle on board/schematic/3d/split only", () => {
