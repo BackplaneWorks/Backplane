@@ -217,5 +217,21 @@ check(foldedTabs[2].badge == DViewerRailBadge(text: "99+", tone: "bad"), "review
 check(foldedTabs[3].badge == DViewerRailBadge(text: "", tone: "ok") && (foldedTabs[3].badge?.isDot ?? false), "browser carries live dot badge")
 check(foldedTabs.allSatisfy { $0.group == "work" }, "group preserved on tabs for strip dividers")
 
+// Gerbers folded with under == "board" omits Gerbers tab, exposes Board-header toggle, and keeps Board lit
+let underEntries = [
+    DViewerRailEntry(id: "board", label: "Board", group: "design", state: "off"),
+    DViewerRailEntry(id: "gerbers", label: "Gerbers", group: "design", state: "on", fold: true, under: "board"),
+    DViewerRailEntry(id: "files", label: "Files", group: "work", state: "off"),
+]
+let underTabs = ViewerRail.phoneTabs(underEntries, gerbersSupported: true)
+check(underTabs.map(\.tab) == ["Board", "Files"], "folded gerbers omitted from strip", underTabs.map(\.tab))
+check(ViewerRail.isTabLit(underTabs[0], currentTab: "Gerbers", entries: underEntries), "Board tab stays lit while Gerbers is active")
+let (sg, rg) = ViewerRailState(threadId: "t1").beginRequest(threadId: "t1", hasRail: true)
+let gOut = sg.onReply(rg, entries: underEntries, has: DViewerRailHas(board: true, schematic: false, mech: false, gerbers: true), hasRail: true, gerbersSupported: true, currentTab: "Board", hasFileLink: false)
+check(gOut.accepted && gOut.tab == "Gerbers", "onReply preserves hub-selected Gerbers even when folded", gOut)
+check(gOut.state.gerbersToggle(hasRail: true, gerbersSupported: true, currentTab: "Gerbers") == DViewerGerbersToggle(available: true, active: true, visible: true), "gerbersToggle active on Gerbers")
+check(gOut.state.gerbersToggle(hasRail: true, gerbersSupported: true, currentTab: "Board") == DViewerGerbersToggle(available: true, active: false, visible: true), "gerbersToggle visible on Board")
+check(gOut.state.toggleGerbers(currentTab: "Gerbers").tab == "Board", "toggleGerbers returns to Board")
+
 print("viewer-rail: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -298,4 +298,31 @@ class ViewerRailTest {
         assertTrue(tabs[3].badge!!.isDot)
         assertTrue(tabs.all { it.group == "work" })
     }
+
+    @Test fun gerbers_folded_under_board_exposes_header_toggle_and_keeps_board_lit() {
+        val raw = org.json.JSONObject(
+            """
+            {
+              "rail": [
+                {"id": "board", "label": "Board", "group": "design", "state": "off"},
+                {"id": "gerbers", "label": "Gerbers", "group": "design", "state": "on", "fold": true, "under": "board"},
+                {"id": "files", "label": "Files", "group": "work", "state": "off"}
+              ],
+              "has": {"board": true, "schematic": false, "mech": false, "gerbers": true}
+            }
+            """.trimIndent()
+        )
+        val parsed = ViewerRail.parseReply(raw)
+        val tabs = ViewerRail.phoneTabs(parsed.entries, gerbersSupported = true)
+        assertEquals(listOf("Board", "Files"), tabs.map { it.tab })
+        assertTrue(ViewerRail.isTabLit(tabs[0], "Gerbers", parsed.entries))
+
+        val (s1, req1) = ViewerRailState(threadId = "t1").beginRequest("t1", hasRail = true)
+        val out = s1.onReply(req1, parsed.entries, has = parsed.has, hasRail = true, gerbersSupported = true, currentTab = "Board", hasFileLink = false)
+        assertTrue(out.accepted)
+        assertEquals("Gerbers", out.tab)
+        assertEquals(ViewerGerbersToggle(available = true, active = true, visible = true), out.state.gerbersToggle(hasRail = true, gerbersSupported = true, currentTab = "Gerbers"))
+        assertEquals(ViewerGerbersToggle(available = true, active = false, visible = true), out.state.gerbersToggle(hasRail = true, gerbersSupported = true, currentTab = "Board"))
+        assertEquals("Board", out.state.toggleGerbers("Gerbers").tab)
+    }
 }

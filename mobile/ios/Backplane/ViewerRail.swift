@@ -28,16 +28,18 @@ struct DViewerRailEntry: Decodable, Equatable {
     var state: String
     var why: String
     var fold: Bool
+    var under: String
     var badge: DViewerRailBadge?
-    enum CodingKeys: String, CodingKey { case id, label, group, state, why, fold, badge }
-    init(id: String, label: String, group: String, state: String, why: String = "", fold: Bool = false, badge: DViewerRailBadge? = nil) {
-        self.id = id; self.label = label; self.group = group; self.state = state; self.why = why; self.fold = fold; self.badge = badge
+    enum CodingKeys: String, CodingKey { case id, label, group, state, why, fold, under, badge }
+    init(id: String, label: String, group: String, state: String, why: String = "", fold: Bool = false, under: String = "", badge: DViewerRailBadge? = nil) {
+        self.id = id; self.label = label; self.group = group; self.state = state; self.why = why; self.fold = fold; self.under = under; self.badge = badge
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         func s(_ k: CodingKeys, _ def: String = "") -> String { (try? c.decode(String.self, forKey: k)) ?? def }
         id = s(.id); label = s(.label); group = s(.group); state = s(.state, "off"); why = s(.why)
         fold = (try? c.decode(Bool.self, forKey: .fold)) ?? false
+        under = s(.under)
         badge = try? c.decodeIfPresent(DViewerRailBadge.self, forKey: .badge)
     }
 }
@@ -94,6 +96,13 @@ struct DViewerRailTab: Equatable, Identifiable {
     var on: Bool
     var why: String
     var badge: DViewerRailBadge? = nil
+}
+
+/// Gerbers header toggle state derived from the hub's folded `gerbers` (`under == "board"`) entry / `has.gerbers`.
+struct DViewerGerbersToggle: Equatable {
+    var available: Bool
+    var active: Bool
+    var visible: Bool
 }
 
 /// Split layout toggle state derived from the hub's `group == "layout"` (`id == "split"`) rail entry.
@@ -217,6 +226,36 @@ struct ViewerRailState: Equatable {
         )
     }
 
+    func gerbersToggle(hasRail: Bool, gerbersSupported: Bool, currentTab: String) -> DViewerGerbersToggle {
+        let active = currentTab == "Gerbers"
+        guard gerbersSupported else { return DViewerGerbersToggle(available: false, active: active, visible: active) }
+        let entry = entries.first { $0.id == "gerbers" }
+        let available: Bool
+        if !hasRail || (status == .failed && !hasGood) {
+            available = false
+        } else if let entry {
+            available = entry.state != "disabled" && (has?.available("Gerbers") ?? true)
+        } else if let has {
+            available = has.available("Gerbers")
+        } else {
+            available = false
+        }
+        let visible = active || (available && currentTab == "Board")
+        return DViewerGerbersToggle(available: available, active: active, visible: visible)
+    }
+
+    func toggleGerbers(currentTab: String) -> ViewerRailTapOutcome {
+        let target = currentTab == "Gerbers" ? "Board" : "Gerbers"
+        let changed = target != currentTab
+        return ViewerRailTapOutcome(
+            state: onLocalSelect(),
+            tab: target,
+            tabChanged: changed,
+            shouldWatch: changed && ViewerRail.watchesPlot(target),
+            stopWatch: false
+        )
+    }
+
     func splitToggle(hasRail: Bool, currentTab: String) -> DViewerSplitToggle {
         let active = currentTab == "Split"
         let entry = entries.first { $0.id == "split" }
@@ -270,9 +309,20 @@ struct ViewerRailState: Equatable {
             if let splitEntry { return splitEntry.state != "disabled" && (has == nil || has!.available("Split")) }
             return has != nil && has!.available("Split")
         }()
+        let gerbersEntry = entries.first { $0.id == "gerbers" }
+        let gerbersAvailable: Bool = gerbersSupported && {
+            if let gerbersEntry { return gerbersEntry.state != "disabled" && (has == nil || has!.available("Gerbers")) }
+            return has != nil && has!.available("Gerbers")
+        }()
         let currentEntry = tabs.first { $0.tab == currentTab }
-        let currentValid = currentTab == "Split" ? splitAvailable : (currentEntry != nil && isAvailable(currentEntry!))
-        let hubOnTab = tabs.first { $0.on && isAvailable($0) }?.tab ?? ((splitEntry?.state == "on" && splitAvailable) ? "Split" : nil)
+        let currentValid: Bool = {
+            if currentTab == "Split" { return splitAvailable }
+            if currentTab == "Gerbers" { return gerbersAvailable }
+            return currentEntry != nil && isAvailable(currentEntry!)
+        }()
+        let hubOnTab = tabs.first { $0.on && isAvailable($0) }?.tab
+            ?? ((splitEntry?.state == "on" && splitAvailable) ? "Split" : nil)
+            ?? ((gerbersEntry?.state == "on" && gerbersAvailable) ? "Gerbers" : nil)
         let nextTab: String
         if !currentValid {
             nextTab = hubOnTab
@@ -389,6 +439,17 @@ enum ViewerRail {
 
     static func watchesPlot(_ tab: String) -> Bool { watchTabs.contains(tab) }
     static func isSplitDesignTab(_ tab: String) -> Bool { splitDesignTabs.contains(tab) }
+
+    /// Lighting rule: a drawn tab is lit when it is the active tab OR any folded sub-view with `under == item.id` is active (e.g. Gerbers keeps Board lit).
+    static func isTabLit(_ item: DViewerRailTab, currentTab: String, entries: [DViewerRailEntry]) -> Bool {
+        if item.disabled { return false }
+        if item.tab == currentTab { return true }
+        let currentId = idForTab(currentTab)
+        if entries.contains(where: { $0.under == item.id && ($0.id == currentId || $0.state == "on") }) {
+            return true
+        }
+        return item.id == "board" && currentTab == "Gerbers"
+    }
 
     static let fallbackTabs: [DViewerRailTab] = [
         ("board", "design"), ("schematic", "design"), ("3d", "design"), ("mech", "design"),

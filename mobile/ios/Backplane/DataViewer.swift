@@ -175,6 +175,7 @@ struct DataViewerView: View {
         let liveThread = client.threads.first { $0.id == thread.id }
         let strip = railState.strip(hasRail: hasRail, gerbersSupported: hasGerbers)
         let splitToggle = railState.splitToggle(hasRail: hasRail, currentTab: tab)
+        let gerbersToggle = railState.gerbersToggle(hasRail: hasRail, gerbersSupported: hasGerbers, currentTab: tab)
         let railKey = [
             thread.id,
             online ? "1" : "0",
@@ -206,7 +207,7 @@ struct DataViewerView: View {
                                     .padding(.horizontal, 2)
                             }
                             let t = item.tab
-                            let active = !item.disabled && t == tab
+                            let active = ViewerRail.isTabLit(item, currentTab: tab, entries: railState.entries)
                             let label = Tr.t(item.label.isEmpty ? t : item.label)
                             Button {
                                 let out = railState.tap(item, currentTab: tab)
@@ -260,6 +261,31 @@ struct DataViewerView: View {
                 }
                 .overlay(alignment: .trailing) {
                     LinearGradient(colors: [BackplaneDesign.panel.opacity(0), BackplaneDesign.panel], startPoint: .leading, endPoint: .trailing).frame(width: 24).allowsHitTesting(false)
+                }
+                if gerbersToggle.visible {
+                    Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
+                    Button {
+                        let out = railState.toggleGerbers(currentTab: tab)
+                        railState = out.state
+                        if out.tabChanged {
+                            target = nil
+                            tab = out.tab
+                        }
+                    } label: {
+                        VStack(spacing: 0) {
+                            Text(Tr.t("Gerbers"))
+                                .dui(13, weight: gerbersToggle.active ? .semibold : .regular)
+                                .foregroundStyle(gerbersToggle.active ? BackplaneDesign.accent : BackplaneDesign.dim)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 42)
+                            Rectangle()
+                                .fill(gerbersToggle.active ? BackplaneDesign.accent : Color.clear)
+                                .frame(height: 2)
+                        }
+                        .background(BackplaneDesign.panel)
+                    }
+                    .accessibilityIdentifier("data.vtab.Gerbers")
+                    .accessibilityAddTraits(gerbersToggle.active ? [.isSelected] : [])
                 }
                 if splitToggle.visible {
                     Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)

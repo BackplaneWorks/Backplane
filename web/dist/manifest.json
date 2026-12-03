@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 313328,
+  "totalAssetGzipBytes": 314748,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -525,7 +525,7 @@
     "web/src/provider-notice.ts": "96efd0b9ce7981efadfdbba3e2eac7b7fa00cf18f3126f980b9d087022084e29",
     "web/src/qr.ts": "04b634557884b8f512a7b03ad9638c1c15a299ffaea0103d1bdeec6338d9b9d3",
     "web/src/queue-strip.ts": "7019e0b2a7b8d2bbd780feea6b2e6c2266bbee21103ef41a6e942491601afd97",
-    "web/src/rail.ts": "248a5142a59d2ebf4bd1cbe05748351a9d1f3ceb9922ce2ce0e88ceeefa91acb",
+    "web/src/rail.ts": "8d748faf87c5f87054c05f9fdc73d94915167bca7a59d81482fc56f064505480",
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/settings-model.ts": "c2a57a60c902d13cbfa07473438b0c41226192293f2e0ae77211e97ccf1f1e7c",
     "web/src/settings.ts": "f56b83fcb7940edc2965684570a811940063efa0f30e0a4e237c9b300222c0cb",
@@ -552,7 +552,7 @@
     "web/src/viewers/solidcraft-web.ts": "babae0bd2bfca57b306de35e9e8a79842621007d466173bc9d0504d1b6ea13a2",
     "web/src/viewers/terminal-state.ts": "316d9c82b63c9d7a73aa3063957b3a2b578ff2ca735a6f32cf290a92cf10ddc2",
     "web/src/viewers/terminal.ts": "c13e0b94cc010b5073d25a63756f2a5c94ba4a3284cdd578583aab1c57999188",
-    "web/src/viewers/viewer-pane.ts": "c1c645b784385240b43b074d118636a13830a94775e324e80e2745d0d8cf76ae",
+    "web/src/viewers/viewer-pane.ts": "179c4081379c87b8ff81cfbd7feb759d2f0df3720dac421004bccfe16f1603f5",
     "web/src/viewers/viewer-tools.ts": "7d2655899facf7d350cc5288358b27dab387f9fc9595d6181d0155e195404243",
     "web/src/voice.ts": "ed64db3a91f7d487cb4a719332f386ded3f64e931c72557f981d8acb93bd5ffb",
     "web/src/work-strip.ts": "8c6100a1c70dfd4e73b4339450db6a5feae6d74ad412a2985fa600f5bdf9962a",
@@ -576,9 +576,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 678226,
-      "gzipBytes": 189551,
-      "sha256": "d01447bc5ab36859e59f29846d8262116ac41a648c0dfe2c97df6b6e86b202fc"
+      "bytes": 684016,
+      "gzipBytes": 190971,
+      "sha256": "268da292b0663ebed9edffe5e4886ab742c8e5cd5a31b6efd3847b331f08a83a"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,

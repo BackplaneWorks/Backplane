@@ -19,6 +19,7 @@ data class ViewerRailEntry(
     val state: String,
     val why: String = "",
     val fold: Boolean = false,
+    val under: String = "",
     val badge: ViewerRailBadge? = null,
 )
 
@@ -54,6 +55,13 @@ data class ViewerRailTab(
     val on: Boolean,
     val why: String = "",
     val badge: ViewerRailBadge? = null,
+)
+
+/** Gerbers header toggle state derived from the hub's folded `gerbers` (`under == "board"`) entry / `has.gerbers`. */
+data class ViewerGerbersToggle(
+    val available: Boolean,
+    val active: Boolean,
+    val visible: Boolean,
 )
 
 /** Split layout toggle state derived from the hub's `group == "layout"` (`id == "split"`) rail entry. */
@@ -177,6 +185,32 @@ data class ViewerRailState(
         )
     }
 
+    fun gerbersToggle(hasRail: Boolean, gerbersSupported: Boolean, currentTab: String): ViewerGerbersToggle {
+        val active = currentTab == "Gerbers"
+        if (!gerbersSupported) return ViewerGerbersToggle(available = false, active = active, visible = active)
+        val entry = entries.firstOrNull { it.id == "gerbers" }
+        val available = when {
+            !hasRail || (status == ViewerRailStatus.FAILED && !hasGood) -> false
+            entry != null -> entry.state != "disabled" && (has?.available("Gerbers") ?: true)
+            has != null -> has.available("Gerbers")
+            else -> false
+        }
+        val visible = active || (available && currentTab == "Board")
+        return ViewerGerbersToggle(available = available, active = active, visible = visible)
+    }
+
+    fun toggleGerbers(currentTab: String): ViewerRailTapOutcome {
+        val target = if (currentTab == "Gerbers") "Board" else "Gerbers"
+        val changed = target != currentTab
+        return ViewerRailTapOutcome(
+            state = onLocalSelect(),
+            tab = target,
+            tabChanged = changed,
+            shouldWatch = changed && ViewerRail.watchesPlot(target),
+            stopWatch = false,
+        )
+    }
+
     fun splitToggle(hasRail: Boolean, currentTab: String): ViewerSplitToggle {
         val active = currentTab == "Split"
         val entry = entries.firstOrNull { it.id == "split" }
@@ -227,10 +261,21 @@ data class ViewerRailState(
         } else {
             has != null && has.available("Split")
         }
+        val gerbersEntry = entries.firstOrNull { it.id == "gerbers" }
+        val gerbersAvailable = gerbersSupported && if (gerbersEntry != null) {
+            gerbersEntry.state != "disabled" && (has == null || has.available("Gerbers"))
+        } else {
+            has != null && has.available("Gerbers")
+        }
         val currentEntry = tabs.firstOrNull { it.tab == currentTab }
-        val currentValid = if (currentTab == "Split") splitAvailable else (currentEntry != null && isAvailable(currentEntry))
+        val currentValid = when (currentTab) {
+            "Split" -> splitAvailable
+            "Gerbers" -> gerbersAvailable
+            else -> currentEntry != null && isAvailable(currentEntry)
+        }
         val hubOnTab = tabs.firstOrNull { it.on && isAvailable(it) }?.tab
             ?: if (splitEntry?.state == "on" && splitAvailable) "Split" else null
+            ?: if (gerbersEntry?.state == "on" && gerbersAvailable) "Gerbers" else null
         val nextTab = if (!currentValid) {
             hubOnTab
                 ?: tabs.firstOrNull { isAvailable(it) }?.tab
@@ -352,6 +397,15 @@ object ViewerRail {
     fun watchesPlot(tab: String): Boolean = tab in watchTabs
     fun isSplitDesignTab(tab: String): Boolean = tab in splitDesignTabs
 
+    /** Lighting rule: a drawn tab is lit when it is the active tab OR any folded sub-view with `under == item.id` is active (e.g. Gerbers keeps Board lit). */
+    fun isTabLit(item: ViewerRailTab, currentTab: String, entries: List<ViewerRailEntry>): Boolean {
+        if (item.disabled) return false
+        if (item.tab == currentTab) return true
+        val currentId = idForTab(currentTab)
+        if (entries.any { it.under == item.id && (it.id == currentId || it.state == "on") }) return true
+        return item.id == "board" && currentTab == "Gerbers"
+    }
+
     /** Fallback static strip for hubs without feature `rail` (or failed request with no prior good list). */
     val fallbackTabs: List<ViewerRailTab> = listOf(
         "board" to "design", "schematic" to "design", "3d" to "design", "mech" to "design",
@@ -385,6 +439,7 @@ object ViewerRail {
                 state = o.optString("state", "off"),
                 why = o.optString("why"),
                 fold = o.optBoolean("fold", false),
+                under = o.optString("under"),
                 badge = parseBadge(o.optJSONObject("badge")),
             )
         }
