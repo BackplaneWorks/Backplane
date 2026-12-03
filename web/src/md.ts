@@ -464,6 +464,8 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
             const img = document.createElement("img");
             img.className = shareSrc ? "bp-md-img bp-md-img-share" : "bp-md-img";
             img.alt = m.label || imgSrc;
+            img.loading = "lazy";
+            img.decoding = "async";
             img.src = imgSrc;
             if (shareSrc) {
               img.setAttribute("data-bp-share", shareSrc);

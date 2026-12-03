@@ -1959,16 +1959,7 @@ function mountApp(): void {
       rail.setItems(nextRail);
       viewerController?.refreshHeader?.();
 
-      let review: ReviewBar | null = cached?.review ?? null;
-      if (hub.hasFeature("reviewmode")) {
-        try {
-          const r = await hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId });
-          if (gen !== threadGen) return;
-          review = r.review ?? null;
-        } catch { /* ignore */ }
-      }
-      if (gen !== threadGen) return;
-
+      const review: ReviewBar | null = cached?.review ?? null;
       const unanswered = "unanswered" in res ? (res.unanswered ?? null) : (cached?.unanswered ?? null);
       const hashes = res.h ?? cached?.hashes ?? {};
       // sent only when it differs from what this tab holds (its hash is among `hashes`)
@@ -1976,6 +1967,16 @@ function mountApp(): void {
       putThreadCache(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
       chat.setThread(th, entries, Boolean(olderCursor), review, unanswered);
       workStrip.set(threadId, work);
+
+      if (hub.hasFeature("reviewmode")) {
+        void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }).then((r) => {
+          if (gen !== threadGen) return;
+          const nextReview = r.review ?? null;
+          const cur = threadCache.get(threadId);
+          if (cur) cur.review = nextReview;
+          chat.setReview(nextReview);
+        }).catch(() => {});
+      }
       void watchMgmtForThread(threadId, gen);
       if (activeRailKind) openViewer(activeRailKind);
       return;
@@ -2013,16 +2014,7 @@ function mountApp(): void {
     composer.setPauseNotices(res.budget ?? null, res.quota ?? null);
     olderCursor = res.next ?? null;
 
-    let review: ReviewBar | null = null;
-    if (hub.hasFeature("reviewmode")) {
-      try {
-        const r = await hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId });
-        if (gen !== threadGen) return;
-        review = r.review ?? null;
-      } catch { /* ignore */ }
-    }
-    if (gen !== threadGen) return;
-
+    const review: ReviewBar | null = cached?.review ?? null;
     const entries = res.entries ?? [];
     const unanswered = res.unanswered ?? null;
     putThreadCache(threadId, {
@@ -2035,6 +2027,16 @@ function mountApp(): void {
       hashes: cached?.hashes ?? {},
     });
     chat.setThread(th, entries, Boolean(olderCursor), review, unanswered);
+
+    if (hub.hasFeature("reviewmode")) {
+      void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }).then((r) => {
+        if (gen !== threadGen) return;
+        const nextReview = r.review ?? null;
+        const cur = threadCache.get(threadId);
+        if (cur) cur.review = nextReview;
+        chat.setReview(nextReview);
+      }).catch(() => {});
+    }
 
     try {
       const sub = await hub.rpc<{ sub?: SubId }>("subscribe", { topic: "thread", thread: threadId });
