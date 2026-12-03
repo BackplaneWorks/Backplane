@@ -3,6 +3,14 @@ package dev.backplane.mobile
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Live signal badge from the hub's `viewer.rail` entry (empty text = live dot; non-empty = compact pill). */
+data class ViewerRailBadge(
+    val text: String = "",
+    val tone: String = "accent",
+) {
+    val isDot: Boolean get() = text.isEmpty()
+}
+
 /** One entry from the hub's `viewer.rail` reply (`present::rail::rail`, feature `rail`). */
 data class ViewerRailEntry(
     val id: String,
@@ -10,6 +18,8 @@ data class ViewerRailEntry(
     val group: String,
     val state: String,
     val why: String = "",
+    val fold: Boolean = false,
+    val badge: ViewerRailBadge? = null,
 )
 
 /** Authoritative design-source presence from `viewer.rail`'s `has` object (independent of `page`). */
@@ -39,9 +49,11 @@ data class ViewerRailTab(
     val id: String,
     val tab: String,
     val label: String,
+    val group: String = "",
     val disabled: Boolean,
     val on: Boolean,
     val why: String = "",
+    val badge: ViewerRailBadge? = null,
 )
 
 /** Split layout toggle state derived from the hub's `group == "layout"` (`id == "split"`) rail entry. */
@@ -342,15 +354,23 @@ object ViewerRail {
 
     /** Fallback static strip for hubs without feature `rail` (or failed request with no prior good list). */
     val fallbackTabs: List<ViewerRailTab> = listOf(
-        "board", "schematic", "3d", "mech", "files", "diff", "review", "browser",
-    ).map { id ->
+        "board" to "design", "schematic" to "design", "3d" to "design", "mech" to "design",
+        "files" to "work", "diff" to "work", "review" to "work", "browser" to "work",
+    ).map { (id, group) ->
         val tab = idToTab.getValue(id)
-        ViewerRailTab(id = id, tab = tab, label = tab, disabled = false, on = false)
+        ViewerRailTab(id = id, tab = tab, label = tab, group = group, disabled = false, on = false)
     }
 
     fun tabForId(id: String): String? = idToTab[id]
 
     fun idForTab(tab: String): String = tabToId[tab] ?: tab.lowercase()
+
+    fun parseBadge(obj: JSONObject?): ViewerRailBadge? {
+        if (obj == null) return null
+        val text = obj.optString("text").trim()
+        val tone = obj.optString("tone").ifEmpty { "accent" }
+        return ViewerRailBadge(text = text, tone = tone)
+    }
 
     fun parse(arr: JSONArray?): List<ViewerRailEntry> {
         if (arr == null) return emptyList()
@@ -364,6 +384,8 @@ object ViewerRail {
                 group = o.optString("group"),
                 state = o.optString("state", "off"),
                 why = o.optString("why"),
+                fold = o.optBoolean("fold", false),
+                badge = parseBadge(o.optJSONObject("badge")),
             )
         }
     }
@@ -382,22 +404,26 @@ object ViewerRail {
         ViewerRailReply(entries = parse(obj.optJSONArray("rail")), has = parseHas(obj.optJSONObject("has")))
 
     /** Filter and map the hub's ordered `viewer.rail` entries to the phone strip.
-     *  Preserves hub order, drops `group == "tools"`, `group == "layout"` (Split lives in the header layout toggle),
+     *  Preserves hub order, drops `fold == true`, `group == "tools"`, `group == "layout"` (Split lives in the header layout toggle),
      *  and unsupported ids (`simulation`, `gerbers` unless supported).
      *  Does NOT substitute `fallbackTabs` when empty: an authoritative empty reply stays empty. */
     fun phoneTabs(entries: List<ViewerRailEntry>, gerbersSupported: Boolean): List<ViewerRailTab> =
         entries.mapNotNull { e ->
+            if (e.fold) return@mapNotNull null
             if (e.group == "tools" || e.group == "layout" || e.id == "split") return@mapNotNull null
             if (e.id == "simulation") return@mapNotNull null
             if (e.id == "gerbers" && !gerbersSupported) return@mapNotNull null
             val tab = idToTab[e.id] ?: return@mapNotNull null
+            val disabled = e.state == "disabled"
             ViewerRailTab(
                 id = e.id,
                 tab = tab,
                 label = e.label.ifEmpty { tab },
-                disabled = e.state == "disabled",
+                group = e.group,
+                disabled = disabled,
                 on = e.state == "on",
                 why = e.why,
+                badge = if (disabled) null else e.badge,
             )
         }
 }

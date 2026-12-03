@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
-import { railLayoutEntry, visibleRailEntries, type RailEntry } from "../src/rail";
-import { splitControlState } from "../src/viewers/viewer-pane";
+import { describe, expect, mock, test } from "bun:test";
+mock.module("virtual:i18n", () => ({ CATALOGS: { en: {}, es: {}, ja: {} } }));
+const { railBadgeSpec, railLayoutEntry, visibleRailEntries } = await import("../src/rail");
+import type { RailEntry } from "../src/rail";
+const { splitControlState } = await import("../src/viewers/viewer-pane");
 
 describe("web viewer rail filtering", () => {
   const sample: RailEntry[] = [
@@ -52,6 +54,39 @@ describe("web viewer rail filtering", () => {
       { id: "split", label: "Split", icon: "layout-panel-left", group: "design", state: "off" },
     ];
     expect(visibleRailEntries(legacy).map((e) => e.id)).toEqual(["board"]);
+  });
+
+  test("omits folded entries from the drawn rail while keeping them in raw hub list for layout/palette", () => {
+    const codeRepo: RailEntry[] = [
+      { id: "board", label: "Board", icon: "circuit-board", group: "design", key: "b", state: "disabled", why: "No board in this project", fold: true },
+      { id: "schematic", label: "Schematic", icon: "cpu", group: "design", key: "s", state: "disabled", why: "No schematic in this project", fold: true },
+      { id: "3d", label: "3D", icon: "box", group: "design", key: "3", state: "disabled", why: "No board in this project", fold: true },
+      { id: "mech", label: "Mech", icon: "wrench", group: "design", key: "m", state: "disabled", why: "No mechanical parts in this project", fold: true },
+      { id: "split", label: "Split", icon: "layout-panel-left", group: "layout", key: "v", state: "disabled", why: "Split needs a board and a schematic", fold: true },
+      { id: "files", label: "Files", icon: "folder", group: "work", key: "f", state: "on" },
+      { id: "diff", label: "Diff", icon: "diff", group: "work", key: "d", state: "off", badge: { text: "3", tone: "accent" } },
+      { id: "review", label: "Review", icon: "circle-check", group: "work", key: "r", state: "off", badge: { text: "12", tone: "bad" } },
+      { id: "browser", label: "Browser", icon: "globe", group: "work", key: "w", state: "off", badge: { tone: "ok" } },
+      { id: "terminal", label: "Terminal", icon: "terminal", group: "tools", key: "`", state: "off", badge: { text: "", tone: "ok" } },
+    ];
+    expect(visibleRailEntries(codeRepo).map((e) => e.id)).toEqual([
+      "files",
+      "diff",
+      "review",
+      "browser",
+      "terminal",
+    ]);
+    expect(railLayoutEntry(codeRepo)?.why).toBe("Split needs a board and a schematic");
+  });
+
+  test("railBadgeSpec distinguishes pill, live dot, and absent badge across tones", () => {
+    expect(railBadgeSpec(undefined)).toBeNull();
+    expect(railBadgeSpec({ tone: "ok" })).toEqual({ kind: "dot", text: "", tone: "ok" });
+    expect(railBadgeSpec({ text: "", tone: "ok" })).toEqual({ kind: "dot", text: "", tone: "ok" });
+    expect(railBadgeSpec({ text: "  ", tone: "accent" })).toEqual({ kind: "dot", text: "", tone: "accent" });
+    expect(railBadgeSpec({ text: "3", tone: "accent" })).toEqual({ kind: "pill", text: "3", tone: "accent" });
+    expect(railBadgeSpec({ text: "99+", tone: "bad" })).toEqual({ kind: "pill", text: "99+", tone: "bad" });
+    expect(railBadgeSpec({ text: "4", tone: "warn" })).toEqual({ kind: "pill", text: "4", tone: "warn" });
   });
 
   test("splitControlState drives pane-header Split toggle on board/schematic/3d/split only", () => {

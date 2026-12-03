@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 312614,
+  "totalAssetGzipBytes": 313328,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -525,11 +525,11 @@
     "web/src/provider-notice.ts": "96efd0b9ce7981efadfdbba3e2eac7b7fa00cf18f3126f980b9d087022084e29",
     "web/src/qr.ts": "04b634557884b8f512a7b03ad9638c1c15a299ffaea0103d1bdeec6338d9b9d3",
     "web/src/queue-strip.ts": "7019e0b2a7b8d2bbd780feea6b2e6c2266bbee21103ef41a6e942491601afd97",
-    "web/src/rail.ts": "ee4806213ad9e68606aec0a35a9da4c0ab951b1800235565d55593aa6ec2833f",
+    "web/src/rail.ts": "248a5142a59d2ebf4bd1cbe05748351a9d1f3ceb9922ce2ce0e88ceeefa91acb",
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/settings-model.ts": "c2a57a60c902d13cbfa07473438b0c41226192293f2e0ae77211e97ccf1f1e7c",
     "web/src/settings.ts": "f56b83fcb7940edc2965684570a811940063efa0f30e0a4e237c9b300222c0cb",
-    "web/src/shell.css": "fef0d7a4248665aedea8bc6acaafae93c283021efd018034724f9175fae4ee08",
+    "web/src/shell.css": "3cefea27c48466e86cf7e2ee874598df0d8e616f4f3fe66e45818d739229ba4d",
     "web/src/sidebar.ts": "ad5182851aab402196a97443bd56ce55e72da6f33642893a10e9a7ba4d6dc07a",
     "web/src/streamer.ts": "6a9199ee7bb50d1c12aa87dc7ff76b1842ca2aa4662fc7fe63da33e20870856f",
     "web/src/sub-view.ts": "8781feb9d33ffcb443f03ceb284f7eb87003758c092a6823f95c7716082f5ebb",
@@ -576,9 +576,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 677079,
-      "gzipBytes": 189180,
-      "sha256": "1c928066732f74e6a274fbdf648fbfb1c0d1ea007009e2eb82f00da613169b49"
+      "bytes": 678226,
+      "gzipBytes": 189551,
+      "sha256": "d01447bc5ab36859e59f29846d8262116ac41a648c0dfe2c97df6b6e86b202fc"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -601,9 +601,9 @@
       "sha256": "c0a4c1c1dfe489dedd68562d703b48032fb9bb93b990534aad2f0ae52fa4a1eb"
     },
     "assets/style.css": {
-      "bytes": 117233,
-      "gzipBytes": 18950,
-      "sha256": "70f8727b14bcfb923ce6dff93133848d3f6ae4d5d519030148bdb072cb98728b"
+      "bytes": 119277,
+      "gzipBytes": 19293,
+      "sha256": "a843f7204a05d5ff389ba9f65572766888a634f2c8e64a92e3182eaeaf496123"
     },
     "assets/terminal.js": {
       "bytes": 300931,

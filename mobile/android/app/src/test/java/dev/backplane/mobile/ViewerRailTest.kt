@@ -272,4 +272,30 @@ class ViewerRailTest {
         assertEquals("Schematic", exit.tab)
         assertTrue(exit.tabChanged && exit.shouldWatch && !exit.stopWatch)
     }
+
+    @Test fun fold_omits_disabled_rows_and_badge_parses_pill_and_dot() {
+        val raw = org.json.JSONObject(
+            """
+            {
+              "rail": [
+                {"id": "board", "label": "Board", "group": "design", "state": "disabled", "why": "No board", "fold": true},
+                {"id": "files", "label": "Files", "group": "work", "state": "on"},
+                {"id": "diff", "label": "Diff", "group": "work", "state": "off", "badge": {"text": "4", "tone": "accent"}},
+                {"id": "review", "label": "Review", "group": "work", "state": "off", "badge": {"text": "99+", "tone": "bad"}},
+                {"id": "browser", "label": "Browser", "group": "work", "state": "off", "badge": {"tone": "ok"}}
+              ]
+            }
+            """.trimIndent()
+        )
+        val parsed = ViewerRail.parseReply(raw)
+        val tabs = ViewerRail.phoneTabs(parsed.entries, gerbersSupported = false)
+        assertEquals(listOf("Files", "Diff", "Review", "Browser"), tabs.map { it.tab })
+        assertEquals(null, tabs[0].badge)
+        assertEquals(ViewerRailBadge("4", "accent"), tabs[1].badge)
+        assertFalse(tabs[1].badge!!.isDot)
+        assertEquals(ViewerRailBadge("99+", "bad"), tabs[2].badge)
+        assertEquals(ViewerRailBadge("", "ok"), tabs[3].badge)
+        assertTrue(tabs[3].badge!!.isDot)
+        assertTrue(tabs.all { it.group == "work" })
+    }
 }
