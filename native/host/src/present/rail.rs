@@ -17,8 +17,6 @@ pub struct RailInput<'a> {
     pub present: &'a [&'a str],
     /// Open ERC/DRC findings of the project's design and whether one is an error: Review's badge (none at 0).
     pub findings: (usize, bool),
-    /// The thread's terminals (term::live_of): a chat terminal runs a command now, the panel's shell is alive. Terminal's dot.
-    pub terminal: (bool, bool),
 }
 
 /// The entry just added is offered from `owner`'s header: not drawn on the rail.
@@ -28,19 +26,28 @@ fn under(entries: &mut [Value], owner: &str) { if let Some(row) = entries.last_m
 fn count(n: usize) -> String { if n > 99 { "99+".into() } else { n.to_string() } }
 
 /// The signals that come from the hub's live info (present/thread.rs has it, the viewer's page does not): Diff's count of the files the
-/// thread changed (`rail.diff`, files/mod.rs) and Browser's dot while a page is loaded. Nothing at zero, nothing on an entry that cannot open.
-pub fn live(rail: &mut Value, diff_files: usize, browser: bool) {
+/// thread changed (`rail.diff`, files/mod.rs), Browser's dot while a page is loaded, and Terminal's dot (`terminal`, from `rail.term`,
+/// term/mod.rs: "run" while a chat terminal runs a command, "idle" while only the panel's shell is alive). Nothing at zero, nothing on an
+/// entry that cannot open.
+pub fn live(rail: &mut Value, diff_files: usize, browser: bool, terminal: &str) {
     for row in rail.as_array_mut().into_iter().flatten() {
         if row["state"] == "disabled" { continue }
         if row["id"] == "diff" && diff_files > 0 { row["badge"] = json!({"text": count(diff_files), "tone": "accent"}); }
         if row["id"] == "browser" && browser { row["badge"] = json!({"tone": "ok"}); }
+        if row["id"] == "terminal" { match terminal { "run" => row["badge"] = json!({"tone": "ok"}), "idle" => row["badge"] = json!({"tone": "dim"}), _ => {} } }
     }
+}
+/// A terminal's word for `key` (a thread, or `room:<id>`) in the hub's `rail.term` info: "run", "idle" or "".
+pub fn terminal(hub_info: &Value, key: &str) -> String {
+    serde_json::from_str::<Value>(hub_info["rail.term"].as_str().unwrap_or("")).ok().and_then(|m| m[key].as_str().map(str::to_string)).unwrap_or_default()
 }
 /// A page with no thread open (a room's, a linked machine's bot's): every entry but the terminal cannot open, so it folds and says why.
 pub fn off(rail: &mut Value) {
-    for row in rail.as_array_mut().into_iter().flatten().filter(|r| r["id"] != "terminal") {
-        row["state"] = json!("disabled"); row["fold"] = json!(true); row["present"] = json!(false); row["why"] = json!("Open a thread to use this");
+    for row in rail.as_array_mut().into_iter().flatten() {
+        // no badge of the thread last on show stays, the terminal's included: the page's own terminal is said after (`live`)
         if let Some(o) = row.as_object_mut() { o.remove("badge"); }
+        if row["id"] == "terminal" { continue }
+        row["state"] = json!("disabled"); row["fold"] = json!(true); row["present"] = json!(false); row["why"] = json!("Open a thread to use this");
     }
 }
 /// The files the thread changed, from the hub's `rail.diff` info: a JSON object of thread to count.
@@ -61,8 +68,6 @@ pub fn rail(input: RailInput<'_>) -> Value {
         // Live signal: a count with a tone (clients draw an error filled and a warning outlined), or a dot. Nothing at zero.
         let badge = match id {
             "review" if input.findings.0 > 0 => Some(json!({"text": count(input.findings.0), "tone": if input.findings.1 { "bad" } else { "warn" }})),
-            "terminal" if input.terminal.0 => Some(json!({"tone": "ok"})),
-            "terminal" if input.terminal.1 => Some(json!({"tone": "dim"})),
             _ => None,
         };
         if let Some(badge) = badge.filter(|_| state != "disabled") { entry["badge"] = badge; }
@@ -160,8 +165,9 @@ mod tests {
 
     #[test]
     fn entries_that_cannot_open_fold_and_only_live_signals_badge() {
-        let mut rows = rail(RailInput { board: true, findings: (120, true), terminal: (true, true), ..Default::default() });
-        live(&mut rows, diff_files(&json!({"rail.diff": "{\"t1\":3}"}), "t1"), true);
+        let info = json!({"rail.diff": "{\"t1\":3}", "rail.term": "{\"t1\":\"run\",\"t2\":\"idle\"}"});
+        let mut rows = rail(RailInput { board: true, findings: (120, true), ..Default::default() });
+        live(&mut rows, diff_files(&info, "t1"), true, &terminal(&info, "t1"));
         let row = |id: &str| rows.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone();
         let drawn: Vec<_> = rows.as_array().unwrap().iter().filter(|r| r["fold"] != true && r["group"] != "layout").map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(drawn, ["board", "3d", "files", "diff", "review", "browser", "terminal"]);
@@ -169,8 +175,9 @@ mod tests {
         assert_eq!(row("diff")["badge"], json!({"text": "3", "tone": "accent"}));
         assert_eq!(row("review")["badge"], json!({"text": "99+", "tone": "bad"}));
         assert_eq!([row("browser")["badge"].clone(), row("terminal")["badge"].clone()], [json!({"tone": "ok"}), json!({"tone": "ok"})]);
-        let mut code = rail(RailInput { findings: (2, false), terminal: (false, true), ..Default::default() });
-        live(&mut code, diff_files(&json!({"rail.diff": "{\"t1\":3}"}), "t2"), false);
+        let mut code = rail(RailInput { findings: (2, false), ..Default::default() });
+        live(&mut code, diff_files(&info, "t2"), false, &terminal(&info, "t2"));
+        assert_eq!(terminal(&info, "t3"), "");
         let drawn: Vec<_> = code.as_array().unwrap().iter().filter(|r| r["fold"] != true).map(|r| r["id"].as_str().unwrap().to_owned()).collect();
         assert_eq!(drawn, ["files", "diff", "browser", "terminal"], "a code repository draws no design entry and no Review");
         for row in code.as_array().unwrap() {
@@ -182,8 +189,8 @@ mod tests {
 
     #[test]
     fn a_page_with_no_thread_folds_all_but_the_terminal() {
-        let mut rows = rail(RailInput { board: true, schematic: true, findings: (3, true), terminal: (true, true), page: "board", ..Default::default() });
-        off(&mut rows);
+        let mut rows = rail(RailInput { board: true, schematic: true, findings: (3, true), page: "board", ..Default::default() });
+        off(&mut rows); live(&mut rows, 4, true, "idle");
         for row in rows.as_array().unwrap() {
             let terminal = row["id"] == "terminal";
             assert_eq!((row["fold"] == true, row["state"] == "disabled"), (!terminal, !terminal), "{row}");

@@ -984,6 +984,13 @@ async fn viewer_rail_returns_hub_rail_for_local_and_far_threads() {
     assert_eq!(rf["result"]["rail"], expected_far);
     assert_eq!(rf["result"]["has"], json!({"board": true, "schematic": true, "mech": true, "gerbers": false}));
 
+    // A room's page has no thread: the hub's list folds every entry but the terminal, for every client alike
+    let rr = ask(&mut ws, 5, "viewer.rail", json!({"room":"r1"})).await;
+    assert_eq!((rr["ok"].clone(), rr["result"]["mode"].clone()), (json!(true), json!("room")), "{rr}");
+    let drawn: Vec<&str> = rr["result"]["rail"].as_array().unwrap().iter().filter(|r| r["fold"] != true).map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(drawn, ["terminal"]);
+    assert!(rr["result"]["rail"].as_array().unwrap().iter().filter(|r| r["id"] != "terminal").all(|r| r["state"] == "disabled" && r["why"] == "Open a thread to use this"));
+
     // Refused cases: unknown/deleted/unshown/rootless linked threads, unknown local, rootless local
     for (i, th) in ["L~nope", "L~del", "L~noroot", "H~t1", "nope", "t_noroot"].iter().enumerate() {
         let bad = ask(&mut ws, 10 + i as u64, "viewer.rail", json!({"thread":th,"page":"board"})).await;

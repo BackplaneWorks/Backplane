@@ -147,6 +147,20 @@ fn drain(rx: &Tap, key: &str, acc: &mut Vec<u8>, resets: &mut Vec<Value>) {
     t.kill(&emb::key("t1", &b)).await;
 }
 
+#[tokio::test] async fn the_rail_hears_a_threads_terminals_start_and_end() {
+    let (hub, _home, _work) = hub_in("railterm").await;
+    let said = |hub: &Arc<Hub>| serde_json::from_str::<Value>(hub.info_now()["rail.term"].as_str().unwrap_or("")).unwrap_or(Value::Null);
+    assert_eq!(rpc(&hub, "term.open", json!({"thread":"t1","cols":80,"rows":24})).await["ok"], true);
+    assert!(wait(10, || said(&hub)["t1"] == "idle").await, "the panel's shell alone is idle: {}", said(&hub));
+    let (_, o) = tools::call(&hub, "t1", "terminal_open", &json!({"command":"sleep 30","cols":40,"rows":5})).await.unwrap();
+    let key = emb::key("t1", o["id"].as_str().unwrap());
+    assert!(wait(10, || said(&hub)["t1"] == "run").await, "a chat terminal's command runs: {}", said(&hub));
+    get(&hub).unwrap().kill(&key).await;
+    assert!(wait(10, || said(&hub)["t1"] == "idle").await, "the command ended, the shell is still there: {}", said(&hub));
+    get(&hub).unwrap().kill("t1").await;
+    assert!(wait(10, || said(&hub).get("t1").is_none()).await, "no terminal left: {}", said(&hub));
+}
+
 #[tokio::test] async fn a_restart_runs_the_command_again_under_the_same_key_and_says_so_to_every_client() {
     let (hub, _home, _work) = hub_in("restart").await; let rx = Tap::new(&hub, 1);
     let (_, o) = tools::call(&hub, "t1", "terminal_open", &json!({"command":"echo once","cols":40,"rows":5})).await.unwrap(); let id = o["id"].as_str().unwrap().to_string(); let key = emb::key("t1", &id);
