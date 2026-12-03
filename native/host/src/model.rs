@@ -27,6 +27,83 @@ impl Row {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page { pub ids: Vec<String>, pub below: u64, pub above: u64, pub rows: Vec<Row> }
 
+/// In-memory selection of entries for a page, computed under the `Model` lock in O(log N)
+/// and hydrated from `Store` / `RowCache` without holding the `Model` lock.
+#[derive(Debug, Clone)]
+pub struct PagePicks { pub picks: Vec<Ent>, pub below: u64, pub above: u64, pub ids: Vec<String> }
+
+#[derive(Deserialize)]
+struct RowEv<'a> {
+    #[serde(rename = "$", borrow)] t: Cow<'a, str>,
+    #[serde(borrow)] thread: Option<Cow<'a, str>>,
+    #[serde(borrow)] msg: Option<Cow<'a, str>>,
+    #[serde(borrow)] act: Option<Cow<'a, str>>,
+    #[serde(borrow)] id: Option<Cow<'a, str>>,
+    #[serde(borrow)] role: Option<Cow<'a, str>>,
+    #[serde(borrow)] tone: Option<Cow<'a, str>>,
+    #[serde(borrow)] kind: Option<Cow<'a, str>>,
+    #[serde(borrow)] text: Option<Cow<'a, str>>,
+    #[serde(borrow)] summary: Option<Cow<'a, str>>,
+    at: Option<u64>,
+}
+
+fn parse_row(ent: Ent, line: &str, cut: bool) -> Result<Row> {
+    if let Ok(e) = serde_json::from_str::<RowEv<'_>>(line) {
+        let s = |o: Option<Cow<'_, str>>| o.map(Cow::into_owned).unwrap_or_default();
+        let at = e.at.unwrap_or(0);
+        let (id, kind, role, akind, text) = match &*e.t {
+            "MessagePosted" => (s(e.msg), "msg", s(e.role), String::new(), s(e.text)),
+            "ActivityLogged" => (s(e.act), "act", s(e.tone), s(e.kind), s(e.summary)),
+            _ => (format!("remind:{}:{}", s(e.id), at), "act", "remind".into(), "reminder".into(), s(e.text)),
+        };
+        let text = if cut && kind == "act" && role != "handoff" { text.chars().take(513).collect() } else { text };
+        let (text, akind) = match (kind, voice_mark::split(&text)) { ("msg", (t, Some(m))) => (t, format!("voice{}", m.json())), (_, _) => (text, akind) };
+        let th = s(e.thread);
+        let src = { let f = link_from(&id); if !f.is_empty() && f != th { f.to_string() } else { String::new() } };
+        return Ok(Row { seq: ent.seq as u64, ord: ent.ord as u64, id, thread: th, src, kind, role, akind, text, at });
+    }
+    let v: Value = serde_json::from_str(line)?;
+    let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let at = v.get("at").and_then(Value::as_u64).unwrap_or(0);
+    let (id, kind, role, akind, text) = match v["$"].as_str().unwrap_or("") {
+        "MessagePosted" => (s("msg"), "msg", s("role"), String::new(), s("text")),
+        "ActivityLogged" => (s("act"), "act", s("tone"), s("kind"), s("summary")),
+        _ => (format!("remind:{}:{}", s("id"), at), "act", "remind".into(), "reminder".into(), s("text")),
+    };
+    let text = if cut && kind == "act" && role != "handoff" /* a handoff's card is its text, whole */ { text.chars().take(513).collect() } else { text };
+    // a spoken message (voice/mark.rs): its words alone; what its wrapper said rides in `akind` ("voice{...}"), which a message has no other use for
+    let (text, akind) = match (kind, voice_mark::split(&text)) { ("msg", (t, Some(m))) => (t, format!("voice{}", m.json())), (_, _) => (text, akind) };
+    let th = s("thread");
+    let src = { let f = link_from(&id).to_string(); if !f.is_empty() && f != th { f } else { String::new() } };
+    Ok(Row { seq: ent.seq as u64, ord: ent.ord as u64, id, thread: th, src, kind, role, akind, text, at })
+}
+
+/// Hydrate a slice of `Ent`s into `Row`s using `Store`'s bounded row cache and batched `get_many` for misses.
+pub fn hydrate_rows(store: &Store, ents: &[Ent], cut: bool) -> Result<Vec<Row>> {
+    if ents.is_empty() { return Ok(Vec::new()) }
+    let mut out: Vec<Option<Row>> = vec![None; ents.len()];
+    let mut misses: Vec<(usize, Ent)> = Vec::new();
+    for (i, &e) in ents.iter().enumerate() {
+        if let Some(cached) = store.cached_row(e.seq, cut) {
+            let mut r = (*cached).clone();
+            r.ord = e.ord as u64;
+            out[i] = Some(r);
+        } else {
+            misses.push((i, e));
+        }
+    }
+    if !misses.is_empty() {
+        let lines_idx: Vec<usize> = misses.iter().map(|(_, e)| e.seq as usize - 1).collect();
+        let raw = store.get_many(&lines_idx)?;
+        for ((pos, e), line) in misses.into_iter().zip(raw) {
+            let row = parse_row(e, &line, cut)?;
+            store.cache_row(e.seq, cut, std::sync::Arc::new(row.clone()));
+            out[pos] = Some(row);
+        }
+    }
+    Ok(out.into_iter().map(Option::unwrap).collect())
+}
+
 #[derive(Deserialize)]
 struct Ev<'a> {
     #[serde(rename = "$", borrow)] t: Cow<'a, str>,
@@ -228,26 +305,21 @@ impl Model {
     }
 
     /// The full row of an entry (text not cut).
-    pub fn row(&self, store: &Store, ent: Ent, thread: &str, cut: bool) -> Result<Row> {
-        let v: Value = serde_json::from_str(&store.get(ent.seq as usize - 1)?)?;
-        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        let at = v.get("at").and_then(Value::as_u64).unwrap_or(0);
-        let (id, kind, role, akind, text) = match v["$"].as_str().unwrap_or("") {
-            "MessagePosted" => (s("msg"), "msg", s("role"), String::new(), s("text")),
-            "ActivityLogged" => (s("act"), "act", s("tone"), s("kind"), s("summary")),
-            _ => (format!("remind:{}:{}", s("id"), at), "act", "remind".into(), "reminder".into(), s("text")),
-        };
-        let text = if cut && kind == "act" && role != "handoff" /* a handoff's card is its text, whole */ { text.chars().take(513).collect() } else { text };
-        // a spoken message (voice/mark.rs): its words alone; what its wrapper said rides in `akind` ("voice{...}"), which a message has no other use for
-        let (text, akind) = match (kind, voice_mark::split(&text)) { ("msg", (t, Some(m))) => (t, format!("voice{}", m.json())), (_, _) => (text, akind) };
-        let _ = thread; let th = s("thread");
-        let src = { let f = link_from(&id).to_string(); if !f.is_empty() && f != th { f } else { String::new() } };
-        Ok(Row { seq: ent.seq as u64, ord: ent.ord as u64, id, thread: th, src, kind, role, akind, text, at })
+    pub fn row(&self, store: &Store, ent: Ent, _thread: &str, cut: bool) -> Result<Row> {
+        if let Some(cached) = store.cached_row(ent.seq, cut) {
+            let mut r = (*cached).clone();
+            r.ord = ent.ord as u64;
+            return Ok(r);
+        }
+        let line = store.get(ent.seq as usize - 1)?;
+        let row = parse_row(ent, &line, cut)?;
+        store.cache_row(ent.seq, cut, std::sync::Arc::new(row.clone()));
+        Ok(row)
     }
 
-    /// ts.page / Ts.page: the thread's rows older than ordinal `before` (0: newest), `limit` capped at 32
-    /// plus the 17-row lookahead, with the counts below and above.
-    pub fn page(&self, store: &Store, thread: &str, before: u64, limit: usize) -> Result<Page> {
+    /// Pure in-memory selection for `page`: O(log N) binary search, no disk I/O.
+    /// Pair with `Model::hydrate_page(store, picks)` outside the `Model` lock.
+    pub fn page_picks(&self, thread: &str, before: u64, limit: usize) -> PagePicks {
         let cap = limit.min(32);
         let lim = cap + LOOKAHEAD;
         let bound = if before == 0 { TOP } else { before };
@@ -256,12 +328,23 @@ impl Model {
         let (a, b) = (before_seq(own, seq_at), before_seq(sent, seq_at));
         let mut picks: Vec<Ent> = own[a.saturating_sub(lim)..a].iter().chain(sent[b.saturating_sub(lim)..b].iter()).copied().collect();
         picks.sort_by(|x, y| y.seq.cmp(&x.seq)); picks.truncate(lim);
-        let rows = picks.iter().map(|e| self.row(store, *e, thread, true)).collect::<Result<Vec<_>>>()?;
-        let below = if rows.len() == lim { let l = rows.last().unwrap().seq; (before_seq(own, l) + before_seq(sent, l)) as u64 } else { 0 };
+        let below = if picks.len() == lim { let l = picks.last().unwrap().seq as u64; (before_seq(own, l) + before_seq(sent, l)) as u64 } else { 0 };
         let above = if before != 0 { ((own.len() - a) + (sent.len() - b)) as u64 } else { 0 };
-        let mut ords: Vec<u64> = rows.iter().map(|r| r.ord).collect(); ords.sort_unstable_by(|x, y| y.cmp(x)); ords.dedup();
+        let mut ords: Vec<u64> = picks.iter().map(|e| e.ord as u64).collect(); ords.sort_unstable_by(|x, y| y.cmp(x)); ords.dedup();
         let ids = ords.into_iter().filter(|n| before == 0 || *n < before).take(cap).map(|n| n.to_string()).collect();
-        Ok(Page { ids, below, above, rows })
+        PagePicks { picks, below, above, ids }
+    }
+
+    /// Hydrate `PagePicks` from `Store` / `RowCache` without holding the `Model` lock.
+    pub fn hydrate_page(store: &Store, p: PagePicks) -> Result<Page> {
+        let rows = hydrate_rows(store, &p.picks, true)?;
+        Ok(Page { ids: p.ids, below: p.below, above: p.above, rows })
+    }
+
+    /// ts.page / Ts.page: the thread's rows older than ordinal `before` (0: newest), `limit` capped at 32
+    /// plus the 17-row lookahead, with the counts below and above.
+    pub fn page(&self, store: &Store, thread: &str, before: u64, limit: usize) -> Result<Page> {
+        Self::hydrate_page(store, self.page_picks(thread, before, limit))
     }
     /// How many entries a thread (or a log such as `@sub:<thread>`) holds.
     pub fn count(&self, thread: &str) -> usize { self.own.get(thread).map_or(0, Vec::len) }
@@ -274,19 +357,64 @@ impl Model {
     /// A thread's (or a log's) newest `n` entries, newest first, their text whole.
     pub fn tail(&self, store: &Store, thread: &str, n: usize) -> Vec<Row> {
         let own = self.own.get(thread).map(Vec::as_slice).unwrap_or(&[]);
-        own.iter().rev().take(n).filter_map(|e| self.row(store, *e, thread, false).ok()).collect()
+        let ents: Vec<Ent> = own.iter().rev().take(n).copied().collect();
+        hydrate_rows(store, &ents, false).unwrap_or_default()
+    }
+    /// Snapshot the thread's `own` and `sent` tails (newest-first merged up to `max_ents`) for lock-free context hydration.
+    pub fn latest_context_ents(&self, thread: &str, max_ents: usize) -> Vec<Ent> {
+        let (own, sent) = (self.own.get(thread).map(Vec::as_slice).unwrap_or(&[]), self.sent.get(thread).map(Vec::as_slice).unwrap_or(&[]));
+        let (mut i, mut j) = (own.len(), sent.len());
+        let mut out = Vec::with_capacity(max_ents.min(own.len() + sent.len()));
+        while out.len() < max_ents && (i > 0 || j > 0) {
+            let take_own = match (i > 0, j > 0) {
+                (true, true) => own[i - 1].seq >= sent[j - 1].seq,
+                (true, false) => true,
+                (false, true) => false,
+                (false, false) => break,
+            };
+            if take_own { i -= 1; out.push(own[i]); } else { j -= 1; out.push(sent[j]); }
+        }
+        out
+    }
+    /// Hydrate `latest_context` from newest-first `ents` in small batches without scanning the whole thread.
+    pub fn hydrate_latest_context(store: &Store, ents: &[Ent]) -> Result<Vec<Row>> {
+        let (mut human, mut agent, mut out) = (false, false, Vec::new());
+        for chunk in ents.chunks(16) {
+            let rows = hydrate_rows(store, chunk, true)?;
+            for r in rows {
+                if human && agent { return Ok(out) }
+                if r.kind == "msg" && r.role == "user" { human = true }
+                else if r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty() { agent = true }
+                out.push(r);
+            }
+            if human && agent { break }
+        }
+        Ok(out)
     }
     /// The thread's newest entries, newest first, up to the latest human prompt and the latest assistant text.
+    /// O(k) two-pointer reverse merge over `own` and `sent` instead of cloning and sorting all entries.
     pub fn latest_context(&self, store: &Store, thread: &str) -> Result<Vec<Row>> {
         let (own, sent) = (self.own.get(thread).map(Vec::as_slice).unwrap_or(&[]), self.sent.get(thread).map(Vec::as_slice).unwrap_or(&[]));
-        let mut all: Vec<Ent> = own.iter().chain(sent.iter()).copied().collect();
-        all.sort_by(|a, b| b.seq.cmp(&a.seq));
-        let (mut human, mut agent, mut out) = (false, false, vec![]);
-        for e in all {
-            if human && agent { break }
-            let r = self.row(store, e, thread, true)?;
-            if r.kind == "msg" && r.role == "user" { human = true } else if r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty() { agent = true }
-            out.push(r);
+        let (mut i, mut j) = (own.len(), sent.len());
+        let (mut human, mut agent, mut out) = (false, false, Vec::new());
+        let mut batch: Vec<Ent> = Vec::with_capacity(16);
+        while !(human && agent) && (i > 0 || j > 0) {
+            batch.clear();
+            while batch.len() < 16 && (i > 0 || j > 0) {
+                let take_own = match (i > 0, j > 0) {
+                    (true, true) => own[i - 1].seq >= sent[j - 1].seq,
+                    (true, false) => true,
+                    (false, true) => false,
+                    (false, false) => break,
+                };
+                if take_own { i -= 1; batch.push(own[i]); } else { j -= 1; batch.push(sent[j]); }
+            }
+            for r in hydrate_rows(store, &batch, true)? {
+                if human && agent { return Ok(out) }
+                if r.kind == "msg" && r.role == "user" { human = true }
+                else if r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty() { agent = true }
+                out.push(r);
+            }
         }
         Ok(out)
     }
@@ -318,6 +446,25 @@ mod tests {
     }
     #[test] fn link_from_matches() {
         assert_eq!(link_from("t:t3:c0"), "t3"); assert_eq!(link_from("t:t3"), ""); assert_eq!(link_from("m1"), ""); assert_eq!(link_from("tu1:2"), ""); assert_eq!(link_from("t:"), "");
+    }
+    #[test] fn latest_context_reverse_merge_stops_early_and_matches_lock_free_hydration() {
+        let p = crate::plat::tmp::file("model", "ctx.jsonl");
+        let mut log = String::new();
+        log.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"at\":1}\n");
+        for i in 0..200 {
+            log.push_str(&format!("{{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"u{i}\",\"role\":\"user\",\"text\":\"q{i}\",\"at\":{}}}\n", 10 + i * 3));
+            log.push_str(&format!("{{\"$\":\"ActivityLogged\",\"thread\":\"t1\",\"act\":\"a{i}\",\"tone\":\"tool\",\"kind\":\"Bash\",\"summary\":\"cmd {i}\",\"at\":{}}}\n", 11 + i * 3));
+            log.push_str(&format!("{{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"r{i}\",\"role\":\"assistant\",\"text\":\"ans {i}\",\"at\":{}}}\n", 12 + i * 3));
+        }
+        std::fs::write(&p, log).unwrap();
+        let s = Store::open(&p).unwrap();
+        let m = Model::build(&s).unwrap();
+        let ctx = m.latest_context(&s, "t1").unwrap();
+        assert_eq!(ctx.len(), 3, "stops immediately after newest assistant + tool + user");
+        assert_eq!((ctx[0].id.as_str(), ctx[2].id.as_str()), ("r199", "u199"));
+        let ents = m.latest_context_ents("t1", 128);
+        let ctx2 = Model::hydrate_latest_context(&s, &ents).unwrap();
+        assert_eq!(ctx, ctx2);
     }
     // same log, same entries: every row of the JS hub's store.db (seq, ord, id, thread, src, kind, role, akind, text, at)
     #[test] fn history_entries_match_the_store_db() {

@@ -20,7 +20,7 @@ import { parseProjectHome, rawProjectId } from "./project-home-model";
 import { parseSwarmBoard, SwarmView } from "./swarm";
 import { isLocalNoProviderError, parseNoProvider, type NoProviderNotice } from "./provider-notice";
 import { parseRingList } from "./ring-model";
-import { RailView, railLayoutEntry, type RailEntry } from "./rail";
+import { frameAffectsRail, RailView, railLayoutEntry, type RailEntry } from "./rail";
 import { needAfter, needPress } from "./swarm-need";
 import { SettingsModal, type SettingsRow } from "./settings";
 import {
@@ -471,12 +471,14 @@ function mountApp(): void {
     centerEl.classList.remove("bp-swarm-open");
     swarmView.hide();
     updateHeader();
+    if (selectedThreadId) void refreshRail(selectedThreadId, threadGen);
   }
 
   function openSwarm(roomId: string): void {
     const id = rawThreadId(roomId);
     if (!id) return;
     closeProjectHome();
+    closeViewer(true);
     voice.cancel();
     composer.closeModelPicker();
     selectedSwarmId = id;
@@ -485,6 +487,7 @@ function mountApp(): void {
     sidebar.setSelected(`@room:${id}`);
     swarmView.open(id);
     updateHeader();
+    void refreshRail(`@room:${id}`, threadGen);
   }
 
   function openProjectHome(projectId: string): boolean {
@@ -582,6 +585,11 @@ function mountApp(): void {
         .catch(() => {});
     },
     onFolderAct: (action, value) => {
+      void hub.rpc("sidebar.act", { action, value })
+        .then(() => refreshSections())
+        .catch(() => {});
+    },
+    onSidebarAct: (action, value) => {
       void hub.rpc("sidebar.act", { action, value })
         .then(() => refreshSections())
         .catch(() => {});
@@ -1030,6 +1038,11 @@ function mountApp(): void {
       case "improvements":
         void openImprovementsModal();
         break;
+      case "sidebar-act":
+        void hub.rpc("sidebar.act", { action: act.action, value: act.value })
+          .then(() => refreshSections())
+          .catch(() => {});
+        break;
       case "settings":
         void settings.open();
         break;
@@ -1052,6 +1065,7 @@ function mountApp(): void {
       railItems,
       commands: helloCommands,
       streamerOn: isStreamerOn(),
+      sections: sections ?? undefined,
     }),
     onSearch: async (q) => {
       if (!hub.hasFeature("search")) return { threads: [], projects: [], messages: [] };
@@ -1552,6 +1566,21 @@ function mountApp(): void {
     }
   }
 
+  let railRefreshTimer = 0;
+  function scheduleRailRefresh(): void {
+    const target = selectedSwarmId ? `@room:${selectedSwarmId}` : selectedThreadId;
+    if (!target || !hub.hasFeature("rail")) return;
+    if (railRefreshTimer) window.clearTimeout(railRefreshTimer);
+    const gen = threadGen;
+    railRefreshTimer = window.setTimeout(() => {
+      railRefreshTimer = 0;
+      const cur = selectedSwarmId ? `@room:${selectedSwarmId}` : selectedThreadId;
+      if (cur === target && gen === threadGen) {
+        void refreshRail(target, gen);
+      }
+    }, 80);
+  }
+
   async function refreshRail(threadId: string, gen: number): Promise<void> {
     if (!threadId || !hub.hasFeature("rail")) {
       if (gen === threadGen) {
@@ -1562,12 +1591,14 @@ function mountApp(): void {
     }
     const rGen = ++railGen;
     try {
-      const res = await hub.rpc<{ rail?: RailEntry[]; items?: RailEntry[]; has?: RailHas }>("viewer.rail", {
-        thread: threadId,
-        page: activeRailKind,
-      });
+      const params = threadId.startsWith("@room:")
+        ? { room: threadId.slice(6), page: activeRailKind }
+        : { thread: threadId, page: activeRailKind };
+      const res = await hub.rpc<{ rail?: RailEntry[] | null; items?: RailEntry[]; has?: RailHas; mode?: string }>("viewer.rail", params);
       // PR #1367 rule (2): drop replies older than a newer thread or local rail selection.
       if (gen !== threadGen || rGen !== railGen) return;
+      // Swarm rooms share the active thread's rail rather than collapsing to tools-only.
+      if (res.mode === "swarm" && !Array.isArray(res.rail)) return;
       const items = Array.isArray(res.rail) ? res.rail : Array.isArray(res.items) ? res.items : [];
       railItems = items;
       rail.setItems(items);
@@ -1635,8 +1666,9 @@ function mountApp(): void {
   function syncProjectsFromSections(list: SidebarSection[]): void {
     const out: ProjectItem[] = [];
     for (const sec of list) {
-      if (sec.kind !== "projects") continue;
+      if (sec.kind !== "projects" && sec.kind !== "waiting") continue;
       for (const p of sec.rows as SectionProjectRow[]) {
+        if (sec.kind === "waiting" && p.kind !== "project" && !p.key) continue;
         out.push({ id: p.id, title: p.title, css: p.css, color: p.color });
       }
     }
@@ -1959,16 +1991,7 @@ function mountApp(): void {
       rail.setItems(nextRail);
       viewerController?.refreshHeader?.();
 
-      let review: ReviewBar | null = cached?.review ?? null;
-      if (hub.hasFeature("reviewmode")) {
-        try {
-          const r = await hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId });
-          if (gen !== threadGen) return;
-          review = r.review ?? null;
-        } catch { /* ignore */ }
-      }
-      if (gen !== threadGen) return;
-
+      const review: ReviewBar | null = cached?.review ?? null;
       const unanswered = "unanswered" in res ? (res.unanswered ?? null) : (cached?.unanswered ?? null);
       const hashes = res.h ?? cached?.hashes ?? {};
       // sent only when it differs from what this tab holds (its hash is among `hashes`)
@@ -1976,6 +1999,16 @@ function mountApp(): void {
       putThreadCache(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
       chat.setThread(th, entries, Boolean(olderCursor), review, unanswered);
       workStrip.set(threadId, work);
+
+      if (hub.hasFeature("reviewmode")) {
+        void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }).then((r) => {
+          if (gen !== threadGen) return;
+          const nextReview = r.review ?? null;
+          const cur = threadCache.get(threadId);
+          if (cur) cur.review = nextReview;
+          chat.setReview(nextReview);
+        }).catch(() => {});
+      }
       void watchMgmtForThread(threadId, gen);
       if (activeRailKind) openViewer(activeRailKind);
       return;
@@ -2013,16 +2046,7 @@ function mountApp(): void {
     composer.setPauseNotices(res.budget ?? null, res.quota ?? null);
     olderCursor = res.next ?? null;
 
-    let review: ReviewBar | null = null;
-    if (hub.hasFeature("reviewmode")) {
-      try {
-        const r = await hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId });
-        if (gen !== threadGen) return;
-        review = r.review ?? null;
-      } catch { /* ignore */ }
-    }
-    if (gen !== threadGen) return;
-
+    const review: ReviewBar | null = cached?.review ?? null;
     const entries = res.entries ?? [];
     const unanswered = res.unanswered ?? null;
     putThreadCache(threadId, {
@@ -2035,6 +2059,16 @@ function mountApp(): void {
       hashes: cached?.hashes ?? {},
     });
     chat.setThread(th, entries, Boolean(olderCursor), review, unanswered);
+
+    if (hub.hasFeature("reviewmode")) {
+      void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }).then((r) => {
+        if (gen !== threadGen) return;
+        const nextReview = r.review ?? null;
+        const cur = threadCache.get(threadId);
+        if (cur) cur.review = nextReview;
+        chat.setReview(nextReview);
+      }).catch(() => {});
+    }
 
     try {
       const sub = await hub.rpc<{ sub?: SubId }>("subscribe", { topic: "thread", thread: threadId });
@@ -2320,7 +2354,13 @@ function mountApp(): void {
         applyNoProvider(parseNoProvider(info["provider.notice"]));
       }
       mgmt.handleInfo(info);
+      if ((selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
+        scheduleRailRefresh();
+      }
       return;
+    }
+    if ((selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
+      scheduleRailRefresh();
     }
     if (frame.t !== "d") return;
     const p = frame as DataPush;

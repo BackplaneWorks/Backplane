@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
-import { railLayoutEntry, visibleRailEntries, type RailEntry } from "../src/rail";
-import { splitControlState } from "../src/viewers/viewer-pane";
+import { describe, expect, mock, test } from "bun:test";
+mock.module("virtual:i18n", () => ({ CATALOGS: { en: {}, es: {}, ja: {} } }));
+const { frameAffectsRail, infoAffectsRail, isToolsOnlyRail, pickOffscreenBadge, railBadgeSpec, railLayoutEntry, railOwnerActive, visibleRailEntries } = await import("../src/rail");
+import type { RailEntry } from "../src/rail";
+const { gerbersControlState, splitControlState } = await import("../src/viewers/viewer-pane");
 
 describe("web viewer rail filtering", () => {
   const sample: RailEntry[] = [
@@ -52,6 +54,104 @@ describe("web viewer rail filtering", () => {
       { id: "split", label: "Split", icon: "layout-panel-left", group: "design", state: "off" },
     ];
     expect(visibleRailEntries(legacy).map((e) => e.id)).toEqual(["board"]);
+  });
+
+  test("omits folded entries from the drawn rail while keeping them in raw hub list for layout/palette", () => {
+    const codeRepo: RailEntry[] = [
+      { id: "board", label: "Board", icon: "circuit-board", group: "design", key: "b", state: "disabled", why: "No board in this project", fold: true },
+      { id: "schematic", label: "Schematic", icon: "cpu", group: "design", key: "s", state: "disabled", why: "No schematic in this project", fold: true },
+      { id: "3d", label: "3D", icon: "box", group: "design", key: "3", state: "disabled", why: "No board in this project", fold: true },
+      { id: "mech", label: "Mech", icon: "wrench", group: "design", key: "m", state: "disabled", why: "No mechanical parts in this project", fold: true },
+      { id: "split", label: "Split", icon: "layout-panel-left", group: "layout", key: "v", state: "disabled", why: "Split needs a board and a schematic", fold: true },
+      { id: "files", label: "Files", icon: "folder", group: "work", key: "f", state: "on" },
+      { id: "diff", label: "Diff", icon: "diff", group: "work", key: "d", state: "off", badge: { text: "3", tone: "accent" } },
+      { id: "review", label: "Review", icon: "circle-check", group: "work", key: "r", state: "off", badge: { text: "12", tone: "bad" } },
+      { id: "browser", label: "Browser", icon: "globe", group: "work", key: "w", state: "off", badge: { tone: "ok" } },
+      { id: "terminal", label: "Terminal", icon: "terminal", group: "tools", key: "`", state: "off", badge: { text: "", tone: "ok" } },
+    ];
+    expect(visibleRailEntries(codeRepo).map((e) => e.id)).toEqual([
+      "files",
+      "diff",
+      "review",
+      "browser",
+      "terminal",
+    ]);
+    expect(railLayoutEntry(codeRepo)?.why).toBe("Split needs a board and a schematic");
+  });
+
+  test("railBadgeSpec distinguishes pill, live dot, and absent badge across tones", () => {
+    expect(railBadgeSpec(undefined)).toBeNull();
+    expect(railBadgeSpec({ tone: "ok" })).toEqual({ kind: "dot", text: "", tone: "ok" });
+    expect(railBadgeSpec({ text: "", tone: "ok" })).toEqual({ kind: "dot", text: "", tone: "ok" });
+    expect(railBadgeSpec({ text: "  ", tone: "accent" })).toEqual({ kind: "dot", text: "", tone: "accent" });
+    expect(railBadgeSpec({ text: "3", tone: "accent" })).toEqual({ kind: "pill", text: "3", tone: "accent" });
+    expect(railBadgeSpec({ text: "99+", tone: "bad" })).toEqual({ kind: "pill", text: "99+", tone: "bad" });
+    expect(railBadgeSpec({ text: "4", tone: "warn" })).toEqual({ kind: "pill", text: "4", tone: "warn" });
+  });
+
+  test("pickOffscreenBadge surfaces highest-priority off-screen signal (bad > warn > accent > ok > dim)", () => {
+    expect(pickOffscreenBadge([])).toBeNull();
+    expect(pickOffscreenBadge([{ id: "files", state: "off" }])).toBeNull();
+    expect(
+      pickOffscreenBadge([
+        { id: "browser", state: "off", badge: { tone: "ok" } },
+        { id: "diff", state: "off", badge: { text: "3", tone: "accent" } },
+        { id: "review", state: "off", badge: { text: "12", tone: "warn" } },
+      ])
+    ).toEqual({ id: "review", spec: { kind: "pill", text: "12", tone: "warn" } });
+    expect(
+      pickOffscreenBadge([
+        { id: "diff", state: "off", badge: { text: "3", tone: "accent" } },
+        { id: "review", state: "off", badge: { text: "2", tone: "bad" } },
+      ])
+    ).toEqual({ id: "review", spec: { kind: "pill", text: "2", tone: "bad" } });
+  });
+
+  test("railOwnerActive keeps Board lit when folded Gerbers (under: board) is active, and gerbersControlState drives header toggle", () => {
+    const withGerbers: RailEntry[] = [
+      { id: "board", label: "Board", icon: "circuit-board", group: "design", key: "b", state: "off" },
+      { id: "gerbers", label: "Gerbers", icon: "layers", group: "design", key: "g", state: "on", fold: true, under: "board" },
+      { id: "files", label: "Files", icon: "folder", group: "work", key: "f", state: "off" },
+    ];
+    expect(visibleRailEntries(withGerbers).map((e) => e.id)).toEqual(["board", "files"]);
+    expect(railOwnerActive(withGerbers, "board")).toBe(true);
+    expect(railOwnerActive(withGerbers, "files")).toBe(false);
+    expect(gerbersControlState(true, "board")).toEqual({ active: false, label: "Gerbers", title: "Gerbers (G)" });
+    expect(gerbersControlState(true, "gerbers")).toEqual({ active: true, label: "Gerbers", title: "Gerbers (G)" });
+    expect(gerbersControlState(false, "board")).toBeNull();
+    expect(gerbersControlState(true, "schematic")).toBeNull();
+  });
+
+  test("infoAffectsRail and frameAffectsRail trigger live rail refresh on kicad.checks, rail.diff, browser.tabs, and terminal lifecycle without reload", () => {
+    expect(infoAffectsRail({ "provider.notice": null })).toBe(false);
+    expect(infoAffectsRail({ "kicad.checks.abc123": { errors: 0, warnings: 12 } })).toBe(true);
+    expect(infoAffectsRail({ "rail.diff": { t1: 3 } })).toBe(true);
+    expect(infoAffectsRail({ "rail.term": { t1: "run" } })).toBe(true);
+    expect(infoAffectsRail({ "browser.tabs.t1": { url: "http://127.0.0.1:8080" } })).toBe(true);
+    expect(frameAffectsRail({ t: "info", info: { "kicad.checks.deadbeef": { warnings: 12 } } })).toBe(true);
+    expect(frameAffectsRail({ t: "info", info: { "provider.notice": {} } })).toBe(false);
+    expect(frameAffectsRail({ t: "term.exit", id: "t1" })).toBe(true);
+    expect(frameAffectsRail({ t: "d", k: "term", state: "running" })).toBe(true);
+    expect(frameAffectsRail({ t: "d", k: "term", b: "aGVsbG8=" })).toBe(false);
+    expect(frameAffectsRail({ t: "voice" })).toBe(false);
+  });
+
+  test("isToolsOnlyRail detects bot-room rails with Terminal alone so desktop collapses to a corner button", () => {
+    const botRoom: RailEntry[] = [
+      { id: "files", label: "Files", icon: "folder", group: "work", key: "f", state: "disabled", fold: true },
+      { id: "terminal", label: "Terminal", icon: "terminal", group: "tools", key: "`", state: "off" },
+    ];
+    expect(isToolsOnlyRail(botRoom)).toBe(true);
+    expect(isToolsOnlyRail(sample)).toBe(false);
+    expect(isToolsOnlyRail([])).toBe(false);
+  });
+
+  test("tools-only room header reserves right padding so Pause/Stop controls stay strictly left of the top-right Terminal button", async () => {
+    const css = await Bun.file(new URL("../src/viewers/responsive.css", import.meta.url)).text();
+    const m = css.match(/\.bp-body:has\(\.bp-rail\.bp-rail-tools-only\)\s+\.bp-swarm-bar\s*\{[^}]*padding-right:\s*(\d+)px/);
+    expect(m).not.toBeNull();
+    // Top-right Terminal button sits at right: 12px with max width ~104px (left edge at windowW - 116px).
+    expect(Number(m![1])).toBeGreaterThanOrEqual(120);
   });
 
   test("splitControlState drives pane-header Split toggle on board/schematic/3d/split only", () => {

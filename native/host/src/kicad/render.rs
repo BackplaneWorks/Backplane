@@ -25,10 +25,10 @@ pub fn path_of(model: &str, view: &str) -> String { inside(&inside(parent(model)
 /// Mech.is_step
 pub fn is_step(p: &str) -> bool { let l = p.to_lowercase(); l.ends_with(".step") || l.ends_with(".stp") }
 /// Whether `p` is an STL mesh file.
-pub(crate) fn is_stl(p: &str) -> bool { p.to_ascii_lowercase().ends_with(".stl") }
+pub fn is_stl(p: &str) -> bool { p.to_ascii_lowercase().ends_with(".stl") }
 
 /// Parse binary or ASCII STL bytes into world-space triangles (solid color `0xb8bec8`).
-pub(crate) fn stl_tris(bytes: &[u8]) -> Result<Vec<glb::Tri3>, String> {
+pub fn stl_tris(bytes: &[u8]) -> Result<Vec<glb::Tri3>, String> {
     if bytes.len() >= 84 {
         let n = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
         if let Some(total) = n.checked_mul(50).and_then(|b| b.checked_add(84)) {
@@ -83,7 +83,7 @@ pub(crate) fn stl_tris(bytes: &[u8]) -> Result<Vec<glb::Tri3>, String> {
 }
 
 /// Load a STEP/STP, GLB, or STL model into Y-up triangles ready for `mesh::render`.
-pub(crate) fn load_tris(path: &str, cache: &str, tools: &[Mesher]) -> Result<Vec<glb::Tri3>, String> {
+pub fn load_tris(path: &str, cache: &str, tools: &[Mesher]) -> Result<Vec<glb::Tri3>, String> {
     if is_stl(path) {
         let meta = std::fs::metadata(path).map_err(|e| format!("could not read {path}: {e}"))?;
         if meta.len() > MOST_FILE { return Err(format!("{path} is too big to draw here")) }

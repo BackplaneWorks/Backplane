@@ -104,6 +104,28 @@ fn settings_pages(data: &Value) -> Vec<(String, String, String)> {
     v
 }
 /// Every thing the box can offer now (before the text filters it).
+/// The lifecycle commands of a project from its row's menu (the hub's: present/sections.rs `project_menu`): "Waiting on: Fab" for each kind,
+/// "Resume", "Check back in: 3 days", "Make quiet" or "Back to Active". Pure; none when the hub sent no such row or items.
+pub fn life_items(data: &Value, pid: &str, ptitle: &str) -> Vec<Item> {
+    let Some(p) = super::sections::find(data, pid) else { return vec![] };
+    let place = crate::streamer::project_shown(ptitle);
+    let item = |label: String, i: &Value| Item { label, place: place.clone(), kind: "action", what: Do::Action(string(i, "action"), string(i, "value")), row: Value::Null };
+    let mut v = vec![];
+    for i in p["menu"].as_array().into_iter().flatten() {
+        match i["id"].as_str().unwrap_or("") {
+            "wait" | "wait-more" => for x in i["sub"].as_array().into_iter().flatten() { v.push(item(format!("{}: {}", trs(&string(i, "label")), trs(&string(x, "label"))) /* i18n-ok: two translated phrases */, x)); },
+            "resume" => v.push(item(format!("{}: {}", trs("Resume"), trs("project")) /* i18n-ok: two translated words */, i)),
+            "quiet" => v.push(item(trs(&string(i, "label")), i)),
+            _ => {}
+        }
+    }
+    v
+}
+/// The sections' one-press head actions as commands ("Settle 5" of All projects, "Undo 5" of Quiet), each named with its section.
+pub fn head_items(data: &Value) -> Vec<Item> {
+    data["sections"].as_array().into_iter().flatten().filter_map(|s| { let a = &s["headAction"]; if !a.is_object() { return None }
+        Some(Item { label: format!("{}: {}", trs(&string(s, "title")), trs(&string(a, "label"))) /* i18n-ok: two translated phrases */, place: trs(&string(a, "hint")), kind: "action", what: Do::Action(string(a, "action"), string(a, "value")), row: Value::Null }) }).collect()
+}
 fn items(data: &Value, can_embed: bool) -> Vec<Item> {
     let mut v: Vec<Item> = vec![];
     let thread = &data["thread"];
@@ -134,11 +156,14 @@ fn items(data: &Value, can_embed: bool) -> Vec<Item> {
         if super::planmode::parse(&thread["planMode"]).is_some() { v.push(Item { label: crate::i18n::t("gpui.keys.planmode"), place: String::new(), kind: "action", what: Do::PlanMode, row: Value::Null }); }
         // a project's thread: a swarm on its project (else only its row's right-click menu has it)
         let (pid, ptitle) = (string(&thread["project"], "id"), string(&thread["project"], "title"));
+        // its project's lifecycle by keys (else only the row's right-click menu has it): Waiting on: Fab…, Resume, Check back in…, Make quiet
+        v.extend(life_items(data, pid.rsplit('|').next().unwrap_or(""), &ptitle));
         if !pid.is_empty() && pid != "chats" { v.push(Item { label: crate::i18n::t("gpui.swarm.new"), place: ptitle, kind: "action", what: Do::Action("swarm-new".into(), pid), row: Value::Null }); }
         v.push(Item { label: trs("Previous thread"), place: String::new(), kind: "action", what: Do::Prev, row: Value::Null });
         v.push(Item { label: trs("Next thread"), place: String::new(), kind: "action", what: Do::Next, row: Value::Null });
     }
     if data["bots"].as_array().map_or(false, |b| b.iter().any(|b| b["uber"] == true)) { v.push(Item { label: trs("Uberbot chat"), place: String::new(), kind: "action", what: Do::Uber, row: Value::Null }); }
+    v.extend(head_items(data));
     v.push(Item { label: trs("Keyboard shortcuts"), place: String::new(), kind: "action", what: Do::Shortcuts, row: Value::Null });
     v.push(Item { label: trs("Settings"), place: String::new(), kind: "action", what: Do::Settings, row: Value::Null });
     v.push(Item { label: if crate::streamer::is_on() { trs("Streamer mode: turn off") } else { trs("Streamer mode: hide emails, paths and machine names") }, place: String::new(), kind: "action", what: Do::Streamer, row: Value::Null });
@@ -467,6 +492,19 @@ pub(crate) fn selected_snapshot(data: &Value, p: &Palette) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn a_projects_lifecycle_and_the_sections_sweeps_are_commands() {
+        use serde_json::json;
+        let d = json!({"sections":[{"id":"active","kind":"projects","title":"Recent","rows":[{"id":"h|p1","nav":"k1","title":"Board","menu":[
+                {"id":"pin","label":"Pin project","action":"project-pin","value":"k1"},
+                {"id":"wait","label":"Waiting on","action":"","value":"","sub":[{"id":"wait-on","label":"Fab","action":"project-wait","value":"k1\u{1f}fab"},{"id":"wait-on","label":"Parts","action":"project-wait","value":"k1\u{1f}parts"}]},
+                {"id":"quiet","label":"Make quiet","action":"project-archive","value":"k1"}]}]},
+            {"id":"all","kind":"projects","title":"All projects","headAction":{"label":"Settle 5","action":"projects-settle","value":"a\u{1f}b","hint":"Nothing for a week: move to Quiet"},"rows":[]}]});
+        let v = super::life_items(&d, "p1", "Board");
+        assert_eq!(v.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Waiting on: Fab", "Waiting on: Parts", "Make quiet"]);
+        assert_eq!(v[0].what, super::Do::Action("project-wait".into(), "k1\u{1f}fab".into())); assert_eq!(v[0].place, "Board");
+        assert!(super::life_items(&d, "nope", "x").is_empty());
+        let h = super::head_items(&d); assert_eq!(h.len(), 1); assert_eq!((h[0].label.as_str(), &h[0].what), ("All projects: Settle 5", &super::Do::Action("projects-settle".into(), "a\u{1f}b".into())));
+    }
     use super::*;
     use serde_json::json;
     use core::prelude::v1::test;

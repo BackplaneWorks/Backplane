@@ -211,26 +211,38 @@ impl Backplane {
         let held = if attach::raw_id(&prev_id) == raw && prev["loading"] != true { match prev["entries"].take() { Value::Array(a) => a, _ => vec![] } } else { vec![] };
         // the window's own echo of a message just sent: kept at the end until a picture has the hub's row for it (a picture made before
         // the hub took the message, by the draft's last change or a turn's progress, would take it away again for a second or two)
-        let echoes: Vec<Value> = held.iter().filter(|r| r["id"].as_str().map_or(false, |id| id.starts_with(ECHO) && self.screens.born.get(id).map_or(false, |t| t.elapsed() < ECHO_FOR))).cloned().collect();
-        let held_ids: std::collections::HashSet<String> = held.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
-        let fresh = keep_echoes(fresh, &echoes, &held_ids);
-        let at = history::merge_point(&held, &fresh);
-        let (rows, top) = match at {
-            Some(i) if !held.is_empty() => {
-                let before = held[i..].to_vec();
-                let had: std::collections::HashSet<String> = held.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
-                let reader = self.reader(&held);
-                let rows = history::merge(held, fresh);
-                let (a, b) = history::changed(&before, &rows[i..], 0);
-                splice_keeping(&self.timeline, a.start + i..a.end + i, b.len());
-                self.hold_reader(reader, a.start + i..a.end + i, &rows);
-                // a row that came in with this picture arrives (ui.rs fades it in); one only drawn for the first time does not
-                let now = std::time::Instant::now();
-                for id in rows.iter().filter_map(|r| r["id"].as_str()).filter(|id| !had.contains(*id)) { self.screens.born.insert(id.to_string(), now); }
-                let top = history::older_after_picture(i, &crate::string(&prev, "historyOlder"), window["older"].as_str().unwrap_or(""), window["hasMore"] == true, &self.screens.pages_read);
-                (rows, top)
+        let has_echo = self.screens.born.keys().any(|id| id.starts_with(ECHO));
+        let fresh = if has_echo {
+            let echoes: Vec<Value> = held.iter().filter(|r| r["id"].as_str().map_or(false, |id| id.starts_with(ECHO) && self.screens.born.get(id).map_or(false, |t| t.elapsed() < ECHO_FOR))).cloned().collect();
+            if echoes.is_empty() {
+                fresh
+            } else {
+                let held_ids: std::collections::HashSet<String> = held.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+                keep_echoes(fresh, &echoes, &held_ids)
             }
-            _ => { self.data["thread"]["entries"] = Value::Array(fresh); self.data["thread"]["historyOlder"] = Value::String(older); self.timeline_show(&raw); return; }
+        } else {
+            fresh
+        };
+        let reader = self.reader(&held);
+        let (rows, top) = if !held.is_empty() {
+            match history::merge_changed(held, fresh) {
+                Ok((rows, i, a, b, new_ids)) => {
+                    if !a.is_empty() || !b.is_empty() {
+                        splice_keeping(&self.timeline, a.clone(), b.len());
+                        self.hold_reader(reader, a, &rows);
+                    }
+                    // a row that came in with this picture arrives (ui.rs fades it in); one only drawn for the first time does not
+                    if !new_ids.is_empty() {
+                        let now = std::time::Instant::now();
+                        for id in new_ids { self.screens.born.insert(id, now); }
+                    }
+                    let top = history::older_after_picture(i, &crate::string(&prev, "historyOlder"), window["older"].as_str().unwrap_or(""), window["hasMore"] == true, &self.screens.pages_read);
+                    (rows, top)
+                }
+                Err(fresh) => { self.data["thread"]["entries"] = Value::Array(fresh); self.data["thread"]["historyOlder"] = Value::String(older); self.timeline_show(&raw); return; }
+            }
+        } else {
+            self.data["thread"]["entries"] = Value::Array(fresh); self.data["thread"]["historyOlder"] = Value::String(older); self.timeline_show(&raw); return;
         };
         self.data["thread"]["entries"] = Value::Array(rows); self.data["thread"]["historyOlder"] = Value::String(top);
         self.find_landed();
@@ -299,7 +311,7 @@ impl Backplane {
         if older.is_empty() { if self.data["thread"]["loading"] != true { self.screens.seeking = None; } return; } // the start of the thread: the place is not there
         if self.data["projectHome"].is_object() || self.screens.paging.is_some_and(|t| t.elapsed().as_secs() < 10) || self.screens.pages_read.contains(&history::page_mark(&older)) { return; }
         let (max, y) = (f32::from(self.timeline.max_offset_for_scrollbar().height), -f32::from(self.timeline.scroll_px_offset_for_scrollbar().y));
-        if (self.screens.seeking.is_some() || timeline::near_top(y, max)) && self.tx.try_send(Command::History(older)).is_ok() { self.screens.paging = Some(std::time::Instant::now()); }
+        if (self.screens.seeking.is_some() || timeline::near_top_within(y, max, timeline::LIST_OVERDRAW)) && self.tx.try_send(Command::History(older)).is_ok() { self.screens.paging = Some(std::time::Instant::now()); }
     }
     /// A run of tool calls opened or shut. A row read for history is outside the hub's newest page, so its page is read again to show it.
     pub(crate) fn fold_click(&self, value: String) {

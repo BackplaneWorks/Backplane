@@ -750,25 +750,45 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
             "viewer.rail" => {
                 use crate::present::rail::{rail, RailInput};
                 let (page, diff) = (s(p, "page"), p["diff"] == true);
+                // a room's page (`room: <id>`, no thread): the list the desktop's presenter makes for it (present/screen.rs), every entry
+                // that needs a thread folded and saying why; the terminal is the room's own (`room:<id>`, term/mod.rs)
+                let room = s(p, "room");
+                if !room.is_empty() {
+                    // a swarm's page keeps the rail of the thread its viewer shows (present/rail.rs `room`, the one rule): no list of its own
+                    let swarm = match crate::bots::api::of(hub) { Some(b) => b.world().await.room(room).is_some_and(|r| r.swarm()), None => false };
+                    let mut items = rail(RailInput { no_project: true, ..Default::default() });
+                    let has = json!({"board": false, "schematic": false, "mech": false, "gerbers": false});
+                    if !crate::present::rail::room(&mut items, swarm, &crate::present::rail::terminal(&hub.info_now(), &format!("room:{room}"))) {
+                        return Ok(json!({"rail": null, "has": has, "mode": "swarm"}));
+                    }
+                    return Ok(json!({"rail": items, "has": has, "mode": "room"}));
+                }
                 let (mut items, has) = if machines::is_far(th) {
                     machines::far_root(hub, th).ok_or_else(|| err("that thread has no folder"))?;
                     (
-                        rail(RailInput { board: true, schematic: true, mech: true, gerbers: false, simulation: false, altium: false, page, diff, no_project: false, present: &[] }),
+                        rail(RailInput { board: true, schematic: true, mech: true, gerbers: false, simulation: false, altium: false, page, diff, no_project: false, ..Default::default() }),
                         json!({"board": true, "schematic": true, "mech": true, "gerbers": false}),
                     )
                 } else if hub.model().await.threads.get(th).is_some_and(|t| crate::sidebar::is_chats(&t.project)) {
                     (
-                        rail(RailInput { board: false, schematic: false, mech: false, gerbers: false, simulation: false, altium: false, page, diff: false, no_project: true, present: &[] }),
+                        rail(RailInput { board: false, schematic: false, mech: false, gerbers: false, simulation: false, altium: false, page, diff: false, no_project: true, ..Default::default() }),
                         json!({"board": false, "schematic": false, "mech": false, "gerbers": false}),
                     )
                 } else {
                     let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
                     let src = crate::present::viewer::rail_sources(&root);
                     (
-                        rail(RailInput { board: src.board, schematic: src.schematic, mech: src.mech, gerbers: src.gerbers, simulation: false, altium: src.altium, page, diff, no_project: false, present: &[] }),
+                        rail(RailInput { board: src.board, schematic: src.schematic, mech: src.mech, gerbers: src.gerbers, simulation: false, altium: src.altium, page, diff, no_project: false,
+                            findings: if src.board || src.schematic { crate::files::kicad::checkrun::open_findings(&root) } else { (0, false) }, ..Default::default() }),
                         json!({"board": src.board, "schematic": src.schematic, "mech": src.mech, "gerbers": src.gerbers}),
                     )
                 };
+                // the same live signals the desktop's rail carries (present/thread.rs): the files the thread changed, a loaded browser page
+                if !machines::is_far(th) {
+                    let info = hub.info_now();
+                    let (_, url) = crate::present::identity_context::browser(&info, th);
+                    crate::present::rail::live(&mut items, crate::present::rail::diff_files(&info, th), !url.is_empty() && url != "about:blank", &crate::present::rail::terminal(&info, th));
+                }
                 // Goes away when viewer.layout exists on data/1: browser clients omit Split while phones keep it.
                 if is_browser {
                     if let Some(arr) = items.as_array_mut() {

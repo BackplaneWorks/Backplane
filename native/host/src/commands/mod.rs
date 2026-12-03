@@ -84,13 +84,20 @@ impl Commands {
         let Some(have) = models::installed(&info) else { return json!({"t":"reply","id":id,"ok":true,"result":{"moved":0}}) };
         let (moves, to): (Vec<String>, String) = { let mut f = self.fold.lock().await; let _ = f.sync(&hub.store);
             let to = models::default_agent(f.setting("agent.provider"), &info, &models::connected(f.setting("accounts.inventory")));
-            (f.threads.iter().filter(|(k, t)| !t.archived && !t.deleted && t.session.is_empty() && t.turn != "running" && !have.contains(&t.provider.as_str()) && t.provider != to).map(|(k, _)| k.clone()).collect(), to) };
+            (fresh_moves(&f, &have, &to), to) };
         if !have.contains(&to.as_str()) { return json!({"t":"reply","id":id,"ok":true,"result":{"moved":0}}) }
         let mut moved = 0;
         for th in moves { if self.call(hub, who, id, "thread.provider", &json!({"thread": th, "provider": to})).await.into_iter().any(|r| r["ok"] == true) { moved += 1 } }
         if moved > 0 { eprintln!("models: {moved} new thread(s) moved to {to}, the agent installed here"); }
         json!({"t":"reply","id":id,"ok":true,"result":{"moved":moved,"to":to}})
     }
+}
+
+/// agents.fresh's threads: those on an agent not installed here that no turn has ever run on, not running, and not on `to` already.
+/// Not "no session": a session is cleared by an account switch, a lost session or a fresh start, and a finished thread with none must keep
+/// its agent (a detection that missed Claude once moved such threads to Codex, and going back sent the whole conversation as a handoff).
+pub(crate) fn fresh_moves(f: &fold::Fold, have: &[&str], to: &str) -> Vec<String> {
+    f.threads.iter().filter(|(_, t)| !t.archived && !t.deleted && !t.ran && t.session.is_empty() && t.turn != "running" && !have.contains(&t.provider.as_str()) && t.provider != to).map(|(k, _)| k.clone()).collect()
 }
 
 impl RpcHandler for Commands {

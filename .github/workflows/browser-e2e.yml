@@ -8,6 +8,7 @@ name: browser-e2e
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths:
       - 'native/gpui/**'
       - 'native/host/src/term/browser*/**'
@@ -18,6 +19,7 @@ on:
       - 'scripts/cef-mac-helpers.sh'
       - '.github/workflows/browser-e2e.yml'
   push:
+    branches: [main]
     paths:
       - 'native/gpui/**'
       - 'native/host/src/term/browser*/**'
@@ -28,7 +30,7 @@ on:
       - 'scripts/cef-mac-helpers.sh'
       - '.github/workflows/browser-e2e.yml'
 concurrency:
-  group: browser-e2e-${{ github.ref }}
+  group: browser-e2e-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 env:
   CARGO_INCREMENTAL: 0
@@ -40,6 +42,7 @@ permissions:
   contents: read
 jobs:
   e2e:
+    if: github.event.action != 'closed'
     name: ${{ matrix.os }} ${{ matrix.mode }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -82,10 +85,12 @@ jobs:
         run: |
           set -e; mkdir -p dist
           f=; [ ${{ matrix.mode }} = cef ] && f="--features cef"
-          (cd native/host && cargo build --locked --bin backplane-hub)
-          (cd native/gpui && cargo build --locked $f)
-          (cd tools/browser && bun install --frozen-lockfile && bun build.ts "$PWD/../../dist/backplane-browser${{ runner.os == 'Windows' && '.exe' || '' }}")
           e=${{ runner.os == 'Windows' && '.exe' || '' }}
+          (cd native/host && cargo build --locked --bin backplane-hub) & a=$!
+          (cd native/gpui && cargo build --locked $f) & b=$!
+          (cd tools/browser && bun install --frozen-lockfile && bun build.ts "$PWD/../../dist/backplane-browser$e") & c=$!
+          wait $a; ra=$?; wait $b; rb=$?; wait $c; rc=$?
+          [ $((ra | rb | rc)) -eq 0 ] || exit 1
           cp native/host/target/debug/backplane-hub$e native/gpui/target/debug/backplane-gpui$e dist/
           # the cef client's runtime where an install has it: beside the client: the DLLs and paks (Windows, Linux), the framework and the helper apps (macOS)
           if [ ${{ matrix.mode }} = cef ]; then

@@ -3,20 +3,44 @@ import Foundation
 // The phone viewer's horizontal strip driven by the hub's `viewer.rail` reply (feature `rail`, docs/PHONE-DATA.md).
 // Pure filter, mapping, state-reconciliation, and ordered watch-replacement rules (mirrors Android `ViewerRail.kt`).
 
+struct DViewerRailBadge: Decodable, Equatable {
+    var text: String
+    var tone: String
+    var isDot: Bool { text.isEmpty }
+    enum CodingKeys: String, CodingKey { case text, tone }
+    init(text: String = "", tone: String = "accent") {
+        self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.tone = tone.isEmpty ? "accent" : tone
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        let rawText = (try? c.decode(String.self, forKey: .text)) ?? ""
+        let rawTone = (try? c.decode(String.self, forKey: .tone)) ?? "accent"
+        text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        tone = rawTone.isEmpty ? "accent" : rawTone
+    }
+}
+
 struct DViewerRailEntry: Decodable, Equatable {
     var id: String
     var label: String
     var group: String
     var state: String
     var why: String
-    enum CodingKeys: String, CodingKey { case id, label, group, state, why }
-    init(id: String, label: String, group: String, state: String, why: String = "") {
-        self.id = id; self.label = label; self.group = group; self.state = state; self.why = why
+    var fold: Bool
+    var under: String
+    var badge: DViewerRailBadge?
+    enum CodingKeys: String, CodingKey { case id, label, group, state, why, fold, under, badge }
+    init(id: String, label: String, group: String, state: String, why: String = "", fold: Bool = false, under: String = "", badge: DViewerRailBadge? = nil) {
+        self.id = id; self.label = label; self.group = group; self.state = state; self.why = why; self.fold = fold; self.under = under; self.badge = badge
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         func s(_ k: CodingKeys, _ def: String = "") -> String { (try? c.decode(String.self, forKey: k)) ?? def }
         id = s(.id); label = s(.label); group = s(.group); state = s(.state, "off"); why = s(.why)
+        fold = (try? c.decode(Bool.self, forKey: .fold)) ?? false
+        under = s(.under)
+        badge = try? c.decodeIfPresent(DViewerRailBadge.self, forKey: .badge)
     }
 }
 
@@ -67,9 +91,18 @@ struct DViewerRailTab: Equatable, Identifiable {
     var id: String
     var tab: String
     var label: String
+    var group: String = ""
     var disabled: Bool
     var on: Bool
     var why: String
+    var badge: DViewerRailBadge? = nil
+}
+
+/// Gerbers header toggle state derived from the hub's folded `gerbers` (`under == "board"`) entry / `has.gerbers`.
+struct DViewerGerbersToggle: Equatable {
+    var available: Bool
+    var active: Bool
+    var visible: Bool
 }
 
 /// Split layout toggle state derived from the hub's `group == "layout"` (`id == "split"`) rail entry.
@@ -193,6 +226,36 @@ struct ViewerRailState: Equatable {
         )
     }
 
+    func gerbersToggle(hasRail: Bool, gerbersSupported: Bool, currentTab: String) -> DViewerGerbersToggle {
+        let active = currentTab == "Gerbers"
+        guard gerbersSupported else { return DViewerGerbersToggle(available: false, active: active, visible: active) }
+        let entry = entries.first { $0.id == "gerbers" }
+        let available: Bool
+        if !hasRail || (status == .failed && !hasGood) {
+            available = false
+        } else if let entry {
+            available = entry.state != "disabled" && (has?.available("Gerbers") ?? true)
+        } else if let has {
+            available = has.available("Gerbers")
+        } else {
+            available = false
+        }
+        let visible = active || (available && currentTab == "Board")
+        return DViewerGerbersToggle(available: available, active: active, visible: visible)
+    }
+
+    func toggleGerbers(currentTab: String) -> ViewerRailTapOutcome {
+        let target = currentTab == "Gerbers" ? "Board" : "Gerbers"
+        let changed = target != currentTab
+        return ViewerRailTapOutcome(
+            state: onLocalSelect(),
+            tab: target,
+            tabChanged: changed,
+            shouldWatch: changed && ViewerRail.watchesPlot(target),
+            stopWatch: false
+        )
+    }
+
     func splitToggle(hasRail: Bool, currentTab: String) -> DViewerSplitToggle {
         let active = currentTab == "Split"
         let entry = entries.first { $0.id == "split" }
@@ -246,9 +309,20 @@ struct ViewerRailState: Equatable {
             if let splitEntry { return splitEntry.state != "disabled" && (has == nil || has!.available("Split")) }
             return has != nil && has!.available("Split")
         }()
+        let gerbersEntry = entries.first { $0.id == "gerbers" }
+        let gerbersAvailable: Bool = gerbersSupported && {
+            if let gerbersEntry { return gerbersEntry.state != "disabled" && (has == nil || has!.available("Gerbers")) }
+            return has != nil && has!.available("Gerbers")
+        }()
         let currentEntry = tabs.first { $0.tab == currentTab }
-        let currentValid = currentTab == "Split" ? splitAvailable : (currentEntry != nil && isAvailable(currentEntry!))
-        let hubOnTab = tabs.first { $0.on && isAvailable($0) }?.tab ?? ((splitEntry?.state == "on" && splitAvailable) ? "Split" : nil)
+        let currentValid: Bool = {
+            if currentTab == "Split" { return splitAvailable }
+            if currentTab == "Gerbers" { return gerbersAvailable }
+            return currentEntry != nil && isAvailable(currentEntry!)
+        }()
+        let hubOnTab = tabs.first { $0.on && isAvailable($0) }?.tab
+            ?? ((splitEntry?.state == "on" && splitAvailable) ? "Split" : nil)
+            ?? ((gerbersEntry?.state == "on" && gerbersAvailable) ? "Gerbers" : nil)
         let nextTab: String
         if !currentValid {
             nextTab = hubOnTab
@@ -366,33 +440,49 @@ enum ViewerRail {
     static func watchesPlot(_ tab: String) -> Bool { watchTabs.contains(tab) }
     static func isSplitDesignTab(_ tab: String) -> Bool { splitDesignTabs.contains(tab) }
 
+    /// Lighting rule: a drawn tab is lit when it is the active tab OR any folded sub-view with `under == item.id` is active (e.g. Gerbers keeps Board lit).
+    static func isTabLit(_ item: DViewerRailTab, currentTab: String, entries: [DViewerRailEntry]) -> Bool {
+        if item.disabled { return false }
+        if item.tab == currentTab { return true }
+        let currentId = idForTab(currentTab)
+        if entries.contains(where: { $0.under == item.id && ($0.id == currentId || $0.state == "on") }) {
+            return true
+        }
+        return item.id == "board" && currentTab == "Gerbers"
+    }
+
     static let fallbackTabs: [DViewerRailTab] = [
-        "board", "schematic", "3d", "mech", "files", "diff", "review", "browser",
-    ].map { id in
+        ("board", "design"), ("schematic", "design"), ("3d", "design"), ("mech", "design"),
+        ("files", "work"), ("diff", "work"), ("review", "work"), ("browser", "work"),
+    ].map { id, group in
         let tab = idToTab[id]!
-        return DViewerRailTab(id: id, tab: tab, label: tab, disabled: false, on: false, why: "")
+        return DViewerRailTab(id: id, tab: tab, label: tab, group: group, disabled: false, on: false, why: "")
     }
 
     static func tabForId(_ id: String) -> String? { idToTab[id] }
     static func idForTab(_ tab: String) -> String { tabToId[tab] ?? tab.lowercased() }
 
     /// Filter and map the hub's ordered `viewer.rail` entries to the phone strip.
-    /// Preserves hub order, drops `group == "tools"`, `group == "layout"` (Split lives in the header layout toggle),
+    /// Preserves hub order, drops `fold == true`, `group == "tools"`, `group == "layout"` (Split lives in the header layout toggle),
     /// and unsupported ids (`simulation`, `gerbers` unless supported).
     /// Does NOT substitute `fallbackTabs` when empty: an authoritative empty reply stays empty.
     static func phoneTabs(_ entries: [DViewerRailEntry], gerbersSupported: Bool) -> [DViewerRailTab] {
         entries.compactMap { e in
+            if e.fold { return nil }
             if e.group == "tools" || e.group == "layout" || e.id == "split" { return nil }
             if e.id == "simulation" { return nil }
             if e.id == "gerbers" && !gerbersSupported { return nil }
             guard let tab = idToTab[e.id] else { return nil }
+            let isDisabled = e.state == "disabled"
             return DViewerRailTab(
                 id: e.id,
                 tab: tab,
                 label: e.label.isEmpty ? tab : e.label,
-                disabled: e.state == "disabled",
+                group: e.group,
+                disabled: isDisabled,
                 on: e.state == "on",
-                why: e.why
+                why: e.why,
+                badge: isDisabled ? nil : e.badge
             )
         }
     }

@@ -742,9 +742,15 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
     let state_keys = super::keys::keys(st, thread, now_ms / 1000, &why, params["hubInfo"]["models"].as_str()).ok_or_else(||state_keys_refusal(st,thread))?;
     let t = st.threads.get(thread).ok_or("thread.missing")?;
-    let mut o: serde_json::Map<String, Value> = serde_json::from_str(STATIC).map_err(|_|"thread.template")?;
+    static STATIC_MAP: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(|| serde_json::from_str(STATIC).expect("thread_static.json"));
+    let mut o: serde_json::Map<String, Value> = STATIC_MAP.clone();
     // the viewer panel the thread has open (Board, Schematic, 3D; other pages are not ported)
     let mut viewer = super::viewer::viewer_json(st, &o["viewer"], &params["session"]).ok_or("viewer.page-not-ported")?;
+    // the rail's live signals that the hub's info carries: the files the thread changed, a loaded browser page, its terminals (present/rail.rs)
+    if viewer["rail"].is_array() {
+        let (_, url) = super::identity_context::browser(&params["hubInfo"], thread);
+        super::rail::live(&mut viewer["rail"], super::rail::diff_files(&params["hubInfo"], thread), !url.is_empty() && url != "about:blank", &super::rail::terminal(&params["hubInfo"], thread));
+    }
     // Placeholder until embed::runtime_picture(root, board_file) is available.
     viewer["runtime"] = json!({"support":"unknown"});
     if viewer["identity"]["page"] == "browser" {
@@ -777,14 +783,31 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     let mut rel_roots: Vec<&str> = Vec::new();
     if !t.worktree.is_empty() { rel_roots.push(t.worktree.as_str()); }
     if !proj_root.is_empty() && !rel_roots.contains(&proj_root) { rel_roots.push(proj_root); }
+    fn has_file_link(nodes: &[Value]) -> bool {
+        nodes.iter().any(|n| {
+            (n.get("tag").and_then(Value::as_str) == Some("a")
+                && n.get("file").and_then(Value::as_bool) == Some(true)
+                && n.get("ref").is_none())
+                || n.get("kids").and_then(Value::as_array).is_some_and(|k| has_file_link(k))
+        })
+    }
     let filter_blocks = |b: &mut Vec<Value>| {
+        if !has_file_link(b) { return }
         if unbound || proj_root.is_empty() {
             md::links::filter_file_links(b, &|_| false);
         } else if !thread.contains('~') {
             md::links::filter_file_links(b, &|href| md::links::rel_exists_in_roots(&rel_roots, href));
         }
     };
-    { for e in entries.iter_mut() { if let Some(Value::Array(b)) = e.get_mut("blocks") { md::issues::link_nodes(b, &repo); filter_blocks(b); } } }
+    {
+        for e in entries.iter_mut() {
+            let has_hash = e["text"].as_str().map_or(true, |t| t.contains('#'));
+            if let Some(Value::Array(b)) = e.get_mut("blocks") {
+                if has_hash { md::issues::link_nodes(b, &repo); }
+                filter_blocks(b);
+            }
+        }
+    }
     // halt cards (agents/halt.rs): a turn ended out of memory or out of context, its row drawn as a card with its actions
     for e in entries.iter_mut() { if e["kind"] == "act" { let id = e["id"].as_str().unwrap_or("").to_string();
         if let Some(c) = st.settings.get(&crate::agents::halt::key(thread, &id)).and_then(|c| serde_json::from_str::<Value>(c).ok()) { *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c) } } }

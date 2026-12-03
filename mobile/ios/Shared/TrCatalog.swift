@@ -4611,6 +4611,48 @@ sidebar.sections.move	Move to group	グループへ移動	Mover a grupo
 sidebar.sections.new.group	New group…	新しいグループ…	Nuevo grupo…
 sidebar.sections.new.group.title	New group	新しいグループ	Nuevo grupo
 sidebar.sections.remove.ask	Remove {project} from Backplane? Its folder and files stay.	{project}をBackplaneから外しますか？フォルダとファイルはそのまま残ります。	¿Quitar {project} de Backplane? Su carpeta y archivos se conservan.
+sidebar.life.waiting	Waiting	待機中	En espera
+sidebar.life.background	Background	バックグラウンド	En segundo plano
+sidebar.life.limit	Limit	上限	Límite
+sidebar.life.new	New	新着	Nuevo
+sidebar.life.wait.on	Waiting on	待っているもの	Esperando
+sidebar.life.fab	Fab	基板製造	Fábrica
+sidebar.life.parts	Parts	部品	Piezas
+sidebar.life.print	Print	3Dプリント	Impresión
+sidebar.life.review	Review	レビュー	Revisión
+sidebar.life.bench	Bench	実機テスト	Banco
+sidebar.life.other	Something else	その他	Otra cosa
+sidebar.life.resume	Resume	再開	Reanudar
+sidebar.life.more	Check back in	後で確認	Volver a preguntar en
+sidebar.life.more.days3	3 days	3日	3 días
+sidebar.life.more.week1	1 week	1週間	1 semana
+sidebar.life.more.week2	2 weeks	2週間	2 semanas
+sidebar.life.plus3	+3 days	+3日	+3 días
+sidebar.life.in.d	in {n, number}d	あと{n, number}日	en {n, number} d
+sidebar.life.in.w	in {n, number}w	あと{n, number}週	en {n, number} sem
+sidebar.life.in.mo	in {n, number}mo	あと{n, number}か月	en {n, number} m
+sidebar.life.results	New results	新しい結果	Resultados nuevos
+sidebar.life.more.n	{n, number} more	ほか{n, number}件	{n, number} más
+sidebar.life.undo.n	Undo {n, number}	{n, number}件を元に戻す	Deshacer {n, number}
+sidebar.life.undo.hint	Bring back what Settle moved here	片付けたものを元に戻す	Recuperar lo que Archivar movió aquí
+sidebar.life.project	project	プロジェクト	proyecto
+sidebar.life.idle.n	{n, number} idle	{n, number}件が休止中	{n, number} inactivos
+sidebar.life.quiet.sum	nothing for 2w	2週間動きなし	nada en 2 sem
+sidebar.life.kind.other	Other	その他	Otro
+sidebar.life.in.h	in {n, number}h	あと{n, number}時間	en {n, number} h
+sidebar.life.in.m	in {n, number}m	あと{n, number}分	en {n, number} min
+sidebar.life.ask.fab	Boards arrived?	基板は届きましたか？	¿Llegaron las placas?
+sidebar.life.ask.parts	Parts arrived?	部品は届きましたか？	¿Llegaron las piezas?
+sidebar.life.ask.print	Print done?	プリントは終わりましたか？	¿Terminó la impresión?
+sidebar.life.ask.review	Review back?	レビューは戻りましたか？	¿Volvió la revisión?
+sidebar.life.ask.test	Bench test: your move	実機テスト: あなたの番です	Prueba de banco: te toca
+sidebar.life.ask.other	Still waiting?	まだ待っていますか？	¿Sigues esperando?
+sidebar.life.today	today	今日	hoy
+sidebar.life.due	due	期限	toca
+sidebar.life.due.n	{n, number} due	期限{n, number}件	{n, number} por revisar
+sidebar.life.unread.n	{n, number} unread	未読{n, number}件	{n, number} sin leer
+sidebar.life.settle.n	Settle {n, number}	{n, number}件を片付ける	Archivar {n, number}
+sidebar.life.settle.hint	Nothing for a week: move to Quiet	1週間動きなし: 静かな場所へ移動	Sin actividad en una semana: pasar a Tranquilos
 gpui.sections.running	{n, number} running	{n, number}件実行中	{n, number} ejecutándose
 gpui.sections.done	Done ({n, number})	完了（{n, number}）	Hechos ({n, number})
 gpui.sections.rest	{n, plural, one {# thread not listed here, on the project page} other {# threads not listed here, on the project page}}	{n, plural, other {ここにないスレッド#件（プロジェクトページにあります）}}	{n, plural, one {# hilo no listado aquí, en la página del proyecto} other {# hilos no listados aquí, en la página del proyecto}}
@@ -4999,6 +5041,12 @@ gpui.rail.no.schematic	No schematic in this project	このプロジェクトに�
 gpui.rail.split.needs.both	Split needs a board and a schematic	分割表示には基板と回路図が必要です	La vista dividida requiere una placa y un esquema
 gpui.rail.no.mech	No mechanical parts in this project	このプロジェクトには機械部品がありません	Este proyecto no tiene piezas mecánicas
 gpui.rail.no.thread	Open a thread to use this	スレッドを開くと使えます	Abre un hilo para usar esto
+gpui.rail.no.review	Nothing to review without a board or a schematic	基板か回路図がないとレビューするものがありません	No hay nada que revisar sin una placa o un esquema
+gpui.rail.badge.diff	{n} files changed	{n} 件のファイルを変更	{n} archivos modificados
+gpui.rail.badge.review	{n} checks failing	{n} 件のチェックが失敗	{n} comprobaciones fallidas
+gpui.rail.badge.terminal	A terminal is running	ターミナルが実行中です	Hay un terminal en ejecución
+gpui.rail.badge.browser	A page is open	ページを開いています	Hay una página abierta
+gpui.rail.add.beside	Add beside the focused tile	フォーカス中のタイルの横に追加	Añadir junto al panel enfocado
 gpui.panestate.next.board	Ask an agent to lay one out.	エージェントに基板のレイアウトを依頼してください。	Pide a un agente que diseñe una placa.
 gpui.panestate.next.schematic	Ask an agent to draw one.	エージェントに回路図の作成を依頼してください。	Pide a un agente que dibuje uno.
 gpui.panestate.next.solid	Ask an agent to lay out a board.	エージェントに基板のレイアウトを依頼してください。	Pide a un agente que diseñe una placa.
@@ -8409,6 +8457,39 @@ web.accounts.send	Send	送信	Enviar
     /// sidebar.sections.remove.ask = Remove {project} from Backplane? Its folder and files stay.
     static func sidebar_sections_remove_ask(project: String) -> String { f("sidebar.sections.remove.ask", ["project": project]) }
 
+    /// sidebar.life.in.d = in {n, number}d
+    static func sidebar_life_in_d(n: Int) -> String { f("sidebar.life.in.d", ["n": String(n)]) }
+
+    /// sidebar.life.in.w = in {n, number}w
+    static func sidebar_life_in_w(n: Int) -> String { f("sidebar.life.in.w", ["n": String(n)]) }
+
+    /// sidebar.life.in.mo = in {n, number}mo
+    static func sidebar_life_in_mo(n: Int) -> String { f("sidebar.life.in.mo", ["n": String(n)]) }
+
+    /// sidebar.life.more.n = {n, number} more
+    static func sidebar_life_more_n(n: Int) -> String { f("sidebar.life.more.n", ["n": String(n)]) }
+
+    /// sidebar.life.undo.n = Undo {n, number}
+    static func sidebar_life_undo_n(n: Int) -> String { f("sidebar.life.undo.n", ["n": String(n)]) }
+
+    /// sidebar.life.idle.n = {n, number} idle
+    static func sidebar_life_idle_n(n: Int) -> String { f("sidebar.life.idle.n", ["n": String(n)]) }
+
+    /// sidebar.life.in.h = in {n, number}h
+    static func sidebar_life_in_h(n: Int) -> String { f("sidebar.life.in.h", ["n": String(n)]) }
+
+    /// sidebar.life.in.m = in {n, number}m
+    static func sidebar_life_in_m(n: Int) -> String { f("sidebar.life.in.m", ["n": String(n)]) }
+
+    /// sidebar.life.due.n = {n, number} due
+    static func sidebar_life_due_n(n: Int) -> String { f("sidebar.life.due.n", ["n": String(n)]) }
+
+    /// sidebar.life.unread.n = {n, number} unread
+    static func sidebar_life_unread_n(n: Int) -> String { f("sidebar.life.unread.n", ["n": String(n)]) }
+
+    /// sidebar.life.settle.n = Settle {n, number}
+    static func sidebar_life_settle_n(n: Int) -> String { f("sidebar.life.settle.n", ["n": String(n)]) }
+
     /// gpui.sections.running = {n, number} running
     static func gpui_sections_running(n: Int) -> String { f("gpui.sections.running", ["n": String(n)]) }
 
@@ -8561,6 +8642,12 @@ web.accounts.send	Send	送信	Enviar
 
     /// history.snap = Before turn {turn}
     static func history_snap(turn: String) -> String { f("history.snap", ["turn": turn]) }
+
+    /// gpui.rail.badge.diff = {n} files changed
+    static func gpui_rail_badge_diff(n: String) -> String { f("gpui.rail.badge.diff", ["n": n]) }
+
+    /// gpui.rail.badge.review = {n} checks failing
+    static func gpui_rail_badge_review(n: String) -> String { f("gpui.rail.badge.review", ["n": n]) }
 
     /// web.clone.first = First message: {text}
     static func web_clone_first(text: String) -> String { f("web.clone.first", ["text": text]) }

@@ -261,14 +261,165 @@ function isHiddenSystemNote(e: EntryItem): boolean {
   return false;
 }
 
+export interface VirtualWindow {
+  start: number;
+  end: number;
+  topPx: number;
+  bottomPx: number;
+  totalPx: number;
+}
+
+export const VIRTUAL_OVERSCAN_PX = 800;
+export const VIRTUAL_FALLBACK_WINDOW = 60;
+const ROW_CACHE_MAX = 256;
+
+/**
+ * Pure windowed-range calculator for virtualized chat timelines.
+ * Given per-row heights, computes the `[start, end]` inclusive slice covering
+ * `[scrollTop - overscanPx, scrollTop + viewportHeight + overscanPx]`, plus
+ * top/bottom spacer heights. When `viewportHeight <= 0` (e.g. headless DOM or
+ * hidden tab), bounds mounted rows to `fallbackWindow` around the tail (or
+ * `forceIncludeIdx` when jumping to an earlier entry).
+ */
+export function computeVirtualWindow(
+  heights: readonly number[],
+  scrollTop: number,
+  viewportHeight: number,
+  overscanPx = VIRTUAL_OVERSCAN_PX,
+  fallbackWindow = VIRTUAL_FALLBACK_WINDOW,
+  forceIncludeIdx = -1,
+): VirtualWindow {
+  const n = heights.length;
+  if (n === 0) return { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
+
+  const prefix = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    prefix[i + 1] = prefix[i] + (heights[i] > 0 ? heights[i] : 80);
+  }
+  const totalPx = prefix[n];
+
+  if (viewportHeight <= 0) {
+    const win = Math.max(1, fallbackWindow);
+    let start: number;
+    let end: number;
+    if (forceIncludeIdx >= 0 && forceIncludeIdx < n) {
+      const half = Math.floor(win / 2);
+      start = Math.max(0, Math.min(n - win, forceIncludeIdx - half));
+      end = Math.min(n - 1, start + win - 1);
+    } else {
+      start = Math.max(0, n - win);
+      end = n - 1;
+    }
+    return {
+      start,
+      end,
+      topPx: prefix[start],
+      bottomPx: Math.max(0, totalPx - prefix[end + 1]),
+      totalPx,
+    };
+  }
+
+  const loPx = Math.max(0, scrollTop - overscanPx);
+  const hiPx = Math.max(loPx, scrollTop + viewportHeight + overscanPx);
+
+  // Binary search first i where prefix[i + 1] > loPx
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (prefix[mid + 1] <= loPx) lo = mid + 1;
+    else hi = mid;
+  }
+  let start = lo;
+
+  // Binary search last i where prefix[i] < hiPx
+  lo = start;
+  hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >>> 1;
+    if (prefix[mid] < hiPx) lo = mid;
+    else hi = mid - 1;
+  }
+  let end = lo;
+
+  if (forceIncludeIdx >= 0 && forceIncludeIdx < n) {
+    if (forceIncludeIdx < start) start = forceIncludeIdx;
+    if (forceIncludeIdx > end) end = forceIncludeIdx;
+  }
+
+  return {
+    start,
+    end,
+    topPx: prefix[start],
+    bottomPx: Math.max(0, totalPx - prefix[end + 1]),
+    totalPx,
+  };
+}
+
+type DisplayRow =
+  | { kind: "fold"; key: string; firstId: string; run: EntryItem[] }
+  | { kind: "entry"; key: string; entry: EntryItem; prevUserAt?: number };
+
+interface CachedRow {
+  fp: string;
+  el: HTMLElement;
+  liveBody?: HTMLElement;
+}
+
+function fnv1a32(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+const entryTextHashCache = new WeakMap<EntryItem, string>();
+function entryTextDigest(entry: EntryItem): string {
+  if (entry.h && !entry.live) return entry.h;
+  if (!entry.live) {
+    const cached = entryTextHashCache.get(entry);
+    if (cached !== undefined) return cached;
+  }
+  const txt = entry.text || "";
+  const digest = `${txt.length}:${fnv1a32(txt).toString(36)}`;
+  if (!entry.live) entryTextHashCache.set(entry, digest);
+  return digest;
+}
+
+function estimateRowHeight(row: DisplayRow, isOpenFold: boolean): number {
+  if (row.kind === "fold") {
+    return isOpenFold ? Math.min(600, 44 + row.run.length * 28) : 40;
+  }
+  const e = row.entry;
+  if (e.kind === "ask") return 180;
+  const len = (e.text || "").length;
+  const imgExtra = ((e.images?.length ?? 0) + (e.attachments?.length ?? 0)) * 180;
+  if (e.kind === "user") {
+    return Math.min(480, Math.max(64, 48 + Math.ceil(len / 60) * 20)) + imgExtra;
+  }
+  return Math.min(720, Math.max(84, 56 + Math.ceil(len / 72) * 20)) + imgExtra;
+}
+
 export class ChatView {
   private bannerEl: HTMLElement;
   private scrollEl: HTMLElement;
   private listEl: HTMLElement;
+  private topSpacerEl: HTMLElement;
+  private bottomSpacerEl: HTMLElement;
   private olderBtn: HTMLButtonElement;
   private cb: ChatCallbacks;
   private thread: ThreadItem | null = null;
   private entries: EntryItem[] = [];
+  private displayRows: DisplayRow[] = [];
+  private rowHeights = new Map<string, number>();
+  private rowCache = new Map<string, CachedRow>();
+  private lastWindow: VirtualWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
+  private scrollRafId = 0;
+  private liveRafId = 0;
+  private pendingLiveIds = new Set<string>();
+  private pendingLiveScrollBottom = false;
   private hasMore = false;
   private loadingOlder = false;
   private review: ReviewBar | null = null;
@@ -307,23 +458,28 @@ export class ChatView {
       }
     });
 
-    // Load older messages automatically on scroll near top (matching desktop paging)
-    // and track whether the viewport is pinned to the latest message so resizes
-    // (e.g. narrow 390px layout or composer wrap) never clip the last entry under the composer.
+    // Load older messages automatically on scroll near top (matching desktop paging),
+    // coalesce virtual-window updates to 1/frame, and track whether the viewport is
+    // pinned to the latest message so resizes never clip the last entry under the composer.
     this.scrollEl.addEventListener("scroll", () => {
       this.pinnedToBottom = this.isNearBottom();
-      if (this.hasMore && !this.loadingOlder && this.scrollEl.scrollTop < 48) {
+      if (this.hasMore && !this.loadingOlder && this.scrollEl.scrollTop < 240) {
         this.loadingOlder = true;
         this.cb.onLoadOlder();
       }
-    });
+      this.scheduleScrollReconcile();
+    }, { passive: true });
 
     if (typeof ResizeObserver !== "undefined") {
       let lastHeight = 0;
       const ro = new ResizeObserver(() => {
         const h = this.scrollEl.clientHeight;
-        if (lastHeight > 0 && h !== lastHeight && this.pinnedToBottom) {
-          this.scrollToBottom();
+        if (lastHeight > 0 && h !== lastHeight) {
+          if (this.pinnedToBottom) {
+            this.reconcileWindow(true);
+          } else {
+            this.scheduleScrollReconcile();
+          }
         }
         lastHeight = h;
       });
@@ -333,9 +489,74 @@ export class ChatView {
     this.listEl = document.createElement("div");
     this.listEl.className = "bp-timeline-list";
 
+    this.topSpacerEl = document.createElement("div");
+    this.topSpacerEl.className = "bp-virtual-spacer";
+    this.topSpacerEl.setAttribute("aria-hidden", "true");
+    this.topSpacerEl.style.height = "0px";
+    this.topSpacerEl.style.flexShrink = "0";
+
+    this.bottomSpacerEl = document.createElement("div");
+    this.bottomSpacerEl.className = "bp-virtual-spacer";
+    this.bottomSpacerEl.setAttribute("aria-hidden", "true");
+    this.bottomSpacerEl.style.height = "0px";
+    this.bottomSpacerEl.style.flexShrink = "0";
+
     attachTimelineCopyHandler(this.scrollEl);
     this.scrollEl.append(this.olderBtn, this.listEl);
     container.append(this.bannerEl, this.scrollEl);
+  }
+
+  private resetRowCaches(): void {
+    if (this.scrollRafId && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.scrollRafId);
+    }
+    this.scrollRafId = 0;
+    if (this.liveRafId && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.liveRafId);
+    }
+    this.liveRafId = 0;
+    this.pendingLiveIds.clear();
+    this.pendingLiveScrollBottom = false;
+    this.displayRows = [];
+    this.rowHeights.clear();
+    this.rowCache.clear();
+    this.liveNodes.clear();
+    this.lastWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
+  }
+
+  private scheduleScrollReconcile(): void {
+    if (this.displayRows.length === 0) return;
+    if (typeof requestAnimationFrame !== "function") {
+      this.reconcileWindow(false);
+      return;
+    }
+    if (this.scrollRafId) return;
+    this.scrollRafId = requestAnimationFrame(() => {
+      this.scrollRafId = 0;
+      if (this.displayRows.length > 0) this.reconcileWindow(false);
+    });
+  }
+
+  /** Diagnostic stats for tests and performance benchmarks. */
+  public getVirtualStats(): {
+    totalEntries: number;
+    totalRows: number;
+    mountedRows: number;
+    cacheSize: number;
+    windowStart: number;
+    windowEnd: number;
+  } {
+    const mounted = this.lastWindow.end >= this.lastWindow.start
+      ? this.lastWindow.end - this.lastWindow.start + 1
+      : 0;
+    return {
+      totalEntries: this.entries.length,
+      totalRows: this.displayRows.length,
+      mountedRows: mounted,
+      cacheSize: this.rowCache.size,
+      windowStart: this.lastWindow.start,
+      windowEnd: this.lastWindow.end,
+    };
   }
 
   private allowsRelativePaths(): boolean {
@@ -355,7 +576,7 @@ export class ChatView {
     this.review = null;
     this.unanswered = null;
     this.btwNote = null;
-    this.liveNodes.clear();
+    this.resetRowCaches();
     this.openFolds.clear();
     this.planExpanded.clear();
     this.planRevisingId = "";
@@ -377,7 +598,7 @@ export class ChatView {
     this.review = null;
     this.unanswered = null;
     this.btwNote = null;
-    this.liveNodes.clear();
+    this.resetRowCaches();
     this.openFolds.clear();
     this.planExpanded.clear();
     this.planRevisingId = "";
@@ -406,6 +627,8 @@ export class ChatView {
     const savedScroll = this.scrollEl.scrollTop;
     this.olderBtn.textContent = t("android.load.earlier", "Load earlier");
     this.renderBanners();
+    this.rowCache.clear();
+    this.liveNodes.clear();
     if (this.thread && this.entries.length > 0) {
       this.renderEntries(false);
     }
@@ -419,7 +642,10 @@ export class ChatView {
     review: ReviewBar | null,
     unanswered: UnansweredNotice | null,
   ): void {
-    if ((this.thread?.id ?? "") !== (thread?.id ?? "")) {
+    const switching = (this.thread?.id ?? "") !== (thread?.id ?? "");
+    if (switching) {
+      this.resetRowCaches();
+      this.openFolds.clear();
       this.planExpanded.clear();
       this.planRevisingId = "";
       this.planReviseDrafts.clear();
@@ -462,13 +688,38 @@ export class ChatView {
 
   public prependEntries(older: EntryItem[], hasMore: boolean): void {
     this.loadingOlder = false;
-    const prevHeight = this.scrollEl.scrollHeight;
+    const prevScrollHeight = this.scrollEl.scrollHeight;
+    const prevScrollTop = this.scrollEl.scrollTop;
+    const prevRowCount = this.displayRows.length;
+    const prevFirstKey = this.displayRows[0]?.key ?? "";
     const seen = new Set(this.entries.map((e) => e.id));
     const add = older.filter((e) => !isHiddenSystemNote(e) && !seen.has(e.id));
     this.entries = [...add, ...this.entries];
     this.hasMore = hasMore;
-    this.renderEntries(false);
-    this.scrollEl.scrollTop += this.scrollEl.scrollHeight - prevHeight;
+
+    if (add.length === 0) {
+      this.olderBtn.classList.toggle("bp-hidden", !this.hasMore);
+      return;
+    }
+
+    this.rebuildDisplayRows();
+    const addedRows = prevFirstKey
+      ? Math.max(0, this.displayRows.findIndex((r) => r.key === prevFirstKey))
+      : Math.max(0, this.displayRows.length - prevRowCount);
+
+    let addedPx = 0;
+    for (let i = 0; i < addedRows; i++) {
+      addedPx += this.heightOf(this.displayRows[i]);
+    }
+
+    if (this.scrollEl.clientHeight > 0 && addedPx > 0) {
+      this.scrollEl.scrollTop = prevScrollTop + addedPx;
+      this.reconcileWindow(false);
+    } else {
+      this.reconcileWindow(false);
+      const delta = this.scrollEl.scrollHeight - prevScrollHeight;
+      if (delta > 0) this.scrollEl.scrollTop = prevScrollTop + delta;
+    }
   }
 
   public clearLoadingOlder(): void {
@@ -489,7 +740,24 @@ export class ChatView {
 
   /** Scroll to a message (a reply's quote) and flash it; false when it is not loaded. */
   public goTo(entryId: string): boolean {
-    const el = this.scrollEl.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(entryId)}"]`);
+    const idx = this.displayRows.findIndex(
+      (r) => r.key === entryId || (r.kind === "fold" && r.run.some((e) => e.id === entryId)),
+    );
+    if (idx < 0) return false;
+
+    const targetRow = this.displayRows[idx];
+    let el = this.scrollEl.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(entryId)}"]`)
+      ?? this.scrollEl.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(targetRow.key)}"]`);
+
+    if (!el) {
+      let offsetPx = 0;
+      for (let i = 0; i < idx; i++) offsetPx += this.heightOf(this.displayRows[i]);
+      const vh = this.scrollEl.clientHeight || 600;
+      this.scrollEl.scrollTop = Math.max(0, offsetPx - Math.floor(vh / 3));
+      this.reconcileWindow(false, idx);
+      el = this.scrollEl.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(entryId)}"]`)
+        ?? this.scrollEl.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(targetRow.key)}"]`);
+    }
     if (!el) return false;
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     el.classList.remove("bp-entry-flash");
@@ -504,6 +772,8 @@ export class ChatView {
     const next = this.entries.filter((e) => e.id !== entryId);
     if (next.length !== this.entries.length) {
       this.entries = next;
+      this.rowCache.delete(entryId);
+      this.rowHeights.delete(entryId);
       this.renderEntries(false);
     }
   }
@@ -521,11 +791,49 @@ export class ChatView {
     entry.live = true;
     const node = this.liveNodes.get(entryId);
     if (node) {
-      node.replaceChildren(renderMarkdown(entry.text, { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
-      if (atBottom) this.scrollToBottom();
+      this.pendingLiveIds.add(entryId);
+      if (atBottom) this.pendingLiveScrollBottom = true;
+      if (typeof requestAnimationFrame === "function") {
+        if (!this.liveRafId) {
+          this.liveRafId = requestAnimationFrame(() => {
+            this.liveRafId = 0;
+            this.flushPendingLiveText();
+          });
+        }
+      } else {
+        this.flushPendingLiveText();
+      }
     } else {
       this.renderEntries(atBottom);
     }
+  }
+
+  private flushPendingLiveText(): void {
+    if (this.pendingLiveIds.size === 0) return;
+    const ids = Array.from(this.pendingLiveIds);
+    const shouldScroll = this.pendingLiveScrollBottom;
+    this.pendingLiveIds.clear();
+    this.pendingLiveScrollBottom = false;
+
+    for (const entryId of ids) {
+      const entry = this.entries.find((e) => e.id === entryId);
+      const node = this.liveNodes.get(entryId);
+      if (!entry || !node) continue;
+      node.replaceChildren(
+        renderMarkdown(entry.text, {
+          onOpenLink: this.cb.onOpenLink,
+          files: entry.files,
+          allowRelativePaths: this.allowsRelativePaths(),
+        }),
+      );
+      const cached = this.rowCache.get(entryId);
+      if (cached) {
+        const row = this.displayRows.find((r) => r.key === entryId);
+        if (row) cached.fp = this.rowFingerprint(row);
+        if (cached.el.offsetHeight > 0) this.rowHeights.set(entryId, cached.el.offsetHeight);
+      }
+    }
+    if (shouldScroll) this.scrollToBottom();
   }
 
   private isNearBottom(): boolean {
@@ -751,7 +1059,157 @@ export class ChatView {
     return true;
   }
 
+  private rebuildDisplayRows(): void {
+    const rows: DisplayRow[] = [];
+    let lastUserAt = 0;
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i];
+      if (entry.kind === "user" && entry.at) lastUserAt = entry.at;
+
+      if (isFoldableEntry(entry)) {
+        const run: EntryItem[] = [entry];
+        while (i + 1 < this.entries.length && isFoldableEntry(this.entries[i + 1])) {
+          run.push(this.entries[++i]);
+        }
+        const firstId = run[0]?.id || "fold";
+        rows.push({ kind: "fold", key: `fold:${firstId}`, firstId, run });
+        continue;
+      }
+
+      if (entry.kind === "ask" && entry.ask) {
+        if (entry.ask.state === "open" && parseProposal(entry.ask)) {
+          continue;
+        }
+        rows.push({ kind: "entry", key: entry.id, entry });
+        continue;
+      }
+
+      // Hub visibility rule: never draw an empty message bubble with no text, images, or attachments.
+      const hasBody = Boolean(entry.text && entry.text.trim().length > 0);
+      const hasImages = Boolean(entry.images && entry.images.length > 0);
+      const hasAtts = Boolean(entry.attachments && entry.attachments.length > 0);
+      if (!hasBody && !hasImages && !hasAtts && !entry.live) continue;
+
+      rows.push({
+        kind: "entry",
+        key: entry.id,
+        entry,
+        prevUserAt: entry.kind === "assistant" ? lastUserAt : undefined,
+      });
+    }
+    this.displayRows = rows;
+  }
+
+  private heightOf(row: DisplayRow): number {
+    const measured = this.rowHeights.get(row.key);
+    if (measured !== undefined && measured > 0) return measured;
+    const isOpen = row.kind === "fold" ? this.openFolds.has(row.firstId) : false;
+    return estimateRowHeight(row, isOpen);
+  }
+
+  private rowFingerprint(row: DisplayRow): string {
+    if (row.kind === "fold") {
+      const isOpen = this.openFolds.has(row.firstId);
+      const last = row.run[row.run.length - 1];
+      if (!isOpen) {
+        return `fold|0|${row.run.length}|${last?.id ?? ""}|${formatFoldLabel(row.run)}`;
+      }
+      let h = row.run.length;
+      for (const item of row.run) {
+        h = (Math.imul(h, 31) + fnv1a32(item.id) + (item.text?.length ?? 0)) >>> 0;
+      }
+      return `fold|1|${row.run.length}|${last?.id ?? ""}|${h.toString(36)}`;
+    }
+    const e = row.entry;
+    const delState = this.deleteAsk.asking === e.id ? 1 : 0;
+    const canDel = this.cb.canDeleteEntries?.() === false ? 0 : 1;
+    if (e.kind === "ask" && e.ask) {
+      const ask = e.ask;
+      const exp = this.planExpanded.has(ask.id) ? 1 : 0;
+      const rev = this.planRevisingId === ask.id ? 1 : 0;
+      return `ask|${e.id}|${ask.state}|${ask.kind ?? ""}|${ask.answered ?? ""}|${exp}|${rev}|${ask.question.length}`;
+    }
+    return [
+      e.kind,
+      e.id,
+      entryTextDigest(e),
+      e.live ? 1 : 0,
+      e.at,
+      row.prevUserAt ?? 0,
+      e.images?.length ?? 0,
+      e.attachments?.length ?? 0,
+      e.files?.length ?? 0,
+      e.refs?.length ?? 0,
+      e.replyTo?.id ?? "",
+      delState,
+      canDel,
+      this.allowsRelativePaths() ? 1 : 0,
+    ].join("|");
+  }
+
+  private getOrBuildRow(row: DisplayRow): CachedRow {
+    const fp = this.rowFingerprint(row);
+    const existing = this.rowCache.get(row.key);
+    if (existing && existing.fp === fp) {
+      // Refresh LRU recency
+      this.rowCache.delete(row.key);
+      this.rowCache.set(row.key, existing);
+      return existing;
+    }
+
+    const built = row.kind === "fold"
+      ? { fp, el: this.renderFoldRun(row.run) }
+      : this.buildEntryRow(row.entry, row.prevUserAt, fp);
+
+    this.rowCache.delete(row.key);
+    this.rowCache.set(row.key, built);
+    while (this.rowCache.size > ROW_CACHE_MAX) {
+      const oldestKey = this.rowCache.keys().next().value;
+      if (oldestKey === undefined || oldestKey === row.key) break;
+      this.rowCache.delete(oldestKey);
+    }
+    return built;
+  }
+
   private renderEntries(scrollToBottom: boolean): void {
+    this.olderBtn.classList.toggle("bp-hidden", !this.hasMore);
+    if (!this.thread) {
+      this.resetRowCaches();
+      const empty = document.createElement("div");
+      empty.className = "bp-empty-state";
+      empty.textContent = t("web.chat.choose", "Choose a project thread on the left to begin.");
+      this.listEl.replaceChildren(empty);
+      return;
+    }
+    if (this.entries.length === 0) {
+      this.resetRowCaches();
+      const empty = document.createElement("div");
+      empty.className = "bp-empty-state";
+      empty.textContent = t("web.chat.empty", "No messages yet. Type below to start a turn.");
+      this.listEl.replaceChildren(empty);
+      this.proposalModal.sync([]);
+      return;
+    }
+    this.rebuildDisplayRows();
+    if (this.displayRows.length === 0) {
+      this.liveNodes.clear();
+      this.lastWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
+      const empty = document.createElement("div");
+      empty.className = "bp-empty-state";
+      empty.textContent = t("web.chat.empty", "No messages yet. Type below to start a turn.");
+      this.listEl.replaceChildren(empty);
+      this.proposalModal.sync(
+        this.entries.filter((e) => e.kind === "ask" && e.ask).map((e) => e.ask!),
+      );
+      return;
+    }
+    this.reconcileWindow(scrollToBottom);
+    this.proposalModal.sync(
+      this.entries.filter((e) => e.kind === "ask" && e.ask).map((e) => e.ask!),
+    );
+  }
+
+  private reconcileWindow(scrollToBottom: boolean, forceIncludeIdx = -1): void {
     let savedRevise: {
       askId: string;
       start: number | null;
@@ -760,6 +1218,7 @@ export class ChatView {
     } | null = null;
     const active = typeof document !== "undefined" ? document.activeElement : null;
     if (
+      typeof HTMLTextAreaElement !== "undefined" &&
       active instanceof HTMLTextAreaElement &&
       active.classList.contains("bp-plan-revise-input") &&
       this.listEl.contains(active) &&
@@ -774,261 +1233,80 @@ export class ChatView {
       };
     }
 
-    this.olderBtn.classList.toggle("bp-hidden", !this.hasMore);
-    this.liveNodes.clear();
-    const frag = document.createDocumentFragment();
-    if (!this.thread) {
-      const empty = document.createElement("div");
-      empty.className = "bp-empty-state";
-      empty.textContent = t("web.chat.choose", "Choose a project thread on the left to begin.");
-      frag.appendChild(empty);
-      this.listEl.replaceChildren(frag);
-      return;
+    const n = this.displayRows.length;
+    if (n === 0) return;
+
+    const heights = new Array<number>(n);
+    let totalEst = 0;
+    for (let i = 0; i < n; i++) {
+      const h = this.heightOf(this.displayRows[i]);
+      heights[i] = h;
+      totalEst += h;
     }
-    if (this.entries.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "bp-empty-state";
-      empty.textContent = t("web.chat.empty", "No messages yet. Type below to start a turn.");
-      frag.appendChild(empty);
-      this.listEl.replaceChildren(frag);
-      return;
-    }
-    let lastUserAt = 0;
-    for (let i = 0; i < this.entries.length; i++) {
-      const entry = this.entries[i];
-      if (entry.kind === "user" && entry.at) lastUserAt = entry.at;
 
-      if (isFoldableEntry(entry)) {
-        const run: EntryItem[] = [entry];
-        while (i + 1 < this.entries.length && isFoldableEntry(this.entries[i + 1])) {
-          run.push(this.entries[++i]);
-        }
-        frag.appendChild(this.renderFoldRun(run));
-        continue;
-      }
+    const vh = this.scrollEl.clientHeight;
+    const effectiveScrollTop = scrollToBottom && vh > 0
+      ? Math.max(0, totalEst - vh)
+      : this.scrollEl.scrollTop;
 
-      const row = document.createElement("article");
-      row.className = `bp-entry bp-entry-${entry.kind}` + (entry.live ? " is-live" : "");
-      row.setAttribute("data-entry-id", entry.id);
-
-      if (entry.kind === "ask" && entry.ask) {
-        const ask = entry.ask;
-        if (ask.state === "open" && parseProposal(ask)) {
-          continue;
-        }
-        if (ask.kind === "plan") {
-          row.appendChild(this.renderPlanAsk(ask));
-          frag.appendChild(row);
-          continue;
-        }
-        const card = document.createElement("div");
-        card.className = "bp-ask-card";
-        card.setAttribute("data-testid", `ask-${ask.id}`);
-        if (ask.head) {
-          const head = document.createElement("div");
-          head.className = "bp-ask-head";
-          head.textContent = trs(ask.head);
-          card.appendChild(head);
-        }
-        const q = document.createElement("div");
-        q.className = "bp-ask-q";
-        q.textContent = ask.question;
-        card.appendChild(q);
-        if (ask.state === "open") {
-          const opts = document.createElement("div");
-          opts.className = "bp-ask-opts";
-          const hasOptions = Boolean(ask.options && ask.options.length > 0);
-          const isMulti = Boolean(ask.multi && hasOptions);
-          const showOther = !hasOptions || ask.allowOther === true;
-          const selected = new Set<string>();
-          let otherInput: HTMLInputElement | null = null;
-
-          if (hasOptions && ask.options) {
-            for (const opt of ask.options) {
-              const btn = document.createElement("button");
-              btn.type = "button";
-              btn.className = "bp-ask-opt-btn";
-              const lbl = document.createElement("span");
-              lbl.className = "bp-ask-opt-label";
-              lbl.textContent = isMulti ? `○ ${opt.label}` : opt.label;
-              btn.appendChild(lbl);
-              if (opt.description) {
-                const desc = document.createElement("span");
-                desc.className = "bp-ask-opt-desc";
-                desc.textContent = opt.description;
-                btn.appendChild(desc);
-              }
-              if (isMulti) {
-                btn.setAttribute("aria-pressed", "false");
-                btn.addEventListener("click", () => {
-                  if (selected.has(opt.id)) {
-                    selected.delete(opt.id);
-                    btn.classList.remove("selected");
-                    btn.setAttribute("aria-pressed", "false");
-                    lbl.textContent = `○ ${opt.label}`;
-                  } else {
-                    selected.add(opt.id);
-                    btn.classList.add("selected");
-                    btn.setAttribute("aria-pressed", "true");
-                    lbl.textContent = `✓ ${opt.label}`;
-                  }
-                });
-              } else {
-                btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
-              }
-              opts.appendChild(btn);
-            }
-          }
-          if (opts.childNodes.length > 0) card.appendChild(opts);
-
-          const submitMulti = () => {
-            const parts: string[] = [];
-            for (const opt of ask.options ?? []) {
-              if (selected.has(opt.id)) parts.push(opt.id);
-            }
-            const extra = otherInput?.value.trim() ?? "";
-            if (extra && !parts.includes(extra)) parts.push(extra);
-            if (parts.length > 0) this.cb.onAnswerAsk(ask.id, parts.join(", "));
-          };
-
-          if (showOther || isMulti) {
-            const otherRow = document.createElement("div");
-            otherRow.className = "bp-ask-other";
-            if (showOther) {
-              const inp = document.createElement("input");
-              inp.type = "text";
-              inp.className = "bp-input";
-              inp.placeholder = hasOptions
-                ? (isMulti ? trs("Or type another answer") : trs("Or type an answer"))
-                : t("web.chat.answer.placeholder", "Type answer…");
-              inp.addEventListener("keydown", (e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  if (isMulti) submitMulti();
-                  else if (inp.value.trim()) this.cb.onAnswerAsk(ask.id, inp.value.trim());
-                }
-              });
-              otherInput = inp;
-              otherRow.appendChild(inp);
-            }
-            const send = document.createElement("button");
-            send.type = "button";
-            send.className = "primary";
-            send.textContent = isMulti ? trs("Submit") : t("web.chat.answer.btn", "Answer");
-            send.addEventListener("click", () => {
-              if (isMulti) submitMulti();
-              else if (otherInput?.value.trim()) this.cb.onAnswerAsk(ask.id, otherInput.value.trim());
-            });
-            otherRow.appendChild(send);
-            if (ask.kind === "input") {
-              const dismiss = document.createElement("button");
-              dismiss.type = "button";
-              dismiss.textContent = trs("Dismiss");
-              dismiss.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, ""));
-              otherRow.appendChild(dismiss);
-            }
-            card.appendChild(otherRow);
-          }
-        } else {
-          const ans = document.createElement("div");
-          ans.className = "bp-ask-answered";
-          ans.textContent = t("web.chat.answered", "Answered: {answer}", { answer: ask.answered ?? "" });
-          card.appendChild(ans);
-        }
-        row.appendChild(card);
-        frag.appendChild(row);
-        continue;
-      }
-
-      // Hub visibility rule: never draw an empty message bubble with no text, images, or attachments.
-      const hasBody = Boolean(entry.text && entry.text.trim().length > 0);
-      const hasImages = Boolean(entry.images && entry.images.length > 0);
-      const hasAtts = Boolean(entry.attachments && entry.attachments.length > 0);
-      if (!hasBody && !hasImages && !hasAtts && !entry.live) continue;
-
-      if (entry.replyTo?.quote) {
-        const rq = document.createElement("div");
-        rq.className = "bp-reply-quote";
-        rq.textContent = t("gpui.b.in.reply.to", "↩ In reply to: {quote}", { quote: entry.replyTo.quote });
-        // a tap goes to the message it answers (when it is loaded)
-        const to = entry.replyTo.id;
-        rq.setAttribute("role", "button");
-        rq.tabIndex = 0;
-        rq.setAttribute("data-testid", "entry-reply-quote");
-        const go = () => { if (this.cb.onGoToEntry) this.cb.onGoToEntry(to); else this.goTo(to); };
-        rq.addEventListener("click", go);
-        rq.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
-        row.appendChild(rq);
-      }
-
-      if (hasBody || entry.live) {
-        const body = document.createElement("div");
-        body.className = "bp-entry-body";
-        if (entry.kind === "user") {
-          body.appendChild(renderUserBody(entry.text || "", entry.refs));
-        } else {
-          body.appendChild(renderMarkdown(entry.text || "", { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
-        }
-        if (entry.live) this.liveNodes.set(entry.id, body);
-        row.appendChild(body);
-      }
-
-      if (hasAtts && entry.attachments) {
-        const atts = document.createElement("div");
-        atts.className = "bp-entry-images";
-        for (const a of entry.attachments) {
-          if (a.previewUrl) {
-            const img = document.createElement("img");
-            img.className = "bp-reply-img";
-            img.src = a.previewUrl;
-            img.alt = a.name || "attachment";
-            atts.appendChild(img);
-          } else if (a.path || a.name) {
-            const pill = document.createElement("span");
-            pill.className = "bp-tool-pill";
-            pill.textContent = a.name || a.path || "image";
-            atts.appendChild(pill);
-          }
-        }
-        if (atts.childElementCount > 0) row.appendChild(atts);
-      }
-
-      if (entry.images && entry.images.length > 0) {
-        const imgs = document.createElement("div");
-        imgs.className = "bp-entry-images";
-        for (const p of entry.images) {
-          const img = document.createElement("img");
-          img.className = "bp-reply-img";
-          img.alt = p;
-          const cacheKey = `${entry.id}|${p}`;
-          const cached = this.imageCache.get(cacheKey);
-          if (cached) img.src = cached;
-          else {
-            void this.cb.onLoadImage(entry.id, p).then((res) => {
-              if (!res) return;
-              const url = res.url ?? (res.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
-              if (!url) return;
-              this.imageCache.set(cacheKey, url);
-              img.src = url;
-            });
-          }
-          imgs.appendChild(img);
-        }
-        row.appendChild(imgs);
-      }
-
-      row.appendChild(this.makeEntryActions(entry, entry.kind === "user", entry.kind === "assistant" ? lastUserAt : undefined));
-      frag.appendChild(row);
-    }
-    this.listEl.replaceChildren(frag);
-    this.proposalModal.sync(
-      this.entries.filter((e) => e.kind === "ask" && e.ask).map((e) => e.ask!),
+    const win = computeVirtualWindow(
+      heights,
+      effectiveScrollTop,
+      vh,
+      VIRTUAL_OVERSCAN_PX,
+      VIRTUAL_FALLBACK_WINDOW,
+      forceIncludeIdx,
     );
+    this.lastWindow = win;
+
+    this.topSpacerEl.style.height = `${Math.round(win.topPx)}px`;
+    this.bottomSpacerEl.style.height = `${Math.round(win.bottomPx)}px`;
+
+    this.liveNodes.clear();
+    const desired: HTMLElement[] = [this.topSpacerEl];
+    const mountedRows: Array<{ key: string; el: HTMLElement }> = [];
+    for (let i = win.start; i <= win.end; i++) {
+      const row = this.displayRows[i];
+      const cached = this.getOrBuildRow(row);
+      if (cached.liveBody && row.kind === "entry") {
+        this.liveNodes.set(row.entry.id, cached.liveBody);
+      }
+      desired.push(cached.el);
+      mountedRows.push({ key: row.key, el: cached.el });
+    }
+    desired.push(this.bottomSpacerEl);
+
+    // Reconcile listEl children in-place so unchanged DOM nodes are never detached or rebuilt.
+    const desiredSet = new Set<Node>(desired);
+    let child = this.listEl.firstChild;
+    while (child) {
+      const next = child.nextSibling;
+      if (!desiredSet.has(child)) {
+        this.listEl.removeChild(child);
+      }
+      child = next;
+    }
+    for (let i = 0; i < desired.length; i++) {
+      const want = desired[i];
+      const cur = this.listEl.children[i] ?? null;
+      if (cur !== want) {
+        this.listEl.insertBefore(want, cur);
+      }
+    }
+
+    // Record real rendered heights for mounted rows when layout is available.
+    if (vh > 0) {
+      for (const m of mountedRows) {
+        const oh = m.el.offsetHeight;
+        if (oh > 0) this.rowHeights.set(m.key, oh);
+      }
+    }
+
     if (savedRevise && this.planRevisingId === savedRevise.askId) {
       const nextInp = this.listEl.querySelector<HTMLTextAreaElement>(
         `[data-testid="ask-${CSS.escape(savedRevise.askId)}"] .bp-plan-revise-input`,
       );
-      if (nextInp) {
+      if (nextInp && document.activeElement !== nextInp) {
         nextInp.focus({ preventScroll: true });
         if (savedRevise.start !== null && savedRevise.end !== null) {
           nextInp.setSelectionRange(savedRevise.start, savedRevise.end, savedRevise.dir ?? undefined);
@@ -1036,6 +1314,217 @@ export class ChatView {
       }
     }
     if (scrollToBottom && !savedRevise) this.scrollToBottom();
+  }
+
+  private buildEntryRow(entry: EntryItem, prevUserAt: number | undefined, fp: string): CachedRow {
+    const row = document.createElement("article");
+    row.className = `bp-entry bp-entry-${entry.kind}` + (entry.live ? " is-live" : "");
+    row.setAttribute("data-entry-id", entry.id);
+
+    if (entry.kind === "ask" && entry.ask) {
+      const ask = entry.ask;
+      if (ask.kind === "plan") {
+        row.appendChild(this.renderPlanAsk(ask));
+        return { fp, el: row };
+      }
+      const card = document.createElement("div");
+      card.className = "bp-ask-card";
+      card.setAttribute("data-testid", `ask-${ask.id}`);
+      if (ask.head) {
+        const head = document.createElement("div");
+        head.className = "bp-ask-head";
+        head.textContent = trs(ask.head);
+        card.appendChild(head);
+      }
+      const q = document.createElement("div");
+      q.className = "bp-ask-q";
+      q.textContent = ask.question;
+      card.appendChild(q);
+      if (ask.state === "open") {
+        const opts = document.createElement("div");
+        opts.className = "bp-ask-opts";
+        const hasOptions = Boolean(ask.options && ask.options.length > 0);
+        const isMulti = Boolean(ask.multi && hasOptions);
+        const showOther = !hasOptions || ask.allowOther === true;
+        const selected = new Set<string>();
+        let otherInput: HTMLInputElement | null = null;
+
+        if (hasOptions && ask.options) {
+          for (const opt of ask.options) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "bp-ask-opt-btn";
+            const lbl = document.createElement("span");
+            lbl.className = "bp-ask-opt-label";
+            lbl.textContent = isMulti ? `○ ${opt.label}` : opt.label;
+            btn.appendChild(lbl);
+            if (opt.description) {
+              const desc = document.createElement("span");
+              desc.className = "bp-ask-opt-desc";
+              desc.textContent = opt.description;
+              btn.appendChild(desc);
+            }
+            if (isMulti) {
+              btn.setAttribute("aria-pressed", "false");
+              btn.addEventListener("click", () => {
+                if (selected.has(opt.id)) {
+                  selected.delete(opt.id);
+                  btn.classList.remove("selected");
+                  btn.setAttribute("aria-pressed", "false");
+                  lbl.textContent = `○ ${opt.label}`;
+                } else {
+                  selected.add(opt.id);
+                  btn.classList.add("selected");
+                  btn.setAttribute("aria-pressed", "true");
+                  lbl.textContent = `✓ ${opt.label}`;
+                }
+              });
+            } else {
+              btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
+            }
+            opts.appendChild(btn);
+          }
+        }
+        if (opts.childNodes.length > 0) card.appendChild(opts);
+
+        const submitMulti = () => {
+          const parts: string[] = [];
+          for (const opt of ask.options ?? []) {
+            if (selected.has(opt.id)) parts.push(opt.id);
+          }
+          const extra = otherInput?.value.trim() ?? "";
+          if (extra && !parts.includes(extra)) parts.push(extra);
+          if (parts.length > 0) this.cb.onAnswerAsk(ask.id, parts.join(", "));
+        };
+
+        if (showOther || isMulti) {
+          const otherRow = document.createElement("div");
+          otherRow.className = "bp-ask-other";
+          if (showOther) {
+            const inp = document.createElement("input");
+            inp.type = "text";
+            inp.className = "bp-input";
+            inp.placeholder = hasOptions
+              ? (isMulti ? trs("Or type another answer") : trs("Or type an answer"))
+              : t("web.chat.answer.placeholder", "Type answer…");
+            inp.addEventListener("keydown", (e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (isMulti) submitMulti();
+                else if (inp.value.trim()) this.cb.onAnswerAsk(ask.id, inp.value.trim());
+              }
+            });
+            otherInput = inp;
+            otherRow.appendChild(inp);
+          }
+          const send = document.createElement("button");
+          send.type = "button";
+          send.className = "primary";
+          send.textContent = isMulti ? trs("Submit") : t("web.chat.answer.btn", "Answer");
+          send.addEventListener("click", () => {
+            if (isMulti) submitMulti();
+            else if (otherInput?.value.trim()) this.cb.onAnswerAsk(ask.id, otherInput.value.trim());
+          });
+          otherRow.appendChild(send);
+          if (ask.kind === "input") {
+            const dismiss = document.createElement("button");
+            dismiss.type = "button";
+            dismiss.textContent = trs("Dismiss");
+            dismiss.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, ""));
+            otherRow.appendChild(dismiss);
+          }
+          card.appendChild(otherRow);
+        }
+      } else {
+        const ans = document.createElement("div");
+        ans.className = "bp-ask-answered";
+        ans.textContent = t("web.chat.answered", "Answered: {answer}", { answer: ask.answered ?? "" });
+        card.appendChild(ans);
+      }
+      row.appendChild(card);
+      return { fp, el: row };
+    }
+
+    const hasBody = Boolean(entry.text && entry.text.trim().length > 0);
+    const hasAtts = Boolean(entry.attachments && entry.attachments.length > 0);
+
+    if (entry.replyTo?.quote) {
+      const rq = document.createElement("div");
+      rq.className = "bp-reply-quote";
+      rq.textContent = t("gpui.b.in.reply.to", "↩ In reply to: {quote}", { quote: entry.replyTo.quote });
+      const to = entry.replyTo.id;
+      rq.setAttribute("role", "button");
+      rq.tabIndex = 0;
+      rq.setAttribute("data-testid", "entry-reply-quote");
+      const go = () => { if (this.cb.onGoToEntry) this.cb.onGoToEntry(to); else this.goTo(to); };
+      rq.addEventListener("click", go);
+      rq.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+      row.appendChild(rq);
+    }
+
+    let liveBody: HTMLElement | undefined;
+    if (hasBody || entry.live) {
+      const body = document.createElement("div");
+      body.className = "bp-entry-body";
+      if (entry.kind === "user") {
+        body.appendChild(renderUserBody(entry.text || "", entry.refs));
+      } else {
+        body.appendChild(renderMarkdown(entry.text || "", { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
+      }
+      if (entry.live) liveBody = body;
+      row.appendChild(body);
+    }
+
+    if (hasAtts && entry.attachments) {
+      const atts = document.createElement("div");
+      atts.className = "bp-entry-images";
+      for (const a of entry.attachments) {
+        if (a.previewUrl) {
+          const img = document.createElement("img");
+          img.className = "bp-reply-img";
+          img.loading = "lazy";
+          img.decoding = "async";
+          img.src = a.previewUrl;
+          img.alt = a.name || "attachment";
+          atts.appendChild(img);
+        } else if (a.path || a.name) {
+          const pill = document.createElement("span");
+          pill.className = "bp-tool-pill";
+          pill.textContent = a.name || a.path || "image";
+          atts.appendChild(pill);
+        }
+      }
+      if (atts.childElementCount > 0) row.appendChild(atts);
+    }
+
+    if (entry.images && entry.images.length > 0) {
+      const imgs = document.createElement("div");
+      imgs.className = "bp-entry-images";
+      for (const p of entry.images) {
+        const img = document.createElement("img");
+        img.className = "bp-reply-img";
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.alt = p;
+        const cacheKey = `${entry.id}|${p}`;
+        const cached = this.imageCache.get(cacheKey);
+        if (cached) img.src = cached;
+        else {
+          void this.cb.onLoadImage(entry.id, p).then((res) => {
+            if (!res) return;
+            const url = res.url ?? (res.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
+            if (!url) return;
+            this.imageCache.set(cacheKey, url);
+            img.src = url;
+          });
+        }
+        imgs.appendChild(img);
+      }
+      row.appendChild(imgs);
+    }
+
+    row.appendChild(this.makeEntryActions(entry, entry.kind === "user", prevUserAt));
+    return { fp, el: row, liveBody };
   }
 
   private renderFoldRun(run: EntryItem[]): HTMLElement {

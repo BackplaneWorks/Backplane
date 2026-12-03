@@ -81,15 +81,46 @@ pub const MAX_SIDE: u32 = 2048;
 pub fn shrink(img: Arc<Image>) -> Arc<Image> { shrink_to(img, MAX_SIDE) }
 /// `shrink` to a longest side of `side`.
 pub fn shrink_to(img: Arc<Image>, side: u32) -> Arc<Image> {
-    let Some((w, h)) = dims(&img.bytes) else { return img };
-    if w.max(h) <= side || !matches!(img.format, ImageFormat::Png | ImageFormat::Jpeg) { return img }
-    let Ok(full) = image::load_from_memory(&img.bytes) else { return img };
-    let small = full.resize(side, side, image::imageops::FilterType::Triangle).into_rgba8();
+    shrink_and_decode(img, side).0
+}
+/// Decode and resize once when larger than `side`, returning both the kept `Arc<Image>` and its BGRA `RenderImage`
+/// without a redundant second PNG decode.
+pub fn shrink_and_decode(img: Arc<Image>, side: u32) -> (Arc<Image>, Option<Arc<RenderImage>>) {
+    let Some((w, h)) = dims(&img.bytes) else {
+        let painted = decode(&img);
+        return (img, painted);
+    };
+    if w.max(h) <= side || !matches!(img.format, ImageFormat::Png | ImageFormat::Jpeg) {
+        let painted = decode(&img);
+        return (img, painted);
+    }
+    let Ok(full) = image::load_from_memory(&img.bytes) else { return (img, None) };
+    let mut small = full.resize(side, side, image::imageops::FilterType::Triangle).into_rgba8();
     let mut out = Vec::new();
     let enc = image::codecs::png::PngEncoder::new_with_quality(&mut out, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive);
     use image::ImageEncoder;
-    if enc.write_image(small.as_raw(), small.width(), small.height(), image::ExtendedColorType::Rgba8).is_err() { return img }
-    Arc::new(Image::from_bytes(ImageFormat::Png, out))
+    let shrunk = if enc.write_image(small.as_raw(), small.width(), small.height(), image::ExtendedColorType::Rgba8).is_ok() {
+        Arc::new(Image::from_bytes(ImageFormat::Png, out))
+    } else {
+        img
+    };
+    for px in small.chunks_exact_mut(4) { px.swap(0, 2); }
+    let painted = Some(Arc::new(RenderImage::new(vec![image::Frame::new(small)])));
+    (shrunk, painted)
+}
+/// Decode an image for painting, resizing directly to `side` without re-encoding to PNG first.
+pub fn decode_capped(img: &Image, side: u32) -> Option<Arc<RenderImage>> {
+    if img.format == ImageFormat::Svg { return svg_raster(&img.bytes) }
+    if img.format == ImageFormat::Gif { return decode_gif(&img.bytes) }
+    let format = match img.format { ImageFormat::Png => image::ImageFormat::Png, ImageFormat::Jpeg => image::ImageFormat::Jpeg, _ => return None };
+    let decoded = image::load_from_memory_with_format(&img.bytes, format).ok()?;
+    let mut buf = if decoded.width().max(decoded.height()) > side {
+        decoded.resize(side, side, image::imageops::FilterType::Triangle).into_rgba8()
+    } else {
+        decoded.into_rgba8()
+    };
+    for px in buf.chunks_exact_mut(4) { px.swap(0, 2); }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 /// Bounds for decoding an animated GIF on the fetch thread so a huge GIF cannot exhaust memory.
 pub const MAX_GIF_FRAMES: usize = 300;
@@ -247,10 +278,12 @@ impl Images {
                 loop { if let Some(j) = st.queue.pop_front() { break j; } st = match self.s.1.wait_timeout(st, Duration::from_secs(30)) { Ok((g, to)) => { if to.timed_out() && g.queue.is_empty() { let mut g = g; g.workers -= 1; return; } g } Err(_) => return }; }
             };
             let came = fetch(&job.1, &job.0);
-            let img = came.clone().map(shrink);
+            let (img, painted) = match came.clone() {
+                Some(c) => { let (i, p) = shrink_and_decode(c, MAX_SIDE); (Some(i), p) }
+                None => (None, None),
+            };
             let smaller = match (&came, &img) { (Some(c), Some(i)) if !Arc::ptr_eq(c, i) => dims(&c.bytes), _ => None };
             drop(came);
-            let painted = img.as_deref().and_then(decode);
             let Ok(mut st) = self.s.0.lock() else { return };
             match smaller { Some(d) => { st.shrunk.insert(job.0.clone(), d); } None => { st.shrunk.remove(&job.0); } }
             let frames = painted.as_ref().map_or(1, |r| r.frame_count().max(1));
@@ -426,7 +459,7 @@ impl crate::Backplane {
         self.screens.lightbox = Some(Lightbox { id, shown, paint, full: if again.is_some() { Full::Loading } else { Full::None }, zoom: Zoom::default(),
             area: Default::default(), drag: None, focus, back, note: String::new() });
         if let Some((t, url)) = again {
-            let task = cx.background_executor().spawn(async move { let orig = fetch(&t, &url)?; let paint = decode(&shrink_to(orig.clone(), PAINT_SIDE)); Some((orig, paint)) });
+            let task = cx.background_executor().spawn(async move { let orig = fetch(&t, &url)?; let paint = decode_capped(&orig, PAINT_SIDE); Some((orig, paint)) });
             cx.spawn(async move |this, cx| {
                 let got = task.await;
                 let _ = this.update(cx, |this, cx| { if let Some(lb) = this.screens.lightbox.as_mut().filter(|lb| lb.id == id) { lb.full = got.map_or(Full::Failed, |(o, p)| Full::Ready(o, p)); cx.notify(); } });
@@ -778,5 +811,18 @@ mod tests {
             for m in ["UTF8_STRING", "text/plain", "text/plain;charset=utf-8", "text/plain;charset=UTF-8"] { assert_eq!(bytes_for(&o, m), Some(b"hi".as_slice()), "{m}"); }
             assert_eq!(bytes_for(&o, PNG), None);
         }
+    }
+
+    #[test]
+    fn shrink_and_decode_resizes_once_and_produces_render_image() {
+        let mut big = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(3000, 1500, image::Rgba([10, 20, 30, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut big), image::ImageFormat::Png).unwrap();
+        let orig = Arc::new(Image::from_bytes(ImageFormat::Png, big));
+        let (shrunk, painted) = shrink_and_decode(orig.clone(), MAX_SIDE);
+        assert_eq!(dims(&shrunk.bytes), Some((MAX_SIDE, 1024)));
+        assert!(painted.is_some());
+        let capped = decode_capped(&orig, 512).unwrap();
+        assert_eq!(capped.size(0), gpui::size(gpui::DevicePixels(512), gpui::DevicePixels(256)));
     }
 }

@@ -7,7 +7,7 @@
 //! personal one. `BACKPLANE_KISTACK` (a folder of the same shape) replaces it for a developer trying another KiStack.
 use std::path::{Path, PathBuf};
 
-include!(concat!(env!("OUT_DIR"), "/kistack_files.rs"));
+pub use bp_bundled::kistack::{FILES, REV, TREE};
 
 /// Backplane's own manifest (scripts/kistack.py MANIFEST): never the repository's, whose hooks would run in every Claude.
 pub const MANIFEST: &str = "{\"name\":\"kistack\",\"description\":\"KiStack KiCad skills by American Embedded\"}\n";
@@ -67,6 +67,7 @@ mod tests {
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("kistack-{n}")) }
 
     #[test] fn the_compiled_copy_is_the_pinned_tree() {
+        assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/kistack").is_dir());
         assert_eq!(tree_of(FILES), TREE, "deploy/kistack is not the tree deploy/kistack.lock pins (scripts/kistack.py verify)");
         assert!(FILES.iter().any(|(r, _, _)| *r == "skills/schematic/SKILL.md") && FILES.iter().any(|(r, _, _)| *r == "LICENSE"));
     }

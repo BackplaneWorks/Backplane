@@ -52,7 +52,7 @@ br=$(git symbolic-ref --short -q HEAD) || die "HEAD is detached; land from your 
 git remote get-url origin > /dev/null 2>&1 || die "no origin remote"
 mark=$(git rev-parse --git-dir)/land-tested
 [ -z "${LAND_WINDOWS:-}" ] || say "LAND_WINDOWS is ignored: no Windows gate runs at a merge any more (the release-candidate pass runs it: docs/release-playbook.md)"
-tries=${LAND_TRIES:-3}; n=0; poll=${LAND_POLL_S:-2}
+tries=${LAND_TRIES:-3}; n=0; poll=${LAND_POLL_S:-1}
 gh_prog=${LAND_GH:-gh}
 repo=${LAND_REPO:-$(git remote get-url origin | sed -E 's#^.*github\.com[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')}
 # gh as i2cjak, whatever account is active here (never switch it): the token is read into the environment of each gh call only
@@ -107,8 +107,8 @@ catalogs_only() { local top c f out made=
   [ -n "$made" ] || return 1
   [ ! -f "$top/scripts/i18n-gate.sh" ] || bash "$top/scripts/i18n-gate.sh" > /dev/null || { say "rebase ($1): the catalogs made again do not check (above)"; return 1; }
   say "rebase ($1): onto main $(git rev-parse --short origin/main), its catalog conflicts resolved by the generators"; }
-rebase_or_stop() { # rebase_or_stop WHEN: onto origin/main as it is now; a conflict stops the land (the lock, if held, goes with this process)
-  gitr fetch -q origin main || die "git fetch origin main failed (offline?); nothing pushed"
+rebase_or_stop() { # rebase_or_stop WHEN [nofetch]: onto origin/main as it is now; a conflict stops the land (the lock, if held, goes with this process)
+  [ "${2:-}" = nofetch ] || gitr fetch -q origin main || die "git fetch origin main failed (offline?); nothing pushed"
   pre=$(git rev-parse HEAD)
   if ! git rebase -q origin/main && ! catalogs_only "$1"; then
     if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
@@ -124,7 +124,7 @@ rebase_or_stop() { # rebase_or_stop WHEN: onto origin/main as it is now; a confl
 $odd
 fix: git config user.name i2cjak && git config user.email build@amemb.com (this repo's config), then re-author them: git rebase --exec 'git commit --amend --no-edit --reset-author' origin/main"; }
 if [ "$phase" = gate ]; then
-  rebase_or_stop "before the gate"
+  rebase_or_stop "before the gate" nofetch
   free_check
   tree=$(git rev-parse 'HEAD^{tree}'); gated=$(git rev-parse HEAD)   # what the gate sees: the merge phase lands this head, nothing committed after
   if [ "$(cat "$mark" 2>/dev/null)" = "$tree" ]; then say "tests already passed on this tree ($(printf %s "$tree" | cut -c1-10))"

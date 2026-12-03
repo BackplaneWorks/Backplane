@@ -185,6 +185,10 @@ function buildCss(): string {
   if (existsSync(usageCss)) {
     parts.push(readFileSync(usageCss, "utf8"));
   }
+  const lifecycleCss = join(SRC_DIR, "sidebar-lifecycle.css");
+  if (existsSync(lifecycleCss)) {
+    parts.push(readFileSync(lifecycleCss, "utf8"));
+  }
   const respCss = join(SRC_DIR, "viewers/responsive.css");
   if (existsSync(respCss)) {
     parts.push(readFileSync(respCss, "utf8"));

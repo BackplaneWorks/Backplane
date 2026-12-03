@@ -965,6 +965,7 @@ final class DataClient {
         threadSub = s.sub
     }
     private func refreshThread(_ id: String) async {
+        flushText()
         let g = gen
         guard let r: DEntriesPage = try? await call("thread.entries", ["thread": id, "limit": 40]), g == gen else { return }
         // keep what is still being sent
@@ -983,6 +984,7 @@ final class DataClient {
         let g = gen
         Task {
             guard let r: DEntriesPage = try? await call("thread.entries", ["thread": id, "limit": 40, "before": cursor]), g == gen else { older[id] = cursor; return }
+            flushText()
             let have = Set((entries[id] ?? []).map(\.id))
             entries[id] = r.entries.filter { !have.contains($0.id) } + (entries[id] ?? [])
             older[id] = r.next
@@ -1008,13 +1010,16 @@ final class DataClient {
         flushLists()
         switch k {
         case "thread.removed":
+            flushText()
             if let id = o["id"] as? String { threads.removeAll { $0.id == id }; entries[id] = nil; scheduleSave() }
         case "project.removed":
             if let id = o["id"] as? String { projects.removeAll { $0.id == id }; scheduleSave() }
         case "entry":
+            flushText()
             if let tid = o["thread"] as? String, let e = decode("entry", DEntry.self) { put(e, in: tid); if e.kind == "user", queues[tid] != nil { Task { await self.loadQueue(tid) } } }
         // feature `delete`: the hub deleted a message of an open thread, or a room's post (the room's page reads its posts again)
         case "entry.removed":
+            flushText()
             if let tid = o["thread"] as? String, let id = o["id"] as? String { dropEntry(tid, id) }
         case "room.post.removed":
             roomPostsMoved += 1
@@ -1043,9 +1048,8 @@ final class DataClient {
         case "home":
             home = decode("home", DHome.self)
         case "text":
-            if let tid = o["thread"] as? String, let eid = o["entry"] as? String, let add = o["append"] as? String,
-               var l = entries[tid], let i = l.firstIndex(where: { $0.id == eid }) {
-                l[i].text += add; l[i].live = true; entries[tid] = l
+            if let tid = o["thread"] as? String, let eid = o["entry"] as? String, let add = o["append"] as? String, !add.isEmpty, entries[tid] != nil {
+                queueText(tid, eid, add)
             }
         case "swarm":
             if let r = o["room"] as? String { swarmMoved[r, default: 0] += 1; swarmsMoved() }
@@ -1054,11 +1058,51 @@ final class DataClient {
         case "clear":
             Task { await self.cleared(o["keys"] as? [String] ?? [], badge: o["badge"] as? Int) }
         case "turn":
+            flushText()
             if let tid = o["thread"] as? String, let s = o["state"] as? String, let i = threads.firstIndex(where: { $0.id == tid }) {
                 threads[i].state = s
                 if tid == open { Task { await self.loadQueue(tid) } }
             }
         default: break
+        }
+    }
+    @ObservationIgnored private var dueText: [String: [String: String]] = [:]
+    @ObservationIgnored private var dueTextTask: Task<Void, Never>?
+
+    /// Coalesce streaming `text` deltas into a single array update (pure helper for unit tests).
+    static func applyTextDeltas(_ entries: [DEntry], deltas: [String: String]) -> [DEntry] {
+        guard !deltas.isEmpty, !entries.isEmpty else { return entries }
+        var out = entries
+        var changed = false
+        for i in out.indices {
+            if let add = deltas[out[i].id], !add.isEmpty {
+                out[i].text += add
+                out[i].live = true
+                changed = true
+            }
+        }
+        return changed ? out : entries
+    }
+
+    private func queueText(_ tid: String, _ eid: String, _ add: String) {
+        dueText[tid, default: [:]][eid, default: ""] += add
+        guard dueTextTask == nil else { return }
+        dueTextTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(33))
+            self?.flushText()
+        }
+    }
+
+    func flushText() {
+        dueTextTask?.cancel()
+        dueTextTask = nil
+        guard !dueText.isEmpty else { return }
+        let batch = dueText
+        dueText.removeAll(keepingCapacity: true)
+        for (tid, deltas) in batch {
+            guard let cur = entries[tid] else { continue }
+            let next = Self.applyTextDeltas(cur, deltas: deltas)
+            if next != cur { entries[tid] = next }
         }
     }
     @ObservationIgnored private var dueThreads: [DThread] = []

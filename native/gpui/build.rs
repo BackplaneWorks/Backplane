@@ -2,6 +2,7 @@
 mod winres;
 use std::{env, fs, path::PathBuf};
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     // the cef feature links libcef.so dynamically; the cef crate copies it beside the binary, so find it there (docs/browser-cef.md)
     // (Linux only: Windows finds libcef.dll beside the .exe by itself; macOS loads the framework at run time, viewers/cef.rs)
     if env::var_os("CARGO_FEATURE_CEF").is_some() && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") { println!("cargo:rustc-link-arg-bins=-Wl,-rpath,$ORIGIN"); }
@@ -34,5 +35,8 @@ fn main() {
         }
         theme.push_str("];\n");
     }
-    fs::write(PathBuf::from(env::var("OUT_DIR").unwrap()).join("theme.rs"),theme).unwrap();
+    let theme_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("theme.rs");
+    if fs::read_to_string(&theme_path).ok().as_deref() != Some(theme.as_str()) {
+        fs::write(&theme_path, theme).unwrap();
+    }
 }

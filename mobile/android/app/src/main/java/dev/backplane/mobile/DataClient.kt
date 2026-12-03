@@ -708,7 +708,38 @@ object DataClient {
     private suspend fun subscribeThread(id: String, g: Int) {
         val s = call("subscribe", JSONObject().put("topic", "thread").put("thread", id)); if (g == gen) threadSub = s.optInt("sub")
     }
+    private val pendingText = LinkedHashMap<String, LinkedHashMap<String, StringBuilder>>()
+    private var textFlushJob: Job? = null
+
+    private fun queueTextDelta(tid: String, eid: String, add: String) {
+        if (add.isEmpty()) return
+        val byEntry = pendingText.getOrPut(tid) { LinkedHashMap() }
+        byEntry.getOrPut(eid) { StringBuilder() }.append(add)
+        if (textFlushJob == null) {
+            textFlushJob = scope.launch {
+                delay(33)
+                flushTextDeltas()
+            }
+        }
+    }
+
+    internal fun flushTextDeltas() {
+        textFlushJob?.cancel()
+        textFlushJob = null
+        if (pendingText.isEmpty()) return
+        val batch = pendingText.mapValues { (_, m) -> m.mapValues { it.value.toString() } }
+        pendingText.clear()
+        var nextEntries = entries
+        for ((tid, deltas) in batch) {
+            val l = nextEntries[tid] ?: continue
+            val updated = coalesceTextDeltas(l, deltas)
+            if (updated !== l) nextEntries = nextEntries + (tid to updated)
+        }
+        if (nextEntries !== entries) entries = nextEntries
+    }
+
     private suspend fun refreshThread(id: String) {
+        flushTextDeltas()
         val g = gen
         val r = runCatching { call("thread.entries", JSONObject().put("thread", id).put("limit", 40)) }.getOrNull() ?: return
         if (g != gen) return
@@ -728,6 +759,7 @@ object DataClient {
         scope.launch {
             val r = runCatching { call("thread.entries", JSONObject().put("thread", id).put("limit", 40).put("before", cursor)) }.getOrNull()
             if (r == null || g != gen) { older = older + (id to cursor); return@launch }
+            flushTextDeltas()
             val have = (entries[id] ?: emptyList()).map { it.id }.toSet()
             entries = entries + (id to parseEntries(r.optJSONArray("entries")).filter { it.id !in have } + (entries[id] ?: emptyList()))
             if (!r.isNull("next")) older = older + (id to r.optString("next"))
@@ -741,12 +773,12 @@ object DataClient {
             "btw" -> { val tid = o.optString("thread"); if (btw[tid]?.q == o.optString("q")) btw = btw + (tid to Btw(o.optString("q"), o.optString("a"))) }
             "secret" -> scope.launch { refreshSecretAsks(o.optString("thread")) }
             "bots" -> scope.launch { runCatching { loadBots() } } // the bots or the home moved: read them again (an open uberbot chat follows it)
-            "thread.removed" -> { val id = o.optString("id"); threads = threads.filter { it.id != id }; entries = entries - id; save() }
+            "thread.removed" -> { flushTextDeltas(); val id = o.optString("id"); threads = threads.filter { it.id != id }; entries = entries - id; save() }
             "project.removed" -> { val id = o.optString("id"); projects = projects.filter { it.id != id }; save() }
             "project" -> o.optJSONObject("project")?.let { val p = parseProject(it); projects = (projects.filter { x -> x.id != p.id } + p).sortedByDescending { x -> x.updatedAt }; save() }
-            "entry" -> o.optJSONObject("entry")?.let { put(parseEntry(it), o.optString("thread")) }
+            "entry" -> { flushTextDeltas(); o.optJSONObject("entry")?.let { put(parseEntry(it), o.optString("thread")) } }
             // feature `delete`: the hub deleted a message of an open thread, or a room's post (the room's page reads its posts again)
-            "entry.removed" -> dropEntry(o.optString("thread"), o.optString("id"))
+            "entry.removed" -> { flushTextDeltas(); dropEntry(o.optString("thread"), o.optString("id")) }
             "room.post.removed" -> roomPostsMoved++
             "work" -> setWork(o.optString("thread"), o.optJSONObject("subs"))
             "sub" -> if (subOpen == o.optString("thread") to o.optString("key")) o.optJSONObject("view")?.let {
@@ -772,12 +804,11 @@ object DataClient {
             "swarm" -> Swarms.pushed(o.optString("room")) // a swarm's board, state or member turns moved: its list again, and an open board reads what is newer
             "text" -> {
                 val tid = o.optString("thread"); val eid = o.optString("entry"); val add = o.optString("append")
-                val l = entries[tid] ?: return
-                entries = entries + (tid to l.map { if (it.id == eid) it.copy(text = it.text + add, live = true) else it })
+                if (entries[tid] != null) queueTextDelta(tid, eid, add)
             }
             "notify" -> notify(o)
             "clear" -> cleared(o.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList())
-            "turn" -> { val tid = o.optString("thread"); val s = o.optString("state"); threads = threads.map { if (it.id == tid) it.copy(state = s) else it } }
+            "turn" -> { flushTextDeltas(); val tid = o.optString("thread"); val s = o.optString("state"); threads = threads.map { if (it.id == tid) it.copy(state = s) else it } }
         }
     }
     private fun upsert(t: DThread) {
@@ -1618,4 +1649,20 @@ data class DNoProvider(val reason: String, val head: String, val text: String, v
         }
         fun isSendError(msg: String): Boolean = msg.startsWith("No AI provider connected yet.")
     }
+}
+
+/** Coalesce streaming `text` deltas into a single list update (pure helper for unit tests). */
+internal fun coalesceTextDeltas(list: List<DEntry>, deltas: Map<String, String>): List<DEntry> {
+    if (deltas.isEmpty() || list.isEmpty()) return list
+    var changed = false
+    val out = list.map { e ->
+        val add = deltas[e.id]
+        if (add != null && add.isNotEmpty()) {
+            changed = true
+            e.copy(text = e.text + add, live = true)
+        } else {
+            e
+        }
+    }
+    return if (changed) out else list
 }

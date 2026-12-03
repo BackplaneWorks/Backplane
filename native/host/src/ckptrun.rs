@@ -7,7 +7,11 @@ use std::sync::Arc;
 /// finds nothing new writes nothing.
 pub fn start(hub: Arc<crate::hub::Hub>) {
     tokio::spawn(async move {
-        let mut wait = 10u64;
+        let mut wait = std::env::var("BACKPLANE_CKPT_INITIAL_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|s| s.clamp(1, 600))
+            .unwrap_or(10);
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(wait)).await; wait = 120;
             let h = hub.clone();

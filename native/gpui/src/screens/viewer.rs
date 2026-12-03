@@ -393,6 +393,17 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
             if f["paused"] == true { tools.push(command(cx, "follow-resume", t("gpui.follow.resume"), false, "follow", "resume".into())); }
         }
     }
+    // the rail's rare views, offered here instead of as rows of their own (the hub's `under`): Gerbers on the Board page (lit while the
+    // set is on show; pressed again, the board), Simulate on the Schematic page
+    let offered = |id: &str| viewer["rail"].as_array().is_some_and(|rows| rows.iter().any(|r| r["id"] == id && r["under"].is_string() && r["state"] != "disabled"));
+    if !diff_on && viewer["open"] == "board" && offered("gerbers") {
+        let mut tool = button(cx, "rail-gerbers", trs("Gerbers"), Press::Rail(if gerbers { "board" } else { "gerbers" }));
+        tool.active = gerbers;
+        tools.push(hint(tool, trs("Gerbers"), "G"));
+    }
+    if !diff_on && viewer["open"] == "schematic" && offered("simulation") && crate::viewers::kicad_pane::rail_simulation(viewer, crate::viewers::kicad_pane::can_embed(addr, thread)).is_some() {
+        tools.push(hint(button(cx, "rail-simulation", trs("Simulation"), Press::Simulate), trs("Simulation"), "I"));
+    }
     match kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, false, crate::viewers::kicad_pane::can_embed(addr, thread)) {
         KicadOffer::Pane => {
             let pending = crate::viewers::kicad_pane::edit_pending(crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or("")));

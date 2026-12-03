@@ -90,7 +90,9 @@ pub struct TurnGuard {
 pub const MASS_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Whether the next turn is a review: a request for one starts it, and it lasts through the follow-ups until a message asks for a change.
-pub fn review_next(prev: bool, text: &str) -> bool { sn::is_review(text) || (prev && !sn::asks_change(text)) }
+/// Only a thread's FIRST message can start one (`first`: the thread has no answer yet): asked in the middle of design work, "what's left to
+/// be done?" or "bring up the main items from the review" left a working thread read-only for no reason (the person, 2026-12-03).
+pub fn review_next(prev: bool, first: bool, text: &str) -> bool { (first && sn::is_review(text)) || (prev && !sn::asks_change(text)) }
 /// What a review turn may still send to KiCad: reads, opening a document, the view (layers, selection), checks and exports.
 pub fn review_allows(ty: &str) -> bool {
     let n = ty.rsplit('.').next().unwrap_or(ty);
@@ -209,8 +211,11 @@ impl Agents {
     }
     /// Compute the snapshot and review state without mutating `self.turn_guards` (used so a timed-out detached call cannot overwrite a newer turn).
     async fn compute_guard(self: &Arc<Self>, th: &str, cwd: &str, text: Option<&str>, new_turn: bool, emit_say: bool) -> TurnGuard {
-        let cur = self.world().await.setting(&review_key(th)).to_string(); let prev = cur == "1";
-        let review = text.map_or(prev, |t| review_next(prev, t));
+        let w = self.world().await;
+        let cur = w.setting(&review_key(th)).to_string(); let prev = cur == "1";
+        let first = w.threads.get(th).map_or(true, |t| t.last_assistant.is_empty());
+        drop(w);
+        let review = text.map_or(prev, |t| review_next(prev, first, t));
         // a new message decides afresh; the person's "off" ("0") lasts until it, a late guard (no text) keeps what is set
         let want = if review { "1" } else if text.is_none() { cur.as_str() } else { "" };
         if want != cur { let now = now_s(); self.commit_events(vec![json!({"$":"SettingSet","key":review_key(th),"value":want,"at":now})]).await }
@@ -529,16 +534,19 @@ pub async fn review_changes(top: &str, reference: &str) -> Vec<String> {
 mod tests {
     use super::*;
     #[test] fn review_mode_starts_with_a_review_request_and_ends_with_a_change_request() {
-        assert!(review_next(false, "review my project and make a task list"));
-        assert!(review_next(true, "thanks, and the schematic?"), "a follow-up stays a review");
-        assert!(!review_next(true, "ok, go ahead and fix the first three"), "a change request ends it");
-        assert!(!review_next(false, "route the USB pair"));
+        assert!(review_next(false, true, "review my project and make a task list"));
+        assert!(review_next(true, false, "thanks, and the schematic?"), "a follow-up stays a review");
+        assert!(!review_next(true, false, "ok, go ahead and fix the first three"), "a change request ends it");
+        assert!(!review_next(false, true, "route the USB pair"));
         // #1305: a design brief that asks for a summary starts none, and ends one
         let pogo = include_str!("../../../../test/fixtures/review/i1305-pogo.txt");
-        assert!(!review_next(false, pogo) && !review_next(true, pogo));
-        for t in ["keep going", "yes please", "ok, continue", "carry on with the layout", "design a new footprint for J1", "write the fab.json"] { assert!(!review_next(true, t), "{t} ends a review") }
-        for t in ["and the power section?", "what about U3's decoupling?", "ok thanks, anything else on the silkscreen?"] { assert!(review_next(true, t), "{t}: a follow-up question stays a review") }
-        assert!(!review_next(false, "status?"), "a status question starts none");
+        assert!(!review_next(false, true, pogo) && !review_next(true, false, pogo));
+        for t in ["keep going", "yes please", "ok, continue", "carry on with the layout", "design a new footprint for J1", "write the fab.json"] { assert!(!review_next(true, false, t), "{t} ends a review") }
+        for t in ["and the power section?", "what about U3's decoupling?", "ok thanks, anything else on the silkscreen?"] { assert!(review_next(true, false, t), "{t}: a follow-up question stays a review") }
+        assert!(!review_next(false, true, "status?"), "a status question starts none");
+        for t in ["ok so what's left to be done? do we have 10 in cart?", "ok bring up again the main items from the review that i actually need to care about", "review what the agent just did"] {
+            assert!(!review_next(false, false, t), "{t}: mid-thread, never read-only"); }
+        assert!(review_next(false, true, "what's left to do on this board?"), "the same words as a thread's first message: a review");
     }
     #[test] fn a_review_may_read_check_and_export_but_not_write() {
         for ty in ["kiapi.common.commands.GetItems", "kiapi.common.commands.GetOpenDocuments", "kiapi.common.commands.OpenDocument", "kiapi.common.commands.SetVisibleLayers", "kiapi.board.commands.RunChecks", "kiapi.common.commands.ExportGerbers"] { assert!(review_allows(ty), "{ty}") }

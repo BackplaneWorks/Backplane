@@ -413,6 +413,12 @@ fn panel_json(p: &Proj, mut v: Value) -> Value {
     v["groups"] = Value::Array(fd::groups_within(&all, 48_000));
     v
 }
+/// The rail's Review badge (present/rail.rs): the Checks panel's own count (errors and warnings) and whether one is an error; (0, false) for
+/// a project with no result. `project` is a project file or its folder.
+pub fn open_findings(project: &str) -> (usize, bool) {
+    let Ok(pro) = embed::resolve_pro(project) else { return (0, false) };
+    with(&pro, |p| { let c = fd::counts(&all_findings(p, "")); (c.error + c.warning, c.error > 0) }).unwrap_or((0, false))
+}
 pub fn info_key(pro: &str) -> String { format!("kicad.checks.{}", ks::digest(pro)) }
 
 // The loop -----------------------------------------------------------------------------------------------------------------------
