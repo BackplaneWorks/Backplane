@@ -64,6 +64,29 @@ struct DBotCat: View {
     }
 }
 
+/// Isolated bouncing cat avatar: runs a calm 1.6 s ~2.5 pt hop ONLY when `bouncing` is true and Reduce Motion is off.
+/// Zero TimelineView / 0% idle CPU when idle or when Reduce Motion is enabled, and never triggers parent list re-layouts.
+struct DBouncingBotCat: View {
+    let client: DataClient
+    let look: Int
+    let color: String
+    let size: CGFloat
+    let bouncing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if bouncing && !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
+                let ms = ctx.date.timeIntervalSinceReferenceDate * 1000.0
+                DBotCat(client: client, look: look, color: color, size: size)
+                    .offset(y: Home.bounceOffset(elapsedMs: ms))
+            }
+        } else {
+            DBotCat(client: client, look: look, color: color, size: size)
+        }
+    }
+}
+
 /// Settings, Agents: "Your uberbot". Its name with a live cat beside it, the colours, Different cat and The name's cat; each change goes to
 /// `bot.cat` and the bots are read again.
 struct DataUberSection: View {

@@ -214,4 +214,23 @@ class MobileSectionsTest {
         assertEquals(listOf("stale"), quietInbox(p.inbox).map { it.id })
         assertEquals("Settle 4", p.inbox[0].headAction?.label)
     }
+
+    @Test fun crewDockBounceCurveAndAttentionDetection() {
+        assertEquals(0f, crewBounceOffsetDp(0f), 0.001f)
+        assertEquals(-CREW_BOUNCE_AMPLITUDE_DP, crewBounceOffsetDp(360f), 0.05f)
+        assertEquals(0f, crewBounceOffsetDp(800f), 0.001f)
+        assertEquals(0f, crewBounceOffsetDp(1600f), 0.001f)
+
+        assertTrue(botNeedsAttention("t1", "asking", 0))
+        assertTrue(botNeedsAttention("t1", "idle", 1))
+        assertTrue(botNeedsAttention("t1", "failed", 0))
+        assertTrue(botNeedsAttention("t1", "idle", 0, needsRowIds = setOf("t1")))
+        assertFalse(botNeedsAttention("t1", "working", 0))
+        assertFalse(botNeedsAttention("t1", "idle", 0))
+
+        assertEquals(BotStatusLine("needs you", "bad"), botStatusLine("", "t1", "idle", 1, uber = true))
+        assertEquals(BotStatusLine("working", "run"), botStatusLine("", "t1", "working", 0, uber = false))
+        assertEquals(BotStatusLine("failed", "bad"), botStatusLine("", "t1", "failed", 0, uber = false))
+        assertEquals(BotStatusLine("uberbot", "dim"), botStatusLine("", "t1", "idle", 0, uber = true))
+    }
 }

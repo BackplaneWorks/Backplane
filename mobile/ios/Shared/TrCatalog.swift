@@ -533,6 +533,8 @@ sidebar.crew.bots	Bots	ボット	Bots
 sidebar.crew.rooms	Rooms	ルーム	Salas
 sidebar.crew.asks	asks	確認待ち	pregunta
 sidebar.crew.working	working	実行中	trabajando
+sidebar.crew.dock.expand	Expand crew	クルーを展開	Expandir equipo
+sidebar.crew.dock.collapse	Collapse crew	クルーを折りたたむ	Contraer equipo
 sidebar.focus.clear	Nothing needs you. Nothing is running.	対応待ちはありません。実行中のものもありません。	Nada te necesita. Nada está en marcha.
 sidebar.needs	Needs you	要対応	Te necesita
 sidebar.running.lower	running	実行中	en marcha

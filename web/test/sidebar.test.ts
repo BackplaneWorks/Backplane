@@ -13,6 +13,8 @@ const {
   sectionTabOf,
   deriveSideTabs,
   botMoodWord,
+  botEffectiveMood,
+  botNeedsAttention,
   crewDockSummary,
   CHATS,
   SIDEBAR_CACHE_KEY,
@@ -216,5 +218,29 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(sidebarSrc).toContain("renderAgendaRow");
     expect(shellCss).toContain(".bp-inbox-detail");
     expect(shellCss).toContain(".bp-agenda-row");
+  });
+
+  test("Expandable Crew dock and gentle needs-you cat bounce respect attention state and reduced motion", () => {
+    const lifecycleCss = readFileSync(join(root, "src/sidebar-lifecycle.css"), "utf8");
+    expect(botNeedsAttention({ thread: "t1", mood: "wait" })).toBe(true);
+    expect(botNeedsAttention({ thread: "t1", mood: "error" })).toBe(true);
+    expect(botNeedsAttention({ thread: "t1", mood: "work" })).toBe(false);
+    expect(botNeedsAttention({ thread: "t1", mood: "idle" })).toBe(false);
+    expect(botNeedsAttention({ thread: "t1", mood: "sleep" })).toBe(false);
+
+    // Derives attention from matching thread waiting/failed or hub needs section
+    expect(botNeedsAttention({ thread: "t2" }, [{ id: "t2", project: "", title: "Bub", state: "idle", updatedAt: 1, waiting: 1 }])).toBe(true);
+    expect(botNeedsAttention({ thread: "t2" }, [{ id: "t2", project: "", title: "Bub", state: "failed", updatedAt: 1 }])).toBe(true);
+    expect(botNeedsAttention({ thread: "t2" }, [{ id: "t2", project: "", title: "Bub", state: "working", updatedAt: 1 }])).toBe(false);
+    expect(botEffectiveMood({ thread: "t2" }, [{ id: "t2", project: "", title: "Bub", state: "working", updatedAt: 1 }])).toBe("work");
+    expect(botNeedsAttention({ thread: "t3", mood: "idle" }, [], [{ id: "needs", kind: "threads", title: "Needs you", rows: [{ id: "t3", title: "Bub" }] }])).toBe(true);
+
+    // Expandable drawer & toggle + reduced-motion bounce guard
+    expect(sidebarSrc).toContain('data-testid", "crew-dock-toggle"');
+    expect(sidebarSrc).toContain('data-testid", "crew-dock-drawer"');
+    expect(sidebarSrc).toContain("bp-cat-bounce");
+    expect(lifecycleCss).toContain("@keyframes bp-cat-needs-bounce");
+    expect(lifecycleCss).toContain(".bp-crew-dock-drawer.open");
+    expect(lifecycleCss).toContain("@media (prefers-reduced-motion: reduce)");
   });
 });

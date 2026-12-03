@@ -700,18 +700,143 @@
   display: none;
 }
 
-/* ---- 38px 1-Row Foot Crew Dock (real Bub 26px cat + 20px crew cats + `+N ›`) ---- */
+/* ---- Expandable Foot Crew Dock (38px compact bar + smooth upward drawer + gentle needs-you cat bounce) ---- */
 .bp-crew-dock {
-  height: 38px;
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--rule);
+  background: var(--bg);
+  box-sizing: border-box;
+}
+.bp-crew-dock-bar {
+  height: 38px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   padding: 0 8px 0 10px;
-  border-top: 1px solid var(--rule);
-  background: var(--bg);
   box-sizing: border-box;
+}
+.bp-crew-dock-drawer {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 160ms ease-out;
+  background: var(--panel, var(--bg));
+}
+.bp-crew-dock-drawer.open {
+  grid-template-rows: 1fr;
+  border-bottom: 1px solid var(--rule);
+}
+.bp-crew-dock-drawer-inner {
+  overflow: hidden;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.bp-crew-dock-drawer-head {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--rule);
+  flex-shrink: 0;
+}
+.bp-crew-dock-drawer-title {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+}
+.bp-crew-dock-drawer-list {
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0;
+}
+.bp-crew-dock-exp-row {
+  appearance: none;
+  width: 100%;
+  height: 30px;
+  border: 0;
+  border-left: 2px solid transparent;
+  background: transparent;
+  padding: 0 10px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--dim);
+  box-sizing: border-box;
+}
+.bp-crew-dock-exp-row.is-uber {
+  height: 34px;
+}
+.bp-crew-dock-exp-row:hover,
+.bp-crew-dock-exp-row.active {
+  background: var(--raise);
+  color: var(--text);
+}
+.bp-crew-dock-exp-row.active {
+  border-left-color: var(--accent);
+}
+.bp-crew-dock-exp-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bp-crew-dock-exp-row.is-uber .bp-crew-dock-exp-name {
+  font-weight: 600;
+  color: var(--text);
+}
+.bp-crew-dock-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 3px 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bp-crew-dock-toggle:hover,
+.bp-crew-dock-toggle.open {
+  color: var(--text);
+  background: var(--raise);
+}
+.bp-crew-dock-chev {
+  font-size: 10px;
+  line-height: 1;
+}
+@keyframes bp-cat-needs-bounce {
+  0%, 46%, 100% {
+    transform: translateY(0);
+  }
+  23% {
+    transform: translateY(-2.5px);
+  }
+}
+.bp-cat-bounce {
+  animation: bp-cat-needs-bounce 1.6s ease-in-out infinite;
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .bp-cat-bounce {
+    animation: none;
+  }
+  .bp-crew-dock-drawer {
+    transition: none;
+  }
 }
 .bp-crew-dock-uber {
   appearance: none;
