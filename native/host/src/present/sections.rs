@@ -521,8 +521,17 @@ pub fn order_wait(state: &str, at: u64) -> Option<Wait> {
     let until = match state { "paid" | "placed" => at + ORDER_MADE, "shipped" => at + ORDER_SHIPPED, "delivered" => at, _ => return None };
     Some(Wait { on: "fab", since: at, until })
 }
+/// A thread that does nothing but watch its order (`order.wait.<thread>`, no shell, watch or subagent of its own) with no step recorded yet
+/// (`order.state.<thread>`) is an order all the same: its project waits on the fab since the thread last moved, as a placed one does. So a
+/// quiet "Order rev B: 10 boards" is in Waiting as Fab, with no tag, and not in Running for a week.
 fn order_of(p: &MergedProject) -> Option<Wait> {
-    p.threads.iter().filter(|t| t.machine.is_empty()).filter_map(|t| { let v = get(t.src?, &format!("{ORDER_STATE}{}", t.id)); let (state, at) = v.split_once('|')?; order_wait(state, at.parse().ok()?) }).max_by_key(|w| w.since)
+    p.threads.iter().filter(|t| t.machine.is_empty()).filter_map(|t| { let st = t.src?;
+        let v = get(st, &format!("{ORDER_STATE}{}", t.id));
+        if let Some((state, at)) = v.split_once('|') { return order_wait(state, at.parse().ok()?) }
+        let watches_only = !get(st, &format!("order.wait.{}", t.id)).is_empty() && get(st, &format!("bg.{}", t.id)).is_empty() && get(st, &format!("watch.{}", t.id)).is_empty()
+            && !st.tasks.values().any(|(p, _, _, _)| p == &t.id) && !t.archived && t.activity > 0;
+        watches_only.then(|| Wait { on: "fab", since: t.activity, until: t.activity + ORDER_MADE })
+    }).max_by_key(|w| w.since)
 }
 /// Whether all a thread does is wait on its order (`order.wait.<thread>`, no turn, shell, watch or subagent of its own).
 fn order_only(f: &Th) -> bool {
@@ -590,6 +599,8 @@ pub const UNREAD_KEEP: u64 = 14 * 86400;
 pub const RECENT_ROWS: usize = 8;
 /// The unread results a folded Recently finished still lists (its head says how many there are)
 pub const RECENT_FOLDED: usize = 3;
+/// The rows of Needs you, Running and Waiting under which a shut New results still lists its first results (`build`).
+pub const FOCUS_ROOM: usize = 10;
 
 // ---- the sections ---------------------------------------------------------------------------------------------------------
 pub struct Ctx<'a> {
@@ -1010,6 +1021,7 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
     // Recently finished: what completed in the last two days, newest first, each row saying what it did (present/home.rs). The person reads results
     // here without opening every thread; a row leaves by age, not by being settled. Swarm members stay rolled up under their parent swarm, and the
     // section folds by default so finished rows do not crowd active work in the narrow sidebar.
+    let mut recent_peek: Vec<Value> = vec![];
     { let mut recent: Vec<(u64, Value)> = vec![];
       for (p, ths) in rows.iter().zip(&facts_of) {
           for f in ths.iter().filter(|f| !f.t.archived && !snoozed(f, c.now) && !st.swarm_of.contains_key(&f.t.id)) {
@@ -1043,6 +1055,7 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
           let news = !open && un > 0;
           // shut, it is one line in the Focus tab: its head names the newest unread results (`summary`), and a press lists them all
           let names = shown.iter().map(|r| text_of(r, "title")).collect::<Vec<_>>().join(", ");
+          if news { recent_peek = shown.clone(); }
           let shown = if news { vec![] } else { shown };
           let more = 0;
           out.push(json!({"id":"recent","kind":"threads","title":if news { "New results" } else { "Recently finished" },"count":if news { un } else { n },"fold":true,"open":open,"toggle":"sec:recent",
@@ -1183,6 +1196,14 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
         let w = out.remove(i);
         let at = out.iter().rposition(|x| matches!(x["id"].as_str(), Some("bub" | "needs" | "running"))).map_or(0, |j| j + 1);
         out.insert(at, w);
+    }
+    // a calm Focus has room: with FOCUS_ROOM rows or fewer in Needs you, Running and Waiting, a shut New results lists its first unread
+    // results (RECENT_FOLDED, one line each) and says how many more; a full one keeps it to its head's one line, so Focus stays one screen
+    if !recent_peek.is_empty() {
+        let busy: usize = out.iter().filter(|x| matches!(x["id"].as_str(), Some("needs" | "running" | "waiting"))).map(|x| x["rows"].as_array().map_or(0, Vec::len)).sum();
+        if busy <= FOCUS_ROOM { if let Some(r) = out.iter_mut().find(|x| x["id"] == "recent") {
+            let n = r["count"].as_u64().unwrap_or(0) as usize;
+            r["more"] = json!(n.saturating_sub(recent_peek.len())); r["summary"] = json!(""); r["rows"] = json!(recent_peek); } }
     }
     // each section says which of the sidebar's tabs it is under (`tab_of`)
     for x in out.iter_mut() { let t = tab_of(x["id"].as_str().unwrap_or("")); if !t.is_empty() { x["tab"] = json!(t); } }
