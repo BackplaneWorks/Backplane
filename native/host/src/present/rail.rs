@@ -33,6 +33,13 @@ pub fn live(rail: &mut Value, diff_files: usize, browser: bool) {
         if row["id"] == "browser" && browser { row["badge"] = json!({"tone": "ok"}); }
     }
 }
+/// A page with no thread open (a room's, a linked machine's bot's): every entry but the terminal cannot open, so it folds and says why.
+pub fn off(rail: &mut Value) {
+    for row in rail.as_array_mut().into_iter().flatten().filter(|r| r["id"] != "terminal") {
+        row["state"] = json!("disabled"); row["fold"] = json!(true); row["present"] = json!(false); row["why"] = json!("Open a thread to use this");
+        if let Some(o) = row.as_object_mut() { o.remove("badge"); }
+    }
+}
 /// The files the thread changed, from the hub's `rail.diff` info: a JSON object of thread to count.
 pub fn diff_files(hub_info: &Value, thread: &str) -> usize {
     serde_json::from_str::<Value>(hub_info["rail.diff"].as_str().unwrap_or("")).ok().and_then(|m| m[thread].as_u64()).unwrap_or(0) as usize
@@ -162,6 +169,18 @@ mod tests {
         }
         let warn = rail(RailInput { schematic: true, findings: (2, false), ..Default::default() });
         assert_eq!(warn.as_array().unwrap().iter().find(|r| r["id"] == "review").unwrap()["badge"], json!({"text": "2", "tone": "warn"}));
+    }
+
+    #[test]
+    fn a_page_with_no_thread_folds_all_but_the_terminal() {
+        let mut rows = rail(RailInput { board: true, schematic: true, findings: (3, true), terminal: (true, true), page: "board", ..Default::default() });
+        off(&mut rows);
+        for row in rows.as_array().unwrap() {
+            let terminal = row["id"] == "terminal";
+            assert_eq!((row["fold"] == true, row["state"] == "disabled"), (!terminal, !terminal), "{row}");
+            assert_eq!(row.get("badge").is_some(), terminal);
+        }
+        let mut none = Value::Null; off(&mut none); assert!(none.is_null());
     }
 
     #[test]
