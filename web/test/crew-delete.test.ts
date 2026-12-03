@@ -168,3 +168,65 @@ describe("web sidebar crew delete (bot.delete / room.delete)", () => {
     expect(deletedRooms).toEqual(["r1"]);
   });
 });
+
+describe("web top-bar crew pill (Bub | faces +n ▾) and its switcher", () => {
+  const winDispatch = (type: string, ev: Record<string, unknown>) => { for (const fn of winListeners[type] ?? []) fn(ev as never); };
+  test("Bub opens in one press, the switcher lists every bot, and a press outside or Escape shuts it", () => {
+    body.replaceChildren();
+    const host = new StubEl("div");
+    const crewHost = new StubEl("div");
+    body.append(host, crewHost);
+    const picked: string[] = [];
+    let shown = 0;
+    const sb = new SidebarView(host as unknown as HTMLElement, {
+      onSelectThread: () => {},
+      onNewThread: () => {},
+      onSelectBot: (b) => { picked.push(b.id); },
+      onShowSidebar: () => { shown += 1; },
+    }, crewHost as unknown as HTMLElement);
+
+    // Bub alone: the pill is Bub and the chevron, and lives in the top bar's host (none of it in the sidebar)
+    sb.setData([], [], [{ id: "bub", name: "Bub", thread: "t-uber", uber: true }], []);
+    expect(crewHost.find("crew-pill")).not.toBeNull();
+    expect(host.find("crew-pill")).toBeNull();
+    crewHost.find("crew-pill-uber")!.click();
+    expect(picked).toEqual(["bub"]);
+
+    // Bub and four bots: the one that asks shows first; "+1" for the rest
+    sb.setData([], [], [
+      { id: "bub", name: "Bub", thread: "t-uber", uber: true },
+      { id: "b1", name: "fw", thread: "t1", mood: "idle" },
+      { id: "b2", name: "critic", thread: "t2", mood: "wait" },
+      { id: "b3", name: "docs", thread: "t3", mood: "work" },
+      { id: "b4", name: "bom", thread: "t4", mood: "sleep" },
+    ], []);
+    const toggle = crewHost.find("crew-pill-toggle")!;
+    expect(toggle.children.filter((c) => c.className.includes("bp-crew-pill-face")).length).toBe(3);
+    expect(toggle.children[0].className).toContain("bp-cat-bounce");
+    expect(toggle.children.some((c) => c.textContent === "+1")).toBe(true);
+    expect(crewHost.find("crew-pop")).toBeNull();
+
+    crewHost.find("crew-pill-toggle")!.click();
+    expect(crewHost.find("crew-pop")).not.toBeNull();
+    for (const id of ["bub", "b1", "b2", "b3", "b4"]) expect(crewHost.find(`crew-pop-row-${id}`)).not.toBeNull();
+    crewHost.find("crew-pop-row-b2")!.click();
+    expect(picked).toEqual(["bub", "b2"]);
+    expect(crewHost.find("crew-pop")).toBeNull();
+
+    // a press inside keeps it, outside shuts it; Escape shuts it too
+    crewHost.find("crew-pill-toggle")!.click();
+    winDispatch("mousedown", { target: crewHost.find("crew-pop") });
+    expect(crewHost.find("crew-pop")).not.toBeNull();
+    winDispatch("mousedown", { target: host });
+    expect(crewHost.find("crew-pop")).toBeNull();
+    crewHost.find("crew-pill-toggle")!.click();
+    winDispatch("keydown", { key: "Escape" });
+    expect(crewHost.find("crew-pop")).toBeNull();
+
+    // Crew › opens the sidebar's Crew tab, unfolding the sidebar
+    crewHost.find("crew-pill-toggle")!.click();
+    crewHost.find("crew-pop-open-tab")!.click();
+    expect(shown).toBe(1);
+    expect(host.find("crew-bot-b1")).not.toBeNull();
+  });
+});

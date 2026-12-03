@@ -798,8 +798,8 @@ impl Backplane {
         // always on: listening is shown at the top of the sidebar whenever it is on
         if let Some(r) = crate::screens::voice::always_row(cx, light, &self.screens.voice, self.screens.voice.always_wanted) { rows.push(r); }
         let mut ctl: Vec<CtlEntry> = Vec::new();
-        // the tabs (Focus, Projects, Crew) over the list, the Crew tab's rows, and the crew's dock at the foot (screens/sidetabs.rs): no band of
-        // cats over the list, so the first row of work is right under the tabs
+        // the tabs (Focus, Projects, Crew) over the list and the Crew tab's rows (screens/sidetabs.rs); Bub and the crew's switcher are in the
+        // top bar (screens/crewbar.rs): no band of cats over the list, so the first row of work is right under the tabs
         let tab = self.side_tab();
         let searching = !crate::screens::projects::query(&self.data).is_empty();
         let crew = self.side_crew(cx, light, &mut ctl);
@@ -941,8 +941,7 @@ impl Backplane {
             .child(crew.tabs)
             .child(div().flex_1().min_h_0().relative().flex().flex_col()
                 .child(div().id("sidebar-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.screens.side_scroll).pb_3().children(rows))
-                .child(crate::screens::scrollbar::bar("sidebar", crate::screens::scrollbar::Src::Handle(self.screens.side_scroll.clone()), light)))
-            .child(crew.dock).into_any_element()
+                .child(crate::screens::scrollbar::bar("sidebar", crate::screens::scrollbar::Src::Handle(self.screens.side_scroll.clone()), light))).into_any_element()
     }
     /// The viewer's page, a part of the window (part.rs): a board or schematic is drawn again only when the page itself changed, not for
     /// a hover in the sidebar or the caret's blink.
@@ -1139,6 +1138,9 @@ impl Render for Backplane {
         if self.input.read(cx).light != light { self.input.update(cx, |i, _| i.light = light); for i in self.screens.ask_inputs.values() { i.update(cx, |i, _| i.light = light); } }
         // the page's Terminal press chose its thread (Backplane::page_act): the terminal opens on it now that the window is here
         if std::mem::take(&mut self.screens.projects.term_want) && !self.screens.term.open { self.term_toggle(window, cx); }
+        // the crew pill for the top bar's right group (screens/crewbar.rs); the sidebar's fold it reads is last frame's (a full-window
+        // KiCad folds the top bar to no height, the pill with it)
+        let top_crew = self.top_crew(cx, light);
         let thread = &self.data["thread"];
         let dictating = self.screens.voice.views.get(&self.selected).map_or(false, |v| v["on"] == true);
         let has_thread = thread.is_object();
@@ -1638,6 +1640,8 @@ impl Render for Backplane {
                 .children(top_mid)
                 // the window's own controls: Jump gives up room first (down to 120 px) on a narrow window, so Settings is never cut off
                 .child(div().relative().min_w_0().flex().items_center().gap_3().child(crate::screens::head::measure(cx, self.screens.head.right.clone()))
+                    // the crew: Bub and the switcher (screens/crewbar.rs), first in the group so the command bar gives up room before it does
+                    .children(top_crew)
                     /* i18n-ok: ui: ids (tips go through keys::tip, words through trs) */ .child(with_rect(div().id("palette-bar").cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.palette_open(cx))).tooltip(crate::keys::tip("Jump or run a command", &crate::keys::hint(&self.local, "palette"), light)), || "ui:Jump or run a command".to_string()).w(crate::scale::tpx(320.)).min_w(px(120.)).flex_shrink().overflow_hidden().px_2().flex().items_center().gap_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(ic(light, "chevron-right", 13., "faint")).child(trs("Jump or run a command"))
                         // held Ctrl: its key at the end of the bar (0.14's "Ctrl K"), in room the bar always has
                         .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(div().flex_1()).child(div().flex().gap(px(2.)).children(crate::keys::caps(&crate::keys::hint(&self.local, "palette")).iter().map(|k| crate::screens::hints::cap(light, k, false))))))
