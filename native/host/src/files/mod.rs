@@ -57,7 +57,7 @@ pub async fn root_of(hub: &Arc<Hub>, id: &str) -> Option<PathBuf> {
 
 /// The rail's Diff badge (present/rail.rs): how many files each thread's diff holds, as the hub's info `rail.diff` (a JSON object of
 /// thread to count, zero left out), so every client's rail says it without the Diff page having been opened. Counted when a turn ends
-/// (agents/design.rs) and whenever the Diff page reads the diff; at most RAIL_DIFF_KEPT threads, the oldest counted going first.
+/// (agents/mod.rs, after its checkpoint) and whenever the Diff page reads the diff; at most RAIL_DIFF_KEPT threads, the oldest counted going first.
 static RAIL_DIFF: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
 const RAIL_DIFF_KEPT: usize = 200;
 /// The files a unified diff names.
@@ -72,12 +72,13 @@ fn rail_diff_keep(thread: &str, n: usize) -> Option<String> {
 pub async fn rail_diff_set(hub: &Arc<Hub>, thread: &str, n: usize) {
     if let Some(text) = rail_diff_keep(thread, n) { hub.set_info("rail.diff", &text).await; }
 }
-/// Count the thread's diff now (a turn ended): nothing for a thread with no folder or no repository.
-pub async fn rail_diff_count(hub: &Arc<Hub>, thread: &str) {
-    let Some(cwd) = root_of(hub, thread).await else { return };
-    let cwd = cwd.to_string_lossy().into_owned();
-    if !git::is_repo(&cwd).await { return }
-    let diff = git::diff(&cwd, thread, "0", "-1").await;
+/// A turn ended and its checkpoint is made (agents/mod.rs): count the files between the thread's first checkpoint and that one. It reads
+/// refs only; the work tree is never snapshotted here, so the next turn's start and its checkpoint wait on nothing.
+pub async fn rail_diff_count(hub: &Arc<Hub>, thread: &str, cwd: &str) {
+    if cwd.is_empty() || !git::is_repo(cwd).await { return }
+    let n = git::checkpoint_count(cwd, thread).await;
+    if n < 2 { return }
+    let diff = git::checkpoint_diff(cwd, thread, 0, n - 1).await;
     if !git::failed(&diff) { rail_diff_set(hub, thread, diff_files(&diff)).await; }
 }
 

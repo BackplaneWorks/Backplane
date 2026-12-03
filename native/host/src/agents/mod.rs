@@ -1430,7 +1430,7 @@ impl Actor {
                     match j {
                         HistJob::Start(cwd, entry) => { hist::checkpoint0(hist::code_dir(&hub, &th, &cwd).await, th.clone()).await; hist::step(hub, th, cwd, entry, home, "start").await }
                         HistJob::Step(cwd, entry) => hist::step(hub, th, cwd, entry, home, "").await,
-                        HistJob::End(cwd) => { let _done = EndDone(ends); hist::step(hub.clone(), th.clone(), cwd.clone(), String::new(), home, "").await; let code = hist::code_dir(&hub, &th, &cwd).await; hist::checkpoint(code, th).await }
+                        HistJob::End(cwd) => { let _done = EndDone(ends); hist::step(hub.clone(), th.clone(), cwd.clone(), String::new(), home, "").await; let code = hist::code_dir(&hub, &th, &cwd).await; hist::checkpoint(code.clone(), th.clone()).await; crate::files::rail_diff_count(&hub, &th, &code).await /* the rail's Diff badge, from the checkpoint just made */ }
                     } } }));
             }
             let tx = self.hist_tx.as_ref().unwrap();

@@ -93,6 +93,8 @@ fn strip_additive_2a(mut v: Value) -> Value {
             for entry in rail {
                 if let Some(eo) = entry.as_object_mut() {
                     eo.remove("present");
+                    // additive since the rail's fold and live signals (present/rail.rs): main's snapshot has none of them
+                    eo.remove("fold"); eo.remove("under"); eo.remove("badge");
                 }
             }
         }
@@ -101,10 +103,13 @@ fn strip_additive_2a(mut v: Value) -> Value {
 }
 
 fn snap_step(st: &State, sess: &Value, cmds: &[Value], root: &str) -> Value {
+    // `@rp.last` (the Review tab last on show) is additive since the rail's Review follows its badge: main's snapshot has none
+    let mut drafts = normalize(&sess["drafts"], root);
+    if let Some(o) = drafts.as_object_mut() { o.retain(|k, _| !k.starts_with("@rp.last:")); }
     let v = viewer::viewer_json(st, &json!({}), sess).expect("viewer_json must succeed");
     json!({
         "cmds": normalize(&Value::Array(cmds.to_vec()), root),
-        "drafts": normalize(&sess["drafts"], root),
+        "drafts": drafts,
         "info": normalize(&sess["info"], root),
         "viewer": normalize(&strip_additive_2a(v), root),
     })

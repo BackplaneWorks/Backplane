@@ -219,6 +219,8 @@ fn open_review_ab(session: &Value, hub: &str, sel: &str, page: &str, ab: &str, m
     // the watch is stopped for the drawing's own root: kicad.watch names no root once the drawing is put away
     b.view(session, sel, "review", page);
     b.patch_d.insert(format!("@rp.versions:{sel}"), json!(ab));
+    // the tab last on show: the rail's Review opens there again (present/viewer.rs review_page)
+    b.patch_d.insert(format!("@rp.last:{sel}"), json!(page));
     if page == "release" || !managed || (page == "bom" && !ab.is_empty()) { ask_page_ab(&mut b, sel, page, ab); }
     (b.patch(session), b.cmds)
 }
