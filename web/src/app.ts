@@ -20,7 +20,7 @@ import { parseProjectHome, rawProjectId } from "./project-home-model";
 import { parseSwarmBoard, SwarmView } from "./swarm";
 import { isLocalNoProviderError, parseNoProvider, type NoProviderNotice } from "./provider-notice";
 import { parseRingList } from "./ring-model";
-import { RailView, railLayoutEntry, type RailEntry } from "./rail";
+import { frameAffectsRail, RailView, railLayoutEntry, type RailEntry } from "./rail";
 import { needAfter, needPress } from "./swarm-need";
 import { SettingsModal, type SettingsRow } from "./settings";
 import {
@@ -1552,6 +1552,20 @@ function mountApp(): void {
     }
   }
 
+  let railRefreshTimer = 0;
+  function scheduleRailRefresh(): void {
+    if (!selectedThreadId || !hub.hasFeature("rail")) return;
+    if (railRefreshTimer) window.clearTimeout(railRefreshTimer);
+    const tid = selectedThreadId;
+    const gen = threadGen;
+    railRefreshTimer = window.setTimeout(() => {
+      railRefreshTimer = 0;
+      if (tid === selectedThreadId && gen === threadGen) {
+        void refreshRail(tid, gen);
+      }
+    }, 80);
+  }
+
   async function refreshRail(threadId: string, gen: number): Promise<void> {
     if (!threadId || !hub.hasFeature("rail")) {
       if (gen === threadGen) {
@@ -2322,7 +2336,13 @@ function mountApp(): void {
         applyNoProvider(parseNoProvider(info["provider.notice"]));
       }
       mgmt.handleInfo(info);
+      if (selectedThreadId && frameAffectsRail(frame as Record<string, unknown>)) {
+        scheduleRailRefresh();
+      }
       return;
+    }
+    if (selectedThreadId && frameAffectsRail(frame as Record<string, unknown>)) {
+      scheduleRailRefresh();
     }
     if (frame.t !== "d") return;
     const p = frame as DataPush;

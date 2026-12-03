@@ -79,6 +79,35 @@ export function railUnderEntries(rawItems: ReadonlyArray<RailEntry>, ownerId: st
   return rawItems.filter((it) => it.under === ownerId);
 }
 
+/** True when a hub `info` payload updates any live rail signal (Diff, Review/Checks, Browser, Terminal). */
+export function infoAffectsRail(info: Record<string, unknown> | null | undefined): boolean {
+  if (!info || typeof info !== "object") return false;
+  for (const key of Object.keys(info)) {
+    if (
+      key === "rail.diff" ||
+      key.startsWith("kicad.checks.") ||
+      key.startsWith("browser.tabs.") ||
+      key.startsWith("term.")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when a hub frame changes terminal or live rail badge state and should trigger `viewer.rail` refresh. */
+export function frameAffectsRail(frame: Record<string, unknown> | null | undefined): boolean {
+  if (!frame || typeof frame !== "object") return false;
+  const t = frame.t;
+  if (t === "info") {
+    return infoAffectsRail(frame.info as Record<string, unknown> | undefined);
+  }
+  if (t === "d" && frame.k === "term") {
+    return typeof frame.state === "string" && frame.state.length > 0;
+  }
+  return t === "term.open" || t === "term.close" || t === "term.exit" || t === "term.state";
+}
+
 /** Rail entries drawn as buttons on the right rail (drops legacy `commands`, `layout` actions like Split, and `fold: true` rows). */
 export function visibleRailEntries(items: RailEntry[]): RailEntry[] {
   return items.filter((it) => it.id !== "commands" && it.group !== "layout" && it.id !== "split" && it.fold !== true);
