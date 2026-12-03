@@ -38,14 +38,14 @@ describe("SidebarView lifecycle parity (Wire v1)", () => {
     expect(sidebarSrc).toContain("renderNoteSection");
     expect(sidebarSrc).toContain("bp-status-word");
     expect(sidebarSrc).toContain("bp-side-tabs");
-    expect(sidebarSrc).toContain("bp-crew-dock");
+    expect(sidebarSrc).toContain("bp-crew-top");
     expect(appSrc).toContain("onSidebarAct");
     expect(lifecycleCss).toContain(".bp-run-compact");
     expect(lifecycleCss).toContain(".bp-wait-proj-row");
     expect(lifecycleCss).toContain(".bp-proj-settle-btn");
     expect(lifecycleCss).toContain(".bp-side-tabs");
     expect(lifecycleCss).toContain(".bp-status-word");
-    expect(lifecycleCss).toContain(".bp-crew-dock");
+    expect(lifecycleCss).toContain(".bp-crew-pill");
     // Hard gate G2: no bordered status pills or bordered head actions in lifecycle CSS
     expect(lifecycleCss).not.toContain(".bp-status-pill.bp-pill-bad");
   });

@@ -63,5 +63,12 @@ check(stNeeds.word == "Needs you" && stNeeds.tone == "bad", "bot status for wait
 let stWork = Home.botStatus(note: "", threadId: "t1", threadState: "working", waiting: 0, uber: false)
 check(stWork.word == "Working" && stWork.tone == "run", "bot status for working", stWork)
 
+// the top bar's crew pill: whoever asks, then whoever works, then the rest; "+n" for the others, said in the bad colour when one of them asks
+let cp0 = Home.crewTopPlan(moods: [], max: 3); check(cp0.faces.isEmpty && cp0.more == 0 && !cp0.hiddenAsks, "no bots, no faces", cp0)
+let cp1 = Home.crewTopPlan(moods: ["idle", "work"], max: 3); check(cp1.faces == [1, 0] && cp1.more == 0, "the one at work first", cp1)
+let cp2 = Home.crewTopPlan(moods: ["idle", "sleep", "wait", "work", "idle", "idle"], max: 3); check(cp2.faces == [2, 3, 0] && cp2.more == 3 && !cp2.hiddenAsks, "who asks, then who works", cp2)
+let cp3 = Home.crewTopPlan(moods: ["wait", "error", "wait", "wait", "idle"], max: 3); check(cp3.faces == [0, 1, 2] && cp3.more == 2 && cp3.hiddenAsks, "an ask past the faces colours +n", cp3)
+let cp4 = Home.crewTopPlan(moods: ["idle", "wait"], max: 1); check(cp4.faces == [1] && cp4.more == 1 && !cp4.hiddenAsks, "a phone's one face is whoever asks", cp4)
+
 print("home-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

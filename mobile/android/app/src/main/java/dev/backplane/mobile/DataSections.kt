@@ -265,6 +265,16 @@ fun crewBounceOffsetDp(elapsedMs: Float): Float {
     return (-CREW_BOUNCE_AMPLITUDE_DP * kotlin.math.sin(Math.PI * (phase / CREW_BOUNCE_HOP_FRAC))).toFloat()
 }
 
+/** The faces the top bar's crew pill shows beside Bub, from the other bots' moods in the hub's order: whoever asks ("wait", "error") first, then
+ *  whoever works ("work", "talk"), then the rest, at most [max]; how many are left for "+n"; and whether a bot left out asks.
+ *  Matches the desktop's crewbar.rs `top_plan`, the web's `crewTopPlan` and iOS's `Home.crewTopPlan`. */
+data class CrewTopPlan(val faces: List<Int>, val more: Int, val hiddenAsks: Boolean)
+fun crewTopPlan(moods: List<String>, max: Int): CrewTopPlan {
+    fun rank(m: String) = if (m == "wait" || m == "error") 0 else if (m == "work" || m == "talk") 1 else 2
+    val order = moods.indices.sortedWith(compareBy({ rank(moods[it]) }, { it }))
+    return CrewTopPlan(order.take(max), (moods.size - max).coerceAtLeast(0), order.drop(max).any { rank(moods[it]) == 0 })
+}
+
 /** Whether a bot needs the user's attention (open question/approval, failure, or listed in the hub's `needs` section). */
 fun botNeedsAttention(
     threadId: String,

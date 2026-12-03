@@ -215,6 +215,14 @@ class MobileSectionsTest {
         assertEquals("Settle 4", p.inbox[0].headAction?.label)
     }
 
+    @Test fun crewTopPlanShowsWhoeverAsksThenWhoeverWorksAndCountsTheRest() {
+        assertEquals(CrewTopPlan(emptyList(), 0, false), crewTopPlan(emptyList(), 3))
+        assertEquals(CrewTopPlan(listOf(1, 0), 0, false), crewTopPlan(listOf("idle", "work"), 3))
+        assertEquals(CrewTopPlan(listOf(2, 3, 0), 3, false), crewTopPlan(listOf("idle", "sleep", "wait", "work", "idle", "idle"), 3))
+        assertEquals(CrewTopPlan(listOf(0, 1, 2), 2, true), crewTopPlan(listOf("wait", "error", "wait", "wait", "idle"), 3))
+        assertEquals(CrewTopPlan(listOf(1), 1, false), crewTopPlan(listOf("idle", "wait"), 1))
+    }
+
     @Test fun crewDockBounceCurveAndAttentionDetection() {
         assertEquals(0f, crewBounceOffsetDp(0f), 0.001f)
         assertEquals(-CREW_BOUNCE_AMPLITUDE_DP, crewBounceOffsetDp(360f), 0.05f)

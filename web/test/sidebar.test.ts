@@ -16,6 +16,7 @@ const {
   botEffectiveMood,
   botNeedsAttention,
   crewDockSummary,
+  crewTopPlan,
   CHATS,
   SIDEBAR_CACHE_KEY,
   loadSidebarCache,
@@ -55,10 +56,23 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(got.map((p) => p.id)).toEqual(["p1", "p2"]);
   });
 
-  test("Crew dock is mounted at sidebar foot (not top) and tabs sit directly under search", () => {
-    expect(sidebarSrc).toContain('this.crewEl.className = "bp-crew-dock bp-hidden"');
-    expect(sidebarSrc).toContain("this.el.append(hostRow, head, this.tabsEl, this.homeBanner, this.listEl, this.crewEl, footer)");
+  test("The crew lives in the top bar (not the sidebar's foot) and tabs sit directly under search", () => {
+    expect(sidebarSrc).toContain('this.crewEl.className = "bp-crew-top bp-hidden"');
+    expect(sidebarSrc).toContain("this.el.append(hostRow, head, this.tabsEl, this.homeBanner, this.listEl, footer)");
+    expect(sidebarSrc).not.toContain("bp-crew-dock");
     expect(sidebarSrc).not.toContain("bp-bots-group");
+    // app.ts hands SidebarView the top bar's slot, first in the right group, and can unfold the sidebar for "Crew ›"
+    expect(appSrc).toContain("topRight.append(crewHost, impBtn, cmdBox, settingsBtn)");
+    expect(appSrc).toContain("}, crewHost);");
+    expect(appSrc).toContain("onShowSidebar:");
+  });
+
+  test("The top bar's crew pill shows whoever asks, then whoever works, and counts the rest (GPUI crewbar.rs top_plan)", () => {
+    expect(crewTopPlan([])).toEqual({ faces: [], more: 0, hiddenAsks: false });
+    expect(crewTopPlan(["idle", "work"])).toEqual({ faces: [1, 0], more: 0, hiddenAsks: false });
+    expect(crewTopPlan(["idle", "sleep", "wait", "work", "idle", "idle"])).toEqual({ faces: [2, 3, 0], more: 3, hiddenAsks: false });
+    expect(crewTopPlan(["wait", "error", "wait", "wait", "idle"])).toEqual({ faces: [0, 1, 2], more: 2, hiddenAsks: true });
+    expect(crewTopPlan(["wait", "idle"], 1)).toEqual({ faces: [0], more: 1, hiddenAsks: false });
   });
 
   test("Mode tabs (Focus | Projects | Crew), sectionTabOf, and worded crew dock summary work cleanly", () => {
@@ -220,7 +234,7 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(shellCss).toContain(".bp-agenda-row");
   });
 
-  test("Expandable Crew dock and gentle needs-you cat bounce respect attention state and reduced motion", () => {
+  test("Top-bar crew switcher and gentle needs-you cat bounce respect attention state and reduced motion", () => {
     const lifecycleCss = readFileSync(join(root, "src/sidebar-lifecycle.css"), "utf8");
     expect(botNeedsAttention({ thread: "t1", mood: "wait" })).toBe(true);
     expect(botNeedsAttention({ thread: "t1", mood: "error" })).toBe(true);
@@ -235,12 +249,13 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(botEffectiveMood({ thread: "t2" }, [{ id: "t2", project: "", title: "Bub", state: "working", updatedAt: 1 }])).toBe("work");
     expect(botNeedsAttention({ thread: "t3", mood: "idle" }, [], [{ id: "needs", kind: "threads", title: "Needs you", rows: [{ id: "t3", title: "Bub" }] }])).toBe(true);
 
-    // Expandable drawer & toggle + reduced-motion bounce guard
-    expect(sidebarSrc).toContain('data-testid", "crew-dock-toggle"');
-    expect(sidebarSrc).toContain('data-testid", "crew-dock-drawer"');
+    // Pill toggle & switcher + reduced-motion bounce guard
+    expect(sidebarSrc).toContain('data-testid", "crew-pill-toggle"');
+    expect(sidebarSrc).toContain('data-testid", "crew-pop"');
     expect(sidebarSrc).toContain("bp-cat-bounce");
     expect(lifecycleCss).toContain("@keyframes bp-cat-needs-bounce");
-    expect(lifecycleCss).toContain(".bp-crew-dock-drawer.open");
+    expect(lifecycleCss).toContain(".bp-crew-pop {");
+    expect(lifecycleCss).not.toContain(".bp-crew-dock");
     expect(lifecycleCss).toContain("@media (prefers-reduced-motion: reduce)");
   });
 });

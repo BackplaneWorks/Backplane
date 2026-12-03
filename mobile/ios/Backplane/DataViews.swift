@@ -187,8 +187,9 @@ struct DataThreadsView: View {
     @State private var newSwarm: String?        // a project id: the New swarm sheet
     // the home's tabs (HomeModel.swift), over a hub with sections: Inbox first, every time the app opens
     @State private var tab: HomeTab = .inbox
-    @State private var crewDockExpanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // the top bar's crew switcher (crewPill): open, and what a press in it does once it has slid away (a page, New bot)
+    @State private var crewSheet = false
+    @State private var crewAfter: (() -> Void)?
     @State private var searching = false
     @FocusState private var searchFocus: Bool
     private var sectioned: Bool { client.has("sections") && !client.sections.isEmpty }
@@ -297,16 +298,12 @@ struct DataThreadsView: View {
                         BrandMark(size: 20, conn: client.conn == .online)
                         Text(client.hubDisplayName).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
                         Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(BackplaneDesign.dim)
-                    }.frame(maxWidth: 145, alignment: .leading) // keep compact so trailing buttons never overflow into iOS 26's "…" menu
+                    }.frame(maxWidth: 120, alignment: .leading) // keep compact so trailing buttons (and the crew pill) never overflow into iOS 26's "…" menu
                 }.accessibilityIdentifier("data.hub")
             }.dflat()
             ToolbarItemGroup(placement: .topBarTrailing) {
-                // Bub is one press from every tab: its cat in the bar
-                if sectioned, let b = bub {
-                    Button { path.append(b.thread) } label: {
-                        if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: 28, bouncing: botNeeds(b)) } else { Text(verbatim: "@").dmono(16, bold: true).foregroundStyle(BackplaneDesign.accent) }
-                    }.accessibilityLabel(b.name).accessibilityIdentifier("data.home.bub")
-                }
+                // the crew in the bar, from every tab: Bub one press away, and the switcher beside it (one view, so it never pushes the others into "…")
+                if sectioned { crewPill }
                 Button { searching = true; searchFocus = true } label: { Image(systemName: "magnifyingglass").foregroundStyle(client.has("search") ? BackplaneDesign.dim : BackplaneDesign.faint) }
                     .disabled(!client.has("search"))
                     .accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
@@ -364,6 +361,7 @@ struct DataThreadsView: View {
             ForEach(pickNew?.newOn ?? [], id: \.value) { n in Button(dAway(Tr.t(n.label), n.away)) { newThread = n.value; pickNew = nil }.accessibilityIdentifier("data.thread.new.on." + n.value) }
         }
         .sheet(isPresented: $addingProject) { DataNewProjectSheet(client: client) }
+        .sheet(isPresented: $crewSheet, onDismiss: { let go = crewAfter; crewAfter = nil; go?() }) { crewSwitcher }
         .onChange(of: client.openAddProject) { _, v in if v { client.openAddProject = false; addingProject = true } }
         .sheet(item: Binding(get: { newSwarm.map { Wrapped(id: $0) } }, set: { newSwarm = $0?.id })) { w in
             DataNewSwarmSheet(client: client, project: w.id) { path.append($0) }
@@ -455,17 +453,16 @@ struct DataThreadsView: View {
     /// The three worded mode tabs matching Desktop & Web: Focus, Projects, Crew.
     private var tabs: some View {
         TabView(selection: $tab) {
-            inboxList.safeAreaInset(edge: .bottom, spacing: 0) { crewDockBar }
-                .tabItem { Label(focusTabTitle, systemImage: "scope") }.tag(HomeTab.inbox).badge(focusBadge)
-            benchList.safeAreaInset(edge: .bottom, spacing: 0) { crewDockBar }
-                .tabItem { Label(projectsTabTitle, systemImage: "folder") }.tag(HomeTab.bench)
-            crewList.safeAreaInset(edge: .bottom, spacing: 0) { crewDockBar }
-                .tabItem { Label(crewTabTitle, systemImage: "person.2") }.tag(HomeTab.crew).badge(crewBadge)
+            inboxList.tabItem { Label(focusTabTitle, systemImage: "scope") }.tag(HomeTab.inbox).badge(focusBadge)
+            benchList.tabItem { Label(projectsTabTitle, systemImage: "folder") }.tag(HomeTab.bench)
+            crewList.tabItem { Label(crewTabTitle, systemImage: "person.2") }.tag(HomeTab.crew).badge(crewBadge)
         }
         .toolbarBackground(BackplaneDesign.panel, for: .tabBar).toolbarBackground(.visible, for: .tabBar)
         #if DEBUG
         // a check without hands: BACKPLANE_TAB opens on a tab (focus|inbox, projects|bench, crew)
         .task { if let t = ProcessInfo.processInfo.environment["BACKPLANE_TAB"], let h = HomeTab.parse(t) { tab = h } }
+        // BACKPLANE_CREW=1 opens the top bar's crew switcher
+        .task { if ProcessInfo.processInfo.environment["BACKPLANE_CREW"] == "1" { try? await Task.sleep(nanoseconds: 2_000_000_000); crewSheet = true } }
         #endif
         // a project link: the Bench, and its page
         .onChange(of: client.focusProject, initial: true) { _, id in
@@ -720,110 +717,94 @@ struct DataThreadsView: View {
             }
         }
     }
-    /// Expandable bottom Crew dock: compact 1-row bar (Bub + crew cats + chevron toggle) that expands upward to show every crew bot with its cat, name and live status.
-    @ViewBuilder private var crewDockBar: some View {
-        let allBots = client.bots.filter { !$0.thread.isEmpty }
-        if !allBots.isEmpty {
-            let uber = allBots.first { $0.uber }
-            let others = allBots.filter { !$0.uber }
-            let ordered = (uber.map { [$0] } ?? []) + others
-            VStack(spacing: 0) {
-                Rectangle().fill(BackplaneDesign.line).frame(height: 1)
-                if crewDockExpanded {
-                    VStack(spacing: 0) {
-                        HStack(spacing: 8) {
-                            Text("\(Tr.t("Crew").uppercased()) \(ordered.count)").dmono(11, bold: true).foregroundStyle(BackplaneDesign.faint)
-                            Spacer()
-                            Button { tab = .crew } label: {
-                                Text(Tr.t("Crew")).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                            }.buttonStyle(.plain).accessibilityIdentifier("data.crew.dock.open")
-                        }
-                        .padding(.horizontal, 12).frame(height: 28)
-                        Rectangle().fill(BackplaneDesign.line).frame(height: 1)
-                        ScrollView {
-                            VStack(spacing: 0) {
-                                ForEach(ordered) { b in
-                                    let st = botStatusInfo(b)
-                                    Button { path.append(b.thread) } label: {
-                                        HStack(spacing: 8) {
-                                            if client.has("cats") {
-                                                DBouncingBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 26 : 22, bouncing: botNeeds(b))
-                                            } else {
-                                                Text(verbatim: "@").dmono(13, bold: true).foregroundStyle(BackplaneDesign.accent)
-                                            }
-                                            Text(b.name).dui(13, weight: b.uber ? .semibold : .regular).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                                            Spacer()
-                                            Text(Tr.t(st.word)).dmono(11).foregroundStyle(botToneColor(st.tone)).lineLimit(1)
-                                        }
-                                        .padding(.horizontal, 12).frame(height: b.uber ? 36 : 32).contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityIdentifier("data.crew.dock.bot." + b.id)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .frame(maxHeight: 220)
+    /// The bots the crew pill and its switcher list: Bub first, then the others in the hub's order (a bot with no thread has no page here).
+    private var crewBots: [DBot] {
+        let all = client.bots.filter { !$0.thread.isEmpty }
+        return all.filter(\.uber) + all.filter { !$0.uber }
+    }
+    /// A bot's mood as the pill ranks it (Home.crewTopPlan): asks, works or neither.
+    private func crewMood(_ b: DBot) -> String { botNeeds(b) ? "wait" : (botStatusInfo(b).tone == "run" ? "work" : "idle") }
+    /// The top bar's crew pill (matches the desktop's and the web's): Bub's cat, which hops while Bub needs the person (a press opens Bub), and
+    /// the switcher: the other bot that most wants looking at (whoever asks, then whoever works), "+n" for the rest and a chevron; a press
+    /// slides up every bot with its cat, name and status, New bot and the Crew tab.
+    @ViewBuilder private var crewPill: some View {
+        let bots = crewBots
+        if !bots.isEmpty {
+            let uber = bots.first { $0.uber }
+            let others = bots.filter { !$0.uber }
+            let plan = Home.crewTopPlan(moods: others.map(crewMood), max: 1)
+            // a phone's pill: the other bot's face only while it asks (it hops), else how many others there are
+            let asking = plan.faces.filter { botNeeds(others[$0]) }
+            let count = others.count - asking.count
+            HStack(spacing: 0) {
+                // two presses in one view, not two Buttons: iOS 26 gives each toolbar Button a slot of its own and pushes the rest into "…"
+                if let b = uber {
+                    Group {
+                        if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: 28, bouncing: botNeeds(b)) } else { Text(verbatim: "@").dmono(16, bold: true).foregroundStyle(BackplaneDesign.accent) }
                     }
-                    .background(BackplaneDesign.panel)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    Rectangle().fill(BackplaneDesign.line).frame(height: 1)
+                    .padding(.horizontal, 4).frame(minHeight: 36).contentShape(Rectangle()).onTapGesture { path.append(b.thread) }
+                    .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel(b.name).accessibilityIdentifier("data.home.bub")
+                    .accessibilityAction { path.append(b.thread) }
                 }
-                HStack(spacing: 8) {
-                    if let b = uber {
+                Group {
+                    HStack(spacing: 2) {
+                        ForEach(asking, id: \.self) { i in
+                            if client.has("cats") { DBouncingBotCat(client: client, look: others[i].look, color: others[i].color, size: 20, bouncing: true) }
+                        }
+                        if count > 0 { Text(verbatim: asking.isEmpty ? "\(count)" : "+\(count)").dmono(11).foregroundStyle(plan.hiddenAsks ? BackplaneDesign.bad : BackplaneDesign.dim) }
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
+                    }.padding(.horizontal, 4).frame(minHeight: 36).contentShape(Rectangle())
+                }
+                .onTapGesture { crewSheet = true }
+                .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel(Tr.t("Expand crew")).accessibilityIdentifier("data.crew.switch")
+                .accessibilityAction { crewSheet = true }
+            }
+        }
+    }
+    /// The crew switcher: every bot on a line of its own with its cat (hopping while it needs the person), its name and its status; New bot
+    /// and the Crew tab at its head.
+    private var crewSwitcher: some View {
+        let bots = crewBots
+        return VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("\(Tr.t("Crew").uppercased()) \(bots.count)").dmono(11, bold: true).foregroundStyle(BackplaneDesign.faint)
+                Spacer()
+                Button { crewAfter = { newThread = Home.chats }; crewSheet = false } label: {
+                    Label(Tr.t("New bot"), systemImage: "plus").dmono(12).foregroundStyle(BackplaneDesign.dim)
+                }.buttonStyle(.plain).accessibilityIdentifier("data.crew.switch.new")
+                Button { tab = .crew; crewSheet = false } label: {
+                    HStack(spacing: 3) { Text(Tr.t("Crew")).dmono(12); Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)) }.foregroundStyle(BackplaneDesign.dim)
+                }.buttonStyle(.plain).accessibilityIdentifier("data.crew.switch.tab")
+            }
+            .padding(.horizontal, 16).frame(height: 44)
+            Rectangle().fill(BackplaneDesign.line).frame(height: 1)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(bots) { b in
                         let st = botStatusInfo(b)
-                        Button { path.append(b.thread) } label: {
-                            HStack(spacing: 6) {
+                        Button { crewAfter = { path.append(b.thread) }; crewSheet = false } label: {
+                            HStack(spacing: 10) {
                                 if client.has("cats") {
-                                    DBouncingBotCat(client: client, look: b.look, color: b.color, size: 26, bouncing: botNeeds(b))
+                                    DBouncingBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 30 : 26, bouncing: botNeeds(b))
                                 } else {
                                     Text(verbatim: "@").dmono(14, bold: true).foregroundStyle(BackplaneDesign.accent)
                                 }
-                                Text(b.name).dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                                Text(Tr.t(st.word)).dmono(11).foregroundStyle(botToneColor(st.tone)).lineLimit(1)
+                                Text(b.name).dui(15, weight: b.uber ? .semibold : .regular).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                                Spacer()
+                                Text(Tr.t(st.word)).dmono(12).foregroundStyle(botToneColor(st.tone)).lineLimit(1)
                             }
-                            .contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityIdentifier("data.crew.dock.uber")
-                    }
-                    Spacer(minLength: 4)
-                    if !crewDockExpanded {
-                        let shown = Array(others.prefix(4))
-                        ForEach(shown) { b in
-                            Button { path.append(b.thread) } label: {
-                                if client.has("cats") {
-                                    DBouncingBotCat(client: client, look: b.look, color: b.color, size: 20, bouncing: botNeeds(b))
-                                } else {
-                                    Text(verbatim: "@").dmono(12, bold: true).foregroundStyle(BackplaneDesign.accent)
-                                }
-                            }.buttonStyle(.plain).accessibilityLabel(b.name).accessibilityIdentifier("data.crew.dock.mini." + b.id)
+                            .padding(.horizontal, 16).frame(height: b.uber ? 50 : 44).contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("data.crew.switch.bot." + b.id)
                     }
-                    let extra = max(0, others.count - 4)
-                    Button {
-                        if reduceMotion { crewDockExpanded.toggle() }
-                        else { withAnimation(.easeInOut(duration: 0.18)) { crewDockExpanded.toggle() } }
-                    } label: {
-                        HStack(spacing: 3) {
-                            if !crewDockExpanded && extra > 0 {
-                                Text("+\(extra)").dmono(11).foregroundStyle(BackplaneDesign.dim)
-                            }
-                            Image(systemName: crewDockExpanded ? "chevron.down" : "chevron.up")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(BackplaneDesign.dim)
-                        }
-                        .padding(.horizontal, 6).frame(height: 30).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Tr.t(crewDockExpanded ? "Collapse crew" : "Expand crew"))
-                    .accessibilityIdentifier("data.crew.dock.toggle")
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 38)
-                .background(BackplaneDesign.panel)
+                .padding(.vertical, 4)
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("data.crew.dock")
         }
+        .background(BackplaneDesign.panel)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     /// `mark`: a bot or room of a linked machine names its machine, as its threads do

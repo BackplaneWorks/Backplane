@@ -112,6 +112,17 @@ enum Home {
         return -bounceAmplitudePt * sin(Double.pi * (phase / bounceHopFrac))
     }
 
+    /// The faces the top bar's crew pill shows beside Bub, from the other bots' moods in the hub's order: whoever asks ("wait", "error") first,
+    /// then whoever works ("work", "talk"), then the rest, at most `max`; how many are left for "+n"; and whether a bot left out asks.
+    /// Matches the desktop's crewbar.rs `top_plan` and the web's `crewTopPlan`.
+    static func crewTopPlan(moods: [String], max: Int) -> (faces: [Int], more: Int, hiddenAsks: Bool) {
+        func rank(_ m: String) -> Int { m == "wait" || m == "error" ? 0 : (m == "work" || m == "talk" ? 1 : 2) }
+        let order = moods.indices.sorted { (rank(moods[$0]), $0) < (rank(moods[$1]), $1) }
+        let faces = Array(order.prefix(max))
+        let hiddenAsks = order.dropFirst(max).contains { rank(moods[$0]) == 0 }
+        return (faces, Swift.max(0, moods.count - max), hiddenAsks)
+    }
+
     /// Whether a bot needs the person's attention (open question/approval, failure, or listed in the hub's `needs` section).
     static func botNeedsAttention(threadId: String, threadState: String?, waiting: Int, threadStatus: String = "", needsRowIds: Set<String> = []) -> Bool {
         if !threadId.isEmpty && needsRowIds.contains(threadId) { return true }
