@@ -2948,6 +2948,7 @@ gpui.star.dont.ask	Don't ask again	今後表示しない	No preguntar de nuevo
 gpui.star.why	Stars help other hardware designers find Backplane, and tell us what to keep building.	スターは、ほかのハードウェア設計者がBackplaneを見つける助けになり、私たちが何を作り続けるべきかを知る手がかりにもなります。	Las estrellas ayudan a otros diseñadores de hardware a encontrar Backplane y nos indican qué seguir construyendo.
 gpui.projects.unpushed	{n, plural, one {# commit not pushed to {upstream}} other {# commits not pushed to {upstream}}}	{upstream} にプッシュしていないコミット: {n} 件	{n, plural, one {# commit sin enviar a {upstream}} other {# commits sin enviar a {upstream}}}
 gpui.projects.panes.of	Panes of	表示中のペインのスレッド:	Paneles de
+gpui.projects.panes.project	Panes of this project	このプロジェクトのペイン	Paneles de este proyecto
 gpui.projects.push	Push	プッシュ	Enviar
 chats.new	New chat	新しいチャット	Chat nuevo
 chats.new.noproject	New chat (no project)	新しいチャット（プロジェクトなし）	Chat nuevo (sin proyecto)
