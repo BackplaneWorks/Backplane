@@ -18,9 +18,36 @@ export interface HomeThreadRow {
 export interface ProjectHomeCallbacks {
   onNewThread: (projectId: string) => void;
   onOpenThread: (threadId: string) => void;
-  /** A board or model row: its viewer, on the project's newest thread. */
-  onOpenViewer: (threadId: string, kind: "board" | "mech") => void;
+  /** A board or model row: opens its viewer pane right alongside Project Home. */
+  onOpenViewer: (kind: "board" | "mech") => void;
   onRetry: (projectId: string) => void;
+}
+
+/** Shorten a project's folder path for display (home -> ~, long paths -> …/parent/name). */
+export function shortenProjectPath(raw: string): string {
+  const s = raw.trim();
+  if (!s) return "";
+  const homeMatch = s.match(/^\/(?:home|Users)\/[^/]+(\/.*)?$/);
+  const tilde = homeMatch ? `~${homeMatch[1] || ""}` : s;
+  if (tilde.length <= 44) return tilde;
+  const parts = tilde.split("/").filter(Boolean);
+  if (parts.length <= 2) return tilde;
+  return `…/${parts.slice(-2).join("/")}`;
+}
+
+function threadChipInfo(row: HomeThreadRow): { text: string; cls: string } | null {
+  if (row.settled) return { text: t("gpui.done", "Done"), cls: "bp-home-chip is-done" };
+  const st = (row.status || "").toLowerCase();
+  if (st === "running" || st === "active" || st === "working") {
+    return { text: t("gpui.working", "Working"), cls: "bp-home-chip is-work" };
+  }
+  if (st === "needs_you" || st === "need" || st === "waiting" || st === "blocked") {
+    return { text: t("gpui.needs.you", "Needs you"), cls: "bp-home-chip is-need" };
+  }
+  if (st === "failed" || st === "error") {
+    return { text: t("gpui.failed", "Failed"), cls: "bp-home-chip is-bad" };
+  }
+  return null;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
@@ -32,8 +59,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: s
 
 export class ProjectHomeView {
   private root: HTMLElement;
+  private topPathEl: HTMLElement;
+  private topKindEl: HTMLElement;
   private titleEl: HTMLElement;
-  private rootEl: HTMLElement;
   private newBtn: HTMLButtonElement;
   private newLbl: HTMLElement;
   private threadsEl: HTMLElement;
@@ -43,6 +71,7 @@ export class ProjectHomeView {
   private projectId = "";
   private data: ProjectHomeData | null = null;
   private threads: HomeThreadRow[] | null = null;
+  private doneExpanded = false;
   private error = "";
 
   constructor(container: HTMLElement, cb: ProjectHomeCallbacks) {
@@ -50,14 +79,20 @@ export class ProjectHomeView {
     this.root = el("section", "bp-project-home bp-hidden");
     this.root.setAttribute("data-testid", "project-home");
 
+    const topbar = el("div", "bp-home-topbar");
+    topbar.setAttribute("data-testid", "project-home-topbar");
+    const topbarInner = el("div", "bp-home-topbar-inner");
+    this.topPathEl = el("span", "bp-home-top-path");
+    this.topKindEl = el("span", "bp-home-top-kind");
+    topbarInner.append(this.topPathEl, this.topKindEl);
+    topbar.appendChild(topbarInner);
+
+    const scroll = el("div", "bp-home-scroll");
     const inner = el("div", "bp-home-inner");
     const head = el("header", "bp-home-head");
+    const titleRow = el("div", "bp-home-title-row");
     this.titleEl = el("h1", "bp-home-title");
     this.titleEl.setAttribute("data-testid", "project-home-title");
-    this.rootEl = el("div", "bp-home-root");
-    head.append(this.titleEl, this.rootEl);
-
-    const bar = el("div", "bp-home-bar");
     this.newBtn = el("button", "primary bp-home-new");
     this.newBtn.type = "button";
     this.newBtn.setAttribute("data-testid", "project-home-new-thread");
@@ -68,12 +103,14 @@ export class ProjectHomeView {
     this.newBtn.addEventListener("click", () => {
       if (this.projectId) this.cb.onNewThread(this.projectId);
     });
-    bar.appendChild(this.newBtn);
+    titleRow.append(this.titleEl, this.newBtn);
+    head.append(titleRow);
 
     this.threadsEl = el("div", "bp-home-threads");
     this.bodyEl = el("div", "bp-home-body");
-    inner.append(head, bar, this.threadsEl, this.bodyEl);
-    this.root.appendChild(inner);
+    inner.append(head, this.threadsEl, this.bodyEl);
+    scroll.appendChild(inner);
+    this.root.append(topbar, scroll);
     container.appendChild(this.root);
   }
 
@@ -86,7 +123,9 @@ export class ProjectHomeView {
     if (this.projectId !== project.id) {
       this.data = null;
       this.threads = null;
-      this.root.scrollTop = 0;
+      this.doneExpanded = false;
+      const scroller = this.root.querySelector(".bp-home-scroll");
+      if (scroller) scroller.scrollTop = 0;
     }
     this.error = "";
     this.projectId = project.id;
@@ -130,31 +169,72 @@ export class ProjectHomeView {
   }
 
   private render(): void {
-    this.rootEl.textContent = this.data?.root ?? "";
-    this.rootEl.classList.toggle("bp-hidden", !this.data?.root);
+    const rawRoot = this.data?.root ?? "";
+    this.topPathEl.textContent = shortenProjectPath(rawRoot);
+    this.topPathEl.title = rawRoot;
+    const isHw = Boolean(this.data && (this.data.boards.length > 0 || this.data.mech.length > 0));
+    this.topKindEl.textContent = this.data
+      ? isHw
+        ? t("gpui.project.kind.hw", "Hardware")
+        : t("gpui.project.kind.repo", "Repository")
+      : "";
+    this.topKindEl.classList.toggle("bp-hidden", !this.data);
     this.renderThreads();
     this.renderBody();
+  }
+
+  private renderThreadRow(r: HomeThreadRow): HTMLButtonElement {
+    const row = el("button", "bp-home-row bp-home-thread" + (r.settled ? " bp-dim" : ""));
+    row.type = "button";
+    row.setAttribute("data-testid", `project-home-thread-${r.id}`);
+    const dot = el("span", `bp-dot ${r.dot}`);
+    if (r.status) dot.title = r.status;
+    const title = el("span", "bp-home-row-main", r.title || "Untitled thread");
+    row.append(dot, title);
+    const chip = threadChipInfo(r);
+    if (chip) {
+      row.appendChild(el("span", chip.cls, chip.text));
+    }
+    const age = el("span", "bp-home-row-faint", r.age);
+    row.appendChild(age);
+    row.addEventListener("click", () => this.cb.onOpenThread(r.id));
+    return row;
   }
 
   private renderThreads(): void {
     const frag = document.createDocumentFragment();
     const rows = this.threads;
     if (rows) {
-      frag.appendChild(this.section(t("gpui.projects.threads", "THREADS ({n})", { n: rows.length })));
-      if (rows.length === 0) {
+      const open = rows.filter((r) => !r.settled);
+      const done = rows.filter((r) => Boolean(r.settled));
+      frag.appendChild(this.section(t("gpui.projects.threads", "THREADS ({n})", { n: open.length })));
+      if (open.length === 0 && done.length === 0) {
         frag.appendChild(el("div", "bp-home-empty", t("gpui.no.threads.yet", "No threads yet.")));
+      } else if (open.length === 0) {
+        frag.appendChild(el("div", "bp-home-empty", t("gpui.no.open.threads", "No active threads.")));
       }
-      for (const r of rows) {
-        const row = el("button", "bp-home-row bp-home-thread" + (r.settled ? " bp-dim" : ""));
-        row.type = "button";
-        row.setAttribute("data-testid", `project-home-thread-${r.id}`);
-        const dot = el("span", `bp-dot ${r.dot}`);
-        if (r.status) dot.title = r.status;
-        const title = el("span", "bp-home-row-main", r.title || "Untitled thread");
-        const age = el("span", "bp-home-row-faint", r.age);
-        row.append(dot, title, age);
-        row.addEventListener("click", () => this.cb.onOpenThread(r.id));
-        frag.appendChild(row);
+      for (const r of open) {
+        frag.appendChild(this.renderThreadRow(r));
+      }
+      if (done.length > 0) {
+        const showDone = this.doneExpanded || open.length === 0;
+        const toggle = el("button", "bp-home-done-toggle");
+        toggle.type = "button";
+        toggle.setAttribute("data-testid", "project-home-done-toggle");
+        toggle.setAttribute("aria-expanded", showDone ? "true" : "false");
+        const chev = el("span", "bp-home-done-chev", showDone ? "▾" : "▸");
+        const lbl = el("span", "", t("gpui.projects.done", "DONE ({n})", { n: done.length }));
+        toggle.append(chev, lbl);
+        toggle.addEventListener("click", () => {
+          this.doneExpanded = !showDone;
+          this.renderThreads();
+        });
+        frag.appendChild(toggle);
+        if (showDone) {
+          for (const r of done) {
+            frag.appendChild(this.renderThreadRow(r));
+          }
+        }
       }
     }
     this.threadsEl.replaceChildren(frag);
@@ -189,7 +269,7 @@ export class ProjectHomeView {
       frag.appendChild(el(
         "div",
         "bp-home-empty",
-        t("gpui.no.goal.yet.ask.an", "No goal yet. Ask an agent to write what this project is for, or edit .backplane/intent.md."),
+        t("gpui.no.goal.short", "No goal yet."),
       ));
     } else {
       for (const l of intentLines(d.intent)) {
@@ -208,14 +288,12 @@ export class ProjectHomeView {
       frag.appendChild(intent);
     }
 
-    const top = this.threads?.[0]?.id ?? "";
-
     // the mechanical parts: the assembly (the file with the most in it) first
     if (d.mech.length > 0) {
       frag.appendChild(this.section(t("gpui.projects.mech", "MECHANICAL ({n})", { n: d.mech.length })));
       d.mech.forEach((m, i) => {
         const first = i === 0 && d.mech.length > 1;
-        const row = this.fileRow(top, "mech", `project-home-mech-${i}`);
+        const row = this.fileRow("mech", `project-home-mech-${i}`);
         row.title = m.path;
         row.appendChild(el("span", "bp-home-row-main", m.name || m.path));
         if (first) row.appendChild(el("span", "bp-home-row-accent", t("gpui.assembly", "Assembly")));
@@ -258,11 +336,11 @@ export class ProjectHomeView {
       frag.appendChild(card);
     }
 
-    // the boards: a row opens Board on the project's newest thread
+    // the boards: a row opens Board right alongside Project Home
     if (d.boards.length > 0) {
       frag.appendChild(this.section(t("gpui.projects.boards", "BOARDS ({n})", { n: d.boards.length })));
       d.boards.forEach((b, i) => {
-        const row = this.fileRow(top, "board", `project-home-board-${i}`);
+        const row = this.fileRow("board", `project-home-board-${i}`);
         row.appendChild(el("span", "bp-home-row-main", b));
         frag.appendChild(row);
       });
@@ -271,17 +349,12 @@ export class ProjectHomeView {
     this.bodyEl.replaceChildren(frag);
   }
 
-  /** A file's row: a button that opens its viewer on `thread`, or plain text when the project has no thread to open it on. */
-  private fileRow(thread: string, kind: "board" | "mech", testId: string): HTMLElement {
-    if (!thread) {
-      const row = el("div", "bp-home-row");
-      row.setAttribute("data-testid", testId);
-      return row;
-    }
+  /** A file's row: opens its viewer pane right alongside Project Home (works even before any thread exists). */
+  private fileRow(kind: "board" | "mech", testId: string): HTMLElement {
     const row = el("button", "bp-home-row bp-home-open");
     row.type = "button";
     row.setAttribute("data-testid", testId);
-    row.addEventListener("click", () => this.cb.onOpenViewer(thread, kind));
+    row.addEventListener("click", () => this.cb.onOpenViewer(kind));
     return row;
   }
 }
