@@ -141,7 +141,7 @@ private fun parse(lines: List<String>, soft: Boolean = false): List<MdBlock> {
     return out
 }
 
-private val blockCache = LruCache<String, List<MdBlock>>(64)
+private val blockCache = LruCache<String, List<MdBlock>>(512)
 fun mdBlocks(src: String, soft: Boolean = false): List<MdBlock> {
     val key = if (soft) "\u0001" + src else src
     blockCache.get(key)?.let { return it }
@@ -166,7 +166,7 @@ object MdLinks {
 
 class MdPalette(val text: Color, val code: Color, val codeBg: Color, val link: Color, val dark: Boolean)
 
-private val inlineCache = LruCache<String, AnnotatedString>(512)
+private val inlineCache = LruCache<String, AnnotatedString>(1024)
 fun mdInline(s: String, p: MdPalette, allowRelativePaths: Boolean = true): AnnotatedString {
     val key = (if (p.dark) "d" else "l") + (if (allowRelativePaths) "R" else "r") + p.code.value.toString() + "\u0000" + s
     inlineCache.get(key)?.let { return it }
@@ -176,7 +176,7 @@ fun mdInline(s: String, p: MdPalette, allowRelativePaths: Boolean = true): Annot
 /** What an inline run's code spans carry: the copy buttons placed after them (Copyable.kt), each an inline content `cp<i>` of [pieces]. */
 private class InlCopy(val look: CopyLookup, val run: Boolean) { val pieces = ArrayList<CopyPiece>() }
 class MdRun(val text: AnnotatedString, val pieces: List<CopyPiece>, val run: Boolean)
-private val runCache = LruCache<String, MdRun>(512)
+private val runCache = LruCache<String, MdRun>(1024)
 /** An inline run with a copy button after each code span [look] names (and Run in terminal after a command, with [run]). */
 fun mdInlineCopy(s: String, p: MdPalette, look: CopyLookup, run: Boolean, allowRelativePaths: Boolean = true): MdRun {
     val key = (if (p.dark) "d" else "l") + (if (run) "r" else "-") + (if (allowRelativePaths) "R" else "n") + p.code.value.toString() + "\u0000" + look.key + "\u0000" + s

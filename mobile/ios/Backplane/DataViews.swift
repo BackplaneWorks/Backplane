@@ -1103,6 +1103,7 @@ struct DataThreadView: View {
     @State private var openViewer = false
     private let at: String?                // opened at this message (a search hit)
     @State private var caret: (at: Int, rev: Int)?
+    @State private var prependAnchor: String?
     @Environment(\.dismiss) private var dismiss
 
     init(client: DataClient, id: String, at: String? = nil) { self.client = client; self.id = id; self.at = at; client.touch(id) }
@@ -1146,7 +1147,11 @@ struct DataThreadView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         // a tap, as on Android: in a VStack every row appears at once, so an onAppear here would pull the whole history page by page
                         if client.older[id] != nil {
-                            Button { client.loadOlder(id) } label: { Text(Tr.t("load earlier")).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, minHeight: 36) }
+                            Button {
+                                prependAnchor = DataFold.rows(list, running: running).first?.id
+                                atEnd = false
+                                client.loadOlder(id)
+                            } label: { Text(Tr.t("load earlier")).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, minHeight: 36) }
                                 .buttonStyle(.plain).accessibilityIdentifier("data.thread.older")
                         }
                         ForEach(DataFold.rows(list, running: running)) { r in
@@ -1157,7 +1162,7 @@ struct DataThreadView: View {
                                 // the message a find or a search hit went to
                                 .background { if mark == e.id { Rectangle().fill(BackplaneDesign.accent.opacity(0.12)).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.accent).frame(width: 2) }.padding(-4).accessibilityElement().accessibilityLabel(Tr.k("ios.thread.marked")).accessibilityIdentifier("data.thread.marked") } }
                                 .id(e.id)
-                            case .fold(let f): DataFoldRow(fold: f, open: Binding(get: { openRuns.contains(f.id) }, set: { if $0 { openRuns.insert(f.id) } else { openRuns.remove(f.id) } })).id("fold:" + f.id)
+                            case .fold(let f): DataFoldRow(fold: f, open: Binding(get: { openRuns.contains(f.id) }, set: { if $0 { openRuns.insert(f.id) } else { openRuns.remove(f.id) } })).equatable().id("fold:" + f.id)
                             }
                         }
                         if list.isEmpty && client.loadedThreads.contains(id) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
@@ -1168,6 +1173,12 @@ struct DataThreadView: View {
                 }
                 .modifier(DStick(atEnd: $atEnd))
                 .scrollDismissesKeyboard(.interactively)
+                .onChange(of: list.first?.id) { _, _ in
+                    if let target = ThreadScrollAnchor.prependTarget(prevFirstId: prependAnchor, newIds: DataFold.rows(list, running: running).map(\.id)) {
+                        prependAnchor = nil
+                        proxy.scrollTo(target, anchor: .top)
+                    }
+                }
                 .onChange(of: list.last?.id) { _, _ in if atEnd { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: list.count) { _, _ in if client.pendingAsk.isEmpty, atEnd { proxy.scrollTo("end", anchor: .bottom) }; toAsk(proxy) }
                 .onAppear { toAsk(proxy) }
@@ -1711,9 +1722,20 @@ struct DataWorkPanel: View {
     }
 }
 
-struct DataFoldRow: View {
+enum ThreadScrollAnchor {
+    /// Returns the row id to anchor on after older rows prepend ahead of `prevFirstId`.
+    static func prependTarget(prevFirstId: String?, newIds: [String]) -> String? {
+        guard let prev = prevFirstId, !prev.isEmpty, let idx = newIds.firstIndex(of: prev), idx > 0 else { return nil }
+        return prev
+    }
+}
+
+struct DataFoldRow: View, Equatable {
     let fold: DFold
     @Binding var open: Bool
+    static func == (lhs: DataFoldRow, rhs: DataFoldRow) -> Bool {
+        lhs.fold == rhs.fold && lhs.open == rhs.open
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Button { open.toggle() } label: {
