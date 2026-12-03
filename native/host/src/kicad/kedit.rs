@@ -3483,8 +3483,7 @@ mod tests {
     }
 
     #[test] fn cap_response_enforces_hard_ceiling_and_spills_full_report() {
-        let spill_dir = std::env::temp_dir().join(format!("bp-kedit-cap-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&spill_dir);
+        let spill_guard = crate::plat::tmp::dir("kedit-cap"); let spill_dir = spill_guard.to_path_buf();
         let big_results: Vec<Value> = (0..120).map(|i| json!({
             "rows": (0..20).map(|j| json!({"id": format!("id-{i}-{j}"), "desc": "A".repeat(200)})).collect::<Vec<_>>()
         })).collect();
@@ -3505,7 +3504,6 @@ mod tests {
         let report_path = out["full_report_path"].as_str().expect("spill file path should be set");
         let spilled_text = std::fs::read_to_string(report_path).expect("spill file should exist");
         assert_eq!(spilled_text.len(), before_len, "spilled file should hold the full un-capped report");
-        let _ = std::fs::remove_dir_all(&spill_dir);
     }
 
     #[test] fn per_step_and_overall_timeouts_fail_fast_with_actionable_errors() {

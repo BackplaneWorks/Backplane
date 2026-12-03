@@ -256,7 +256,7 @@ mod tests {
             assert!(plan(path, &opts, false, &[]).is_err(), "{path} {opts}") }
     }
     #[test] fn writing_never_overwrites_and_takes_back_a_half_made_project() {
-        let d = std::env::temp_dir().join(format!("bp-knew-{}-{}", std::process::id(), uuid())); let ds = d.to_string_lossy().into_owned();
+        let dg = crate::plat::tmp::dir("knew"); let d = dg.to_path_buf(); let ds = d.to_string_lossy().into_owned();
         let files = plan(&format!("{ds}/deep/new/new.kicad_sch"), &json!(true), false, &pros_in(&d.join("deep/new"))).unwrap();
         assert_eq!(write_new(&files).unwrap().len(), 2);
         assert_eq!((pros_in(&d.join("deep/new")), std::fs::read_to_string(&files[1].0).unwrap() == files[1].1), (vec!["new".to_string()], true));
@@ -268,6 +268,5 @@ mod tests {
         let other = vec![(format!("{ds}/two/two.kicad_pro"), "{}".to_string()), (format!("{ds}/two/two.kicad_sch"), "x".to_string())];
         std::fs::create_dir_all(d.join("two")).unwrap(); std::fs::write(&other[1].0, "theirs").unwrap();
         assert!(write_new(&other).is_err()); assert!(!std::path::Path::new(&other[0].0).exists()); assert_eq!(std::fs::read_to_string(&other[1].0).unwrap(), "theirs");
-        let _ = std::fs::remove_dir_all(&d);
     }
 }
