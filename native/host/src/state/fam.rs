@@ -117,6 +117,8 @@ impl State {
         // the Context panel's extra readings (present/tokstats.rs): the thread's day, its last turns (tokens/cost/context held after it), and a mailroom lane's day with
         // the account its last turn ran on; a day's key starts again on a new day, so each is one short string
         self.tok_today(&format!("{x}td.{th}"), &day, p, ck, kk, "");
+        // the thread's turns by agent and model (Tok.mix): the panel's breakdown by agent and the models it has no cost for
+        let mk = format!("{x}tm.{th}"); let v = mix_add(&self.get(&mk, ""), &pm, p, ck, kk, known.contains('e')); self.set(&mk, &v);
         let used = self.get(&format!("usage.{th}"), "").split('/').next().unwrap_or("0").parse::<u64>().unwrap_or(0);
         let rk = format!("{x}tr.{th}"); let ring = self.get(&rk, "");
         let me = format!("{}/{}/{used}", p[0] + p[1] + p[2] + p[3], p[5]);
@@ -139,6 +141,19 @@ fn tok_add(old: &str, p: [u64; 6], ck: bool, kk: bool) -> String {
     for (i, x) in p.iter().enumerate() { v.push(part(i + 1) + x); }
     v.push(part(7) + ck as u64); v.push(part(8) + kk as u64);
     v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("/")
+}
+/// Tok.mix: a turn added to a thread's lines by agent and model, "<provider>|<model>\t<tok_add's nine>/<estimated turns>/<unpriced tokens>" each,
+/// in the order first seen. An estimated turn was priced by Backplane's table (`known` has `e`); an unpriced one counted tokens and no cost.
+pub fn mix_add(old: &str, pm: &str, p: [u64; 6], ck: bool, kk: bool, est: bool) -> String {
+    let unpriced = if ck { 0 } else { p[0] + p[1] + p[2] + p[3] };
+    let add = |v: &str| { let t = tok_add(&v.split('/').take(9).collect::<Vec<_>>().join("/"), p, ck, kk); let part = |i: usize| num(v.split('/').nth(i).unwrap_or("0"));
+        format!("{t}/{}/{}", part(9) + est as u64, part(10) + unpriced) };
+    let mut found = false;
+    let mut lines: Vec<String> = old.split('\n').filter(|l| !l.is_empty()).map(|l| match l.split_once('\t') {
+        Some((k, v)) if k == pm => { found = true; format!("{k}\t{}", add(v)) }
+        _ => l.to_string() }).collect();
+    if !found { lines.push(format!("{pm}\t{}", add(""))) }
+    lines.join("\n")
 }
 /// Tok.day: the UTC day of a moment, "2026-10-15" (H. Hinnant's civil_from_days)
 pub fn day_of(at: u64) -> String {
@@ -169,6 +184,19 @@ mod tests {
         assert_eq!(st.settings["tok.t.t1"], "2/2/4/6/8/10/12/2/2"); assert_eq!(st.settings["tok.d.2026-11-05"], "2/2/4/6/8/10/12/2/2");
         assert_eq!(st.settings["turn.last.t1"], "1/2/3/4/5/6/1793900000/co/claude|default"); assert_eq!(st.settings["tok.ml.2026-11"], "claude|default");
         assert_eq!(st.settings["tok.key.t1"], "b");
+    }
+    // a thread switched Claude → Antigravity → Codex: its totals, its project's and its day's add every agent's turns
+    #[test] fn a_thread_run_by_three_agents_counts_all_of_them() {
+        let pj = ev(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","provider":"claude","model":"","at":1}));
+        let claude = ev(json!({"$":"TurnUsage","thread":"t1","provider":"claude","model":"claude-opus-5-5","key":"u1","input":100,"cread":0,"cwrite":0,"output":10,"reasoning":0,"cost":1000,"known":"irwoc","basis":"c:1000","at":1_793_900_000}));
+        let agy = ev(json!({"$":"TurnUsage","thread":"t1","provider":"antigravity","model":"gemini-4-neon","key":"t:A:1:300/20","input":200,"cread":100,"cwrite":0,"output":20,"reasoning":5,"cost":2000,"known":"irwotce","at":1_793_900_100}));
+        let codex = ev(json!({"$":"TurnUsage","thread":"t1","provider":"codex","model":"gpt-5.6-codex","key":"x:S:50/5","input":50,"cread":0,"cwrite":0,"output":5,"reasoning":0,"cost":0,"known":"irwo","basis":"x:S:50/0/0/5/0/0","at":1_793_900_200}));
+        let st = fold_all(&[pj, claude, agy, codex]);
+        assert_eq!(st.settings["tok.t.t1"], "3/350/100/0/35/5/3000/2/3", "tokens of all three, the cost of the two priced");
+        assert_eq!(st.settings["tok.p.p1|2026-11"], "3/350/100/0/35/5/3000/2/3", "the project's month");
+        assert_eq!(st.settings["tok.d.2026-11-05"], "3/350/100/0/35/5/3000/2/3", "the day");
+        assert_eq!(st.settings["tok.tm.t1"], "claude|claude-opus-5-5\t1/100/0/0/10/0/1000/1/1/0/0\nantigravity|gemini-4-neon\t1/200/100/0/20/5/2000/1/1/1/0\ncodex|gpt-5.6-codex\t1/50/0/0/5/0/0/0/1/0/55",
+            "by agent and model: the estimated turn and the unpriced tokens");
     }
     #[test] fn the_context_panel_gets_its_day_its_last_turns_and_its_lanes() {
         let t = |th: &str, at: u64| ev(json!({"$":"TurnUsage","thread":th,"provider":"claude","model":"","key":"k","input":1,"cread":2,"cwrite":3,"output":4,"reasoning":0,"cost":6,"known":"co","basis":"b","at":at}));

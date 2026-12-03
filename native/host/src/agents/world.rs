@@ -35,7 +35,7 @@ impl Tk { pub fn terminal(&self) -> bool { matches!(self.state.as_str(), "done" 
 pub struct Ask { pub thread: String, pub kind: String, pub tool: String, pub detail: String, pub options: String }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: HashMap<String, String>, seen: usize }
+pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: HashMap<String, String>, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, seen: usize }
 
 const KEYS: &[&str] = &["halt.", "unanswered.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") }
@@ -158,10 +158,14 @@ impl World {
                 }
                 self.st.insert(format!("tok.key.{th}"), g("key"));
                 self.st.insert(format!("tok.basis.{th}"), g("basis"));
+                // a turn's own usage (ACP's) says no basis and leaves the agent's as it was
+                if !g("basis").is_empty() { self.bases.insert(format!("{th}|{}", g("provider")), g("basis")); }
             }
             "LockChanged" => { let n = g("name"); self.st.insert(format!("lock.{n}"), v.get("lock").map(Value::to_string).unwrap_or_default()); let names = self.setting("locks.names"); if !names.split('\n').any(|l| l == n) { let all = if names.is_empty() { n } else { format!("{names}\n{n}") }; self.st.insert("locks.names".into(), all); } }
             "WorkSet" => if g("kind") == "bg" || g("kind") == "watch" { self.st.insert(format!("{}.{}", g("kind"), g("thread")), g("rows")); },
-            "SettingSet" => { let k = g("key"); if tracked(&k) { self.st.insert(k.clone(), g("value")); } if k.starts_with("work.deadline.") { if g("value").is_empty() { self.deadlines.remove(&k); } else { self.deadlines.insert(k); } } }
+            "SettingSet" => { let k = g("key"); if tracked(&k) { self.st.insert(k.clone(), g("value")); }
+                // a new session's basis (lines.rs `init`, codex.rs thread.started) is the agent's that runs the thread now
+                if let Some(th) = k.strip_prefix("tok.basis.") { if let Some(t) = self.threads.get(th) { self.bases.insert(format!("{th}|{}", t.provider), g("value")); } } if k.starts_with("work.deadline.") { if g("value").is_empty() { self.deadlines.remove(&k); } else { self.deadlines.insert(k); } } }
             _ => {}
         }
     }
@@ -209,7 +213,7 @@ impl World {
         let t = self.threads.get(th).cloned().unwrap_or_default();
         Cx { thread: th.into(), running: t.turn == "running", session: t.session, model: t.model, think: self.setting("agent.thinking") == "on",
             used: *ps.first().unwrap_or(&0), window: *ps.get(1).unwrap_or(&0),
-            tok_basis: self.setting(&format!("tok.basis.{th}")).into(), tok_key: self.setting(&format!("tok.key.{th}")).into(), speed: self.setting(&format!("turn.speed.{th}")).into(),
+            tok_basis: self.bases.get(&format!("{th}|{}", t.provider)).cloned().unwrap_or_default(), tok_key: self.setting(&format!("tok.key.{th}")).into(), speed: self.setting(&format!("turn.speed.{th}")).into(),
             models: self.setting(&format!("turn.models.{th}")).into(), tok_epoch_set: !self.setting("tok.epoch").is_empty(), tok_recount_set: !self.setting("tok.recount").is_empty(),
             bg: super::bg::lines(self.setting(&format!("bg.{th}"))), bg_text: self.setting(&format!("bg.{th}")).to_string(),
             deadlines: self.deadlines.iter().filter(|k| k.starts_with(&format!("work.deadline.{th}."))).cloned().collect(), timeout_setting: self.setting("work.timeout.seconds").to_string(), allowance: self.setting("allowance.claude").to_string(), default_account: true,
@@ -238,6 +242,23 @@ mod tests {
         assert_eq!((w.threads["t"].provider.as_str(), w.threads["t"].session.as_str()), ("claude", "S-claude"), "coming back resumes the first session");
         w.apply(r#"{"$":"ProviderSet","id":"t","provider":"codex","model":"m","at":6}"#);
         assert_eq!(w.threads["t"].session, "S-codex"); assert_eq!(w.setting("session.t.claude"), "S-claude");
+    }
+    // a thread run by Claude, then Codex, then Claude again: each agent takes up its own running totals, never the other's
+    #[test] fn each_agent_keeps_its_own_token_basis_across_a_switch() {
+        let mut w = World::default();
+        for l in [r#"{"$":"ThreadCreated","id":"t","project":"p","title":"T","provider":"claude","model":"","at":1}"#,
+                  r#"{"$":"SettingSet","key":"tok.basis.t","value":"c:0","at":2}"#,
+                  r#"{"$":"TurnUsage","thread":"t","provider":"claude","model":"opus","key":"u1","input":1,"cread":0,"cwrite":0,"output":1,"reasoning":0,"cost":500,"known":"irwoc","basis":"c:500","at":3}"#,
+                  r#"{"$":"ProviderSet","id":"t","provider":"codex","model":"m","at":4}"#,
+                  r#"{"$":"SettingSet","key":"tok.basis.t","value":"x:S1:0/0/0/0/0","at":5}"#,
+                  r#"{"$":"TurnUsage","thread":"t","provider":"codex","model":"m","key":"x:S1:9/1","input":9,"cread":0,"cwrite":0,"output":1,"reasoning":0,"cost":0,"known":"irwo","basis":"x:S1:9/0/0/1/0/0","at":6}"#,
+                  r#"{"$":"ProviderSet","id":"t","provider":"antigravity","model":"gemini-4-neon","at":7}"#,
+                  r#"{"$":"TurnUsage","thread":"t","provider":"antigravity","model":"gemini-4-neon","key":"t:A:8:5/1","input":5,"cread":0,"cwrite":0,"output":1,"reasoning":0,"cost":30,"known":"irwoce","at":8}"#,
+                  r#"{"$":"ProviderSet","id":"t","provider":"claude","model":"","at":9}"#] { w.apply(l) }
+        assert_eq!(w.cx("t").tok_basis, "c:500", "back on Claude: its session's cost so far, so the next result counts only its own turn");
+        w.apply(r#"{"$":"ProviderSet","id":"t","provider":"codex","model":"m","at":10}"#);
+        assert_eq!(w.cx("t").tok_basis, "x:S1:9/0/0/1/0/0", "back on Codex: its session's totals");
+        assert_eq!(w.spent_nano("t"), 530, "spend counts every agent's turns");
     }
     #[test] fn a_turn_reads_its_threads_speed() { assert!(tracked("speed.t1") && tracked("turn.tier.t1"), "the speed dial's setting reaches the turn (agents/speed.rs)"); }
     #[test] fn carry_continues() { assert!(carry_will(&th("running"), "")); assert!(carry_will(&th("running"), "on")); }

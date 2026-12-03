@@ -88,8 +88,12 @@ impl Cx {
         if u.get("turn").and_then(Value::as_bool) == Some(true) {
             let (ci, cc, cw, co, ct) = (n(u, "input_tokens"), n(u, "cached_input_tokens"), n(u, "cache_write_input_tokens"), n(u, "output_tokens"), n(u, "reasoning_output_tokens"));
             let key = format!("t:{}:{at}:{ci}/{co}", self.session); if key == self.tok_key { return }
-            out.push(json!({"$":"TurnUsage","thread":self.thread,"provider":provider,"model":if model.is_empty() { "default" } else { model },"key":key,
-                "input":ci.saturating_sub(cc),"cread":cc,"cwrite":cw,"output":co,"reasoning":ct,"cost":0,"known":format!("irwo{}", if u.get("reasoning_output_tokens").is_some() { "t" } else { "" }),"at":at}));
+            // input counts its cached part (Codex's shape); more cached than input can only mean an agent that counted them apart
+            let input = if cc > ci { ci } else { ci - cc };
+            let model = if model.is_empty() { "default" } else { model };
+            let est = super::prices::estimate(model, input, cc, cw, co);
+            out.push(json!({"$":"TurnUsage","thread":self.thread,"provider":provider,"model":model,"key":key,
+                "input":input,"cread":cc,"cwrite":cw,"output":co,"reasoning":ct,"cost":est.unwrap_or(0),"known":format!("irwo{}{}", if u.get("reasoning_output_tokens").is_some() { "t" } else { "" }, if est.is_some() { "ce" } else { "" }),"at":at}));
             self.tok_key = key; return
         }
         let (ci, cc, cw, co, ct) = (n(u, "input_tokens"), n(u, "cached_input_tokens"), n(u, "cache_write_input_tokens"), n(u, "output_tokens"), n(u, "reasoning_output_tokens"));
@@ -109,9 +113,12 @@ impl Cx {
             let up = ci >= w(0) && cc >= w(1) && cw >= w(2) && co >= w(3) && ct >= w(4);
             let d = |i: usize, v: u64| if up { v - w(i) } else { v };
             let hascost = u.get("cost_usd").is_some();
+            let (input, cread, cwrite, output) = (d(0, ci).saturating_sub(d(1, cc)), d(1, cc), d(2, cw), d(3, co));
+            // no cost said: the model's API rate from the price table (agents/prices.rs), marked an estimate; else unpriced
+            let est = if hascost { None } else { super::prices::estimate(model, input, cread, cwrite, output) };
             out.push(json!({"$":"TurnUsage","thread":self.thread,"provider":provider,"model":model,"key":key,
-                "input":d(0, ci).saturating_sub(d(1, cc)),"cread":d(1, cc),"cwrite":d(2, cw),"output":d(3, co),"reasoning":d(4, ct),"cost":if hascost { d(5, cost) } else { 0 },
-                "known":format!("irwo{}{}", if u.get("reasoning_output_tokens").is_some() { "t" } else { "" }, if hascost { "c" } else { "" }),"basis":basis,"at":at}));
+                "input":input,"cread":cread,"cwrite":cwrite,"output":output,"reasoning":d(4, ct),"cost":if hascost { d(5, cost) } else { est.unwrap_or(0) },
+                "known":format!("irwo{}{}", if u.get("reasoning_output_tokens").is_some() { "t" } else { "" }, if hascost { "c" } else if est.is_some() { "ce" } else { "" }),"basis":basis,"at":at}));
         }
         self.tok_key = key; self.tok_basis = basis;
     }
@@ -253,6 +260,29 @@ mod tests {
         let u2 = t2.events.iter().find(|e| e["$"] == "TurnUsage").unwrap(); assert_eq!((u2["input"].as_u64(), u2["cread"].as_u64(), u2["output"].as_u64()), (Some(90), Some(60), Some(20)));
         let same = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":250,"cached_input_tokens":100,"output_tokens":30}}"#), "codex", "m", 15);
         assert!(same.events.iter().all(|e| e["$"] != "TurnUsage"), "the same totals count once");
+    }
+    // Antigravity says tokens and no cost: a model in the price table (agents/prices.rs) is priced and marked an estimate, any other stays unpriced
+    #[test] fn an_antigravity_turn_is_priced_from_the_table_and_an_unknown_model_is_not() {
+        let mut c = Cx::new("t1"); c.running = true; c.session = "A1".into();
+        let u = |o: &Fx| o.events.iter().find(|e| e["$"] == "TurnUsage").cloned().unwrap();
+        // 1M in (400k of it cached), 100k out of which 30k thought: 600k x $3 + 400k x $0.15 + 100k x $15 = $3.36 (the built-in table: no list read in a test)
+        let t = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":1000000,"cached_input_tokens":400000,"output_tokens":100000,"reasoning_output_tokens":30000,"turn":true,"model":""}}"#), "antigravity", "gemini-4-neon", 20);
+        let e = u(&t); assert_eq!((e["input"].as_u64(), e["cread"].as_u64(), e["output"].as_u64(), e["reasoning"].as_u64()), (Some(600_000), Some(400_000), Some(100_000), Some(30_000)));
+        assert_eq!(e["cost"], 3_360_000_000u64, "reasoning is in output, priced once"); assert_eq!(e["known"], "irwotce");
+        let t = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":5000,"cached_input_tokens":0,"output_tokens":100,"reasoning_output_tokens":0,"turn":true,"model":"gemini-pro-orchestrator-7"}}"#), "antigravity", "gemini-4-neon", 21);
+        let e = u(&t); assert_eq!(e["model"], "gemini-pro-orchestrator-7"); assert_eq!(e["cost"], 0); assert_eq!(e["known"], "irwot", "no price known: no cost, no c");
+        // agy's CLI counts cached reads apart from input: more cached than input is never subtracted to nothing
+        let t = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":2214,"cached_input_tokens":6166,"output_tokens":110,"turn":true,"model":""}}"#), "antigravity", "gemini-4-hydrogen", 22);
+        assert_eq!(u(&t)["input"], 2214);
+        // Codex (session totals): a priced model gets an estimate, an unpriced one none
+        let mut x = Cx::new("t2"); x.running = true;
+        x.codex_line(&ev(r#"{"type":"thread.started","thread_id":"S1"}"#), "codex", "gpt-6.1-terra", 1);
+        let e = u(&x.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":1000}}"#), "codex", "gpt-6.1-terra", 2));
+        assert_eq!((e["cost"].as_u64(), e["known"].as_str()), (Some(6_000_000), Some("irwoce")));
+        let mut y = Cx::new("t3"); y.running = true;
+        y.codex_line(&ev(r#"{"type":"thread.started","thread_id":"S2"}"#), "codex", "gpt-5.6-codex", 1);
+        let e = u(&y.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":1000}}"#), "codex", "gpt-5.6-codex", 2));
+        assert_eq!((e["cost"].as_u64(), e["known"].as_str()), (Some(0), Some("irwo")));
     }
     #[test] fn failures_todos_notices() {
         let mut c = Cx::new("t1");

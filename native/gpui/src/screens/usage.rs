@@ -130,14 +130,26 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
                     .child(div().w_full().min_w_0().overflow_hidden().flex().items_baseline().gap(z(4.))
                         .child(div().flex_shrink_0().whitespace_nowrap().text_size(z(16.)).font_weight(FontWeight::BOLD).text_color(c("text")).child(tokens.clone()))
                         .when(!tokens.is_empty(), |d| d.child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(11.5)).text_color(c("dim")).child(trs("tokens")))))
-                    .when(!cost.is_empty(), |d| d.child(div().w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(12.5)).text_color(c("text")).child(cost))))
+                    .when(!cost.is_empty(), |d| d.child(div().w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(12.5)).text_color(c("text")).child(trs(&cost)))))
                 .when(!sub.is_empty(), |d| d.child(div().w_full().min_w_0().overflow_hidden().text_size(z(11.)).text_color(c("faint")).child(trs(&sub))))
                 .when(!spark.is_empty(), |d| d.child(tip(format!("usage-spark-{i}"), div().w_full().min_w_0().overflow_hidden().h(z(18.)).flex().items_end().gap(px(2.)), &string(t, "sparkTip"))
                     .children(spark.into_iter().map(|h| div().flex_1().max_w(z(7.)).h(px(h)).bg(c("accent")).opacity(0.6)))))
         };
         let mut row = div().w_full().min_w_0().flex().gap(z(totals_gap(tots.len())));
         for (i, t) in tots.iter().enumerate() { if i > 0 { row = row.child(div().w(px(1.)).flex_shrink_0().bg(c("line"))) } row = row.child(tile(i, t)) }
-        card = card.child(rule()).child(sect().child(row));
+        // the models nobody priced: their tokens are in the totals, their cost is not ("No cost data for gpt-6-luna")
+        let unpriced: Vec<String> = u["unpriced"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        card = card.child(rule()).child(sect().child(row).children(unpriced.iter().map(|l| div().text_size(z(11.)).text_color(c("faint")).child(trs(l)))));
+    }
+
+    // more than one agent ran this thread: each one's share of its totals
+    let agents = u["agents"].as_array().cloned().unwrap_or_default();
+    if !agents.is_empty() {
+        card = card.child(rule()).child(sect().child(head(trs("This thread by agent"))).children(agents.iter().enumerate().map(|(i, m)|
+            tip(format!("usage-agent-{i}"), div().flex().gap(z(8.)).text_size(z(12.)), &string(m, "tip"))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim")).child(string(m, "name")))
+                .child(div().flex_shrink_0().whitespace_nowrap().text_color(c("text")).child(string(m, "tokens")))
+                .child(div().min_w(z(62.)).flex_shrink_0().whitespace_nowrap().flex().justify_end().text_color(c("dim")).child(trs(&string(m, "cost")))))));
     }
 
     // a bot's lanes today, each with its account

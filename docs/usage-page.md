@@ -19,14 +19,22 @@ Recorded tokens include uncached input, cache read, cache write and output.
 Reasoning is included in output and is never added twice. Missing fields are
 unknown: a recorded subtotal of zero does not establish that every provider
 reported zero. Coverage gives the number of turns that supplied token readings.
-Reported cost includes only costs a provider supplied and shows how many turns
-reported one. A reported zero stays zero; an absent cost stays unknown. These
-are provider API-price figures, not subscription charges. The page introduces
-no model price estimates.
+Reported cost includes the costs a provider supplied and, for agents that
+report tokens but no cost (Antigravity, Codex), Backplane's estimate at the
+model's API rates: OpenRouter's public model list, read at most once a day and
+kept under the hub's home (`native/host/src/agents/prices.rs`), or, until that
+list has been read once, a built-in table of rates from third-party pricing
+pages with the date they were last checked. An estimated turn's `known` has
+`e` beside `c`, and the thread's Context panel marks such a cost with `~`. A
+model neither source lists stays unpriced: its tokens count, its cost stays
+unknown, and the Context panel lists it ("No cost data for
+gemini-pro-orchestrator-7") and says its total leaves it out ("$1.23 +
+unpriced"). A reported zero stays zero; an absent cost stays unknown. These
+are API-price figures, not subscription charges.
 
-Turns without usage events are absent, rather than zero. In the inspected
-backend, Claude and Codex produce those events; this page does not add usage
-collectors for other providers. The coverage denominator counts recorded usage
+Turns without usage events are absent, rather than zero. Every agent that says
+what a turn used produces those events; a thread switched between agents
+counts each turn under the agent that ran it. The coverage denominator counts recorded usage
 turns, not every turn or session the person ran.
 
 The Tokens view has provider tabs, limited to providers advertised as available
