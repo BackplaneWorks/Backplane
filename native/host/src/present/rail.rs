@@ -45,6 +45,14 @@ pub fn room(rail: &mut Value, swarm: bool, terminal: &str) -> bool {
     off(rail); live(rail, 0, false, terminal);
     true
 }
+/// The thread that carries a project's page panes (`viewer.rail {project}`, data/ext.rs), from the project's live threads as (id, last
+/// activity): `prefer` (the one the client showed last for that project) while it is one of them, so the panes never move under the
+/// person because another thread got busier; else the most recent, the id breaking a tie; "" for a project with no thread.
+pub fn host<'a>(threads: impl Iterator<Item = (&'a str, u64)>, prefer: &str) -> String {
+    let all: Vec<(&str, u64)> = threads.collect();
+    if !prefer.is_empty() && all.iter().any(|(id, _)| *id == prefer) { return prefer.to_string() }
+    all.into_iter().max_by_key(|(id, at)| (*at, *id)).map(|(id, _)| id.to_string()).unwrap_or_default()
+}
 /// A terminal's word for `key` (a thread, or `room:<id>`) in the hub's `rail.term` info: "run", "idle" or "".
 pub fn terminal(hub_info: &Value, key: &str) -> String {
     serde_json::from_str::<Value>(hub_info["rail.term"].as_str().unwrap_or("")).ok().and_then(|m| m[key].as_str().map(str::to_string)).unwrap_or_default()
@@ -212,6 +220,15 @@ mod tests {
         assert_eq!(swarm, thread, "a swarm's page keeps the rail of the thread its viewer shows");
         let drawn: Vec<_> = plain.as_array().unwrap().iter().filter(|r| r["fold"] != true).map(|r| (r["id"].as_str().unwrap(), r["badge"]["tone"].as_str())).collect();
         assert_eq!(drawn, [("terminal", Some("ok"))]);
+    }
+
+    #[test]
+    fn a_projects_page_is_carried_by_the_preferred_thread_else_its_most_recent() {
+        let threads = [("t1", 10), ("t2", 30), ("t3", 30)];
+        assert_eq!(host(threads.into_iter(), ""), "t3", "the most recent, the id breaking a tie");
+        assert_eq!(host(threads.into_iter(), "t1"), "t1", "the one on show stays while it is the project's");
+        assert_eq!(host(threads.into_iter(), "gone"), "t3", "a thread that left the project is not kept");
+        assert_eq!(host(std::iter::empty(), "t1"), "");
     }
 
     #[test]

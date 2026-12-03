@@ -9,6 +9,8 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
     use Policy::*;
     Some(match method {
         "devices.page" => Devices,
+        // a project's page asking for its first thread (`ensure`, data/ext.rs) makes one, as `thread.create` does
+        "viewer.rail" if params["ensure"] == true => Activity,
         "thread.pick" => match params["action"].as_str() {
             Some("provider" | "model" | "effort" | "speed" | "runtime" | "interaction") => Activity,
             _ => Denied,
