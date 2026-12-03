@@ -131,6 +131,10 @@ pub enum Press {
     FocusProbe,
     ClearProbe,
     SolidCraftFull,
+    /// A view the rail offers from this page's header (the hub's `under` rows: Gerbers on the Board page), as its rail press would open it
+    Rail(&'static str),
+    /// KiCad's simulator on the schematic on show (the rail's Simulation, offered from the Schematic page's header)
+    Simulate,
     /// Mech: Backplane's own viewer (true) or SolidCraft (false) from now on in this window (viewer::set_mech_native)
     MechView(bool),
 }
@@ -197,6 +201,8 @@ impl Press {
                 super::plotview::report_state(this);
                 cx.notify();
             }
+            Self::Rail(kind) => this.rail_press("view-kind", kind, cx),
+            Self::Simulate => this.open_simulation(cx),
             Self::SolidCraftFull => this.solidcraft_toggle_full(cx),
             // back to SolidCraft: its pane is made now, not on the hub's next change (which may never come: the hub's state did not change)
             Self::MechView(native) => { super::viewer::set_mech_native(this, *native); if !*native { this.solidcraft_sync(cx); } cx.notify(); }

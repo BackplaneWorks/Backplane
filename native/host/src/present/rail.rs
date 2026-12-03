@@ -21,6 +21,9 @@ pub struct RailInput<'a> {
     pub terminal: (bool, bool),
 }
 
+/// The entry just added is offered from `owner`'s header: not drawn on the rail.
+fn under(entries: &mut [Value], owner: &str) { if let Some(row) = entries.last_mut() { row["under"] = json!(owner); row["fold"] = json!(true); } }
+
 /// A badge's count as drawn: at most two digits.
 fn count(n: usize) -> String { if n > 99 { "99+".into() } else { n.to_string() } }
 
@@ -48,7 +51,7 @@ pub fn diff_files(hub_info: &Value, thread: &str) -> usize {
 pub fn rail(input: RailInput<'_>) -> Value {
     let mut entries = Vec::new();
     let page = if input.diff && !input.no_project { "diff" } else { input.page };
-    let mut add = |id: &str, label, icon, group, key, why: Option<&str>| {
+    let add = |entries: &mut Vec<Value>, id: &str, label, icon, group, key, why: Option<&str>| {
         let state = if page == id { "on" } else if why.is_some() { "disabled" } else { "off" };
         let present = state == "on" || input.present.contains(&id);
         let mut entry = json!({ "id": id, "label": label, "icon": icon, "group": group, "key": key, "state": state, "present": present });
@@ -67,25 +70,27 @@ pub fn rail(input: RailInput<'_>) -> Value {
     };
     if !input.no_project {
         let no_board = (!input.board).then_some("No board in this project");
-        add("board", "Board", "circuit-board", "design", "b", no_board);
-        add("schematic", "Schematic", "cpu", "design", "s", (!input.schematic).then_some("No schematic in this project"));
-        add("3d", "3D", "box", "design", "3", no_board);
+        add(&mut entries, "board", "Board", "circuit-board", "design", "b", no_board);
+        add(&mut entries, "schematic", "Schematic", "cpu", "design", "s", (!input.schematic).then_some("No schematic in this project"));
+        add(&mut entries, "3d", "3D", "box", "design", "3", no_board);
         // Mech is a design view like the board's own: it sits with them, not in a group of its own.
-        add("mech", "Mech", "wrench", "design", "m", (!input.mech).then_some("No mechanical parts in this project"));
-        if input.gerbers || page == "gerbers" { add("gerbers", "Gerbers", "layers", "design", "g", None); }
-        if input.simulation && input.schematic && !input.altium { add("simulation", "Simulation", "gauge", "design", "i", None); }
+        add(&mut entries, "mech", "Mech", "wrench", "design", "m", (!input.mech).then_some("No mechanical parts in this project"));
+        // The rare design views are offered from their owner's header, not as rail rows of their own (`under`: a Gerbers toggle on the
+        // Board page, Simulate on the Schematic page); their keys and the palette stay, and the owner's row is lit while one is on show.
+        if input.gerbers || page == "gerbers" { add(&mut entries, "gerbers", "Gerbers", "layers", "design", "g", None); under(&mut entries, "board"); }
+        if input.simulation && input.schematic && !input.altium { add(&mut entries, "simulation", "Simulation", "gauge", "design", "i", None); under(&mut entries, "schematic"); }
         // Split is a layout of the design views, not a view: group "layout" is not drawn as a rail button
         // (clients offer it from the pane's layout control and its key); the row stays for its state and why.
-        add("split", "Split", "layout-panel-left", "layout", "v", (!(input.board && input.schematic)).then_some("Split needs a board and a schematic"));
+        add(&mut entries, "split", "Split", "layout-panel-left", "layout", "v", (!(input.board && input.schematic)).then_some("Split needs a board and a schematic"));
     }
-    add("files", "Files", "folder", "work", "f", None);
+    add(&mut entries, "files", "Files", "folder", "work", "f", None);
     if !input.no_project {
-        add("diff", "Diff", "diff", "work", "d", None);
+        add(&mut entries, "diff", "Diff", "diff", "work", "d", None);
         // Review is the design's BOM, checks, comments and release: with no board and no schematic it has nothing to show.
-        add("review", "Review", "circle-check", "work", "r", (!(input.board || input.schematic)).then_some("Nothing to review without a board or a schematic"));
+        add(&mut entries, "review", "Review", "circle-check", "work", "r", (!(input.board || input.schematic)).then_some("Nothing to review without a board or a schematic"));
     }
-    add("browser", "Browser", "globe", "work", "w", None);
-    add("terminal", "Terminal", "terminal", "tools", "`", None);
+    add(&mut entries, "browser", "Browser", "globe", "work", "w", None);
+    add(&mut entries, "terminal", "Terminal", "terminal", "tools", "`", None);
     Value::Array(entries)
 }
 
@@ -146,6 +151,10 @@ mod tests {
         let rows = rail(RailInput { board: true, schematic: true, mech: true, gerbers: true, simulation: true, ..Default::default() });
         let group = |g: &str| -> Vec<_> { rows.as_array().unwrap().iter().filter(|r| r["group"] == g).map(|r| r["id"].as_str().unwrap().to_owned()).collect() };
         assert_eq!(group("design"), ["board", "schematic", "3d", "mech", "gerbers", "simulation"]);
+        let drawn: Vec<_> = rows.as_array().unwrap().iter().filter(|r| r["fold"] != true && r["group"] != "layout").map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(drawn, ["board", "schematic", "3d", "mech", "files", "diff", "review", "browser", "terminal"], "the rare views add no row");
+        let under: Vec<_> = rows.as_array().unwrap().iter().filter_map(|r| Some((r["id"].as_str()?, r["under"].as_str()?))).collect();
+        assert_eq!(under, [("gerbers", "board"), ("simulation", "schematic")]);
         assert_eq!(group("layout"), ["split"]);
     }
 
