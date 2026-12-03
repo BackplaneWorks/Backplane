@@ -1129,7 +1129,7 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     let v = view_at(&s, &none, NOW);
     let w = sec(&v, "waiting");
     assert_eq!(titles(w), ["Printed", "Board"], "the soonest to ask first");
-    assert_eq!((w["kind"].as_str(), w["count"].as_u64(), w["open"].as_bool(), w["summary"].as_str()), (Some("waiting"), Some(2), Some(true), Some("Print \u{b7} in 1d")));
+    assert_eq!((w["kind"].as_str(), w["count"].as_u64(), w["open"].as_bool(), w["summary"].as_str()), (Some("waiting"), Some(2), Some(true), Some("Printed \u{b7} in 1d")));
     let b = &w["rows"][1];
     assert_eq!((b["kind"].as_str(), b["waitTag"].as_str(), b["waitWhen"].as_str(), b["waitOver"].as_bool(), b["age"].as_str(), b["wake"].as_str()), (Some("project"), Some("Fab"), Some("in 7d"), Some(false), Some("9d"), Some(format!("{kb}\u{1f}").as_str())));
     assert!(b["threads"].as_array().unwrap().is_empty() && b["fold"] == "", "one line: nothing listed under a project that waits");
@@ -1138,7 +1138,7 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     assert!(sec(&v, "needs").is_null(), "not due: it asks nothing");
     // shut, the head still says what asks next
     let shut: HashSet<String> = ["sec:waiting.shut".to_string()].into(); let vs = view_at(&s, &shut, NOW);
-    assert_eq!((sec(&vs, "waiting")["rows"].as_array().map(Vec::len), sec(&vs, "waiting")["summary"].as_str()), (Some(0), Some("Print \u{b7} in 1d")));
+    assert_eq!((sec(&vs, "waiting")["rows"].as_array().map(Vec::len), sec(&vs, "waiting")["summary"].as_str()), (Some(0), Some("Printed \u{b7} in 1d")));
     assert_eq!(act(&s, &rows_of(&s), "side-section", "sec:waiting.shut", &json!({}), NOW).unwrap().open_toggle.as_deref(), Some("sec:waiting.shut"));
     // two days on the print is due: a row of Needs you, last, with its answers; the section's head says so
     let v2 = view_at(&s, &none, NOW + 2 * DAY);
@@ -1207,7 +1207,7 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     let mut s = life_world(); let kb = keys_of(&s, &["Board"])[0].clone(); let none = HashSet::new();
     s.apply(&set("order.state.tb", &format!("placed|{}", NOW - 2 * DAY), NOW - 2 * DAY));
     let v = view_at(&s, &none, NOW); let w = sec(&v, "waiting");
-    assert_eq!(titles(w), ["Board"]); assert_eq!((w["rows"][0]["waitTag"].as_str(), w["rows"][0]["waitWhen"].as_str(), w["summary"].as_str()), (Some("Fab"), Some("in 8d"), Some("Fab \u{b7} in 8d")));
+    assert_eq!(titles(w), ["Board"]); assert_eq!((w["rows"][0]["waitTag"].as_str(), w["rows"][0]["waitWhen"].as_str(), w["summary"].as_str()), (Some("Fab"), Some("in 8d"), Some("Board \u{b7} in 8d")));
     // shipped: sooner; delivered: it asks at once
     s.apply(&set("order.state.tb", &format!("shipped|{}", NOW - DAY), NOW - DAY)); assert_eq!(sec(&view_at(&s, &none, NOW), "waiting")["rows"][0]["waitWhen"], "in 4d");
     s.apply(&set("order.state.tb", &format!("delivered|{NOW}"), NOW));

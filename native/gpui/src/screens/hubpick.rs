@@ -262,7 +262,9 @@ fn note_of(e: &Entry) -> &'static str {
     }
 }
 /// The top of the sidebar: the hub in use, and, open, the others and "Add a hub". Registers its controls for scripts.
-pub fn picker(this: &Backplane, cx: &mut Context<Backplane>, light: bool, ctl: &mut Vec<crate::script::CtlEntry>) -> Div {
+/// `lead` and `tail`: the sidebar's own buttons on the same row (fold before the name; New chat and Add project at its end), so the machine
+/// and the sidebar's actions are one row over a full-width search box.
+pub fn picker(this: &Backplane, cx: &mut Context<Backplane>, light: bool, ctl: &mut Vec<crate::script::CtlEntry>, lead: AnyElement, tail: Vec<AnyElement>) -> Div {
     use crate::script::{Ctl, CtlEntry};
     let c = |n: &str| theme::color(light, n);
     let es = hubs::entries_on(&this.hubs, this.screens.offers.on_home.as_deref());
@@ -271,12 +273,14 @@ pub fn picker(this: &Backplane, cx: &mut Context<Backplane>, light: bool, ctl: &
     let home = es.iter().find(|e| e.on && !e.in_use).map(|e| e.label.clone());
     let cur = home.clone().or_else(|| away.as_ref().map(|e| e.1.clone())).or_else(|| es.first().map(|e| e.label.clone())).unwrap_or_default();
     /* i18n-ok: ctl labels are what drivers press */ ctl.push(CtlEntry { id: "hub:menu".into(), label: "Hub".into(), ctl: Ctl::Hub(Act::Menu) });
-    let mut col = div().flex().flex_col().border_b_1().border_color(c("rule")).child(
-        // the thread header's row height (less this column's rule, which the header's row counts in its own), so the two rules are one line
-        div().id("hub-picker").flex().items_center().gap_2().px_3().h(crate::scale::tpx(super::head::ROW_H - 1.)).cursor_pointer().text_size(crate::scale::tpx(12.)).hover(|s| s.bg(c("panel")))
-            .children(away.as_ref().map(|_| crate::art::icon("link", 12., c("accent"))))
-            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(away.is_some(), |d| d.text_color(c("accent"))).child(crate::i18n::trs(&cur))).child(crate::art::icon(if this.hub_menu { "chevron-down" } else { "chevron-right" }, 14., c("dim")))
-            .on_click(cx.listener(|this, _, _, cx| act(this, Act::Menu, cx))));
+    let mut col = div().flex().flex_col().child(
+        div().flex().items_center().gap(px(6.)).pl(px(8.)).pr(px(10.)).h(crate::scale::tpx(super::siderow::HOST_ROW))
+            .child(lead)
+            .child(div().id("hub-picker").flex_1().min_w_0().h_full().flex().items_center().gap(px(4.)).cursor_pointer().text_size(crate::scale::tpx(12.)).text_color(c("dim")).hover(|s| s.text_color(c("text")))
+                .children(away.as_ref().map(|_| crate::art::icon("link", 12., c("accent"))))
+                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(away.is_some(), |d| d.text_color(c("accent"))).child(crate::i18n::trs(&cur))).child(crate::art::icon(if this.hub_menu { "chevron-down" } else { "chevron-right" }, 12., c("faint")))
+                .on_click(cx.listener(|this, _, _, cx| act(this, Act::Menu, cx))))
+            .children(tail));
     if this.hub_menu {
         // every hub but the one shown above to switch to, and a Forget on each paired one (the one in use too): pressed once it asks
         // ("Forget it"), again it forgets (Settings → Hubs has the same, but a device's person looks here first)

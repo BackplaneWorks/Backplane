@@ -134,22 +134,17 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
             this.ctx_open(e.position, items, cx);
         }))
         .children((!line).then_some(twisty))
-        .child(if line { div().size(px(6.)).flex_shrink_0().rounded_full().bg(c("waiting")).into_any_element() } else { crate::screens::badge::mark(light, p) })
+        .child(if line { super::siderow::word_dot(light, super::siderow::WAIT) } else { crate::screens::badge::mark(light, p) })
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::streamer::project_shown(&string(p, "title"))))
-        // a hardware project (a board or schematic in it): a faint board glyph, so the bench reads hardware and software apart at a glance
-        .children((p["hasBoard"] == true && life.wait.is_none()).then(|| crate::art::icon("circuit-board", 12., c("faint")))) // (a row that waits says Fab, Parts or Print: the glyph would only take the name's room)
         // what it waits on in the world, and when that asks ("Fab", "in 3d"; "due" in the waiting colour once it has)
         .children(life.wait.as_ref().map(|w| div().flex_shrink_0().flex().items_center().gap(px(5.))
             .text_size(crate::scale::tpx(11.))
-            .child(div().text_color(c("waiting")).child(trs(&w.tag)))
+            .child(div().text_color(c(super::siderow::WAIT)).child(trs(&w.tag)))
             .children((!w.when.is_empty()).then(|| crate::screens::siderow::sep(light)))
-            .children((!w.when.is_empty()).then(|| div().text_color(c(if w.over { "waiting" } else { "dim" })).child(trs(&w.when))))))
+            .children((!w.when.is_empty()).then(|| div().text_color(c(if w.over { super::siderow::WAIT } else { "dim" })).child(trs(&w.when))))))
         // how old it is, said only when that says something (the hub's `age`: nothing under three days); a row that waits says when it asks instead
         .children((!life.age.is_empty() && life.wait.as_ref().map_or(true, |w| w.when.is_empty())).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&life.age))))
         .children((!dots.is_empty()).then(|| div().flex().gap_1().items_center().children(dots)))
-        // its threads with no row here (finished ones): a faint count, so none seems lost; they are on its page
-        .children((rest > 0).then(|| crate::ui::with_rect(div().id(SharedString::from(format!("prest-{pid}"))), { let p = pid.clone(); move || format!("project-rest:{p}") }).text_size(crate::scale::tpx(11.)).text_color(c("faint"))
-            .tooltip(crate::keys::tip_raw(&tf("gpui.sections.rest", &[("n", rest.into())]), "", light)).child(rest.to_string())))
         // what of it runs (its rows are in Running): a count in the running colour, outlined as the Working label is
         // (a dot, not a boxed digit: the rows themselves are above; the number is in its tip)
         .children((running > 0 && needs_n == 0).then(|| div().id(SharedString::from(format!("prun-{pid}"))).flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("accent")).child(tf("gpui.sections.running", &[("n", running.into())]))))
@@ -209,7 +204,7 @@ pub fn wakes_in(span: &str) -> String { if span.is_empty() || span == "now" { tr
 /// A line of the hub's made of phrases apart by " · " ("Fab · in 3d"), each drawn in the language in force.
 pub fn phrases(text: &str) -> String { text.split(" \u{b7} ").map(trs).collect::<Vec<_>>().join(" \u{b7} ") }
 /// The colour of a section head's `summary` by its tone.
-fn summary_color(light: bool, tone: &str) -> Hsla { theme::color(light, match tone { "wait" => "waiting", "ok" => "ok", "bad" => "bad", _ => "faint" }).into() }
+fn summary_color(light: bool, tone: &str) -> Hsla { theme::color(light, match tone { "wait" => super::siderow::WAIT, "ok" => "ok", "bad" => "bad", _ => "faint" }).into() }
 /// A Running row at rest is one line (its dot says working or in the background, then its title and its project): the hub's label and lines are
 /// dropped unless it is the thread on show, which keeps what it is doing under its title. Pure.
 pub fn running_row(t: &Value, selected: bool) -> Value {
@@ -333,7 +328,9 @@ impl Backplane {
                         let t = &if running { running_row(t, on_show) } else { t.clone() };
                         if running {
                             let sub = if t["chat"] == true { String::new() } else { let s = string(t, "project"); if s.is_empty() { s } else { crate::streamer::project_shown(&s) } };
-                            rows.push(crate::screens::siderow::compact_row(cx, light, &running_row(t, false), &sub, on_show, ctl)); continue
+                            // (one dot colour in Running: every row there is at work, whether it works itself or watches what it started)
+                            let mut r = running_row(t, false); r["status"] = serde_json::json!("active");
+                            rows.push(crate::screens::siderow::compact_row(cx, light, &r, &sub, on_show, ctl)); continue
                         }
                         let pid = string(t, "projectKey");
                         // no project name after the title: the sidebar is narrow and the title is what the person reads (sub " ": an Active-view row, so no tree chevron and no drag)

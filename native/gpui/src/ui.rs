@@ -501,7 +501,7 @@ impl Backplane {
                 let in_folder = t["inFolder"] == true;
                 let folder_indent = if in_folder { 14. } else { 0. };
                 let tree = sub.is_empty() && !pid.is_empty() && !under;
-                let gutter = if under { 28. + depth * 14. + folder_indent } else if tree { 6. + depth * 14. + 16. } else { crate::screens::sidetabs::GUTTER - 2. + depth * 14. }; // the indent and the chevron's slot (under a project: its title lines up with the project's name, the L hangs from the project's icon; a subthread's or filed row's one step further)
+                let gutter = if under { 22. + depth * 14. + folder_indent } else if tree { 6. + depth * 14. + 16. } else { crate::screens::sidetabs::GUTTER - 2. + depth * 14. }; // the indent and the chevron's slot (under a project: its title lines up with the project's name, the L hangs from the project's icon; a subthread's or filed row's one step further)
                 // the chevron's target is the row's full height and the whole gutter left of the dot (the arrow alone, 16 x 14, was easy to miss: a near miss selected the thread)
                 let toggle = (kids > 0 && tree).then(|| {
                     let tid = id.clone();
@@ -555,22 +555,23 @@ impl Backplane {
                         }
                     }))
                     .on_mouse_down(MouseButton::Right, { let (row, pid2) = (t.clone(), pid.to_string()); cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::thread_items(&row, &pid2); this.ctx_open(e.position, items, cx); }) })
-                    // a row under its project row: a small faint L in the indent (half a row down, then right to the dot), so it reads
-                    // as the project's own; the open one's L a shade brighter
-                    .child(toggle.map_or_else(|| div().w(px(gutter)).h_full().flex_shrink_0().relative().when(under, |d| { let l = c(if selected { "dim" } else { "line" });
-                        d.child(div().absolute().left(px(19. + depth * 14. + folder_indent)).top_0().w(px(1.)).h(relative(0.5)).bg(l))
-                         .child(div().absolute().left(px(19. + depth * 14. + folder_indent)).top(relative(0.5)).w(px(6.)).h(px(1.)).bg(l)) }).into_any_element(), |t| t.into_any_element()))
-                    // its dot: on a two-line row it sits on the title's line; the row's word (Approve, Failed, Working, New) is plain text in the same colour
-                    .child(if inbox { div().h_full().flex_shrink_0().pt(crate::scale::tpx(10.)).child(crate::screens::siderow::dot(light, t)).into_any_element() } else { crate::screens::siderow::dot(light, t) }).child(if renaming { crate::screens::siderow::field(light, &self.screens.fields, &id, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()) } else if inbox {
+                    // a row under its project row is indented a step from the project's name (no tick: the indent says whose it is)
+                    .child(toggle.map_or_else(|| div().w(px(gutter)).h_full().flex_shrink_0().into_any_element(), |t| t.into_any_element()))
+                    // a one-line row's dot leads it; a two-line row's is on its second line, beside the word it explains
+                    .children((!inbox).then(|| crate::screens::siderow::dot(light, t)))
+                    .child(if renaming { crate::screens::siderow::field(light, &self.screens.fields, &id, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()) } else if inbox {
                         let (proj, ago) = (sub.trim().to_string(), trs(&string(t, "ago"))); let has_proj = !proj.is_empty();
                         div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.)).relative()
-                            .child(div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().line_height(crate::scale::tpx(18.)).child(string(t, "title")))
+                            // its title, and its age at the row's end: a column the eye runs down
+                            .child(div().w_full().flex().items_center().gap_2().line_height(crate::scale::tpx(18.))
+                                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(string(t, "title")))
+                                .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(ago)))
+                            // its state: a dot and the word in one colour (Approve, Failed, New), then its project
                             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
+                                .children(crate::screens::siderow::pill_dot(&pill))
                                 .children(pill.clone_el())
-                                .children((pill.is_some() && !proj.is_empty()).then(|| crate::screens::siderow::sep(light)))
-                                .children((!proj.is_empty()).then(|| div().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(proj)))
-                                .children((!ago.is_empty() && (pill.is_some() || has_proj)).then(|| crate::screens::siderow::sep(light)))
-                                .child(div().flex_shrink_0().child(ago))
+                                .children((pill.is_some() && has_proj).then(|| crate::screens::siderow::sep(light)))
+                                .children(has_proj.then(|| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(proj)))
                                 // how its checks went and the pull requests and commits it names (the hub's `checks`, `refs`: present/home.rs)
                                 .children(crate::screens::siderow::inbox_facts(light, t, &id)))
                             // what it asks, the step it is on or what it did, and the decision it leaves (`detail`, `next`): a status word alone said nothing
@@ -1648,11 +1649,14 @@ impl Render for Backplane {
                 // folded: the 44 px strip, its unfold chevron where the fold chevron is (screens/siderow.rs)
                 .when(!side_shown && !kscreen && !sc_full, |d| d.child(div().id("side-strip").w(px(44.)).h_full().flex_shrink_0().overflow_hidden().bg(c("bg")).border_r_1().border_color(c("rule")).flex().flex_col().children(self.side_strip(cx, light))))
                 .child(div().w(px(if side_shown { self.local.sidebar_px as f32 } else { 0. })).overflow_hidden().h_full().flex_shrink_0().relative().child(art::probe("sidebar")).children(crate::perf::mark("sidebar")).bg(c("bg")).when(side_shown, |d| d.border_r_1()).border_color(c("rule")).flex().flex_col()
-                    .child(crate::screens::hubpick::picker(self, cx, light, &mut ctl))
-                    /* i18n-ok: ctl labels and ui: ids the drivers press */ .child(div().flex().items_center().gap_2().h(crate::scale::tpx(crate::screens::siderow::FOLD_ROW)).px_2().child(with_rect(div().id("fold-sidebar"), || "ui:Fold sidebar".to_string()).cursor_pointer().tooltip(crate::keys::tip("Fold the sidebar", &crate::keys::hint(&self.local, "sidebar"), light)).child(ic(light, "chevron-left", 16., "dim")).on_click(cx.listener(|this, _, _, cx| this.side_flip(cx)))).child(crate::screens::projects::search_box(light, &self.screens.projects))
-                        // New chat: a thread in no project, in one press (its key is in the tip); beside it, Add project
-                        /* i18n-ok: a ui: id the drivers press; the tip is drawn through tr */ .child(with_rect(div().id("new-chat"), || "ui:New chat".to_string()).cursor_pointer().tooltip(crate::keys::tip("New chat (no project)", &crate::keys::hint(&self.local, "new-chat"), light)).on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))).child(ic(light, "square-pen", 16., "dim")))
-                        /* i18n-ok: a ui: id the drivers press; the tip is drawn through tr */ .child(with_rect(div().id("add-project"), || "ui:Add project".to_string()).cursor_pointer().tooltip(crate::keys::tip("Add project", "", light)).on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(crate::screens::projects::open_cmd()); cx.notify(); })).child(ic(light, "plus", 16., "dim"))))
+                    // the first row: fold, the machine (the hub picker), New chat (a thread in no project; its key is in the tip) and Add project;
+                    // under it the search box, the sidebar's whole width
+                    .child({
+                        /* i18n-ok: ctl labels and ui: ids the drivers press */ let lead = with_rect(div().id("fold-sidebar"), || "ui:Fold sidebar".to_string()).cursor_pointer().tooltip(crate::keys::tip("Fold the sidebar", &crate::keys::hint(&self.local, "sidebar"), light)).child(ic(light, "chevron-left", 16., "dim")).on_click(cx.listener(|this, _, _, cx| this.side_flip(cx))).into_any_element();
+                        /* i18n-ok: a ui: id the drivers press; the tip is drawn through tr */ let chat = with_rect(div().id("new-chat"), || "ui:New chat".to_string()).cursor_pointer().tooltip(crate::keys::tip("New chat (no project)", &crate::keys::hint(&self.local, "new-chat"), light)).on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))).child(ic(light, "square-pen", 15., "dim")).into_any_element();
+                        /* i18n-ok: a ui: id the drivers press; the tip is drawn through tr */ let add = with_rect(div().id("add-project"), || "ui:Add project".to_string()).cursor_pointer().tooltip(crate::keys::tip("Add project", "", light)).on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(crate::screens::projects::open_cmd()); cx.notify(); })).child(ic(light, "plus", 16., "dim")).into_any_element();
+                        crate::screens::hubpick::picker(self, cx, light, &mut ctl, lead, vec![chat, add]) })
+                    .child(div().flex().items_center().h(crate::scale::tpx(crate::screens::siderow::FOLD_ROW)).px(px(10.)).child(crate::screens::projects::search_box(light, &self.screens.projects)))
                     // linked machines: All, this one, each other one (the hub filters the list below)
                     .children(crate::screens::machines::switch(cx, light, &self.data["machines"], &mut ctl))
                     .child(self.screens.parts.el(Backplane::sidebar_part, StyleRefinement::default().flex_1().min_h_0(), cx))

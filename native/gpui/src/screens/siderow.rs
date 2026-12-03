@@ -105,7 +105,9 @@ pub fn bar(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fi
 
 /// The height of the sidebar's fold row (the fold chevron, the search box, Add project), and of the folded strip's unfold row, so the chevron
 /// sits on the same spot folded and unfolded (0.14 style.css .side-fold / .side-strip).
-pub const FOLD_ROW: f32 = 40.;
+pub const FOLD_ROW: f32 = 34.;
+/// The sidebar's first row: the fold chevron, the machine's name (the hub picker) and New chat, Add project; the folded strip's unfold row is as tall.
+pub const HOST_ROW: f32 = 30.;
 /// The project badges the folded strip shows: (raw project id, title, the project) in the sidebar's order.
 /// The press a row's pin makes: Unpin on a pinned row, Pin on the others (the hub's `row-pin` / `row-unpin`, the context menu's too).
 pub fn pin_press(t: &Value) -> (&'static str, String) { (if t["pinned"].as_bool().unwrap_or(false) { "row-unpin" } else { "row-pin" }, t["id"].as_str().unwrap_or("").to_string()) }
@@ -208,9 +210,9 @@ pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &st
         .when(!off, |d| d.on_mouse_down(MouseButton::Left, cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })))
         .on_mouse_down(MouseButton::Right, { let row = t.clone(); cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::thread_items(&row, ""); this.ctx_open(e.position, items, cx); }) })
         .child(div().w(px(6.)).flex_shrink_0().flex().justify_center().child(dot(light, t)))
-        .child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(string(t, "title")))
-        .children((!sub.trim().is_empty()).then(|| div().flex_1().min_w(px(40.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(sub.trim().to_string())))
-        .children(sub.trim().is_empty().then(|| div().flex_1()))
+        // the title has the row; its project is a short column at its end (whole or cut at the column, never mid-row), then its age
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(string(t, "title")))
+        .children((!sub.trim().is_empty()).then(|| div().flex_shrink_0().max_w(crate::scale::tpx(64.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(sub.trim().to_string())))
         .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id))
         .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago"))))
         .child(actions_of(cx, light, t, group.clone(), &hover_actions(t)).absolute().right(px(8.)).top_0().bottom_0().pl(px(4.)).pr(px(2.)).group_hover(group, move |s| s.bg(raise)))
@@ -225,44 +227,46 @@ pub fn wait_due_row(cx: &mut Context<Backplane>, light: bool, t: &Value, ctl: &m
     let c = |n: &str| theme::color(light, n);
     let (id, page) = (string(t, "id"), string(t, "page"));
     let pid = page.rsplit('|').next().unwrap_or("").to_string();
-    let col = c("waiting");
-    let group = SharedString::from(format!("wait-g-{id}"));
-    let mut buttons = div().absolute().right(px(8.)).top(px(3.)).flex().items_center().gap(px(4.)).pl(px(6.)).invisible().group_hover(group.clone(), { let raise = c("raise"); move |s| s.visible().bg(raise) });
+    // its answers (Resume, +3 days), plain words at the end of its second line: the first in the accent, the others dim
+    let mut buttons = div().flex_shrink_0().flex().items_center().gap(px(2.));
     for (i, a) in t["actions"].as_array().into_iter().flatten().enumerate() {
         let (label, action, value) = (string(a, "label"), string(a, "action"), string(a, "value"));
         ctl.push(crate::script::CtlEntry { id: format!("wait-act:{pid}:{i}"), label: label.clone(), ctl: crate::script::Ctl::Node(action.clone(), value.clone()) });
         buttons = buttons.child(crate::ui::with_rect(div().id(SharedString::from(format!("wait-act-{id}-{i}"))), { let p = pid.clone(); move || format!("wait-act:{p}:{i}") })
-            .px(px(5.)).h(px(18.)).flex().items_center().text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer()
+            .px(px(4.)).h(px(16.)).flex().items_center().text_size(crate::scale::tpx(11.)).text_color(c(if i == 0 { "accent" } else { "dim" })).cursor_pointer()
             .hover(move |s| s.bg(theme::color(light, "line")).text_color(theme::color(light, "text")))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.go(&action, value.clone(), cx); }))
             .child(crate::i18n::trs(&label)));
     }
     crate::ui::with_rect(div().id(SharedString::from(format!("wait-{id}"))), { let p = pid.clone(); move || format!("wait:{p}") })
-        .group(group).relative().flex().items_center().gap(px(8.)).pl(px(super::sidetabs::GUTTER - 2.)).pr(px(super::sidetabs::GUTTER)).h(crate::scale::tpx(38.)).border_l_2().border_color(transparent_black()).cursor_pointer().hover(move |s| s.bg(theme::color(light, "raise")))
+        .flex().items_center().pl(px(super::sidetabs::GUTTER - 2.)).pr(px(super::sidetabs::GUTTER - 4.)).h(crate::scale::tpx(38.)).border_l_2().border_color(transparent_black()).cursor_pointer().hover(move |s| s.bg(theme::color(light, "raise")))
         .on_click(cx.listener(move |this, _, _, cx| this.open_project(pid.clone(), cx)))
-        // its dot, on the title's line: the waiting colour, square as every row that asks the person
-        .child(div().h_full().flex_shrink_0().pt(crate::scale::tpx(10.)).child(div().size(px(6.)).bg(col)))
         .child(div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.))
-            .child(div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().line_height(crate::scale::tpx(18.)).child(crate::streamer::project_shown(&string(t, "title"))))
+            .child(div().w_full().flex().items_center().gap_2().pr(px(4.)).line_height(crate::scale::tpx(18.))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::streamer::project_shown(&string(t, "title"))))
+                .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago")))))
             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
-                .child(div().flex_shrink_0().text_color(col).font_weight(FontWeight::BOLD).child(crate::i18n::trs(&string(t, "label"))))
+                .child(word_dot(light, WAIT))
+                .child(div().flex_shrink_0().text_color(c(WAIT)).child(crate::i18n::trs(&string(t, "label"))))
                 .child(sep(light))
-                .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(crate::i18n::trs(&string(t, "detail"))))
-                .child(sep(light))
-                .child(div().flex_shrink_0().child(crate::i18n::trs(&string(t, "ago"))))))
-        .child(buttons)
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(crate::i18n::trs(&string(t, "detail"))))
+                .child(buttons)))
         .into_any_element()
 }
+/// The colour token of what waits on the world (Fab, Parts, Print, Bench, Review): amber, apart from the red of what asks and failed.
+pub const WAIT: &str = "warn";
+/// The dot before a row's word, in the word's colour: one shape for every state (the word says which).
+pub fn pill_dot(p: &Option<Pill>) -> Option<AnyElement> { p.as_ref().map(|p| word_dot(p.light, p.token)) }
+pub fn word_dot(light: bool, token: &str) -> AnyElement { div().size(px(6.)).flex_shrink_0().rounded_full().bg(theme::color(light, token)).into_any_element() }
 /// The colour token of a label's tone.
 pub fn pill_token(tone: &str) -> &'static str { match tone { "bad" => "bad", "run" => "accent", "wait" => "waiting", "ok" => "ok", _ => "dim" } }
 pub trait PillEl { fn clone_el(&self) -> Option<AnyElement>; }
 impl PillEl for Option<Pill> {
     fn clone_el(&self) -> Option<AnyElement> {
         let p = self.as_ref()?; let col = theme::color(p.light, p.token);
-        // a plain word in its tone's colour, no box: the row's dot and this word say its state (an ask's word is bold: it is the person's move)
-        Some(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(col).when(p.filled, |d| d.font_weight(FontWeight::BOLD))
-            .child(crate::i18n::trs(&p.text)).into_any_element())
+        // a plain word in its tone's colour, no box: the dot before it (`pill_dot`) and this word say the row's state
+        Some(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(col).child(crate::i18n::trs(&p.text)).into_any_element())
     }
 }
 /// Snooze, under the pointer: a clock that opens the hub's spans (`snooze`: 1 hour, Tomorrow, 1 week); on a snoozed row (`wake`) it wakes it in
@@ -364,9 +368,8 @@ impl Backplane {
     pub(crate) fn side_strip(&self, cx: &mut Context<Self>, light: bool) -> Vec<AnyElement> {
         let c = |n: &str| theme::color(light, n);
         let mut out = vec![
-            // the hub picker's row, empty and as tall as it (hubpick.rs: its ROW_H - 1 row and the rule under it): the unfold chevron lands on the fold chevron's height
-            div().flex_shrink_0().h(crate::scale::tpx(super::head::ROW_H)).border_b_1().border_color(c("rule")).into_any_element(),
-            div().h(crate::scale::tpx(FOLD_ROW)).px_2().flex().items_center().child(crate::ui::with_rect(div().id("unfold-sidebar"), || /* i18n-ok: a control id */ "ui:Unfold sidebar".to_string()).cursor_pointer()
+            // as tall as the open sidebar's first row (hubpick.rs), so the unfold chevron lands where the fold chevron is
+            div().h(crate::scale::tpx(HOST_ROW)).px_2().flex().items_center().child(crate::ui::with_rect(div().id("unfold-sidebar"), || /* i18n-ok: a control id */ "ui:Unfold sidebar".to_string()).cursor_pointer()
                 .tooltip(crate::keys::tip(&crate::i18n::trs("Unfold the sidebar"), &crate::keys::hint(&self.local, "sidebar"), light)).child(crate::ui::ic(light, "chevron-right", 16., "dim"))
                 .on_click(cx.listener(|this, _, _, cx| this.side_flip(cx)))).into_any_element(),
         ];
