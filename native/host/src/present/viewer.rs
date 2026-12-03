@@ -88,6 +88,13 @@ fn files_kind(kind: &str) -> bool { matches!(kind, "files" | "image" | "pdf" | "
 
 /// Ui.root: the thread's worktree, else its project's folder; a hardware project's design is
 /// always shown from its main checkout (kicad/canonical.rs `design_root`), whichever worktree the thread has
+/// The tab the rail's Review opens on: Checks while its badge counts failing checks (the press follows the signal), else the tab
+/// it was left on (`@rp.last`, session/pages.rs), else the BOM.
+fn review_page(session: &Value, sel: &str, root: &str) -> &'static str {
+    if !sel.contains('~') && crate::files::kicad::checkrun::open_findings(root).0 > 0 { return "checks" }
+    review_tab(s(&session["drafts"], &format!("@rp.last:{sel}")))
+}
+fn review_tab(last: &str) -> &'static str { match last { "checks" => "checks", "comments" => "comments", "release" => "release", _ => "bom" } }
 fn root_of(st: &State, sel: &str) -> String {
     let Some(t) = st.threads.get(sel) else { return String::new() };
     if !t.worktree.is_empty() { return crate::files::kicad::canonical::design_root(&t.worktree) }
@@ -342,7 +349,8 @@ fn legacy_view_inner(st: &State, hub: &str, session: &Value, kind: &str, now_ms:
     if !(shows(kind) || kind.is_empty() || kind == "review") { return None }
     if kind == "review" {
         if sel.is_empty() || sel.contains('~') || sel.starts_with("project-home-") || sel.starts_with('@') || !st.threads.contains_key(sel) || !s(&session["drafts"], &format!("@view.file:{sel}")).is_empty() { return None }
-        let (patch, before) = pages::open_review(session, hub, sel, "bom", has_management(&root_of(st, sel)));
+        let root = root_of(st, sel);
+        let (patch, before) = pages::open_review(session, hub, sel, review_page(session, sel, &root), has_management(&root));
         return Some(ViewOut { patch, before, boards_look: false });
     }
     if !simple(st, session, sel) { return None }
@@ -2270,7 +2278,7 @@ fn commit_layout_core(
     // 2. Review & Diff pages (pages.rs state) enter through the same writer with at most ONE watch stop
     // and clear any stale file/sheet/Gerber drafts.
     if ft.kind == PageKind::Review {
-        let (mut p_rev, rev_cmds) = pages::open_review(session, hub, sel, "bom", !sel.contains('~') && has_management(root));
+        let (mut p_rev, rev_cmds) = pages::open_review(session, hub, sel, review_page(session, sel, root), !sel.contains('~') && has_management(root));
         if let Some(pd) = p_rev["drafts"].as_object_mut() {
             pd.insert(format!("@view.file:{sel}"), json!(""));
             pd.insert(format!("@view.sheet:{sel}"), json!(""));

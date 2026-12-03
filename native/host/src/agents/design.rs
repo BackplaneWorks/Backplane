@@ -501,7 +501,6 @@ impl Agents {
     /// A turn ended: its design work is committed to main, then its documents are let go.
     pub async fn design_turn_end(self: &Arc<Self>, th: &str) {
         if crate::copy::on() { return }
-        crate::files::rail_diff_count(&self.hub, th).await; // the rail's Diff badge: the files this thread changed so far
         self.turn_guard_end(th).await; // #1163: a mass loss or a review's change offers to restore to before the turn (snapguard.rs)
         self.sim_turn_end(th).await; // (kicad/ksim_tool.rs: the turn's token cost beside its simulations)
         self.design_record(th, "turn").await;

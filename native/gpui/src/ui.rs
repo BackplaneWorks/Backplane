@@ -247,7 +247,7 @@ pub(crate) fn block_in(node: &Value, light: bool, depth: usize, reg: Option<&cra
             list.into_any_element()
         }
         "pre" => { inline_text(node, &mut text); div().font(art::mono_font()).w_full().bg(c("raise")).border_1().border_color(c("line")).p_2().text_size(crate::scale::tpx(12.)).child(words(text)).into_any_element() }
-        t if t.starts_with('h') && t.len() == 2 => { inline_text(node, &mut text); div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(15.)).child(words(text)).into_any_element() }
+        t if t.starts_with('h') && t.len() == 2 => { inline_text(node, &mut text); div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(18.)).child(words(text)).into_any_element() }
         "blockquote" => {
             let mut q = div().border_l_2().border_color(c("line")).pl_3().text_color(c("dim"));
             if depth < 4 { for k in node["kids"].as_array().into_iter().flatten() { q = q.child(block_in(k, light, depth + 1, reg)); } }
@@ -1486,14 +1486,14 @@ impl Render for Backplane {
                     let kind = id.to_owned();
                     let group = SharedString::from(format!("rail-row-{id}"));
                     let plus = div().id(SharedString::from(format!("rail-add-{id}"))).absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.))
-                        .size(crate::scale::tpx(15.)).flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel"))
+                        .size(crate::scale::tpx(18.)).flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel"))
                         .invisible().group_hover(group.clone(), |s| s.visible()).hover(|s| s.border_color(c("accent")))
-                        .child(ic(light, "plus", 11., "text"))
+                        .child(ic(light, "plus", 13., "text"))
                         .tooltip(crate::keys::tip(&crate::i18n::t("gpui.rail.add.beside"), "", light))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { crate::screens::tile_menu::rail_add(this, &kind, cx); cx.stop_propagation(); }));
                     ctl.push(CtlEntry { id: format!("rail-add:{}", row.label), label: row.label.into(), ctl: Ctl::None });
                     // (its probe is a box of its own: `with_rect` would put the plus back in the row's flow)
-                    button = button.group(group).when(art::rects_on(), |b| b.child(div().absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.)).size(crate::scale::tpx(15.)).child(art::probe_rect(format!("rail-add:{id}"))))).child(plus);
+                    button = button.group(group).when(art::rects_on(), |b| b.child(div().absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.)).size(crate::scale::tpx(18.)).child(art::probe_rect(format!("rail-add:{id}"))))).child(plus);
                 }
                 let action = match id {
                     "terminal" => Ctl::ToggleTerminal, "commands" => Ctl::OpenPalette, "simulation" => Ctl::KicadAct("simulation".into()),
