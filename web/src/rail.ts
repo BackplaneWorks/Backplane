@@ -22,6 +22,7 @@ export interface RailEntry {
   why?: string;
   present?: boolean;
   fold?: boolean;
+  under?: string;
   badge?: RailBadge;
 }
 
@@ -32,6 +33,7 @@ export interface RailBadgeSpec {
 }
 
 const VALID_TONES = new Set<RailBadgeTone>(["accent", "bad", "warn", "ok", "dim"]);
+const TONE_PRIORITY: Record<RailBadgeTone, number> = { bad: 4, warn: 3, accent: 2, ok: 1, dim: 0 };
 
 /** Normalize a hub-supplied `badge` into a dot (empty text) or pill (non-empty text). */
 export function railBadgeSpec(badge?: RailBadge): RailBadgeSpec | null {
@@ -39,6 +41,42 @@ export function railBadgeSpec(badge?: RailBadge): RailBadgeSpec | null {
   const tone: RailBadgeTone = VALID_TONES.has(badge.tone) ? badge.tone : "accent";
   const text = typeof badge.text === "string" ? badge.text.trim() : "";
   return { kind: text ? "pill" : "dot", text, tone };
+}
+
+/** Pick the highest-priority badge among off-screen rail items (`bad` > `warn` > `accent` > `ok` > `dim`). */
+export function pickOffscreenBadge(
+  items: ReadonlyArray<Pick<RailEntry, "id" | "state" | "badge">>
+): { id: string; spec: RailBadgeSpec } | null {
+  let best: { id: string; spec: RailBadgeSpec; prio: number } | null = null;
+  for (const it of items) {
+    if (it.state === "disabled") continue;
+    const spec = railBadgeSpec(it.badge);
+    if (!spec) continue;
+    const prio = TONE_PRIORITY[spec.tone];
+    if (!best || prio > best.prio) {
+      best = { id: it.id, spec, prio };
+    }
+  }
+  return best ? { id: best.id, spec: best.spec } : null;
+}
+
+/** True when any folded sub-view with `under === ownerId` (e.g. Gerbers under Board) is active. */
+export function railOwnerActive(
+  rawItems: ReadonlyArray<RailEntry>,
+  ownerId: string,
+  activeId = ""
+): boolean {
+  return rawItems.some(
+    (it) =>
+      it.under === ownerId &&
+      it.state !== "disabled" &&
+      (it.state === "on" || (activeId !== "" && it.id === activeId))
+  );
+}
+
+/** Sub-views folded under an owner page (e.g. `under === "board"` -> `[gerbers]`). */
+export function railUnderEntries(rawItems: ReadonlyArray<RailEntry>, ownerId: string): RailEntry[] {
+  return rawItems.filter((it) => it.under === ownerId);
 }
 
 /** Rail entries drawn as buttons on the right rail (drops legacy `commands`, `layout` actions like Split, and `fold: true` rows). */
@@ -91,21 +129,140 @@ function makeIcon(name: string): SVGSVGElement {
   return svg;
 }
 
+const RAIL_R2_STYLE_ID = "bp-rail-r2-css";
+const RAIL_R2_CSS = `
+.bp-rail-pages-shell {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.bp-rail-btn > .bp-rail-badge {
+  top: 3px;
+  right: 5px;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 1;
+}
+.bp-rail-btn > .bp-rail-dot {
+  top: 6px;
+  right: 12px;
+  width: 6px;
+  height: 6px;
+}
+.bp-rail-edge { display: none; }
+@media (max-width: 600px) {
+  .bp-rail-pages-shell {
+    flex-direction: row;
+    align-items: center;
+    overflow: hidden;
+  }
+  .bp-rail-btn > .bp-rail-badge {
+    top: 2px;
+    right: 3px;
+    min-width: 14px;
+    height: 13px;
+    padding: 0 3px;
+    font-size: 9px;
+  }
+  .bp-rail-btn > .bp-rail-dot {
+    top: 4px;
+    right: 6px;
+    width: 5px;
+    height: 5px;
+  }
+  .bp-rail-edge:not([hidden]) {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 4;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: 0;
+    padding: 0 5px;
+    cursor: pointer;
+    color: var(--text);
+    font-family: var(--mono);
+  }
+  .bp-rail-edge-right {
+    right: 0;
+    padding-left: 20px;
+    background: linear-gradient(to right, transparent 0%, var(--bg) 42%, var(--bg) 100%);
+  }
+  .bp-rail-edge-left {
+    left: 0;
+    padding-right: 20px;
+    background: linear-gradient(to left, transparent 0%, var(--bg) 42%, var(--bg) 100%);
+  }
+  .bp-rail-edge-chev {
+    font-size: 14px;
+    line-height: 1;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .bp-rail-edge-pill {
+    min-width: 15px;
+    height: 14px;
+    padding: 0 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+    line-height: 1;
+    font-weight: 700;
+    border-radius: 2px;
+    box-sizing: border-box;
+  }
+  .bp-rail-edge-pill.bp-rail-tone-bad { background: var(--bad); color: #fff; border: 1px solid var(--bad); }
+  .bp-rail-edge-pill.bp-rail-tone-warn { background: var(--bg); color: var(--warn); border: 1.5px solid var(--warn); }
+  .bp-rail-edge-pill.bp-rail-tone-accent { background: color-mix(in srgb, var(--accent) 18%, var(--bg)); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); }
+  .bp-rail-edge-pill.bp-rail-tone-ok { background: var(--ok); color: #fff; border: 1px solid var(--ok); }
+  .bp-rail-edge-pill.bp-rail-tone-dim { background: var(--raise); color: var(--dim); border: 1px solid var(--rule); }
+  .bp-rail-edge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+  }
+  .bp-rail-edge-dot.bp-rail-tone-ok { background: var(--ok); }
+  .bp-rail-edge-dot.bp-rail-tone-accent { background: var(--accent); }
+  .bp-rail-edge-dot.bp-rail-tone-bad { background: var(--bad); }
+  .bp-rail-edge-dot.bp-rail-tone-warn { background: var(--warn); }
+  .bp-rail-edge-dot.bp-rail-tone-dim { background: var(--dim); }
+}
+`;
+
+function ensureRailR2Styles(): void {
+  if (typeof document === "undefined" || !document.head) return;
+  if (document.getElementById(RAIL_R2_STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = RAIL_R2_STYLE_ID;
+  style.textContent = RAIL_R2_CSS;
+  document.head.appendChild(style);
+}
+
 export class RailView {
   private el: HTMLElement;
+  private rawItems: RailEntry[] = [];
   private items: RailEntry[] = [];
   private activeId = "";
   private onPress: (id: string) => void;
   private pagesRo: ResizeObserver | null = null;
 
   constructor(container: HTMLElement, onPress: (id: string) => void) {
+    ensureRailR2Styles();
     this.el = container;
     this.onPress = onPress;
     this.render();
   }
 
   public setItems(items: RailEntry[]): void {
-    // Draw the hub's `viewer.rail` list, omitting legacy `commands` and `layout` actions (e.g. Split).
+    // Draw the hub's `viewer.rail` list, omitting legacy `commands`, `layout` actions, and `fold: true` rows.
+    this.rawItems = items;
     this.items = visibleRailEntries(items);
     this.render();
   }
@@ -117,7 +274,11 @@ export class RailView {
 
   private renderButton(item: RailEntry): HTMLButtonElement {
     const isDisabled = item.state === "disabled";
-    const isOn = !isDisabled && (item.state === "on" || (this.activeId !== "" && item.id === this.activeId));
+    const isOn =
+      !isDisabled &&
+      (item.state === "on" ||
+        (this.activeId !== "" && item.id === this.activeId) ||
+        railOwnerActive(this.rawItems, item.id, this.activeId));
     const isPresent = !isDisabled && !isOn && item.present === true;
     const label = trs(item.label);
     const why = item.why ? trs(item.why) : "";
@@ -157,6 +318,7 @@ export class RailView {
     const iconWrap = document.createElement("span");
     iconWrap.className = "bp-rail-icon-wrap";
     iconWrap.appendChild(makeIcon(item.icon));
+    btn.appendChild(iconWrap);
     if (badge) {
       const b = document.createElement("span");
       b.className = (badge.kind === "pill" ? "bp-rail-badge" : "bp-rail-dot") + ` bp-rail-tone-${badge.tone}`;
@@ -164,9 +326,8 @@ export class RailView {
       b.setAttribute("data-testid", `rail-badge-${item.id}`);
       b.setAttribute("data-tone", badge.tone);
       if (badge.kind === "pill") b.textContent = badge.text;
-      iconWrap.appendChild(b);
+      btn.appendChild(b);
     }
-    btn.appendChild(iconWrap);
     const lbl = document.createElement("span");
     lbl.className = "bp-rail-lbl";
     lbl.textContent = label;
@@ -182,8 +343,12 @@ export class RailView {
     const pages = this.items.filter((x) => x.group !== "tools");
     const tools = this.items.filter((x) => x.group === "tools");
 
+    const pagesShell = document.createElement("div");
+    pagesShell.className = "bp-rail-pages-shell";
+
     const pagesWrap = document.createElement("div");
     pagesWrap.className = "bp-rail-pages";
+    const pageButtons: { item: RailEntry; btn: HTMLButtonElement }[] = [];
     let prevGroup: string | undefined;
     for (const item of pages) {
       if (prevGroup !== undefined && item.group !== prevGroup) {
@@ -192,14 +357,85 @@ export class RailView {
         pagesWrap.appendChild(sep);
       }
       prevGroup = item.group;
-      pagesWrap.appendChild(this.renderButton(item));
+      const btn = this.renderButton(item);
+      pageButtons.push({ item, btn });
+      pagesWrap.appendChild(btn);
     }
+
+    const leftEdge = document.createElement("button");
+    leftEdge.type = "button";
+    leftEdge.className = "bp-rail-edge bp-rail-edge-left";
+    leftEdge.setAttribute("data-testid", "rail-overflow-left");
+    leftEdge.setAttribute("aria-label", trs("More tabs left"));
+    leftEdge.hidden = true;
+
+    const rightEdge = document.createElement("button");
+    rightEdge.type = "button";
+    rightEdge.className = "bp-rail-edge bp-rail-edge-right";
+    rightEdge.setAttribute("data-testid", "rail-overflow-right");
+    rightEdge.setAttribute("aria-label", trs("More tabs right"));
+    rightEdge.hidden = true;
+
+    let leftTargetBtn: HTMLButtonElement | null = null;
+    let rightTargetBtn: HTMLButtonElement | null = null;
+
+    leftEdge.addEventListener("click", () => {
+      if (leftTargetBtn) {
+        leftTargetBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      } else {
+        pagesWrap.scrollBy({ left: -Math.max(120, Math.round(pagesWrap.clientWidth * 0.7)), behavior: "smooth" });
+      }
+    });
+    rightEdge.addEventListener("click", () => {
+      if (rightTargetBtn) {
+        rightTargetBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      } else {
+        pagesWrap.scrollBy({ left: Math.max(120, Math.round(pagesWrap.clientWidth * 0.7)), behavior: "smooth" });
+      }
+    });
+
+    const renderEdge = (
+      edge: HTMLButtonElement,
+      dir: "left" | "right",
+      visible: boolean,
+      offscreen: { item: RailEntry; btn: HTMLButtonElement }[]
+    ): HTMLButtonElement | null => {
+      edge.hidden = !visible;
+      if (!visible) return null;
+      const picked = pickOffscreenBadge(offscreen.map((x) => x.item));
+      edge.replaceChildren();
+      const chev = document.createElement("span");
+      chev.className = "bp-rail-edge-chev";
+      chev.textContent = dir === "left" ? "‹" : "›";
+      if (picked) {
+        const ind = document.createElement("span");
+        ind.className =
+          (picked.spec.kind === "pill" ? "bp-rail-edge-pill" : "bp-rail-edge-dot") +
+          ` bp-rail-tone-${picked.spec.tone}`;
+        if (picked.spec.kind === "pill") ind.textContent = picked.spec.text;
+        if (dir === "left") edge.append(chev, ind);
+        else edge.append(ind, chev);
+        return offscreen.find((x) => x.item.id === picked.id)?.btn ?? null;
+      }
+      edge.append(chev);
+      return null;
+    };
 
     const syncFade = (): void => {
       const canLeft = pagesWrap.scrollLeft > 2;
       const canRight = pagesWrap.scrollLeft + pagesWrap.clientWidth < pagesWrap.scrollWidth - 2;
       pagesWrap.classList.toggle("bp-fade-left", canLeft);
       pagesWrap.classList.toggle("bp-fade-right", canRight);
+      const viewLeft = pagesWrap.scrollLeft;
+      const viewRight = pagesWrap.scrollLeft + pagesWrap.clientWidth;
+      const clippedLeft = canLeft
+        ? pageButtons.filter((x) => x.btn.offsetLeft + x.btn.offsetWidth < viewLeft + 12)
+        : [];
+      const clippedRight = canRight
+        ? pageButtons.filter((x) => x.btn.offsetLeft + x.btn.offsetWidth > viewRight - 12)
+        : [];
+      leftTargetBtn = renderEdge(leftEdge, "left", canLeft, clippedLeft);
+      rightTargetBtn = renderEdge(rightEdge, "right", canRight, clippedRight);
     };
     pagesWrap.addEventListener("scroll", syncFade, { passive: true });
     this.pagesRo?.disconnect();
@@ -208,10 +444,11 @@ export class RailView {
       this.pagesRo = new ResizeObserver(syncFade);
       this.pagesRo.observe(pagesWrap);
     }
-    requestAnimationFrame(syncFade);
+
+    pagesShell.append(pagesWrap, leftEdge, rightEdge);
 
     const frag = document.createDocumentFragment();
-    frag.appendChild(pagesWrap);
+    frag.appendChild(pagesShell);
 
     if (tools.length > 0) {
       const toolsWrap = document.createElement("div");
@@ -223,5 +460,7 @@ export class RailView {
     }
 
     this.el.replaceChildren(frag);
+    syncFade();
+    requestAnimationFrame(syncFade);
   }
 }

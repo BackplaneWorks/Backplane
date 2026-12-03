@@ -90,6 +90,9 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     val splitToggle = remember(railState, hasRail, tab) {
         railState.splitToggle(hasRail = hasRail, currentTab = tab)
     }
+    val gerbersToggle = remember(railState, hasRail, hasGerbers, tab) {
+        railState.gerbersToggle(hasRail = hasRail, gerbersSupported = hasGerbers, currentTab = tab)
+    }
     LaunchedEffect(tab) {
         if (ViewerRail.isSplitDesignTab(tab)) lastDesignTab = tab
     }
@@ -184,7 +187,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                     Box(Modifier.padding(horizontal = 2.dp).width(1.dp).height(18.dp).background(dcs.outlineVariant))
                 }
                 val t = item.tab
-                val active = !item.disabled && t == tab
+                val active = ViewerRail.isTabLit(item, tab, railState.entries)
                 val fg = if (active) dcs.onPrimary else if (item.disabled) dfaint else dcs.onSurface
                 val bg = if (active) dcs.primary else dcs.surfaceVariant
                 val label = if (item.label.isNotEmpty()) Tr.t(item.label) else tabLabel(t)
@@ -231,6 +234,30 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
         // drawn over the strip's ends, no pointer input of their own: a touch goes through to the tab under them
         if (tabScroll.canScrollBackward) Box(Modifier.matchParentSize().wrapContentWidth(Alignment.Start).width(24.dp).background(Brush.horizontalGradient(listOf(dcs.surfaceVariant, Color.Transparent))))
         if (tabScroll.canScrollForward) Box(Modifier.matchParentSize().wrapContentWidth(Alignment.End).width(24.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, dcs.surfaceVariant))))
+        }
+        if (gerbersToggle.visible) {
+            Box(Modifier.width(1.dp).height(24.dp).background(dcs.outlineVariant))
+            val gFg = if (gerbersToggle.active) dcs.onPrimary else dcs.onSurface
+            val gBg = if (gerbersToggle.active) dcs.primary else dcs.surfaceVariant
+            Box(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .background(gBg)
+                    .semantics { selected = gerbersToggle.active }
+                    .clickable {
+                        val out = railState.toggleGerbers(tab)
+                        railState = out.state
+                        if (out.tabChanged) {
+                            target = null
+                            tab = out.tab
+                        }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                    .testTag("vtab.Gerbers"),
+                contentAlignment = Alignment.Center,
+            ) {
+                DMono(Msg.gpui_gerbers, gFg, 11, bold = gerbersToggle.active)
+            }
         }
         if (splitToggle.visible) {
             Box(Modifier.width(1.dp).height(24.dp).background(dcs.outlineVariant))

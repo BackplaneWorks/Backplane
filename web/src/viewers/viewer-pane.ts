@@ -87,6 +87,24 @@ export interface SplitControlState {
 }
 
 /** Pure header state for the Split layout-toggle icon button (driven by the hub's `group == "layout"` rail row). */
+export interface GerbersControlState {
+  active: boolean;
+  label: string;
+  title: string;
+}
+
+/** Board-header Gerbers toggle state: shown on Board / Gerbers whenever fabrication Gerbers exist. */
+export function gerbersControlState(hasGerbers: boolean, activePage: string): GerbersControlState | null {
+  if (!hasGerbers && activePage !== "gerbers") return null;
+  if (activePage !== "board" && activePage !== "gerbers") return null;
+  const label = t("gpui.gerbers", "Gerbers");
+  return {
+    active: activePage === "gerbers",
+    label,
+    title: `${label} (G)`,
+  };
+}
+
 export function splitControlState(entry: RailEntry | undefined, activePage: string): SplitControlState | null {
   if (!entry) return null;
   if (activePage !== "board" && activePage !== "schematic" && activePage !== "3d" && activePage !== "split") {
@@ -872,6 +890,29 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         renderHeader();
       });
       controlsEl.append(fsBtn);
+    }
+
+    const gerbersState = gerbersControlState(Boolean(filesInfo.hasGerbers), page);
+    if (gerbersState) {
+      const gBtn = document.createElement("button");
+      gBtn.type = "button";
+      gBtn.className = "bp-v-btn" + (gerbersState.active ? " is-on" : "");
+      gBtn.textContent = gerbersState.label;
+      gBtn.title = gerbersState.title;
+      gBtn.setAttribute("aria-pressed", gerbersState.active ? "true" : "false");
+      gBtn.setAttribute("data-testid", "viewer-gerbers-btn");
+      gBtn.addEventListener("click", () => {
+        const next = page === "gerbers" ? "board" : "gerbers";
+        stopHistoryPlay();
+        history.goLive();
+        layerOwn = 0;
+        layerFocus = "";
+        layerPresent = 0;
+        lastLayers = null;
+        page = next;
+        void startWatch(false);
+      });
+      controlsEl.append(gBtn);
     }
 
     const splitState = api.toggleSplit ? splitControlState(api.getSplitEntry?.(), page) : null;

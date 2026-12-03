@@ -1,8 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
 mock.module("virtual:i18n", () => ({ CATALOGS: { en: {}, es: {}, ja: {} } }));
-const { railBadgeSpec, railLayoutEntry, visibleRailEntries } = await import("../src/rail");
+const { pickOffscreenBadge, railBadgeSpec, railLayoutEntry, railOwnerActive, visibleRailEntries } = await import("../src/rail");
 import type { RailEntry } from "../src/rail";
-const { splitControlState } = await import("../src/viewers/viewer-pane");
+const { gerbersControlState, splitControlState } = await import("../src/viewers/viewer-pane");
 
 describe("web viewer rail filtering", () => {
   const sample: RailEntry[] = [
@@ -87,6 +87,39 @@ describe("web viewer rail filtering", () => {
     expect(railBadgeSpec({ text: "3", tone: "accent" })).toEqual({ kind: "pill", text: "3", tone: "accent" });
     expect(railBadgeSpec({ text: "99+", tone: "bad" })).toEqual({ kind: "pill", text: "99+", tone: "bad" });
     expect(railBadgeSpec({ text: "4", tone: "warn" })).toEqual({ kind: "pill", text: "4", tone: "warn" });
+  });
+
+  test("pickOffscreenBadge surfaces highest-priority off-screen signal (bad > warn > accent > ok > dim)", () => {
+    expect(pickOffscreenBadge([])).toBeNull();
+    expect(pickOffscreenBadge([{ id: "files", state: "off" }])).toBeNull();
+    expect(
+      pickOffscreenBadge([
+        { id: "browser", state: "off", badge: { tone: "ok" } },
+        { id: "diff", state: "off", badge: { text: "3", tone: "accent" } },
+        { id: "review", state: "off", badge: { text: "12", tone: "warn" } },
+      ])
+    ).toEqual({ id: "review", spec: { kind: "pill", text: "12", tone: "warn" } });
+    expect(
+      pickOffscreenBadge([
+        { id: "diff", state: "off", badge: { text: "3", tone: "accent" } },
+        { id: "review", state: "off", badge: { text: "2", tone: "bad" } },
+      ])
+    ).toEqual({ id: "review", spec: { kind: "pill", text: "2", tone: "bad" } });
+  });
+
+  test("railOwnerActive keeps Board lit when folded Gerbers (under: board) is active, and gerbersControlState drives header toggle", () => {
+    const withGerbers: RailEntry[] = [
+      { id: "board", label: "Board", icon: "circuit-board", group: "design", key: "b", state: "off" },
+      { id: "gerbers", label: "Gerbers", icon: "layers", group: "design", key: "g", state: "on", fold: true, under: "board" },
+      { id: "files", label: "Files", icon: "folder", group: "work", key: "f", state: "off" },
+    ];
+    expect(visibleRailEntries(withGerbers).map((e) => e.id)).toEqual(["board", "files"]);
+    expect(railOwnerActive(withGerbers, "board")).toBe(true);
+    expect(railOwnerActive(withGerbers, "files")).toBe(false);
+    expect(gerbersControlState(true, "board")).toEqual({ active: false, label: "Gerbers", title: "Gerbers (G)" });
+    expect(gerbersControlState(true, "gerbers")).toEqual({ active: true, label: "Gerbers", title: "Gerbers (G)" });
+    expect(gerbersControlState(false, "board")).toBeNull();
+    expect(gerbersControlState(true, "schematic")).toBeNull();
   });
 
   test("splitControlState drives pane-header Split toggle on board/schematic/3d/split only", () => {
