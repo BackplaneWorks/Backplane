@@ -541,10 +541,10 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                             openBench = { tab = HomeTab.BENCH },
                                         )
                                     }
-                                    // keep Snoozed reachable underneath All clear when items are snoozed
-                                    inboxItems(quietInbox(partition.inbox), open, openSwarm)
+                                    // keep Waiting/Snoozed reachable underneath All clear
+                                    inboxItems(quietInbox(partition.inbox), open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
                                 } else {
-                                    inboxItems(partition.inbox, open, openSwarm)
+                                    inboxItems(partition.inbox, open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
                                 }
                             }
                         }

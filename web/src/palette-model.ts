@@ -18,7 +18,8 @@ export type PaletteAction =
   | { type: "improvements" }
   | { type: "settings" }
   | { type: "sidebar" }
-  | { type: "streamer" };
+  | { type: "streamer" }
+  | { type: "sidebar-act"; action: string; value: string };
 
 export type PaletteKind = "thread" | "bot" | "project" | "action" | "command" | "you said" | "agent said";
 
@@ -57,6 +58,8 @@ export interface PaletteState {
   commands: SlashCommand[];
   /** streamer mode is on (streamer.ts): the palette offers to turn it off */
   streamerOn?: boolean;
+  /** Hub sidebar sections for lifecycle commands (Waiting on, Resume, Make quiet, Settle N, Undo N). */
+  sections?: import("./sidebar").SidebarSection[];
 }
 
 export interface PaletteLabels {
@@ -208,6 +211,47 @@ export function buildPaletteItems(state: PaletteState, labels: PaletteLabels = D
         kind: "command",
         action: { type: "command", word: cmd.word, runDirectly },
       });
+    }
+  }
+
+  // 3b. Project & section lifecycle actions from hub sections (G3 parity with GPUI palette.rs)
+  if (Array.isArray(state.sections)) {
+    const curProjId = cur?.project ?? "";
+    for (const sec of state.sections) {
+      if (sec.headAction && sec.headAction.label && sec.headAction.action) {
+        out.push({
+          label: `${trs(sec.title)}: ${trs(sec.headAction.label)}`,
+          place: sec.headAction.names || trs(sec.headAction.hint || ""),
+          kind: "action",
+          action: { type: "sidebar-act", action: sec.headAction.action, value: sec.headAction.value },
+        });
+      }
+      if (curProjId && (sec.kind === "projects" || sec.kind === "waiting")) {
+        for (const row of sec.rows as import("./sidebar").SectionProjectRow[]) {
+          const rid = row.id?.includes("|") ? row.id.slice(row.id.indexOf("|") + 1) : row.id;
+          if (rid !== curProjId || !Array.isArray(row.menu)) continue;
+          for (const item of row.menu) {
+            if ((item.id === "wait" || item.id === "wait-more") && Array.isArray(item.sub)) {
+              for (const sub of item.sub) {
+                if (!sub.action) continue;
+                out.push({
+                  label: `${trs(item.label)}: ${trs(sub.label)}`,
+                  place: row.title || "",
+                  kind: "action",
+                  action: { type: "sidebar-act", action: sub.action, value: sub.value ?? "" },
+                });
+              }
+            } else if ((item.id === "resume" || item.id === "quiet") && item.action) {
+              out.push({
+                label: item.id === "resume" ? `${trs(item.label)}: ${row.title}` : trs(item.label),
+                place: row.title || "",
+                kind: "action",
+                action: { type: "sidebar-act", action: item.action, value: item.value ?? "" },
+              });
+            }
+          }
+        }
+      }
     }
   }
 

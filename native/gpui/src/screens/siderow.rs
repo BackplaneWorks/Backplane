@@ -30,6 +30,8 @@ pub fn dot_of(status: &str, state: &str) -> Dot {
 
 /// The 6 px dot of a row.
 pub fn dot(light: bool, t: &Value) -> AnyElement {
+    // a snoozed thread (a row of Waiting): a small clock where the dot is, so it does not read as a project or as work
+    if t["status"] == "snoozed" { return div().w(px(6.)).flex_shrink_0().flex().justify_center().child(crate::art::icon("clock", 10., theme::color(light, "faint"))).into_any_element() }
     let k = dot_of(t["status"].as_str().unwrap_or(""), t["state"].as_str().unwrap_or(""));
     let col = theme::color(light, k.token);
     div().size(px(6.)).flex_shrink_0().when(k.round, |d| d.rounded_full()).when(k.hollow, |d| d.border_1().border_color(col)).when(!k.hollow, |d| d.bg(col)).into_any_element()
@@ -189,6 +191,62 @@ pub fn agenda_row(cx: &mut Context<Backplane>, light: bool, r: &Value) -> AnyEle
                 .children((!place.is_empty()).then(|| div().min_w_0().overflow_hidden().text_ellipsis().child(place)))));
     if nav.is_empty() { return row.into_any_element() }
     row.cursor_pointer().hover(move |s| s.bg(theme::color(light, "raise"))).on_click(cx.listener(move |this, _, window, cx| this.select(nav.clone(), window, cx))).into_any_element()
+}
+/// A one-line thread row of the sections' lists (Running at rest, a snoozed thread in Waiting): its dot in the gutter, then its title on the
+/// same left edge as every two-line row's, its project (faint) and its age; under the pointer its actions lie over the row's end. A press
+/// opens the thread, a right press its menu.
+pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &str, ctl: &mut Vec<crate::script::CtlEntry>) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let id = string(t, "id"); let raw = id.rsplit('|').next().unwrap_or("").to_string();
+    let off = t["off"] == true;
+    if !off { ctl.push(crate::script::CtlEntry { id: format!("thread:{raw}"), label: string(t, "title"), ctl: crate::script::Ctl::Select(id.clone()) }); }
+    let group = SharedString::from(format!("row-in-{id}"));
+    let raise = c("raise");
+    crate::ui::with_rect(div().id(SharedString::from(format!("thread-in-{id}"))), { let r = raw.clone(); move || format!("thread:{r}") })
+        .group(group.clone()).relative().flex().items_center().gap(px(6.)).pl(px(6.)).pr_3().h(crate::scale::tpx(30.)).when(off, |d| d.opacity(0.55))
+        .border_l_2().border_color(transparent_black()).cursor_pointer().hover(move |s| s.bg(raise))
+        .when(!off, |d| d.on_mouse_down(MouseButton::Left, cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })))
+        .on_mouse_down(MouseButton::Right, { let row = t.clone(); cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::thread_items(&row, ""); this.ctx_open(e.position, items, cx); }) })
+        .child(div().w(px(6.)).flex_shrink_0().flex().justify_center().child(dot(light, t)))
+        .child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(string(t, "title")))
+        .children((!sub.trim().is_empty()).then(|| div().flex_1().min_w(px(40.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(sub.trim().to_string())))
+        .children(sub.trim().is_empty().then(|| div().flex_1()))
+        .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id))
+        .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago"))))
+        .child(actions_of(cx, light, t, group.clone(), &hover_actions(t)).absolute().right(px(8.)).top_0().bottom_0().pl(px(4.)).pr(px(2.)).group_hover(group, move |s| s.bg(raise)))
+        .into_any_element()
+}
+/// A wait that is due, in Needs you (the hub's row of `kind` "wait": present/sections.rs `wait_due_row`): the project's name, then what it
+/// waited on as its label, how long, and the question; its answers (`actions`: Resume, +3 days) are small buttons under the pointer (three
+/// filled buttons at rest were the loudest thing in a calm list). A press on the row opens the project's page.
+pub fn wait_due_row(cx: &mut Context<Backplane>, light: bool, t: &Value, ctl: &mut Vec<crate::script::CtlEntry>) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let (id, page) = (string(t, "id"), string(t, "page"));
+    let pid = page.rsplit('|').next().unwrap_or("").to_string();
+    let col = c("waiting");
+    let group = SharedString::from(format!("wait-g-{id}"));
+    let mut buttons = div().absolute().right(px(8.)).top(px(3.)).flex().items_center().gap(px(4.)).pl(px(6.)).invisible().group_hover(group.clone(), { let raise = c("raise"); move |s| s.visible().bg(raise) });
+    for (i, a) in t["actions"].as_array().into_iter().flatten().enumerate() {
+        let (label, action, value) = (string(a, "label"), string(a, "action"), string(a, "value"));
+        ctl.push(crate::script::CtlEntry { id: format!("wait-act:{pid}:{i}"), label: label.clone(), ctl: crate::script::Ctl::Node(action.clone(), value.clone()) });
+        buttons = buttons.child(crate::ui::with_rect(div().id(SharedString::from(format!("wait-act-{id}-{i}"))), { let p = pid.clone(); move || format!("wait-act:{p}:{i}") })
+            .px(px(5.)).h(px(17.)).flex().items_center().border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).cursor_pointer()
+            .hover(move |s| s.bg(theme::color(light, "line")).text_color(theme::color(light, "text")))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.go(&action, value.clone(), cx); }))
+            .child(crate::i18n::trs(&label)));
+    }
+    crate::ui::with_rect(div().id(SharedString::from(format!("wait-{id}"))), { let p = pid.clone(); move || format!("wait:{p}") })
+        .group(group).relative().flex().items_center().gap_2().pl(px(18.)).pr_3().h(crate::scale::tpx(42.)).cursor_pointer().hover(move |s| s.bg(theme::color(light, "raise")))
+        .on_click(cx.listener(move |this, _, _, cx| this.open_project(pid.clone(), cx)))
+        .child(div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.))
+            .child(div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().line_height(crate::scale::tpx(18.)).child(crate::streamer::project_shown(&string(t, "title"))))
+            .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
+                .child(div().flex_shrink_0().h(px(15.)).px(px(4.)).flex().items_center().text_size(crate::scale::tpx(10.)).line_height(px(13.)).border_1().border_color(col).text_color(col).child(crate::i18n::trs(&string(t, "label"))))
+                .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c("text")).child(crate::i18n::trs(&string(t, "detail"))))
+                .child(div().flex_shrink_0().child(crate::i18n::trs(&string(t, "ago"))))))
+        .child(buttons)
+        .into_any_element()
 }
 /// The colour token of a label's tone.
 pub fn pill_token(tone: &str) -> &'static str { match tone { "bad" => "bad", "run" => "accent", "wait" => "waiting", "ok" => "ok", _ => "dim" } }

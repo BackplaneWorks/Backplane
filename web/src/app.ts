@@ -589,6 +589,11 @@ function mountApp(): void {
         .then(() => refreshSections())
         .catch(() => {});
     },
+    onSidebarAct: (action, value) => {
+      void hub.rpc("sidebar.act", { action, value })
+        .then(() => refreshSections())
+        .catch(() => {});
+    },
     onCollapseSidebar: () => {
       sidebarEl.classList.remove("bp-sidebar-open");
       sidebarEl.classList.add("bp-sidebar-collapsed");
@@ -1033,6 +1038,11 @@ function mountApp(): void {
       case "improvements":
         void openImprovementsModal();
         break;
+      case "sidebar-act":
+        void hub.rpc("sidebar.act", { action: act.action, value: act.value })
+          .then(() => refreshSections())
+          .catch(() => {});
+        break;
       case "settings":
         void settings.open();
         break;
@@ -1055,6 +1065,7 @@ function mountApp(): void {
       railItems,
       commands: helloCommands,
       streamerOn: isStreamerOn(),
+      sections: sections ?? undefined,
     }),
     onSearch: async (q) => {
       if (!hub.hasFeature("search")) return { threads: [], projects: [], messages: [] };
@@ -1653,8 +1664,9 @@ function mountApp(): void {
   function syncProjectsFromSections(list: SidebarSection[]): void {
     const out: ProjectItem[] = [];
     for (const sec of list) {
-      if (sec.kind !== "projects") continue;
+      if (sec.kind !== "projects" && sec.kind !== "waiting") continue;
       for (const p of sec.rows as SectionProjectRow[]) {
+        if (sec.kind === "waiting" && p.kind !== "project" && !p.key) continue;
         out.push({ id: p.id, title: p.title, css: p.css, color: p.color });
       }
     }

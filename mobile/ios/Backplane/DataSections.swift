@@ -15,6 +15,20 @@ struct DSecRef: Codable, Equatable, Identifiable {
     }
 }
 
+/// One hub-supplied action button (section headAction e.g. "Settle 3" / "Undo 5", or due-wait row inline actions "Resume" / "+3 days").
+struct DSecAction: Codable, Equatable, Identifiable {
+    var label: String; var action: String; var value: String; var hint: String; var names: String; var icon: String
+    var id: String { action + "|" + value + "|" + label }
+    enum CodingKeys: String, CodingKey { case label, action, value, hint, names, icon }
+    init(label: String, action: String, value: String, hint: String = "", names: String = "", icon: String = "") {
+        self.label = label; self.action = action; self.value = value; self.hint = hint; self.names = names; self.icon = icon
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        label = c.str(.label); action = c.str(.action); value = c.str(.value); hint = c.str(.hint); names = c.str(.names); icon = c.str(.icon)
+    }
+}
+
 /// One row of a section: a thread (kind "threads"), a project with its visible threads under it (kind "projects"), or an agenda item (kind "agenda").
 struct DSecRow: Codable, Identifiable, Equatable {
     var id: String; var title: String
@@ -45,7 +59,10 @@ struct DSecRow: Codable, Identifiable, Equatable {
     /// high-signal Inbox fields: concrete detail line, PR/commit refs, check status, next decision, model, swarm counts, agenda schedule/status
     var detail: String; var refs: [DSecRef]; var checks: String; var next: String; var model: String
     var members: Int; var working: Int; var when: String; var status: String
-    enum CodingKeys: String, CodingKey { case id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, detail, refs, checks, next, model, members, working, when, status }
+    /// lifecycle fields: unread finished result, due-wait project page & inline actions, project age (>=3d), wait tag/when/over, settleReady
+    var unread: Bool; var page: String; var actions: [DSecAction]
+    var age: String; var waitTag: String; var waitWhen: String; var waitOver: Bool; var settleReady: Bool; var settleAction: String
+    enum CodingKeys: String, CodingKey { case id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); title = c.str(.title); word = c.str(.word); say = c.str(.say); want = c.str(.want); ago = c.str(.ago); machine = c.str(.machine)
@@ -60,6 +77,8 @@ struct DSecRow: Codable, Identifiable, Equatable {
         doneCount = c.int(.doneCount); doneOpen = c.bool(.doneOpen); doneToggle = c.str(.doneToggle); done = (try? c.decode([DSecRow].self, forKey: .done)) ?? []
         detail = c.str(.detail); refs = (try? c.decode([DSecRef].self, forKey: .refs)) ?? []; checks = c.str(.checks); next = c.str(.next); model = c.str(.model)
         members = c.int(.members); working = c.int(.working); when = c.str(.when); status = c.str(.status)
+        unread = c.bool(.unread); page = c.str(.page); actions = (try? c.decode([DSecAction].self, forKey: .actions)) ?? []
+        age = c.str(.age); waitTag = c.str(.waitTag); waitWhen = c.str(.waitWhen); waitOver = c.bool(.waitOver); settleReady = c.bool(.settleReady); settleAction = c.str(.settleAction)
     }
     var isProject: Bool { !key.isEmpty }
     /// a chevron on the row: something is under it, or it is folded (an older hub sends no fold)
@@ -73,12 +92,14 @@ struct DSecDot: Codable, Equatable { var short: String; var here: Bool; var dim:
     enum CodingKeys: String, CodingKey { case short, here, dim }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); short = c.str(.short); here = c.bool(.here); dim = c.bool(.dim) } }
 struct DSection: Codable, Identifiable, Equatable {
-    var id: String; var kind: String; var title: String; var count: Int; var fold: Bool; var open: Bool; var toggle: String; var group: String; var rename: Bool; var rows: [DSecRow]
-    enum CodingKeys: String, CodingKey { case id, kind, title, count, fold, open, toggle, group, rename, rows }
+    var id: String; var kind: String; var title: String; var count: Int; var more: Int; var fold: Bool; var open: Bool; var toggle: String; var group: String; var rename: Bool; var rows: [DSecRow]
+    var summary: String; var summaryTone: String; var headAction: DSecAction?
+    enum CodingKeys: String, CodingKey { case id, kind, title, count, more, fold, open, toggle, group, rename, rows, summary, summaryTone, headAction }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        id = c.str(.id); kind = c.str(.kind); title = c.str(.title); count = c.int(.count); fold = c.bool(.fold); open = c.bool(.open); toggle = c.str(.toggle)
+        id = c.str(.id); kind = c.str(.kind); title = c.str(.title); count = c.int(.count); more = c.int(.more); fold = c.bool(.fold); open = c.bool(.open); toggle = c.str(.toggle)
         group = c.str(.group); rename = c.bool(.rename); rows = (try? c.decode([DSecRow].self, forKey: .rows)) ?? []
+        summary = c.str(.summary); summaryTone = c.str(.summaryTone); headAction = try? c.decode(DSecAction.self, forKey: .headAction)
     }
 }
 struct DGroupTo: Codable, Equatable { var value: String; var label: String
@@ -112,19 +133,32 @@ struct DShellSyncReply: Decodable {
 /// A project's page on the navigation stack: its key and name.
 struct DProjectRoute: Hashable { var key: String; var title: String }
 
-/// A section's head: its title, a count, a chevron when it folds.
+/// A section's head: its title, a count, optional faint summary, optional headAction button (e.g. "Settle 3"), and chevron when it folds.
 struct DataSectionHead: View {
-    let s: DSection; let toggle: () -> Void
+    let s: DSection; var onHeadAct: ((DSecAction) -> Void)? = nil; let toggle: () -> Void
     private var hasCountInTitle: Bool { s.title.contains("(\(s.count))") }
+    private var summaryColor: Color {
+        switch s.summaryTone { case "wait": BackplaneDesign.warn; case "ok": BackplaneDesign.ok; default: BackplaneDesign.faint }
+    }
     var body: some View {
-        Button(action: { if s.fold { toggle() } }) {
-            HStack(spacing: 6) {
-                if s.fold { Image(systemName: s.open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 12, alignment: .leading) }
-                Text(Tr.t(s.title).uppercased()).dmono(11, bold: s.id == "needs").foregroundStyle(s.id == "needs" ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(1)
-                if (s.fold || s.kind == "threads" || s.kind == "agenda") && !hasCountInTitle { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
-                Spacer(minLength: 0)
-            }.padding(.leading, 14).padding(.trailing, 12).padding(.top, 10).frame(minHeight: s.fold ? 44 : 34).contentShape(Rectangle())
-        }.buttonStyle(.plain).dChromeCap().accessibilityIdentifier("data.section." + s.id)
+        HStack(spacing: 6) {
+            Button(action: { if s.fold { toggle() } }) {
+                HStack(spacing: 6) {
+                    if s.fold { Image(systemName: s.open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 12, alignment: .leading) }
+                    Text(Tr.t(s.title).uppercased()).dmono(11, bold: s.id == "needs").foregroundStyle(s.id == "needs" ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(1)
+                    if (s.fold || s.kind == "threads" || s.kind == "agenda" || s.kind == "waiting") && !hasCountInTitle { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                    if !s.summary.isEmpty { Text("· " + s.summary.components(separatedBy: " · ").map { Tr.t($0) }.joined(separator: " · ")).dmono(11).foregroundStyle(summaryColor).lineLimit(1) }
+                    Spacer(minLength: 0)
+                }.frame(minHeight: s.fold ? 44 : 34).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if let act = s.headAction, !act.label.isEmpty, let onHeadAct {
+                Button(Tr.t(act.label)) { onHeadAct(act) }
+                    .dmono(11).foregroundStyle(BackplaneDesign.dim)
+                    .padding(.horizontal, 8).frame(minHeight: 24)
+                    .overlay(Capsule().strokeBorder(BackplaneDesign.faint.opacity(0.5), lineWidth: 1))
+                    .buttonStyle(.plain).accessibilityIdentifier("data.section.headact." + s.id)
+            }
+        }.padding(.leading, 14).padding(.trailing, 12).padding(.top, 10).dChromeCap().accessibilityIdentifier("data.section." + s.id)
     }
 }
 /// A row's status as a word with its icon, square as the rest of the app: red and solid when the person is wanted or it stopped, the accent
@@ -160,7 +194,9 @@ struct DBoardBadge: View {
 /// A thread row of a section: its title, under it where it is and when, and its status as a word at the right. One whose machine is off is
 /// listed, dimmed, and opens nothing. A snoozed row (the hub's `wake`) says when it comes back.
 struct DataSectionThread: View {
-    let r: DSecRow; var indent: CGFloat = 14; var showProject = false; let open: (String) -> Void
+    let r: DSecRow; var indent: CGFloat = 14; var showProject = false; var faded = false
+    var onAct: ((String, String) -> Void)? = nil
+    let open: (String) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
     private var meta: String {
@@ -181,11 +217,13 @@ struct DataSectionThread: View {
         (r.word == "needs" || r.word == "failed") ? BackplaneDesign.text : BackplaneDesign.dim
     }
     var body: some View {
-        Button { if !r.off { open(r.nav) } } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if !r.provider.isEmpty { ProviderMark(provider: r.provider, size: 12) }
-                    Text(r.title).dui(15, weight: r.word == "needs" ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
+        VStack(alignment: .leading, spacing: 0) {
+            Button { if !r.off { open(r.kind == "wait" && !r.page.isEmpty ? r.page : r.nav) } } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if r.unread { Circle().fill(BackplaneDesign.ok).frame(width: 6, height: 6) }
+                        if !r.provider.isEmpty { ProviderMark(provider: r.provider, size: 12) }
+                        Text(r.title).dui(15, weight: (r.word == "needs" || r.unread) ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                     if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.pinned." + r.id) }
                     Spacer(minLength: 6)
                     if !dynamicTypeSize.isAccessibilitySize {
@@ -241,8 +279,40 @@ struct DataSectionThread: View {
                 if !meta.isEmpty {
                     Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle).dChromeCap()
                 }
-            }.padding(.leading, indent).padding(.trailing, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off ? 0.55 : 1)
+            }.padding(.leading, indent).padding(.trailing, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off || faded ? 0.55 : 1)
         }.buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
+        if r.kind == "wait" && !r.actions.isEmpty, let onAct {
+            HStack(spacing: 6) {
+                ForEach(r.actions) { a in
+                    Button(Tr.t(a.label)) { onAct(a.action, a.value) }
+                        .buttonStyle(DButton(primary: a.label == "Resume", compact: true))
+                        .accessibilityIdentifier("data.section.waitact." + r.id + "." + a.label)
+                }
+                Spacer(minLength: 0)
+            }.padding(.leading, indent).padding(.trailing, 12).padding(.bottom, 8)
+        }
+        }
+    }
+}
+
+/// Compact single-line Waiting project row: icon · name · waitTag · waitWhen. Tap opens project; trailing swipe resumes.
+struct DataWaitingProjectRow: View {
+    let r: DSecRow
+    var body: some View {
+        HStack(spacing: 8) {
+            if r.icon == "backplane" { BrandMark(size: 14) }
+            else { Image(systemName: dataBadgeSymbol(r.icon)).font(.system(size: 14)).foregroundStyle(Color(css: r.css) ?? BackplaneDesign.ok).frame(width: 20) }
+            Text(r.title).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+            Spacer(minLength: 4)
+            if !r.waitTag.isEmpty {
+                Text(Tr.t(r.waitTag)).dmono(10).foregroundStyle(BackplaneDesign.dim)
+                    .padding(.horizontal, 6).frame(minHeight: 18)
+                    .overlay(Capsule().strokeBorder(BackplaneDesign.faint.opacity(0.5), lineWidth: 1))
+            }
+            if !r.waitWhen.isEmpty {
+                Text(Tr.t(r.waitWhen)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
+            }
+        }.padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.projOff ? 0.55 : 1)
     }
 }
 
@@ -369,9 +439,9 @@ struct DataSectionProject: View {
             if r.dots.count > 1 { HStack(spacing: 3) { ForEach(Array(r.dots.enumerated()), id: \.offset) { _, d in Circle().fill(d.dim ? BackplaneDesign.faint : (d.here ? BackplaneDesign.accent : BackplaneDesign.dim)).frame(width: 5, height: 5) } }.accessibilityHidden(true) }
             Spacer(minLength: 0)
             if r.rest > 0 { Text("\(r.rest)").dmono(11).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.rest." + r.key) }
-            if r.running > 0 { Text(Tr.ios_sections_running(n: r.running)).dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.accent).lineLimit(1).fixedSize() }
-            // what of it waits on the person (its rows are in Needs you, folded or not)
-            if r.needsCount > 0 { Text("\(r.needsCount)").dmono(11, bold: true).foregroundStyle(BackplaneDesign.background).padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20).background(BackplaneDesign.bad, in: Capsule()).accessibilityIdentifier("data.section.needs." + r.key) }
+            if r.needsCount > 0 { Circle().fill(BackplaneDesign.bad).frame(width: 7, height: 7).accessibilityIdentifier("data.section.needs." + r.key) }
+            else if r.running > 0 { Circle().fill(BackplaneDesign.accent).frame(width: 7, height: 7) }
+            if !r.age.isEmpty { Text(r.age).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize() }
             if r.pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(BackplaneDesign.dim) }
             Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint).accessibilityHidden(true)
         }.padding(.leading, 8).padding(.trailing, 12).frame(minHeight: tall ? 52 : 46).contentShape(Rectangle()).opacity(faded || r.projOff ? 0.55 : 1)

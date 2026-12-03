@@ -321,10 +321,10 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     let v = build(&s, &rows, &Value::Null, &ctx(&open));
     let p1 = sec(&v, "group:folder:/w/acme")["rows"].as_array().unwrap().iter().find(|r| r["title"] == "P1").unwrap().clone();
     let m = &p1["menu"];
-    assert_eq!(menu_ids(m), ["pin", "swarm", "new-folder", "rename", "badge", "open", "move", "quiet", "remove"]);
+    assert_eq!(menu_ids(m), ["pin", "swarm", "new-folder", "rename", "badge", "open", "move", "wait", "quiet", "remove"]);
     let labels: Vec<&str> = m.as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect();
-    assert_eq!(labels, ["Pin project", "New swarm", "New folder\u{2026}", "Rename", "Badge", "Open folder", "Move to group", "Make quiet", "Remove project"]);
-    let rm = &m[8]; assert_eq!((rm["action"].as_str(), rm["value"].as_str(), rm["confirm"].as_bool()), (Some("proj-remove"), Some("p1"), Some(true)), "Remove asks first and names the project here");
+    assert_eq!(labels, ["Pin project", "New swarm", "New folder\u{2026}", "Rename", "Badge", "Open folder", "Move to group", "Waiting on", "Make quiet", "Remove project"]);
+    let rm = &m[9]; assert_eq!((rm["action"].as_str(), rm["value"].as_str(), rm["confirm"].as_bool()), (Some("proj-remove"), Some("p1"), Some(true)), "Remove asks first and names the project here");
     assert_eq!(m[5]["value"], "/w/acme/one");
     // Move to group: every other group once, never the one it is in, then New group…
     let sub: Vec<&str> = m[6]["sub"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect();
@@ -791,7 +791,8 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
 // ---- status labels and snoozing (the person, 2026-11-23) ----------------------------------------------------------------------------------
 #[test] fn a_row_says_its_status_in_a_word_and_a_snoozed_thread_waits_in_its_own_fold() {
     assert_eq!([badge("needs", "approval"), badge("needs", "question"), badge("needs", "sign-in"), badge("failed", "failed"), badge("cut", "stopped"), badge("running", ""), badge("monitoring", ""), badge("done", ""), badge("idle", "")],
-        [("Approve", "bad"), ("Input", "bad"), ("Sign in", "bad"), ("Failed", "bad"), ("Stopped", "bad"), ("Working", "run"), ("Waiting", "wait"), ("Done", "ok"), ("", "")]);
+        [("Approve", "bad"), ("Input", "bad"), ("Sign in", "bad"), ("Failed", "bad"), ("Stopped", "bad"), ("Working", "run"), ("Background", "wait"), ("Done", "ok"), ("", "")]);
+    assert_eq!(badge("limit", ""), ("Limit", "wait"), "Waiting is the world's move, never a thread's label");
     let snz = |id: &str, until: u64| json!({"$":"ThreadSnoozed","id":id,"until":until,"at":NOW-5});
     let evs = vec![tc("t2", "p1", NOW - 80), tc("t3", "p1", NOW - 70), turn("t1", "failed", NOW - 60), turn("t2", "running", NOW - 50), ask("q3", "t3", "question")];
     let view = |s: &State, open: &HashSet<String>| { let rows = merged_projects(s, &[], &|_| false, &|_| String::new(), "desk", &[]); build(s, &rows, &Value::Null, &ctx(open)) };
@@ -803,10 +804,11 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     // snoozed: the stop and the running one leave their lists for one folded line; the ask stays whatever its snooze
     let mut e2 = evs.clone(); e2.extend([snz("t1", NOW + 3600), snz("t2", NOW + 7200), snz("t3", NOW + 3600)]);
     let s2 = one(&e2); let v = view(&s2, &none);
-    assert_eq!(ids(&v), ["needs", "snoozed", "active"]); assert_eq!(titles(sec(&v, "needs")), ["T t3"]);
-    let z = sec(&v, "snoozed"); assert_eq!((z["count"].as_u64(), z["fold"].as_bool(), z["open"].as_bool(), z["rows"].as_array().map(Vec::len)), (Some(2), Some(true), Some(false), Some(0)));
+    assert_eq!(ids(&v), ["needs", "waiting", "active"]); assert_eq!(titles(sec(&v, "needs")), ["T t3"]);
+    let z = sec(&v, "waiting"); assert_eq!((z["count"].as_u64(), z["fold"].as_bool(), z["open"].as_bool(), z["rows"].as_array().map(Vec::len)), (Some(2), Some(true), Some(true), Some(2)), "Waiting is open until the person shuts it");
+    let shut: HashSet<String> = ["sec:waiting.shut".to_string()].into(); let z2 = view(&s2, &shut); assert_eq!(sec(&z2, "waiting")["rows"].as_array().map(Vec::len), Some(0));
     let p = &sec(&v, "active")["rows"][0]; assert_eq!((p["running"].as_u64(), p["needsCount"].as_u64()), (Some(0), Some(1)), "a snoozed thread is not counted on its project");
-    let open: HashSet<String> = ["sec:snoozed".to_string()].into(); let v = view(&s2, &open); let z = sec(&v, "snoozed");
+    let z = sec(&v, "waiting");
     assert_eq!(titles(z), ["T t1", "T t2"], "soonest to wake first"); assert_eq!((z["rows"][0]["wake"].as_str(), z["rows"][0]["ago"].as_str()), (Some("h|t1|off"), Some("1h")));
     // its time passed: back where it was
     let mut e3 = evs.clone(); e3.push(snz("t1", NOW - 1)); assert_eq!(ids(&view(&one(&e3), &none)), ["needs", "running", "active"]);
@@ -935,8 +937,8 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
     let none = HashSet::new();
     let v = build(&s, &rows, &Value::Null, &ctx(&none));
-    // chats appears after snoozed and before pinned (and active)
-    assert_eq!(ids(&v), ["snoozed", "chats", "pinned", "active"]);
+    // chats appears before pinned; what is snoozed waits in Waiting, above the bench
+    assert_eq!(ids(&v), ["waiting", "chats", "pinned", "active"]);
     let cs = sec(&v, "chats");
     assert_eq!((cs["kind"].as_str(), cs["title"].as_str(), cs["count"].as_u64()), (Some("threads"), Some("Chats"), Some(2)));
     assert_eq!(titles(cs), ["T c2", "T c1"]);
@@ -1081,4 +1083,139 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     assert!(crate::net::settings_sync::is_shared("sidebar.folder.name.f1"));
     assert!(crate::net::settings_sync::is_shared("sidebar.folder.fold.f1"));
     assert!(!crate::net::settings_sync::is_shared("sidebar.folder.of.t1"), "per-machine thread ids do not sync");
+}
+
+// ---- a project's lifecycle: waiting on the world, age, ready to settle (2026-12-03) --------------------------------------------------------
+fn life_world() -> State {
+    st(&[pc("pb", "Board", "/w/hw/board", NOW - 40 * DAY), tc("tb", "pb", NOW - 9 * DAY), turn("tb", "completed", NOW - 9 * DAY),
+         pc("pp", "Printed", "/w/hw/printed", NOW - 40 * DAY), tc("tp", "pp", NOW - 2 * DAY), turn("tp", "completed", NOW - 2 * DAY),
+         pc("po", "Old", "/w/sw/old", NOW - 40 * DAY), tc("to", "po", NOW - 10 * DAY), turn("to", "completed", NOW - 10 * DAY),
+         pc("pn", "New", "/w/sw/new", NOW - 40 * DAY), tc("tn", "pn", NOW - 3600), turn("tn", "completed", NOW - 3600),
+         set("sidebar.looked.since", "1", 1)])
+}
+fn rows_of(s: &State) -> Vec<MergedProject<'_>> { merged_projects(s, &[], &|_| false, &|_| String::new(), "desk", &[]) }
+fn sets_of(s: &State, action: &str, value: &str, now: u64) -> Option<Vec<(String, String)>> { act(s, &rows_of(s), action, value, &json!({}), now).map(|a| a.sets) }
+fn view_at(s: &State, open: &HashSet<String>, now: u64) -> Value { build(s, &rows_of(s), &Value::Null, &Ctx { now, ..ctx(open) }) }
+fn keys_of(s: &State, names: &[&str]) -> Vec<String> { let r = rows_of(s); names.iter().map(|n| key_of(&r, n)).collect() }
+fn key_of(rows: &[MergedProject], name: &str) -> String { rows.iter().find(|p| p.name == name).unwrap().key.clone() }
+fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { assert!(s.apply(&set(k, v, NOW))); } }
+#[test] fn spans_ages_and_waits_read_and_write() {
+    assert_eq!([span(3600), span(DAY), span(13 * DAY), span(14 * DAY), span(69 * DAY), span(70 * DAY), span(400 * DAY)], ["1d", "1d", "13d", "2w", "9w", "2mo", "13mo"]);
+    assert_eq!([age(NOW, NOW - 2 * DAY), age(NOW, NOW - 3 * DAY), age(NOW, NOW - 35 * DAY), age(NOW, 0)], ["", "3d", "5w", ""], "an age is said only when it says something");
+    let w = wait_parse("fab|100|200").unwrap(); assert_eq!((w.on, w.since, w.until, w.tag(), w.asks()), ("fab", 100, 200, "Fab", "Boards arrived?"));
+    assert!(wait_parse("").is_none() && wait_parse("nonsense|1|2").is_none() && wait_parse("fab|x|2").is_none() && wait_parse("fab|1").is_none());
+    let w = Wait { on: "parts", since: NOW - 4 * DAY, until: NOW + 3 * DAY + 60 };
+    assert_eq!((w.when(NOW), w.when(NOW + 3 * DAY), w.when(NOW + 4 * DAY), w.due(NOW), w.due(NOW + 4 * DAY)), ("in 3d".into(), "today".into(), "due".into(), false, true));
+    assert_eq!(Wait { on: "other", since: 1, until: 0 }.when(NOW), "", "a wait with no date never asks");
+}
+#[test] fn a_project_that_waits_on_the_world_is_in_waiting_and_asks_when_it_is_due() {
+    let mut s = life_world(); let k = keys_of(&s, &["Board", "Printed"]); let (kb, kp) = (k[0].clone(), k[1].clone());
+    // its menu: Waiting on, with every kind
+    let none = HashSet::new(); let v = view_at(&s, &none, NOW);
+    assert!(sec(&v, "waiting").is_null(), "nothing waits: no section");
+    let all_rows = |v: &Value| -> Vec<Value> { v.as_array().unwrap().iter().filter(|x| x["kind"] == "projects" || x["kind"] == "waiting").flat_map(|x| x["rows"].as_array().cloned().unwrap_or_default()).collect() };
+    let board = all_rows(&v).into_iter().find(|r| r["title"] == "Board").unwrap();
+    let m = board["menu"].as_array().unwrap().iter().find(|i| i["id"] == "wait").unwrap().clone();
+    assert_eq!(m["sub"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect::<Vec<_>>(), ["Fab", "Parts", "Print", "Review", "Bench", "Something else"]);
+    assert_eq!((m["sub"][0]["action"].as_str(), m["sub"][0]["value"].as_str()), (Some("project-wait"), Some(format!("{kb}\u{1f}fab").as_str())));
+    // Waiting on Fab: asks in a week; a print: tomorrow
+    let a = sets_of(&s, "project-wait", &format!("{kb}\u{1f}fab"), NOW).unwrap();
+    assert_eq!(a[0], (format!("sidebar.wait.{kb}"), format!("fab|{NOW}|{}", NOW + 7 * DAY)));
+    apply_sets(&mut s, &a);
+    let a = sets_of(&s, "project-wait", &format!("{kp}\u{1f}print"), NOW).unwrap(); apply_sets(&mut s, &a);
+    assert!(sets_of(&s, "project-wait", &format!("{kb}\u{1f}nonsense"), NOW).is_none() && sets_of(&s, "project-wait", "nope\u{1f}fab", NOW).is_none());
+    let v = view_at(&s, &none, NOW);
+    let w = sec(&v, "waiting");
+    assert_eq!(titles(w), ["Printed", "Board"], "the soonest to ask first");
+    assert_eq!((w["kind"].as_str(), w["count"].as_u64(), w["open"].as_bool(), w["summary"].as_str()), (Some("waiting"), Some(2), Some(true), Some("Print \u{b7} in 1d")));
+    let b = &w["rows"][1];
+    assert_eq!((b["kind"].as_str(), b["waitTag"].as_str(), b["waitWhen"].as_str(), b["waitOver"].as_bool(), b["age"].as_str(), b["wake"].as_str()), (Some("project"), Some("Fab"), Some("in 7d"), Some(false), Some("9d"), Some(format!("{kb}\u{1f}").as_str())));
+    assert!(b["threads"].as_array().unwrap().is_empty() && b["fold"] == "", "one line: nothing listed under a project that waits");
+    assert!(!titles(sec(&v, "active")).contains(&"Board".to_string()) && !all_rows(&v).iter().any(|r| r["title"] == "Board" && r["kind"] != "project"), "and it is nowhere else");
+    assert_eq!(menu_ids(&b["menu"]).iter().filter(|i| ["resume", "wait-more", "wait"].contains(&i.as_str())).collect::<Vec<_>>(), ["resume", "wait-more"]);
+    assert!(sec(&v, "needs").is_null(), "not due: it asks nothing");
+    // shut, the head still says what asks next
+    let shut: HashSet<String> = ["sec:waiting.shut".to_string()].into(); let vs = view_at(&s, &shut, NOW);
+    assert_eq!((sec(&vs, "waiting")["rows"].as_array().map(Vec::len), sec(&vs, "waiting")["summary"].as_str()), (Some(0), Some("Print \u{b7} in 1d")));
+    assert_eq!(act(&s, &rows_of(&s), "side-section", "sec:waiting.shut", &json!({}), NOW).unwrap().open_toggle.as_deref(), Some("sec:waiting.shut"));
+    // two days on the print is due: a row of Needs you, last, with its answers; the section's head says so
+    let v2 = view_at(&s, &none, NOW + 2 * DAY);
+    let n = &sec(&v2, "needs")["rows"]; assert_eq!(n.as_array().unwrap().len(), 1);
+    assert_eq!((n[0]["kind"].as_str(), n[0]["title"].as_str(), n[0]["label"].as_str(), n[0]["detail"].as_str(), n[0]["want"].as_str()), (Some("wait"), Some("Printed"), Some("Print"), Some("Print done?"), Some("check")));
+    assert_eq!(n[0]["actions"], json!([{"label":"Resume","action":"project-wait","value":format!("{kp}\u{1f}")},{"label":"+3 days","action":"project-wait","value":format!("{kp}\u{1f}+3d")}]));
+    assert_eq!(titles(sec(&v2, "waiting")), ["Board"], "a due wait has left Waiting: Needs you is the one place that says it"); assert!(titles(sec(&v2, "active")).contains(&"Printed".to_string()));
+    let order = ids(&v2); assert!(order.iter().position(|x| x == "needs") < order.iter().position(|x| x == "waiting") && order.iter().position(|x| x == "waiting") < order.iter().position(|x| x == "active"), "{order:?}");
+    // an ask outranks it
+    let mut s_ask = life_world(); apply_sets(&mut s_ask, &[(format!("sidebar.wait.{kp}"), format!("print|{NOW}|{}", NOW + DAY))]); s_ask.apply(&ask("q9", "tn", "question"));
+        assert_eq!(titles(sec(&view_at(&s_ask, &none, NOW + 2 * DAY), "needs")), ["T tn", "Printed"]);
+    // +3 days puts the question off; Resume ends the wait and the project is back on the bench
+    let more = sets_of(&s, "project-wait", &format!("{kp}\u{1f}+3d"), NOW + 2 * DAY).unwrap();
+    assert_eq!(more, vec![(format!("sidebar.wait.{kp}"), format!("print|{NOW}|{}", NOW + 5 * DAY))], "what it waits on and since when are kept");
+    let end = sets_of(&s, "project-wait", &format!("{kp}\u{1f}"), NOW).unwrap(); apply_sets(&mut s, &end);
+    let v3 = view_at(&s, &none, NOW);
+    assert_eq!(titles(sec(&v3, "waiting")), ["Board"]); assert!(titles(sec(&v3, "active")).contains(&"Printed".to_string()));
+    assert!(sets_of(&s, "project-wait", &format!("{kp}\u{1f}+3d"), NOW).is_none(), "nothing to put off on a project that does not wait");
+    // a pinned project that waits stays pinned, and says what it waits on there
+    apply_sets(&mut s, &[(format!("sidebar.pin.{kb}"), "5".into())]);
+    let v4 = view_at(&s, &none, NOW);
+    assert!(sec(&v4, "waiting").is_null()); assert_eq!(sec(&v4, "pinned")["rows"][0]["waitTag"], "Fab");
+}
+#[test] fn an_old_project_is_ready_to_settle_and_recent_sweeps_them_in_one_press() {
+    let mut s = life_world(); let k = keys_of(&s, &["Board", "Old"]); let (kb, ko) = (k[0].clone(), k[1].clone());
+    let none = HashSet::new(); let v = view_at(&s, &none, NOW);
+    let a = sec(&v, "active"); let row = |n: &str| a["rows"].as_array().unwrap().iter().find(|r| r["title"] == n).unwrap().clone();
+    assert_eq!((row("Old")["settleReady"].as_bool(), row("Old")["settle"].as_str(), row("Old")["settleAction"].as_str(), row("Old")["age"].as_str()), (Some(true), Some(ko.as_str()), Some("project-archive"), Some("10d")));
+    assert!(row("New")["settleReady"].is_null() && row("New")["age"] == "" && row("Printed")["settleReady"].is_null(), "something in the last week: not ready, and a young row says no age");
+    assert_eq!((a["headAction"]["label"].as_str(), a["headAction"]["action"].as_str()), (Some("Settle 2"), Some("projects-settle")));
+    // one that waits, one the person was just in, a pinned one: never ready
+    let mut s2 = life_world(); apply_sets(&mut s2, &[(format!("sidebar.wait.{kb}"), format!("fab|{NOW}|0")), ("sidebar.visit.po".into(), (NOW - DAY).to_string())]);
+    let v2 = view_at(&s2, &none, NOW);
+    assert!(sec(&v2, "active")["headAction"].is_null() && sec(&v2, "waiting")["rows"][0]["settleReady"].is_null(), "{}", sec(&v2, "active"));
+    assert_eq!(sec(&v2, "waiting")["summary"], "", "a wait with no date: the head says nothing of when");
+    // the sweep: both go to Quiet, as Make quiet puts them
+    let sw = sets_of(&s, "projects-settle", a["headAction"]["value"].as_str().unwrap(), NOW).unwrap();
+    let mut keys: Vec<String> = sw.iter().map(|x| x.0.clone()).collect(); keys.sort(); let mut want = vec![format!("sidebar.archived.{kb}"), format!("sidebar.archived.{ko}"), "sidebar.swept".to_string()]; want.sort(); assert_eq!(keys, want);
+    assert_eq!(a["headAction"]["names"], "Board, Old", "the button's tip says which projects it takes");
+    apply_sets(&mut s, &sw);
+    let v3 = view_at(&s, &none, NOW);
+    assert_eq!(titles(sec(&v3, "active")), ["New", "Printed"]); assert_eq!(sec(&v3, "quiet")["count"], 2); assert!(sec(&v3, "active")["headAction"].is_null());
+    // for ten minutes Quiet's head brings them back in one press
+    let q = sec(&v3, "quiet"); assert_eq!((q["headAction"]["label"].as_str(), q["headAction"]["action"].as_str(), q["headAction"]["names"].as_str(), q["summary"].as_str()), (Some("Undo 2"), Some("projects-unsettle"), Some("Board, Old"), Some("nothing for 2w")));
+    assert!(sec(&view_at(&s, &none, NOW + SWEEP_UNDO + 1), "quiet")["headAction"].is_null(), "after that it is the menu's Back to Active");
+    { let mut s4 = life_world(); apply_sets(&mut s4, &sw); let back = sets_of(&s4, "projects-unsettle", q["headAction"]["value"].as_str().unwrap(), NOW + 60).unwrap(); apply_sets(&mut s4, &back);
+      let v4 = view_at(&s4, &none, NOW + 61); assert!(sec(&v4, "quiet").is_null() && titles(sec(&v4, "active")).contains(&"Old".to_string()), "{v4}"); }
+    assert!(sets_of(&s, "projects-settle", "nope", NOW).is_none());
+    // putting a quiet project on a wait brings it out of Quiet
+    let w = sets_of(&s, "project-wait", &format!("{ko}\u{1f}review"), NOW).unwrap(); assert!(w.contains(&(format!("sidebar.archived.{ko}"), String::new())));
+}
+#[test] fn an_unread_result_is_listed_first_and_shows_through_the_fold() {
+    let out = |id: &str, v: &str| set(&format!("autosettle.output.{id}"), v, NOW - 50);
+    let s = st(&[pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t1", "p1", NOW - 5 * DAY), turn("t1", "completed", NOW - 5 * DAY), out("t1", "m1"),
+        tc("t2", "p1", NOW - 3600), turn("t2", "completed", NOW - 3600), out("t2", "m2"), set("autosettle.read.t2", "m2", NOW - 40),
+        tc("t3", "p1", NOW - 5 * DAY), turn("t3", "completed", NOW - 5 * DAY), out("t3", "m3"), set("autosettle.read.t3", "m3", NOW - 40)]);
+    let none = HashSet::new(); let v = view_at(&s, &none, NOW); let r = sec(&v, "recent");
+    assert_eq!((r["title"].as_str(), r["count"].as_u64(), r["open"].as_bool(), r["more"].as_u64(), r["summary"].as_str()), (Some("New results"), Some(1), Some(false), Some(1), Some("")), "shut: the unread ones, counted, and how many more are behind the fold");
+    assert!(r["rows"][0]["detail"].is_null());
+    assert_eq!(titles(r), ["T t1"], "folded, the unread one still shows (five days old: kept because it was not read; the read one of that age is gone)");
+    assert_eq!(r["rows"][0]["unread"], true);
+    let open: HashSet<String> = ["sec:recent".to_string()].into(); let v = view_at(&s, &open, NOW);
+    assert_eq!(titles(sec(&v, "recent")), ["T t1", "T t2"], "unread first, then the newest"); assert_eq!((sec(&v, "recent")["title"].as_str(), sec(&v, "recent")["count"].as_u64(), sec(&v, "recent")["summary"].as_str(), sec(&v, "recent")["more"].as_u64()), (Some("Recently finished"), Some(2), Some("1 unread"), Some(0))); assert!(sec(&v, "recent")["rows"][1]["unread"].is_null());
+}
+#[test] fn a_placed_order_is_a_wait_nobody_has_to_set() {
+    assert_eq!(order_wait("placed", 100), Some(Wait { on: "fab", since: 100, until: 100 + ORDER_MADE })); assert_eq!(order_wait("shipped", 100).unwrap().until, 100 + ORDER_SHIPPED);
+    assert!(order_wait("delivered", 100).unwrap().due(100) && order_wait("quoted", 100).is_none() && order_wait("expired", 100).is_none());
+    let mut s = life_world(); let kb = keys_of(&s, &["Board"])[0].clone(); let none = HashSet::new();
+    s.apply(&set("order.state.tb", &format!("placed|{}", NOW - 2 * DAY), NOW - 2 * DAY));
+    let v = view_at(&s, &none, NOW); let w = sec(&v, "waiting");
+    assert_eq!(titles(w), ["Board"]); assert_eq!((w["rows"][0]["waitTag"].as_str(), w["rows"][0]["waitWhen"].as_str(), w["summary"].as_str()), (Some("Fab"), Some("in 8d"), Some("Fab \u{b7} in 8d")));
+    // shipped: sooner; delivered: it asks at once
+    s.apply(&set("order.state.tb", &format!("shipped|{}", NOW - DAY), NOW - DAY)); assert_eq!(sec(&view_at(&s, &none, NOW), "waiting")["rows"][0]["waitWhen"], "in 4d");
+    s.apply(&set("order.state.tb", &format!("delivered|{NOW}"), NOW));
+    let v = view_at(&s, &none, NOW); assert!(sec(&v, "waiting").is_null()); assert_eq!((sec(&v, "needs")["rows"][0]["title"].as_str(), sec(&v, "needs")["rows"][0]["detail"].as_str()), (Some("Board"), Some("Boards arrived?")));
+    // Resume ends it for this order; a newer order starts a new wait
+    let end = sets_of(&s, "project-wait", &format!("{kb}\u{1f}"), NOW + 60).unwrap(); assert_eq!(end, vec![(format!("sidebar.wait.{kb}"), format!("off|{}|0", NOW + 60))]);
+    apply_sets(&mut s, &end); let v = view_at(&s, &none, NOW + 120); assert!(sec(&v, "waiting").is_null() && sec(&v, "needs").is_null(), "{v}");
+    s.apply(&set("order.state.tb", &format!("placed|{}", NOW + 3600), NOW + 3600)); assert_eq!(titles(sec(&view_at(&s, &none, NOW + 7200), "waiting")), ["Board"]);
+    // putting it off makes the wait the person's own, with what it waits on and since when kept
+    let more = sets_of(&s, "project-wait", &format!("{kb}\u{1f}+1w"), NOW + 7200).unwrap(); assert_eq!(more, vec![(format!("sidebar.wait.{kb}"), format!("fab|{}|{}", NOW + 3600, NOW + 7200 + 7 * DAY))]);
 }
