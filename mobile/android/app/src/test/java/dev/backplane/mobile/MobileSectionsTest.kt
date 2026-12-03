@@ -63,7 +63,7 @@ class MobileSectionsTest {
         assertEquals(StatusPillModel(PillKind.FAILED, "Failed", PillTone.BAD_OUTLINE), statusPillOf(row("""{"id":"4","word":"failed"}""")))
         assertEquals(StatusPillModel(PillKind.STOPPED, "Stopped", PillTone.BAD_OUTLINE), statusPillOf(row("""{"id":"5","word":"cut"}""")))
         assertEquals(StatusPillModel(PillKind.WORKING, "Working", PillTone.RUN), statusPillOf(row("""{"id":"6","word":"running"}""")))
-        assertEquals(StatusPillModel(PillKind.WAITING, "Waiting", PillTone.WAIT), statusPillOf(row("""{"id":"7","word":"limit"}""")))
+        assertEquals(StatusPillModel(PillKind.WAITING, "Limit", PillTone.WAIT), statusPillOf(row("""{"id":"7","word":"limit"}""")))
         assertEquals(StatusPillModel(PillKind.DONE, "Done", PillTone.OK), statusPillOf(row("""{"id":"8","word":"done"}""")))
         assertNull(statusPillOf(row("""{"id":"9","word":"idle"}""")))
     }
@@ -184,5 +184,34 @@ class MobileSectionsTest {
         assertEquals("09:00", rem.whenText)
         assertEquals("upcoming", rem.status)
         assertEquals("t-bub", rem.nav)
+    }
+
+    @Test fun parsesHubTabsExplicitSectionTabAndIdleStaleNote() {
+        val tabs = DSideTab.list(JSONArray(
+            """[
+                {"id":"focus","title":"Focus","count":5,"tone":"bad"},
+                {"id":"projects","title":"Projects","count":41,"tone":""},
+                {"id":"crew","title":"Crew","count":1,"tone":"bad"}
+            ]"""
+        ))
+        assertEquals(3, tabs.size)
+        assertEquals("Focus", tabs[0].title)
+        assertEquals(5, tabs[0].count)
+        assertEquals("bad", tabs[0].tone)
+        assertEquals(41, tabs[1].count)
+
+        val sections = DSection.list(JSONArray(
+            """[
+                {"id":"stale","kind":"note","tab":"focus","title":"Idle","count":4,"summary":"board-a, board-b, +2",
+                 "headAction":{"label":"Settle 4","action":"projects-settle","value":"k1\u001fk2"},"rows":[]},
+                {"id":"chats","kind":"threads","tab":"projects","title":"Chats","count":1,"rows":[{"id":"c1","title":"hi"}]}
+            ]"""
+        ))
+        val p = partitionSections(sections)
+        assertEquals(listOf("stale"), p.inbox.map { it.id })
+        assertEquals(listOf("chats"), p.bench.map { it.id })
+        assertTrue("Idle stale note alone keeps All clear", p.inboxEmpty)
+        assertEquals(listOf("stale"), quietInbox(p.inbox).map { it.id })
+        assertEquals("Settle 4", p.inbox[0].headAction?.label)
     }
 }

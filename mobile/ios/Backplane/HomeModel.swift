@@ -5,7 +5,34 @@ import Foundation
 // projects. The hub decides what is in each section; this file only says which tab draws it and how a row's status reads. No SwiftUI here:
 // HomeModelTests compiles it alone. The same rules as the Android app's HomeModel.kt.
 
-enum HomeTab: String, CaseIterable { case inbox, crew, bench }
+enum HomeTab: String, CaseIterable {
+    case inbox, bench, crew
+    /// Parse a tab name from `BACKPLANE_TAB` or the hub's `tabs[].id` (`focus`|`projects`|`crew`, plus legacy `inbox`|`bench`).
+    static func parse(_ s: String) -> HomeTab? {
+        switch s.lowercased() {
+        case "focus", "inbox": return .inbox
+        case "projects", "bench": return .bench
+        case "crew": return .crew
+        default: return nil
+        }
+    }
+}
+
+/// One sidebar mode tab supplied by the hub (`tabs` in `sidebar.sections` / `shell.sync`): Focus, Projects, Crew.
+struct DSideTab: Codable, Equatable, Identifiable {
+    var id: String; var title: String; var count: Int; var tone: String
+    enum CodingKeys: String, CodingKey { case id, title, count, tone }
+    init(id: String, title: String, count: Int = 0, tone: String = "") {
+        self.id = id; self.title = title; self.count = count; self.tone = tone
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        count = (try? c.decode(Int.self, forKey: .count)) ?? 0
+        tone = (try? c.decode(String.self, forKey: .tone)) ?? ""
+    }
+}
 
 /// One span a row can be snoozed for, the hub's (`snooze`): `value` goes back as it came (`sidebar.act` `row-snooze`).
 struct DSnoozeOpt: Codable, Equatable, Identifiable {
@@ -23,16 +50,17 @@ struct DSnoozeOpt: Codable, Equatable, Identifiable {
 struct HomePill: Equatable { var label: String; var tone: String; var symbol: String }
 
 enum Home {
-    /// The sections of the Inbox tab, in the hub's order.
-    static let inbox: Set<String> = ["needs", "running", "recent", "agenda", "chats", "snoozed", "waiting"]
+    /// The sections of the Focus (Inbox) tab, in the hub's order, when an older hub sends no `tab`.
+    static let inbox: Set<String> = ["needs", "running", "recent", "agenda", "chats", "snoozed", "waiting", "stale"]
     /// The place of the chats that belong to no project (the hub's `sidebar::CHATS`): `thread.create` with it starts one, in a folder of its own.
     static let chats = "chats"
-    /// Whether the Inbox says All clear: nothing waits and nothing runs. Recent completions, reminders/tasks, chats and waiting/snoozed rows stay listed under it.
+    /// Whether Focus says All clear: nothing waits and nothing runs. Recent completions, reminders/tasks, chats, waiting/snoozed and Idle stay listed under it.
     static func allClear(_ sections: [String]) -> Bool { !sections.contains { $0 == "needs" || $0 == "running" } }
-    static func tab(section id: String, kind: String) -> HomeTab? {
+    static func tab(section id: String, kind: String, tab: String = "") -> HomeTab? {
+        if let explicit = HomeTab.parse(tab) { return explicit }
         if kind == "bub" { return .crew }
         if inbox.contains(id) { return .inbox }
-        return kind == "projects" ? .bench : ((kind == "threads" || kind == "agenda" || kind == "waiting") ? .inbox : nil)
+        return kind == "projects" ? .bench : ((kind == "threads" || kind == "agenda" || kind == "waiting" || kind == "note") ? .inbox : nil)
     }
     /// The hub's `badge` (sections.rs) for a hub that sends no `label`: the same table, so an older hub's rows read alike.
     static func badge(word: String, want: String) -> (label: String, tone: String) {

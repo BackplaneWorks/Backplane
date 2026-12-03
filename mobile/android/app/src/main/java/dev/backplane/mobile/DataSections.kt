@@ -227,14 +227,27 @@ data class MobilePartition(
     }
 }
 
-/** The Inbox tab's sections, in the hub's order. Chats, recently finished, reminders/tasks and waiting live here too; Bench is projects. */
-private val INBOX_IDS = setOf("needs", "running", "recent", "agenda", "chats", "snoozed", "waiting")
-/** What stays under the Inbox's All clear card: nothing waits or runs, but recent completions, reminders/tasks, chats and waiting/snoozed rows stay reachable. */
-fun quietInbox(inbox: List<DSection>): List<DSection> = inbox.filter { it.id == "recent" || it.id == "agenda" || it.id == "chats" || it.id == "snoozed" || it.id == "waiting" }
+/** The Focus (Inbox) tab's sections when an older hub sends no `tab`. */
+private val INBOX_IDS = setOf("needs", "running", "recent", "agenda", "chats", "snoozed", "waiting", "stale")
+/** What stays under Focus's All clear card: nothing waits or runs, but recent completions, reminders/tasks, chats, waiting/snoozed and Idle stay reachable. */
+fun quietInbox(inbox: List<DSection>): List<DSection> = inbox.filter { it.id == "recent" || it.id == "agenda" || it.id == "chats" || it.id == "snoozed" || it.id == "waiting" || it.id == "stale" || it.kind == "note" }
 
 fun partitionSections(sections: List<DSection>): MobilePartition {
-    val inbox = sections.filter { it.id in INBOX_IDS || it.kind == "agenda" || it.kind == "waiting" }
-    val bench = sections.filter { it.kind == "projects" && !(it.id == "active" && it.rows.isEmpty()) }
+    val inbox = sections.filter {
+        when (it.tab) {
+            "focus" -> true
+            "projects", "crew" -> false
+            else -> it.id in INBOX_IDS || it.kind == "agenda" || it.kind == "waiting" || it.kind == "note"
+        }
+    }
+    val bench = sections.filter {
+        val inProjects = when (it.tab) {
+            "projects" -> true
+            "focus", "crew" -> false
+            else -> it.kind == "projects"
+        }
+        inProjects && !(it.id == "active" && it.rows.isEmpty())
+    }
     val needs = sections.firstOrNull { it.id == "needs" }?.let { maxOf(it.count, it.rows.size) } ?: 0
     val running = sections.firstOrNull { it.id == "running" }?.let { maxOf(it.count, it.rows.size) } ?: 0
     val snoozed = sections.firstOrNull { it.id == "waiting" || it.id == "snoozed" }?.let { maxOf(it.count, it.rows.size) } ?: 0
@@ -284,10 +297,21 @@ data class DMenuItem(val id: String, val label: String, val action: String, val 
         fun phone(menu: List<DMenuItem>, swarms: Boolean): List<DMenuItem> = menu.filter { it.id != "open" && (swarms || it.id != "swarm") && it.label.isNotEmpty() }
     }
 }
-data class DSection(val id: String, val kind: String, val title: String, val count: Int, val fold: Boolean, val open: Boolean, val toggle: String, val group: String, val rename: Boolean, val rows: List<DSecRow>, val hint: String = "", val summary: String = "", val summaryTone: String = "", val headAction: DSecAction? = null, val more: Int = 0) {
+/** One sidebar mode tab supplied by the hub (`tabs` in `sidebar.sections` / `shell.sync`): Focus, Projects, Crew. */
+data class DSideTab(val id: String, val title: String, val count: Int = 0, val tone: String = "") {
+    companion object {
+        fun list(a: JSONArray?): List<DSideTab> = (0 until (a?.length() ?: 0)).mapNotNull { i ->
+            a!!.optJSONObject(i)?.let { o ->
+                val id = o.optString("id")
+                if (id.isNotEmpty()) DSideTab(id, o.optString("title"), o.optInt("count"), o.optString("tone")) else null
+            }
+        }
+    }
+}
+data class DSection(val id: String, val kind: String, val title: String, val count: Int, val fold: Boolean, val open: Boolean, val toggle: String, val group: String, val rename: Boolean, val rows: List<DSecRow>, val hint: String = "", val summary: String = "", val summaryTone: String = "", val headAction: DSecAction? = null, val more: Int = 0, val tab: String = "") {
     companion object {
         fun list(a: JSONArray?): List<DSection> = (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { o ->
-            DSection(o.optString("id"), o.optString("kind"), o.optString("title"), o.optInt("count"), o.optBoolean("fold"), o.optBoolean("open"), o.optString("toggle"), o.optString("group"), o.optBoolean("rename"), DSecRow.list(o.optJSONArray("rows")), o.optString("hint"), o.optString("summary"), o.optString("summaryTone"), DSecAction.of(o.optJSONObject("headAction")), o.optInt("more")) } }
+            DSection(o.optString("id"), o.optString("kind"), o.optString("title"), o.optInt("count"), o.optBoolean("fold"), o.optBoolean("open"), o.optString("toggle"), o.optString("group"), o.optBoolean("rename"), DSecRow.list(o.optJSONArray("rows")), o.optString("hint"), o.optString("summary"), o.optString("summaryTone"), DSecAction.of(o.optJSONObject("headAction")), o.optInt("more"), o.optString("tab")) } }
         fun groups(a: JSONArray?): List<Pair<String, String>> = (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { it.optString("value") to it.optString("label") } }
     }
 }
@@ -304,50 +328,36 @@ private fun pillIcon(kind: PillKind): ImageVector = when (kind) {
     PillKind.SNOOZED -> Icons.Default.Schedule
 }
 
-/** Capsule, glanceable icon+word status pill (min 24dp tall) replacing tiny colored dots. */
+/** Leading semantic dot + plain coloured status word (no bordered pill box). */
 @Composable
 fun StatusPill(pill: StatusPillModel, modifier: Modifier = Modifier) {
-    val bg: Color
-    val fg: Color
-    val border: Color
-    when (pill.tone) {
-        PillTone.BAD -> { bg = dcs.error; fg = dcs.onError; border = dcs.error }
-        PillTone.BAD_OUTLINE -> { bg = dcs.errorContainer; fg = dcs.error; border = dcs.error }
-        PillTone.RUN -> { bg = dcs.surfaceContainerHigh; fg = dcs.primary; border = dcs.primary }
-        PillTone.WAIT -> { bg = dcs.surfaceContainerHigh; fg = dwarn; border = dwarn }
-        PillTone.OK -> { bg = dcs.surfaceContainerHigh; fg = dok; border = dok }
-        PillTone.DIM -> { bg = dcs.surfaceContainerHigh; fg = dcs.onSurfaceVariant; border = dcs.outlineVariant }
+    val fg = when (pill.tone) {
+        PillTone.BAD, PillTone.BAD_OUTLINE -> dcs.error
+        PillTone.RUN -> dcs.primary
+        PillTone.WAIT -> dwarn
+        PillTone.OK -> dok
+        PillTone.DIM -> dcs.onSurfaceVariant
     }
     Row(
-        modifier
-            .heightIn(min = 24.dp)
-            .background(bg, CircleShape)
-            .border(BorderStroke(1.dp, border), CircleShape)
-            .padding(horizontal = 9.dp, vertical = 3.dp)
-            .testTag("pill.${pill.kind.name.lowercase()}"),
+        modifier.testTag("pill.${pill.kind.name.lowercase()}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(pillIcon(pill.kind), null, tint = fg, modifier = Modifier.size(12.dp))
-        Text(Tr.t(pill.label), color = fg, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Box(Modifier.size(6.dp).background(fg, CircleShape))
+        Text(Tr.t(pill.label), color = fg, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
-/** Subtle hardware/PCB indicator for Bench project rows with a canonical KiCad board (`hasBoard`). */
+/** Borderless hardware/PCB indicator for Projects rows with a canonical KiCad board (`hasBoard`). */
 @Composable
 fun BoardBadge(modifier: Modifier = Modifier) {
     Row(
-        modifier
-            .heightIn(min = 20.dp)
-            .background(dcs.surfaceContainerHigh, CircleShape)
-            .border(BorderStroke(1.dp, dok.copy(alpha = 0.55f)), CircleShape)
-            .padding(horizontal = 9.dp, vertical = 2.dp)
-            .testTag("badge.pcb"),
+        modifier.testTag("badge.pcb"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Icon(Icons.Default.Memory, null, tint = dok, modifier = Modifier.size(11.dp))
-        DMono(Msg.mobile_badge_pcb, dok, 10, bold = true)
+        Icon(Icons.Default.Memory, null, tint = dok.copy(alpha = 0.85f), modifier = Modifier.size(11.dp))
+        DMono(Msg.mobile_badge_pcb, dok.copy(alpha = 0.85f), 10, bold = true)
     }
 }
 
@@ -366,19 +376,60 @@ fun SectionHead(s: DSection, onLong: (() -> Unit)?) {
             }
             Spacer(Modifier.weight(1f))
             s.headAction?.let { act ->
-                Row(
+                Box(
                     Modifier
-                        .border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape)
+                        .heightIn(min = 32.dp)
                         .clickable { DataClient.sidebarAct(act.action, act.value) }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
                         .testTag("home.section.headact.${s.id}"),
-                    verticalAlignment = Alignment.CenterVertically,
+                    contentAlignment = Alignment.Center,
                 ) {
-                    DMono(Tr.t(act.label), dcs.onSurfaceVariant, 10)
+                    Text(Tr.t(act.label), color = dcs.primary, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
         }
         if (s.hint.isNotEmpty() && s.open) DMono(Tr.t(s.hint), dfaint, 10, Modifier.padding(top = 2.dp))
+    }
+}
+
+/** Inline note section (e.g. `stale` / Idle): names idle projects + borderless 1-tap Settle button right in Focus. */
+@Composable
+fun NoteSectionRow(s: DSection) {
+    Column(Modifier.fillMaxWidth().testTag("home.section.${s.id}")) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DMono(Tr.t(s.title).uppercase(), dcs.onSurfaceVariant, 11)
+            if (s.count > 0) DMono("${s.count}", dfaint, 11)
+            if (s.summary.isNotEmpty()) {
+                Text(
+                    "· " + s.summary,
+                    color = dcs.onSurfaceVariant,
+                    fontFamily = BpUi,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            s.headAction?.let { act ->
+                Box(
+                    Modifier
+                        .heightIn(min = 36.dp)
+                        .clickable { DataClient.sidebarAct(act.action, act.value) }
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .testTag("home.section.headact.${s.id}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(Tr.t(act.label), color = dcs.primary, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+        }
+        DLine()
     }
 }
 
@@ -398,12 +449,11 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
     val hasMenu = r.hide.isNotEmpty() || acts.isNotEmpty() || canSwipeEnd || r.wake.isNotEmpty()
 
     val uriHandler = LocalUriHandler.current
+    val timeText = if (r.ago.isNotEmpty()) (if (r.wake.isNotEmpty()) Msg.mobile_snooze_wakes(r.ago) else r.ago) else ""
     val meta = buildList {
         if (showProject && r.project.isNotEmpty()) add(r.project)
         if (r.kind == "swarm" && r.members > 0) add(if (r.working > 0) "${r.working}/${r.members}" else "${r.members}")
-        if (r.model.isNotEmpty()) add(r.model)
         r.mark?.let { add(it.short + if (it.away) " · " + Msg.android_away else "") }
-        if (r.ago.isNotEmpty()) add(if (r.wake.isNotEmpty()) Msg.mobile_snooze_wakes(r.ago) else r.ago)
     }.joinToString(" · ")
 
     val rowContent: @Composable () -> Unit = {
@@ -412,7 +462,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 56.dp)
+                        .heightIn(min = 52.dp)
                         .alpha(if (r.off || faded) .55f else 1f)
                         .combinedClickable(
                             onClick = { if (!r.off) open(if (r.kind == "wait" && r.page.isNotEmpty()) r.page else r.nav) },
@@ -423,7 +473,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        // two lines of title; the mark and the pin sit on its first line
+                        // Line 1: title + right-aligned muted age
                         Row(verticalAlignment = Alignment.Top) {
                             if (r.unread) {
                                 Box(Modifier.padding(top = 6.dp, end = 6.dp).size(6.dp).background(dok, CircleShape))
@@ -440,11 +490,33 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 fontWeight = if (r.word == "needs" || r.unread) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 2,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier.weight(1f),
                             )
                             if (r.pinned) {
                                 Spacer(Modifier.width(6.dp))
                                 Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = dcs.primary, modifier = Modifier.padding(top = 4.dp).size(12.dp).testTag("home.section.pinned.${r.id}"))
+                            }
+                            if (timeText.isNotEmpty()) {
+                                Spacer(Modifier.width(8.dp))
+                                DMono(timeText, dfaint, 11, Modifier.padding(top = 3.dp))
+                            }
+                        }
+                        // Line 2: leading semantic dot + plain coloured status word + muted metadata
+                        if ((pill != null && need == null) || meta.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                if (pill != null && need == null) StatusPill(pill)
+                                if (pill != null && need == null && meta.isNotEmpty()) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
+                                if (meta.isNotEmpty()) {
+                                    Text(
+                                        meta,
+                                        color = dcs.onSurfaceVariant,
+                                        fontFamily = BpUi,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                }
                             }
                         }
                         if (r.detail.isNotEmpty()) {
@@ -459,42 +531,43 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                             )
                         }
                         if (r.kind == "wait" && r.actions.isNotEmpty()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
-                                r.actions.forEach { a ->
-                                    DBtn(Tr.t(a.label), a.label == "Resume", true, Modifier.testTag("home.section.waitact.${r.id}.${a.label}"), small = true) {
-                                        DataClient.sidebarAct(a.action, a.value)
+                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 2.dp)) {
+                                r.actions.forEachIndexed { idx, a ->
+                                    val primary = idx == 0 || a.label == "Resume"
+                                    Box(
+                                        Modifier
+                                            .heightIn(min = 32.dp)
+                                            .clickable { DataClient.sidebarAct(a.action, a.value) }
+                                            .padding(vertical = 4.dp)
+                                            .testTag("home.section.waitact.${r.id}.${a.label}"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(Tr.t(a.label), color = if (primary) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
                                     }
                                 }
                             }
                         }
                         if (r.checks == "passed" || r.checks == "failed" || r.refs.isNotEmpty()) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (r.checks == "passed" || r.checks == "failed") {
                                     val ok = r.checks == "passed"
                                     val tint = if (ok) dok else dcs.error
                                     Row(
-                                        Modifier
-                                            .background(tint.copy(alpha = 0.14f), CircleShape)
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                                     ) {
                                         Icon(if (ok) Icons.Default.CheckCircle else Icons.Default.Cancel, null, tint = tint, modifier = Modifier.size(11.dp))
-                                        DMono(Msg.review_checks, tint, 10, bold = true)
+                                        DMono(Msg.review_checks, tint, 11, bold = true)
                                     }
                                 }
                                 r.refs.take(3).forEach { ref ->
                                     val clickableMod = if (ref.url.isNotEmpty()) Modifier.clickable { runCatching { uriHandler.openUri(ref.url) } } else Modifier
                                     val tint = if (ref.url.isNotEmpty()) dcs.primary else dcs.onSurfaceVariant
-                                    Box(
-                                        clickableMod
-                                            .background(tint.copy(alpha = 0.12f), CircleShape)
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    ) {
-                                        DMono(ref.label, tint, 10, bold = true)
+                                    Box(clickableMod) {
+                                        DMono(ref.label, tint, 11, bold = true)
                                     }
                                 }
                             }
@@ -514,11 +587,6 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 )
                             }
                         }
-                        if (meta.isNotEmpty()) DMono(meta, dcs.onSurfaceVariant, 11)
-                    }
-                    if (pill != null && need == null) {
-                        Spacer(Modifier.width(10.dp))
-                        StatusPill(pill)
                     }
                 }
                 // opens at the row's text inset, not flush with the screen's edge
@@ -663,7 +731,6 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(r.title, Modifier.weight(1f, fill = false), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = if (r.pinned || r.needsCount > 0) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    if (r.hasBoard) BoardBadge()
                     if (r.pinned) Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = dcs.primary, modifier = Modifier.size(12.dp))
                 }
                 if (r.dots.size > 1) {
@@ -674,10 +741,16 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
             }
             if (r.needsCount > 0) {
                 Spacer(Modifier.width(8.dp))
-                DDot(dcs.error, 7)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DDot(dcs.error, 6)
+                    Text(Msg.sidebar_needs, color = dcs.error, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
             } else if (r.running > 0) {
                 Spacer(Modifier.width(8.dp))
-                DDot(dcs.primary, 7)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DDot(dcs.primary, 6)
+                    Text(Msg.gpui_sections_running(r.running), color = dcs.primary, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
             }
             if (r.age.isNotEmpty()) {
                 Spacer(Modifier.width(6.dp))
@@ -709,13 +782,9 @@ fun WaitingProjectRow(r: DSecRow, onClick: () -> Unit, onLong: () -> Unit) {
             if (r.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (dcs.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), null, Modifier.size(16.dp))
             else Icon(badgeGlyph(r.icon), null, tint = runCatching { Color(android.graphics.Color.parseColor(r.css)) }.getOrDefault(dcs.onSurfaceVariant), modifier = Modifier.size(16.dp))
             Text(r.title, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            if (r.waitTag.isNotEmpty()) {
-                Box(Modifier.border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 7.dp, vertical = 2.dp)) {
-                    DMono(Tr.t(r.waitTag), dcs.onSurfaceVariant, 10)
-                }
-            }
-            if (r.waitWhen.isNotEmpty()) {
-                DMono(Tr.t(r.waitWhen), dfaint, 11)
+            if (r.waitTag.isNotEmpty() || r.waitWhen.isNotEmpty()) {
+                val waitText = listOf(r.waitTag, r.waitWhen).filter { it.isNotEmpty() }.joinToString(" · ") { Tr.t(it) }
+                Text(waitText, color = if (r.waitOver) dcs.error else dwarn, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
         DLine()
@@ -779,6 +848,10 @@ fun LazyListScope.inboxItems(
     menu: (DSecRow) -> Unit = {},
 ) {
     for (s in inbox) {
+        if (s.kind == "note") {
+            item("sec:${s.id}") { NoteSectionRow(s) }
+            continue
+        }
         if (s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
         item("sec:${s.id}") { SectionHead(s, null) }
         items(s.rows, key = { "sn:${s.id}:${it.id}" }) { r ->
@@ -799,7 +872,7 @@ fun LazyListScope.inboxItems(
         if (s.more > 0 && s.toggle.isNotEmpty()) {
             item("sec-more:${s.id}") {
                 Row(Modifier.fillMaxWidth().clickable { DataClient.toggleSection(s.toggle) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    DMono(Tr.t("${s.more} more"), dfaint, 11)
+                    DMono(Msg.gpui_mgmt_checks_more(s.more), dfaint, 11)
                 }
             }
         }
@@ -838,7 +911,7 @@ fun InboxAllClearCard(
                 if (bub != null && bub.thread.isNotEmpty()) {
                     DBtn(Msg.mobile_inbox_talk_bub, true, modifier = Modifier.testTag("inbox.clear.bub")) { openBub(bub.thread) }
                 }
-                DBtn(Msg.mobile_inbox_open_bench, false, modifier = Modifier.testTag("inbox.clear.bench"), onClick = openBench)
+                DBtn(Msg.mobile_inbox_open_projects, false, modifier = Modifier.testTag("inbox.clear.bench"), onClick = openBench)
             }
         }
         if (quickProjects.isNotEmpty()) {
@@ -895,6 +968,8 @@ private const val PIN = "project-pin"
 private const val MOVE = "group-move"
 private const val ARCHIVE = "project-archive"
 private const val NEW_GROUP = "new-group"
+private const val PROJECT_WAIT = "project-wait"
+private const val WAIT_MORE = "wait-more"
 /** A project row's long press: the hub's menu (Pin, New swarm, Rename, Badge, Move to group, Archive, Remove project); Move to group lists the
  *  other groups and New group…; Remove asks first and only takes the project off Backplane's list. An older hub sends no menu: pin, badge, moves. */
 @Composable
@@ -918,9 +993,9 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
         when (it.id) {
             "pin" -> DataClient.sidebarAct(PIN, it.value)
             "swarm" -> newSwarm(p.id)
-            "resume" -> DataClient.sidebarAct(it.action.ifEmpty { "project-wait" }, it.value)
+            "resume" -> DataClient.sidebarAct(it.action.ifEmpty { PROJECT_WAIT }, it.value)
             "archive", "quiet" -> DataClient.sidebarAct(ARCHIVE, it.value) // Make quiet / Back to Active (an older hub: Archive)
-            "rename", "badge", "move", "remove", "wait", "wait-more" -> step = it.id
+            "rename", "badge", "move", "remove", "wait", WAIT_MORE -> step = it.id
             else -> {}
         }
     } }) { shown = false }
@@ -929,10 +1004,10 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
         "rename" -> TextPrompt(Msg.android_project_rename, p.title, Msg.menu_rename, done) { DataClient.projectAct(value("rename"), "rename", it) }
         NEW_GROUP -> TextPrompt(Msg.sidebar_sections_new_group_title, "", Msg.common_create, done) { DataClient.sidebarAct(MOVE, p.key + "\u001f+" + it) }
         "remove" -> ActionSheet(Msg.sidebar_sections_remove_ask(p.title), listOf("Remove project" to { DataClient.projectAct(value("remove"), "remove") }, "Keep it" to {}), done)
-        "wait", "wait-more" -> {
+        "wait", WAIT_MORE -> {
             val sub = items.firstOrNull { it.id == step }?.sub.orEmpty()
             val title = items.firstOrNull { it.id == step }?.label ?: ""
-            if (moveShown) ActionSheet(Tr.t(title), sub.map { g -> Tr.t(g.label) to { DataClient.sidebarAct(g.action.ifEmpty { "project-wait" }, g.value) } }) { moveShown = false }
+            if (moveShown) ActionSheet(Tr.t(title), sub.map { g -> Tr.t(g.label) to { DataClient.sidebarAct(g.action.ifEmpty { PROJECT_WAIT }, g.value) } }) { moveShown = false }
             else LaunchedEffect(Unit) { done() }
         }
         // the other groups, then New group…; a pick shuts the sheet (`moveShown`), New group… asks its name next

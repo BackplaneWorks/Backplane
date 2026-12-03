@@ -566,12 +566,12 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                                     .testTag("crew.bub"),
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                if (DataClient.has("cats")) BotCat(b.look, b.color, 52.dp)
-                                                else Box(Modifier.size(44.dp).background(dcs.primary.copy(alpha = 0.14f), dShape), contentAlignment = Alignment.Center) { DMono("@", dcs.primary, 18, bold = true) }
+                                                if (DataClient.has("cats")) BotCat(b.look, b.color, 36.dp)
+                                                else Box(Modifier.size(36.dp).background(dcs.primary.copy(alpha = 0.14f), dShape), contentAlignment = Alignment.Center) { DMono("@", dcs.primary, 16, bold = true) }
                                                 Spacer(Modifier.width(12.dp))
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    DMono(b.name, dcs.onSurface, 16, bold = true)
-                                                    DMono(onMachine(b.note.ifEmpty { Msg.android_kind_uberbot }, b.mark), dcs.onSurfaceVariant, 11)
+                                                    Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                                    Text(onMachine(b.note.ifEmpty { Msg.android_kind_uberbot }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
                                                 }
                                                 Icon(Icons.Default.ChevronRight, null, tint = dcs.primary, modifier = Modifier.size(18.dp))
                                             }
@@ -705,33 +705,44 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
             val imeUp = WindowInsets.isImeVisible
             if (!imeUp) DLine()
             if (!imeUp) NavigationBar(containerColor = dcs.surfaceVariant, tonalElevation = 0.dp, modifier = Modifier.testTag("home.tabs")) {
+                val sideTabOf = { id: String -> DataClient.sideTabs.firstOrNull { it.id == id } }
+                val focusTitle = sideTabOf("focus")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_focus
+                val projectsTitle = sideTabOf("projects")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_projects
+                val crewTitle = sideTabOf("crew")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_crew
+                val focusBadge = sideTabOf("focus")?.takeIf { it.tone == "bad" }?.count ?: partition.needsCount
+                val localCrewAsks = DataClient.bots.count { b -> b.thread.isNotEmpty() && (DataClient.threads.firstOrNull { it.id == b.thread }?.waiting ?: 0) > 0 }
+                val crewBadge = maxOf(sideTabOf("crew")?.count ?: 0, localCrewAsks)
                 NavigationBarItem(
                     selected = tab == HomeTab.INBOX,
                     onClick = { tab = HomeTab.INBOX; searchOpen = false; q = "" },
                     icon = {
-                        BadgedBox(badge = { if (partition.needsCount > 0) Badge(containerColor = dcs.error, contentColor = dcs.onError) { DMono("${partition.needsCount}", dcs.onError, 10, bold = true) } }) {
-                            Icon(Icons.Default.Inbox, Msg.mobile_tab_inbox)
+                        BadgedBox(badge = { if (focusBadge > 0) Badge(containerColor = dcs.error, contentColor = dcs.onError) { DMono("$focusBadge", dcs.onError, 10, bold = true) } }) {
+                            Icon(Icons.Default.Inbox, focusTitle)
                         }
                     },
-                    label = { Text(Msg.mobile_tab_inbox, color = if (tab == HomeTab.INBOX) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.INBOX) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
+                    label = { Text(focusTitle, color = if (tab == HomeTab.INBOX) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.INBOX) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(selectedIconColor = dcs.primary, unselectedIconColor = dcs.onSurfaceVariant, indicatorColor = dcs.primary.copy(alpha = 0.14f)),
                     modifier = Modifier.testTag("home.tab.inbox"),
                 )
                 NavigationBarItem(
-                    selected = tab == HomeTab.CREW,
-                    onClick = { tab = HomeTab.CREW; searchOpen = false; q = "" },
-                    icon = { Icon(Icons.Default.Groups, Msg.mobile_tab_crew) },
-                    label = { Text(Msg.mobile_tab_crew, color = if (tab == HomeTab.CREW) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.CREW) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = dcs.primary, unselectedIconColor = dcs.onSurfaceVariant, indicatorColor = dcs.primary.copy(alpha = 0.14f)),
-                    modifier = Modifier.testTag("home.tab.crew"),
-                )
-                NavigationBarItem(
                     selected = tab == HomeTab.BENCH,
                     onClick = { tab = HomeTab.BENCH; searchOpen = false; q = "" },
-                    icon = { Icon(Icons.Default.DeveloperBoard, Msg.mobile_tab_bench) },
-                    label = { Text(Msg.mobile_tab_bench, color = if (tab == HomeTab.BENCH) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.BENCH) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
+                    icon = { Icon(Icons.Default.DeveloperBoard, projectsTitle) },
+                    label = { Text(projectsTitle, color = if (tab == HomeTab.BENCH) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.BENCH) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(selectedIconColor = dcs.primary, unselectedIconColor = dcs.onSurfaceVariant, indicatorColor = dcs.primary.copy(alpha = 0.14f)),
                     modifier = Modifier.testTag("home.tab.bench"),
+                )
+                NavigationBarItem(
+                    selected = tab == HomeTab.CREW,
+                    onClick = { tab = HomeTab.CREW; searchOpen = false; q = "" },
+                    icon = {
+                        BadgedBox(badge = { if (crewBadge > 0) Badge(containerColor = dcs.error, contentColor = dcs.onError) { DMono("$crewBadge", dcs.onError, 10, bold = true) } }) {
+                            Icon(Icons.Default.Groups, crewTitle)
+                        }
+                    },
+                    label = { Text(crewTitle, color = if (tab == HomeTab.CREW) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.CREW) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = dcs.primary, unselectedIconColor = dcs.onSurfaceVariant, indicatorColor = dcs.primary.copy(alpha = 0.14f)),
+                    modifier = Modifier.testTag("home.tab.crew"),
                 )
             }
         } else {
