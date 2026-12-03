@@ -157,6 +157,9 @@ fn rail_tip_lines(id: &str, badge: Option<(&str, &str)>) -> Vec<String> {
     }
     lines
 }
+/// The room a tools-only page's header keeps free at its right end for the rail's tool button (Terminal: icon, word, padding, the gap to the
+/// edge), before the text size's scale: the header's own controls (Keep this room) end left of it, never under it.
+pub(crate) const RAIL_TOOL_ROOM: f32 = 116.;
 /// Whether the rail draws tools only (and at least one): then it is no column, its tools are buttons at the page's top right.
 fn rail_tools_only(groups: &[&str]) -> bool { !groups.is_empty() && groups.iter().all(|g| *g == "tools") }
 /// A badge's colour token: the hub's tone when it is one of the theme's, else dim.
