@@ -144,7 +144,7 @@ mod tests {
     }
     #[test] fn rendered_nodes_link_their_text_but_not_code_or_links_and_nothing_without_a_repo() {
         let md = "fixes #12 and `#13`, [see #14](https://e.x) **bold #15**\n\n```\n#16\n```";
-        let mut n = crate::md::nodes_json(&crate::md::render(md));
+        let mut n = crate::nodes_json(&crate::render(md));
         let mut d = n.clone();
         link_nodes(&mut d, "");
         assert_eq!(d, { let mut e = n.clone(); link_nodes(&mut e, DEFAULT_REPO); e }, "no GitHub remote: the default repository");
@@ -163,7 +163,7 @@ mod tests {
         for s in ["decade", "defaced1", "deadbeef", "1234567", "20261119", "1b41a00z", "x1b41a005a", "a/1b41a005a", "https://e.x/1b41a005a", "1b41a005a.rs", "1b41a005a-x", "file_1b41a005a", "1B41A005A", "1b41a005a1b41a005a", "1b41a0", "v0.16.2-1b41a005a", "1b41a005a/b", "a=1b41a005a"] {
             assert!(commits(s).is_empty(), "{s}: {:?}", commits(s));
         }
-        let mut n = crate::md::nodes_json(&crate::md::render("at 1b41a005a and `1b41a005a`\n\n```\n350f18407\n```"));
+        let mut n = crate::nodes_json(&crate::render("at 1b41a005a and `1b41a005a`\n\n```\n350f18407\n```"));
         link_nodes(&mut n, R);
         let j = serde_json::to_string(&n).unwrap();
         assert!(j.contains(&format!(r#""href":"https://github.com/{R}/commit/1b41a005a""#)), "{j}");
