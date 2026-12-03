@@ -447,16 +447,29 @@ struct DataThreadsView: View {
             awayRow
             if Home.allClear(inboxSections.map(\.id)) { allClear }
             ForEach(inboxSections) { s in
-                DataSectionHead(s: s) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
+                DataSectionHead(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
                 ForEach(s.rows) { r in
                     if s.kind == "agenda" {
                         DataAgendaRow(r: r) { nav in
                             if nav.hasPrefix("@room:") { path.append(DSwarmRoute(id: String(nav.dropFirst(6)), name: r.title)) }
                             else if !nav.isEmpty { path.append(nav) }
                         }.dataRow(BackplaneDesign.background)
+                    } else if s.kind == "waiting" && (r.kind == "project" || !r.key.isEmpty) {
+                        Button { path.append(DProjectRoute(key: r.key, title: r.title)) } label: { DataWaitingProjectRow(r: r) }
+                            .buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.waiting." + r.key)
+                            .contextMenu { if !r.menu.isEmpty { sectionMenu(r) } }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                if !r.wake.isEmpty { Button { Task { await client.sidebarAct("project-wait", r.wake) } } label: { Label(Tr.t("Resume"), systemImage: "play") }.tint(BackplaneDesign.accent) }
+                            }
                     } else {
-                        inboxRow(r)
+                        inboxRow(r, sectionId: s.id)
                     }
+                }
+                if s.more > 0 && !s.toggle.isEmpty {
+                    Button { client.toggleSection(s.toggle) } label: {
+                        Text(Tr.t("\(s.more) more")).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                            .padding(.leading, 14).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).dataRow(BackplaneDesign.background)
                 }
             }
         }
@@ -464,11 +477,17 @@ struct DataThreadsView: View {
         .background(BackplaneDesign.background).refreshable { await client.refresh() }.accessibilityIdentifier("data.home.inbox")
         .overlay(alignment: .bottom) { reconnectingPill }
     }
-    @ViewBuilder private func inboxRow(_ r: DSecRow) -> some View {
+    @ViewBuilder private func inboxRow(_ r: DSecRow, sectionId: String = "") -> some View {
+        let faded = sectionId == "recent" && !r.unread
         // a swarm that waits on the person opens the swarm's page
         if let room = r.swarmRoom, let n = r.need { DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { path.append(DSwarmRoute(id: room, name: r.title)) }, openThread: { path.append($0) }).dataRow(BackplaneDesign.background) }
-        else if let room = r.swarmRoom { DataSectionThread(r: r, showProject: true) { _ in path.append(DSwarmRoute(id: room, name: r.title)) }.dataRow(BackplaneDesign.background) }
-        else { DataSectionThread(r: r, showProject: true) { path.append($0) }.farHide(r, client).rowSwipes(r, client).dataRow(BackplaneDesign.background) }
+        else if let room = r.swarmRoom { DataSectionThread(r: r, showProject: true, faded: faded) { _ in path.append(DSwarmRoute(id: room, name: r.title)) }.dataRow(BackplaneDesign.background) }
+        else if r.kind == "wait" {
+            DataSectionThread(r: r, showProject: true, onAct: { act, val in Task { await client.sidebarAct(act, val) } }) { _ in
+                if !r.projectKey.isEmpty { path.append(DProjectRoute(key: r.projectKey, title: r.title)) }
+            }.dataRow(BackplaneDesign.background)
+        }
+        else { DataSectionThread(r: r, showProject: true, faded: faded) { path.append($0) }.farHide(r, client).rowSwipes(r, client).dataRow(BackplaneDesign.background) }
     }
     @ViewBuilder private var allClear: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -529,7 +548,7 @@ struct DataThreadsView: View {
                     .foregroundStyle(BackplaneDesign.accent).padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.project.add")
             ForEach(benchSections) { s in
-                DataSectionHead(s: s) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
+                DataSectionHead(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
                     .contextMenu { if s.rename { Button(Tr.t("Rename group"), systemImage: "pencil") { groupTitle = s.title; renamingGroup = s.group } } }
                 ForEach(s.rows) { r in
                     projectRow(r, faded: s.id == "quiet" || s.id == "archived", tall: s.id == "pinned" || s.id == "active")
@@ -559,6 +578,11 @@ struct DataThreadsView: View {
     private func projectRow(_ r: DSecRow, faded: Bool = false, tall: Bool = false) -> some View {
         Button { path.append(DProjectRoute(key: r.key, title: r.title)) } label: { DataSectionProject(r: r, faded: faded, tall: tall) { Task { await client.sidebarAct(r.fold, r.key) } } }
             .buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.project." + r.key)
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                if r.settleReady && !r.settle.isEmpty {
+                    Button { Task { await client.sidebarAct(r.settleAction.isEmpty ? "project-archive" : r.settleAction, r.settle) } } label: { Label(Tr.t("Make quiet"), systemImage: "checkmark") }.tint(BackplaneDesign.ok)
+                }
+            }
             .contextMenu { if !r.menu.isEmpty { sectionMenu(r) } else {
                 Button(Tr.t(r.pinned ? "Unpin project" : "Pin project"), systemImage: "pin") { Task { await client.sidebarAct("project-pin", r.key) } }
                 if let p = client.projects.first(where: { $0.id == r.id }) { Button(Tr.t("Badge"), systemImage: "paintpalette") { badgeProject = p } }
@@ -639,6 +663,12 @@ struct DataThreadsView: View {
                         else { Button(Tr.t(g.label)) { Task { await client.sidebarAct("group-move", g.value) } } }
                     }
                 } label: { Label(Tr.t(it.label), systemImage: "folder") }
+            case "wait", "wait-more": Menu {
+                    ForEach(it.sub) { sub in
+                        Button(Tr.t(sub.label)) { Task { await client.sidebarAct(sub.action.isEmpty ? "project-wait" : sub.action, sub.value) } }
+                    }
+                } label: { Label(Tr.t(it.label), systemImage: "clock") }
+            case "resume": Button(Tr.t(it.label), systemImage: "play") { Task { await client.sidebarAct(it.action.isEmpty ? "project-wait" : it.action, it.value) } }
             // Make quiet / Back to Active (an older hub: Archive)
             case "archive", "quiet": Button(Tr.t(it.label), systemImage: "moon") { Task { await client.sidebarAct("project-archive", it.value) } }
             case "remove": if let p = proj { Button(Tr.t(it.label), systemImage: "trash", role: .destructive) { projectMenu = p } }
