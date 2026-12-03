@@ -1200,7 +1200,7 @@ impl Render for Backplane {
         // the asks' cards are the window's own: they draw again below (or are gone)
         self.screens.reg.borrow_mut().begin_asks();
         self.screens.images.frame();
-        if self.input.read(cx).light != light { self.input.update(cx, |i, _| i.light = light); for i in self.screens.ask_inputs.values() { i.update(cx, |i, _| i.light = light); } }
+        if self.input.read(cx).light != light { self.input.update(cx, |i, _| i.light = light); for i in self.screens.ask_inputs.values() { i.update(cx, |i, _| i.light = light); } if let Some(i) = self.screens.order_notes.input.clone() { i.update(cx, |i, _| i.light = light); } }
         let thread = &self.data["thread"];
         let dictating = self.screens.voice.views.get(&self.selected).map_or(false, |v| v["on"] == true);
         let has_thread = thread.is_object();
@@ -1740,7 +1740,7 @@ impl Render for Backplane {
                         .children(crate::screens::provider_notice::view(cx, light, &self.data["noProvider"], self.data["tour"].is_object() || (self.project_page.is_none() && thread["mark"].is_object())))
                         .when(chrome, |d| d.children(crate::screens::review::view(cx, light, &thread["review"]))
                         .children(crate::screens::planmode::bar(cx, light, thread))
-                        .children(crate::screens::order::view(cx, light, &thread["order"]))
+                        .children(crate::screens::order::view(cx, light, &thread["order"], &self.screens.order_notes))
                         // #1304: the agent has not answered the person's mid-turn message (screens/unanswered.rs)
                         .children(crate::screens::unanswered::view(cx, light, &thread["unanswered"]))
                         // Optional per-task spend budget prompt (screens/budget.rs; null when off)

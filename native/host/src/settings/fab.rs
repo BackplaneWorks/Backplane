@@ -89,6 +89,14 @@ pub fn parts_in(files: &[(String, String)], root: Option<&Path>) -> Vec<Value> {
     out
 }
 
+/// The finish KiCad says for a fab file's board: its `source` board's stackup (from the fab file's folder), else the project's board's.
+pub fn board_finish(cwd: &Path, part: &Value, project_pcb: &str) -> Option<&'static str> {
+    let path = part["path"].as_str().unwrap_or("");
+    let fab: Value = std::fs::read_to_string(cwd.join(path)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let src = fab["source"].as_str().filter(|s| s.ends_with(".kicad_pcb") && crate::settings::order::safe(s));
+    let dir = Path::new(path).parent().map(Path::to_path_buf).unwrap_or_default();
+    src.and_then(|s| crate::fab::finish::of_pcb(&cwd.join(&dir).join(s))).or_else(|| (!project_pcb.is_empty()).then(|| crate::fab::finish::of_pcb(Path::new(project_pcb))).flatten())
+}
 fn join(a: &str, b: &str) -> String { if a.is_empty() { b.into() } else if b.is_empty() { a.into() } else { format!("{a}; {b}") } }
 fn problem(p: &Value, why: &str) -> String {
     format!("No estimate for {} ({}){}", p["name"].as_str().filter(|s| !s.is_empty()).or(p["path"].as_str()).unwrap_or("part"), p["path"].as_str().unwrap_or("fab file"), if why.is_empty() { String::new() } else { format!(": {why}") })
@@ -300,7 +308,10 @@ pub fn look_in(home: &Path, cwd: Option<&Path>, thread: &str, est_on: bool, serv
     let est = if ps.is_empty() {
         if net && !own.is_empty() { let (c, b) = curl(home, &format!("{server}/v1/health"), &["Accept: application/json".into()], None); health_got(&c, &b) } else { Value::Null }
     } else if net {
-        let body = json!({"parts": ps.iter().map(|p| { let mut m = Map::new(); for k in ["name", "kind", "qty", "options", "features"] { m.insert(k.into(), p[k].clone()); } Value::Object(m) }).collect::<Vec<_>>()}).to_string();
+        // a board's finish is priced as it will be ordered: the fab file's, else its KiCad stackup's, else lead-free HASL (never the server's own default)
+        let body = json!({"parts": ps.iter().map(|p| { let mut m = Map::new(); for k in ["name", "kind", "qty", "options", "features"] { m.insert(k.into(), p[k].clone()); }
+            let kind = p["kind"].as_str().unwrap_or("");
+            if crate::fab::finish::takes(kind) { if let Some(o) = crate::fab::finish::fill(kind, &p["options"], board_finish(cwd, p, &kf.pcb)) { m.insert("options".into(), o); } } Value::Object(m) }).collect::<Vec<_>>()}).to_string();
         let (c, b) = curl(home, &format!("{server}/v1/estimate"), &["Content-Type: application/json".into(), format!("X-Backplane-Install: {}", install_id(home))], Some(&body)); est_got(&c, &b)
     } else { Value::Null };
     card(thread, intent.trim(), &ps, if ps.is_empty() { own.len() } else { 0 }, &est, est_on, &boards, &bd, &order)

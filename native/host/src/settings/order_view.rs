@@ -152,6 +152,61 @@ pub fn card(name: &str, asked: bool, files: bool, waiting: bool, running: bool, 
     o
 }
 
+// ---- the boards' specs, shown before Buy now ----
+
+/// Board kinds (what the specs list and the usage count call a board).
+pub const BOARD_KINDS: [&str; 7] = ["pcb", "flex", "hdi", "aluminum", "copper_core", "rogers", "ptfe"];
+/// The finish a board with none said is made with (fab/finish.rs DEFAULT; this file builds without fab/ in screen-audit).
+pub const FINISH_DEFAULT: &str = "hasl_lead_free";
+/// What the person reads for a finish value: never "HASL" alone, which hides whether it has lead.
+pub fn finish_words(finish: &str) -> &'static str {
+    match finish { "hasl" => "HASL with lead", "hasl_lead_free" => "Lead-free HASL", "enig" => "ENIG", "osp" => "OSP", _ => "" }
+}
+fn num(v: &Value) -> String { match v { Value::Number(n) => n.to_string(), Value::String(s) => s.trim().to_string(), _ => String::new() } }
+fn color_words(c: &str) -> String {
+    match c { "green" => "Green", "black" => "Black", "white" => "White", "blue" => "Blue", "red" => "Red", "yellow" => "Yellow", "purple" => "Purple", _ => return c.to_string() }.to_string()
+}
+/// What a positions file's sides say: "Top side", "Bottom side", "Both sides", or "" when it says neither.
+pub fn sides_words(top: bool, bottom: bool) -> &'static str { match (top, bottom) { (true, true) => "Both sides", (true, false) => "Top side", (false, true) => "Bottom side", _ => "" } }
+/// The sides a positions CSV places parts on (its Layer or Side column: top/bottom, F.Cu/B.Cu).
+pub fn sides_in_csv(text: &str) -> &'static str {
+    let mut lines = text.lines(); let Some(head) = lines.next() else { return "" };
+    let cols: Vec<String> = head.split(',').map(|c| c.trim().trim_matches('"').to_ascii_lowercase()).collect();
+    let Some(i) = cols.iter().position(|c| c == "layer" || c == "side") else { return "" };
+    let (mut t, mut b) = (false, false);
+    for l in lines { let v = l.split(',').nth(i).unwrap_or("").trim().trim_matches('"').to_ascii_lowercase(); if v.starts_with("top") || v.starts_with("f.") || v == "t" { t = true } else if v.starts_with("bot") || v.starts_with("b.") || v == "b" { b = true } }
+    sides_words(t, b)
+}
+/// Order.specs: each board of a manifest as the person checks it before paying: layers, thickness, mask colour, surface finish in words,
+/// copper weight, quantity, how many are assembled and on which sides. What a rigid board leaves unsaid is the catalog's default; another kind
+/// shows only what its options say. `sides` gives a part's assembly sides from its positions file.
+pub fn specs_of(m: &Value, sides: &dyn Fn(&Value) -> String) -> Value {
+    let rows: Vec<Value> = m["parts"].as_array().into_iter().flatten().filter(|p| BOARD_KINDS.contains(&p["kind"].as_str().unwrap_or(""))).map(|p| {
+        let (o, pcb) = (&p["options"], p["kind"] == "pcb");
+        let or = |k: &str, d: &str| { let v = num(&o[k]); if v.is_empty() && pcb { d.to_string() } else { v } };
+        let mut r: Vec<Value> = vec![];
+        let mut row = |label: &str, value: String| if !value.is_empty() { r.push(json!({"label": label, "value": value})) };
+        row("Copper layers", or("layers", "2"));
+        row("Thickness", { let t = or("thickness_mm", "1.6"); if t.is_empty() { t } else { format!("{t} mm") } });
+        row("Solder mask", { let c = o["color"].as_str().unwrap_or(if pcb { "green" } else { "" }); color_words(c) });
+        row("Surface finish", { let f = o["finish"].as_str().unwrap_or(if pcb { FINISH_DEFAULT } else { "" }); let w = finish_words(f); if w.is_empty() { f.to_string() } else { w.to_string() } });
+        row("Copper weight", { let c = or("copper_oz", "1"); if c.is_empty() { c } else { format!("{c} oz") } });
+        row("Quantity", { let q = num(&p["qty"]); if q.is_empty() { "1".into() } else { q } });
+        let asm = num(&p["assemble"]); let asm = if asm.is_empty() { "0".to_string() } else { asm };
+        if asm == "0" { row("Assembled", "No".into()) } else { row("Assembled", asm); row("Assembly sides", sides(p)) }
+        json!({"name": p["name"].as_str().unwrap_or(""), "rows": r})
+    }).collect();
+    Value::Array(rows)
+}
+/// Order.card.specs: the card with the boards' specs (the setting `order.specs.<thread>`) once the quote is there, so the person sees what they pay for before Buy now.
+pub fn with_specs(mut card: Value, specs: &str) -> Value {
+    let shown = card["steps"].as_array().is_some_and(|s| s.iter().take(3).all(|x| x["mark"] == "done"));
+    if let Ok(v @ Value::Array(_)) = serde_json::from_str::<Value>(specs) { if shown && v.as_array().is_some_and(|a| !a.is_empty()) { card["specs"] = v } }
+    card
+}
+/// Notes for manufacturing are at most this many characters (the order server's own limit).
+pub const NOTES_MAX: usize = 2000;
+
 // ---- the link and the record ----
 
 /// How the log writes a Buy now link: it names the quote, and the hub alone can turn that into the link with its token.

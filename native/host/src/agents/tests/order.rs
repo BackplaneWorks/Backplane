@@ -96,10 +96,11 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
 }
 
 // ---- quotes, against a stand-in order server ----
-#[derive(Default)] struct Fake { hits: Vec<String>, upload: String, polls: usize, ready_after: usize, order: Value, pilot: bool, refuse: bool, flaky: usize, fails: bool }
+#[derive(Default)] struct Fake { hits: Vec<String>, upload: String, polls: usize, ready_after: usize, order: Value, pilot: bool, refuse: bool, flaky: usize, fails: bool, notes_paid: bool }
 type Shared = Arc<StdMutex<Fake>>;
 const TOKEN: &str = "tok-0123456789abcdef-secret";
 fn answer_of(f: &mut Fake, line: &str) -> (u16, Value) {
+    if line.starts_with("POST /v1/quotes/q_fake1/notes ") { return if f.notes_paid { (409, json!({"detail":"this quote is already paid; email us to change its notes"})) } else { (200, json!({"ok":true})) } }
     if line.starts_with("POST /v1/quotes") { return if f.refuse { (400, json!({"error":"unknown file type"})) } else { (202, json!({"id":"q_fake1","token":TOKEN,"status":"received"})) } }
     f.polls += 1;
     if f.polls <= f.flaky { return (if f.polls == 1 { 503 } else { 429 }, json!({"error":"too many requests; try again in 1 min"})) }
@@ -155,6 +156,30 @@ fn posted(ev: &[Value], msg: &str) -> usize { ev.iter().filter(|e| is(e, "Messag
     let (_, st) = call(&r.ag, "order_status", json!({})).await; assert!(st.contains("112.4") && !st.contains(TOKEN), "{st}\nwait={:?} hits={:?}\n{:?}", r.ag.hub.setting(&format!("order.wait.{T1}")).await, f.lock().unwrap().hits, log_from(&r.hub, from).await.iter().filter(|e| e.to_string().contains("order.wait") || is(e, "MessagePosted")).collect::<Vec<_>>());
     assert!(crate::settings::order::pay_shown(text).contains(TOKEN), "the person's link is real");
     assert!(until(&r.hub, 0, 5, |_| f.lock().unwrap().hits.iter().filter(|h| h.starts_with("GET")).count() >= 4).await.len() > 0, "and it is followed");
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn the_board_goes_lead_free_its_specs_show_and_notes_go_before_the_pay_link() {
+    let (r, f, d) = buy_rig("or-notes", 0).await; r.hub.register_rpc(Arc::new(crate::settings::order::OrderRpc));
+    // KiCad's job file says no finish and the agent wrote none: the hub says lead-free before the person is asked
+    let o = d.join("mfg/1"); std::fs::create_dir_all(o.join("m/gerbers")).unwrap(); std::fs::write(o.join("m/gerbers/m-job.gbrjob"), r#"{"GeneralSpecs":{"Finish":"None"}}"#).unwrap();
+    std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"JP","parts":[{"name":"Main","kind":"pcb","qty":5,"assemble":0,"options":{"layers":2},"files":{"gerbers":"m/gerbers"}}],"files":{"gerbers.zip":"abc"}}).to_string()).unwrap();
+    assert_eq!(rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"x"})).await["error"], "This thread has no quote to pay.");
+    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}"); let ask = ask_of(&r, from).await;
+    let m: Value = serde_json::from_str(&std::fs::read_to_string(o.join("manifest.json")).unwrap()).unwrap(); assert_eq!(m["parts"][0]["options"]["finish"], "hasl_lead_free");
+    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await;
+    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["msg"] == "q:q_fake1")).await;
+    assert!(f.lock().unwrap().upload.contains("hasl_lead_free"), "the server gets the finish");
+    let sp = ev.iter().find(|e| is(e, "SettingSet") && e["key"] == format!("order.specs.{T1}")).expect("the specs are kept for the card")["value"].as_str().unwrap().to_string(); assert!(sp.contains("Lead-free HASL"), "{sp}");
+    // Buy now with notes: sent with the quote's token first, then the link
+    let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"Lead-free solder only.\r\n"})).await; assert_eq!(a["ok"], true, "{a}");
+    assert!(a["result"]["pay"].as_str().unwrap().ends_with(&format!("/q/q_fake1?t={TOKEN}"))); assert_eq!(a["result"]["notes"], true);
+    { let g = f.lock().unwrap(); assert!(g.hits.iter().any(|h| h.starts_with("POST /v1/quotes/q_fake1/notes "))); let up = g.upload.to_lowercase();
+      assert!(up.contains(&format!("authorization: bearer {}", TOKEN.to_lowercase())) && g.upload.ends_with(r#"{"notes":"Lead-free solder only."}"#), "{}", g.upload); }
+    let n = f.lock().unwrap().hits.len(); let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"  "})).await; assert_eq!((a["ok"].clone(), a["result"]["notes"].clone()), (json!(true), json!(false)));
+    let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"y".repeat(2001)})).await; assert_eq!(a["ok"], false); assert_eq!(f.lock().unwrap().hits.len(), n, "nothing sent for empty or too long notes");
+    f.lock().unwrap().notes_paid = true; let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"late"})).await;
+    assert_eq!(a["ok"], false); assert!(a["error"].as_str().unwrap().contains("already paid") && a.get("result").is_none(), "no link when the notes did not go: {a}");
+    assert!(!whole_log(&r.hub).await.contains("Lead-free solder only"), "the notes are not in the log");
     r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn not_now_tells_the_agent_and_sends_nothing() {

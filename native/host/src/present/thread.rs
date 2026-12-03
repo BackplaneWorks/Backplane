@@ -602,7 +602,8 @@ pub(crate) fn order_json(st: &State, thread: &str, running: bool) -> Value {
     let (asked, files) = (mine().any(|a| a.3.starts_with("order_ask")), mine().any(|a| a.3 == "order_quote"));
     let waiting = st.settings.get(&format!("order.wait.{thread}")).map_or(false, |v| !v.is_empty());
     let name = st.threads.get(thread).and_then(|t| st.projects.get(&t.project)).map_or("", |p| p.title.as_str());
-    crate::settings::order::card(name, asked, files, waiting, running, st.settings.get(&format!("order.quote.{thread}")).map_or("", String::as_str))
+    let card = crate::settings::order::card(name, asked, files, waiting, running, st.settings.get(&format!("order.quote.{thread}")).map_or("", String::as_str));
+    crate::settings::order::with_specs(card, st.settings.get(&format!("order.specs.{thread}")).map_or("", String::as_str))
 }
 /// Mob.needs.q: a buy thread's question: its choices as buttons (the earlier answer sent without its mark), a box whose text goes as `pre` and the text, and Skip.
 fn needs_json(id: &str, kind: &str, tool: &str, detail: &str, options: &str, off: &str) -> Value {

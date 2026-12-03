@@ -67,6 +67,8 @@ let ord = try! JSONDecoder().decode(DOrder.self, from: Data(#"{"name":"Main","st
 check(ord.leadDays == 9 && ord.estimateWarnings == "thin board", "DOrder decodes lead_days & estimate_warnings", ord)
 let ordPlain = try! JSONDecoder().decode(DOrder.self, from: Data(#"{"name":"Main","steps":[],"line":"Reply","waiting":false,"lead_days":-2}"#.utf8))
 check(ordPlain.leadDays == 0 && ordPlain.estimateWarnings == "", "DOrder clamps negative/omitted fields", ordPlain)
+let ordSpecs = try! JSONDecoder().decode(DOrder.self, from: Data(#"{"name":"Main","steps":[],"line":"Quoted","specs":[{"name":"Main board","rows":[{"label":"Surface finish","value":"Lead-free HASL"}]}]}"#.utf8))
+check(ordSpecs.specs.count == 1 && ordSpecs.specs[0].rows[0].value == "Lead-free HASL" && ordPlain.specs.isEmpty, "DOrder decodes the boards' specs", ordSpecs)
 let buy = try! JSONDecoder().decode(DBuy.self, from: Data(#"{"label":"Buy it","tip":"t","thread":"t1","lead_days":5,"estimate_warnings":"fragile"}"#.utf8))
 check(buy.leadDays == 5 && buy.estimateWarnings == "fragile", "DBuy decodes lead_days & estimate_warnings", buy)
 let pcard = try! JSONDecoder().decode(DProjectCard.self, from: Data(#"{"goal":"Desk lamp","boards":["main"],"lead_days":7,"estimate_warnings":"warn1"}"#.utf8))

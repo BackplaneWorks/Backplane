@@ -1142,7 +1142,9 @@ object DataClient {
     }
     // a buy thread's Order card (feature order): the hub's, drawn as it says; null for any other thread
     data class OrderStep(val label: String, val mark: String)
-    data class Order(val name: String, val steps: List<OrderStep>, val line: String, val waiting: Boolean, val total: String, val customs: String, val pay: String, val label: String, val leadDays: Int = 0, val estimateWarnings: String = "") {
+    // a board's specs as the hub says them before Buy now: its name and (label, value) rows, English words drawn through Tr.t
+    data class OrderSpec(val name: String, val rows: List<Pair<String, String>>)
+    data class Order(val name: String, val steps: List<OrderStep>, val line: String, val waiting: Boolean, val total: String, val customs: String, val pay: String, val label: String, val leadDays: Int = 0, val estimateWarnings: String = "", val specs: List<OrderSpec> = emptyList()) {
         companion object {
             fun of(o: JSONObject): Order {
                 val st = o.optJSONArray("steps")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { OrderStep(it.optString("label"), it.optString("mark")) } } ?: emptyList()
@@ -1151,7 +1153,10 @@ object DataClient {
                         (0 until a.length()).mapNotNull { a.optString(it).trim().takeIf(String::isNotEmpty) }.distinct().joinToString("; ")
                     } ?: ""
                 }
-                return Order(o.optString("name"), st, o.optString("line"), o.optBoolean("waiting"), o.optString("total"), o.optString("customs"), o.optString("pay"), o.optString("label"), o.optInt("lead_days", 0).coerceAtLeast(0), warns)
+                val specs = o.optJSONArray("specs")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { b ->
+                    OrderSpec(b.optString("name"), b.optJSONArray("rows")?.let { r -> (0 until r.length()).mapNotNull { r.optJSONObject(it) }.map { x -> x.optString("label") to x.optString("value") } } ?: emptyList())
+                } } ?: emptyList()
+                return Order(o.optString("name"), st, o.optString("line"), o.optBoolean("waiting"), o.optString("total"), o.optString("customs"), o.optString("pay"), o.optString("label"), o.optInt("lead_days", 0).coerceAtLeast(0), warns, specs)
             }
         }
     }
