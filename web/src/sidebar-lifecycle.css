@@ -1,181 +1,208 @@
-/* Sidebar lifecycle & calm density (2026-12-03): Waiting section, compact 1-line Running/unread Recent, project age & settle. */
-/* Uses Backplane's exact tokens from assets/web/style.css: --text, --dim, --faint, --line, --rule, --raise, --accent, --ok, --warn, --bad */
+/* Left sidebar redesign Round 2 (2026-12-03): pixel-sibling to GPUI 345b723aa+.
+   94px top chrome, 3 worded tabs, single-line 24px heads with right chevrons,
+   6px round dots + regular-weight colored status words, zero boxed pills,
+   hover-replace trailing columns, real SVG cats in 38px foot dock & Crew tab.
+   Uses Backplane tokens from assets/web/style.css: --bg, --panel, --raise, --line, --rule, --text, --dim, --faint, --accent, --ok, --warn, --bad */
 
-.bp-side-sec-right {
+.bp-sidebar {
+  width: 264px;
+}
+
+/* ---- Compact Top Chrome (94px total: 30px host + 34px search + 30px tabs; zero crew rows above list) ---- */
+.bp-side-host {
+  height: 30px;
+  padding: 0 8px 0 8px;
+  border-bottom: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dim);
+  box-sizing: border-box;
+}
+.bp-side-host-left {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  min-width: 0;
 }
-
-.bp-side-head-act {
-  appearance: none;
-  border: 1px solid var(--rule);
-  background: transparent;
-  color: var(--dim);
-  font-family: var(--mono);
-  font-size: 10px;
-  line-height: 1;
-  padding: 2px 6px;
-  border-radius: 0;
-  cursor: pointer;
-  text-transform: none;
-  letter-spacing: 0;
-  white-space: nowrap;
+.bp-side-host-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   flex-shrink: 0;
 }
-.bp-side-head-act:hover {
-  color: var(--text);
-  border-color: var(--text);
+.bp-side-host .bp-side-add,
+.bp-side-host .bp-side-collapse {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
 }
-.bp-side-head-undo {
-  border-color: var(--accent);
-  color: var(--accent);
+.bp-side-host .bp-side-add:hover,
+.bp-side-host .bp-side-collapse:hover {
+  color: var(--text);
+  background: var(--raise);
 }
 
-/* G2(i): Filled red Approve / Input / Sign in pill matching GPUI */
-.bp-status-pill.bp-pill-bad {
-  background: var(--bad);
-  color: #ffffff;
-  border-color: var(--bad);
+.bp-side-head {
+  height: 34px;
+  padding: 3px 10px 5px 12px;
+  border-bottom: 0;
+  box-sizing: border-box;
+}
+.bp-side-search {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+/* ---- 30px Worded Mode Tabs (Focus | Projects | Crew) — bold active + 2px accent underline, zero boxes ---- */
+.bp-side-tabs {
+  height: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--bg);
+  box-sizing: border-box;
+}
+.bp-side-tabs.bp-side-tabs-searching {
+  opacity: 0.45;
+}
+.bp-side-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dim);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bp-side-tab:hover {
+  color: var(--text);
+}
+.bp-side-tab.active {
+  color: var(--text);
+  font-weight: 700;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.bp-side-tab-cnt {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--faint);
+}
+.bp-side-tab-cnt.bp-tab-cnt-bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+.bp-side-tab-cnt.bp-tab-cnt-run {
+  color: var(--accent);
   font-weight: 600;
 }
 
+/* ---- List & Single-Line 24px Section Heads (uniform 12px left gutter, never wraps) ---- */
+.bp-side-list {
+  padding: 4px 0 6px;
+}
+.bp-side-section {
+  margin-top: 6px;
+}
+.bp-side-section:first-child {
+  margin-top: 0;
+}
+.bp-side-section-head {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 0 12px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+  box-sizing: border-box;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.bp-side-section-head.bp-head-needs {
+  color: var(--bad);
+}
+.bp-side-section-head.bp-head-running,
+.bp-side-section-head.bp-head-waiting {
+  color: var(--faint);
+}
+.bp-side-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 24px;
+  padding: 0 10px 0 12px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  box-sizing: border-box;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.bp-side-section-toggle:hover {
+  color: var(--text);
+}
+.bp-sec-title {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .bp-sec-summary {
+  flex: 1 1 auto;
+  min-width: 0;
   font-weight: 400;
   text-transform: none;
   letter-spacing: 0;
   color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .bp-sec-summary-wait {
-  color: var(--warn);
+  color: var(--dim);
 }
 .bp-sec-summary-ok {
-  color: var(--ok);
-}
-
-/* B2 ONE LEFT EDGE: align all inbox/running/waiting/recent titles on 16px, dots in the left gutter */
-.bp-thread-row.bp-inbox-row {
-  padding-left: 16px;
-  position: relative;
-}
-
-/* Compact 1-line Running / folded-unread / snoozed rows at rest; reveal detail only on hover or selected */
-.bp-thread-row.bp-run-compact {
-  padding-top: 3px;
-  padding-bottom: 3px;
-}
-.bp-run-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  position: relative;
-}
-.bp-run-dot {
-  position: absolute;
-  left: -11px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.bp-run-dot-wait {
-  background: var(--warn);
-}
-.bp-run-dot-ok {
-  background: var(--ok);
-}
-.bp-run-dot-bad,
-.bp-run-dot-bad-out {
-  background: var(--bad);
-  border-radius: 1px;
-}
-.bp-run-dot-dim {
-  background: var(--faint);
-}
-.bp-run-line .bp-thread-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-}
-.bp-run-proj {
-  flex: 0 1 78px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10.5px;
   color: var(--dim);
 }
-.bp-thread-row.bp-run-compact .bp-run-detail {
-  display: none;
-  margin-top: 3px;
-}
-.bp-thread-row.bp-run-compact:hover .bp-run-detail,
-.bp-thread-row.bp-run-compact.active .bp-run-detail {
-  display: block;
-}
-
-/* Recently finished: unread stands out with crisp dot; read dims softly */
-.bp-unread-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ok);
+.bp-sec-chev {
   flex-shrink: 0;
-  margin-right: 6px;
-  margin-top: 5px;
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 13px;
+  line-height: 1;
 }
-.bp-thread-row.bp-row-unread .bp-thread-title {
-  font-weight: 600;
-  color: var(--text);
-}
-.bp-thread-row.bp-row-read {
-  opacity: 0.62;
-}
-.bp-thread-row.bp-row-read:hover {
-  opacity: 0.92;
+.bp-side-sec-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
-/* B1: Hide detail on failed/stopped rows at rest (reveal on hover/selected); single-line clamp when shown */
-.bp-inbox-row:not(.bp-run-compact) .bp-inbox-detail {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: block;
-}
-.bp-inbox-row.bp-row-failed:not(.active):not(:hover) .bp-inbox-detail {
-  display: none;
-}
-.bp-inbox-checks-inline {
-  font-size: 10px;
-  padding: 0 4px;
-  line-height: 1.4;
-}
-
-/* R2-1(ii) / B3: folded Recently finished / New results "N more" link aligned on B2 left rail */
-.bp-recent-more {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--dim);
-  font-family: var(--mono);
-  font-size: 10.5px;
-  padding: 2px 12px 4px 16px;
-  cursor: pointer;
-  text-align: left;
-  width: 100%;
-}
-.bp-recent-more:hover {
-  color: var(--text);
-}
-
-/* R2-4: foldable section head with inline headAction ("Settle 5") */
+/* Foldable section head with inline borderless headAction (ALL PROJECTS / QUIET) */
 .bp-side-fold-wrap {
   gap: 6px;
 }
@@ -193,32 +220,296 @@
   text-align: left;
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* R2-5: Waiting snoozed-thread clock glyph in B2 left gutter */
-.bp-wait-clock {
-  position: absolute;
-  left: -13px;
-  top: 50%;
-  transform: translateY(-50%);
-  font-size: 10px;
+/* Borderless text head actions (✓ Settle 5, Undo N, + New bot, + New room) */
+.bp-side-head-act {
+  appearance: none;
+  border: 0;
+  background: transparent;
   color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 400;
   line-height: 1;
+  padding: 2px 2px;
+  border-radius: 0;
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bp-side-head-act:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.bp-side-head-undo {
+  color: var(--accent);
+}
+.bp-side-head-dim {
+  color: var(--dim);
 }
 
-/* R2-1(i): Compact 2-line due-wait rows in Needs you with quiet trailing/hover actions */
+.bp-text-act-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  padding: 0 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bp-text-act-btn:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+/* ---- Borderless Status Indicator (6px ROUND dot + regular-weight colored status WORD; one marker shape everywhere) ---- */
+.bp-status-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+.bp-status-tone-bad,
+.bp-status-tone-bad-out {
+  color: var(--bad);
+}
+.bp-status-tone-run {
+  color: var(--accent);
+}
+.bp-status-tone-wait {
+  color: var(--warn);
+}
+.bp-status-tone-ok {
+  color: var(--ok);
+}
+.bp-status-tone-dim {
+  color: var(--dim);
+}
+
+.bp-inline-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.bp-dot-tone-bad,
+.bp-dot-tone-bad-out {
+  background: var(--bad);
+}
+.bp-dot-tone-run {
+  background: var(--accent);
+}
+.bp-dot-tone-wait {
+  background: var(--warn);
+}
+.bp-dot-tone-ok {
+  background: var(--ok);
+}
+.bp-dot-tone-dim {
+  background: var(--faint);
+}
+
+/* Borderless checks indicator */
+.bp-inbox-checks,
+.bp-inbox-checks.ok,
+.bp-inbox-checks.bad {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0;
+  height: auto;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+.bp-inbox-checks.ok {
+  color: var(--ok);
+}
+.bp-inbox-checks.bad {
+  color: var(--bad);
+}
+
+/* ---- Active Row & 2-Line Needs Rows (exact 38px pitch: 5px top/bottom, 2px inner gap → crisp 10px inter-row rhythm) ---- */
+.bp-thread-row {
+  border-left: 0;
+  padding: 3px 10px 3px 12px;
+}
+.bp-thread-row.active {
+  background: var(--raise);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.bp-thread-row.bp-inbox-row {
+  padding: 5px 10px 5px 12px;
+  height: 38px;
+  min-height: 38px;
+  box-sizing: border-box;
+  position: relative;
+  align-items: center;
+}
+.bp-inbox-main {
+  gap: 2px;
+  justify-content: center;
+}
+.bp-inbox-row .bp-thread-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 14px;
+  color: var(--text);
+}
+.bp-inbox-meta {
+  gap: 5px;
+  margin-top: 0;
+  line-height: 12px;
+}
+.bp-inbox-proj {
+  font-size: 11px;
+  color: var(--dim);
+}
+.bp-thread-age {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+/* Hover replaces trailing age cleanly (never overlaps or clips) */
+.bp-thread-row:hover .bp-thread-age,
+.bp-thread-row:focus-within .bp-thread-age {
+  display: none;
+}
+
+/* ---- Compact 1-Line Running / Snoozed / Unread Recent Rows (exact 28px pitch, 12px gutter) ---- */
+.bp-thread-row.bp-run-compact {
+  height: 28px;
+  min-height: 28px;
+  padding: 4px 10px 4px 12px;
+}
+.bp-run-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 20px;
+}
+.bp-run-line .bp-thread-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text);
+}
+.bp-run-proj {
+  flex: 0 1 64px;
+  max-width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--dim);
+  text-align: right;
+}
+.bp-thread-row.bp-run-compact:hover .bp-run-proj,
+.bp-thread-row.bp-run-compact:focus-within .bp-run-proj {
+  display: none;
+}
+.bp-thread-row.bp-run-compact .bp-run-detail {
+  display: none;
+  margin-top: 3px;
+  padding-left: 13px;
+}
+.bp-thread-row.bp-run-compact:hover .bp-run-detail,
+.bp-thread-row.bp-run-compact.active .bp-run-detail {
+  display: block;
+}
+
+.bp-wait-clock {
+  font-size: 11px;
+  color: var(--dim);
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+/* Recently finished */
+.bp-unread-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+.bp-thread-row.bp-row-unread .bp-thread-title {
+  font-weight: 500;
+  color: var(--text);
+}
+.bp-thread-row.bp-row-read {
+  opacity: 0.62;
+}
+.bp-thread-row.bp-row-read:hover {
+  opacity: 0.92;
+}
+
+/* Hide detail on failed/stopped rows at rest */
+.bp-inbox-row:not(.bp-run-compact) .bp-inbox-detail {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.bp-inbox-row.bp-row-failed:not(.active):not(:hover) .bp-inbox-detail {
+  display: none;
+}
+
+.bp-recent-more {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 2px 10px 4px 12px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+.bp-recent-more:hover {
+  color: var(--text);
+}
+
+/* ---- Due-wait Rows in Needs You (exact 38px pitch: 5px top/bottom, 2px inner gap, Resume + +3d) ---- */
 .bp-thread-row.bp-wait-due-row {
-  padding-top: 5px;
-  padding-bottom: 5px;
+  height: 38px;
+  min-height: 38px;
+  padding: 5px 10px 5px 12px;
+  align-items: center;
 }
 .bp-wait-due-top {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  line-height: 14px;
 }
 .bp-wait-due-top .bp-thread-title {
   flex: 1 1 auto;
@@ -226,14 +517,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 12.5px;
   font-weight: 600;
+  line-height: 14px;
 }
 .bp-wait-due-sub {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 2px;
+  gap: 5px;
+  margin-top: 0;
   min-width: 0;
+  line-height: 12px;
 }
 .bp-wait-due-prompt {
   flex: 1 1 auto;
@@ -241,60 +535,54 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--dim);
 }
 .bp-wait-due-acts {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex-shrink: 0;
-  opacity: 0.72;
-}
-.bp-thread-row.bp-wait-due-row:hover .bp-wait-due-acts {
-  opacity: 1;
 }
 .bp-wait-due-btn {
   appearance: none;
-  border: 1px solid var(--line);
+  border: 0;
   background: transparent;
   color: var(--dim);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 10.5px;
+  font-weight: 400;
   line-height: 1.2;
-  padding: 1px 5px;
-  border-radius: 0;
+  padding: 0 2px;
   cursor: pointer;
 }
 .bp-wait-due-btn.bp-wait-resume {
-  border-color: var(--rule);
-  color: var(--text);
+  color: var(--accent);
 }
 .bp-wait-due-btn:hover {
-  background: var(--raise);
   color: var(--text);
-  border-color: var(--accent);
+  text-decoration: underline;
 }
 
-/* Compact 1-line Waiting project rows aligned on B2 16px left rail (name · tag · when · hover Resume) */
+/* ---- Compact 1-Line Waiting Project Rows (exact 28px pitch, 12px gutter, borderless amber tag) ---- */
 .bp-wait-proj-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px 4px 16px;
+  gap: 7px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px 0 12px;
   cursor: pointer;
   min-width: 0;
   font-size: 12px;
-  line-height: 1.35;
+  box-sizing: border-box;
 }
 .bp-wait-proj-row:hover {
   background: var(--raise);
 }
 .bp-wait-proj-row.active {
   background: var(--raise);
-}
-.bp-wait-proj-row svg {
-  flex-shrink: 0;
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 .bp-wait-proj-name {
   flex: 1 1 auto;
@@ -306,18 +594,23 @@
 }
 .bp-wait-tag {
   flex-shrink: 0;
-  font-family: var(--mono);
-  font-size: 10px;
-  padding: 1px 5px;
-  border: 1px solid var(--line);
-  color: var(--dim);
+  font-size: 11px;
+  font-weight: 400;
+  padding: 0;
+  border: 0;
+  color: var(--warn);
   line-height: 1.2;
+}
+.bp-wait-sep {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--faint);
 }
 .bp-wait-when {
   flex-shrink: 0;
   font-family: var(--mono);
   font-size: 10.5px;
-  color: var(--dim);
+  color: var(--faint);
 }
 .bp-wait-resume-btn {
   display: none;
@@ -326,24 +619,47 @@
 .bp-wait-proj-row:hover .bp-wait-resume-btn {
   display: inline-flex;
 }
-.bp-wait-proj-row:hover .bp-wait-when {
+.bp-wait-proj-row:hover .bp-wait-when,
+.bp-wait-proj-row:hover .bp-wait-sep {
   display: none;
 }
 
-/* Bench project rows: small 6px tone dot (red square = needs, accent circle = running) + faint age (>=3d) + hover settleReady ✓ */
-.bp-proj-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+/* ---- Single-Line Idle (`stale`) Note Section on Focus Tab ---- */
+.bp-side-note-row {
+  gap: 6px;
+}
+
+.bp-focus-clear {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 16px 12px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+/* ---- Projects Tab Rows & Nested Threads (hover replaces trailing status cleanly; no L-tick) ---- */
+.bp-proj-head {
+  padding: 0 8px 0 12px;
+  height: 28px;
+  box-sizing: border-box;
+}
+.bp-proj-head:hover .bp-proj-meta,
+.bp-proj-head:focus-within .bp-proj-meta {
+  display: none;
+}
+.bp-proj-status {
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
   flex-shrink: 0;
 }
-.bp-proj-dot-need {
-  background: var(--bad);
-  border-radius: 1px;
+.bp-proj-status-need {
+  color: var(--bad);
 }
-.bp-proj-dot-run {
-  background: var(--accent);
+.bp-proj-status-run {
+  color: var(--accent);
 }
 .bp-proj-age {
   font-family: var(--mono);
@@ -368,8 +684,209 @@
 .bp-proj-head:hover .bp-proj-settle-btn {
   display: inline-flex;
 }
-.bp-proj-head:hover .bp-proj-age {
+.bp-thread-row.bp-thread-nested {
+  height: 26px;
+  padding: 0 10px 0 24px;
+  box-sizing: border-box;
+}
+.bp-nested-status {
+  font-size: 11px;
+  font-weight: 400;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.bp-thread-row:hover .bp-nested-status,
+.bp-thread-row:focus-within .bp-nested-status {
   display: none;
+}
+
+/* ---- 38px 1-Row Foot Crew Dock (real Bub 26px cat + 20px crew cats + `+N ›`) ---- */
+.bp-crew-dock {
+  height: 38px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px 0 10px;
+  border-top: 1px solid var(--rule);
+  background: var(--bg);
+  box-sizing: border-box;
+}
+.bp-crew-dock-uber {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+}
+.bp-crew-dock-uber:hover .bp-crew-dock-name {
+  color: var(--accent);
+}
+.bp-crew-dock-cat {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.bp-cat-sprite {
+  display: block;
+  flex-shrink: 0;
+}
+.bp-crew-dock-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.bp-crew-dock-mood {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bp-crew-dock-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.bp-crew-dock-mini {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.bp-crew-dock-mini:hover,
+.bp-crew-dock-mini.active {
+  background: var(--raise);
+}
+.bp-crew-dock-urgent {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bp-crew-dock-urgent:hover {
+  background: var(--raise);
+}
+.bp-crew-dock-more {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 3px 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bp-crew-dock-more:hover,
+.bp-crew-dock-more.active {
+  color: var(--text);
+  background: var(--raise);
+}
+
+.bp-mood-tone-bad {
+  color: var(--bad);
+  font-weight: 500;
+}
+.bp-mood-tone-run {
+  color: var(--accent);
+  font-weight: 500;
+}
+.bp-mood-tone-dim {
+  color: var(--dim);
+}
+
+/* ---- Crew Tab Rows (real 26px Bub + 20px Bots + Rooms) ---- */
+.bp-crew-row {
+  appearance: none;
+  width: 100%;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+.bp-crew-row.bp-crew-row-uber {
+  height: 44px;
+}
+.bp-crew-uber-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 1px;
+}
+.bp-crew-row:hover {
+  background: var(--raise);
+}
+.bp-crew-row.active {
+  background: var(--raise);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.bp-crew-row-cat {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.bp-crew-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text);
+}
+.bp-crew-row-uber .bp-crew-row-name {
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.bp-crew-row-status {
+  flex-shrink: 0;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.bp-crew-room-hash {
+  color: var(--faint);
+  font-family: var(--mono);
+  width: 20px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.bp-side-footer {
+  height: 26px;
+  padding: 0 12px;
+  font-size: 10.5px;
 }
 
 /* Project context menu */
@@ -389,13 +906,13 @@
   padding-left: 18px !important;
 }
 
-/* B4: Reversible Settle N undo bar */
+/* Reversible Settle N undo bar */
 .bp-settle-undo-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 10px 5px 16px;
+  padding: 5px 10px 5px 12px;
   font-family: var(--mono);
   font-size: 10.5px;
   color: var(--dim);
@@ -405,14 +922,15 @@
 }
 .bp-settle-undo-btn {
   appearance: none;
-  border: 1px solid var(--rule);
+  border: 0;
   background: transparent;
   color: var(--accent);
   font-family: var(--mono);
-  font-size: 10px;
-  padding: 1px 6px;
+  font-size: 10.5px;
+  padding: 1px 4px;
   cursor: pointer;
 }
 .bp-settle-undo-btn:hover {
-  border-color: var(--accent);
+  color: var(--text);
+  text-decoration: underline;
 }

@@ -1,11 +1,10 @@
-// Left sidebar: Crew / Inbox / Bench layout matching GPUI:
-// - Top header ("This computer" + search + quick add)
-// - Sticky Crew band (never scrolls): Uberbot (Bub), compact bot avatar strip, wrapping room chips
-// - Scrollable Inbox (Needs you + Running + foldable Snoozed) with unmistakable icon+word status pills,
-//   project context, and hover 1-click Snooze (1h / Tomorrow / 1w) & Settle
-// - Scrollable Bench (Pinned + Recent MRU projects with hw/sw icons, live badges, hover quick-open)
-// - Foldable All projects (alphabetical, optional All/Boards/Code filter) & Quiet
-// - Bottom Connected status footer
+// Left sidebar: Mode-tabbed Focus / Projects / Crew layout matching GPUI:
+// - Compact top chrome: host + actions row, full-width search, 30px worded mode tabs (Focus | Projects | Crew)
+// - Focus tab: Needs you (2-line), Running (1-line), Waiting (1-line), New results (1-line, capped 3 + N more),
+//   Agenda, and out-of-the-box Idle (`stale` note) with 1-click Settle — fits 1 screen, zero bordered status pills
+// - Projects tab: Pinned, Recent, Groups, All projects (All/Boards/Code filter), Quiet, Chats
+// - Crew tab: Uberbot (Bub), full Bots list with status words, Rooms list with `+` in each small head
+// - Foot Crew dock: 1-row Bub cat + name + status word + named/worded crew summary above Connected footer
 import { t } from "./i18n";
 import { needPress, parseNeed, type NeedAction } from "./swarm-need";
 import type { HomeInfo } from "./ws";
@@ -317,9 +316,19 @@ export interface SectionProjectRow {
   menu?: SectionMenuItem[];
 }
 
+export type SidebarTabId = "focus" | "projects" | "crew";
+
+export interface SideTab {
+  id: SidebarTabId;
+  title: string;
+  count: number;
+  tone?: string;
+}
+
 export interface SidebarSection {
   id: string;
   kind: string;
+  tab?: string;
   title: string;
   count?: number;
   more?: number;
@@ -331,6 +340,115 @@ export interface SidebarSection {
   summaryTone?: string;
   headAction?: SectionHeadAction;
   rows: Array<SectionProjectRow | SectionThreadRow | SectionAgendaRow>;
+}
+
+/** Which sidebar mode tab owns a hub section (matches hub `present/sections.rs` `tab_of`). */
+export function sectionTabOf(sec: Pick<SidebarSection, "id" | "tab">): "focus" | "projects" | "" {
+  if (sec.tab === "focus" || sec.tab === "projects") return sec.tab;
+  if (sec.id === "bub") return "";
+  if (
+    sec.id === "needs" ||
+    sec.id === "running" ||
+    sec.id === "waiting" ||
+    sec.id === "recent" ||
+    sec.id === "agenda" ||
+    sec.id === "stale"
+  ) {
+    return "focus";
+  }
+  return "projects";
+}
+
+/** Resolve the 3 worded sidebar tabs (Focus | Projects | Crew) from hub `tabs` or local sections + bots. */
+export function deriveSideTabs(
+  sections: SidebarSection[] | null,
+  bots: BotItem[],
+  hubTabs?: SideTab[] | null,
+): SideTab[] {
+  const crewAsks = bots.filter((b) => b.mood === "wait" || b.mood === "error").length;
+  if (Array.isArray(hubTabs) && hubTabs.length > 0) {
+    return hubTabs.map((tb) => {
+      if (tb.id === "crew") {
+        const c = Math.max(tb.count || 0, crewAsks);
+        return {
+          id: "crew",
+          title: tb.title || t("sidebar.tab.crew", "Crew"),
+          count: c,
+          tone: c > 0 ? "bad" : (tb.tone ?? ""),
+        };
+      }
+      return {
+        id: tb.id,
+        title: tb.title || (tb.id === "focus" ? t("sidebar.tab.focus", "Focus") : t("sidebar.tab.projects", "Projects")),
+        count: tb.count || 0,
+        tone: tb.tone ?? "",
+      };
+    });
+  }
+  const list = sections ?? [];
+  const countOf = (id: string): number => {
+    const s = list.find((x) => x.id === id);
+    return s ? (typeof s.count === "number" ? s.count : s.rows.length) : 0;
+  };
+  const needs = countOf("needs");
+  const running = countOf("running");
+  let projCount = 0;
+  for (const s of list) {
+    if (s.kind === "projects") {
+      projCount += typeof s.count === "number" ? s.count : s.rows.length;
+    } else if (s.kind === "waiting") {
+      for (const r of s.rows) {
+        if ((r as SectionProjectRow).kind === "project" || Boolean((r as SectionProjectRow).key)) projCount += 1;
+      }
+    }
+  }
+  return [
+    {
+      id: "focus",
+      title: t("sidebar.tab.focus", "Focus"),
+      count: needs > 0 ? needs : running,
+      tone: needs > 0 ? "bad" : running > 0 ? "run" : "",
+    },
+    {
+      id: "projects",
+      title: t("sidebar.tab.projects", "Projects"),
+      count: projCount,
+      tone: "",
+    },
+    {
+      id: "crew",
+      title: t("sidebar.tab.crew", "Crew"),
+      count: crewAsks,
+      tone: crewAsks > 0 ? "bad" : "",
+    },
+  ];
+}
+
+/** Plain, unmistakable status word and tone for a bot's mood (prefers hub `note` verbatim, never a cryptic dot alone). */
+export function botMoodWord(mood?: string, note?: string): { word: string; tone: "bad" | "run" | "dim" } {
+  const tone: "bad" | "run" | "dim" =
+    mood === "wait" || mood === "error" ? "bad" :
+    mood === "work" || mood === "talk" ? "run" : "dim";
+  const cleanNote = (note ?? "").trim();
+  if (cleanNote) return { word: cleanNote, tone };
+  if (mood === "wait" || mood === "error") return { word: t("sidebar.crew.asks", "asks"), tone: "bad" };
+  if (mood === "work" || mood === "talk") return { word: t("sidebar.crew.working", "working"), tone: "run" };
+  if (mood === "sleep") return { word: "asleep", tone: "dim" };
+  return { word: "asleep", tone: "dim" };
+}
+
+/** Worded summary for the non-uber bots on the 1-row foot Crew dock (no cryptic unnamed icons). */
+export function crewDockSummary(bots: BotItem[]): { text: string; tone: "bad" | "run" | "dim" } | null {
+  const others = bots.filter((b) => !b.uber);
+  if (others.length === 0) return null;
+  const asking = others.find((b) => b.mood === "wait" || b.mood === "error");
+  if (asking) return { text: `${asking.name} ${t("sidebar.crew.asks", "asks")}`, tone: "bad" };
+  const working = others.find((b) => b.mood === "work" || b.mood === "talk");
+  if (working) return { text: `${working.name} ${t("sidebar.crew.working", "working")}`, tone: "run" };
+  if (others.length <= 2) {
+    return { text: others.map((b) => b.name).join(", "), tone: "dim" };
+  }
+  return { text: `+${others.length} ${t("sidebar.crew.bots", "bots").toLowerCase()}`, tone: "dim" };
 }
 
 export interface SidebarCallbacks {
@@ -533,17 +651,86 @@ function makeSchematicIcon(size = 13): SVGSVGElement {
   );
 }
 
-function makeCatGlyph(size = 15): SVGSVGElement {
-  return makeSvgIcon(
-    [
-      "M4 10V4l4 3h8l4-3v6l-2 9H6z",
-      "M9 13h1",
-      "M14 13h1",
-      "M11 16h2",
-    ],
-    size,
-    "bp-cat-glyph",
-  );
+const CAT_PALETTE = [
+  "#9b82f3", // lavender
+  "#f0a150", // ginger
+  "#5ac18e", // mint
+  "#e66b8c", // rose
+  "#5bb8d8", // sky
+  "#d98a5f", // cinnamon
+];
+
+function catColorFor(bot: Pick<BotItem, "name" | "color" | "uber">): string {
+  if (bot.color && bot.color.trim()) return bot.color.trim();
+  if (bot.uber) return "#464158";
+  let h = 0;
+  for (let i = 0; i < bot.name.length; i++) h = (h * 31 + bot.name.charCodeAt(i)) >>> 0;
+  return CAT_PALETTE[h % CAT_PALETTE.length];
+}
+
+/** Real Backplane sitting cat sprite (64x64 rig geometry from assets/cat-rigs) rendered crisp at 20px–26px. */
+function makeCatSprite(size: number, bot: Pick<BotItem, "name" | "color" | "uber" | "mood">): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 64 64");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("bp-cat-sprite");
+
+  const fur = catColorFor(bot);
+  const stroke = bot.uber ? "#7b7590" : "#2e283a";
+  const earIn = "#f2a7b8";
+  const belly = bot.uber ? "#635d78" : "rgba(255,255,255,0.28)";
+  const sleeping = bot.mood === "sleep" || (!bot.mood && bot.uber);
+
+  const addPath = (d: string, fill: string, st?: string, sw = "1.8"): void => {
+    const p = document.createElementNS(SVG_NS, "path");
+    p.setAttribute("d", d);
+    p.setAttribute("fill", fill);
+    if (st) {
+      p.setAttribute("stroke", st);
+      p.setAttribute("stroke-width", sw);
+      p.setAttribute("stroke-linecap", "round");
+      p.setAttribute("stroke-linejoin", "round");
+    }
+    svg.appendChild(p);
+  };
+
+  // Tail
+  addPath("M 41 58 C 49 60 55 57 56 50 C 56 46 55 43 57 41 C 59 40 61 42 60 45 C 59 49 59 52 58 55 C 56 61 49 63 40 61 Z", fur, stroke, "1.6");
+  // Body
+  addPath("M 32 36 C 41 36 45 43 46 51 C 47 57 44 61 38 61 L 26 61 C 20 61 17 57 18 51 C 19 43 23 36 32 36 Z", fur, stroke, "1.8");
+  // Chest patch
+  addPath("M 32 42 C 36 42 38 46 37.5 51 C 37 56 35 58.5 32 58.5 C 29 58.5 27 56 26.5 51 C 26 46 28 42 32 42 Z", belly);
+  // Collar & golden bell for Bub
+  if (bot.uber) {
+    addPath("M 23 40.5 Q 32 45.5 41 40.5 L 41.3 43 Q 32 48.2 22.7 43 Z", "#d65a4f", stroke, "1.1");
+    addPath("M 30 46.5 A 2 2 0 1 0 34 46.5 A 2 2 0 1 0 30 46.5 Z", "#f5c242", stroke, "0.9");
+  }
+  // Ears
+  addPath("M 15.5 23 C 14.4 16.5 14.6 10.8 16 7.6 Q 17 5.8 18.6 6.9 C 21.8 9.2 25.2 12.3 28 15.8 Z", fur, stroke, "1.8");
+  addPath("M 18.2 19.5 C 17.7 15.5 17.8 12 18.7 10 Q 19.2 9.1 20 9.7 C 22 11.3 24 13.5 25.6 15.9 Z", earIn);
+  addPath("M 48.5 23 C 49.6 16.5 49.4 10.8 48 7.6 Q 47 5.8 45.4 6.9 C 42.2 9.2 38.8 12.3 36 15.8 Z", fur, stroke, "1.8");
+  addPath("M 45.8 19.5 C 46.3 15.5 46.2 12 45.3 10 Q 44.8 9.1 44 9.7 C 42 11.3 40 13.5 38.4 15.9 Z", earIn);
+  // Head
+  addPath("M 32 13.5 C 41 13.5 47.5 17 49 24 C 50.5 31 49 36.5 45 39 C 41.5 41.3 37 42 32 42 C 27 42 22.5 41.3 19 39 C 15 36.5 13.5 31 15 24 C 16.5 17 23 13.5 32 13.5 Z", fur, stroke, "1.8");
+  // Eyes
+  if (sleeping) {
+    addPath("M 20.5 28.5 Q 24.5 31.5 28.5 28.5", "none", "#17141f", "2.1");
+    addPath("M 35.5 28.5 Q 39.5 31.5 43.5 28.5", "none", "#17141f", "2.1");
+  } else {
+    addPath("M 20.8 28 A 3.7 4.2 0 1 0 28.2 28 A 3.7 4.2 0 1 0 20.8 28 Z", "#17141f");
+    addPath("M 35.8 28 A 3.7 4.2 0 1 0 43.2 28 A 3.7 4.2 0 1 0 35.8 28 Z", "#17141f");
+    addPath("M 24.7 26.2 A 1.3 1.3 0 1 0 27.3 26.2 A 1.3 1.3 0 1 0 24.7 26.2 Z", "#ffffff");
+    addPath("M 39.7 26.2 A 1.3 1.3 0 1 0 42.3 26.2 A 1.3 1.3 0 1 0 39.7 26.2 Z", "#ffffff");
+  }
+  // Nose & mouth
+  addPath("M 30 32.8 Q 32 32 34 32.8 Q 33.4 34.4 32 35 Q 30.6 34.4 30 32.8 Z", earIn);
+  addPath("M 29.2 35.6 Q 30.6 37.3 32 35.6 Q 33.4 37.3 34.8 35.6", "none", "#17141f", "1.3");
+  // Paws
+  addPath("M 22.5 60.2 A 4 2.6 0 1 0 30.5 60.2 A 4 2.6 0 1 0 22.5 60.2 Z", fur, stroke, "1.4");
+  addPath("M 33.5 60.2 A 4 2.6 0 1 0 41.5 60.2 A 4 2.6 0 1 0 33.5 60.2 Z", fur, stroke, "1.4");
+  return svg;
 }
 
 function makeCheckIcon(size = 11): SVGSVGElement {
@@ -621,12 +808,15 @@ export function rawThreadId(qid: string): string {
 export class SidebarView {
   private el: HTMLElement;
   private hostLabel: HTMLElement;
+  private tabsEl: HTMLElement;
   private homeBanner: HTMLElement;
   private crewEl: HTMLElement;
   private filterInput: HTMLInputElement;
   private listEl: HTMLElement;
   private connEl: HTMLElement;
   private filterText = "";
+  private activeTab: SidebarTabId = "focus";
+  private hubTabs: SideTab[] | null = null;
   private allFilter: "all" | "hw" | "sw" = "all";
   private snoozeMenuRowId = "";
   private settleUndo: { keys: string[]; count: number } | null = null;
@@ -654,15 +844,6 @@ export class SidebarView {
 
     const hostRow = document.createElement("div");
     hostRow.className = "bp-side-host";
-    const hostLeft = document.createElement("div");
-    hostLeft.className = "bp-side-host-left";
-    this.hostLabel = document.createElement("span");
-    this.hostLabel.textContent = "This computer";
-    const chev = document.createElement("span");
-    chev.className = "bp-dim";
-    chev.textContent = "›";
-    hostLeft.append(this.hostLabel, chev);
-
     const collapseBtn = document.createElement("button");
     collapseBtn.type = "button";
     collapseBtn.className = "icon bp-side-collapse";
@@ -672,7 +853,43 @@ export class SidebarView {
     collapseBtn.setAttribute("data-testid", "sidebar-collapse");
     collapseBtn.addEventListener("click", () => this.cb.onCollapseSidebar?.());
 
-    hostRow.append(hostLeft, collapseBtn);
+    const hostLeft = document.createElement("div");
+    hostLeft.className = "bp-side-host-left";
+    this.hostLabel = document.createElement("span");
+    this.hostLabel.textContent = "This computer";
+    const chev = document.createElement("span");
+    chev.className = "bp-dim";
+    chev.textContent = "›";
+    hostLeft.append(collapseBtn, this.hostLabel, chev);
+
+    const hostActs = document.createElement("div");
+    hostActs.className = "bp-side-host-acts";
+
+    // New chat: a thread in no project, in one press
+    const newChat = document.createElement("button");
+    newChat.type = "button";
+    newChat.className = "icon bp-side-add bp-side-new-chat";
+    newChat.appendChild(makeChatIcon(13));
+    const chatTip = `${t("chats.new.noproject", "New chat (no project)")} (${newChatKeyHint()})`;
+    newChat.title = chatTip;
+    newChat.setAttribute("aria-label", t("chats.new.noproject", "New chat (no project)"));
+    newChat.setAttribute("data-testid", "sidebar-new-chat");
+    newChat.addEventListener("click", () => this.cb.onNewChat?.());
+
+    const quickAdd = document.createElement("button");
+    quickAdd.type = "button";
+    quickAdd.className = "icon bp-side-add";
+    quickAdd.textContent = "+";
+    quickAdd.title = t("thread.new", "New thread");
+    quickAdd.setAttribute("aria-label", t("thread.new", "New thread"));
+    quickAdd.setAttribute("data-testid", "sidebar-new-thread");
+    quickAdd.addEventListener("click", () => {
+      const firstProj = this.firstProjectId();
+      if (firstProj) this.cb.onNewThread(firstProj);
+    });
+
+    hostActs.append(newChat, quickAdd);
+    hostRow.append(hostLeft, hostActs);
 
     const head = document.createElement("div");
     head.className = "bp-side-head";
@@ -689,43 +906,26 @@ export class SidebarView {
       this.render();
     });
 
-    const quickAdd = document.createElement("button");
-    quickAdd.type = "button";
-    quickAdd.className = "icon bp-side-add";
-    quickAdd.textContent = "+";
-    quickAdd.title = t("thread.new", "New thread");
-    quickAdd.setAttribute("aria-label", t("thread.new", "New thread"));
-    quickAdd.setAttribute("data-testid", "sidebar-new-thread");
-    quickAdd.addEventListener("click", () => {
-      const firstProj = this.firstProjectId();
-      if (firstProj) this.cb.onNewThread(firstProj);
-    });
+    head.append(this.filterInput);
 
-    // New chat: a thread in no project, in one press
-    const newChat = document.createElement("button");
-    newChat.type = "button";
-    newChat.className = "icon bp-side-add bp-side-new-chat";
-    newChat.appendChild(makeChatIcon(13));
-    const chatTip = `${t("chats.new.noproject", "New chat (no project)")} (${newChatKeyHint()})`;
-    newChat.title = chatTip;
-    newChat.setAttribute("aria-label", t("chats.new.noproject", "New chat (no project)"));
-    newChat.setAttribute("data-testid", "sidebar-new-chat");
-    newChat.addEventListener("click", () => this.cb.onNewChat?.());
-
-    head.append(this.filterInput, newChat, quickAdd);
+    // 30px worded mode tabs row: Focus | Projects | Crew
+    this.tabsEl = document.createElement("div");
+    this.tabsEl.className = "bp-side-tabs";
+    this.tabsEl.setAttribute("role", "tablist");
+    this.tabsEl.setAttribute("data-testid", "sidebar-tabs");
 
     this.homeBanner = document.createElement("div");
     this.homeBanner.className = "bp-side-home bp-hidden";
     this.homeBanner.setAttribute("data-testid", "home-away-banner");
 
-    // Sticky Crew band: Bub + Bots strip + Rooms strip (never scrolls away)
-    this.crewEl = document.createElement("div");
-    this.crewEl.className = "bp-crew-band bp-hidden";
-    this.crewEl.setAttribute("data-testid", "sidebar-crew");
-
     this.listEl = document.createElement("div");
     this.listEl.className = "bp-side-list";
     this.listEl.setAttribute("data-testid", "sidebar-list");
+
+    // 1-row Crew dock at the sidebar foot (Bub cat+name+status word + worded crew summary)
+    this.crewEl = document.createElement("div");
+    this.crewEl.className = "bp-crew-dock bp-hidden";
+    this.crewEl.setAttribute("data-testid", "sidebar-crew");
 
     const footer = document.createElement("div");
     footer.className = "bp-side-footer";
@@ -735,7 +935,7 @@ export class SidebarView {
     this.connEl.setAttribute("data-testid", "conn-status");
     footer.appendChild(this.connEl);
 
-    this.el.append(hostRow, head, this.homeBanner, this.crewEl, this.listEl, footer);
+    this.el.append(hostRow, head, this.tabsEl, this.homeBanner, this.listEl, this.crewEl, footer);
   }
 
   public setHome(home: HomeInfo | null): void {
@@ -782,11 +982,22 @@ export class SidebarView {
     this.render();
   }
 
-  public setSections(sections: SidebarSection[] | null, bots: BotItem[], rooms: RoomItem[]): void {
+  public setSections(sections: SidebarSection[] | null, bots: BotItem[], rooms: RoomItem[], tabs?: SideTab[] | null): void {
     this.sections = sections;
     this.bots = bots;
     this.rooms = rooms;
+    if (tabs !== undefined) this.hubTabs = tabs;
     this.render();
+  }
+
+  public setActiveTab(tab: SidebarTabId): void {
+    if (this.activeTab === tab) return;
+    this.activeTab = tab;
+    this.render();
+  }
+
+  public getActiveTab(): SidebarTabId {
+    return this.activeTab;
   }
 
   public setSelected(threadId: string): void {
@@ -838,94 +1049,235 @@ export class SidebarView {
     this.render();
   }
 
-  private renderCrewBand(q: string): void {
-    const uber = this.bots.find((b) => b.uber);
-    const otherBots = this.bots.filter((b) => !b.uber && (!q || b.name.toLowerCase().includes(q)));
-    const rooms = this.rooms.filter((r) => !q || r.name.toLowerCase().includes(q));
-    const showUber = Boolean(uber && (!q || uber.name.toLowerCase().includes(q)));
-    const hasBotsRow = otherBots.length > 0 || (Boolean(this.cb.onNewBot) && !q);
-    const hasRoomsRow = rooms.length > 0 || (Boolean(this.cb.onNewRoom) && !q);
+  private renderTabs(q: string): void {
+    const tabs = deriveSideTabs(this.sections, this.bots, this.hubTabs);
+    const frag = document.createDocumentFragment();
+    this.tabsEl.classList.toggle("bp-side-tabs-searching", Boolean(q));
+    for (const tb of tabs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isActive = !q && this.activeTab === tb.id;
+      btn.className = "bp-side-tab" + (isActive ? " active" : "");
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+      btn.setAttribute("data-tab", tb.id);
+      btn.setAttribute("data-testid", `sidebar-tab-${tb.id}`);
+      const lbl = document.createElement("span");
+      lbl.className = "bp-side-tab-lbl";
+      lbl.textContent = tb.title;
+      btn.appendChild(lbl);
+      if (tb.count > 0) {
+        const cnt = document.createElement("span");
+        cnt.className =
+          "bp-side-tab-cnt" +
+          (tb.tone === "bad" ? " bp-tab-cnt-bad" : tb.tone === "run" ? " bp-tab-cnt-run" : "");
+        cnt.textContent = String(tb.count);
+        btn.appendChild(cnt);
+      }
+      btn.addEventListener("click", () => {
+        if (this.filterText) {
+          this.filterText = "";
+          this.filterInput.value = "";
+        }
+        this.activeTab = tb.id;
+        this.render();
+      });
+      frag.appendChild(btn);
+    }
+    this.tabsEl.replaceChildren(frag);
+  }
 
-    if (!showUber && !hasBotsRow && !hasRoomsRow) {
+  /** 1-row Crew dock at the sidebar foot: real Bub cat (26px) + name + status word, plus up to 4 real 20px crew cats or active bot word + `+N ›`. */
+  private renderCrewDock(): void {
+    const uber = this.bots.find((b) => b.uber);
+    const others = this.bots.filter((b) => !b.uber);
+    const roomCount = this.rooms.length;
+    if (!uber && others.length === 0 && roomCount === 0) {
       this.crewEl.classList.add("bp-hidden");
       this.crewEl.replaceChildren();
       return;
     }
 
     const frag = document.createDocumentFragment();
+    if (uber) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bp-crew-dock-uber" + (uber.thread === this.selectedThreadId ? " active" : "");
+      btn.setAttribute("data-testid", `crew-uber-${uber.id}`);
+      btn.title = botTagTip(uber.name, uber.note, uber.about);
 
-    if (showUber && uber) {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "bp-crew-uber" + (uber.thread === this.selectedThreadId ? " active" : "");
-      row.setAttribute("data-testid", `crew-uber-${uber.id}`);
-      const avatar = document.createElement("span");
-      avatar.className = `bp-crew-uber-avatar ${moodClass(uber.mood)}`;
-      if (uber.color) avatar.style.color = uber.color;
-      avatar.appendChild(makeCatGlyph(14));
+      const cat = document.createElement("span");
+      cat.className = `bp-crew-dock-cat ${moodClass(uber.mood)}`;
+      cat.appendChild(makeCatSprite(26, uber));
 
-      const meta = document.createElement("span");
-      meta.className = "bp-crew-uber-meta";
       const name = document.createElement("span");
-      name.className = "bp-crew-uber-name";
+      name.className = "bp-crew-dock-name";
       name.textContent = uber.name;
-      meta.appendChild(name);
-      if (uber.note) {
-        const note = document.createElement("span");
-        note.className = `bp-crew-uber-note ${moodClass(uber.mood)}`;
-        note.textContent = uber.note;
-        meta.appendChild(note);
-      }
 
-      row.append(avatar, meta);
-      if (uber.mood === "wait" || uber.mood === "error") {
-        const badge = document.createElement("span");
-        badge.className = "bp-status-pill bp-pill-bad";
-        badge.textContent = "? Input";
-        row.appendChild(badge);
-      }
-      row.addEventListener("click", () => this.cb.onSelectBot(uber));
-      frag.appendChild(row);
+      const mood = botMoodWord(uber.mood, uber.note);
+      const st = document.createElement("span");
+      st.className = `bp-crew-dock-mood bp-mood-tone-${mood.tone}`;
+      st.textContent = mood.word;
+
+      btn.append(cat, name, st);
+      btn.addEventListener("click", () => this.cb.onSelectBot(uber));
+      frag.appendChild(btn);
     }
 
-    if (hasBotsRow) {
-      const strip = document.createElement("div");
-      strip.className = "bp-crew-bots-wrap";
-      strip.setAttribute("data-testid", "crew-bots");
+    const right = document.createElement("div");
+    right.className = "bp-crew-dock-right";
+    let hasRight = false;
 
-      const tags = document.createElement("div");
-      tags.className = "bp-crew-bot-tags";
-      const allBotNames = otherBots.map((b) => b.name);
+    const urgentBot = others.find((b) => b.mood === "wait" || b.mood === "error")
+      ?? others.find((b) => b.mood === "work" || b.mood === "talk");
+
+    if (urgentBot) {
+      hasRight = true;
+      const uBtn = document.createElement("button");
+      uBtn.type = "button";
+      const isAsk = urgentBot.mood === "wait" || urgentBot.mood === "error";
+      uBtn.className = `bp-crew-dock-urgent ${isAsk ? "bp-mood-tone-bad" : "bp-mood-tone-run"}`;
+      uBtn.title = botTagTip(urgentBot.name, urgentBot.note, urgentBot.about);
+      uBtn.appendChild(makeCatSprite(20, urgentBot));
+      const word = document.createElement("span");
+      word.textContent = `${urgentBot.name} ${isAsk ? t("sidebar.crew.asks", "asks") : t("sidebar.crew.working", "working")}`;
+      uBtn.appendChild(word);
+      uBtn.addEventListener("click", () => this.cb.onSelectBot(urgentBot));
+      right.appendChild(uBtn);
+    } else if (others.length > 0) {
+      hasRight = true;
+      const shown = others.slice(0, 4);
+      for (const bot of shown) {
+        const cBtn = document.createElement("button");
+        cBtn.type = "button";
+        cBtn.className = "bp-crew-dock-mini" + (bot.thread === this.selectedThreadId ? " active" : "");
+        cBtn.title = botTagTip(bot.name, bot.note, bot.about);
+        cBtn.setAttribute("aria-label", `@${bot.name}`);
+        cBtn.appendChild(makeCatSprite(20, bot));
+        cBtn.addEventListener("click", () => this.cb.onSelectBot(bot));
+        right.appendChild(cBtn);
+      }
+      const extra = others.length - shown.length;
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "bp-crew-dock-more bp-mood-tone-dim" + (this.activeTab === "crew" ? " active" : "");
+      more.textContent = extra > 0 ? `+${extra} ›` : "›";
+      more.setAttribute("data-testid", "crew-dock-open");
+      more.title = `${t("sidebar.tab.crew", "Crew")}: ${others.map((b) => b.name).join(", ")}`;
+      more.addEventListener("click", () => {
+        this.activeTab = "crew";
+        this.render();
+      });
+      right.appendChild(more);
+    } else if (roomCount > 0) {
+      hasRight = true;
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "bp-crew-dock-more bp-mood-tone-dim" + (this.activeTab === "crew" ? " active" : "");
+      more.textContent = `${roomCount} ›`;
+      more.setAttribute("data-testid", "crew-dock-open");
+      more.addEventListener("click", () => {
+        this.activeTab = "crew";
+        this.render();
+      });
+      right.appendChild(more);
+    }
+
+    if (hasRight) frag.appendChild(right);
+    this.crewEl.classList.remove("bp-hidden");
+    this.crewEl.replaceChildren(frag);
+  }
+
+  /** Full Crew tab body: Uberbot (Bub), Bots list with real 20px cats + status words + `+ New bot`, Rooms list + `+ New room`. */
+  private renderCrewTab(frag: DocumentFragment, q: string): void {
+    const uber = this.bots.find((b) => b.uber);
+    const otherBots = this.bots.filter((b) => !b.uber && (!q || b.name.toLowerCase().includes(q) || (b.note ?? "").toLowerCase().includes(q)));
+    const rooms = this.rooms.filter((r) => !q || r.name.toLowerCase().includes(q));
+    const showUber = Boolean(uber && (!q || uber.name.toLowerCase().includes(q) || (uber.note ?? "").toLowerCase().includes(q)));
+
+    if (showUber && uber) {
+      const sec = document.createElement("section");
+      sec.className = "bp-side-section bp-sec-crew-uber";
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "bp-crew-row bp-crew-row-uber" + (uber.thread === this.selectedThreadId ? " active" : "");
+      row.setAttribute("data-testid", `crew-tab-uber-${uber.id}`);
+      row.title = botTagTip(uber.name, uber.note, uber.about);
+
+      const cat = document.createElement("span");
+      cat.className = `bp-crew-row-cat ${moodClass(uber.mood)}`;
+      cat.appendChild(makeCatSprite(26, uber));
+
+      const meta = document.createElement("span");
+      meta.className = "bp-crew-uber-col";
+      const name = document.createElement("span");
+      name.className = "bp-crew-row-name";
+      name.textContent = uber.name;
+      const mood = botMoodWord(uber.mood, uber.note);
+      const st = document.createElement("span");
+      st.className = `bp-crew-row-status bp-mood-tone-${mood.tone}`;
+      st.textContent = mood.word;
+      meta.append(name, st);
+
+      row.append(cat, meta);
+      row.addEventListener("click", () => this.cb.onSelectBot(uber));
+      sec.appendChild(row);
+      frag.appendChild(sec);
+    }
+
+    if (otherBots.length > 0 || (Boolean(this.cb.onNewBot) && !q)) {
+      const sec = document.createElement("section");
+      sec.className = "bp-side-section bp-sec-crew-bots";
+      sec.setAttribute("data-testid", "crew-bots");
+
+      const head = document.createElement("div");
+      head.className = "bp-side-section-head bp-side-section-row";
+      const lbl = document.createElement("span");
+      lbl.className = "bp-sec-title";
+      lbl.textContent = `${t("sidebar.crew.bots", "Bots").toUpperCase()} ${otherBots.length}`;
+      head.appendChild(lbl);
+      if (this.cb.onNewBot && !q) {
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "bp-side-head-act bp-side-head-dim";
+        add.textContent = `+ ${t("bots.new", "New bot")}`;
+        add.title = t("bots.new", "New bot");
+        add.setAttribute("aria-label", t("bots.new", "New bot"));
+        add.setAttribute("data-testid", "crew-new-bot");
+        add.addEventListener("click", () => this.cb.onNewBot?.());
+        head.appendChild(add);
+      }
+      sec.appendChild(head);
+
       for (const bot of otherBots) {
-        const tag = document.createElement("button");
-        tag.type = "button";
-        tag.className = `bp-crew-bot-tag ${moodClass(bot.mood)}` + (bot.thread === this.selectedThreadId ? " active" : "");
-        tag.title = botTagTip(bot.name, bot.note, bot.about);
-        tag.setAttribute("aria-label", `@${bot.name}`);
-        tag.setAttribute("data-testid", `crew-bot-${bot.id}`);
-        if (bot.color) tag.style.setProperty("--bot-c", bot.color);
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = `bp-crew-row ${moodClass(bot.mood)}` + (bot.thread === this.selectedThreadId ? " active" : "");
+        row.title = botTagTip(bot.name, bot.note, bot.about);
+        row.setAttribute("aria-label", `@${bot.name}`);
+        row.setAttribute("data-testid", `crew-bot-${bot.id}`);
 
         const cat = document.createElement("span");
-        cat.className = "bp-crew-bot-cat";
-        cat.appendChild(makeCatGlyph(15));
-        if (bot.mood === "wait" || bot.mood === "error") {
-          const waitDot = document.createElement("span");
-          waitDot.className = "bp-crew-bot-wait";
-          cat.appendChild(waitDot);
-        }
+        cat.className = "bp-crew-row-cat";
+        cat.appendChild(makeCatSprite(20, bot));
 
-        const label = document.createElement("span");
-        label.className = "bp-crew-bot-tag-name";
-        label.textContent = botTagLabel(bot.name, allBotNames);
+        const name = document.createElement("span");
+        name.className = "bp-crew-row-name";
+        name.textContent = bot.name;
 
-        tag.append(cat, label);
-        tag.addEventListener("click", () => this.cb.onSelectBot(bot));
+        const mood = botMoodWord(bot.mood, bot.note);
+        const st = document.createElement("span");
+        st.className = `bp-crew-row-status bp-mood-tone-${mood.tone}`;
+        st.textContent = mood.word;
+
+        row.append(cat, name, st);
+        row.addEventListener("click", () => this.cb.onSelectBot(bot));
         if (bot.delete && this.cb.onDeleteBot) {
-          tag.addEventListener("contextmenu", (ev) => {
+          row.addEventListener("contextmenu", (ev) => {
             ev.preventDefault();
             const ask = bot.ask || t("native.bot.delete.ask", "Delete {name}?").replace("{name}", bot.name);
             this.openCrewDeleteMenu(
-              tag,
+              row,
               t("bots.delete", "Delete bot"),
               ask,
               `crew-bot-delete-${bot.id}`,
@@ -933,52 +1285,61 @@ export class SidebarView {
             );
           });
         }
-        tags.appendChild(tag);
+        sec.appendChild(row);
       }
-      if (this.cb.onNewBot && !q) {
-        const add = document.createElement("button");
-        add.type = "button";
-        add.className = "bp-crew-bot-tag-add";
-        add.textContent = otherBots.length === 0 ? `+ ${t("bots.one", "bot")}` : "+";
-        add.title = t("bots.new", "New bot");
-        add.setAttribute("aria-label", t("bots.new", "New bot"));
-        add.setAttribute("data-testid", "crew-new-bot");
-        add.addEventListener("click", () => this.cb.onNewBot?.());
-        tags.appendChild(add);
-      }
-      strip.appendChild(tags);
-      frag.appendChild(strip);
+      frag.appendChild(sec);
     }
 
-    if (hasRoomsRow) {
-      const strip = document.createElement("div");
-      strip.className = "bp-crew-rooms";
-      strip.setAttribute("data-testid", "crew-rooms");
+    if (rooms.length > 0 || (Boolean(this.cb.onNewRoom) && !q)) {
+      const sec = document.createElement("section");
+      sec.className = "bp-side-section bp-sec-crew-rooms";
+      sec.setAttribute("data-testid", "crew-rooms");
+
+      const head = document.createElement("div");
+      head.className = "bp-side-section-head bp-side-section-row";
+      const lbl = document.createElement("span");
+      lbl.className = "bp-sec-title";
+      lbl.textContent = `${t("sidebar.crew.rooms", "Rooms").toUpperCase()} ${rooms.length}`;
+      head.appendChild(lbl);
+      if (this.cb.onNewRoom && !q) {
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "bp-side-head-act bp-side-head-dim";
+        add.textContent = `+ ${t("rooms.new", "New room")}`;
+        add.title = t("rooms.new", "New room");
+        add.setAttribute("aria-label", t("rooms.new", "New room"));
+        add.setAttribute("data-testid", "crew-new-room");
+        add.addEventListener("click", () => this.cb.onNewRoom?.());
+        head.appendChild(add);
+      }
+      sec.appendChild(head);
+
       for (const room of rooms) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "bp-crew-room-chip";
-        chip.setAttribute("data-testid", `crew-room-${room.id}`);
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "bp-crew-row bp-crew-room-row";
+        row.setAttribute("data-testid", `crew-room-${room.id}`);
         const hash = document.createElement("span");
-        hash.className = "bp-dim";
+        hash.className = "bp-crew-room-hash";
         hash.textContent = "#";
         const name = document.createElement("span");
+        name.className = "bp-crew-row-name";
         name.textContent = room.name;
-        chip.append(hash, name);
+        row.append(hash, name);
         if (room.members !== undefined && room.members > 0) {
           const cnt = document.createElement("span");
-          cnt.className = "bp-crew-room-cnt";
-          cnt.textContent = String(room.members);
-          chip.appendChild(cnt);
+          cnt.className = "bp-crew-row-status bp-mood-tone-dim";
+          cnt.textContent = `${room.members} ${room.members === 1 ? "member" : "members"}`;
+          row.appendChild(cnt);
         }
-        chip.title = room.members ? `#${room.name} (${room.members})` : `#${room.name}`;
-        chip.addEventListener("click", () => this.cb.onSelectRoom?.(room));
+        row.title = room.members ? `#${room.name} (${room.members})` : `#${room.name}`;
+        row.addEventListener("click", () => this.cb.onSelectRoom?.(room));
         if (room.delete && this.cb.onDeleteRoom) {
-          chip.addEventListener("contextmenu", (ev) => {
+          row.addEventListener("contextmenu", (ev) => {
             ev.preventDefault();
             const ask = room.ask || t("native.bot.delete.ask", "Delete {name}?").replace("{name}", `#${room.name}`);
             this.openCrewDeleteMenu(
-              chip,
+              row,
               t("rooms.delete", "Delete room"),
               ask,
               `crew-room-delete-${room.id}`,
@@ -986,24 +1347,10 @@ export class SidebarView {
             );
           });
         }
-        strip.appendChild(chip);
+        sec.appendChild(row);
       }
-      if (this.cb.onNewRoom && !q) {
-        const add = document.createElement("button");
-        add.type = "button";
-        add.className = "bp-crew-room-chip bp-crew-add";
-        add.textContent = "+";
-        add.title = t("rooms.new", "New room");
-        add.setAttribute("aria-label", t("rooms.new", "New room"));
-        add.setAttribute("data-testid", "crew-new-room");
-        add.addEventListener("click", () => this.cb.onNewRoom?.());
-        strip.appendChild(add);
-      }
-      frag.appendChild(strip);
+      frag.appendChild(sec);
     }
-
-    this.crewEl.classList.remove("bp-hidden");
-    this.crewEl.replaceChildren(frag);
   }
 
   private crewMenuEl: HTMLElement | null = null;
@@ -1171,18 +1518,82 @@ export class SidebarView {
     return head;
   }
 
-  /** Append a faint inline section summary (`· Print · in 1d`, `· 2 due`, `· 2 unread`) to a section header. */
+  /** Build a crisp single-line 24px foldable section header: `TITLE COUNT` (no parens) · ellipsis summary · optional action · right chevron (`›`/`⌄`). */
+  private makeFoldHead(
+    sec: SidebarSection,
+    titleText: string,
+    count: number,
+    isOpen: boolean,
+    extraClass = "",
+  ): HTMLElement {
+    const hasHeadAct = Boolean(sec.headAction && sec.headAction.label && sec.headAction.action && this.cb.onSidebarAct);
+    const wrap = hasHeadAct ? document.createElement("div") : null;
+    if (wrap) wrap.className = `bp-side-section-head bp-side-fold-wrap ${extraClass}`.trim();
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = hasHeadAct
+      ? "bp-side-section-toggle bp-side-fold-btn"
+      : `bp-side-section-head bp-side-section-toggle ${extraClass}`.trim();
+    if (sec.hint) btn.title = sec.hint;
+    btn.setAttribute("data-testid", `section-toggle-${sec.id}`);
+    btn.addEventListener("click", () => {
+      if (sec.toggle) this.cb.onToggleSection?.(sec.toggle);
+    });
+
+    const lbl = document.createElement("span");
+    lbl.className = "bp-sec-title";
+    lbl.textContent = `${titleText} ${count}`;
+    btn.appendChild(lbl);
+
+    if (sec.summary) {
+      const translated = sec.summary.split(" · ").map((part) => t(part, part)).join(" · ");
+      const sp = document.createElement("span");
+      sp.className = "bp-sec-summary" +
+        (sec.summaryTone === "wait" ? " bp-sec-summary-wait" : sec.summaryTone === "ok" ? " bp-sec-summary-ok" : "");
+      sp.textContent = translated;
+      sp.title = translated;
+      btn.appendChild(sp);
+    }
+
+    const chev = document.createElement("span");
+    chev.className = "bp-sec-chev";
+    chev.textContent = isOpen ? "⌄" : "›";
+    chev.setAttribute("aria-hidden", "true");
+
+    if (wrap && sec.headAction) {
+      const actBtn = document.createElement("button");
+      actBtn.type = "button";
+      actBtn.className = "bp-side-head-act" + (sec.headAction.icon === "undo" ? " bp-side-head-undo" : "");
+      actBtn.textContent = sec.headAction.icon === "undo" ? sec.headAction.label : `✓ ${sec.headAction.label}`;
+      const tipParts = [sec.headAction.hint, sec.headAction.names].filter(Boolean);
+      if (tipParts.length > 0) actBtn.title = tipParts.join(" — ");
+      actBtn.setAttribute("data-testid", `section-head-act-${sec.id}`);
+      actBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.cb.onSidebarAct?.(sec.headAction!.action, sec.headAction!.value);
+      });
+      wrap.append(btn, actBtn, chev);
+      return wrap;
+    }
+
+    btn.appendChild(chev);
+    return btn;
+  }
+
+  /** Append a faint inline section summary (`bms-16s · today`) to a non-foldable section header. */
   private appendSectionSummary(head: HTMLElement, summary?: string, tone?: string): void {
     if (!summary) return;
     const translated = summary.split(" · ").map((part) => t(part, part)).join(" · ");
     const sp = document.createElement("span");
     sp.className = "bp-sec-summary" +
       (tone === "wait" ? " bp-sec-summary-wait" : tone === "ok" ? " bp-sec-summary-ok" : "");
-    sp.textContent = ` · ${translated}`;
+    sp.textContent = translated;
+    sp.title = translated;
     head.appendChild(sp);
   }
 
-  /** Compact single-line Waiting project row: colored icon · name · tag · when · hover Resume (no nested threads or icons at rest). */
+  /** Compact single-line Waiting project row: leading warn dot · name · plain warn tag · when · hover Resume. */
   private renderWaitingProjectRow(proj: SectionProjectRow): HTMLElement {
     const row = document.createElement("div");
     row.className = "bp-wait-proj-row" + (proj.off ? " bp-dim" : "");
@@ -1191,7 +1602,11 @@ export class SidebarView {
     row.setAttribute("data-testid", `waiting-project-${proj.id}`);
     if (this.selectedProjectId && rawThreadId(proj.id) === this.selectedProjectId) row.classList.add("active");
 
-    // B5: no board/folder icon on Waiting rows (the tag already signals hardware) — keeps full project names untruncated and aligned on B2's left edge.
+    const dot = document.createElement("span");
+    dot.className = "bp-inline-dot bp-dot-tone-wait";
+    dot.setAttribute("aria-hidden", "true");
+    row.appendChild(dot);
+
     const name = document.createElement("span");
     name.className = "bp-wait-proj-name";
     name.textContent = proj.title || proj.id;
@@ -1206,6 +1621,13 @@ export class SidebarView {
     }
 
     if (proj.waitWhen) {
+      if (proj.waitTag) {
+        const sep = document.createElement("span");
+        sep.className = "bp-wait-sep";
+        sep.textContent = "·";
+        sep.setAttribute("aria-hidden", "true");
+        row.appendChild(sep);
+      }
       const when = document.createElement("span");
       when.className = "bp-wait-when";
       when.textContent = proj.waitWhen;
@@ -1215,7 +1637,7 @@ export class SidebarView {
     if (proj.wake && this.cb.onSidebarAct) {
       const wakeBtn = document.createElement("button");
       wakeBtn.type = "button";
-      wakeBtn.className = "bp-row-act-btn bp-wait-resume-btn";
+      wakeBtn.className = "bp-text-act-btn bp-wait-resume-btn";
       wakeBtn.textContent = t("menu.resume", "Resume");
       wakeBtn.title = t("menu.resume", "Resume");
       wakeBtn.setAttribute("data-testid", `wait-resume-${proj.id}`);
@@ -1284,10 +1706,16 @@ export class SidebarView {
     this.crewMenuEl = pop;
   }
 
+  /** Borderless status indicator: leading 6px semantic dot + plain colored status WORD (zero boxed pills). */
   private renderStatusPill(pill: StatusPill, say?: string): HTMLElement {
     const el = document.createElement("span");
-    el.className = `bp-status-pill bp-pill-${pill.tone}`;
-    el.textContent = `${pill.icon} ${pill.label}`;
+    el.className = `bp-status-word bp-status-tone-${pill.tone}`;
+    const dot = document.createElement("span");
+    dot.className = `bp-inline-dot bp-dot-tone-${pill.tone}`;
+    dot.setAttribute("aria-hidden", "true");
+    const txt = document.createElement("span");
+    txt.textContent = pill.label;
+    el.append(dot, txt);
     if (say) el.title = say;
     return el;
   }
@@ -1453,9 +1881,9 @@ export class SidebarView {
     const acts = this.renderRowActions(row);
 
     if (isWaitDue) {
-      // Compact 2-line due-wait row (R2-1i):
-      // Line 1: project name · faint wait tag · age
-      // Line 2: 1-line prompt ("Bench test: your move" / "Review back?") + quiet trailing actions (Resume · +3d)
+      // Compact 2-line due-wait row (zero borders, aligned on 12px gutter):
+      // Line 1: project name · right-aligned age
+      // Line 2: dot + plain colored wait WORD · 1-line prompt + borderless trailing actions (Resume · +3d)
       const main = document.createElement("div");
       main.className = "bp-inbox-main";
       const line1 = document.createElement("div");
@@ -1464,12 +1892,6 @@ export class SidebarView {
       title.className = "bp-thread-title";
       title.textContent = row.title || "Untitled";
       line1.appendChild(title);
-      if (row.waitTag || row.label) {
-        const tag = document.createElement("span");
-        tag.className = "bp-wait-tag";
-        tag.textContent = row.waitTag || row.label || "";
-        line1.appendChild(tag);
-      }
       if (row.ago) {
         const age = document.createElement("span");
         age.className = "bp-thread-age";
@@ -1480,10 +1902,22 @@ export class SidebarView {
 
       const line2 = document.createElement("div");
       line2.className = "bp-wait-due-sub";
+      const waitWord = row.waitTag || row.label || "";
+      if (waitWord) {
+        const tag = document.createElement("span");
+        tag.className = "bp-status-word bp-status-tone-wait";
+        const dot = document.createElement("span");
+        dot.className = "bp-inline-dot bp-dot-tone-wait";
+        dot.setAttribute("aria-hidden", "true");
+        const txt = document.createElement("span");
+        txt.textContent = waitWord;
+        tag.append(dot, txt);
+        line2.appendChild(tag);
+      }
       if (row.detail) {
         const detail = document.createElement("span");
         detail.className = "bp-wait-due-prompt";
-        detail.textContent = row.detail;
+        detail.textContent = waitWord ? `· ${row.detail}` : row.detail;
         detail.title = row.detail;
         line2.appendChild(detail);
       }
@@ -1508,7 +1942,7 @@ export class SidebarView {
       main.appendChild(line2);
       el.appendChild(main);
     } else if (isCompactRun) {
-      // Compact 1-line row at rest (dot/clock · title · faint project · age); detail line reveals on hover/selected only.
+      // Compact 1-line row at rest (inline 6px dot/clock · title · muted project · right-aligned age) on uniform 12px gutter.
       const main = document.createElement("div");
       main.className = "bp-inbox-main";
       const line = document.createElement("div");
@@ -1521,8 +1955,8 @@ export class SidebarView {
         line.appendChild(clk);
       } else {
         const dot = document.createElement("span");
-        const tone = isUnreadRecent ? "ok" : (pill?.tone ?? "run");
-        dot.className = `bp-run-dot bp-run-dot-${tone}`;
+        const tone = sectionId === "running" ? "run" : isUnreadRecent ? "ok" : (pill?.tone ?? "run");
+        dot.className = `bp-inline-dot bp-dot-tone-${tone}`;
         if (pill) dot.title = `${pill.label}${row.say ? ` — ${row.say}` : ""}`;
         dot.setAttribute("aria-hidden", "true");
         line.appendChild(dot);
@@ -1532,7 +1966,7 @@ export class SidebarView {
       title.textContent = row.title || "Untitled thread";
       title.title = row.detail ? `${row.title} — ${row.detail}` : (row.title || "");
       line.appendChild(title);
-      if (row.project && !row.chat) {
+      if (row.project && !row.chat && (row.title || "").length <= 20) {
         const proj = document.createElement("span");
         proj.className = "bp-run-proj";
         proj.textContent = row.project;
@@ -1555,13 +1989,9 @@ export class SidebarView {
       }
       el.appendChild(main);
     } else if (isInbox) {
-      // High-signal Inbox row:
-      // Line 1: Optional unread dot + Full-width Title + hover Snooze/Wake/Settle actions
-      // Optional detail line (reason / active step / what changed)
-      // Optional due-wait inline actions (Resume / +3 days)
-      // Optional badges row (checks status + clickable PR/commit ref chips)
-      // Optional next-decision line
-      // Meta line: Explicit [Status Pill] + Project · swarm · model + right-aligned age
+      // High-signal 2-line Inbox row (zero boxed pills, aligned on 12px gutter):
+      // Line 1: Title + hover actions + right-aligned age
+      // Line 2: Leading dot + plain colored status WORD · Project · swarm · model · plain Checks
       const main = document.createElement("div");
       main.className = "bp-inbox-main";
 
@@ -1578,6 +2008,13 @@ export class SidebarView {
       title.textContent = row.title || "Untitled thread";
       line1.appendChild(title);
       if (acts) line1.appendChild(acts);
+      if (row.ago) {
+        const age = document.createElement("span");
+        age.className = "bp-thread-age";
+        age.textContent = row.ago;
+        if (row.pinned) age.title = t("tools.pinned", "Pinned");
+        line1.appendChild(age);
+      }
       main.appendChild(line1);
 
       if (row.detail) {
@@ -1629,6 +2066,20 @@ export class SidebarView {
       const line2 = document.createElement("div");
       line2.className = "bp-inbox-meta";
       if (pill) line2.appendChild(this.renderStatusPill(pill, row.say));
+      const metaParts: string[] = [];
+      if (row.project && !row.chat) metaParts.push(row.project);
+      if (row.kind === "swarm" && typeof row.members === "number" && row.members > 0) {
+        const w = typeof row.working === "number" ? row.working : 0;
+        metaParts.push(w > 0 ? `${w}/${row.members}` : `${row.members}`);
+      }
+      const metaText = metaParts.join(" · ");
+      if (metaText) {
+        const proj = document.createElement("span");
+        proj.className = "bp-inbox-proj";
+        proj.textContent = pill ? `· ${metaText}` : metaText;
+        proj.title = metaText;
+        line2.appendChild(proj);
+      }
       if (hasChecks) {
         const ok = row.checks === "passed";
         const chk = document.createElement("span");
@@ -1636,37 +2087,27 @@ export class SidebarView {
         chk.textContent = `${ok ? "✓" : "×"} ${t("review.checks", "Checks")}`;
         line2.appendChild(chk);
       }
-      const metaText = inboxMetaParts(row).join(" · ");
-      if (metaText) {
-        const proj = document.createElement("span");
-        proj.className = "bp-inbox-proj";
-        proj.textContent = metaText;
-        proj.title = metaText;
-        line2.appendChild(proj);
-      }
-      if (row.ago) {
-        const age = document.createElement("span");
-        age.className = "bp-thread-age";
-        age.textContent = row.ago;
-        if (row.pinned) age.title = t("tools.pinned", "Pinned");
-        line2.appendChild(age);
-      }
       main.appendChild(line2);
       el.appendChild(main);
     } else {
-      // Nested Bench project row: optional tree branch + explicit compact status pill + title + hover actions + age
-      if (showTreeBranch) {
-        const branch = document.createElement("span");
-        branch.className = "bp-tree-branch";
-        branch.setAttribute("aria-hidden", "true");
-        el.appendChild(branch);
-      }
-      if (pill) el.appendChild(this.renderStatusPill(pill, row.say));
+      // Nested project thread row: 1-step indent (no L-tick) + leading dot + title + optional status word + hover actions + age
+      if (showTreeBranch) el.classList.add("bp-thread-nested");
+      const dot = document.createElement("span");
+      dot.className = `bp-inline-dot bp-dot-tone-${pill?.tone ?? "dim"}`;
+      dot.setAttribute("aria-hidden", "true");
+      el.appendChild(dot);
 
       const title = document.createElement("div");
       title.className = "bp-thread-title";
       title.textContent = row.title || "Untitled thread";
       el.appendChild(title);
+
+      if (pill && pill.tone !== "dim") {
+        const st = document.createElement("span");
+        st.className = `bp-nested-status bp-status-tone-${pill.tone}`;
+        st.textContent = pill.label;
+        el.appendChild(st);
+      }
 
       if (acts) el.appendChild(acts);
 
@@ -1804,8 +2245,120 @@ export class SidebarView {
     return wrap;
   }
 
+  /** Compact single-line 24px note section (`IDLE 5  bench-supply-ui, ble-…  ✓ Settle 5`). */
+  private renderNoteSection(sec: SidebarSection): HTMLElement {
+    const secWrap = document.createElement("section");
+    secWrap.className = `bp-side-section bp-side-note bp-sec-${sec.id}`;
+    secWrap.setAttribute("data-section-id", sec.id);
+    secWrap.setAttribute("data-testid", `section-note-${sec.id}`);
+
+    const head = document.createElement("div");
+    head.className = "bp-side-section-head bp-side-note-row";
+    const lbl = document.createElement("span");
+    lbl.className = "bp-sec-title";
+    const count = typeof sec.count === "number" ? sec.count : 0;
+    lbl.textContent = count > 0 ? `${sec.title.toUpperCase()} ${count}` : sec.title.toUpperCase();
+    head.appendChild(lbl);
+
+    if (sec.summary) {
+      const body = document.createElement("span");
+      body.className = "bp-sec-summary";
+      body.textContent = sec.summary;
+      body.title = sec.headAction?.names || sec.summary;
+      head.appendChild(body);
+    }
+
+    if (sec.headAction && sec.headAction.label && sec.headAction.action && this.cb.onSidebarAct) {
+      const actBtn = document.createElement("button");
+      actBtn.type = "button";
+      actBtn.className = "bp-side-head-act" + (sec.headAction.icon === "undo" ? " bp-side-head-undo" : "");
+      actBtn.textContent = sec.headAction.icon === "undo" ? sec.headAction.label : `✓ ${sec.headAction.label}`;
+      const tipParts = [sec.headAction.hint, sec.headAction.names].filter(Boolean);
+      if (tipParts.length > 0) actBtn.title = tipParts.join(" — ");
+      actBtn.setAttribute("data-testid", `section-head-act-${sec.id}`);
+      actBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.cb.onSidebarAct?.(sec.headAction!.action, sec.headAction!.value);
+      });
+      head.appendChild(actBtn);
+    }
+    secWrap.appendChild(head);
+    return secWrap;
+  }
+
+  /** Synthesize an Idle (`stale`) note section on older hubs that haven't added `stale` yet. */
+  private fallbackStaleSection(sections: SidebarSection[]): SidebarSection | null {
+    if (sections.some((s) => s.id === "stale" || s.kind === "note")) return null;
+    const readyKeys: string[] = [];
+    const readyNames: string[] = [];
+    let action = "projects-settle";
+    for (const s of sections) {
+      if (s.kind !== "projects") continue;
+      if (s.id === "quiet") continue;
+      for (const r of s.rows as SectionProjectRow[]) {
+        if (r.settleReady && (r.nav || r.settle || r.key)) {
+          const k = r.nav || r.settle || r.key || "";
+          if (k && !readyKeys.includes(k)) {
+            readyKeys.push(k);
+            readyNames.push(r.title || r.id);
+          }
+        }
+      }
+      if (s.headAction?.action === "projects-settle" && s.headAction.value && readyKeys.length === 0) {
+        const vals = s.headAction.value.split("\u001f").filter(Boolean);
+        for (const v of vals) readyKeys.push(v);
+        if (s.headAction.names) readyNames.push(s.headAction.names);
+        action = s.headAction.action;
+      }
+    }
+    if (readyKeys.length === 0) return null;
+    const summary = readyNames.join(", ");
+    return {
+      id: "stale",
+      kind: "note",
+      tab: "focus",
+      title: t("sidebar.idle", "Idle"),
+      count: readyKeys.length,
+      summary,
+      summaryTone: "",
+      headAction: {
+        label: `Settle ${readyKeys.length}`,
+        action,
+        value: readyKeys.join("\u001f"),
+        hint: "Nothing for a week: move to Quiet",
+        names: summary,
+      },
+      rows: [],
+    };
+  }
+
   private renderHubSections(frag: DocumentFragment, q: string): void {
-    const sections = this.sections ?? [];
+    const allSections = this.sections ?? [];
+
+    if (!q && this.activeTab === "crew") {
+      this.renderCrewTab(frag, "");
+      return;
+    }
+
+    if (q) {
+      // Search shows matching crew + all sections flat (bypasses tabs)
+      this.renderCrewTab(frag, q);
+    }
+
+    const withStale = !q && this.activeTab === "focus"
+      ? (() => {
+          const synth = this.fallbackStaleSection(allSections);
+          return synth ? [...allSections, synth] : allSections;
+        })()
+      : allSections;
+
+    const sections = q
+      ? withStale
+      : withStale.filter((sec) => {
+          const tab = sectionTabOf(sec);
+          return tab !== "" && tab === this.activeTab;
+        });
+
     const listedThreadIds = new Set<string>();
     for (const sec of sections) {
       if (sec.kind === "threads") {
@@ -1835,8 +2388,17 @@ export class SidebarView {
       if (sec.kind === "projects" && (sec.rows.length > 0 || (sec.count ?? 0) > 0)) anyProjectRows = true;
     }
 
+    let renderedAny = false;
+
     for (const sec of sections) {
       if (sec.kind === "bub") continue;
+
+      if (sec.kind === "note") {
+        if (q && !(sec.summary ?? "").toLowerCase().includes(q) && !sec.title.toLowerCase().includes(q)) continue;
+        frag.appendChild(this.renderNoteSection(sec));
+        renderedAny = true;
+        continue;
+      }
 
       if (sec.kind === "threads") {
         const isFoldable = Boolean(sec.fold && sec.toggle);
@@ -1853,19 +2415,8 @@ export class SidebarView {
         secWrap.setAttribute("data-section-id", sec.id);
 
         if (isFoldable) {
-          const headBtn = document.createElement("button");
-          headBtn.type = "button";
-          headBtn.className = "bp-side-section-head bp-side-section-toggle";
           const count = q ? rows.length : (sec.count ?? rows.length);
-          const arrow = sec.open || Boolean(q) ? "▾" : "▸";
-          headBtn.textContent = `${arrow} ${sec.title.toUpperCase()} (${count})`;
-          this.appendSectionSummary(headBtn, sec.summary, sec.summaryTone);
-          if (sec.hint) headBtn.title = sec.hint;
-          headBtn.setAttribute("data-testid", `section-toggle-${sec.id}`);
-          headBtn.addEventListener("click", () => {
-            if (sec.toggle) this.cb.onToggleSection?.(sec.toggle);
-          });
-          secWrap.appendChild(headBtn);
+          secWrap.appendChild(this.makeFoldHead(sec, sec.title.toUpperCase(), count, Boolean(sec.open) || Boolean(q)));
         } else {
           const head = document.createElement("div");
           head.className = "bp-side-section-head" +
@@ -1910,6 +2461,7 @@ export class SidebarView {
           }
         }
         frag.appendChild(secWrap);
+        renderedAny = true;
         continue;
       }
 
@@ -1930,19 +2482,8 @@ export class SidebarView {
         secWrap.setAttribute("data-section-id", sec.id);
 
         if (isFoldable) {
-          const headBtn = document.createElement("button");
-          headBtn.type = "button";
-          headBtn.className = "bp-side-section-head bp-side-section-toggle bp-head-waiting";
           const count = q ? rows.length : (sec.count ?? rows.length);
-          const arrow = sec.open || Boolean(q) ? "▾" : "▸";
-          headBtn.textContent = `${arrow} ${sec.title.toUpperCase()} (${count})`;
-          this.appendSectionSummary(headBtn, sec.summary, sec.summaryTone);
-          if (sec.hint) headBtn.title = sec.hint;
-          headBtn.setAttribute("data-testid", `section-toggle-${sec.id}`);
-          headBtn.addEventListener("click", () => {
-            if (sec.toggle) this.cb.onToggleSection?.(sec.toggle);
-          });
-          secWrap.appendChild(headBtn);
+          secWrap.appendChild(this.makeFoldHead(sec, sec.title.toUpperCase(), count, Boolean(sec.open) || Boolean(q), "bp-head-waiting"));
         } else {
           const head = document.createElement("div");
           head.className = "bp-side-section-head bp-head-waiting";
@@ -1962,6 +2503,7 @@ export class SidebarView {
           }
         }
         frag.appendChild(secWrap);
+        renderedAny = true;
         continue;
       }
 
@@ -1980,18 +2522,8 @@ export class SidebarView {
         secWrap.setAttribute("data-section-id", sec.id);
 
         if (isFoldable) {
-          const headBtn = document.createElement("button");
-          headBtn.type = "button";
-          headBtn.className = "bp-side-section-head bp-side-section-toggle";
           const count = q ? rows.length : (sec.count ?? rows.length);
-          const arrow = sec.open || Boolean(q) ? "▾" : "▸";
-          headBtn.textContent = `${arrow} ${t("inbox.agenda", sec.title).toUpperCase()} (${count})`;
-          if (sec.hint) headBtn.title = sec.hint;
-          headBtn.setAttribute("data-testid", `section-toggle-${sec.id}`);
-          headBtn.addEventListener("click", () => {
-            if (sec.toggle) this.cb.onToggleSection?.(sec.toggle);
-          });
-          secWrap.appendChild(headBtn);
+          secWrap.appendChild(this.makeFoldHead(sec, t("inbox.agenda", sec.title).toUpperCase(), count, Boolean(sec.open) || Boolean(q)));
         } else {
           const head = document.createElement("div");
           head.className = "bp-side-section-head";
@@ -2005,6 +2537,7 @@ export class SidebarView {
           }
         }
         frag.appendChild(secWrap);
+        renderedAny = true;
         continue;
       }
 
@@ -2027,40 +2560,12 @@ export class SidebarView {
         secWrap.setAttribute("data-section-id", sec.id);
 
         if (isFoldable) {
-          const hasHeadAct = Boolean(sec.headAction && sec.headAction.label && sec.headAction.action && this.cb.onSidebarAct);
-          const headRow = hasHeadAct ? document.createElement("div") : null;
-          if (headRow) headRow.className = "bp-side-section-head bp-side-section-row bp-side-fold-wrap";
-          const headBtn = document.createElement("button");
-          headBtn.type = "button";
-          headBtn.className = hasHeadAct ? "bp-side-section-toggle bp-side-fold-btn" : "bp-side-section-head bp-side-section-toggle";
           const count = q ? projRows.length : (sec.count ?? projRows.length);
-          const arrow = sec.open || Boolean(q) ? "▾" : "▸";
-          headBtn.textContent = `${arrow} ${sec.title.toUpperCase()} (${count})`;
-          this.appendSectionSummary(headBtn, sec.summary, sec.summaryTone);
-          if (sec.hint) headBtn.title = sec.hint;
-          headBtn.setAttribute("data-testid", `section-toggle-${sec.id}`);
-          headBtn.addEventListener("click", () => {
-            if (sec.toggle) this.cb.onToggleSection?.(sec.toggle);
-          });
-          if (headRow && sec.headAction) {
-            const actBtn = document.createElement("button");
-            actBtn.type = "button";
-            actBtn.className = "bp-side-head-act" + (sec.headAction.icon === "undo" ? " bp-side-head-undo" : "");
-            actBtn.textContent = sec.headAction.label;
-            const tipParts = [sec.headAction.hint, sec.headAction.names].filter(Boolean);
-            if (tipParts.length > 0) actBtn.title = tipParts.join(" — ");
-            actBtn.setAttribute("data-testid", `section-head-act-${sec.id}`);
-            actBtn.addEventListener("click", (e) => {
-              e.stopPropagation();
-              this.cb.onSidebarAct?.(sec.headAction!.action, sec.headAction!.value);
-            });
-            headRow.append(headBtn, actBtn);
-            secWrap.appendChild(headRow);
-          } else {
-            secWrap.appendChild(headBtn);
-          }
+          secWrap.appendChild(this.makeFoldHead(sec, sec.title.toUpperCase(), count, Boolean(sec.open) || Boolean(q)));
         } else {
-          secWrap.appendChild(this.projectsHead(sec.title.toUpperCase(), sec.headAction));
+          const count = q ? projRows.length : (sec.count ?? projRows.length);
+          const titleWithCount = count > 0 ? `${sec.title.toUpperCase()} ${count}` : sec.title.toUpperCase();
+          secWrap.appendChild(this.projectsHead(titleWithCount, sec.headAction));
         }
 
         const isOpen = !isFoldable || Boolean(sec.open) || Boolean(q);
@@ -2137,17 +2642,19 @@ export class SidebarView {
             const meta = document.createElement("div");
             meta.className = "bp-proj-meta";
             if ((proj.needsCount ?? 0) > 0) {
-              const nd = document.createElement("span");
-              nd.className = "bp-proj-dot bp-proj-dot-need";
-              nd.title = `${proj.needsCount} needing you`;
-              meta.appendChild(nd);
+              const nw = document.createElement("span");
+              nw.className = "bp-proj-status bp-proj-status-need";
+              nw.textContent = t("sidebar.needs", "Needs you");
+              nw.title = `${proj.needsCount} needing you`;
+              meta.appendChild(nw);
             } else if ((proj.running ?? 0) > 0) {
-              const rd = document.createElement("span");
-              rd.className = "bp-proj-dot bp-proj-dot-run";
-              rd.title = `${proj.running} running`;
-              meta.appendChild(rd);
+              const rw = document.createElement("span");
+              rw.className = "bp-proj-status bp-proj-status-run";
+              rw.textContent = `${proj.running} ${t("sidebar.running.lower", "running")}`;
+              rw.title = `${proj.running} running`;
+              meta.appendChild(rw);
             }
-            if (proj.age) {
+            if (proj.age && (proj.needsCount ?? 0) === 0 && (proj.running ?? 0) === 0) {
               const ageEl = document.createElement("span");
               ageEl.className = "bp-proj-age";
               ageEl.textContent = proj.age;
@@ -2460,7 +2967,25 @@ export class SidebarView {
         }
 
         frag.appendChild(secWrap);
+        renderedAny = true;
       }
+    }
+
+    if (!renderedAny && !q && this.activeTab === "focus") {
+      const empty = document.createElement("div");
+      empty.className = "bp-side-empty bp-focus-clear";
+      const msg = document.createElement("div");
+      msg.textContent = t("sidebar.focus.clear", "Nothing needs you. Nothing is running.");
+      const goProj = document.createElement("button");
+      goProj.type = "button";
+      goProj.className = "bp-text-act-btn";
+      goProj.textContent = t("sidebar.tab.projects", "Projects");
+      goProj.addEventListener("click", () => {
+        this.activeTab = "projects";
+        this.render();
+      });
+      empty.append(msg, goProj);
+      frag.appendChild(empty);
     }
   }
 
@@ -2468,12 +2993,15 @@ export class SidebarView {
     this.addShown = false;
     const q = this.filterText;
 
-    this.renderCrewBand(q);
+    this.renderTabs(q);
+    this.renderCrewDock();
 
     const frag = document.createDocumentFragment();
 
     if (this.sections !== null) {
       this.renderHubSections(frag, q);
+    } else if (!q && this.activeTab === "crew") {
+      this.renderCrewTab(frag, "");
     } else {
       const byProject = new Map<string, ThreadItem[]>();
       for (const th of this.threads) {
