@@ -6,7 +6,17 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 /// A part's hash: the first 8 bytes of SHA-256 over its JSON, as hex. Opaque to clients.
-pub fn part_hash(v: &Value) -> String { hex::encode(&Sha256::digest(v.to_string().as_bytes())[..8]) }
+/// Streams JSON directly into the hasher without allocating an intermediate `String`.
+pub fn part_hash(v: &Value) -> String {
+    struct HashWriter(Sha256);
+    impl std::io::Write for HashWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.update(buf); Ok(buf.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut w = HashWriter(Sha256::new());
+    let _ = serde_json::to_writer(&mut w, v);
+    hex::encode(&w.0.finalize()[..8])
+}
 fn held<'a>(have: &'a Value, key: &str) -> Option<&'a str> { have.get(key).and_then(Value::as_str) }
 /// A part into a reply: its hash into `h` under `key`, the part itself under `wire` unless the client holds it as it is. Whether it was sent.
 fn put(out: &mut serde_json::Map<String, Value>, h: &mut serde_json::Map<String, Value>, have: &Value, key: &str, wire: &str, v: Value) -> bool {
