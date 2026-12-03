@@ -156,7 +156,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/hub-archive"
           cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hub-tests-ubuntu-latest
           path: ${{ runner.temp }}/hub-archive
@@ -215,7 +215,7 @@ jobs:
           cargo build --locked --bin bp-sh
           cp target/debug/bp-sh.exe "$RUNNER_TEMP/hub-archive/bp-sh.exe"
           cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hub-tests-windows-latest
           path: ${{ runner.temp }}/hub-archive
@@ -273,7 +273,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/hub-archive"
           cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hub-tests-macos-latest
           path: ${{ runner.temp }}/hub-archive
@@ -388,7 +388,7 @@ jobs:
           sh test/cef/lifecycle_e2e.sh $G/backplane-gpui native/host/target/fast/backplane-hub 2>&1 | grep -v '^GPUI_METRIC' | tee lifecycle.txt; test ${PIPESTATUS[0]} = 0
       - name: link only
         run: BACKPLANE_CEF=$PWD/native/gpui/target/fast sh test/cef/link_only_e2e.sh native/gpui/target/fast/backplane-gpui native/host/target/fast/backplane-hub
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: browser-linux
