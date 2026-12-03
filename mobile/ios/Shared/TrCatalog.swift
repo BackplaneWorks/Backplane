@@ -4999,6 +4999,12 @@ gpui.rail.no.schematic	No schematic in this project	このプロジェクトに�
 gpui.rail.split.needs.both	Split needs a board and a schematic	分割表示には基板と回路図が必要です	La vista dividida requiere una placa y un esquema
 gpui.rail.no.mech	No mechanical parts in this project	このプロジェクトには機械部品がありません	Este proyecto no tiene piezas mecánicas
 gpui.rail.no.thread	Open a thread to use this	スレッドを開くと使えます	Abre un hilo para usar esto
+gpui.rail.no.review	Nothing to review without a board or a schematic	基板か回路図がないとレビューするものがありません	No hay nada que revisar sin una placa o un esquema
+gpui.rail.badge.diff	{n} files changed	{n} 件のファイルを変更	{n} archivos modificados
+gpui.rail.badge.review	{n} checks failing	{n} 件のチェックが失敗	{n} comprobaciones fallidas
+gpui.rail.badge.terminal	A terminal is running	ターミナルが実行中です	Hay un terminal en ejecución
+gpui.rail.badge.browser	A page is open	ページを開いています	Hay una página abierta
+gpui.rail.add.beside	Add beside the focused tile	フォーカス中のタイルの横に追加	Añadir junto al panel enfocado
 gpui.panestate.next.board	Ask an agent to lay one out.	エージェントに基板のレイアウトを依頼してください。	Pide a un agente que diseñe una placa.
 gpui.panestate.next.schematic	Ask an agent to draw one.	エージェントに回路図の作成を依頼してください。	Pide a un agente que dibuje uno.
 gpui.panestate.next.solid	Ask an agent to lay out a board.	エージェントに基板のレイアウトを依頼してください。	Pide a un agente que diseñe una placa.
@@ -8561,6 +8567,12 @@ web.accounts.send	Send	送信	Enviar
 
     /// history.snap = Before turn {turn}
     static func history_snap(turn: String) -> String { f("history.snap", ["turn": turn]) }
+
+    /// gpui.rail.badge.diff = {n} files changed
+    static func gpui_rail_badge_diff(n: String) -> String { f("gpui.rail.badge.diff", ["n": n]) }
+
+    /// gpui.rail.badge.review = {n} checks failing
+    static func gpui_rail_badge_review(n: String) -> String { f("gpui.rail.badge.review", ["n": n]) }
 
     /// web.clone.first = First message: {text}
     static func web_clone_first(text: String) -> String { f("web.clone.first", ["text": text]) }
