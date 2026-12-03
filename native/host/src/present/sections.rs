@@ -561,7 +561,7 @@ fn wait_due_row(c: &Ctx, p: &MergedProject, w: &Wait) -> Value {
         "icon":base["icon"],"color":base["color"],"css":base["css"],
         "waitOn":w.on,"waitTag":w.tag(),"waitSince":span(c.now.saturating_sub(w.since)),"waitWhen":w.when(c.now),"waitOver":true,"until":w.until,
         "label":w.tag(),"tone":"wait","word":"needs","want":"check","status":"waiting","state":"idle","detail":w.asks(),"ago":span(c.now.saturating_sub(w.since)),
-        "actions":[act("Resume", ""), act("+3 days", "+3d")]})
+        "actions":[act("Resume", ""), act("+3d", "+3d")]})
 }
 /// Whether a project is ready to settle: nothing of it shows (runs, asks, stopped unseen, a live swarm), it waits on nothing, it is not pinned
 /// or quiet already, nothing happened in it for SETTLE_AFTER and the person was not in it within ACTIVE.

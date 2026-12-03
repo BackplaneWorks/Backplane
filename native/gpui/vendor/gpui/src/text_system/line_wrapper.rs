@@ -153,7 +153,7 @@ impl LineWrapper {
 
             if width.floor() > truncate_width {
                 let result =
-                    SharedString::from(format!("{}{}", &line[..truncate_ix], truncation_suffix));
+                    SharedString::from(format!("{}{}", line[..truncate_ix].trim_end(), truncation_suffix)); // (Backplane: no space before the suffix; a mono font draws " …" apart from "…")
                 update_runs_after_truncation(&result, truncation_suffix, runs);
 
                 return result;

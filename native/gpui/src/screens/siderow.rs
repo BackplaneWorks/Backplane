@@ -31,7 +31,7 @@ pub fn dot_of(status: &str, state: &str) -> Dot {
 /// The 6 px dot of a row.
 pub fn dot(light: bool, t: &Value) -> AnyElement {
     // a snoozed thread (a row of Waiting): a small clock where the dot is, so it does not read as a project or as work
-    if t["status"] == "snoozed" { return div().w(px(6.)).flex_shrink_0().flex().justify_center().child(crate::art::icon("clock", 10., theme::color(light, "faint"))).into_any_element() }
+    if t["status"] == "snoozed" { return div().w(px(6.)).flex_shrink_0().flex().justify_center().child(crate::art::icon("clock", 11., theme::color(light, "dim"))).into_any_element() }
     let k = dot_of(t["status"].as_str().unwrap_or(""), t["state"].as_str().unwrap_or(""));
     let col = theme::color(light, k.token);
     div().size(px(6.)).flex_shrink_0().when(k.round, |d| d.rounded_full()).when(k.hollow, |d| d.border_1().border_color(col)).when(!k.hollow, |d| d.bg(col)).into_any_element()
@@ -211,10 +211,13 @@ pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &st
         .on_mouse_down(MouseButton::Right, { let row = t.clone(); cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::thread_items(&row, ""); this.ctx_open(e.position, items, cx); }) })
         .child(div().w(px(6.)).flex_shrink_0().flex().justify_center().child(dot(light, t)))
         // the title has the row; its project is a short column at its end (whole or cut at the column, never mid-row), then its age
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(string(t, "title")))
-        .children((!sub.trim().is_empty()).then(|| div().flex_shrink_0().max_w(crate::scale::tpx(64.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(sub.trim().to_string())))
+        // the title has the row: its project takes only the room the title leaves (a column of 64 at most, cut at its end, gone before the
+        // title loses a letter to it), then its age. Under the pointer the project and the age give their place whole to the row's actions
+        .child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(string(t, "title")))
+        .child(div().flex_1().min_w_0().flex().justify_end().group_hover(group.clone(), |s| s.invisible())
+            .children((!sub.trim().is_empty()).then(|| div().min_w_0().max_w(crate::scale::tpx(64.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(sub.trim().to_string()))))
         .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id))
-        .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago"))))
+        .child(div().flex_shrink_0().group_hover(group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago"))))
         .child(actions_of(cx, light, t, group.clone(), &hover_actions(t)).absolute().right(px(8.)).top_0().bottom_0().pl(px(4.)).pr(px(2.)).group_hover(group, move |s| s.bg(raise)))
         .into_any_element()
 }
