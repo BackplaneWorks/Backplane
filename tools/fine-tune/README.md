@@ -45,3 +45,13 @@ run the exporter over it as a smoke test:
 ```
 python3 tools/fine-tune/export_sft.py tools/fine-tune/fixtures/example.episode.jsonl --out "$BP_TMP/ft-smoke"
 ```
+
+## Backfilling prior Claude Code sessions
+
+To convert an existing Claude Code on-disk session log (`~/.claude/projects/<slug>/<session>.jsonl`)
+into a Backplane `episode.jsonl` bundle (preserving verbatim thinking, tool calls/results,
+token usage, and KiCad DRC/ERC `env.delta` records):
+
+```
+python3 tools/fine-tune/backfill_claude.py session.jsonl --out-dir <home>/fine-tune --redact
+```

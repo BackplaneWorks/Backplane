@@ -138,6 +138,9 @@ def build_sample(start, records, thinking: str, home: bool):
             if meta["outcome"] is None:
                 meta["outcome"] = r.get("outcome")
 
+    if meta["outcome"] is None and meta["turns"] > 0:
+        meta["outcome"] = "completed"
+
     pending_think.clear()
     # a training sample must end on an assistant message
     while messages and messages[-1]["role"] in ("user", "tool"):

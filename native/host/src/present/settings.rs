@@ -789,6 +789,10 @@ fn privacy(st: &State, info: &Value) -> Vec<Value> {
     let mut note = "Anonymous install and usage counts only; never code or secrets.".to_string();
     if !id.is_empty() { note.push_str(&format!(" ID: {id}")); }
     let n = set(st, "telemetry.reset", "").parse::<u64>().unwrap_or(0) + 1;
+    let ft_on = set(st, "fine-tune.capture", "") == "on";
+    let ft_redact = set(st, "fine-tune.capture.redact", "") != "off";
+    let ft_dir = set(st, "fine-tune.capture.dir", "");
+    let ft_where = if ft_dir.is_empty() { "<home>/fine-tune/".to_string() } else { ft_dir.to_string() };
     vec![
         row("Share anonymous usage", &note, vec![btn("On", "telemetry-on", &tm_token(st), on), btn("Off", "setting", "telemetry.share=off", !on)]),
         row("Privacy & support", "Reset anonymous ID, view policy, or report a bug.", vec![
@@ -796,6 +800,10 @@ fn privacy(st: &State, info: &Value) -> Vec<Value> {
             btn("Privacy", "open-url", "https://backplane.works/privacy", false),
             btn("Report an issue", "open-url", &bug_url(info), false),
         ]),
+        row("Fine-tune session capture", &format!("Opt-in local capture of verbatim agent turns (thinking, tool calls/outputs, DRC/ERC & design commits) as episode.jsonl bundles in {ft_where} for post-training. Stays on this machine only; off by default."),
+            vec![btn("On", "setting", "fine-tune.capture=on", ft_on), btn("Off", "setting", "fine-tune.capture=off", !ft_on)]),
+        row("Redact secrets in capture", "Scrub API key patterns (sk-, gh_, AKIA, AIza, Bearer, x-api-key) before writing captured episode.jsonl records.",
+            vec![btn("On", "setting", "fine-tune.capture.redact=on", ft_redact), btn("Off", "setting", "fine-tune.capture.redact=off", !ft_redact)]),
     ]
 }
 

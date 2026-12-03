@@ -59,6 +59,8 @@ pub const SPECS: &[Spec] = &[
     // the switch and the order are one row in Settings (its On/Off), the order the rows under it
     Spec { key: "fallback.on", label: "Failover order", page: "Accounts", default: "on", check: on_off },
     Spec { key: "fallback.chain", label: "Failover order", page: "Accounts", default: fallback::DEFAULT_CHAIN, check: chain },
+    Spec { key: "fine-tune.capture", label: "Fine-tune session capture", page: "About", default: "off", check: on_off },
+    Spec { key: "fine-tune.capture.redact", label: "Redact secrets in capture", page: "About", default: "on", check: on_off },
 ];
 pub fn spec(key: &str) -> Option<&'static Spec> { SPECS.iter().find(|s| s.key == key) }
 

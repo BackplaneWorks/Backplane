@@ -473,7 +473,15 @@ impl RpcHandler for Rv {
                 let (now, seq) = (now_s(), hub.store.len());
                 let aid = format!("r{now}-{seq}");
                 let ev = json!({"$":"ActivityLogged","thread":thread,"act":aid,"tone":review::TONE,"kind":op,"summary":review::op_summary(op, &aid, &j, "person"),"at":now});
-                return match hub.commit(&ev).await { Ok(_) => vec![json!({"t":"reply","id":id,"ok":true})], Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e.to_string()})] };
+                let res = hub.commit(&ev).await;
+                if res.is_ok() {
+                    if let Some(ag) = crate::agents::handle() {
+                        let txt = j.get_str("text", "");
+                        let ckpt = { let c = j.get_str("commit", ""); if c.is_empty() { aid.as_str() } else { c } };
+                        ag.finetune.on_review(thread, ckpt, Some(op), (!txt.is_empty()).then_some(txt), now);
+                    }
+                }
+                return match res { Ok(_) => vec![json!({"t":"reply","id":id,"ok":true})], Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e.to_string()})] };
             }
             // Hub.git -> Hub.folder.job: with no resolved folder nothing is scheduled (law thread_folder_refuses_job)
             let Some(cwd_p) = super::root_of(hub, thread).await else { return vec![threadpath::refusal(id)] };
