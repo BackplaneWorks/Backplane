@@ -69,6 +69,10 @@ fn model_prefix_owner(low: &str) -> Option<&'static str> {
     None
 }
 
+/// The provider whose ids `low` (lowercased) is shaped as (`gpt-*` Codex, `claude-*` and the aliases Claude, `gemini-*` Antigravity...), if any.
+#[allow(dead_code)] // screen-audit compiles this file without the resolver
+pub fn model_owner(low: &str) -> Option<&'static str> { model_prefix_owner(low) }
+
 fn catalog_contains(info: &Value, provider: &str, model: &str) -> bool {
     info.get(provider)
         .and_then(Value::as_array)
