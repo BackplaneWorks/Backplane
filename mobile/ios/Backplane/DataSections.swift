@@ -151,12 +151,12 @@ struct DataSectionHead: View {
         HStack(spacing: 6) {
             Button(action: { if s.fold { toggle() } }) {
                 HStack(spacing: 6) {
-                    if s.fold { Image(systemName: s.open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 12, alignment: .leading) }
                     Text(Tr.t(s.title).uppercased()).dmono(11, bold: s.id == "needs").foregroundStyle(s.id == "needs" ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(1)
                     if (s.fold || s.kind == "threads" || s.kind == "agenda" || s.kind == "waiting") && !hasCountInTitle { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
-                    if !s.summary.isEmpty { Text("· " + s.summary.components(separatedBy: " · ").map { Tr.t($0) }.joined(separator: " · ")).dmono(11).foregroundStyle(summaryColor).lineLimit(1) }
-                    Spacer(minLength: 0)
-                }.frame(minHeight: s.fold ? 44 : 34).contentShape(Rectangle())
+                    if !s.summary.isEmpty { Text("· " + s.summary.components(separatedBy: " · ").map { Tr.t($0) }.joined(separator: " · ")).dmono(11).foregroundStyle(summaryColor).lineLimit(1).truncationMode(.tail) }
+                    Spacer(minLength: 4)
+                    if s.fold { Image(systemName: s.open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim) }
+                }.frame(minHeight: s.fold ? 40 : 32).contentShape(Rectangle())
             }.buttonStyle(.plain)
             if let act = s.headAction, !act.label.isEmpty, let onHeadAct {
                 Button(Tr.t(act.label)) { onHeadAct(act) }
@@ -216,11 +216,20 @@ struct DBoardBadge: View {
 /// A thread row of a section: its title, under it where it is and when, and its status as a word at the right. One whose machine is off is
 /// listed, dimmed, and opens nothing. A snoozed row (the hub's `wake`) says when it comes back.
 struct DataSectionThread: View {
-    let r: DSecRow; var indent: CGFloat = 14; var showProject = false; var faded = false
+    let r: DSecRow; var indent: CGFloat = 14; var showProject = false; var faded = false; var sectionId = ""
     var onAct: ((String, String) -> Void)? = nil
     let open: (String) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
+    private var displayPill: HomePill? {
+        if !r.wake.isEmpty { return HomePill(label: Tr.t("Snoozed"), tone: "dim", symbol: "clock") }
+        guard let p = r.pill else { return nil }
+        if sectionId == "running" { return HomePill(label: p.label, tone: "run", symbol: p.symbol) }
+        return p
+    }
+    private var showDetail: Bool {
+        r.kind != "wait" && sectionId != "running" && r.wake.isEmpty && !r.detail.isEmpty
+    }
     private var meta: String {
         var parts: [String] = []
         if r.kind == "wait" {
@@ -255,10 +264,10 @@ struct DataSectionThread: View {
                         }
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
-                if r.pill != nil || !meta.isEmpty || r.checks == "passed" || r.checks == "failed" || (r.kind == "wait" && !r.actions.isEmpty) || (dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty) {
+                if displayPill != nil || !meta.isEmpty || r.checks == "passed" || r.checks == "failed" || (r.kind == "wait" && !r.actions.isEmpty) || (dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        if let p = r.pill { DStatusPill(pill: p).accessibilityIdentifier("data.section.pill." + r.id) }
-                        if r.pill != nil && !meta.isEmpty { Text("·").dui(12).foregroundStyle(BackplaneDesign.faint) }
+                        if let p = displayPill { DStatusPill(pill: p).accessibilityIdentifier("data.section.pill." + r.id) }
+                        if displayPill != nil && !meta.isEmpty { Text("·").dui(12).foregroundStyle(BackplaneDesign.faint) }
                         if !meta.isEmpty { Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
                         if dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty {
                             Text("· " + timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
@@ -282,7 +291,7 @@ struct DataSectionThread: View {
                         }
                     }.dChromeCap()
                 }
-                if r.kind != "wait" && !r.detail.isEmpty {
+                if showDetail {
                     Text(r.detail).dui(13).foregroundStyle(detailColor).lineLimit(2).multilineTextAlignment(.leading)
                         .accessibilityIdentifier("data.section.detail." + r.id)
                 }
