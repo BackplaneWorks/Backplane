@@ -576,12 +576,12 @@ impl Backplane {
         let light = self.light();
         let c = |name: &str| theme::color(light, name);
         let reg = self.screens.reg.clone();
-        let e = self.data["thread"]["entries"][ei].clone();
-        let id = string(&e, "id");
+        let e = &self.data["thread"]["entries"][ei];
+        let id = string(e, "id");
         reg.borrow_mut().enter(ei, &id);
         let kind = e["kind"].as_str().unwrap_or("");
-        let text = string(&e, "text");
-        let stamp = string(&e, "stamp");
+        let text = string(e, "text");
+        let stamp = string(e, "stamp");
         // a reply whose stream was on screen takes the streamed row's place as it is: no fade, no slide
         let was_streamed = kind == "assistant" && !id.starts_with('@') && !self.screens.streamed.is_empty() && { let a: String = self.screens.streamed.trim().chars().take(60).collect(); text.trim_start().starts_with(&a) };
         let allow_rel = {
@@ -602,7 +602,7 @@ impl Backplane {
                         other_ref_words.push(word);
                     }
                 }
-                let (body, inline_models) = crate::screens::timeline::user_text_with_models_scoped(&reg, light, &text, &other_ref_words, &model_chips, allow_rel);
+                let (body, inline_models) = crate::screens::timeline::user_text_with_models_cached(&mut self.screens.parsed, &id, &reg, light, &text, &other_ref_words, &model_chips, allow_rel);
                 let wide = crate::screens::timeline::bubble_full_width_with_chips(&text, &e["attachments"], !inline_models.is_empty());
                 let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, self.screens.attacher.target.as_ref(), &self.screens.images);
                 // r05: a follow-up the agent has not read yet: its text a step dimmer, its time ("not read yet · 06:13") in the queued colour
@@ -635,7 +635,7 @@ impl Backplane {
                 }
             }
             "fold" => {
-                let value = string(&e, "value");
+                let value = string(e, "value");
                 self.screens.parts.rows_ctl.push(CtlEntry { id: format!("fold:{id}"), label: text.clone(), ctl: Ctl::Fold(value.clone()) });
                 // the label is one clipped line beside the chevron, never wider than the row; the chevron is centred on it
                 div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(
@@ -646,15 +646,12 @@ impl Backplane {
                         // a click opens and shuts it, and the keyboard too: Tab to it, Enter or Space (screens/thought.rs)
                         .map(|d| crate::screens::thought::keyed(d, &id, value, light, cx))).into_any_element()
             }
-            // the agent still working: a blue square that breathes beside the word (the one animation on screen, only while this row is; blue as the sidebar's and the head's working dots, 0.14's --st-work)
+            // the agent still working: a blue square that breathes beside the word in its own isolated view so the 83 ms pulse never rebuilds the timeline
             "assistant" if id.starts_with("@live:") || id.starts_with("@working:") => {
-                // drawn at crate::part::PULSE's rate, not every display frame: each step draws this part (the visible messages) and the root's shell again
-                let (d, dots) = crate::part::pulse(self.started.elapsed());
-                self.screens.parts.tick(Backplane::timeline_part, crate::part::PULSE, cx);
-                let square = div().size(px(12.)).flex_shrink_0().flex().items_center().justify_center().child(div().size(px(5. + 7. * d)).opacity(0.45 + 0.55 * d).bg(c("accent")));
-                div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().items_center().gap_2().text_color(c("dim")).child(square)
-                    // the dots count up and start over: "Working." "Working.." "Working..." (a fixed width so the line does not jitter)
-                    .child(div().min_w(px(86.)).child(format!("{}{}", trs("Working"), ".".repeat(dots)))).into_any_element()
+                let started = self.started;
+                let pulse = self.screens.working_pulse.get_or_insert_with(|| cx.new(|_| crate::screens::timeline::WorkingPulse::new(started, light))).clone();
+                if pulse.read(cx).light != light { pulse.update(cx, |p, _| p.light = light); }
+                div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(pulse).into_any_element()
             }
             "assistant" => {
                 let mut col = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().flex_col().gap_2();
@@ -668,7 +665,7 @@ impl Backplane {
                 let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, streaming, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
                 let tools = if streaming { div() } else { msg_tools(cx, light, &id, &text, del) };
                 // s04: a reply inside a turn has no stamp of its own; its time (`hover`) shows while the pointer is on it
-                let hover = string(&e, "hover"); let group = SharedString::from(format!("msg-{id}"));
+                let hover = string(e, "hover"); let group = SharedString::from(format!("msg-{id}"));
                 // (after Copy and Reply, so the hidden time leaves no gap in front of them)
                 let foot = div().flex().items_center().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint"));
                 // (the stamp, "Finished 03:55 · 46s", is selectable as the reply above it is)
@@ -676,27 +673,28 @@ impl Backplane {
                     else { foot.child(if stamp.is_empty() { div().into_any_element() } else { crate::screens::timeline::line_text(&reg, light, crate::i18n::trs(&stamp), "") }).child(tools) };
                 col.group(group).when(!streaming, |d| d.child(foot)).into_any_element()
             }
-            "term" => self.term_card(&e, light, cx),
-            "handoff" => crate::screens::handoff::card(cx, light, &e),
-            "halt" => crate::screens::halt::card(self, cx, light, &e),
-            "step" => crate::screens::histbar::step_row(cx, light, &e),
+            "term" => { let e = e.clone(); self.term_card(&e, light, cx) }
+            "handoff" => crate::screens::handoff::card(cx, light, e),
+            "halt" => { let e = e.clone(); crate::screens::halt::card(self, cx, light, &e) }
+            "step" => crate::screens::histbar::step_row(cx, light, e),
             // an Agent or Task call: its subagent's own view opens from it (the hub names it `sub`)
-            _ if !string(&e, "sub").is_empty() => {
-                let key = string(&e, "sub");
-                self.screens.parts.rows_ctl.push(CtlEntry { id: format!("sub:{key}"), label: string(&e, "label"), ctl: Ctl::Sub(key.clone()) });
+            _ if !string(e, "sub").is_empty() => {
+                let key = string(e, "sub");
+                self.screens.parts.rows_ctl.push(CtlEntry { id: format!("sub:{key}"), label: string(e, "label"), ctl: Ctl::Sub(key.clone()) });
                 let rid = format!("sub:{key}");
                 with_rect(div().id(SharedString::from(format!("e-{id}"))), || rid).w_full().flex().items_center().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")))
                     .on_click(cx.listener(move |this, _, _, cx| this.sub_open(key.clone(), cx)))
-                    .child(div().flex_shrink_0().text_color(c("faint")).child(string(&e, "label"))).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string()))
+                    .child(div().flex_shrink_0().text_color(c("faint")).child(string(e, "label"))).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string()))
                     .child(div().flex_shrink_0().text_color(c("accent")).child(trs("Open"))).child(ic(light, "chevron-right", 12., "accent")).into_any_element()
             }
             // s03: the call that runs now, in an open fold of the running turn: its name in the accent with the live mark beside it
             _ if !text.is_empty() && e["now"] == true => div().id(SharedString::from(format!("e-{id}"))).flex().items_center().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("text"))
-                .child(div().size(px(6.)).flex_shrink_0().bg(c("accent"))).child(div().text_color(c("accent")).child(string(&e, "label"))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string())).into_any_element(),
+                .child(div().size(px(6.)).flex_shrink_0().bg(c("accent"))).child(div().text_color(c("accent")).child(string(e, "label"))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string())).into_any_element(),
             // a thought (#1325): folded to its first line, opened by a click or Enter on it (screens/thought.rs), as a run of tool calls is
             _ if e["folds"] == true && !text.is_empty() => {
                 let body = match e["blocks"].as_array() { Some(b) if e["open"] == true && !b.is_empty() => { let parsed = self.screens.parsed.get(&id, &text, b); crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) }
                     _ if e["open"] == true => vec![crate::screens::timeline::user_text_scoped(&reg, light, &text, &[], allow_rel)], _ => vec![] };
+                let e = e.clone();
                 crate::screens::thought::row(self, cx, light, &e, body)
             }
             // an activity: its kind faint, what it did on one line (a heredoc's first line, "…"), as 0.14's .act; an error, a warning or a restart says all of it
@@ -704,7 +702,7 @@ impl Backplane {
                 // a row of a run the person opened (the hub's `run`; a steer is one too): all the call says, wrapped and selectable, where it was one clipped
                 // line. The hub sends these rows only while the run is open and bounds each (present/thread.rs `detail`), and the list draws only the rows
                 // on screen, so a shut run costs its one row.
-                let tone = string(&e, "tone"); let in_run = run_row(&e); let whole = act_whole(&tone) || in_run;
+                let tone = string(e, "tone"); let in_run = run_row(e); let whole = act_whole(&tone) || in_run;
                 let body = match e["blocks"].as_array() {
                     Some(b) if !b.is_empty() => {
                         let parsed = self.screens.parsed.get(&id, &text, b);
@@ -719,11 +717,11 @@ impl Backplane {
                 };
                 // a long or many-line row drawn on one line: all of it under the pointer
                 let tip = (!whole && e["blocks"].as_array().map_or(true, |b| b.is_empty()) && act_cut(&text)).then(|| text.chars().take(2000).collect::<String>());
-                div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(div().flex_shrink_0().text_color(c("faint")).child(crate::i18n::trs(&string(&e, "label")))).child(body)
+                div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(div().flex_shrink_0().text_color(c("faint")).child(crate::i18n::trs(&string(e, "label")))).child(body)
                     .when_some(tip, |d, t| d.tooltip(crate::keys::tip_raw(&t, "", light))).into_any_element()
             }
             // a call whose summary is only its name (WebSearch, TaskUpdate...): its name alone, so an open fold shows as many rows as it counts
-            _ if !string(&e, "label").is_empty() => div().id(SharedString::from(format!("e-{id}"))).flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(&e, "label")).into_any_element(),
+            _ if !string(e, "label").is_empty() => div().id(SharedString::from(format!("e-{id}"))).flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(e, "label")).into_any_element(),
             _ => div().into_any_element(),
         };
         // the message the find bar (or Find across threads) is on: a band in the accent beside it
