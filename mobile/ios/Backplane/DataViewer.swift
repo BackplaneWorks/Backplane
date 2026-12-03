@@ -198,7 +198,13 @@ struct DataViewerView: View {
                 ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
-                        ForEach(strip) { item in
+                        ForEach(Array(strip.enumerated()), id: \.element.id) { idx, item in
+                            if idx > 0 && !item.group.isEmpty && !strip[idx - 1].group.isEmpty && item.group != strip[idx - 1].group {
+                                Rectangle()
+                                    .fill(BackplaneDesign.line)
+                                    .frame(width: 1, height: 18)
+                                    .padding(.horizontal, 2)
+                            }
                             let t = item.tab
                             let active = !item.disabled && t == tab
                             let label = Tr.t(item.label.isEmpty ? t : item.label)
@@ -220,10 +226,15 @@ struct DataViewerView: View {
                                 }
                             } label: {
                                 VStack(spacing: 0) {
-                                    Text(label).dui(15, weight: active ? .semibold : .regular)
-                                        .foregroundStyle(active ? BackplaneDesign.accent : item.disabled ? BackplaneDesign.faint : BackplaneDesign.dim)
-                                        .padding(.horizontal, 14)
-                                        .frame(minHeight: 42)
+                                    HStack(spacing: 5) {
+                                        Text(label).dui(15, weight: active ? .semibold : .regular)
+                                            .foregroundStyle(active ? BackplaneDesign.accent : item.disabled ? BackplaneDesign.faint : BackplaneDesign.dim)
+                                        if let badge = item.badge {
+                                            viewerRailBadge(badge)
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 42)
                                     Rectangle()
                                         .fill(active ? BackplaneDesign.accent : Color.clear)
                                         .frame(height: 2)
@@ -232,7 +243,11 @@ struct DataViewerView: View {
                             }
                             .accessibilityIdentifier("data.vtab." + t)
                             .accessibilityAddTraits(active ? [.isSelected] : [])
-                            .accessibilityValue(item.disabled ? (item.why.isEmpty ? Tr.t("Disabled") : Tr.t("Disabled") + ": " + Tr.t(item.why)) : "")
+                            .accessibilityValue(
+                                item.disabled
+                                    ? (item.why.isEmpty ? Tr.t("Disabled") : Tr.t("Disabled") + ": " + Tr.t(item.why))
+                                    : (item.badge.map { $0.isDot ? "" : $0.text } ?? "")
+                            )
                             .accessibilityHint(item.disabled ? Tr.t(item.why) : "")
                             .id(t)
                         }
@@ -401,6 +416,58 @@ struct DataViewerView: View {
                 let onFile = (client.sheets.first { $0.file == cur } ?? client.sheets.first)?.file ?? ""
                 DataPickerList(title: Tr.t("Sheets"), search: client.sheets.count > 10, rows: client.sheets.enumerated().map { i, s in DataPickerRow(id: s.file, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.file == onFile, depth: s.depth, path: DSheet.path(client.sheets, i)) }) { v in sheetPick = v == client.sheets.first?.file ? "" : v; target = nil; choosing = nil }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func viewerRailBadge(_ badge: DViewerRailBadge) -> some View {
+        let toneColor: Color = {
+            switch badge.tone {
+            case "bad": return BackplaneDesign.bad
+            case "warn": return BackplaneDesign.warn
+            case "ok": return BackplaneDesign.ok
+            case "dim": return BackplaneDesign.dim
+            default: return BackplaneDesign.accent
+            }
+        }()
+        if badge.isDot {
+            Circle()
+                .fill(toneColor)
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+        } else if badge.tone == "bad" || badge.tone == "ok" {
+            Text(verbatim: badge.text)
+                .dmono(10)
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 16, minHeight: 15)
+                .background(RoundedRectangle(cornerRadius: 4).fill(toneColor))
+                .accessibilityHidden(true)
+        } else if badge.tone == "warn" {
+            // Outlined pill distinguishes warn from solid bad in greyscale
+            Text(verbatim: badge.text)
+                .dmono(10)
+                .foregroundStyle(toneColor)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 16, minHeight: 15)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(BackplaneDesign.panel)
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(toneColor, lineWidth: 1.2))
+                )
+                .accessibilityHidden(true)
+        } else {
+            Text(verbatim: badge.text)
+                .dmono(10)
+                .foregroundStyle(toneColor)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 16, minHeight: 15)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(toneColor.opacity(0.16))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(toneColor.opacity(0.55), lineWidth: 1))
+                )
+                .accessibilityHidden(true)
         }
     }
 }

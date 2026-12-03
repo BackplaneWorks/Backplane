@@ -5,6 +5,13 @@
 // and read by pane-header layout controls instead.
 import { trs } from "./i18n";
 
+export type RailBadgeTone = "accent" | "bad" | "warn" | "ok" | "dim";
+
+export interface RailBadge {
+  text?: string;
+  tone: RailBadgeTone;
+}
+
 export interface RailEntry {
   id: string;
   label: string;
@@ -14,11 +21,29 @@ export interface RailEntry {
   state: "on" | "off" | "disabled";
   why?: string;
   present?: boolean;
+  fold?: boolean;
+  badge?: RailBadge;
 }
 
-/** Rail entries drawn as buttons on the right rail (drops legacy `commands` and `layout` actions like Split). */
+export interface RailBadgeSpec {
+  kind: "dot" | "pill";
+  text: string;
+  tone: RailBadgeTone;
+}
+
+const VALID_TONES = new Set<RailBadgeTone>(["accent", "bad", "warn", "ok", "dim"]);
+
+/** Normalize a hub-supplied `badge` into a dot (empty text) or pill (non-empty text). */
+export function railBadgeSpec(badge?: RailBadge): RailBadgeSpec | null {
+  if (!badge) return null;
+  const tone: RailBadgeTone = VALID_TONES.has(badge.tone) ? badge.tone : "accent";
+  const text = typeof badge.text === "string" ? badge.text.trim() : "";
+  return { kind: text ? "pill" : "dot", text, tone };
+}
+
+/** Rail entries drawn as buttons on the right rail (drops legacy `commands`, `layout` actions like Split, and `fold: true` rows). */
 export function visibleRailEntries(items: RailEntry[]): RailEntry[] {
-  return items.filter((it) => it.id !== "commands" && it.group !== "layout" && it.id !== "split");
+  return items.filter((it) => it.id !== "commands" && it.group !== "layout" && it.id !== "split" && it.fold !== true);
 }
 
 /** Layout action entry (e.g. `split`, group `"layout"`) kept on the wire for pane-header layout controls. */
@@ -103,16 +128,45 @@ export class RailView {
       "bp-rail-btn" + (isOn ? " active" : "") + (isPresent ? " present" : "") + (isDisabled ? " disabled" : "");
     btn.disabled = isDisabled;
     btn.setAttribute("aria-pressed", isOn ? "true" : "false");
+    const badge = !isDisabled ? railBadgeSpec(item.badge) : null;
     if (isDisabled) {
       btn.title = why || label;
       if (why) btn.setAttribute("data-why", why);
     } else {
-      btn.title = item.key ? `${label} (${item.key.toUpperCase()})` : label;
+      const baseTitle = item.key ? `${label} (${item.key.toUpperCase()})` : label;
+      const lines = [baseTitle];
+      if (item.id === "review") lines.push(trs("BOM, Checks, Comments, Release"));
+      if (badge) {
+        if (item.id === "review" && badge.kind === "pill") {
+          lines.push(badge.tone === "bad" ? `${badge.text} ${trs("checks failing")}` : `${badge.text} ${trs("checks")}`);
+        } else if (item.id === "diff" && badge.kind === "pill") {
+          lines.push(`${badge.text} ${trs("files changed")}`);
+        } else if (item.id === "terminal" && badge.kind === "dot" && badge.tone === "ok") {
+          lines.push(trs("A terminal is running"));
+        } else if (item.id === "browser" && badge.kind === "dot" && badge.tone === "ok") {
+          lines.push(trs("A page is open"));
+        } else if (badge.kind === "pill") {
+          lines.push(badge.text);
+        }
+      }
+      btn.title = lines.join("\n");
     }
     btn.setAttribute("data-rail-id", item.id);
     btn.setAttribute("data-testid", `rail-${item.id}`);
 
-    btn.appendChild(makeIcon(item.icon));
+    const iconWrap = document.createElement("span");
+    iconWrap.className = "bp-rail-icon-wrap";
+    iconWrap.appendChild(makeIcon(item.icon));
+    if (badge) {
+      const b = document.createElement("span");
+      b.className = (badge.kind === "pill" ? "bp-rail-badge" : "bp-rail-dot") + ` bp-rail-tone-${badge.tone}`;
+      b.setAttribute("aria-hidden", "true");
+      b.setAttribute("data-testid", `rail-badge-${item.id}`);
+      b.setAttribute("data-tone", badge.tone);
+      if (badge.kind === "pill") b.textContent = badge.text;
+      iconWrap.appendChild(b);
+    }
+    btn.appendChild(iconWrap);
     const lbl = document.createElement("span");
     lbl.className = "bp-rail-lbl";
     lbl.textContent = label;

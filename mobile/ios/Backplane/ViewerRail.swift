@@ -3,20 +3,42 @@ import Foundation
 // The phone viewer's horizontal strip driven by the hub's `viewer.rail` reply (feature `rail`, docs/PHONE-DATA.md).
 // Pure filter, mapping, state-reconciliation, and ordered watch-replacement rules (mirrors Android `ViewerRail.kt`).
 
+struct DViewerRailBadge: Decodable, Equatable {
+    var text: String
+    var tone: String
+    var isDot: Bool { text.isEmpty }
+    enum CodingKeys: String, CodingKey { case text, tone }
+    init(text: String = "", tone: String = "accent") {
+        self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.tone = tone.isEmpty ? "accent" : tone
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        let rawText = (try? c.decode(String.self, forKey: .text)) ?? ""
+        let rawTone = (try? c.decode(String.self, forKey: .tone)) ?? "accent"
+        text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        tone = rawTone.isEmpty ? "accent" : rawTone
+    }
+}
+
 struct DViewerRailEntry: Decodable, Equatable {
     var id: String
     var label: String
     var group: String
     var state: String
     var why: String
-    enum CodingKeys: String, CodingKey { case id, label, group, state, why }
-    init(id: String, label: String, group: String, state: String, why: String = "") {
-        self.id = id; self.label = label; self.group = group; self.state = state; self.why = why
+    var fold: Bool
+    var badge: DViewerRailBadge?
+    enum CodingKeys: String, CodingKey { case id, label, group, state, why, fold, badge }
+    init(id: String, label: String, group: String, state: String, why: String = "", fold: Bool = false, badge: DViewerRailBadge? = nil) {
+        self.id = id; self.label = label; self.group = group; self.state = state; self.why = why; self.fold = fold; self.badge = badge
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         func s(_ k: CodingKeys, _ def: String = "") -> String { (try? c.decode(String.self, forKey: k)) ?? def }
         id = s(.id); label = s(.label); group = s(.group); state = s(.state, "off"); why = s(.why)
+        fold = (try? c.decode(Bool.self, forKey: .fold)) ?? false
+        badge = try? c.decodeIfPresent(DViewerRailBadge.self, forKey: .badge)
     }
 }
 
@@ -67,9 +89,11 @@ struct DViewerRailTab: Equatable, Identifiable {
     var id: String
     var tab: String
     var label: String
+    var group: String = ""
     var disabled: Bool
     var on: Bool
     var why: String
+    var badge: DViewerRailBadge? = nil
 }
 
 /// Split layout toggle state derived from the hub's `group == "layout"` (`id == "split"`) rail entry.
@@ -367,32 +391,37 @@ enum ViewerRail {
     static func isSplitDesignTab(_ tab: String) -> Bool { splitDesignTabs.contains(tab) }
 
     static let fallbackTabs: [DViewerRailTab] = [
-        "board", "schematic", "3d", "mech", "files", "diff", "review", "browser",
-    ].map { id in
+        ("board", "design"), ("schematic", "design"), ("3d", "design"), ("mech", "design"),
+        ("files", "work"), ("diff", "work"), ("review", "work"), ("browser", "work"),
+    ].map { id, group in
         let tab = idToTab[id]!
-        return DViewerRailTab(id: id, tab: tab, label: tab, disabled: false, on: false, why: "")
+        return DViewerRailTab(id: id, tab: tab, label: tab, group: group, disabled: false, on: false, why: "")
     }
 
     static func tabForId(_ id: String) -> String? { idToTab[id] }
     static func idForTab(_ tab: String) -> String { tabToId[tab] ?? tab.lowercased() }
 
     /// Filter and map the hub's ordered `viewer.rail` entries to the phone strip.
-    /// Preserves hub order, drops `group == "tools"`, `group == "layout"` (Split lives in the header layout toggle),
+    /// Preserves hub order, drops `fold == true`, `group == "tools"`, `group == "layout"` (Split lives in the header layout toggle),
     /// and unsupported ids (`simulation`, `gerbers` unless supported).
     /// Does NOT substitute `fallbackTabs` when empty: an authoritative empty reply stays empty.
     static func phoneTabs(_ entries: [DViewerRailEntry], gerbersSupported: Bool) -> [DViewerRailTab] {
         entries.compactMap { e in
+            if e.fold { return nil }
             if e.group == "tools" || e.group == "layout" || e.id == "split" { return nil }
             if e.id == "simulation" { return nil }
             if e.id == "gerbers" && !gerbersSupported { return nil }
             guard let tab = idToTab[e.id] else { return nil }
+            let isDisabled = e.state == "disabled"
             return DViewerRailTab(
                 id: e.id,
                 tab: tab,
                 label: e.label.isEmpty ? tab : e.label,
-                disabled: e.state == "disabled",
+                group: e.group,
+                disabled: isDisabled,
                 on: e.state == "on",
-                why: e.why
+                why: e.why,
+                badge: isDisabled ? nil : e.badge
             )
         }
     }
