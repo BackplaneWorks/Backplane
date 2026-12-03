@@ -37,7 +37,7 @@ fn head(this: &Backplane, cx: &mut Context<Backplane>, light: bool, s: &Value, c
     let mut d = crate::ui::with_rect(div().id(SharedString::from(format!("sec-{id}"))), { let id = id.clone(); move || format!("section:{id}") })
         // one quiet line: the title and its count on the gutter every row starts on, what it says of itself, its one press, and its fold at the end
         .flex().items_center().gap_2().h(crate::scale::tpx(super::sidetabs::HEAD)).mt(px(6.)).pl(px(super::sidetabs::GUTTER)).pr(px(super::sidetabs::GUTTER - 4.)).text_size(crate::scale::tpx(11.)).text_color(if needs { c("bad") } else { c("faint") })
-        .child(div().flex_shrink_0().whitespace_nowrap().child(label))
+        .child(div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(label))
         // what the section says of itself after its count (the hub's `summary`: "Fab in 3d", "2 due", "1 unread"), so a shut one still says when to look
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(summary_color(light, &string(s, "summaryTone"))).child(phrases(&string(s, "summary"))));
     // its one press (the hub's `headAction`: Recent's "Settle 3" puts every project that is ready to settle in Quiet)
@@ -142,8 +142,8 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
             .child(div().text_color(c(super::siderow::WAIT)).child(trs(&w.tag)))
             .children((!w.when.is_empty()).then(|| crate::screens::siderow::sep(light)))
             .children((!w.when.is_empty()).then(|| div().text_color(c(if w.over { super::siderow::WAIT } else { "dim" })).child(trs(&w.when))))))
-        // how old it is, said only when that says something (the hub's `age`: nothing under three days); a row that waits says when it asks instead
-        .children((!life.age.is_empty() && life.wait.as_ref().map_or(true, |w| w.when.is_empty())).then(|| div().flex_shrink_0().group_hover(proj_group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&life.age))))
+        // how old it is, said only when that says something (the hub's `age`: nothing under a day), on a row with nothing live; a row that waits says when it asks instead
+        .children((!life.age.is_empty() && running == 0 && needs_n == 0 && life.wait.as_ref().map_or(true, |w| w.when.is_empty())).then(|| div().flex_shrink_0().group_hover(proj_group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&life.age))))
         .children((!dots.is_empty()).then(|| div().flex().gap_1().items_center().children(dots)))
         // what of it runs (its rows are in Running): a count in the running colour, outlined as the Working label is
         // (a dot, not a boxed digit: the rows themselves are above; the number is in its tip)
@@ -329,7 +329,7 @@ impl Backplane {
                         if running {
                             let sub = if t["chat"] == true { String::new() } else { let s = string(t, "project"); if s.is_empty() { s } else { crate::streamer::project_shown(&s) } };
                             // (one dot colour in Running: every row there is at work, whether it works itself or watches what it started)
-                            let mut r = running_row(t, false); r["status"] = serde_json::json!("active");
+                            let mut r = running_row(t, false); r["status"] = serde_json::json!("active"); r["sideWidth"] = serde_json::json!(self.local.sidebar_px);
                             rows.push(crate::screens::siderow::compact_row(cx, light, &r, &sub, on_show, ctl)); continue
                         }
                         let pid = string(t, "projectKey");
@@ -362,7 +362,7 @@ impl Backplane {
                         }
                         let sub = if r["chat"] == true { String::new() } else { let p = string(r, "project"); if p.is_empty() { p } else { crate::streamer::project_shown(&p) } };
                         // a snoozed thread: one line, its clock, and when it wakes ("in 1d")
-                        let mut t = running_row(r, false); t["ago"] = serde_json::json!(wakes_in(&string(r, "ago")));
+                        let mut t = running_row(r, false); t["ago"] = serde_json::json!(wakes_in(&string(r, "ago"))); t["sideWidth"] = serde_json::json!(self.local.sidebar_px);
                         let on_show = { let id = string(r, "id"); id.rsplit('|').next() == Some(self.selected.as_str()) && self.project_page.is_none() };
                         rows.push(crate::screens::siderow::compact_row(cx, light, &t, &sub, on_show, ctl));
                     }

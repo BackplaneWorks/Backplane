@@ -487,7 +487,7 @@ pub const WAITS: [(&str, &str, u64, &str); 6] = [("fab", "Fab", 7, "Boards arriv
 /// The spans a wait can be put off by, from the Needs you row and the menu: (value, words, seconds).
 pub const WAIT_MORE: [(&str, &str, u64); 3] = [("+3d", "3 days", 3 * 86400), ("+1w", "1 week", 7 * 86400), ("+2w", "2 weeks", 14 * 86400)];
 /// A project row says its age from here on (a row of forty "2h" is noise; "3w" on four rows is the point).
-pub const AGE_FROM: u64 = 3 * 86400;
+pub const AGE_FROM: u64 = 86400;
 /// A project nothing happened in for this long, with nothing running, asked or waited on, is ready to settle (Make quiet in one press).
 pub const SETTLE_AFTER: u64 = 7 * 86400;
 #[derive(Clone, Debug, PartialEq, Eq)]

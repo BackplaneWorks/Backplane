@@ -65,7 +65,7 @@ fn note_token(mood: &str) -> &'static str { match bot_tag_tone(mood) { TagTone::
 fn crew_head(cx: &mut Context<Backplane>, light: bool, title: &str, n: usize, add_id: &'static str, add: &str, action: &'static str) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     div().flex().items_center().h(crate::scale::tpx(HEAD)).mt(px(6.)).pl(px(GUTTER)).pr(px(GUTTER)).gap_2().text_size(crate::scale::tpx(11.)).text_color(c("faint"))
-        .child(div().flex_1().child(format!("{} {n}", trs(title).to_uppercase())))
+        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(format!("{} {n}", trs(title).to_uppercase())))
         .child(with_rect(div().id(add_id), move || add_id.to_string()).flex().items_center().gap(px(3.)).h(px(20.)).px(px(4.)).cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
             .child(ic(light, "plus", 12., "dim")).child(trs(add))
             .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action(action.into(), String::new())); cx.notify(); }))).into_any_element()

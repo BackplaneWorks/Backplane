@@ -1103,7 +1103,7 @@ fn key_of(rows: &[MergedProject], name: &str) -> String { rows.iter().find(|p| p
 fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { assert!(s.apply(&set(k, v, NOW))); } }
 #[test] fn spans_ages_and_waits_read_and_write() {
     assert_eq!([span(3600), span(DAY), span(13 * DAY), span(14 * DAY), span(69 * DAY), span(70 * DAY), span(400 * DAY)], ["1d", "1d", "13d", "2w", "9w", "2mo", "13mo"]);
-    assert_eq!([age(NOW, NOW - 2 * DAY), age(NOW, NOW - 3 * DAY), age(NOW, NOW - 35 * DAY), age(NOW, 0)], ["", "3d", "5w", ""], "an age is said only when it says something");
+    assert_eq!([age(NOW, NOW - 3600), age(NOW, NOW - 2 * DAY), age(NOW, NOW - 3 * DAY), age(NOW, NOW - 35 * DAY), age(NOW, 0)], ["", "2d", "3d", "5w", ""], "an age is said from a day on: every project with nothing live says how long, with no tagging");
     let w = wait_parse("fab|100|200").unwrap(); assert_eq!((w.on, w.since, w.until, w.tag(), w.asks()), ("fab", 100, 200, "Fab", "Boards arrived?"));
     assert!(wait_parse("").is_none() && wait_parse("nonsense|1|2").is_none() && wait_parse("fab|x|2").is_none() && wait_parse("fab|1").is_none());
     let w = Wait { on: "parts", since: NOW - 4 * DAY, until: NOW + 3 * DAY + 60 };
