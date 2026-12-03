@@ -108,6 +108,12 @@ export function frameAffectsRail(frame: Record<string, unknown> | null | undefin
   return t === "term.open" || t === "term.close" || t === "term.exit" || t === "term.state";
 }
 
+/** True when the visible rail contains only `tools` entries (e.g. bot room with Terminal alone), so desktop collapses the 72px column to a corner button. */
+export function isToolsOnlyRail(items: ReadonlyArray<RailEntry>): boolean {
+  const visible = visibleRailEntries(items);
+  return visible.length > 0 && visible.every((it) => it.group === "tools");
+}
+
 /** Rail entries drawn as buttons on the right rail (drops legacy `commands`, `layout` actions like Split, and `fold: true` rows). */
 export function visibleRailEntries(items: RailEntry[]): RailEntry[] {
   return items.filter((it) => it.id !== "commands" && it.group !== "layout" && it.id !== "split" && it.fold !== true);
@@ -254,135 +260,149 @@ export class RailView {
   public render(): void {
     const pages = this.items.filter((x) => x.group !== "tools");
     const tools = this.items.filter((x) => x.group === "tools");
-
-    const pagesShell = document.createElement("div");
-    pagesShell.className = "bp-rail-pages-shell";
-
-    const pagesWrap = document.createElement("div");
-    pagesWrap.className = "bp-rail-pages";
-    const pageButtons: { item: RailEntry; btn: HTMLButtonElement }[] = [];
-    let prevGroup: string | undefined;
-    for (const item of pages) {
-      if (prevGroup !== undefined && item.group !== prevGroup) {
-        const sep = document.createElement("div");
-        sep.className = "bp-rail-rule";
-        pagesWrap.appendChild(sep);
-      }
-      prevGroup = item.group;
-      const btn = this.renderButton(item);
-      pageButtons.push({ item, btn });
-      pagesWrap.appendChild(btn);
-    }
-
-    const leftEdge = document.createElement("button");
-    leftEdge.type = "button";
-    leftEdge.className = "bp-rail-edge bp-rail-edge-left";
-    leftEdge.setAttribute("data-testid", "rail-overflow-left");
-    leftEdge.setAttribute("aria-label", trs("More tabs left"));
-    leftEdge.hidden = true;
-
-    const rightEdge = document.createElement("button");
-    rightEdge.type = "button";
-    rightEdge.className = "bp-rail-edge bp-rail-edge-right";
-    rightEdge.setAttribute("data-testid", "rail-overflow-right");
-    rightEdge.setAttribute("aria-label", trs("More tabs right"));
-    rightEdge.hidden = true;
-
-    let leftTargetBtn: HTMLButtonElement | null = null;
-    let rightTargetBtn: HTMLButtonElement | null = null;
-
-    leftEdge.addEventListener("click", () => {
-      if (leftTargetBtn) {
-        leftTargetBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-      } else {
-        pagesWrap.scrollBy({ left: -Math.max(120, Math.round(pagesWrap.clientWidth * 0.7)), behavior: "smooth" });
-      }
-    });
-    rightEdge.addEventListener("click", () => {
-      if (rightTargetBtn) {
-        rightTargetBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-      } else {
-        pagesWrap.scrollBy({ left: Math.max(120, Math.round(pagesWrap.clientWidth * 0.7)), behavior: "smooth" });
-      }
-    });
-
-    const renderEdge = (
-      edge: HTMLButtonElement,
-      dir: "left" | "right",
-      visible: boolean,
-      offscreen: { item: RailEntry; btn: HTMLButtonElement }[]
-    ): HTMLButtonElement | null => {
-      edge.hidden = !visible;
-      if (!visible) return null;
-      const picked = pickOffscreenBadge(offscreen.map((x) => x.item));
-      edge.replaceChildren();
-      const chev = document.createElement("span");
-      chev.className = "bp-rail-edge-chev";
-      chev.textContent = dir === "left" ? "‹" : "›";
-      if (picked) {
-        const ind = document.createElement("span");
-        ind.className =
-          (picked.spec.kind === "pill" ? "bp-rail-edge-pill" : "bp-rail-edge-dot") +
-          ` bp-rail-tone-${picked.spec.tone}`;
-        if (picked.spec.kind === "pill") ind.textContent = picked.spec.text;
-        if (dir === "left") edge.append(chev, ind);
-        else edge.append(ind, chev);
-        return offscreen.find((x) => x.item.id === picked.id)?.btn ?? null;
-      }
-      edge.append(chev);
-      return null;
-    };
-
-    const syncFade = (): void => {
-      const isHorizontal =
-        typeof getComputedStyle === "function" && getComputedStyle(pagesWrap).flexDirection === "row";
-      if (!isHorizontal) {
-        pagesWrap.classList.remove("bp-fade-left", "bp-fade-right");
-        leftEdge.hidden = true;
-        rightEdge.hidden = true;
-        leftTargetBtn = null;
-        rightTargetBtn = null;
-        return;
-      }
-      const canLeft = pagesWrap.scrollLeft > 2;
-      const canRight = pagesWrap.scrollLeft + pagesWrap.clientWidth < pagesWrap.scrollWidth - 2;
-      pagesWrap.classList.toggle("bp-fade-left", canLeft);
-      pagesWrap.classList.toggle("bp-fade-right", canRight);
-      const viewLeft = pagesWrap.scrollLeft;
-      const viewRight = pagesWrap.scrollLeft + pagesWrap.clientWidth;
-      const clippedLeft = canLeft
-        ? pageButtons.filter((x) => x.btn.offsetLeft + x.btn.offsetWidth < viewLeft + 12)
-        : [];
-      const clippedRight = canRight
-        ? pageButtons.filter((x) => x.btn.offsetLeft + x.btn.offsetWidth > viewRight - 12)
-        : [];
-      leftTargetBtn = renderEdge(leftEdge, "left", canLeft, clippedLeft);
-      rightTargetBtn = renderEdge(rightEdge, "right", canRight, clippedRight);
-    };
-    pagesWrap.addEventListener("scroll", syncFade, { passive: true });
-    this.pagesRo?.disconnect();
-    this.pagesRo = null;
-    if (typeof ResizeObserver !== "undefined") {
-      this.pagesRo = new ResizeObserver(syncFade);
-      this.pagesRo.observe(pagesWrap);
-    }
-
-    pagesShell.append(pagesWrap, leftEdge, rightEdge);
+    const toolsOnly = pages.length === 0 && tools.length > 0;
+    this.el.classList.toggle("bp-rail-tools-only", toolsOnly);
 
     const frag = document.createDocumentFragment();
-    frag.appendChild(pagesShell);
+    this.pagesRo?.disconnect();
+    this.pagesRo = null;
 
-    if (tools.length > 0) {
-      const toolsWrap = document.createElement("div");
-      toolsWrap.className = "bp-rail-tools";
-      for (const item of tools) {
-        toolsWrap.appendChild(this.renderButton(item));
+    if (!toolsOnly) {
+      const pagesShell = document.createElement("div");
+      pagesShell.className = "bp-rail-pages-shell";
+
+      const pagesWrap = document.createElement("div");
+      pagesWrap.className = "bp-rail-pages";
+      const pageButtons: { item: RailEntry; btn: HTMLButtonElement }[] = [];
+      let prevGroup: string | undefined;
+      for (const item of pages) {
+        if (prevGroup !== undefined && item.group !== prevGroup) {
+          const sep = document.createElement("div");
+          sep.className = "bp-rail-rule";
+          pagesWrap.appendChild(sep);
+        }
+        prevGroup = item.group;
+        const btn = this.renderButton(item);
+        pageButtons.push({ item, btn });
+        pagesWrap.appendChild(btn);
       }
-      frag.appendChild(toolsWrap);
+
+      const leftEdge = document.createElement("button");
+      leftEdge.type = "button";
+      leftEdge.className = "bp-rail-edge bp-rail-edge-left";
+      leftEdge.setAttribute("data-testid", "rail-overflow-left");
+      leftEdge.setAttribute("aria-label", trs("More tabs left"));
+      leftEdge.hidden = true;
+
+      const rightEdge = document.createElement("button");
+      rightEdge.type = "button";
+      rightEdge.className = "bp-rail-edge bp-rail-edge-right";
+      rightEdge.setAttribute("data-testid", "rail-overflow-right");
+      rightEdge.setAttribute("aria-label", trs("More tabs right"));
+      rightEdge.hidden = true;
+
+      let leftTargetBtn: HTMLButtonElement | null = null;
+      let rightTargetBtn: HTMLButtonElement | null = null;
+
+      leftEdge.addEventListener("click", () => {
+        if (leftTargetBtn) {
+          leftTargetBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+        } else {
+          pagesWrap.scrollBy({ left: -Math.max(120, Math.round(pagesWrap.clientWidth * 0.7)), behavior: "smooth" });
+        }
+      });
+      rightEdge.addEventListener("click", () => {
+        if (rightTargetBtn) {
+          rightTargetBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+        } else {
+          pagesWrap.scrollBy({ left: Math.max(120, Math.round(pagesWrap.clientWidth * 0.7)), behavior: "smooth" });
+        }
+      });
+
+      const renderEdge = (
+        edge: HTMLButtonElement,
+        dir: "left" | "right",
+        visible: boolean,
+        offscreen: { item: RailEntry; btn: HTMLButtonElement }[]
+      ): HTMLButtonElement | null => {
+        edge.hidden = !visible;
+        if (!visible) return null;
+        const picked = pickOffscreenBadge(offscreen.map((x) => x.item));
+        edge.replaceChildren();
+        const chev = document.createElement("span");
+        chev.className = "bp-rail-edge-chev";
+        chev.textContent = dir === "left" ? "‹" : "›";
+        if (picked) {
+          const ind = document.createElement("span");
+          ind.className =
+            (picked.spec.kind === "pill" ? "bp-rail-edge-pill" : "bp-rail-edge-dot") +
+            ` bp-rail-tone-${picked.spec.tone}`;
+          if (picked.spec.kind === "pill") ind.textContent = picked.spec.text;
+          if (dir === "left") edge.append(chev, ind);
+          else edge.append(ind, chev);
+          return offscreen.find((x) => x.item.id === picked.id)?.btn ?? null;
+        }
+        edge.append(chev);
+        return null;
+      };
+
+      const syncFade = (): void => {
+        const isHorizontal =
+          typeof getComputedStyle === "function" && getComputedStyle(pagesWrap).flexDirection === "row";
+        if (!isHorizontal) {
+          pagesWrap.classList.remove("bp-fade-left", "bp-fade-right");
+          leftEdge.hidden = true;
+          rightEdge.hidden = true;
+          leftTargetBtn = null;
+          rightTargetBtn = null;
+          return;
+        }
+        const canLeft = pagesWrap.scrollLeft > 2;
+        const canRight = pagesWrap.scrollLeft + pagesWrap.clientWidth < pagesWrap.scrollWidth - 2;
+        pagesWrap.classList.toggle("bp-fade-left", canLeft);
+        pagesWrap.classList.toggle("bp-fade-right", canRight);
+        const viewLeft = pagesWrap.scrollLeft;
+        const viewRight = pagesWrap.scrollLeft + pagesWrap.clientWidth;
+        const clippedLeft = canLeft
+          ? pageButtons.filter((x) => x.btn.offsetLeft + x.btn.offsetWidth < viewLeft + 12)
+          : [];
+        const clippedRight = canRight
+          ? pageButtons.filter((x) => x.btn.offsetLeft + x.btn.offsetWidth > viewRight - 12)
+          : [];
+        leftTargetBtn = renderEdge(leftEdge, "left", canLeft, clippedLeft);
+        rightTargetBtn = renderEdge(rightEdge, "right", canRight, clippedRight);
+      };
+      pagesWrap.addEventListener("scroll", syncFade, { passive: true });
+      if (typeof ResizeObserver !== "undefined") {
+        this.pagesRo = new ResizeObserver(syncFade);
+        this.pagesRo.observe(pagesWrap);
+      }
+
+      // Dedicated flex slots flanking pagesWrap so overflow badge pills never cover adjacent tabs.
+      pagesShell.append(leftEdge, pagesWrap, rightEdge);
+      frag.appendChild(pagesShell);
+
+      if (tools.length > 0) {
+        const toolsWrap = document.createElement("div");
+        toolsWrap.className = "bp-rail-tools";
+        for (const item of tools) {
+          toolsWrap.appendChild(this.renderButton(item));
+        }
+        frag.appendChild(toolsWrap);
+      }
+
+      this.el.replaceChildren(frag);
+      syncFade();
+      requestAnimationFrame(syncFade);
+      return;
     }
 
+    const toolsWrap = document.createElement("div");
+    toolsWrap.className = "bp-rail-tools";
+    for (const item of tools) {
+      toolsWrap.appendChild(this.renderButton(item));
+    }
+    frag.appendChild(toolsWrap);
     this.el.replaceChildren(frag);
-    syncFade();
-    requestAnimationFrame(syncFade);
   }
 }
