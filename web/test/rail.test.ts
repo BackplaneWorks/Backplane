@@ -126,6 +126,7 @@ describe("web viewer rail filtering", () => {
     expect(infoAffectsRail({ "provider.notice": null })).toBe(false);
     expect(infoAffectsRail({ "kicad.checks.abc123": { errors: 0, warnings: 12 } })).toBe(true);
     expect(infoAffectsRail({ "rail.diff": { t1: 3 } })).toBe(true);
+    expect(infoAffectsRail({ "rail.term": { t1: "run" } })).toBe(true);
     expect(infoAffectsRail({ "browser.tabs.t1": { url: "http://127.0.0.1:8080" } })).toBe(true);
     expect(frameAffectsRail({ t: "info", info: { "kicad.checks.deadbeef": { warnings: 12 } } })).toBe(true);
     expect(frameAffectsRail({ t: "info", info: { "provider.notice": {} } })).toBe(false);

@@ -84,7 +84,7 @@ export function infoAffectsRail(info: Record<string, unknown> | null | undefined
   if (!info || typeof info !== "object") return false;
   for (const key of Object.keys(info)) {
     if (
-      key === "rail.diff" ||
+      key.startsWith("rail.") ||
       key.startsWith("kicad.checks.") ||
       key.startsWith("browser.tabs.") ||
       key.startsWith("term.")
