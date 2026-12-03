@@ -71,8 +71,6 @@ pub enum Cmd {
     Steer { text: String, reply: oneshot::Sender<Result<(), String>> },
     /// A Claude start that could not get an account goes again (`Actor::account_retry`): the message that started the turn (msg, text, what the agent gets).
     Retry { msg: String, text: String, agent_text: String },
-    /// #1304: the wait for an answer to the person's mid-turn message `msg` is over (`unanswered::after_ms`): the thread says so if it is still unanswered.
-    Unanswered { msg: String },
     /// #1304 `thread_reply`: the agent says something to the person now (an answer to their mid-turn message, a status), posted as its message while the turn goes on.
     Say { text: String, reply: oneshot::Sender<Result<String, String>> },
 }
@@ -360,13 +358,6 @@ impl Agents {
         if tx.try_send(Cmd::Say { text, reply }).is_err() { return (false, json!({"error": "the thread is busy; try again"})) }
         match rx.await { Ok(Ok(msg)) => (true, json!({"posted": msg, "note": "The person sees it now. Carry on with the work."})), Ok(Err(e)) => (false, json!({"error": e})), Err(_) => (false, json!({"error": "the thread's agent stopped"})) }
     }
-    /// #1304 `thread.again`: the person's mid-turn words the agent has not answered (`unanswered.<thread>`) go again as a new turn, the running one stopped first.
-    pub async fn again(self: &Arc<Self>, thread: &str) -> Result<(), String> {
-        let v: Value = serde_json::from_str(&self.world().await.setting(&unanswered::key(thread)).to_string()).unwrap_or(Value::Null);
-        let text = v["text"].as_str().unwrap_or("").to_string(); if text.trim().is_empty() { return Err("no message of yours is waiting for an answer".into()) }
-        self.interrupt(thread).await?; if let Some(m) = self.mailroom() { m.stopping(thread).await }
-        self.deliver_person(thread, &hub_id("m", now_s(), self.seq()), &text, vec![]).await
-    }
     /// Optional per-task budget actions (`thread.budget`): raise, set, unlimited, default, or stop.
     pub async fn budget_act(self: &Arc<Self>, thread: &str, action: &str, value: &str) -> Result<(), String> {
         let now = now_s();
@@ -567,7 +558,7 @@ impl Agents {
 
 struct Rpc(Arc<Agents>);
 impl RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.again", "thread.budget", "thread.quota", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp"] }
+    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.budget", "thread.quota", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             // the hub's own requests (`/give`, from commands/give.rs): a connection (client 1 and up) could say anything there, so it is never heard
@@ -650,9 +641,6 @@ impl RpcHandler for Rpc {
             if method == "thread.retitle" { // the thread menu's Regenerate title: the person asked, so it replaces even a title they typed
                 let ag = self.0.clone(); let th = th.to_string(); let r = ag.retitle(&th, None, true).await;
                 return vec![match r { Ok(t) => json!({"t":"reply","id":id,"ok":true,"result":{"title":t}}), Err(e) => err(id, &e) }]
-            }
-            if method == "thread.again" { // #1304: the notice's Send again: the running turn stops and the person's unanswered words start a new one
-                return vec![match self.0.again(th).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
             if method == "thread.budget" { // optional per-task budget actions (agents/budget.rs): raise, set, unlimited, default, stop
                 let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -825,10 +813,6 @@ struct Actor {
     /// Infinite context (agents/recall.rs): the process being started is a new turn's, in a fresh session that gets the view; `steering`: the Codex-shaped run being
     /// started is a steer of the running turn, which keeps its session
     recall_fresh: bool, steering: bool,
-    /// #1304: the person's messages into the running turn the agent has not answered yet (msg, text, at), oldest first, and whether the thread says so (`unanswered.<thread>`)
-    unanswered: Vec<(String, String, u64)>, unanswered_shown: bool,
-    /// #1304 `unanswered::due`: when the oldest of them was sent, and the tool calls the agent started since
-    unanswered_since: Option<Instant>, unanswered_tools: u32,
 }
 
 /// The state a line's events end the turn in.
@@ -847,7 +831,7 @@ async fn recv_opt(r: &mut Option<mpsc::Receiver<String>>) -> Option<Vec<String>>
 async fn exit_opt(r: &mut Option<oneshot::Receiver<Exit>>) -> Result<Exit, oneshot::error::RecvError> { match r { Some(rx) => rx.await, None => std::future::pending().await } }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, unanswered: vec![], unanswered_shown: false, unanswered_since: None, unanswered_tools: 0 } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false } }
 
     async fn run(mut self, mut rx: mpsc::Receiver<Cmd>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1)); tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -883,14 +867,6 @@ impl Actor {
                 let u = w.setting(&format!("usage.{}", self.th)).to_string(); let mut it = u.split('/').map(|x| x.parse::<u64>().unwrap_or(0)); (p, (it.next().unwrap_or(0), it.next().unwrap_or(0))) };
             halt::enrich(&mut ev, if prov.is_empty() { "claude" } else { &prov }, usage, now_s());
         }
-        // #1304: an assistant message or the turn's end answers the person's mid-turn messages: the thread's notice goes with it
-        // a tool call started past them counts toward the notice (unanswered::due): reaching TOOLS looks again now, or once after_ms is over
-        if !self.unanswered.is_empty() && !self.unanswered_shown && !unanswered::answers(&ev) {
-            let n = ev.iter().filter(|e| unanswered::is_tool(e)).count() as u32;
-            if n > 0 { let was = self.unanswered_tools; self.unanswered_tools += n;
-                if was < unanswered::TOOLS && self.unanswered_tools >= unanswered::TOOLS { let m = self.unanswered[0].0.clone(); self.unanswered_check(m, 0) } }
-        }
-        if !self.unanswered.is_empty() && unanswered::answers(&ev) { self.unanswered.clear(); self.unanswered_since = None; self.unanswered_tools = 0; if std::mem::take(&mut self.unanswered_shown) { ev.push(set(unanswered::key(&self.th), String::new(), now_s())) } }
         // Optional per-task budget (agents/budget.rs; off by default): if TurnUsage pushes spend to/past the cap, record pause state now.
         let batch_cost: u64 = ev.iter().filter(|e| e["$"] == "TurnUsage" && e["thread"].as_str() == Some(self.th.as_str())).filter_map(|e| e["cost"].as_u64()).sum();
         if batch_cost > 0 {
@@ -968,14 +944,6 @@ impl Actor {
                 let (t, cwd) = { let w = self.ag.world().await; (w.threads.get(&self.th).cloned(), w.cwd(&self.th)) };
                 match t { Some(t) if t.turn == "running" && self.live_proc.is_none() && self.last_user == msg && !t.archived && !t.deleted => self.claude_send(&t, &cwd, &msg, &text, &agent_text, now_s()).await, _ => self.acct_tries = 0 }
             }
-            Cmd::Unanswered { msg } => {
-                if self.unanswered.iter().any(|u| u.0 == msg) && !self.unanswered_shown && (self.cx.running || self.ag.world().await.running(&self.th)) {
-                    let waited = self.unanswered_since.map_or(u64::MAX, |t| t.elapsed().as_millis() as u64);
-                    match unanswered::due(waited, self.unanswered_tools, unanswered::after_ms(), unanswered::quiet_ms()) {
-                        None => { self.unanswered_shown = true; let v = unanswered::value(&self.unanswered); self.commit(vec![set(unanswered::key(&self.th), v, now_s())]).await }
-                        Some(ms) => self.unanswered_check(msg, ms),
-                    } }
-            }
             Cmd::Say { text, reply } => {
                 let (now, th) = (now_s(), self.th.clone()); let msg = hub_id("say", now, self.ag.seq());
                 self.commit(vec![json!({"$":"MessagePosted","thread":th,"msg":msg,"role":"assistant","text":text,"at":now})]).await; let _ = reply.send(Ok(msg));
@@ -1030,7 +998,7 @@ impl Actor {
             if let Some((from, kind, r)) = &origin { ev.push(json!({"$":"MessageFrom","thread":self.th,"msg":msg,"from":from,"kind":kind,"ref":r,"at":now})) }
             ev.extend(extra);
             self.commit(ev).await; self.recent.push_back(msg.clone()); if self.recent.len() > RECENT { self.recent.pop_front(); }
-            if midturn { let agent = unanswered::wrap(&text); return self.steer_as(text, agent).await } // the note, but no notice: the turn starts again with the message (unanswered.rs)
+            if midturn { let agent = unanswered::wrap(&text); return self.steer_as(text, agent).await } // the note asking for a thread_reply (unanswered.rs)
             return self.steer(text).await }
         self.codex = codex; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
         let was_running = self.cx.running || t.turn == "running"; // Ride.post: a turn that starts on an idle thread takes the mail waiting for it
@@ -1080,7 +1048,6 @@ impl Actor {
         let agent_text = if handed.is_empty() { agent_text } else { format!("{handed}\n\n{agent_text}") };
         let agent_text = { let w = self.ag.world().await; rules::rules_agent(&rules::rules_block(&w.st, w.bot(&th), &t.project), &agent_text) }; // Rules.agent: the standing rules come first
         if codex { let run = if ride.is_empty() { agent_text.clone() } else { format!("{}\n\n{}", codex::ride_input(&ride), agent_text) }; self.codex_run(&t, &cwd, &run).await; return Ok(()) }
-        if midturn { self.unanswered_arm(&msg, &text, now) }
         self.claude_send(&t, &cwd, &msg, &text, &agent_text, now).await;
         Ok(())
     }
@@ -1134,18 +1101,6 @@ impl Actor {
         vec![json!({"$":"MessagePosted","thread":self.th,"msg":format!("{msg}:before"),"role":"assistant","text":kept,"at":now})]
     }
     async fn steer(&mut self, text: String) -> Result<(), String> { let agent = text.clone(); self.steer_as(text, agent).await }
-    /// #1304: the person's mid-turn message (to Claude) is waiting for an answer: once `unanswered::due` says so, the thread says so (Cmd::Unanswered).
-    fn unanswered_arm(&mut self, msg: &str, text: &str, at: u64) {
-        if self.unanswered.is_empty() { self.unanswered_since = Some(Instant::now()); self.unanswered_tools = 0 }
-        self.unanswered.push((msg.to_string(), text.to_string(), at));
-        if self.unanswered_shown { let (ag, th, v) = (self.ag.clone(), self.th.clone(), unanswered::value(&self.unanswered)); tokio::spawn(async move { let _ = ag.hub.commit_many(&[set(unanswered::key(&th), v, now_s())]).await; }); return } // already said: the newer words join it
-        self.unanswered_check(msg.to_string(), unanswered::quiet_ms().min(unanswered::after_ms())); // the first look; due says when the next one is
-    }
-    /// Cmd::Unanswered for `msg` after `ms`.
-    fn unanswered_check(&self, msg: String, ms: u64) {
-        let (tx, cmd) = (self.ag.actor(&self.th), Cmd::Unanswered { msg });
-        tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(ms)).await; let _ = tx.send(cmd).await; });
-    }
     /// `text` is what the timeline's steer row names; `agent` what the agent gets (the person's mid-turn words with the note ahead of them).
     async fn steer_as(&mut self, text: String, agent: String) -> Result<(), String> {
         if crate::copy::turn_gated(false) { return Err(crate::copy::TURN_LINE.into()) } // Copy.turns: nobody pressed this start

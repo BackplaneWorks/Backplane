@@ -50,7 +50,6 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "term.stop"
         | "term.write"
         | "thread.act"
-        | "thread.again"
         | "thread.budget"
         | "thread.quota"
         | "thread.context.mcp"

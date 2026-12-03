@@ -1696,8 +1696,6 @@ impl Render for Backplane {
                         .when(chrome, |d| d.children(crate::screens::review::view(cx, light, &thread["review"]))
                         .children(crate::screens::planmode::bar(cx, light, thread))
                         .children(crate::screens::order::view(cx, light, &thread["order"]))
-                        // #1304: the agent has not answered the person's mid-turn message (screens/unanswered.rs)
-                        .children(crate::screens::unanswered::view(cx, light, &thread["unanswered"]))
                         // Optional per-task spend budget prompt (screens/budget.rs; null when off)
                         .children(crate::screens::budget::view(cx, light, &thread["budget"]))
                         // Optional unattended usage-window stop prompt (screens/budget.rs; null when off)

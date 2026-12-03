@@ -70,10 +70,10 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_hello_capabilities_and_both_encodings() {
-    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "unanswered", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project"]));
+    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project"]));
     let (_h, port) = up("hello").await;
     let mut ws = open(port, "&enc=json").await; let v = next(&mut ws).await;
-    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "unanswered", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
+    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
     // the default is binary CBOR with plain string keys
     let mut c = open(port, "").await; let m = tokio::time::timeout(Duration::from_secs(5), c.next()).await.unwrap().unwrap().unwrap();
     let Message::Binary(b) = m else { panic!("binary") }; assert!(b.windows(5).any(|w| w == b"proto"), "plain keys, not the hub's dictionary");
@@ -1168,14 +1168,12 @@ async fn socket_with_browser_enforces_policy_activity_and_revoke_over_generic_st
 }
 
 #[tokio::test]
-async fn viewer_follow_and_hello_theme_and_unanswered_on_data1() {
-    let unans = crate::agents::unanswered::value(&[("m1".into(), "Status?".into(), 100)]);
+async fn viewer_follow_and_hello_theme_on_data1() {
     let more = format!(
-        "{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n",
         json!({"$":"SettingSet","key":"ui.theme","value":"light","at":1700000040}),
         json!({"$":"SettingSet","key":"ui.lang","value":"en","at":1700000041}),
         json!({"$":"TurnChanged","thread":"t1","state":"running","at":1700000042}),
-        json!({"$":"SettingSet","key":crate::agents::unanswered::key("t1"),"value":unans,"at":1700000043}),
     );
     let (hub, port) = up_with("viewer-follow-unans", &more).await;
     let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?data=1&enc=json&token=tok")).await.unwrap();
@@ -1183,12 +1181,12 @@ async fn viewer_follow_and_hello_theme_and_unanswered_on_data1() {
     assert_eq!(hello["theme"], "light");
     assert_eq!(hello["locale"], "en");
     let feats: Vec<&str> = hello["features"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    for f in ["follow", "unanswered"] { assert!(feats.contains(&f), "missing feature {f}"); }
+    assert!(feats.contains(&"follow"), "missing feature follow"); assert!(!feats.contains(&"unanswered"), "the hasn't-answered notice is gone");
 
     ws.send(Message::Text(json!({"id":1,"m":"thread.entries","p":{"thread":"t1"}}).to_string().into())).await.unwrap();
     let en: Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
     assert_eq!(en["ok"], true);
-    assert_eq!(en["result"]["unanswered"]["text"], "Status?");
+    assert!(en["result"].get("unanswered").is_none(), "no hasn't-answered notice");
 
     ws.send(Message::Text(json!({"id":2,"m":"viewer.follow","p":{"thread":"t1","action":"on"}}).to_string().into())).await.unwrap();
     let f1: Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
@@ -1277,7 +1275,7 @@ async fn socket_with_browser_closes_immediately_on_web_enabled_setting_set() {
 async fn socket_with_browser_drops_in_flight_handle_reply_when_disabled_mid_call() {
     struct HeldRpc { started: Arc<tokio::sync::Notify>, release: Arc<tokio::sync::Notify> }
     impl RpcHandler for HeldRpc {
-        fn methods(&self) -> &'static [&'static str] { &["thread.again"] }
+        fn methods(&self) -> &'static [&'static str] { &["thread.quota"] }
         fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, _p: &'a Value) -> Fut<'a, Vec<Value>> {
             let (started, release, id) = (self.started.clone(), self.release.clone(), id.clone());
             Box::pin(async move {
@@ -1304,7 +1302,7 @@ async fn socket_with_browser_drops_in_flight_handle_reply_when_disabled_mid_call
     let (mut ws, _) = tokio_tungstenite::client_async("ws://bp.ts.net/ws?data=1&enc=json", client_io).await.unwrap();
     let _hello: Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
 
-    ws.send(Message::Text(json!({"id":1,"m":"thread.again","p":{"thread":"t1"}}).to_string().into())).await.unwrap();
+    ws.send(Message::Text(json!({"id":1,"m":"thread.quota","p":{"thread":"t1","action":"x"}}).to_string().into())).await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), started.notified()).await.unwrap();
     // Disable web access while handle() is mid-flight, then release the handler
     hub.hub.commit(&json!({"$":"SettingSet","key":"web.enabled","value":"0","at":1700000051})).await.unwrap();
