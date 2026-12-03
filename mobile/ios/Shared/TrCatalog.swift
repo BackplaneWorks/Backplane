@@ -2924,6 +2924,32 @@ gpui.buy.now	Buy now	今すぐ購入	Comprar ahora
 gpui.order.buy.now.price	Buy now · {price}	今すぐ購入 · {price}	Comprar ahora · {price}
 gpui.order.requote	Re-quote	再見積もり	Recotizar
 gpui.order.unavailable.line	Can't be priced right now — ask again later	現在は価格を算出できません — 後でもう一度お試しください	No se puede cotizar ahora mismo — pregunta más tarde
+gpui.order.notes	Notes for manufacturing (optional)	製造へのメモ（任意）	Notas para fabricación (opcional)
+gpui.order.notes.hint	e.g. lead-free solder only, special packaging	例: 鉛フリーはんだのみ、特別な梱包	p. ej., solo soldadura sin plomo, embalaje especial
+gpui.order.notes.long	Notes can be at most {max} characters.	メモは最大 {max} 文字までです。	Las notas pueden tener como máximo {max} caracteres.
+gpui.order.notes.sending	Sending your notes…	メモを送信しています…	Enviando tus notas…
+gpui.order.notes.failed	Your notes were not sent, so checkout did not open.	メモが送信されなかったため、決済画面は開かれませんでした。	Tus notas no se enviaron, así que el pago no se abrió.
+gpui.order.spec.layers	Copper layers	銅箔層数	Capas de cobre
+gpui.order.spec.thickness	Thickness	板厚	Grosor
+gpui.order.spec.mask	Solder mask	ソルダーマスク	Máscara de soldadura
+gpui.order.spec.finish	Surface finish	表面処理	Acabado superficial
+gpui.order.spec.copper	Copper weight	銅箔厚	Peso del cobre
+gpui.order.spec.qty	Quantity	数量	Cantidad
+gpui.order.spec.assembled	Assembled	実装	Ensambladas
+gpui.order.spec.sides	Assembly sides	実装面	Caras de ensamblaje
+gpui.order.spec.no	No	なし	No
+gpui.order.spec.top	Top side	表面	Cara superior
+gpui.order.spec.bottom	Bottom side	裏面	Cara inferior
+gpui.order.spec.both	Both sides	両面	Ambas caras
+gpui.order.spec.green	Green	緑	Verde
+gpui.order.spec.black	Black	黒	Negro
+gpui.order.spec.white	White	白	Blanco
+gpui.order.spec.blue	Blue	青	Azul
+gpui.order.spec.red	Red	赤	Rojo
+gpui.order.spec.yellow	Yellow	黄	Amarillo
+gpui.order.spec.purple	Purple	紫	Morado
+gpui.order.spec.hasl	HASL with lead	有鉛HASL（はんだレベラー）	HASL con plomo
+gpui.order.spec.haslfree	Lead-free HASL	鉛フリーHASL（はんだレベラー）	HASL sin plomo
 gpui.badge.away	{name} · away	{name} · 不在	{name} · ausente
 gpui.badge.again	Pick again	選び直す	Elegir de nuevo
 gpui.badge.on	on {name}	{name} 上	en {name}
@@ -6950,6 +6976,9 @@ web.accounts.send	Send	送信	Enviar
 
     /// gpui.order.buy.now.price = Buy now · {price}
     static func gpui_order_buy_now_price(price: String) -> String { f("gpui.order.buy.now.price", ["price": price]) }
+
+    /// gpui.order.notes.long = Notes can be at most {max} characters.
+    static func gpui_order_notes_long(max: String) -> String { f("gpui.order.notes.long", ["max": max]) }
 
     /// gpui.badge.away = {name} · away
     static func gpui_badge_away(name: String) -> String { f("gpui.badge.away", ["name": name]) }

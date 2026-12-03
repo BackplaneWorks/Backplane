@@ -114,6 +114,7 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
     hub.register_rpc(Arc::new(zone::ZoneRpc));
     let _desks = alerts::start(&hub);
     hub.register_rpc(Arc::new(fab::FabRpc));
+    hub.register_rpc(Arc::new(order::OrderRpc));
     hub.register_rpc(Arc::new(skill_install::SkillRpc));
     hub.register_rpc(Arc::new(accounts::AccountsDefault));
     hub.register_rpc(Arc::new(privacy::PrivacyIds));

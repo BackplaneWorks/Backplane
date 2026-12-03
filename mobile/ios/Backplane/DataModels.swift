@@ -479,16 +479,24 @@ struct DHits: Decodable { var messages: [DHit]
 struct DOrderStep: Decodable, Equatable { var label = ""; var mark = ""
     init(from d: Decoder) throws { let c = try d.container(keyedBy: K.self); label = (try? c.decode(String.self, forKey: .label)) ?? ""; mark = (try? c.decode(String.self, forKey: .mark)) ?? "" }
     enum K: String, CodingKey { case label, mark } }
+/// A board's specs as the hub says them before Buy now: its name and label/value rows (English words drawn through Tr.t).
+struct DOrderSpecRow: Decodable, Equatable { var label = ""; var value = ""
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: K.self); label = (try? c.decode(String.self, forKey: .label)) ?? ""; value = (try? c.decode(String.self, forKey: .value)) ?? "" }
+    enum K: String, CodingKey { case label, value } }
+struct DOrderSpec: Decodable, Equatable { var name = ""; var rows: [DOrderSpecRow] = []
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: K.self); name = (try? c.decode(String.self, forKey: .name)) ?? ""; rows = (try? c.decode([DOrderSpecRow].self, forKey: .rows)) ?? [] }
+    enum K: String, CodingKey { case name, rows } }
 struct DOrder: Decodable, Equatable {
-    var name = "", line = "", total = "", customs = "", pay = "", label = "", estimateWarnings = ""; var waiting = false; var leadDays = 0; var steps: [DOrderStep] = []
+    var name = "", line = "", total = "", customs = "", pay = "", label = "", estimateWarnings = ""; var waiting = false; var leadDays = 0; var steps: [DOrderStep] = []; var specs: [DOrderSpec] = []
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self); func s(_ k: K) -> String { (try? c.decode(String.self, forKey: k)) ?? "" }
         name = s(.name); line = s(.line); total = s(.total); customs = s(.customs); pay = s(.pay); label = s(.label)
         waiting = (try? c.decode(Bool.self, forKey: .waiting)) ?? false; steps = (try? c.decode([DOrderStep].self, forKey: .steps)) ?? []
         leadDays = max(0, (try? c.decode(Int.self, forKey: .lead_days)) ?? 0)
         estimateWarnings = s(.estimate_warnings)
+        specs = (try? c.decode([DOrderSpec].self, forKey: .specs)) ?? []
     }
-    enum K: String, CodingKey { case name, line, total, customs, pay, label, waiting, steps, lead_days, estimate_warnings }
+    enum K: String, CodingKey { case name, line, total, customs, pay, label, waiting, steps, lead_days, estimate_warnings, specs }
     /// Only an http(s) link opens.
     var payURL: URL? { (pay.hasPrefix("https://") || pay.hasPrefix("http://")) ? URL(string: pay) : nil }
 }

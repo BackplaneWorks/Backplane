@@ -2443,6 +2443,15 @@ struct DataOrderCard: View {
             if !order.customs.isEmpty { Text(Tr.t(order.customs)).dmono(11).foregroundStyle(BackplaneDesign.dim) }
             if order.leadDays > 0 { Text(Tr.order_lead_days(days: order.leadDays)).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("thread.order.lead") }
             if !order.estimateWarnings.isEmpty { Text(Tr.order_estimate_warnings(warnings: order.estimateWarnings)).dmono(11).foregroundStyle(BackplaneDesign.warn).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("thread.order.warnings") }
+            // every board's specs before Buy now (the hub's words: layers, finish in words, quantity, assembly)
+            ForEach(Array(order.specs.enumerated()), id: \.offset) { _, b in
+                VStack(alignment: .leading, spacing: 2) {
+                    if !b.name.isEmpty { Text(b.name).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text) }
+                    ForEach(Array(b.rows.enumerated()), id: \.offset) { _, r in
+                        HStack(alignment: .top, spacing: 8) { Text(Tr.t(r.label)).dmono(11).foregroundStyle(BackplaneDesign.dim).frame(width: 120, alignment: .leading); Text(Tr.t(r.value)).dmono(11).foregroundStyle(BackplaneDesign.text) }
+                    }
+                }.accessibilityIdentifier("thread.order.specs")
+            }
             if let u = order.payURL { Button(Tr.t(order.label.isEmpty ? "Buy now" : order.label)) { openURL(u) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("thread.order.pay") }
         }
         .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))

@@ -2070,6 +2070,13 @@ private fun OrderCard(o: DataClient.Order) {
         if (o.customs.isNotEmpty()) DMono(Tr.t(o.customs), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.customs"), lines = 4)
         if (o.leadDays > 0) DMono(Msg.order_lead_days(o.leadDays), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.lead"))
         if (o.estimateWarnings.isNotEmpty()) DMono(Msg.order_estimate_warnings(o.estimateWarnings), dwarn, 11, Modifier.testTag("thread.order.warnings"), lines = 4)
+        // every board's specs before Buy now (the hub's words: layers, finish in words, quantity, assembly)
+        o.specs.forEach { b ->
+            Column(Modifier.fillMaxWidth().testTag("thread.order.specs"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (b.name.isNotEmpty()) DMono(b.name, dcs.onSurface, 12, bold = true)
+                b.rows.forEach { (l, v) -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { DMono(Tr.t(l), dcs.onSurfaceVariant, 11, Modifier.width(120.dp), lines = 2); DMono(Tr.t(v), dcs.onSurface, 11, lines = 2) } }
+            }
+        }
         if (o.pay.startsWith("https://") || o.pay.startsWith("http://")) DBtn(Tr.t(o.label.ifEmpty { "Buy now" }), true, modifier = Modifier.testTag("thread.order.pay")) {
             runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(o.pay))) }
         }

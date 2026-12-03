@@ -2,6 +2,7 @@
 //! with its source and date; the project's fab, picked once; the view clients and agents read (`fab.profile`, the tool `fab_profile`).
 //! model.rs is the data and its pure rules, store.rs where profiles are kept, project.rs the project's choice.
 pub mod drc;
+pub mod finish;
 pub mod gather;
 pub mod model;
 pub mod panel;

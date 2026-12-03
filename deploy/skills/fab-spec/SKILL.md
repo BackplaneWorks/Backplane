@@ -9,15 +9,15 @@ Each thing to be ordered has a `<name>.fab.json` beside it (a board's in its fol
 
 ## Options
 
-Omitted options take the first value.
+Omitted options take the first value, except a board's finish: leave `finish` out unless the person chose one. Backplane then takes it from the board's KiCad stackup (its copper finish, as in the gerber job file) and otherwise orders lead-free HASL. A plain `hasl` is ordered lead-free unless the board's KiCad stackup says HAL SnPb; a person who wants leaded HASL otherwise says so in Buy it's notes for manufacturing.
 
-- pcb: layers 1|2|4|6|8|10|12|14|16 (default 2), thickness_mm 1.6|0.4|0.6|0.8|1.0|1.2|2.0, color green|black|white|blue|red|yellow|purple, finish hasl|hasl_lead_free|enig|osp, copper_oz 1|2, castellated, gold_fingers
+- pcb: layers 1|2|4|6|8|10|12|14|16 (default 2), thickness_mm 1.6|0.4|0.6|0.8|1.0|1.2|2.0, color green|black|white|blue|red|yellow|purple, finish hasl_lead_free|hasl|enig|osp, copper_oz 1|2, castellated, gold_fingers
 
 - flex: layers 2|1|4, thickness_mm (the total, which sets the substrate and copper; 1 layer: 0.07|0.11|0.12|0.14, 2 layers: 0.11|0.12|0.19|0.2|0.24, 4 layers: 0.2|0.25|0.3|0.35|0.45; left out, the first for its layers), coverlay yellow|black|white, stiffener none|polyimide_0.1|polyimide_0.15|polyimide_0.2|polyimide_0.225|polyimide_0.25|fr4_0.1|fr4_0.2|fr4_0.4|fr4_0.6|fr4_0.8|fr4_1.0|fr4_1.2|fr4_1.6|steel_0.1|steel_0.2|steel_0.3|tape_3m468|tape_tesa8854|tape_3m9077 (mm), emi_shield none|one_side|both_sides, gold_uin 1|2 (its ENIG gold), gold_fingers
 
-- hdi: layers 4|6|8|10|12|14|16, thickness_mm 1.6 (0.6|0.8|1.0|1.2|1.4|1.6|1.8|2.0|2.5|3.0 as the layers allow), steps 1|2|3 (build-up steps: 1 at 4 layers, up to 2 at 6, up to 3 from 8), laminate np175f|s1000_2m (only s1000_2m from 8 layers), color as pcb, finish hasl|hasl_lead_free|enig|osp (only enig|osp from 6 layers), via_fill plugged|untented|epoxy_filled|copper_filled (only epoxy_filled from 6 layers), castellated, gold_fingers, edge_plating
+- hdi: layers 4|6|8|10|12|14|16, thickness_mm 1.6 (0.6|0.8|1.0|1.2|1.4|1.6|1.8|2.0|2.5|3.0 as the layers allow), steps 1|2|3 (build-up steps: 1 at 4 layers, up to 2 at 6, up to 3 from 8), laminate np175f|s1000_2m (only s1000_2m from 8 layers), color as pcb, finish hasl_lead_free|hasl|enig|osp (only enig|osp from 6 layers), via_fill plugged|untented|epoxy_filled|copper_filled (only epoxy_filled from 6 layers), castellated, gold_fingers, edge_plating
 
-- aluminum: thickness_mm 1.6|0.8|1.0|1.2, color white|black, finish hasl|hasl_lead_free
+- aluminum: thickness_mm 1.6|0.8|1.0|1.2, color white|black, finish hasl_lead_free|hasl
 
 - copper_core: thickness_mm 1.6|1.0|1.2, color white|black (OSP)
 

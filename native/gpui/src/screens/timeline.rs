@@ -1915,6 +1915,8 @@ impl Backplane {
     /// `entry`: the thread row the link was pressed in ("" when unknown: the first row drawn with that link).
     pub(crate) fn open_link_in(&mut self, l: &Link, entry: &str, cx: &mut Context<Self>) {
         if let Some(id) = l.href.strip_prefix('#') { self.jump_to_anchor(id); cx.notify(); return; }
+        // the quote message's Buy now is the Order card's: it goes through the card's notes step, never straight to checkout
+        if super::order::is_card_pay(&self.data["thread"]["order"], &l.href) { super::order::pay(self, &l.href.clone(), cx); return; }
         match super::linkroute::route(&l.href, l.file) {
             super::linkroute::Route::File(p) => { self.note.clear();
                 // on another computer's hub a file the hub lists as a download comes down to this one (docs/file-links.md)

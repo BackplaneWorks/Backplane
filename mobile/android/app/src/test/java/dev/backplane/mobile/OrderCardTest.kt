@@ -33,4 +33,12 @@ class OrderCardTest {
         )
         assertEquals("w1; w2", fallback.estimateWarnings)
     }
+
+    @Test
+    fun orderCardParsesTheBoardsSpecs() {
+        val o = DataClient.Order.of(JSONObject().put("name", "b").put("specs", JSONArray().put(JSONObject().put("name", "Main board")
+            .put("rows", JSONArray().put(JSONObject().put("label", "Surface finish").put("value", "Lead-free HASL"))))))
+        assertEquals(listOf(DataClient.OrderSpec("Main board", listOf("Surface finish" to "Lead-free HASL"))), o.specs)
+        assertEquals(emptyList<DataClient.OrderSpec>(), DataClient.Order.of(JSONObject().put("name", "b")).specs)
+    }
 }
