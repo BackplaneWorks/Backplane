@@ -55,6 +55,7 @@ import {
   type SectionProjectRow,
   type SectionThreadRow,
   type SidebarSection,
+  type SideTab,
   type ThreadItem,
 } from "./sidebar";
 import { VoiceController } from "./voice";
@@ -1895,15 +1896,16 @@ function mountApp(): void {
     if (!hub.hasFeature("sections")) return false;
     const gen = ++sectionsGen;
     try {
-      const res = await hub.rpc<{ sections?: SidebarSection[] }>("sidebar.sections", {
+      const res = await hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[] }>("sidebar.sections", {
         open: Array.from(openSectionFolds),
       });
       if (gen !== sectionsGen) return true;
       const list = Array.isArray(res.sections) ? res.sections : [];
+      const tabs = Array.isArray(res.tabs) ? res.tabs : null;
       sections = list;
       syncProjectsFromSections(list);
       sidebar.setData(projects, threads, bots, rooms);
-      sidebar.setSections(list, bots, rooms);
+      sidebar.setSections(list, bots, rooms, tabs);
       persistSidebarCache();
       updateHeader();
       if (homeProjectId) void loadHomeThreads(homeProjectId, homeGen);
@@ -1941,7 +1943,8 @@ function mountApp(): void {
         hub.rpc<{
           projects?: ProjectItem[];
           threads?: ThreadItem[];
-          sections?: SidebarSection[] | { sections?: SidebarSection[] };
+          sections?: SidebarSection[] | { sections?: SidebarSection[]; tabs?: SideTab[] };
+          tabs?: SideTab[];
           removed?: string[];
           h?: Record<string, string>;
           sub?: SubId;
@@ -1967,12 +1970,16 @@ function mountApp(): void {
         for (const t of sRes.threads) byId.set(t.id, t);
         threads = Array.from(byId.values());
       }
+      let tabs: SideTab[] | null | undefined = Array.isArray(sRes.tabs) ? sRes.tabs : undefined;
       if (sRes.sections !== undefined) {
         const list = Array.isArray(sRes.sections)
           ? sRes.sections
           : Array.isArray(sRes.sections?.sections)
             ? sRes.sections.sections
             : null;
+        if (!Array.isArray(sRes.sections) && Array.isArray(sRes.sections?.tabs)) {
+          tabs = sRes.sections.tabs;
+        }
         if (list) {
           sections = list;
           syncProjectsFromSections(list);
@@ -1980,12 +1987,12 @@ function mountApp(): void {
       }
       if (sRes.h) shellHashes = sRes.h;
       sidebar.setData(projects, threads, bots, rooms);
-      sidebar.setSections(sections, bots, rooms);
+      sidebar.setSections(sections, bots, rooms, tabs);
       persistSidebarCache();
     } else if (hub.hasFeature("sections")) {
       const [bRes, secRes, tRes] = await Promise.all([
         botsPromise,
-        hub.rpc<{ sections?: SidebarSection[] }>("sidebar.sections", {
+        hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[] }>("sidebar.sections", {
           open: Array.from(openSectionFolds),
         }).catch(() => null),
         hub.rpc<{ threads?: ThreadItem[] }>("threads.list", { limit: 200, archived: false }).catch(() => ({ threads: [] })),
@@ -1997,6 +2004,7 @@ function mountApp(): void {
       threads = tRes.threads ?? [];
       if (secRes && Array.isArray(secRes.sections)) {
         let list = secRes.sections;
+        let tabs: SideTab[] | null = Array.isArray(secRes.tabs) ? secRes.tabs : null;
         // If all open project sections are empty but a folded section (e.g. Quiet) has projects,
         // expand it once so the user isn't left with a blank sidebar.
         const hasVisibleProj = list.some((s) => s.kind === "projects" && s.rows.length > 0);
@@ -2004,16 +2012,19 @@ function mountApp(): void {
           const folded = list.find((s) => s.kind === "projects" && s.fold && s.toggle && (s.count ?? 0) > 0);
           if (folded?.toggle && !openSectionFolds.has(folded.toggle)) {
             openSectionFolds.add(folded.toggle);
-            const reopened = await hub.rpc<{ sections?: SidebarSection[] }>("sidebar.sections", {
+            const reopened = await hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[] }>("sidebar.sections", {
               open: Array.from(openSectionFolds),
             }).catch(() => null);
-            if (reopened && Array.isArray(reopened.sections)) list = reopened.sections;
+            if (reopened && Array.isArray(reopened.sections)) {
+              list = reopened.sections;
+              if (Array.isArray(reopened.tabs)) tabs = reopened.tabs;
+            }
           }
         }
         sections = list;
         syncProjectsFromSections(list);
         sidebar.setData(projects, threads, bots, rooms);
-        sidebar.setSections(list, bots, rooms);
+        sidebar.setSections(list, bots, rooms, tabs);
       } else {
         sections = null;
         const pRes = await hub.rpc<{ projects?: ProjectItem[] }>("projects.list", { limit: 100 });
