@@ -129,122 +129,6 @@ function makeIcon(name: string): SVGSVGElement {
   return svg;
 }
 
-const RAIL_R2_STYLE_ID = "bp-rail-r2-css";
-const RAIL_R2_CSS = `
-.bp-rail-pages-shell {
-  position: relative;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.bp-rail-btn > .bp-rail-badge {
-  top: 3px;
-  right: 5px;
-  min-width: 16px;
-  height: 15px;
-  padding: 0 4px;
-  font-size: 10px;
-  line-height: 1;
-}
-.bp-rail-btn > .bp-rail-dot {
-  top: 6px;
-  right: 12px;
-  width: 6px;
-  height: 6px;
-}
-.bp-rail-edge { display: none; }
-@media (max-width: 600px) {
-  .bp-rail-pages-shell {
-    flex-direction: row;
-    align-items: center;
-    overflow: hidden;
-  }
-  .bp-rail-btn > .bp-rail-badge {
-    top: 2px;
-    right: 3px;
-    min-width: 14px;
-    height: 13px;
-    padding: 0 3px;
-    font-size: 9px;
-  }
-  .bp-rail-btn > .bp-rail-dot {
-    top: 4px;
-    right: 6px;
-    width: 5px;
-    height: 5px;
-  }
-  .bp-rail-edge:not([hidden]) {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    z-index: 4;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    border: 0;
-    padding: 0 5px;
-    cursor: pointer;
-    color: var(--text);
-    font-family: var(--mono);
-  }
-  .bp-rail-edge-right {
-    right: 0;
-    padding-left: 20px;
-    background: linear-gradient(to right, transparent 0%, var(--bg) 42%, var(--bg) 100%);
-  }
-  .bp-rail-edge-left {
-    left: 0;
-    padding-right: 20px;
-    background: linear-gradient(to left, transparent 0%, var(--bg) 42%, var(--bg) 100%);
-  }
-  .bp-rail-edge-chev {
-    font-size: 14px;
-    line-height: 1;
-    font-weight: 700;
-    color: var(--text);
-  }
-  .bp-rail-edge-pill {
-    min-width: 15px;
-    height: 14px;
-    padding: 0 3px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 9px;
-    line-height: 1;
-    font-weight: 700;
-    border-radius: 2px;
-    box-sizing: border-box;
-  }
-  .bp-rail-edge-pill.bp-rail-tone-bad { background: var(--bad); color: #fff; border: 1px solid var(--bad); }
-  .bp-rail-edge-pill.bp-rail-tone-warn { background: var(--bg); color: var(--warn); border: 1.5px solid var(--warn); }
-  .bp-rail-edge-pill.bp-rail-tone-accent { background: color-mix(in srgb, var(--accent) 18%, var(--bg)); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); }
-  .bp-rail-edge-pill.bp-rail-tone-ok { background: var(--ok); color: #fff; border: 1px solid var(--ok); }
-  .bp-rail-edge-pill.bp-rail-tone-dim { background: var(--raise); color: var(--dim); border: 1px solid var(--rule); }
-  .bp-rail-edge-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-  }
-  .bp-rail-edge-dot.bp-rail-tone-ok { background: var(--ok); }
-  .bp-rail-edge-dot.bp-rail-tone-accent { background: var(--accent); }
-  .bp-rail-edge-dot.bp-rail-tone-bad { background: var(--bad); }
-  .bp-rail-edge-dot.bp-rail-tone-warn { background: var(--warn); }
-  .bp-rail-edge-dot.bp-rail-tone-dim { background: var(--dim); }
-}
-`;
-
-function ensureRailR2Styles(): void {
-  if (typeof document === "undefined" || !document.head) return;
-  if (document.getElementById(RAIL_R2_STYLE_ID)) return;
-  const style = document.createElement("style");
-  style.id = RAIL_R2_STYLE_ID;
-  style.textContent = RAIL_R2_CSS;
-  document.head.appendChild(style);
-}
-
 export class RailView {
   private el: HTMLElement;
   private rawItems: RailEntry[] = [];
@@ -254,7 +138,6 @@ export class RailView {
   private pagesRo: ResizeObserver | null = null;
 
   constructor(container: HTMLElement, onPress: (id: string) => void) {
-    ensureRailR2Styles();
     this.el = container;
     this.onPress = onPress;
     this.render();
@@ -422,6 +305,16 @@ export class RailView {
     };
 
     const syncFade = (): void => {
+      const isHorizontal =
+        typeof getComputedStyle === "function" && getComputedStyle(pagesWrap).flexDirection === "row";
+      if (!isHorizontal) {
+        pagesWrap.classList.remove("bp-fade-left", "bp-fade-right");
+        leftEdge.hidden = true;
+        rightEdge.hidden = true;
+        leftTargetBtn = null;
+        rightTargetBtn = null;
+        return;
+      }
       const canLeft = pagesWrap.scrollLeft > 2;
       const canRight = pagesWrap.scrollLeft + pagesWrap.clientWidth < pagesWrap.scrollWidth - 2;
       pagesWrap.classList.toggle("bp-fade-left", canLeft);
