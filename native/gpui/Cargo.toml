@@ -85,10 +85,14 @@ codegen-units = 1
 # Quick builds for test and dev cuts: cargo build --profile fast. Releases keep fat LTO.
 [profile.fast]
 inherits = "release"
+opt-level = 1
 lto = "off"
-codegen-units = 16
+codegen-units = 64
 incremental = true
 strip = "none"
+
+[profile.fast.package."*"]
+opt-level = "s"
 
 # Test builds (cargo test uses dev): line tables for panic backtraces, none for dependencies; less to compile and link on every edit.
 [profile.dev]

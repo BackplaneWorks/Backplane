@@ -137,7 +137,7 @@ mod tests {
         // a routing plan's board (plan/mod.rs `review_link`): its path from the project folder, any depth
         assert_eq!(uri(&parse("backplane://plan/Nodes/A%20b/A.kicad_pcb").unwrap()), "backplane://plan/Nodes/A%20b/A.kicad_pcb"); assert_eq!(parse("backplane://plan/a.kicad_pcb").unwrap().rest, ["a.kicad_pcb"]);
         assert_eq!(uri(&parse("backplane://settings/cad").unwrap()), "backplane://settings/cad"); assert!(parse("backplane://settings").is_none());
-        let n = serde_json::to_string(&crate::md::nodes_json(&crate::md::render("FreeCAD is missing.\n\n[Open Settings › CAD](backplane://settings/cad)"))).unwrap();
+        let n = serde_json::to_string(&crate::nodes_json(&crate::render("FreeCAD is missing.\n\n[Open Settings › CAD](backplane://settings/cad)"))).unwrap();
         assert!(n.contains("backplane://settings/cad") && n.contains("Open Settings › CAD") && !n.contains("](backplane"), "{n}");
         assert_eq!(parse("http://host/#/thread/x").unwrap().rest, vec!["x".to_string()]);
         assert!(parse("http://host/thread/x").is_none());

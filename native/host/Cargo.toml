@@ -1,3 +1,8 @@
+[workspace]
+resolver = "2"
+members = [".", "crates/bp-md", "crates/bp-bundled"]
+default-members = [".", "crates/bp-md", "crates/bp-bundled"]
+
 [package]
 name = "backplane-hub"
 version = "0.16.4"
@@ -9,11 +14,50 @@ description = "Backplane hub in Rust. Native clients only (GPUI desktop, iOS, An
 name = "backplane-hub"
 path = "src/main.rs"
 
+# Helper binaries with no unit tests of their own (their #[path] modules are already tested in backplane-hub):
+# disabling empty test harnesses avoids compiling 7 duplicate --test binaries on every `cargo test` / `check --all-targets`.
+[[bin]]
+name = "bp-plot"
+path = "src/bin/bp-plot.rs"
+test = false
+
+[[bin]]
+name = "md-check"
+path = "src/bin/md-check.rs"
+test = false
+
+[[bin]]
+name = "rust-digest"
+path = "src/bin/rust-digest.rs"
+test = false
+
+[[bin]]
+name = "screen-audit"
+path = "src/bin/screen-audit.rs"
+test = false
+
+[[bin]]
+name = "sidebar-check"
+path = "src/bin/sidebar-check.rs"
+test = false
+
+[[bin]]
+name = "state-bench"
+path = "src/bin/state-bench.rs"
+test = false
+
+[[bin]]
+name = "state-probe"
+path = "src/bin/state-probe.rs"
+test = false
+
 [features]
 # test/update only: trust one more update key, read at run time (update/rel.rs). Never in a release: release.yml refuses a binary carrying it.
 e2e-trust = []
 
 [dependencies]
+bp-md = { path = "crates/bp-md" }
+bp-bundled = { path = "crates/bp-bundled" }
 anyhow = "1"
 libc = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -54,10 +98,14 @@ strip = true
 
 [profile.fast]
 inherits = "release"
+opt-level = 1
 lto = "off"
-codegen-units = 16
+codegen-units = 64
 incremental = true
 strip = "none"
+
+[profile.fast.package."*"]
+opt-level = 3
 
 # Test builds (cargo test uses dev): line tables for panic backtraces, none for dependencies; less to compile and link on every edit.
 [profile.dev]

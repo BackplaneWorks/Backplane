@@ -1,0 +1,5 @@
+[package]
+name = "bp-bundled"
+version = "0.16.4"
+edition = "2021"
+publish = false

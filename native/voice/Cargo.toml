@@ -58,7 +58,16 @@ strip = true
 # what dev-build.sh builds: quick to link, still optimised
 [profile.fast]
 inherits = "release"
+opt-level = 1
 lto = "off"
-codegen-units = 16
+codegen-units = 32
 incremental = true
 strip = "none"
+
+[profile.fast.package."*"]
+opt-level = 3
+
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false

@@ -10,7 +10,7 @@
 #[path="../startup.rs"] mod startup;
 #[path="../model.rs"] mod model;
 #[path="../stamp.rs"] mod stamp;
-#[path="../md/mod.rs"] mod md;
+use bp_md as md;
 #[path="../shelf.rs"] mod shelf;
 #[path="../signal.rs"] mod signal;
 #[path="../sidebar.rs"] mod sidebar;

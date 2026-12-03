@@ -559,7 +559,7 @@ mod tests {
         let md_text = format!(
             "Code `mech/case_top.stl` and `docs/PLACEMENT_GUIDE.md` and `dist/EMAIL_DRAFT.md`, bare mech/case_base.stl, [Guide](docs/PLACEMENT_GUIDE.md), abs `/home/user/proj/mech/case_top.stl`, home ~/proj/docs/GUIDE.md, [Draft](file:///home/user/proj/dist/EMAIL_DRAFT.md), [Zip](/s/{tok}/f.zip), [Th](backplane://thread/t1), [Web](https://example.com)."
         );
-        let mut nodes = crate::md::nodes_json(&crate::md::render(&md_text));
+        let mut nodes = crate::nodes_json(&crate::render(&md_text));
         filter_file_links(&mut nodes, &|_| false);
         let s = serde_json::to_string(&nodes).unwrap();
         // Relative inline code unwraps to plain <code> with copy="path", no <a> wrapper
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(t("![b](/blob/abc123)"), vec![Piece::Img("b".into(), "/blob/abc123".into())]);
         assert_eq!(t("![bad](/blob/../secret)"), vec![Piece::Text("![bad](/blob/../secret)".into())]);
         let md_text = format!("See ![chart](/s/{tok}/chart.png).");
-        let mut nodes = crate::md::nodes_json(&crate::md::render(&md_text));
+        let mut nodes = crate::nodes_json(&crate::render(&md_text));
         filter_file_links(&mut nodes, &|_| false);
         let s = serde_json::to_string(&nodes).unwrap();
         assert!(s.contains(&format!(r#"{{"tag":"img","kids":[],"src":"/s/{tok}/chart.png","alt":"chart"}}"#)), "{s}");
