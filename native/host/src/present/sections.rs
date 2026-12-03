@@ -1150,6 +1150,9 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
     }
     // Recent's head sweeps what is ready to settle on it in one press (each goes to Quiet, and comes back by Back to Active or anything new)
     let ready: Vec<String> = active.iter().filter(|(_, r)| r["settleReady"] == true).map(|(_, r)| text_of(r, "nav").to_string()).collect();
+    // Idle (the Focus tab's): every project a week without a move, on the bench or folded into All projects, named and settled in one press.
+    // No tagging: it comes from the projects' own ages, so fifty long-lived projects say what can go the day the person opens the app
+    let stale: Vec<String> = ready.iter().cloned().chain(rest.iter().filter(|(_, r)| r["settleReady"] == true).map(|(_, r)| text_of(r, "nav").to_string())).collect();
     let mut recent_sec = json!({"id":"active","kind":"projects","title":"Recent","count":active.len(),"rows":active.into_iter().map(|x| x.1).collect::<Vec<_>>()});
     if !ready.is_empty() && c.query.is_empty() { recent_sec["headAction"] = json!({"label":format!("Settle {}", ready.len()),"action":"projects-settle","value":ready.join("\u{1f}"),"hint":"Nothing for a week: move to Quiet","names":names_of(rows, &ready)}); }
     out.push(recent_sec);
@@ -1168,13 +1171,34 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
             if !back.is_empty() && c.query.is_empty() { extra["headAction"] = json!({"label":format!("Undo {}", back.len()),"action":"projects-unsettle","value":back.join("\u{1f}"),"hint":"Bring back what Settle moved here","names":names_of(rows, &back),"icon":"undo"}); } }
         out.push(fold_section("quiet", "Quiet", quiet, c, extra));
     }
+    if !stale.is_empty() && c.query.is_empty() {
+        out.push(json!({"id":"stale","kind":"note","title":"Idle","count":stale.len(),"summary":names_of(rows, &stale),"summaryTone":"",
+            "headAction":{"label":format!("Settle {}", stale.len()),"action":"projects-settle","value":stale.join("\u{1f}"),"hint":"Nothing for a week: move to Quiet","names":names_of(rows, &stale)},"rows":[]}));
+    }
     // the order is by whose move it is: the person's (Needs you), the agents' (Running), the world's (Waiting), then what can be read at leisure
     if let Some(i) = out.iter().position(|x| x["id"] == "waiting") {
         let w = out.remove(i);
         let at = out.iter().rposition(|x| matches!(x["id"].as_str(), Some("bub" | "needs" | "running"))).map_or(0, |j| j + 1);
         out.insert(at, w);
     }
+    // each section says which of the sidebar's tabs it is under (`tab_of`)
+    for x in out.iter_mut() { let t = tab_of(x["id"].as_str().unwrap_or("")); if !t.is_empty() { x["tab"] = json!(t); } }
     json!(out)
+}
+
+/// The sidebar's tab a section is under: Focus holds whose move it is (the person's, the agents', the world's, what finished, what is idle),
+/// Projects the places (pinned, the bench, groups, all, quiet, chats). Bub is in neither: the crew has its own tab.
+pub fn tab_of(id: &str) -> &'static str { match id { "bub" => "", "needs" | "running" | "waiting" | "recent" | "agenda" | "stale" => "focus", _ => "projects" } }
+/// The sidebar's tabs, drawn as worded tabs over the list on every client (`sideTabs`): Focus counts what waits on the person (tone "bad"),
+/// else what runs (tone "run"); Projects counts the projects; Crew counts the bots that ask (`crew_asks`, tone "bad"). A count of 0 is not drawn.
+pub fn tabs(sections: &Value, crew_asks: u64) -> Value {
+    let n = |id: &str| sections.as_array().into_iter().flatten().find(|s| s["id"] == id).map_or(0, |s| s["count"].as_u64().unwrap_or(0));
+    let (needs, running) = (n("needs"), n("running"));
+    let projects: u64 = sections.as_array().into_iter().flatten().filter(|s| s["kind"] == "projects").map(|s| s["count"].as_u64().unwrap_or(0)).sum::<u64>()
+        + sections.as_array().into_iter().flatten().filter(|s| s["kind"] == "waiting").flat_map(|s| s["rows"].as_array().into_iter().flatten()).filter(|r| r["kind"] == "project").count() as u64;
+    json!([{"id":"focus","title":"Focus","count":if needs > 0 { needs } else { running },"tone":if needs > 0 { "bad" } else if running > 0 { "run" } else { "" }},
+        {"id":"projects","title":"Projects","count":projects,"tone":""},
+        {"id":"crew","title":"Crew","count":crew_asks,"tone":if crew_asks > 0 { "bad" } else { "" }}])
 }
 
 /// Every group once, by name (`Groups`): what an older client's menu lists to move a project to. A row's own `menu` leaves out its group.

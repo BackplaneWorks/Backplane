@@ -978,6 +978,9 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
       let c=super::sections::Ctx{ hub,now:opts.now,query:&query,open:&open,selected:side_sel };
       let bub=shown["bots"].as_array().and_then(|b|b.iter().find(|r|r["uber"]==json!(true))).cloned().unwrap_or(Value::Null);
       shown["sections"]=super::sections::build(st,&rows,&bub,&c);
+      // the sidebar's tabs (Focus, Projects, Crew) and their counts; Crew counts the bots that ask or failed
+      let crew_asks=shown["bots"].as_array().map_or(0,|b|b.iter().filter(|r|matches!(r["mood"].as_str(),Some("wait"|"error"))).count() as u64);
+      shown["sideTabs"]=super::sections::tabs(&shown["sections"],crew_asks);
       shown["jump"]=super::sections::jump(st,&rows,&c);
       shown["groupsTo"]=super::sections::move_targets(st,&rows);
       let key=text(&session["drafts"],"@ppage");
@@ -1091,7 +1094,7 @@ mod tests {
             // and a red row's want word (sidebar::want), drawn where its age goes
             for k in ["threads","settled","snoozed","archived"] { for r in o.get_mut(k).and_then(|v| v.as_array_mut()).into_iter().flatten() { if let Some(r)=r.as_object_mut() { r.remove("want"); } } } } } }
         // approved additions: the sidebar's sections, Ctrl+K's list, the groups a project moves to, a project's page (present/sections.rs), the Browser's start page (settings/browser_start.rs), the Settings pages for Ctrl+K (present/settings.rs `palette_pages`), which 0.14 has none of
-        for path in ["/shown","/overlay/j"] { if let Some(o)=actual.pointer_mut(path).and_then(|v|v.as_object_mut()) { for k in ["sections","jump","groupsTo","projectPage","mouse","browserStart","settingsPages"] { o.remove(k); } } }
+        for path in ["/shown","/overlay/j"] { if let Some(o)=actual.pointer_mut(path).and_then(|v|v.as_object_mut()) { for k in ["sections","sideTabs","jump","groupsTo","projectPage","mouse","browserStart","settingsPages"] { o.remove(k); } } }
         let mut shown=expected["shown"].clone(); retain_root(&mut shown,OMITTED);
         assert_eq!(actual["shown"],shown,"retained GPUI shown fields differ (no value normalisations)");
         let mut overlay=expected["overlay"].clone(); retain_root(&mut overlay["j"],OVERLAY_OMITTED);

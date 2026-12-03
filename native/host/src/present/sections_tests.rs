@@ -150,7 +150,9 @@ fn world() -> State {
     let mut s = world(); s.apply(&set(GROUPS, "", NOW)); let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
     assert!(!groups_on(&s) && groups_on(&world()));
     let v = build(&s, &rows, &Value::Null, &ctx(&HashSet::new()));
-    assert_eq!(ids(&v), ["needs", "recent", "active", "quiet"], "no group section");
+    assert_eq!(ids(&v), ["needs", "recent", "active", "quiet", "stale"], "no group section (Idle, the Focus tab's note of what a week old can be settled, is last)");
+    assert_eq!((v[4]["tab"].as_str(), v[4]["kind"].as_str(), v[0]["tab"].as_str(), v[2]["tab"].as_str()), (Some("focus"), Some("note"), Some("focus"), Some("projects")));
+    assert!(v[4]["headAction"]["label"].as_str().unwrap().starts_with("Settle ") && v[4]["rows"].as_array().unwrap().is_empty());
     assert_eq!(titles(sec(&v, "active")), ["Alive", "Failing", "Grouped", "Recent"], "the grouped one is in the list, by name like the rest");
     assert!(groups_due(&s, &rows).is_empty(), "nothing asks Haiku for a name");
     let g = sec(&v, "active")["rows"].as_array().unwrap().iter().find(|r| r["title"] == "Grouped").unwrap().clone(); assert_eq!(g["group"], "");
@@ -1233,4 +1235,17 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     let s = st(&said);
     assert!(!page_host_quiet(&s, "t1"), "its first message makes it a thread like any other");
     assert!(rows_of(&s).contains(&"t1".to_string()));
+
+#[test] fn every_section_is_under_a_tab_and_the_tabs_count_what_asks_what_runs_and_the_projects() {
+    for id in ["needs", "running", "waiting", "recent", "agenda", "stale"] { assert_eq!(tab_of(id), "focus", "{id}"); }
+    for id in ["pinned", "active", "all", "quiet", "chats", "group:g1"] { assert_eq!(tab_of(id), "projects", "{id}"); }
+    assert_eq!(tab_of("bub"), "", "Bub is the crew's");
+    let v = json!([{"id":"needs","kind":"threads","count":2},{"id":"running","kind":"threads","count":3},
+        {"id":"waiting","kind":"waiting","count":2,"rows":[{"kind":"project"},{"id":"t"}]},{"id":"pinned","kind":"projects","count":1},{"id":"active","kind":"projects","count":8},{"id":"all","kind":"projects","count":12,"rows":[]}]);
+    let t = tabs(&v, 1);
+    assert_eq!(t[0], json!({"id":"focus","title":"Focus","count":2,"tone":"bad"}), "what waits on the person counts first");
+    assert_eq!(t[1], json!({"id":"projects","title":"Projects","count":22,"tone":""}), "every project once: pinned, bench, all, and the ones that wait");
+    assert_eq!(t[2], json!({"id":"crew","title":"Crew","count":1,"tone":"bad"}));
+    let calm = tabs(&json!([{"id":"running","kind":"threads","count":3}]), 0);
+    assert_eq!((calm[0]["count"].as_u64(), calm[0]["tone"].as_str(), calm[2]["tone"].as_str()), (Some(3), Some("run"), Some("")), "nothing asks: Focus counts what runs");
 }
