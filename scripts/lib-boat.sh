@@ -76,15 +76,24 @@ bo_env() { local v; for v in $(compgen -e); do
     printf 'export %s=%q\n' "$v" "${!v}"
   done; }
 
-# bo_sync ID ROOT JOB: the worktree at ROOT, exactly, in ~/ws/src on the box
-bo_sync() { local id=$1 root=$2 job=$3 lf rc=0
+# bo_sync ID ROOT JOB: the worktree at ROOT, exactly, in ~/ws/src on the box (prune + throttled disk guard in one exec round-trip)
+bo_sync() { local id=$1 root=$2 job=$3 lf rc=0 out every=${BP_BOAT_GUARD_EVERY:-300}
   lf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-list.XXXXXX") || return 1
   git -C "$root" ls-files -z --cached --others --exclude-standard > "$lf" || { rm -f "$lf"; return 1; }
   rsync -rlp --checksum --no-times --ignore-missing-args --from0 --files-from="$lf" -e "$BO_HERE/boat-ssh.sh" "$root/" "$id:/home/user/ws/src/" > /dev/null || rc=$?
   if [ "$rc" = 0 ]; then
-    bo_b exec "$id" --timeout 120 "mkdir -p ~/.bpjobs/$job && echo $(gzip -c "$lf" | base64 -w0) | base64 -d | gunzip > ~/.bpjobs/$job/list && python3 -I ~/ws/src/scripts/boat-prune.py ~/ws/src ~/.bpjobs/$job/list" > /dev/null || rc=$?
+    local cmd="mkdir -p ~/.bpjobs/$job && echo $(gzip -c "$lf" | base64 -w0) | base64 -d | gunzip > ~/.bpjobs/$job/list && python3 -I ~/ws/src/scripts/boat-prune.py ~/ws/src ~/.bpjobs/$job/list"
+    cmd="$cmd && { now=\$(date +%s); last=\$(cat ~/.bpjobs/.guard-ts 2>/dev/null || echo 0); if [ \$((now - last)) -ge $every ]; then echo \$now > ~/.bpjobs/.guard-ts; python3 -I ~/ws/src/scripts/boat-disk.py guard --high ${BP_BOAT_DISK_HIGH:-70} --low ${BP_BOAT_DISK_LOW:-55} || true; fi; }"
+    out=$(bo_b exec "$id" --json --timeout 900 "$cmd" 2>/dev/null) || rc=$?
+    if [ "$rc" = 0 ]; then
+      out=$(printf '%s\n' "$out" | bo_out | grep '^boat-disk: ' || true)
+      if [ -n "$out" ]; then
+        printf '%s\n' "$out" | sed "s/^/$(date +%T) $id /" >> "$(bo_dir)/boat.log"
+        printf '%s\n' "$out" | head -1 | sed 's/^boat-disk: //' | while read -r l; do bo_say "disk on $id: $l"; done
+      fi
+    fi
   fi
-  rm -f "$lf"; [ "$rc" = 0 ] && bo_guard "$id"; return "$rc"; }
+  rm -f "$lf"; return "$rc"; }
 
 # bo_guard ID: before the job, keep the box's disk from filling (scripts/boat-disk.py: stale incremental state >1d always goes, and over BP_BOAT_DISK_HIGH % (70) the oldest build output goes until under BP_BOAT_DISK_LOW % (55));
 # what it removed goes to BUILD_LOCK_DIR/boat.log and stderr. A guard that fails does not stop the job.
@@ -118,13 +127,26 @@ bo_pull() { local id=$1 job=$2 rb=$3 lb=$4 lf sf rc=0
   [ "$rc" = 0 ] && { (cd "$lb" && sha256sum -c --quiet "$sf" > /dev/null) || { bo_say "an artifact does not match the hash computed on the box"; rc=99; }; }
   rm -f "$lf" "$sf"; return "$rc"; }
 
-# bo_finish IDX ID JOB: after a job, however it ended
-bo_finish() { local i=$1 id=$2 job=$3 d; d=$(bo_dir)
-  # the disk as the job left it, for `boat-pool.sh status` while the box is stopped (its df cannot be read then)
-  [ -n "$id" ] && bo_b exec "$id" --json --timeout 300 "rm -rf ~/.bpjobs/$job; python3 -I ~/ws/src/scripts/boat-disk.py report" 2>/dev/null | bo_out | tail -1 > "$d/boat.$i.disk.tmp" && [ -s "$d/boat.$i.disk.tmp" ] && mv -f "$d/boat.$i.disk.tmp" "$d/boat.$i.disk"
-  rm -f "$d/boat.$i.disk.tmp"; date +%s > "$d/boat.$i.last"
-  [ -n "$id" ] && bo_b extend "$id" --ttl $(( ${BP_BOAT_IDLE:-300} + 600 )) > /dev/null 2>&1   # the server's own limit, if this machine dies before the reaper below stops the box
-  ( setsid nohup "$BO_HERE/boat-pool.sh" reap > /dev/null 2>&1 < /dev/null & ) 2> /dev/null; }
+# bo_finish IDX ID JOB: after a job, however it ended (async cleanup/report/extend/reap so the caller returns immediately; fd 9 closed so the lease is never held)
+bo_finish() { local i=$1 id=$2 job=$3 d ttl=$(( ${BP_BOAT_IDLE:-300} + 600 )); d=$(bo_dir)
+  date +%s > "$d/boat.$i.last"
+  ( setsid bash -c '
+      d=$1 i=$2 id=$3 job=$4 ttl=$5 here=$6
+      if [ -n "$id" ]; then
+        tmp="$d/boat.$i.disk.tmp.$$"
+        boat --no-update exec "$id" --json --timeout 300 "rm -rf ~/.bpjobs/$job; python3 -I ~/ws/src/scripts/boat-disk.py report" 2>/dev/null \
+          | python3 -I -c "import sys,json
+for l in sys.stdin:
+    try: j=json.loads(l)
+    except ValueError: continue
+    if j.get(\"type\") == \"stdout\": sys.stdout.write(j.get(\"data\") or \"\")
+    elif \"stdout\" in j and \"type\" not in j: sys.stdout.write(j[\"stdout\"] or \"\")" \
+          | tail -1 > "$tmp" && [ -s "$tmp" ] && mv -f "$tmp" "$d/boat.$i.disk"
+        rm -f "$tmp"
+        boat --no-update extend "$id" --ttl "$ttl" > /dev/null 2>&1
+      fi
+      "$here/boat-pool.sh" reap > /dev/null 2>&1
+    ' _ "$d" "$i" "$id" "$job" "$ttl" "$BO_HERE" > /dev/null 2>&1 < /dev/null 9>&- & ) 2> /dev/null; }
 
 # ---- scripts/cargo-q on a box ------------------------------------------------------------------------------------------------------------------------------------
 # bo_cargo_ok ARGS...: the cargo command can run on a box and give the same result: a command that builds or tests, with no path that only this machine has
