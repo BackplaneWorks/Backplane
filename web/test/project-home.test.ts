@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { intentIsEmpty, intentLines, parseProjectHome, rawProjectId, sizeText } from "../src/project-home-model";
+import { shortenProjectPath } from "../src/project-home";
 
 describe("Project Home model", () => {
   test("parseProjectHome reads the hub's answer and treats anything missing as empty", () => {
@@ -64,5 +65,12 @@ describe("Project Home model", () => {
     expect(rawProjectId("bench|p1")).toBe("p1");
     expect(rawProjectId("p1")).toBe("p1");
     expect(rawProjectId("lap~p9")).toBe("lap~p9");
+  });
+
+  test("shortenProjectPath collapses home prefix to ~ and long paths to last two segments", () => {
+    expect(shortenProjectPath("")).toBe("");
+    expect(shortenProjectPath("/home/user/projects/boost")).toBe("~/projects/boost");
+    expect(shortenProjectPath("/Users/alex/work/pcb")).toBe("~/work/pcb");
+    expect(shortenProjectPath("/data/bp-tmp/web-proj-rail-abc123/projs/boost-48v")).toBe("…/projs/boost-48v");
   });
 });

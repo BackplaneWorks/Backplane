@@ -80,6 +80,7 @@ export function mountFilesPane(
   root.setAttribute("data-testid", "pane-files");
 
   const bar = el("div", "bp-pane-bar");
+  bar.hidden = true;
   const crumbs = el("div", "bp-files-crumbs");
   const refreshBtn = el("button", "bp-v-btn", "Refresh");
   refreshBtn.type = "button";
@@ -91,19 +92,28 @@ export function mountFilesPane(
   listEl.setAttribute("data-testid", "files-list");
   const previewEl = el("div", "bp-files-preview");
   previewEl.setAttribute("data-testid", "files-preview");
-  previewEl.append(el("div", "bp-pane-empty", "Select a file to preview"));
+  previewEl.hidden = true;
   split.append(listEl, previewEl);
 
   root.append(bar, split);
   stage.replaceChildren(root);
 
+  function closePreview(): void {
+    selectedPath = "";
+    previewEl.hidden = true;
+    previewEl.replaceChildren();
+    split.classList.remove("has-preview");
+    listEl.querySelectorAll(".bp-file-row.is-sel").forEach((n) => n.classList.remove("is-sel"));
+  }
+
   function renderCrumbs(): void {
     crumbs.replaceChildren();
+    bar.hidden = !currentDir;
+    if (!currentDir) return;
     const rootBtn = el("button", "bp-crumb-btn", "project");
     rootBtn.type = "button";
     rootBtn.addEventListener("click", () => void loadDir(""));
     crumbs.append(rootBtn);
-    if (!currentDir) return;
     const parts = currentDir.split("/").filter(Boolean);
     let acc = "";
     for (const part of parts) {
@@ -119,6 +129,8 @@ export function mountFilesPane(
 
   async function openPreview(relPath: string, name: string, size: number, line = 0): Promise<void> {
     selectedPath = relPath;
+    previewEl.hidden = false;
+    split.classList.add("has-preview");
     previewEl.replaceChildren();
 
     const head = el("div", "bp-files-prev-head");
@@ -137,6 +149,11 @@ export function mountFilesPane(
     dl.href = url;
     dl.download = name;
     acts.append(dl);
+    const closePrevBtn = el("button", "bp-v-btn bp-v-close", "✕");
+    closePrevBtn.type = "button";
+    closePrevBtn.title = "Close preview";
+    closePrevBtn.addEventListener("click", closePreview);
+    acts.append(closePrevBtn);
     head.append(acts);
     previewEl.append(head);
 
@@ -295,6 +312,7 @@ export function mountFilesPane(
         const rel = dir ? `${dir}/${entry.name}` : entry.name;
         const row = el("button", "bp-file-row" + (entry.dir ? " is-dir" : "") + (rel === selectedPath ? " is-sel" : ""));
         row.type = "button";
+        row.title = entry.name;
         row.setAttribute("data-testid", `file-row-${entry.name}`);
         row.append(
           el("span", "bp-file-icon", entry.dir ? "▸" : "·"),
@@ -361,22 +379,24 @@ export function mountDiffPane(
   stage.replaceChildren(root);
 
   async function load(): Promise<void> {
+    bar.hidden = true;
     summaryEl.textContent = "Loading diff…";
     body.replaceChildren();
     try {
       const res = await api.hub.rpc<{ diff?: string; nogit?: boolean }>("viewer.diff", { thread: threadId });
       if (!alive) return;
       if (res?.nogit) {
-        summaryEl.textContent = "Not a git repository";
-        body.append(el("div", "bp-pane-empty", "This project is not a git repository."));
+        bar.hidden = true;
+        body.append(el("div", "bp-pane-empty is-centered", "This project is not a git repository."));
         return;
       }
       const raw = typeof res?.diff === "string" ? res.diff : "";
       if (!raw.trim()) {
-        summaryEl.textContent = "Clean working tree";
-        body.append(el("div", "bp-pane-empty", "No uncommitted changes."));
+        bar.hidden = true;
+        body.append(el("div", "bp-pane-empty is-centered", "No uncommitted changes."));
         return;
       }
+      bar.hidden = false;
 
       const lines = raw.split("\n");
       let files = 0;

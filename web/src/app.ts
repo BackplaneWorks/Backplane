@@ -20,7 +20,15 @@ import { parseProjectHome, rawProjectId } from "./project-home-model";
 import { parseSwarmBoard, SwarmView } from "./swarm";
 import { isLocalNoProviderError, parseNoProvider, type NoProviderNotice } from "./provider-notice";
 import { parseRingList } from "./ring-model";
-import { frameAffectsRail, RailView, railLayoutEntry, type RailEntry } from "./rail";
+import {
+  buildProjectRailParams,
+  frameAffectsRail,
+  projectRailNeedsEnsure,
+  RailView,
+  railLayoutEntry,
+  resolveRailTarget,
+  type RailEntry,
+} from "./rail";
 import { needAfter, needPress } from "./swarm-need";
 import { SettingsModal, type SettingsRow } from "./settings";
 import {
@@ -72,6 +80,8 @@ export interface ViewerHostApi {
   isViewerFullscreen?: () => boolean;
   getSplitEntry?: () => RailEntry | undefined;
   toggleSplit?: () => void;
+  getHostThread?: () => { id: string; title: string } | null;
+  onOpenThread?: (threadId: string) => void;
 }
 
 type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
@@ -316,7 +326,17 @@ function mountApp(): void {
   viewerEl.className = "bp-viewer-pane bp-hidden";
   viewerEl.setAttribute("data-testid", "viewer-pane");
 
-  rightTopEl.appendChild(viewerEl);
+  const splitDividerEl = document.createElement("div");
+  splitDividerEl.className = "bp-split-divider bp-hidden";
+  splitDividerEl.setAttribute("role", "separator");
+  splitDividerEl.setAttribute("aria-orientation", "vertical");
+  splitDividerEl.setAttribute("data-testid", "viewer-split-divider");
+
+  const secondaryViewerEl = document.createElement("section");
+  secondaryViewerEl.className = "bp-viewer-pane bp-viewer-secondary bp-hidden";
+  secondaryViewerEl.setAttribute("data-testid", "viewer-pane-secondary");
+
+  rightTopEl.append(viewerEl, splitDividerEl, secondaryViewerEl);
   rightAreaEl.append(resizeHandleEl, rightTopEl);
 
   const railEl = document.createElement("nav");
@@ -346,10 +366,14 @@ function mountApp(): void {
   let threadSubId: SubId | null = null;
   let olderCursor: string | null = null;
   let activeRailKind = "";
+  let secondaryRailKind = "";
   let lastDesignKind = "board";
   let viewerFullscreen = false;
   let viewerWidthPx: number | null = null;
   let viewerController: ReturnType<ViewerMountFn> | null = null;
+  let secondaryViewerController: ReturnType<ViewerMountFn> | null = null;
+  const projectHostThread = new Map<string, string>();
+  const hostPaneState = new Map<string, { primary: string; secondary: string }>();
   const THREAD_CACHE_MAX = 20;
   let shellHashes: Record<string, string> = {};
   const threadCache = new Map<string, {
@@ -390,11 +414,7 @@ function mountApp(): void {
   const projectHome = new ProjectHomeView(centerEl, {
     onNewThread: (projectId) => { void createThread(projectId); },
     onOpenThread: (id) => { void openThread(id); },
-    onOpenViewer: (threadId, kind) => {
-      void openThread(threadId).then(() => {
-        if (selectedThreadId === threadId) openViewer(kind);
-      });
-    },
+    onOpenViewer: (kind) => { void openRailAction(kind, false); },
     onRetry: (projectId) => { void openProjectHome(projectId); },
   });
 
@@ -490,6 +510,50 @@ function mountApp(): void {
     void refreshRail(`@room:${id}`, threadGen);
   }
 
+  function activeViewerThread(): string {
+    if (homeProjectId) {
+      return projectHostThread.get(homeProjectId) || `project-home-${homeProjectId}`;
+    }
+    return selectedThreadId;
+  }
+
+  function activeHostThreadInfo(): { id: string; title: string } | null {
+    if (!homeProjectId) return null;
+    const hostId = projectHostThread.get(homeProjectId) || "";
+    if (!hostId || hostId.startsWith("project-home-")) return null;
+    const th = threads.find((x) => x.id === hostId);
+    const title = th?.title?.trim() || "";
+    if (!title) return null;
+    return { id: hostId, title };
+  }
+
+  function saveHostPaneState(hostId?: string): void {
+    const key = hostId || activeViewerThread();
+    if (!key) return;
+    if (!activeRailKind && !secondaryRailKind) {
+      hostPaneState.delete(key);
+    } else {
+      hostPaneState.set(key, { primary: activeRailKind, secondary: secondaryRailKind });
+    }
+  }
+
+  function restoreHostPaneState(hostId: string): void {
+    const saved = hostId ? hostPaneState.get(hostId) : undefined;
+    if (!saved || !saved.primary) {
+      if (activeRailKind || secondaryRailKind) {
+        closeSecondaryViewer(false);
+        closeViewer(false, false);
+      }
+      return;
+    }
+    openViewer(saved.primary, hostId, undefined, false);
+    if (saved.secondary && saved.secondary !== saved.primary) {
+      openSecondaryViewer(saved.secondary, hostId, false);
+    } else if (secondaryRailKind) {
+      closeSecondaryViewer(false);
+    }
+  }
+
   function openProjectHome(projectId: string): boolean {
     if (!projectId || !hub.hasFeature("projecthome")) return false;
     closeSwarm();
@@ -503,6 +567,9 @@ function mountApp(): void {
     projectHome.show({ id: projectId, title: proj?.title ?? projectId });
     sidebar.setSelectedProject(projectId);
     updateHeader();
+    const knownHost = projectHostThread.get(projectId) || "";
+    restoreHostPaneState(knownHost);
+    void refreshRail(`@project:${projectId}`, threadGen);
     void loadHomeThreads(projectId, gen);
     void hub.rpc("project.home", { project: projectId })
       .then((res) => {
@@ -912,15 +979,20 @@ function mountApp(): void {
 
   function syncRightArea(): void {
     const viewerOpen = activeRailKind !== "";
+    const splitOpen = viewerOpen && secondaryRailKind !== "";
     const panelOpen = mgmt.isOpen();
     if (!viewerOpen || activeRailKind !== "mech") {
       viewerFullscreen = false;
     }
     rightAreaEl.classList.toggle("bp-hidden", !viewerOpen && !panelOpen);
     rightAreaEl.classList.toggle("bp-has-viewer", viewerOpen);
+    rightAreaEl.classList.toggle("bp-has-split", splitOpen);
     rightAreaEl.classList.toggle("bp-has-mgmt", panelOpen);
-    rightAreaEl.classList.toggle("bp-viewer-wide", viewerOpen && activeRailKind === "mech");
+    rightAreaEl.classList.toggle("bp-viewer-wide", viewerOpen && (activeRailKind === "mech" || splitOpen));
+    body.classList.toggle("bp-has-viewer", viewerOpen);
     body.classList.toggle("bp-viewer-fullscreen", viewerFullscreen);
+    splitDividerEl.classList.toggle("bp-hidden", !splitOpen);
+    secondaryViewerEl.classList.toggle("bp-hidden", !splitOpen);
     applyViewerWidth();
   }
 
@@ -1087,15 +1159,60 @@ function mountApp(): void {
     },
   });
 
-  const rail = new RailView(railEl, (id) => {
+  async function openRailAction(id: string, asSplit: boolean): Promise<void> {
     if (id === "commands") {
       palette.open();
       return;
     }
+    if (homeProjectId) {
+      const pid = homeProjectId;
+      let hostId = projectHostThread.get(pid) || `project-home-${pid}`;
+      if (hostId.startsWith("project-home-") && projectRailNeedsEnsure(id) && hub.hasFeature("rail.project")) {
+        try {
+          const res = await hub.rpc<{ rail?: RailEntry[]; has?: RailHas; host?: string }>("viewer.rail", {
+            project: pid,
+            page: id,
+            ensure: true,
+          });
+          if (homeProjectId !== pid) return;
+          if (typeof res.host === "string" && res.host) {
+            hostId = res.host;
+            projectHostThread.set(pid, hostId);
+          }
+          if (Array.isArray(res.rail)) {
+            railItems = res.rail;
+            rail.setItems(res.rail);
+          }
+          void refreshSections();
+          void loadHomeThreads(pid, homeGen);
+        } catch {
+          return;
+        }
+      }
+      if (asSplit && activeRailKind) {
+        if (secondaryRailKind === id) closeSecondaryViewer(true);
+        else if (activeRailKind !== id) openSecondaryViewer(id, hostId, true);
+        return;
+      }
+      if (activeRailKind === id) closeViewer(true, true);
+      else openViewer(id, hostId, undefined, true);
+      return;
+    }
     if (!selectedThreadId) return;
-    if (activeRailKind === id) closeViewer();
-    else openViewer(id);
-  });
+    if (asSplit && activeRailKind) {
+      if (secondaryRailKind === id) closeSecondaryViewer(true);
+      else if (activeRailKind !== id) openSecondaryViewer(id, selectedThreadId, true);
+      return;
+    }
+    if (activeRailKind === id) closeViewer(true, true);
+    else openViewer(id, selectedThreadId, undefined, true);
+  }
+
+  const rail = new RailView(
+    railEl,
+    (id) => { void openRailAction(id, false); },
+    (id) => { void openRailAction(id, true); }
+  );
 
   let homeInfo: HomeInfo | null = null;
   let noProvider: NoProviderNotice | null = null;
@@ -1415,16 +1532,38 @@ function mountApp(): void {
     }
   }
 
-  function closeViewer(notifyHub = true): void {
+  function closeSecondaryViewer(persist = true): void {
+    if (!secondaryRailKind) return;
+    secondaryRailKind = "";
+    secondaryViewerEl.classList.add("bp-hidden");
+    splitDividerEl.classList.add("bp-hidden");
+    secondaryViewerController?.close();
+    rail.setActive(activeRailKind, "");
+    syncRightArea();
+    if (persist) saveHostPaneState();
+  }
+
+  function closeViewer(notifyHub = true, persist = true): void {
     railGen++;
+    if (secondaryRailKind) {
+      const promoted = secondaryRailKind;
+      const hostId = activeViewerThread();
+      closeSecondaryViewer(false);
+      if (hostId) {
+        openViewer(promoted, hostId, undefined, persist);
+        return;
+      }
+    }
     activeRailKind = "";
     viewerFullscreen = false;
-    rail.setActive("");
+    rail.setActive("", "");
     viewerEl.classList.add("bp-hidden");
     viewerController?.close();
     syncRightArea();
-    if (notifyHub && selectedThreadId && hub.getState() === "connected") {
-      void hub.rpc("viewer.watch", { thread: selectedThreadId, kind: "" }).catch(() => {});
+    if (persist) saveHostPaneState();
+    const targetThread = activeViewerThread();
+    if (notifyHub && targetThread && hub.getState() === "connected") {
+      void hub.rpc("viewer.watch", { thread: targetThread, kind: "" }).catch(() => {});
     }
   }
 
@@ -1512,22 +1651,28 @@ function mountApp(): void {
   function openViewer(
     kind: string,
     overrideThreadId?: string,
-    target?: { path?: string; line?: number }
+    target?: { path?: string; line?: number },
+    persist = true
   ): void {
-    const targetThread = overrideThreadId || selectedThreadId;
+    const targetThread = overrideThreadId || activeViewerThread();
+    if (!targetThread) return;
     railGen++;
     if (kind === "board" || kind === "schematic" || kind === "3d") {
       lastDesignKind = kind;
     }
+    if (secondaryRailKind === kind) {
+      closeSecondaryViewer(false);
+    }
     activeRailKind = kind;
-    rail.setActive(kind);
+    rail.setActive(kind, secondaryRailKind);
     viewerEl.classList.remove("bp-hidden");
     syncRightArea();
+    if (persist) saveHostPaneState(targetThread);
     if (!viewerController && typeof mountViewerPane === "function") {
       viewerController = (mountViewerPane as ViewerMountFn)(viewerEl, {
         hub,
-        getThreadId: () => selectedThreadId,
-        closeViewer: () => closeViewer(true),
+        getThreadId: () => activeViewerThread(),
+        closeViewer: () => closeViewer(true, true),
         openLink: (href, project) => { void handleMessageLink(href, project); },
         setViewerFullscreen: (on) => {
           viewerFullscreen = resolveWebViewerFullscreen(viewerFullscreen, on, activeRailKind);
@@ -1536,15 +1681,19 @@ function mountApp(): void {
         isViewerFullscreen: () => viewerFullscreen,
         getSplitEntry: () => railLayoutEntry(railItems),
         toggleSplit: () => {
-          if (!selectedThreadId) return;
+          if (!activeViewerThread()) return;
           if (activeRailKind === "split") openViewer(lastDesignKind);
           else openViewer("split");
         },
+        getHostThread: () => activeHostThreadInfo(),
+        onOpenThread: (id) => { void openThread(id); },
       });
     }
     if (viewerController) {
       // PR #1367 rule (3): direct destination open replaces active watch without a separate stop first.
       viewerController.open(kind, targetThread, target);
+      viewerController.refreshHeader?.();
+      scheduleRailRefresh();
     } else {
       const box = document.createElement("div");
       box.className = "bp-viewer-placeholder";
@@ -1556,7 +1705,7 @@ function mountApp(): void {
       closeBtn.type = "button";
       closeBtn.className = "icon";
       closeBtn.textContent = "×";
-      closeBtn.addEventListener("click", () => closeViewer(true));
+      closeBtn.addEventListener("click", () => closeViewer(true, true));
       head.append(lbl, closeBtn);
       const bodyMsg = document.createElement("div");
       bodyMsg.className = "bp-dim bp-viewer-msg";
@@ -1566,15 +1715,48 @@ function mountApp(): void {
     }
   }
 
+  function openSecondaryViewer(kind: string, overrideThreadId?: string, persist = true): void {
+    const targetThread = overrideThreadId || activeViewerThread();
+    if (!targetThread || !activeRailKind || kind === activeRailKind) return;
+    secondaryRailKind = kind;
+    rail.setActive(activeRailKind, secondaryRailKind);
+    secondaryViewerEl.classList.remove("bp-hidden");
+    splitDividerEl.classList.remove("bp-hidden");
+    syncRightArea();
+    if (persist) saveHostPaneState(targetThread);
+    if (!secondaryViewerController && typeof mountViewerPane === "function") {
+      secondaryViewerController = (mountViewerPane as ViewerMountFn)(secondaryViewerEl, {
+        hub,
+        getThreadId: () => activeViewerThread(),
+        closeViewer: () => closeSecondaryViewer(true),
+        openLink: (href, project) => { void handleMessageLink(href, project); },
+        getHostThread: () => activeHostThreadInfo(),
+        onOpenThread: (id) => { void openThread(id); },
+      });
+    }
+    if (secondaryViewerController) {
+      secondaryViewerController.open(kind, targetThread);
+      secondaryViewerController.refreshHeader?.();
+    }
+  }
+
   let railRefreshTimer = 0;
+  function currentRailTarget(): string {
+    const resolved = resolveRailTarget({ homeProjectId, selectedSwarmId, selectedThreadId });
+    if (!resolved) return "";
+    if (resolved.kind === "project") return `@project:${resolved.id}`;
+    if (resolved.kind === "room") return `@room:${resolved.id}`;
+    return resolved.id;
+  }
+
   function scheduleRailRefresh(): void {
-    const target = selectedSwarmId ? `@room:${selectedSwarmId}` : selectedThreadId;
+    const target = currentRailTarget();
     if (!target || !hub.hasFeature("rail")) return;
     if (railRefreshTimer) window.clearTimeout(railRefreshTimer);
     const gen = threadGen;
     railRefreshTimer = window.setTimeout(() => {
       railRefreshTimer = 0;
-      const cur = selectedSwarmId ? `@room:${selectedSwarmId}` : selectedThreadId;
+      const cur = currentRailTarget();
       if (cur === target && gen === threadGen) {
         void refreshRail(target, gen);
       }
@@ -1590,24 +1772,58 @@ function mountApp(): void {
       return;
     }
     const rGen = ++railGen;
+    const isProject = threadId.startsWith("@project:");
+    const projectId = isProject ? threadId.slice(9) : "";
     try {
-      const params = threadId.startsWith("@room:")
-        ? { room: threadId.slice(6), page: activeRailKind }
-        : { thread: threadId, page: activeRailKind };
-      const res = await hub.rpc<{ rail?: RailEntry[] | null; items?: RailEntry[]; has?: RailHas; mode?: string }>("viewer.rail", params);
+      const prefer = isProject ? projectHostThread.get(projectId) || "" : "";
+      const hasProjectRail = isProject && hub.hasFeature("rail.project");
+      const params = isProject
+        ? buildProjectRailParams(projectId, activeRailKind, prefer, hasProjectRail)
+        : threadId.startsWith("@room:")
+          ? { room: threadId.slice(6), page: activeRailKind }
+          : { thread: threadId, page: activeRailKind };
+      let res: {
+        rail?: RailEntry[] | null;
+        items?: RailEntry[];
+        has?: RailHas;
+        mode?: string;
+        host?: string;
+      };
+      try {
+        res = await hub.rpc("viewer.rail", params);
+      } catch (err) {
+        if (isProject && hasProjectRail) {
+          res = await hub.rpc("viewer.rail", { thread: `project-home-${projectId}`, page: activeRailKind });
+        } else {
+          throw err;
+        }
+      }
       // PR #1367 rule (2): drop replies older than a newer thread or local rail selection.
       if (gen !== threadGen || rGen !== railGen) return;
+      if (isProject && homeProjectId !== projectId) return;
       // Swarm rooms share the active thread's rail rather than collapsing to tools-only.
       if (res.mode === "swarm" && !Array.isArray(res.rail)) return;
+      if (isProject && typeof res.host === "string" && res.host) {
+        const prevHost = projectHostThread.get(projectId) || "";
+        projectHostThread.set(projectId, res.host);
+        if (!prevHost && !activeRailKind) {
+          restoreHostPaneState(res.host);
+        }
+      }
       const items = Array.isArray(res.rail) ? res.rail : Array.isArray(res.items) ? res.items : [];
       railItems = items;
       rail.setItems(items);
       viewerController?.refreshHeader?.();
+      secondaryViewerController?.refreshHeader?.();
       // PR #1367 rule (1): reconcile open page against `has`, never against entry state.
       if (res.has) {
         viewerController?.reconcileHas?.(res.has);
+        secondaryViewerController?.reconcileHas?.(res.has);
+        if (secondaryRailKind && !hasForKind(res.has, secondaryRailKind)) {
+          closeSecondaryViewer(true);
+        }
         if (activeRailKind && !hasForKind(res.has, activeRailKind)) {
-          closeViewer(true);
+          closeViewer(true, true);
         }
       }
     } catch {
@@ -1901,6 +2117,12 @@ function mountApp(): void {
     updateHeader();
 
     let th = threads.find((x) => x.id === threadId) ?? null;
+    if (!keepHome && th?.project) {
+      projectHostThread.set(rawProjectId(th.project), threadId);
+    }
+    if (!keepHome) {
+      restoreHostPaneState(threadId);
+    }
     workStrip.set(threadId, cached?.work ?? null);
     subView.moved(threadId);
     queueStrip.set(threadId, null);
@@ -2010,7 +2232,10 @@ function mountApp(): void {
         }).catch(() => {});
       }
       void watchMgmtForThread(threadId, gen);
-      if (activeRailKind) openViewer(activeRailKind);
+      if (!keepHome) {
+        viewerController?.refreshHeader?.();
+        secondaryViewerController?.refreshHeader?.();
+      }
       return;
     }
 
@@ -2083,9 +2308,12 @@ function mountApp(): void {
     } catch { /* ignore */ }
     if (gen !== threadGen) return;
 
-    void refreshRail(threadId, gen);
+    if (!keepHome) void refreshRail(threadId, gen);
     void watchMgmtForThread(threadId, gen);
-    if (activeRailKind) openViewer(activeRailKind);
+    if (!keepHome) {
+      viewerController?.refreshHeader?.();
+      secondaryViewerController?.refreshHeader?.();
+    }
   }
 
   async function watchMgmtForThread(threadId: string, gen: number): Promise<void> {
@@ -2354,12 +2582,12 @@ function mountApp(): void {
         applyNoProvider(parseNoProvider(info["provider.notice"]));
       }
       mgmt.handleInfo(info);
-      if ((selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
+      if ((homeProjectId || selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
         scheduleRailRefresh();
       }
       return;
     }
-    if ((selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
+    if ((homeProjectId || selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
       scheduleRailRefresh();
     }
     if (frame.t !== "d") return;

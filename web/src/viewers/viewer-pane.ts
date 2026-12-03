@@ -194,7 +194,20 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   const fileNameEl = document.createElement("span");
   fileNameEl.className = "bp-vh-file";
   fileNameEl.hidden = true;
-  titleWrap.append(pageNameEl, fileSepEl, fileNameEl);
+  const hostSepEl = document.createElement("span");
+  hostSepEl.className = "bp-vh-sep";
+  hostSepEl.textContent = "·";
+  hostSepEl.hidden = true;
+  const hostBtnEl = document.createElement("button");
+  hostBtnEl.type = "button";
+  hostBtnEl.className = "bp-vh-host";
+  hostBtnEl.setAttribute("data-testid", "viewer-host-thread");
+  hostBtnEl.hidden = true;
+  hostBtnEl.addEventListener("click", () => {
+    const info = api.getHostThread?.();
+    if (info?.id) api.onOpenThread?.(info.id);
+  });
+  titleWrap.append(pageNameEl, fileSepEl, fileNameEl, hostSepEl, hostBtnEl);
 
   const controlsEl = document.createElement("div");
   controlsEl.className = "bp-vh-actions";
@@ -610,8 +623,9 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     labelEl.textContent = active
       ? active.label || active.commit.slice(0, 7)
       : history.refs.length > 0
-      ? `Live (${history.refs.length} saved)`
-      : "Live";
+      ? `${history.refs.length} saved`
+      : "";
+    labelEl.hidden = !labelEl.textContent;
 
     left.append(prevBtn, playBtn, nextBtn, liveBtn, labelEl);
 
@@ -772,6 +786,15 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     fileSepEl.hidden = !fname;
     fileNameEl.hidden = !fname;
     fileNameEl.textContent = fname;
+
+    const hostInfo = api.getHostThread?.() ?? null;
+    const showHost = Boolean(hostInfo && hostInfo.id && hostInfo.title);
+    hostSepEl.hidden = !showHost;
+    hostBtnEl.hidden = !showHost;
+    if (showHost && hostInfo) {
+      hostBtnEl.textContent = hostInfo.title;
+      hostBtnEl.title = `${t("web.open.thread", "Open thread")}: ${hostInfo.title}`;
+    }
 
     controlsEl.replaceChildren();
 

@@ -1,6 +1,18 @@
 import { describe, expect, mock, test } from "bun:test";
 mock.module("virtual:i18n", () => ({ CATALOGS: { en: {}, es: {}, ja: {} } }));
-const { frameAffectsRail, infoAffectsRail, isToolsOnlyRail, pickOffscreenBadge, railBadgeSpec, railLayoutEntry, railOwnerActive, visibleRailEntries } = await import("../src/rail");
+const {
+  buildProjectRailParams,
+  frameAffectsRail,
+  infoAffectsRail,
+  isToolsOnlyRail,
+  pickOffscreenBadge,
+  projectRailNeedsEnsure,
+  railBadgeSpec,
+  railLayoutEntry,
+  railOwnerActive,
+  resolveRailTarget,
+  visibleRailEntries,
+} = await import("../src/rail");
 import type { RailEntry } from "../src/rail";
 const { gerbersControlState, splitControlState } = await import("../src/viewers/viewer-pane");
 
@@ -166,5 +178,46 @@ describe("web viewer rail filtering", () => {
     expect(splitControlState(enabled, "files")).toBeNull();
     expect(splitControlState(disabled, "board")).toEqual({ active: false, disabled: true, label: "Split", title: "Split needs a board and a schematic" });
     expect(splitControlState(undefined, "board")).toBeNull();
+  });
+
+  test("resolveRailTarget prioritizes Project Home, then Swarm room, then Thread", () => {
+    expect(resolveRailTarget({ homeProjectId: "p1", selectedSwarmId: "r1", selectedThreadId: "t1" })).toEqual({
+      kind: "project",
+      id: "p1",
+    });
+    expect(resolveRailTarget({ homeProjectId: "", selectedSwarmId: "r1", selectedThreadId: "t1" })).toEqual({
+      kind: "room",
+      id: "r1",
+    });
+    expect(resolveRailTarget({ homeProjectId: "", selectedSwarmId: "", selectedThreadId: "t1" })).toEqual({
+      kind: "thread",
+      id: "t1",
+    });
+    expect(resolveRailTarget({ homeProjectId: "", selectedSwarmId: "", selectedThreadId: "" })).toBeNull();
+  });
+
+  test("buildProjectRailParams gates {project} on rail.project feature and falls back to project-home-<id> on older hubs", () => {
+    expect(buildProjectRailParams("hw", "files", "h1", false)).toEqual({
+      thread: "project-home-hw",
+      page: "files",
+    });
+    expect(buildProjectRailParams("hw", "files", "h1", true)).toEqual({
+      project: "hw",
+      page: "files",
+      prefer: "h1",
+    });
+    expect(buildProjectRailParams("hw", "", "", true)).toEqual({
+      project: "hw",
+      page: "",
+    });
+  });
+
+  test("projectRailNeedsEnsure distinguishes thread-backed pages from read-only project-home pages", () => {
+    expect(projectRailNeedsEnsure("diff")).toBe(true);
+    expect(projectRailNeedsEnsure("browser")).toBe(true);
+    expect(projectRailNeedsEnsure("terminal")).toBe(true);
+    for (const ro of ["files", "board", "schematic", "3d", "mech", "review", "gerbers", "split"]) {
+      expect(projectRailNeedsEnsure(ro)).toBe(false);
+    }
   });
 });

@@ -114,6 +114,36 @@ export function isToolsOnlyRail(items: ReadonlyArray<RailEntry>): boolean {
   return visible.length > 0 && visible.every((it) => it.group === "tools");
 }
 
+/** True when opening `kind` on a threadless `project-home-<id>` host requires `viewer.rail {project, ensure: true}` first. */
+export function projectRailNeedsEnsure(kind: string): boolean {
+  return kind === "diff" || kind === "browser" || kind === "terminal";
+}
+
+/** Resolve which hub target (`project`, `room`, or `thread`) owns the right rail for the current view. */
+export function resolveRailTarget(state: {
+  homeProjectId?: string;
+  selectedSwarmId?: string;
+  selectedThreadId?: string;
+}): { kind: "project" | "room" | "thread"; id: string } | null {
+  if (state.homeProjectId) return { kind: "project", id: state.homeProjectId };
+  if (state.selectedSwarmId) return { kind: "room", id: state.selectedSwarmId };
+  if (state.selectedThreadId) return { kind: "thread", id: state.selectedThreadId };
+  return null;
+}
+
+/** Build `viewer.rail` RPC params with `rail.project` version-skew gating: older hubs receive `{thread: "project-home-<id>"}`. */
+export function buildProjectRailParams(
+  projectId: string,
+  page: string,
+  prefer: string,
+  hasProjectRail: boolean
+): Record<string, unknown> {
+  if (!hasProjectRail) {
+    return { thread: `project-home-${projectId}`, page };
+  }
+  return { project: projectId, page, ...(prefer ? { prefer } : {}) };
+}
+
 /** Rail entries drawn as buttons on the right rail (drops legacy `commands`, `layout` actions like Split, and `fold: true` rows). */
 export function visibleRailEntries(items: RailEntry[]): RailEntry[] {
   return items.filter((it) => it.id !== "commands" && it.group !== "layout" && it.id !== "split" && it.fold !== true);
@@ -169,12 +199,15 @@ export class RailView {
   private rawItems: RailEntry[] = [];
   private items: RailEntry[] = [];
   private activeId = "";
+  private secondaryActiveId = "";
   private onPress: (id: string) => void;
+  private onSplit?: (id: string) => void;
   private pagesRo: ResizeObserver | null = null;
 
-  constructor(container: HTMLElement, onPress: (id: string) => void) {
+  constructor(container: HTMLElement, onPress: (id: string) => void, onSplit?: (id: string) => void) {
     this.el = container;
     this.onPress = onPress;
+    this.onSplit = onSplit;
     this.render();
   }
 
@@ -185,8 +218,9 @@ export class RailView {
     this.render();
   }
 
-  public setActive(id: string): void {
+  public setActive(id: string, secondaryId = ""): void {
     this.activeId = id;
+    this.secondaryActiveId = secondaryId;
     this.render();
   }
 
@@ -197,7 +231,12 @@ export class RailView {
       (item.state === "on" ||
         (this.activeId !== "" && item.id === this.activeId) ||
         railOwnerActive(this.rawItems, item.id, this.activeId));
-    const isPresent = !isDisabled && !isOn && item.present === true;
+    const isSecondary =
+      !isDisabled &&
+      !isOn &&
+      this.secondaryActiveId !== "" &&
+      (item.id === this.secondaryActiveId || railOwnerActive(this.rawItems, item.id, this.secondaryActiveId));
+    const isPresent = !isDisabled && !isOn && (isSecondary || item.present === true);
     const label = trs(item.label);
     const why = item.why ? trs(item.why) : "";
 
@@ -206,7 +245,7 @@ export class RailView {
     btn.className =
       "bp-rail-btn" + (isOn ? " active" : "") + (isPresent ? " present" : "") + (isDisabled ? " disabled" : "");
     btn.disabled = isDisabled;
-    btn.setAttribute("aria-pressed", isOn ? "true" : "false");
+    btn.setAttribute("aria-pressed", isOn || isSecondary ? "true" : "false");
     const badge = !isDisabled ? railBadgeSpec(item.badge) : null;
     if (isDisabled) {
       btn.title = why || label;
@@ -236,7 +275,6 @@ export class RailView {
     const iconWrap = document.createElement("span");
     iconWrap.className = "bp-rail-icon-wrap";
     iconWrap.appendChild(makeIcon(item.icon));
-    btn.appendChild(iconWrap);
     if (badge) {
       const b = document.createElement("span");
       b.className = (badge.kind === "pill" ? "bp-rail-badge" : "bp-rail-dot") + ` bp-rail-tone-${badge.tone}`;
@@ -244,12 +282,29 @@ export class RailView {
       b.setAttribute("data-testid", `rail-badge-${item.id}`);
       b.setAttribute("data-tone", badge.tone);
       if (badge.kind === "pill") b.textContent = badge.text;
-      btn.appendChild(b);
+      iconWrap.appendChild(b);
     }
+    btn.appendChild(iconWrap);
     const lbl = document.createElement("span");
     lbl.className = "bp-rail-lbl";
     lbl.textContent = label;
     btn.appendChild(lbl);
+
+    if (!isDisabled && this.onSplit && !isOn) {
+      const plus = document.createElement("span");
+      plus.className = "bp-rail-split-plus";
+      plus.setAttribute("role", "button");
+      plus.setAttribute("tabindex", "-1");
+      plus.setAttribute("data-testid", `rail-split-${item.id}`);
+      plus.title = `${trs("Split")} ${label}`;
+      plus.textContent = "+";
+      plus.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        this.onSplit?.(item.id);
+      });
+      btn.appendChild(plus);
+    }
 
     if (!isDisabled) {
       btn.addEventListener("click", () => this.onPress(item.id));
@@ -262,12 +317,19 @@ export class RailView {
     const tools = this.items.filter((x) => x.group === "tools");
     const toolsOnly = pages.length === 0 && tools.length > 0;
     this.el.classList.toggle("bp-rail-tools-only", toolsOnly);
+    this.el.classList.toggle("bp-rail-can-split", Boolean(this.onSplit && this.activeId));
 
     const frag = document.createDocumentFragment();
     this.pagesRo?.disconnect();
     this.pagesRo = null;
 
     if (!toolsOnly) {
+      if (pages.length > 0) {
+        const cap = document.createElement("div");
+        cap.className = "bp-rail-cap";
+        cap.setAttribute("aria-hidden", "true");
+        frag.appendChild(cap);
+      }
       const pagesShell = document.createElement("div");
       pagesShell.className = "bp-rail-pages-shell";
 
