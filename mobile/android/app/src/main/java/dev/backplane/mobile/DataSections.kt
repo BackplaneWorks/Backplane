@@ -8,10 +8,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
@@ -789,7 +791,7 @@ fun LazyListScope.inboxItems(
                 val room = r.swarmRoom
                 if (room != null) SectionThread(r, showProject = true, faded = faded, openThread = open) { openSwarm(room) }
                 else if (r.kind == "wait") SectionThread(r, showProject = true, faded = faded) {
-                    if (r.projectKey.isNotEmpty()) openProject(r.copy(key = r.projectKey))
+                    if (r.page.isNotEmpty()) openProject(r.copy(key = r.page))
                 }
                 else SectionThread(r, showProject = true, faded = faded, open = open)
             }
@@ -1006,9 +1008,78 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
             if (pr.root.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { DMono(pr.root, dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).testTag("project.page.path"), lines = 2) }
             // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
             if (pr.gone) DMono(Msg.android_project_gone, dcs.error, 12, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).testTag("project.page.gone"))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 10.dp).testTag("project.page.tools"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val tabs = (if (card?.boards?.isNotEmpty() == true) listOf("Board" to Msg.viewer_board, "Schematic" to Msg.viewer_schematic, "3D" to Msg.viewer_solid) else emptyList()) + ("Files" to Msg.viewer_files)
-                for ((tab, label) in tabs) DBtn(label, false, small = true, modifier = Modifier.testTag("project.page.tool.$tab")) { DataClient.openViewerTab = tab; openViewer("project-home-" + pr.id, "") }
+            val hasRail = DataClient.has("rail")
+            val hasGerbers = DataClient.has("gerbers")
+            var projectRail by remember(pr.id) { mutableStateOf(ProjectRailState(projectId = pr.id)) }
+            var ensuringTab by remember(pr.id) { mutableStateOf("") }
+            LaunchedEffect(pr.id, DataClient.conn, hasRail, DataClient.sections) {
+                val (nextState, req) = projectRail.beginRequest(pr.id, hasRail = hasRail)
+                projectRail = nextState
+                if (DataClient.conn != DataClient.Conn.ONLINE || !hasRail || !ViewerRail.canUseProjectRail(pr.id)) return@LaunchedEffect
+                runCatching { DataClient.viewerRailProject(pr.id, prefer = req.prefer) }
+                    .onSuccess { got -> projectRail = projectRail.onReply(req, got, hasRail = DataClient.has("rail")) }
+                    .onFailure { projectRail = projectRail.onFailure(req, hasRail = DataClient.has("rail")) }
+            }
+            val railStrip = remember(projectRail, hasRail, hasGerbers, card) {
+                projectRail.strip(hasRail = hasRail, gerbersSupported = hasGerbers, hasBoards = card?.boards?.isNotEmpty() == true)
+            }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 10.dp).testTag("project.page.tools"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                railStrip.forEachIndexed { idx, item ->
+                    if (idx > 0 && item.group.isNotEmpty() && railStrip[idx - 1].group.isNotEmpty() && item.group != railStrip[idx - 1].group) {
+                        Box(Modifier.width(1.dp).height(18.dp).background(dcs.outlineVariant))
+                    }
+                    val label = Tr.t(item.label.ifEmpty { item.tab })
+                    val enabled = !item.disabled && ensuringTab.isEmpty()
+                    Row(
+                        Modifier
+                            .heightIn(min = 34.dp)
+                            .clip(dShape)
+                            .background(dcs.surface)
+                            .border(BorderStroke(1.dp, dcs.outlineVariant), dShape)
+                            .alpha(if (item.disabled) .45f else 1f)
+                            .clickable(enabled = enabled) {
+                                val target = projectRail.targetForTap(item) ?: return@clickable
+                                if (target.needsEnsure) {
+                                    ensuringTab = target.tab
+                                    scope.launch {
+                                        try {
+                                            val ensured = runCatching {
+                                                DataClient.viewerRailProject(
+                                                    pr.id,
+                                                    page = ViewerRail.idForTab(target.tab),
+                                                    diff = target.tab == "Diff",
+                                                    prefer = projectRail.host,
+                                                    ensure = true,
+                                                )
+                                            }.getOrNull()
+                                            val resolvedHost = if (!ensured?.host.isNullOrEmpty()) {
+                                                projectRail = projectRail.applyEnsuredHost(ensured!!.host)
+                                                ensured.host
+                                            } else target.threadId
+                                            DataClient.openViewerTab = target.tab
+                                            openViewer(resolvedHost, "")
+                                        } finally {
+                                            ensuringTab = ""
+                                        }
+                                    }
+                                } else {
+                                    DataClient.openViewerTab = target.tab
+                                    openViewer(target.threadId, "")
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("project.page.tool.${item.tab}"),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DText(label, if (item.disabled) dfaint else dcs.onSurface, 12, bold = true, lines = 1)
+                        item.badge?.let { ViewerRailBadgeChip(it, activeTab = false) }
+                    }
+                }
             }
             // more than one board: each opens on its own, as the desktop's project page lists them (one board: Board above is it)
             var boards by remember(pr.id) { mutableStateOf<List<String>>(emptyList()) }

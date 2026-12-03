@@ -76,14 +76,18 @@ struct DViewerRailHas: Decodable, Equatable {
 struct DViewerRailReply: Decodable, Equatable {
     var rail: [DViewerRailEntry]
     var has: DViewerRailHas?
-    enum CodingKeys: String, CodingKey { case rail, has }
-    init(rail: [DViewerRailEntry], has: DViewerRailHas? = nil) {
-        self.rail = rail; self.has = has
+    var mode: String
+    var host: String
+    enum CodingKeys: String, CodingKey { case rail, has, mode, host }
+    init(rail: [DViewerRailEntry], has: DViewerRailHas? = nil, mode: String = "", host: String = "") {
+        self.rail = rail; self.has = has; self.mode = mode; self.host = host
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         rail = (try? c.decode([DViewerRailEntry].self, forKey: .rail)) ?? []
         has = try? c.decodeIfPresent(DViewerRailHas.self, forKey: .has)
+        mode = (try? c.decode(String.self, forKey: .mode)) ?? ""
+        host = (try? c.decode(String.self, forKey: .host)) ?? ""
     }
 }
 
@@ -437,6 +441,33 @@ enum ViewerRail {
     private static let watchTabs: Set<String> = ["Board", "Schematic", "3D", "Gerbers", "Split", "Mech"]
     private static let splitDesignTabs: Set<String> = ["Board", "Schematic", "3D"]
 
+    static let projectHomePrefix = "project-home-"
+    private static let ensuredThreadTabs: Set<String> = ["Diff", "Browser", "Terminal"]
+
+    static func projectId(fromThreadId tid: String) -> String? {
+        guard tid.hasPrefix(projectHomePrefix) else { return nil }
+        let rest = String(tid.dropFirst(projectHomePrefix.count))
+        return rest.isEmpty ? nil : rest
+    }
+
+    static func isProjectHome(_ tid: String) -> Bool { projectId(fromThreadId: tid) != nil }
+
+    /// Tabs that need a real host thread (`viewer.rail {project, ensure: true}`) when the project currently has only `project-home-<id>`.
+    static func needsEnsuredThread(tab: String) -> Bool { ensuredThreadTabs.contains(tab) }
+
+    /// Local projects support `viewer.rail {project}`; linked-machine (`link~id`) and quick chats (`chats`) keep the `card.boards` fallback.
+    static func canUseProjectRail(projectId: String) -> Bool {
+        !projectId.isEmpty && !projectId.contains("~") && projectId != "chats"
+    }
+
+    static func fallbackProjectTabs(hasBoards: Bool) -> [DViewerRailTab] {
+        let pairs: [(String, String)] = (hasBoards ? [("board", "design"), ("schematic", "design"), ("3d", "design")] : []) + [("files", "work")]
+        return pairs.map { id, group in
+            let tab = idToTab[id]!
+            return DViewerRailTab(id: id, tab: tab, label: tab, group: group, disabled: false, on: false, why: "")
+        }
+    }
+
     static func watchesPlot(_ tab: String) -> Bool { watchTabs.contains(tab) }
     static func isSplitDesignTab(_ tab: String) -> Bool { splitDesignTabs.contains(tab) }
 
@@ -485,5 +516,101 @@ enum ViewerRail {
                 badge: isDisabled ? nil : e.badge
             )
         }
+    }
+}
+
+struct ProjectRailRequest: Equatable {
+    var projectId: String
+    var requestSeq: Int
+    var prefer: String
+}
+
+struct ProjectRailTapTarget: Equatable {
+    var threadId: String
+    var tab: String
+    var needsEnsure: Bool
+}
+
+/// Pure project-page rail state machine: calls `viewer.rail {project, prefer}` with sticky host stability,
+/// exposes hub-ordered tabs + live badges, and resolves tap targets (`host` vs `project-home-<id>` + `ensure: true` for Diff/Browser).
+struct ProjectRailState: Equatable {
+    var status: ViewerRailStatus = .noFeature
+    var projectId = ""
+    var host = ""
+    var entries: [DViewerRailEntry] = []
+    var has: DViewerRailHas? = nil
+    var hasGood = false
+    var requestSeq = 0
+
+    func strip(hasRail: Bool, gerbersSupported: Bool, hasBoards: Bool) -> [DViewerRailTab] {
+        if !hasRail || !ViewerRail.canUseProjectRail(projectId: projectId) {
+            return ViewerRail.fallbackProjectTabs(hasBoards: hasBoards)
+        }
+        switch status {
+        case .loaded:
+            return ViewerRail.phoneTabs(entries, gerbersSupported: gerbersSupported)
+        case .noFeature, .loading, .failed:
+            return hasGood
+                ? ViewerRail.phoneTabs(entries, gerbersSupported: gerbersSupported)
+                : ViewerRail.fallbackProjectTabs(hasBoards: hasBoards)
+        }
+    }
+
+    func beginRequest(projectId: String, hasRail: Bool) -> (ProjectRailState, ProjectRailRequest) {
+        var next = self
+        if !hasRail || !ViewerRail.canUseProjectRail(projectId: projectId) {
+            next.status = .noFeature
+            next.projectId = projectId
+            next.host = ""
+            next.entries = []
+            next.has = nil
+            next.hasGood = false
+        } else if projectId != self.projectId {
+            next.status = .loading
+            next.projectId = projectId
+            next.host = ""
+            next.entries = []
+            next.has = nil
+            next.hasGood = false
+        } else if !next.hasGood {
+            next.status = .loading
+        }
+        next.requestSeq += 1
+        let req = ProjectRailRequest(projectId: projectId, requestSeq: next.requestSeq, prefer: next.host)
+        return (next, req)
+    }
+
+    func onReply(_ token: ProjectRailRequest, reply: DViewerRailReply, hasRail: Bool) -> ProjectRailState {
+        guard hasRail, token.projectId == projectId, token.requestSeq == requestSeq else { return self }
+        var next = self
+        next.status = .loaded
+        next.entries = reply.rail
+        next.has = reply.has
+        next.hasGood = true
+        next.host = reply.host.isEmpty ? (ViewerRail.projectHomePrefix + projectId) : reply.host
+        return next
+    }
+
+    func onFailure(_ token: ProjectRailRequest, hasRail: Bool) -> ProjectRailState {
+        guard hasRail, token.projectId == projectId, token.requestSeq == requestSeq else { return self }
+        var next = self
+        next.status = .failed
+        return next
+    }
+
+    func applyEnsuredHost(_ newHost: String) -> ProjectRailState {
+        guard !newHost.isEmpty else { return self }
+        var next = self
+        next.host = newHost
+        return next
+    }
+
+    func targetForTap(_ item: DViewerRailTab) -> ProjectRailTapTarget? {
+        if item.disabled { return nil }
+        let resolved = host.isEmpty ? (ViewerRail.projectHomePrefix + projectId) : host
+        let needsEnsure = ViewerRail.canUseProjectRail(projectId: projectId)
+            && ViewerRail.isProjectHome(resolved)
+            && ViewerRail.needsEnsuredThread(tab: item.tab)
+        return ProjectRailTapTarget(threadId: resolved, tab: item.tab, needsEnsure: needsEnsure)
     }
 }

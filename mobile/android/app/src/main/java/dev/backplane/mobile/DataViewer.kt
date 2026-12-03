@@ -132,7 +132,14 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
         if (!online) return@LaunchedEffect
         val (nextState, req) = railState.beginRequest(thread.id, hasRail = true)
         railState = nextState
-        val res = runCatching { DataClient.viewerRail(thread.id, page = ViewerRail.idForTab(tab), diff = tab == "Diff") }
+        val pid = ViewerRail.projectIdFromThreadId(thread.id)
+        val res = runCatching {
+            if (pid != null && ViewerRail.canUseProjectRail(pid)) {
+                DataClient.viewerRailProject(pid, page = ViewerRail.idForTab(tab), diff = tab == "Diff")
+            } else {
+                DataClient.viewerRail(thread.id, page = ViewerRail.idForTab(tab), diff = tab == "Diff")
+            }
+        }
         res.onSuccess { got ->
             val out = railState.onReply(
                 token = req,
@@ -364,7 +371,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
 /** Compact badge rendered right of a phone viewer tab label: 6dp dot when text is empty,
  *  solid filled pill for bad/ok, outlined pill for warn (greyscale-distinct from bad), tinted+bordered for accent. */
 @Composable
-private fun ViewerRailBadgeChip(badge: ViewerRailBadge, activeTab: Boolean) {
+internal fun ViewerRailBadgeChip(badge: ViewerRailBadge, activeTab: Boolean) {
     val toneColor = when (badge.tone) {
         "bad" -> dcs.error
         "warn" -> dwarn

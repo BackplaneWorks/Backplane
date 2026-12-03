@@ -43,6 +43,8 @@ data class ViewerRailHas(
 data class ViewerRailReply(
     val entries: List<ViewerRailEntry>,
     val has: ViewerRailHas? = null,
+    val mode: String = "",
+    val host: String = "",
 )
 
 /** One tab drawn in the phone viewer's horizontal strip. */
@@ -394,6 +396,32 @@ object ViewerRail {
     private val watchTabs = setOf("Board", "Schematic", "3D", "Gerbers", "Split", "Mech")
     private val splitDesignTabs = setOf("Board", "Schematic", "3D")
 
+    const val PROJECT_HOME_PREFIX = "project-home-"
+    private val ensuredThreadTabs = setOf("Diff", "Browser", "Terminal")
+
+    fun projectIdFromThreadId(tid: String): String? {
+        if (!tid.startsWith(PROJECT_HOME_PREFIX)) return null
+        val rest = tid.removePrefix(PROJECT_HOME_PREFIX)
+        return rest.ifEmpty { null }
+    }
+
+    fun isProjectHome(tid: String): Boolean = projectIdFromThreadId(tid) != null
+
+    /** Tabs that need a real host thread (`viewer.rail {project, ensure: true}`) when the project currently has only `project-home-<id>`. */
+    fun needsEnsuredThread(tab: String): Boolean = tab in ensuredThreadTabs
+
+    /** Local projects support `viewer.rail {project}`; linked-machine (`link~id`) and quick chats (`chats`) keep the `card.boards` fallback. */
+    fun canUseProjectRail(projectId: String): Boolean =
+        projectId.isNotEmpty() && !projectId.contains("~") && projectId != "chats"
+
+    fun fallbackProjectTabs(hasBoards: Boolean): List<ViewerRailTab> {
+        val pairs = (if (hasBoards) listOf("board" to "design", "schematic" to "design", "3d" to "design") else emptyList()) + ("files" to "work")
+        return pairs.map { (id, group) ->
+            val tab = idToTab.getValue(id)
+            ViewerRailTab(id = id, tab = tab, label = tab, group = group, disabled = false, on = false)
+        }
+    }
+
     fun watchesPlot(tab: String): Boolean = tab in watchTabs
     fun isSplitDesignTab(tab: String): Boolean = tab in splitDesignTabs
 
@@ -456,7 +484,12 @@ object ViewerRail {
     }
 
     fun parseReply(obj: JSONObject): ViewerRailReply =
-        ViewerRailReply(entries = parse(obj.optJSONArray("rail")), has = parseHas(obj.optJSONObject("has")))
+        ViewerRailReply(
+            entries = parse(obj.optJSONArray("rail")),
+            has = parseHas(obj.optJSONObject("has")),
+            mode = obj.optString("mode"),
+            host = obj.optString("host"),
+        )
 
     /** Filter and map the hub's ordered `viewer.rail` entries to the phone strip.
      *  Preserves hub order, drops `fold == true`, `group == "tools"`, `group == "layout"` (Split lives in the header layout toggle),
@@ -481,4 +514,95 @@ object ViewerRail {
                 badge = if (disabled) null else e.badge,
             )
         }
+}
+
+data class ProjectRailRequest(
+    val projectId: String,
+    val requestSeq: Int,
+    val prefer: String,
+)
+
+data class ProjectRailTapTarget(
+    val threadId: String,
+    val tab: String,
+    val needsEnsure: Boolean,
+)
+
+/** Pure project-page rail state machine: calls `viewer.rail {project, prefer}` with sticky host stability,
+ *  exposes hub-ordered tabs + live badges, and resolves tap targets (`host` vs `project-home-<id>` + `ensure: true` for Diff/Browser). */
+data class ProjectRailState(
+    val status: ViewerRailStatus = ViewerRailStatus.NO_FEATURE,
+    val projectId: String = "",
+    val host: String = "",
+    val entries: List<ViewerRailEntry> = emptyList(),
+    val has: ViewerRailHas? = null,
+    val hasGood: Boolean = false,
+    val requestSeq: Int = 0,
+) {
+    fun strip(hasRail: Boolean, gerbersSupported: Boolean, hasBoards: Boolean): List<ViewerRailTab> {
+        if (!hasRail || !ViewerRail.canUseProjectRail(projectId)) {
+            return ViewerRail.fallbackProjectTabs(hasBoards)
+        }
+        return when (status) {
+            ViewerRailStatus.LOADED -> ViewerRail.phoneTabs(entries, gerbersSupported)
+            ViewerRailStatus.NO_FEATURE, ViewerRailStatus.LOADING, ViewerRailStatus.FAILED ->
+                if (hasGood) ViewerRail.phoneTabs(entries, gerbersSupported)
+                else ViewerRail.fallbackProjectTabs(hasBoards)
+        }
+    }
+
+    fun beginRequest(projectId: String, hasRail: Boolean): Pair<ProjectRailState, ProjectRailRequest> {
+        val base = if (!hasRail || !ViewerRail.canUseProjectRail(projectId)) {
+            copy(
+                status = ViewerRailStatus.NO_FEATURE,
+                projectId = projectId,
+                host = "",
+                entries = emptyList(),
+                has = null,
+                hasGood = false,
+            )
+        } else if (projectId != this.projectId) {
+            copy(
+                status = ViewerRailStatus.LOADING,
+                projectId = projectId,
+                host = "",
+                entries = emptyList(),
+                has = null,
+                hasGood = false,
+            )
+        } else {
+            copy(status = if (hasGood) status else ViewerRailStatus.LOADING)
+        }
+        val nextSeq = base.requestSeq + 1
+        val next = base.copy(requestSeq = nextSeq)
+        return next to ProjectRailRequest(projectId = projectId, requestSeq = nextSeq, prefer = next.host)
+    }
+
+    fun onReply(token: ProjectRailRequest, reply: ViewerRailReply, hasRail: Boolean): ProjectRailState {
+        if (!hasRail || token.projectId != projectId || token.requestSeq != requestSeq) return this
+        return copy(
+            status = ViewerRailStatus.LOADED,
+            entries = reply.entries,
+            has = reply.has,
+            hasGood = true,
+            host = reply.host.ifEmpty { ViewerRail.PROJECT_HOME_PREFIX + projectId },
+        )
+    }
+
+    fun onFailure(token: ProjectRailRequest, hasRail: Boolean): ProjectRailState {
+        if (!hasRail || token.projectId != projectId || token.requestSeq != requestSeq) return this
+        return copy(status = ViewerRailStatus.FAILED)
+    }
+
+    fun applyEnsuredHost(newHost: String): ProjectRailState =
+        if (newHost.isEmpty()) this else copy(host = newHost)
+
+    fun targetForTap(item: ViewerRailTab): ProjectRailTapTarget? {
+        if (item.disabled) return null
+        val resolved = host.ifEmpty { ViewerRail.PROJECT_HOME_PREFIX + projectId }
+        val needsEnsure = ViewerRail.canUseProjectRail(projectId) &&
+            ViewerRail.isProjectHome(resolved) &&
+            ViewerRail.needsEnsuredThread(item.tab)
+        return ProjectRailTapTarget(threadId = resolved, tab = item.tab, needsEnsure = needsEnsure)
+    }
 }

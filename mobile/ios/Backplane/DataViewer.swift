@@ -70,6 +70,12 @@ extension DataClient {
     func viewerRail(_ thread: String, page: String = "", diff: Bool = false) async -> DViewerRailReply? {
         try? await call("viewer.rail", ["thread": thread, "page": page, "diff": diff])
     }
+    func viewerRailProject(_ project: String, page: String = "", diff: Bool = false, prefer: String = "", ensure: Bool = false) async -> DViewerRailReply? {
+        var p: [String: Any] = ["project": project, "page": page, "diff": diff]
+        if !prefer.isEmpty { p["prefer"] = prefer }
+        if ensure { p["ensure"] = true }
+        return try? await call("viewer.rail", p)
+    }
     /// A viewer (tab, file, thread) opens: the last one's plots go at once and late ones for it are dropped (PlotStore.begin/shown);
     /// a 3D view shows its own cached model once the hub names that model's file among the view's.
     func watch(_ thread: String, kind: String, path: String = "", board: String = "", tree: String = "") async throws {
@@ -231,7 +237,7 @@ struct DataViewerView: View {
                                         Text(label).dui(15, weight: active ? .semibold : .regular)
                                             .foregroundStyle(active ? BackplaneDesign.accent : item.disabled ? BackplaneDesign.faint : BackplaneDesign.dim)
                                         if let badge = item.badge {
-                                            viewerRailBadge(badge)
+                                            DViewerRailBadgeView(badge: badge)
                                         }
                                     }
                                     .padding(.horizontal, 14)
@@ -408,7 +414,13 @@ struct DataViewerView: View {
             guard online else { return }
             let (nextState, req) = railState.beginRequest(threadId: thread.id, hasRail: true)
             railState = nextState
-            if let got = await client.viewerRail(thread.id, page: ViewerRail.idForTab(tab), diff: tab == "Diff") {
+            let got: DViewerRailReply?
+            if let pid = ViewerRail.projectId(fromThreadId: thread.id), ViewerRail.canUseProjectRail(projectId: pid) {
+                got = await client.viewerRailProject(pid, page: ViewerRail.idForTab(tab), diff: tab == "Diff")
+            } else {
+                got = await client.viewerRail(thread.id, page: ViewerRail.idForTab(tab), diff: tab == "Diff")
+            }
+            if let got {
                 let out = railState.onReply(
                     req,
                     entries: got.rail,
@@ -444,9 +456,11 @@ struct DataViewerView: View {
             }
         }
     }
+}
 
-    @ViewBuilder
-    private func viewerRailBadge(_ badge: DViewerRailBadge) -> some View {
+struct DViewerRailBadgeView: View {
+    let badge: DViewerRailBadge
+    var body: some View {
         let toneColor: Color = {
             switch badge.tone {
             case "bad": return BackplaneDesign.bad
