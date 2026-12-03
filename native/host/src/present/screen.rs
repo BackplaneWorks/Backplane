@@ -1011,7 +1011,8 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
     }
     if room_page.is_object() { shown["bot"]=room_page.clone();
         // a room's or a linked machine's bot page has no thread: the rail's entries that need one fold (present/rail.rs), for every client alike
-        if room_page["swarm"].is_null() && matches!(room_page["kind"].as_str(), Some("room" | "remote")) { if let Some(rail)=shown.pointer_mut("/thread/viewer/rail") { super::rail::off(rail); } }
+        if room_page["swarm"].is_null() && matches!(room_page["kind"].as_str(), Some("room" | "remote")) { let term=super::rail::terminal(p.get("hubInfo").unwrap_or(&Value::Null),&format!("room:{}",text(&room_page,"id")));
+            if let Some(rail)=shown.pointer_mut("/thread/viewer/rail") { super::rail::off(rail); super::rail::live(rail,0,false,&term); } }
         // a swarm's page: its add-member picker (present/swarmform.rs), from the composer's model lists
         if room_page["swarm"].is_object() { let agents=super::keys::picker_agents_of(p["hubInfo"]["models"].as_str()).1;
             if let Some(a)=super::swarmform::add_block(&session,&room_page["swarm"],&agents) { shown["bot"]["swarm"]["add"]=a; } } }
