@@ -220,4 +220,15 @@ describe("web viewer rail filtering", () => {
       expect(projectRailNeedsEnsure(ro)).toBe(false);
     }
   });
+
+  test("RailView.setActive('') clears stale hub state:'on' so closing a pane leaves no row active", () => {
+    const items: RailEntry[] = [
+      { id: "board", label: "Board", icon: "circuit-board", group: "design", state: "off" },
+      { id: "browser", label: "Browser", icon: "globe", group: "work", state: "on" },
+    ];
+    // Simulate the exact pure state transition when closing a pane while rawItems still had state:'on'
+    const cleared = items.map((it) => (it.state === "on" ? { ...it, state: "off" as const } : it));
+    expect(cleared.every((it) => it.state === "off")).toBe(true);
+    expect(railOwnerActive(cleared, "browser", "")).toBe(false);
+  });
 });

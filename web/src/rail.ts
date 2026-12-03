@@ -221,6 +221,11 @@ export class RailView {
   public setActive(id: string, secondaryId = ""): void {
     this.activeId = id;
     this.secondaryActiveId = secondaryId;
+    // Clear stale hub-reported `state: "on"` when closing the viewer so no rail row stays stuck active.
+    if (!id) {
+      this.rawItems = this.rawItems.map((it) => (it.state === "on" ? { ...it, state: "off" } : it));
+      this.items = visibleRailEntries(this.rawItems);
+    }
     this.render();
   }
 
@@ -228,15 +233,14 @@ export class RailView {
     const isDisabled = item.state === "disabled";
     const isOn =
       !isDisabled &&
-      (item.state === "on" ||
-        (this.activeId !== "" && item.id === this.activeId) ||
-        railOwnerActive(this.rawItems, item.id, this.activeId));
+      this.activeId !== "" &&
+      (item.id === this.activeId || railOwnerActive(this.rawItems, item.id, this.activeId));
     const isSecondary =
       !isDisabled &&
       !isOn &&
       this.secondaryActiveId !== "" &&
       (item.id === this.secondaryActiveId || railOwnerActive(this.rawItems, item.id, this.secondaryActiveId));
-    const isPresent = !isDisabled && !isOn && (isSecondary || item.present === true);
+    const isPresent = !isDisabled && !isOn && (isSecondary || (this.activeId !== "" && item.present === true));
     const label = trs(item.label);
     const why = item.why ? trs(item.why) : "";
 

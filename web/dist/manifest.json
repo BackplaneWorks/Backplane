@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 320901,
+  "totalAssetGzipBytes": 320924,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -536,7 +536,7 @@
     "web/src/provider-notice.ts": "96efd0b9ce7981efadfdbba3e2eac7b7fa00cf18f3126f980b9d087022084e29",
     "web/src/qr.ts": "04b634557884b8f512a7b03ad9638c1c15a299ffaea0103d1bdeec6338d9b9d3",
     "web/src/queue-strip.ts": "7019e0b2a7b8d2bbd780feea6b2e6c2266bbee21103ef41a6e942491601afd97",
-    "web/src/rail.ts": "802f72d45bedff858cf74b6dcdd747dc96c8adde79f780a3e9519c41e361569c",
+    "web/src/rail.ts": "47144a7f2f63045f2b41e12a96e7c2f2f6fca4e4019c0f6ad6eda49682a4503c",
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/settings-model.ts": "c2a57a60c902d13cbfa07473438b0c41226192293f2e0ae77211e97ccf1f1e7c",
     "web/src/settings.ts": "f56b83fcb7940edc2965684570a811940063efa0f30e0a4e237c9b300222c0cb",
@@ -588,9 +588,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 700446,
-      "gzipBytes": 195041,
-      "sha256": "88d660454a2d4452eb3e3b58437b69379326ad3a0adf9a42a9708eb2ea7cf3e0"
+      "bytes": 700559,
+      "gzipBytes": 195064,
+      "sha256": "586e6799c523a25b23cc798131292ffff013d87de58ba4b916689f22753e47e9"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
