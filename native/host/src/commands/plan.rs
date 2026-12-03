@@ -386,6 +386,8 @@ fn hand_line(l: &Line) -> String {
     if l.msg { format!("{}: {}", match l.role.as_str() { "user" => "User", "assistant" => "Assistant", _ => "Note" }, cut(&l.text, 4000)) }
     else { format!("Tool {}{}: {}", l.kind, if l.role == "error" { " (failed)" } else { "" }, cut(&l.text, 300)) }
 }
+/// A row Backplane writes when a thread changes agent or account ("Now on codex", the fallback order's line): nothing an agent did.
+fn switch_note(l: &Line) -> bool { !l.msg && matches!(l.kind.as_str(), "provider" | "fallback" | "account") }
 /// Hand.text: why it is here, the newest entries that fit the budget (oldest first), how many older ones were left out, and where it ends.
 /// `es` newest first.
 pub fn hand_text(why: &str, es: &[Line], th: &str) -> String {
@@ -494,10 +496,15 @@ fn switch(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, auto: bool) -> Opt
     for (m, _) in f.queue(&th) { if m.starts_with("handoff:switch:") { ev.push(json!({"$":"QueueRemoved","thread":th,"msg":m,"at":at})) } }
     ev.push(json!({"$":"ProviderSet","id":th,"provider":to,"model":model,"at":at}));
     if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(&to, e),"at":at})) }
+    // what `to` has not seen, less Backplane's own switch notes ("Now on codex"): going back to the agent whose session the thread holds, with nothing
+    // done meanwhile, resumes that session with no handoff
+    let missed_es: Vec<Line> = cx.entries[..missed.min(cx.entries.len())].iter().filter(|l| !switch_note(l)).cloned().collect();
+    let missed = if seen == 0 { missed } else { missed_es.len() };
     if missed != 0 {
         let why = if seen == 0 { format!("This thread was worked on with {from} until now; you ({to}) take it over. Its conversation so far, oldest first:") }
             else { format!("This thread went on with {from} since you ({to}) last took part. What happened meanwhile, oldest first:") };
-        ev.push(json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:switch:{n}"),"text":hand_text(&why, &cx.entries[..missed.min(cx.entries.len())], &th),"at":at}))
+        let es = if seen == 0 { &cx.entries[..missed.min(cx.entries.len())] } else { &missed_es[..] };
+        ev.push(json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:switch:{n}"),"text":hand_text(&why, es, &th),"at":at}))
     }
     let waiting = !auto && waits(f, &th); // Switch.go: AgentStop unless Config.waits, on the state before the hold
     if !auto { ev.extend(hold(f, &th, at)) }
@@ -549,10 +556,12 @@ fn account_select(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, by: &str) 
         set(key, ac::binding_show(&profile, epoch)),
         set(format!("session.{th}.{provider}"), session_new.clone()), set(format!("seen.{th}.{provider}"), seen.to_string()),
         json!({"$":"SessionSet","id":th,"session":session_new,"at":at})]);
-    if count != seen {
-        let missed = (count - seen.min(count)).min(128);
+    // as an agent switch: an account that has taken part sees what it missed less Backplane's own switch notes; with nothing else, it resumes its session as it was
+    let missed = (count - seen.min(count)).min(128);
+    let es: Vec<Line> = cx.entries[..missed.min(cx.entries.len())].iter().filter(|l| seen == 0 || !switch_note(l)).cloned().collect();
+    if count != seen && !es.is_empty() {
         let why = "Selected another account. Recent conversation since this account last participated (at most 128 items); use thread_read with threadId ".to_string() + &th + " for earlier history:";
-        ev.push(json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:switch:account{at}-{n}"),"text":hand_text(&why, &cx.entries[..missed.min(cx.entries.len())], &th),"at":at}));
+        ev.push(json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:switch:account{at}-{n}"),"text":hand_text(&why, &es, &th),"at":at}));
     }
     let name = if profile.is_empty() { "Default account".to_string() } else { prof["label"].as_str().unwrap_or("account").to_string() };
     let said = s(p, "say", "");

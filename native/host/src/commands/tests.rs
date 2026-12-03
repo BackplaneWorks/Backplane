@@ -187,15 +187,17 @@ async fn say(h: &Arc<Hub>, th: &str, role: &str, text: &str, n: u32) { h.commit(
     let text = e[2]["text"].as_str().unwrap();
     assert!(text.starts_with("[Backplane] This thread was worked on with claude until now; you (grok) take it over. Its conversation so far, oldest first:\n\nUser: make a board\n\nAssistant: done\n\n[End of the handed-over context."), "{text}");
     let last = e.iter().find(|v| v["$"] == "ActivityLogged").unwrap(); assert_eq!(last["summary"], "Now on grok; it gets what it missed with the next message");
-    // State.switch.n: the provider left keeps how many entries it had seen, so going back hands over only what happened meanwhile
+    // State.switch.n: the provider left keeps how many entries it had seen, so going back hands over only what happened meanwhile (Backplane's own switch notes are not that)
+    say(&h, "t1", "assistant", "grok routed it", 3).await;
     let (e, r) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"claude"})).await; assert_eq!(r, ok());
     let q = e.iter().find(|v| v["$"] == "TurnQueued").expect("the switch back hands over what claude missed");
     let text = q["text"].as_str().unwrap();
-    assert!(text.starts_with("[Backplane] This thread went on with grok since you (claude) last took part. What happened meanwhile, oldest first:\n\nTool provider: Now on grok;"), "{text}");
+    assert!(text.starts_with("[Backplane] This thread went on with grok since you (claude) last took part. What happened meanwhile, oldest first:\n\nAssistant: grok routed it\n\n[End"), "{text}");
     assert!(!text.contains("User: make a board"), "claude had seen the first two entries: {text}");
     assert_eq!(e.iter().find(|v| v["$"] == "ActivityLogged").unwrap()["summary"], "Now on claude; it gets what it missed with the next message");
-    // nothing missed: no handoff and no suffix
-    let (e, _) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"grok"})).await; assert!(e.iter().any(|v| v["$"] == "TurnQueued"), "grok missed the switch notes");
+    // nothing missed but the switch notes: no handoff and no suffix
+    let (e, _) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"grok"})).await; assert!(!e.iter().any(|v| v["$"] == "TurnQueued"), "grok missed only the switch notes: {e:?}");
+    assert_eq!(e.iter().find(|v| v["$"] == "ActivityLogged").unwrap()["summary"], "Now on grok");
 }
 // Give.step: the work handed over as a handoff (summary, references, the note) queued ahead of the target's next message when no agents module delivers it; the target logs the card,
 // the source "Given to"; a thread never gives to itself; naming nothing is refused in words
@@ -479,6 +481,37 @@ impl crate::api::RpcHandler for Arc<Close> {
 // AG.Title.clean / Title.changes: the writer's title replaces the placeholder only while the thread still has it
 #[test] fn a_writers_answer_becomes_a_clean_title() {
     for (a, b) in [("Title: Fix the board.", "Fix the board"), ("  # **Hello**  world  ", "Hello world"), ("'quoted'", "quoted"), ("one\ntwo", "one"), ("", ""), ("wait...", "wait..."), (&"x".repeat(70), &format!("{}...", "x".repeat(57)))] { assert_eq!(super::plan::title_clean(a), b, "{a:?}") }
+}
+// Bug: a finished thread came back on Codex, and going back to the agent it was on sent the whole handoff again.
+// A thread an agent has run keeps its agent through a detection that does not find that agent (agents.fresh), even when its session was cleared
+// (an account switch, a lost session, a fresh start): only a thread no turn has ever run on moves to the agent a new thread would get.
+#[tokio::test] async fn a_thread_that_ran_keeps_its_agent_when_a_detection_misses_it() {
+    let h = hub("fresh").await;
+    for l in [json!({"$":"TurnChanged","thread":"t1","state":"running","at":6}), json!({"$":"SessionSet","id":"t1","session":"S1","at":6}),
+        json!({"$":"TurnChanged","thread":"t1","state":"completed","at":7}), json!({"$":"SessionSet","id":"t1","session":"","at":8})] { h.commit(&l).await.unwrap(); }
+    let mut f = super::fold::Fold::default(); f.sync(&h.store).unwrap();
+    assert!(f.threads["t1"].session.is_empty(), "the session was cleared after its turn");
+    assert_eq!(super::fresh_moves(&f, &["codex"], "codex"), vec!["t2".to_string()], "t1 ran on Claude and stays there; t2 never ran and moves");
+    assert!(super::fresh_moves(&f, &["claude", "codex"], "codex").is_empty(), "an installed agent keeps its threads");
+}
+// Going back to the agent whose session the thread still holds resumes that session: nothing to hand over when the other agent did nothing,
+// and only what it did when it did (never Backplane's own "Now on ..." notes).
+#[tokio::test] async fn switching_back_to_the_agent_that_holds_the_session_resumes_it_with_no_handoff() {
+    let h = hub("back").await;
+    say(&h, "t2", "user", "make a board", 1).await; say(&h, "t2", "assistant", "done", 2).await;
+    h.commit(&json!({"$":"SessionSet","id":"t2","session":"S-claude","at":11})).await.unwrap();
+    let (e, r) = ask(&h, "thread.provider", json!({"thread":"t2","provider":"codex"})).await; assert_eq!(r, ok());
+    assert!(e.iter().any(|v| v["$"] == "TurnQueued"), "codex takes over and gets the conversation: {e:?}");
+    let (e, r) = ask(&h, "thread.provider", json!({"thread":"t2","provider":"claude"})).await; assert_eq!(r, ok());
+    assert!(!e.iter().any(|v| v["$"] == "TurnQueued"), "claude saw everything but the switch notes: no handoff: {e:?}");
+    assert_eq!(e.iter().find(|v| v["$"] == "ActivityLogged").unwrap()["summary"], "Now on claude");
+    let mut f = super::fold::Fold::default(); f.sync(&h.store).unwrap(); assert_eq!((f.threads["t2"].provider.as_str(), f.threads["t2"].session.as_str()), ("claude", "S-claude"), "its own session again");
+    // codex works on it; back on claude, claude gets codex's work and no switch notes
+    let (_, r) = ask(&h, "thread.provider", json!({"thread":"t2","provider":"codex"})).await; assert_eq!(r, ok());
+    say(&h, "t2", "assistant", "codex wired the clock", 3).await;
+    let (e, _) = ask(&h, "thread.provider", json!({"thread":"t2","provider":"claude"})).await;
+    let text = e.iter().find(|v| v["$"] == "TurnQueued").expect("claude gets what codex did")["text"].as_str().unwrap().to_string();
+    assert!(text.contains("Assistant: codex wired the clock") && !text.contains("Tool provider") && !text.contains("make a board"), "{text}");
 }
 /// A new thread names no agent: it gets the one the handler worked out from what is installed (settings/models.rs default_agent), not the bare setting.
 #[tokio::test] async fn a_new_thread_gets_the_installed_default_agent() {
