@@ -294,6 +294,50 @@ impl Store {
 /// Minimum bounding-box area (in `Pick::area` units of 100 µm²) treated as a background copper pour / zone (25 mm², matching `plotview::EDGED`).
 pub const ZONE_AREA: u64 = 250_000;
 
+/// Compare two consecutive frames of the same board/schematic (e.g. step `i-1` -> step `i`) using
+/// `Arc::ptr_eq` on shared chunks. Returns `(dominant_changed_layer, padded_bbox_um)` for newly
+/// added or modified geometry, ignoring full-board zone/plane fills so zone refills never jerk
+/// the camera out to the full board while tracing between two parts.
+pub fn changed_region(prev: &Frame, next: &Frame, preferred_layers: &[u32]) -> Option<(Option<u32>, [f32; 4])> {
+    if prev.chunks.is_empty() || next.chunks.is_empty() { return None }
+    let prev_ptrs: std::collections::HashSet<*const Chunk> = prev.chunks.iter().map(Arc::as_ptr).collect();
+    let board_w = (next.bbox[2] - next.bbox[0]).abs().max(1.0);
+    let board_h = (next.bbox[3] - next.bbox[1]).abs().max(1.0);
+    let mut layer_counts: HashMap<u32, usize> = HashMap::new();
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut changed_pieces = 0usize;
+    for ch in &next.chunks {
+        if prev_ptrs.contains(&Arc::as_ptr(ch)) { continue }
+        let mut chunk_added = 0usize;
+        for p in &ch.pieces {
+            if p.bbox[0] > p.bbox[2] || p.bbox[1] > p.bbox[3] { continue }
+            let pw = p.bbox[2] - p.bbox[0];
+            let ph = p.bbox[3] - p.bbox[1];
+            // Skip full-board copper pours / plane refills (fill pieces spanning > 55% of the board)
+            // so a zone refill during routing never snaps the camera out to the entire board.
+            if p.kind == 0 && (pw > board_w * 0.55 || ph > board_h * 0.55) { continue }
+            x0 = x0.min(p.bbox[0]);
+            y0 = y0.min(p.bbox[1]);
+            x1 = x1.max(p.bbox[2]);
+            y1 = y1.max(p.bbox[3]);
+            changed_pieces += 1;
+            chunk_added += 1;
+        }
+        if chunk_added > 0 && (preferred_layers.is_empty() || preferred_layers.contains(&ch.layer)) {
+            *layer_counts.entry(ch.layer).or_insert(0) += chunk_added;
+        }
+    }
+    if changed_pieces == 0 || x0 > x1 || y0 > y1 { return None }
+    let dom_layer = layer_counts.into_iter().max_by_key(|(_, c)| *c).map(|(l, _)| l);
+    // Keep at least a 12 mm x 10 mm context window around the changed traces/parts so playback
+    // frames the two parts being connected instead of micro-zooming onto a single via.
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let half_w = ((x1 - x0) * 0.65).max(6000.0);
+    let half_h = ((y1 - y0) * 0.65).max(5000.0);
+    Some((dom_layer, [cx - half_w, cy - half_h, cx + half_w, cy + half_h]))
+}
+
 /// A piece a tap lies on: the chunk it is in (its index in the frame, which is the hub's `at`), its info index, its layer and its area (100 square micrometres).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick { pub chunk: usize, pub info: u32, pub layer: u32, pub area: u64, pub kind: u8, pub pts: Vec<f32>, pub r: f32 }

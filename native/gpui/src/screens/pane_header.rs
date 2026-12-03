@@ -137,6 +137,8 @@ pub enum Press {
     Simulate,
     /// Mech: Backplane's own viewer (true) or SolidCraft (false) from now on in this window (viewer::set_mech_native)
     MechView(bool),
+    /// Toggle Follow agent mode between Zoom (auto-frame + layer switch) and Layer (lock camera + layer switch).
+    FollowMode,
 }
 
 impl Press {
@@ -206,6 +208,14 @@ impl Press {
             Self::SolidCraftFull => this.solidcraft_toggle_full(cx),
             // back to SolidCraft: its pane is made now, not on the hub's next change (which may never come: the hub's state did not change)
             Self::MechView(native) => { super::viewer::set_mech_native(this, *native); if !*native { this.solidcraft_sync(cx); } cx.notify(); }
+            Self::FollowMode => {
+                let next = super::follow::toggle_mode();
+                if next == super::follow::Mode::Layer && this.data["thread"]["viewer"]["follow"]["paused"] == true {
+                    let _ = this.tx.try_send(crate::hub::Command::Action("follow".into(), "resume".into()));
+                }
+                this.ui_epoch += 1;
+                cx.notify();
+            }
         }
     }
 }

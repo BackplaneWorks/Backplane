@@ -55,9 +55,18 @@ pub fn shown(c: &Cmp) -> String {
 /// edits on the step before, not as the file it left); `asked`: the thread and viewer key the track was asked for; `sig`: the thread's step rows
 /// last seen in a picture (a new one asks again).
 #[derive(Default, Clone)]
-pub struct Hist { pub steps: Option<Steps>, pub refs: Option<super::plot::Refs>, pub at: Option<usize>, pub play: u64, pub playing: bool, pub diff: bool, pub asked: String, pub thread: String, pub sig: u64,
+pub struct Hist { pub steps: Option<Steps>, pub refs: Option<super::plot::Refs>, pub at: Option<usize>, pub play: u64, pub playing: bool, pub speed: u8, pub diff: bool, pub asked: String, pub thread: String, pub sig: u64,
     /** a step row pressed in the thread: its act id and the kinds still to look in, shown once its track comes */ pub pending: Option<(String, Vec<String>)>,
     /** the compare menu's field for a commit, branch or tag, and what the hub said of the last one typed */ pub ref_input: Option<Entity<super::composer::Composer>>, pub ref_err: String, /** the side the menu picks: 0 old, 1 new */ pub side: u8 }
+
+pub const SPEEDS: &[u8] = &[1, 2, 3, 4, 8];
+pub fn speed_of(h: &Hist) -> u8 { if SPEEDS.contains(&h.speed) { h.speed } else { 1 } }
+pub fn step_delay_ms(speed: u8) -> u64 { 1200 / (speed.max(1) as u64) }
+pub fn cycle_speed(app: &mut Backplane) {
+    let cur = speed_of(&app.screens.plots[0].hist);
+    let idx = SPEEDS.iter().position(|&s| s == cur).unwrap_or(0);
+    app.screens.plots[0].hist.speed = SPEEDS[(idx + 1) % SPEEDS.len()];
+}
 
 fn open_file(app: &Backplane) -> Option<(String, String, String, String)> { // (kind, key, root, the file shown)
     let v = &app.data["thread"]["viewer"];
@@ -221,7 +230,8 @@ pub fn jump(app: &mut Backplane) {
 }
 
 /// Step playback: from the step after the one on show (the first from live) to the newest, then back to live.
-/// Waits for each step's plot frame to arrive (up to 6 s) before advancing so playback never outruns the plotter.
+/// Honours the selected playback speed (`1x / 2x / 3x / 4x / 8x`) and waits for each step's plot frame
+/// to arrive (up to 6 s) before advancing so playback never outruns the plotter.
 pub fn play(app: &mut Backplane, cx: &mut Context<Backplane>) {
     if app.screens.plots[0].hist.playing { return stop(app) }
     let n = app.screens.plots[0].hist.steps.as_ref().map_or(0, |h| h.steps.len()); if n == 0 { return }
@@ -231,18 +241,31 @@ pub fn play(app: &mut Backplane, cx: &mut Context<Backplane>) {
     cx.spawn(async move |weak, cx| {
         let mut waited_ms: u64 = 0;
         loop {
-            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-            waited_ms += 300;
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            waited_ms += 100;
             let state = weak.update(cx, |app, cx| {
                 if app.screens.plots[0].hist.play != token || !app.screens.plots[0].hist.playing { return (false, false) }
-                // Wait until the requested step's frame is on screen (at least 1.2s per step, or 6s max wait if a step fails to load).
+                let delay = step_delay_ms(speed_of(&app.screens.plots[0].hist));
                 let want = app.screens.plots[0].compare.as_ref().map(|c| format!("{}{}", c.base, shown(c)));
                 let ready = want.as_ref().map_or(true, |w| app.screens.plot.frame.as_ref().is_some_and(|f| &f.key == w));
-                if (!ready && waited_ms < 6000) || (ready && waited_ms < 1200) {
+                if (!ready && waited_ms < 6000) || (ready && waited_ms < delay) {
                     return (true, false);
                 }
                 let n = app.screens.plots[0].hist.steps.as_ref().map_or(0, |h| h.steps.len());
-                match app.screens.plots[0].hist.at { Some(i) if i + 1 < n => { select(app, Some(i + 1)); app.screens.plots[0].hist.playing = true; } _ => { app.screens.plots[0].hist.playing = false; select(app, None); } }
+                match app.screens.plots[0].hist.at {
+                    Some(i) if i + 1 < n => {
+                        select(app, Some(i + 1));
+                        app.screens.plots[0].hist.playing = true;
+                        // Pre-warm an extra step ahead at >= 2x speed so fast playback stays smooth.
+                        if speed_of(&app.screens.plots[0].hist) >= 2 {
+                            if let Some(h) = app.screens.plots[0].hist.steps.clone() {
+                                let mode = if app.screens.plots[0].hist.diff { 1 } else { 2 };
+                                warm(app, &h, i + 2, mode);
+                            }
+                        }
+                    }
+                    _ => { app.screens.plots[0].hist.playing = false; select(app, None); }
+                }
                 cx.notify();
                 (app.screens.plots[0].hist.playing, true)
             }).unwrap_or((false, false));
@@ -431,6 +454,7 @@ pub fn bar_el(cx: &mut Context<Backplane>, light: bool, pv: &PlotView, key: &str
             .child(icon_btn(cx, light, "hist-play", if hist.playing { "pause" } else { "play" }, &if hist.playing { trs("Pause") } else { trs("Play the steps") }, "accent", n > 0, |app, cx| play(app, cx)))
             .child(icon_btn(cx, light, "hist-next", "chevron-right", &trs("The step after"), "dim", n > 0, move |app, _| { stop(app); let n = on(app); let a = app.screens.plots[0].hist.at; select(app, fwd(a, n)) }))
             .child(icon_btn(cx, light, "hist-last", "skip-forward", &trs("The last step"), "dim", n > 0, move |app, _| { stop(app); let n = on(app); if n > 0 { select(app, Some(n - 1)) } }))
+            .child({ let sp = speed_of(hist); btn(cx, light, "hist-speed", &format!("{sp}x"), sp > 1, n > 0, &trs("Playback speed (click to cycle 1x / 2x / 3x / 4x / 8x)"), |app, _| cycle_speed(app)) })
             .child({ let tip = if step.is_none() { hist.steps.as_ref().map_or(String::new(), |h| h.live_tip.clone()) } else { String::new() };
                 let t = div().id("hist-title").mx(px(8.)).min_w_0().flex_shrink().child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("text")).child(title));
                 if tip.is_empty() { t } else { t.tooltip(crate::keys::tip_raw(&hub_words(&tip), "", light)) } })

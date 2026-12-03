@@ -323,12 +323,36 @@ fn pane_actions(cx: &mut Context<Backplane>, light: bool, thread: &Value, target
     // Follow agent: the thread's setting (the hub's), on Backplane's own viewer and over the embedded KiCad (host kicad/follow.rs `pane`)
     if viewer["follow"].is_object() && !diff_on && !gerbers {
         let f = &viewer["follow"]; let on = f["on"] == true;
-        let say = super::follow::line(f);
+        let fmode = super::follow::mode();
+        let say = if on && fmode == super::follow::Mode::Layer {
+            trs("Following layer · view locked")
+        } else {
+            super::follow::line(f)
+        };
         let toggle = btn(cx, light, "follow-agent".into(), t("gpui.follow.button"), on, Command::Action("follow".into(), (if on { "off" } else { "on" }).into()));
         row = row.child(crate::ui::with_rect(div().id("follow-agent-wrap").child(toggle), || "follow-agent".to_string()).tooltip(crate::keys::tip(&t("gpui.follow.button.tip"), "", light)));
+        if on {
+            let (mlabel, mtip) = match fmode {
+                super::follow::Mode::Zoom => (trs("Zoom"), trs("Follow mode: Zoom — switches active layer and zooms to each edit or playback step. Click for Layer-only mode.")),
+                super::follow::Mode::Layer => (trs("Layer"), trs("Follow mode: Layer — locks your camera view and switches only the active layer. Click for Zoom mode.")),
+            };
+            let mc = c(if fmode == super::follow::Mode::Layer { "accent" } else { "line" });
+            row = row.child(tall(div().id("follow-mode").px_2().border_1().border_color(mc).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel"))).text_size(crate::scale::tpx(11.))
+                .text_color(c(if fmode == super::follow::Mode::Layer { "accent" } else { "text" }))
+                .tooltip(crate::keys::tip(&mtip, "", light))
+                .child(mlabel)
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    let next = super::follow::toggle_mode();
+                    if next == super::follow::Mode::Layer && this.data["thread"]["viewer"]["follow"]["paused"] == true {
+                        let _ = this.tx.try_send(Command::Action("follow".into(), "resume".into()));
+                    }
+                    cx.notify();
+                }))));
+        }
         if !say.is_empty() {
-            row = row.child(div().id("follow-line").min_w_0().max_w(px(260.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(11.)).text_color(c(if f["paused"] == true { "warn" } else { "dim" })).child(say));
-            if f["paused"] == true { row = row.child(btn(cx, light, "follow-resume".into(), t("gpui.follow.resume"), false, Command::Action("follow".into(), "resume".into()))); }
+            let paused = f["paused"] == true && fmode == super::follow::Mode::Zoom;
+            row = row.child(div().id("follow-line").min_w_0().max_w(px(240.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(11.)).text_color(c(if paused { "warn" } else { "dim" })).child(say));
+            if paused { row = row.child(btn(cx, light, "follow-resume".into(), t("gpui.follow.resume"), false, Command::Action("follow".into(), "resume".into()))); }
         }
     }
     let offer = kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, editing, crate::viewers::kicad_pane::can_embed(target.map(|t| t.addr.as_str()), thread));
@@ -386,11 +410,26 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
     let f = &viewer["follow"];
     if f.is_object() && !diff_on && !gerbers {
         let on = f["on"] == true;
+        let fmode = super::follow::mode();
         tools.push(hint(command(cx, "follow-agent", t("gpui.follow.button"), on, "follow", if on { "off" } else { "on" }.into()), t("gpui.follow.button.tip"), ""));
-        let say = super::follow::line(f);
+        if on {
+            let (mlabel, mtip) = match fmode {
+                super::follow::Mode::Zoom => (trs("Zoom"), trs("Follow mode: Zoom — switches active layer and smoothly frames each live edit or playback step. Click to lock camera view (Layer-only).")),
+                super::follow::Mode::Layer => (trs("Lock view"), trs("Follow mode: Lock view — keeps your camera locked and switches only the active copper layer. Click for Zoom mode.")),
+            };
+            let mut mbtn = button(cx, "follow-mode", mlabel, Press::FollowMode);
+            mbtn.active = fmode == super::follow::Mode::Layer;
+            tools.push(hint(mbtn, mtip, ""));
+        }
+        let say = if on && fmode == super::follow::Mode::Layer {
+            trs("Following layer · view locked")
+        } else {
+            super::follow::line(f)
+        };
         if !say.is_empty() {
-            tools.push(status("follow-line", say, if f["paused"] == true { "warn" } else { "dim" }));
-            if f["paused"] == true { tools.push(command(cx, "follow-resume", t("gpui.follow.resume"), false, "follow", "resume".into())); }
+            let paused = f["paused"] == true && fmode == super::follow::Mode::Zoom;
+            tools.push(status("follow-line", say, if paused { "warn" } else { "dim" }));
+            if paused { tools.push(command(cx, "follow-resume", t("gpui.follow.resume"), false, "follow", "resume".into())); }
         }
     }
     // the rail's rare views, offered here instead of as rows of their own (the hub's `under`): Gerbers on the Board page (lit while the
