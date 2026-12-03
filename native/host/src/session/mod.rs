@@ -42,7 +42,18 @@ fn page_before(p: &Value) -> u64 {
 
 /// The page as the presenter takes it: the thread's rows as strings (10 cells each) and the counts.
 fn page_json(thread: &str, before: u64, pg: &crate::model::Page) -> Value {
-    let rows: Vec<Value> = pg.rows.iter().map(|r| Value::Array(r.json().as_array().unwrap().iter().map(|c| Value::String(match c { Value::String(t) => t.clone(), v => v.to_string() })).collect())).collect();
+    let rows: Vec<Value> = pg.rows.iter().map(|r| Value::Array(vec![
+        Value::String(r.seq.to_string()),
+        Value::String(r.ord.to_string()),
+        Value::String(r.id.clone()),
+        Value::String(r.thread.clone()),
+        Value::String(r.src.clone()),
+        Value::String(r.kind.to_string()),
+        Value::String(r.role.clone()),
+        Value::String(r.akind.clone()),
+        Value::String(r.text.clone()),
+        Value::String(r.at.to_string()),
+    ])).collect();
     json!({"thread":thread,"before":before,"below":pg.below,"above":pg.above,"rows":rows})
 }
 
@@ -59,7 +70,7 @@ fn design_desktop(local: bool, client: &Value, id: u64) -> Option<u64> {
     (local && client["kind"] == "desktop").then_some(id)
 }
 
-fn strip_hub_owned(params: &mut Value) { if let Some(o) = params.as_object_mut() { for k in ["designDesktop", "window", "page", "reads", "local", "wants", "botPage", "roomPage", "subLog", "subView", "liveText", "incoming", "memory"] { o.remove(k); } } }
+fn strip_hub_owned(params: &mut Value) { if let Some(o) = params.as_object_mut() { for k in ["designDesktop", "window", "page", "reads", "local", "wants", "botPage", "roomPage", "subLog", "subView", "liveText", "incoming", "memory", "noOverlay"] { o.remove(k); } } }
 
 /// PRESENTER_UNAVAILABLE is retryable on the wire: a target the Rust presenter has not ported (the helper is not running) or a helper that is restarting answers "not yet", never "no"
 /// (Hub::error has retryable:false for every code).
@@ -136,6 +147,7 @@ impl Hub {
             // what the presenter needs of the hub: the view's id, the hub's signal revision (SignalRevision: activity lines and assistant text do not move it;
             // the native sidebar's saved pages no longer follow it, only the view, the choices and each list's own rows, present/native_sidebar.rs), this run's key
             o.insert("revision".into(), json!(self.signal_seq())); o.insert("viewId".into(), json!(view_id)); o.insert("nativeKey".into(), json!(self.native_key)); o.insert("now".into(), json!(now_ms()));
+            if p["nativeSidebar"] == json!(1) { o.insert("noOverlay".into(), json!(true)); }
         }
         // a thread's window: the page out of the Rust index, the fold/context logic in native
         // view.page: the cursor names the page (`before`, an ordinal); the reply is a view.open-shaped one
@@ -162,10 +174,10 @@ impl Hub {
             Some("room") => Some(crate::present::swarmform::viewer_thread(&params["roomPage"])).filter(|t| !t.is_empty()), _ => None };
         // infinite context (bots/recall/progress.rs): how far the shown thread's memory is written, for its context chip
         if let (Some(th), Some(o)) = (shown.as_deref(), params.as_object_mut()) { if let Some(m) = crate::bots::recall::progress::shown(&self.cfg.home, th) { o.insert("memory".into(), m); } }
-        let (window, page) = match self.window_for(&p, before, shown.as_deref()).await { Some((w, pg)) => (Some(w), Some(pg)), None => (None, None) };
+        let (window, page, bb) = match self.window_for(&p, before, shown.as_deref()).await { Some((w, pg, bb)) => (Some(w), Some(pg), bb), None => (None, None, false) };
         if let (Some(w), Some(o)) = (&window, params.as_object_mut()) { o.insert("window".into(), w.clone()); }
         if let (Some(pg), Some(_)) = (&page, params.as_object_mut()) {
-            let th = shown.as_deref().unwrap_or(""); let far = self.far().filter(|f| f.has(th)); let bb = self.backend_before(far.as_ref(), th, pg).await;
+            let th = shown.as_deref().unwrap_or("");
             let mut pj = page_json(th, before, pg); pj["backendBefore"] = json!(bb); params["page"] = pj;
         }
         // the reply the agent is streaming now (Hub::live_delta), drawn in place of "Working" until its message lands
@@ -209,9 +221,18 @@ impl Hub {
             }
         }
         let answer = json!({"t":"reply","id":id,"ok":true,"result":result});
-        let text = serde_json::to_string(&answer).unwrap_or_default();
-        if text.len() <= REPLY_BYTES { return vec![answer] }
         if p.get("viewControl") != Some(&json!(1)) { return vec![answer] } // as the JS hub: sent whole, the client refuses it
+        // Measure serialized byte length without allocating a full JSON String unless segmentation is actually needed.
+        struct CountLimit { n: usize, limit: usize }
+        impl std::io::Write for CountLimit {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.n += buf.len();
+                if self.n > self.limit { Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "over")) } else { Ok(buf.len()) }
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let mut cnt = CountLimit { n: 0, limit: REPLY_BYTES };
+        if serde_json::to_writer(&mut cnt, &answer).is_ok() { return vec![answer] }
         // segment: everything but `shown` travels as view.control parts, then the picture
         let mut rest = Map::new();
         for (k, v) in answer["result"].as_object().unwrap() { if k != "shown" { rest.insert(k.clone(), v.clone()); } }
@@ -264,33 +285,62 @@ impl Hub {
     /// Whether the newest input older than `page` started a backend turn (`thread::input_backend`): a page that begins inside such a turn hides its replies too.
     pub(crate) async fn backend_before(&self, far: Option<&std::sync::Arc<dyn crate::api::FarView>>, thread: &str, page: &crate::model::Page) -> bool {
         let Some(oldest) = page.rows.iter().map(|r| r.ord).min() else { return false };
-        let older = match far { Some(f) => f.page(thread, oldest, 32).map(|p| p.rows), None => { let m = self.model.lock().await; m.page(&self.store, thread, oldest, 32).ok().map(|p| p.rows) } };
+        let older = match far {
+            Some(f) => f.page(thread, oldest, 32).map(|p| p.rows),
+            None => {
+                let picks = { let m = self.model.lock().await; m.page_picks(thread, oldest, 32) };
+                crate::model::Model::hydrate_page(&self.store, picks).ok().map(|p| p.rows)
+            }
+        };
         let mut rows = older.unwrap_or_default(); rows.sort_by(|a, b| b.seq.cmp(&a.seq));
         crate::present::thread::last_input_backend(&rows)
     }
-    async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<(Value, crate::model::Page)> {
+    async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<(Value, crate::model::Page, bool)> {
         let t = p.get("target")?;
         let thread = thread?;
         // a thread of a linked machine: its page and context come from the mirror (net/farstore.rs), not from this hub's model
         let far = self.far().filter(|f| f.has(thread));
-        if far.is_none() && !self.model.lock().await.threads.contains_key(thread) { return None }
-        let page = match &far { Some(f) => f.page(thread, before, 32)?, None => { let m = self.model.lock().await; m.page(&self.store, thread, before, 32).ok()? } };
+        let (page, ctx_ents) = match &far {
+            Some(f) => (f.page(thread, before, 32)?, None),
+            None => {
+                let (picks, ctx_e) = {
+                    let m = self.model.lock().await;
+                    if !m.threads.contains_key(thread) { return None }
+                    let picks = m.page_picks(thread, before, 32);
+                    let ctx_e = if before != 0 { Some(m.latest_context_ents(thread, 128)) } else { None };
+                    (picks, ctx_e)
+                };
+                (crate::model::Model::hydrate_page(&self.store, picks).ok()?, ctx_e)
+            }
+        };
+        let bot = if far.is_some() { crate::data::far_bot(self, thread) } else { crate::data::bot_chat(thread) }; // (a bot of a linked machine: its mirror's state says)
+        // Bot.backend: only bot conversations have backend turns; skip the extra page read for regular threads.
+        let bb = if bot { self.backend_before(far.as_ref(), thread, &page).await } else { false };
         let mut req = Map::new(); req.insert("target".into(), t.clone());
-        // Bot.backend: whether the turn the page's oldest row was written in was the person's (`thread::backend_replies` reads the rest from the page)
-        req.insert("backendBefore".into(), json!(self.backend_before(far.as_ref(), thread, &page).await));
+        req.insert("backendBefore".into(), json!(bb));
         if let Some(a) = p.get("anchor") { req.insert("anchor".into(), a.clone()); }
         let req = Value::Object(req);
         // an older page still names the thread's latest human prompt and assistant text
-        let ctx = if before == 0 { vec![] } else if let Some(f) = &far { f.latest_context(thread) } else { let m = self.model.lock().await; m.latest_context(&self.store, thread).unwrap_or_default() };
+        let ctx = if before == 0 {
+            vec![]
+        } else if let Some(f) = &far {
+            f.latest_context(thread)
+        } else if let Some(ents) = ctx_ents {
+            let rows = crate::model::Model::hydrate_latest_context(&self.store, &ents).unwrap_or_default();
+            let has_u = rows.iter().any(|r| r.kind == "msg" && r.role == "user");
+            let has_a = rows.iter().any(|r| r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty());
+            if (has_u && has_a) || ents.len() < 128 { rows } else { let m = self.model.lock().await; m.latest_context(&self.store, thread).unwrap_or_default() }
+        } else {
+            vec![]
+        };
         // the Rust window first (present::window), computed here because the model lock is async and a presenter Screen cannot take it
-        let bot = if far.is_some() { crate::data::far_bot(self, thread) } else { crate::data::bot_chat(thread) }; // (a bot of a linked machine: its mirror's state says)
-        if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) { return Some((w, page)) }
+        if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) { return Some((w, page, bb)) }
         // what Rust does not answer (None) is the helper's, and only while the policy helper runs: the window helper is a child process the policy's V needs. A hub without the helper
         // starts nothing for any target, whatever BACKPLANE_WINDOW_BIN says (wants_log is false while the helper is not running): the native refusal stands
         if !self.presenter.wants_log() { return None }
         let bin = self.window_bin.get()?;
         let w = crate::window::compute(bin, &std::env::temp_dir(), thread, &self.epoch, before, &page, &ctx, &req).await?;
-        Some((w, page))
+        Some((w, page, bb))
     }
 
     /// Vd.output: a client that offered {viewDelta:{version:1, token}} holds the body sent under that token; it gets
@@ -382,7 +432,7 @@ mod read_tests {
         assert_eq!(event_type(""), None);
     }
     #[test] fn client_supplied_hub_fields_are_stripped() {
-        let mut p = json!({"target": {"kind": "thread", "id": "t1"}, "window": {"ids": ["x"]}, "page": {"rows": []}, "reads": [1], "local": {"a": "b"}, "wants": [2], "designDesktop": 3, "session": {}});
+        let mut p = json!({"target": {"kind": "thread", "id": "t1"}, "window": {"ids": ["x"]}, "page": {"rows": []}, "reads": [1], "local": {"a": "b"}, "wants": [2], "designDesktop": 3, "noOverlay": true, "session": {}});
         assert_eq!(design_desktop(true, &json!({"kind":"desktop"}), 2), Some(2));
         assert_eq!(design_desktop(false, &json!({"kind":"desktop"}), 2), None);
         assert_eq!(design_desktop(true, &json!({"kind":"mobile"}), 2), None);

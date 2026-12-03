@@ -52,9 +52,13 @@ pub fn diff(old: &Value, new: &Value) -> Option<Vec<Op>> {
                     let tasks: Vec<_> = a.iter().zip(b.iter()).enumerate().map(|(i, (x, y))| { let mut p = at.clone(); p.push(Step::At(i)); (x, y, p) }).collect();
                     work.extend(tasks.into_iter().rev());
                 } else if keyed(&ni) {
+                    let mut old_pos: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(oi.len());
+                    for (i, id) in oi.iter().enumerate() {
+                        if !id.is_empty() { old_pos.entry(id.as_str()).or_insert(i); }
+                    }
                     let mut specs = Vec::with_capacity(b.len()); let mut tasks = Vec::new();
                     for (j, x) in b.iter().enumerate() {
-                        match oi.iter().position(|id| *id == ni[j]) {
+                        match old_pos.get(ni[j].as_str()).copied() {
                             Some(i) => { specs.push(Spec::Old(i)); let mut p = at.clone(); p.push(Step::At(j)); tasks.push((&a[i], x, p)); }
                             None => specs.push(Spec::New(x.clone())),
                         }

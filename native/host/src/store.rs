@@ -58,7 +58,70 @@ fn note_bad(log: &Path, at: u64, body: &[u8]) {
 /// the bytes; they never wait for a writer's fsync.
 #[derive(Clone)]
 pub struct Store { inner: std::sync::Arc<Inner>, pub torn_bytes: usize, pub bad: usize }
-struct Inner { path: PathBuf, read: File, w: std::sync::Mutex<W>, idx: std::sync::RwLock<Vec<(u64, u32)>>, held: std::sync::RwLock<std::collections::HashSet<usize>> }
+struct Inner {
+    path: PathBuf,
+    read: File,
+    w: std::sync::Mutex<W>,
+    idx: std::sync::RwLock<Vec<(u64, u32)>>,
+    held: std::sync::RwLock<std::collections::HashSet<usize>>,
+    rows: std::sync::Mutex<RowCache>,
+    att: std::sync::Mutex<AttachCache>,
+}
+
+/// Two-generation bounded cache of parsed `model::Row`s keyed by `(1-based seq, cut)`.
+/// Log lines are immutable once written (except quarantine, which evicts the key).
+#[derive(Default)]
+struct RowCache {
+    new: std::collections::HashMap<(u32, bool), std::sync::Arc<crate::model::Row>>,
+    old: std::collections::HashMap<(u32, bool), std::sync::Arc<crate::model::Row>>,
+    bytes: usize,
+}
+impl RowCache {
+    const MAX: usize = 8192;
+    const MAX_BYTES: usize = 16 << 20;
+    fn approx_bytes(r: &crate::model::Row) -> usize {
+        128 + r.id.len() + r.thread.len() + r.src.len() + r.role.len() + r.akind.len() + r.text.len()
+    }
+    fn get(&mut self, key: (u32, bool)) -> Option<std::sync::Arc<crate::model::Row>> {
+        if let Some(v) = self.new.get(&key) { return Some(v.clone()) }
+        let v = self.old.remove(&key)?;
+        self.put(key, v.clone());
+        Some(v)
+    }
+    fn put(&mut self, key: (u32, bool), row: std::sync::Arc<crate::model::Row>) {
+        let sz = Self::approx_bytes(&row);
+        if self.new.len() >= Self::MAX || self.bytes + sz > Self::MAX_BYTES {
+            self.old = std::mem::take(&mut self.new);
+            self.bytes = 0;
+        }
+        if self.new.insert(key, row).is_none() { self.bytes += sz; }
+    }
+    fn evict(&mut self, seq: u32) {
+        self.new.remove(&(seq, false)); self.new.remove(&(seq, true));
+        self.old.remove(&(seq, false)); self.old.remove(&(seq, true));
+    }
+}
+
+/// Two-generation bounded cache of `attachments_of(line)` lookups keyed by 0-based line index.
+#[derive(Default)]
+struct AttachCache {
+    new: std::collections::HashMap<usize, Option<serde_json::Value>>,
+    old: std::collections::HashMap<usize, Option<serde_json::Value>>,
+}
+impl AttachCache {
+    const MAX: usize = 4096;
+    fn get(&mut self, line: usize) -> Option<Option<serde_json::Value>> {
+        if let Some(v) = self.new.get(&line) { return Some(v.clone()) }
+        let v = self.old.remove(&line)?;
+        self.put(line, v.clone());
+        Some(v)
+    }
+    fn put(&mut self, line: usize, val: Option<serde_json::Value>) {
+        if self.new.len() >= Self::MAX { self.old = std::mem::take(&mut self.new); }
+        self.new.insert(line, val);
+    }
+    fn evict(&mut self, line: usize) { self.new.remove(&line); self.old.remove(&line); }
+}
 /// What a quarantined line reads as: an event no fold knows, so every fold passes over it. The log itself is never changed: the line keeps its place and its bytes.
 pub const QUARANTINED: &str = "{\"$\":\"Quarantined\"}";
 /// Tells the person a line was quarantined (set by guard.rs in the hub).
@@ -96,7 +159,7 @@ impl Store {
         let read = File::open(path)?;
         let held = held_lines(path);
         if !held.is_empty() { eprintln!("store: {} log line(s) are quarantined (see quarantine/ in the home)", held.len()); }
-        Ok(Store { inner: std::sync::Arc::new(Inner { path: path.to_path_buf(), read, w: std::sync::Mutex::new(W { file, size, torn: torn_bytes > 0 }), idx: std::sync::RwLock::new(idx), held: std::sync::RwLock::new(held) }), torn_bytes, bad })
+        Ok(Store { inner: std::sync::Arc::new(Inner { path: path.to_path_buf(), read, w: std::sync::Mutex::new(W { file, size, torn: torn_bytes > 0 }), idx: std::sync::RwLock::new(idx), held: std::sync::RwLock::new(held), rows: Default::default(), att: Default::default() }), torn_bytes, bad })
     }
     /// Run a fold over line `at` (0-based). A line that panics its fold is quarantined and the fold goes on: one bad record must not stop every start from here on, and this holds for
     /// every fold of the log, whichever thread it is on.
@@ -108,6 +171,8 @@ impl Store {
     /// From now on this line reads as `QUARANTINED`, here and in every later start. A copy of it goes to `quarantine/lines.jsonl`; the log keeps the original.
     pub fn quarantine(&self, at: usize, line: &str) {
         if !self.inner.held.write().unwrap_or_else(|e| e.into_inner()).insert(at) { return }
+        if let Ok(mut rc) = self.inner.rows.lock() { rc.evict((at + 1) as u32); }
+        if let Ok(mut ac) = self.inner.att.lock() { ac.evict(at); }
         eprintln!("store: line {} of the log broke a fold: quarantined, the fold goes on", at + 1);
         let Some(q) = quarantine_dir(&self.inner.path) else { return };
         let _ = std::fs::create_dir_all(&q);
@@ -165,6 +230,67 @@ impl Store {
         if self.is_held(i) { return Ok(QUARANTINED.to_string()) }
         let mut b = vec![0u8; len as usize]; self.inner.read.read_exact_at(&mut b, off)?;
         Ok(clean(&String::from_utf8_lossy(&b)).into_owned())
+    }
+    /// Read multiple arbitrary 0-based lines in input order, coalescing nearby byte spans into batched `pread`s.
+    pub fn get_many(&self, lines: &[usize]) -> Result<Vec<String>> {
+        if lines.is_empty() { return Ok(Vec::new()) }
+        if lines.len() == 1 { return Ok(vec![self.get(lines[0])?]) }
+        let mut out = vec![String::new(); lines.len()];
+        let mut spans: Vec<(usize, u64, u32)> = Vec::with_capacity(lines.len());
+        {
+            let idx = self.inner.idx.read().unwrap();
+            let held = self.inner.held.read().unwrap_or_else(|e| e.into_inner());
+            for (pos, &i) in lines.iter().enumerate() {
+                let &(off, len) = idx.get(i).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                if !held.is_empty() && held.contains(&i) {
+                    out[pos] = QUARANTINED.to_string();
+                } else {
+                    spans.push((pos, off, len));
+                }
+            }
+        }
+        if spans.is_empty() { return Ok(out) }
+        spans.sort_unstable_by_key(|&(_, off, _)| off);
+        const MAX_GAP: u64 = 64 * 1024;
+        const MAX_CLUSTER: u64 = 2 * 1024 * 1024;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut i = 0;
+        while i < spans.len() {
+            let start = spans[i].1;
+            let mut end = start + spans[i].2 as u64;
+            let mut j = i + 1;
+            while j < spans.len() {
+                let next_off = spans[j].1;
+                let next_end = next_off + spans[j].2 as u64;
+                if next_off <= end + MAX_GAP && next_end.saturating_sub(start) <= MAX_CLUSTER {
+                    if next_end > end { end = next_end; }
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            let need = (end - start) as usize;
+            buf.resize(need, 0);
+            self.inner.read.read_exact_at(&mut buf, start)?;
+            for &(pos, off, len) in &spans[i..j] {
+                let s = (off - start) as usize;
+                out[pos] = clean(&String::from_utf8_lossy(&buf[s..s + len as usize])).into_owned();
+            }
+            i = j;
+        }
+        Ok(out)
+    }
+    pub(crate) fn cached_row(&self, seq: u32, cut: bool) -> Option<std::sync::Arc<crate::model::Row>> {
+        self.inner.rows.lock().ok()?.get((seq, cut))
+    }
+    pub(crate) fn cache_row(&self, seq: u32, cut: bool, row: std::sync::Arc<crate::model::Row>) {
+        if let Ok(mut rc) = self.inner.rows.lock() { rc.put((seq, cut), row); }
+    }
+    pub(crate) fn cached_attachments(&self, line: usize) -> Option<Option<serde_json::Value>> {
+        self.inner.att.lock().ok()?.get(line)
+    }
+    pub(crate) fn cache_attachments(&self, line: usize, val: Option<serde_json::Value>) {
+        if let Ok(mut ac) = self.inner.att.lock() { ac.put(line, val); }
     }
     /// Lines a..b (clamped), read in one pass over their byte range.
     pub fn range(&self, a: usize, b: usize) -> Result<Vec<String>> {
@@ -311,6 +437,27 @@ mod tests {
     #[test] fn unicode_and_blank_lines() {
         let p = tmp("uni"); std::fs::write(&p, "{\"$\":\"M\",\"text\":\"日本語🙂\"}\n\n{\"$\":\"N\"}\n").unwrap();
         let s = Store::open(&p).unwrap(); assert_eq!(s.len(), 2); assert!(s.all()[0].contains("日本語🙂"));
+    }
+    #[test] fn get_many_coalesces_preserves_order_and_quarantine_evicts_caches() {
+        let d = crate::plat::tmp::dir("store-get-many");
+        let p = d.join("events.jsonl");
+        let mut raw = String::new();
+        for i in 0..20 { raw.push_str(&format!("{{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"m{i}\",\"role\":\"user\",\"text\":\"body-{i}\",\"at\":{i}}}\n")); }
+        std::fs::write(&p, raw).unwrap();
+        let s = Store::open(&p).unwrap();
+        let got = s.get_many(&[15, 2, 19, 0, 15]).unwrap();
+        assert!(got[0].contains("body-15") && got[1].contains("body-2") && got[2].contains("body-19") && got[3].contains("body-0") && got[4].contains("body-15"));
+        let dummy = std::sync::Arc::new(crate::model::Row { seq: 3, ord: 3, id: "m2".into(), thread: "t1".into(), src: String::new(), kind: "msg", role: "user".into(), akind: String::new(), text: "body-2".into(), at: 2 });
+        s.cache_row(3, true, dummy);
+        s.cache_attachments(2, Some(serde_json::json!([])));
+        assert!(s.cached_row(3, true).is_some());
+        assert!(s.cached_attachments(2).is_some());
+        s.quarantine(2, &got[1]);
+        assert!(s.cached_row(3, true).is_none(), "quarantine evicts cached row");
+        assert!(s.cached_attachments(2).is_none(), "quarantine evicts cached attachments");
+        let after = s.get_many(&[2, 15]).unwrap();
+        assert_eq!(after[0], QUARANTINED);
+        assert!(after[1].contains("body-15"));
     }
 
     // A write that fails part way must not lose the next acknowledged write (soak finding: ENOSPC glued the next line onto a fragment).
