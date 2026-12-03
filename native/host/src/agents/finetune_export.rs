@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 const DEFAULT_SYSTEM_PROMPT: &str =
     "You are a hardware and PCB design engineer working inside Backplane with KiCad IPC tools, tscircuit autorouting/length-tuning, visual rendering, and automated DRC/ERC design review.";
 
-/// Max character budget for a windowed per-turn SFT sample (~12k-16k tokens, fits consumer GPUs).
-const MAX_TURN_WINDOW_CHARS: usize = 48_000;
+/// Max character budget for a windowed per-turn SFT sample (~24k tokens, fits 32k QLoRA runs).
+const MAX_TURN_WINDOW_CHARS: usize = 96_000;
 /// Max character budget for a DPO prompt prefix.
 const MAX_DPO_PROMPT_CHARS: usize = 8_000;
 /// Max character budget for a single tool output inside windowed/focused samples.
@@ -795,7 +795,12 @@ fn build_clean_turn_samples(sys_prompt: &str, tools: &[Value], turns: &[TurnData
             .is_some_and(|nt| is_human_correction(&nt.user_text));
         let drc_clean = t.drc_deltas.iter().all(|d| d.new_count == 0);
         let tools_ok = t.tool_calls == 0 || (t.tool_errors * 3 <= t.tool_calls);
-        let is_clean = t.state == "completed" && drc_clean && tools_ok && !next_corrected && !t.user_text.trim().is_empty();
+        let is_clean = t.state == "completed"
+            && drc_clean
+            && tools_ok
+            && !next_corrected
+            && !t.user_text.trim().is_empty()
+            && !is_synthetic_user_prompt(&t.user_text);
 
         if is_clean {
             let prefix = if prior_notes.is_empty() {
@@ -919,7 +924,7 @@ fn mine_dpo_pairs(
     for i in 0..turns.len().saturating_sub(1) {
         let prev = &turns[i];
         let next = &turns[i + 1];
-        if !is_human_correction(&next.user_text) {
+        if !is_human_correction(&next.user_text) || is_synthetic_user_prompt(&prev.user_text) {
             continue;
         }
         let Some(prev_reply) = final_assistant_text(prev) else { continue };
@@ -1127,8 +1132,25 @@ fn final_assistant_text(t: &TurnData) -> Option<String> {
         })
 }
 
+/// Detect synthetic runtime-injected user messages (context compaction summaries,
+/// `<sent_while_you_work>` status interrupts, `<system-reminder>` wrappers) so they
+/// do not pollute human-correction DPO pairs or clean-turn SFT samples.
+pub fn is_synthetic_user_prompt(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("this session is being continued from a previous conversation")
+        || lower.starts_with("<sent_while_you_work>")
+        || lower.starts_with("<system-reminder>")
+        || lower.starts_with("<local-command-caveat>")
+        || lower.starts_with("<command-name>")
+        || lower.starts_with("[request interrupted by user")
+}
+
 /// Detect whether a follow-up user message represents corrective design/engineering feedback.
 pub fn is_human_correction(text: &str) -> bool {
+    if is_synthetic_user_prompt(text) {
+        return false;
+    }
     let lower = text.to_ascii_lowercase();
     if lower.trim().len() < 8 {
         return false;
@@ -1438,5 +1460,21 @@ mod tests {
             }
         }
         assert!(dir.join("datasets/latest/manifest.json").exists());
+    }
+
+    #[test]
+    fn synthetic_runtime_prompts_are_not_human_corrections() {
+        assert!(!is_human_correction(
+            "This session is being continued from a previous conversation that ran out of context. The wrong layout was fixed instead."
+        ));
+        assert!(!is_human_correction(
+            "<sent_while_you_work> The person sent this message while you work: did it fail or get broken?"
+        ));
+        assert!(!is_human_correction(
+            "<system-reminder>Do not forget to check for bugs.</system-reminder>"
+        ));
+        assert!(is_human_correction(
+            "Actually it would be better if you put U2 and U7 stacked vertically next to U1 instead."
+        ));
     }
 }
