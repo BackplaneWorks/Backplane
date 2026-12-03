@@ -1390,8 +1390,10 @@ impl Render for Backplane {
         let (mut m_page_lit, mut m_page_entries, mut m_page_disabled): (Vec<&str>, Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new(), Vec::new());
         let (mut m_tool_lit, mut m_tool_entries, mut m_tool_disabled): (Vec<&str>, Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new(), Vec::new());
         // a layout row has no button: a script still reaches it by its old id (`rail:Split`)
-        for row in rows.iter().filter(|row| rail_row_hidden(row.group) && row.state != "disabled") {
-            ctl.push(CtlEntry { id: format!("rail:{}", row.label), label: row.label.into(), ctl: Ctl::Rail(row.id.into()) });
+        // (so does an entry offered from another's header: `rail:Gerbers`, `rail:Simulation`)
+        for row in rows.iter().filter(|row| (rail_row_hidden(row.group) || !row.under.is_empty()) && row.state != "disabled") {
+            let action = if row.id == "simulation" { Ctl::KicadAct("simulation".into()) } else { Ctl::Rail(row.id.into()) };
+            ctl.push(CtlEntry { id: format!("rail:{}", row.label), label: row.label.into(), ctl: action });
         }
         // an entry offered from another's header (the hub's `under`) lights that row while it is on show, so the rail never has none lit
         let lit_under: Vec<&str> = rows.iter().filter(|row| !row.under.is_empty() && row.state != "disabled"
@@ -1490,7 +1492,8 @@ impl Render for Backplane {
                         .tooltip(crate::keys::tip(&crate::i18n::t("gpui.rail.add.beside"), "", light))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { crate::screens::tile_menu::rail_add(this, &kind, cx); cx.stop_propagation(); }));
                     ctl.push(CtlEntry { id: format!("rail-add:{}", row.label), label: row.label.into(), ctl: Ctl::None });
-                    button = button.group(group).child(with_rect(div().absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.)).size(crate::scale::tpx(15.)), || format!("rail-add:{id}"))).child(plus);
+                    // (its probe is a box of its own: `with_rect` would put the plus back in the row's flow)
+                    button = button.group(group).when(art::rects_on(), |b| b.child(div().absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.)).size(crate::scale::tpx(15.)).child(art::probe_rect(format!("rail-add:{id}"))))).child(plus);
                 }
                 let action = match id {
                     "terminal" => Ctl::ToggleTerminal, "commands" => Ctl::OpenPalette, "simulation" => Ctl::KicadAct("simulation".into()),
