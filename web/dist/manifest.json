@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 325245,
+  "totalAssetGzipBytes": 325880,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -512,12 +512,12 @@
     "web.usage.empty",
     "web.usage.loading"
   ],
-  "i18nSubsetSha256": "7ef2dd7f76a3d3c864d186d81f95900e8dcabe2f5fa40f791569339c6595af9a",
+  "i18nSubsetSha256": "bca7d8e41b1fea2842da7ea060d8ab7348b90424b99a59c65dcccd04cba4db11",
   "inputs": {
     "web/src/accounts-model.ts": "38bcc76cfba71f013f1e56c8183dff40195ed0023c8f7a70108d3954515c026b",
     "web/src/accounts.ts": "1c050f28f431ba0c14edb6ab3e3fcf2878661cf39b7a9e315a8c0441f33a0725",
     "web/src/addproject.ts": "06a7ff3e13cd78d993ebca7f638d5d623da06c0099186ad534bae8f184dbe44f",
-    "web/src/app.ts": "860532e2bbf93c4d7dae4a9429ce0c6820eae64aa5db6a1f1707347239601662",
+    "web/src/app.ts": "e831fdc87e3172acd4ab3c2f1b2633859ea7c2602192e3d24ec7992e1d95df10",
     "web/src/budget-notice.ts": "8eae86b5b53bd130b6616b8c9cc7680f8df0515276addd03859f69740fdc4e7c",
     "web/src/chat.ts": "af69a13e880f5cdfbf5bd520d839251c4539e7f8af421a9f8b16c8fc971cbbb3",
     "web/src/clone-model.ts": "d265df49436e14f415bbeb2a271ffa3552f9163be62bdc0158cecc10c3cdae45",
@@ -598,9 +598,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 712921,
-      "gzipBytes": 198353,
-      "sha256": "cbce17f703677feab04bbf1bbbcd9019d48e95123dcf46751c3a041b79b97266"
+      "bytes": 714328,
+      "gzipBytes": 198697,
+      "sha256": "5e962d108582a740f4994f9be08d48c9824ad23ddd1dc26a39bc532ae33d79df"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -618,9 +618,9 @@
       "sha256": "123b6a27f255d339b505c8fd83609674f0bddf9b46c0e907fce23befa96b1eec"
     },
     "assets/pair.js": {
-      "bytes": 85209,
-      "gzipBytes": 24093,
-      "sha256": "06d0e5be57535c983f83c4542aeb85917e1269d8c705af843ab13f79a0a72660"
+      "bytes": 86371,
+      "gzipBytes": 24384,
+      "sha256": "fc4a70117f2d5c09552c4a7fa38a10b422c756f9dce84a56020f1c97501a2498"
     },
     "assets/style.css": {
       "bytes": 140912,
