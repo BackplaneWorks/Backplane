@@ -363,7 +363,7 @@ final class DataClient {
         notice = HubNotice(); star = nil; telemetryNotice = nil; noProvider = nil; migration = DMigration(); migrationOpen = false; migrationError = ""
         dueThreads = []; dueProjects = []
         projects = []; threads = []; entries = [:]; older = [:]; loadedThreads = []; listsLoaded = false; open = nil; queues = [:]; queueError = [:]
-        features = []; sections = []; groupsTo = []; bots = []; rooms = []; swarms = []
+        features = []; sections = []; groupsTo = []; sideTabs = []; bots = []; rooms = []; swarms = []
         mgmt = [:]; mgmtDigest = ""; mgmtProject = ""; mgmtAsked = ""; mgmtRev += 1
         if clearDisk, let k = link.flatMap({ Pairing.key($0) }) { try? FileManager.default.removeItem(at: Self.cacheURL(for: k)) }
     }
@@ -677,6 +677,7 @@ final class DataClient {
                 if let s = r.sections {
                     if s.sections != sections { sections = s.sections }
                     if s.groupsTo != groupsTo { groupsTo = s.groupsTo }
+                    if s.tabs != sideTabs { sideTabs = s.tabs }
                 }
                 if let h = r.h { shellHashes = h }
                 listsLoaded = true; scheduleSave()
@@ -708,12 +709,14 @@ final class DataClient {
     // MARK: The sidebar's sections (feature sections, docs/ALWAYS-ON.md section 8): Needs you, Pinned, Active, the groups, Quiet, as the hub presents them
     private(set) var sections: [DSection] = []
     private(set) var groupsTo: [DGroupTo] = []
+    private(set) var sideTabs: [DSideTab] = []
     private(set) var sectionsOpen = Set(UserDefaults.standard.stringArray(forKey: "data.sections.open") ?? [])
     func loadSections() async {
         guard has("sections"), let r: DSections = try? await call("sidebar.sections", ["open": Array(sectionsOpen)]) else { return }
         var changed = false
         if r.sections != sections { sections = r.sections; changed = true }
         if r.groupsTo != groupsTo { groupsTo = r.groupsTo; changed = true }
+        if r.tabs != sideTabs { sideTabs = r.tabs; changed = true }
         if changed { scheduleSave() }
     }
     func toggleSection(_ toggle: String) {

@@ -188,7 +188,7 @@ object DataClient {
         shellHashes.clear(); threadHashes.clear(); threadIds.clear(); subEntriesById.clear(); subEntryIds = emptyList()
         Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; telemetryNotice = null; noProvider = null; migrating = null; migrateOpen = false
         projects = emptyList(); threads = emptyList(); entries = emptyMap(); older = emptyMap(); listsLoaded = false; open = null
-        sections = emptyList(); groupsTo = emptyList(); sectionsJson = null; groupsToJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
+        sections = emptyList(); groupsTo = emptyList(); sideTabs = emptyList(); sectionsJson = null; groupsToJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
         home = null
         if (clearDisk) link?.let { Pairing.key(it) }?.let { cacheFile(it).delete() }
     }
@@ -449,6 +449,7 @@ object DataClient {
                     groupsToJson = s.optJSONArray("groupsTo")
                     sections = DSection.list(sectionsJson)
                     groupsTo = DSection.groups(groupsToJson)
+                    sideTabs = DSideTab.list(s.optJSONArray("tabs") ?: s.optJSONArray("sideTabs"))
                 } ?: r.optJSONArray("sections")?.let { a ->
                     sectionsJson = a
                     sections = DSection.list(a)
@@ -475,6 +476,7 @@ object DataClient {
     // ---- the sidebar's sections (feature sections, docs/ALWAYS-ON.md section 8): Needs you, Pinned, Active, the groups, Quiet, as the hub presents them
     var sections by mutableStateOf<List<DSection>>(emptyList()); private set
     var groupsTo by mutableStateOf<List<Pair<String, String>>>(emptyList()); private set
+    var sideTabs by mutableStateOf<List<DSideTab>>(emptyList()); private set
     var sectionsOpen by mutableStateOf<Set<String>>(emptySet()); private set
     private fun openArr() = org.json.JSONArray().also { a -> sectionsOpen.forEach { a.put(it) } }
     suspend fun loadSections() {
@@ -483,6 +485,7 @@ object DataClient {
         val r = runCatching { call("sidebar.sections", JSONObject().put("open", openArr())) }.getOrNull() ?: return
         sectionsJson = r.optJSONArray("sections"); groupsToJson = r.optJSONArray("groupsTo")
         sections = DSection.list(sectionsJson); groupsTo = DSection.groups(groupsToJson)
+        sideTabs = DSideTab.list(r.optJSONArray("tabs") ?: r.optJSONArray("sideTabs"))
         save()
     }
     fun toggleSection(t: String) { sectionsOpen = if (t in sectionsOpen) sectionsOpen - t else sectionsOpen + t; prefs().edit().putStringSet("sections.open", sectionsOpen).apply(); scope.launch { loadSections() } }

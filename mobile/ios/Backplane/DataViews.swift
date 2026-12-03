@@ -199,9 +199,27 @@ struct DataThreadsView: View {
         !showBanner && client.conn != .online && client.hasCachedSidebar
     }
     private var bub: DBot? { client.bots.first { $0.uber && !$0.thread.isEmpty } }
-    private var inboxSections: [DSection] { client.sections.filter { Home.tab(section: $0.id, kind: $0.kind) == .inbox } }
-    private var benchSections: [DSection] { client.sections.filter { Home.tab(section: $0.id, kind: $0.kind) == .bench && !($0.id == "active" && $0.rows.isEmpty) } }
+    private var inboxSections: [DSection] { client.sections.filter { Home.tab(section: $0.id, kind: $0.kind, tab: $0.tab) == .inbox } }
+    private var benchSections: [DSection] { client.sections.filter { Home.tab(section: $0.id, kind: $0.kind, tab: $0.tab) == .bench && !($0.id == "active" && $0.rows.isEmpty) } }
     private var needsCount: Int { client.sections.first { $0.id == "needs" }?.count ?? 0 }
+    private func sideTab(_ id: String) -> DSideTab? { client.sideTabs.first { $0.id == id } }
+    private var focusTabTitle: String { tabTitle("focus", fallback: Tr.t("Focus")) }
+    private var projectsTabTitle: String { tabTitle("projects", fallback: Tr.t("Projects")) }
+    private var crewTabTitle: String { tabTitle("crew", fallback: Tr.t("Crew")) }
+    private func tabTitle(_ id: String, fallback: String) -> String {
+        let t = sideTab(id)?.title ?? ""
+        return t.isEmpty ? fallback : Tr.t(t)
+    }
+    private var focusBadge: Int {
+        if let t = sideTab("focus"), t.tone == "bad" { return t.count }
+        return needsCount
+    }
+    private var crewBadge: Int {
+        let local = client.bots.filter { b in
+            !b.thread.isEmpty && (client.threads.first { $0.id == b.thread }?.waiting ?? 0) > 0
+        }.count
+        return max(sideTab("crew")?.count ?? 0, local)
+    }
     /// the threads a project's list leaves out: bots' and, on a hub with swarms, the swarms' members (the swarm's row stands for them)
     private var botThreads: Set<String> {
         let b = Set(client.bots.map(\.thread))
@@ -413,19 +431,19 @@ struct DataThreadsView: View {
         .refreshable { await client.refresh() }
     }
 
-    // MARK: the home's tabs (a hub with sections): Inbox, Crew, Bench
+    // MARK: the home's tabs (a hub with sections): Focus, Projects, Crew
 
-    /// The three tabs, the system's own bar under them. Inbox carries how many wait on the person.
+    /// The three worded mode tabs matching Desktop & Web: Focus, Projects, Crew.
     private var tabs: some View {
         TabView(selection: $tab) {
-            inboxList.tabItem { Label(Tr.t("Inbox"), systemImage: "tray") }.tag(HomeTab.inbox).badge(needsCount)
-            crewList.tabItem { Label(Tr.t("Crew"), systemImage: "person.2") }.tag(HomeTab.crew)
-            benchList.tabItem { Label(Tr.t("Bench"), systemImage: "square.grid.2x2") }.tag(HomeTab.bench)
+            inboxList.tabItem { Label(focusTabTitle, systemImage: "scope") }.tag(HomeTab.inbox).badge(focusBadge)
+            benchList.tabItem { Label(projectsTabTitle, systemImage: "folder") }.tag(HomeTab.bench)
+            crewList.tabItem { Label(crewTabTitle, systemImage: "person.2") }.tag(HomeTab.crew).badge(crewBadge)
         }
         .toolbarBackground(BackplaneDesign.panel, for: .tabBar).toolbarBackground(.visible, for: .tabBar)
         #if DEBUG
-        // a check without hands: BACKPLANE_TAB opens on a tab (inbox, crew, bench)
-        .task { if let t = ProcessInfo.processInfo.environment["BACKPLANE_TAB"], let h = HomeTab(rawValue: t) { tab = h } }
+        // a check without hands: BACKPLANE_TAB opens on a tab (focus|inbox, projects|bench, crew)
+        .task { if let t = ProcessInfo.processInfo.environment["BACKPLANE_TAB"], let h = HomeTab.parse(t) { tab = h } }
         #endif
         // a project link: the Bench, and its page
         .onChange(of: client.focusProject, initial: true) { _, id in
@@ -447,6 +465,9 @@ struct DataThreadsView: View {
             awayRow
             if Home.allClear(inboxSections.map(\.id)) { allClear }
             ForEach(inboxSections) { s in
+                if s.kind == "note" {
+                    DataNoteSection(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }).dataRow(BackplaneDesign.background)
+                } else {
                 DataSectionHead(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
                 ForEach(s.rows) { r in
                     if s.kind == "agenda" {
@@ -467,9 +488,10 @@ struct DataThreadsView: View {
                 }
                 if s.more > 0 && !s.toggle.isEmpty {
                     Button { client.toggleSection(s.toggle) } label: {
-                        Text(Tr.t("\(s.more) more")).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                        Text(Tr.gpui_mgmt_checks_more(n: s.more)).dmono(11).foregroundStyle(BackplaneDesign.dim)
                             .padding(.leading, 14).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).dataRow(BackplaneDesign.background)
+                }
                 }
             }
         }
@@ -498,7 +520,7 @@ struct DataThreadsView: View {
             Text(Tr.t("Nothing needs you and nothing is running.")).dui(14).foregroundStyle(BackplaneDesign.dim)
             HStack(spacing: 8) {
                 if let b = bub { Button(Tr.t("Talk to Bub")) { path.append(b.thread) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("data.inbox.bub") }
-                Button(Tr.t("Open Bench")) { tab = .bench }.buttonStyle(DButton()).accessibilityIdentifier("data.inbox.bench")
+                Button(Tr.t("Open Projects")) { tab = .bench }.buttonStyle(DButton()).accessibilityIdentifier("data.inbox.bench")
             }.padding(.top, 4)
         }.padding(.horizontal, 14).padding(.vertical, 18).frame(maxWidth: .infinity, alignment: .leading).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.inbox.clear")
         // the projects the person was in last (the hub's Pinned, then Recent): three, a thumb away
@@ -678,12 +700,12 @@ struct DataThreadsView: View {
     }
     /// `mark`: a bot or room of a linked machine names its machine, as its threads do
     private func catRow(_ b: DBot) -> some View {
-        HStack(spacing: 8) {
-            DBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 56 : 28)
-            Text(b.name).dmono(13).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer()
+        HStack(spacing: 10) {
+            DBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 36 : 26)
+            Text(b.name).dui(15, weight: b.uber ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer()
             if let m = b.mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
-            Text(Tr.t(!b.note.isEmpty ? b.note : b.uber ? "uberbot" : "bot")).dmono(11).foregroundStyle(BackplaneDesign.faint)
-        }.padding(.horizontal, 12).padding(.vertical, b.uber ? 4 : 2).frame(minHeight: 48).contentShape(Rectangle())
+            Text(Tr.t(!b.note.isEmpty ? b.note : b.uber ? "uberbot" : "bot")).dui(12).foregroundStyle(BackplaneDesign.dim)
+        }.padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 46).contentShape(Rectangle())
     }
     private func sideRow(_ sigil: String, _ name: String, _ detail: String, _ mark: DMark? = nil) -> some View {
         HStack(spacing: 8) {

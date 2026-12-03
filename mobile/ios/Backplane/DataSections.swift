@@ -92,12 +92,12 @@ struct DSecDot: Codable, Equatable { var short: String; var here: Bool; var dim:
     enum CodingKeys: String, CodingKey { case short, here, dim }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); short = c.str(.short); here = c.bool(.here); dim = c.bool(.dim) } }
 struct DSection: Codable, Identifiable, Equatable {
-    var id: String; var kind: String; var title: String; var count: Int; var more: Int; var fold: Bool; var open: Bool; var toggle: String; var group: String; var rename: Bool; var rows: [DSecRow]
+    var id: String; var kind: String; var tab: String; var title: String; var count: Int; var more: Int; var fold: Bool; var open: Bool; var toggle: String; var group: String; var rename: Bool; var rows: [DSecRow]
     var summary: String; var summaryTone: String; var headAction: DSecAction?
-    enum CodingKeys: String, CodingKey { case id, kind, title, count, more, fold, open, toggle, group, rename, rows, summary, summaryTone, headAction }
+    enum CodingKeys: String, CodingKey { case id, kind, tab, title, count, more, fold, open, toggle, group, rename, rows, summary, summaryTone, headAction }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        id = c.str(.id); kind = c.str(.kind); title = c.str(.title); count = c.int(.count); more = c.int(.more); fold = c.bool(.fold); open = c.bool(.open); toggle = c.str(.toggle)
+        id = c.str(.id); kind = c.str(.kind); tab = c.str(.tab); title = c.str(.title); count = c.int(.count); more = c.int(.more); fold = c.bool(.fold); open = c.bool(.open); toggle = c.str(.toggle)
         group = c.str(.group); rename = c.bool(.rename); rows = (try? c.decode([DSecRow].self, forKey: .rows)) ?? []
         summary = c.str(.summary); summaryTone = c.str(.summaryTone); headAction = try? c.decode(DSecAction.self, forKey: .headAction)
     }
@@ -108,9 +108,16 @@ struct DGroupTo: Codable, Equatable { var value: String; var label: String
 struct DProjectPage: Decodable, Equatable { var key: String; var sections: [DSection]
     enum CodingKeys: String, CodingKey { case key, sections }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); key = c.str(.key); sections = (try? c.decode([DSection].self, forKey: .sections)) ?? [] } }
-struct DSections: Decodable { var sections: [DSection]; var groupsTo: [DGroupTo]; var page: DProjectPage?
-    enum CodingKeys: String, CodingKey { case sections, groupsTo, page }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); sections = (try? c.decode([DSection].self, forKey: .sections)) ?? []; groupsTo = (try? c.decode([DGroupTo].self, forKey: .groupsTo)) ?? []; page = try? c.decode(DProjectPage.self, forKey: .page) } }
+struct DSections: Decodable { var sections: [DSection]; var groupsTo: [DGroupTo]; var tabs: [DSideTab]; var page: DProjectPage?
+    enum CodingKeys: String, CodingKey { case sections, groupsTo, tabs, sideTabs, page }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        sections = (try? c.decode([DSection].self, forKey: .sections)) ?? []
+        groupsTo = (try? c.decode([DGroupTo].self, forKey: .groupsTo)) ?? []
+        tabs = (try? c.decode([DSideTab].self, forKey: .tabs)) ?? (try? c.decode([DSideTab].self, forKey: .sideTabs)) ?? []
+        page = try? c.decode(DProjectPage.self, forKey: .page)
+    }
+}
 // (here, beside DSections: DataModels.swift is compiled without this file by the wire test, scripts/mobile/ios-unit-tests.sh)
 struct DShellSyncReply: Decodable {
     let sub: Int
@@ -153,42 +160,57 @@ struct DataSectionHead: View {
             }.buttonStyle(.plain)
             if let act = s.headAction, !act.label.isEmpty, let onHeadAct {
                 Button(Tr.t(act.label)) { onHeadAct(act) }
-                    .dmono(11).foregroundStyle(BackplaneDesign.dim)
-                    .padding(.horizontal, 8).frame(minHeight: 24)
-                    .overlay(Capsule().strokeBorder(BackplaneDesign.faint.opacity(0.5), lineWidth: 1))
+                    .dui(12, weight: .medium).foregroundStyle(BackplaneDesign.accent)
+                    .padding(.horizontal, 4).frame(minHeight: 32)
+                    .contentShape(Rectangle())
                     .buttonStyle(.plain).accessibilityIdentifier("data.section.headact." + s.id)
             }
         }.padding(.leading, 14).padding(.trailing, 12).padding(.top, 10).dChromeCap().accessibilityIdentifier("data.section." + s.id)
     }
 }
-/// A row's status as a word with its icon, square as the rest of the app: red and solid when the person is wanted or it stopped, the accent
-/// while it works, quiet when it waits or is done. It replaced the row's coloured dot, which said almost nothing at a glance.
+/// Inline note section (e.g. `stale` / Idle): names idle projects + borderless 1-tap Settle button right in Focus.
+struct DataNoteSection: View {
+    let s: DSection; var onHeadAct: ((DSecAction) -> Void)? = nil
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(Tr.t(s.title).uppercased()).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+            if s.count > 0 { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
+            if !s.summary.isEmpty {
+                Text("· " + s.summary).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail)
+            }
+            Spacer(minLength: 6)
+            if let act = s.headAction, !act.label.isEmpty, let onHeadAct {
+                Button(Tr.t(act.label)) { onHeadAct(act) }
+                    .dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.accent)
+                    .padding(.horizontal, 4).frame(minHeight: 36)
+                    .contentShape(Rectangle())
+                    .buttonStyle(.plain).accessibilityIdentifier("data.section.headact." + s.id)
+            }
+        }
+        .padding(.leading, 14).padding(.trailing, 12).padding(.vertical, 6).frame(minHeight: 44)
+        .dChromeCap().accessibilityIdentifier("data.section." + s.id)
+    }
+}
+/// A row's status as a leading semantic dot + plain coloured word (no bordered pill box).
 struct DStatusPill: View {
     let pill: HomePill
     private var color: Color { switch pill.tone { case "bad": BackplaneDesign.bad; case "run": BackplaneDesign.accent; case "ok": BackplaneDesign.ok; case "wait": BackplaneDesign.warn; default: BackplaneDesign.dim } }
     var body: some View {
-        // solid when the person must act (approve, answer, sign in); a stop is red too, as a line: it waits for nobody
-        let solid = pill.tone == "bad" && pill.label != "Failed" && pill.label != "Stopped" && pill.label != "offline"
-        HStack(spacing: 4) {
-            Image(systemName: pill.symbol).font(.system(size: 10, weight: .bold))
-            Text(Tr.t(pill.label)).dui(11, weight: .semibold).lineLimit(1)
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(Tr.t(pill.label)).dui(12, weight: .semibold).foregroundStyle(color).lineLimit(1)
         }
-        .foregroundStyle(solid ? BackplaneDesign.background : color)
-        .padding(.horizontal, 9).frame(minHeight: 24)
-        .background(solid ? color : color.opacity(0.12), in: Capsule())
-        .overlay(Capsule().strokeBorder(color, lineWidth: 1))
         .fixedSize().accessibilityElement(children: .combine)
     }
 }
-/// A project with a board in it: a small chip beside its name.
+/// A project with a board in it: a clean, borderless subtle hardware cue beside its name.
 struct DBoardBadge: View {
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: "cpu").font(.system(size: 9, weight: .semibold))
+            Image(systemName: "cpu").font(.system(size: 10, weight: .medium))
             Text(Tr.t("PCB")).dmono(10, bold: true)
         }
-        .foregroundStyle(BackplaneDesign.ok).padding(.horizontal, 9).frame(minHeight: 18)
-        .overlay(Capsule().strokeBorder(BackplaneDesign.ok.opacity(0.6), lineWidth: 1)).fixedSize().accessibilityElement(children: .combine)
+        .foregroundStyle(BackplaneDesign.ok.opacity(0.85)).fixedSize().accessibilityElement(children: .combine)
     }
 }
 /// A thread row of a section: its title, under it where it is and when, and its status as a word at the right. One whose machine is off is
@@ -205,7 +227,6 @@ struct DataSectionThread: View {
         if r.kind == "swarm" && r.members > 0 {
             parts.append(r.working > 0 ? "\(r.working)/\(r.members)" : "\(r.members)")
         }
-        if !r.model.isEmpty { parts.append(r.model) }
         if let m = r.mark { parts.append(dAway(m.short, m.away)) }
         return parts.joined(separator: " · ")
     }
@@ -224,72 +245,68 @@ struct DataSectionThread: View {
                         if r.unread { Circle().fill(BackplaneDesign.ok).frame(width: 6, height: 6) }
                         if !r.provider.isEmpty { ProviderMark(provider: r.provider, size: 12) }
                         Text(r.title).dui(15, weight: (r.word == "needs" || r.unread) ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
-                    if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.pinned." + r.id) }
-                    Spacer(minLength: 6)
-                    if !dynamicTypeSize.isAccessibilitySize {
-                        if !timeText.isEmpty { Text(timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize().dChromeCap() }
-                        if let p = r.pill { DStatusPill(pill: p).dChromeCap().accessibilityIdentifier("data.section.pill." + r.id) }
+                        if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.pinned." + r.id) }
+                        Spacer(minLength: 6)
+                        if !dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty {
+                            Text(timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize().dChromeCap()
+                        }
                     }
-                }
-                if dynamicTypeSize.isAccessibilitySize && (!timeText.isEmpty || r.pill != nil) {
-                    HStack(spacing: 8) {
-                        if !timeText.isEmpty { Text(timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize() }
-                        if let p = r.pill { DStatusPill(pill: p).accessibilityIdentifier("data.section.pill." + r.id) }
-                        Spacer(minLength: 0)
-                    }.dChromeCap()
-                }
-                if !r.detail.isEmpty {
-                    Text(r.detail).dui(13).foregroundStyle(detailColor).lineLimit(2).multilineTextAlignment(.leading)
-                        .accessibilityIdentifier("data.section.detail." + r.id)
-                }
-                if !r.checks.isEmpty || !r.refs.isEmpty {
-                    HStack(spacing: 6) {
-                        if r.checks == "passed" || r.checks == "failed" {
-                            let ok = r.checks == "passed"
-                            HStack(spacing: 3) {
-                                Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill").font(.system(size: 10, weight: .semibold))
-                                Text(Tr.t("Checks")).dmono(10, bold: true).lineLimit(1)
+                    if r.pill != nil || !meta.isEmpty || (dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty) {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            if let p = r.pill { DStatusPill(pill: p).accessibilityIdentifier("data.section.pill." + r.id) }
+                            if r.pill != nil && !meta.isEmpty { Text("·").dui(12).foregroundStyle(BackplaneDesign.faint) }
+                            if !meta.isEmpty { Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle) }
+                            if dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty {
+                                Text("· " + timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
                             }
-                            .foregroundStyle(ok ? BackplaneDesign.ok : BackplaneDesign.bad)
-                            .padding(.horizontal, 6).frame(minHeight: 18)
-                            .background((ok ? BackplaneDesign.ok : BackplaneDesign.bad).opacity(0.12), in: Capsule())
-                        }
-                        ForEach(r.refs.prefix(3)) { ref in
-                            if let u = URL(string: ref.url), !ref.url.isEmpty {
-                                Button { openURL(u) } label: {
-                                    Text(ref.label).dmono(10, bold: true).foregroundStyle(BackplaneDesign.accent).lineLimit(1)
-                                        .padding(.horizontal, 6).frame(minHeight: 18)
-                                        .background(BackplaneDesign.accent.opacity(0.12), in: Capsule())
-                                }.buttonStyle(.plain)
-                            } else if !ref.label.isEmpty {
-                                Text(ref.label).dmono(10, bold: true).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
-                                    .padding(.horizontal, 6).frame(minHeight: 18)
-                                    .background(BackplaneDesign.dim.opacity(0.12), in: Capsule())
+                            Spacer(minLength: 0)
+                        }.dChromeCap()
+                    }
+                    if !r.detail.isEmpty {
+                        Text(r.detail).dui(13).foregroundStyle(detailColor).lineLimit(2).multilineTextAlignment(.leading)
+                            .accessibilityIdentifier("data.section.detail." + r.id)
+                    }
+                    if !r.checks.isEmpty || !r.refs.isEmpty {
+                        HStack(spacing: 8) {
+                            if r.checks == "passed" || r.checks == "failed" {
+                                let ok = r.checks == "passed"
+                                HStack(spacing: 3) {
+                                    Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill").font(.system(size: 10, weight: .semibold))
+                                    Text(Tr.t("Checks")).dmono(11, bold: true).lineLimit(1)
+                                }.foregroundStyle(ok ? BackplaneDesign.ok : BackplaneDesign.bad)
                             }
-                        }
-                        Spacer(minLength: 0)
-                    }.dChromeCap()
-                }
-                if !r.next.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(Tr.t("Next") + ":").dmono(11, bold: true).foregroundStyle(BackplaneDesign.warn)
-                        Text(r.next).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
-                    }.accessibilityIdentifier("data.section.next." + r.id)
-                }
-                if !meta.isEmpty {
-                    Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle).dChromeCap()
-                }
+                            ForEach(r.refs.prefix(3)) { ref in
+                                if let u = URL(string: ref.url), !ref.url.isEmpty {
+                                    Button { openURL(u) } label: {
+                                        Text(ref.label).dmono(11, bold: true).foregroundStyle(BackplaneDesign.accent).lineLimit(1)
+                                    }.buttonStyle(.plain)
+                                } else if !ref.label.isEmpty {
+                                    Text(ref.label).dmono(11, bold: true).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }.dChromeCap()
+                    }
+                    if !r.next.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(Tr.t("Next") + ":").dmono(11, bold: true).foregroundStyle(BackplaneDesign.warn)
+                            Text(r.next).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
+                        }.accessibilityIdentifier("data.section.next." + r.id)
+                    }
             }.padding(.leading, indent).padding(.trailing, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off || faded ? 0.55 : 1)
         }.buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
         if r.kind == "wait" && !r.actions.isEmpty, let onAct {
-            HStack(spacing: 6) {
-                ForEach(r.actions) { a in
+            HStack(spacing: 14) {
+                ForEach(Array(r.actions.enumerated()), id: \.element.id) { idx, a in
                     Button(Tr.t(a.label)) { onAct(a.action, a.value) }
-                        .buttonStyle(DButton(primary: a.label == "Resume", compact: true))
+                        .dui(12, weight: idx == 0 || a.label == "Resume" ? .semibold : .regular)
+                        .foregroundStyle(idx == 0 || a.label == "Resume" ? BackplaneDesign.accent : BackplaneDesign.dim)
+                        .frame(minHeight: 32).contentShape(Rectangle())
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("data.section.waitact." + r.id + "." + a.label)
                 }
                 Spacer(minLength: 0)
-            }.padding(.leading, indent).padding(.trailing, 12).padding(.bottom, 8)
+            }.padding(.leading, indent).padding(.trailing, 12).padding(.bottom, 6)
         }
         }
     }
@@ -304,13 +321,9 @@ struct DataWaitingProjectRow: View {
             else { Image(systemName: dataBadgeSymbol(r.icon)).font(.system(size: 14)).foregroundStyle(Color(css: r.css) ?? BackplaneDesign.ok).frame(width: 20) }
             Text(r.title).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
             Spacer(minLength: 4)
-            if !r.waitTag.isEmpty {
-                Text(Tr.t(r.waitTag)).dmono(10).foregroundStyle(BackplaneDesign.dim)
-                    .padding(.horizontal, 6).frame(minHeight: 18)
-                    .overlay(Capsule().strokeBorder(BackplaneDesign.faint.opacity(0.5), lineWidth: 1))
-            }
-            if !r.waitWhen.isEmpty {
-                Text(Tr.t(r.waitWhen)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
+            if !r.waitTag.isEmpty || !r.waitWhen.isEmpty {
+                let waitText = [r.waitTag, r.waitWhen].filter { !$0.isEmpty }.map { Tr.t($0) }.joined(separator: " · ")
+                Text(waitText).dui(12, weight: .medium).foregroundStyle(r.waitOver ? BackplaneDesign.bad : BackplaneDesign.warn).lineLimit(1).fixedSize()
             }
         }.padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.projOff ? 0.55 : 1)
     }
@@ -435,12 +448,19 @@ struct DataSectionProject: View {
             } else { Color.clear.frame(width: 6, height: 44) }
             if r.icon == "backplane" { BrandMark(size: tall ? 16 : 14) } else { Image(systemName: dataBadgeSymbol(r.icon)).font(.system(size: tall ? 16 : 14)).foregroundStyle(Color(css: r.css) ?? BackplaneDesign.ok).frame(width: 20) }
             Text(r.title).dui(15, weight: tall ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-            if r.hasBoard { DBoardBadge().accessibilityIdentifier("data.section.board." + r.key) }
             if r.dots.count > 1 { HStack(spacing: 3) { ForEach(Array(r.dots.enumerated()), id: \.offset) { _, d in Circle().fill(d.dim ? BackplaneDesign.faint : (d.here ? BackplaneDesign.accent : BackplaneDesign.dim)).frame(width: 5, height: 5) } }.accessibilityHidden(true) }
             Spacer(minLength: 0)
-            if r.rest > 0 { Text("\(r.rest)").dmono(11).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.rest." + r.key) }
-            if r.needsCount > 0 { Circle().fill(BackplaneDesign.bad).frame(width: 7, height: 7).accessibilityIdentifier("data.section.needs." + r.key) }
-            else if r.running > 0 { Circle().fill(BackplaneDesign.accent).frame(width: 7, height: 7) }
+            if r.needsCount > 0 {
+                HStack(spacing: 4) {
+                    Circle().fill(BackplaneDesign.bad).frame(width: 6, height: 6)
+                    Text(Tr.t("Needs you")).dui(11, weight: .semibold).foregroundStyle(BackplaneDesign.bad).lineLimit(1)
+                }.fixedSize().accessibilityIdentifier("data.section.needs." + r.key)
+            } else if r.running > 0 {
+                HStack(spacing: 4) {
+                    Circle().fill(BackplaneDesign.accent).frame(width: 6, height: 6)
+                    Text(Tr.ios_sections_running(n: r.running)).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1)
+                }.fixedSize()
+            }
             if !r.age.isEmpty { Text(r.age).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize() }
             if r.pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(BackplaneDesign.dim) }
             Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint).accessibilityHidden(true)

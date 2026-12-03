@@ -16,14 +16,21 @@ check(Home.tab(section: "chats", kind: "threads") == .inbox && Home.chats == "ch
 check(Home.tab(section: "recent", kind: "threads") == .inbox, "Recently finished is in the Inbox")
 check(Home.tab(section: "agenda", kind: "agenda") == .inbox, "Reminders & tasks is in the Inbox")
 check(Home.tab(section: "custom-agenda", kind: "agenda") == .inbox, "any agenda section is in the Inbox")
-check(Home.allClear([]) && Home.allClear(["recent", "agenda", "chats", "snoozed"]) && !Home.allClear(["needs", "recent"]) && !Home.allClear(["running", "agenda"]), "All clear when nothing needs you and nothing is running")
+check(Home.tab(section: "stale", kind: "note") == .inbox, "Idle stale note belongs in Focus")
+check(Home.tab(section: "stale", kind: "note", tab: "focus") == .inbox, "explicit focus tab")
+check(Home.tab(section: "chats", kind: "threads", tab: "projects") == .bench, "explicit projects tab overrides fallback")
+check(Home.tab(section: "x", kind: "unknown", tab: "crew") == .crew, "explicit crew tab")
+check(HomeTab.parse("focus") == .inbox && HomeTab.parse("projects") == .bench && HomeTab.parse("crew") == .crew && HomeTab.parse("inbox") == .inbox && HomeTab.parse("bench") == .bench, "HomeTab parses focus/projects/crew and legacy names")
+check(Home.allClear([]) && Home.allClear(["recent", "agenda", "chats", "snoozed", "stale"]) && !Home.allClear(["needs", "recent"]) && !Home.allClear(["running", "agenda"]), "All clear when nothing needs you and nothing is running")
+let sideTabs = (try? JSONDecoder().decode([DSideTab].self, from: Data(#"[{"id":"focus","title":"Focus","count":4,"tone":"bad"},{"id":"projects","title":"Projects","count":41,"tone":""},{"id":"crew","title":"Crew","count":1,"tone":"bad"}]"#.utf8))) ?? []
+check(sideTabs.count == 3 && sideTabs[0].title == "Focus" && sideTabs[0].count == 4 && sideTabs[0].tone == "bad" && sideTabs[1].count == 41, "DSideTab decodes hub tabs", sideTabs)
 
 // the status pill: the hub's label and tone as they come
 check(Home.pill(label: "Approve", tone: "bad", word: "needs", want: "approval") == HomePill(label: "Approve", tone: "bad", symbol: "exclamationmark"), "the hub's label and tone")
 check(Home.pill(label: "", tone: "", word: "idle", want: "") == nil, "an idle thread says nothing")
 // an older hub sends no label: sections.rs `badge`'s table
 let table: [(String, String, String, String)] = [("needs", "approval", "Approve", "bad"), ("needs", "sign-in", "Sign in", "bad"), ("needs", "question", "Input", "bad"), ("failed", "failed", "Failed", "bad"),
-    ("cut", "stopped", "Stopped", "bad"), ("interrupted", "stopped", "Stopped", "bad"), ("running", "", "Working", "run"), ("monitoring", "", "Waiting", "wait"), ("limit", "", "Waiting", "wait"), ("done", "", "Done", "ok")]
+    ("cut", "stopped", "Stopped", "bad"), ("interrupted", "stopped", "Stopped", "bad"), ("running", "", "Working", "run"), ("monitoring", "", "Background", "wait"), ("limit", "", "Limit", "wait"), ("done", "", "Done", "ok")]
 for (word, want, label, tone) in table {
     let p = Home.pill(label: "", tone: "", word: word, want: want)
     check(p?.label == label && p?.tone == tone, "\(word)/\(want) reads \(label)", p as Any)
