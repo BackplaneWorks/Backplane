@@ -181,8 +181,7 @@ jobs:
         working-directory: native/host
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/hub-extracted"
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/hub-extracted" --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/4
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/4
 
   hub-build-windows:
     needs: changes
@@ -242,9 +241,9 @@ jobs:
         working-directory: native/host
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/hub-extracted/target/debug"
-          cp "$RUNNER_TEMP/hub-archive/bp-sh.exe" "$RUNNER_TEMP/hub-extracted/target/debug/bp-sh.exe"
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/hub-extracted" --extract-overwrite --no-fail-fast --retries 1 --partition count:${{ matrix.partition }}/4 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)"
+          mkdir -p target/debug
+          cp "$RUNNER_TEMP/hub-archive/bp-sh.exe" target/debug/bp-sh.exe
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --retries 1 --partition count:${{ matrix.partition }}/4 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)"
 
   hub-build-macos:
     needs: changes
@@ -299,8 +298,7 @@ jobs:
         working-directory: native/host
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/hub-extracted"
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/hub-extracted" --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/2
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/2
 
   window:
     needs: changes
