@@ -43,6 +43,25 @@ pub fn ident_of(pid: u32) -> String { start_time(pid).map_or_else(|| "-".into(),
 /// Whether the process an ident names is still that process.
 pub fn ident_alive(ident: &str) -> bool { let Some((p, st)) = ident.split_once(':') else { return false }; match (p.parse::<u32>(), st.parse::<u64>()) { (Ok(p), Ok(st)) => start_time(p) == Some(st), _ => false } }
 
+/// Summarize live stdout progress from `<home>/work/<id>/out` for the watch row's `doing` field.
+fn live_out_summary(p: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(p).ok()?;
+    if bytes.is_empty() { return None; }
+    let slice = if bytes.len() > 256 * 1024 { &bytes[bytes.len() - 256 * 1024..] } else { &bytes[..] };
+    let text = String::from_utf8_lossy(slice);
+    let mut lines = 0usize;
+    let mut last = String::new();
+    for raw in text.lines() {
+        let t = raw.trim();
+        if !t.is_empty() {
+            lines += 1;
+            last = t.chars().take(100).collect();
+        }
+    }
+    if last.is_empty() { return None; }
+    Some(format!("watching · {lines} lines · {}", bg::clean(&last)))
+}
+
 impl Agents {
     async fn watch_rows(&self, th: &str) -> Vec<String> { let w = self.world().await; bg::lines(&w.setting(&format!("watch.{th}"))) }
     async fn put_watch(&self, th: &str, rows: &[String]) { self.commit_events(vec![self.rows_event(th, rows)]).await }
@@ -103,6 +122,7 @@ impl Agents {
           if let Some(l) = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)) { if bg::doing(l) == "launching" { // only this row, only if it is still launching (a cancel meanwhile keeps "cancelling")
               let nr: Vec<String> = rows.iter().map(|x| if bg::field(x, 0) == bg::clean(&id) { row(&id, "watching", &bg::work_title(x), "run", &target(x), &ident_of(pid), deadline(x)) } else { x.clone() }).collect(); self.put_watch(&th, &nr).await } } }
         let mut timed_out = dl == 0;
+        let mut last_doing = String::from("watching");
         let status = loop {
             let left = if timed_out { Duration::from_secs(3600) } else { Duration::from_secs(dl.saturating_sub(now_s()).max(1)) };
             tokio::select! {
@@ -110,6 +130,26 @@ impl Agents {
                 r = stop.changed() => { if r.is_err() || !*stop.borrow() { let st = child.wait().await; break match st { Ok(st) => format!("exit {}", crate::plat::exit_code(&st)), Err(_) => "gone".into() } } // unwatched: the command goes on, nobody is told
                     if pid > 0 { crate::plat::proc::kill_group(pid, crate::plat::proc::TERM); tokio::spawn(async move { tokio::time::sleep(Duration::from_secs(3)).await; crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); }); } let _ = child.wait().await; break "gone".into() }
                 _ = tokio::time::sleep(left), if !timed_out => { timed_out = true; self.work_end(&th, &id, "timeout", &tail(&outp)).await; }
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                    if let Some(next_doing) = live_out_summary(&outp) {
+                        if next_doing != last_doing {
+                            last_doing = next_doing.clone();
+                            let _g = self.work_lock.lock().await;
+                            let rows = self.watch_rows(&th).await;
+                            if let Some(l) = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)) {
+                                let cur = bg::doing(l);
+                                if cur == "watching" || cur.starts_with("watching · ") {
+                                    let nr: Vec<String> = rows.iter().map(|x| {
+                                        if bg::field(x, 0) == bg::clean(&id) {
+                                            row(&id, &next_doing, &bg::work_title(x), "run", &target(x), &bg::field(x, 7), deadline(x))
+                                        } else { x.clone() }
+                                    }).collect();
+                                    self.put_watch(&th, &nr).await;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         };
         if pid > 0 { crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); } // anything the command left running in its group
