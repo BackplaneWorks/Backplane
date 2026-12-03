@@ -554,80 +554,61 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                             LazyColumn(Modifier.fillMaxSize().testTag("home.crew")) {
                                 uberBot?.let { b ->
                                     item("crew.bub") {
-                                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                                            Row(
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(dShapeCard)
-                                                    .background(dcs.surface)
-                                                    .border(BorderStroke(1.dp, dcs.primary.copy(alpha = 0.45f)), dShapeCard)
-                                                    .clickable { open(b.thread) }
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                                                    .testTag("crew.bub"),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                if (DataClient.has("cats")) BotCat(b.look, b.color, 36.dp)
-                                                else Box(Modifier.size(36.dp).background(dcs.primary.copy(alpha = 0.14f), dShape), contentAlignment = Alignment.Center) { DMono("@", dcs.primary, 16, bold = true) }
-                                                Spacer(Modifier.width(12.dp))
-                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                                    Text(onMachine(b.note.ifEmpty { Msg.android_kind_uberbot }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
-                                                }
-                                                Icon(Icons.Default.ChevronRight, null, tint = dcs.primary, modifier = Modifier.size(18.dp))
-                                            }
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 50.dp)
+                                                .clickable { open(b.thread) }
+                                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                .testTag("crew.bub"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (DataClient.has("cats")) BotCat(b.look, b.color, 36.dp)
+                                            else DMono("@", dcs.primary, 15, bold = true)
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
+                                            Text(onMachine(b.note.ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
                                         }
                                     }
                                 }
                                 if (bots.isNotEmpty()) {
-                                    item("crew.bots.head") { DMono(Msg.plane_heading_bots.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, bottom = 4.dp), bold = true) }
+                                    item("crew.bots.head") { DMono(Msg.plane_heading_bots.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 14.dp, top = 10.dp, bottom = 4.dp), bold = true) }
                                     items(bots, key = { "cb:${it.id}" }) { b ->
-                                        Column(Modifier.fillMaxWidth()) {
-                                            Row(
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 56.dp)
-                                                    .combinedClickable(onClick = { open(b.thread) }, onLongClick = if (b.delete) ({ botDelete = b }) else null)
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                                    .testTag("side.@${b.name}"),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                if (DataClient.has("cats")) BotCat(b.look, b.color, 34.dp)
-                                                else DMono("@", dcs.primary, 14, bold = true)
-                                                Spacer(Modifier.width(12.dp))
-                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    DMono(b.name, dcs.onSurface, 14)
-                                                    DMono(onMachine(b.note.ifEmpty { Msg.android_kind_bot }, b.mark), dcs.onSurfaceVariant, 11)
-                                                }
-                                                Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(16.dp))
-                                            }
-                                            DLine()
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 46.dp)
+                                                .combinedClickable(onClick = { open(b.thread) }, onLongClick = if (b.delete) ({ botDelete = b }) else null)
+                                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                                .testTag("side.@${b.name}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (DataClient.has("cats")) BotCat(b.look, b.color, 26.dp)
+                                            else DMono("@", dcs.primary, 14, bold = true)
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                                            Text(onMachine(b.note.ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
                                         }
                                     }
                                 }
                                 if (rooms.isNotEmpty()) {
-                                    item("crew.rooms.head") { DMono(Msg.plane_heading_rooms.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 12.dp, top = 14.dp, bottom = 4.dp), bold = true) }
+                                    item("crew.rooms.head") { DMono(Msg.plane_heading_rooms.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 14.dp, top = 12.dp, bottom = 4.dp), bold = true) }
                                     items(rooms, key = { "cr:${it.id}" }) { r ->
-                                        Column(Modifier.fillMaxWidth()) {
-                                            Row(
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 56.dp)
-                                                    .combinedClickable(onClick = { openRoom(r) }, onLongClick = if (r.delete) ({ roomDelete = r }) else null)
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                                    .testTag("side.#${r.name}"),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Box(Modifier.size(32.dp).background(dcs.surfaceContainerHigh, dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape), contentAlignment = Alignment.Center) {
-                                                    DMono("#", dcs.primary, 14, bold = true)
-                                                }
-                                                Spacer(Modifier.width(12.dp))
-                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    DMono(r.name, dcs.onSurface, 14)
-                                                    DMono(onMachine(Msg.android_kind_room, r.mark), dcs.onSurfaceVariant, 11)
-                                                }
-                                                Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(16.dp))
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 46.dp)
+                                                .combinedClickable(onClick = { openRoom(r) }, onLongClick = if (r.delete) ({ roomDelete = r }) else null)
+                                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                                .testTag("side.#${r.name}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
+                                                DMono("#", dcs.primary, 14, bold = true)
                                             }
-                                            DLine()
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(r.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                                            if (r.mark.isNotEmpty()) Text(r.mark, color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1)
                                         }
                                     }
                                 }
