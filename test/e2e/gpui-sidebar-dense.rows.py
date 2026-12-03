@@ -35,3 +35,14 @@ if os.environ.get('SIDEBAR_PROOF'):
     chord('ctrl k'); pause(1); xin('type', 'Settle 5'); pause(1.5); xin('key', 'Return'); pause(2.5)   # the sweep, by the palette
     for _ in range(18): xin('wheel', 130, 500, -1)
     pause(1.2); shot(name + '-proof-settled')
+# SIDEBAR_TABS=1: the sidebar's tabs (Focus, Projects, Crew: screens/sidetabs.rs), each from its top, side by side in one sheet
+if os.environ.get('SIDEBAR_TABS'):
+    tabs = []
+    for t in ['focus', 'projects', 'crew']:
+        click_ctl('side-tab:' + t); pause(1.5)
+        for _ in range(30): xin('wheel', 130, 500, 1)
+        pause(1.2); tabs.append(Image.open(shot('%s-tab-%s' % (name, t))).crop((0, 36, 264, 860)))
+    tsheet = Image.new('RGB', (len(tabs) * 272 - 8, 824), (128, 128, 128))
+    for i, g in enumerate(tabs): tsheet.paste(g, (i * 272, 0))
+    tsheet = tsheet.resize((tsheet.width * 2, tsheet.height * 2), Image.LANCZOS); tsheet.save(P('shots', name + '-tabs.png'))
+    click_ctl('side-tab:focus'); pause(1)

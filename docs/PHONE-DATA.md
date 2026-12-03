@@ -331,7 +331,7 @@ The hub's own terminals: the chat terminals a thread opens (an agent's `terminal
 
 ## The sidebar's sections (feature `sections`, docs/ALWAYS-ON.md section 8)
 
-- `sidebar.sections {open?:[toggle], query?, page?:key, pageDone?, jump?}` → `{sections, groupsTo, page?, jump?}`: the same sections the window draws (present/sections.rs).
+- `sidebar.sections {open?:[toggle], query?, page?:key, pageDone?, jump?}` → `{sections, groupsTo, page?, jump?}`: the same sections the window draws (present/sections.rs). Each section says its `tab` (`focus`: needs, running, waiting, recent, agenda, stale; `projects`: the rest) and the answer has `tabs: [{id: focus|projects|crew, title, count, tone: bad|run|""}]`, the worded tabs every client draws over the list (the window's `sideTabs`; the crew's count is 0 here: a phone counts its own bots that ask). `stale` (`kind: "note"`, title `Idle`, no rows) names in `summary` the projects a week without a move, and its `headAction` settles them in one press.
   A section is `{id, kind: "threads"|"projects", title, count, fold, open, toggle, group?, rename?, rows}`, in order: `needs` (Needs you, absent when empty), `pinned`,
   `active`, `group:<gid>` (folded until its `toggle` is in `open`), `quiet`. A thread row: `{id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav}`
   (`word`: needs, running, limit, monitoring, failed, cut, interrupted, done, idle; `off`: its machine is off, known from the registry, and `nav` is ""). A project row:

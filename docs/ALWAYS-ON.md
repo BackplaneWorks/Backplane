@@ -171,6 +171,15 @@ Setup's sub-step shows each row as Signed in / Sign in there / Not on that machi
      A setting, off by default (Settings, Appearance, "Group projects", `sidebar.groups`): off, the rest stays in Active, newest first, and
      only a group the person made (Move to group, New group…) is a section.
   6. **Quiet:** nothing for 2 weeks; auto-collapsed, never deleted, searchable.
+- **D12, tabs (Dec 3, later the same day):** the sections above were still one list three screens long under a band of cats 127 px
+  tall; the person: "left bar doesn't seem any better". The sidebar is now three worded tabs right under the search row, each with its
+  count (`sideTabs`; `present/sections.rs` `tab_of`, `tabs`): **Focus** (Needs you, Running, Waiting, New results, Reminders, and
+  **Idle**: the projects a week without a move, named on one line with Settle n, from their ages alone, no tagging), **Projects**
+  (Pinned, Recent, the groups, All projects, Quiet, Chats) and **Crew** (Bub, every bot on a line with its status in words, the rooms;
+  New bot and New room in their heads). The crew band is gone: a one-row dock at the sidebar's foot keeps Bub (name and status word)
+  and whoever asks or works in sight. A search lists every section whatever the tab. Which tab is on show is each client's own.
+  Rows: no boxed status words anywhere; a dot and a plain word in its colour ("Approve · ecc83-preamp · 22m", "Fab · in 4d"), one
+  12 px gutter for every head and row, one-line rows 28 px, two-line rows 40 px, heads 26 px, head presses are plain words.
 - **D12, revised Dec 3 (whose move it is; a project's lifecycle):** fifty projects, many of them hardware that waits for weeks on the
   world, read as one flat list: nothing said what was the person's to do next, what was old, or when to settle a project. The sections are
   now in the order of whose move it is (`present/sections.rs`, drawn the same by GPUI, the web and the phones):

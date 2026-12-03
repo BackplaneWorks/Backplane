@@ -31,12 +31,12 @@ fn head(this: &Backplane, cx: &mut Context<Backplane>, light: bool, s: &Value, c
     let toggle = string(s, "toggle");
     let gid = string(s, "group");
     let shown_title = if !gid.is_empty() || id.starts_with("group:") { crate::streamer::group_shown(&title) } else { trs(&title) };
-    let label = if fold || s["kind"] == "threads" || s["kind"] == "agenda" || s["kind"] == "waiting" { format!("{} {n}", shown_title.to_uppercase()) } else { shown_title.to_uppercase() };
+    let label = if fold || matches!(s["kind"].as_str(), Some("threads" | "agenda" | "waiting" | "note")) || n > 0 { format!("{} {n}", shown_title.to_uppercase()) } else { shown_title.to_uppercase() };
     if fold { ctl.push(CtlEntry { id: format!("section:{id}"), label: title.clone(), ctl: Ctl::Node("side-section".into(), toggle.clone()) }); }
     let needs = id == "needs";
     let mut d = crate::ui::with_rect(div().id(SharedString::from(format!("sec-{id}"))), { let id = id.clone(); move || format!("section:{id}") })
-        .flex().items_center().gap_2().pl(px(6.)).pr_3().pt_3().pb_1().text_size(crate::scale::tpx(11.)).text_color(if needs { c("bad") } else { c("dim") })
-        .children(fold.then(|| crate::ui::ic(light, if open { "chevron-down" } else { "chevron-right" }, 14., "dim")))
+        // one quiet line: the title and its count on the gutter every row starts on, what it says of itself, its one press, and its fold at the end
+        .flex().items_center().gap_2().h(crate::scale::tpx(super::sidetabs::HEAD)).mt(px(6.)).pl(px(super::sidetabs::GUTTER)).pr(px(super::sidetabs::GUTTER - 4.)).text_size(crate::scale::tpx(11.)).text_color(if needs { c("bad") } else { c("faint") })
         .child(div().flex_shrink_0().whitespace_nowrap().child(label))
         // what the section says of itself after its count (the hub's `summary`: "Fab in 3d", "2 due", "1 unread"), so a shut one still says when to look
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(summary_color(light, &string(s, "summaryTone"))).child(phrases(&string(s, "summary"))));
@@ -47,20 +47,21 @@ fn head(this: &Backplane, cx: &mut Context<Backplane>, light: bool, s: &Value, c
         let tip = if names.is_empty() { trs(&hint) } else { format!("{}: {}", trs(&hint), crate::streamer::shown(&names)) };
         ctl.push(CtlEntry { id: format!("section-act:{id}"), label: label.clone(), ctl: Ctl::Node(action.clone(), value.clone()) });
         d = d.child(crate::ui::with_rect(div().id(SharedString::from(format!("sec-act-{id}"))), { let id = id.clone(); move || format!("section-act:{id}") })
-            .flex_shrink_0().px(px(4.)).h(px(16.)).flex().items_center().gap(px(3.)).border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).cursor_pointer()
-            .hover(|s| s.text_color(c("text")).border_color(c("dim")))
+            .flex_shrink_0().px(px(4.)).h(px(20.)).flex().items_center().gap(px(4.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer()
+            .hover(|s| s.text_color(c("text")).bg(c("raise")))
             .tooltip(crate::keys::tip_raw(&tip, "", light))
-            .child(crate::art::icon(icon, 10., c("dim"))).child(trs(&label))
+            .child(crate::art::icon(icon, 11., c("dim"))).child(trs(&label))
             .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.go(&action, value.clone(), cx); })));
     }
     if fold {
-        d = d.cursor_pointer().hover(|s| s.text_color(c("text"))).on_click(cx.listener(move |this, _, _, cx| { this.go("side-section", toggle.clone(), cx); }));
+        d = d.child(div().flex_shrink_0().w(px(16.)).flex().justify_center().child(crate::ui::ic(light, if open { "chevron-down" } else { "chevron-right" }, 12., "dim")))
+            .cursor_pointer().hover(|s| s.text_color(c("text"))).on_click(cx.listener(move |this, _, _, cx| { this.go("side-section", toggle.clone(), cx); }));
     }
     // Chats (the threads in no project): its + starts one, as the sidebar's New chat does
     if id == crate::keys::CHATS {
         /* i18n-ok: a ctl label and a ui: id the drivers press */ ctl.push(CtlEntry { id: "section-new-chat".into(), label: "New chat".into(), ctl: Ctl::Node("new-thread".into(), crate::keys::CHATS.into()) });
         /* i18n-ok: a ui: id the drivers press; the tip is drawn through tr */ d = d.child(crate::ui::with_rect(div().id("sec-new-chat"), || "ui:New chat in Chats".to_string()).cursor_pointer().tooltip(crate::keys::tip("New chat (no project)", &crate::keys::hint(&this.local, "new-chat"), light))
-            .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.new_chat(cx); })).child(crate::ui::ic(light, "plus", 16., "dim")));
+            .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.new_chat(cx); })).child(crate::ui::ic(light, "plus", 14., "dim")));
     }
     if s["rename"] == true && !gid.is_empty() {
         /* i18n-ok: a ctl label */ ctl.push(CtlEntry { id: format!("group-rename:{gid}"), label: "Rename group".into(), ctl: Ctl::Node("group-rename-start".into(), gid.clone()) });
@@ -73,7 +74,9 @@ fn head(this: &Backplane, cx: &mut Context<Backplane>, light: bool, s: &Value, c
 }
 
 /// A project row: its badge and name, the machines' dots, the running count; a press opens its page, the menu pins it or moves it to a group.
-fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value, faded: bool, ctl: &mut Vec<CtlEntry>) -> AnyElement {
+/// `line`: a project that waits on the world, in Focus: one line led by a dot in the waiting colour (no fold, no badge), its name on the
+/// same left edge as every thread row's there.
+fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value, faded: bool, line: bool, ctl: &mut Vec<CtlEntry>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     // its lifecycle, as the hub says it: what it waits on and when that asks, how old it is, whether one press settles it
     let life = life_of(p);
@@ -95,12 +98,12 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
     let can_fold = !fold_action.is_empty() && (folded || under > 0);
     /* i18n-ok: a ctl label */ if can_fold { ctl.push(CtlEntry { id: format!("project-fold:{pid}"), label: format!("{} {}", if folded { "Unfold" } else { "Fold" }, string(p, "title")), ctl: Ctl::Node(fold_action.clone(), key.clone()) }); }
     let twisty = crate::ui::with_rect(div().id(SharedString::from(format!("pfold-{pid}"))), { let p = pid.clone(); move || format!("project-fold:{p}") })
-        .w(px(16.)).h(crate::scale::tpx(30.)).flex_shrink_0().flex().items_center().justify_center()
+        .w(px(12.)).h(crate::scale::tpx(super::sidetabs::ROW)).flex_shrink_0().flex().items_center().justify_center()
         .when(can_fold, |d| { let (a, k) = (fold_action.clone(), key.clone()); let (dim, text, line) = (c("dim"), c("text"), c("line")); let g = SharedString::from(format!("pfold-{pid}"));
             // the chevron: dim, lit with a square behind it under the pointer
             d.cursor_pointer().group(g.clone())
-            .child(div().size(px(16.)).flex().items_center().justify_center().group_hover(g.clone(), move |s| s.bg(line))
-                .child(svg().path(SharedString::from(format!("icon/{}.svg", if folded { "chevron-right" } else { "chevron-down" }))).size(px(12.)).text_color(dim).group_hover(g, move |s| s.text_color(text))))
+            .child(div().w(px(12.)).h(px(16.)).flex().items_center().justify_center().group_hover(g.clone(), move |s| s.bg(line))
+                .child(svg().path(SharedString::from(format!("icon/{}.svg", if folded { "chevron-right" } else { "chevron-down" }))).size(px(10.)).text_color(dim).group_hover(g, move |s| s.text_color(text))))
             .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); w.focus(&this.screens.side_focus); this.go(&a, k.clone(), cx); })) });
     /* i18n-ok: a ctl label */ ctl.push(CtlEntry { id: format!("project-pin:{pid}"), label: if pinned { "Unpin project".into() } else { "Pin project".into() }, ctl: Ctl::Node("project-pin".into(), key.clone()) });
     let proj_group = SharedString::from(format!("sproj-g-{pid}"));
@@ -108,7 +111,7 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
     let drop_tint = accent_tint(light);
     crate::ui::with_rect(div().id(SharedString::from(format!("sproj-{pid}"))), { let p = pid.clone(); move || format!("project:{p}") })
         .group(proj_group.clone()).relative()
-        .when(faded || p["off"] == true, |d| d.opacity(0.55)).flex().items_center().gap_2().pl(px(6.)).pr_3().h(crate::scale::tpx(30.)).text_size(crate::scale::tpx(13.))
+        .when(faded || p["off"] == true, |d| d.opacity(0.55)).flex().items_center().gap_2().pl(px(if line { super::sidetabs::GUTTER - 2. } else { 0. })).pr(px(super::sidetabs::GUTTER)).h(crate::scale::tpx(super::sidetabs::ROW)).text_size(crate::scale::tpx(13.))
         .border_l_2().border_color(if on_page { accent } else { transparent_black().into() }).when(on_page, |d| d.bg(c("raise"))).cursor_pointer().hover(|s| s.bg(c("raise")))
         .can_drop({ let k = key.clone(); move |d: &dyn std::any::Any, _, _| d.downcast_ref::<crate::ui::DragRow>().is_some_and(|r| can_drop_unfile_on_project(&r.project, &r.folder, &k)) })
         .drag_over::<crate::ui::DragRow>({ let k = key.clone(); move |s, d: &crate::ui::DragRow, _, _| if can_drop_unfile_on_project(&d.project, &d.folder, &k) { s.bg(drop_tint).border_t_1().border_b_1().border_r_1().border_l_2().border_color(accent).text_color(accent) } else { s } })
@@ -130,15 +133,17 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
             }
             this.ctx_open(e.position, items, cx);
         }))
-        .child(twisty)
-        .child(crate::screens::badge::mark(light, p))
+        .children((!line).then_some(twisty))
+        .child(if line { div().size(px(6.)).flex_shrink_0().rounded_full().bg(c("waiting")).into_any_element() } else { crate::screens::badge::mark(light, p) })
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::streamer::project_shown(&string(p, "title"))))
         // a hardware project (a board or schematic in it): a faint board glyph, so the bench reads hardware and software apart at a glance
         .children((p["hasBoard"] == true && life.wait.is_none()).then(|| crate::art::icon("circuit-board", 12., c("faint")))) // (a row that waits says Fab, Parts or Print: the glyph would only take the name's room)
         // what it waits on in the world, and when that asks ("Fab", "in 3d"; "due" in the waiting colour once it has)
         .children(life.wait.as_ref().map(|w| div().flex_shrink_0().flex().items_center().gap(px(5.))
-            .child(div().h(px(15.)).px(px(4.)).flex().items_center().text_size(crate::scale::tpx(10.)).line_height(px(13.)).border_1().border_color(c("waiting")).text_color(c("waiting")).child(trs(&w.tag)))
-            .children((!w.when.is_empty()).then(|| div().text_size(crate::scale::tpx(11.)).text_color(c(if w.over { "waiting" } else { "dim" })).child(trs(&w.when))))))
+            .text_size(crate::scale::tpx(11.))
+            .child(div().text_color(c("waiting")).child(trs(&w.tag)))
+            .children((!w.when.is_empty()).then(|| crate::screens::siderow::sep(light)))
+            .children((!w.when.is_empty()).then(|| div().text_color(c(if w.over { "waiting" } else { "dim" })).child(trs(&w.when))))))
         // how old it is, said only when that says something (the hub's `age`: nothing under three days); a row that waits says when it asks instead
         .children((!life.age.is_empty() && life.wait.as_ref().map_or(true, |w| w.when.is_empty())).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&life.age))))
         .children((!dots.is_empty()).then(|| div().flex().gap_1().items_center().children(dots)))
@@ -147,10 +152,9 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
             .tooltip(crate::keys::tip_raw(&tf("gpui.sections.rest", &[("n", rest.into())]), "", light)).child(rest.to_string())))
         // what of it runs (its rows are in Running): a count in the running colour, outlined as the Working label is
         // (a dot, not a boxed digit: the rows themselves are above; the number is in its tip)
-        .children((running > 0).then(|| div().id(SharedString::from(format!("prun-{pid}"))).w(px(10.)).h(px(16.)).flex().items_center().justify_center()
-            .tooltip(crate::keys::tip_raw(&tf("gpui.sections.running", &[("n", running.into())]), "", light)).child(div().size(px(6.)).rounded_full().bg(c("accent")))))
-        // what of it waits on the person (its rows are in Needs you, folded or not)
-        .children((needs_n > 0).then(|| div().w(px(10.)).h(px(16.)).flex().items_center().justify_center().child(div().size(px(6.)).bg(c("bad")))))
+        .children((running > 0 && needs_n == 0).then(|| div().id(SharedString::from(format!("prun-{pid}"))).flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("accent")).child(tf("gpui.sections.running", &[("n", running.into())]))))
+        // what of it waits on the person (its rows are in Needs you): said in words, in the asking colour
+        .children((needs_n > 0).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("bad")).child(trs("Needs you"))))
         .when(pinned, |d| d.child(crate::ui::ic(light, "pin", 12., "dim")))
         // its buttons, under the pointer only and laid over the row's end on its hover colour: they take no width from the name at rest
         // (kept in the row, forty + signs were the loudest thing on the bench and cut a waiting project's name to two letters)
@@ -248,7 +252,7 @@ fn folder_row(this: &Backplane, cx: &mut Context<Backplane>, light: bool, fld: &
     let (fid_click, fid_drop, pk_can, fid_can, pk_over, fid_over, pk_drop) = (fid.clone(), fid.clone(), pkey.clone(), fid.clone(), pkey.clone(), fid.clone(), pkey.clone());
     crate::ui::with_rect(div().id(SharedString::from(format!("pfolder-{fid}"))), { let f = fid.clone(); move || format!("folder:{f}") })
         .when(faded, |d| d.opacity(0.55))
-        .flex().items_center().gap(px(5.)).pl(px(36.)).pr_3().h(crate::scale::tpx(28.))
+        .flex().items_center().gap(px(5.)).pl(px(22.)).pr_3().h(crate::scale::tpx(super::sidetabs::ROW))
         .border_1().border_color(transparent_black())
         .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
         .hover(|s| s.bg(c("raise")).text_color(c("text")))
@@ -304,14 +308,19 @@ impl Backplane {
         if folded != fold { self.go(&action, key, cx); }
     }
     /// The sections' rows, in the hub's order (Bub is drawn above them by the window).
-    pub(crate) fn section_rows(&self, cx: &mut Context<Self>, light: bool, rows: &mut Vec<AnyElement>, ctl: &mut Vec<CtlEntry>) {
+    pub(crate) fn section_rows(&self, cx: &mut Context<Self>, light: bool, tab: &str, searching: bool, rows: &mut Vec<AnyElement>, ctl: &mut Vec<CtlEntry>) {
         let c = |n: &str| theme::color(light, n);
         let sections: Vec<Value> = self.data["sections"].as_array().cloned().unwrap_or_default();
         // the swarm page on show (its room), for the row's highlight (screens/swarm.rs draws the swarm rows)
         let open_room = if self.data["bot"]["kind"] == "room" { string(&self.data["bot"], "id") } else { String::new() };
+        let from = rows.len();
         for s in &sections {
+            // only the sections of the tab on show (screens/sidetabs.rs); a search lists every section
+            if s["kind"] != "bub" && !super::sidetabs::shows(s, tab, searching) { continue }
             match s["kind"].as_str().unwrap_or("") {
                 "bub" => continue,
+                // a line of its own with no rows (Idle: what a week old can be settled, named in its head with the press that does it)
+                "note" => rows.push(head(self, cx, light, s, ctl)),
                 "threads" => {
                     rows.push(head(self, cx, light, s, ctl));
                     for t in s["rows"].as_array().into_iter().flatten() {
@@ -322,9 +331,9 @@ impl Backplane {
                         let running = s["id"] == "running";
                         let on_show = { let id = string(t, "id"); id.rsplit('|').next() == Some(self.selected.as_str()) && self.project_page.is_none() };
                         let t = &if running { running_row(t, on_show) } else { t.clone() };
-                        if running && !on_show {
+                        if running {
                             let sub = if t["chat"] == true { String::new() } else { let s = string(t, "project"); if s.is_empty() { s } else { crate::streamer::project_shown(&s) } };
-                            rows.push(crate::screens::siderow::compact_row(cx, light, t, &sub, ctl)); continue
+                            rows.push(crate::screens::siderow::compact_row(cx, light, &running_row(t, false), &sub, on_show, ctl)); continue
                         }
                         let pid = string(t, "projectKey");
                         // no project name after the title: the sidebar is narrow and the title is what the person reads (sub " ": an Active-view row, so no tree chevron and no drag)
@@ -340,7 +349,7 @@ impl Backplane {
                     // what a shut section holds past the rows it lists (New results: the hub's `more`): one faint line that opens it
                     let more = s["more"].as_u64().unwrap_or(0);
                     if more > 0 { let (toggle, sid) = (string(s, "toggle"), string(s, "id"));
-                        rows.push(div().id(SharedString::from(format!("sec-more-{sid}"))).pl(px(18.)).pr_3().h(crate::scale::tpx(24.)).flex().items_center().text_size(crate::scale::tpx(11.)).text_color(c("faint")).cursor_pointer()
+                        rows.push(div().id(SharedString::from(format!("sec-more-{sid}"))).pl(px(super::sidetabs::GUTTER + 14.)).pr_3().h(crate::scale::tpx(24.)).flex().items_center().text_size(crate::scale::tpx(11.)).text_color(c("faint")).cursor_pointer()
                             .hover(|s| s.text_color(c("dim"))).child(trs(&format!("{more} more")))
                             .on_click(cx.listener(move |this, _, _, cx| { this.go("side-section", toggle.clone(), cx); })).into_any_element()); }
                 }
@@ -349,7 +358,7 @@ impl Backplane {
                     rows.push(head(self, cx, light, s, ctl));
                     for r in s["rows"].as_array().into_iter().flatten() {
                         if r["kind"] == "project" {
-                            rows.push(project(self, cx, light, r, false, ctl));
+                            rows.push(project(self, cx, light, r, false, true, ctl));
                             let qid = string(r, "id"); let pid = qid.rsplit_once('|').map_or(qid.as_str(), |(_, x)| x).to_string();
                             for t in r["threads"].as_array().into_iter().flatten() { let mut t = t.clone(); t["under"] = serde_json::json!(true); rows.push(self.side_thread(cx, light, &t, &pid, "", false, ctl)); }
                             continue
@@ -357,7 +366,8 @@ impl Backplane {
                         let sub = if r["chat"] == true { String::new() } else { let p = string(r, "project"); if p.is_empty() { p } else { crate::streamer::project_shown(&p) } };
                         // a snoozed thread: one line, its clock, and when it wakes ("in 1d")
                         let mut t = running_row(r, false); t["ago"] = serde_json::json!(wakes_in(&string(r, "ago")));
-                        rows.push(crate::screens::siderow::compact_row(cx, light, &t, &sub, ctl));
+                        let on_show = { let id = string(r, "id"); id.rsplit('|').next() == Some(self.selected.as_str()) && self.project_page.is_none() };
+                        rows.push(crate::screens::siderow::compact_row(cx, light, &t, &sub, on_show, ctl));
                     }
                 }
                 // Reminders & tasks: what is coming up, each row drawn by screens/siderow.rs
@@ -371,7 +381,7 @@ impl Backplane {
                     rows.push(head(self, cx, light, s, ctl));
                     let faded = s["id"] == "quiet";
                     for p in s["rows"].as_array().into_iter().flatten() {
-                        rows.push(project(self, cx, light, p, faded, ctl));
+                        rows.push(project(self, cx, light, p, faded, false, ctl));
                         // its live swarms, above its threads (their members have no rows: the swarm stands for them)
                         rows.extend(crate::screens::swarm::project_side_rows(cx, light, p, &open_room, ctl));
                         let qid = string(p, "id"); let pid = qid.rsplit_once('|').map_or(qid.as_str(), |(_, r)| r).to_string();
@@ -389,7 +399,7 @@ impl Backplane {
                             /* i18n-ok: a ctl label */ ctl.push(CtlEntry { id: format!("project-done:{pid}"), label: format!("Done ({done_n})"), ctl: Ctl::Node("side-section".into(), done_toggle.clone()) });
                             let toggle_click = done_toggle.clone();
                             rows.push(crate::ui::with_rect(div().id(SharedString::from(format!("pdone-{pid}"))), { let p = pid.clone(); move || format!("project-done:{p}") })
-                                .flex().items_center().gap_1().pl(px(36.)).pr_3().h(crate::scale::tpx(26.)).text_size(crate::scale::tpx(11.)).text_color(c("faint")).cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("dim")))
+                                .flex().items_center().gap_1().pl(px(22.)).pr_3().h(crate::scale::tpx(24.)).text_size(crate::scale::tpx(11.)).text_color(c("faint")).cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("dim")))
                                 .child(crate::ui::ic(light, if done_open { "chevron-down" } else { "chevron-right" }, 12., "dim"))
                                 .child(tf("gpui.sections.done", &[("n", done_n.into())]))
                                 .on_click(cx.listener(move |this, _, _, cx| { this.go("side-section", toggle_click.clone(), cx); }))
@@ -404,6 +414,10 @@ impl Backplane {
                     }
                 }
             }
+        }
+        // Focus with nothing in it: a calm line, so an empty tab does not read as a broken one
+        if rows.len() == from && tab == "focus" && !searching {
+            rows.push(div().pl(px(super::sidetabs::GUTTER)).pr_3().pt(px(14.)).text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs("Nothing needs you. Nothing is running.")).into_any_element());
         }
     }
 }

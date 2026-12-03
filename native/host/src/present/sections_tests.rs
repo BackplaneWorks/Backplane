@@ -1196,10 +1196,8 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
         tc("t2", "p1", NOW - 3600), turn("t2", "completed", NOW - 3600), out("t2", "m2"), set("autosettle.read.t2", "m2", NOW - 40),
         tc("t3", "p1", NOW - 5 * DAY), turn("t3", "completed", NOW - 5 * DAY), out("t3", "m3"), set("autosettle.read.t3", "m3", NOW - 40)]);
     let none = HashSet::new(); let v = view_at(&s, &none, NOW); let r = sec(&v, "recent");
-    assert_eq!((r["title"].as_str(), r["count"].as_u64(), r["open"].as_bool(), r["more"].as_u64(), r["summary"].as_str()), (Some("New results"), Some(1), Some(false), Some(1), Some("")), "shut: the unread ones, counted, and how many more are behind the fold");
-    assert!(r["rows"][0]["detail"].is_null());
-    assert_eq!(titles(r), ["T t1"], "folded, the unread one still shows (five days old: kept because it was not read; the read one of that age is gone)");
-    assert_eq!(r["rows"][0]["unread"], true);
+    assert_eq!((r["title"].as_str(), r["count"].as_u64(), r["open"].as_bool(), r["more"].as_u64(), r["summary"].as_str()), (Some("New results"), Some(1), Some(false), Some(0), Some("T t1")), "shut: one line, the unread ones counted and named in its head (five days old: kept because it was not read)");
+    assert!(titles(r).is_empty(), "shut, its rows are a press away: Focus fits one screen");
     let open: HashSet<String> = ["sec:recent".to_string()].into(); let v = view_at(&s, &open, NOW);
     assert_eq!(titles(sec(&v, "recent")), ["T t1", "T t2"], "unread first, then the newest"); assert_eq!((sec(&v, "recent")["title"].as_str(), sec(&v, "recent")["count"].as_u64(), sec(&v, "recent")["summary"].as_str(), sec(&v, "recent")["more"].as_u64()), (Some("Recently finished"), Some(2), Some("1 unread"), Some(0))); assert!(sec(&v, "recent")["rows"][1]["unread"].is_null());
 }
