@@ -366,15 +366,23 @@ fun SectionHead(s: DSection, onLong: (() -> Unit)?) {
     @OptIn(ExperimentalFoundationApi::class)
     Column(Modifier.fillMaxWidth().combinedClickable(onClick = { if (s.fold) DataClient.toggleSection(s.toggle) }, onLongClick = onLong).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp).testTag("home.section.${s.id}")) {
         Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (s.fold) { Icon(if (s.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)) }
             DMono(Tr.t(s.title).uppercase(), if (s.id == "needs") dcs.error else dcs.onSurfaceVariant, 11, bold = s.id == "needs")
             if (s.fold || s.kind == "threads" || s.kind == "agenda" || s.kind == "waiting") { Spacer(Modifier.width(6.dp)); DMono("${s.count}", dfaint, 11) }
             if (s.summary.isNotEmpty()) {
                 Spacer(Modifier.width(6.dp))
                 val sColor = when (s.summaryTone) { "wait" -> dwarn; "ok" -> dok; else -> dfaint }
-                DMono("· " + s.summary.split(" · ").joinToString(" · ") { Tr.t(it) }, sColor, 11)
+                Text(
+                    "· " + s.summary.split(" · ").joinToString(" · ") { Tr.t(it) },
+                    color = sColor,
+                    fontFamily = BpMono,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
             }
-            Spacer(Modifier.weight(1f))
             s.headAction?.let { act ->
                 Box(
                     Modifier
@@ -386,6 +394,10 @@ fun SectionHead(s: DSection, onLong: (() -> Unit)?) {
                 ) {
                     Text(Tr.t(act.label), color = dcs.primary, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
+            }
+            if (s.fold) {
+                Spacer(Modifier.width(4.dp))
+                Icon(if (s.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp))
             }
         }
         if (s.hint.isNotEmpty() && s.open) DMono(Tr.t(s.hint), dfaint, 10, Modifier.padding(top = 2.dp))
@@ -436,13 +448,19 @@ fun NoteSectionRow(s: DSection) {
  *  and native Material 3 swipe actions (trailing swipe = Snooze sheet, leading swipe = Settle or Wake). */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, faded: Boolean = false, openThread: (String) -> Unit = {}, open: (String) -> Unit) {
+fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, faded: Boolean = false, sectionId: String = "", openThread: (String) -> Unit = {}, open: (String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var snoozeSheet by remember { mutableStateOf(false) }
     var moveSheet by remember { mutableStateOf<DMenuItem?>(null) }
     val acts = if (r.key.isEmpty() && r.swarmRoom == null) DMenuItem.thread(r.menu) else emptyList()
     val need = r.need?.takeIf { r.kind == "swarm" }
-    val pill = remember(r.label, r.tone, r.word, r.want, r.wake) { statusPillOf(r) }
+    val pill = remember(r.label, r.tone, r.word, r.want, r.wake, sectionId) {
+        if (r.wake.isNotEmpty()) StatusPillModel(PillKind.SNOOZED, "Snoozed", PillTone.DIM)
+        else {
+            val base = statusPillOf(r)
+            if (base != null && sectionId == "running") base.copy(tone = PillTone.RUN) else base
+        }
+    }
     val canSwipeStart = r.wake.isNotEmpty() || r.settle.isNotEmpty()
     val canSwipeEnd = r.snooze.isNotEmpty()
     val hasMenu = r.hide.isNotEmpty() || acts.isNotEmpty() || canSwipeEnd || r.wake.isNotEmpty()
@@ -551,7 +569,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 }
                             }
                         }
-                        if (r.kind != "wait" && r.detail.isNotEmpty()) {
+                        if (r.kind != "wait" && sectionId != "running" && r.wake.isEmpty() && r.detail.isNotEmpty()) {
                             Text(
                                 r.detail,
                                 color = if (r.word == "needs" || r.word == "failed") dcs.onSurface else dcs.onSurfaceVariant,
@@ -744,14 +762,14 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
             }
             if (r.needsCount > 0) {
                 Spacer(Modifier.width(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    DDot(dcs.error, 6)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.size(6.dp).background(dcs.error, CircleShape))
                     Text(Msg.sidebar_needs, color = dcs.error, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             } else if (r.running > 0) {
                 Spacer(Modifier.width(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    DDot(dcs.primary, 6)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.size(6.dp).background(dcs.primary, CircleShape))
                     Text(Msg.gpui_sections_running(r.running), color = dcs.primary, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
@@ -862,11 +880,11 @@ fun LazyListScope.inboxItems(
             } else {
                 val faded = s.id == "recent" && !r.unread
                 val room = r.swarmRoom
-                if (room != null) SectionThread(r, showProject = true, faded = faded, openThread = open) { openSwarm(room) }
-                else if (r.kind == "wait") SectionThread(r, showProject = true, faded = faded) {
+                if (room != null) SectionThread(r, showProject = true, faded = faded, sectionId = s.id, openThread = open) { openSwarm(room) }
+                else if (r.kind == "wait") SectionThread(r, showProject = true, faded = faded, sectionId = s.id) {
                     if (r.page.isNotEmpty()) openProject(r.copy(key = r.page))
                 }
-                else SectionThread(r, showProject = true, faded = faded, open = open)
+                else SectionThread(r, showProject = true, faded = faded, sectionId = s.id, open = open)
             }
         }
         if (s.more > 0 && s.toggle.isNotEmpty()) {
