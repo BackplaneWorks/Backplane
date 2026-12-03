@@ -37,6 +37,14 @@ pub fn live(rail: &mut Value, diff_files: usize, browser: bool, terminal: &str) 
         if row["id"] == "terminal" { match terminal { "run" => row["badge"] = json!({"tone": "ok"}), "idle" => row["badge"] = json!({"tone": "dim"}), _ => {} } }
     }
 }
+/// The one rule for a room's page, for the desktop's presenter (present/screen.rs) and the `viewer.rail` RPC (data/ext.rs) alike. A plain
+/// room (or a linked machine's bot) has no thread: `rail` is folded to the terminal, which says the room's own shell (`terminal`: "run",
+/// "idle" or ""), and true comes back. A swarm's page is drawn over the thread its viewer shows: that thread's rail stays as it is, false.
+pub fn room(rail: &mut Value, swarm: bool, terminal: &str) -> bool {
+    if swarm { return false }
+    off(rail); live(rail, 0, false, terminal);
+    true
+}
 /// A terminal's word for `key` (a thread, or `room:<id>`) in the hub's `rail.term` info: "run", "idle" or "".
 pub fn terminal(hub_info: &Value, key: &str) -> String {
     serde_json::from_str::<Value>(hub_info["rail.term"].as_str().unwrap_or("")).ok().and_then(|m| m[key].as_str().map(str::to_string)).unwrap_or_default()
@@ -197,6 +205,13 @@ mod tests {
             assert_eq!(row.get("badge").is_some(), terminal);
         }
         let mut none = Value::Null; off(&mut none); assert!(none.is_null());
+        // a plain room and a swarm's room, by the one rule both the presenter and the RPC use
+        let thread = rail(RailInput { board: true, schematic: true, findings: (3, true), page: "board", ..Default::default() });
+        let (mut plain, mut swarm) = (thread.clone(), thread.clone());
+        assert!(room(&mut plain, false, "run") && !room(&mut swarm, true, "run"));
+        assert_eq!(swarm, thread, "a swarm's page keeps the rail of the thread its viewer shows");
+        let drawn: Vec<_> = plain.as_array().unwrap().iter().filter(|r| r["fold"] != true).map(|r| (r["id"].as_str().unwrap(), r["badge"]["tone"].as_str())).collect();
+        assert_eq!(drawn, [("terminal", Some("ok"))]);
     }
 
     #[test]
