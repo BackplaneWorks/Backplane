@@ -19,18 +19,21 @@ on:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
+concurrency:
+  group: e2e-sizes-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
-  desktop:
+  # Build hub and GPUI client once per desktop OS (in parallel), then fan out to all size shards with zero redundant compilation.
+  desktop-build:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-latest, macos-latest]
-        size: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["quick"]') || fromJSON('["800x600","1024x640","1280x720","1920x1080","hidpi-2880x1920"]') }}
-    name: sizes ${{ matrix.os }} ${{ matrix.size }}
+    name: sizes build ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -46,7 +49,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev libvulkan-dev xvfb i3 x11-apps x11-xserver-utils imagemagick mesa-vulkan-drivers libvulkan1 python3-pil > /dev/null
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev libvulkan-dev > /dev/null
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
@@ -54,6 +57,45 @@ jobs:
             native/gpui
           shared-key: sizes-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: build
+        run: |
+          (cd native/host && cargo build --locked --bin backplane-hub) & a=$!
+          (cd native/gpui && cargo build --locked) & b=$!
+          wait $a; ra=$?; wait $b; rb=$?; [ $((ra | rb)) -eq 0 ] || exit 1
+          EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=.exe
+          mkdir -p sizes-desktop
+          cp native/host/target/debug/backplane-hub$EXE native/gpui/target/debug/backplane-gpui$EXE sizes-desktop/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sizes-desktop-${{ matrix.os }}
+          path: sizes-desktop
+          retention-days: 1
+
+  desktop:
+    needs: desktop-build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+        size: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["quick"]') || fromJSON('["800x600","1024x640","1280x720","1920x1080","hidpi-2880x1920"]') }}
+    name: sizes ${{ matrix.os }} ${{ matrix.size }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sizes-desktop-${{ matrix.os }}
+          path: sizes-desktop
+      - name: system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-x11-0 libxcb1 libx11-xcb1 libfontconfig1 libfreetype6 libasound2 libwayland-client0 xvfb i3 x11-apps x11-xserver-utils imagemagick mesa-vulkan-drivers libvulkan1 python3-pil > /dev/null
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: runner.os != 'Linux'
         with: { python-version: "3.12" }
@@ -62,14 +104,11 @@ jobs:
         run: python -m pip install pillow
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version-file: deploy/bun-version }
-      - name: build
-        run: |
-          (cd native/host && cargo build --locked --bin backplane-hub)
-          (cd native/gpui && cargo build --locked)
       - name: sizes
         run: |
           set -o pipefail
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=.exe
+          [ -z "$EXE" ] && chmod +x sizes-desktop/backplane-hub sizes-desktop/backplane-gpui
           case "$RUNNER_OS" in Linux) plat=linux;; Windows) plat=windows;; macOS) plat=mac;; esac
           sel=(--sizes "${{ matrix.size }}"); [ "${{ matrix.size }}" = quick ] && sel=(--sizes 800x600,1280x720 --text 100)
           PY=python3; [ "$RUNNER_OS" = Windows ] && PY=python
@@ -77,7 +116,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             export BACKPLANE_NO_UPDATE=1
           fi
-          $PY -W ignore test/e2e/layout/matrix.py --platform $plat --client native/gpui/target/debug/backplane-gpui$EXE --hub native/host/target/debug/backplane-hub$EXE --assets assets --out "$RUNNER_TEMP/sizes" "${sel[@]}" 2>&1 | tee sizes.txt
+          $PY -W ignore test/e2e/layout/matrix.py --platform $plat --client sizes-desktop/backplane-gpui$EXE --hub sizes-desktop/backplane-hub$EXE --assets assets --out "$RUNNER_TEMP/sizes" "${sel[@]}" 2>&1 | tee sizes.txt
       - name: summary
         if: always()
         run: |
@@ -115,9 +154,11 @@ jobs:
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
-      - run: (cd native/host && cargo build --locked --bin backplane-hub)
-      - run: (cd mobile/android && ./gradlew --no-daemon assembleDebug)
-      - run: |
+      - name: build hub and apk
+        run: |
+          (cd native/host && cargo build --locked --bin backplane-hub) & a=$!
+          (cd mobile/android && ./gradlew --no-daemon assembleDebug) & b=$!
+          wait $a; ra=$?; wait $b; rb=$?; [ $((ra | rb)) -eq 0 ] || exit 1
           mkdir sizes-build
           cp native/host/target/debug/backplane-hub mobile/android/app/build/outputs/apk/debug/app-debug.apk sizes-build/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -173,16 +214,10 @@ jobs:
             ${{ runner.temp }}/sizes-android/*/shots/*.png
           retention-days: 7
 
-  # One shard per simulator (portrait and landscape, three Dynamic Type sizes inside). The quick set is the iPhone SE at the default size.
-  ios:
-    strategy:
-      fail-fast: false
-      matrix:
-        sim: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["iPhone SE (3rd generation)"]') || fromJSON('["iPhone SE (3rd generation)","iPhone 16","iPhone 16 Pro Max","iPad (10th generation)"]') }}
-    name: sizes ios ${{ matrix.sim }}
-    # Stays on macos-latest (Xcode 26) for now: it boots simulators by name (iPhone 16, iPad 10th gen), not yet confirmed on the xcode-27 image.
+  # Build hub and iOS simulator app once (in parallel), then fan out across simulator shards.
+  ios-build:
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -193,20 +228,44 @@ jobs:
           workspaces: native/host
           shared-key: sizes-hub-mac
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with: { bun-version-file: deploy/bun-version }
-      - name: hub
-        run: (cd native/host && cargo build --locked --bin backplane-hub)
-      - name: app
-        working-directory: mobile/ios
+      - name: build hub and app
         run: |
-          xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
+          (cd native/host && cargo build --locked --bin backplane-hub) & a=$!
+          (cd mobile/ios && xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
-            SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build) & b=$!
+          wait $a; ra=$?; wait $b; rb=$?; [ $((ra | rb)) -eq 0 ] || exit 1
+          mkdir -p sizes-ios-build
+          cp native/host/target/debug/backplane-hub sizes-ios-build/
+          tar -cf sizes-ios-build/Backplane.app.tar -C mobile/ios/build/dd/Build/Products/Debug-iphonesimulator Backplane.app
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: sizes-ios-build, path: sizes-ios-build, retention-days: 1 }
+
+  # One shard per simulator (portrait and landscape, three Dynamic Type sizes inside). The quick set is the iPhone SE at the default size.
+  ios:
+    needs: ios-build
+    strategy:
+      fail-fast: false
+      matrix:
+        sim: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["iPhone SE (3rd generation)"]') || fromJSON('["iPhone SE (3rd generation)","iPhone 16","iPhone 16 Pro Max","iPad (10th generation)"]') }}
+    name: sizes ios ${{ matrix.sim }}
+    # Stays on macos-latest (Xcode 26) for now: it boots simulators by name (iPhone 16, iPad 10th gen), not yet confirmed on the xcode-27 image.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: sizes-ios-build, path: sizes-ios-build }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version-file: deploy/bun-version }
+      - name: unpack
+        run: |
+          chmod +x sizes-ios-build/backplane-hub
+          tar -xf sizes-ios-build/Backplane.app.tar -C sizes-ios-build
       - name: fixture hub
         run: |
-          PERF_REPO=$PWD bun test/e2e/layout/android-fixture.mjs --hub-bin native/host/target/debug/backplane-hub --root "$RUNNER_TEMP/fx" --port 3883 --threads 6 > "$RUNNER_TEMP/fx.log" 2>&1 &
+          PERF_REPO=$PWD bun test/e2e/layout/android-fixture.mjs --hub-bin sizes-ios-build/backplane-hub --root "$RUNNER_TEMP/fx" --port 3883 --threads 6 > "$RUNNER_TEMP/fx.log" 2>&1 &
           for i in $(seq 1 120); do [ -s "$RUNNER_TEMP/fx/fixture.json" ] && break; sleep 1; done
           cat "$RUNNER_TEMP/fx.log"
       - name: sizes
@@ -214,8 +273,8 @@ jobs:
           quick=; [ "${{ github.event_name }}" = pull_request ] && quick=1
           [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.full }}" != true ] && quick=1
           args=(--sims "${{ matrix.sim }}"); [ -n "$quick" ] && args+=(--orient portrait --text L)
-          HUB_HOST=127.0.0.1 HUB_PORT=3883 HUB_TOKEN_FILE="$RUNNER_TEMP/fx/home/token" OUT="$RUNNER_TEMP/sizes-ios" APP_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' mobile/ios/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app/Info.plist) \
-          APP="$PWD/mobile/ios/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app" test/e2e/ios/layout.sh "${args[@]}"
+          HUB_HOST=127.0.0.1 HUB_PORT=3883 HUB_TOKEN_FILE="$RUNNER_TEMP/fx/home/token" OUT="$RUNNER_TEMP/sizes-ios" APP_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' sizes-ios-build/Backplane.app/Info.plist) \
+          APP="$PWD/sizes-ios-build/Backplane.app" test/e2e/ios/layout.sh "${args[@]}"
       - name: summary
         if: always()
         run: |
