@@ -36,7 +36,11 @@ fn head(this: &Backplane, cx: &mut Context<Backplane>, light: bool, s: &Value, c
     let needs = id == "needs";
     let mut d = crate::ui::with_rect(div().id(SharedString::from(format!("sec-{id}"))), { let id = id.clone(); move || format!("section:{id}") })
         // one quiet line: the title and its count on the gutter every row starts on, what it says of itself, its one press, and its fold at the end
-        .flex().items_center().gap_2().h(crate::scale::tpx(super::sidetabs::HEAD)).mt(px(6.)).pl(px(super::sidetabs::GUTTER)).pr(px(super::sidetabs::GUTTER - 4.)).text_size(crate::scale::tpx(11.)).text_color(if needs { c("bad") } else { c("faint") })
+        .flex().items_center().gap(px(8.)).h(crate::scale::tpx(super::sidetabs::HEAD + 4.)).mt(px(6.)).pl(px(2.)).pr(px(super::sidetabs::GUTTER - 4.)).text_size(crate::scale::tpx(11.)).text_color(if needs { c("bad") } else { c("faint") })
+        // its fold first (every head with rows folds: ▸ shut, ▾ open), then what kind of list it is, on the same column as its rows' glyphs
+        .child(div().flex_shrink_0().flex().items_center()
+            .child(div().w(px(10.)).flex().items_center().justify_center().children(fold.then(|| crate::ui::ic(light, if open { "chevron-down" } else { "chevron-right" }, 10., "dim"))))
+            .child(div().w(px(super::siderow::GLYPH)).flex().items_center().justify_center().children(Some(string(s, "glyph")).filter(|g| !g.is_empty()).map(|g| crate::art::icon(crate::screens::badge::glyph_name(&g), 11., c(head_token(&id)))))))
         .child(div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(label))
         // what the section says of itself after its count (the hub's `summary`: "Fab in 3d", "2 due", "1 unread"), so a shut one still says when to look
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(summary_color(light, &string(s, "summaryTone"))).child(phrases(&string(s, "summary"))));
@@ -54,8 +58,7 @@ fn head(this: &Backplane, cx: &mut Context<Backplane>, light: bool, s: &Value, c
             .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.go(&action, value.clone(), cx); })));
     }
     if fold {
-        d = d.child(div().flex_shrink_0().w(px(16.)).flex().justify_center().child(crate::ui::ic(light, if open { "chevron-down" } else { "chevron-right" }, 12., "dim")))
-            .cursor_pointer().hover(|s| s.text_color(c("text"))).on_click(cx.listener(move |this, _, _, cx| { this.go("side-section", toggle.clone(), cx); }));
+        d = d.cursor_pointer().hover(|s| s.text_color(c("text")).bg(c("raise"))).on_click(cx.listener(move |this, _, _, cx| { this.go("side-section", toggle.clone(), cx); }));
     }
     // Chats (the threads in no project): its + starts one, as the sidebar's New chat does
     if id == crate::keys::CHATS {
@@ -134,7 +137,7 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
             this.ctx_open(e.position, items, cx);
         }))
         .children((!line).then_some(twisty))
-        .child(if line { super::siderow::word_dot(light, super::siderow::WAIT) } else { crate::screens::badge::mark(light, p) })
+        .child(if line { div().w(px(super::siderow::GLYPH)).flex_shrink_0().flex().items_center().justify_center().child(crate::art::icon("clock", 12., c(super::siderow::WAIT))).into_any_element() } else { crate::screens::badge::mark(light, p) })
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::streamer::project_shown(&string(p, "title"))))
         // what it waits on in the world, and when that asks ("Fab", "in 3d"; "due" in the waiting colour once it has)
         .children(life.wait.as_ref().map(|w| div().flex_shrink_0().flex().items_center().gap(px(5.)).group_hover(proj_group.clone(), |s| s.invisible())
@@ -203,6 +206,8 @@ pub fn life_of(p: &Value) -> Life {
 pub fn wakes_in(span: &str) -> String { if span.is_empty() || span == "now" { trs(span) } else { trs(&format!("in {span}")) } }
 /// A line of the hub's made of phrases apart by " · " ("Fab · in 3d"), each drawn in the language in force.
 pub fn phrases(text: &str) -> String { text.split(" \u{b7} ").map(trs).collect::<Vec<_>>().join(" \u{b7} ") }
+/// The colour token of a section head's glyph: what asks red, what works blue, what waits amber, what finished green, the rest dim.
+pub fn head_token(id: &str) -> &'static str { match id { "needs" => "bad", "running" => "accent", "waiting" => super::siderow::WAIT, "recent" => "ok", _ => "dim" } }
 /// The colour of a section head's `summary` by its tone.
 fn summary_color(light: bool, tone: &str) -> Hsla { theme::color(light, match tone { "wait" => super::siderow::WAIT, "ok" => "ok", "bad" => "bad", _ => "faint" }).into() }
 /// A Running row at rest is one line (its dot says working or in the background, then its title and its project): the hub's label and lines are
@@ -509,6 +514,12 @@ mod tests {
         let t = json!({"id":"h|t1","title":"T","label":"Working","tone":"run","detail":"Running the tests (2/3)","next":"x","status":"active"});
         let rest = running_row(&t, false); assert!(rest["label"].is_null() && rest["detail"].is_null() && rest["next"].is_null()); assert_eq!(rest["status"], "active", "its dot still says it works");
         assert_eq!(running_row(&t, true), t, "the thread on show keeps its lines");
+    }
+    #[test] fn a_rows_glyph_takes_its_tone_and_a_heads_its_lists_colour() {
+        use super::super::siderow::glyph_token;
+        assert_eq!([glyph_token(&json!({"tone":"bad"})), glyph_token(&json!({"tone":"run"})), glyph_token(&json!({"tone":"wait"})), glyph_token(&json!({"tone":"ok"}))], ["bad", "accent", "waiting", "ok"]);
+        assert_eq!(glyph_token(&json!({"status":"snoozed"})), "dim"); assert_eq!(glyph_token(&json!({"status":"active"})), "accent", "an older hub's row: its dot's colour");
+        assert_eq!([head_token("needs"), head_token("running"), head_token("recent"), head_token("pinned")], ["bad", "accent", "ok", "dim"]);
     }
     #[test] fn folder_drop_predicates_gate_same_project_and_unfile_targets() {
         assert!(can_drop_into_folder("k1", "", "k1", "f1"));

@@ -528,6 +528,8 @@ impl Backplane {
                     // a row under its project: no bar and no block when open (the person, 2026-11-15); its L says where it is
                     .border_l_2().border_color(if selected && !under { c("accent") } else { transparent_black().into() })
                     .bg(if selected && !under { c("raise") } else { transparent_black().into() }).hover(|s| s.bg(c("raise"))).cursor_pointer()
+                    // what a finished row did (the hub's `tip`), under the pointer rather than as a third line
+                    .when(!string(t, "tip").is_empty(), |d| d.tooltip(crate::keys::tip_raw(&crate::streamer::shown(&string(t, "tip")), "", light)))
                     .when(t["off"] != true && !sub.is_empty(), |d| d.on_mouse_down(gpui::MouseButton::Left, cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })))
                     .when(t["off"] != true && sub.is_empty(), |d| {
                         let (dp, df) = (string(t, "projectKey"), string(t, "folder"));
@@ -558,7 +560,8 @@ impl Backplane {
                     // a row under its project row is indented a step from the project's name (no tick: the indent says whose it is)
                     .child(toggle.map_or_else(|| div().w(px(gutter)).h_full().flex_shrink_0().into_any_element(), |t| t.into_any_element()))
                     // a one-line row's dot leads it; a two-line row's is on its second line, beside the word it explains
-                    .children((!inbox).then(|| crate::screens::siderow::dot(light, t)))
+                    // its status glyph (asks, works, finished, failed, waits) leads every row, one or two lines
+                    .child(crate::screens::siderow::dot(light, t))
                     .child(if renaming { crate::screens::siderow::field(light, &self.screens.fields, &id, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()) } else if inbox {
                         let (proj, ago) = (sub.trim().to_string(), trs(&string(t, "ago"))); let has_proj = !proj.is_empty();
                         div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.)).relative()
@@ -568,7 +571,6 @@ impl Backplane {
                                 .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(ago)))
                             // its state: a dot and the word in one colour (Approve, Failed, New), then its project
                             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
-                                .children(crate::screens::siderow::pill_dot(&pill))
                                 .children(pill.clone_el())
                                 .children((pill.is_some() && has_proj).then(|| crate::screens::siderow::sep(light)))
                                 .children(has_proj.then(|| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(proj)))

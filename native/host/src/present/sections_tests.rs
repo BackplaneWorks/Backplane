@@ -109,11 +109,11 @@ fn one(evs: &[Value]) -> State { let mut v = vec![pc("p1", "Proj", "/nowhere/pro
     let menu = |r: &Value| r["menu"].as_array().unwrap().iter().map(|m| (m["id"].as_str().unwrap().to_string(), m["action"].as_str().unwrap().to_string(), m["value"].as_str().unwrap().to_string())).collect::<Vec<_>>();
     assert_eq!(menu(&u[0]), [("unpin".into(), "row-unpin".into(), "h|t3".into()), ("settle".into(), "row-settle".into(), "h|t3".into())], "no Archive: it is Settle");
     assert_eq!(menu(&running[0])[0].0, "pin"); assert_eq!(u[0]["menu"][0]["label"], "Unpin"); assert_eq!(running[0]["menu"][0]["label"], "Pin");
-    // no fold: a project's rows are few and fixed (two pins, one other), so no chevron; an old fold setting changes nothing
+    // its few fixed rows (two pins, one other) fold away under its chevron as every list of the sidebar does (2026-12-03)
     { let s = one(&evs); let key = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[])[0].key.clone();
       let mut f = evs.clone(); f.push(json!({"$":"SettingSet","key":format!("sidebar.fold.{key}"),"value":"1","at":NOW-1}));
       let s = one(&f); let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]); let v = build(&s, &rows, &Value::Null, &ctx(&HashSet::new()));
-      let p = &sec(&v, "active")["rows"][0]; assert_eq!((p["fold"].as_str(), p["folded"].as_bool(), p["under"].as_u64()), (Some(""), Some(false), Some(0))); assert_eq!(names(&p["threads"]), ["T t3", "T t1"]); }
+      let p = &sec(&v, "active")["rows"][0]; assert_eq!((p["fold"].as_str(), p["folded"].as_bool(), p["under"].as_u64()), (Some("project-fold"), Some(true), Some(2))); assert!(names(&p["threads"]).is_empty(), "folded: nothing under it"); }
     // ten more running threads, all newer: still the two pins alone (what runs is in Running)
     for i in 0..10 { let id = format!("r{i}"); evs.push(tc(&id, "p1", NOW - 9)); evs.push(turn(&id, "running", NOW - 5)); }
     let u = under(&one(&evs)); assert_eq!(names(&u), ["T t3", "T t1"]);
@@ -207,7 +207,9 @@ fn world() -> State {
     let vo = build(&s, &rows, &Value::Null, &ctx(&opened));
     let r = &sec(&vo, "recent")["rows"][0];
     assert_eq!((r["word"].as_str(), r["label"].as_str()), (Some("done"), Some("Done")));
-    for k in ["detail", "refs", "checks", "next", "model"] { assert!(!r[k].is_null(), "{k}: every thread row carries the words of present/home.rs"); }
+    for k in ["refs", "checks", "model", "tip", "glyph"] { assert!(!r[k].is_null(), "{k}: a finished row carries its checks, its model, what it did as its tip and its glyph"); }
+    // two lines, no wall of text: no third line of summary, no next step, no commit hashes or pull requests (2026-12-03)
+    assert!(r["detail"].is_null() && r["next"].is_null() && r["refs"].as_array().unwrap().is_empty()); assert_eq!(r["glyph"], "circle-check");
     // two days on it has left the list (it stays on its project's page)
     let open = HashSet::new(); let mut c = ctx(&open); c.now = NOW + 50 + crate::present::home::RECENT + 1;
     assert!(sec(&build(&s, &rows, &Value::Null, &c), "recent").is_null());
@@ -556,7 +558,7 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     let v = view(&s, ""); let p = &sec(&v, "active")["rows"][0];
     assert_eq!(titles_of(&p["threads"]), ["T t8"], "the pin"); assert_eq!(titles_of(&sec(&v, "running")["rows"]), ["T t3"], "what runs is in Running");
     assert_eq!(titles_of(&sec(&v, "needs")["rows"]), ["T t7"]);
-    assert_eq!(p["fold"], "", "no chevron");
+    assert_eq!((p["fold"].as_str(), p["folded"].as_bool()), (Some("project-fold"), Some(false)), "its rows fold under a chevron");
     let mut off = evs.clone(); off.push(set(ATTENTION, "off", NOW - 1));
     let s = one(&off);
     assert!(!attention_only(&s));
@@ -1266,4 +1268,35 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     assert_eq!(t[2], json!({"id":"crew","title":"Crew","count":1,"tone":"bad"}));
     let calm = tabs(&json!([{"id":"running","kind":"threads","count":3}]), 0);
     assert_eq!((calm[0]["count"].as_u64(), calm[0]["tone"].as_str(), calm[2]["tone"].as_str()), (Some(3), Some("run"), Some("")), "nothing asks: Focus counts what runs");
+}
+
+#[test] fn every_head_with_rows_folds_and_every_row_and_head_says_what_it_is_by_its_glyph() {
+    // a thread that asks, one that runs, one that finished, in one project the person pinned
+    let evs = vec![tc("t2", "p1", NOW - 80), ask("q2", "t2", "approval"), tc("t3", "p1", NOW - 70), turn("t3", "running", NOW - 60), tc("t4", "p1", NOW - 50), turn("t4", "completed", NOW - 40)];
+    let s = one(&evs); let rows = rows_of(&s); let key = rows[0].key.clone();
+    let mut pinned = evs.clone(); pinned.push(set(&format!("sidebar.pin.{key}"), "1", NOW - 1));
+    let s = one(&pinned); let rows = rows_of(&s);
+    let none = HashSet::new(); let v = build(&s, &rows, &Value::Null, &ctx(&none));
+    for id in ["needs", "running", "pinned"] {
+        let x = sec(&v, id);
+        assert_eq!((x["fold"].as_bool(), x["open"].as_bool(), x["toggle"].as_str()), (Some(true), Some(true), Some(shut_key(id).as_str())), "{id} folds, open at first");
+        assert_eq!(x["glyph"].as_str(), Some(section_glyph(id)), "{id} has its glyph"); assert!(!section_glyph(id).is_empty());
+        assert!(act(&s, &rows, "side-section", &shut_key(id), &json!({}), NOW).unwrap().open_toggle.as_deref() == Some(shut_key(id).as_str()), "{id}'s fold is a press the hub takes");
+    }
+    assert_eq!(sec(&v, "needs")["rows"][0]["glyph"], "circle-alert", "an approval");
+    assert_eq!(sec(&v, "running")["rows"][0]["glyph"], "circle-play");
+    assert_eq!((sec(&v, "recent")["glyph"].as_str(), sec(&v, "recent")["fold"].as_bool()), (Some("circle-check"), Some(true)));
+    // shut: its head and count stay, its rows go; a search opens it again
+    let shut: HashSet<String> = [shut_key("needs"), shut_key("pinned")].into();
+    let v = build(&s, &rows, &Value::Null, &ctx(&shut));
+    assert_eq!((sec(&v, "needs")["open"].as_bool(), sec(&v, "needs")["count"].as_u64(), sec(&v, "needs")["rows"].as_array().unwrap().len()), (Some(false), Some(1), 0));
+    assert!(sec(&v, "pinned")["rows"].as_array().unwrap().is_empty() && sec(&v, "running")["open"] == true, "only what was shut");
+    let v = build(&s, &rows, &Value::Null, &Ctx { query: "T", ..ctx(&shut) });
+    assert_eq!(sec(&v, "needs")["open"], true, "a search lists every hit");
+    // a head with no rows does not fold (nothing to put away), and an unknown fold is refused
+    assert!(act(&s, &rows, "side-section", "sec:nonsense.shut", &json!({}), NOW).is_none());
+    // the words of a glyph, one per state
+    assert_eq!([glyph("needs", "question"), glyph("needs", "sign-in"), glyph("failed", ""), glyph("interrupted", ""), glyph("monitoring", ""), glyph("limit", ""), glyph("done", ""), glyph("idle", "")],
+        ["message-square", "user", "circle-x", "circle-pause", "radio", "clock", "circle-check", "circle"]);
+    assert_eq!((clean_summary("Thread summary: Added the port numbers"), clean_summary("  Summary: x "), clean_summary("Plain")), ("Added the port numbers".into(), "x".into(), "Plain".into()));
 }

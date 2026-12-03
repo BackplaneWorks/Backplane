@@ -149,7 +149,22 @@ pub(crate) struct CrewBot { pub name: String, pub mood: String, pub note: String
 
 impl Backplane {
     /// The tab on show (`sidetabs::current`).
-    pub(crate) fn side_tab(&self) -> String { current(&self.data, &self.screens.side_tab) }
+    pub(crate) fn side_tab(&self) -> String { current(&self.data, if self.screens.side_tab.is_empty() { &self.local.side_tab } else { &self.screens.side_tab }) }
+    /// A press on a tab: that tab, at once and from its top. A search on lists every section whatever the tab (its results), so a tab
+    /// pressed then ends the search first: before this the press changed nothing that could be seen ("the tabs seem to not do anything",
+    /// 2026-12-03, with "fast" left in the search box). Only the sidebar's part is drawn again (part.rs), not the thread and the viewer.
+    pub(crate) fn pick_side_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        let searching = !crate::screens::projects::query(&self.data).is_empty();
+        self.screens.side_tab = id.to_string();
+        if self.local.side_tab != id { self.local.side_tab = id.to_string(); self.local.save(); }
+        self.screens.side_scroll.set_offset(point(px(0.), px(0.)));
+        if searching {
+            // the box empties (its observer sends the empty query) and the list stops being the search's now, before the hub answers
+            if let Some(input) = self.screens.projects.search.clone() { input.update(cx, |i, cx| i.set(String::new(), cx)); }
+            if self.data["search"].is_object() { self.data["search"]["query"] = json!(""); }
+            cx.notify();
+        } else if !self.screens.parts.notify(Backplane::sidebar_part, cx) { cx.notify(); }
+    }
     /// The hub's bots in its order, each with its cat's rig.
     pub(crate) fn crew_bots(&mut self) -> Vec<CrewBot> {
         let mut bots = vec![];
@@ -165,10 +180,12 @@ impl Backplane {
         let tab = self.side_tab();
         let started = self.started;
         // the tabs: words and their counts on one row, the one on show underlined in the accent
+        // while a search is on, the list is its results under no tab: none is drawn as the one on show
+        let searching = !crate::screens::projects::query(&self.data).is_empty();
         let mut bar = div().id("side-tabs").flex_none().flex().items_center().h(crate::scale::tpx(TABS)).px(px(GUTTER - 6.)).gap(px(2.)).border_b_1().border_color(c("line"));
         for t in tabs_of(&self.data) {
             let (id, title, n, tone) = (string(&t, "id"), string(&t, "title"), t["count"].as_u64().unwrap_or(0), string(&t, "tone"));
-            let on = id == tab;
+            let on = id == tab && !searching;
             /* i18n-ok: a ctl id the drivers press */ ctl.push(CtlEntry { id: format!("side-tab:{id}"), label: title.clone(), ctl: Ctl::SideTab(id.clone()) });
             let count_col = match tone.as_str() { "bad" => c("bad"), "run" => c("accent"), _ => c("faint") };
             bar = bar.child(with_rect(div().id(SharedString::from(format!("side-tab-{id}"))), { let id = id.clone(); move || format!("side-tab:{id}") })
@@ -177,7 +194,8 @@ impl Backplane {
                 .hover(|s| s.text_color(c("text")))
                 .child(trs(&title))
                 .children((n > 0).then(|| div().text_size(crate::scale::tpx(11.)).text_color(count_col).child(n.to_string())))
-                .on_click(cx.listener(move |this, _, _, cx| { this.screens.side_tab = id.clone(); cx.notify(); })));
+                // on the press itself (the button's down), not its release: the tab changes the moment it is pressed
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.pick_side_tab(&id, cx); })));
         }
         // the bots, copied out so the cats' cache can be filled
         let bots = self.crew_bots();

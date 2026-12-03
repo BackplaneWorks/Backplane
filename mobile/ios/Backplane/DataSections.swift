@@ -62,7 +62,9 @@ struct DSecRow: Codable, Identifiable, Equatable {
     /// lifecycle fields: unread finished result, due-wait project page & inline actions, project age (>=3d), wait tag/when/over, settleReady
     var unread: Bool; var page: String; var actions: [DSecAction]
     var age: String; var waitTag: String; var waitWhen: String; var waitOver: Bool; var settleReady: Bool; var settleAction: String
-    enum CodingKeys: String, CodingKey { case id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
+    /// the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits) and what a finished row did (`tip`)
+    var glyph: String; var tip: String
+    enum CodingKeys: String, CodingKey { case glyph, tip, id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); title = c.str(.title); word = c.str(.word); say = c.str(.say); want = c.str(.want); ago = c.str(.ago); machine = c.str(.machine)
@@ -79,6 +81,7 @@ struct DSecRow: Codable, Identifiable, Equatable {
         members = c.int(.members); working = c.int(.working); when = c.str(.when); status = c.str(.status)
         unread = c.bool(.unread); page = c.str(.page); actions = (try? c.decode([DSecAction].self, forKey: .actions)) ?? []
         age = c.str(.age); waitTag = c.str(.waitTag); waitWhen = c.str(.waitWhen); waitOver = c.bool(.waitOver); settleReady = c.bool(.settleReady); settleAction = c.str(.settleAction)
+        glyph = c.str(.glyph); tip = c.str(.tip)
     }
     var isProject: Bool { !key.isEmpty }
     /// a chevron on the row: something is under it, or it is folded (an older hub sends no fold)
@@ -93,15 +96,29 @@ struct DSecDot: Codable, Equatable { var short: String; var here: Bool; var dim:
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); short = c.str(.short); here = c.bool(.here); dim = c.bool(.dim) } }
 struct DSection: Codable, Identifiable, Equatable {
     var id: String; var kind: String; var tab: String; var title: String; var count: Int; var more: Int; var fold: Bool; var open: Bool; var toggle: String; var group: String; var rename: Bool; var rows: [DSecRow]
-    var summary: String; var summaryTone: String; var headAction: DSecAction?
-    enum CodingKeys: String, CodingKey { case id, kind, tab, title, count, more, fold, open, toggle, group, rename, rows, summary, summaryTone, headAction }
+    var summary: String; var summaryTone: String; var headAction: DSecAction?; var glyph: String
+    enum CodingKeys: String, CodingKey { case id, kind, tab, title, count, more, fold, open, toggle, group, rename, rows, summary, summaryTone, headAction, glyph }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); kind = c.str(.kind); tab = c.str(.tab); title = c.str(.title); count = c.int(.count); more = c.int(.more); fold = c.bool(.fold); open = c.bool(.open); toggle = c.str(.toggle)
         group = c.str(.group); rename = c.bool(.rename); rows = (try? c.decode([DSecRow].self, forKey: .rows)) ?? []
-        summary = c.str(.summary); summaryTone = c.str(.summaryTone); headAction = try? c.decode(DSecAction.self, forKey: .headAction)
+        summary = c.str(.summary); summaryTone = c.str(.summaryTone); headAction = try? c.decode(DSecAction.self, forKey: .headAction); glyph = c.str(.glyph)
     }
 }
+/// The hub's glyph names (present/sections.rs `glyph`, `section_glyph`) as SF Symbols; an unknown one is the circle.
+func dGlyphSymbol(_ name: String) -> String {
+    switch name {
+    case "circle-alert": "exclamationmark.circle"; case "circle-x": "xmark.circle"; case "circle-pause": "pause.circle"; case "circle-play": "play.circle"
+    case "circle-check": "checkmark.circle"; case "user": "person.crop.circle"; case "message-square": "bubble.left"; case "radio": "dot.radiowaves.left.and.right"
+    case "clock": "clock"; case "layers": "square.3.layers.3d"; case "bell": "bell"; case "archive": "archivebox"; case "pin": "pin"
+    case "history": "clock.arrow.circlepath"; case "moon": "moon"; case "folder": "folder"; case "check": "checkmark"
+    default: "circle"
+    }
+}
+/// A glyph's colour by a row's tone (asks red, works blue, waits amber, finished green, the rest dim).
+func dGlyphColor(_ tone: String) -> Color { switch tone { case "bad": BackplaneDesign.bad; case "run": BackplaneDesign.accent; case "wait": BackplaneDesign.warn; case "ok": BackplaneDesign.ok; default: BackplaneDesign.dim } }
+/// A head's glyph tone by its list (as the desktop's `head_token`).
+func dHeadTone(_ id: String) -> String { switch id { case "needs": "bad"; case "running": "run"; case "waiting": "wait"; case "recent": "ok"; default: "" } }
 struct DGroupTo: Codable, Equatable { var value: String; var label: String
     enum CodingKeys: String, CodingKey { case value, label }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); value = c.str(.value); label = c.str(.label) } }
@@ -151,6 +168,7 @@ struct DataSectionHead: View {
         HStack(spacing: 6) {
             Button(action: { if s.fold { toggle() } }) {
                 HStack(spacing: 6) {
+                    if !s.glyph.isEmpty { Image(systemName: dGlyphSymbol(s.glyph)).font(.system(size: 11, weight: .medium)).foregroundStyle(dGlyphColor(dHeadTone(s.id))).frame(width: 16).accessibilityHidden(true) }
                     Text(Tr.t(s.title).uppercased()).dmono(11, bold: s.id == "needs").foregroundStyle(s.id == "needs" ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(1)
                     if (s.fold || s.kind == "threads" || s.kind == "agenda" || s.kind == "waiting") && !hasCountInTitle { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
                     if !s.summary.isEmpty { Text("· " + s.summary.components(separatedBy: " · ").map { Tr.t($0) }.joined(separator: " · ")).dmono(11).foregroundStyle(summaryColor).lineLimit(1).truncationMode(.tail) }
@@ -173,6 +191,7 @@ struct DataNoteSection: View {
     let s: DSection; var onHeadAct: ((DSecAction) -> Void)? = nil
     var body: some View {
         HStack(spacing: 6) {
+            if !s.glyph.isEmpty { Image(systemName: dGlyphSymbol(s.glyph)).font(.system(size: 11, weight: .medium)).foregroundStyle(BackplaneDesign.dim).frame(width: 16).accessibilityHidden(true) }
             Text(Tr.t(s.title).uppercased()).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
             if s.count > 0 { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
             if !s.summary.isEmpty {
@@ -193,11 +212,11 @@ struct DataNoteSection: View {
 }
 /// A row's status as a leading semantic dot + plain coloured word (no bordered pill box).
 struct DStatusPill: View {
-    let pill: HomePill
+    let pill: HomePill; var dot = true
     private var color: Color { switch pill.tone { case "bad": BackplaneDesign.bad; case "run": BackplaneDesign.accent; case "ok": BackplaneDesign.ok; case "wait": BackplaneDesign.warn; default: BackplaneDesign.dim } }
     var body: some View {
         HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 6, height: 6)
+            if dot { Circle().fill(color).frame(width: 6, height: 6) }
             Text(Tr.t(pill.label)).dui(12, weight: .medium).foregroundStyle(color).lineLimit(1)
         }
         .fixedSize().accessibilityElement(children: .combine)
@@ -250,12 +269,20 @@ struct DataSectionThread: View {
     private var detailColor: Color {
         (r.word == "needs" || r.word == "failed") ? BackplaneDesign.text : BackplaneDesign.dim
     }
+    /// the glyph leading the row (the hub's, a clock on a snoozed or due-wait row), and its colour
+    private var glyphName: String { !r.glyph.isEmpty ? r.glyph : (!r.wake.isEmpty || r.kind == "wait") ? "clock" : "" }
+    private var glyphTone: String { r.kind == "wait" ? "wait" : !r.wake.isEmpty ? "" : (sectionId == "running" ? "run" : r.badgeTone) }
     var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+        if !glyphName.isEmpty {
+            Image(systemName: dGlyphSymbol(glyphName)).font(.system(size: 14, weight: .medium)).foregroundStyle(dGlyphColor(glyphTone))
+                .frame(width: 18, height: 20).padding(.leading, indent).padding(.top, 8).accessibilityIdentifier("data.section.glyph." + r.id)
+        }
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
                 Button { if !r.off { open(r.kind == "wait" && !r.page.isEmpty ? r.page : r.nav) } } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if r.unread { Circle().fill(BackplaneDesign.ok).frame(width: 6, height: 6) }
+                        if r.unread && glyphName.isEmpty { Circle().fill(BackplaneDesign.ok).frame(width: 6, height: 6) }
                         Text(r.title).dui(15, weight: (r.word == "needs" || r.unread) ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                         if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.pinned." + r.id) }
                         Spacer(minLength: 6)
@@ -266,7 +293,7 @@ struct DataSectionThread: View {
                 }.buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
                 if displayPill != nil || !meta.isEmpty || r.checks == "passed" || r.checks == "failed" || (r.kind == "wait" && !r.actions.isEmpty) || (dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        if let p = displayPill { DStatusPill(pill: p).accessibilityIdentifier("data.section.pill." + r.id) }
+                        if let p = displayPill { DStatusPill(pill: p, dot: glyphName.isEmpty).accessibilityIdentifier("data.section.pill." + r.id) }
                         if displayPill != nil && !meta.isEmpty { Text("·").dui(12).foregroundStyle(BackplaneDesign.faint) }
                         if !meta.isEmpty { Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
                         if dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty {
@@ -315,9 +342,10 @@ struct DataSectionThread: View {
                         Text(r.next).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                     }.accessibilityIdentifier("data.section.next." + r.id)
                 }
-            }.padding(.leading, indent).padding(.trailing, 12).padding(.vertical, 7).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off || faded ? 0.55 : 1)
+            }.padding(.leading, glyphName.isEmpty ? indent : 0).padding(.trailing, 12).padding(.vertical, 7).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off || faded ? 0.55 : 1)
             .onTapGesture { if !r.off { open(r.kind == "wait" && !r.page.isEmpty ? r.page : r.nav) } }
         }
+        }.accessibilityHint(r.tip)
     }
 }
 
