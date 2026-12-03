@@ -325,4 +325,84 @@ class ViewerRailTest {
         assertEquals(ViewerGerbersToggle(available = true, active = false, visible = true), out.state.gerbersToggle(hasRail = true, gerbersSupported = true, currentTab = "Board"))
         assertEquals("Board", out.state.toggleGerbers("Gerbers").tab)
     }
+
+    @Test fun project_rail_decodes_mode_host_preserves_sticky_prefer_and_handles_project_home_ensure() {
+        assertEquals("p1", ViewerRail.projectIdFromThreadId("project-home-p1"))
+        assertEquals(null, ViewerRail.projectIdFromThreadId("project-home-"))
+        assertEquals(null, ViewerRail.projectIdFromThreadId("t1"))
+        assertTrue(ViewerRail.canUseProjectRail("p1"))
+        assertFalse(ViewerRail.canUseProjectRail("link~p1"))
+        assertFalse(ViewerRail.canUseProjectRail("chats"))
+        assertFalse(ViewerRail.canUseProjectRail(""))
+        assertTrue(ViewerRail.needsEnsuredThread("Diff"))
+        assertTrue(ViewerRail.needsEnsuredThread("Browser"))
+        assertFalse(ViewerRail.needsEnsuredThread("Files"))
+        assertFalse(ViewerRail.needsEnsuredThread("Board"))
+        assertFalse(ViewerRail.needsEnsuredThread("Review"))
+
+        val raw = JSONObject(
+            """
+            {
+              "mode": "project",
+              "host": "t42",
+              "has": {"board": true, "schematic": true, "mech": true, "gerbers": false},
+              "rail": [
+                {"id": "board", "label": "Board", "group": "design", "state": "off"},
+                {"id": "schematic", "label": "Schematic", "group": "design", "state": "off"},
+                {"id": "3d", "label": "3D", "group": "design", "state": "off"},
+                {"id": "mech", "label": "Mech", "group": "design", "state": "off"},
+                {"id": "files", "label": "Files", "group": "work", "state": "off"},
+                {"id": "diff", "label": "Diff", "group": "work", "state": "off", "badge": {"text": "3", "tone": "accent"}},
+                {"id": "review", "label": "Review", "group": "work", "state": "off", "badge": {"text": "2", "tone": "bad"}},
+                {"id": "browser", "label": "Browser", "group": "work", "state": "off", "badge": {"tone": "ok"}},
+                {"id": "terminal", "label": "Terminal", "group": "tools", "state": "off"}
+              ]
+            }
+            """.trimIndent()
+        )
+        val reply = ViewerRail.parseReply(raw)
+        assertEquals("project", reply.mode)
+        assertEquals("t42", reply.host)
+
+        val (ps1, req1) = ProjectRailState().beginRequest("p1", hasRail = true)
+        assertEquals("", req1.prefer)
+        val loaded = ps1.onReply(req1, reply, hasRail = true)
+        val strip = loaded.strip(hasRail = true, gerbersSupported = false, hasBoards = true)
+        assertEquals(listOf("Board", "Schematic", "3D", "Mech", "Files", "Diff", "Review", "Browser"), strip.map { it.tab })
+        assertEquals(ViewerRailBadge("3", "accent"), strip[5].badge)
+        assertEquals(ViewerRailBadge("2", "bad"), strip[6].badge)
+        assertEquals(ViewerRailBadge("", "ok"), strip[7].badge)
+        assertEquals(ProjectRailTapTarget("t42", "Diff", needsEnsure = false), loaded.targetForTap(strip[5]))
+
+        val (ps2, req2) = loaded.beginRequest("p1", hasRail = true)
+        assertEquals("t42", req2.prefer)
+
+        val threadless = ViewerRailReply(
+            entries = listOf(
+                ViewerRailEntry("files", "Files", "work", "off"),
+                ViewerRailEntry("diff", "Diff", "work", "off"),
+                ViewerRailEntry("browser", "Browser", "work", "off"),
+            ),
+            mode = "project",
+            host = "project-home-p2",
+        )
+        val (pt1, ptReq1) = ps2.beginRequest("p2", hasRail = true)
+        assertEquals("", ptReq1.prefer)
+        assertEquals(pt1, pt1.onReply(req2, reply, hasRail = true))
+        val ptLoaded = pt1.onReply(ptReq1, threadless, hasRail = true)
+        val codeStrip = ptLoaded.strip(hasRail = true, gerbersSupported = false, hasBoards = false)
+        assertEquals(listOf("Files", "Diff", "Browser"), codeStrip.map { it.tab })
+        assertEquals(ProjectRailTapTarget("project-home-p2", "Files", needsEnsure = false), ptLoaded.targetForTap(codeStrip[0]))
+        assertEquals(ProjectRailTapTarget("project-home-p2", "Diff", needsEnsure = true), ptLoaded.targetForTap(codeStrip[1]))
+        assertEquals(ProjectRailTapTarget("project-home-p2", "Browser", needsEnsure = true), ptLoaded.targetForTap(codeStrip[2]))
+
+        val ptEnsured = ptLoaded.applyEnsuredHost("t99")
+        assertEquals(ProjectRailTapTarget("t99", "Diff", needsEnsure = false), ptEnsured.targetForTap(codeStrip[1]))
+        val (_, ptReq2) = ptEnsured.beginRequest("p2", hasRail = true)
+        assertEquals("t99", ptReq2.prefer)
+
+        val (pf1, _) = ProjectRailState().beginRequest("link~p9", hasRail = true)
+        assertEquals(listOf("Board", "Schematic", "3D", "Files"), pf1.strip(hasRail = true, gerbersSupported = false, hasBoards = true).map { it.tab })
+        assertEquals(listOf("Files"), pf1.strip(hasRail = true, gerbersSupported = false, hasBoards = false).map { it.tab })
+    }
 }

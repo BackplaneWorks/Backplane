@@ -469,24 +469,60 @@ struct DataProjectPageView: View {
     @State private var whole = false
     @State private var readme: String?
     @State private var boards: [String] = []
+    @State private var projectRail = ProjectRailState()
+    @State private var ensuringTab = ""
     var body: some View {
+        let hasRail = client.has("rail")
+        let hasGerbers = client.has("gerbers")
         List {
-            // as the desktop's project page: the folder (selectable), and the viewer on the project itself without a thread
-            // (`project-home-<id>`): Board, Schematic and 3D when it has a board, Files always
+            // as the desktop's project page: the folder (selectable), and the viewer strip driven by `viewer.rail {project, prefer}`
+            // (falling back to Board/Schematic/3D + Files on older hubs or linked machines)
             if let p = project {
+                let railStrip = projectRail.strip(hasRail: hasRail, gerbersSupported: hasGerbers, hasBoards: !(card?.boards.isEmpty ?? true))
                 VStack(alignment: .leading, spacing: 8) {
                     if !p.root.isEmpty { Text(verbatim: p.root).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2).textSelection(.enabled).dChromeCap().accessibilityIdentifier("data.project.page.path") }
                     // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
                     if p.gone { Text(Tr.k("android.project.gone")).dui(13).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("data.project.page.gone") }
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(((card?.boards.isEmpty ?? true) ? [] : ["Board", "Schematic", "3D"]) + ["Files"], id: \.self) { t in
-                                Button { path.append(DViewerRoute(id: "project-home-" + p.id, tab: t)) } label: {
-                                    Text(Tr.t(t)).dui(13, weight: .semibold).lineLimit(1).fixedSize().foregroundStyle(BackplaneDesign.text)
-                                        .padding(.horizontal, 12).frame(minHeight: 36)
-                                        .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
-                                        .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                                }.buttonStyle(.plain).accessibilityIdentifier("data.project.page.tool.\(t)")
+                            ForEach(Array(railStrip.enumerated()), id: \.element.id) { idx, item in
+                                if idx > 0 && !item.group.isEmpty && !railStrip[idx - 1].group.isEmpty && item.group != railStrip[idx - 1].group {
+                                    Rectangle()
+                                        .fill(BackplaneDesign.line)
+                                        .frame(width: 1, height: 18)
+                                }
+                                Button {
+                                    guard ensuringTab.isEmpty, let target = projectRail.targetForTap(item) else { return }
+                                    if target.needsEnsure {
+                                        ensuringTab = target.tab
+                                        Task {
+                                            defer { ensuringTab = "" }
+                                            if let ensured = await client.viewerRailProject(p.id, page: ViewerRail.idForTab(target.tab), diff: target.tab == "Diff", prefer: projectRail.host, ensure: true), !ensured.host.isEmpty {
+                                                projectRail = projectRail.applyEnsuredHost(ensured.host)
+                                                path.append(DViewerRoute(id: ensured.host, tab: target.tab))
+                                            } else {
+                                                path.append(DViewerRoute(id: target.threadId, tab: target.tab))
+                                            }
+                                        }
+                                    } else {
+                                        path.append(DViewerRoute(id: target.threadId, tab: target.tab))
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text(Tr.t(item.label.isEmpty ? item.tab : item.label))
+                                            .dui(13, weight: .semibold).lineLimit(1).fixedSize()
+                                            .foregroundStyle(item.disabled ? BackplaneDesign.faint : BackplaneDesign.text)
+                                        if let badge = item.badge {
+                                            DViewerRailBadgeView(badge: badge)
+                                        }
+                                    }
+                                    .padding(.horizontal, 12).frame(minHeight: 36)
+                                    .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+                                    .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(item.disabled || !ensuringTab.isEmpty)
+                                .accessibilityIdentifier("data.project.page.tool.\(item.tab)")
                             }
                         }
                     }.dChromeCap()
@@ -555,6 +591,17 @@ struct DataProjectPageView: View {
         .task(id: "\(project?.id ?? "")|\(client.conn == .online)") { if client.conn == .online, let p = project { buy = await client.buyOfProject(p.id); card = await client.projectCard(p.id)
             readme = (await client.fileBytes("project-home-" + p.id, "README.md")).flatMap { String(data: $0, encoding: .utf8) }
             boards = await client.projectBoards(p.id) } }
+        .task(id: "\(project?.id ?? "")|\(client.conn == .online)|\(hasRail)|\(page?.sections.count ?? -1)") {
+            guard let p = project else { return }
+            let (nextState, req) = projectRail.beginRequest(projectId: p.id, hasRail: hasRail)
+            projectRail = nextState
+            guard client.conn == .online, hasRail, ViewerRail.canUseProjectRail(projectId: p.id) else { return }
+            if let got = await client.viewerRailProject(p.id, prefer: req.prefer) {
+                projectRail = projectRail.onReply(req, reply: got, hasRail: client.has("rail"))
+            } else {
+                projectRail = projectRail.onFailure(req, hasRail: client.has("rail"))
+            }
+        }
     }
     private func startBuy(_ b: DBuy) {
         guard !buying else { return }; buying = true; buyFailed = ""

@@ -1347,6 +1347,12 @@ object DataClient {
         val r = call("viewer.rail", JSONObject().put("thread", tid).put("page", page).put("diff", diff))
         return ViewerRail.parseReply(r)
     }
+    suspend fun viewerRailProject(projectId: String, page: String = "", diff: Boolean = false, prefer: String = "", ensure: Boolean = false): ViewerRailReply {
+        val p = JSONObject().put("project", projectId).put("page", page).put("diff", diff)
+        if (prefer.isNotEmpty()) p.put("prefer", prefer)
+        if (ensure) p.put("ensure", true)
+        return ViewerRail.parseReply(call("viewer.rail", p))
+    }
     fun stopWatch(tid: String) { scope.launch { stopWatchAwait(tid) } }
     suspend fun stopWatchAwait(tid: String) { runCatching { call("viewer.watch", JSONObject().put("thread", tid).put("kind", "")) } }
     /** A viewer (tab, file, thread) opens: the last one's plots go at once and late ones for it are dropped (PlotStore.begin/shown);

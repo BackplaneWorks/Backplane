@@ -233,5 +233,81 @@ check(gOut.state.gerbersToggle(hasRail: true, gerbersSupported: true, currentTab
 check(gOut.state.gerbersToggle(hasRail: true, gerbersSupported: true, currentTab: "Board") == DViewerGerbersToggle(available: true, active: false, visible: true), "gerbersToggle visible on Board")
 check(gOut.state.toggleGerbers(currentTab: "Gerbers").tab == "Board", "toggleGerbers returns to Board")
 
+// Project view rail: mode:"project", sticky host (`prefer`), `project-home-<id>` + `ensure: true` for Diff/Browser, and fallbacks
+check(ViewerRail.projectId(fromThreadId: "project-home-p1") == "p1", "extracts project id from project-home-")
+check(ViewerRail.projectId(fromThreadId: "project-home-") == nil, "empty project-home- returns nil")
+check(ViewerRail.projectId(fromThreadId: "t1") == nil, "normal thread returns nil")
+check(ViewerRail.canUseProjectRail(projectId: "p1"), "local project supports project rail")
+check(!ViewerRail.canUseProjectRail(projectId: "link~p1"), "far project uses fallback")
+check(!ViewerRail.canUseProjectRail(projectId: "chats"), "quick chats uses fallback")
+check(!ViewerRail.canUseProjectRail(projectId: ""), "empty project uses fallback")
+check(ViewerRail.needsEnsuredThread(tab: "Diff") && ViewerRail.needsEnsuredThread(tab: "Browser"), "Diff and Browser need ensured thread")
+check(!ViewerRail.needsEnsuredThread(tab: "Files") && !ViewerRail.needsEnsuredThread(tab: "Board") && !ViewerRail.needsEnsuredThread(tab: "Review"), "read-only tabs do not need ensured thread")
+
+let projJson = """
+{
+  "mode": "project",
+  "host": "t42",
+  "has": {"board": true, "schematic": true, "mech": true, "gerbers": false},
+  "rail": [
+    {"id": "board", "label": "Board", "group": "design", "state": "off"},
+    {"id": "schematic", "label": "Schematic", "group": "design", "state": "off"},
+    {"id": "3d", "label": "3D", "group": "design", "state": "off"},
+    {"id": "mech", "label": "Mech", "group": "design", "state": "off"},
+    {"id": "files", "label": "Files", "group": "work", "state": "off"},
+    {"id": "diff", "label": "Diff", "group": "work", "state": "off", "badge": {"text": "3", "tone": "accent"}},
+    {"id": "review", "label": "Review", "group": "work", "state": "off", "badge": {"text": "2", "tone": "bad"}},
+    {"id": "browser", "label": "Browser", "group": "work", "state": "off", "badge": {"tone": "ok"}},
+    {"id": "terminal", "label": "Terminal", "group": "tools", "state": "off"}
+  ]
+}
+""".data(using: .utf8)!
+let projReply = try! JSONDecoder().decode(DViewerRailReply.self, from: projJson)
+check(projReply.mode == "project" && projReply.host == "t42", "decodes mode and host", projReply)
+
+let (ps1, preq1) = ProjectRailState().beginRequest(projectId: "p1", hasRail: true)
+check(preq1.prefer == "", "first project request has empty prefer")
+let psLoaded = ps1.onReply(preq1, reply: projReply, hasRail: true)
+let projStrip = psLoaded.strip(hasRail: true, gerbersSupported: false, hasBoards: true)
+check(projStrip.map(\.tab) == ["Board", "Schematic", "3D", "Mech", "Files", "Diff", "Review", "Browser"], "project strip exposes full hardware rail without tools", projStrip.map(\.tab))
+check(projStrip[5].badge == DViewerRailBadge(text: "3", tone: "accent"), "project diff badge preserved")
+check(projStrip[6].badge == DViewerRailBadge(text: "2", tone: "bad"), "project review badge preserved")
+check(projStrip[7].badge == DViewerRailBadge(text: "", tone: "ok"), "project browser dot preserved")
+check(psLoaded.targetForTap(projStrip[5]) == ProjectRailTapTarget(threadId: "t42", tab: "Diff", needsEnsure: false), "real host opens Diff directly without ensure")
+
+// Subsequent refresh sends sticky prefer = "t42"
+let (ps2, preq2) = psLoaded.beginRequest(projectId: "p1", hasRail: true)
+check(preq2.prefer == "t42", "refresh carries sticky prefer host", preq2.prefer)
+
+// Threadless project returns project-home-<id>: Files/Review open directly, Diff/Browser require ensure: true
+let threadlessReply = DViewerRailReply(
+    rail: [
+        DViewerRailEntry(id: "files", label: "Files", group: "work", state: "off"),
+        DViewerRailEntry(id: "diff", label: "Diff", group: "work", state: "off"),
+        DViewerRailEntry(id: "browser", label: "Browser", group: "work", state: "off"),
+    ],
+    mode: "project",
+    host: "project-home-p2"
+)
+let (pt1, ptReq1) = ps2.beginRequest(projectId: "p2", hasRail: true)
+check(ptReq1.prefer == "", "switching project resets prefer")
+check(pt1.onReply(preq2, reply: projReply, hasRail: true) == pt1, "stale reply from previous project dropped")
+let ptLoaded = pt1.onReply(ptReq1, reply: threadlessReply, hasRail: true)
+let codeStrip = ptLoaded.strip(hasRail: true, gerbersSupported: false, hasBoards: false)
+check(codeStrip.map(\.tab) == ["Files", "Diff", "Browser"], "code project strip", codeStrip.map(\.tab))
+check(ptLoaded.targetForTap(codeStrip[0]) == ProjectRailTapTarget(threadId: "project-home-p2", tab: "Files", needsEnsure: false), "Files on project-home does not need ensure")
+check(ptLoaded.targetForTap(codeStrip[1]) == ProjectRailTapTarget(threadId: "project-home-p2", tab: "Diff", needsEnsure: true), "Diff on project-home needs ensure")
+check(ptLoaded.targetForTap(codeStrip[2]) == ProjectRailTapTarget(threadId: "project-home-p2", tab: "Browser", needsEnsure: true), "Browser on project-home needs ensure")
+
+let ptEnsured = ptLoaded.applyEnsuredHost("t99")
+check(ptEnsured.targetForTap(codeStrip[1]) == ProjectRailTapTarget(threadId: "t99", tab: "Diff", needsEnsure: false), "after ensure, Diff opens directly on ensured host")
+let (_, ptReq2) = ptEnsured.beginRequest(projectId: "p2", hasRail: true)
+check(ptReq2.prefer == "t99", "after ensure, refresh prefers ensured host")
+
+// Far project and no-feature fallback keep card.boards + Files
+let (pf1, _) = ProjectRailState().beginRequest(projectId: "link~p9", hasRail: true)
+check(pf1.strip(hasRail: true, gerbersSupported: false, hasBoards: true).map(\.tab) == ["Board", "Schematic", "3D", "Files"], "far project with boards falls back")
+check(pf1.strip(hasRail: true, gerbersSupported: false, hasBoards: false).map(\.tab) == ["Files"], "far project without boards falls back to Files")
+
 print("viewer-rail: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
