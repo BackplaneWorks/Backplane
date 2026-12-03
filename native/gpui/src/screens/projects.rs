@@ -803,10 +803,13 @@ pub fn readme_untitled(mut blocks: Vec<super::md::Block>, root: &str) -> Vec<sup
     if let (Some(i), Some(t)) = (at, title) { if !name.is_empty() && norm(&t) == name { blocks.remove(i); } }
     blocks
 }
-/// The folder as the page's second line says it: the person's home as `~`.
+/// The folder as the page's second line says it: the person's home as `~`; a folder elsewhere by its last two names (`…/projs/boost-48v`,
+/// as the web's page has it): where it is, not the whole way there. Open folder goes to it.
 pub fn folder_shown(root: &str, home: &str) -> String {
     let home = home.trim_end_matches('/');
-    match root.strip_prefix(home) { Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"), _ => root.to_string() }
+    if let Some(rest) = root.strip_prefix(home).filter(|rest| !home.is_empty() && (rest.is_empty() || rest.starts_with('/'))) { return format!("~{rest}") }
+    let parts: Vec<&str> = root.split('/').filter(|x| !x.is_empty()).collect();
+    if root.starts_with('/') && parts.len() > 2 { format!("…/{}", parts[parts.len() - 2..].join("/")) } else { root.to_string() }
 }
 /// One README block, as the page's list draws it.
 pub fn readme_block(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, home: &Home, i: usize, doc: &super::timeline::Doc) -> AnyElement {
@@ -848,7 +851,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
       } }
     let mut out: Vec<AnyElement> = vec![
         div().flex().items_center().justify_between().gap_3()
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(crate::streamer::project_shown(&string(p, "title"))))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(22.)).line_height(crate::scale::tpx(32.)).font_weight(FontWeight::BOLD).child(crate::streamer::project_shown(&string(p, "title"))))
             .children(host_chip).into_any_element(),
         div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::streamer::shown(&folder_shown(&root, &std::env::var("HOME").unwrap_or_default()))).into_any_element(),
     ];
@@ -1209,7 +1212,8 @@ mod home_tests {
         assert_eq!(readme_untitled(vec![h(2, "boost-48v")], "/home/user/boost-48v").len(), 1, "only a first title");
         assert_eq!(readme_untitled(doc("x"), "").len(), 3);
         assert_eq!([folder_shown("/home/user/p/board", "/home/user"), folder_shown("/home/user", "/home/user/"), folder_shown("/home/username/p", "/home/user"), folder_shown("/srv/p", "")],
-            ["~/p/board", "~", "/home/username/p", "/srv/p"]);
+            ["~/p/board", "~", "…/username/p", "/srv/p"]);
+        assert_eq!(folder_shown("/data/work/projs/boost-48v/", "/home/user"), "…/projs/boost-48v");
     }
     #[test] fn a_viewer_opened_on_a_projects_page_is_that_projects() {
         let d = json!({"projects": [{"id": "h|p1", "threads": [{"id": "h|t1"}], "settled": [{"id": "h|t2"}]}, {"id": "h|p2", "threads": [], "settled": [{"id": "h|t3"}]}, {"id": "h|p3", "threads": []}]});
