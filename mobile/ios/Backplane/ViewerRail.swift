@@ -460,6 +460,15 @@ enum ViewerRail {
         !projectId.isEmpty && !projectId.contains("~") && projectId != "chats"
     }
 
+    /// Selects `{project: pid}` only when the hub advertises `rail.project` and the id is a local `project-home-<pid>`;
+    /// older hubs that advertise `rail` without `rail.project` continue receiving `{thread: "project-home-<pid>"}`.
+    static func railTarget(threadId: String, hasProjectRail: Bool) -> ViewerRailTarget {
+        if hasProjectRail, let pid = projectId(fromThreadId: threadId), canUseProjectRail(projectId: pid) {
+            return .project(pid)
+        }
+        return .thread(threadId)
+    }
+
     static func fallbackProjectTabs(hasBoards: Bool) -> [DViewerRailTab] {
         let pairs: [(String, String)] = (hasBoards ? [("board", "design"), ("schematic", "design"), ("3d", "design")] : []) + [("files", "work")]
         return pairs.map { id, group in
@@ -517,6 +526,11 @@ enum ViewerRail {
             )
         }
     }
+}
+
+enum ViewerRailTarget: Equatable {
+    case project(String)
+    case thread(String)
 }
 
 struct ProjectRailRequest: Equatable {

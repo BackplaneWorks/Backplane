@@ -83,6 +83,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     var filesListingSig by remember(thread.id) { mutableStateOf("") }
     val viewerScope = rememberCoroutineScope()
     val hasRail = DataClient.has("rail")
+    val hasProjectRail = DataClient.has("rail.project")
     val hasGerbers = DataClient.has("gerbers")
     val strip = remember(railState, hasRail, hasGerbers) {
         railState.strip(hasRail = hasRail, gerbersSupported = hasGerbers)
@@ -124,7 +125,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
         if (!hasRail && files?.pcb?.isNotEmpty() == true && tab == "Files" && file.isEmpty() && railState.localSelectionSeq == 0) tab = "Board"
         DataClient.openViewerTab?.takeIf { it in tabs }?.let { tab = it; railState = railState.onLocalSelect(); DataClient.openViewerTab = null }
     }
-    LaunchedEffect(thread.id, online, hasRail, hasGerbers, sourceSignal, railRefreshTick) {
+    LaunchedEffect(thread.id, online, hasRail, hasProjectRail, hasGerbers, sourceSignal, railRefreshTick) {
         if (!hasRail) {
             railState = railState.onFeatureChanged(false)
             return@LaunchedEffect
@@ -132,12 +133,14 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
         if (!online) return@LaunchedEffect
         val (nextState, req) = railState.beginRequest(thread.id, hasRail = true)
         railState = nextState
-        val pid = ViewerRail.projectIdFromThreadId(thread.id)
-        val res = runCatching {
-            if (pid != null && ViewerRail.canUseProjectRail(pid)) {
-                DataClient.viewerRailProject(pid, page = ViewerRail.idForTab(tab), diff = tab == "Diff")
-            } else {
+        val res = when (val railTarget = ViewerRail.railTarget(thread.id, hasProjectRail = hasProjectRail)) {
+            is ViewerRailTarget.Project -> runCatching {
+                DataClient.viewerRailProject(railTarget.projectId, page = ViewerRail.idForTab(tab), diff = tab == "Diff")
+            }.recoverCatching {
                 DataClient.viewerRail(thread.id, page = ViewerRail.idForTab(tab), diff = tab == "Diff")
+            }
+            is ViewerRailTarget.Thread -> runCatching {
+                DataClient.viewerRail(railTarget.threadId, page = ViewerRail.idForTab(tab), diff = tab == "Diff")
             }
         }
         res.onSuccess { got ->

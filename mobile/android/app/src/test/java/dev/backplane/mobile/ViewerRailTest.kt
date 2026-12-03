@@ -405,4 +405,18 @@ class ViewerRailTest {
         assertEquals(listOf("Board", "Schematic", "3D", "Files"), pf1.strip(hasRail = true, gerbersSupported = false, hasBoards = true).map { it.tab })
         assertEquals(listOf("Files"), pf1.strip(hasRail = true, gerbersSupported = false, hasBoards = false).map { it.tab })
     }
+
+    @Test fun version_skew_without_rail_project_routes_project_home_via_thread_and_falls_back() {
+        // Hub advertises `rail` but not `rail.project` -> viewer sends `{thread: "project-home-..."}`
+        assertEquals(ViewerRailTarget.Thread("project-home-p1"), ViewerRail.railTarget("project-home-p1", hasProjectRail = false))
+        // Hub advertises `rail.project` -> local project-home routes via `{project: pid}`
+        assertEquals(ViewerRailTarget.Project("p1"), ViewerRail.railTarget("project-home-p1", hasProjectRail = true))
+        // Far project-home and normal threads always route via `{thread: ...}`
+        assertEquals(ViewerRailTarget.Thread("project-home-link~p1"), ViewerRail.railTarget("project-home-link~p1", hasProjectRail = true))
+        assertEquals(ViewerRailTarget.Thread("t1"), ViewerRail.railTarget("t1", hasProjectRail = true))
+        // Project page strip gated on `rail && rail.project` falls back to `card.boards + Files`
+        val (skewState, _) = ProjectRailState().beginRequest("p1", hasRail = false)
+        assertEquals(ViewerRailStatus.NO_FEATURE, skewState.status)
+        assertEquals(listOf("Board", "Schematic", "3D", "Files"), skewState.strip(hasRail = false, gerbersSupported = false, hasBoards = true).map { it.tab })
+    }
 }

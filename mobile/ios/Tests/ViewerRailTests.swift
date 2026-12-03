@@ -309,5 +309,13 @@ let (pf1, _) = ProjectRailState().beginRequest(projectId: "link~p9", hasRail: tr
 check(pf1.strip(hasRail: true, gerbersSupported: false, hasBoards: true).map(\.tab) == ["Board", "Schematic", "3D", "Files"], "far project with boards falls back")
 check(pf1.strip(hasRail: true, gerbersSupported: false, hasBoards: false).map(\.tab) == ["Files"], "far project without boards falls back to Files")
 
+// Version skew: hub advertises `rail` but not `rail.project` -> viewer sends `{thread: "project-home-..."}` and project strip falls back
+check(ViewerRail.railTarget(threadId: "project-home-p1", hasProjectRail: false) == .thread("project-home-p1"), "without rail.project, project-home routes via thread")
+check(ViewerRail.railTarget(threadId: "project-home-p1", hasProjectRail: true) == .project("p1"), "with rail.project, local project-home routes via project")
+check(ViewerRail.railTarget(threadId: "project-home-link~p1", hasProjectRail: true) == .thread("project-home-link~p1"), "far project-home routes via thread")
+check(ViewerRail.railTarget(threadId: "t1", hasProjectRail: true) == .thread("t1"), "normal thread always routes via thread")
+let (skewState, _) = ProjectRailState().beginRequest(projectId: "p1", hasRail: false)
+check(skewState.status == .noFeature && skewState.strip(hasRail: false, gerbersSupported: false, hasBoards: true).map(\.tab) == ["Board", "Schematic", "3D", "Files"], "without rail.project, project strip falls back to card.boards + Files")
+
 print("viewer-rail: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -414,6 +414,16 @@ object ViewerRail {
     fun canUseProjectRail(projectId: String): Boolean =
         projectId.isNotEmpty() && !projectId.contains("~") && projectId != "chats"
 
+    /** Selects `{project: pid}` only when the hub advertises `rail.project` and the id is a local `project-home-<pid>`;
+     *  older hubs that advertise `rail` without `rail.project` continue receiving `{thread: "project-home-<pid>"}`. */
+    fun railTarget(threadId: String, hasProjectRail: Boolean): ViewerRailTarget {
+        if (hasProjectRail) {
+            val pid = projectIdFromThreadId(threadId)
+            if (pid != null && canUseProjectRail(pid)) return ViewerRailTarget.Project(pid)
+        }
+        return ViewerRailTarget.Thread(threadId)
+    }
+
     fun fallbackProjectTabs(hasBoards: Boolean): List<ViewerRailTab> {
         val pairs = (if (hasBoards) listOf("board" to "design", "schematic" to "design", "3d" to "design") else emptyList()) + ("files" to "work")
         return pairs.map { (id, group) ->
@@ -514,6 +524,11 @@ object ViewerRail {
                 badge = if (disabled) null else e.badge,
             )
         }
+}
+
+sealed class ViewerRailTarget {
+    data class Project(val projectId: String) : ViewerRailTarget()
+    data class Thread(val threadId: String) : ViewerRailTarget()
 }
 
 data class ProjectRailRequest(

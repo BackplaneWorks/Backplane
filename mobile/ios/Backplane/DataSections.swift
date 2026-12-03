@@ -472,13 +472,13 @@ struct DataProjectPageView: View {
     @State private var projectRail = ProjectRailState()
     @State private var ensuringTab = ""
     var body: some View {
-        let hasRail = client.has("rail")
+        let hasProjectRail = client.has("rail") && client.has("rail.project")
         let hasGerbers = client.has("gerbers")
         List {
             // as the desktop's project page: the folder (selectable), and the viewer strip driven by `viewer.rail {project, prefer}`
-            // (falling back to Board/Schematic/3D + Files on older hubs or linked machines)
+            // (falling back to Board/Schematic/3D + Files on older hubs without `rail.project` or linked machines)
             if let p = project {
-                let railStrip = projectRail.strip(hasRail: hasRail, gerbersSupported: hasGerbers, hasBoards: !(card?.boards.isEmpty ?? true))
+                let railStrip = projectRail.strip(hasRail: hasProjectRail, gerbersSupported: hasGerbers, hasBoards: !(card?.boards.isEmpty ?? true))
                 VStack(alignment: .leading, spacing: 8) {
                     if !p.root.isEmpty { Text(verbatim: p.root).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2).textSelection(.enabled).dChromeCap().accessibilityIdentifier("data.project.page.path") }
                     // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
@@ -591,15 +591,15 @@ struct DataProjectPageView: View {
         .task(id: "\(project?.id ?? "")|\(client.conn == .online)") { if client.conn == .online, let p = project { buy = await client.buyOfProject(p.id); card = await client.projectCard(p.id)
             readme = (await client.fileBytes("project-home-" + p.id, "README.md")).flatMap { String(data: $0, encoding: .utf8) }
             boards = await client.projectBoards(p.id) } }
-        .task(id: "\(project?.id ?? "")|\(client.conn == .online)|\(hasRail)|\(page?.sections.count ?? -1)") {
+        .task(id: "\(project?.id ?? "")|\(client.conn == .online)|\(hasProjectRail)|\(page?.sections.count ?? -1)") {
             guard let p = project else { return }
-            let (nextState, req) = projectRail.beginRequest(projectId: p.id, hasRail: hasRail)
+            let (nextState, req) = projectRail.beginRequest(projectId: p.id, hasRail: hasProjectRail)
             projectRail = nextState
-            guard client.conn == .online, hasRail, ViewerRail.canUseProjectRail(projectId: p.id) else { return }
+            guard client.conn == .online, hasProjectRail, ViewerRail.canUseProjectRail(projectId: p.id) else { return }
             if let got = await client.viewerRailProject(p.id, prefer: req.prefer) {
-                projectRail = projectRail.onReply(req, reply: got, hasRail: client.has("rail"))
+                projectRail = projectRail.onReply(req, reply: got, hasRail: client.has("rail") && client.has("rail.project"))
             } else {
-                projectRail = projectRail.onFailure(req, hasRail: client.has("rail"))
+                projectRail = projectRail.onFailure(req, hasRail: client.has("rail") && client.has("rail.project"))
             }
         }
     }
