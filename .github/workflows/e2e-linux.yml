@@ -47,7 +47,7 @@ jobs:
         run: |
           mkdir arch && gh release download v0.15.0 --repo ${{ github.repository }} -p "*${{ inputs.target }}-native.tar.gz" -D arch
           ls -la arch
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ !inputs.agy_probe && !inputs.release }}
         with:
           name: archive-${{ inputs.target }}
