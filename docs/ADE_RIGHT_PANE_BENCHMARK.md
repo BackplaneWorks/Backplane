@@ -9,7 +9,7 @@ rubric every Backplane round is re-scored against. Scorer: `fable-right-crit`. D
   `mobile/*/ViewerRail.*`) and the screenshots in `docs/right-pane/before/`.
 - The other products are scored from public sources (linked below), not from hands-on sessions. Their scores carry
   about ±1 per dimension. They set the bar; they are not the thing being measured.
-- Screenshots kept in the repository: `docs/right-pane/before/{gpui,web-full}`, `after-r2/gpui`, `after-r4`. The
+- Screenshots kept in the repository: `docs/right-pane/before/{gpui,web-full}`, `after-r2/gpui`, `after-r4`, `after-r5`. The
   round 1 and round 3 sets and the component-only `before/web` set were working evidence and were not kept.
 - "Grok Bot" is read as xAI's Grok Build agent and its desktop GUIs. Grok Build itself is a terminal agent with no
   right pane of its own, so the GUI ports are what is rated.
@@ -154,6 +154,7 @@ across clients.
 | Round 2 | 9 | 9 | 9 | 8 | 8 | 8.6 | GPUI `5ef975e8c`, real hub, 19 full-window shots; web re-shoot pending |
 | Round 3 | 9 | 9 | 9.5 | 9 | 9 | 9.1 | GPUI `e5fcea73b` + web/phones `fbad4f634`, real hub, GPUI and web full-window shots |
 | Round 4 | 9.5 | 9.5 | 9.5 | 9 | 9 | 9.3 | main `c1bb6ff29` (PRs #1957, #1958, #1959) + GPUI follow-up; `after-r4/` shots |
+| Round 5 | 9.5 | 9.5 | 9.5 | 9.5 | 9.5 | 9.5 | main `d1dd806fb` (PRs #1957 to #1971); `after-r5/` web room shots |
 
 ### Round 1 notes
 
@@ -244,6 +245,28 @@ Scored from `docs/right-pane/after-r4/` (GPUI and web, real hub).
 
 Remaining for 9.5: a hub info key for the terminal's state so its dot is live, with one frame of the running
 state; a real-hub web shot of a room page.
+
+### Round 5 notes
+
+Scored from main at `d1dd806fb` and `docs/right-pane/after-r5/web-full/`.
+
+- **D 9.5.** The hub says a terminal's state (`rail.term`: running, idle, gone) on every shell start, end and
+  hang-up, and every client's Terminal dot is drawn from it at once. The running state is proven by a test that
+  drives a real shell (`the_rail_hears_a_threads_terminals_start_and_end`), not by a window frame: the
+  screenshot harness cannot start a chat terminal.
+- **E 9.5.** A room's rail is one hub rule (`present::rail::room`) used for the desktop's page and for the list
+  web and phones ask for: a plain room folds to Terminal, a swarm's room keeps its thread's rail. The web room
+  page is shown from a real hub with Pause and Stop clear of the Terminal button and the composer untouched.
+  Two faults were found and fixed on the way: web kept the previous thread's rows on a room page, and on both
+  clients the Terminal button was painted over the room header's controls.
+
+What the 9.5 does not cover, said plainly:
+- No screenshot of the iOS or Android app. Their rail code is covered by unit tests (iOS 51 passed on the Mac,
+  Android's rail test and catalogue check passed); no simulator or emulator was available on the build host.
+- The other products' scores come from public sources, not hands-on use.
+- Tasks, Memory and Plane remain tabs of a bot's own page, not rail entries. That was judged right (they are
+  pages, not panes beside a thread) but it is a judgement the person may want to revisit.
+- "Keep this room" beside Terminal on the desktop is covered by layout code, not by a frame.
 
 ## Sources
 
