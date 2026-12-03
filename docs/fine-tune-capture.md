@@ -16,6 +16,11 @@ One setting, mirroring the telemetry consent pattern:
 
 - `fine-tune.capture`: `off` (default) or `on`. When `on`, every agent
   turn in every thread is recorded into the home.
+- `fine-tune.capture.auto_build`: `on` (default) or `off`. When `on`,
+  after every completed turn the hub automatically rebuilds
+  `<dir>/datasets/latest/` (`sft/`, `sft_thinking/`, `sft_clean_turns/`,
+  `dpo/`, `tool_use/`, `rewards/episodes.jsonl`, `manifest.json`) in the
+  background so trainer-ready data is always ready immediately.
 - `fine-tune.capture.redact`: `on` (default) or `off`. Pattern-based
   scrubbing of obvious secrets (API keys, bearer tokens) at capture time.
 - `fine-tune.capture.dir`: where bundles go; default `<home>/fine-tune/`.

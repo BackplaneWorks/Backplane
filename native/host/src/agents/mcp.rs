@@ -526,7 +526,7 @@ impl Mcp {
             }
             _ => fail("unknown tool"),
         };
-        // Opt-in fine-tune capture: record structured environment deltas (DRC/ERC checks, design reviews, review comments).
+        // Opt-in fine-tune capture: record structured environment deltas (DRC/ERC checks, routing telemetry, renders, design reviews, review comments).
         if ok {
             let now = now_s();
             if name == "kicad_edit" {
@@ -534,6 +534,28 @@ impl Mcp {
                     let kind = if sv(&a, "path").ends_with(".kicad_sch") { "erc" } else { "drc" };
                     ag.finetune.on_env_delta(thread, kind, chk.clone(), now);
                 }
+                if let Some(res_arr) = body.get("results").and_then(Value::as_array) {
+                    for r in res_arr {
+                        if let Some(eng) = r.get("engine").and_then(Value::as_str) {
+                            let routed_n = r.get("routed").and_then(Value::as_array).map(|x| x.len()).unwrap_or(0);
+                            let failed_n = r.get("failed").and_then(Value::as_array).map(|x| x.len()).unwrap_or(0);
+                            ag.finetune.on_env_delta(thread, "route", json!({
+                                "engine": eng,
+                                "solver": r.get("solver").cloned().unwrap_or(Value::Null),
+                                "elapsed_ms": r.get("elapsed_ms").cloned().unwrap_or(Value::Null),
+                                "routed_count": routed_n,
+                                "failed_count": failed_n,
+                                "bus_outliers": r.get("bus_outliers").cloned().unwrap_or(Value::Null)
+                            }), now);
+                        }
+                    }
+                }
+            } else if name == "viewer_render" {
+                ag.finetune.on_env_delta(thread, "render", json!({
+                    "path": sv(&a, "path"),
+                    "view": sv(&a, "view"),
+                    "layer": sv(&a, "layer")
+                }), now);
             } else if name == "design_review" && body.get("verdict").is_some() {
                 ag.finetune.on_env_delta(thread, "review", json!({
                     "verdict": body["verdict"], "scope": body["scope"], "counts": body["counts"], "by_source": body["by_source"]

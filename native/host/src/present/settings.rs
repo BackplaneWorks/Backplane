@@ -791,6 +791,7 @@ fn privacy(st: &State, info: &Value) -> Vec<Value> {
     let n = set(st, "telemetry.reset", "").parse::<u64>().unwrap_or(0) + 1;
     let ft_on = set(st, "fine-tune.capture", "") == "on";
     let ft_redact = set(st, "fine-tune.capture.redact", "") != "off";
+    let ft_auto = set(st, "fine-tune.capture.auto_build", "") != "off";
     let ft_dir = set(st, "fine-tune.capture.dir", "");
     let ft_where = if ft_dir.is_empty() { "<home>/fine-tune/".to_string() } else { ft_dir.to_string() };
     vec![
@@ -802,6 +803,8 @@ fn privacy(st: &State, info: &Value) -> Vec<Value> {
         ]),
         row("Fine-tune session capture", &format!("Opt-in local capture of verbatim agent turns (thinking, tool calls/outputs, DRC/ERC & design commits) as episode.jsonl bundles in {ft_where} for post-training. Stays on this machine only; off by default."),
             vec![btn("On", "setting", "fine-tune.capture=on", ft_on), btn("Off", "setting", "fine-tune.capture=off", !ft_on)]),
+        row("Auto-build training datasets", &format!("Automatically rebuild trainer-ready SFT, thinking-SFT, clean-turn RFT, DPO preference pairs, tool-use, and reward JSONL files under {ft_where}datasets/latest/ after every completed turn."),
+            vec![btn("On", "setting", "fine-tune.capture.auto_build=on", ft_auto), btn("Off", "setting", "fine-tune.capture.auto_build=off", !ft_auto)]),
         row("Redact secrets in capture", "Scrub API key patterns (sk-, gh_, AKIA, AIza, Bearer, x-api-key) before writing captured episode.jsonl records.",
             vec![btn("On", "setting", "fine-tune.capture.redact=on", ft_redact), btn("Off", "setting", "fine-tune.capture.redact=off", !ft_redact)]),
     ]

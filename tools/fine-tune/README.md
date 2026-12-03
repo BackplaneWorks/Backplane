@@ -55,3 +55,25 @@ token usage, and KiCad DRC/ERC `env.delta` records):
 ```
 python3 tools/fine-tune/backfill_claude.py session.jsonl --out-dir <home>/fine-tune --redact
 ```
+
+## Validating, distilling lessons, and training
+
+When `fine-tune.capture = on` and `fine-tune.capture.auto_build = on` (default), Backplane
+automatically materializes ready-to-train SFT, thinking-SFT, clean-turn RFT, DPO preference
+pairs, focused PCB tool-use, and reward metadata into `<home>/fine-tune/datasets/latest/`
+after every completed turn.
+
+```bash
+# 1. Strictly validate TRL/Unsloth chat-template invariants & secret scrubbing
+python3 tools/fine-tune/validate_dataset.py <home>/fine-tune/datasets/latest --check-redacted
+
+# 2. Distill human-correction & DRC-recovery lessons + hindsight prompts
+python3 tools/fine-tune/hindsight_lessons.py <home>/fine-tune/datasets/latest
+
+# 3. Stage 1 (RFT SFT) + Stage 2 (DPO) LoRA training
+python3 tools/fine-tune/train_pcb_lora.py sft --dataset-dir <home>/fine-tune/datasets/latest --base-model Qwen/Qwen3-14B --out runs/pcb-sft
+python3 tools/fine-tune/train_pcb_lora.py dpo --dataset-dir <home>/fine-tune/datasets/latest --base-model runs/pcb-sft --out runs/pcb-dpo
+```
+
+See [docs/pcb-fine-tuning-guide.md](../../docs/pcb-fine-tuning-guide.md) for the full weekly
+recursive self-improvement workflow.

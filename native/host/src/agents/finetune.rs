@@ -14,11 +14,15 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 pub const KEY_CAPTURE: &str = "fine-tune.capture";
 pub const KEY_REDACT: &str = "fine-tune.capture.redact";
 pub const KEY_DIR: &str = "fine-tune.capture.dir";
+pub const KEY_AUTO_EXPORT: &str = "fine-tune.capture.auto_build";
 
 /// Generous per-tool-output cap (256 KiB) matching `docs/fine-tune-capture.md`.
 pub const MAX_TOOL_OUTPUT_BYTES: usize = 256 * 1024;
@@ -27,6 +31,7 @@ pub const MAX_TOOL_OUTPUT_BYTES: usize = 256 * 1024;
 pub struct Config {
     pub enabled: bool,
     pub redact: bool,
+    pub auto_export: bool,
     pub dir: PathBuf,
 }
 
@@ -34,13 +39,14 @@ impl Config {
     pub async fn from_hub(hub: &Hub) -> Self {
         let on = hub.setting(KEY_CAPTURE).await.unwrap_or_default() == "on";
         let redact = hub.setting(KEY_REDACT).await.unwrap_or_default() != "off";
+        let auto_export = hub.setting(KEY_AUTO_EXPORT).await.unwrap_or_default() != "off";
         let raw_dir = hub.setting(KEY_DIR).await.unwrap_or_default();
         let dir = if raw_dir.trim().is_empty() {
             hub.cfg.home.join("fine-tune")
         } else {
             PathBuf::from(raw_dir.trim())
         };
-        Self { enabled: on, redact, dir }
+        Self { enabled: on, redact, auto_export, dir }
     }
 }
 
@@ -71,12 +77,15 @@ struct Episode {
     last_usage: Option<(u64, u64)>,
     last_outcome: String,
     redact: bool,
+    auto_export: bool,
     ended: bool,
 }
 
 #[derive(Default)]
 pub struct Sink {
     inner: Mutex<SinkInner>,
+    export_running: Arc<AtomicBool>,
+    export_pending: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -167,6 +176,7 @@ impl Sink {
                     last_usage: None,
                     last_outcome: String::new(),
                     redact: cfg.redact,
+                    auto_export: cfg.auto_export,
                     ended: false,
                 },
             );
@@ -174,6 +184,7 @@ impl Sink {
 
         if let Some(ep) = g.episodes.get_mut(info.thread) {
             ep.redact = cfg.redact;
+            ep.auto_export = cfg.auto_export;
             ep.turn += 1;
             ep.turn_open = true;
             ep.last_usage = None;
@@ -607,6 +618,52 @@ impl Sink {
             rec["usage"] = json!({ "input_tokens": inp, "output_tokens": out });
         }
         let _ = append_record(&ep.path, rec, ep.redact);
+        let export_job = ep.auto_export.then(|| (ep.dir.clone(), ep.redact));
+        drop(g);
+        if let Some((dir, redact)) = export_job {
+            self.schedule_materialize(dir, redact, at);
+        }
+    }
+
+    /// Coalesced background rebuild of `<dir>/datasets/latest/` (SFT, thinking SFT, RFT clean
+    /// turns, DPO preference pairs, focused PCB tool-use, rewards, and `manifest.json`).
+    /// Never blocks the agent loop or UI; if multiple turns finish close together, at most one
+    /// extra pass runs after the active pass finishes.
+    pub fn schedule_materialize(&self, dir: PathBuf, redact: bool, at: u64) {
+        if cfg!(test) {
+            return;
+        }
+        self.export_pending.store(true, Ordering::SeqCst);
+        if self
+            .export_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let running = self.export_running.clone();
+        let pending = self.export_pending.clone();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            running.store(false, Ordering::SeqCst);
+            return;
+        };
+        handle.spawn_blocking(move || {
+            loop {
+                pending.store(false, Ordering::SeqCst);
+                let _ = super::finetune_export::materialize_all(&dir, redact, at);
+                if !pending.load(Ordering::SeqCst) {
+                    running.store(false, Ordering::SeqCst);
+                    // Re-check in case another turn landed between the check and releasing `running`.
+                    if !pending.load(Ordering::SeqCst)
+                        || running
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
     }
 
     /// Finalize an episode (`episode.end`) and append a completed index entry.
@@ -929,6 +986,7 @@ mod tests {
         Config {
             enabled,
             redact,
+            auto_export: false,
             dir: dir.to_path_buf(),
         }
     }

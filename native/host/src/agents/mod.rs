@@ -8,7 +8,7 @@
 //! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
 //! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
-pub mod ask; pub mod context; pub mod finetune; pub mod solidcad;
+pub mod ask; pub mod context; pub mod finetune; pub mod finetune_export; pub mod solidcad;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
 
@@ -185,6 +185,15 @@ impl Agents {
         hub.register_http(Arc::new(devturns::AccountRetry(ag.clone())));
         hub.register_http(Arc::new(locks::Http(ag.clone())));
         wake::Wakes::start(ag.clone()).await; // wake_on / wake_list / wake_cancel
+        {
+            let ag_ft = ag.clone();
+            tokio::spawn(async move {
+                let cfg = finetune::Config::from_hub(&ag_ft.hub).await;
+                if cfg.enabled && cfg.auto_export && cfg.dir.join("episodes").is_dir() {
+                    ag_ft.finetune.schedule_materialize(cfg.dir, cfg.redact, now_s());
+                }
+            });
+        }
         Ok(ag)
     }
 
@@ -603,7 +612,7 @@ impl Agents {
 
 struct Rpc(Arc<Agents>);
 impl RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.budget", "thread.quota", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp"] }
+    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.budget", "thread.quota", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp", "finetune.export", "finetune.status"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             // the hub's own requests (`/give`, from commands/give.rs): a connection (client 1 and up) could say anything there, so it is never heard
@@ -629,6 +638,38 @@ impl RpcHandler for Rpc {
                 return vec![match self.0.inbound("user", &s_("thread"), &s_("msg"), &s_("text"), (s_("from"), "thread".into(), String::new()), extra).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
             if method == "ask.answer" { return match self.0.answer(p.get("id").and_then(Value::as_str).unwrap_or(""), p.get("answer").and_then(Value::as_str).unwrap_or("")).await { Ok(()) => vec![ok(id)], Err(e) => vec![err(id, &e)] } }
+            if method == "finetune.export" {
+                let cfg = finetune::Config::from_hub(hub).await;
+                let redact = p.get("redact").and_then(Value::as_bool).unwrap_or(cfg.redact);
+                let dir = cfg.dir.clone();
+                let now = now_s();
+                return match tokio::task::spawn_blocking(move || finetune_export::materialize_all(&dir, redact, now)).await {
+                    Ok(Ok(st)) => vec![json!({"t":"reply","id":id,"ok":true,"result":{
+                        "dir": cfg.dir.join("datasets").join("latest").to_string_lossy(),
+                        "episodes_total": st.episodes_total,
+                        "episodes_usable": st.episodes_usable,
+                        "turns_total": st.turns_total,
+                        "sft_train": st.sft_train, "sft_val": st.sft_val,
+                        "sft_thinking_train": st.sft_thinking_train,
+                        "sft_clean_turns_train": st.sft_clean_turns_train, "sft_clean_turns_val": st.sft_clean_turns_val,
+                        "dpo_train": st.dpo_train, "dpo_val": st.dpo_val,
+                        "dpo_breakdown": {"drc_recovery": st.dpo_drc_recovery, "human_correction": st.dpo_human_correction, "review_verdict": st.dpo_review_verdict},
+                        "tool_use_train": st.tool_use_train, "tool_use_val": st.tool_use_val,
+                        "input_tokens": st.input_tokens, "output_tokens": st.output_tokens
+                    }})],
+                    Ok(Err(e)) => vec![err(id, &e)],
+                    Err(e) => vec![err(id, &format!("export failed: {e}"))],
+                };
+            }
+            if method == "finetune.status" {
+                let cfg = finetune::Config::from_hub(hub).await;
+                let mpath = cfg.dir.join("datasets").join("latest").join("manifest.json");
+                let manifest: Value = std::fs::read_to_string(&mpath).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+                return vec![json!({"t":"reply","id":id,"ok":true,"result":{
+                    "enabled": cfg.enabled, "redact": cfg.redact, "auto_export": cfg.auto_export,
+                    "dir": cfg.dir.to_string_lossy(), "manifest": manifest
+                }})];
+            }
             let th = p.get("thread").and_then(Value::as_str).unwrap_or("");
             if th.is_empty() || !self.0.world().await.threads.contains_key(th) { eprintln!("agents: {method} refused: unknown thread {th:?}"); return vec![err(id, "unknown thread")] } // refused, and said so on the hub's log
             if matches!(method, "thread.context" | "thread.context.mcp") {
