@@ -317,7 +317,10 @@ window_size=${RAIL_WINDOW_SIZE:-${RAIL_B2_SIZE:-}}
 [[ $window_size != wide ]] || screen_width=2200
 # Folded sidebar 44 + thread 360 + minimum viewer 320 + rail 72.
 [[ $window_size != minimum ]] || screen_width=796
-own env LD_LIBRARY_PATH="$XVFB_LD" "$XVFB_BIN" "$DISP" -screen 0 "${screen_width}x900x24" -nolisten tcp -xkbdir /usr/share/X11/xkb >"$RUN/xvfb.log" 2>&1
+# RAIL_WINDOW_HEIGHT: the display's height in px (default 900), for a short-window shot of the rail
+screen_height=${RAIL_WINDOW_HEIGHT:-900}
+[[ $screen_height =~ ^[0-9]+$ ]] || { echo "rail-shots: RAIL_WINDOW_HEIGHT must be a number" >&2; exit 2; }
+own env LD_LIBRARY_PATH="$XVFB_LD" "$XVFB_BIN" "$DISP" -screen 0 "${screen_width}x${screen_height}x24" -nolisten tcp -xkbdir /usr/share/X11/xkb >"$RUN/xvfb.log" 2>&1
 for _ in $(seq 40); do [ -e "/tmp/.X11-unix/X$d" ] && break; sleep 0.1; done
 [ -e "/tmp/.X11-unix/X$d" ] || { echo "rail-shots: Xvfb failed to start on $DISP" >&2; cat "$RUN/xvfb.log" >&2; exit 1; }
 
@@ -591,6 +594,10 @@ PY
     $([ "$USE_EMBED" = "1" ] && echo BACKPLANE_KICAD_DEBUG=1) \
     "$CLIENT_BIN" ${RAIL_THEME:+--theme "$RAIL_THEME"} --url "http://127.0.0.1:$PORT" --token-file "$HHOME/token" --script "$SCRIPT_JSON" --exit-after "$([ "$USE_EMBED" = "1" ] && echo 900 || echo 420)" >"$KIND_OUT/client.log" 2>&1
   CLIENT_PG=$!
+  # RAIL_POINTER="x,y": hold the pointer there for the run (a hovered rail row's controls), on this run's private display only
+  if [[ -n ${RAIL_POINTER:-} ]]; then
+    own env DISPLAY="$DISP" python3 "$SCRIPT_DIR/rail_pointer.py" "${RAIL_POINTER%,*}" "${RAIL_POINTER#*,}"
+  fi
 
   set +e
   wait "$CLIENT_PG"
