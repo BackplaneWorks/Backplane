@@ -99,9 +99,46 @@ pub fn splice_changed(mut rows: Vec<Value>, page: Vec<Value>) -> (Vec<Value>, Ra
     (rows, a.start + keep_top..a.end + keep_top, b.start + keep_top..b.end + keep_top)
 }
 
+/// `merge` plus the exact changed slice `(old_range, new_range)` (relative to `rows`) and any newly-arrived entry ids
+/// in the merged tail, without cloning `rows[i..]` or scanning `0..i` on every streaming tick.
+/// Returns `Err(fresh)` when `fresh` shares no anchor with the tail of `rows`.
+pub fn merge_changed(mut rows: Vec<Value>, fresh: Vec<Value>) -> Result<(Vec<Value>, usize, Range<usize>, Range<usize>, Vec<String>), Vec<Value>> {
+    let Some((i, j)) = first_shared_tail(&rows, &fresh) else { return Err(fresh); };
+    let new_tail = &fresh[j..];
+    let had: HashSet<&str> = rows[i..].iter().filter_map(|r| r["id"].as_str()).collect();
+    let new_ids: Vec<String> = new_tail.iter().filter_map(|r| r["id"].as_str()).filter(|id| !had.contains(id)).map(str::to_string).collect();
+    let has_stale_live = rows[..i].iter().any(|r| !anchor(r));
+    if !has_stale_live {
+        let (a, b) = changed(&rows[i..], new_tail, 0);
+        rows.truncate(i);
+        rows.extend(fresh.into_iter().skip(j));
+        return Ok((rows, i, a.start + i..a.end + i, b.start + i..b.end + i, new_ids));
+    }
+    let old_len = rows.len();
+    rows.truncate(i);
+    rows.retain(anchor);
+    let kept = rows.len();
+    rows.extend(fresh.into_iter().skip(j));
+    let new_len = rows.len();
+    Ok((rows, kept, kept..old_len, kept..new_len, new_ids))
+}
+
 fn same_row(a: &Value, b: &Value) -> bool {
     match (a.as_object(), b.as_object()) {
-        (Some(x), Some(y)) => x.iter().filter(|(k, _)| *k != PAGE_KEY).eq(y.iter().filter(|(k, _)| *k != PAGE_KEY)),
+        (Some(x), Some(y)) => {
+            // Fast-reject on cheap scalar fields before deep-comparing `blocks` (which sorts alphabetically first in BTreeMap).
+            let x_len = x.len() - usize::from(x.contains_key(PAGE_KEY));
+            let y_len = y.len() - usize::from(y.contains_key(PAGE_KEY));
+            if x_len != y_len
+                || x.get("id") != y.get("id")
+                || x.get("text") != y.get("text")
+                || x.get("open") != y.get("open")
+                || x.get("streaming") != y.get("streaming")
+            {
+                return false;
+            }
+            x.iter().filter(|(k, _)| *k != PAGE_KEY).eq(y.iter().filter(|(k, _)| *k != PAGE_KEY))
+        }
         _ => a == b,
     }
 }
@@ -266,5 +303,35 @@ mod tests {
         assert_eq!(got.len(), 205, "{:?}", ids(&got)[..3].to_vec());
         assert_eq!(ids(&got)[..2], ["m", "h0"]); assert_eq!(ids(&got)[got.len() - 3..], ["y", "z", "n"]);
         assert_eq!(merge_point(&rows(&held), &rows(&["m", "y", "z", "n"])), Some(202));
+    }
+    #[test] fn merge_changed_reports_exact_tail_diff_and_new_ids_without_cloning_history() {
+        let held = rows(&["a", "b", "c", "d"]);
+        // streaming update on last row only
+        let mut fresh = rows(&["c", "d"]);
+        fresh[1]["text"] = json!("d updated");
+        let (merged, at, old_r, new_r, new_ids) = merge_changed(held.clone(), fresh).unwrap();
+        assert_eq!(at, 2);
+        assert_eq!(old_r, 3..4);
+        assert_eq!(new_r, 3..4);
+        assert!(new_ids.is_empty());
+        assert_eq!(merged[3]["text"], "d updated");
+
+        // unchanged tail -> empty splice range
+        let (merged2, _, old_r2, new_r2, new_ids2) = merge_changed(held.clone(), rows(&["c", "d"])).unwrap();
+        assert_eq!(old_r2.len(), 0);
+        assert_eq!(new_r2.len(), 0);
+        assert!(new_ids2.is_empty());
+        assert_eq!(merged2.len(), 4);
+
+        // newly appended message -> exact new_ids
+        let (merged3, _, old_r3, new_r3, new_ids3) = merge_changed(held.clone(), rows(&["c", "d", "e"])).unwrap();
+        assert_eq!(old_r3, 4..4);
+        assert_eq!(new_r3, 4..5);
+        assert_eq!(new_ids3, vec!["e".to_string()]);
+        assert_eq!(ids(&merged3), ["a", "b", "c", "d", "e"]);
+
+        // no shared anchor -> Err(fresh)
+        let disjoint = rows(&["x", "y"]);
+        assert_eq!(ids(&merge_changed(held, disjoint).unwrap_err()), ["x", "y"]);
     }
 }
