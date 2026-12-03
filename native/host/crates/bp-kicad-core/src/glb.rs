@@ -351,9 +351,8 @@ pub fn tris_faces(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>), TooBig> {
     Ok((out, faces))
 }
 
-#[cfg(test)]
+#[allow(dead_code)]
 pub mod tests {
-    use super::*;
     /// A GLB of these JSON text and BIN bytes.
     pub fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
         let mut j = json.as_bytes().to_vec(); while j.len() % 4 != 0 { j.push(b' ') }
@@ -362,6 +361,11 @@ pub mod tests {
         o.extend((j.len() as u32).to_le_bytes()); o.extend(b"JSON"); o.extend(&j); o.extend((b.len() as u32).to_le_bytes()); o.extend(b"BIN\0"); o.extend(&b); o
     }
     pub fn floats(xs: &[f32]) -> Vec<u8> { xs.iter().flat_map(|x| x.to_le_bytes()).collect() }
+
+    #[cfg(test)]
+    mod unit {
+    use super::super::*;
+    use super::{floats, glb};
     const TRI: &str = r#"{"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0.5,1]}}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"bufferViews":[{"byteOffset":0}]}"#;
     fn one() -> Vec<u8> { glb(TRI, &floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])) }
 
@@ -463,5 +467,6 @@ pub mod tests {
         assert_eq!(m(r#"{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}}"#), 0xffffff);
         assert_eq!(m(r#"{"pbrMetallicRoughness":{"baseColorFactor":[2,-1,0.5,0.5]},"alphaMode":"BLEND"}"#), 0x7fff0080);
         assert_eq!(m("{}"), 0xffffff);
+    }
     }
 }

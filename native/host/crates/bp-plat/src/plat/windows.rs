@@ -310,7 +310,7 @@ pub mod creds {
     }
     /// Whether this logon has no credential store at all: an ssh (network) logon gets ERROR_NO_SUCH_LOGON_SESSION (1312) from CredWriteW,
     /// where a person's desktop logon and a runner service have one (tests: the vault then keeps its key in a file).
-    #[cfg(test)] pub fn no_logon_session() -> bool {
+    #[allow(dead_code)] pub fn no_logon_session() -> bool {
         let t = "backplane-vault/probe-logon-session";
         if put(t, "x") { delete(t); return false }
         std::io::Error::last_os_error().raw_os_error() == Some(1312)

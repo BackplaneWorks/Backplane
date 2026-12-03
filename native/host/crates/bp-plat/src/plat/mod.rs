@@ -10,14 +10,14 @@ pub mod browser_peer;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn effective_uid() -> u32 { unsafe { libc::geteuid() } }
 
-pub(crate) fn is_tailscale_windows_exe_name(name: &str) -> bool {
+pub fn is_tailscale_windows_exe_name(name: &str) -> bool {
     let base = name.rsplit(['\\', '/']).next().unwrap_or(name);
     base.eq_ignore_ascii_case("tailscaled.exe")
         || base.eq_ignore_ascii_case("tailscale-ipn.exe")
         || base.eq_ignore_ascii_case("tailscale.exe")
 }
 
-pub(crate) fn is_trusted_tailscale_windows_path(
+pub fn is_trusted_tailscale_windows_path(
     path: &str,
     program_files: Option<&str>,
     program_files_x86: Option<&str>,
@@ -45,7 +45,7 @@ pub(crate) fn is_trusted_tailscale_windows_path(
     })
 }
 
-pub(crate) fn is_trusted_tailscale_macos_path(path: &str, home_dir: Option<&str>) -> bool {
+pub fn is_trusted_tailscale_macos_path(path: &str, home_dir: Option<&str>) -> bool {
     let trimmed = path.trim();
     if trimmed.is_empty() || !trimmed.starts_with('/') {
         return false;
@@ -90,7 +90,7 @@ pub(crate) fn is_trusted_tailscale_macos_path(path: &str, home_dir: Option<&str>
     false
 }
 
-pub(crate) fn parse_macos_netstat_pid(
+pub fn parse_macos_netstat_pid(
     output: &str,
     local_port: u16,
     remote_port: u16,

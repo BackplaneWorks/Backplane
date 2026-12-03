@@ -103,7 +103,7 @@ impl Req {
 }
 
 // A test's stand-in peer (`stub` below) and the frame round trips. The wire these state was read from the real server first.
-#[cfg(test)]
+#[allow(dead_code)]
 pub mod tests {
     use super::*;
     use crate::plat::ipc::{Listener as UnixListener, Served as UnixStream};
@@ -120,6 +120,10 @@ pub mod tests {
         let d = crate::plat::tmp::short_dir(&format!("nng-{name}"));
         let p = d.join("api.sock"); let p: String = p.to_string_lossy().into(); let l = crate::plat::ipc::bind(&p).unwrap(); (p, l, d)
     }
+
+    #[cfg(test)]
+    mod unit {
+    use super::*;
 
     #[test] fn hello_bytes() {
         assert_eq!(hello(REQ0), [0x00, 0x53, 0x50, 0x00, 0x00, 0x30, 0x00, 0x00]);
@@ -176,5 +180,6 @@ pub mod tests {
         assert_eq!(Req::dial(&path).await.err().unwrap(), format!("dial ipc://{path}: Protocol error"));
         let e = Req::dial("/nonexistent/api.sock").await.err().unwrap();
         assert_eq!(e, "dial ipc:///nonexistent/api.sock: Connection refused");
+    }
     }
 }

@@ -66,7 +66,9 @@ dependencies = [
  "anyhow",
  "base64",
  "bp-bundled",
+ "bp-kicad-core",
  "bp-md",
+ "bp-plat",
  "cfb",
  "ed25519-compact",
  "embed-resource",
@@ -124,11 +126,35 @@ name = "bp-bundled"
 version = "0.16.4"
 
 [[package]]
+name = "bp-kicad-core"
+version = "0.16.4"
+dependencies = [
+ "bp-plat",
+ "flate2",
+ "libc",
+ "prost",
+ "prost-reflect",
+ "serde_json",
+ "tokio",
+ "windows-sys",
+]
+
+[[package]]
 name = "bp-md"
 version = "0.16.4"
 dependencies = [
  "pulldown-cmark",
  "serde_json",
+]
+
+[[package]]
+name = "bp-plat"
+version = "0.16.4"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tokio",
+ "windows-sys",
 ]
 
 [[package]]
