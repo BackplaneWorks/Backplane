@@ -10,6 +10,10 @@ use serde_json::Value;
 pub(crate) struct RailRow<'a> {
     pub id: &'a str, pub label: &'a str, icon: &'a str, group: &'a str, pub key: &'a str,
     pub state: &'a str, why: &'a str, present: bool,
+    /// The hub's `fold`: the entry cannot open here, so the rail does not draw it; the palette still lists it and says why.
+    pub fold: bool,
+    /// The hub's `badge`: its text (empty for a dot) and tone.
+    pub badge: Option<(&'a str, &'a str)>,
 }
 
 /// The address of the link under the pointer, at the bottom left of a list of messages (the thread, a room, a swarm): on one line, as wide as it
@@ -28,7 +32,8 @@ pub(crate) fn rail_rows(viewer: &Value, simulation: bool) -> Vec<RailRow<'_>> {
         return rows.iter().filter(|r| (simulation || r["id"] != "simulation") && r["id"] != "commands").map(|row| {
             let field = |name: &str| row[name].as_str().unwrap_or("");
             RailRow { id: field("id"), label: field("label"), icon: field("icon"), group: field("group"),
-                key: field("key"), state: field("state"), why: field("why"), present: row["present"] == true }
+                key: field("key"), state: field("state"), why: field("why"), present: row["present"] == true,
+                fold: row["fold"] == true, badge: row["badge"].is_object().then(|| (row["badge"]["text"].as_str().unwrap_or(""), row["badge"]["tone"].as_str().unwrap_or("dim"))) }
         }).collect();
     }
     // Older hubs send choices and simFrame. Keep their existing rail and grouping.
@@ -45,7 +50,7 @@ pub(crate) fn rail_rows(viewer: &Value, simulation: bool) -> Vec<RailRow<'_>> {
 /// A room's or a linked machine's bot page (`data.bot.kind` room/remote, not a swarm): no thread is open, so every rail entry that needs one is drawn
 /// off and says why, as on a bot's own page; Terminal stays.
 pub(crate) fn rail_rows_off(rows: Vec<RailRow<'_>>) -> Vec<RailRow<'_>> {
-    rows.into_iter().map(|r| if r.id == "terminal" { r } else { RailRow { state: "disabled", why: "Open a thread to use this" /* i18n-ok: drawn through trs (gpui.rail.no.thread) */, present: false, ..r } }).collect()
+    rows.into_iter().map(|r| if r.id == "terminal" { r } else { RailRow { state: "disabled", why: "Open a thread to use this" /* i18n-ok: drawn through trs (gpui.rail.no.thread) */, present: false, fold: true, badge: None, ..r } }).collect()
 }
 /// The top bar's crumb after Backplane on a bot's, a room's or a remote bot's page: Some(None) for a bot (its chat's title, the bot's name, follows),
 /// `#room` for a room, the bot's name for a remote one; None on any other page (the project's crumb).
@@ -137,6 +142,36 @@ fn viewer_row_on(row: &RailRow, kicad_on: Option<&str>, pending: Option<&str>, a
 fn split_shows(open: &str, id: &str) -> bool { open == "split" && matches!(id, "board" | "schematic" | "3d") }
 /// A rail row the rail does not draw: the hub's layout rows (Split), offered from the pane's layout menu and their key instead.
 pub(crate) fn rail_row_hidden(group: &str) -> bool { group == "layout" }
+/// What a rail row's tooltip says under its name and key: what Review holds, and its badge in words.
+fn rail_tip_lines(id: &str, badge: Option<(&str, &str)>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if id == "review" { lines.push(["review.bom", "review.checks", "review.comments", "review.release"].map(crate::i18n::t).join(", ")); }
+    match (id, badge) {
+        ("diff", Some((n, _))) if !n.is_empty() => lines.push(tf("gpui.rail.badge.diff", &[("n", n.into())])),
+        ("review", Some((n, _))) if !n.is_empty() => lines.push(tf("gpui.rail.badge.review", &[("n", n.into())])),
+        ("terminal", Some(_)) => lines.push(crate::i18n::t("gpui.rail.badge.terminal")),
+        ("browser", Some(_)) => lines.push(crate::i18n::t("gpui.rail.badge.browser")),
+        _ => {}
+    }
+    lines
+}
+/// A badge's colour token: the hub's tone when it is one of the theme's, else dim.
+fn rail_badge_tone(tone: &str) -> &'static str { match tone { "accent" => "accent", "bad" => "bad", "warn" => "warn", "ok" => "ok", _ => "dim" } }
+/// A rail row's live signal at the icon's top right: a count in a small box, or a dot when the hub sends no text. Tone is never the only
+/// cue: an error's box is filled, a warning's is an outline, a plain count's is tinted, so they differ in greyscale too.
+fn rail_badge(light: bool, text: &str, tone: &str) -> Div {
+    let tone = rail_badge_tone(tone);
+    let ink = theme::color(light, tone);
+    let at = div().absolute().top(crate::scale::tpx(4.)).left(crate::scale::tpx(41.));
+    if text.is_empty() { return at.size(crate::scale::tpx(6.)).bg(ink); }
+    let at = at.h(crate::scale::tpx(13.)).min_w(crate::scale::tpx(13.)).px(crate::scale::tpx(3.)).flex().items_center().justify_center()
+        .border_1().border_color(ink).text_size(crate::scale::tpx(9.)).line_height(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD);
+    match tone {
+        "bad" => at.bg(ink).text_color(theme::color(light, "bg")),
+        "warn" => at.bg(theme::color(light, "panel")).text_color(ink),
+        _ => at.bg(theme::color(light, "panel")).child(div().absolute().inset_0().bg(gpui::Rgba { a: 0.18, ..ink })).text_color(ink),
+    }.child(text.to_owned())
+}
 
 /// Whether `BACKPLANE_GPUI_RECTS` is enabled for the process (checked once; off in normal use).
 pub(crate) fn rail_rects_on() -> bool {
@@ -1356,7 +1391,7 @@ impl Render for Backplane {
         for row in rows.iter().filter(|row| rail_row_hidden(row.group) && row.state != "disabled") {
             ctl.push(CtlEntry { id: format!("rail:{}", row.label), label: row.label.into(), ctl: Ctl::Rail(row.id.into()) });
         }
-        let rows: Vec<_> = rows.into_iter().filter(|row| !rail_row_hidden(row.group)).collect();
+        let rows: Vec<_> = rows.into_iter().filter(|row| !rail_row_hidden(row.group) && !row.fold).collect();
         let labels: Vec<_> = rows.iter().map(|row| trs(row.label)).collect();
         let (label_size, ellipsis) = self.screens.rail_labels.size(&labels, &self.local.font, f32::from(crate::scale::tpx(11.)), window);
         for (row, label) in rows.into_iter().zip(labels) {
@@ -1395,6 +1430,10 @@ impl Render for Backplane {
                 .text_color(c(if active { "text" } else if disabled { "rail-disabled" } else { "dim" }))
                 .child(ic(light, icon_resolved.unwrap_or("folder"), 18., if active { "accent" } else if disabled { "rail-disabled-icon" } else { "dim" })).child(div().max_w_full().when(ellipsis, |d| d.whitespace_nowrap().overflow_hidden().text_ellipsis()).child(label))
                 .child({ let at = at.clone(); canvas(move |b, _, _| at.set(b), |_, _, _, _| ()).absolute().inset_0() });
+            if let Some((text, tone)) = row.badge.filter(|_| !disabled) {
+                let text = text.to_owned();
+                button = button.child(rail_badge(light, &text, tone).when(art::rects_on(), |d| d.child(art::probe_rect(format!("rail-badge:{id}:{text}")))));
+            }
             if disabled {
                 button = button.tooltip(crate::keys::tip_left_of(&crate::i18n::tr(row.why), light, at.clone()));
                 if collect_inv {
@@ -1422,6 +1461,7 @@ impl Render for Backplane {
                 let add_beside = !is_tool && id != "split" && layout["focus"].is_string()
                     && !dock_editor_active;
                 let mut tooltip = crate::keys::tip_text(&trs(row.label), &hint);
+                for line in rail_tip_lines(id, row.badge) { tooltip.push('\n'); tooltip.push_str(&line); }
                 if add_beside {
                     tooltip.push('\n');
                     tooltip.push_str(&crate::i18n::t("viewer.tile.rail.add"));
@@ -1988,6 +2028,25 @@ mod tests {
         }
         assert_eq!(super::rail_layout(px(160.), px(48.), 0), (px(160.), px(0.)));
     }
+    #[test]
+    fn hub_rows_carry_fold_and_badge_and_a_page_with_no_thread_folds_all_but_the_terminal() {
+        let viewer = serde_json::json!({"rail": [
+            {"id": "board", "state": "disabled", "group": "design", "fold": true, "why": "No board in this project"},
+            {"id": "diff", "state": "off", "group": "work", "badge": {"text": "3", "tone": "accent"}},
+            {"id": "browser", "state": "off", "group": "work", "badge": {"tone": "ok"}},
+            {"id": "terminal", "state": "off", "group": "tools"}]});
+        let rows = rail_rows(&viewer, false);
+        assert_eq!(rows.iter().map(|r| (r.id, r.fold, r.badge)).collect::<Vec<_>>(),
+            [("board", true, None), ("diff", false, Some(("3", "accent"))), ("browser", false, Some(("", "ok"))), ("terminal", false, None)]);
+        let off = rail_rows_off(rows);
+        assert_eq!(off.iter().filter(|r| !r.fold).map(|r| r.id).collect::<Vec<_>>(), ["terminal"]);
+        assert!(off.iter().all(|r| r.badge.is_none()));
+        assert_eq!(rail_tip_lines("review", Some(("12", "bad"))), ["BOM, Checks, Comments, Release", "12 checks failing"]);
+        assert_eq!(rail_tip_lines("diff", Some(("99+", "accent"))), ["99+ files changed"]);
+        assert!(rail_tip_lines("files", None).is_empty() && rail_tip_lines("terminal", None).is_empty());
+        assert_eq!(["accent", "bad", "warn", "ok", "odd"].map(rail_badge_tone), ["accent", "bad", "warn", "ok", "dim"]);
+    }
+
     #[test]
     fn pending_press_lights_the_target_until_the_hub_replies() {
         let files = RailRow { id: "files", state: "on", ..Default::default() };

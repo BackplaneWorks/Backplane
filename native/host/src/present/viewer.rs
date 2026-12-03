@@ -1337,6 +1337,8 @@ pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Valu
             simulation: !no_project && v["simFrame"].is_string(), altium: !no_project && sources.altium,
             no_project, page, diff: !no_project && pages::diff_on(session, sel),
             present: &present,
+            findings: if !no_project && (sources.board || sources.schematic) { crate::files::kicad::checkrun::open_findings(&root) } else { (0, false) },
+            terminal: crate::term::live_of(sel),
         };
         let has = json!({"board":input.board, "schematic":input.schematic, "mech":input.mech, "gerbers":input.gerbers});
         let rail_val = rail::rail(input);

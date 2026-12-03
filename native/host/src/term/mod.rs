@@ -53,6 +53,20 @@ static TERMS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Terms>>>> = OnceLoc
 /// The terminals of the hub with this home (one hub per home).
 pub fn get(hub: &Hub) -> Option<Arc<Terms>> { TERMS.get()?.lock().unwrap().get(&hub.cfg.home).cloned() }
 
+/// The rail's Terminal dot (present/rail.rs), without waiting: whether a chat terminal of `thread` runs a command now, and whether its
+/// panel's shell is alive. A terminal table that is busy this instant counts as neither (the next view says).
+pub fn live_of(thread: &str) -> (bool, bool) {
+    let Some(all) = TERMS.get() else { return (false, false) };
+    let pre = format!("x:{thread}:");
+    let mut live = (false, false);
+    for t in all.lock().unwrap().values() {
+        let Ok(g) = t.inner.try_lock() else { continue };
+        live.0 |= g.shells.keys().any(|k| k.starts_with(&pre));
+        live.1 |= g.shells.contains_key(thread);
+    }
+    live
+}
+
 /// The one line main.rs calls, after `Hub::start`.
 pub fn start(hub: Arc<Hub>) {
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());

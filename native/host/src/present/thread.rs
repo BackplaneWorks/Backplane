@@ -746,6 +746,11 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     let mut o: serde_json::Map<String, Value> = STATIC_MAP.clone();
     // the viewer panel the thread has open (Board, Schematic, 3D; other pages are not ported)
     let mut viewer = super::viewer::viewer_json(st, &o["viewer"], &params["session"]).ok_or("viewer.page-not-ported")?;
+    // the rail's live signals that the hub's info carries: the files the thread changed, a loaded browser page (present/rail.rs)
+    if viewer["rail"].is_array() {
+        let (_, url) = super::identity_context::browser(&params["hubInfo"], thread);
+        super::rail::live(&mut viewer["rail"], super::rail::diff_files(&params["hubInfo"], thread), !url.is_empty() && url != "about:blank");
+    }
     // Placeholder until embed::runtime_picture(root, board_file) is available.
     viewer["runtime"] = json!({"support":"unknown"});
     if viewer["identity"]["page"] == "browser" {
