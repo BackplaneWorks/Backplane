@@ -423,8 +423,9 @@ pub fn page_lists(cx: &mut Context<Backplane>, light: bool, data: &Value, pid: &
         if fold && s["count"].as_u64().unwrap_or(0) == 0 { continue }
         let (id, title, open, toggle) = (string(s, "id"), string(s, "title"), s["open"] == true, string(s, "toggle"));
         if fold { ctl.push(CtlEntry { id: format!("page-section:{id}"), label: title.clone(), ctl: Ctl::Node("side-section".into(), toggle.clone()) }); }
-        out.push(div().id(SharedString::from(format!("page-sec-{id}"))).pt_3().flex().items_center().gap_1().text_size(crate::scale::tpx(11.)).text_color(c("faint"))
-            .children(fold.then(|| crate::ui::ic(light, if open { "chevron-down" } else { "chevron-right" }, 14., "dim"))).child(trs(&title).to_uppercase())
+        // (ruled and inset as the page's other section labels are, GOAL & NOTES and README under it: the fold's chevron is at the row's right end)
+        out.push(div().id(SharedString::from(format!("page-sec-{id}"))).pt_5().pb_1().border_b_1().border_color(c("line")).flex().items_center().justify_between().text_size(crate::scale::tpx(11.)).text_color(c("faint"))
+            .child(trs(&title).to_uppercase()).children(fold.then(|| crate::ui::ic(light, if open { "chevron-down" } else { "chevron-right" }, 14., "dim")))
             .when(fold, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| { this.go("side-section", toggle.clone(), cx); }))).into_any_element());
         for t in &rows {
             let id = string(t, "id"); let raw = id.rsplit('|').next().unwrap_or(&id).to_string();

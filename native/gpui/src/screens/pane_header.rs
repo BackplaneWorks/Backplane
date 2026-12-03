@@ -381,8 +381,9 @@ fn priority(id: &str, pane_action: bool) -> u8 {
 fn shorten(identity: &Identity, basename: &str, room: f32, measure: impl Fn(&str) -> f32) -> String {
     let chars: Vec<_> = basename.chars().collect();
     let candidate = |keep: usize| {
-        let left: String = chars[..keep / 2].iter().collect();
-        let right: String = chars[chars.len() - keep.div_ceil(2)..].iter().collect();
+        // a third at the start, the rest at the end: a file's name ends in what tells it from its neighbours (`…jig.kicad_pcb`, not `…cad_pcb`)
+        let left: String = chars[..keep / 3].iter().collect();
+        let right: String = chars[chars.len() - (keep - keep / 3)..].iter().collect();
         identity.text(&format!("{left}…{right}"))
     };
     let mut lo = 0;
@@ -725,7 +726,7 @@ mod tests {
         let width = |s: &str| s.chars().count() as f32;
         assert_eq!(tile_title(&id, "longboard.kicad_pcb", width("Board · …"), width), "Board");
         assert_eq!(tile_title(&id, "longboard.kicad_pcb", width("Board · …b"), width), "Board");
-        assert_eq!(tile_title(&id, "longboard.kicad_pcb", width("Board · longbo…ad_pcb"), width), "Board · longbo…ad_pcb");
+        assert_eq!(tile_title(&id, "longboard.kicad_pcb", width("Board · longbo…ad_pcb"), width), "Board · long…icad_pcb");
         assert_eq!(tile_title(&id, "a.sch", width("Board · a.sch"), width), "Board · a.sch");
         assert_eq!(tile_title(&id, "a.sch", width("Board · a.sc"), width), "Board");
         assert_eq!(tile_title(&id, "", 15., width), "Board");
