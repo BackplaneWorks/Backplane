@@ -100,4 +100,36 @@ enum Home {
     }
     /// The hub's span value of a row's first snooze option with this suffix ("1h", "tomorrow", "1w"); nil when the row cannot be snoozed.
     static func span(_ opts: [DSnoozeOpt], _ suffix: String) -> String? { opts.first { $0.value.hasSuffix("|" + suffix) }?.value }
+
+    /// Gentle "needs you" cat hop: ~2.5 pt soft upward bounce over the first 45% of a calm 1.6 s cycle, resting quietly the rest of the cycle.
+    static let bounceCycleMs: Double = 1600.0
+    static let bounceHopFrac: Double = 0.45
+    static let bounceAmplitudePt: Double = 2.5
+    static func bounceOffset(elapsedMs: Double) -> Double {
+        let mod = elapsedMs.truncatingRemainder(dividingBy: bounceCycleMs)
+        let phase = (mod < 0 ? mod + bounceCycleMs : mod) / bounceCycleMs
+        guard phase < bounceHopFrac else { return 0.0 }
+        return -bounceAmplitudePt * sin(Double.pi * (phase / bounceHopFrac))
+    }
+
+    /// Whether a bot needs the person's attention (open question/approval, failure, or listed in the hub's `needs` section).
+    static func botNeedsAttention(threadId: String, threadState: String?, waiting: Int, threadStatus: String = "", needsRowIds: Set<String> = []) -> Bool {
+        if !threadId.isEmpty && needsRowIds.contains(threadId) { return true }
+        if waiting > 0 { return true }
+        if threadState == "asking" || threadState == "needs" || threadState == "failed" { return true }
+        if threadStatus == "blocked" || threadStatus == "failed" { return true }
+        return false
+    }
+
+    /// Live status line and tone ("bad" | "run" | "dim") for a bot row in the Crew dock or Crew tab.
+    static func botStatus(note: String, threadId: String, threadState: String?, waiting: Int, threadStatus: String = "", needsRowIds: Set<String> = [], uber: Bool) -> (word: String, tone: String) {
+        if !threadId.isEmpty && needsRowIds.contains(threadId) || waiting > 0 || threadState == "asking" || threadState == "needs" || threadStatus == "blocked" {
+            return ("Needs you", "bad")
+        }
+        if threadState == "failed" || threadStatus == "failed" { return ("Failed", "bad") }
+        if threadState == "working" || threadStatus == "active" { return ("Working", "run") }
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return (trimmed, "dim") }
+        return (uber ? "uberbot" : "bot", "dim")
+    }
 }

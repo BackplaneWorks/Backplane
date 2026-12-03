@@ -452,6 +452,7 @@ private val homeTab = mutableStateOf(HomeTab.INBOX)
 private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> Unit, addProject: () -> Unit, newThread: (String) -> Unit, openSwarm: (String) -> Unit, openViewer: (String, String) -> Unit = { _, _ -> }, openRoom: (DataClient.Room) -> Unit) {
     var q by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
+    var crewDockExpanded by remember { mutableStateOf(false) }
     var tab by homeTab
     var projMenu by remember { mutableStateOf<DProject?>(null) }
     var botDelete by remember { mutableStateOf<DataClient.Bot?>(null) }
@@ -479,6 +480,20 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
     val sectioned = DataClient.has("sections") && DataClient.sections.isNotEmpty()
     val partition = remember(DataClient.sections) { partitionSections(DataClient.sections) }
     val uberBot = DataClient.bots.firstOrNull { it.uber && it.thread.isNotEmpty() }
+    val needsRowIds = remember(DataClient.sections) { DataClient.sections.firstOrNull { it.id == "needs" }?.rows?.map { it.id }?.toSet() ?: emptySet() }
+    fun botNeeds(b: DataClient.Bot): Boolean {
+        val th = DataClient.threads.firstOrNull { it.id == b.thread }
+        return botNeedsAttention(b.thread, th?.state, th?.waiting ?: 0, th?.status ?: "", needsRowIds)
+    }
+    fun botStatus(b: DataClient.Bot): BotStatusLine {
+        val th = DataClient.threads.firstOrNull { it.id == b.thread }
+        return botStatusLine(b.note, b.thread, th?.state, th?.waiting ?: 0, th?.status ?: "", needsRowIds, b.uber)
+    }
+    @Composable fun botToneColor(tone: String) = when (tone) {
+        "bad" -> dcs.error
+        "run" -> dcs.primary
+        else -> dcs.onSurfaceVariant
+    }
     // a project link: switch to Bench (or open its group on older hubs)
     LaunchedEffect(DataClient.focusProject, DataClient.projects.size) {
         val id = DataClient.focusProject; if (id.isEmpty() || DataClient.projects.none { it.id == id }) return@LaunchedEffect
@@ -497,7 +512,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
             // Persistent 1-tap Bub quick-jump in the top bar across every tab
             if (sectioned && uberBot != null) {
                 IconButton(onClick = { open(uberBot.thread) }, modifier = Modifier.testTag("home.bub.quick")) {
-                    if (DataClient.has("cats")) BotCat(uberBot.look, uberBot.color, 26.dp)
+                    if (DataClient.has("cats")) BouncingBotCat(uberBot.look, uberBot.color, 26.dp, botNeeds(uberBot))
                     else DMono("@", dcs.primary, 15, bold = true)
                 }
             }
@@ -563,7 +578,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                                 .testTag("crew.bub"),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            if (DataClient.has("cats")) BotCat(b.look, b.color, 36.dp)
+                                            if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 36.dp, botNeeds(b))
                                             else DMono("@", dcs.primary, 15, bold = true)
                                             Spacer(Modifier.width(10.dp))
                                             Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
@@ -583,7 +598,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                                 .testTag("side.@${b.name}"),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            if (DataClient.has("cats")) BotCat(b.look, b.color, 26.dp)
+                                            if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 26.dp, botNeeds(b))
                                             else DMono("@", dcs.primary, 14, bold = true)
                                             Spacer(Modifier.width(10.dp))
                                             Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
@@ -684,6 +699,111 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
             // the keyboard up (search): the tabs give their room to the list
             @OptIn(ExperimentalLayoutApi::class)
             val imeUp = WindowInsets.isImeVisible
+            val dockBots = DataClient.bots.filter { it.thread.isNotEmpty() }
+            if (!imeUp && dockBots.isNotEmpty()) {
+                val dockOthers = dockBots.filter { !it.uber }
+                val dockOrdered = listOfNotNull(uberBot) + dockOthers
+                val animOn = remember { android.animation.ValueAnimator.areAnimatorsEnabled() }
+                Column(Modifier.fillMaxWidth().background(dcs.surface).testTag("crew.dock")) {
+                    DLine()
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = crewDockExpanded,
+                        enter = if (animOn) androidx.compose.animation.expandVertically(expandFrom = Alignment.Bottom) else androidx.compose.animation.EnterTransition.None,
+                        exit = if (animOn) androidx.compose.animation.shrinkVertically(shrinkTowards = Alignment.Bottom) else androidx.compose.animation.ExitTransition.None,
+                    ) {
+                        Column(Modifier.fillMaxWidth().background(dcs.surface).testTag("crew.dock.drawer")) {
+                            Row(
+                                Modifier.fillMaxWidth().height(30.dp).padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                DMono("${Msg.sidebar_tab_crew.uppercase()} ${dockOrdered.size}", dcs.onSurfaceVariant, 11, Modifier.weight(1f), bold = true)
+                                DMono(
+                                    Msg.sidebar_tab_crew,
+                                    dcs.onSurfaceVariant,
+                                    11,
+                                    Modifier.clickable { tab = HomeTab.CREW; searchOpen = false; q = "" }.padding(horizontal = 4.dp, vertical = 2.dp).testTag("crew.dock.open"),
+                                )
+                            }
+                            DLine()
+                            Column(
+                                Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(vertical = 2.dp),
+                            ) {
+                                dockOrdered.forEach { b ->
+                                    val st = botStatus(b)
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(if (b.uber) 38.dp else 34.dp)
+                                            .clickable { open(b.thread) }
+                                            .padding(horizontal = 12.dp)
+                                            .testTag("crew.dock.bot.${b.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, if (b.uber) 26.dp else 22.dp, botNeeds(b))
+                                        else DMono("@", dcs.primary, 13, bold = true)
+                                        DMono(b.name, dcs.onSurface, 13, Modifier.weight(1f), bold = b.uber)
+                                        DMono(statusLabel(st.word), botToneColor(st.tone), 11)
+                                    }
+                                }
+                            }
+                            DLine()
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().height(42.dp).padding(start = 10.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        uberBot?.let { b ->
+                            val st = botStatus(b)
+                            Row(
+                                Modifier
+                                    .weight(1f, fill = false)
+                                    .clickable { open(b.thread) }
+                                    .padding(vertical = 4.dp)
+                                    .testTag("crew.dock.uber"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 26.dp, botNeeds(b))
+                                else DMono("@", dcs.primary, 14, bold = true)
+                                DMono(b.name, dcs.onSurface, 12, bold = true)
+                                DMono(statusLabel(st.word), botToneColor(st.tone), 11)
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (!crewDockExpanded) {
+                            dockOthers.take(4).forEach { b ->
+                                Box(
+                                    Modifier.clickable { open(b.thread) }.padding(2.dp).testTag("crew.dock.mini.${b.id}"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 20.dp, botNeeds(b))
+                                    else DMono("@", dcs.primary, 12, bold = true)
+                                }
+                            }
+                        }
+                        val extra = (dockOthers.size - 4).coerceAtLeast(0)
+                        Row(
+                            Modifier
+                                .clickable { crewDockExpanded = !crewDockExpanded }
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                                .testTag("crew.dock.toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (!crewDockExpanded && extra > 0) DMono("+$extra", dcs.onSurfaceVariant, 11)
+                            Icon(
+                                if (crewDockExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                                if (crewDockExpanded) Msg.sidebar_crew_dock_collapse else Msg.sidebar_crew_dock_expand,
+                                tint = dcs.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
             if (!imeUp) DLine()
             if (!imeUp) NavigationBar(containerColor = dcs.surfaceVariant, tonalElevation = 0.dp, modifier = Modifier.testTag("home.tabs")) {
                 val sideTabOf = { id: String -> DataClient.sideTabs.firstOrNull { it.id == id } }

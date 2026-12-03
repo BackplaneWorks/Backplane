@@ -187,6 +187,8 @@ struct DataThreadsView: View {
     @State private var newSwarm: String?        // a project id: the New swarm sheet
     // the home's tabs (HomeModel.swift), over a hub with sections: Inbox first, every time the app opens
     @State private var tab: HomeTab = .inbox
+    @State private var crewDockExpanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searching = false
     @FocusState private var searchFocus: Bool
     private var sectioned: Bool { client.has("sections") && !client.sections.isEmpty }
@@ -199,6 +201,23 @@ struct DataThreadsView: View {
         !showBanner && client.conn != .online && client.hasCachedSidebar
     }
     private var bub: DBot? { client.bots.first { $0.uber && !$0.thread.isEmpty } }
+    private var needsRowIds: Set<String> { Set(client.sections.first { $0.id == "needs" }?.rows.map(\.id) ?? []) }
+    private func botThread(_ b: DBot) -> DThread? { client.threads.first { $0.id == b.thread } }
+    private func botNeeds(_ b: DBot) -> Bool {
+        let th = botThread(b)
+        return Home.botNeedsAttention(threadId: b.thread, threadState: th?.state, waiting: th?.waiting ?? 0, threadStatus: th?.status ?? "", needsRowIds: needsRowIds)
+    }
+    private func botStatusInfo(_ b: DBot) -> (word: String, tone: String) {
+        let th = botThread(b)
+        return Home.botStatus(note: b.note, threadId: b.thread, threadState: th?.state, waiting: th?.waiting ?? 0, threadStatus: th?.status ?? "", needsRowIds: needsRowIds, uber: b.uber)
+    }
+    private func botToneColor(_ tone: String) -> Color {
+        switch tone {
+        case "bad": return BackplaneDesign.bad
+        case "run": return BackplaneDesign.accent
+        default: return BackplaneDesign.faint
+        }
+    }
     private var inboxSections: [DSection] { client.sections.filter { Home.tab(section: $0.id, kind: $0.kind, tab: $0.tab) == .inbox } }
     private var benchSections: [DSection] { client.sections.filter { Home.tab(section: $0.id, kind: $0.kind, tab: $0.tab) == .bench && !($0.id == "active" && $0.rows.isEmpty) } }
     private var needsCount: Int { client.sections.first { $0.id == "needs" }?.count ?? 0 }
@@ -285,7 +304,7 @@ struct DataThreadsView: View {
                 // Bub is one press from every tab: its cat in the bar
                 if sectioned, let b = bub {
                     Button { path.append(b.thread) } label: {
-                        if client.has("cats") { DBotCat(client: client, look: b.look, color: b.color, size: 28) } else { Text(verbatim: "@").dmono(16, bold: true).foregroundStyle(BackplaneDesign.accent) }
+                        if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: 28, bouncing: botNeeds(b)) } else { Text(verbatim: "@").dmono(16, bold: true).foregroundStyle(BackplaneDesign.accent) }
                     }.accessibilityLabel(b.name).accessibilityIdentifier("data.home.bub")
                 }
                 Button { searching = true; searchFocus = true } label: { Image(systemName: "magnifyingglass").foregroundStyle(client.has("search") ? BackplaneDesign.dim : BackplaneDesign.faint) }
@@ -436,9 +455,12 @@ struct DataThreadsView: View {
     /// The three worded mode tabs matching Desktop & Web: Focus, Projects, Crew.
     private var tabs: some View {
         TabView(selection: $tab) {
-            inboxList.tabItem { Label(focusTabTitle, systemImage: "scope") }.tag(HomeTab.inbox).badge(focusBadge)
-            benchList.tabItem { Label(projectsTabTitle, systemImage: "folder") }.tag(HomeTab.bench)
-            crewList.tabItem { Label(crewTabTitle, systemImage: "person.2") }.tag(HomeTab.crew).badge(crewBadge)
+            inboxList.safeAreaInset(edge: .bottom, spacing: 0) { crewDockBar }
+                .tabItem { Label(focusTabTitle, systemImage: "scope") }.tag(HomeTab.inbox).badge(focusBadge)
+            benchList.safeAreaInset(edge: .bottom, spacing: 0) { crewDockBar }
+                .tabItem { Label(projectsTabTitle, systemImage: "folder") }.tag(HomeTab.bench)
+            crewList.safeAreaInset(edge: .bottom, spacing: 0) { crewDockBar }
+                .tabItem { Label(crewTabTitle, systemImage: "person.2") }.tag(HomeTab.crew).badge(crewBadge)
         }
         .toolbarBackground(BackplaneDesign.panel, for: .tabBar).toolbarBackground(.visible, for: .tabBar)
         #if DEBUG
@@ -698,13 +720,120 @@ struct DataThreadsView: View {
             }
         }
     }
+    /// Expandable bottom Crew dock: compact 1-row bar (Bub + crew cats + chevron toggle) that expands upward to show every crew bot with its cat, name and live status.
+    @ViewBuilder private var crewDockBar: some View {
+        let allBots = client.bots.filter { !$0.thread.isEmpty }
+        if !allBots.isEmpty {
+            let uber = allBots.first { $0.uber }
+            let others = allBots.filter { !$0.uber }
+            let ordered = (uber.map { [$0] } ?? []) + others
+            VStack(spacing: 0) {
+                Rectangle().fill(BackplaneDesign.line).frame(height: 1)
+                if crewDockExpanded {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 8) {
+                            Text("\(Tr.t("Crew").uppercased()) \(ordered.count)").dmono(11, bold: true).foregroundStyle(BackplaneDesign.faint)
+                            Spacer()
+                            Button { tab = .crew } label: {
+                                Text(Tr.t("Crew")).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                            }.buttonStyle(.plain).accessibilityIdentifier("data.crew.dock.open")
+                        }
+                        .padding(.horizontal, 12).frame(height: 28)
+                        Rectangle().fill(BackplaneDesign.line).frame(height: 1)
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                ForEach(ordered) { b in
+                                    let st = botStatusInfo(b)
+                                    Button { path.append(b.thread) } label: {
+                                        HStack(spacing: 8) {
+                                            if client.has("cats") {
+                                                DBouncingBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 26 : 22, bouncing: botNeeds(b))
+                                            } else {
+                                                Text(verbatim: "@").dmono(13, bold: true).foregroundStyle(BackplaneDesign.accent)
+                                            }
+                                            Text(b.name).dui(13, weight: b.uber ? .semibold : .regular).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                                            Spacer()
+                                            Text(Tr.t(st.word)).dmono(11).foregroundStyle(botToneColor(st.tone)).lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 12).frame(height: b.uber ? 36 : 32).contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("data.crew.dock.bot." + b.id)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .frame(maxHeight: 220)
+                    }
+                    .background(BackplaneDesign.panel)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    Rectangle().fill(BackplaneDesign.line).frame(height: 1)
+                }
+                HStack(spacing: 8) {
+                    if let b = uber {
+                        let st = botStatusInfo(b)
+                        Button { path.append(b.thread) } label: {
+                            HStack(spacing: 6) {
+                                if client.has("cats") {
+                                    DBouncingBotCat(client: client, look: b.look, color: b.color, size: 26, bouncing: botNeeds(b))
+                                } else {
+                                    Text(verbatim: "@").dmono(14, bold: true).foregroundStyle(BackplaneDesign.accent)
+                                }
+                                Text(b.name).dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                                Text(Tr.t(st.word)).dmono(11).foregroundStyle(botToneColor(st.tone)).lineLimit(1)
+                            }
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("data.crew.dock.uber")
+                    }
+                    Spacer(minLength: 4)
+                    if !crewDockExpanded {
+                        let shown = Array(others.prefix(4))
+                        ForEach(shown) { b in
+                            Button { path.append(b.thread) } label: {
+                                if client.has("cats") {
+                                    DBouncingBotCat(client: client, look: b.look, color: b.color, size: 20, bouncing: botNeeds(b))
+                                } else {
+                                    Text(verbatim: "@").dmono(12, bold: true).foregroundStyle(BackplaneDesign.accent)
+                                }
+                            }.buttonStyle(.plain).accessibilityLabel(b.name).accessibilityIdentifier("data.crew.dock.mini." + b.id)
+                        }
+                    }
+                    let extra = max(0, others.count - 4)
+                    Button {
+                        if reduceMotion { crewDockExpanded.toggle() }
+                        else { withAnimation(.easeInOut(duration: 0.18)) { crewDockExpanded.toggle() } }
+                    } label: {
+                        HStack(spacing: 3) {
+                            if !crewDockExpanded && extra > 0 {
+                                Text("+\(extra)").dmono(11).foregroundStyle(BackplaneDesign.dim)
+                            }
+                            Image(systemName: crewDockExpanded ? "chevron.down" : "chevron.up")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(BackplaneDesign.dim)
+                        }
+                        .padding(.horizontal, 6).frame(height: 30).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Tr.t(crewDockExpanded ? "Collapse crew" : "Expand crew"))
+                    .accessibilityIdentifier("data.crew.dock.toggle")
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 38)
+                .background(BackplaneDesign.panel)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("data.crew.dock")
+        }
+    }
+
     /// `mark`: a bot or room of a linked machine names its machine, as its threads do
     private func catRow(_ b: DBot) -> some View {
-        HStack(spacing: 10) {
-            DBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 36 : 26)
+        let st = botStatusInfo(b)
+        return HStack(spacing: 10) {
+            DBouncingBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 36 : 26, bouncing: botNeeds(b))
             Text(b.name).dui(15, weight: b.uber ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer()
             if let m = b.mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
-            Text(Tr.t(!b.note.isEmpty ? b.note : "asleep")).dui(12).foregroundStyle(BackplaneDesign.dim)
+            Text(Tr.t(st.word)).dui(12).foregroundStyle(botToneColor(st.tone))
         }.padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 46).contentShape(Rectangle())
     }
     private func sideRow(_ sigil: String, _ name: String, _ detail: String, _ mark: DMark? = nil) -> some View {

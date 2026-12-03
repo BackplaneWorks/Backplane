@@ -47,5 +47,21 @@ check(opts.map(\.label) == ["1 hour", "Tomorrow", "1 week"] && opts.first?.value
 check(Home.span(opts, "tomorrow") == "t9|tomorrow" && Home.span(opts, "1y") == nil && Home.span([], "1h") == nil, "a span by its suffix")
 check(((try? JSONDecoder().decode([DSnoozeOpt].self, from: Data("[{}]".utf8))) ?? []).first?.value == "", "missing fields are empty")
 
+// Crew dock bounce curve & bot attention detection
+check(Home.bounceOffset(elapsedMs: 0) == 0.0, "bounce starts at rest")
+check(abs(Home.bounceOffset(elapsedMs: 360) - (-Home.bounceAmplitudePt)) < 0.05, "bounce peaks at ~-2.5pt mid-hop", Home.bounceOffset(elapsedMs: 360))
+check(Home.bounceOffset(elapsedMs: 800) == 0.0, "bounce rests calmly in second half")
+check(Home.bounceOffset(elapsedMs: 1600) == 0.0, "bounce periodic at 1600ms")
+check(Home.botNeedsAttention(threadId: "t1", threadState: "asking", waiting: 0), "asking thread needs attention")
+check(Home.botNeedsAttention(threadId: "t1", threadState: "idle", waiting: 1), "waiting > 0 needs attention")
+check(Home.botNeedsAttention(threadId: "t1", threadState: "failed", waiting: 0), "failed thread needs attention")
+check(Home.botNeedsAttention(threadId: "t1", threadState: "idle", waiting: 0, needsRowIds: ["t1"]), "needs section row needs attention")
+check(!Home.botNeedsAttention(threadId: "t1", threadState: "working", waiting: 0), "working thread does not bounce")
+check(!Home.botNeedsAttention(threadId: "t1", threadState: "idle", waiting: 0), "idle thread does not bounce")
+let stNeeds = Home.botStatus(note: "", threadId: "t1", threadState: "idle", waiting: 1, uber: true)
+check(stNeeds.word == "Needs you" && stNeeds.tone == "bad", "bot status for waiting", stNeeds)
+let stWork = Home.botStatus(note: "", threadId: "t1", threadState: "working", waiting: 0, uber: false)
+check(stWork.word == "Working" && stWork.tone == "run", "bot status for working", stWork)
+
 print("home-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

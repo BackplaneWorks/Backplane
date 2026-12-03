@@ -254,6 +254,54 @@ fun partitionSections(sections: List<DSection>): MobilePartition {
     return MobilePartition(inbox, bench, needs, running, snoozed)
 }
 
+/** Gentle "needs you" cat hop: ~2.5 dp soft upward bounce over the first 45% of a calm 1.6 s cycle, resting quietly the rest of the cycle. */
+const val CREW_BOUNCE_CYCLE_MS = 1600f
+const val CREW_BOUNCE_HOP_FRAC = 0.45f
+const val CREW_BOUNCE_AMPLITUDE_DP = 2.5f
+fun crewBounceOffsetDp(elapsedMs: Float): Float {
+    val mod = ((elapsedMs % CREW_BOUNCE_CYCLE_MS) + CREW_BOUNCE_CYCLE_MS) % CREW_BOUNCE_CYCLE_MS
+    val phase = mod / CREW_BOUNCE_CYCLE_MS
+    if (phase >= CREW_BOUNCE_HOP_FRAC) return 0f
+    return (-CREW_BOUNCE_AMPLITUDE_DP * kotlin.math.sin(Math.PI * (phase / CREW_BOUNCE_HOP_FRAC))).toFloat()
+}
+
+/** Whether a bot needs the user's attention (open question/approval, failure, or listed in the hub's `needs` section). */
+fun botNeedsAttention(
+    threadId: String,
+    threadState: String?,
+    waiting: Int,
+    threadStatus: String = "",
+    needsRowIds: Set<String> = emptySet(),
+): Boolean {
+    if (threadId.isNotEmpty() && threadId in needsRowIds) return true
+    if (waiting > 0) return true
+    if (threadState == "asking" || threadState == "needs" || threadState == "failed") return true
+    if (threadStatus == "blocked" || threadStatus == "failed") return true
+    return false
+}
+
+data class BotStatusLine(val word: String, val tone: String)
+
+/** Live status line and tone ("bad" | "run" | "dim") for a bot in the Crew dock or Crew tab. */
+fun botStatusLine(
+    note: String,
+    threadId: String,
+    threadState: String?,
+    waiting: Int,
+    threadStatus: String = "",
+    needsRowIds: Set<String> = emptySet(),
+    uber: Boolean,
+): BotStatusLine {
+    if ((threadId.isNotEmpty() && threadId in needsRowIds) || waiting > 0 || threadState == "asking" || threadState == "needs" || threadStatus == "blocked") {
+        return BotStatusLine("needs you", "bad")
+    }
+    if (threadState == "failed" || threadStatus == "failed") return BotStatusLine("failed", "bad")
+    if (threadState == "working" || threadStatus == "active") return BotStatusLine("working", "run")
+    val trimmed = note.trim()
+    if (trimmed.isNotEmpty()) return BotStatusLine(trimmed, "dim")
+    return BotStatusLine(if (uber) "uberbot" else "bot", "dim")
+}
+
 /** One button of a swarm's need: `act` says what a press does (NeedUi.press), `room` and `thread` are the hub's ids (a far hub's with its prefix). */
 data class DNeedAct(val label: String, val act: String, val room: String, val thread: String)
 data class DNeed(val line: String, val why: String, val actions: List<DNeedAct>) {

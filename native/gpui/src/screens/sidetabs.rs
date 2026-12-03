@@ -61,6 +61,91 @@ pub fn dock_plan(moods: &[&str]) -> (Vec<(usize, bool)>, usize) {
 /// The colour of a bot's status words by its mood.
 fn note_token(mood: &str) -> &'static str { match bot_tag_tone(mood) { TagTone::Wants => "bad", TagTone::Busy => "accent", _ => "faint" } }
 
+/// Whether a bot currently needs the person's attention (approval/question or failure, matching the hub's `wants` mood).
+pub fn bot_needs_attention(mood: &str) -> bool { bot_tag_tone(mood) == TagTone::Wants }
+
+/// Gentle "needs you" cat hop: ~2.5 px soft upward bounce over the first 45% of a calm 1.6 s cycle, resting quietly the rest of the cycle.
+pub const BOUNCE_CYCLE_MS: f32 = 1600.0;
+pub const BOUNCE_HOP_FRAC: f32 = 0.45;
+pub const BOUNCE_AMPLITUDE_PX: f32 = 2.5;
+pub fn bounce_dy(elapsed: std::time::Duration) -> f32 {
+    let ms = elapsed.as_secs_f32() * 1000.0;
+    let phase = ((ms % BOUNCE_CYCLE_MS) + BOUNCE_CYCLE_MS) % BOUNCE_CYCLE_MS / BOUNCE_CYCLE_MS;
+    if phase < BOUNCE_HOP_FRAC {
+        -BOUNCE_AMPLITUDE_PX * (std::f32::consts::PI * (phase / BOUNCE_HOP_FRAC)).sin()
+    } else {
+        0.0
+    }
+}
+
+/// Self-contained GPUI view for a bouncing cat avatar when a bot needs attention.
+/// Ticks at `art::CAT_STEP` by notifying ONLY itself (like `WorkingPulse`), so the sidebar and timeline never rebuild or re-layout.
+/// Dropped immediately (0% idle CPU, zero timers) when no bot needs attention.
+pub struct BounceCat {
+    pub rig: Option<std::sync::Arc<art::Rig>>,
+    pub mood: String,
+    pub size: f32,
+    pub started: std::time::Instant,
+    pub name: String,
+    pub active: bool,
+    ticking: bool,
+}
+impl BounceCat {
+    pub fn new(rig: Option<std::sync::Arc<art::Rig>>, mood: String, size: f32, started: std::time::Instant, name: String) -> Self {
+        Self { rig, mood, size, started, name, active: true, ticking: false }
+    }
+}
+impl Render for BounceCat {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.active && !self.ticking {
+            self.ticking = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(art::CAT_STEP).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.ticking = false;
+                    if this.active { cx.notify(); }
+                });
+            }).detach();
+        }
+        let dy = if self.active { bounce_dy(self.started.elapsed()) } else { 0.0 };
+        art::cat_with_dy(self.rig.clone(), &self.mood, self.size, self.started, self.name.clone(), dy)
+    }
+}
+
+/// Renders a bot's cat: an isolated `BounceCat` entity when the bot needs attention (0% idle CPU when calm), or a plain `art::cat` otherwise.
+fn bot_cat(
+    bounces: &mut std::collections::HashMap<String, Entity<BounceCat>>,
+    bounce_keys: &mut std::collections::HashSet<String>,
+    cx: &mut Context<Backplane>,
+    slot: &str,
+    rig: Option<std::sync::Arc<art::Rig>>,
+    id: &str,
+    mood: &str,
+    size: f32,
+    started: std::time::Instant,
+    rect_name: String,
+) -> AnyElement {
+    if !bot_needs_attention(mood) {
+        return art::cat(rig, mood, size, started, rect_name);
+    }
+    let key = format!("{slot}:{id}");
+    bounce_keys.insert(key.clone());
+    if let Some(existing) = bounces.get(&key).cloned() {
+        existing.update(cx, |v, _| {
+            v.rig = rig;
+            v.mood = mood.to_string();
+            v.size = size;
+            v.name = rect_name;
+            v.active = true;
+        });
+        existing.into_any_element()
+    } else {
+        let ent = cx.new(|_| BounceCat::new(rig, mood.to_string(), size, std::time::Instant::now(), rect_name));
+        bounces.insert(key, ent.clone());
+        ent.into_any_element()
+    }
+}
+
 /// A small head of the crew's lists: its title and count, and a worded + at its end.
 fn crew_head(cx: &mut Context<Backplane>, light: bool, title: &str, n: usize, add_id: &'static str, add: &str, action: &'static str) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
@@ -112,15 +197,17 @@ impl Backplane {
         /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New room".into(), label: "New room".into(), ctl: Ctl::Node("room-new".into(), String::new()) });
         for r in self.data["rooms"].as_array().into_iter().flatten() { ctl.push(CtlEntry { id: format!("room:{}", string(r, "name")), label: string(r, "name"), ctl: Ctl::Node("room".into(), string(r, "id")) }); }
         let in_crew = tab == "crew";
+        let mut bounce_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
         // the Crew tab: Bub, then every bot on a line of its own (its cat, its name, how it is in words), then the rooms
         let mut rows: Vec<AnyElement> = vec![];
         if in_crew {
             for b in bots.iter().filter(|b| b.uber) {
                 let bid = b.id.clone(); let name = b.name.clone();
+                let cat = bot_cat(&mut self.screens.crew_bounces, &mut bounce_keys, cx, "tab", b.rig.clone(), &b.id, &b.mood, 34., started, cat_name(&b.name));
                 rows.push(with_rect(div().id(SharedString::from(format!("bot-{}", b.id))), move || format!("bot:{name}")).flex().items_center().gap(px(10.)).mt(px(6.)).pl(px(GUTTER - 2.)).pr(px(GUTTER)).h(px(48.))
                     .border_l_2().border_color(if b.sel { c("accent") } else { transparent_black().into() }).cursor_pointer().when(b.sel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
                     .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid.clone(), cx)))
-                    .child(art::cat(b.rig.clone(), &b.mood, 34., started, cat_name(&b.name)))
+                    .child(cat)
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
                         .child(div().text_size(crate::scale::tpx(13.)).whitespace_nowrap().child(b.name.clone()))
                         .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note))))
@@ -129,12 +216,13 @@ impl Backplane {
             /* i18n-ok: words drawn through trs */ rows.push(crew_head(cx, light, "Bots", names.len(), "ui:New bot", "New bot", "bot-new"));
             for b in bots.iter().filter(|b| !b.uber) {
                 let (bid, name, menu) = (b.id.clone(), b.name.clone(), b.menu.clone());
+                let cat = bot_cat(&mut self.screens.crew_bounces, &mut bounce_keys, cx, "tab", b.rig.clone(), &b.id, &b.mood, 22., started, cat_name(&b.name));
                 rows.push(with_rect(div().id(SharedString::from(format!("bot-{}", b.id))), move || format!("bot:{name}")).flex().items_center().gap(px(8.)).pl(px(GUTTER - 2.)).pr(px(GUTTER)).h(crate::scale::tpx(32.))
                     .border_l_2().border_color(if b.sel { c("accent") } else { transparent_black().into() }).cursor_pointer().when(b.sel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
                     .tooltip(crate::keys::tip_raw(&bot_tag_tip(&b.name, &trs(&b.note), &b.about), "", light))
                     .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid.clone(), cx)))
                     .when(menu.as_array().map_or(false, |m| !m.is_empty()), |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
-                    .child(div().flex_none().child(art::cat(b.rig.clone(), &b.mood, 22., started, cat_name(&b.name))))
+                    .child(div().flex_none().child(cat))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(13.)).child(tag_label(&b.name, &name_refs)))
                     .child(div().flex_shrink_0().max_w(px(110.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note)))
                     .children(crate::screens::badge::machine_mark(light, &b.mark, false, &b.id)).into_any_element());
@@ -154,41 +242,88 @@ impl Backplane {
                     .children(crate::screens::badge::machine_mark(light, &r["mark"], false, &rid)).into_any_element());
             }
         }
-        // the dock: Bub with his name and how he is, then whoever asks (in words), works or is simply there; a press on its end opens the Crew tab
-        let mut dock = div().id("crew-dock").flex_none().flex().items_center().gap(px(8.)).h(px(DOCK)).pl(px(GUTTER - 2.)).pr(px(GUTTER - 4.)).border_t_1().border_color(c("line"));
-        for b in bots.iter().filter(|b| b.uber) {
-            let bid = b.id.clone(); let name = b.name.clone();
-            let mut el = div().id(SharedString::from(format!("dock-bot-{}", b.id))).flex_shrink_0().h_full().flex().items_center().gap(px(6.)).cursor_pointer().hover(|s| s.bg(c("raise")))
-                .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid.clone(), cx)))
-                .child(art::cat(b.rig.clone(), &b.mood, 26., started, if in_crew { String::new() } else { cat_name(&b.name) }))
-                .child(div().text_size(crate::scale::tpx(12.)).text_color(if b.sel { c("text") } else { c("dim") }).child(b.name.clone()))
-                .child(div().text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note)));
-            if !in_crew { el = with_rect(el, move || format!("bot:{name}")); }
-            dock = dock.child(el);
-        }
-        dock = dock.child(div().flex_1());
-        let others: Vec<&Bot> = bots.iter().filter(|b| !b.uber).collect();
-        let (plan, more) = dock_plan(&others.iter().map(|b| b.mood.as_str()).collect::<Vec<_>>());
-        for (i, words) in plan {
-            let b = others[i]; let (bid, name) = (b.id.clone(), b.name.clone());
-            let tone = bot_tag_tone(&b.mood);
-            let mut el = div().id(SharedString::from(format!("dock-bot-{}", b.id))).flex_shrink_0().h_full().flex().items_center().gap(px(3.)).cursor_pointer().hover(|s| s.bg(c("raise")))
-                .tooltip(crate::keys::tip_raw(&bot_tag_tip(&b.name, &trs(&b.note), &b.about), "", light))
-                .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid.clone(), cx)))
-                .child(art::cat(b.rig.clone(), &b.mood, 20., started, if in_crew { String::new() } else { cat_name(&b.name) }));
-            if words { el = el.child(div().max_w(px(96.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c(if tone == TagTone::Wants { "bad" } else if tone == TagTone::Busy { "accent" } else { "dim" }))
-                .child(if tone == TagTone::Wants || tone == TagTone::Busy { format!("{} {}", tag_label(&b.name, &name_refs), trs(&b.note)) } else { tag_label(&b.name, &name_refs) })); }
-            if !in_crew { el = with_rect(el, move || format!("bot:{name}")); }
-            dock = dock.child(el);
-        }
-        // the rest of the crew and the rooms are a press away, said in words
-        let rooms_n = self.data["rooms"].as_array().map_or(0, |r| r.len());
-        let tail = if more > 0 { format!("+{more}") } else if others.is_empty() && rooms_n == 0 { trs("Crew") } else { String::new() };
-        dock = dock.child(div().id("dock-crew").flex_shrink_0().h_full().px(px(4.)).flex().items_center().gap(px(2.)).cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
-            .tooltip(crate::keys::tip_raw(&trs("Crew"), "", light))
-            .child(tail).child(ic(light, "chevron-right", 12., "dim"))
-            .on_click(cx.listener(|this, _, _, cx| { this.screens.side_tab = "crew".into(); cx.notify(); })));
-        Crew { tabs: bar.into_any_element(), rows, dock: dock.into_any_element() }
+        // the dock: compact 1-row bar by default, expandable upward via the chevron toggle to show every crew bot with its cat, name and live status
+        let expanded = self.screens.crew_dock_open && !bots.is_empty();
+        let dock_el: AnyElement = if expanded {
+            let mut list = div().id("crew-dock-list").max_h(px(220.)).overflow_y_scroll().flex().flex_col().py(px(2.));
+            for b in &bots {
+                let (bid, name, menu) = (b.id.clone(), b.name.clone(), b.menu.clone());
+                let cat_sz = if b.uber { 26. } else { 22. };
+                let label = if b.uber { b.name.clone() } else { tag_label(&b.name, &name_refs) };
+                let cat = bot_cat(&mut self.screens.crew_bounces, &mut bounce_keys, cx, "dock", b.rig.clone(), &b.id, &b.mood, cat_sz, started, if in_crew { String::new() } else { cat_name(&b.name) });
+                let mut row = div().id(SharedString::from(format!("dock-exp-bot-{}", b.id)))
+                    .flex().items_center().gap(px(8.)).pl(px(GUTTER - 2.)).pr(px(GUTTER)).h(crate::scale::tpx(if b.uber { 34. } else { 30. }))
+                    .border_l_2().border_color(if b.sel { c("accent") } else { transparent_black().into() })
+                    .cursor_pointer().when(b.sel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
+                    .tooltip(crate::keys::tip_raw(&bot_tag_tip(&b.name, &trs(&b.note), &b.about), "", light))
+                    .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid.clone(), cx)))
+                    .when(menu.as_array().map_or(false, |m| !m.is_empty()), |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
+                    .child(div().flex_none().w(px(26.)).flex().items_center().justify_center().child(cat))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.)).when(b.uber, |d| d.font_weight(FontWeight::SEMIBOLD)).text_color(if b.sel { c("text") } else { c("dim") }).child(label))
+                    .child(div().flex_shrink_0().max_w(px(110.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note)))
+                    .children(crate::screens::badge::machine_mark(light, &b.mark, false, &b.id));
+                if !in_crew { row = with_rect(row, move || format!("bot:{name}")); }
+                list = list.child(row);
+            }
+            let hdr = div().id("crew-dock-head").flex_none().flex().items_center().h(px(28.)).pl(px(GUTTER)).pr(px(GUTTER - 4.)).gap(px(4.)).border_b_1().border_color(c("line"))
+                .child(div().flex_1().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("faint")).child(format!("{} {}", trs("Crew").to_uppercase(), bots.len())))
+                .child(div().id("dock-crew-tab").flex_shrink_0().h(px(20.)).px(px(5.)).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
+                    .child(trs("Crew"))
+                    .on_click(cx.listener(|this, _, _, cx| { this.screens.side_tab = "crew".into(); cx.notify(); })))
+                .child(div().id("dock-crew").flex_shrink_0().h(px(20.)).px(px(4.)).flex().items_center().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
+                    .tooltip(crate::keys::tip_raw(&trs("Collapse crew"), "", light))
+                    .child(ic(light, "chevron-down", 12., "dim"))
+                    .on_click(cx.listener(|this, _, _, cx| { this.screens.crew_dock_open = false; cx.notify(); })));
+            div().id("crew-dock").flex_none().flex().flex_col().border_t_1().border_color(c("line")).bg(c("panel"))
+                .child(hdr).child(list).into_any_element()
+        } else {
+            let mut dock = div().id("crew-dock").flex_none().flex().items_center().gap(px(8.)).h(px(DOCK)).pl(px(GUTTER - 2.)).pr(px(GUTTER - 4.)).border_t_1().border_color(c("line"));
+            for b in bots.iter().filter(|b| b.uber) {
+                let bid = b.id.clone(); let name = b.name.clone();
+                let cat = bot_cat(&mut self.screens.crew_bounces, &mut bounce_keys, cx, "dock", b.rig.clone(), &b.id, &b.mood, 26., started, if in_crew { String::new() } else { cat_name(&b.name) });
+                let mut el = div().id(SharedString::from(format!("dock-bot-{}", b.id))).flex_shrink_0().h_full().flex().items_center().gap(px(6.)).cursor_pointer().hover(|s| s.bg(c("raise")))
+                    .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid.clone(), cx)))
+                    .child(cat)
+                    .child(div().text_size(crate::scale::tpx(12.)).text_color(if b.sel { c("text") } else { c("dim") }).child(b.name.clone()))
+                    .child(div().text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note)));
+                if !in_crew { el = with_rect(el, move || format!("bot:{name}")); }
+                dock = dock.child(el);
+            }
+            dock = dock.child(div().flex_1());
+            let others: Vec<&Bot> = bots.iter().filter(|b| !b.uber).collect();
+            let (plan, more) = dock_plan(&others.iter().map(|b| b.mood.as_str()).collect::<Vec<_>>());
+            for (i, words) in plan {
+                let b = others[i]; let (bid, name) = (b.id.clone(), b.name.clone());
+                let tone = bot_tag_tone(&b.mood);
+                let cat = bot_cat(&mut self.screens.crew_bounces, &mut bounce_keys, cx, "dock", b.rig.clone(), &b.id, &b.mood, 20., started, if in_crew { String::new() } else { cat_name(&b.name) });
+                let mut el = div().id(SharedString::from(format!("dock-bot-{}", b.id))).flex_shrink_0().h_full().flex().items_center().gap(px(3.)).cursor_pointer().hover(|s| s.bg(c("raise")))
+                    .tooltip(crate::keys::tip_raw(&bot_tag_tip(&b.name, &trs(&b.note), &b.about), "", light))
+                    .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid.clone(), cx)))
+                    .child(cat);
+                if words { el = el.child(div().max_w(px(96.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c(if tone == TagTone::Wants { "bad" } else if tone == TagTone::Busy { "accent" } else { "dim" }))
+                    .child(if tone == TagTone::Wants || tone == TagTone::Busy { format!("{} {}", tag_label(&b.name, &name_refs), trs(&b.note)) } else { tag_label(&b.name, &name_refs) })); }
+                if !in_crew { el = with_rect(el, move || format!("bot:{name}")); }
+                dock = dock.child(el);
+            }
+            // expand/collapse toggle chevron on the right: expands the dock upward when there are bots, or opens the Crew tab when empty
+            let rooms_n = self.data["rooms"].as_array().map_or(0, |r| r.len());
+            let has_bots = !bots.is_empty();
+            let tail = if more > 0 { format!("+{more}") } else if others.is_empty() && rooms_n == 0 { trs("Crew") } else { String::new() };
+            let tip = if has_bots { trs("Expand crew") } else { trs("Crew") };
+            dock = dock.child(div().id("dock-crew").flex_shrink_0().h_full().px(px(4.)).flex().items_center().gap(px(2.)).cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
+                .tooltip(crate::keys::tip_raw(&tip, "", light))
+                .child(tail).child(ic(light, if has_bots { "chevron-up" } else { "chevron-right" }, 12., "dim"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if has_bots { this.screens.crew_dock_open = true; } else { this.screens.side_tab = "crew".into(); }
+                    cx.notify();
+                })));
+            dock.into_any_element()
+        };
+        // Stop and drop any BounceCat entities whose bot no longer needs attention (0% idle CPU, zero timers)
+        self.screens.crew_bounces.retain(|k, ent| {
+            if bounce_keys.contains(k) { true } else { ent.update(cx, |v, _| { v.active = false; }); false }
+        });
+        Crew { tabs: bar.into_any_element(), rows, dock: dock_el }
     }
 }
 
@@ -221,5 +356,17 @@ mod tests {
         assert_eq!(more, 3);
         let (calm, more) = dock_plan(&["idle", "idle", "idle", "idle", "idle"]);
         assert_eq!((calm.len(), more), (4, 1)); assert!(calm.iter().all(|x| !x.1));
+    }
+    #[test] fn needs_attention_bounce_hops_gently_and_rests_between_hops() {
+        assert!(bot_needs_attention("wait") && bot_needs_attention("error"));
+        for m in ["work", "talk", "idle", "sleep", "away", ""] { assert!(!bot_needs_attention(m), "{m}"); }
+        use std::time::Duration;
+        assert_eq!(bounce_dy(Duration::from_millis(0)), 0.0, "starts at rest");
+        let peak = bounce_dy(Duration::from_millis(360));
+        assert!((peak - (-BOUNCE_AMPLITUDE_PX)).abs() < 0.05, "peaks at ~-2.5px mid-hop, got {peak}");
+        assert_eq!(bounce_dy(Duration::from_millis(800)), 0.0, "rests calmly in the second half");
+        assert_eq!(bounce_dy(Duration::from_millis(1600)), 0.0, "periodic at 1600ms");
+        let peak2 = bounce_dy(Duration::from_millis(1960));
+        assert!((peak2 - (-BOUNCE_AMPLITUDE_PX)).abs() < 0.05, "second cycle peaks the same");
     }
 }

@@ -1,8 +1,14 @@
 package dev.backplane.mobile
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -81,6 +87,36 @@ fun BotCat(look: Int, color: String, size: Dp) {
     LaunchedEffect(k) { Cats.want(look, color) }
     val r = Cats.rigs[k]
     if (r != null) CatView(r, size) else Spacer(Modifier.size(size))
+}
+
+/** Isolated bouncing cat avatar: runs a calm 1.6 s ~2.5 dp hop ONLY when `bouncing` is true and system animations are enabled.
+ *  Zero InfiniteTransition / 0% idle CPU when idle or reduced-motion is enabled; uses `graphicsLayer` so parent layouts never re-measure. */
+private const val BOUNCE_LABEL = "crew-bounce"
+private const val BOUNCE_MS_LABEL = "crew-bounce-ms"
+@Composable
+fun BouncingBotCat(look: Int, color: String, size: Dp, bouncing: Boolean) {
+    val animEnabled = remember(bouncing) { android.animation.ValueAnimator.areAnimatorsEnabled() }
+    if (!bouncing || !animEnabled) {
+        BotCat(look, color, size)
+        return
+    }
+    val transition = rememberInfiniteTransition(label = BOUNCE_LABEL)
+    val elapsedMs by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = CREW_BOUNCE_CYCLE_MS,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = CREW_BOUNCE_CYCLE_MS.toInt(), easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = BOUNCE_MS_LABEL,
+    )
+    Box(
+        Modifier.graphicsLayer {
+            translationY = crewBounceOffsetDp(elapsedMs) * density
+        },
+    ) {
+        BotCat(look, color, size)
+    }
 }
 
 /** the preview's crossfade, by name for tools (not shown) */

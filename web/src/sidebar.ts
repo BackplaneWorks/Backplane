@@ -424,6 +424,33 @@ export function deriveSideTabs(
   ];
 }
 
+/** Resolve a bot's live mood from its own `mood` field, falling back to its thread's attention/running state and the hub's `needs` section. */
+export function botEffectiveMood(
+  bot: Pick<BotItem, "thread" | "mood">,
+  threads?: ThreadItem[],
+  sections?: SidebarSection[] | null,
+): string {
+  const needsRow = sections?.some((s) => s.id === "needs" && s.rows.some((r) => r.id === bot.thread)) ?? false;
+  if (needsRow) return "wait";
+  const th = bot.thread && threads ? threads.find((t) => t.id === bot.thread) : undefined;
+  if (th) {
+    if ((th.waiting ?? 0) > 0 || th.state === "needs" || th.state === "asking" || th.status === "blocked") return "wait";
+    if (th.state === "failed" || th.status === "failed") return "error";
+    if (!bot.mood && (th.state === "working" || th.status === "active")) return "work";
+  }
+  return bot.mood ?? "";
+}
+
+/** Whether a bot needs the user's attention (open question/approval, failure, or hub `needs` section). */
+export function botNeedsAttention(
+  bot: Pick<BotItem, "thread" | "mood">,
+  threads?: ThreadItem[],
+  sections?: SidebarSection[] | null,
+): boolean {
+  const m = botEffectiveMood(bot, threads, sections);
+  return m === "wait" || m === "error";
+}
+
 /** Plain, unmistakable status word and tone for a bot's mood (prefers hub `note` verbatim, never a cryptic dot alone). */
 export function botMoodWord(mood?: string, note?: string): { word: string; tone: "bad" | "run" | "dim" } {
   const tone: "bad" | "run" | "dim" =
@@ -816,6 +843,7 @@ export class SidebarView {
   private connEl: HTMLElement;
   private filterText = "";
   private activeTab: SidebarTabId = "focus";
+  private crewDockExpanded = false;
   private hubTabs: SideTab[] | null = null;
   private allFilter: "all" | "hw" | "sw" = "all";
   private snoozeMenuRowId = "";
@@ -1087,19 +1115,90 @@ export class SidebarView {
     this.tabsEl.replaceChildren(frag);
   }
 
-  /** 1-row Crew dock at the sidebar foot: real Bub cat (26px) + name + status word, plus up to 4 real 20px crew cats or active bot word + `+N ›`. */
+  /** Expandable bottom Crew dock: 1-row bar (Bub 26px cat + crew cats + chevron toggle) that expands smoothly upward to show all crew bots. */
   private renderCrewDock(): void {
     const uber = this.bots.find((b) => b.uber);
     const others = this.bots.filter((b) => !b.uber);
     const roomCount = this.rooms.length;
     if (!uber && others.length === 0 && roomCount === 0) {
+      this.crewDockExpanded = false;
       this.crewEl.classList.add("bp-hidden");
+      this.crewEl.classList.remove("bp-crew-dock-expanded");
       this.crewEl.replaceChildren();
       return;
     }
 
+    const allBots = uber ? [uber, ...others] : others;
+    const expanded = this.crewDockExpanded && allBots.length > 0;
     const frag = document.createDocumentFragment();
+
+    // Expandable upward drawer listing every crew bot with cat avatar, name, and live status line
+    if (allBots.length > 0) {
+      const drawer = document.createElement("div");
+      drawer.className = "bp-crew-dock-drawer" + (expanded ? " open" : "");
+      drawer.setAttribute("data-testid", "crew-dock-drawer");
+      drawer.setAttribute("aria-hidden", String(!expanded));
+
+      const inner = document.createElement("div");
+      inner.className = "bp-crew-dock-drawer-inner";
+
+      const hdr = document.createElement("div");
+      hdr.className = "bp-crew-dock-drawer-head";
+      const title = document.createElement("span");
+      title.className = "bp-crew-dock-drawer-title";
+      title.textContent = `${t("sidebar.tab.crew", "Crew").toUpperCase()} ${allBots.length}`;
+      const openTab = document.createElement("button");
+      openTab.type = "button";
+      openTab.className = "bp-crew-dock-more bp-mood-tone-dim" + (this.activeTab === "crew" ? " active" : "");
+      openTab.textContent = `${t("sidebar.tab.crew", "Crew")} ›`;
+      openTab.setAttribute("data-testid", "crew-dock-open");
+      openTab.addEventListener("click", () => {
+        this.activeTab = "crew";
+        this.render();
+      });
+      hdr.append(title, openTab);
+      inner.appendChild(hdr);
+
+      const list = document.createElement("div");
+      list.className = "bp-crew-dock-drawer-list";
+      for (const bot of allBots) {
+        const effMood = botEffectiveMood(bot, this.threads, this.sections);
+        const needs = botNeedsAttention(bot, this.threads, this.sections);
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "bp-crew-dock-exp-row" + (bot.uber ? " is-uber" : "") + (bot.thread === this.selectedThreadId ? " active" : "");
+        row.setAttribute("data-testid", `crew-dock-row-${bot.id}`);
+        row.title = botTagTip(bot.name, bot.note, bot.about);
+
+        const cat = document.createElement("span");
+        cat.className = `bp-crew-dock-cat ${moodClass(effMood)}` + (needs ? " bp-cat-bounce" : "");
+        cat.appendChild(makeCatSprite(bot.uber ? 24 : 20, { ...bot, mood: effMood }));
+
+        const nm = document.createElement("span");
+        nm.className = "bp-crew-dock-exp-name";
+        nm.textContent = bot.name;
+
+        const m = botMoodWord(effMood, bot.note);
+        const st = document.createElement("span");
+        st.className = `bp-crew-dock-mood bp-mood-tone-${m.tone}`;
+        st.textContent = m.word;
+
+        row.append(cat, nm, st);
+        row.addEventListener("click", () => this.cb.onSelectBot(bot));
+        list.appendChild(row);
+      }
+      inner.appendChild(list);
+      drawer.appendChild(inner);
+      frag.appendChild(drawer);
+    }
+
+    // Compact 1-row foot bar
+    const bar = document.createElement("div");
+    bar.className = "bp-crew-dock-bar";
+
     if (uber) {
+      const effMood = botEffectiveMood(uber, this.threads, this.sections);
+      const needs = botNeedsAttention(uber, this.threads, this.sections);
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "bp-crew-dock-uber" + (uber.thread === this.selectedThreadId ? " active" : "");
@@ -1107,70 +1206,96 @@ export class SidebarView {
       btn.title = botTagTip(uber.name, uber.note, uber.about);
 
       const cat = document.createElement("span");
-      cat.className = `bp-crew-dock-cat ${moodClass(uber.mood)}`;
-      cat.appendChild(makeCatSprite(26, uber));
+      cat.className = `bp-crew-dock-cat ${moodClass(effMood)}` + (needs ? " bp-cat-bounce" : "");
+      cat.appendChild(makeCatSprite(26, { ...uber, mood: effMood }));
 
       const name = document.createElement("span");
       name.className = "bp-crew-dock-name";
       name.textContent = uber.name;
 
-      const mood = botMoodWord(uber.mood, uber.note);
+      const mood = botMoodWord(effMood, uber.note);
       const st = document.createElement("span");
       st.className = `bp-crew-dock-mood bp-mood-tone-${mood.tone}`;
       st.textContent = mood.word;
 
       btn.append(cat, name, st);
       btn.addEventListener("click", () => this.cb.onSelectBot(uber));
-      frag.appendChild(btn);
+      bar.appendChild(btn);
     }
 
     const right = document.createElement("div");
     right.className = "bp-crew-dock-right";
-    let hasRight = false;
 
-    const urgentBot = others.find((b) => b.mood === "wait" || b.mood === "error")
-      ?? others.find((b) => b.mood === "work" || b.mood === "talk");
+    const urgentBot = others.find((b) => botNeedsAttention(b, this.threads, this.sections))
+      ?? others.find((b) => { const m = botEffectiveMood(b, this.threads, this.sections); return m === "work" || m === "talk"; });
 
-    if (urgentBot) {
-      hasRight = true;
-      const uBtn = document.createElement("button");
-      uBtn.type = "button";
-      const isAsk = urgentBot.mood === "wait" || urgentBot.mood === "error";
-      uBtn.className = `bp-crew-dock-urgent ${isAsk ? "bp-mood-tone-bad" : "bp-mood-tone-run"}`;
-      uBtn.title = botTagTip(urgentBot.name, urgentBot.note, urgentBot.about);
-      uBtn.appendChild(makeCatSprite(20, urgentBot));
-      const word = document.createElement("span");
-      word.textContent = `${urgentBot.name} ${isAsk ? t("sidebar.crew.asks", "asks") : t("sidebar.crew.working", "working")}`;
-      uBtn.appendChild(word);
-      uBtn.addEventListener("click", () => this.cb.onSelectBot(urgentBot));
-      right.appendChild(uBtn);
-    } else if (others.length > 0) {
-      hasRight = true;
-      const shown = others.slice(0, 4);
-      for (const bot of shown) {
-        const cBtn = document.createElement("button");
-        cBtn.type = "button";
-        cBtn.className = "bp-crew-dock-mini" + (bot.thread === this.selectedThreadId ? " active" : "");
-        cBtn.title = botTagTip(bot.name, bot.note, bot.about);
-        cBtn.setAttribute("aria-label", `@${bot.name}`);
-        cBtn.appendChild(makeCatSprite(20, bot));
-        cBtn.addEventListener("click", () => this.cb.onSelectBot(bot));
-        right.appendChild(cBtn);
+    let extra = 0;
+    if (!expanded) {
+      if (urgentBot) {
+        const effMood = botEffectiveMood(urgentBot, this.threads, this.sections);
+        const isAsk = effMood === "wait" || effMood === "error";
+        const uBtn = document.createElement("button");
+        uBtn.type = "button";
+        uBtn.className = `bp-crew-dock-urgent ${isAsk ? "bp-mood-tone-bad" : "bp-mood-tone-run"}`;
+        uBtn.title = botTagTip(urgentBot.name, urgentBot.note, urgentBot.about);
+        const uCat = document.createElement("span");
+        uCat.className = "bp-crew-dock-cat" + (isAsk ? " bp-cat-bounce" : "");
+        uCat.appendChild(makeCatSprite(20, { ...urgentBot, mood: effMood }));
+        uBtn.appendChild(uCat);
+        const word = document.createElement("span");
+        word.textContent = `${urgentBot.name} ${isAsk ? t("sidebar.crew.asks", "asks") : t("sidebar.crew.working", "working")}`;
+        uBtn.appendChild(word);
+        uBtn.addEventListener("click", () => this.cb.onSelectBot(urgentBot));
+        right.appendChild(uBtn);
+        extra = Math.max(0, others.length - 1);
+      } else if (others.length > 0) {
+        const shown = others.slice(0, 4);
+        for (const bot of shown) {
+          const effMood = botEffectiveMood(bot, this.threads, this.sections);
+          const needs = botNeedsAttention(bot, this.threads, this.sections);
+          const cBtn = document.createElement("button");
+          cBtn.type = "button";
+          cBtn.className = "bp-crew-dock-mini" + (bot.thread === this.selectedThreadId ? " active" : "");
+          cBtn.title = botTagTip(bot.name, bot.note, bot.about);
+          cBtn.setAttribute("aria-label", `@${bot.name}`);
+          const mCat = document.createElement("span");
+          mCat.className = "bp-crew-dock-cat" + (needs ? " bp-cat-bounce" : "");
+          mCat.appendChild(makeCatSprite(20, { ...bot, mood: effMood }));
+          cBtn.appendChild(mCat);
+          cBtn.addEventListener("click", () => this.cb.onSelectBot(bot));
+          right.appendChild(cBtn);
+        }
+        extra = Math.max(0, others.length - shown.length);
       }
-      const extra = others.length - shown.length;
-      const more = document.createElement("button");
-      more.type = "button";
-      more.className = "bp-crew-dock-more bp-mood-tone-dim" + (this.activeTab === "crew" ? " active" : "");
-      more.textContent = extra > 0 ? `+${extra} ›` : "›";
-      more.setAttribute("data-testid", "crew-dock-open");
-      more.title = `${t("sidebar.tab.crew", "Crew")}: ${others.map((b) => b.name).join(", ")}`;
-      more.addEventListener("click", () => {
-        this.activeTab = "crew";
-        this.render();
+    }
+
+    if (allBots.length > 0) {
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "bp-crew-dock-toggle bp-mood-tone-dim" + (expanded ? " open" : "");
+      toggle.setAttribute("data-testid", "crew-dock-toggle");
+      toggle.setAttribute("aria-expanded", String(expanded));
+      const tip = expanded
+        ? t("sidebar.crew.dock.collapse", "Collapse crew")
+        : t("sidebar.crew.dock.expand", "Expand crew");
+      toggle.title = tip;
+      toggle.setAttribute("aria-label", tip);
+      if (!expanded && extra > 0) {
+        const cnt = document.createElement("span");
+        cnt.textContent = `+${extra}`;
+        toggle.appendChild(cnt);
+      }
+      const chev = document.createElement("span");
+      chev.className = "bp-crew-dock-chev";
+      chev.setAttribute("aria-hidden", "true");
+      chev.textContent = expanded ? "▾" : "▴";
+      toggle.appendChild(chev);
+      toggle.addEventListener("click", () => {
+        this.crewDockExpanded = !this.crewDockExpanded;
+        this.renderCrewDock();
       });
-      right.appendChild(more);
+      right.appendChild(toggle);
     } else if (roomCount > 0) {
-      hasRight = true;
       const more = document.createElement("button");
       more.type = "button";
       more.className = "bp-crew-dock-more bp-mood-tone-dim" + (this.activeTab === "crew" ? " active" : "");
@@ -1183,8 +1308,11 @@ export class SidebarView {
       right.appendChild(more);
     }
 
-    if (hasRight) frag.appendChild(right);
+    bar.appendChild(right);
+    frag.appendChild(bar);
+
     this.crewEl.classList.remove("bp-hidden");
+    this.crewEl.classList.toggle("bp-crew-dock-expanded", expanded);
     this.crewEl.replaceChildren(frag);
   }
 
@@ -1204,16 +1332,18 @@ export class SidebarView {
       row.setAttribute("data-testid", `crew-tab-uber-${uber.id}`);
       row.title = botTagTip(uber.name, uber.note, uber.about);
 
+      const effMood = botEffectiveMood(uber, this.threads, this.sections);
+      const needs = botNeedsAttention(uber, this.threads, this.sections);
       const cat = document.createElement("span");
-      cat.className = `bp-crew-row-cat ${moodClass(uber.mood)}`;
-      cat.appendChild(makeCatSprite(26, uber));
+      cat.className = `bp-crew-row-cat ${moodClass(effMood)}` + (needs ? " bp-cat-bounce" : "");
+      cat.appendChild(makeCatSprite(26, { ...uber, mood: effMood }));
 
       const meta = document.createElement("span");
       meta.className = "bp-crew-uber-col";
       const name = document.createElement("span");
       name.className = "bp-crew-row-name";
       name.textContent = uber.name;
-      const mood = botMoodWord(uber.mood, uber.note);
+      const mood = botMoodWord(effMood, uber.note);
       const st = document.createElement("span");
       st.className = `bp-crew-row-status bp-mood-tone-${mood.tone}`;
       st.textContent = mood.word;
@@ -1250,22 +1380,24 @@ export class SidebarView {
       sec.appendChild(head);
 
       for (const bot of otherBots) {
+        const effMood = botEffectiveMood(bot, this.threads, this.sections);
+        const needs = botNeedsAttention(bot, this.threads, this.sections);
         const row = document.createElement("button");
         row.type = "button";
-        row.className = `bp-crew-row ${moodClass(bot.mood)}` + (bot.thread === this.selectedThreadId ? " active" : "");
+        row.className = `bp-crew-row ${moodClass(effMood)}` + (bot.thread === this.selectedThreadId ? " active" : "");
         row.title = botTagTip(bot.name, bot.note, bot.about);
         row.setAttribute("aria-label", `@${bot.name}`);
         row.setAttribute("data-testid", `crew-bot-${bot.id}`);
 
         const cat = document.createElement("span");
-        cat.className = "bp-crew-row-cat";
-        cat.appendChild(makeCatSprite(20, bot));
+        cat.className = "bp-crew-row-cat" + (needs ? " bp-cat-bounce" : "");
+        cat.appendChild(makeCatSprite(20, { ...bot, mood: effMood }));
 
         const name = document.createElement("span");
         name.className = "bp-crew-row-name";
         name.textContent = bot.name;
 
-        const mood = botMoodWord(bot.mood, bot.note);
+        const mood = botMoodWord(effMood, bot.note);
         const st = document.createElement("span");
         st.className = `bp-crew-row-status bp-mood-tone-${mood.tone}`;
         st.textContent = mood.word;
