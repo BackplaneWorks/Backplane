@@ -55,6 +55,32 @@ pub async fn root_of(hub: &Arc<Hub>, id: &str) -> Option<PathBuf> {
         |i| m.projects.get(i).map(|p| threadpath::P { root: &p.root, removed: p.removed })).map(PathBuf::from)
 }
 
+/// The rail's Diff badge (present/rail.rs): how many files each thread's diff holds, as the hub's info `rail.diff` (a JSON object of
+/// thread to count, zero left out), so every client's rail says it without the Diff page having been opened. Counted when a turn ends
+/// (agents/design.rs) and whenever the Diff page reads the diff; at most RAIL_DIFF_KEPT threads, the oldest counted going first.
+static RAIL_DIFF: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
+const RAIL_DIFF_KEPT: usize = 200;
+/// The files a unified diff names.
+pub fn diff_files(diff: &str) -> usize { diff.lines().filter(|l| l.starts_with("diff --git ")).count() }
+/// Keep `thread`'s count; the info's new text when it changed.
+fn rail_diff_keep(thread: &str, n: usize) -> Option<String> {
+    let mut kept = RAIL_DIFF.lock().unwrap();
+    let was = kept.iter().position(|(t, _)| t == thread).map(|i| kept.remove(i).1).unwrap_or(0);
+    if n > 0 { kept.push((thread.to_string(), n)); if kept.len() > RAIL_DIFF_KEPT { kept.remove(0); } }
+    (was != n).then(|| Value::Object(kept.iter().map(|(t, n)| (t.clone(), json!(n))).collect()).to_string())
+}
+pub async fn rail_diff_set(hub: &Arc<Hub>, thread: &str, n: usize) {
+    if let Some(text) = rail_diff_keep(thread, n) { hub.set_info("rail.diff", &text).await; }
+}
+/// Count the thread's diff now (a turn ended): nothing for a thread with no folder or no repository.
+pub async fn rail_diff_count(hub: &Arc<Hub>, thread: &str) {
+    let Some(cwd) = root_of(hub, thread).await else { return };
+    let cwd = cwd.to_string_lossy().into_owned();
+    if !git::is_repo(&cwd).await { return }
+    let diff = git::diff(&cwd, thread, "0", "-1").await;
+    if !git::failed(&diff) { rail_diff_set(hub, thread, diff_files(&diff)).await; }
+}
+
 struct Img;
 impl HttpHandler for Img {
     fn routes(&self) -> &'static [&'static str] { &["/img"] }
@@ -169,7 +195,9 @@ impl RpcHandler for GitRpc {
             }
             match method {
                 "git.status" => vec![reply(true, json!({"status":git::status(&cwd).await,"thread":thread}))],
-                "git.diff" => { let r = git::diff(&cwd, &thread, &raw("from", "0"), &raw("to", "-1")).await; vec![reply(!git::failed(&r), json!({"diff":r,"thread":thread}))] }
+                "git.diff" => { let r = git::diff(&cwd, &thread, &raw("from", "0"), &raw("to", "-1")).await;
+                    if !git::failed(&r) && raw("from", "0") == "0" && raw("to", "-1") == "-1" { rail_diff_set(hub, &thread, diff_files(&r)).await; }
+                    vec![reply(!git::failed(&r), json!({"diff":r,"thread":thread}))] }
                 "git.act" => { // GitJob 5n / AgentJob: no message means the thread's title (the model-written message is the agents stream's)
                     let action = if p.get("action").is_some() { s("action") } else { "commit".into() };
                     let title = { let m = hub.model().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
@@ -205,6 +233,15 @@ pub async fn note(hub: &Arc<Hub>, thread: &str, tone: &str, summary: &str) {
 /// schedules nothing; the same routes still work for a thread that does. The handlers are the registered ones, the hub is a real `Hub` on a temp home.
 #[cfg(test)]
 mod boundary_tests {
+    #[test] fn the_rails_diff_count_is_said_once_per_change_and_zero_is_left_out() {
+        assert_eq!(super::diff_files("diff --git a/x b/x\n+1\ndiff --git a/y b/y\n-1\n"), 2);
+        let said = super::rail_diff_keep("t-rail-diff", 2).expect("a new count is said");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&said).unwrap()["t-rail-diff"], 2);
+        assert!(super::rail_diff_keep("t-rail-diff", 2).is_none(), "the same count is not said again");
+        let cleared = super::rail_diff_keep("t-rail-diff", 0).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&cleared).unwrap().get("t-rail-diff").is_none());
+    }
+
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
     /// a folder per call: tests of this module run side by side, and one sharing a folder wipes the other's files

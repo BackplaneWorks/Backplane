@@ -55,6 +55,8 @@ mod identity_context {
 }
 mod present { pub use crate::{keys, ready, swarm_need, tokstats}; }
 // the issue links' repository (present/thread.rs): the audit reads no project's git config, so it links nothing
+/// The audit runs no terminals: the rail's Terminal entry has no dot.
+mod term { pub fn live_of(_: &str) -> (bool, bool) { (false, false) } }
 mod mirror { pub fn origin_of_root(_: &str) -> String { String::new() } }
 /// kicad/follow.rs keeps the hub to redraw the views after a follow; the audit has none.
 #[allow(dead_code)] mod hub { pub struct Hub; impl Hub { pub fn bump_views(&self) {} } }
