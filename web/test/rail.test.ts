@@ -146,6 +146,14 @@ describe("web viewer rail filtering", () => {
     expect(isToolsOnlyRail([])).toBe(false);
   });
 
+  test("tools-only room header reserves right padding so Pause/Stop controls stay strictly left of the top-right Terminal button", async () => {
+    const css = await Bun.file(new URL("../src/viewers/responsive.css", import.meta.url)).text();
+    const m = css.match(/\.bp-body:has\(\.bp-rail\.bp-rail-tools-only\)\s+\.bp-swarm-bar\s*\{[^}]*padding-right:\s*(\d+)px/);
+    expect(m).not.toBeNull();
+    // Top-right Terminal button sits at right: 12px with max width ~104px (left edge at windowW - 116px).
+    expect(Number(m![1])).toBeGreaterThanOrEqual(120);
+  });
+
   test("splitControlState drives pane-header Split toggle on board/schematic/3d/split only", () => {
     const enabled: RailEntry = { id: "split", label: "Split", icon: "layout-panel-left", group: "layout", key: "v", state: "off" };
     const disabled: RailEntry = { id: "split", label: "Split", icon: "layout-panel-left", group: "layout", key: "v", state: "disabled", why: "Split needs a board and a schematic" };

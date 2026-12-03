@@ -1594,9 +1594,11 @@ function mountApp(): void {
       const params = threadId.startsWith("@room:")
         ? { room: threadId.slice(6), page: activeRailKind }
         : { thread: threadId, page: activeRailKind };
-      const res = await hub.rpc<{ rail?: RailEntry[]; items?: RailEntry[]; has?: RailHas }>("viewer.rail", params);
+      const res = await hub.rpc<{ rail?: RailEntry[] | null; items?: RailEntry[]; has?: RailHas; mode?: string }>("viewer.rail", params);
       // PR #1367 rule (2): drop replies older than a newer thread or local rail selection.
       if (gen !== threadGen || rGen !== railGen) return;
+      // Swarm rooms share the active thread's rail rather than collapsing to tools-only.
+      if (res.mode === "swarm" && !Array.isArray(res.rail)) return;
       const items = Array.isArray(res.rail) ? res.rail : Array.isArray(res.items) ? res.items : [];
       railItems = items;
       rail.setItems(items);

@@ -1061,6 +1061,12 @@ html.light .bp-v-overlay {
     position: static;
     margin-left: 2px;
   }
+  /* Reserve the right end of the room header bar so Pause/Stop/Keep controls always end strictly left of the top-right Terminal button. */
+  .bp-body:has(.bp-rail.bp-rail-tools-only) .bp-swarm-bar {
+    min-height: 38px;
+    box-sizing: border-box;
+    padding-right: 128px;
+  }
 }
 @media (max-width: 600px) {
   .bp-rail-pages-shell {
