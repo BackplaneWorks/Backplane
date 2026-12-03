@@ -662,7 +662,7 @@ struct DataThreadsView: View {
         if !client.rooms.isEmpty {
             DHeading(text: Tr.t("Rooms")).padding(.leading, 12).padding(.top, 12).padding(.bottom, 4).dataRow()
             ForEach(client.rooms) { r in
-                Button { path.append(r) } label: { sideRow("#", r.name, "room", r.mark) }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.room." + r.id)
+                Button { path.append(r) } label: { sideRow("#", r.name, "", r.mark) }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.room." + r.id)
                     // Delete room (a long press on a room the hub offers it for): asked first, then `room.delete`
                     .contextMenu { if r.delete { Button(Tr.t("Delete room"), systemImage: "trash", role: .destructive) { roomDelete = r } } }
             }
@@ -704,21 +704,21 @@ struct DataThreadsView: View {
             DBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 36 : 26)
             Text(b.name).dui(15, weight: b.uber ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer()
             if let m = b.mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
-            Text(Tr.t(!b.note.isEmpty ? b.note : b.uber ? "uberbot" : "bot")).dui(12).foregroundStyle(BackplaneDesign.dim)
+            Text(Tr.t(!b.note.isEmpty ? b.note : "asleep")).dui(12).foregroundStyle(BackplaneDesign.dim)
         }.padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 46).contentShape(Rectangle())
     }
     private func sideRow(_ sigil: String, _ name: String, _ detail: String, _ mark: DMark? = nil) -> some View {
-        HStack(spacing: 8) {
-            Text(sigil).dmono(13, bold: true).foregroundStyle(BackplaneDesign.accent).frame(width: 16)
-            Text(name).dmono(13).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer()
+        HStack(spacing: 10) {
+            Text(sigil).dmono(14, bold: true).foregroundStyle(BackplaneDesign.accent).frame(width: 26)
+            Text(name).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer()
             if let m = mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
-            Text(Tr.t(detail)).dmono(11).foregroundStyle(BackplaneDesign.faint)
-        }.padding(.horizontal, 12).frame(minHeight: 48).contentShape(Rectangle())
+            if !detail.isEmpty { Text(Tr.t(detail)).dui(12).foregroundStyle(BackplaneDesign.dim) }
+        }.padding(.horizontal, 14).frame(minHeight: 46).contentShape(Rectangle())
     }
     private func botRow(_ b: DBot) -> some View {
         Button { path.append(b.thread) } label: {
             // feature cats: the bot's cat in place of its @ (the uberbot's larger, as the desktop's sidebar has it)
-            if client.has("cats") { catRow(b) } else { sideRow("@", b.name, !b.note.isEmpty ? b.note : b.uber ? "uberbot" : "bot", b.mark) }
+            if client.has("cats") { catRow(b) } else { sideRow("@", b.name, !b.note.isEmpty ? b.note : "asleep", b.mark) }
         }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.bot." + b.id)
             // Delete bot (a long press on a bot the hub offers it for): asked first, then `bot.delete`
             .contextMenu { if b.delete { Button(Tr.t("Delete bot"), systemImage: "trash", role: .destructive) { botDelete = b } } }

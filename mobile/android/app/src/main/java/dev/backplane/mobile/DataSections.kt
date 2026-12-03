@@ -344,7 +344,7 @@ fun StatusPill(pill: StatusPillModel, modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Box(Modifier.size(6.dp).background(fg, CircleShape))
-        Text(Tr.t(pill.label), color = fg, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(Tr.t(pill.label), color = fg, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -429,7 +429,6 @@ fun NoteSectionRow(s: DSection) {
                 }
             }
         }
-        DLine()
     }
 }
 
@@ -451,8 +450,12 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
     val uriHandler = LocalUriHandler.current
     val timeText = if (r.ago.isNotEmpty()) (if (r.wake.isNotEmpty()) Msg.mobile_snooze_wakes(r.ago) else r.ago) else ""
     val meta = buildList {
-        if (showProject && r.project.isNotEmpty()) add(r.project)
-        if (r.kind == "swarm" && r.members > 0) add(if (r.working > 0) "${r.working}/${r.members}" else "${r.members}")
+        if (r.kind == "wait") {
+            if (r.detail.isNotEmpty()) add(r.detail)
+        } else {
+            if (showProject && r.project.isNotEmpty()) add(r.project)
+            if (r.kind == "swarm" && r.members > 0) add(if (r.working > 0) "${r.working}/${r.members}" else "${r.members}")
+        }
         r.mark?.let { add(it.short + if (it.away) " · " + Msg.android_away else "") }
     }.joinToString(" · ")
 
@@ -462,25 +465,21 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 52.dp)
+                        .heightIn(min = 48.dp)
                         .alpha(if (r.off || faded) .55f else 1f)
                         .combinedClickable(
                             onClick = { if (!r.off) open(if (r.kind == "wait" && r.page.isNotEmpty()) r.page else r.nav) },
                             onLongClick = if (hasMenu) ({ menu = true }) else null,
                         )
-                        .padding(start = indent.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+                        .padding(start = indent.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)
                         .testTag("home.section.thread.${r.id}"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        // Line 1: title + right-aligned muted age
+                        // Line 1: title flush at gutter + right-aligned muted age
                         Row(verticalAlignment = Alignment.Top) {
                             if (r.unread) {
                                 Box(Modifier.padding(top = 6.dp, end = 6.dp).size(6.dp).background(dok, CircleShape))
-                            }
-                            if (r.provider.isNotEmpty()) {
-                                ProviderMark(r.provider, 12.dp, Modifier.padding(top = 4.dp))
-                                Spacer(Modifier.width(6.dp))
                             }
                             Text(
                                 r.title,
@@ -501,9 +500,9 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 DMono(timeText, dfaint, 11, Modifier.padding(top = 3.dp))
                             }
                         }
-                        // Line 2: leading semantic dot + plain coloured status word + muted metadata
-                        if ((pill != null && need == null) || meta.isNotEmpty()) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        // Line 2: leading round dot + plain coloured status word + muted metadata + right-aligned checks / due-wait actions
+                        if ((pill != null && need == null) || meta.isNotEmpty() || r.checks == "passed" || r.checks == "failed" || (r.kind == "wait" && r.actions.isNotEmpty())) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 if (pill != null && need == null) StatusPill(pill)
                                 if (pill != null && need == null && meta.isNotEmpty()) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
                                 if (meta.isNotEmpty()) {
@@ -514,12 +513,45 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                         fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
+                                        modifier = Modifier.weight(1f),
                                     )
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                                if (r.checks == "passed" || r.checks == "failed") {
+                                    val ok = r.checks == "passed"
+                                    val tint = if (ok) dok else dcs.error
+                                    Text(
+                                        (if (ok) "✓ " else "✕ ") + Msg.review_checks,
+                                        color = tint,
+                                        fontFamily = BpUi,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (r.kind == "wait" && r.actions.isNotEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        r.actions.forEachIndexed { idx, a ->
+                                            val primary = idx == 0 || a.label == "Resume"
+                                            Text(
+                                                Tr.t(a.label),
+                                                color = if (primary) dcs.primary else dcs.onSurfaceVariant,
+                                                fontFamily = BpUi,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                modifier = Modifier
+                                                    .clickable { DataClient.sidebarAct(a.action, a.value) }
+                                                    .padding(vertical = 2.dp)
+                                                    .testTag("home.section.waitact.${r.id}.${a.label}"),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                        if (r.detail.isNotEmpty()) {
+                        if (r.kind != "wait" && r.detail.isNotEmpty()) {
                             Text(
                                 r.detail,
                                 color = if (r.word == "needs" || r.word == "failed") dcs.onSurface else dcs.onSurfaceVariant,
@@ -530,39 +562,11 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 modifier = Modifier.testTag("home.section.detail.${r.id}"),
                             )
                         }
-                        if (r.kind == "wait" && r.actions.isNotEmpty()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 2.dp)) {
-                                r.actions.forEachIndexed { idx, a ->
-                                    val primary = idx == 0 || a.label == "Resume"
-                                    Box(
-                                        Modifier
-                                            .heightIn(min = 32.dp)
-                                            .clickable { DataClient.sidebarAct(a.action, a.value) }
-                                            .padding(vertical = 4.dp)
-                                            .testTag("home.section.waitact.${r.id}.${a.label}"),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(Tr.t(a.label), color = if (primary) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
-                                    }
-                                }
-                            }
-                        }
-                        if (r.checks == "passed" || r.checks == "failed" || r.refs.isNotEmpty()) {
+                        if (r.refs.isNotEmpty()) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (r.checks == "passed" || r.checks == "failed") {
-                                    val ok = r.checks == "passed"
-                                    val tint = if (ok) dok else dcs.error
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Icon(if (ok) Icons.Default.CheckCircle else Icons.Default.Cancel, null, tint = tint, modifier = Modifier.size(11.dp))
-                                        DMono(Msg.review_checks, tint, 11, bold = true)
-                                    }
-                                }
                                 r.refs.take(3).forEach { ref ->
                                     val clickableMod = if (ref.url.isNotEmpty()) Modifier.clickable { runCatching { uriHandler.openUri(ref.url) } } else Modifier
                                     val tint = if (ref.url.isNotEmpty()) dcs.primary else dcs.onSurfaceVariant
@@ -603,7 +607,6 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                 }
             }
             if (need != null) SwarmNeedLine(r, need, indent, { open(r.nav) }, openThread)
-            DLine()
         }
     }
 
@@ -759,7 +762,6 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
             Spacer(Modifier.width(4.dp))
             Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(16.dp))
         }
-        DLine()
     }
 }
 
@@ -771,10 +773,10 @@ fun WaitingProjectRow(r: DSecRow, onClick: () -> Unit, onLong: () -> Unit) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
+                .heightIn(min = 44.dp)
                 .alpha(if (r.off) .55f else 1f)
                 .combinedClickable(onClick = onClick, onLongClick = onLong)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
                 .testTag("home.section.waiting.${r.key}"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -787,7 +789,6 @@ fun WaitingProjectRow(r: DSecRow, onClick: () -> Unit, onLong: () -> Unit) {
                 Text(waitText, color = if (r.waitOver) dcs.error else dwarn, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
-        DLine()
     }
 }
 
@@ -835,7 +836,6 @@ fun AgendaRow(r: DSecRow, open: (String) -> Unit, openSwarm: (String) -> Unit = 
                 DMono(r.whenText, dcs.onSurfaceVariant, 11)
             }
         }
-        DLine()
     }
 }
 

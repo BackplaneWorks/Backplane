@@ -198,7 +198,7 @@ struct DStatusPill: View {
     var body: some View {
         HStack(spacing: 5) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(Tr.t(pill.label)).dui(12, weight: .semibold).foregroundStyle(color).lineLimit(1)
+            Text(Tr.t(pill.label)).dui(12, weight: .medium).foregroundStyle(color).lineLimit(1)
         }
         .fixedSize().accessibilityElement(children: .combine)
     }
@@ -223,9 +223,13 @@ struct DataSectionThread: View {
     @Environment(\.openURL) private var openURL
     private var meta: String {
         var parts: [String] = []
-        if showProject && !r.project.isEmpty { parts.append(r.project) }
-        if r.kind == "swarm" && r.members > 0 {
-            parts.append(r.working > 0 ? "\(r.working)/\(r.members)" : "\(r.members)")
+        if r.kind == "wait" {
+            if !r.detail.isEmpty { parts.append(r.detail) }
+        } else {
+            if showProject && !r.project.isEmpty { parts.append(r.project) }
+            if r.kind == "swarm" && r.members > 0 {
+                parts.append(r.working > 0 ? "\(r.working)/\(r.members)" : "\(r.members)")
+            }
         }
         if let m = r.mark { parts.append(dAway(m.short, m.away)) }
         return parts.joined(separator: " · ")
@@ -239,75 +243,71 @@ struct DataSectionThread: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { if !r.off { open(r.kind == "wait" && !r.page.isEmpty ? r.page : r.nav) } } label: {
-                VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
+                Button { if !r.off { open(r.kind == "wait" && !r.page.isEmpty ? r.page : r.nav) } } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if r.unread { Circle().fill(BackplaneDesign.ok).frame(width: 6, height: 6) }
-                        if !r.provider.isEmpty { ProviderMark(provider: r.provider, size: 12) }
                         Text(r.title).dui(15, weight: (r.word == "needs" || r.unread) ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                         if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.pinned." + r.id) }
                         Spacer(minLength: 6)
                         if !dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty {
                             Text(timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize().dChromeCap()
                         }
-                    }
-                    if r.pill != nil || !meta.isEmpty || (dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty) {
-                        HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            if let p = r.pill { DStatusPill(pill: p).accessibilityIdentifier("data.section.pill." + r.id) }
-                            if r.pill != nil && !meta.isEmpty { Text("·").dui(12).foregroundStyle(BackplaneDesign.faint) }
-                            if !meta.isEmpty { Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle) }
-                            if dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty {
-                                Text("· " + timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
-                            }
-                            Spacer(minLength: 0)
-                        }.dChromeCap()
-                    }
-                    if !r.detail.isEmpty {
-                        Text(r.detail).dui(13).foregroundStyle(detailColor).lineLimit(2).multilineTextAlignment(.leading)
-                            .accessibilityIdentifier("data.section.detail." + r.id)
-                    }
-                    if !r.checks.isEmpty || !r.refs.isEmpty {
-                        HStack(spacing: 8) {
-                            if r.checks == "passed" || r.checks == "failed" {
-                                let ok = r.checks == "passed"
-                                HStack(spacing: 3) {
-                                    Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill").font(.system(size: 10, weight: .semibold))
-                                    Text(Tr.t("Checks")).dmono(11, bold: true).lineLimit(1)
-                                }.foregroundStyle(ok ? BackplaneDesign.ok : BackplaneDesign.bad)
-                            }
-                            ForEach(r.refs.prefix(3)) { ref in
-                                if let u = URL(string: ref.url), !ref.url.isEmpty {
-                                    Button { openURL(u) } label: {
-                                        Text(ref.label).dmono(11, bold: true).foregroundStyle(BackplaneDesign.accent).lineLimit(1)
-                                    }.buttonStyle(.plain)
-                                } else if !ref.label.isEmpty {
-                                    Text(ref.label).dmono(11, bold: true).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
+                if r.pill != nil || !meta.isEmpty || r.checks == "passed" || r.checks == "failed" || (r.kind == "wait" && !r.actions.isEmpty) || (dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        if let p = r.pill { DStatusPill(pill: p).accessibilityIdentifier("data.section.pill." + r.id) }
+                        if r.pill != nil && !meta.isEmpty { Text("·").dui(12).foregroundStyle(BackplaneDesign.faint) }
+                        if !meta.isEmpty { Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
+                        if dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty {
+                            Text("· " + timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
+                        }
+                        Spacer(minLength: 4)
+                        if r.checks == "passed" || r.checks == "failed" {
+                            let ok = r.checks == "passed"
+                            Text((ok ? "✓ " : "✕ ") + Tr.t("Checks")).dui(11, weight: .medium)
+                                .foregroundStyle(ok ? BackplaneDesign.ok : BackplaneDesign.bad).lineLimit(1).fixedSize()
+                        }
+                        if r.kind == "wait" && !r.actions.isEmpty, let onAct {
+                            HStack(spacing: 10) {
+                                ForEach(Array(r.actions.enumerated()), id: \.element.id) { idx, a in
+                                    Button(Tr.t(a.label)) { onAct(a.action, a.value) }
+                                        .dui(12, weight: idx == 0 || a.label == "Resume" ? .semibold : .regular)
+                                        .foregroundStyle(idx == 0 || a.label == "Resume" ? BackplaneDesign.accent : BackplaneDesign.dim)
+                                        .buttonStyle(.plain).fixedSize()
+                                        .accessibilityIdentifier("data.section.waitact." + r.id + "." + a.label)
                                 }
                             }
-                            Spacer(minLength: 0)
-                        }.dChromeCap()
-                    }
-                    if !r.next.isEmpty {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(Tr.t("Next") + ":").dmono(11, bold: true).foregroundStyle(BackplaneDesign.warn)
-                            Text(r.next).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
-                        }.accessibilityIdentifier("data.section.next." + r.id)
-                    }
-            }.padding(.leading, indent).padding(.trailing, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off || faded ? 0.55 : 1)
-        }.buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
-        if r.kind == "wait" && !r.actions.isEmpty, let onAct {
-            HStack(spacing: 14) {
-                ForEach(Array(r.actions.enumerated()), id: \.element.id) { idx, a in
-                    Button(Tr.t(a.label)) { onAct(a.action, a.value) }
-                        .dui(12, weight: idx == 0 || a.label == "Resume" ? .semibold : .regular)
-                        .foregroundStyle(idx == 0 || a.label == "Resume" ? BackplaneDesign.accent : BackplaneDesign.dim)
-                        .frame(minHeight: 32).contentShape(Rectangle())
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("data.section.waitact." + r.id + "." + a.label)
+                        }
+                    }.dChromeCap()
                 }
-                Spacer(minLength: 0)
-            }.padding(.leading, indent).padding(.trailing, 12).padding(.bottom, 6)
-        }
+                if r.kind != "wait" && !r.detail.isEmpty {
+                    Text(r.detail).dui(13).foregroundStyle(detailColor).lineLimit(2).multilineTextAlignment(.leading)
+                        .accessibilityIdentifier("data.section.detail." + r.id)
+                }
+                if !r.refs.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(r.refs.prefix(3)) { ref in
+                            if let u = URL(string: ref.url), !ref.url.isEmpty {
+                                Button { openURL(u) } label: {
+                                    Text(ref.label).dmono(11, bold: true).foregroundStyle(BackplaneDesign.accent).lineLimit(1)
+                                }.buttonStyle(.plain)
+                            } else if !ref.label.isEmpty {
+                                Text(ref.label).dmono(11, bold: true).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }.dChromeCap()
+                }
+                if !r.next.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(Tr.t("Next") + ":").dmono(11, bold: true).foregroundStyle(BackplaneDesign.warn)
+                        Text(r.next).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
+                    }.accessibilityIdentifier("data.section.next." + r.id)
+                }
+            }.padding(.leading, indent).padding(.trailing, 12).padding(.vertical, 7).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off || faded ? 0.55 : 1)
+            .onTapGesture { if !r.off { open(r.kind == "wait" && !r.page.isEmpty ? r.page : r.nav) } }
         }
     }
 }
