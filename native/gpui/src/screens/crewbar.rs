@@ -101,7 +101,7 @@ impl Backplane {
                     .child(trs("Crew")).child(ic(light, "chevron-right", 11., "dim"))
                     // the sidebar's Crew tab, the sidebar unfolded if it was folded
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.screens.crew_open = false; this.screens.side_tab = "crew".into();
+                        this.screens.crew_open = false; this.pick_side_tab("crew", cx);
                         if !this.screens.side_shown { this.side_flip(cx); }
                         this.ui_epoch += 1; cx.notify();
                     })));

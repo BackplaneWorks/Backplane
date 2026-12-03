@@ -1172,7 +1172,7 @@ impl Backplane {
             /* i18n-ok: scripted e2e input and its metrics */ Ctl::ToggleSidebar => { self.sidebar_toggle(cx); "toggle sidebar".into() }
             /* i18n-ok: scripted e2e input and its metrics */ Ctl::ToggleContext => { self.screens.ctx_open = !self.screens.ctx_open; self.ui_epoch += 1; cx.notify(); "context panel".into() }
             /* i18n-ok: scripted e2e input and its metrics */ Ctl::Select(id) => { self.select_id(id.clone(), cx); "view.open thread".into() }
-            /* i18n-ok: scripted e2e input and its metrics */ Ctl::SideTab(id) => { self.screens.side_tab = id.clone(); self.ui_epoch += 1; cx.notify(); format!("side tab {id}") }
+            /* i18n-ok: scripted e2e input and its metrics */ Ctl::SideTab(id) => { self.pick_side_tab(id, cx); self.ui_epoch += 1; cx.notify(); format!("side tab {id}") }
             /* i18n-ok: scripted e2e input and its metrics */ Ctl::Home(pid) => { self.open_project(pid.clone(), cx); "project page".into() }
             /* i18n-ok: scripted e2e input and its metrics */ Ctl::Go(a, v) => { self.go(a, v.clone(), cx); self.ui_epoch += 1; format!("go {a} {v}") }
             /* i18n-ok: scripted e2e input and its metrics */ Ctl::Fold(v) => { self.fold_click(v.clone()); "view.action fold".into() }

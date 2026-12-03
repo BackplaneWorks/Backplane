@@ -15,6 +15,23 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle as GlyphUser
+import androidx.compose.material.icons.outlined.Archive as GlyphArchive
+import androidx.compose.material.icons.outlined.ChatBubbleOutline as GlyphMessage
+import androidx.compose.material.icons.outlined.CheckCircle as GlyphCheckCircle
+import androidx.compose.material.icons.outlined.DarkMode as GlyphMoon
+import androidx.compose.material.icons.outlined.ErrorOutline as GlyphAlert
+import androidx.compose.material.icons.outlined.Folder as GlyphFolder
+import androidx.compose.material.icons.outlined.HighlightOff as GlyphX
+import androidx.compose.material.icons.outlined.History as GlyphHistory
+import androidx.compose.material.icons.outlined.Layers as GlyphLayers
+import androidx.compose.material.icons.outlined.NotificationsNone as GlyphBell
+import androidx.compose.material.icons.outlined.PauseCircleOutline as GlyphPause
+import androidx.compose.material.icons.outlined.PlayCircleOutline as GlyphPlay
+import androidx.compose.material.icons.outlined.PushPin as GlyphPin
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked as GlyphCircle
+import androidx.compose.material.icons.outlined.Schedule as GlyphClock
+import androidx.compose.material.icons.outlined.Sensors as GlyphRadio
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -124,7 +141,9 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
     /** lifecycle fields: unread finished result, due-wait project page & inline actions, project age (>=3d), wait tag/when/over, settleReady */
     val unread: Boolean = false, val page: String = "", val actions: List<DSecAction> = emptyList(),
     val age: String = "", val waitTag: String = "", val waitWhen: String = "", val waitOver: Boolean = false,
-    val settleReady: Boolean = false, val settleAction: String = "") {
+    val settleReady: Boolean = false, val settleAction: String = "",
+    /** the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits) and what a finished row did (`tip`) */
+    val glyph: String = "", val tip: String = "") {
     companion object {
         fun of(o: JSONObject): DSecRow = DSecRow(o.optString("id"), o.optString("title"), o.optString("word"), o.optString("say"), o.optString("want"), o.optString("ago"),
             parseMark(o.optJSONObject("mark")), o.optString("project"), o.optBoolean("off"), o.optString("nav"), o.optBoolean("pinned"), o.optString("key"), o.optInt("running"),
@@ -137,7 +156,7 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
             o.optInt("members"), o.optInt("working"), o.optString("when"), o.optString("status"),
             o.optBoolean("unread"), o.optString("page"), DSecAction.list(o.optJSONArray("actions")),
             o.optString("age"), o.optString("waitTag"), o.optString("waitWhen"), o.optBoolean("waitOver"),
-            o.optBoolean("settleReady"), o.optString("settleAction"))
+            o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"))
         fun list(a: JSONArray?): List<DSecRow> = (0 until (a?.length() ?: 0)).map { of(a!!.getJSONObject(it)) }
     }
     /** a chevron on the row: something is under it, or it is folded (an older hub sends no fold) */
@@ -366,13 +385,26 @@ data class DSideTab(val id: String, val title: String, val count: Int = 0, val t
         }
     }
 }
-data class DSection(val id: String, val kind: String, val title: String, val count: Int, val fold: Boolean, val open: Boolean, val toggle: String, val group: String, val rename: Boolean, val rows: List<DSecRow>, val hint: String = "", val summary: String = "", val summaryTone: String = "", val headAction: DSecAction? = null, val more: Int = 0, val tab: String = "") {
+data class DSection(val id: String, val kind: String, val title: String, val count: Int, val fold: Boolean, val open: Boolean, val toggle: String, val group: String, val rename: Boolean, val rows: List<DSecRow>, val hint: String = "", val summary: String = "", val summaryTone: String = "", val headAction: DSecAction? = null, val more: Int = 0, val tab: String = "", val glyph: String = "") {
     companion object {
         fun list(a: JSONArray?): List<DSection> = (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { o ->
-            DSection(o.optString("id"), o.optString("kind"), o.optString("title"), o.optInt("count"), o.optBoolean("fold"), o.optBoolean("open"), o.optString("toggle"), o.optString("group"), o.optBoolean("rename"), DSecRow.list(o.optJSONArray("rows")), o.optString("hint"), o.optString("summary"), o.optString("summaryTone"), DSecAction.of(o.optJSONObject("headAction")), o.optInt("more"), o.optString("tab")) } }
+            DSection(o.optString("id"), o.optString("kind"), o.optString("title"), o.optInt("count"), o.optBoolean("fold"), o.optBoolean("open"), o.optString("toggle"), o.optString("group"), o.optBoolean("rename"), DSecRow.list(o.optJSONArray("rows")), o.optString("hint"), o.optString("summary"), o.optString("summaryTone"), DSecAction.of(o.optJSONObject("headAction")), o.optInt("more"), o.optString("tab"), o.optString("glyph")) } }
         fun groups(a: JSONArray?): List<Pair<String, String>> = (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { it.optString("value") to it.optString("label") } }
     }
 }
+
+/** The hub's glyph names (present/sections.rs `glyph`, `section_glyph`) as Material icons; an unknown one is the circle. */
+fun glyphIcon(name: String): ImageVector = when (name) {
+    "circle-alert" -> Icons.Outlined.GlyphAlert; "circle-x" -> Icons.Outlined.GlyphX; "circle-pause" -> Icons.Outlined.GlyphPause; "circle-play" -> Icons.Outlined.GlyphPlay
+    "circle-check" -> Icons.Outlined.GlyphCheckCircle; "user" -> Icons.Outlined.GlyphUser; "message-square" -> Icons.Outlined.GlyphMessage; "radio" -> Icons.Outlined.GlyphRadio
+    "clock" -> Icons.Outlined.GlyphClock; "layers" -> Icons.Outlined.GlyphLayers; "bell" -> Icons.Outlined.GlyphBell; "archive" -> Icons.Outlined.GlyphArchive
+    "pin" -> Icons.Outlined.GlyphPin; "history" -> Icons.Outlined.GlyphHistory; "moon" -> Icons.Outlined.GlyphMoon; "folder" -> Icons.Outlined.GlyphFolder
+    else -> Icons.Outlined.GlyphCircle
+}
+/** A head's glyph tone by its list (as the desktop's `head_token`): what asks, works, waits, finished. */
+fun headGlyphTone(id: String): String = when (id) { "needs" -> "bad"; "running" -> "run"; "waiting" -> "wait"; "recent" -> "ok"; else -> "" }
+@Composable
+fun glyphColor(tone: String): androidx.compose.ui.graphics.Color = when (tone) { "bad" -> dcs.error; "run" -> dcs.primary; "wait" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }
 
 private fun pillIcon(kind: PillKind): ImageVector = when (kind) {
     PillKind.APPROVE -> Icons.Default.PriorityHigh
@@ -388,7 +420,7 @@ private fun pillIcon(kind: PillKind): ImageVector = when (kind) {
 
 /** Leading semantic dot + plain coloured status word (no bordered pill box). */
 @Composable
-fun StatusPill(pill: StatusPillModel, modifier: Modifier = Modifier) {
+fun StatusPill(pill: StatusPillModel, modifier: Modifier = Modifier, dot: Boolean = true) {
     val fg = when (pill.tone) {
         PillTone.BAD, PillTone.BAD_OUTLINE -> dcs.error
         PillTone.RUN -> dcs.primary
@@ -401,7 +433,7 @@ fun StatusPill(pill: StatusPillModel, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(Modifier.size(6.dp).background(fg, CircleShape))
+        if (dot) Box(Modifier.size(6.dp).background(fg, CircleShape))
         Text(Tr.t(pill.label), color = fg, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
@@ -424,6 +456,7 @@ fun SectionHead(s: DSection, onLong: (() -> Unit)?) {
     @OptIn(ExperimentalFoundationApi::class)
     Column(Modifier.fillMaxWidth().combinedClickable(onClick = { if (s.fold) DataClient.toggleSection(s.toggle) }, onLongClick = onLong).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp).testTag("home.section.${s.id}")) {
         Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (s.glyph.isNotEmpty()) { Icon(glyphIcon(s.glyph), null, tint = glyphColor(headGlyphTone(s.id)), modifier = Modifier.size(14.dp).testTag("home.section.glyph.${s.id}")); Spacer(Modifier.width(8.dp)) }
             DMono(Tr.t(s.title).uppercase(), if (s.id == "needs") dcs.error else dcs.onSurfaceVariant, 11, bold = s.id == "needs")
             if (s.fold || s.kind == "threads" || s.kind == "agenda" || s.kind == "waiting") { Spacer(Modifier.width(6.dp)); DMono("${s.count}", dfaint, 11) }
             if (s.summary.isNotEmpty()) {
@@ -551,10 +584,17 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                         .testTag("home.section.thread.${r.id}"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // the row's status glyph (the hub's; a clock on a snoozed or due-wait row) leads it, in its tone's colour
+                    val glyph = r.glyph.ifEmpty { if (r.wake.isNotEmpty() || r.kind == "wait") "clock" else "" }
+                    if (glyph.isNotEmpty()) {
+                        val tone = if (r.kind == "wait") "wait" else if (r.wake.isNotEmpty()) "" else if (sectionId == "running") "run" else r.tone
+                        Icon(glyphIcon(glyph), r.tip.ifEmpty { null }, tint = glyphColor(tone), modifier = Modifier.size(16.dp).testTag("home.section.glyph.${r.id}"))
+                        Spacer(Modifier.width(10.dp))
+                    }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         // Line 1: title flush at gutter + right-aligned muted age
                         Row(verticalAlignment = Alignment.Top) {
-                            if (r.unread) {
+                            if (r.unread && glyph.isEmpty()) {
                                 Box(Modifier.padding(top = 6.dp, end = 6.dp).size(6.dp).background(dok, CircleShape))
                             }
                             Text(
@@ -579,7 +619,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                         // Line 2: leading round dot + plain coloured status word + muted metadata + right-aligned checks / due-wait actions
                         if ((pill != null && need == null) || meta.isNotEmpty() || r.checks == "passed" || r.checks == "failed" || (r.kind == "wait" && r.actions.isNotEmpty())) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                if (pill != null && need == null) StatusPill(pill)
+                                if (pill != null && need == null) StatusPill(pill, dot = r.glyph.isEmpty() && r.wake.isEmpty() && r.kind != "wait")
                                 if (pill != null && need == null && meta.isNotEmpty()) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
                                 if (meta.isNotEmpty()) {
                                     Text(

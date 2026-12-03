@@ -1023,3 +1023,61 @@
   color: var(--text);
   text-decoration: underline;
 }
+
+/* ---- Fold heads and status glyphs (2026-12-03): every head with rows folds (▸ shut, ▾ open, leading), and every row and head leads with
+   the hub's glyph (asks red, works blue, waits amber, finished green) on one column, the rows' titles on one edge ---- */
+.bp-side-section-toggle {
+  padding-left: 2px;
+  gap: 0;
+}
+.bp-side-section-toggle:hover {
+  background: var(--raise);
+}
+.bp-sec-chev.bp-sec-chev-lead {
+  margin-left: 0;
+  width: 10px;
+  font-size: 9px;
+  text-align: center;
+  color: var(--dim);
+}
+.bp-sec-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex-shrink: 0;
+  margin-right: 8px;
+}
+.bp-side-section-toggle .bp-sec-summary {
+  margin-left: 8px;
+}
+.bp-side-note-row .bp-sec-glyph {
+  margin-left: 0;
+}
+.bp-row-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex-shrink: 0;
+  margin-right: 8px;
+  align-self: center;
+}
+.bp-thread-row.bp-has-glyph {
+  display: flex;
+  align-items: center;
+}
+.bp-thread-row.bp-has-glyph > .bp-inbox-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.bp-thread-row.bp-inbox-row:not(.bp-run-compact) {
+  height: 42px;
+  min-height: 42px;
+}
+.bp-glyph-tone-bad { color: var(--bad); }
+.bp-glyph-tone-run { color: var(--accent); }
+.bp-glyph-tone-wait { color: var(--warn, var(--waiting)); }
+.bp-glyph-tone-ok { color: var(--ok); }
+.bp-glyph-tone-dim { color: var(--dim); }
+.bp-side-tabs-searching .bp-side-tab.active { box-shadow: none; }

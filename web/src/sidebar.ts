@@ -193,6 +193,10 @@ export interface SectionMenuItem {
 export interface SectionThreadRow {
   id: string;
   title: string;
+  /** The hub's status glyph (present/sections.rs `glyph`): asks, works, finished, failed, waits. */
+  glyph?: string;
+  /** What a finished row did, under the pointer (Recently finished's rows are two lines). */
+  tip?: string;
   word?: string;
   say?: string;
   want?: string;
@@ -329,6 +333,8 @@ export interface SidebarSection {
   id: string;
   kind: string;
   tab?: string;
+  /** The head's glyph (present/sections.rs `section_glyph`). */
+  glyph?: string;
   title: string;
   count?: number;
   more?: number;
@@ -596,6 +602,81 @@ export interface StatusPill {
 }
 
 /** Resolve an explicit, scannable icon+word status pill from hub `label`/`tone` or `word`/`want`. */
+const GLYPH_SVG_NS = "http://www.w3.org/2000/svg";
+const GLYPH_CIRCLE = "M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0";
+/** The hub's glyph names (present/sections.rs `glyph`, `section_glyph`) as Lucide paths, the desktop's icons (assets/icons.json). */
+export const GLYPH_PATHS: Record<string, string[]> = {
+  circle: [GLYPH_CIRCLE],
+  "circle-alert": [GLYPH_CIRCLE, "M12 8v4", "M12 16h.01"],
+  "circle-x": [GLYPH_CIRCLE, "M15 9l-6 6", "M9 9l6 6"],
+  "circle-pause": [GLYPH_CIRCLE, "M10 15V9", "M14 15V9"],
+  "circle-play": [GLYPH_CIRCLE, "M10 8l6 4-6 4z"],
+  "circle-check": [GLYPH_CIRCLE, "M9 12l2 2 4-4"],
+  user: ["M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", "M8 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0"],
+  "message-square": ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"],
+  radio: ["M4.9 19.1C1 15.2 1 8.8 4.9 4.9", "M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5", "M10 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0", "M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5", "M19.1 4.9C23 8.8 23 15.1 19.1 19"],
+  clock: [GLYPH_CIRCLE, "M12 6v6l4 2"],
+  layers: ["M12 2L2 7l10 5 10-5-10-5z", "M2 12l10 5 10-5", "M2 17l10 5 10-5"],
+  bell: ["M10.3 21a2 2 0 0 0 3.4 0", "M3.3 15.3A1 1 0 0 0 4 17h16a1 1 0 0 0 .7-1.7C19.4 14 18 12.5 18 8A6 6 0 0 0 6 8c0 4.5-1.4 6-2.7 7.3"],
+  archive: ["M3 3h18v5H3z", "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8", "M10 12h4"],
+  pin: ["M12 17v5", "M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"],
+  history: ["M3 12a9 9 0 1 0 9-9 9.8 9.8 0 0 0-6.7 2.7L3 8", "M3 3v5h5", "M12 7v5l4 2"],
+  moon: ["M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"],
+  folder: ["M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"],
+  check: ["M20 6L9 17l-5-5"],
+};
+/** A row with no `glyph` (an older hub, or a row this window adds itself): its glyph from its status word, "" for none. */
+export function glyphOfLabel(label: string): string {
+  switch (label.trim().toLowerCase()) {
+    case "approve": return "circle-alert"; case "input": return "message-square"; case "sign in": return "user";
+    case "failed": return "circle-x"; case "stopped": return "circle-pause"; case "working": case "running": return "circle-play";
+    case "background": return "radio"; case "limit": return "clock"; case "done": case "new": return "circle-check";
+    default: return "";
+  }
+}
+/** The colour tone of a row's glyph: its tone's (asks red, works blue, waits amber, finished green), else dim. */
+export function glyphTone(row: Pick<SectionThreadRow, "tone" | "status">): "bad" | "run" | "wait" | "ok" | "dim" {
+  const t = (row.tone ?? "").trim();
+  if (t === "bad" || t === "run" || t === "wait" || t === "ok") return t;
+  return "dim";
+}
+/** A head's glyph tone: what asks red, what works blue, what waits amber, what finished green, the rest dim (as GPUI's `head_token`). */
+export function headGlyphTone(id: string): "bad" | "run" | "wait" | "ok" | "dim" {
+  return id === "needs" ? "bad" : id === "running" ? "run" : id === "waiting" ? "wait" : id === "recent" ? "ok" : "dim";
+}
+/** A 12px glyph for the hub's name (an unknown one is the circle). */
+export function makeGlyph(name: string, tone: string, cls = "bp-row-glyph"): HTMLElement {
+  const wrap = document.createElement("span");
+  wrap.className = `${cls} bp-glyph-tone-${tone}`;
+  wrap.setAttribute("aria-hidden", "true");
+  wrap.setAttribute("data-glyph", GLYPH_PATHS[name] ? name : "circle");
+  const svg = document.createElementNS(GLYPH_SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "12");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  for (const d of GLYPH_PATHS[name] ?? GLYPH_PATHS.circle) {
+    const p = document.createElementNS(GLYPH_SVG_NS, "path");
+    p.setAttribute("d", d);
+    if (name === "circle-play" && d.endsWith("z") && d.startsWith("M10")) p.setAttribute("fill", "currentColor");
+    svg.appendChild(p);
+  }
+  wrap.appendChild(svg);
+  return wrap;
+}
+
+const SIDE_TAB_KEY = "bp.sidebar.tab";
+/** The tab the person left the sidebar on (Focus first). */
+export function loadSideTab(): SidebarTabId {
+  try { const v = globalThis.localStorage?.getItem(SIDE_TAB_KEY); if (v === "focus" || v === "projects" || v === "crew") return v; } catch { /* no storage */ }
+  return "focus";
+}
+function saveSideTab(tab: SidebarTabId): void { try { globalThis.localStorage?.setItem(SIDE_TAB_KEY, tab); } catch { /* no storage */ } }
+
 export function statusPillOf(row: Pick<SectionThreadRow, "label" | "tone" | "word" | "want" | "status" | "state" | "wake">): StatusPill | null {
   if (row.wake) return { icon: "◷", label: "Snoozed", tone: "dim" };
 
@@ -855,7 +936,7 @@ export class SidebarView {
   private listEl: HTMLElement;
   private connEl: HTMLElement;
   private filterText = "";
-  private activeTab: SidebarTabId = "focus";
+  private activeTab: SidebarTabId = loadSideTab();
   private crewOpen = false;
   private hubTabs: SideTab[] | null = null;
   private allFilter: "all" | "hw" | "sw" = "all";
@@ -1041,8 +1122,19 @@ export class SidebarView {
 
   public setActiveTab(tab: SidebarTabId): void {
     if (this.activeTab === tab) return;
+    this.pickTab(tab);
+  }
+
+  /** A tab pressed: that tab at once and from its top, kept for the next visit; a search on is ended (its results are under no tab). */
+  private pickTab(tab: SidebarTabId): void {
+    if (this.filterText) {
+      this.filterText = "";
+      this.filterInput.value = "";
+    }
     this.activeTab = tab;
+    saveSideTab(tab);
     this.render();
+    this.listEl.scrollTop = 0;
   }
 
   public getActiveTab(): SidebarTabId {
@@ -1123,14 +1215,9 @@ export class SidebarView {
         cnt.textContent = String(tb.count);
         btn.appendChild(cnt);
       }
-      btn.addEventListener("click", () => {
-        if (this.filterText) {
-          this.filterText = "";
-          this.filterInput.value = "";
-        }
-        this.activeTab = tb.id;
-        this.render();
-      });
+      // on the press itself, not its release: the tab changes the moment it is pressed
+      btn.addEventListener("mousedown", (e) => { if (e.button === 0) { e.preventDefault(); this.pickTab(tb.id); } });
+      btn.addEventListener("click", () => { if (this.activeTab !== tb.id) this.pickTab(tb.id); });
       frag.appendChild(btn);
     }
     this.tabsEl.replaceChildren(frag);
@@ -1229,9 +1316,8 @@ export class SidebarView {
       tab.setAttribute("data-testid", "crew-pop-open-tab");
       tab.addEventListener("click", () => {
         this.crewOpen = false;
-        this.activeTab = "crew";
         this.cb.onShowSidebar?.();
-        this.render();
+        this.pickTab("crew");
       });
       head.appendChild(tab);
       pop.appendChild(head);
@@ -1549,6 +1635,39 @@ export class SidebarView {
   }
 
   /** A projects heading with optional headAction (e.g. "Settle 3") and Add project's + at its right (first projects heading only). */
+  /** The sidebar's one Add project "+", on the first projects head drawn (none once drawn). */
+  private addProjectButton(): HTMLElement | null {
+    if (!this.cb.onAddProject || this.addShown) return null;
+    this.addShown = true;
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "bp-side-sec-plus bp-side-sec-btn";
+    add.textContent = "+";
+    const tip = t("sidebar.add.project", "Add project");
+    add.title = tip;
+    add.setAttribute("aria-label", tip);
+    add.setAttribute("data-testid", "sidebar-add-project");
+    add.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.cb.onAddProject?.();
+    });
+    return add;
+  }
+
+  /** Chats' "+": a new chat with no project. */
+  private newChatButton(): HTMLElement | null {
+    if (!this.cb.onNewChat) return null;
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "bp-side-sec-plus bp-side-sec-btn";
+    add.textContent = "+";
+    add.title = t("chats.new.noproject", "New chat (no project)");
+    add.setAttribute("aria-label", add.title);
+    add.setAttribute("data-testid", "section-new-chat");
+    add.addEventListener("click", (e) => { e.stopPropagation(); this.cb.onNewChat?.(); });
+    return add;
+  }
+
   private projectsHead(title: string, headAction?: SectionHeadAction): HTMLElement {
     const head = document.createElement("div");
     head.className = "bp-side-section-head";
@@ -1604,6 +1723,7 @@ export class SidebarView {
     count: number,
     isOpen: boolean,
     extraClass = "",
+    extras: HTMLElement[] = [],
   ): HTMLElement {
     const hasHeadAct = Boolean(sec.headAction && sec.headAction.label && sec.headAction.action && this.cb.onSidebarAct);
     const wrap = hasHeadAct ? document.createElement("div") : null;
@@ -1620,6 +1740,14 @@ export class SidebarView {
       if (sec.toggle) this.cb.onToggleSection?.(sec.toggle);
     });
 
+    // its fold first (▸ shut, ▾ open), then what kind of list it is, then its title and count
+    const chev = document.createElement("span");
+    chev.className = "bp-sec-chev bp-sec-chev-lead";
+    chev.textContent = isOpen ? "▾" : "▸";
+    chev.setAttribute("aria-hidden", "true");
+    btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    btn.appendChild(chev);
+    if (sec.glyph) btn.appendChild(makeGlyph(sec.glyph, headGlyphTone(sec.id), "bp-sec-glyph"));
     const lbl = document.createElement("span");
     lbl.className = "bp-sec-title";
     lbl.textContent = `${titleText} ${count}`;
@@ -1635,28 +1763,31 @@ export class SidebarView {
       btn.appendChild(sp);
     }
 
-    const chev = document.createElement("span");
-    chev.className = "bp-sec-chev";
-    chev.textContent = isOpen ? "⌄" : "›";
-    chev.setAttribute("aria-hidden", "true");
-
-    if (wrap && sec.headAction) {
-      const actBtn = document.createElement("button");
-      actBtn.type = "button";
-      actBtn.className = "bp-side-head-act" + (sec.headAction.icon === "undo" ? " bp-side-head-undo" : "");
-      actBtn.textContent = sec.headAction.icon === "undo" ? sec.headAction.label : `✓ ${sec.headAction.label}`;
-      const tipParts = [sec.headAction.hint, sec.headAction.names].filter(Boolean);
-      if (tipParts.length > 0) actBtn.title = tipParts.join(" — ");
-      actBtn.setAttribute("data-testid", `section-head-act-${sec.id}`);
-      actBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.cb.onSidebarAct?.(sec.headAction!.action, sec.headAction!.value);
-      });
-      wrap.append(btn, actBtn, chev);
-      return wrap;
+    if ((wrap && sec.headAction) || extras.length > 0) {
+      const box = wrap ?? document.createElement("div");
+      if (!wrap) {
+        box.className = `bp-side-section-head bp-side-fold-wrap ${extraClass}`.trim();
+        btn.className = "bp-side-section-toggle bp-side-fold-btn";
+      }
+      box.appendChild(btn);
+      if (sec.headAction && hasHeadAct) {
+        const actBtn = document.createElement("button");
+        actBtn.type = "button";
+        actBtn.className = "bp-side-head-act" + (sec.headAction.icon === "undo" ? " bp-side-head-undo" : "");
+        actBtn.textContent = sec.headAction.icon === "undo" ? sec.headAction.label : `✓ ${sec.headAction.label}`;
+        const tipParts = [sec.headAction.hint, sec.headAction.names].filter(Boolean);
+        if (tipParts.length > 0) actBtn.title = tipParts.join(" — ");
+        actBtn.setAttribute("data-testid", `section-head-act-${sec.id}`);
+        actBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.cb.onSidebarAct?.(sec.headAction!.action, sec.headAction!.value);
+        });
+        box.appendChild(actBtn);
+      }
+      for (const x of extras) box.appendChild(x);
+      return box;
     }
 
-    btn.appendChild(chev);
     return btn;
   }
 
@@ -2199,6 +2330,15 @@ export class SidebarView {
       }
     }
 
+    // the hub's status glyph leads the row (asks, works, finished, failed, waits) in place of the small dots
+    const glyphName = row.glyph || (isWaitDue ? "clock" : row.wake ? "clock" : glyphOfLabel(row.label ?? ""));
+    if (glyphName) {
+      el.querySelectorAll(".bp-inline-dot, .bp-wait-clock, .bp-unread-dot").forEach((d) => d.remove());
+      el.insertBefore(makeGlyph(glyphName, isWaitDue || row.wake ? (isWaitDue ? "wait" : "dim") : glyphTone(row)), el.firstChild);
+      el.classList.add("bp-has-glyph");
+    }
+    if (row.tip) el.title = row.tip;
+
     if (!row.off) {
       if (isWaitDue && row.page) {
         el.addEventListener("click", () => this.cb.onOpenProject?.(row.page!));
@@ -2333,6 +2473,7 @@ export class SidebarView {
 
     const head = document.createElement("div");
     head.className = "bp-side-section-head bp-side-note-row";
+    if (sec.glyph) head.appendChild(makeGlyph(sec.glyph, headGlyphTone(sec.id), "bp-sec-glyph"));
     const lbl = document.createElement("span");
     lbl.className = "bp-sec-title";
     const count = typeof sec.count === "number" ? sec.count : 0;
@@ -2495,7 +2636,9 @@ export class SidebarView {
 
         if (isFoldable) {
           const count = q ? rows.length : (sec.count ?? rows.length);
-          secWrap.appendChild(this.makeFoldHead(sec, sec.title.toUpperCase(), count, Boolean(sec.open) || Boolean(q)));
+          const title = sec.id === CHATS ? t("chats.title", sec.title).toUpperCase() : sec.title.toUpperCase();
+          const plus = sec.id === CHATS ? this.newChatButton() : null;
+          secWrap.appendChild(this.makeFoldHead(sec, title, count, Boolean(sec.open) || Boolean(q), sec.id === "needs" ? "bp-head-needs" : sec.id === "running" ? "bp-head-running" : "", plus ? [plus] : []));
         } else {
           const head = document.createElement("div");
           head.className = "bp-side-section-head" +
@@ -2640,7 +2783,8 @@ export class SidebarView {
 
         if (isFoldable) {
           const count = q ? projRows.length : (sec.count ?? projRows.length);
-          secWrap.appendChild(this.makeFoldHead(sec, sec.title.toUpperCase(), count, Boolean(sec.open) || Boolean(q)));
+          const plus = this.addProjectButton();
+          secWrap.appendChild(this.makeFoldHead(sec, sec.title.toUpperCase(), count, Boolean(sec.open) || Boolean(q), "", plus ? [plus] : []));
         } else {
           const count = q ? projRows.length : (sec.count ?? projRows.length);
           const titleWithCount = count > 0 ? `${sec.title.toUpperCase()} ${count}` : sec.title.toUpperCase();
@@ -3060,8 +3204,7 @@ export class SidebarView {
       goProj.className = "bp-text-act-btn";
       goProj.textContent = t("sidebar.tab.projects", "Projects");
       goProj.addEventListener("click", () => {
-        this.activeTab = "projects";
-        this.render();
+        this.pickTab("projects");
       });
       empty.append(msg, goProj);
       frag.appendChild(empty);

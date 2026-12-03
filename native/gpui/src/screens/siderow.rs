@@ -28,13 +28,24 @@ pub fn dot_of(status: &str, state: &str) -> Dot {
     }
 }
 
-/// The 6 px dot of a row.
+/// The colour token of a row's glyph: its tone's (the hub's `tone`: asks red, works blue, waits amber, finished green), else its dot's.
+pub fn glyph_token(t: &Value) -> &'static str {
+    match t["tone"].as_str().unwrap_or("") { "bad" => "bad", "run" => "accent", "wait" => "waiting", "ok" => "ok",
+        _ => if t["status"] == "snoozed" { "dim" } else { dot_of(t["status"].as_str().unwrap_or(""), t["state"].as_str().unwrap_or("")).token } }
+}
+/// The width of a row's glyph slot (its icon is 12 px), so every row's title starts on one edge.
+pub const GLYPH: f32 = 14.;
+/// A row's status glyph: the hub's `glyph` (present/sections.rs `glyph`: asks, works, finished, failed, waits) in its tone's colour; a row of
+/// an older hub keeps its 6 px dot, centred in the same slot.
 pub fn dot(light: bool, t: &Value) -> AnyElement {
-    // a snoozed thread (a row of Waiting): a small clock where the dot is, so it does not read as a project or as work
-    if t["status"] == "snoozed" { return div().w(px(6.)).flex_shrink_0().flex().justify_center().child(crate::art::icon("clock", 11., theme::color(light, "dim"))).into_any_element() }
+    let g = t["glyph"].as_str().unwrap_or("");
+    let g = if g.is_empty() && t["status"] == "snoozed" { "clock" } else { g };
+    if !g.is_empty() {
+        return div().w(px(GLYPH)).flex_shrink_0().flex().items_center().justify_center().child(crate::art::icon(super::badge::glyph_name(g), 12., theme::color(light, glyph_token(t)))).into_any_element()
+    }
     let k = dot_of(t["status"].as_str().unwrap_or(""), t["state"].as_str().unwrap_or(""));
     let col = theme::color(light, k.token);
-    div().size(px(6.)).flex_shrink_0().when(k.round, |d| d.rounded_full()).when(k.hollow, |d| d.border_1().border_color(col)).when(!k.hollow, |d| d.bg(col)).into_any_element()
+    div().w(px(GLYPH)).flex_shrink_0().flex().justify_center().child(div().size(px(6.)).when(k.round, |d| d.rounded_full()).when(k.hollow, |d| d.border_1().border_color(col)).when(!k.hollow, |d| d.bg(col))).into_any_element()
 }
 
 /// Whether the hub's open rename is this row's (`qid`, the row's qualified id) of this kind ("thread" or "project").
@@ -139,8 +150,8 @@ pub fn pill(light: bool, t: &Value) -> Option<Pill> {
 /// The lines an Inbox row has under its title and its label line: the hub's `detail` (what it asks, the step it is on, what it did) and `next`
 /// (the decision it leaves the person). Present/home.rs writes them; a row with neither is the two lines it was.
 pub fn inbox_extra(t: &Value) -> usize { ["detail", "next"].iter().filter(|k| !string(t, k).trim().is_empty()).count() }
-/// An Inbox row's height at scale 1: title and label line (38), and 16 for each line of `inbox_extra`.
-pub fn inbox_height(t: &Value) -> f32 { 38. + 16. * inbox_extra(t) as f32 }
+/// An Inbox row's height at scale 1: title and label line with room above and below (42), and 16 for each line of `inbox_extra`.
+pub fn inbox_height(t: &Value) -> f32 { 42. + 16. * inbox_extra(t) as f32 }
 /// How the hub's `checks` word reads on a row: its mark and colour token ("passed": a tick in the ok colour, "failed": a cross in the bad one).
 pub fn checks_mark(word: &str) -> Option<(&'static str, &'static str)> { match word { "passed" => Some(("\u{2713}", "ok")), "failed" => Some(("\u{d7}", "bad")), _ => None } }
 /// What a row's label line says after its age: how its checks went, then the pull requests and commits it names (`refs`), each opening its link
@@ -218,7 +229,7 @@ pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &st
         .border_l_2().border_color(if selected { c("accent") } else { transparent_black().into() }).when(selected, |d| d.bg(raise)).cursor_pointer().hover(move |s| s.bg(raise))
         .when(!off, |d| d.on_mouse_down(MouseButton::Left, cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })))
         .on_mouse_down(MouseButton::Right, { let row = t.clone(); cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::thread_items(&row, ""); this.ctx_open(e.position, items, cx); }) })
-        .child(div().w(px(6.)).flex_shrink_0().flex().justify_center().child(dot(light, t)))
+        .child(dot(light, t))
         // the title has the row; its project is a short column at its end (whole or cut at the column, never mid-row), then its age
         // the title has the row: its project takes only the room the title leaves (a column of 64 at most, cut at its end, gone before the
         // title loses a letter to it), then its age. Under the pointer the project and the age give their place whole to the row's actions
@@ -254,12 +265,12 @@ pub fn wait_due_row(cx: &mut Context<Backplane>, light: bool, t: &Value, ctl: &m
     crate::ui::with_rect(div().id(SharedString::from(format!("wait-{id}"))), { let p = pid.clone(); move || format!("wait:{p}") })
         .flex().items_center().pl(px(super::sidetabs::GUTTER - 2.)).pr(px(super::sidetabs::GUTTER - 4.)).h(crate::scale::tpx(38.)).border_l_2().border_color(transparent_black()).cursor_pointer().hover(move |s| s.bg(theme::color(light, "raise")))
         .on_click(cx.listener(move |this, _, _, cx| this.open_project(pid.clone(), cx)))
+        .gap(px(8.)).child(div().w(px(GLYPH)).flex_shrink_0().flex().justify_center().child(crate::art::icon("clock", 12., c(WAIT))))
         .child(div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.))
             .child(div().w_full().flex().items_center().gap_2().pr(px(4.)).line_height(crate::scale::tpx(18.))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(crate::streamer::project_shown(&string(t, "title"))))
                 .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago")))))
             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
-                .child(word_dot(light, WAIT))
                 .child(div().flex_shrink_0().text_color(c(WAIT)).child(crate::i18n::trs(&string(t, "label"))))
                 .child(sep(light))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(crate::i18n::trs(&string(t, "detail"))))
@@ -268,16 +279,13 @@ pub fn wait_due_row(cx: &mut Context<Backplane>, light: bool, t: &Value, ctl: &m
 }
 /// The colour token of what waits on the world (Fab, Parts, Print, Bench, Review): amber, apart from the red of what asks and failed.
 pub const WAIT: &str = "warn";
-/// The dot before a row's word, in the word's colour: one shape for every state (the word says which).
-pub fn pill_dot(p: &Option<Pill>) -> Option<AnyElement> { p.as_ref().map(|p| word_dot(p.light, p.token)) }
-pub fn word_dot(light: bool, token: &str) -> AnyElement { div().size(px(6.)).flex_shrink_0().rounded_full().bg(theme::color(light, token)).into_any_element() }
 /// The colour token of a label's tone.
 pub fn pill_token(tone: &str) -> &'static str { match tone { "bad" => "bad", "run" => "accent", "wait" => "waiting", "ok" => "ok", _ => "dim" } }
 pub trait PillEl { fn clone_el(&self) -> Option<AnyElement>; }
 impl PillEl for Option<Pill> {
     fn clone_el(&self) -> Option<AnyElement> {
         let p = self.as_ref()?; let col = theme::color(p.light, p.token);
-        // a plain word in its tone's colour, no box: the dot before it (`pill_dot`) and this word say the row's state
+        // a plain word in its tone's colour, no box: the dot before it (the row's glyph) and this word say the row's state
         Some(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(col).child(crate::i18n::trs(&p.text)).into_any_element())
     }
 }
@@ -399,9 +407,9 @@ impl Backplane {
 mod tests {
     #[test] fn an_inbox_row_grows_a_line_for_its_detail_and_one_for_what_is_next() {
         use serde_json::json;
-        assert_eq!(super::inbox_height(&json!({"title":"t"})), 38., "a row the hub says nothing more about is the two lines it was");
-        assert_eq!(super::inbox_height(&json!({"detail":"Running the tests (2/3)","next":""})), 54.);
-        assert_eq!(super::inbox_height(&json!({"detail":"Landed the fix","next":"Port it to the phones?"})), 70.);
+        assert_eq!(super::inbox_height(&json!({"title":"t"})), 42., "a row the hub says nothing more about is the two lines it was");
+        assert_eq!(super::inbox_height(&json!({"detail":"Running the tests (2/3)","next":""})), 58.);
+        assert_eq!(super::inbox_height(&json!({"detail":"Landed the fix","next":"Port it to the phones?"})), 74.);
         assert_eq!(super::inbox_extra(&json!({"detail":"  ","next":null})), 0);
         assert_eq!(super::agenda_label("task", "blocked"), Some(("inbox.task.blocked", "bad")));
         assert_eq!(super::agenda_label("task", "todo"), Some(("inbox.task.todo", "dim")));
