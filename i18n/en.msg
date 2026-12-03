@@ -5138,6 +5138,7 @@ gpui.rail.badge.diff = {n} files changed
 gpui.rail.badge.review = {n} checks failing
 gpui.rail.badge.terminal = A terminal is running
 gpui.rail.badge.browser = A page is open
+gpui.rail.add.beside = Add beside the focused tile
 gpui.panestate.next.board = Ask an agent to lay one out.
 gpui.panestate.next.schematic = Ask an agent to draw one.
 gpui.panestate.next.solid = Ask an agent to lay out a board.

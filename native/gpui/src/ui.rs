@@ -14,6 +14,8 @@ pub(crate) struct RailRow<'a> {
     pub fold: bool,
     /// The hub's `badge`: its text (empty for a dot) and tone.
     pub badge: Option<(&'a str, &'a str)>,
+    /// The hub's `under`: the entry is offered from this row's header (Gerbers under Board), whose row is lit while it is on show.
+    pub under: &'a str,
 }
 
 /// The address of the link under the pointer, at the bottom left of a list of messages (the thread, a room, a swarm): on one line, as wide as it
@@ -33,7 +35,7 @@ pub(crate) fn rail_rows(viewer: &Value, simulation: bool) -> Vec<RailRow<'_>> {
             let field = |name: &str| row[name].as_str().unwrap_or("");
             RailRow { id: field("id"), label: field("label"), icon: field("icon"), group: field("group"),
                 key: field("key"), state: field("state"), why: field("why"), present: row["present"] == true,
-                fold: row["fold"] == true, badge: row["badge"].is_object().then(|| (row["badge"]["text"].as_str().unwrap_or(""), row["badge"]["tone"].as_str().unwrap_or("dim"))) }
+                fold: row["fold"] == true, under: field("under"), badge: row["badge"].is_object().then(|| (row["badge"]["text"].as_str().unwrap_or(""), row["badge"]["tone"].as_str().unwrap_or("dim"))) }
         }).collect();
     }
     // Older hubs send choices and simFrame. Keep their existing rail and grouping.
@@ -162,7 +164,7 @@ fn rail_badge_tone(tone: &str) -> &'static str { match tone { "accent" => "accen
 fn rail_badge(light: bool, text: &str, tone: &str) -> Div {
     let tone = rail_badge_tone(tone);
     let ink = theme::color(light, tone);
-    let at = div().absolute().top(crate::scale::tpx(4.)).left(crate::scale::tpx(41.));
+    let at = div().absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(45.));
     if text.is_empty() { return at.size(crate::scale::tpx(6.)).bg(ink); }
     let at = at.h(crate::scale::tpx(13.)).min_w(crate::scale::tpx(13.)).px(crate::scale::tpx(3.)).flex().items_center().justify_center()
         .border_1().border_color(ink).text_size(crate::scale::tpx(9.)).line_height(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD);
@@ -1391,6 +1393,9 @@ impl Render for Backplane {
         for row in rows.iter().filter(|row| rail_row_hidden(row.group) && row.state != "disabled") {
             ctl.push(CtlEntry { id: format!("rail:{}", row.label), label: row.label.into(), ctl: Ctl::Rail(row.id.into()) });
         }
+        // an entry offered from another's header (the hub's `under`) lights that row while it is on show, so the rail never has none lit
+        let lit_under: Vec<&str> = rows.iter().filter(|row| !row.under.is_empty() && row.state != "disabled"
+            && viewer_row_on(row, kicad_on, self.screens.rail_pending.as_deref(), &active_kind)).map(|row| row.under).collect();
         let rows: Vec<_> = rows.into_iter().filter(|row| !rail_row_hidden(row.group) && !row.fold).collect();
         let labels: Vec<_> = rows.iter().map(|row| trs(row.label)).collect();
         let (label_size, ellipsis) = self.screens.rail_labels.size(&labels, &self.local.font, f32::from(crate::scale::tpx(11.)), window);
@@ -1408,7 +1413,7 @@ impl Render for Backplane {
             let disabled = row.state == "disabled";
             let active = !disabled && match id {
                 "terminal" => self.screens.term.open,
-                _ => viewer_row_on(&row, kicad_on, self.screens.rail_pending.as_deref(), &active_kind),
+                _ => lit_under.contains(&id) || viewer_row_on(&row, kicad_on, self.screens.rail_pending.as_deref(), &active_kind),
             };
             if !is_tool {
                 if active { selected_row = Some((row.id, page_top)); }
@@ -1473,6 +1478,20 @@ impl Render for Backplane {
                 }
                 button = button.cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text")))
                     .tooltip(crate::keys::tip_left_of(&tooltip, light, at.clone())).children(cap_el);
+                // Add beside in one press: a plus at the row's top left while the pointer is on a row that is not the one on show
+                // (what Shift-click and the middle button do, without having to know them).
+                if add_beside && !active {
+                    let kind = id.to_owned();
+                    let group = SharedString::from(format!("rail-row-{id}"));
+                    let plus = div().id(SharedString::from(format!("rail-add-{id}"))).absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.))
+                        .size(crate::scale::tpx(15.)).flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel"))
+                        .invisible().group_hover(group.clone(), |s| s.visible()).hover(|s| s.border_color(c("accent")))
+                        .child(ic(light, "plus", 11., "text"))
+                        .tooltip(crate::keys::tip(&crate::i18n::t("gpui.rail.add.beside"), "", light))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { crate::screens::tile_menu::rail_add(this, &kind, cx); cx.stop_propagation(); }));
+                    ctl.push(CtlEntry { id: format!("rail-add:{}", row.label), label: row.label.into(), ctl: Ctl::None });
+                    button = button.group(group).child(with_rect(div().absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.)).size(crate::scale::tpx(15.)), || format!("rail-add:{id}"))).child(plus);
+                }
                 let action = match id {
                     "terminal" => Ctl::ToggleTerminal, "commands" => Ctl::OpenPalette, "simulation" => Ctl::KicadAct("simulation".into()),
                     "diff" => Ctl::Node("diff".into(), "".into()), _ => Ctl::Rail(id.into()),
@@ -1977,7 +1996,7 @@ mod tests {
         }
     }
 
-    use super::{bot_crumb, kicad_lit_id, kicad_rail_id, rail_inventory_json, rail_lit_id, rail_metric_change, rail_off_page, rail_rows, rail_rows_off, viewer_row_on, RailInvRow, RailRow};
+    use super::{bot_crumb, kicad_lit_id, kicad_rail_id, rail_inventory_json, rail_lit_id, rail_metric_change, rail_off_page, rail_rows, rail_rows_off, rail_badge_tone, rail_tip_lines, viewer_row_on, RailInvRow, RailRow};
     use serde_json::{json, Value};
     #[test]
     fn rail_rows_follow_hub_order_content_and_empty_list() {
