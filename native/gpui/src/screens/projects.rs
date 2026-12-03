@@ -830,8 +830,26 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
     let loaded = hp == pid;
     let root = if loaded { let r = string(&snap, "root"); if r.is_empty() { string(p, "root") } else { r } } else { string(p, "root") };
     let top = threads.first().map(|t| string(t, "id"));
+    let mut host_chip: Option<AnyElement> = None;
+    // the panes beside the page (and the rail's counts) are one thread's of the project: which one, at the right end of the page's name, and a press opens
+    // it; a thread the page made only to carry them, with nothing written in it yet, is "this project"
+    { let th = &data["thread"]; let id = string(th, "id");
+      if !id.is_empty() && super::viewer::is_open(th) && !page_foreign(data, Some(pid), &id) {
+        let quiet = data["projectPage"]["hostQuiet"] == true;
+        let title = { let t = string(th, "title"); if t.is_empty() { crate::i18n::trs("New thread") } else { t } };
+        /* i18n-ok: a ctl id */ ctl.push(CtlEntry { id: "page-host".into(), label: title.clone(), ctl: Ctl::Select(id.clone()) });
+        let chip = crate::ui::with_rect(div().id("page-host"), || "page-host".to_string()).flex_shrink().min_w_0().max_w(gpui::relative(0.6)).flex().items_center().gap_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
+            .child(crate::ui::ic(light, "layout-panel-left", 12., "dim"));
+        let chip = if quiet { chip.child(div().flex_shrink_0().child(crate::i18n::trs("Panes of this project"))) } else {
+            chip.child(div().flex_shrink_0().child(crate::i18n::trs("Panes of")))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(crate::streamer::shown(&title)))
+                .child(crate::ui::ic(light, "chevron-right", 12., "dim")) };
+        host_chip = Some(chip.on_click(cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))).into_any_element());
+      } }
     let mut out: Vec<AnyElement> = vec![
-        div().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(crate::streamer::project_shown(&string(p, "title"))).into_any_element(),
+        div().flex().items_center().justify_between().gap_3()
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(crate::streamer::project_shown(&string(p, "title"))))
+            .children(host_chip).into_any_element(),
         div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::streamer::shown(&folder_shown(&root, &std::env::var("HOME").unwrap_or_default()))).into_any_element(),
     ];
     // the hub's word that this machine's folder of the project is gone (present/sections.rs `folder_gone`)
@@ -879,21 +897,6 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
             .child(crate::ui::with_rect(action_button(cx, light, "page-push", "arrow-up", crate::i18n::trs("Push"), false), || "page-push".to_string())
                 .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Rpc("project.push".into(), super::settings::Secret(serde_json::json!({"project": pid2.clone()})), "project-push")); cx.notify(); })));
     }
-    // the panes beside the page (and the rail's counts) are one thread's of the project: which one, at the row's right end, and a press opens
-    // it; a thread the page made only to carry them, with nothing written in it yet, is "this project"
-    { let th = &data["thread"]; let id = string(th, "id");
-      if !id.is_empty() && super::viewer::is_open(th) && !page_foreign(data, Some(pid), &id) {
-        let quiet = data["projectPage"]["hostQuiet"] == true;
-        let title = { let t = string(th, "title"); if t.is_empty() { crate::i18n::trs("New thread") } else { t } };
-        /* i18n-ok: a ctl id */ ctl.push(CtlEntry { id: "page-host".into(), label: title.clone(), ctl: Ctl::Select(id.clone()) });
-        let chip = crate::ui::with_rect(div().id("page-host"), || "page-host".to_string()).ml_auto().min_w_0().flex().items_center().gap_1().h(crate::scale::tpx(30.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
-            .child(crate::ui::ic(light, "layout-panel-left", 12., "dim"));
-        let chip = if quiet { chip.child(div().flex_shrink_0().child(crate::i18n::trs("Panes of this project"))) } else {
-            chip.child(div().flex_shrink_0().child(crate::i18n::trs("Panes of")))
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(crate::streamer::shown(&title)))
-                .child(crate::ui::ic(light, "chevron-right", 12., "dim")) };
-        bar = bar.child(chip.on_click(cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))));
-      } }
     out.push(bar.into_any_element());
     if loaded && buy_button(&card).is_some() {
         let (lead_days, warns) = fab_estimate_meta(&card);

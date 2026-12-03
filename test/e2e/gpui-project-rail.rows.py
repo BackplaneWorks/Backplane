@@ -63,7 +63,7 @@ for pid, name, want_rail in [('hw', 'boost-48v', HARD), ('sw', 'firmware-bms', C
         log('persist-' + pid, in_thread == 2 and len(panes()) == 2, 'the page\'s two panes in its thread (%d) and back on the page (%d)' % (in_thread, len(panes())))
         press_rail('Terminal'); pause(3); shot('%s-%s-terminal' % (pre, name)); press_rail('Terminal'); pause(1.5)
         # a loaded page in the Browser (its dot), when the hub has its browser helper (BACKPLANE_BROWSER): the rig's own start page
-        press_rail('Browser'); pause(6)
+        press_rail('Browser'); pause(12)
         xin('move', 520, 18); shot('%s-%s-browser' % (pre, name))
     log('shut-' + pid, shut_panes(), 'the panes of %s shut' % name)
 json.dump(results, open(P('results.json'), 'w'), indent=1)
