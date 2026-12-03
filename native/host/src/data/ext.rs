@@ -754,10 +754,14 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 // that needs a thread folded and saying why; the terminal is the room's own (`room:<id>`, term/mod.rs)
                 let room = s(p, "room");
                 if !room.is_empty() {
+                    // a swarm's page keeps the rail of the thread its viewer shows (present/rail.rs `room`, the one rule): no list of its own
+                    let swarm = match crate::bots::api::of(hub) { Some(b) => b.world().await.room(room).is_some_and(|r| r.swarm()), None => false };
                     let mut items = rail(RailInput { no_project: true, ..Default::default() });
-                    crate::present::rail::off(&mut items);
-                    crate::present::rail::live(&mut items, 0, false, &crate::present::rail::terminal(&hub.info_now(), &format!("room:{room}")));
-                    return Ok(json!({"rail": items, "has": {"board": false, "schematic": false, "mech": false, "gerbers": false}, "mode": "room"}));
+                    let has = json!({"board": false, "schematic": false, "mech": false, "gerbers": false});
+                    if !crate::present::rail::room(&mut items, swarm, &crate::present::rail::terminal(&hub.info_now(), &format!("room:{room}"))) {
+                        return Ok(json!({"rail": null, "has": has, "mode": "swarm"}));
+                    }
+                    return Ok(json!({"rail": items, "has": has, "mode": "room"}));
                 }
                 let (mut items, has) = if machines::is_far(th) {
                     machines::far_root(hub, th).ok_or_else(|| err("that thread has no folder"))?;
