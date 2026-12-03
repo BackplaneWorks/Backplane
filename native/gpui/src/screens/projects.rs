@@ -24,6 +24,13 @@ pub struct Projects {
     pub board_edit: Option<(String, String, std::time::Instant)>,
     /// The page's viewer buttons: (the thread it opened, the view kind), sent as `view-kind` once that thread is on show.
     pub view_edit: Option<(String, &'static str)>,
+    /// A rail press on the page that adds a pane beside the focused one: (the thread it opened, the kind), added once that thread is on show.
+    pub add_edit: Option<(String, String)>,
+    /// A rail press on the page of a project with no thread: (the project, what was pressed, when). The project's first thread was asked for
+    /// (`new-thread`, once); the press is done on it when the hub names it as the page's host.
+    pub host_wait: Option<(String, PageDo, std::time::Instant)>,
+    /// The page's Terminal press is waiting for the window (the next frame opens it on the thread just selected under the page).
+    pub term_want: bool,
     /// The page's Buy it: the thread it opened (the one the hub's button names), whose own Buy it (`fab-buy`) is pressed once that thread is on show.
     pub buy_edit: Option<String>,
     /// Send on a project's page (0.14's home composer): (the thread on show before, the message, when), sent once the new thread the page
@@ -73,7 +80,7 @@ pub fn answered(this: &mut Backplane, tag: u64, reply: &Value, cx: &mut Context<
     let (_, m, pid) = h.asks.remove(i);
     if pid != h.pid || reply["ok"] != true { return true }
     let r = reply["result"].clone();
-    if m == "project.home" { if r.get("artifacts").is_some() { h.readme = r["readme"].as_array().map(|n| super::md::parse(n)).unwrap_or_default(); h.snap = r; } } else { h.card = r; }
+    if m == "project.home" { if r.get("artifacts").is_some() { h.readme = readme_untitled(r["readme"].as_array().map(|n| super::md::parse(n)).unwrap_or_default(), r["root"].as_str().unwrap_or("")); h.snap = r; } } else { h.card = r; }
     cx.notify(); true
 }
 /// The goal and notes as the person wrote them (`.backplane/intent.md`), a line each: (kind, text): "h" a heading, "li" a list item, "p" text.
@@ -365,8 +372,25 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         if shown == th && this.selected.rsplit('|').next() == Some(th.as_str()) && this.data["thread"]["loading"] != true {
             // (the hub's idempotent `view`; a page already on show stays: a second Files would shut it)
             this.screens.projects.view_edit = None; let v = &this.data["thread"]["viewer"];
-            if !(v["open"].as_str().map_or(false, |o| !o.is_empty()) && super::viewer::active_kind(v, None) == kind) { let _ = this.tx.try_send(super::viewer::view_kind(kind)); }
+            // (and only a page this project has: a Board that followed from a hardware project's page opens nothing on a code repository's)
+            if !(v["open"].as_str().map_or(false, |o| !o.is_empty()) && super::viewer::active_kind(v, None) == kind) && crate::ui::rail_enabled(v, kind) { let _ = this.tx.try_send(super::viewer::view_kind(kind)); }
         }
+    }
+    if let Some((th, kind)) = this.screens.projects.add_edit.clone() {
+        let shown = string(&this.data["thread"], "id"); let shown = shown.rsplit('|').next().unwrap_or("").to_string();
+        if shown == th && this.selected.rsplit('|').next() == Some(th.as_str()) && this.data["thread"]["loading"] != true {
+            this.screens.projects.add_edit = None;
+            // (a thread with no pane up has nothing to add beside: the page opens alone, as a plain press)
+            if super::tile_menu::picker_target(&this.data["thread"]).is_some() && super::viewer::is_open(&this.data["thread"]) { super::tile_menu::rail_add(this, &kind, cx); }
+            else if kind == "diff" { this.rail_press("diff", "", cx); }
+            else if let Some(PageDo::View(k)) = page_do(&kind, false) { let _ = this.tx.try_send(super::viewer::view_kind(k)); }
+        }
+    }
+    // the first thread a press on a threadless project's page asked for: the hub names it as the page's host, and the press is done on it
+    if let Some((pid, what, at)) = this.screens.projects.host_wait.clone() {
+        let host = if this.project_page.as_deref() == Some(pid.as_str()) { page_of(&this.data, &pid).map(|pp| string(pp, "host")).unwrap_or_default() } else { String::new() };
+        if !host.is_empty() { this.screens.projects.host_wait = None; this.page_act(host, what, cx); }
+        else if at.elapsed() > std::time::Duration::from_secs(10) || this.project_page.as_deref() != Some(pid.as_str()) { this.screens.projects.host_wait = None; }
     }
     if let Some(th) = this.screens.projects.buy_edit.clone() {
         let shown = string(&this.data["thread"], "id"); let shown = shown.rsplit('|').next().unwrap_or("").to_string();
@@ -622,17 +646,54 @@ pub fn page_title(data: &Value, page: Option<&str>) -> Option<String> { page.and
 pub fn open_made(id: &str, listed: &[String]) -> Option<String> {
     listed.iter().find(|t| t.rsplit_once('|').map_or(t.as_str(), |(_, x)| x) == id).cloned().or_else(|| (!id.is_empty() && !id.contains('~')).then(|| id.to_string()))
 }
+/// What a rail press does on a project's page that no thread of the project is under yet.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageDo { View(&'static str), Add(String), Diff, Terminal }
+/// The rail entry `id` pressed on a project's page (`add`: its + or Shift, a pane beside the focused one), as what to do on the project's thread.
+pub fn page_do(id: &str, add: bool) -> Option<PageDo> {
+    if add { return (id != "terminal" && id != "commands").then(|| PageDo::Add(id.to_string())) }
+    match id {
+        "terminal" => Some(PageDo::Terminal), "diff" => Some(PageDo::Diff), "simulation" => Some(PageDo::View("schematic")),
+        _ => ["board", "schematic", "3d", "gerbers", "split", "mech", "files", "review", "browser"].into_iter().find(|k| *k == id).map(PageDo::View),
+    }
+}
+/// The hub's word for the page on show (`projectPage`, present/screen.rs `page_rail`), once it is that project's: its rail and its host.
+fn page_of<'a>(data: &'a Value, page: &str) -> Option<&'a Value> {
+    let pp = &data["projectPage"];
+    (pp["rail"].is_array() && string(&pp["project"], "id").rsplit('|').next() == Some(page)).then_some(pp)
+}
+/// The threads the sidebar lists for a project (its pins and a few more: not all of them).
+fn listed(p: &Value) -> Vec<String> {
+    p["threads"].as_array().into_iter().flatten().chain(p["settled"].as_array().into_iter().flatten()).map(|t| string(t, "id")).filter(|i| !i.is_empty()).collect()
+}
+/// The project's thread that carries its page's panes: the hub's host (the thread selected while it is the project's, else its most recent;
+/// "" for a project with no thread), or, until the hub has answered for this page, the first thread the sidebar lists for it.
+pub fn page_host(data: &Value, page: &str) -> String {
+    if let Some(pp) = page_of(data, page) { return string(pp, "host") }
+    find(data, page).and_then(|p| listed(p).into_iter().next()).unwrap_or_default()
+}
+/// Whether a project's page is on show over a thread that is not the project's (the one open before the page, or none): then nothing of that
+/// thread belongs beside the page, not its rail, its panes nor its badges.
+pub fn page_foreign(data: &Value, page: Option<&str>, selected: &str) -> bool {
+    let Some(p) = page.and_then(|pg| find(data, pg).map(|p| (pg, p))) else { return false };
+    let sel = selected.rsplit('|').next().unwrap_or("");
+    match page_of(data, p.0) { Some(pp) => sel.is_empty() || string(pp, "host") != sel, None => !listed(p.1).iter().any(|i| i.rsplit('|').next() == Some(sel)) }
+}
+/// The rail a project's page draws while no thread of the project is under it (or its thread is still loading): the hub's list for the
+/// project's own folder, with the host's live signals; an empty list for the frame or two before the hub has answered for this page.
+pub fn page_rail(data: &Value, page: Option<&str>, selected: &str, thread_rail: bool) -> Option<Value> {
+    let pg = page.filter(|pg| find(data, pg).is_some())?;
+    if !page_foreign(data, page, selected) && thread_rail { return None }
+    Some(page_of(data, pg).map_or_else(|| serde_json::json!([]), |pp| pp["rail"].clone()))
+}
 pub fn leaves_page(action: &str) -> bool { matches!(action, "bot" | "room" | "link-open" | "link-file" | "select") }
 /// A viewer page asked for (the rail, its key) while a project's page is on show: the viewer is that project's, never the thread's that was open before the
-/// page. The thread to show it on (the project's top one, the page staying) and the kind; None when the thread selected is already one of the project's,
-/// the project has no thread, or the kind is not a project's (the Browser).
+/// page. The thread to show it on (the page's host, the page staying) and the kind; None when the thread selected is already the project's, the project
+/// has no thread (the press makes its first: `Backplane::page_press`), or `kind` is no page.
 pub fn page_view(data: &Value, page: Option<&str>, selected: &str, kind: &str) -> Option<(String, &'static str)> {
-    let k = ["board", "schematic", "3d", "gerbers", "split", "mech", "files", "review"].into_iter().find(|k| *k == kind)?;
-    let p = find(data, page?)?;
-    let ids: Vec<String> = p["threads"].as_array().into_iter().flatten().chain(p["settled"].as_array().into_iter().flatten()).map(|t| string(t, "id")).filter(|i| !i.is_empty()).collect();
-    let sel = selected.rsplit('|').next().unwrap_or("");
-    if ids.iter().any(|i| i.rsplit('|').next() == Some(sel)) { return None }
-    ids.into_iter().next().map(|i| (i, k))
+    let Some(PageDo::View(k)) = page_do(kind, false) else { return None };
+    if !page_foreign(data, page, selected) { return None }
+    Some(page_host(data, page?)).filter(|h| !h.is_empty()).map(|h| (h, k))
 }
 /// The sidebar's project with this (raw) id.
 pub fn find<'a>(data: &'a Value, pid: &str) -> Option<&'a Value> {
@@ -725,6 +786,25 @@ pub fn anchors(blocks: &[super::md::Block]) -> std::collections::HashMap<String,
     for (i, b) in blocks.iter().enumerate() { walk(b, i, &mut out) }
     out
 }
+/// The README without a first heading that only repeats the project's name (its folder's): the page says it at its top already, and the
+/// same words twice in the same weight read as two pages. A heading that says more ("boost-48v: 480 W converter") stays.
+pub fn readme_untitled(mut blocks: Vec<super::md::Block>, root: &str) -> Vec<super::md::Block> {
+    use super::md::{Block as B, Inline};
+    let norm = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let name = norm(root.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(""));
+    let at = blocks.iter().position(|b| !matches!(b, B::Anchor(_)));
+    let title = at.and_then(|i| match &blocks[i] {
+        B::Heading(1, spans) => Some(spans.iter().map(|x| x.text.as_str()).collect::<String>()),
+        B::Flow(parts, 1) if parts.iter().all(|x| matches!(x, Inline::Text(_))) => Some(parts.iter().map(|x| match x { Inline::Text(sp) => sp.iter().map(|x| x.text.as_str()).collect::<String>(), _ => String::new() }).collect()),
+        _ => None });
+    if let (Some(i), Some(t)) = (at, title) { if !name.is_empty() && norm(&t) == name { blocks.remove(i); } }
+    blocks
+}
+/// The folder as the page's second line says it: the person's home as `~`.
+pub fn folder_shown(root: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    match root.strip_prefix(home) { Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"), _ => root.to_string() }
+}
 /// One README block, as the page's list draws it.
 pub fn readme_block(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, home: &Home, i: usize, doc: &super::timeline::Doc) -> AnyElement {
     let Some(b) = home.readme.get(i) else { return div().into_any_element() };
@@ -749,12 +829,12 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
     let top = threads.first().map(|t| string(t, "id"));
     let mut out: Vec<AnyElement> = vec![
         div().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(crate::streamer::project_shown(&string(p, "title"))).into_any_element(),
-        div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::streamer::shown(&root)).into_any_element(),
+        div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::streamer::shown(&folder_shown(&root, &std::env::var("HOME").unwrap_or_default()))).into_any_element(),
     ];
     // the hub's word that this machine's folder of the project is gone (present/sections.rs `folder_gone`)
     let gone = string(&data["projectPage"]["project"], "gone");
     if !gone.is_empty() { out.push(div().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(crate::i18n::trs(&gone)).into_any_element()) }
-    // the actions: New thread first (the way in), Open folder, then the viewers the folder has something for (they open on the project's top thread)
+    // the actions: New thread first (the way in), Open folder
     let mut bar = div().flex().flex_wrap().items_center().gap_2().pt_3().pb_1();
     { let pid2 = pid.to_string();
       /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "page-new-thread".into(), label: "New thread".into(), ctl: Ctl::Node("new-thread".into(), pid.to_string()) });
@@ -762,18 +842,11 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
         .on_click(cx.listener(move |this, _, _, cx| { this.arm_new(); let _ = this.tx.try_send(Command::Action("new-thread".into(), pid2.clone())); cx.notify(); }))); }
     { let r = root.clone();
       bar = bar.child(action_button(cx, light, "page-open-folder", "external-link", crate::i18n::trs("Open folder"), false).on_click(cx.listener(move |this, _, _, _| this.file_open(&r, false)))); }
+    // (the viewers are the rail's, beside the page: Board, Schematic, 3D, Mech and Files open there, on this project; only what makes something new is here)
     if loaded { if let Some(top) = top.clone() {
-        bar = bar.child(div().w(px(1.)).h(px(18.)).mx_1().bg(c("line")));
-        let buttons = viewer_buttons(&snap);
-        let has_mech = buttons.iter().any(|(_, k, _)| *k == "mech");
-        for (label, kind, icon) in buttons {
-            let (t, id) = (top.clone(), format!("page-open-{kind}"));
-            /* i18n-ok: ctl labels and ids */ ctl.push(CtlEntry { id: id.clone(), label: format!("Open {label}"), ctl: Ctl::Select(top.clone()) });
-            bar = bar.child(action_button(cx, light, SharedString::from(id), icon, crate::i18n::trs(label), false).on_click(cx.listener(move |this, _, window, cx| {
-                let raw = t.rsplit('|').next().unwrap_or("").to_string(); this.screens.projects.view_edit = Some((raw, kind)); this.select(t.clone(), window, cx);
-            })));
-        }
-        if !has_mech {
+        // (a new part is offered where there is a design to make it for: a code repository's page has no such button)
+        let kinds: Vec<&str> = viewer_buttons(&snap).iter().map(|v| v.1).collect();
+        if !kinds.contains(&"mech") && (kinds.contains(&"board") || kinds.contains(&"schematic")) {
             let t = top.clone();
             /* i18n-ok: ctl labels and ids */ ctl.push(CtlEntry { id: "page-open-mech".into(), label: "New 3D part".into(), ctl: Ctl::Select(top.clone()) });
             bar = bar.child(action_button(cx, light, "page-open-mech", "box", crate::i18n::trs("New 3D part"), false).on_click(cx.listener(move |this, _, window, cx| {
@@ -804,6 +877,18 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
                 .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Rpc("project.push".into(), super::settings::Secret(serde_json::json!({"project": pid2.clone()})), "project-push")); cx.notify(); })));
     }
     out.push(bar.into_any_element());
+    // the panes beside the page (and the rail's counts) are one thread's of the project: which one, and a press opens it
+    { let th = &data["thread"]; let id = string(th, "id");
+      if !id.is_empty() && super::viewer::is_open(th) && !page_foreign(data, Some(pid), &id) {
+        let title = { let t = string(th, "title"); if t.is_empty() { crate::i18n::trs("New thread") } else { t } };
+        /* i18n-ok: a ctl id */ ctl.push(CtlEntry { id: "page-host".into(), label: title.clone(), ctl: Ctl::Select(id.clone()) });
+        out.push(crate::ui::with_rect(div().id("page-host"), || "page-host".to_string()).flex().items_center().gap_1().pt_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
+            .child(crate::ui::ic(light, "layout-panel-left", 12., "dim"))
+            .child(div().flex_shrink_0().child(crate::i18n::trs("Panes of")))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(crate::streamer::shown(&title)))
+            .child(crate::ui::ic(light, "chevron-right", 12., "dim"))
+            .on_click(cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))).into_any_element());
+      } }
     if loaded && buy_button(&card).is_some() {
         let (lead_days, warns) = fab_estimate_meta(&card);
         if lead_days > 0 || !warns.is_empty() {
@@ -836,26 +921,28 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
     // the README, drawn from its Markdown as GitHub draws it (pictures, alignment, alerts, details: the hub's md/doc.rs): its heading here,
     // its blocks items of the list (readme_block), so only those on screen are laid out (Hubble_DK's: 15,600 px, 135 ms a frame drawn whole)
     if part == Part::Head {
+        // the goal and notes: what the project is for comes before its README (the order every client's page has: threads, goal, README, parts, boards)
+        let intent = { let i = string(&card, "intent"); if i.is_empty() && snap["artifacts"].as_array().map_or(false, |a| a.iter().any(|x| x["kind"] == "intent")) { string(&snap, "intent") } else { i } };
+        let edit = top.clone().map(|top| {
+            let text = intent_draft(&intent);
+            /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "home-intent-edit".into(), label: "Edit goal & notes".into(), ctl: Ctl::Select(top.clone()) });
+            /* i18n-ok: ctl labels and ui: ids are what drivers press */ crate::ui::with_rect(div().id("home-intent-edit"), || "ui:Edit goal & notes".to_string()).px_2().py_px().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(11.)).cursor_pointer().hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Edit goal & notes"))
+                .on_click(cx.listener(move |this, _, window, cx| { let raw = top.rsplit('|').next().unwrap_or("").to_string(); this.screens.projects.intent_edit = Some((raw, text.clone())); this.select(top.clone(), window, cx); })).into_any_element()
+        });
+        out.push(section(light, crate::i18n::trs("GOAL & NOTES"), edit));
+        if intent.trim().is_empty() { out.push(div().py_2().text_color(c("dim")).child(crate::i18n::trs("No goal yet. Ask an agent to write what this project is for, or edit .backplane/intent.md.")).into_any_element()); }
+        if !intent.trim().is_empty() {
+            let mut col = div().id("home-intent").flex().flex_col().gap_1().py_2().text_size(crate::scale::tpx(13.));
+            for (k, t) in intent_lines(&intent) {
+                col = col.child(match k { "h" => div().pt_1().font_weight(FontWeight::BOLD).child(t), "li" => div().flex().gap_2().child(div().text_color(c("dim")).child("•")).child(div().flex_1().min_w_0().child(t)), _ => div().child(t) });
+            }
+            out.push(col.into_any_element());
+        }
         if !home.readme.is_empty() { out.push(section(light, crate::i18n::trs("README"), None)); }
         return out;
     }
     let _ = doc;
     out.clear(); ctl.truncate(ctl_at);
-    // the goal and notes
-    let intent = { let i = string(&card, "intent"); if i.is_empty() && snap["artifacts"].as_array().map_or(false, |a| a.iter().any(|x| x["kind"] == "intent")) { string(&snap, "intent") } else { i } };
-    let edit = top.clone().map(|top| {
-        let text = intent_draft(&intent);
-        /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "home-intent-edit".into(), label: "Edit goal & notes".into(), ctl: Ctl::Select(top.clone()) });
-        /* i18n-ok: ctl labels and ui: ids are what drivers press */ crate::ui::with_rect(div().id("home-intent-edit"), || "ui:Edit goal & notes".to_string()).px_2().py_px().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(11.)).cursor_pointer().hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Edit goal & notes"))
-            .on_click(cx.listener(move |this, _, window, cx| { let raw = top.rsplit('|').next().unwrap_or("").to_string(); this.screens.projects.intent_edit = Some((raw, text.clone())); this.select(top.clone(), window, cx); })).into_any_element()
-    });
-    out.push(section(light, crate::i18n::trs("GOAL & NOTES"), edit));
-    if intent.trim().is_empty() { out.push(div().py_2().text_color(c("dim")).child(crate::i18n::trs("No goal yet. Ask an agent to write what this project is for, or edit .backplane/intent.md.")).into_any_element()); }
-    let mut col = div().id("home-intent").flex().flex_col().gap_1().py_2().text_size(crate::scale::tpx(13.));
-    for (k, t) in intent_lines(&intent) {
-        col = col.child(match k { "h" => div().pt_1().font_weight(FontWeight::BOLD).child(t), "li" => div().flex().gap_2().child(div().text_color(c("dim")).child("•")).child(div().flex_1().min_w_0().child(t)), _ => div().child(t) });
-    }
-    out.push(col.into_any_element());
     // the mechanical parts: the assembly (the file with the most in it) first
     let mech = mech_parts(&snap);
     if !mech.is_empty() {
@@ -1104,6 +1191,17 @@ mod home_tests {
         assert!(!miss("", 0) && !miss("   ", 0), "spaces are no query");
         assert_eq!(side_rows(&json!({"projects": [{"id": "p"}, {"id": "q"}]})), 2, "an older hub's projects count too");
     }
+    #[test] fn a_readme_that_opens_with_the_projects_name_does_not_say_it_again_and_the_folder_is_short() {
+        use crate::screens::md::{Block as B, Span, Style};
+        let h = |n: u8, t: &str| B::Heading(n, vec![Span { text: t.into(), style: Style::default() }]);
+        let doc = |t: &str| vec![B::Anchor("a".into()), h(1, t), h(2, "Usage")];
+        assert_eq!(readme_untitled(doc("Boost 48V"), "/home/user/boost-48v/").len(), 2, "the name again, spelled its own way");
+        assert_eq!(readme_untitled(doc("boost-48v: a 480 W converter"), "/home/user/boost-48v").len(), 3, "a title that says more stays");
+        assert_eq!(readme_untitled(vec![h(2, "boost-48v")], "/home/user/boost-48v").len(), 1, "only a first title");
+        assert_eq!(readme_untitled(doc("x"), "").len(), 3);
+        assert_eq!([folder_shown("/home/user/p/board", "/home/user"), folder_shown("/home/user", "/home/user/"), folder_shown("/home/username/p", "/home/user"), folder_shown("/srv/p", "")],
+            ["~/p/board", "~", "/home/username/p", "/srv/p"]);
+    }
     #[test] fn a_viewer_opened_on_a_projects_page_is_that_projects() {
         let d = json!({"projects": [{"id": "h|p1", "threads": [{"id": "h|t1"}], "settled": [{"id": "h|t2"}]}, {"id": "h|p2", "threads": [], "settled": [{"id": "h|t3"}]}, {"id": "h|p3", "threads": []}]});
         assert_eq!(page_view(&d, Some("p1"), "bot9", "board"), Some(("h|t1".to_string(), "board")), "another thread was open: the project's top thread");
@@ -1112,7 +1210,22 @@ mod home_tests {
         assert_eq!(page_view(&d, Some("p1"), "h|t1", "3d"), None);
         assert_eq!(page_view(&d, Some("p3"), "bot9", "board"), None, "no thread to show it on");
         assert_eq!(page_view(&d, None, "bot9", "board"), None, "no page on show: the rail is the thread's");
-        assert_eq!(page_view(&d, Some("p1"), "bot9", "browser"), None, "the Browser is not a project's page");
+        assert_eq!(page_view(&d, Some("p1"), "bot9", "browser"), Some(("h|t1".to_string(), "browser")), "the Browser opens beside the page as any pane");
+        assert_eq!(page_view(&d, Some("p1"), "bot9", "terminal"), None, "no page: the terminal is the press's own (page_do)");
+        // the hub has answered for the page: its host is the thread, listed in the sidebar or not, and its rail is the page's
+        let mut d = d; d["projectPage"] = json!({"project": {"id": "h|p1"}, "host": "t7", "rail": [{"id": "files"}]});
+        assert_eq!(page_view(&d, Some("p1"), "t1", "files"), Some(("t7".to_string(), "files")), "t1 is the project's but not the one the hub holds the page's panes on");
+        assert_eq!(page_view(&d, Some("p1"), "h|t7", "files"), None);
+        assert!(page_foreign(&d, Some("p1"), "bot9") && !page_foreign(&d, Some("p1"), "t7") && !page_foreign(&d, None, "bot9"));
+        assert_eq!(page_rail(&d, Some("p1"), "bot9", true), Some(json!([{"id": "files"}])), "over another project's thread: the page's own rail");
+        assert_eq!(page_rail(&d, Some("p1"), "t7", true), None, "its own thread under it: that thread's rail, lit as its panes are");
+        assert_eq!(page_rail(&d, Some("p1"), "t7", false), Some(json!([{"id": "files"}])), "that thread still loading: no other rail flashes");
+        assert_eq!(page_rail(&d, Some("p2"), "bot9", true), Some(json!([])), "the hub's page is another project's still: nothing, never the wrong rail");
+        assert_eq!(page_host(&d, "p2"), "h|t3"); assert!(page_foreign(&d, Some("p2"), "bot9") && !page_foreign(&d, Some("p2"), "t3"));
+        d["projectPage"] = json!({"project": {"id": "h|p3"}, "host": "", "rail": []});
+        assert_eq!((page_host(&d, "p3"), page_view(&d, Some("p3"), "bot9", "board")), (String::new(), None), "no thread yet: the press makes one (page_press)");
+        assert_eq!([page_do("board", false), page_do("diff", false), page_do("terminal", false), page_do("files", true), page_do("terminal", true), page_do("commands", false)],
+            [Some(PageDo::View("board")), Some(PageDo::Diff), Some(PageDo::Terminal), Some(PageDo::Add("files".into())), None, None]);
         assert_eq!(page_view(&d, Some("p1"), "bot9", ""), None);
     }
     #[test] fn edit_puts_the_goal_and_notes_in_the_composer_as_intent() {

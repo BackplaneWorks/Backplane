@@ -111,6 +111,19 @@ fn room_menu(id: &str, mine: bool) -> Value {
 }
 
 /// Pure root, shared by the oracle and the hub's bound Screen. Session/local are per view, never kept here.
+/// A project's page rail and its host (`viewer.rail {project}` answers the same for the phones and the web, data/ext.rs): the entries of the
+/// project's own folder, never the thread's that was on show before the page, and the project's thread that carries the page's panes (the one
+/// selected while it is the project's, else its most recent; "" when it has none) with that thread's live signals.
+fn page_rail(st: &State,pid: &str,root: &str,sel: &str,info: &Value) -> (Value,String) {
+    let host=super::rail::host(st.threads.iter().filter(|(_,t)|t.project==pid && !t.archived && !t.deleted).map(|(id,t)|(id.as_str(),t.activity)),sel);
+    let root=crate::files::kicad::canonical::design_root(root);
+    let src=super::viewer::rail_sources(&root);
+    let mut rail=super::rail::rail(super::rail::RailInput { board:src.board, schematic:src.schematic, mech:src.mech, gerbers:src.gerbers, altium:src.altium,
+        findings:if src.board || src.schematic { crate::files::kicad::checkrun::open_findings(&root) } else { (0,false) }, ..Default::default() });
+    if !host.is_empty() { let (_,url)=super::identity_context::browser(info,&host);
+        super::rail::live(&mut rail,super::rail::diff_files(info,&host),!url.is_empty() && url!="about:blank",&super::rail::terminal(info,&host)); }
+    (rail,host)
+}
 /// Enter in the search (Find.go): the first project shown, its top thread. The query is dropped; a project with no thread goes nowhere (a new thread is the + beside it).
 fn find_go(st: &State,p: &Value) -> Option<Value> {
     let q=text(&p["session"]["drafts"],"@f.pq").trim().to_string();
@@ -968,7 +981,10 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
       shown["jump"]=super::sections::jump(st,&rows,&c);
       shown["groupsTo"]=super::sections::move_targets(st,&rows);
       let key=text(&session["drafts"],"@ppage");
-      if !key.is_empty() { shown["projectPage"]=super::sections::page(st,&rows,key,&c,open.contains("page-done")); } }
+      if !key.is_empty() { shown["projectPage"]=super::sections::page(st,&rows,key,&c,open.contains("page-done"));
+        // the page's own rail (present/rail.rs `page`): this project's entries and the thread that carries its panes, whatever thread was on show before
+        let pid=text(&shown["projectPage"]["project"],"newThread").to_string();
+        if let Some(pr)=st.projects.get(&pid).filter(|pr|!pr.removed) { let (rail,host)=page_rail(st,&pid,&pr.root,side_sel,p.get("hubInfo").unwrap_or(&Value::Null)); shown["projectPage"]["rail"]=rail; shown["projectPage"]["host"]=json!(host); } } }
     // the Active view: what needs the person first, then the recently settled folded under "Settled N" (a search shows them)
     if mode=="active" {
         let keep=|title:&str,proj:&str| query.is_empty() || fuzzy_hit(title,&query) || fuzzy_hit(proj,&query);

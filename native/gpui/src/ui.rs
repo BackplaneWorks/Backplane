@@ -169,7 +169,9 @@ fn rail_badge_tone(tone: &str) -> &'static str { match tone { "accent" => "accen
 fn rail_badge(light: bool, text: &str, tone: &str) -> Div {
     let tone = rail_badge_tone(tone);
     let ink = theme::color(light, tone);
-    let at = div().absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(45.));
+    // at the icon's top right corner (the icon is the row's middle 18 px, 3 px down): beside it, never over its strokes, and a count of
+    // two digits still ends 8 px inside the rail's edge
+    let at = div().absolute().top(px(0.)).left(crate::scale::tpx(45.));
     if text.is_empty() { return at.size(crate::scale::tpx(6.)).bg(ink); }
     let at = at.h(crate::scale::tpx(13.)).min_w(crate::scale::tpx(13.)).px(crate::scale::tpx(3.)).flex().items_center().justify_center()
         .border_1().border_color(ink).text_size(crate::scale::tpx(9.)).line_height(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD);
@@ -1201,11 +1203,15 @@ impl Render for Backplane {
         self.screens.reg.borrow_mut().begin_asks();
         self.screens.images.frame();
         if self.input.read(cx).light != light { self.input.update(cx, |i, _| i.light = light); for i in self.screens.ask_inputs.values() { i.update(cx, |i, _| i.light = light); } }
+        // the page's Terminal press chose its thread (Backplane::page_act): the terminal opens on it now that the window is here
+        if std::mem::take(&mut self.screens.projects.term_want) && !self.screens.term.open { self.term_toggle(window, cx); }
         let thread = &self.data["thread"];
         let dictating = self.screens.voice.views.get(&self.selected).map_or(false, |v| v["on"] == true);
         let has_thread = thread.is_object();
         // how the window's width is shared: in a narrow window the thread gives way, then the viewer, then the sidebar folds (the rail stays)
-        let (win_w, viewer_open) = (f32::from(window.viewport_size().width), crate::screens::viewer::is_open(thread));
+        // (a project's page over another project's thread: that thread's panes are not the page's, so none is drawn beside it)
+        let pane_up = crate::screens::viewer::is_open(thread) && !crate::screens::projects::page_foreign(&self.data, self.project_page.as_deref(), &self.selected);
+        let (win_w, viewer_open) = (f32::from(window.viewport_size().width), pane_up);
         if crate::screens::viewer::fit(win_w, self.local.sidebar_px as f32, self.sidebar_open, false, viewer_open).0 { self.screens.side_force = false; } // room again: "anyway" is over
         let (side_shown, thread_least, pane_least, share) = crate::screens::viewer::fit(win_w, self.local.sidebar_px as f32, self.sidebar_open, self.screens.side_force, viewer_open);
         // the embedded editor at full size: the sidebar folds and the thread gives all its room (screens/viewer.rs pane)
@@ -1375,17 +1381,22 @@ impl Render for Backplane {
         let keycaps = self.screens.held == crate::keys::Held::Threads;
         let keycap = move |k: &str, lit: bool| (keycaps && k.chars().count() == 1).then(|| crate::screens::hints::cap(light, &k.to_uppercase(), lit).absolute().top(px(3.)).right(px(3.)));
         crate::screens::viewer::follow(&self.tx, thread);
-        let active_kind = if thread["diff"].is_object() { "diff".to_owned() } else { crate::screens::viewer::active_kind(&thread["viewer"], self.screens.rail_pending.as_deref()) };
+        // a project's page over a thread that is not the project's (or while its own is loading): the rail is the page's (the hub's list for the
+        // project's folder, screens::projects::page_rail), and nothing of that other thread is lit or drawn beside the page
+        let page_foreign = crate::screens::projects::page_foreign(&self.data, self.project_page.as_deref(), &self.selected);
+        let page_rail = crate::screens::projects::page_rail(&self.data, self.project_page.as_deref(), &self.selected, thread["viewer"]["rail"].is_array()).map(|r| serde_json::json!({"rail": r}));
+        let rail_viewer = page_rail.as_ref().unwrap_or(&thread["viewer"]);
+        let active_kind = if page_foreign { String::new() } else if thread["diff"].is_object() { "diff".to_owned() } else { crate::screens::viewer::active_kind(&thread["viewer"], self.screens.rail_pending.as_deref()) };
         // the rail's Simulation entry (the hub's word, in a window that can hold KiCad)
         let can_embed = crate::viewers::kicad_pane::local(self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()), thread);
         let dock_editor_active = self.dock_editor_active(thread, can_embed, cx);
         self.screens.palette.editor_active = dock_editor_active;
-        let sim_rail = crate::viewers::kicad_pane::rail_simulation(&thread["viewer"], can_embed).is_some();
-        let rows = if bot_room { rail_rows_off(rail_rows(&thread["viewer"], sim_rail)) } else { rail_rows(&thread["viewer"], sim_rail) };
+        let sim_rail = crate::viewers::kicad_pane::rail_simulation(rail_viewer, can_embed).is_some();
+        let rows = if bot_room { rail_rows_off(rail_rows(rail_viewer, sim_rail)) } else { rail_rows(rail_viewer, sim_rail) };
         // when the local embedded KiCad pane is on show in this thread, light the rail from its wanted frame (`KicadPane::tab()`,
         // which can be ahead of KiCad while `pending_show` is set), provided the mapped entry exists and is enabled in `rows`
         let pane_frame = can_embed.then(|| self.kicad_for(thread, cx).map(|p| p.read(cx).tab())).flatten();
-        let kicad_on = kicad_lit_id(&rows, can_embed, crate::screens::viewer::holds_editor(thread), thread["diff"].is_object(), pane_frame.as_deref());
+        let kicad_on = if page_foreign { None } else { kicad_lit_id(&rows, can_embed, crate::screens::viewer::holds_editor(thread), thread["diff"].is_object(), pane_frame.as_deref()) };
         let mut previous_group = None;
         let mut page_top = px(0.);
         let mut selected_row = None;
@@ -1476,7 +1487,7 @@ impl Render for Backplane {
                     });
                 }
                 let layout = &thread["viewer"]["layout"];
-                let add_beside = !is_tool && id != "split" && layout["focus"].is_string()
+                let add_beside = !is_tool && !page_foreign && id != "split" && layout["focus"].is_string()
                     && !dock_editor_active;
                 let mut tooltip = crate::keys::tip_text(&trs(row.label), &hint);
                 for line in rail_tip_lines(id, row.badge) { tooltip.push('\n'); tooltip.push_str(&line); }
@@ -1496,15 +1507,15 @@ impl Render for Backplane {
                 if add_beside && !active {
                     let kind = id.to_owned();
                     let group = SharedString::from(format!("rail-row-{id}"));
-                    let plus = div().id(SharedString::from(format!("rail-add-{id}"))).absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.))
-                        .size(crate::scale::tpx(18.)).flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel"))
+                    let plus = div().id(SharedString::from(format!("rail-add-{id}"))).absolute().top(crate::scale::tpx(4.)).left(crate::scale::tpx(4.))
+                        .size(crate::scale::tpx(16.)).flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel"))
                         .invisible().group_hover(group.clone(), |s| s.visible()).hover(|s| s.border_color(c("accent")))
-                        .child(ic(light, "plus", 13., "text"))
+                        .child(ic(light, "plus", 11., "text"))
                         .tooltip(crate::keys::tip(&crate::i18n::t("gpui.rail.add.beside"), "", light))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { crate::screens::tile_menu::rail_add(this, &kind, cx); cx.stop_propagation(); }));
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { if !this.page_press(&kind, true, cx) { crate::screens::tile_menu::rail_add(this, &kind, cx); } cx.stop_propagation(); }));
                     ctl.push(CtlEntry { id: format!("rail-add:{}", row.label), label: row.label.into(), ctl: Ctl::None });
                     // (its probe is a box of its own: `with_rect` would put the plus back in the row's flow)
-                    button = button.group(group).when(art::rects_on(), |b| b.child(div().absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.)).size(crate::scale::tpx(18.)).child(art::probe_rect(format!("rail-add:{id}"))))).child(plus);
+                    button = button.group(group).when(art::rects_on(), |b| b.child(div().absolute().top(crate::scale::tpx(4.)).left(crate::scale::tpx(4.)).size(crate::scale::tpx(16.)).child(art::probe_rect(format!("rail-add:{id}"))))).child(plus);
                 }
                 let action = match id {
                     "terminal" => Ctl::ToggleTerminal, "commands" => Ctl::OpenPalette, "simulation" => Ctl::KicadAct("simulation".into()),
@@ -1513,6 +1524,7 @@ impl Render for Backplane {
                 ctl.push(CtlEntry { id: format!("rail:{}", row.label), label: row.label.into(), ctl: action });
                 let id = id.to_owned();
                 button = button.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| match id.as_str() {
+                    kind if this.page_press(kind, add_beside && event.modifiers().shift, cx) => {}
                     kind if add_beside && event.modifiers().shift => crate::screens::tile_menu::rail_add(this, kind, cx),
                     "terminal" => this.term_toggle(window, cx), "commands" => this.palette_open(cx),
                     "simulation" => this.open_simulation(cx), "diff" => this.rail_press("diff", "", cx),
@@ -1826,9 +1838,9 @@ impl Render for Backplane {
                     .children(crate::screens::images::lightbox(cx, self.screens.lightbox.as_ref(), window.scale_factor()))
                 )
                 .children(crate::perf::mark("viewer"))
-                .children(crate::screens::viewer::is_open(thread).then(|| self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx)).and_then(|page| crate::screens::viewer::pane(cx, light, thread, page)))
+                .children(pane_up.then(|| self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx)).and_then(|page| crate::screens::viewer::pane(cx, light, thread, page)))
                 // right rail
-                .child(div().w(px(72.)).h_full().flex_shrink_0().relative().child(art::probe("rail")).children(crate::perf::mark("rail")).border_l_1().border_color(c("rule")).flex().flex_col().py_2().when(kscreen, |d| d.w(px(0.)).border_l_0().py_0().overflow_hidden()).when(tools_only && !kscreen, |d| d.w(px(0.)).border_l_0().py_0())
+                .child(div().w(px(72.)).h_full().flex_shrink_0().relative().child(art::probe("rail")).children(crate::perf::mark("rail")).border_l_1().border_color(c("rule")).flex().flex_col().pt(px(4.)).pb_2().when(kscreen, |d| d.w(px(0.)).border_l_0().py_0().overflow_hidden()).when(tools_only && !kscreen, |d| d.w(px(0.)).border_l_0().py_0())
                     .map(|d| if kscreen { d } else if tools_only { d.child(div().absolute().top(crate::scale::tpx(5.)).right(px(8.)).flex().gap_1().children(rail_tools)) }
                         else { d.child(rail_sections(self.screens.rail_scroll.clone(), reveal, rail_pages, rail_tools, c("rail-rule"))) })))
             // the one-time telemetry notice (screens/tmnotice.rs)

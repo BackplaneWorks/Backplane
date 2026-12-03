@@ -2482,6 +2482,7 @@ gpui.star.on.github = Dar estrella en GitHub
 gpui.star.dont.ask = No preguntar de nuevo
 gpui.star.why = Las estrellas ayudan a otros diseñadores de hardware a encontrar Backplane y nos indican qué seguir construyendo.
 gpui.projects.unpushed = {n, plural, one {# commit sin enviar a {upstream}} other {# commits sin enviar a {upstream}}}
+gpui.projects.panes.of = Paneles de
 gpui.projects.push = Enviar
 
 # quick chats: threads in no project (sidebar New chat, the Chats section, Move to project)

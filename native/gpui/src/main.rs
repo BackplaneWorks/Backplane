@@ -402,8 +402,32 @@ impl Backplane {
     /// The viewer of the project whose page is on show: the project's thread `id` becomes the one selected (its viewer is the project's) with the page left up,
     /// and the page of `kind` opens once that thread is here (projects::sync).
     pub(crate) fn page_viewer(&mut self,id:String,kind:&'static str,cx:&mut Context<Self>){
-        self.screens.projects.view_edit=Some((id.rsplit('|').next().unwrap_or("").to_string(),kind));
+        self.screens.projects.view_edit=Some((id.rsplit('|').next().unwrap_or("").to_string(),kind));self.page_under(id,cx);}
+    /// The project's thread `id` goes under the page on show (selected, the page and its box left as they are).
+    fn page_under(&mut self,id:String,cx:&mut Context<Self>){
         let (page,keep)=(self.project_page.clone(),self.input.read(cx).content.to_string());self.select_id(id,cx);self.project_page=page;self.input.update(cx,|i,cx|i.set(keep,cx));}
+    /// A rail press (`id`; `add`: its + or Shift) while a project's page is on show over a thread that is not the project's: it is done on the
+    /// project (screens::projects::page_do), on the thread that carries the page's panes. A project with no thread gets its first one here, once,
+    /// with no message and the page left up. False when the press is not the page's to take (no page, or the project's own thread is under it).
+    pub(crate) fn page_press(&mut self,id:&str,add:bool,cx:&mut Context<Self>)->bool{
+        let Some(pid)=self.project_page.clone().filter(|p|screens::projects::page_foreign(&self.data,Some(p),&self.selected)) else {return false};
+        let Some(what)=screens::projects::page_do(id,add) else {return id!="commands"};
+        let host=screens::projects::page_host(&self.data,&pid);
+        if !host.is_empty(){self.page_act(host,what,cx);return true}
+        if self.screens.projects.host_wait.is_none()&&self.status=="Connected" {let _=self.tx.try_send(Command::Action("new-thread".into(),pid.clone()));}
+        self.screens.projects.host_wait=Some((pid,what,Instant::now()));cx.notify();true}
+    /// `what` done on the page's host thread `id`, which goes under the page.
+    pub(crate) fn page_act(&mut self,id:String,what:screens::projects::PageDo,cx:&mut Context<Self>){
+        use screens::projects::PageDo;
+        let raw=id.rsplit('|').next().unwrap_or("").to_string();
+        match what {
+            PageDo::View(kind)=>self.page_viewer(id,kind,cx),
+            PageDo::Add(kind)=>{self.screens.projects.add_edit=Some((raw,kind));self.page_under(id,cx);}
+            // (the hub takes them in order: the thread selected, then its Diff)
+            PageDo::Diff=>{self.page_under(id,cx);let _=self.tx.try_send(Command::Action("diff".into(),String::new()));}
+            PageDo::Terminal=>{self.page_under(id,cx);self.screens.projects.term_want=true;}
+        }
+        cx.notify();}
     /// An action for the hub from a click or key; one that goes somewhere (projects::leaves_page) closes the project's page first.
     pub fn go(&mut self,action:&str,value:String,cx:&mut Context<Self>){if action=="open-thread" {if !value.is_empty() {self.select_id(value,cx);} return} if screens::projects::leaves_page(action)&&self.project_page.take().is_some(){self.ui_epoch+=1;}let _=self.tx.try_send(Command::Action(action.into(),value));cx.notify();}
     pub(crate) fn select_id(&mut self,id:String,cx:&mut Context<Self>) {let page_open=self.project_page.take().is_some();self.ui_epoch+=1;self.screens.panels.sub_view=None;
