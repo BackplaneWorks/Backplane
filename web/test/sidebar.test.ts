@@ -3,7 +3,23 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
-const { statusPillOf, isSwarmVisibleUnderProject, moveTargets, homeBannerState, inboxMetaParts, agendaMetaText, CHATS, SIDEBAR_CACHE_KEY, loadSidebarCache, saveSidebarCache, clearSidebarCache } = await import("../src/sidebar");
+const {
+  statusPillOf,
+  isSwarmVisibleUnderProject,
+  moveTargets,
+  homeBannerState,
+  inboxMetaParts,
+  agendaMetaText,
+  sectionTabOf,
+  deriveSideTabs,
+  botMoodWord,
+  crewDockSummary,
+  CHATS,
+  SIDEBAR_CACHE_KEY,
+  loadSidebarCache,
+  saveSidebarCache,
+  clearSidebarCache,
+} = await import("../src/sidebar");
 
 const root = join(import.meta.dir, "..");
 const sidebarSrc = readFileSync(join(root, "src/sidebar.ts"), "utf8");
@@ -37,10 +53,57 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(got.map((p) => p.id)).toEqual(["p1", "p2"]);
   });
 
-  test("Crew band is mounted outside scrollable list and never appended after projects", () => {
-    expect(sidebarSrc).toContain('this.crewEl.className = "bp-crew-band bp-hidden"');
-    expect(sidebarSrc).toContain("this.el.append(hostRow, head, this.homeBanner, this.crewEl, this.listEl, footer)");
+  test("Crew dock is mounted at sidebar foot (not top) and tabs sit directly under search", () => {
+    expect(sidebarSrc).toContain('this.crewEl.className = "bp-crew-dock bp-hidden"');
+    expect(sidebarSrc).toContain("this.el.append(hostRow, head, this.tabsEl, this.homeBanner, this.listEl, this.crewEl, footer)");
     expect(sidebarSrc).not.toContain("bp-bots-group");
+  });
+
+  test("Mode tabs (Focus | Projects | Crew), sectionTabOf, and worded crew dock summary work cleanly", () => {
+    expect(sectionTabOf({ id: "needs" })).toBe("focus");
+    expect(sectionTabOf({ id: "running" })).toBe("focus");
+    expect(sectionTabOf({ id: "waiting" })).toBe("focus");
+    expect(sectionTabOf({ id: "recent" })).toBe("focus");
+    expect(sectionTabOf({ id: "agenda" })).toBe("focus");
+    expect(sectionTabOf({ id: "stale" })).toBe("focus");
+    expect(sectionTabOf({ id: "bub" })).toBe("");
+    expect(sectionTabOf({ id: "pinned" })).toBe("projects");
+    expect(sectionTabOf({ id: "active" })).toBe("projects");
+    expect(sectionTabOf({ id: "custom", tab: "focus" })).toBe("focus");
+
+    const derived = deriveSideTabs(
+      [
+        { id: "needs", kind: "threads", title: "Needs you", count: 7, rows: [] },
+        { id: "running", kind: "threads", title: "Running", count: 4, rows: [] },
+        { id: "active", kind: "projects", title: "Recent", count: 10, rows: [] },
+        { id: "all", kind: "projects", title: "All projects", count: 31, rows: [] },
+      ],
+      [
+        { id: "b0", name: "Bub", thread: "t0", uber: true, mood: "sleep" },
+        { id: "b1", name: "ada", thread: "t1", mood: "wait" },
+        { id: "b2", name: "mochi", thread: "t2", mood: "idle" },
+      ],
+    );
+    expect(derived).toEqual([
+      { id: "focus", title: "Focus", count: 7, tone: "bad" },
+      { id: "projects", title: "Projects", count: 41, tone: "" },
+      { id: "crew", title: "Crew", count: 1, tone: "bad" },
+    ]);
+
+    expect(botMoodWord("wait")).toEqual({ word: "asks", tone: "bad" });
+    expect(botMoodWord("work")).toEqual({ word: "working", tone: "run" });
+    expect(botMoodWord("sleep")).toEqual({ word: "asleep", tone: "dim" });
+    expect(crewDockSummary([
+      { id: "b0", name: "Bub", thread: "t0", uber: true, mood: "sleep" },
+      { id: "b1", name: "ada", thread: "t1", mood: "wait" },
+      { id: "b2", name: "mochi", thread: "t2", mood: "idle" },
+    ])).toEqual({ text: "ada asks", tone: "bad" });
+    expect(crewDockSummary([
+      { id: "b0", name: "Bub", thread: "t0", uber: true, mood: "sleep" },
+      { id: "b1", name: "ada", thread: "t1", mood: "idle" },
+      { id: "b2", name: "mochi", thread: "t2", mood: "idle" },
+      { id: "b3", name: "pcb-cat", thread: "t3", mood: "idle" },
+    ])).toEqual({ text: "+3 bots", tone: "dim" });
   });
 
   test("Supports Running + foldable Snoozed sections, hover Snooze/Wake/Settle, and hardware icons", () => {

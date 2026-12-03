@@ -112,6 +112,7 @@ describe("web sidebar crew delete (bot.delete / room.delete)", () => {
       { id: "b1", name: "helper", thread: "t-b1", delete: true, ask: "Delete helper?" },
       { id: "b2", name: "readonly", thread: "t-b2", delete: false },
     ], []);
+    sb.setActiveTab("crew");
 
     // Non-deletable bot does not open a delete menu
     host.find("crew-bot-b2")!.dispatch("contextmenu");
@@ -155,6 +156,7 @@ describe("web sidebar crew delete (bot.delete / room.delete)", () => {
     sb.setData([], [], [], [
       { id: "r1", name: "lab", members: 2, delete: true, ask: "Delete #lab?" },
     ]);
+    sb.setActiveTab("crew");
 
     host.find("crew-room-r1")!.dispatch("contextmenu");
     const actionBtn = body.find("crew-room-delete-r1-action")!;
