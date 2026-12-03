@@ -94,6 +94,9 @@ jobs:
         run: bash test/land/check_author_test.sh
       - name: Boat build box disk guard
         run: bash test/boat-disk.sh
+      # F-012/F-015: every external action in .github/ is pinned to a 40-character commit SHA (this job has no paths filter: every PR and push)
+      - name: GitHub Actions pinned to commit SHAs
+        run: sh test/ci/check_action_pins_test.sh && sh scripts/check-action-pins.sh
       - name: Every commit has an approved author and committer
         env:
           BEFORE: ${{ github.event.before }}
