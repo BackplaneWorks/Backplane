@@ -1002,6 +1002,18 @@ private fun StateStrip(t: DThread) {
     Box(Modifier.fillMaxHeight().clickable(onClick = run).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) { DMono(label, if (on) dcs.primary else dcs.onSurfaceVariant) }
 }
 
+/**
+ * When older rows prepend at the top of a thread timeline, computes the LazyColumn index
+ * of the previously-topmost row (`prevFirstId`) so the viewport stays anchored instead of
+ * jumping to the top of the newly prepended page. Returns null if no prepend occurred.
+ */
+internal fun computePrependAnchorIndex(prevFirstId: String?, newRowIds: List<String>, hasOlderBanner: Boolean): Int? {
+    if (prevFirstId.isNullOrEmpty() || newRowIds.isEmpty()) return null
+    val shifted = newRowIds.indexOf(prevFirstId)
+    if (shifted <= 0) return null
+    return shifted + if (hasOlderBanner) 1 else 0
+}
+
 @Composable
 private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, back: () -> Unit) {
     // the chat's own terminal (feature termChat): a project thread's in its folder, a bot's chat (the uberbot's too) in the home folder
@@ -1026,6 +1038,26 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     // the reader's place: the list follows the newest row only while they are at the end of it
     var stick by remember(id) { mutableStateOf(true) }
     LaunchedEffect(state) { snapshotFlow { state.isScrollInProgress to state.canScrollForward }.collect { (moving, more) -> if (moving) stick = !more } }
+    // auto-load earlier pages when scrolling near the top (matching Web & GPUI)
+    LaunchedEffect(state, id) {
+        snapshotFlow { state.firstVisibleItemIndex to (DataClient.older[id] != null) }
+            .collect { (firstIdx, hasOlder) ->
+                if (!stick && hasOlder && firstIdx <= 2) DataClient.loadOlder(id)
+            }
+    }
+    // preserve scroll anchor when older rows prepend at the top while scrolled up
+    var prevFirstRowId by remember(id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(rows.firstOrNull()?.id, rows.size) {
+        val currentFirst = rows.firstOrNull()?.id
+        val prev = prevFirstRowId
+        if (!stick && prev != null && currentFirst != null && prev != currentFirst) {
+            val anchorIdx = computePrependAnchorIndex(prev, rows.map { it.id }, DataClient.older[id] != null)
+            if (anchorIdx != null) {
+                state.scrollToItem(anchorIdx, state.firstVisibleItemScrollOffset)
+            }
+        }
+        prevFirstRowId = currentFirst
+    }
     suspend fun toEnd() { if (state.layoutInfo.totalItemsCount > 0) state.scrollToItem(state.layoutInfo.totalItemsCount - 1, Int.MAX_VALUE) }
     LaunchedEffect(rows.size, list.lastOrNull()?.text?.length, thread?.state) { if (stick) toEnd() }
     // the keyboard opening: a reader at the end (or within ~80 dp of it) keeps the newest row above the composer while the list shrinks; one who
