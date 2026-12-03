@@ -62,10 +62,11 @@ jobs:
               - 'scripts/i18n-check.py'
               - '.github/workflows/ci.yml'
             windows:
-              - 'native/**'
+              - 'native/host/**'
+              - 'native/gpui/**'
               - 'skills/**'
               - 'assets/**'
-              - 'test/**'
+              - 'test/windows/**'
               - '.github/workflows/ci.yml'
             ios:
               - 'mobile/ios/**'
@@ -122,16 +123,15 @@ jobs:
         working-directory: native/guard
         run: cargo test --locked
 
-  # The hub's tests, split over runners with nextest.
-  hub:
+  # Build the hub's test suite once per OS into a nextest archive, then fan out test shards with zero redundant compilation.
+  hub-build:
     needs: changes
     if: needs.changes.outputs.host == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        partition: [1, 2]
-    name: hub ${{ matrix.os }} ${{ matrix.partition }}/2
+    name: hub build ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     steps:
       - run: git config --global core.autocrlf false
@@ -149,14 +149,66 @@ jobs:
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: nextest
+      - name: build test archive
+        working-directory: native/host
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hub-archive"
+          # Windows: bp-sh goes beside the test binaries (the hub runs every sh through it: src/bin/bp-sh.rs)
+          if [ "$RUNNER_OS" = Windows ]; then
+            cargo build --locked --bin bp-sh
+            cp target/debug/bp-sh.exe "$RUNNER_TEMP/hub-archive/bp-sh.exe"
+          fi
+          cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hub-tests-${{ matrix.os }}
+          path: ${{ runner.temp }}/hub-archive
+          retention-days: 1
+
+  # The hub's tests, fanned out from the prebuilt nextest archive (no Rust toolchain or recompilation per shard).
+  hub:
+    needs: [changes, hub-build]
+    if: needs.changes.outputs.host == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, partition: 1, total: 4 }
+          - { os: ubuntu-latest, partition: 2, total: 4 }
+          - { os: ubuntu-latest, partition: 3, total: 4 }
+          - { os: ubuntu-latest, partition: 4, total: 4 }
+          - { os: windows-latest, partition: 1, total: 4 }
+          - { os: windows-latest, partition: 2, total: 4 }
+          - { os: windows-latest, partition: 3, total: 4 }
+          - { os: windows-latest, partition: 4, total: 4 }
+          - { os: macos-latest, partition: 1, total: 2 }
+          - { os: macos-latest, partition: 2, total: 2 }
+    name: hub ${{ matrix.os }} ${{ matrix.partition }}/${{ matrix.total }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hub-tests-${{ matrix.os }}
+          path: ${{ runner.temp }}/hub-archive
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: nextest
       - name: tests
         working-directory: native/host
         shell: bash
         run: |
-          args=(--locked --no-fail-fast --partition count:${{ matrix.partition }}/2)
-          # Windows: bp-sh goes beside the test binaries first (the hub runs every sh through it: src/bin/bp-sh.rs), then the filter of what does not hold there
-          if [ "$RUNNER_OS" = Windows ]; then cargo build --locked --bin bp-sh; args+=(--retries 1 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)"); fi # one retry: the runner's load flakes (a retried pass shows as FLAKY in the log)
-          cargo nextest run "${args[@]}"
+          args=(--archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/hub-extracted" --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/${{ matrix.total }})
+          # Windows: ensure bp-sh.exe sits beside the extracted test binaries (target/debug/bp-sh.exe), then apply the Windows filter
+          if [ "$RUNNER_OS" = Windows ]; then
+            mkdir -p "$RUNNER_TEMP/hub-extracted/target/debug"
+            cp "$RUNNER_TEMP/hub-archive/bp-sh.exe" "$RUNNER_TEMP/hub-extracted/target/debug/bp-sh.exe"
+            args+=(--retries 1 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)")
+          fi
+          cargo-nextest nextest run "${args[@]}"
 
   window:
     needs: changes
@@ -276,8 +328,9 @@ jobs:
       - name: build
         shell: bash
         run: |
-          (cd native/host && cargo build --locked --bin backplane-hub)
-          (cd native/gpui && cargo build --locked)
+          (cd native/host && cargo build --locked --bin backplane-hub) & a=$!
+          (cd native/gpui && cargo build --locked) & b=$!
+          wait $a; ra=$?; wait $b; rb=$?; exit $((ra | rb))
       - name: smoke
         shell: bash
         run: HUB=native/host/target/debug/backplane-hub.exe GPUI=native/gpui/target/debug/backplane-gpui.exe test/windows/smoke.sh
