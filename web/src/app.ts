@@ -471,12 +471,14 @@ function mountApp(): void {
     centerEl.classList.remove("bp-swarm-open");
     swarmView.hide();
     updateHeader();
+    if (selectedThreadId) void refreshRail(selectedThreadId, threadGen);
   }
 
   function openSwarm(roomId: string): void {
     const id = rawThreadId(roomId);
     if (!id) return;
     closeProjectHome();
+    closeViewer(true);
     voice.cancel();
     composer.closeModelPicker();
     selectedSwarmId = id;
@@ -485,6 +487,7 @@ function mountApp(): void {
     sidebar.setSelected(`@room:${id}`);
     swarmView.open(id);
     updateHeader();
+    void refreshRail(`@room:${id}`, threadGen);
   }
 
   function openProjectHome(projectId: string): boolean {
@@ -1554,14 +1557,15 @@ function mountApp(): void {
 
   let railRefreshTimer = 0;
   function scheduleRailRefresh(): void {
-    if (!selectedThreadId || !hub.hasFeature("rail")) return;
+    const target = selectedSwarmId ? `@room:${selectedSwarmId}` : selectedThreadId;
+    if (!target || !hub.hasFeature("rail")) return;
     if (railRefreshTimer) window.clearTimeout(railRefreshTimer);
-    const tid = selectedThreadId;
     const gen = threadGen;
     railRefreshTimer = window.setTimeout(() => {
       railRefreshTimer = 0;
-      if (tid === selectedThreadId && gen === threadGen) {
-        void refreshRail(tid, gen);
+      const cur = selectedSwarmId ? `@room:${selectedSwarmId}` : selectedThreadId;
+      if (cur === target && gen === threadGen) {
+        void refreshRail(target, gen);
       }
     }, 80);
   }
@@ -1576,10 +1580,10 @@ function mountApp(): void {
     }
     const rGen = ++railGen;
     try {
-      const res = await hub.rpc<{ rail?: RailEntry[]; items?: RailEntry[]; has?: RailHas }>("viewer.rail", {
-        thread: threadId,
-        page: activeRailKind,
-      });
+      const params = threadId.startsWith("@room:")
+        ? { room: threadId.slice(6), page: activeRailKind }
+        : { thread: threadId, page: activeRailKind };
+      const res = await hub.rpc<{ rail?: RailEntry[]; items?: RailEntry[]; has?: RailHas }>("viewer.rail", params);
       // PR #1367 rule (2): drop replies older than a newer thread or local rail selection.
       if (gen !== threadGen || rGen !== railGen) return;
       const items = Array.isArray(res.rail) ? res.rail : Array.isArray(res.items) ? res.items : [];
@@ -2336,12 +2340,12 @@ function mountApp(): void {
         applyNoProvider(parseNoProvider(info["provider.notice"]));
       }
       mgmt.handleInfo(info);
-      if (selectedThreadId && frameAffectsRail(frame as Record<string, unknown>)) {
+      if ((selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
         scheduleRailRefresh();
       }
       return;
     }
-    if (selectedThreadId && frameAffectsRail(frame as Record<string, unknown>)) {
+    if ((selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
       scheduleRailRefresh();
     }
     if (frame.t !== "d") return;
