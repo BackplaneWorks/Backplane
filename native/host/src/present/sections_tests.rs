@@ -1233,6 +1233,7 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     let s = st(&said);
     assert!(!page_host_quiet(&s, "t1"), "its first message makes it a thread like any other");
     assert!(rows_of(&s).contains(&"t1".to_string()));
+}
 
 #[test] fn every_section_is_under_a_tab_and_the_tabs_count_what_asks_what_runs_and_the_projects() {
     for id in ["needs", "running", "waiting", "recent", "agenda", "stale"] { assert_eq!(tab_of(id), "focus", "{id}"); }
