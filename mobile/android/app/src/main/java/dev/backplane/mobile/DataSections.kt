@@ -1008,20 +1008,20 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
             if (pr.root.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { DMono(pr.root, dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).testTag("project.page.path"), lines = 2) }
             // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
             if (pr.gone) DMono(Msg.android_project_gone, dcs.error, 12, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).testTag("project.page.gone"))
-            val hasRail = DataClient.has("rail")
+            val hasProjectRail = DataClient.has("rail") && DataClient.has("rail.project")
             val hasGerbers = DataClient.has("gerbers")
             var projectRail by remember(pr.id) { mutableStateOf(ProjectRailState(projectId = pr.id)) }
             var ensuringTab by remember(pr.id) { mutableStateOf("") }
-            LaunchedEffect(pr.id, DataClient.conn, hasRail, DataClient.sections) {
-                val (nextState, req) = projectRail.beginRequest(pr.id, hasRail = hasRail)
+            LaunchedEffect(pr.id, DataClient.conn, hasProjectRail, DataClient.sections) {
+                val (nextState, req) = projectRail.beginRequest(pr.id, hasRail = hasProjectRail)
                 projectRail = nextState
-                if (DataClient.conn != DataClient.Conn.ONLINE || !hasRail || !ViewerRail.canUseProjectRail(pr.id)) return@LaunchedEffect
+                if (DataClient.conn != DataClient.Conn.ONLINE || !hasProjectRail || !ViewerRail.canUseProjectRail(pr.id)) return@LaunchedEffect
                 runCatching { DataClient.viewerRailProject(pr.id, prefer = req.prefer) }
-                    .onSuccess { got -> projectRail = projectRail.onReply(req, got, hasRail = DataClient.has("rail")) }
-                    .onFailure { projectRail = projectRail.onFailure(req, hasRail = DataClient.has("rail")) }
+                    .onSuccess { got -> projectRail = projectRail.onReply(req, got, hasRail = DataClient.has("rail") && DataClient.has("rail.project")) }
+                    .onFailure { projectRail = projectRail.onFailure(req, hasRail = DataClient.has("rail") && DataClient.has("rail.project")) }
             }
-            val railStrip = remember(projectRail, hasRail, hasGerbers, card) {
-                projectRail.strip(hasRail = hasRail, gerbersSupported = hasGerbers, hasBoards = card?.boards?.isNotEmpty() == true)
+            val railStrip = remember(projectRail, hasProjectRail, hasGerbers, card) {
+                projectRail.strip(hasRail = hasProjectRail, gerbersSupported = hasGerbers, hasBoards = card?.boards?.isNotEmpty() == true)
             }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 10.dp).testTag("project.page.tools"),

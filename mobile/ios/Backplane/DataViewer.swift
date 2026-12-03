@@ -176,6 +176,7 @@ struct DataViewerView: View {
     }
     var body: some View {
         let hasRail = client.has("rail")
+        let hasProjectRail = client.has("rail.project")
         let hasGerbers = client.has("gerbers")
         let online = client.conn == .online
         let liveThread = client.threads.first { $0.id == thread.id }
@@ -186,6 +187,7 @@ struct DataViewerView: View {
             thread.id,
             online ? "1" : "0",
             hasRail ? "1" : "0",
+            hasProjectRail ? "1" : "0",
             hasGerbers ? "1" : "0",
             liveThread?.state ?? "",
             String(liveThread?.updatedAt ?? 0),
@@ -415,10 +417,15 @@ struct DataViewerView: View {
             let (nextState, req) = railState.beginRequest(threadId: thread.id, hasRail: true)
             railState = nextState
             let got: DViewerRailReply?
-            if let pid = ViewerRail.projectId(fromThreadId: thread.id), ViewerRail.canUseProjectRail(projectId: pid) {
-                got = await client.viewerRailProject(pid, page: ViewerRail.idForTab(tab), diff: tab == "Diff")
-            } else {
-                got = await client.viewerRail(thread.id, page: ViewerRail.idForTab(tab), diff: tab == "Diff")
+            switch ViewerRail.railTarget(threadId: thread.id, hasProjectRail: hasProjectRail) {
+            case .project(let pid):
+                if let projReply = await client.viewerRailProject(pid, page: ViewerRail.idForTab(tab), diff: tab == "Diff") {
+                    got = projReply
+                } else {
+                    got = await client.viewerRail(thread.id, page: ViewerRail.idForTab(tab), diff: tab == "Diff")
+                }
+            case .thread(let tid):
+                got = await client.viewerRail(tid, page: ViewerRail.idForTab(tab), diff: tab == "Diff")
             }
             if let got {
                 let out = railState.onReply(
