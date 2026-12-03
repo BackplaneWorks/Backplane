@@ -56,4 +56,12 @@ class DevicesPageTest {
         assertFalse(PageRow.webUrl("file:///sdcard/x"))
         assertFalse(PageRow.webUrl("intent://x#Intent;end"))
     }
+
+    @Test fun aChecklistRowHasItsMark() {
+        assertEquals("\u2713", PageRow.stepMark("done"))
+        assertEquals("\u25CB", PageRow.stepMark("todo"))
+        // any other row (no step, or one a newer hub adds) draws as a plain row
+        assertEquals("", PageRow.stepMark(""))
+        assertEquals("", PageRow.stepMark("later"))
+    }
 }

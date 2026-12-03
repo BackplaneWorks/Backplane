@@ -547,7 +547,7 @@ pub fn reasons(name: &str, me: (&str, &str), st: &Value, uber: &str, need_mb: u6
     if gs(st, "version") != me.0 || gs(st, "commit") != me.1 { r.push(format!("{name} runs another build ({} {}; this one is {} {}): update it first", gs(st, "version"), gs(st, "commit"), me.0, me.1)) }
     if let Some(why) = provider_issue(name, st, uber) { r.push(format!("{why}: the uberbot runs on it, so sign in there first")) }
     if let Some(d) = st["disk_mb"].as_u64() { if d < need_mb { r.push(format!("{name} has {d} MB of disk free; the move needs about {need_mb} MB")) } }
-    if let Some(m) = st["mem_mb"].as_u64() { if m < MIN_MEM_MB { r.push(format!("{name} has {m} MB of memory free; the home needs about {MIN_MEM_MB} MB")) } }
+    if let Some(m) = st["mem_mb"].as_u64() { if m < MIN_MEM_MB { r.push(format!("{name} has {m} MB of memory free; Uberbot needs about {MIN_MEM_MB} MB")) } }
     r
 }
 /// What the move does not wait for: each other provider the moving bots use that `name` lacks (they run on the next provider of the fallback order there
@@ -556,7 +556,7 @@ pub fn warnings(name: &str, st: &Value, uber: &str, need: &[String]) -> Vec<Stri
     need.iter().filter(|p| p.as_str() != uber).filter_map(|p| provider_issue(name, st, p)).map(|w| format!("{w}: the bots on it use the next provider in the fallback order until you sign in there")).collect()
 }
 /// The provider the uberbot's own thread runs on now ("claude" when it names none, or there is no uberbot).
-async fn uber_provider(hub: &Arc<Hub>) -> String {
+pub async fn uber_provider(hub: &Arc<Hub>) -> String {
     let th = match crate::bots::api::of(hub) { Some(b) => { let w = b.world().await; let u = w.uber_bot(); if u.is_empty() { String::new() } else { w.bot(&u).map(|x| x.thread.clone()).unwrap_or_default() } } None => String::new() };
     let p = hub.model().await.threads.get(&th).map(|t| t.provider.clone()).unwrap_or_default();
     if p.is_empty() { "claude".into() } else { p }
@@ -723,7 +723,7 @@ pub async fn move_to(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
     let st = match ask(hub, link, &name, "home moves", "home.state", &json!({})).await { Ok(v) => v, Err(e) => { tell(hub, "failed", "checking", &e).await; return Err(e) } };
     let bots = crate::bots::api::of(hub).ok_or("bots are not running")?;
     let (uber_here, uid) = { let w = bots.world().await; (w.uber_bot(), w.uid()) };
-    if uber_here.is_empty() { tell(hub, "failed", "checking", "the home is not on this machine").await; return Err("the home is not on this machine".into()) }
+    if uber_here.is_empty() { tell(hub, "failed", "checking", "Uberbot does not run on this computer").await; return Err("Uberbot does not run on this computer".into()) }
     if !gs(&st, "uber").is_empty() { tell(hub, "failed", "checking", &format!("{name} has an uberbot of its own")).await; return Err(format!("{name} has an uberbot of its own")) }
     // a rehearsal (test/e2e/homemove/everywhere.py) holds the copy open a moment, so a message can be sent mid-move
     if let Some(ms) = std::env::var("BACKPLANE_MOVE_PAUSE_MS").ok().and_then(|v| v.parse::<u64>().ok()) { tokio::time::sleep(std::time::Duration::from_millis(ms.min(30_000))).await; }
@@ -799,7 +799,7 @@ pub async fn move_to(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
         restore.extend(w.ops_with(&uid, now_s(), &[crate::bots::uber::b_lease(&w.me(), term)]));
         restore.push(json!({"$":"SettingSet","key":"home.switching","value":"","at":now_s()}));
         hub.commit_many(&restore).await.map_err(|e| format!("{e:#}"))?;
-        tell(hub, "failed", "undone", &format!("{e}; the home stayed here")).await;
+        tell(hub, "failed", "undone", &format!("{e}; Uberbot stayed on this computer")).await;
         return Err(e)
     }
     hub.commit_many(&[
@@ -889,7 +889,7 @@ pub async fn start(hub: &Arc<Hub>, to: &str) -> Result<Value, String> {
     if STATE.lock().unwrap().as_ref().map_or(false, |s| s["state"] == "moving") { return Err("a move is running".into()) }
     if to == "back" {
         let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
-        let l = gs(&at, "link").to_string(); if l.is_empty() { return Err("the home is here".into()) }
+        let l = gs(&at, "link").to_string(); if l.is_empty() { return Err("Uberbot already runs on this computer".into()) }
         far(hub, &l, "home.pull", &json!({})).await?;
         tell(hub, "moving", "back", gs(&at, "name")).await;
         // this hub's own row of the uberbot (a far row until the move is done) says it is coming here, until it is here or the other machine says the move failed
@@ -912,24 +912,26 @@ pub fn warn_note(mv: &Value) -> Option<String> {
     let w: Vec<&str> = mv["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     (!w.is_empty()).then(|| w.join(". ") + ".")
 }
-/// Settings, Machines: where the home is and the one press that moves it (the phones' Machines page draws the same rows).
-/// `uber`: this hub has the uberbot; `at`: the setting `home.at`; `mv`: the info `home.move`; `linked`: the page's linked machines.
-pub fn rows(uber: bool, at: &str, mv: &str, linked: &Value) -> Vec<Value> {
+/// Settings, Machines: where the uberbot runs and the one press that moves it (the phones' Machines page draws the same rows).
+/// `uber`: this hub has the uberbot; `at`: the setting `home.at`; `mv`: the info `home.move`; `offer`: the paired machines it can be moved to
+/// from this row (the ones with no set-up list up: a list has the move as its own step, and says how it goes).
+pub fn rows(uber: bool, at: &str, mv: &str, offer: &Value) -> Vec<Value> {
     let row = |label: &str, note: &str, b: Vec<Value>| json!({"label": label, "note": note, "buttons": b});
     let btn = |label: &str, v: &str| json!({"label": label, "action": "machine-home", "value": v, "on": false});
     let mut r = vec![];
     let at: Value = serde_json::from_str(at).unwrap_or(Value::Null);
     let mv: Value = serde_json::from_str(mv).unwrap_or(Value::Null);
     let moving = gs(&mv, "state") == "moving";
+    let targets: Vec<&Value> = offer.as_array().into_iter().flatten().filter(|l| gs(l, "state") == "paired").collect();
     if !gs(&at, "name").is_empty() {
-        r.push(row("Home", &format!("{} It, the bots, rooms, push and the ring run on {}, which stays on when this machine sleeps.", crate::present::onboard::UBERBOT, gs(&at, "name")), if moving { vec![] } else { vec![btn("Move home back here", "back")] }));
-    } else if uber {
-        let b: Vec<Value> = if moving { vec![] } else { linked.as_array().into_iter().flatten().filter(|l| gs(l, "state") == "paired").map(|l| btn(&format!("Move home to {}", gs(l, "name")), gs(l, "id"))).collect() };
-        r.push(row("Home", &format!("{} It, the bots, rooms, push and the ring run on this machine.", crate::present::onboard::UBERBOT), b));
-    }
-    if !gs(&mv, "state").is_empty() && gs(&mv, "state") != "idle" {
-        let note = match gs(&mv, "state") { "moving" => format!("Moving: {} {}", gs(&mv, "step"), gs(&mv, "note")), "done" => format!("Moved to {}.", gs(&mv, "note")), _ => format!("The move did not finish: {}", gs(&mv, "note")) };
-        let mut x = row("Home move", note.trim(), vec![]); if gs(&mv, "state") == "failed" { x["tone"] = json!("bad") } r.push(x);
+        r.push(row("Uberbot", &format!("Runs on {}, which stays on when this computer sleeps. Bots, routines, reminders and phone alerts run there too.", gs(&at, "name")), if moving { vec![] } else { vec![btn("Move Uberbot back to this computer", "back")] }));
+    } else if uber && !targets.is_empty() {
+        r.push(row("Uberbot", "Runs on this computer, so it stops when this computer sleeps. Bots, routines, reminders and phone alerts run here too.", if moving { vec![] } else { targets.iter().map(|l| btn(&format!("Move Uberbot to {}", gs(l, "name")), gs(l, "id"))).collect() }));
+    } else { return r }
+    // (a move that is done says nothing more: the row above says where the uberbot runs now)
+    if !matches!(gs(&mv, "state"), "" | "idle" | "done") {
+        let note = match gs(&mv, "state") { "moving" => format!("Moving now: {} {}", gs(&mv, "step"), gs(&mv, "note")), _ => format!("The move did not finish: {}", gs(&mv, "note")) };
+        let mut x = row("Uberbot move", note.trim(), vec![]); if gs(&mv, "state") == "failed" { x["tone"] = json!("bad") } r.push(x);
         if let Some(w) = warn_note(&mv) { let mut x = row("Not signed in there yet", &w, vec![]); x["tone"] = json!("warn"); r.push(x); }
     }
     r
@@ -982,7 +984,7 @@ pub fn install(hub: &Arc<Hub>) {
         if let Ok(v) = serde_json::from_str::<Value>(&h.setting("home.moving").await.unwrap_or_default()) {
             if gs(&v, "state") == "moving" && MOVING.lock().unwrap().is_none() {
                 let there = !h.setting("home.at").await.unwrap_or_default().is_empty();
-                set_moving(&h, if there { Value::Null } else { json!({"to": gs(&v, "to"), "state": "failed", "why": "this machine restarted during the move; the home stayed here", "at": now_s()}) }).await;
+                set_moving(&h, if there { Value::Null } else { json!({"to": gs(&v, "to"), "state": "failed", "why": "this machine restarted during the move; Uberbot stayed on this computer", "at": now_s()}) }).await;
             }
         }
         let me = crate::bots::ring::base(&h).await; if me.starts_with("https://") { crate::push::set_hub_url(&me) }
@@ -1036,13 +1038,16 @@ mod tests {
         for (r, p) in [("home", "events.jsonl"), ("home", "secrets/vault.key"), ("home", "mail/../token"), ("bots", "/etc/passwd"), ("bots", "a//b"), ("x", "a"), ("home", "ring/./a")] { assert!(!rel_ok(r, p), "{r} {p}") }
     }
     #[test] fn the_machines_page_offers_one_press_each_way() {
-        let linked = json!([{"id":"L1","name":"boat-hub","state":"paired"},{"id":"L2","name":"old","state":"unpaired"}]);
-        let r = rows(true, "", "", &linked); assert_eq!(r.len(), 1); assert_eq!(r[0]["buttons"].as_array().unwrap().len(), 1, "only a paired machine"); assert_eq!((r[0]["buttons"][0]["action"].as_str(), r[0]["buttons"][0]["value"].as_str()), (Some("machine-home"), Some("L1")));
-        let at = json!({"link":"L1","name":"boat-hub","url":"u","at":1}).to_string();
-        let r = rows(false, &at, "", &linked); assert!(r[0]["note"].as_str().unwrap().contains("boat-hub")); assert_eq!(r[0]["buttons"][0]["value"], "back");
-        assert!(rows(false, "", "", &linked).is_empty(), "no home here and none elsewhere: nothing to move");
-        let mv = json!({"state":"moving","step":"log","note":"94000 events"}).to_string(); let r = rows(true, "", &mv, &linked); assert!(r[0]["buttons"].as_array().unwrap().is_empty() && r[1]["note"].as_str().unwrap().starts_with("Moving: log"));
-        let mv = json!({"state":"failed","note":"x; the home stayed here"}).to_string(); assert_eq!(rows(true, "", &mv, &linked)[1]["tone"], "bad");
+        let linked = json!([{"id":"L1","name":"cloud-vm","state":"paired"},{"id":"L2","name":"old","state":"unpaired"}]);
+        let r = rows(true, "", "", &linked); assert_eq!(r.len(), 1); assert_eq!(r[0]["label"], "Uberbot"); assert_eq!(r[0]["buttons"].as_array().unwrap().len(), 1, "only a paired machine");
+        assert_eq!((r[0]["buttons"][0]["action"].as_str(), r[0]["buttons"][0]["value"].as_str(), r[0]["buttons"][0]["label"].as_str()), (Some("machine-home"), Some("L1"), Some("Move Uberbot to cloud-vm")));
+        let at = json!({"link":"L1","name":"cloud-vm","url":"u","at":1}).to_string();
+        let r = rows(false, &at, "", &linked); assert!(r[0]["note"].as_str().unwrap().starts_with("Runs on cloud-vm")); assert_eq!((r[0]["buttons"][0]["value"].as_str(), r[0]["buttons"][0]["label"].as_str()), (Some("back"), Some("Move Uberbot back to this computer")));
+        assert!(rows(false, "", "", &linked).is_empty(), "no uberbot here and none elsewhere: nothing to move");
+        assert!(rows(true, "", "", &json!([])).is_empty(), "nowhere to move it from this row (a set-up list has the move as its step)");
+        let mv = json!({"state":"moving","step":"log","note":"94000 events"}).to_string(); let r = rows(true, "", &mv, &linked); assert!(r[0]["buttons"].as_array().unwrap().is_empty() && r[1]["note"].as_str().unwrap().starts_with("Moving now: log"));
+        let mv = json!({"state":"failed","note":"x; Uberbot stayed on this computer"}).to_string(); let r = rows(true, "", &mv, &linked); assert_eq!((r[1]["label"].as_str(), r[1]["tone"].as_str()), (Some("Uberbot move"), Some("bad")));
+        assert!(!rows(true, &at, "", &linked).iter().any(|x| format!("{}{}", x["label"], x["note"]).to_lowercase().contains("home")), "the page says Uberbot, never home");
     }
     #[test] fn the_offer_names_the_holder_at_its_https_address() {
         let at = json!({"link":"L","name":"boat-hub","url":"http://boat-hub.tail9e0cf2.ts.net:3797","at":7}).to_string();
@@ -1064,7 +1069,7 @@ mod tests {
         bad["providers"]["claude"]["signed"] = json!("no"); bad["providers"]["codex"] = json!({"installed":false,"signed":"no"});
         let r = reasons("boat-hub", ("0.15.0", "abc"), &bad, "claude", 900);
         assert_eq!(r, vec!["boat-hub runs another build (0.15.0 def; this one is 0.15.0 abc): update it first", "Claude Code is not signed in on boat-hub: the uberbot runs on it, so sign in there first",
-            "boat-hub has 100 MB of disk free; the move needs about 900 MB", "boat-hub has 200 MB of memory free; the home needs about 600 MB"]);
+            "boat-hub has 100 MB of disk free; the move needs about 900 MB", "boat-hub has 200 MB of memory free; Uberbot needs about 600 MB"]);
         assert_eq!(warnings("boat-hub", &bad, "claude", &need), vec!["Codex is not installed on boat-hub: the bots on it use the next provider in the fallback order until you sign in there"], "another bot's provider never stops the move");
         // a sync account is a sign-in; a provider whose CLI has no status to read does not stop the move
         let mut ok = good.clone(); ok["providers"]["claude"] = json!({"installed":true,"signed":"yes","accounts":["Synced"]}); ok["providers"]["codex"] = json!({"installed":true,"signed":"unknown"});
@@ -1083,7 +1088,7 @@ mod tests {
         let r = reasons("boat-hub", ("0.15.0", "abc"), &st, "codex", 900); assert_eq!(r, vec!["Codex is not signed in on boat-hub: the uberbot runs on it, so sign in there first"]);
         // the move's state carries them; Settings, Machines shows them as one warn row
         let mv = json!({"state":"moving","step":"log","note":"","warnings":w}).to_string();
-        let rows = rows(true, "", &mv, &json!([]));
+        let rows = rows(true, "", &mv, &json!([{"id":"L1","name":"boat-hub","state":"paired"}]));
         let x = rows.iter().find(|r| r["label"] == "Not signed in there yet").expect("a row of its own"); assert_eq!(x["tone"], "warn"); assert!(x["note"].as_str().unwrap().contains("Grok Build"));
     }
     #[test] fn bubs_row_says_where_it_is_moving_and_its_chat_follows_it_there() {

@@ -167,13 +167,37 @@ export interface SectionAgendaRow {
   nav?: string;
 }
 
+export interface SectionHeadAction {
+  label: string;
+  action: string;
+  value: string;
+  hint?: string;
+  names?: string;
+  icon?: string;
+}
+
+export interface RowAction {
+  label: string;
+  action: string;
+  value: string;
+}
+
+export interface SectionMenuItem {
+  id: string;
+  label: string;
+  action?: string;
+  value?: string;
+  confirm?: boolean;
+  sub?: SectionMenuItem[];
+}
+
 export interface SectionThreadRow {
   id: string;
   title: string;
   word?: string;
   say?: string;
   want?: string;
-  /** Explicit status pill word from hub (Approve, Input, Sign in, Failed, Stopped, Working, Waiting, Done). */
+  /** Explicit status pill word from hub (Approve, Input, Sign in, Failed, Stopped, Working, Background, Limit, Done). */
   label?: string;
   /** Explicit status pill tone from hub (bad | run | wait | ok | ""). */
   tone?: string;
@@ -188,7 +212,17 @@ export interface SectionThreadRow {
   faded?: boolean;
   off?: boolean;
   nav?: string;
+  /** Project id to open when clicking a due-wait row in Needs you (`kind === "wait"`). */
+  page?: string;
   kind?: string;
+  /** Unread finished result in `recent` (hub `unread` field). */
+  unread?: boolean;
+  /** Inline action buttons on a due-wait row (e.g. Resume, +3 days). */
+  actions?: RowAction[];
+  waitOn?: string;
+  waitTag?: string;
+  waitWhen?: string;
+  waitOver?: boolean;
   /** A chat that belongs to no project (hub `chat` field): it can move to a project. */
   chat?: boolean;
   /** Thread id for 1-click settle when eligible (hub `settle` field). */
@@ -245,6 +279,7 @@ export interface SectionFolderRow {
 export interface SectionProjectRow {
   id: string;
   title: string;
+  kind?: string;
   key?: string;
   nav?: string;
   css?: string;
@@ -266,6 +301,20 @@ export interface SectionProjectRow {
   folded?: boolean;
   under?: number;
   off?: boolean;
+  /** Hub-formatted age when >= 3d (e.g. "9d", "5w"), empty otherwise. */
+  age?: string;
+  /** Hardware/external wait state (`Fab`, `Parts`, `Print`, `Review`, `Bench`, `Waiting`). */
+  waitTag?: string;
+  /** Hub-formatted check-back timing (`in 3d`, `today`, `due`, `""`). */
+  waitWhen?: string;
+  waitOver?: boolean;
+  /** Value for `project-wait` action to resume a waiting project (`<key>\x1f`). */
+  wake?: string;
+  /** Idle >= 7d with nothing live/needing/waiting: eligible for 1-click Make quiet. */
+  settleReady?: boolean;
+  settle?: string;
+  settleAction?: string;
+  menu?: SectionMenuItem[];
 }
 
 export interface SidebarSection {
@@ -273,10 +322,14 @@ export interface SidebarSection {
   kind: string;
   title: string;
   count?: number;
+  more?: number;
   fold?: boolean;
   open?: boolean;
   toggle?: string;
   hint?: string;
+  summary?: string;
+  summaryTone?: string;
+  headAction?: SectionHeadAction;
   rows: Array<SectionProjectRow | SectionThreadRow | SectionAgendaRow>;
 }
 
@@ -302,6 +355,8 @@ export interface SidebarCallbacks {
   onToggleProjectFold?: (projectKey: string) => void;
   /** Task folder actions (`folder-new`, `folder-rename`, `folder-delete`, `folder-fold`, `thread-file`). */
   onFolderAct?: (action: "folder-new" | "folder-rename" | "folder-delete" | "folder-fold" | "thread-file", value: string) => void;
+  /** Generic hub sidebar action (`project-wait`, `projects-settle`, `project-archive`, etc.). */
+  onSidebarAct?: (action: string, value: string) => void;
   onCollapseSidebar?: () => void;
   /** a press of a swarm need's button; it rejects with the hub's words when the hub refuses */
   onNeedAct?: (a: NeedAction) => Promise<void>;
@@ -330,18 +385,18 @@ export function homeBannerState(home: HomeInfo | null): HomeBannerState | null {
   if (!home) return null;
   if (home.moving?.state === "moving") {
     const text = home.moving.step
-      ? t("home.moving.step", "Moving home to {to}: {step}").replace("{to}", home.moving.to).replace("{step}", home.moving.step)
-      : t("home.moving", "Moving home to {to}…").replace("{to}", home.moving.to);
+      ? t("home.moving.step", "Moving Uberbot to {to}: {step}").replace("{to}", home.moving.to).replace("{step}", home.moving.step)
+      : t("home.moving", "Moving Uberbot to {to}…").replace("{to}", home.moving.to);
     return { text, isError: false, dismissible: false };
   }
   if (home.moving?.state === "failed") {
     const text = home.moving.note
-      ? t("home.move.failed.note", "Home move failed: {note}").replace("{note}", home.moving.note)
-      : t("home.move.failed", "Home move failed");
+      ? t("home.move.failed.note", "Uberbot did not move: {note}").replace("{note}", home.moving.note)
+      : t("home.move.failed", "Uberbot did not move");
     return { text, isError: true, dismissible: true };
   }
   if (!home.online) {
-    const name = home.name || "home";
+    const name = home.name || t("enterprise.remote.cloud.vm", "Cloud VM");
     let time = "";
     if (home.awaySince && home.awaySince > 0) {
       const d = new Date(home.awaySince);
@@ -349,16 +404,16 @@ export function homeBannerState(home: HomeInfo | null): HomeBannerState | null {
     }
     let text = "";
     if (time && home.queuedCount > 0) {
-      text = t("home.away.since.queued", "Home ({name}) is away since {time} · {n} queued")
+      text = t("home.away.since.queued", "Uberbot is on {name}, which has not answered since {time} · {n} queued")
         .replace("{name}", name).replace("{time}", time).replace("{n}", String(home.queuedCount));
     } else if (time) {
-      text = t("home.away.since", "Home ({name}) is away since {time}")
+      text = t("home.away.since", "Uberbot is on {name}, which has not answered since {time}")
         .replace("{name}", name).replace("{time}", time);
     } else if (home.queuedCount > 0) {
-      text = t("home.away.queued", "Home ({name}) is away · {n} queued")
+      text = t("home.away.queued", "Uberbot is on {name}, which does not answer · {n} queued")
         .replace("{name}", name).replace("{n}", String(home.queuedCount));
     } else {
-      text = t("home.away", "Home ({name}) is away").replace("{name}", name);
+      text = t("home.away", "Uberbot is on {name}, which does not answer").replace("{name}", name);
     }
     return { text, isError: false, dismissible: false };
   }
@@ -395,7 +450,9 @@ export function statusPillOf(row: Pick<SectionThreadRow, "label" | "tone" | "wor
       low === "input" ? "?" :
       low === "failed" || low === "stopped" ? "×" :
       low === "working" || low === "running" ? "▸" :
-      low === "waiting" ? "◌" :
+      low === "waiting" || low === "background" || low === "limit" ? "◌" :
+      low === "fab" || low === "parts" || low === "print" || low === "review" || low === "bench" || low === "other" ? "◷" :
+      low === "new" ? "●" :
       low === "done" ? "✓" : "•";
     const tone: StatusPill["tone"] =
       rawTone === "bad" ? (low === "failed" || low === "stopped" ? "bad-out" : "bad") :
@@ -572,6 +629,7 @@ export class SidebarView {
   private filterText = "";
   private allFilter: "all" | "hw" | "sw" = "all";
   private snoozeMenuRowId = "";
+  private settleUndo: { keys: string[]; count: number } | null = null;
   private draggingThread: { id: string; projectKey: string; folder: string } | null = null;
   private creatingFolderForProject = "";
   private renamingFolderId = "";
@@ -1064,32 +1122,166 @@ export class SidebarView {
     };
   }
 
-  /** A projects heading with Add project's + at its right (the first projects heading only). */
-  private projectsHead(title: string): HTMLElement {
+  /** A projects heading with optional headAction (e.g. "Settle 3") and Add project's + at its right (first projects heading only). */
+  private projectsHead(title: string, headAction?: SectionHeadAction): HTMLElement {
     const head = document.createElement("div");
     head.className = "bp-side-section-head";
-    if (!this.cb.onAddProject || this.addShown) {
+    const showAdd = Boolean(this.cb.onAddProject && !this.addShown);
+    const showAct = Boolean(headAction && headAction.label && headAction.action && this.cb.onSidebarAct);
+    if (!showAdd && !showAct) {
       head.textContent = title;
       return head;
     }
-    this.addShown = true;
     head.classList.add("bp-side-section-row");
     const lbl = document.createElement("span");
     lbl.textContent = title;
-    const add = document.createElement("button");
-    add.type = "button";
-    add.className = "bp-side-sec-plus bp-side-sec-btn";
-    add.textContent = "+";
-    const tip = t("sidebar.add.project", "Add project");
-    add.title = tip;
-    add.setAttribute("aria-label", tip);
-    add.setAttribute("data-testid", "sidebar-add-project");
-    add.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.cb.onAddProject?.();
-    });
-    head.append(lbl, add);
+    head.appendChild(lbl);
+    const right = document.createElement("span");
+    right.className = "bp-side-sec-right";
+    if (showAct && headAction) {
+      const actBtn = document.createElement("button");
+      actBtn.type = "button";
+      actBtn.className = "bp-side-head-act";
+      actBtn.textContent = headAction.label;
+      if (headAction.hint) actBtn.title = headAction.hint;
+      actBtn.setAttribute("data-testid", `section-head-act-${headAction.action}`);
+      actBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.cb.onSidebarAct?.(headAction.action, headAction.value);
+      });
+      right.appendChild(actBtn);
+    }
+    if (showAdd) {
+      this.addShown = true;
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "bp-side-sec-plus bp-side-sec-btn";
+      add.textContent = "+";
+      const tip = t("sidebar.add.project", "Add project");
+      add.title = tip;
+      add.setAttribute("aria-label", tip);
+      add.setAttribute("data-testid", "sidebar-add-project");
+      add.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.cb.onAddProject?.();
+      });
+      right.appendChild(add);
+    }
+    head.appendChild(right);
     return head;
+  }
+
+  /** Append a faint inline section summary (`· Print · in 1d`, `· 2 due`, `· 2 unread`) to a section header. */
+  private appendSectionSummary(head: HTMLElement, summary?: string, tone?: string): void {
+    if (!summary) return;
+    const translated = summary.split(" · ").map((part) => t(part, part)).join(" · ");
+    const sp = document.createElement("span");
+    sp.className = "bp-sec-summary" +
+      (tone === "wait" ? " bp-sec-summary-wait" : tone === "ok" ? " bp-sec-summary-ok" : "");
+    sp.textContent = ` · ${translated}`;
+    head.appendChild(sp);
+  }
+
+  /** Compact single-line Waiting project row: colored icon · name · tag · when · hover Resume (no nested threads or icons at rest). */
+  private renderWaitingProjectRow(proj: SectionProjectRow): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "bp-wait-proj-row" + (proj.off ? " bp-dim" : "");
+    row.setAttribute("data-project-id", proj.id);
+    if (proj.nav || proj.key) row.setAttribute("data-project-key", proj.nav || proj.key || "");
+    row.setAttribute("data-testid", `waiting-project-${proj.id}`);
+    if (this.selectedProjectId && rawThreadId(proj.id) === this.selectedProjectId) row.classList.add("active");
+
+    // B5: no board/folder icon on Waiting rows (the tag already signals hardware) — keeps full project names untruncated and aligned on B2's left edge.
+    const name = document.createElement("span");
+    name.className = "bp-wait-proj-name";
+    name.textContent = proj.title || proj.id;
+    name.title = proj.title || proj.id;
+    row.appendChild(name);
+
+    if (proj.waitTag) {
+      const tag = document.createElement("span");
+      tag.className = "bp-wait-tag";
+      tag.textContent = proj.waitTag;
+      row.appendChild(tag);
+    }
+
+    if (proj.waitWhen) {
+      const when = document.createElement("span");
+      when.className = "bp-wait-when";
+      when.textContent = proj.waitWhen;
+      row.appendChild(when);
+    }
+
+    if (proj.wake && this.cb.onSidebarAct) {
+      const wakeBtn = document.createElement("button");
+      wakeBtn.type = "button";
+      wakeBtn.className = "bp-row-act-btn bp-wait-resume-btn";
+      wakeBtn.textContent = t("menu.resume", "Resume");
+      wakeBtn.title = t("menu.resume", "Resume");
+      wakeBtn.setAttribute("data-testid", `wait-resume-${proj.id}`);
+      wakeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.cb.onSidebarAct?.("project-wait", proj.wake!);
+      });
+      row.appendChild(wakeBtn);
+    }
+
+    row.addEventListener("click", () => {
+      if (!proj.off) this.cb.onOpenProject?.(proj.id);
+    });
+    if (Array.isArray(proj.menu) && proj.menu.length > 0 && this.cb.onSidebarAct) {
+      row.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        this.openProjectMenu(proj, e.clientX, e.clientY);
+      });
+    }
+    return row;
+  }
+
+  /** Context menu for a project row's hub-supplied `menu` (Waiting on ›, Resume, Check back in ›, Make quiet, etc.). */
+  private openProjectMenu(proj: SectionProjectRow, x: number, y: number): void {
+    const items = (proj.menu ?? []).filter((m) => m.label && (m.action === "project-wait" || m.action === "project-archive" || m.id === "wait" || m.id === "wait-more" || m.id === "resume" || m.id === "quiet"));
+    if (items.length === 0) return;
+    this.closeCrewMenu();
+    const pop = document.createElement("div");
+    pop.className = "bp-popover bp-proj-menu-pop";
+    pop.style.position = "fixed";
+    pop.style.left = `${Math.min(x, window.innerWidth - 210)}px`;
+    pop.style.top = `${Math.min(y, window.innerHeight - 260)}px`;
+    pop.style.zIndex = "1200";
+    for (const item of items) {
+      if (Array.isArray(item.sub) && item.sub.length > 0) {
+        const hdr = document.createElement("div");
+        hdr.className = "bp-proj-menu-hdr";
+        hdr.textContent = item.label;
+        pop.appendChild(hdr);
+        for (const sub of item.sub) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "bp-popover-item bp-proj-menu-sub";
+          btn.textContent = sub.label;
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            this.closeCrewMenu();
+            if (sub.action) this.cb.onSidebarAct?.(sub.action, sub.value ?? "");
+          });
+          pop.appendChild(btn);
+        }
+      } else if (item.action) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "bp-popover-item";
+        btn.textContent = item.label;
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.closeCrewMenu();
+          this.cb.onSidebarAct?.(item.action!, item.value ?? "");
+        });
+        pop.appendChild(btn);
+      }
+    }
+    document.body.appendChild(pop);
+    this.crewMenuEl = pop;
   }
 
   private renderStatusPill(pill: StatusPill, say?: string): HTMLElement {
@@ -1230,17 +1422,28 @@ export class SidebarView {
     return el;
   }
 
-  private renderSectionThreadRow(row: SectionThreadRow, showTreeBranch: boolean, isInbox = false): HTMLElement {
+  private renderSectionThreadRow(row: SectionThreadRow, showTreeBranch: boolean, isInbox = false, sectionId = "", compact = false): HTMLElement {
+    const isWaitDue = row.kind === "wait";
     const target = row.nav || row.id;
     const isRoomNav = target.startsWith("@room:");
-    const isSelected = !this.selectedProjectId && (
+    const isSelected = !this.selectedProjectId && !isWaitDue && (
       row.id === this.selectedThreadId ||
       rawThreadId(row.id) === this.selectedThreadId ||
       (isRoomNav && (target === this.selectedThreadId || `@room:${rawThreadId(target.slice(6))}` === this.selectedThreadId))
     );
+    const isCompactRun = isInbox && (sectionId === "running" || compact);
+    const isUnreadRecent = isInbox && sectionId === "recent" && Boolean(row.unread);
+    const isReadRecent = isInbox && sectionId === "recent" && !row.unread;
+    const isFailedLike = row.word === "failed" || row.word === "cut" || row.word === "interrupted" || row.want === "failed" || row.want === "stopped";
+
     const el = document.createElement("div");
     el.className = "bp-thread-row" +
       (isInbox ? " bp-inbox-row" : "") +
+      (isCompactRun ? " bp-run-compact" : "") +
+      (isWaitDue ? " bp-wait-due-row" : "") +
+      (isFailedLike ? " bp-row-failed" : "") +
+      (isUnreadRecent ? " bp-row-unread" : "") +
+      (isReadRecent ? " bp-row-read" : "") +
       (isSelected ? " active" : "") +
       (row.off ? " bp-dim" : "");
     el.setAttribute("data-thread-id", row.id);
@@ -1249,10 +1452,113 @@ export class SidebarView {
     const pill = statusPillOf(row);
     const acts = this.renderRowActions(row);
 
-    if (isInbox) {
+    if (isWaitDue) {
+      // Compact 2-line due-wait row (R2-1i):
+      // Line 1: project name · faint wait tag · age
+      // Line 2: 1-line prompt ("Bench test: your move" / "Review back?") + quiet trailing actions (Resume · +3d)
+      const main = document.createElement("div");
+      main.className = "bp-inbox-main";
+      const line1 = document.createElement("div");
+      line1.className = "bp-wait-due-top";
+      const title = document.createElement("span");
+      title.className = "bp-thread-title";
+      title.textContent = row.title || "Untitled";
+      line1.appendChild(title);
+      if (row.waitTag || row.label) {
+        const tag = document.createElement("span");
+        tag.className = "bp-wait-tag";
+        tag.textContent = row.waitTag || row.label || "";
+        line1.appendChild(tag);
+      }
+      if (row.ago) {
+        const age = document.createElement("span");
+        age.className = "bp-thread-age";
+        age.textContent = row.ago;
+        line1.appendChild(age);
+      }
+      main.appendChild(line1);
+
+      const line2 = document.createElement("div");
+      line2.className = "bp-wait-due-sub";
+      if (row.detail) {
+        const detail = document.createElement("span");
+        detail.className = "bp-wait-due-prompt";
+        detail.textContent = row.detail;
+        detail.title = row.detail;
+        line2.appendChild(detail);
+      }
+      if (Array.isArray(row.actions) && row.actions.length > 0 && this.cb.onSidebarAct) {
+        const actRow = document.createElement("span");
+        actRow.className = "bp-wait-due-acts";
+        for (const a of row.actions) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "bp-wait-due-btn" + (a.label === "Resume" ? " bp-wait-resume" : "");
+          btn.textContent = a.label === "+3 days" ? "+3d" : a.label;
+          btn.title = a.label;
+          btn.setAttribute("data-testid", `wait-act-${row.id}-${a.label.toLowerCase().replace(/\W+/g, "-")}`);
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            this.cb.onSidebarAct?.(a.action, a.value);
+          });
+          actRow.appendChild(btn);
+        }
+        line2.appendChild(actRow);
+      }
+      main.appendChild(line2);
+      el.appendChild(main);
+    } else if (isCompactRun) {
+      // Compact 1-line row at rest (dot/clock · title · faint project · age); detail line reveals on hover/selected only.
+      const main = document.createElement("div");
+      main.className = "bp-inbox-main";
+      const line = document.createElement("div");
+      line.className = "bp-run-line";
+      if (sectionId === "waiting" && row.wake) {
+        const clk = document.createElement("span");
+        clk.className = "bp-wait-clock";
+        clk.textContent = "◷";
+        clk.setAttribute("aria-hidden", "true");
+        line.appendChild(clk);
+      } else {
+        const dot = document.createElement("span");
+        const tone = isUnreadRecent ? "ok" : (pill?.tone ?? "run");
+        dot.className = `bp-run-dot bp-run-dot-${tone}`;
+        if (pill) dot.title = `${pill.label}${row.say ? ` — ${row.say}` : ""}`;
+        dot.setAttribute("aria-hidden", "true");
+        line.appendChild(dot);
+      }
+      const title = document.createElement("span");
+      title.className = "bp-thread-title";
+      title.textContent = row.title || "Untitled thread";
+      title.title = row.detail ? `${row.title} — ${row.detail}` : (row.title || "");
+      line.appendChild(title);
+      if (row.project && !row.chat) {
+        const proj = document.createElement("span");
+        proj.className = "bp-run-proj";
+        proj.textContent = row.project;
+        line.appendChild(proj);
+      }
+      if (acts) line.appendChild(acts);
+      if (row.ago) {
+        const age = document.createElement("span");
+        age.className = "bp-thread-age";
+        age.textContent = sectionId === "waiting" && row.wake ? `in ${row.ago}` : row.ago;
+        line.appendChild(age);
+      }
+      main.appendChild(line);
+      if (row.detail) {
+        const detail = document.createElement("div");
+        detail.className = "bp-inbox-detail bp-run-detail";
+        detail.textContent = row.detail;
+        detail.title = row.detail;
+        main.appendChild(detail);
+      }
+      el.appendChild(main);
+    } else if (isInbox) {
       // High-signal Inbox row:
-      // Line 1: Full-width Title + hover Snooze/Wake/Settle actions
+      // Line 1: Optional unread dot + Full-width Title + hover Snooze/Wake/Settle actions
       // Optional detail line (reason / active step / what changed)
+      // Optional due-wait inline actions (Resume / +3 days)
       // Optional badges row (checks status + clickable PR/commit ref chips)
       // Optional next-decision line
       // Meta line: Explicit [Status Pill] + Project · swarm · model + right-aligned age
@@ -1261,6 +1567,12 @@ export class SidebarView {
 
       const line1 = document.createElement("div");
       line1.className = "bp-inbox-top";
+      if (isUnreadRecent) {
+        const dot = document.createElement("span");
+        dot.className = "bp-unread-dot";
+        dot.setAttribute("aria-hidden", "true");
+        line1.appendChild(dot);
+      }
       const title = document.createElement("div");
       title.className = "bp-thread-title";
       title.textContent = row.title || "Untitled thread";
@@ -1278,16 +1590,9 @@ export class SidebarView {
 
       const refs = Array.isArray(row.refs) ? row.refs.filter((r) => r && r.label).slice(0, 3) : [];
       const hasChecks = row.checks === "passed" || row.checks === "failed";
-      if (hasChecks || refs.length > 0) {
+      if (refs.length > 0) {
         const chips = document.createElement("div");
         chips.className = "bp-inbox-chips";
-        if (hasChecks) {
-          const ok = row.checks === "passed";
-          const chk = document.createElement("span");
-          chk.className = `bp-inbox-checks ${ok ? "ok" : "bad"}`;
-          chk.textContent = `${ok ? "✓" : "×"} ${t("review.checks", "Checks")}`;
-          chips.appendChild(chk);
-        }
         for (const ref of refs) {
           if (ref.url) {
             const a = document.createElement("a");
@@ -1324,6 +1629,13 @@ export class SidebarView {
       const line2 = document.createElement("div");
       line2.className = "bp-inbox-meta";
       if (pill) line2.appendChild(this.renderStatusPill(pill, row.say));
+      if (hasChecks) {
+        const ok = row.checks === "passed";
+        const chk = document.createElement("span");
+        chk.className = `bp-inbox-checks bp-inbox-checks-inline ${ok ? "ok" : "bad"}`;
+        chk.textContent = `${ok ? "✓" : "×"} ${t("review.checks", "Checks")}`;
+        line2.appendChild(chk);
+      }
       const metaText = inboxMetaParts(row).join(" · ");
       if (metaText) {
         const proj = document.createElement("span");
@@ -1339,7 +1651,6 @@ export class SidebarView {
         if (row.pinned) age.title = t("tools.pinned", "Pinned");
         line2.appendChild(age);
       }
-
       main.appendChild(line2);
       el.appendChild(main);
     } else {
@@ -1368,13 +1679,17 @@ export class SidebarView {
       }
     }
 
-    if (!row.off && target) {
-      if (isRoomNav) {
-        if (this.cb.hasRoomView) {
-          el.addEventListener("click", () => this.cb.onSelectSwarm?.(rawThreadId(target.slice(6))));
+    if (!row.off) {
+      if (isWaitDue && row.page) {
+        el.addEventListener("click", () => this.cb.onOpenProject?.(row.page!));
+      } else if (target) {
+        if (isRoomNav) {
+          if (this.cb.hasRoomView) {
+            el.addEventListener("click", () => this.cb.onSelectSwarm?.(rawThreadId(target.slice(6))));
+          }
+        } else {
+          el.addEventListener("click", () => this.cb.onSelectThread(rawThreadId(target)));
         }
-      } else {
-        el.addEventListener("click", () => this.cb.onSelectThread(rawThreadId(target)));
       }
     }
 
@@ -1544,6 +1859,7 @@ export class SidebarView {
           const count = q ? rows.length : (sec.count ?? rows.length);
           const arrow = sec.open || Boolean(q) ? "▾" : "▸";
           headBtn.textContent = `${arrow} ${sec.title.toUpperCase()} (${count})`;
+          this.appendSectionSummary(headBtn, sec.summary, sec.summaryTone);
           if (sec.hint) headBtn.title = sec.hint;
           headBtn.setAttribute("data-testid", `section-toggle-${sec.id}`);
           headBtn.addEventListener("click", () => {
@@ -1570,13 +1886,79 @@ export class SidebarView {
             head.append(lbl, add);
           } else {
             head.textContent = `${sec.title.toUpperCase()} ${rows.length}`;
+            this.appendSectionSummary(head, sec.summary, sec.summaryTone);
           }
+          secWrap.appendChild(head);
+        }
+
+        // For `recent`, hub sends up to 3 unread rows even when folded — render compactly + "+N more" when total > visible (B3).
+        if (!isFoldable || Boolean(sec.open) || Boolean(q) || (sec.id === "recent" && rows.length > 0)) {
+          const compactFolded = sec.id === "recent" && isFoldable && !sec.open && !q;
+          const visible = compactFolded ? rows.slice(0, 3) : rows;
+          for (const r of visible) {
+            secWrap.appendChild(this.renderSectionThreadRow(r, false, true, sec.id, compactFolded));
+          }
+          const moreCount = typeof sec.more === "number" ? sec.more : Math.max(0, (sec.count ?? rows.length) - visible.length);
+          if (compactFolded && moreCount > 0 && sec.toggle) {
+            const more = document.createElement("button");
+            more.type = "button";
+            more.className = "bp-recent-more";
+            more.textContent = `${moreCount} more`;
+            more.setAttribute("data-testid", "recent-unread-more");
+            more.addEventListener("click", () => this.cb.onToggleSection?.(sec.toggle!));
+            secWrap.appendChild(more);
+          }
+        }
+        frag.appendChild(secWrap);
+        continue;
+      }
+
+      if (sec.kind === "waiting") {
+        const isFoldable = Boolean(sec.fold && sec.toggle);
+        const rows = (sec.rows as Array<SectionProjectRow | SectionThreadRow>).filter((r) => {
+          if (!q) return true;
+          const pr = r as SectionProjectRow;
+          const tr = r as SectionThreadRow;
+          return `${r.title ?? ""} ${pr.waitTag ?? ""} ${pr.waitWhen ?? ""} ${tr.project ?? ""}`.toLowerCase().includes(q);
+        });
+        if (!isFoldable && rows.length === 0) continue;
+        if (isFoldable && q && rows.length === 0) continue;
+        if (isFoldable && !q && (sec.count ?? rows.length) === 0) continue;
+
+        const secWrap = document.createElement("section");
+        secWrap.className = `bp-side-section bp-side-inbox bp-sec-${sec.id}`;
+        secWrap.setAttribute("data-section-id", sec.id);
+
+        if (isFoldable) {
+          const headBtn = document.createElement("button");
+          headBtn.type = "button";
+          headBtn.className = "bp-side-section-head bp-side-section-toggle bp-head-waiting";
+          const count = q ? rows.length : (sec.count ?? rows.length);
+          const arrow = sec.open || Boolean(q) ? "▾" : "▸";
+          headBtn.textContent = `${arrow} ${sec.title.toUpperCase()} (${count})`;
+          this.appendSectionSummary(headBtn, sec.summary, sec.summaryTone);
+          if (sec.hint) headBtn.title = sec.hint;
+          headBtn.setAttribute("data-testid", `section-toggle-${sec.id}`);
+          headBtn.addEventListener("click", () => {
+            if (sec.toggle) this.cb.onToggleSection?.(sec.toggle);
+          });
+          secWrap.appendChild(headBtn);
+        } else {
+          const head = document.createElement("div");
+          head.className = "bp-side-section-head bp-head-waiting";
+          head.textContent = `${sec.title.toUpperCase()} ${rows.length}`;
+          this.appendSectionSummary(head, sec.summary, sec.summaryTone);
           secWrap.appendChild(head);
         }
 
         if (!isFoldable || Boolean(sec.open) || Boolean(q)) {
           for (const r of rows) {
-            secWrap.appendChild(this.renderSectionThreadRow(r, false, true));
+            const pr = r as SectionProjectRow;
+            if (pr.kind === "project" || Boolean(pr.key)) {
+              secWrap.appendChild(this.renderWaitingProjectRow(pr));
+            } else {
+              secWrap.appendChild(this.renderSectionThreadRow(r as SectionThreadRow, false, true, "waiting", true));
+            }
           }
         }
         frag.appendChild(secWrap);
@@ -1645,20 +2027,40 @@ export class SidebarView {
         secWrap.setAttribute("data-section-id", sec.id);
 
         if (isFoldable) {
+          const hasHeadAct = Boolean(sec.headAction && sec.headAction.label && sec.headAction.action && this.cb.onSidebarAct);
+          const headRow = hasHeadAct ? document.createElement("div") : null;
+          if (headRow) headRow.className = "bp-side-section-head bp-side-section-row bp-side-fold-wrap";
           const headBtn = document.createElement("button");
           headBtn.type = "button";
-          headBtn.className = "bp-side-section-head bp-side-section-toggle";
+          headBtn.className = hasHeadAct ? "bp-side-section-toggle bp-side-fold-btn" : "bp-side-section-head bp-side-section-toggle";
           const count = q ? projRows.length : (sec.count ?? projRows.length);
           const arrow = sec.open || Boolean(q) ? "▾" : "▸";
           headBtn.textContent = `${arrow} ${sec.title.toUpperCase()} (${count})`;
+          this.appendSectionSummary(headBtn, sec.summary, sec.summaryTone);
           if (sec.hint) headBtn.title = sec.hint;
           headBtn.setAttribute("data-testid", `section-toggle-${sec.id}`);
           headBtn.addEventListener("click", () => {
             if (sec.toggle) this.cb.onToggleSection?.(sec.toggle);
           });
-          secWrap.appendChild(headBtn);
+          if (headRow && sec.headAction) {
+            const actBtn = document.createElement("button");
+            actBtn.type = "button";
+            actBtn.className = "bp-side-head-act" + (sec.headAction.icon === "undo" ? " bp-side-head-undo" : "");
+            actBtn.textContent = sec.headAction.label;
+            const tipParts = [sec.headAction.hint, sec.headAction.names].filter(Boolean);
+            if (tipParts.length > 0) actBtn.title = tipParts.join(" — ");
+            actBtn.setAttribute("data-testid", `section-head-act-${sec.id}`);
+            actBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              this.cb.onSidebarAct?.(sec.headAction!.action, sec.headAction!.value);
+            });
+            headRow.append(headBtn, actBtn);
+            secWrap.appendChild(headRow);
+          } else {
+            secWrap.appendChild(headBtn);
+          }
         } else {
-          secWrap.appendChild(this.projectsHead(sec.title.toUpperCase()));
+          secWrap.appendChild(this.projectsHead(sec.title.toUpperCase(), sec.headAction));
         }
 
         const isOpen = !isFoldable || Boolean(sec.open) || Boolean(q);
@@ -1735,21 +2137,44 @@ export class SidebarView {
             const meta = document.createElement("div");
             meta.className = "bp-proj-meta";
             if ((proj.needsCount ?? 0) > 0) {
-              const nb = document.createElement("span");
-              nb.className = "bp-proj-badge-need";
-              nb.textContent = String(proj.needsCount);
-              nb.title = `${proj.needsCount} needing you`;
-              meta.appendChild(nb);
+              const nd = document.createElement("span");
+              nd.className = "bp-proj-dot bp-proj-dot-need";
+              nd.title = `${proj.needsCount} needing you`;
+              meta.appendChild(nd);
+            } else if ((proj.running ?? 0) > 0) {
+              const rd = document.createElement("span");
+              rd.className = "bp-proj-dot bp-proj-dot-run";
+              rd.title = `${proj.running} running`;
+              meta.appendChild(rd);
             }
-            if ((proj.running ?? 0) > 0) {
-              const rb = document.createElement("span");
-              rb.className = "bp-proj-badge-run";
-              rb.textContent = String(proj.running);
-              rb.title = `${proj.running} running`;
-              meta.appendChild(rb);
+            if (proj.age) {
+              const ageEl = document.createElement("span");
+              ageEl.className = "bp-proj-age";
+              ageEl.textContent = proj.age;
+              meta.appendChild(ageEl);
             }
             if (proj.pinned && sec.id !== "pinned") {
               meta.appendChild(makePinIcon(11));
+            }
+            if (proj.settleReady && proj.settle && this.cb.onSidebarAct) {
+              const sBtn = document.createElement("button");
+              sBtn.type = "button";
+              sBtn.className = "bp-proj-settle-btn";
+              sBtn.title = t("menu.quiet", "Make quiet");
+              sBtn.setAttribute("aria-label", `${t("menu.quiet", "Make quiet")} (${proj.title})`);
+              sBtn.setAttribute("data-testid", `settle-project-${proj.id}`);
+              sBtn.appendChild(makeCheckIcon(11));
+              sBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                this.cb.onSidebarAct?.(proj.settleAction || "project-archive", proj.settle!);
+              });
+              meta.appendChild(sBtn);
+            }
+            if (Array.isArray(proj.menu) && proj.menu.length > 0 && this.cb.onSidebarAct) {
+              header.addEventListener("contextmenu", (e) => {
+                e.preventDefault();
+                this.openProjectMenu(proj, e.clientX, e.clientY);
+              });
             }
 
             const acts = document.createElement("div");

@@ -18,7 +18,10 @@ pub fn account_json(p: &Value, all: &[Value], get: &dyn Fn(&str) -> String, now:
     let held = fb::login_held(get, all, provider, id, epoch, model, now);
     let until = |i: &str, e: u64| if fb::hold_current(get, provider, i, e, model, now) { fb::hold_until(get, provider, i, e, model) } else { 0 };
     let held_until = std::iter::once((id.to_string(), epoch)).chain(fb::same_logins(all, provider, id, epoch)).map(|(i, e)| until(&i, e)).max().unwrap_or(0);
-    let windows: Vec<Value> = p["allowance"]["windows"].as_array().into_iter().flatten().map(|w| json!({"scope":w["scope"],"label":w["label"],"usedPercent":w["used_percent"],"resetsAt":w["resets_at"]})).collect();
+    let windows: Vec<Value> = p["allowance"]["windows"].as_array().into_iter().flatten().map(|w| {
+        let label = w["label"].as_str().filter(|l| !l.is_empty()).map(str::to_string).unwrap_or_else(|| crate::settings::accounts_phone::window_name(w));
+        json!({"scope":w["scope"],"label":label,"usedPercent":w["used_percent"],"resetsAt":w["resets_at"]})
+    }).collect();
     json!({"id":id,"label":p["label"].as_str().unwrap_or(if id.is_empty() { "Default account" } else { "" }),"provider":provider,"email":p["identity"]["email"],"plan":p["identity"]["plan"],"state":p["state"],
         "remainingPercent":fb::usage_score(p, now, model).map(|x| x as f64 / 1000.0),"held":held,"heldUntil":if held { held_until } else { 0 },"windows":windows,
         "current":current == Some((id, epoch)),"default":default,"sameAsDefault":p["sameAsDefault"] == true})
@@ -27,11 +30,14 @@ pub fn account_json(p: &Value, all: &[Value], get: &dyn Fn(&str) -> String, now:
 impl Agents {
     /// The accounts as they are now (the manager's snapshot; the log's copy on a hub without one).
     async fn accounts_now(&self) -> Vec<Value> { self.accounts_snapshot().await.0 }
-    /// The profiles and who each provider's CLI login is (`default_login`).
-    async fn accounts_snapshot(&self) -> (Vec<Value>, Value) {
-        if let Some(m) = self.accounts.get() { let s = m.snapshot(); return (s["profiles"].as_array().cloned().unwrap_or_default(), s["default_login"].clone()) }
+    /// The profiles, who each provider's CLI login is (`default_login`), and their live default allowances (`claude`, `codex`).
+    async fn accounts_snapshot(&self) -> (Vec<Value>, Value, Value, Value) {
+        if let Some(m) = self.accounts.get() {
+            let s = m.snapshot();
+            return (s["profiles"].as_array().cloned().unwrap_or_default(), s["default_login"].clone(), s["default_allowance"].clone(), s["default_allowance_codex"].clone());
+        }
         let v = serde_json::from_str::<Value>(&self.hub.setting("accounts.inventory").await.unwrap_or_default()).unwrap_or(Value::Null);
-        (v["profiles"].as_array().cloned().unwrap_or_default(), v["defaultLogin"].clone())
+        (v["profiles"].as_array().cloned().unwrap_or_default(), v["defaultLogin"].clone(), Value::Null, Value::Null)
     }
     /// Who is choosing: a bot by its name, else the agent of a thread, named by the thread.
     pub(crate) async fn chooser(&self, thread: &str) -> (String, String) {
@@ -104,12 +110,15 @@ impl Agents {
         let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
         let is_default = |p: &str, id: &str, e: u64| serde_json::from_str::<Value>(&get(&format!("account.default.{p}"))).map_or(id.is_empty(), |d| d["id"].as_str().unwrap_or("") == id && d["epoch"].as_u64().unwrap_or(0) == e);
         let want = s(a, "provider"); let now = now_s();
-        let mut out = vec![]; let (all, logins) = self.accounts_snapshot().await;
-        for prov in ["claude", "codex"] { // the CLI's own login first, as the menus list it; its windows are kept for Claude only
+        let mut out = vec![]; let (all, logins, live_claude, live_codex) = self.accounts_snapshot().await;
+        for prov in ["claude", "codex"] { // the CLI's own login first, as the menus list it
             if !want.is_empty() && want != prov { continue }
-            let al: Value = if prov == "claude" { serde_json::from_str(&self.hub.setting("allowance.claude").await.unwrap_or_default()).unwrap_or(Value::Null) } else { Value::Null };
+            let live = if prov == "claude" { &live_claude } else { &live_codex };
+            let al: Value = if !live.is_null() { live.clone() } else { serde_json::from_str(&self.hub.setting(&format!("allowance.{prov}")).await.unwrap_or_default()).unwrap_or(Value::Null) };
             // the CLI's own login says who it is when its CLI could; with no reading of its own, an added account of the same identity has the same windows
-            let al = if al.is_null() { all.iter().find(|p| p["provider"] == prov && p["sameAsDefault"] == true).map(|p| p["allowance"].clone()).unwrap_or(Value::Null) } else { al };
+            let al = if al["windows"].as_array().map_or(true, Vec::is_empty) {
+                all.iter().find(|p| p["provider"] == prov && p["sameAsDefault"] == true).map(|p| p["allowance"].clone()).unwrap_or(al)
+            } else { al };
             let who = &logins[prov];
             let own = json!({"id":"","epoch":0,"provider":prov,"label":"Default account","state":"connected","allowance":al,"identity":{"email":who["email"],"plan":who["plan"]}});
             let mut row = account_json(&own, &all, &get, now, &model, (prov == tprov).then_some(("", 0)).filter(|_| current.0.is_empty()), is_default(prov, "", 0));
@@ -128,5 +137,21 @@ impl Agents {
             out.push(account_json(p, &all, &get, now, &model, on, is_default(prov, p["id"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0))));
         }
         (true, json!({"accounts":out,"threadId":target,"pinnedByPerson":chosen["by"] == "person"}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn codex_default_account_reports_windows_and_remaining_percent() {
+        let now = 1_796_240_000;
+        let wins = crate::settings::accounts_io::Accounts::codex_windows(&json!({"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":15,"windowDurationMins":10080,"resetsAt":now + 86400}}}}));
+        let al = json!({"provider":"codex","state":"ok","at":now,"attempted_at":now,"auth":"chatgpt","source":"codex-app-server","windows":wins});
+        let own = json!({"id":"","epoch":0,"provider":"codex","label":"Default account","state":"connected","allowance":al,"identity":{"email":"alex@example.com","plan":"pro"}});
+        let row = account_json(&own, &[], &|_| String::new(), now, "", None, true);
+        assert_eq!(row["remainingPercent"].as_f64(), Some(85.0));
+        let ws = row["windows"].as_array().unwrap();
+        assert_eq!(ws.len(), 1);
+        assert_eq!((ws[0]["scope"].as_str(), ws[0]["label"].as_str(), ws[0]["usedPercent"].as_f64(), ws[0]["resetsAt"].as_u64()), (Some("codex"), Some("7d"), Some(15.0), Some(now + 86400)));
     }
 }

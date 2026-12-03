@@ -86,7 +86,8 @@ pub fn permissions(rt: &str) -> Value {
 }
 
 fn effort_label(e: &str) -> String { if e.is_empty() { "auto".into() } else { e.to_string() } }
-fn levels(provider: &str) -> &'static [&'static str] {
+/// The effort levels Backplane passes to each provider's CLI.
+pub fn levels(provider: &str) -> &'static [&'static str] {
     match provider { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["low", "medium", "high", "xhigh"], "grok" => &["low", "medium", "high"],
         "muse" => &["minimal", "low", "medium", "high", "xhigh", "max"], "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         "omp" => &["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"],
@@ -202,7 +203,12 @@ pub fn combo(snapshot: &Value, provider: &str, model: &str, effort: &str, speed:
             "seven_day" | "shared" => "Weekly".into(),
             "seven_day_opus" | "opus" => "Opus weekly".into(),
             "seven_day_sonnet" | "sonnet" => "Sonnet weekly".into(),
-            o => w["name"].as_str().unwrap_or(o).to_string(),
+            o => match mins {
+                Some(300) => "5-hour".into(),
+                Some(10080) => "Weekly".into(),
+                Some(1440) => "Daily".into(),
+                _ => w["name"].as_str().unwrap_or(o).to_string(),
+            },
         });
         let applies = match binds(w, &ml) { Some(b) => b, None => !matches!(scope, "opus" | "seven_day_opus") || ml.contains("opus") } && (!matches!(scope, "sonnet" | "seven_day_sonnet") || ml.contains("sonnet"));
         let reset = w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now_s);
@@ -311,7 +317,7 @@ pub fn account_sections(st: &State, id: &str, now_s: u64) -> Vec<Value> {
     let bound = serde_json::from_str::<Value>(get(&format!("account.thread.{id}.{provider}"))).ok().and_then(|b| b["id"].as_str().map(str::to_string)).unwrap_or_default();
     let left = |a: &Value| allowance_text(a, provider, &t.model, now_s).split('%').next().and_then(|x| x.parse::<u64>().ok()).map(|l| format!(" · {l}% left")).unwrap_or_default();
     let dflt: Value = serde_json::from_str(get(&format!("allowance.{provider}"))).unwrap_or(Value::Null);
-    let mut choices = vec![json!({"label":format!("Default (CLI login){}", if provider == "claude" { left(&dflt) } else { String::new() }),"value":"","on":bound.is_empty(),"ok":true,"why":""})];
+    let mut choices = vec![json!({"label":format!("Default (CLI login){}", left(&dflt)),"value":"","on":bound.is_empty(),"ok":true,"why":""})];
     for p in serde_json::from_str::<Value>(get("accounts.inventory")).ok().and_then(|v| v["profiles"].as_array().cloned()).unwrap_or_default().into_iter().filter(|p| p["provider"] == provider) {
         let ok = p["state"] == "connected";
         let why = match p["state"].as_str().unwrap_or("") { "connected" => "", "expired" => "Sign-in expired. Sign in again in Settings, Accounts.", "unchecked" => "Not checked yet.", "connecting" => "Signing in.", _ => "Not signed in." };

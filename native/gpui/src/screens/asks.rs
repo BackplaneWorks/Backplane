@@ -10,7 +10,8 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Button { pub label: String, pub description: String, pub value: String, pub primary: bool, pub selected: bool }
+/// `check`: an item of a list ticked on or off (Buy it's "what would be ordered", the hub's `on`), drawn as a checkbox.
+pub struct Button { pub label: String, pub description: String, pub value: String, pub primary: bool, pub selected: bool, pub check: bool }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
@@ -24,12 +25,17 @@ pub struct Ask {
 
 fn button(v: &Value) -> Option<Button> {
     let value = v["value"].as_str()?;
+    // Buy it's list sends each item as "✓ name" / "✗ name" with `on` (the phones draw the mark as text): here the box says it
+    let check = v["on"].is_boolean();
+    let label = string(v, "label");
+    let label = if check { label.trim_start_matches(['\u{2713}', '\u{2717}']).trim_start().to_string() } else { label };
     Some(Button {
-        label: string(v, "label"),
+        label,
         description: string(v, "description"),
         value: value.to_string(),
         primary: v["primary"].as_bool().unwrap_or(false),
-        selected: v["selected"].as_bool().unwrap_or(false),
+        selected: v["selected"].as_bool().or(v["on"].as_bool()).unwrap_or(false),
+        check,
     })
 }
 
@@ -69,7 +75,7 @@ pub fn typed_answer(ask: &Ask, text: &str) -> Option<Command> {
 fn pill(cx: &mut Context<Backplane>, light: bool, key: String, rect: String, b: &Button, quiet: bool, multi: bool) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
     let value = b.value.clone();
-    let is_toggle = multi && b.value.contains("|toggle:");
+    let is_toggle = (multi || b.check) && b.value.contains("|toggle:");
     let has_desc = !b.description.is_empty();
     let d = with_rect(div().id(SharedString::from(key)), || rect).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
     let d = if b.primary {
@@ -81,10 +87,14 @@ fn pill(cx: &mut Context<Backplane>, light: bool, key: String, rect: String, b: 
     } else {
         d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("panel")))
     };
-    let label_text = if is_toggle {
-        format!("{} {}", if b.selected { "✓" } else { "○" }, trs(&b.label))
+    let label_text: AnyElement = if is_toggle {
+        // a real checkbox, not a mark in the text: ticked is filled with the accent, unticked an empty box
+        let tick = crate::scale::tpx(13.);
+        let bx = div().flex_none().w(tick).h(tick).border_1().flex().items_center().justify_center().text_size(crate::scale::tpx(10.)).line_height(tick);
+        let bx = if b.selected { bx.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).child("\u{2713}") } else { bx.bg(c("view")).border_color(c("input")) };
+        div().flex().items_center().gap_2().child(bx).child(trs(&b.label)).into_any_element()
     } else {
-        trs(&b.label)
+        trs(&b.label).into_any_element()
     };
     let d = if has_desc {
         d.flex().flex_col().gap(px(2.)).py_2()
@@ -320,6 +330,13 @@ mod tests {
     use core::prelude::v1::test; // gpui::* also exports a `test` macro
     fn std_ask() -> Value { serde_json::from_str(r#"[{"id":"a1","kind":"permission","head":"Run Bash?","detail":"ls -la","blocks":[],
         "buttons":[{"label":"Allow","value":"a1|accept","primary":true},{"label":"Session","value":"a1|session","primary":false},{"label":"Deny","value":"a1|decline","primary":false}]}]"#).unwrap() }
+    #[test] fn buy_it_list_items_are_checkboxes_without_their_text_marks() {
+        let a = parse(&serde_json::from_str(r#"[{"id":"p","kind":"input","needs":true,"pick":true,"buttons":[{"label":"\u2713 Main board","value":"p|toggle:0","primary":false,"on":true},{"label":"\u2717 Enclosure","value":"p|toggle:1","primary":false,"on":false},{"label":"Continue","value":"p|go","primary":true}]}]"#).unwrap());
+        let b = &a[0].buttons;
+        assert_eq!((b[0].label.as_str(), b[0].selected, b[0].check), ("Main board", true, true));
+        assert_eq!((b[1].label.as_str(), b[1].selected, b[1].check), ("Enclosure", false, true));
+        assert!(!b[2].check && b[2].label == "Continue", "Continue stays a button");
+    }
     #[test] fn parses_a_permission_ask() {
         let a = parse(&std_ask());
         assert_eq!(a.len(), 1);

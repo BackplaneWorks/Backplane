@@ -19,6 +19,9 @@ export interface HomeInfo {
   queuedCount: number;
   canMoveHere: boolean;
   moving?: HomeMoving;
+  /** The Machines page's checklist and list, read-only, when the hub sends them (settings-model.ts machinesView). */
+  steps?: Array<{ label: string; note?: string; step?: string; tone?: string; intro?: boolean }>;
+  machines?: Array<{ name: string; kind?: string; note?: string; tone?: string }>;
 }
 
 export interface HelloFrame {

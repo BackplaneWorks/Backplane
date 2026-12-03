@@ -5,6 +5,13 @@
 // and read by pane-header layout controls instead.
 import { trs } from "./i18n";
 
+export type RailBadgeTone = "accent" | "bad" | "warn" | "ok" | "dim";
+
+export interface RailBadge {
+  text?: string;
+  tone: RailBadgeTone;
+}
+
 export interface RailEntry {
   id: string;
   label: string;
@@ -14,11 +21,102 @@ export interface RailEntry {
   state: "on" | "off" | "disabled";
   why?: string;
   present?: boolean;
+  fold?: boolean;
+  under?: string;
+  badge?: RailBadge;
 }
 
-/** Rail entries drawn as buttons on the right rail (drops legacy `commands` and `layout` actions like Split). */
+export interface RailBadgeSpec {
+  kind: "dot" | "pill";
+  text: string;
+  tone: RailBadgeTone;
+}
+
+const VALID_TONES = new Set<RailBadgeTone>(["accent", "bad", "warn", "ok", "dim"]);
+const TONE_PRIORITY: Record<RailBadgeTone, number> = { bad: 4, warn: 3, accent: 2, ok: 1, dim: 0 };
+
+/** Normalize a hub-supplied `badge` into a dot (empty text) or pill (non-empty text). */
+export function railBadgeSpec(badge?: RailBadge): RailBadgeSpec | null {
+  if (!badge) return null;
+  const tone: RailBadgeTone = VALID_TONES.has(badge.tone) ? badge.tone : "accent";
+  const text = typeof badge.text === "string" ? badge.text.trim() : "";
+  return { kind: text ? "pill" : "dot", text, tone };
+}
+
+/** Pick the highest-priority badge among off-screen rail items (`bad` > `warn` > `accent` > `ok` > `dim`). */
+export function pickOffscreenBadge(
+  items: ReadonlyArray<Pick<RailEntry, "id" | "state" | "badge">>
+): { id: string; spec: RailBadgeSpec } | null {
+  let best: { id: string; spec: RailBadgeSpec; prio: number } | null = null;
+  for (const it of items) {
+    if (it.state === "disabled") continue;
+    const spec = railBadgeSpec(it.badge);
+    if (!spec) continue;
+    const prio = TONE_PRIORITY[spec.tone];
+    if (!best || prio > best.prio) {
+      best = { id: it.id, spec, prio };
+    }
+  }
+  return best ? { id: best.id, spec: best.spec } : null;
+}
+
+/** True when any folded sub-view with `under === ownerId` (e.g. Gerbers under Board) is active. */
+export function railOwnerActive(
+  rawItems: ReadonlyArray<RailEntry>,
+  ownerId: string,
+  activeId = ""
+): boolean {
+  return rawItems.some(
+    (it) =>
+      it.under === ownerId &&
+      it.state !== "disabled" &&
+      (it.state === "on" || (activeId !== "" && it.id === activeId))
+  );
+}
+
+/** Sub-views folded under an owner page (e.g. `under === "board"` -> `[gerbers]`). */
+export function railUnderEntries(rawItems: ReadonlyArray<RailEntry>, ownerId: string): RailEntry[] {
+  return rawItems.filter((it) => it.under === ownerId);
+}
+
+/** True when a hub `info` payload updates any live rail signal (Diff, Review/Checks, Browser, Terminal). */
+export function infoAffectsRail(info: Record<string, unknown> | null | undefined): boolean {
+  if (!info || typeof info !== "object") return false;
+  for (const key of Object.keys(info)) {
+    if (
+      key.startsWith("rail.") ||
+      key.startsWith("kicad.checks.") ||
+      key.startsWith("browser.tabs.") ||
+      key.startsWith("term.")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when a hub frame changes terminal or live rail badge state and should trigger `viewer.rail` refresh. */
+export function frameAffectsRail(frame: Record<string, unknown> | null | undefined): boolean {
+  if (!frame || typeof frame !== "object") return false;
+  const t = frame.t;
+  if (t === "info") {
+    return infoAffectsRail(frame.info as Record<string, unknown> | undefined);
+  }
+  if (t === "d" && frame.k === "term") {
+    return typeof frame.state === "string" && frame.state.length > 0;
+  }
+  return t === "term.open" || t === "term.close" || t === "term.exit" || t === "term.state";
+}
+
+/** True when the visible rail contains only `tools` entries (e.g. bot room with Terminal alone), so desktop collapses the 72px column to a corner button. */
+export function isToolsOnlyRail(items: ReadonlyArray<RailEntry>): boolean {
+  const visible = visibleRailEntries(items);
+  return visible.length > 0 && visible.every((it) => it.group === "tools");
+}
+
+/** Rail entries drawn as buttons on the right rail (drops legacy `commands`, `layout` actions like Split, and `fold: true` rows). */
 export function visibleRailEntries(items: RailEntry[]): RailEntry[] {
-  return items.filter((it) => it.id !== "commands" && it.group !== "layout" && it.id !== "split");
+  return items.filter((it) => it.id !== "commands" && it.group !== "layout" && it.id !== "split" && it.fold !== true);
 }
 
 /** Layout action entry (e.g. `split`, group `"layout"`) kept on the wire for pane-header layout controls. */
@@ -68,6 +166,7 @@ function makeIcon(name: string): SVGSVGElement {
 
 export class RailView {
   private el: HTMLElement;
+  private rawItems: RailEntry[] = [];
   private items: RailEntry[] = [];
   private activeId = "";
   private onPress: (id: string) => void;
@@ -80,7 +179,8 @@ export class RailView {
   }
 
   public setItems(items: RailEntry[]): void {
-    // Draw the hub's `viewer.rail` list, omitting legacy `commands` and `layout` actions (e.g. Split).
+    // Draw the hub's `viewer.rail` list, omitting legacy `commands`, `layout` actions, and `fold: true` rows.
+    this.rawItems = items;
     this.items = visibleRailEntries(items);
     this.render();
   }
@@ -92,7 +192,11 @@ export class RailView {
 
   private renderButton(item: RailEntry): HTMLButtonElement {
     const isDisabled = item.state === "disabled";
-    const isOn = !isDisabled && (item.state === "on" || (this.activeId !== "" && item.id === this.activeId));
+    const isOn =
+      !isDisabled &&
+      (item.state === "on" ||
+        (this.activeId !== "" && item.id === this.activeId) ||
+        railOwnerActive(this.rawItems, item.id, this.activeId));
     const isPresent = !isDisabled && !isOn && item.present === true;
     const label = trs(item.label);
     const why = item.why ? trs(item.why) : "";
@@ -103,16 +207,45 @@ export class RailView {
       "bp-rail-btn" + (isOn ? " active" : "") + (isPresent ? " present" : "") + (isDisabled ? " disabled" : "");
     btn.disabled = isDisabled;
     btn.setAttribute("aria-pressed", isOn ? "true" : "false");
+    const badge = !isDisabled ? railBadgeSpec(item.badge) : null;
     if (isDisabled) {
       btn.title = why || label;
       if (why) btn.setAttribute("data-why", why);
     } else {
-      btn.title = item.key ? `${label} (${item.key.toUpperCase()})` : label;
+      const baseTitle = item.key ? `${label} (${item.key.toUpperCase()})` : label;
+      const lines = [baseTitle];
+      if (item.id === "review") lines.push(trs("BOM, Checks, Comments, Release"));
+      if (badge) {
+        if (item.id === "review" && badge.kind === "pill") {
+          lines.push(badge.tone === "bad" ? `${badge.text} ${trs("checks failing")}` : `${badge.text} ${trs("checks")}`);
+        } else if (item.id === "diff" && badge.kind === "pill") {
+          lines.push(`${badge.text} ${trs("files changed")}`);
+        } else if (item.id === "terminal" && badge.kind === "dot" && badge.tone === "ok") {
+          lines.push(trs("A terminal is running"));
+        } else if (item.id === "browser" && badge.kind === "dot" && badge.tone === "ok") {
+          lines.push(trs("A page is open"));
+        } else if (badge.kind === "pill") {
+          lines.push(badge.text);
+        }
+      }
+      btn.title = lines.join("\n");
     }
     btn.setAttribute("data-rail-id", item.id);
     btn.setAttribute("data-testid", `rail-${item.id}`);
 
-    btn.appendChild(makeIcon(item.icon));
+    const iconWrap = document.createElement("span");
+    iconWrap.className = "bp-rail-icon-wrap";
+    iconWrap.appendChild(makeIcon(item.icon));
+    btn.appendChild(iconWrap);
+    if (badge) {
+      const b = document.createElement("span");
+      b.className = (badge.kind === "pill" ? "bp-rail-badge" : "bp-rail-dot") + ` bp-rail-tone-${badge.tone}`;
+      b.setAttribute("aria-hidden", "true");
+      b.setAttribute("data-testid", `rail-badge-${item.id}`);
+      b.setAttribute("data-tone", badge.tone);
+      if (badge.kind === "pill") b.textContent = badge.text;
+      btn.appendChild(b);
+    }
     const lbl = document.createElement("span");
     lbl.className = "bp-rail-lbl";
     lbl.textContent = label;
@@ -127,47 +260,149 @@ export class RailView {
   public render(): void {
     const pages = this.items.filter((x) => x.group !== "tools");
     const tools = this.items.filter((x) => x.group === "tools");
-
-    const pagesWrap = document.createElement("div");
-    pagesWrap.className = "bp-rail-pages";
-    let prevGroup: string | undefined;
-    for (const item of pages) {
-      if (prevGroup !== undefined && item.group !== prevGroup) {
-        const sep = document.createElement("div");
-        sep.className = "bp-rail-rule";
-        pagesWrap.appendChild(sep);
-      }
-      prevGroup = item.group;
-      pagesWrap.appendChild(this.renderButton(item));
-    }
-
-    const syncFade = (): void => {
-      const canLeft = pagesWrap.scrollLeft > 2;
-      const canRight = pagesWrap.scrollLeft + pagesWrap.clientWidth < pagesWrap.scrollWidth - 2;
-      pagesWrap.classList.toggle("bp-fade-left", canLeft);
-      pagesWrap.classList.toggle("bp-fade-right", canRight);
-    };
-    pagesWrap.addEventListener("scroll", syncFade, { passive: true });
-    this.pagesRo?.disconnect();
-    this.pagesRo = null;
-    if (typeof ResizeObserver !== "undefined") {
-      this.pagesRo = new ResizeObserver(syncFade);
-      this.pagesRo.observe(pagesWrap);
-    }
-    requestAnimationFrame(syncFade);
+    const toolsOnly = pages.length === 0 && tools.length > 0;
+    this.el.classList.toggle("bp-rail-tools-only", toolsOnly);
 
     const frag = document.createDocumentFragment();
-    frag.appendChild(pagesWrap);
+    this.pagesRo?.disconnect();
+    this.pagesRo = null;
 
-    if (tools.length > 0) {
-      const toolsWrap = document.createElement("div");
-      toolsWrap.className = "bp-rail-tools";
-      for (const item of tools) {
-        toolsWrap.appendChild(this.renderButton(item));
+    if (!toolsOnly) {
+      const pagesShell = document.createElement("div");
+      pagesShell.className = "bp-rail-pages-shell";
+
+      const pagesWrap = document.createElement("div");
+      pagesWrap.className = "bp-rail-pages";
+      const pageButtons: { item: RailEntry; btn: HTMLButtonElement }[] = [];
+      let prevGroup: string | undefined;
+      for (const item of pages) {
+        if (prevGroup !== undefined && item.group !== prevGroup) {
+          const sep = document.createElement("div");
+          sep.className = "bp-rail-rule";
+          pagesWrap.appendChild(sep);
+        }
+        prevGroup = item.group;
+        const btn = this.renderButton(item);
+        pageButtons.push({ item, btn });
+        pagesWrap.appendChild(btn);
       }
-      frag.appendChild(toolsWrap);
+
+      const leftEdge = document.createElement("button");
+      leftEdge.type = "button";
+      leftEdge.className = "bp-rail-edge bp-rail-edge-left";
+      leftEdge.setAttribute("data-testid", "rail-overflow-left");
+      leftEdge.setAttribute("aria-label", trs("More tabs left"));
+      leftEdge.hidden = true;
+
+      const rightEdge = document.createElement("button");
+      rightEdge.type = "button";
+      rightEdge.className = "bp-rail-edge bp-rail-edge-right";
+      rightEdge.setAttribute("data-testid", "rail-overflow-right");
+      rightEdge.setAttribute("aria-label", trs("More tabs right"));
+      rightEdge.hidden = true;
+
+      let leftTargetBtn: HTMLButtonElement | null = null;
+      let rightTargetBtn: HTMLButtonElement | null = null;
+
+      leftEdge.addEventListener("click", () => {
+        if (leftTargetBtn) {
+          leftTargetBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+        } else {
+          pagesWrap.scrollBy({ left: -Math.max(120, Math.round(pagesWrap.clientWidth * 0.7)), behavior: "smooth" });
+        }
+      });
+      rightEdge.addEventListener("click", () => {
+        if (rightTargetBtn) {
+          rightTargetBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+        } else {
+          pagesWrap.scrollBy({ left: Math.max(120, Math.round(pagesWrap.clientWidth * 0.7)), behavior: "smooth" });
+        }
+      });
+
+      const renderEdge = (
+        edge: HTMLButtonElement,
+        dir: "left" | "right",
+        visible: boolean,
+        offscreen: { item: RailEntry; btn: HTMLButtonElement }[]
+      ): HTMLButtonElement | null => {
+        edge.hidden = !visible;
+        if (!visible) return null;
+        const picked = pickOffscreenBadge(offscreen.map((x) => x.item));
+        edge.replaceChildren();
+        const chev = document.createElement("span");
+        chev.className = "bp-rail-edge-chev";
+        chev.textContent = dir === "left" ? "‹" : "›";
+        if (picked) {
+          const ind = document.createElement("span");
+          ind.className =
+            (picked.spec.kind === "pill" ? "bp-rail-edge-pill" : "bp-rail-edge-dot") +
+            ` bp-rail-tone-${picked.spec.tone}`;
+          if (picked.spec.kind === "pill") ind.textContent = picked.spec.text;
+          if (dir === "left") edge.append(chev, ind);
+          else edge.append(ind, chev);
+          return offscreen.find((x) => x.item.id === picked.id)?.btn ?? null;
+        }
+        edge.append(chev);
+        return null;
+      };
+
+      const syncFade = (): void => {
+        const isHorizontal =
+          typeof getComputedStyle === "function" && getComputedStyle(pagesWrap).flexDirection === "row";
+        if (!isHorizontal) {
+          pagesWrap.classList.remove("bp-fade-left", "bp-fade-right");
+          leftEdge.hidden = true;
+          rightEdge.hidden = true;
+          leftTargetBtn = null;
+          rightTargetBtn = null;
+          return;
+        }
+        const canLeft = pagesWrap.scrollLeft > 2;
+        const canRight = pagesWrap.scrollLeft + pagesWrap.clientWidth < pagesWrap.scrollWidth - 2;
+        pagesWrap.classList.toggle("bp-fade-left", canLeft);
+        pagesWrap.classList.toggle("bp-fade-right", canRight);
+        const viewLeft = pagesWrap.scrollLeft;
+        const viewRight = pagesWrap.scrollLeft + pagesWrap.clientWidth;
+        const clippedLeft = canLeft
+          ? pageButtons.filter((x) => x.btn.offsetLeft + x.btn.offsetWidth < viewLeft + 12)
+          : [];
+        const clippedRight = canRight
+          ? pageButtons.filter((x) => x.btn.offsetLeft + x.btn.offsetWidth > viewRight - 12)
+          : [];
+        leftTargetBtn = renderEdge(leftEdge, "left", canLeft, clippedLeft);
+        rightTargetBtn = renderEdge(rightEdge, "right", canRight, clippedRight);
+      };
+      pagesWrap.addEventListener("scroll", syncFade, { passive: true });
+      if (typeof ResizeObserver !== "undefined") {
+        this.pagesRo = new ResizeObserver(syncFade);
+        this.pagesRo.observe(pagesWrap);
+      }
+
+      // Dedicated flex slots flanking pagesWrap so overflow badge pills never cover adjacent tabs.
+      pagesShell.append(leftEdge, pagesWrap, rightEdge);
+      frag.appendChild(pagesShell);
+
+      if (tools.length > 0) {
+        const toolsWrap = document.createElement("div");
+        toolsWrap.className = "bp-rail-tools";
+        for (const item of tools) {
+          toolsWrap.appendChild(this.renderButton(item));
+        }
+        frag.appendChild(toolsWrap);
+      }
+
+      this.el.replaceChildren(frag);
+      syncFade();
+      requestAnimationFrame(syncFade);
+      return;
     }
 
+    const toolsWrap = document.createElement("div");
+    toolsWrap.className = "bp-rail-tools";
+    for (const item of tools) {
+      toolsWrap.appendChild(this.renderButton(item));
+    }
+    frag.appendChild(toolsWrap);
     this.el.replaceChildren(frag);
   }
 }

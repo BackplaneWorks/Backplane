@@ -54,13 +54,28 @@ struct DVoiceRow: Identifiable {
     var copy = ""
     /// a rarely needed row (the hub's `adv`): drawn under the page's Advanced fold
     var adv = false
+    /// a section header (the hub's `head`): its label alone
+    var head = false
+    /// an intro row (the hub's `intro`): what this part of the page is
+    var intro = false
+    /// a row inside the step above it (the hub's `sub`: the sign-in panel under its step)
+    var sub = false
+    /// a checklist row (the hub's `step`): "done" or "todo"; "" for any other row
+    var step = ""
+    /// The mark before a checklist row's label: a check when done, an open ring when to do.
+    static func stepMark(_ step: String) -> String { step == "done" ? "\u{2713}" : step == "todo" ? "\u{25CB}" : "" }
+    /// A note of several lines (each line is one sentence of the catalog): each line in the person's language.
+    static func noteText(_ note: String) -> String {
+        if !note.contains("\n") { return Tr.t(note) }
+        return note.split(separator: "\n", omittingEmptySubsequences: false).map { Tr.t(String($0)) }.joined(separator: "\n")
+    }
     /// the hub's `rows` array (voice.page, machines.page, devices.page)
     static func parse(_ v: Any?) -> [DVoiceRow] {
         (v as? [[String: Any]] ?? []).enumerated().map { i, r in
             DVoiceRow(id: i, label: r["label"] as? String ?? "", note: r["note"] as? String ?? "", tone: r["tone"] as? String ?? "",
                       buttons: (r["buttons"] as? [[String: Any]] ?? []).map { ($0["label"] as? String ?? "", $0["action"] as? String ?? "", $0["value"] as? String ?? "", $0["on"] as? Bool ?? false) },
                       fields: (r["fields"] as? [[String: Any]] ?? []).map(DVoiceField.init),
-                      qr: r["qr"] as? [String] ?? [], qrnote: r["qrnote"] as? String ?? "", copy: r["copy"] as? String ?? "", adv: r["adv"] as? Bool ?? false)
+                      qr: r["qr"] as? [String] ?? [], qrnote: r["qrnote"] as? String ?? "", copy: r["copy"] as? String ?? "", adv: r["adv"] as? Bool ?? false, head: r["head"] as? Bool ?? false, intro: r["intro"] as? Bool ?? false, sub: r["sub"] as? Bool ?? false, step: r["step"] as? String ?? "")
         }
     }
 }
@@ -567,11 +582,21 @@ struct DPageRowView: View {
     let press: ((label: String, action: String, value: String, on: Bool)) -> Void
     var body: some View {
         let r = row
+        // a section header (the hub's `head`): its label alone, as the page's own heading
+        if r.head { DHeading(text: Tr.t(r.label)).padding(.top, 10).accessibilityIdentifier(idPrefix + ".head") } else {
         VStack(alignment: .leading, spacing: 6) {
-            Text(Tr.t(r.label)).dui(15, weight: .medium)
+            // a checklist row (the hub's `step`): a check when done, an open ring when still to do, before the label
+            let mark = DVoiceRow.stepMark(r.step)
+            // an intro row (the hub's `intro`): what this part of the page is, a size up
+            if mark.isEmpty { Text(Tr.t(r.label)).dui(r.intro ? 17 : 15, weight: r.intro ? .semibold : .medium) } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: mark).dmono(15).foregroundStyle(r.step == "done" ? BackplaneDesign.ok : BackplaneDesign.faint).accessibilityHidden(true)
+                    Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(r.step == "done" ? BackplaneDesign.dim : BackplaneDesign.text)
+                }.accessibilityElement(children: .combine).accessibilityValue(Tr.t(r.step == "done" ? "Done" : "To do")).accessibilityIdentifier(idPrefix + ".step." + r.step)
+            }
             // a note that is a value (the hub's `copy`): the value as it is, with its copy button; else the note in the reader's words
             if !note.isEmpty, !r.copy.isEmpty, note == r.note { DCopyValue(shown: note, value: r.copy).accessibilityIdentifier(idPrefix + ".copy") }
-            else if !note.isEmpty { Text(Tr.t(note)).dui(13).foregroundStyle(noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+            else if !note.isEmpty { Text(DVoiceRow.noteText(note)).dui(13).foregroundStyle(noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
             if let t = told { Text(t).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier(idPrefix + ".told") }
             if !r.qr.isEmpty { DQRCode(rows: r.qr).accessibilityIdentifier(idPrefix + ".qr") }
             if !r.qrnote.isEmpty { Text(Tr.t(r.qrnote)).dmono(12).foregroundStyle(BackplaneDesign.dim).textSelection(.enabled) }
@@ -593,6 +618,9 @@ struct DPageRowView: View {
                     }
                 }
             }
+        }
+        // set in to the text of the step it belongs to
+        .padding(.leading, r.sub ? 22 : 0)
         }
     }
 }

@@ -2106,14 +2106,14 @@ gpui.paste.a.pairing.link.pair	Paste a pairing link (…/pair#invite=…)	ペア
 gpui.hub.address.e.g.https	Hub address, e.g. https://desktop.tail9e0cf2.ts.net:8451	ハブのアドレス（例: https://desktop.tail9e0cf2.ts.net:8451）	Dirección del hub, p. ej. https://desktop.tail9e0cf2.ts.net:8451
 gpui.on.the.hub.s.machine	On the hub's machine: Settings → Devices → Add a device, then paste its link here.	ハブのマシンで: 設定 → デバイス → デバイスを追加、そのリンクをここに貼り付けます。	En la máquina del hub: Ajustes → Dispositivos → Añadir un dispositivo, y pega aquí su enlace.
 gpui.select.all	Select all	すべて選択	Seleccionar todo
-home.away	Home ({name}) is away	ホーム（{name}）はオフラインです	El inicio ({name}) no está disponible
-home.away.since	Home ({name}) is away since {time}	ホーム（{name}）は {time} からオフラインです	El inicio ({name}) no está disponible desde las {time}
-home.away.queued	Home ({name}) is away · {n} queued	ホーム（{name}）はオフラインです · {n} 件待機中	El inicio ({name}) no está disponible · {n} en cola
-home.away.since.queued	Home ({name}) is away since {time} · {n} queued	ホーム（{name}）は {time} からオフラインです · {n} 件待機中	El inicio ({name}) no está disponible desde las {time} · {n} en cola
-home.moving	Moving home to {to}…	ホームを {to} へ移動中…	Moviendo el inicio a {to}…
-home.moving.step	Moving home to {to}: {step}	ホームを {to} へ移動中: {step}	Moviendo el inicio a {to}: {step}
-home.move.failed	Home move failed	ホームの移動に失敗しました	No se pudo mover el inicio
-home.move.failed.note	Home move failed: {note}	ホームの移動に失敗しました: {note}	No se pudo mover el inicio: {note}
+home.away	Uberbot is on {name}, which does not answer	Uberbot は {name} にあり、応答がありません	Uberbot está en {name}, que no responde
+home.away.since	Uberbot is on {name}, which has not answered since {time}	Uberbot は {name} にあり、{time} から応答がありません	Uberbot está en {name}, que no responde desde las {time}
+home.away.queued	Uberbot is on {name}, which does not answer · {n} queued	Uberbot は {name} にあり、応答がありません · {n} 件待機中	Uberbot está en {name}, que no responde · {n} en cola
+home.away.since.queued	Uberbot is on {name}, which has not answered since {time} · {n} queued	Uberbot は {name} にあり、{time} から応答がありません · {n} 件待機中	Uberbot está en {name}, que no responde desde las {time} · {n} en cola
+home.moving	Moving Uberbot to {to}…	Uberbot を {to} に移動中…	Moviendo Uberbot a {to}…
+home.moving.step	Moving Uberbot to {to}: {step}	Uberbot を {to} に移動中: {step}	Moviendo Uberbot a {to}: {step}
+home.move.failed	Uberbot did not move	Uberbot は移動しませんでした	Uberbot no se movió
+home.move.failed.note	Uberbot did not move: {note}	Uberbot は移動しませんでした: {note}	Uberbot no se movió: {note}
 home.machine	Home machine	ホームマシン	Máquina de inicio
 home.move.here	Make this machine the home	このマシンをホームにする	Hacer de esta máquina el inicio
 gpui.settings.group.general	General	一般	General
@@ -4489,6 +4489,104 @@ android.diff.commit.ask	Commit this thread''s changes with its title as the mess
 android.diff.pr.ask	Commit this thread''s changes, push them and open a pull request?	このスレッドの変更をコミットしてプッシュし、プルリクエストを開きますか？	¿Confirmar los cambios de este hilo, enviarlos y abrir una pull request?
 android.ctx.pct	ctx {pct}%	ctx {pct}%	ctx {pct}%
 android.project.gone	This folder is gone.	このフォルダーはもうありません。	Esta carpeta ya no existe.
+android.hub.setup.thiscomputer.named	This computer: {name}	このコンピューター: {name}	Este ordenador: {name}
+android.hub.setup.top.away	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which stays on when this computer sleeps.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動き、このコンピューターがスリープしても動き続けます。	Tus proyectos, KiCad y el hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono se ejecutan en {name}, que sigue encendido cuando este ordenador duerme.
+android.hub.setup.top.alone	Everything runs on this computer, while it is on. Add a Cloud VM or another computer of yours below to keep Uberbot, bots, reminders and phone alerts running while this one sleeps.	すべてこのコンピューターで、電源が入っている間だけ動きます。下でクラウド VM か別のコンピューターを追加すると、スリープ中も Uberbot、ボット、リマインダー、スマホへの通知が動き続けます。	Todo se ejecuta en este ordenador, mientras está encendido. Añade abajo una VM en la nube u otro ordenador tuyo para que Uberbot, los bots, los recordatorios y las alertas del teléfono sigan funcionando mientras este duerme.
+android.hub.setup.top.here	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run here too, so they stop when this computer sleeps.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知もここで動くため、このコンピューターがスリープすると止まります。	Tus proyectos, KiCad y el hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono también se ejecutan aquí, así que se detienen cuando este ordenador duerme.
+android.hub.setup.setup	Set up {name}	{name} をセットアップ	Configura {name}
+android.hub.setup.setup.note	{name} is a {what} of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.	{name} はあなたの{what}です。あと 2 つの手順で、このコンピューターのスリープ中もエージェントと Uberbot を動かせます。	{name} es tu {what}. Dos pasos y ejecutará tus agentes y tu Uberbot mientras este ordenador duerme.
+android.hub.setup.what.computer	computer	コンピューター	ordenador
+android.hub.setup.kind.computer	Computer	コンピューター	Ordenador
+android.hub.setup.step.paired	1. Paired with {name}	1. {name} とペアリング済み	1. Vinculado con {name}
+android.hub.setup.step.paired.note	Its threads and projects show in your sidebar, and you can start threads there.	そのスレッドとプロジェクトがサイドバーに表示され、そこでスレッドを開始できます。	Sus hilos y proyectos aparecen en tu barra lateral, y puedes iniciar hilos allí.
+android.hub.setup.step.signin	2. Sign in your agents on {name}	2. {name} でエージェントにサインイン	2. Inicia la sesión de tus agentes en {name}
+android.hub.setup.signin.agents	Sign in agents	エージェントにサインイン	Iniciar sesión de agentes
+android.hub.setup.signin.manage	Manage sign-ins	サインインを管理	Gestionar inicios de sesión
+android.hub.setup.step.move	3. Move Uberbot to {name}	3. Uberbot を {name} に移動	3. Mueve Uberbot a {name}
+android.hub.setup.step.move.moves	Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts. With no Uberbot yet, it is made first.	{name} に移動するもの: 常時稼働のアシスタント、ボット、ルーティン、リマインダー、スマホへの通知。Uberbot がまだない場合は先に作成されます。	Se mueve a {name}: tu asistente siempre activo, bots, rutinas, recordatorios y alertas del teléfono. Si aún no hay Uberbot, primero se crea.
+android.hub.setup.step.move.stays	Stays on this computer: your projects, KiCad, repos and hardware.	このコンピューターに残るもの: プロジェクト、KiCad、リポジトリ、ハードウェア。	Se queda en este ordenador: tus proyectos, KiCad, repositorios y hardware.
+android.hub.setup.step.move.back	You can move it back at any time.	いつでも元に戻せます。	Puedes devolverlo en cualquier momento.
+android.hub.setup.step.move.first	Sign in at least one agent on {name} first (step 2).	まず {name} で少なくとも 1 つのエージェントにサインインしてください (手順 2)。	Primero inicia sesión en al menos un agente en {name} (paso 2).
+android.hub.setup.move.to	Move Uberbot to {name}	Uberbot を {name} に移動	Mover Uberbot a {name}
+android.hub.setup.step.runs	3. Uberbot runs on {name}	3. Uberbot は {name} で動作中	3. Uberbot se ejecuta en {name}
+android.hub.setup.step.runs.note	Bots, routines, reminders and phone alerts run there too.	ボット、ルーティン、リマインダー、スマホへの通知もそこで動きます。	Los bots, las rutinas, los recordatorios y las alertas del teléfono también se ejecutan allí.
+android.hub.setup.move.nostart	The move did not start: {err}	移動を開始できませんでした: {err}	El traslado no comenzó: {err}
+android.hub.setup.move.now	Moving now: {step}	移動中: {step}	Moviendo ahora: {step}
+android.hub.setup.move.nofinish	The move did not finish: {note}	移動が完了しませんでした: {note}	El traslado no terminó: {note}
+android.hub.setup.move.nolost	Nothing was lost: Uberbot still runs on this computer.	何も失われていません。Uberbot は引き続きこのコンピューターで動いています。	No se perdió nada: Uberbot sigue ejecutándose en este ordenador.
+android.hub.setup.notsigned.there	Not signed in there yet	まだそこでサインインしていません	Aún sin iniciar sesión allí
+android.hub.setup.setup.done	{name} is set up	{name} のセットアップ完了	{name} está configurado
+android.hub.setup.setup.done.note	Your agents are signed in on {name} and Uberbot runs there, also while this computer sleeps.	エージェントは {name} でサインイン済みで、Uberbot はそこで動いています。このコンピューターのスリープ中も動きます。	Tus agentes tienen la sesión iniciada en {name} y Uberbot se ejecuta allí, también mientras este ordenador duerme.
+android.hub.setup.agents.checking	Checking which agents are installed and signed in on {name}.	{name} にインストール済み・サインイン済みのエージェントを確認中です。	Comprobando qué agentes están instalados y con sesión iniciada en {name}.
+android.hub.setup.agents.unknown	{name} did not say which agents are signed in: {error}	{name} からサインイン済みエージェントの情報を取得できませんでした: {error}	{name} no indicó qué agentes tienen la sesión iniciada: {error}
+android.hub.setup.agents.yes	Signed in: {list}.	サインイン済み: {list}。	Sesión iniciada: {list}.
+android.hub.setup.agents.no	Not signed in yet: {list}.	未サインイン: {list}。	Aún sin sesión: {list}.
+android.hub.setup.agents.maybe	Installed, sign-in not checked: {list}.	インストール済み、サインイン未確認: {list}。	Instalado, sesión sin comprobar: {list}.
+android.hub.setup.agents.none	No agent is installed on {name} yet. Install and sign in from here.	{name} にはまだエージェントがインストールされていません。ここからインストールしてサインインできます。	Aún no hay ningún agente instalado en {name}. Instala e inicia sesión desde aquí.
+android.hub.setup.notanswering	Not answering right now	現在応答がありません	No responde en este momento
+android.hub.setup.uber.here	Uberbot runs here	Uberbot はここで動作中	Uberbot se ejecuta aquí
+android.hub.setup.link.secure	reached over its own secure link	専用の安全なリンク経由で接続	accesible por su propio enlace seguro
+android.hub.setup.notyours	Linked, but marked as not yours: nothing of yours is shared with it.	リンク済みですが、自分のものではないと設定されています。あなたのものは何も共有されません。	Vinculado, pero marcado como ajeno: no se comparte nada tuyo con él.
+android.hub.setup.mine	It is mine	自分のものです	Es mío
+android.hub.setup.notpaired	Not paired: nobody approved this link. Confirm it is yours, or pair again with a code.	未ペアリング: このリンクは誰も承認していません。自分のものだと確認するか、コードでもう一度ペアリングしてください。	Sin vincular: nadie aprobó este enlace. Confirma que es tuyo o vincúlalo de nuevo con un código.
+android.hub.setup.older	Older version: update it for newer features.	古いバージョンです。新機能を使うには更新してください。	Versión anterior: actualízalo para tener las funciones nuevas.
+android.hub.setup.remove.note	Unlinks {name} from this computer: its threads, bots and projects leave your sidebar. Nothing on {name} is deleted.	{name} とこのコンピューターのリンクを解除します。そのスレッド、ボット、プロジェクトはサイドバーから消えます。{name} 上のものは何も削除されません。	Desvincula {name} de este ordenador: sus hilos, bots y proyectos salen de tu barra lateral. No se borra nada en {name}.
+android.hub.setup.via	{url} · linked to {via}, not to this computer yet. Pairing asks you to approve on that machine.	{url} · {via} にリンク済みですが、このコンピューターにはまだです。ペアリングするとそのマシンで承認を求められます。	{url} · vinculado a {via}, aún no a este ordenador. Al vincular se te pide aprobarlo en esa máquina.
+android.hub.setup.add	Add a machine	マシンを追加	Añadir una máquina
+android.hub.setup.pair.other	Pair another computer	別のコンピューターをペアリング	Vincular otro ordenador
+android.hub.setup.pair.other.note	On the other computer, open Settings, Machines and press Make a code. Enter its address and that code here; it then asks you there to approve.	もう一方のコンピューターで「設定」→「マシン」を開き、「コードを作成」を押します。そのアドレスとコードをここに入力すると、向こうで承認を求められます。	En el otro ordenador, abre Ajustes, Máquinas y pulsa Crear un código. Introduce aquí su dirección y ese código; después te pedirá allí que lo apruebes.
+android.hub.setup.code.this	Code for this computer	このコンピューターのコード	Código para este ordenador
+android.hub.setup.code.let	Let another machine pair with this one	別のマシンからこのマシンへのペアリングを許可	Permitir que otra máquina se vincule con esta
+android.hub.setup.code.let.note	Makes a code to enter on the other machine. Nothing links until you approve its request here.	もう一方のマシンで入力するコードを作成します。ここでリクエストを承認するまでリンクされません。	Crea un código para introducir en la otra máquina. Nada se vincula hasta que apruebes aquí su solicitud.
+android.hub.setup.rename.note	How this computer calls another: one word or a few, never the same as another''s. Agents and the composer (~name) use it.	このコンピューターでの別のマシンの呼び名: 1 語か数語で、ほかと重複不可。エージェントと入力欄 (~名前) で使われます。	Cómo llama este ordenador a otro: una palabra o unas pocas, nunca igual que la de otro. Los agentes y el editor (~nombre) la usan.
+android.hub.setup.uber.notlocal	Uberbot does not run on this computer	Uberbot はこのコンピューターで動いていません	Uberbot no se ejecuta en este ordenador
+android.hub.setup.uber.already	Uberbot already runs on this computer	Uberbot はすでにこのコンピューターで動いています	Uberbot ya se ejecuta en este ordenador
+android.hub.setup.uber.runs.on	Runs on {name}, which stays on when this computer sleeps. Bots, routines, reminders and phone alerts run there too.	{name} で動いており、このコンピューターがスリープしても動き続けます。ボット、ルーティン、リマインダー、スマホへの通知もそこで動きます。	Se ejecuta en {name}, que sigue encendido cuando este ordenador duerme. Los bots, las rutinas, los recordatorios y las alertas del teléfono también se ejecutan allí.
+android.hub.setup.uber.runs.here	Runs on this computer, so it stops when this computer sleeps. Bots, routines, reminders and phone alerts run here too.	このコンピューターで動いているため、スリープすると止まります。ボット、ルーティン、リマインダー、スマホへの通知もここで動きます。	Se ejecuta en este ordenador, así que se detiene cuando este ordenador duerme. Los bots, las rutinas, los recordatorios y las alertas del teléfono también se ejecutan aquí.
+android.hub.setup.uber.back	Move Uberbot back to this computer	Uberbot をこのコンピューターに戻す	Devolver Uberbot a este ordenador
+android.hub.setup.uber.move	Uberbot move	Uberbot の移動	Traslado de Uberbot
+android.hub.setup.uber.stayed	{error}; Uberbot stayed on this computer	{error}。Uberbot はこのコンピューターに残りました	{error}; Uberbot se quedó en este ordenador
+android.hub.setup.panel.note	Each agent signs in once on {name}. The sign-in runs there; this computer only shows it.	各エージェントは {name} で一度サインインします。サインインは向こうで実行され、このコンピューターは表示するだけです。	Cada agente inicia sesión una vez en {name}. El inicio de sesión se ejecuta allí; este ordenador solo lo muestra.
+android.hub.setup.panel.notinstalled	Not installed on {name}	{name} に未インストール	No instalado en {name}
+android.hub.setup.panel.install	Install {agent}	{agent} をインストール	Instalar {agent}
+android.hub.setup.panel.terminal	Open a terminal there	そこでターミナルを開く	Abrir una terminal allí
+android.hub.setup.panel.noreach	Could not reach it	接続できませんでした	No se pudo acceder
+android.hub.setup.cloud.new	New always-on Cloud VM	新しい常時稼働クラウド VM	Nueva VM en la nube siempre activa
+android.hub.setup.cloud.new.note	A small cloud server that stays on, set up and managed by Backplane on your own hosting account. It keeps your Uberbot, bots, reminders and phone alerts running while this computer sleeps.	常時稼働する小さなクラウドサーバーです。あなた自身のホスティングアカウント上に Backplane がセットアップして管理します。このコンピューターのスリープ中も Uberbot、ボット、リマインダー、スマホへの通知を動かし続けます。	Un pequeño servidor en la nube que siempre está encendido, configurado y gestionado por Backplane en tu propia cuenta de alojamiento. Mantiene Uberbot, los bots, los recordatorios y las alertas del teléfono en marcha mientras este ordenador duerme.
+android.hub.setup.cloud.make	Make the Cloud VM	クラウド VM を作成	Crear la VM en la nube
+android.hub.setup.cloud.account	Hosting account	ホスティングアカウント	Cuenta de alojamiento
+android.hub.setup.cloud.connect	Connect a hosting account	ホスティングアカウントを接続	Conectar una cuenta de alojamiento
+android.hub.setup.cloud.connect.first	Connect a hosting account first.	先にホスティングアカウントを接続してください。	Conecta primero una cuenta de alojamiento.
+android.hub.setup.cloud.connect.note	Your own hosting account runs the always-on machine and the hosting provider bills it, not Backplane. Sign in, or paste an API key below.	常時稼働マシンはあなた自身のホスティングアカウントで動き、料金は Backplane ではなくホスティング事業者から請求されます。サインインするか、下に API キーを貼り付けてください。	Tu propia cuenta de alojamiento ejecuta la máquina siempre activa y la factura el proveedor de alojamiento, no Backplane. Inicia sesión o pega abajo una clave de API.
+android.hub.setup.cloud.making	Making your always-on Cloud VM	常時稼働クラウド VM を作成中	Creando tu VM en la nube siempre activa
+android.hub.setup.cloud.unfinished	Your always-on Cloud VM is not finished	常時稼働クラウド VM はまだ完成していません	Tu VM en la nube siempre activa no está terminada
+android.hub.setup.cloud.ready	Your always-on Cloud VM is ready	常時稼働クラウド VM の準備ができました	Tu VM en la nube siempre activa está lista
+android.hub.setup.cloud.dashboard	Open the provider''s dashboard	事業者のダッシュボードを開く	Abrir el panel del proveedor
+android.hub.setup.ent.signin	Sign in to use the Cloud VMs your organization runs, with no Tailscale and no open ports.	サインインすると、組織が運用するクラウド VM を Tailscale もポート開放もなしで利用できます。	Inicia sesión para usar las VM en la nube de tu organización, sin Tailscale y sin puertos abiertos.
+android.hub.setup.ent.vms	Cloud VMs	クラウド VM	VM en la nube
+android.hub.setup.ent.none	Your organization has no Cloud VM yet. Create one in the Backplane Enterprise portal.	組織にはまだクラウド VM がありません。Backplane Enterprise ポータルで作成してください。	Tu organización aún no tiene ninguna VM en la nube. Crea una en el portal de Backplane Enterprise.
+android.hub.setup.ent.unreachable	Running, not reachable right now	稼働中ですが、現在接続できません	En ejecución, no accesible en este momento
+android.hub.setup.ent.connected	Connected and paired with this computer: it is in Your machines above	接続済みで、このコンピューターとペアリング済みです。上の「あなたのマシン」にあります	Conectada y vinculada con este ordenador: está arriba en Tus máquinas
+android.hub.setup.ent.connecting	Connecting: pairing with this computer…	接続中: このコンピューターとペアリングしています…	Conectando: vinculando con este ordenador…
+android.hub.setup.ent.connect.note	Connect pairs it with this computer	「接続」でこのコンピューターとペアリングします	Conectar la vincula con este ordenador
+android.hub.setup.claude.all	Claude on all your machines	すべてのマシンで Claude を使う	Claude en todas tus máquinas
+android.hub.setup.claude.everywhere	Sign in Claude everywhere	すべてのマシンで Claude にサインイン	Iniciar sesión de Claude en todas partes
+android.hub.setup.claude.everywhere.note	One approval in your browser here signs Claude in on {name} and on your other linked machines.	ここのブラウザーで一度承認すると、{name} とほかのリンク済みマシンで Claude にサインインします。	Una sola aprobación en tu navegador aquí inicia la sesión de Claude en {name} y en tus otras máquinas vinculadas.
+android.hub.setup.link.open	1. Open the link and sign in.	1. リンクを開いてサインインします。	1. Abre el enlace e inicia sesión.
+android.hub.setup.link.code	2. Enter this code there: {code}	2. そこでこのコードを入力: {code}	2. Introduce allí este código: {code}
+android.hub.setup.link.paste	2. Paste the code the page shows into the box, then Send.	2. ページに表示されたコードをボックスに貼り付けて「送信」を押します。	2. Pega en el cuadro el código que muestra la página y pulsa Enviar.
+android.hub.setup.link.openbtn	Open the link	リンクを開く	Abrir el enlace
+android.hub.setup.link.copy	Copy the link	リンクをコピー	Copiar el enlace
+android.hub.setup.link.copycode	Copy the code	コードをコピー	Copiar el código
+android.hub.setup.agents.couldnot	Could not ask {name} which agents are signed in.	{name} にサインイン済みエージェントを問い合わせできませんでした。	No se pudo preguntar a {name} qué agentes tienen la sesión iniciada.
+android.hub.setup.agents.waiting	Waiting for {name} to say which agents are signed in.	{name} からサインイン済みエージェントの情報を待っています。	Esperando a que {name} indique qué agentes tienen la sesión iniciada.
+android.hub.setup.signin.starting	Starting the sign-in on {name}.	{name} でサインインを開始しています。	Iniciando el inicio de sesión en {name}.
+android.hub.setup.uber.now	Uberbot runs on {name} now.	Uberbot は現在 {name} で動いています。	Uberbot se ejecuta ahora en {name}.
+android.hub.setup.uber.provider.first	Uberbot runs on {agent}. Sign in {agent2} on {name} first (step 2).	Uberbot は {agent} で動きます。まず {name} で {agent2} にサインインしてください (手順 2)。	Uberbot funciona con {agent}. Primero inicia sesión de {agent2} en {name} (paso 2).
+android.hub.setup.ent.org	Backplane Enterprise: organization sign-in	Backplane Enterprise: 組織のサインイン	Backplane Enterprise: inicio de sesión de la organización
+android.hub.setup.ent.teams	For teams: sign in to use the Cloud VMs your organization runs, with no Tailscale and no open ports. Organization SSO, another server and API tokens are under Advanced.	チーム向け: サインインすると、組織が運用するクラウド VM を Tailscale もポート開放もなしで利用できます。組織の SSO、別のサーバー、API トークンは「詳細」にあります。	Para equipos: inicia sesión para usar las VM en la nube de tu organización, sin Tailscale y sin puertos abiertos. El SSO de la organización, otro servidor y los tokens de API están en Avanzado.
+android.hub.setup.ent.adv	Your organization''s slug for SSO, the server''s address when it is not Backplane''s, or an API token.	SSO 用の組織スラッグ、Backplane 以外のサーバーのアドレス、または API トークン。	El identificador de tu organización para SSO, la dirección del servidor cuando no es el de Backplane, o un token de API.
+android.hub.setup.github	Sign in with GitHub	GitHub でサインイン	Iniciar sesión con GitHub
 sidebar.sections.needs	Needs you	対応が必要	Te necesita
 sidebar.sections.pinned	Pinned	ピン留め	Fijados
 sidebar.sections.active	Active	進行中	Activos
@@ -4513,6 +4611,48 @@ sidebar.sections.move	Move to group	グループへ移動	Mover a grupo
 sidebar.sections.new.group	New group…	新しいグループ…	Nuevo grupo…
 sidebar.sections.new.group.title	New group	新しいグループ	Nuevo grupo
 sidebar.sections.remove.ask	Remove {project} from Backplane? Its folder and files stay.	{project}をBackplaneから外しますか？フォルダとファイルはそのまま残ります。	¿Quitar {project} de Backplane? Su carpeta y archivos se conservan.
+sidebar.life.waiting	Waiting	待機中	En espera
+sidebar.life.background	Background	バックグラウンド	En segundo plano
+sidebar.life.limit	Limit	上限	Límite
+sidebar.life.new	New	新着	Nuevo
+sidebar.life.wait.on	Waiting on	待っているもの	Esperando
+sidebar.life.fab	Fab	基板製造	Fábrica
+sidebar.life.parts	Parts	部品	Piezas
+sidebar.life.print	Print	3Dプリント	Impresión
+sidebar.life.review	Review	レビュー	Revisión
+sidebar.life.bench	Bench	実機テスト	Banco
+sidebar.life.other	Something else	その他	Otra cosa
+sidebar.life.resume	Resume	再開	Reanudar
+sidebar.life.more	Check back in	後で確認	Volver a preguntar en
+sidebar.life.more.days3	3 days	3日	3 días
+sidebar.life.more.week1	1 week	1週間	1 semana
+sidebar.life.more.week2	2 weeks	2週間	2 semanas
+sidebar.life.plus3	+3 days	+3日	+3 días
+sidebar.life.in.d	in {n, number}d	あと{n, number}日	en {n, number} d
+sidebar.life.in.w	in {n, number}w	あと{n, number}週	en {n, number} sem
+sidebar.life.in.mo	in {n, number}mo	あと{n, number}か月	en {n, number} m
+sidebar.life.results	New results	新しい結果	Resultados nuevos
+sidebar.life.more.n	{n, number} more	ほか{n, number}件	{n, number} más
+sidebar.life.undo.n	Undo {n, number}	{n, number}件を元に戻す	Deshacer {n, number}
+sidebar.life.undo.hint	Bring back what Settle moved here	片付けたものを元に戻す	Recuperar lo que Archivar movió aquí
+sidebar.life.project	project	プロジェクト	proyecto
+sidebar.life.idle.n	{n, number} idle	{n, number}件が休止中	{n, number} inactivos
+sidebar.life.quiet.sum	nothing for 2w	2週間動きなし	nada en 2 sem
+sidebar.life.kind.other	Other	その他	Otro
+sidebar.life.in.h	in {n, number}h	あと{n, number}時間	en {n, number} h
+sidebar.life.in.m	in {n, number}m	あと{n, number}分	en {n, number} min
+sidebar.life.ask.fab	Boards arrived?	基板は届きましたか？	¿Llegaron las placas?
+sidebar.life.ask.parts	Parts arrived?	部品は届きましたか？	¿Llegaron las piezas?
+sidebar.life.ask.print	Print done?	プリントは終わりましたか？	¿Terminó la impresión?
+sidebar.life.ask.review	Review back?	レビューは戻りましたか？	¿Volvió la revisión?
+sidebar.life.ask.test	Bench test: your move	実機テスト: あなたの番です	Prueba de banco: te toca
+sidebar.life.ask.other	Still waiting?	まだ待っていますか？	¿Sigues esperando?
+sidebar.life.today	today	今日	hoy
+sidebar.life.due	due	期限	toca
+sidebar.life.due.n	{n, number} due	期限{n, number}件	{n, number} por revisar
+sidebar.life.unread.n	{n, number} unread	未読{n, number}件	{n, number} sin leer
+sidebar.life.settle.n	Settle {n, number}	{n, number}件を片付ける	Archivar {n, number}
+sidebar.life.settle.hint	Nothing for a week: move to Quiet	1週間動きなし: 静かな場所へ移動	Sin actividad en una semana: pasar a Tranquilos
 gpui.sections.running	{n, number} running	{n, number}件実行中	{n, number} ejecutándose
 gpui.sections.done	Done ({n, number})	完了（{n, number}）	Hechos ({n, number})
 gpui.sections.rest	{n, plural, one {# thread not listed here, on the project page} other {# threads not listed here, on the project page}}	{n, plural, other {ここにないスレッド#件（プロジェクトページにあります）}}	{n, plural, one {# hilo no listado aquí, en la página del proyecto} other {# hilos no listados aquí, en la página del proyecto}}
@@ -4904,6 +5044,12 @@ gpui.rail.no.schematic	No schematic in this project	このプロジェクトに�
 gpui.rail.split.needs.both	Split needs a board and a schematic	分割表示には基板と回路図が必要です	La vista dividida requiere una placa y un esquema
 gpui.rail.no.mech	No mechanical parts in this project	このプロジェクトには機械部品がありません	Este proyecto no tiene piezas mecánicas
 gpui.rail.no.thread	Open a thread to use this	スレッドを開くと使えます	Abre un hilo para usar esto
+gpui.rail.no.review	Nothing to review without a board or a schematic	基板か回路図がないとレビューするものがありません	No hay nada que revisar sin una placa o un esquema
+gpui.rail.badge.diff	{n} files changed	{n} 件のファイルを変更	{n} archivos modificados
+gpui.rail.badge.review	{n} checks failing	{n} 件のチェックが失敗	{n} comprobaciones fallidas
+gpui.rail.badge.terminal	A terminal is running	ターミナルが実行中です	Hay un terminal en ejecución
+gpui.rail.badge.browser	A page is open	ページを開いています	Hay una página abierta
+gpui.rail.add.beside	Add beside the focused tile	フォーカス中のタイルの横に追加	Añadir junto al panel enfocado
 gpui.panestate.next.board	Ask an agent to lay one out.	エージェントに基板のレイアウトを依頼してください。	Pide a un agente que diseñe una placa.
 gpui.panestate.next.schematic	Ask an agent to draw one.	エージェントに回路図の作成を依頼してください。	Pide a un agente que dibuje uno.
 gpui.panestate.next.solid	Ask an agent to lay out a board.	エージェントに基板のレイアウトを依頼してください。	Pide a un agente que diseñe una placa.
@@ -5353,6 +5499,40 @@ inbox.task.todo	To do	未着手	Pendiente
 inbox.reminder.due	Due now	期限です	Vence ahora
 web.accounts.title	Accounts on this hub	このハブのアカウント	Cuentas en este hub
 web.accounts.note	Each hub signs in for itself. The sign-in runs on the hub and opens here; nothing is copied from your other machines.	各ハブは自分でサインインします。サインインはハブ上で実行され、ここで開きます。ほかのマシンからは何もコピーされません。	Cada hub inicia sesión por sí mismo. El inicio de sesión se ejecuta en el hub y se abre aquí; no se copia nada de tus otros equipos.
+web.accounts.title.on	Agents on {name}	{name} のエージェント	Agentes en {name}
+web.accounts.note.on	Sign your agents in on {name} here. Each machine signs in for itself: this does not sign in your other machines, and nothing is copied from them.	ここで {name} のエージェントにサインインします。サインインはマシンごとです。ほかのマシンはサインインされず、そこから何もコピーされません。	Inicia aquí la sesión de tus agentes en {name}. Cada máquina inicia sesión por sí misma: esto no inicia sesión en tus otras máquinas y no se copia nada de ellas.
+web.machines.sub	Where Uberbot runs, and what stays on this computer.	Uberbot が動く場所と、このコンピューターに残るもの。	Dónde se ejecuta Uberbot y qué se queda en este ordenador.
+web.machines.where	Where Uberbot runs	Uberbot が動く場所	Dónde se ejecuta Uberbot
+web.machines.none	This hub did not say where Uberbot runs. Update Backplane on the computer it runs on.	このハブは Uberbot が動く場所を伝えていません。ハブが動いているコンピューターの Backplane を更新してください。	Este hub no indicó dónde se ejecuta Uberbot. Actualiza Backplane en el ordenador donde se ejecuta.
+web.machines.state.online	Online	オンライン	En línea
+web.machines.state.away	Away	応答なし	Ausente
+web.machines.state.moving	Moving	移動中	Moviendo
+web.machines.state.failed	Move failed	移動に失敗	Movimiento fallido
+web.machines.kind.peer	Your other computer	ほかのコンピューター	Tu otro ordenador
+web.machines.local	Uberbot, your bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware stay on {here}.	Uberbot、ボット、ルーティン、リマインダー、スマホへの通知は {here} で、電源が入っている間だけ動きます。プロジェクト、KiCad、リポジトリ、ハードウェアは {here} に残ります。	Uberbot, tus bots, rutinas, recordatorios y alertas del teléfono se ejecutan en {here}, y solo mientras está encendido. Los proyectos, KiCad, los repositorios y el hardware se quedan en {here}.
+web.machines.cloud	Uberbot, your bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while {here} sleeps. Projects, KiCad, repos and hardware stay on {here}.	Uberbot、ボット、ルーティン、リマインダー、スマホへの通知はクラウド VM で動くため、{here} がスリープ中も動き続けます。プロジェクト、KiCad、リポジトリ、ハードウェアは {here} に残ります。	Uberbot, tus bots, rutinas, recordatorios y alertas del teléfono se ejecutan en tu VM en la nube, así que siguen funcionando mientras {here} duerme. Los proyectos, KiCad, los repositorios y el hardware se quedan en {here}.
+web.machines.peer	Uberbot, your bots, routines, reminders and phone alerts run on {name}, another of your computers. Projects, KiCad, repos and hardware stay on {here}.	Uberbot、ボット、ルーティン、リマインダー、スマホへの通知は、あなたの別のコンピューター {name} で動きます。プロジェクト、KiCad、リポジトリ、ハードウェアは {here} に残ります。	Uberbot, tus bots, rutinas, recordatorios y alertas del teléfono se ejecutan en {name}, otro de tus ordenadores. Los proyectos, KiCad, los repositorios y el hardware se quedan en {here}.
+web.machines.moving	Moving Uberbot to {to}…	Uberbot を {to} に移動中…	Moviendo Uberbot a {to}…
+web.machines.moving.step	Moving Uberbot to {to}: {step}	Uberbot を {to} に移動中: {step}	Moviendo Uberbot a {to}: {step}
+web.machines.failed	Uberbot did not move. It still runs where it was.	Uberbot は移動しませんでした。元の場所で動いています。	Uberbot no se movió. Sigue ejecutándose donde estaba.
+web.machines.failed.note	Uberbot did not move: {note}	Uberbot は移動しませんでした: {note}	Uberbot no se movió: {note}
+web.machines.away	{name} does not answer, so Uberbot is out of reach until it is back.	{name} が応答しないため、戻るまで Uberbot に連絡できません。	{name} no responde, así que Uberbot no está disponible hasta que vuelva.
+web.machines.away.queued	{name} does not answer, so Uberbot is out of reach. {n} of your messages wait for it and are sent when it is back.	{name} が応答しないため、Uberbot に連絡できません。メッセージ {n} 件が待機中で、戻ったときに送信されます。	{name} no responde, así que Uberbot no está disponible. {n} de tus mensajes esperan y se envían cuando vuelva.
+web.machines.move.back	Move Uberbot back to {here}	Uberbot を {here} に戻す	Devolver Uberbot a {here}
+web.machines.steps	Finish setting up	セットアップを完了する	Termina la configuración
+web.machines.yours	Your machines	あなたのマシン	Tus máquinas
+web.machines.hint.title	Keep Uberbot running while {here} sleeps	{here} のスリープ中も Uberbot を動かし続ける	Mantén Uberbot en marcha mientras {here} duerme
+web.machines.hint	A Cloud VM is a small server that stays on. Three steps and Uberbot runs there.	クラウド VM は常時稼働する小さなサーバーです。3 つの手順で Uberbot をそこで動かせます。	Una VM en la nube es un pequeño servidor que siempre está encendido. Tres pasos y Uberbot se ejecuta allí.
+web.machines.footnote	Pairing, agent sign-in and moving Uberbot are done in the Backplane desktop or phone app: Settings → Machines.	ペアリング、エージェントのサインイン、Uberbot の移動は、Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。	La vinculación, el inicio de sesión de agentes y el traslado de Uberbot se hacen en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
+web.machines.do	Do these in the Backplane desktop or phone app: Settings → Machines.	これらは Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。	Haz estos pasos en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
+web.machines.kind.here	This computer	このコンピューター	Este ordenador
+web.machines.hint.pair	1. Pair a Cloud VM	1. クラウド VM をペアリング	1. Vincula una VM en la nube
+web.machines.hint.pair.note	Its threads and projects then show in your sidebar.	そのスレッドとプロジェクトがサイドバーに表示されます。	Sus hilos y proyectos aparecen entonces en tu barra lateral.
+web.machines.hint.sign	2. Sign in your agents on it	2. そこでエージェントにサインイン	2. Inicia la sesión de tus agentes en ella
+web.machines.hint.sign.note	Claude, Codex and the others sign in once on the Cloud VM.	Claude、Codex などはクラウド VM で一度だけサインインします。	Claude, Codex y los demás inician sesión una vez en la VM en la nube.
+web.machines.hint.move	3. Move Uberbot there	3. Uberbot をそこへ移動	3. Mueve Uberbot allí
+web.machines.hint.move.note	Moves: your always-on assistant, bots, routines, reminders and phone alerts.	移動するもの: 常時稼働のアシスタント、ボット、ルーティン、リマインダー、スマホへの通知。	Se mueve: tu asistente siempre activo, bots, rutinas, recordatorios y alertas del teléfono.
+web.machines.hint.move.stays	Stays on {here}: your projects, KiCad, repos and hardware.	{here} に残るもの: プロジェクト、KiCad、リポジトリ、ハードウェア。	Se queda en {here}: tus proyectos, KiCad, repositorios y hardware.
 web.accounts.loading	Loading accounts…	アカウントを読み込み中…	Cargando cuentas…
 web.accounts.below	Sign in to a provider below: the sign-in opens in this browser.	下でプロバイダーにサインインしてください。サインインはこのブラウザーで開きます。	Inicia sesión en un proveedor abajo: el inicio de sesión se abre en este navegador.
 web.accounts.manage	Manage	管理	Gestionar
@@ -6252,25 +6432,25 @@ web.accounts.send	Send	送信	Enviar
     /// gpui.google.bots = Bots: {bots}
     static func gpui_google_bots(bots: String) -> String { f("gpui.google.bots", ["bots": bots]) }
 
-    /// home.away = Home ({name}) is away
+    /// home.away = Uberbot is on {name}, which does not answer
     static func home_away(name: String) -> String { f("home.away", ["name": name]) }
 
-    /// home.away.since = Home ({name}) is away since {time}
+    /// home.away.since = Uberbot is on {name}, which has not answered since {time}
     static func home_away_since(name: String, time: String) -> String { f("home.away.since", ["name": name, "time": time]) }
 
-    /// home.away.queued = Home ({name}) is away · {n} queued
+    /// home.away.queued = Uberbot is on {name}, which does not answer · {n} queued
     static func home_away_queued(name: String, n: String) -> String { f("home.away.queued", ["name": name, "n": n]) }
 
-    /// home.away.since.queued = Home ({name}) is away since {time} · {n} queued
+    /// home.away.since.queued = Uberbot is on {name}, which has not answered since {time} · {n} queued
     static func home_away_since_queued(name: String, time: String, n: String) -> String { f("home.away.since.queued", ["name": name, "time": time, "n": n]) }
 
-    /// home.moving = Moving home to {to}…
+    /// home.moving = Moving Uberbot to {to}…
     static func home_moving(to: String) -> String { f("home.moving", ["to": to]) }
 
-    /// home.moving.step = Moving home to {to}: {step}
+    /// home.moving.step = Moving Uberbot to {to}: {step}
     static func home_moving_step(to: String, step: String) -> String { f("home.moving.step", ["to": to, "step": step]) }
 
-    /// home.move.failed.note = Home move failed: {note}
+    /// home.move.failed.note = Uberbot did not move: {note}
     static func home_move_failed_note(note: String) -> String { f("home.move.failed.note", ["note": note]) }
 
     /// gpui.imp.why.choose.image = {why} Choose an image instead.
@@ -7908,6 +8088,114 @@ web.accounts.send	Send	送信	Enviar
     /// android.ctx.pct = ctx {pct}%
     static func android_ctx_pct(pct: String) -> String { f("android.ctx.pct", ["pct": pct]) }
 
+    /// android.hub.setup.thiscomputer.named = This computer: {name}
+    static func android_hub_setup_thiscomputer_named(name: String) -> String { f("android.hub.setup.thiscomputer.named", ["name": name]) }
+
+    /// android.hub.setup.top.away = Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which stays on when this computer sleeps.
+    static func android_hub_setup_top_away(name: String) -> String { f("android.hub.setup.top.away", ["name": name]) }
+
+    /// android.hub.setup.setup = Set up {name}
+    static func android_hub_setup_setup(name: String) -> String { f("android.hub.setup.setup", ["name": name]) }
+
+    /// android.hub.setup.setup.note = {name} is a {what} of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.
+    static func android_hub_setup_setup_note(name: String, what: String) -> String { f("android.hub.setup.setup.note", ["name": name, "what": what]) }
+
+    /// android.hub.setup.step.paired = 1. Paired with {name}
+    static func android_hub_setup_step_paired(name: String) -> String { f("android.hub.setup.step.paired", ["name": name]) }
+
+    /// android.hub.setup.step.signin = 2. Sign in your agents on {name}
+    static func android_hub_setup_step_signin(name: String) -> String { f("android.hub.setup.step.signin", ["name": name]) }
+
+    /// android.hub.setup.step.move = 3. Move Uberbot to {name}
+    static func android_hub_setup_step_move(name: String) -> String { f("android.hub.setup.step.move", ["name": name]) }
+
+    /// android.hub.setup.step.move.moves = Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts. With no Uberbot yet, it is made first.
+    static func android_hub_setup_step_move_moves(name: String) -> String { f("android.hub.setup.step.move.moves", ["name": name]) }
+
+    /// android.hub.setup.step.move.first = Sign in at least one agent on {name} first (step 2).
+    static func android_hub_setup_step_move_first(name: String) -> String { f("android.hub.setup.step.move.first", ["name": name]) }
+
+    /// android.hub.setup.move.to = Move Uberbot to {name}
+    static func android_hub_setup_move_to(name: String) -> String { f("android.hub.setup.move.to", ["name": name]) }
+
+    /// android.hub.setup.step.runs = 3. Uberbot runs on {name}
+    static func android_hub_setup_step_runs(name: String) -> String { f("android.hub.setup.step.runs", ["name": name]) }
+
+    /// android.hub.setup.move.nostart = The move did not start: {err}
+    static func android_hub_setup_move_nostart(err: String) -> String { f("android.hub.setup.move.nostart", ["err": err]) }
+
+    /// android.hub.setup.move.now = Moving now: {step}
+    static func android_hub_setup_move_now(step: String) -> String { f("android.hub.setup.move.now", ["step": step]) }
+
+    /// android.hub.setup.move.nofinish = The move did not finish: {note}
+    static func android_hub_setup_move_nofinish(note: String) -> String { f("android.hub.setup.move.nofinish", ["note": note]) }
+
+    /// android.hub.setup.setup.done = {name} is set up
+    static func android_hub_setup_setup_done(name: String) -> String { f("android.hub.setup.setup.done", ["name": name]) }
+
+    /// android.hub.setup.setup.done.note = Your agents are signed in on {name} and Uberbot runs there, also while this computer sleeps.
+    static func android_hub_setup_setup_done_note(name: String) -> String { f("android.hub.setup.setup.done.note", ["name": name]) }
+
+    /// android.hub.setup.agents.checking = Checking which agents are installed and signed in on {name}.
+    static func android_hub_setup_agents_checking(name: String) -> String { f("android.hub.setup.agents.checking", ["name": name]) }
+
+    /// android.hub.setup.agents.unknown = {name} did not say which agents are signed in: {error}
+    static func android_hub_setup_agents_unknown(name: String, error: String) -> String { f("android.hub.setup.agents.unknown", ["name": name, "error": error]) }
+
+    /// android.hub.setup.agents.yes = Signed in: {list}.
+    static func android_hub_setup_agents_yes(list: String) -> String { f("android.hub.setup.agents.yes", ["list": list]) }
+
+    /// android.hub.setup.agents.no = Not signed in yet: {list}.
+    static func android_hub_setup_agents_no(list: String) -> String { f("android.hub.setup.agents.no", ["list": list]) }
+
+    /// android.hub.setup.agents.maybe = Installed, sign-in not checked: {list}.
+    static func android_hub_setup_agents_maybe(list: String) -> String { f("android.hub.setup.agents.maybe", ["list": list]) }
+
+    /// android.hub.setup.agents.none = No agent is installed on {name} yet. Install and sign in from here.
+    static func android_hub_setup_agents_none(name: String) -> String { f("android.hub.setup.agents.none", ["name": name]) }
+
+    /// android.hub.setup.remove.note = Unlinks {name} from this computer: its threads, bots and projects leave your sidebar. Nothing on {name} is deleted.
+    static func android_hub_setup_remove_note(name: String) -> String { f("android.hub.setup.remove.note", ["name": name]) }
+
+    /// android.hub.setup.via = {url} · linked to {via}, not to this computer yet. Pairing asks you to approve on that machine.
+    static func android_hub_setup_via(url: String, via: String) -> String { f("android.hub.setup.via", ["url": url, "via": via]) }
+
+    /// android.hub.setup.uber.runs.on = Runs on {name}, which stays on when this computer sleeps. Bots, routines, reminders and phone alerts run there too.
+    static func android_hub_setup_uber_runs_on(name: String) -> String { f("android.hub.setup.uber.runs.on", ["name": name]) }
+
+    /// android.hub.setup.uber.stayed = {error}; Uberbot stayed on this computer
+    static func android_hub_setup_uber_stayed(error: String) -> String { f("android.hub.setup.uber.stayed", ["error": error]) }
+
+    /// android.hub.setup.panel.note = Each agent signs in once on {name}. The sign-in runs there; this computer only shows it.
+    static func android_hub_setup_panel_note(name: String) -> String { f("android.hub.setup.panel.note", ["name": name]) }
+
+    /// android.hub.setup.panel.notinstalled = Not installed on {name}
+    static func android_hub_setup_panel_notinstalled(name: String) -> String { f("android.hub.setup.panel.notinstalled", ["name": name]) }
+
+    /// android.hub.setup.panel.install = Install {agent}
+    static func android_hub_setup_panel_install(agent: String) -> String { f("android.hub.setup.panel.install", ["agent": agent]) }
+
+    /// android.hub.setup.claude.everywhere.note = One approval in your browser here signs Claude in on {name} and on your other linked machines.
+    static func android_hub_setup_claude_everywhere_note(name: String) -> String { f("android.hub.setup.claude.everywhere.note", ["name": name]) }
+
+    /// android.hub.setup.link.code = 2. Enter this code there: {code}
+    static func android_hub_setup_link_code(code: String) -> String { f("android.hub.setup.link.code", ["code": code]) }
+
+    /// android.hub.setup.agents.couldnot = Could not ask {name} which agents are signed in.
+    static func android_hub_setup_agents_couldnot(name: String) -> String { f("android.hub.setup.agents.couldnot", ["name": name]) }
+
+    /// android.hub.setup.agents.waiting = Waiting for {name} to say which agents are signed in.
+    static func android_hub_setup_agents_waiting(name: String) -> String { f("android.hub.setup.agents.waiting", ["name": name]) }
+
+    /// android.hub.setup.signin.starting = Starting the sign-in on {name}.
+    static func android_hub_setup_signin_starting(name: String) -> String { f("android.hub.setup.signin.starting", ["name": name]) }
+
+    /// android.hub.setup.uber.now = Uberbot runs on {name} now.
+    static func android_hub_setup_uber_now(name: String) -> String { f("android.hub.setup.uber.now", ["name": name]) }
+
+    /// android.hub.setup.uber.provider.first = Uberbot runs on {agent}. Sign in {agent2} on {name} first (step 2).
+    static func android_hub_setup_uber_provider_first(agent: String, agent2: String, name: String) -> String { f("android.hub.setup.uber.provider.first", ["agent": agent, "agent2": agent2, "name": name]) }
+
     /// ios.sections.running = {n, number} running
     static func ios_sections_running(n: Int) -> String { f("ios.sections.running", ["n": String(n)]) }
 
@@ -8172,6 +8460,39 @@ web.accounts.send	Send	送信	Enviar
     /// sidebar.sections.remove.ask = Remove {project} from Backplane? Its folder and files stay.
     static func sidebar_sections_remove_ask(project: String) -> String { f("sidebar.sections.remove.ask", ["project": project]) }
 
+    /// sidebar.life.in.d = in {n, number}d
+    static func sidebar_life_in_d(n: Int) -> String { f("sidebar.life.in.d", ["n": String(n)]) }
+
+    /// sidebar.life.in.w = in {n, number}w
+    static func sidebar_life_in_w(n: Int) -> String { f("sidebar.life.in.w", ["n": String(n)]) }
+
+    /// sidebar.life.in.mo = in {n, number}mo
+    static func sidebar_life_in_mo(n: Int) -> String { f("sidebar.life.in.mo", ["n": String(n)]) }
+
+    /// sidebar.life.more.n = {n, number} more
+    static func sidebar_life_more_n(n: Int) -> String { f("sidebar.life.more.n", ["n": String(n)]) }
+
+    /// sidebar.life.undo.n = Undo {n, number}
+    static func sidebar_life_undo_n(n: Int) -> String { f("sidebar.life.undo.n", ["n": String(n)]) }
+
+    /// sidebar.life.idle.n = {n, number} idle
+    static func sidebar_life_idle_n(n: Int) -> String { f("sidebar.life.idle.n", ["n": String(n)]) }
+
+    /// sidebar.life.in.h = in {n, number}h
+    static func sidebar_life_in_h(n: Int) -> String { f("sidebar.life.in.h", ["n": String(n)]) }
+
+    /// sidebar.life.in.m = in {n, number}m
+    static func sidebar_life_in_m(n: Int) -> String { f("sidebar.life.in.m", ["n": String(n)]) }
+
+    /// sidebar.life.due.n = {n, number} due
+    static func sidebar_life_due_n(n: Int) -> String { f("sidebar.life.due.n", ["n": String(n)]) }
+
+    /// sidebar.life.unread.n = {n, number} unread
+    static func sidebar_life_unread_n(n: Int) -> String { f("sidebar.life.unread.n", ["n": String(n)]) }
+
+    /// sidebar.life.settle.n = Settle {n, number}
+    static func sidebar_life_settle_n(n: Int) -> String { f("sidebar.life.settle.n", ["n": String(n)]) }
+
     /// gpui.sections.running = {n, number} running
     static func gpui_sections_running(n: Int) -> String { f("gpui.sections.running", ["n": String(n)]) }
 
@@ -8330,6 +8651,12 @@ web.accounts.send	Send	送信	Enviar
 
     /// history.snap = Before turn {turn}
     static func history_snap(turn: String) -> String { f("history.snap", ["turn": turn]) }
+
+    /// gpui.rail.badge.diff = {n} files changed
+    static func gpui_rail_badge_diff(n: String) -> String { f("gpui.rail.badge.diff", ["n": n]) }
+
+    /// gpui.rail.badge.review = {n} checks failing
+    static func gpui_rail_badge_review(n: String) -> String { f("gpui.rail.badge.review", ["n": n]) }
 
     /// web.clone.first = First message: {text}
     static func web_clone_first(text: String) -> String { f("web.clone.first", ["text": text]) }
@@ -8504,4 +8831,43 @@ web.accounts.send	Send	送信	Enviar
 
     /// quota.paused.text.reset = Account {window} usage is at {used}% (resets {reset}, keeping {reserve}% in reserve). Unattended turns are paused until reset or you continue anyway.
     static func quota_paused_text_reset(window: String, used: String, reset: String, reserve: String) -> String { f("quota.paused.text.reset", ["window": window, "used": used, "reset": reset, "reserve": reserve]) }
+
+    /// web.accounts.title.on = Agents on {name}
+    static func web_accounts_title_on(name: String) -> String { f("web.accounts.title.on", ["name": name]) }
+
+    /// web.accounts.note.on = Sign your agents in on {name} here. Each machine signs in for itself: this does not sign in your other machines, and nothing is copied from them.
+    static func web_accounts_note_on(name: String) -> String { f("web.accounts.note.on", ["name": name]) }
+
+    /// web.machines.local = Uberbot, your bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware stay on {here}.
+    static func web_machines_local(here: String) -> String { f("web.machines.local", ["here": here]) }
+
+    /// web.machines.cloud = Uberbot, your bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while {here} sleeps. Projects, KiCad, repos and hardware stay on {here}.
+    static func web_machines_cloud(here: String) -> String { f("web.machines.cloud", ["here": here]) }
+
+    /// web.machines.peer = Uberbot, your bots, routines, reminders and phone alerts run on {name}, another of your computers. Projects, KiCad, repos and hardware stay on {here}.
+    static func web_machines_peer(name: String, here: String) -> String { f("web.machines.peer", ["name": name, "here": here]) }
+
+    /// web.machines.moving = Moving Uberbot to {to}…
+    static func web_machines_moving(to: String) -> String { f("web.machines.moving", ["to": to]) }
+
+    /// web.machines.moving.step = Moving Uberbot to {to}: {step}
+    static func web_machines_moving_step(to: String, step: String) -> String { f("web.machines.moving.step", ["to": to, "step": step]) }
+
+    /// web.machines.failed.note = Uberbot did not move: {note}
+    static func web_machines_failed_note(note: String) -> String { f("web.machines.failed.note", ["note": note]) }
+
+    /// web.machines.away = {name} does not answer, so Uberbot is out of reach until it is back.
+    static func web_machines_away(name: String) -> String { f("web.machines.away", ["name": name]) }
+
+    /// web.machines.away.queued = {name} does not answer, so Uberbot is out of reach. {n} of your messages wait for it and are sent when it is back.
+    static func web_machines_away_queued(name: String, n: String) -> String { f("web.machines.away.queued", ["name": name, "n": n]) }
+
+    /// web.machines.move.back = Move Uberbot back to {here}
+    static func web_machines_move_back(here: String) -> String { f("web.machines.move.back", ["here": here]) }
+
+    /// web.machines.hint.title = Keep Uberbot running while {here} sleeps
+    static func web_machines_hint_title(here: String) -> String { f("web.machines.hint.title", ["here": here]) }
+
+    /// web.machines.hint.move.stays = Stays on {here}: your projects, KiCad, repos and hardware.
+    static func web_machines_hint_move_stays(here: String) -> String { f("web.machines.hint.move.stays", ["here": here]) }
 }

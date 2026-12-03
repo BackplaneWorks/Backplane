@@ -43,7 +43,7 @@ pub fn list(rate_default: f64, dictation: bool, agents: u32, allowed: &[String],
     SIZES.iter().filter(|s| allowed.is_empty() || allowed.iter().any(|a| a == s.id)).map(|s| {
         let m = month_dollars(rate, s.id);
         json!({"id": s.id, "label": s.label, "month": (m * 100.0).round() / 100.0, "fits": s.ram_gb >= hi * 1.15, "picked": s.id == pick,
-            "line": format!("{}: {} vCPU, {} GB, about ${:.0} a month on your Boat plan.", s.label, s.vcpu, gb(s.ram_gb), m.round())})
+            "line": format!("{}: {} vCPU, {} GB, about ${:.0} a month on your hosting plan.", s.label, s.vcpu, gb(s.ram_gb), m.round())})
     }).collect()
 }
 /// The RAM line beside the list: "Expected use: 1.6 to 2.9 GB of memory: the hub, the agents while they run, local dictation."
@@ -60,7 +60,7 @@ mod tests {
         assert_eq!(month_dollars(0.036, "default").round(), 26.0);
         assert!((month_dollars(0.036, "xlarge") / MONTH_H - 0.2).abs() < 0.001, "xlarge is $0.20 an hour");
         let l = list(0.036, true, 2, &[], "");
-        assert_eq!(l[0]["line"], "Small: 2 vCPU, 4 GB, about $13 a month on your Boat plan.");
+        assert_eq!(l[0]["line"], "Small: 2 vCPU, 4 GB, about $13 a month on your hosting plan.");
     }
     #[test] fn the_smallest_size_that_fits_is_preselected_and_dictation_counts() {
         let (lo, hi) = need_gb(true, 2);

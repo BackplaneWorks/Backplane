@@ -4,9 +4,12 @@
 # of every lane ("Failed to create temp dir"). A server already running from a removed TMPDIR is stopped first, so the next compile starts a sound one.
 # bash, not sh: dash drops environment variables whose names are not shell names, and cargo gives an integration test CARGO_BIN_EXE_<bin> (backplane-voice has a
 # hyphen); through a sh wrapper native/voice's tests compiled with no path to their binary and all 41 failed with NotFound.
-CC=${BQ_CC_TMP:-${BP_TMP:-$HOME/.cache/bp-tmp}/sccache}; mkdir -p "$CC"
-for p in $(pgrep -x -u "$(id -u)" sccache 2>/dev/null); do
-  t=$({ tr '\0' '\n' < /proc/$p/environ; } 2>/dev/null | sed -n 's/^TMPDIR=//p')
-  [ -n "$t" ] && [ ! -d "$t" ] && TMPDIR=$CC sccache --stop-server > /dev/null 2>&1
-done
+CC=${BQ_CC_TMP:-${BP_TMP:-$HOME/.cache/bp-tmp}/sccache}
+if [ -z "${BQ_CC_CHECKED:-}" ]; then
+  mkdir -p "$CC"
+  for p in $(pgrep -x -u "$(id -u)" sccache 2>/dev/null); do
+    t=$({ tr '\0' '\n' < "/proc/$p/environ"; } 2>/dev/null | sed -n 's/^TMPDIR=//p')
+    [ -n "$t" ] && [ ! -d "$t" ] && TMPDIR=$CC sccache --stop-server > /dev/null 2>&1
+  done
+fi
 TMPDIR=$CC exec sccache "$@"

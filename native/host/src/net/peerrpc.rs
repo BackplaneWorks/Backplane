@@ -18,13 +18,11 @@ impl RpcHandler for PeerRpc {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             match method {
                 "bots.invite" => match self.0.invite_for(&s("url")).await { Ok((inv, peer)) => ok(id, json!({"invite": inv, "peer": peer})), Err(e) => err(id, &e) },
-                "machines.page" => { let d = self.0.page_data(); let mut r = super::machinespage::rows(&d, &|_| String::new());
-                    let (uber, at) = (!super::homemove::uber(hub).await.is_empty(), hub.setting("home.at").await.unwrap_or_default());
-                    r.extend(super::homemove::rows(uber, &at, hub.info_now()["home.move"].as_str().unwrap_or(""), &d["linked"]));
-                    r.extend(super::alwayson::rows::machines_rows(&hub.info_now(), hub.setting(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on")));
+                "machines.page" => {
+                    crate::settings::accounts_there::summarize_soon(hub, false);
+                    let r = super::machinespage::page_now(hub, &self.0).await;
                     // `busy`: a sign-in panel there changes by itself now; the phones read the page again every 2 s while it says so
-                    let info = hub.info_now(); r.extend(crate::present::signin_there::open_rows(&info));
-                    r.extend(super::enterprise_hub::rows(&info, &|_| String::new()));
+                    let info = hub.info_now();
                     // the rarely needed ones marked and last, as on the desktop's Machines page
                     let r = crate::present::settings::mark_adv("machines", r);
                     let busy = crate::present::signin_there::busy(&info) || super::enterprise_hub::busy(&info);

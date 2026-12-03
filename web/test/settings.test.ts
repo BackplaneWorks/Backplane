@@ -7,6 +7,8 @@ import {
   filterSearchItems,
   filterSettingsNav,
   formatEnterpriseAutolink,
+  machinesView,
+  type MachinesHome,
   parseBudgetUsd,
   parseLocalePref,
   parseQuotaStopPct,
@@ -68,10 +70,10 @@ const SAMPLE_ITEMS: SettingsSearchItem[] = [
   },
   {
     pageId: "home",
-    pageTitle: "Home machine",
+    pageTitle: "Machines",
     groupLabel: "Connect",
     rowTitle: "Workstation",
-    rowDetail: "Which machine hosts your always-on hub and bots.",
+    rowDetail: "Where Uberbot runs, and what stays on this computer.",
     keywords: ["boat", "move", "online"],
   },
 ];
@@ -352,5 +354,59 @@ describe("Web Settings model", () => {
     });
     expect(sanitized?.tone).toBe("bad");
     expect(sanitized?.text.toLowerCase()).not.toContain("boat");
+  });
+
+  test("machinesView: where the uberbot runs in plain words, the hub's checklist as it comes, and no internal names", () => {
+    const tr = (_k: string, en: string, a: Record<string, string> = {}) => en.replace(/\{(\w+)\}/g, (_m, n) => a[n] ?? "");
+    const base: MachinesHome = { kind: "local", name: "desk", online: true, queuedCount: 0, canMoveHere: false };
+    expect(machinesView(null, "desk", tr)).toBeNull();
+
+    // here, nothing to finish: says what runs here and what a Cloud VM is for
+    const local = machinesView(base, "desk", tr)!;
+    expect([local.where, local.kind, local.state.text, local.moveBack]).toEqual(["desk", "This computer", "Online", ""]);
+    expect(local.detail).toContain("run on desk, and only while it is on");
+    expect(local.hint?.title).toBe("Keep Uberbot running while desk sleeps");
+    expect(local.hint?.steps.map((h) => h.label)).toEqual(["1. Pair a Cloud VM", "2. Sign in your agents on it", "3. Move Uberbot there"]);
+    expect(local.hint?.steps[2].note).toContain("Stays on desk: your projects, KiCad, repos and hardware.");
+
+    // on the Cloud VM: what moved, what stayed, and the way back
+    const cloud = machinesView({ ...base, kind: "boat", name: "cloud-vm", canMoveHere: true }, "desk", tr)!;
+    expect([cloud.where, cloud.kind, cloud.moveBack]).toEqual(["cloud-vm", "Cloud VM", "Move Uberbot back to desk"]);
+    expect(cloud.detail).toBe("Uberbot, your bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while desk sleeps. Projects, KiCad, repos and hardware stay on desk.");
+    expect(cloud.hint).toBeNull();
+    // an unnamed Cloud VM is still a Cloud VM
+    expect(machinesView({ ...base, kind: "boat", name: "" }, "desk", tr)!.where).toBe("Cloud VM");
+    expect(machinesView({ ...base, kind: "peer", name: "laptop" }, "desk", tr)!.kind).toBe("Your other computer");
+
+    // away, moving, failed: the state and the reason replace the description
+    const away = machinesView({ ...base, kind: "boat", name: "cloud-vm", online: false, queuedCount: 2 }, "desk", tr)!;
+    expect([away.state.text, away.state.tone, away.detailTone]).toEqual(["Away", "warn", "warn"]);
+    expect(away.detail).toContain("2 of your messages wait for it");
+    const moving = machinesView({ ...base, moving: { to: "cloud-vm", state: "moving", step: "copying" } }, "desk", tr)!;
+    expect([moving.state.text, moving.detail, moving.hint]).toEqual(["Moving", "Moving Uberbot to cloud-vm: copying", null]);
+    const failed = machinesView({ ...base, moving: { to: "cloud-vm", state: "failed", note: "Claude Code is not signed in on cloud-vm" } }, "desk", tr)!;
+    expect([failed.state.tone, failed.detail]).toEqual(["bad", "Uberbot did not move: Claude Code is not signed in on cloud-vm"]);
+
+    // the hub's checklist and list are drawn as sent; junk is dropped; with steps the generic hint goes
+    const withSteps = machinesView({
+      ...base,
+      steps: [{ label: "Set up cloud-vm", note: "cloud-vm is a Cloud VM of yours.", intro: true }, { label: "Paired with cloud-vm", step: "done" }, { label: "Sign in your agents on cloud-vm", note: "Codex is not signed in", step: "todo", tone: "warn" }, { label: "" }, null as never, { label: "Later", step: "wobble" }],
+      machines: [{ name: "cloud-vm", kind: "Cloud VM", note: "Connected" }, { name: "" }],
+    }, "desk", tr)!;
+    expect(withSteps.steps).toEqual([
+      { label: "Set up cloud-vm", note: "cloud-vm is a Cloud VM of yours.", mark: "", tone: "", intro: true },
+      { label: "Paired with cloud-vm", note: "", mark: "done", tone: "", intro: false },
+      { label: "Sign in your agents on cloud-vm", note: "Codex is not signed in", mark: "todo", tone: "warn", intro: false },
+      { label: "Later", note: "", mark: "", tone: "", intro: false },
+    ]);
+    expect(withSteps.machines).toEqual([{ name: "cloud-vm", kind: "Cloud VM", note: "Connected", tone: "" }]);
+    expect(withSteps.hint).toBeNull();
+
+    // never the internal name, never "home" as a noun the person has to decode
+    for (const v of [local, cloud, away, moving, failed, withSteps]) {
+      const words = JSON.stringify(v);
+      expect(/boat/i.test(words)).toBe(false);
+      expect(/\bhome\b/i.test(words)).toBe(false);
+    }
   });
 });

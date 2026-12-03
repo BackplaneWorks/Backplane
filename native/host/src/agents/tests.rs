@@ -1420,6 +1420,21 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     assert!(!ag.tool_task_status("someone-else", &json!({"taskId":task})).await.0, "another thread's task is not its business");
     ag.shutdown();
 }
+#[tokio::test(flavor = "multi_thread")] async fn a_delegated_or_launched_child_gets_the_effort_asked_for_and_a_bad_one_is_refused() {
+    // the names a loose model resolves to are settings/model_find.rs's tests; here the effort reaches the child (`effort.<child>`, which its turns read)
+    let (hub, ag, _sd) = codex_start("dge").await; let from = len(&hub).await;
+    let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"child work","provider":"codex","model":"gpt-6.2-sol","effort":"Medium"})).await; assert!(ok, "{r}");
+    assert_eq!((r["model"].as_str(), r["effort"].as_str()), (Some("gpt-6.2-sol"), Some("medium")), "{r}");
+    let child = r["childThreadId"].as_str().unwrap().to_string();
+    let (ok, l) = ag.tool_launch(T1, &json!({"prompt":"more work","provider":"codex","effort":"high"})).await; assert!(ok, "{l}");
+    let th = l["threadId"].as_str().unwrap().to_string();
+    let ev = log_from(&hub, from).await;
+    for (t, e) in [(&child, "medium"), (&th, "high")] { assert!(ev.iter().any(|x| is(x, "SettingSet") && x["key"] == format!("effort.{t}") && x["value"] == e), "effort.{t} = {e}") }
+    let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"child work","provider":"codex","effort":"ultra"})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("takes the efforts low, medium, high, xhigh"), "{r}");
+    let n = log_from(&hub, from).await.iter().filter(|e| is(e, "ThreadCreated")).count(); assert_eq!(n, 2, "a refused spawn makes no thread");
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn delegation_depth_is_limited_and_a_running_task_can_be_cancelled() {
     let (hub, ag, _sd) = codex_start("dg2").await;
     let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"hang for a long time"})).await; assert!(ok); let (task, child) = (r["taskId"].as_str().unwrap().to_string(), r["childThreadId"].as_str().unwrap().to_string());
@@ -1844,6 +1859,47 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     assert!(!ok, "{r}"); assert!(lock_now(&ag, &sch_lock).await["holder"].is_null(), "{}", lock_now(&ag, &sch_lock).await);
     ag.shutdown();
 }
+/// kicad_edit's `create` (kicad/knew.rs): the first file of a new project and its project file, never over a file that is there.
+#[tokio::test(flavor = "multi_thread")] async fn kicad_edit_creates_a_new_projects_files_and_never_overwrites_one() {
+    let (_hub, ag, _h, w) = locks_up("kcreate", |_| String::new()).await;
+    let dir = format!("{}/boards/demo", w.display()); let (sch, pro, pcb) = (format!("{dir}/demo.kicad_sch"), format!("{dir}/demo.kicad_pro"), format!("{dir}/demo.kicad_pcb"));
+    // a path that is not there, without create: nothing is made, and the way to make it is said
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "ops": [{"find": {"kind": "symbol"}}]})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("does not exist") && r["error"].as_str().unwrap().contains("create: true") && !Path::new(&dir).exists(), "{r}");
+    // a setting KiCad has no value for: refused before a folder or a file is made, or a lock taken
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "create": {"paper": "A9"}})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("no paper") && !Path::new(&dir).exists(), "{r}");
+    assert!(lock_now(&ag, &crate::files::kicad::canonical::doc_lock(&sch)).await.is_null());
+    // the new schematic and its project file, the document's lock taken for the writer as any write takes it
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "create": {"paper": "A3", "title": "Demo"}, "show": false})).await;
+    assert!(ok, "{r}"); assert_eq!(r["created"], json!([pro, sch]), "{r}"); assert_eq!(r["results"], json!([]));
+    let text = std::fs::read_to_string(&sch).unwrap(); assert!(text.starts_with("(kicad_sch\n\t(version 20260306)") && text.contains("(paper \"A3\")") && text.contains("(title \"Demo\")"), "{text}");
+    let p: Value = serde_json::from_str(&std::fs::read_to_string(&pro).unwrap()).unwrap(); assert_eq!(p["meta"]["filename"], "demo.kicad_pro");
+    assert_eq!(lock_now(&ag, &crate::files::kicad::canonical::doc_lock(&sch)).await["holder"]["id"], T1);
+    // create again, with ops or without, by its writer or another thread: refused, and the file is byte for byte the person's
+    std::fs::write(&sch, "the person's schematic").unwrap();
+    for (th, a) in [(T1, json!({"path": sch, "create": true})), (T1, json!({"path": sch, "create": {"paper": "A4"}, "ops": [{"add": [{"label": {"text": "X", "at": [1, 2]}}]}]})), (T2, json!({"path": sch, "create": true}))] {
+        let (ok, r) = ag.tool_kicad_edit(th, &a).await; let e = r["error"].as_str().unwrap_or("");
+        assert!(!ok && e.contains("already exists") && e.contains("never overwrites") && e.contains("without create"), "{r}");
+        assert_eq!(std::fs::read_to_string(&sch).unwrap(), "the person's schematic");
+    }
+    // a second schematic in the project's folder is a sheet of it; a board of another name is not this project's
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": format!("{dir}/power.kicad_sch"), "create": true})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("sheet symbol") && !Path::new(&format!("{dir}/power.kicad_sch")).exists(), "{r}");
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": format!("{dir}/other.kicad_pcb"), "create": true})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("demo.kicad_pcb") && !Path::new(&format!("{dir}/other.kicad_pcb")).exists(), "{r}");
+    // the project's board: its own file alone, the project file as it was
+    let before = std::fs::read(&pro).unwrap();
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": pcb, "create": {"layers": 4, "size": [50, 40]}, "show": false})).await;
+    assert!(ok, "{r}"); assert_eq!(r["created"], json!([pcb]));
+    let text = std::fs::read_to_string(&pcb).unwrap(); assert!(text.contains("\"In2.Cu\"") && text.contains("(gr_rect") && std::fs::read(&pro).unwrap() == before, "{text}");
+    // a document another thread holds is not created under it: the lock's refusal, and no file
+    let other = format!("{}/boards/two/two.kicad_sch", w.display());
+    let (ok, _) = ag.tool_lock_acquire(T2, &json!({"name": crate::files::kicad::canonical::doc_lock(&other), "note": "mine"})).await; assert!(ok);
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": other, "create": true})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains(T2) && !Path::new(&other).exists(), "{r}");
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn a_document_lock_held_by_a_crashed_or_idle_thread_is_cleared() {
     let seed = |w: &Path| { let p = w.join("b.kicad_pcb"); std::fs::write(p, "x").unwrap(); String::new() };
     let (hub, ag, _h, w) = locks_up("lkd", seed).await;
@@ -1860,6 +1916,19 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     ag.locks_tick().await;
     let l = lock_now(&ag, &name).await; assert_eq!(l["holder"]["id"], T2, "{l}");
     until(&hub, from, 20, |ev| said(ev, T1, "was released") && said(ev, T2, "is yours")).await;
+    ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn kicad_gate_take_times_out_when_work_lock_is_stalled() {
+    let seed = |w: &Path| { let p = w.join("b.kicad_pcb"); std::fs::write(p, "x").unwrap(); String::new() };
+    let (_hub, ag, _h, w) = locks_up("lkt", seed).await;
+    let board = format!("{}/b.kicad_pcb", w.display());
+    // Hold work_lock to simulate a stalled lock acquisition during kicad_edit.
+    let _held = ag.work_lock.lock().await;
+    let t0 = std::time::Instant::now();
+    let err = ag.kicad_gate_take_within(T1, &board, "kiapi.common.commands.UpdateItems", Duration::from_millis(60)).await.unwrap_err();
+    assert!(t0.elapsed() < Duration::from_millis(500), "lock wait should time out promptly, took {:?}", t0.elapsed());
+    assert!(err.contains("document lock wait timed out") && err.contains("b.kicad_pcb"), "{err}");
+    drop(_held);
     ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn jobs_on_one_lock_never_overlap_and_run_first_come_first_served() {
@@ -2145,8 +2214,8 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
 }
 #[test] fn kind_person_turn_is_named_only_where_the_person_spawn_lives() {
     fn walk(root: &Path, d: &Path, hits: &mut Vec<String>) { for e in std::fs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.is_dir() { walk(root, &p, hits) } else if p.extension().map_or(false, |x| x == "rs") && !p.ends_with("tests.rs") { if std::fs::read_to_string(&p).unwrap().lines().any(|l| !l.trim_start().starts_with("//") && l.contains("Kind::PersonTurn")) { hits.push(p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")) } } } }
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src"); let mut hits = vec![]; walk(&src, &src, &mut hits); hits.sort();
-    assert_eq!(hits, ["agents/proc.rs", "proc.rs"], "only the two proc.rs files (core and agents) name Kind::PersonTurn: {hits:?}");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")); let mut hits = vec![]; walk(root, &root.join("src"), &mut hits); walk(root, &root.join("crates"), &mut hits); hits.sort();
+    assert_eq!(hits, ["crates/bp-plat/src/proc.rs", "src/agents/proc.rs"], "only the two proc.rs files (core and agents) name Kind::PersonTurn: {hits:?}");
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_thread_made_for_a_worktree_never_starts_in_the_project_folder() {
     let sd = dir("wtw-bin"); perf_standin(&sd, 1);

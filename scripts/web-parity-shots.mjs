@@ -72,22 +72,61 @@ async function main(binary, output, only) {
           await Bun.sleep(50);
         }
         const credential = (await fs.readFile(path.join(home, 'token'), 'utf8')).trim();
-        const ws = new WebSocket('ws://127.0.0.1:' + nativePort + '/ws?data=1&enc=json', { headers: { Authorization: 'Bearer ' + credential } });
-        const replies = new Map();
-        let next = 0;
-        ws.onmessage = event => {
-          if (typeof event.data !== 'string') return;
-          const frame = JSON.parse(event.data);
-          if (frame.t === 'reply') replies.get(frame.id)?.(frame);
+        // a native connection to a hub: its socket and a call
+        const dial = async (port, credential) => {
+          const ws = new WebSocket('ws://127.0.0.1:' + port + '/ws?data=1&enc=json', { headers: { Authorization: 'Bearer ' + credential } });
+          const replies = new Map();
+          let next = 0;
+          ws.onmessage = event => {
+            if (typeof event.data !== 'string') return;
+            const frame = JSON.parse(event.data);
+            if (frame.t === 'reply') replies.get(frame.id)?.(frame);
+          };
+          await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(Error('native fixture connection failed')); });
+          const rpc = (method, params) => new Promise((resolve, reject) => {
+            const id = ++next;
+            const timer = setTimeout(() => { replies.delete(id); reject(Error(method + ' timed out')); }, 15000);
+            replies.set(id, frame => { clearTimeout(timer); replies.delete(id); frame.ok ? resolve(frame.result) : reject(Error(method + ': ' + JSON.stringify(frame.error))); });
+            ws.send(JSON.stringify({ id, m: method, p: params }));
+          });
+          return { ws, rpc };
         };
-        await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(Error('native fixture connection failed')); });
-        const rpc = (method, params) => new Promise((resolve, reject) => {
-          const id = ++next;
-          const timer = setTimeout(() => { replies.delete(id); reject(Error(method + ' timed out')); }, 5000);
-          replies.set(id, frame => { clearTimeout(timer); replies.delete(id); frame.ok ? resolve(frame.result) : reject(Error(method + ': ' + JSON.stringify(frame.error))); });
-          ws.send(JSON.stringify({ id, m: method, p: params }));
-        });
+        const { ws, rpc } = await dial(nativePort, credential);
+        // BP_WEB_PAIR_HUB=<backplane-hub>: a second hub ("cloud-vm", temp home, stand-in agents) paired with the fixture's, so Settings, Machines
+        // shows a linked machine and its set-up list
+        let other = null;
         try {
+          if (process.env.BP_WEB_PAIR_HUB) {
+          const bHome = path.join(temp, 'hub-b'), bUser = path.join(temp, 'home-b');
+          await fs.mkdir(bHome); await fs.mkdir(bUser);
+          const bProbe = createServer(); bProbe.listen(0, '127.0.0.1'); await once(bProbe, 'listening');
+          const bPort = bProbe.address().port; await new Promise(resolve => bProbe.close(resolve));
+          const bChild = spawn(process.env.BP_WEB_PAIR_HUB, ['--home', bHome, '--port', String(bPort), '--host', '127.0.0.1', '--no-tailscale', '--foreground', '--headless'],
+            { env: { PATH: process.env.PATH, HOME: bUser, TMPDIR: temp, BP_TMP: temp, BACKPLANE_AGENTS: agents, BP_WEB_STANDIN: standin, BACKPLANE_NO_UPDATE: '1', BACKPLANE_NAME: 'cloud-vm', BACKPLANE_VAULT_KEYRING: 'file' },
+              stdio: ['ignore', 'ignore', 'ignore'], detached: true });
+          other = { child: bChild, exited: once(bChild, 'exit') };
+          for (let i = 0; ; ++i) {
+            if (await fs.stat(path.join(bHome, 'token')).then(() => true, () => false)) break;
+            if (bChild.exitCode !== null || i >= 400) throw Error('the second hub failed to start');
+            await Bun.sleep(50);
+          }
+          let b = null;
+          for (let i = 0; !b; ++i) { try { b = await dial(bPort, (await fs.readFile(path.join(bHome, 'token'), 'utf8')).trim()); } catch (e) { if (i >= 100) throw e; await Bun.sleep(100); } }
+          other.ws = b.ws;
+          // as a person does it on Settings, Machines: a code made there, entered here, approved there
+          const made = await b.rpc('machines.page.act', { action: 'machine-code', value: '', fields: {} });
+          const code = made?.code ?? ((await b.rpc('machines.page', {})).rows ?? []).map(r => /^(\S+) · enter it/.exec(r.note ?? '')?.[1]).find(Boolean);
+          assert.ok(code, 'the second hub made no code: ' + JSON.stringify(made));
+          await rpc('machines.page.act', { action: 'machine-pair', value: '', fields: { maddr: 'http://127.0.0.1:' + bPort, mcode: code } });
+          let approve = null;
+          for (let i = 0; !approve && i < 150; ++i) {
+            approve = ((await b.rpc('machines.page', {})).rows ?? []).flatMap(r => r.buttons ?? []).find(x => x.action === 'machine-approve');
+            if (!approve) await Bun.sleep(200);
+          }
+          assert.ok(approve, 'the second hub saw no pairing request');
+          await b.rpc('machines.page.act', { action: 'machine-approve', value: approve.value, fields: {} });
+          for (let i = 0; i < 150; ++i) { if (((await rpc('machines.page', {})).rows ?? []).some(r => r.step)) break; await Bun.sleep(200); }
+      }
           await withBrowser(tls, async (context, origin) => {
             await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
             const page = await context.newPage();
@@ -144,11 +183,17 @@ async function main(binary, output, only) {
                 openThread],
               ['settings', async () => { await id('settings-btn').click({ timeout: 3000 }); await id('settings-modal').waitFor({ timeout: 3000 }); await page.waitForTimeout(500); }],
               ['settings-search', async () => { await id('settings-btn').click({ timeout: 3000 }); await id('settings-search').fill('time'); await page.waitForTimeout(600); }],
-              ...['Appearance', 'Limits', 'AI providers', 'Skills', 'Ring', 'Devices', 'Home machine'].map(label => ['settings-' + label.toLowerCase().replace(/\W+/g, '-'), async () => {
+              ...['Appearance', 'Limits', 'AI providers', 'Skills', 'Ring', 'Devices', 'Machines'].map(label => ['settings-' + label.toLowerCase().replace(/\W+/g, '-'), async () => {
                 await id('settings-btn').click({ timeout: 3000 }); await id('settings-modal').waitFor({ timeout: 3000 });
                 await id('settings-modal').locator('[data-testid^="settings-nav-"]').filter({ hasText: label }).first().click({ timeout: 2500 });
                 await page.waitForTimeout(700);
               }]),
+              // the end of the Machines page (a paired machine's list is longer than the pane)
+              ['settings-machines-end', async () => {
+                await id('settings-btn').click({ timeout: 3000 }); await id('settings-modal').waitFor({ timeout: 3000 });
+                await id('settings-modal').locator('[data-testid^="settings-nav-"]').filter({ hasText: 'Machines' }).first().click({ timeout: 2500 });
+                await id('machines-footnote').scrollIntoViewIfNeeded({ timeout: 2500 }); await page.waitForTimeout(400);
+              }],
               ...['board', 'schematic', '3d', 'mech', 'files', 'terminal', 'browser', 'diff'].map(view => ['viewer-' + view, async () => {
                 await id('rail-' + view).click({ timeout: 3000 });
                 await page.waitForTimeout(view === '3d' || view === 'mech' ? 5000 : 2500);
@@ -224,7 +269,10 @@ async function main(binary, output, only) {
             const ids = await page.evaluate(() => [...new Set([...document.querySelectorAll('[data-testid]')].map(e => e.dataset.testid))].sort());
             await fs.writeFile(path.join(output, 'steps.json'), JSON.stringify({ steps, errors, testids: ids }, null, 1));
           });
-        } finally { ws.close(); }
+        } finally {
+          ws.close(); other?.ws?.close();
+          if (other?.child.pid && other.child.exitCode === null) { process.kill(-other.child.pid, 'SIGTERM'); await other.exited; }
+        }
       } finally {
         if (child.pid && child.exitCode === null) process.kill(-child.pid, 'SIGTERM');
         await exited;

@@ -82,18 +82,18 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(homeBannerState({
       kind: "peer", id: "m2", name: "boat", online: true, queuedCount: 0, canMoveHere: false,
       moving: { to: "boat", state: "moving", step: "copying" },
-    })).toEqual({ text: "Moving home to boat: copying", isError: false, dismissible: false });
+    })).toEqual({ text: "Moving Uberbot to boat: copying", isError: false, dismissible: false });
     expect(homeBannerState({
       kind: "peer", id: "m2", name: "boat", online: true, queuedCount: 0, canMoveHere: true,
       moving: { to: "boat", state: "failed", note: "that machine is away" },
-    })).toEqual({ text: "Home move failed: that machine is away", isError: true, dismissible: true });
+    })).toEqual({ text: "Uberbot did not move: that machine is away", isError: true, dismissible: true });
     expect(homeBannerState({
       kind: "peer", id: "m2", name: "boat", online: true, queuedCount: 0, canMoveHere: true,
       moving: { to: "boat", state: "failed" },
-    })).toEqual({ text: "Home move failed", isError: true, dismissible: true });
+    })).toEqual({ text: "Uberbot did not move", isError: true, dismissible: true });
     expect(homeBannerState({
       kind: "peer", id: "m2", name: "boat", online: false, queuedCount: 2, canMoveHere: false,
-    })).toEqual({ text: "Home (boat) is away · 2 queued", isError: false, dismissible: false });
+    })).toEqual({ text: "Uberbot is on boat, which does not answer · 2 queued", isError: false, dismissible: false });
     expect(sidebarSrc).toContain('"home-move-dismiss"');
     expect(sidebarSrc).toContain("this.cb.onDismissHomeMove?.()");
     expect(appSrc).toContain('"home.move.dismiss"');

@@ -314,6 +314,58 @@ async fn publish(hub: &Arc<Hub>) {
     let v = if p.link.is_empty() { Value::Null } else { json!({"link": p.link, "name": p.name, "data": p.data, "error": p.error, "at": p.at, "local": local(hub, &p.sync).await, "keymode": p.keymode}) };
     hub.set_info("signin.there", &v.to_string()).await;
 }
+// ---- every machine's summary (Settings, Machines' set-up checklist) ----
+// What each of the owner's linked machines last said of its agents, kept apart from the open panel: the Machines page says "Signed in: Claude.
+// Not signed in yet: Codex." on a machine's row before anyone opens its panel. Asked when the page is opened and when the panel reads that
+// machine; an answer is good for SUMMARY_FOR_S. The info `signin.summary` is `{<link>: {at, error, providers: [{id, title, installed, signed}]}}`.
+static SUMMARIES: Mutex<Vec<(PathBuf, String, Value)>> = Mutex::new(Vec::new());
+static SUMMARIZING: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+const SUMMARY_FOR_S: u64 = 120;
+const SUMMARY_TRIES: u32 = 6;
+/// A machine's answer cut down to what the checklist says: no session, no link, no code, no account name.
+pub fn summary_of(data: &Value, error: &str, at: u64) -> Value {
+    let providers: Vec<Value> = data["providers"].as_array().into_iter().flatten().filter(|p| s(p, "kind") != GOOGLE)
+        .map(|p| json!({"id": s(p, "id"), "title": s(p, "title"), "installed": p["installed"] == true, "signed": s(p, "signed")})).collect();
+    let synced = data["sync"].as_array().map_or(false, |a| a.iter().any(|x| s(x, "state") == "connected"));
+    json!({"at": at, "error": error, "known": data["providers"].is_array(), "providers": providers, "synced": synced})
+}
+fn keep_summary(hub: &Hub, link: &str, v: Value) {
+    let mut g = SUMMARIES.lock().unwrap();
+    // an error keeps the last good answer's providers: a machine that is away for a minute does not lose its ticks
+    let v = match g.iter().find(|(h, l, _)| *h == hub.cfg.home && l == link) { Some((_, _, old)) if v["known"] != true && old["known"] == true => { let mut o = old.clone(); o["error"] = v["error"].clone(); o["at"] = v["at"].clone(); o } _ => v };
+    g.retain(|(h, l, _)| !(*h == hub.cfg.home && l == link)); g.push((hub.cfg.home.clone(), link.to_string(), v));
+}
+async fn publish_summaries(hub: &Arc<Hub>) {
+    let live: Vec<String> = hub.far_machines().into_iter().map(|x| x.0).collect();
+    let mut m: serde_json::Map<String, Value> = { let mut g = SUMMARIES.lock().unwrap(); g.retain(|(h, l, _)| *h != hub.cfg.home || live.contains(l)); g.iter().filter(|(h, _, _)| *h == hub.cfg.home).map(|(_, l, v)| (l.clone(), v.clone())).collect() };
+    // the provider the uberbot runs on (`@uber`): the one a machine must be signed in to before the uberbot can move there
+    m.insert("@uber".into(), json!(crate::net::homemove::uber_provider(hub).await));
+    hub.set_info("signin.summary", &Value::Object(m).to_string()).await;
+}
+/// Ask every linked machine of the owner's whose summary is old (or all of them, `fresh`) what is installed and signed in there. Returns at once.
+pub fn summarize_soon(hub: &Arc<Hub>, fresh: bool) { summarize(hub, fresh, false); let hub = hub.clone(); tokio::spawn(async move { publish_summaries(&hub).await }); }
+/// The same for the machines never asked yet (one just paired): the finder's pass calls it, so a new machine's set-up list fills by itself.
+pub fn summarize_new(hub: &Arc<Hub>) { summarize(hub, false, true) }
+fn summarize(hub: &Arc<Hub>, fresh: bool, only_new: bool) {
+    let now = now_ms() / 1000;
+    for (link, _, _) in hub.far_machines() {
+        let (have, young) = { let g = SUMMARIES.lock().unwrap(); let x = g.iter().find(|(h, l, _)| *h == hub.cfg.home && *l == link); (x.is_some(), x.map_or(false, |(_, _, v)| now < v["at"].as_u64().unwrap_or(0) + SUMMARY_FOR_S)) };
+        if (only_new && have) || (young && !fresh) { continue }
+        { let mut g = SUMMARIZING.lock().unwrap(); if g.iter().any(|(h, l)| *h == hub.cfg.home && *l == link) { continue } g.push((hub.cfg.home.clone(), link.clone())); }
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            // a machine just paired refuses for its first seconds (it has not yet counted this computer as the owner's), and one waking up
+            // is away for a few: asked again before the page says it could not be asked
+            let mut r = ask(&hub, &link, "signin.state", &json!({"fresh": fresh})).await;
+            for _ in 0..SUMMARY_TRIES { if r.is_ok() { break } tokio::time::sleep(Duration::from_secs(4)).await; r = ask(&hub, &link, "signin.state", &json!({"fresh": fresh})).await; }
+            let at = now_ms() / 1000;
+            keep_summary(&hub, &link, match &r { Ok(d) => summary_of(d, "", at), Err(e) => summary_of(&Value::Null, e, at) });
+            SUMMARIZING.lock().unwrap().retain(|(h, l)| !(*h == hub.cfg.home && *l == link));
+            publish_summaries(&hub).await;
+        });
+    }
+}
+
 /// Whether anything shown runs (a sign-in there, an install there, the sync token's sign-in here): then the panel is asked again soon.
 pub fn busy(info: &Value) -> bool {
     let running = info["data"]["providers"].as_array().into_iter().flatten().any(|p| p["session"]["running"] == true || s(&p["install"], "state") == "running");
@@ -337,6 +389,7 @@ async fn refresh(hub: &Arc<Hub>, fresh: bool) {
     let p = panel(hub); if p.link.is_empty() { return }
     let r = ask(hub, &p.link, "signin.state", &json!({"fresh": fresh})).await;
     let r = settled(hub, &p.link, &p.data, r).await;
+    if let Ok(d) = &r { keep_summary(hub, &p.link, summary_of(d, "", now_ms() / 1000)); publish_summaries(hub).await; }
     put(hub, |x| if x.link == p.link { match r { Ok(d) => { x.data = d; x.error.clear(); x.at = now_ms() / 1000 } Err(e) => x.error = e } });
     publish(hub).await;
 }
@@ -414,6 +467,7 @@ pub async fn act(hub: &Arc<Hub>, action: &str, value: &str, fields: &Value) -> R
             let r = ask(hub, &link, "signin.act", &json!({"provider": prov, "action": a, "text": text})).await;
             let r = settled(hub, &link, &before, r).await;
             if prov == GOOGLE && a == "start" { if let Ok(d) = &r { relay_note(hub, &link, d) } }
+            if let Ok(d) = &r { keep_summary(hub, &link, summary_of(d, "", now_ms() / 1000)); publish_summaries(hub).await; }
             put(hub, |x| if x.link == link { match &r { Ok(d) => { x.data = d.clone(); x.error.clear(); x.at = now_ms() / 1000 } Err(e) => x.error = e.clone() } });
             publish(hub).await; poll(hub);
             r.map(|_| json!({}))

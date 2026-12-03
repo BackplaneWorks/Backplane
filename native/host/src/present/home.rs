@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 pub const LINE: usize = 160;
 /// How long a finished thread stays in Recently finished, and how many it lists
 pub const RECENT: u64 = 48 * 3600;
-pub const RECENT_MAX: usize = 6;
+pub const RECENT_MAX: usize = 2;
 /// The most refs a row carries
 const REFS: usize = 3;
 

@@ -107,7 +107,18 @@ private func parseBlocks(_ lines: [String]) -> [DMdBlock] {
     return out
 }
 
-private final class DMdCache { nonisolated(unsafe) static let blocks = NSCache<NSString, Box<[DMdBlock]>>(); nonisolated(unsafe) static let inline = NSCache<NSString, Box<AttributedString>>() }
+private final class DMdCache {
+    nonisolated(unsafe) static let blocks: NSCache<NSString, Box<[DMdBlock]>> = {
+        let c = NSCache<NSString, Box<[DMdBlock]>>()
+        c.countLimit = 512
+        return c
+    }()
+    nonisolated(unsafe) static let inline: NSCache<NSString, Box<AttributedString>> = {
+        let c = NSCache<NSString, Box<AttributedString>>()
+        c.countLimit = 1024
+        return c
+    }()
+}
 private final class Box<T> { let v: T; init(_ v: T) { self.v = v } }
 
 func dMdBlocks(_ src: String) -> [DMdBlock] {

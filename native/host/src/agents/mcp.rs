@@ -51,7 +51,7 @@ pub fn altium_schdoc_lint(spec: &Value) -> Option<Value> {
     None
 }
 pub const TOOLS_JSON: &str = include_str!("../../../../test/agents/fixtures/mcp-tools.json");
-pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "ask_user", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
+pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "model_list", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "ask_user", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
 const MAX_BODY: usize = 4 << 20;
 const MAX_CONNS: usize = 256;
 const MAX_PARKED_PER_THREAD: usize = 16;
@@ -273,7 +273,7 @@ impl Mcp {
 
     async fn call(&self, ag: &Arc<Agents>, thread: &str, gen: &str, id: &Value, p: &Value, sock: &mut TcpStream) -> Option<Value> {
         let name = sv(p, "name"); let a = p.get("arguments").cloned().unwrap_or(Value::Null);
-        const READS: [&str; 6] = ["account_list", "orchestrator_capabilities", "thread_list", "thread_read", "thread_wait", "thread_wait_now"];
+        const READS: [&str; 7] = ["account_list", "orchestrator_capabilities", "model_list", "thread_list", "thread_read", "thread_wait", "thread_wait_now"];
         if !gen.is_empty() && ag.gen_of(thread).map_or(true, |g| g != gen) && !READS.contains(&name) { // Gen.refused
             return Some(result(id, content(false, &json!({"error":"stale process: this agent process is no longer the thread's, so it may read but not change anything"})))) }
         // Rules.gate: an enforced standing rule refuses the call (an error result; for the permission prompt, a deny) unless the person's latest message says its word
@@ -296,6 +296,8 @@ impl Mcp {
         let (ok, body) = match name {
             "machine_list" => ag.tool_machines(thread).await,
             "orchestrator_capabilities" => ag.tool_caps(thread).await,
+            // the exact model ids and efforts per agent, so a loose name ("sol6.2medium") is never passed on as a model (settings/model_find.rs)
+            "model_list" => (true, crate::settings::model_find::listing(&crate::settings::models::info_value(), sv(&a, "provider"), sv(&a, "query"))),
             "thread_list" => ag.tool_list(thread).await,
             "thread_read" => ag.tool_read(thread, &a).await,
             "review_comment" => ag.tool_review_comment(thread, &a).await,
@@ -516,6 +518,9 @@ mod tests {
         let desc = sv(ke, "description");
         assert!(desc.contains("load and follow the matching KiStack skill") && desc.contains("kistack:kicad-schematic"), "{desc}");
         assert!(!desc.contains("do not read or render the sheet to find room or to check the result"), "{desc}");
+        for op in ["reload_library", "import_netlist", "page_settings", "title_block", "place_footprint", "revert", "close"] {
+            assert!(desc.contains(op), "kicad_edit description should document `{op}`");
+        }
     }
     #[test] fn altium_schdoc_lint_flags_wall_of_labels_and_stays_quiet_when_wired() {
         let wall = json!({

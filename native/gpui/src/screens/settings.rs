@@ -34,7 +34,7 @@ pub fn parse(settings: &Value) -> Vec<Row> {
         fields: r["fields"].as_array().into_iter().flatten().map(|f| { let vault = f["vault"].as_bool().unwrap_or(false); Field { name: string(f, "name"), hint: string(f, "hint"), secret: f["secret"].as_bool().unwrap_or(false), value: if vault { String::new() } else { string(f, "value") }, vault } }).collect(),
         qr: r["qr"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect(),
         qrnote: string(r, "qrnote"), local: r["local"].as_bool().unwrap_or(false), tone: string(r, "tone"),
-        kind: string(r, "kind"), raw: if r["kind"].is_string() || r["in"] == true || r["progress"].is_number() || r["sublink"].is_object() || r["adv"] == true || r["changed"] == true || r["intro"] == true
+        kind: string(r, "kind"), raw: if r["kind"].is_string() || r["in"] == true || r["progress"].is_number() || r["sublink"].is_object() || r["adv"] == true || r["changed"] == true || r["intro"] == true || r["step"].is_string() || r["head"] == true || r["sub"] == true
             || r["select"].is_object()
             || r["fields"].as_array().map_or(false, |f| f.iter().any(|f| f["w"].is_u64())) { r.clone() } else { Value::Null },
     }).collect()
@@ -516,7 +516,7 @@ pub fn device_section(page: &str, rows: &[Row]) -> Vec<Row> {
 /// Whether a row is marked rarely needed (the hub's `adv`, or this device's fixed keys): drawn under the page's Advanced fold.
 pub fn is_adv(r: &Row) -> bool { r.raw["adv"] == true }
 /// A section heading (a label and nothing else, or a paragraph that opens a group: the hub's `intro`), not a setting: the Advanced fold counts the settings only.
-pub fn is_heading(r: &Row) -> bool { r.raw["intro"] == true || r.kind.is_empty() && r.note.is_empty() && r.buttons.is_empty() && r.fields.is_empty() && r.qr.is_empty() && r.raw["slider"].is_null() }
+pub fn is_heading(r: &Row) -> bool { r.raw["intro"] == true || r.raw["head"] == true || r.raw["step"].is_null() && r.kind.is_empty() && r.note.is_empty() && r.buttons.is_empty() && r.fields.is_empty() && r.qr.is_empty() && r.raw["slider"].is_null() }
 /// Whether a page's Advanced fold is drawn open: it was opened, or a search is typed that one of its folded rows matches.
 pub fn adv_open(rows: &[Row], q: &str, opened: bool) -> bool {
     opened || !hits(&rows.iter().filter(|r| is_adv(r) && !r.label.is_empty()).map(|r| Find { label: r.label.clone(), note: r.note.clone(), also: String::new() }).collect::<Vec<_>>(), q).is_empty()
@@ -864,6 +864,8 @@ pub fn structure(settings: &Value) -> String {
     serde_json::json!({"keys": settings.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(), "rows": rows}).to_string()
 }
 
+/// How far a `sub` row is set in from its rule.
+const SUB_IN: f32 = 15.;
 /// The most chips on one line of a row's controls.
 const CHIPS_PER_LINE: usize = 6;
 /// A hub row as a dialog row: label and muted note on the left, the controls on the right, a hairline under it. A row that is only a label is a
@@ -872,6 +874,10 @@ const CHIPS_PER_LINE: usize = 6;
 /// `changed` has a mark after its label, and Reset when it says how (`reset`).
 /// `avail`: the width the row is laid out in (`Fit::rows`); `row_fit` decides from it whether the controls go beside the words or under them.
 pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, select_ui: Option<&super::dropdown::SelectUi>, r: &Row, i: usize, avail: f32) -> AnyElement {
+    // a row that is the body of the one above it (the hub's `sub`: a machine's sign-in panel under its step): the row as usual, set in by the
+    // step's mark with a rule down its left
+    if r.raw["sub"] == true { let mut inner = r.clone(); inner.raw["sub"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, &inner, i, avail - SUB_IN - 13.);
+        return div().ml(px(6.)).pl(px(SUB_IN)).border_l_1().border_color(theme::color(light, "rule")).child(e).into_any_element() }
     // a row drawn inside the card above it (a server's details): the row as usual, framed as the card's continuation
     if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
     if !r.kind.is_empty() { if let Some(e) = super::cards::el(cx, light, fields, r, i, avail) { return e } }
@@ -880,7 +886,7 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     let select = select_ui.and_then(|_| super::dropdown::parse(&r.raw));
     let has_ctrl_box = has_field || select.is_some();
     let controls = !r.buttons.is_empty() || has_ctrl_box || !r.qr.is_empty();
-    if !controls && r.note.is_empty() {
+    if !controls && r.note.is_empty() && r.raw["step"].is_null() {
         return words(cx, light, div().pt_4().pb_1().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), trs(&r.label)).into_any_element();
     }
     // a paragraph that opens a group: the heading, its words under it, no hairline (it is not a setting)
@@ -915,6 +921,13 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     left = if stack { left.w_full() } else { left.flex_none().w(px((avail - GAP - right_w).max(LABEL_MIN))) };
     if !r.label.is_empty() {
         let label = words(cx, light, div().text_size(crate::scale::tpx(13.)), trs(&r.label));
+        // a step of a set-up list (the hub's `step`): a tick in a filled box when done, an empty box when still to do, before its label
+        let label = match r.raw["step"].as_str() {
+            Some(st) => { let done = st == "done";
+                let mark = div().flex_none().size(crate::scale::tpx(14.)).mt(px(2.)).flex().items_center().justify_center().border_1().border_color(c(if done { "ok" } else { "rule" })).when(done, |d| d.child(crate::art::icon("check", 10., c("ok"))));
+                div().flex().items_start().gap_2().child(mark).child(label.min_w_0().when(done, |d| d.text_color(c("dim")))) }
+            None => label,
+        };
         // changed from what a fresh install has: a mark after the label on its line, and Reset when the row says what puts it back (the label stays where it is)
         left = if r.raw["changed"] != true { left.child(label) } else {
             let mut line = div().flex().items_center().gap_2().text_size(crate::scale::tpx(13.)).child(label.min_w_0()).child(div().flex_none().size(px(6.)).bg(c("accent")));
@@ -928,7 +941,7 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
         };
     }
     if !r.note.is_empty() {
-        let note = words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(match r.tone.as_str() { "warn" => "warn", "bad" => "bad", _ => "dim" })), tr_lines(&r.note));
+        let note = words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(match r.tone.as_str() { "warn" => "warn", "bad" => "bad", _ => "dim" })).when(r.raw["step"].is_string(), |d| d.pl(crate::scale::tpx(22.))), tr_lines(&r.note));
         // a value to copy (the hub's `copy`: a path, an id, a link): its copy button shows while the pointer is on the row
         left = match r.raw["copy"].as_str().filter(|v| !v.is_empty()) { Some(v) => left.child(super::copyable::value(light, format!("set-note-{i}"), note, v.to_string(), false, cx)), None => left.child(note) };
     }
@@ -1607,6 +1620,13 @@ mod tests {
         // a copy press keeps the room of the wider word, and its icon
         let copy = Btn { label: "Copy".into(), action: "copy".into(), value: "x".into(), on: false };
         assert!(btn_w(&copy) >= chip_w(&trs("Copied")) + super::super::copyable::CHIP_ICON && btn_w(&copy) > chip_w("Copy"));
+    }
+    #[test] fn a_set_up_step_is_a_row_with_its_mark_and_a_head_is_a_heading() {
+        let r = parse(&j(r#"{"rows":[{"label":"Your machines","note":"","buttons":[],"head":true},{"label":"1. Paired with vm","note":"","buttons":[],"step":"done","tone":"ok"},
+            {"label":"2. Sign in your agents on vm","note":"Not signed in yet: Claude.","step":"todo","buttons":[{"label":"Sign in agents","action":"machine-signin-open","value":"p1","on":true}]}]}"#));
+        assert!(is_heading(&r[0]) && r[0].raw["head"] == true);
+        assert!(!is_heading(&r[1]) && r[1].raw["step"] == "done", "a done step with no words under it is still a step, not a heading");
+        assert!(!is_heading(&r[2]) && r[2].raw["step"] == "todo" && r[2].buttons[0].on);
     }
     #[test] fn a_row_keeps_what_the_hub_says_was_changed_and_how_to_reset_it_and_its_intro() {
         let r = parse(&j(r#"{"rows":[{"label":"Mech tab","note":"","changed":true,"reset":{"action":"setting","value":"viewer.mech=solidcraft"},"buttons":[{"label":"SolidCraft","action":"setting","value":"viewer.mech=solidcraft","on":false}]},

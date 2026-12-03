@@ -154,7 +154,7 @@ internal fun PageRows(title: String, tag: String, rows: List<org.json.JSONObject
                 val action = b.optString("action"); val value = b.optString("value"); val sent = typed.toMap(); pressed = label
                 if (!pageLocal(ctx, action, value)) scope.launch { act(action, value, sent)?.let { typed.remove(it) } }
             }
-            DLine()
+            if (!r.optBoolean("head")) DLine()
         }
         plain.forEach { row(it) }
         if (adv.isNotEmpty()) {
@@ -177,12 +177,23 @@ internal fun PageRows(title: String, tag: String, rows: List<org.json.JSONObject
 @Composable
 internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> String, type: (String, String) -> Unit, compact: Boolean = false, error: String = "", press: (JSONObject) -> Unit) {
     val label = r.optString("label"); val tone = r.optString("tone")
-    Column(Modifier.fillMaxWidth().testTag("$tag.row.$label"), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
-        if (label.isNotEmpty() || !compact) Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else 15.sp, fontWeight = FontWeight.Medium)
+    // a section header (the hub's `head`): its label alone, as the page's own heading is drawn
+    if (r.optBoolean("head")) { DMono(Tr.t(label).uppercase(), dfaint, modifier = Modifier.padding(top = 10.dp).testTag("$tag.head.$label")); return }
+    // a checklist row (the hub's `step`): a check when done, an open ring when still to do, before the label
+    val step = PageRow.stepMark(r.optString("step"))
+    // a row inside the step above it (the hub's `sub`: the sign-in panel under its step): set in to the step's text
+    Column(Modifier.fillMaxWidth().padding(start = if (r.optBoolean("sub")) 22.dp else 0.dp).testTag("$tag.row.$label"), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
+        if (step.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(step, color = if (r.optString("step") == "done") dok else dfaint, fontFamily = BpMono, fontSize = 15.sp, modifier = Modifier.testTag("$tag.step.$label"))
+            Spacer(Modifier.width(8.dp))
+            Text(Tr.t(label), color = if (r.optString("step") == "done") dcs.onSurfaceVariant else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        }
+        // an intro row (the hub's `intro`): what this part of the page is, a size up
+        else if (label.isNotEmpty() || !compact) Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
         // a note that is a value (a path, an id, a link: the row's `copy`) has its copy button beside it
         val noteCopy = r.optString("copy")
         if (r.optString("note").isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(Tr.t(r.optString("note")), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; else -> dcs.onSurfaceVariant }, fontFamily = if (noteCopy.isNotEmpty()) BpMono else BpUi, fontSize = if (noteCopy.isNotEmpty()) 11.sp else 13.sp,
+            Text(Tr.lines(r.optString("note")), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = if (noteCopy.isNotEmpty()) BpMono else BpUi, fontSize = if (noteCopy.isNotEmpty()) 11.sp else 13.sp,
                 lineHeight = if (noteCopy.isNotEmpty()) 15.sp else 18.sp, modifier = Modifier.weight(1f, fill = false).testTag("$tag.note.$label"))
             if (noteCopy.isNotEmpty()) { Spacer(Modifier.width(4.dp)); CopyButton(noteCopy, tag = "$tag.copy.$label", size = 14) }
         }
@@ -222,6 +233,8 @@ object PageRow {
         if (rows.isEmpty() || rows.any { it.length != rows.size || it.any { c -> c != '0' && c != '1' } }) return emptyList()
         return rows
     }
+    /** A checklist row's mark (the hub's `step`): a check when done, an open ring when to do, nothing for any other row. */
+    fun stepMark(step: String): String = when (step) { "done" -> "\u2713"; "todo" -> "\u25CB"; else -> "" }
     /** Done on the phone, never sent: copy (and the older copy-text), share-text, open-url (http and https only). */
     fun local(action: String): Boolean = action in setOf("copy", "copy-text", "share-text", "open-url")
     fun webUrl(value: String): Boolean { val v = value.trim().lowercase(); return (v.startsWith("https://") || v.startsWith("http://")) && v.length > v.indexOf("://") + 3 }

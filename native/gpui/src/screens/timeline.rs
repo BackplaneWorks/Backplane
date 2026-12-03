@@ -36,6 +36,10 @@ pub struct Registry {
     pub app: Option<WeakEntity<Backplane>>,
     /// While a table row's cells are made: that row's number (`More::cell`), so a copy joins its cells by a tab; `cells` counts the rows made.
     cell_row: Option<u64>, cells: u64,
+    /// Entry ids entered in the current frame (so `enter()` skips O(B) `retain` on the common single-draw path).
+    seen: std::collections::HashSet<String>,
+    /// First block index in `blocks` for each entry id (for O(1) `at(id, idx)` lookups).
+    by_id: std::collections::HashMap<String, usize>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct KPos { pub entry: String, pub idx: usize, pub off: usize }
@@ -67,23 +71,48 @@ impl Default for Registry {
             drag_surface: None, drag_mode: DragMode::Char, drag_origin: None, drag_pos: None, drag_scrolling: false,
             entry_id: String::new(), idx: 0, keyed: None, sel: Selection::default(), copies: Vec::new(), copy_seen: 0,
             hover: String::new(), design: Default::default(), app: None, cell_row: None, cells: 0,
+            seen: Default::default(), by_id: Default::default(),
         }
     }
 }
 
 impl Registry {
+    fn rebuild_index(&mut self) {
+        self.by_id.clear();
+        self.seen.clear();
+        for (i, b) in self.blocks.iter().enumerate() {
+            if !b.id.is_empty() {
+                self.by_id.entry(b.id.clone()).or_insert(i);
+                self.seen.insert(b.id.clone());
+            }
+        }
+    }
+    fn push_block(&mut self, info: Info) {
+        let pos = self.blocks.len();
+        if !info.id.is_empty() {
+            self.by_id.entry(info.id.clone()).or_insert(pos);
+        }
+        self.blocks.push(info);
+    }
     /// A new frame: forget the blocks, keep the selection (by identity).
-    pub fn begin(&mut self) { self.blocks.clear(); self.copies.clear(); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
+    pub fn begin(&mut self) { self.blocks.clear(); self.by_id.clear(); self.seen.clear(); self.copies.clear(); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
     /// The viewer's page draws (or is gone): forget the blocks drawn outside the thread's rows (a review or file page, no entry id) and its
     /// code blocks' Copy places (numbered from VIEWER_COPIES). The rows' stay: their part (part.rs) may reuse its last frame.
-    pub fn begin_outside(&mut self) { self.blocks.retain(|b| !b.id.is_empty()); self.copies.retain(|c| c.0 < VIEWER_COPIES); self.copy_seen = VIEWER_COPIES; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
+    pub fn begin_outside(&mut self) { self.blocks.retain(|b| !b.id.is_empty()); self.rebuild_index(); self.copies.retain(|c| c.0 < VIEWER_COPIES); self.copy_seen = VIEWER_COPIES; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
     /// The rows' part draws (or is gone): forget the rows' blocks and Copy places, keep the viewer's (and the asks' and Settings', drawn by the window).
-    pub fn begin_rows(&mut self) { self.blocks.retain(|b| b.id.is_empty() || b.id.starts_with(ASK_ID) || b.id.starts_with(SET_ID)); self.copies.retain(|c| c.0 >= VIEWER_COPIES); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
+    pub fn begin_rows(&mut self) { self.blocks.retain(|b| b.id.is_empty() || b.id.starts_with(ASK_ID) || b.id.starts_with(SET_ID)); self.rebuild_index(); self.copies.retain(|c| c.0 >= VIEWER_COPIES); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
     /// The list draws only the rows on screen, in its own order, and may draw one twice in a frame: the last drawing's blocks stand.
-    pub fn enter(&mut self, row: usize, id: &str) { self.blocks.retain(|b| b.id != id); self.entry = row; self.entry_id = id.to_string(); self.idx = 0; }
+    pub fn enter(&mut self, row: usize, id: &str) {
+        if !id.is_empty() && !self.seen.insert(id.to_string()) {
+            self.blocks.retain(|b| b.id != id);
+            self.rebuild_index();
+            self.seen.insert(id.to_string());
+        }
+        self.entry = row; self.entry_id = id.to_string(); self.idx = 0;
+    }
     fn next_idx(&mut self) -> usize { let i = self.idx; self.idx += 1; i }
     /// The asks' cards draw again (the window's own frame): what they drew last is gone.
-    pub fn begin_asks(&mut self) { self.blocks.retain(|b| !b.id.starts_with(ASK_ID)); }
+    pub fn begin_asks(&mut self) { self.blocks.retain(|b| !b.id.starts_with(ASK_ID)); self.rebuild_index(); }
     /// Draw `f` as the blocks of `id` at `row`, then go on with the scope that was open (the asks' cards are made in the middle of the window's frame).
     pub fn scoped<R>(reg: &Reg, row: usize, id: &str, f: impl FnOnce() -> R) -> R {
         let saved = { let mut r = reg.borrow_mut(); let s = (r.entry, std::mem::take(&mut r.entry_id), r.idx); r.enter(row, id); s };
@@ -112,7 +141,14 @@ impl Registry {
     /// Esc: the selection goes (true when there was one).
     pub fn deselect(&mut self) -> bool { let had = self.keyed.is_some() && self.sel.anchor != self.sel.head; self.keyed = None; self.sel = Selection::default(); had }
     /// The block with this identity, as drawn this frame.
-    fn at(&self, id: &str, idx: usize) -> Option<usize> { self.blocks.iter().position(|b| b.id == id && b.idx == idx) }
+    fn at(&self, id: &str, idx: usize) -> Option<usize> {
+        if let Some(&base) = self.by_id.get(id) {
+            if let Some(b) = self.blocks.get(base + idx) {
+                if b.id == id && b.idx == idx { return Some(base + idx); }
+            }
+        }
+        self.blocks.iter().position(|b| b.id == id && b.idx == idx)
+    }
     fn key(&self, p: Pos) -> Option<KPos> { let b = self.blocks.get(p.block)?; Some(KPos { entry: b.id.clone(), idx: b.idx, off: p.off.min(b.text.len()) }) }
     fn ord(&self, k: &KPos) -> Option<Pos> { self.blocks.iter().position(|b| b.id == k.entry && b.idx == k.idx).map(|block| Pos { block, off: k.off }) }
     /// Make `s` (ordinals of this frame) the selection.
@@ -149,6 +185,7 @@ impl Registry {
     /// edge of them on its side, so what is on screen of the selection still shows. `row_of`: where a row is in the thread; one that is not there clears it.
     pub fn resolve_by(&mut self, row_of: impl Fn(&str) -> Option<usize>) {
         self.blocks.sort_by_key(|b| b.entry);
+        self.rebuild_index();
         let Some((a, h)) = self.keyed.clone() else { self.sel = Selection::default(); return };
         if let Some((anchor, head)) = self.ord(&a).zip(self.ord(&h)) { self.sel = Selection { anchor, head }; return; }
         let Some((ra, rh)) = row_of(&a.entry).zip(row_of(&h.entry)) else { self.keyed = None; self.sel = Selection::default(); return };
@@ -248,7 +285,7 @@ pub enum Kind { Body, Quote, Code, Head,
     /** in the colour of what it is drawn in (a tool row's faint line, a card's dim detail, an error's red): a line that was plain text before */ Plain }
 
 /// A block of text that paints its own selection and reports its layout to the registry.
-pub struct SelText { spans: Vec<Span>, kind: Kind, light: bool, reg: Reg, id: String, idx: usize, styled: Option<StyledText>, tokens: Vec<(Range<usize>, Tok)>,
+pub struct SelText { spans: Vec<Span>, plain: SharedString, kind: Kind, light: bool, reg: Reg, id: String, idx: usize, styled: Option<StyledText>, tokens: Vec<(Range<usize>, Tok)>,
     /// The code spans with a copy button (md::CopyAs): where they are in the text, what they copy, and their buttons while shown.
     chips: Vec<Chip>,
     /// The text ranges drawn on a shade (a code span, a key, a Settings link's button): painted under the selection, which is under the glyphs.
@@ -350,10 +387,12 @@ impl SelText {
             at += s.text.len();
         }
         let more = More { cell: r.cell_row, ..More::default() };
-        r.blocks.push(Info { text: md::plain(&spans), entry, id: id.clone(), idx, links, copy_spans, layout: None, more });
+        let plain_str = md::plain(&spans);
+        let plain = SharedString::from(plain_str.clone());
+        r.push_block(Info { text: plain_str, entry, id: id.clone(), idx, links, copy_spans, layout: None, more });
         drop(r);
         let shaded = if kind == Kind::Code { Vec::new() } else { shaded(&spans) };
-        Self { spans, kind, light, reg: reg.clone(), id, idx, styled: None, tokens: Vec::new(), chips, shaded }
+        Self { spans, plain, kind, light, reg: reg.clone(), id, idx, styled: None, tokens: Vec::new(), chips, shaded }
     }
     fn runs(&self, base: &TextStyle) -> Vec<TextRun> {
         let c = |n: &str| theme::color(self.light, n);
@@ -401,9 +440,8 @@ impl Element for SelText {
     fn id(&self) -> Option<ElementId> { None }
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
     fn request_layout(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let text = md::plain(&self.spans);
         let runs = self.runs(&window.text_style());
-        let mut styled = StyledText::new(text).with_runs(runs);
+        let mut styled = StyledText::new(self.plain.clone()).with_runs(runs);
         let r = styled.request_layout(id, inspector, window, cx);
         self.styled = Some(styled);
         r
@@ -425,7 +463,8 @@ impl Element for SelText {
             }
         }
         // a code span's copy button (and Run in terminal for a command), placed without overlapping following text, while the pointer is over it or a button has the keyboard
-        let plain_text = md::plain(&self.spans);
+        if self.chips.is_empty() { return out }
+        let plain_text: &str = &self.plain;
         let mouse = window.mouse_position(); let app = self.reg.borrow().app.clone(); let light = self.light;
         let vw = window.viewport_size().width;
         for ch in self.chips.iter_mut() {
@@ -846,7 +885,7 @@ impl FlowText {
         }
         let entry = r.entry;
         let (id, idx) = (r.entry_id.clone(), r.next_idx());
-        r.blocks.push(Info { text: raw_text.to_string(), entry, id: id.clone(), idx, links, copy_spans: vec![], layout: None, more: More::default() });
+        r.push_block(Info { text: raw_text.to_string(), entry, id: id.clone(), idx, links, copy_spans: vec![], layout: None, more: More::default() });
         drop(r);
         let hard_lines = split_hard_lines(&segs);
         Self { raw_text: raw_text.to_string(), hard_lines, light, reg: reg.clone(), id, idx, shaded, measured: Rc::new(RefCell::new(None)), layout: None }
@@ -1166,6 +1205,20 @@ pub fn user_text_with_models_scoped(reg: &Reg, light: bool, s: &str, other_refs:
     (FlowText::new(reg, s, segs, light).into_any_element(), inline_words)
 }
 
+/// Cached variant of [`user_text_with_models_scoped`]: avoids re-running `linkify`, `word_ranges` and `chips` on every scroll/tick frame.
+pub fn user_text_with_models_cached(cache: &mut ParseCache, id: &str, reg: &Reg, light: bool, s: &str, other_refs: &[String], models: &[ModelChip], allow_relative: bool) -> (AnyElement, std::collections::HashSet<String>) {
+    let segs = cache.get_user_segments(id, s, other_refs, models, allow_relative);
+    let mut inline_words = std::collections::HashSet::new();
+    for seg in segs.iter() {
+        if let UserSeg::Model(m) = seg { inline_words.insert(m.word.clone()); }
+    }
+    if inline_words.is_empty() {
+        let spans: Vec<Span> = segs.iter().filter_map(|seg| match seg { UserSeg::Span(sp) => Some(sp.clone()), _ => None }).collect();
+        return (text(reg, light, spans, Kind::Body), inline_words);
+    }
+    (FlowText::new(reg, s, (*segs).clone(), light).into_any_element(), inline_words)
+}
+
 /// An invisible overlay that records where its parent was painted, for the check harness's control rectangles.
 fn copy_probe(reg: &Reg, ix: usize) -> impl IntoElement {
     let reg = reg.clone();
@@ -1265,13 +1318,34 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
     }
 }
 
-/// Parsed blocks by entry id, valid while the entry's text and node count are the same: a streaming reply is parsed once per change, not once per frame.
+/// Parsed blocks & user-message segments by entry id, valid while the entry's content hash matches.
+/// Bounded LRU (evicts oldest half instead of clear-all) so scrolling through 1,000+ entries never thrashes.
 #[derive(Default)]
-pub struct ParseCache { items: std::collections::HashMap<String, (u64, Rc<Vec<Block>>)> }
-const PARSE_KEEP: usize = 400;
+pub struct ParseCache {
+    items: std::collections::HashMap<String, (u64, u64, Rc<Vec<Block>>)>,
+    user_items: std::collections::HashMap<String, (u64, u64, Rc<Vec<UserSeg>>)>,
+    tick: u64,
+}
+const PARSE_KEEP: usize = 2048;
 fn fingerprint(text: &str, nodes: &[Value], extra: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut h); nodes.len().hash(&mut h); extra.hash(&mut h); h.finish()
+}
+fn user_fingerprint(text: &str, other_refs: &[String], models: &[ModelChip], allow_relative: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    other_refs.hash(&mut h);
+    for m in models { m.word.hash(&mut h); m.label.hash(&mut h); }
+    allow_relative.hash(&mut h);
+    h.finish()
+}
+fn evict_oldest_half<V>(map: &mut std::collections::HashMap<String, (u64, u64, V)>) {
+    let mut ticks: Vec<u64> = map.values().map(|(_, t, _)| *t).collect();
+    if ticks.is_empty() { return; }
+    let mid = ticks.len() / 2;
+    let (_, &mut cut, _) = ticks.select_nth_unstable(mid);
+    map.retain(|_, (_, t, _)| *t > cut);
 }
 impl ParseCache {
     pub fn get(&mut self, id: &str, text: &str, nodes: &[Value]) -> Rc<Vec<Block>> {
@@ -1279,13 +1353,29 @@ impl ParseCache {
     }
     pub fn get_with(&mut self, id: &str, text: &str, nodes: &[Value], extra: u64, post: impl FnOnce(&mut Vec<Block>)) -> Rc<Vec<Block>> {
         let f = fingerprint(text, nodes, extra);
-        if let Some((g, b)) = self.items.get(id) { if *g == f { return b.clone(); } }
-        if self.items.len() >= PARSE_KEEP { self.items.clear(); }
+        self.tick = self.tick.wrapping_add(1);
+        let now = self.tick;
+        if let Some((g, t, b)) = self.items.get_mut(id) {
+            if *g == f { *t = now; return b.clone(); }
+        }
+        if self.items.len() >= PARSE_KEEP { evict_oldest_half(&mut self.items); }
         let mut parsed = md::parse(nodes);
         post(&mut parsed);
         let b = Rc::new(parsed);
-        self.items.insert(id.to_string(), (f, b.clone()));
+        self.items.insert(id.to_string(), (f, now, b.clone()));
         b
+    }
+    pub fn get_user_segments(&mut self, id: &str, text: &str, other_refs: &[String], models: &[ModelChip], allow_relative: bool) -> Rc<Vec<UserSeg>> {
+        let f = user_fingerprint(text, other_refs, models, allow_relative);
+        self.tick = self.tick.wrapping_add(1);
+        let now = self.tick;
+        if let Some((g, t, segs)) = self.user_items.get_mut(id) {
+            if *g == f { *t = now; return segs.clone(); }
+        }
+        if self.user_items.len() >= PARSE_KEEP { evict_oldest_half(&mut self.user_items); }
+        let segs = Rc::new(md::user_segments_scoped(text, other_refs, models, allow_relative));
+        self.user_items.insert(id.to_string(), (f, now, segs.clone()));
+        segs
     }
 }
 
@@ -1956,11 +2046,48 @@ pub fn copy_claim(composer_focused: bool, root_focused: bool) -> Claim {
     if composer_focused { Claim::ComposerDrops } else if root_focused { Claim::Stay } else { Claim::Root }
 }
 
-/// How far ahead of the reader rows are measured and history is asked for: about two screens, the web's runway. The two are one number on purpose: the
-/// list counts only rows it has measured, so a reader this near the top of the measured rows is this near the top of the rows held.
+/// Self-contained GPUI view for the `@working:` breathing square + "Working..." dots.
+/// Ticks at `part::PULSE` (83 ms) by notifying ONLY itself so the rest of the visible timeline never rebuilds during an active turn.
+pub struct WorkingPulse {
+    pub started: std::time::Instant,
+    pub light: bool,
+    ticking: bool,
+}
+impl WorkingPulse {
+    pub fn new(started: std::time::Instant, light: bool) -> Self {
+        Self { started, light, ticking: false }
+    }
+}
+impl Render for WorkingPulse {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (d, dots) = crate::part::pulse(self.started.elapsed());
+        if !self.ticking {
+            self.ticking = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(crate::part::PULSE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.ticking = false;
+                    cx.notify();
+                });
+            }).detach();
+        }
+        let c = |name: &str| theme::color(self.light, name);
+        let square = div().size(px(12.)).flex_shrink_0().flex().items_center().justify_center()
+            .child(div().size(px(5. + 7. * d)).opacity(0.45 + 0.55 * d).bg(c("accent")));
+        div().flex().items_center().gap_2().text_color(c("dim")).child(square)
+            // the dots count up and start over: "Working." "Working.." "Working..." (a fixed width so the line does not jitter)
+            .child(div().min_w(px(86.)).child(format!("{}{}", crate::i18n::trs("Working"), ".".repeat(dots))))
+    }
+}
+
+/// How far ahead of the reader rows are measured and history is asked for: about two screens, the web's runway.
 pub const RUNWAY: f32 = 1600.;
+/// ListState overdraw buffer (px above/below the viewport): tight enough that thread open doesn't synchronously lay out 3-4 screens of heavy rows,
+/// while still giving smooth wheel scrolling and matching the top-of-list history prefetch threshold.
+pub const LIST_OVERDRAW: f32 = 640.;
 /// `y`: how far the list is scrolled from the top of the rows measured (past `max` at its end, where it is `max`); `max` its range.
-pub fn near_top(y: f32, max: f32) -> bool { y.min(max) < RUNWAY }
+pub fn near_top(y: f32, max: f32) -> bool { near_top_within(y, max, RUNWAY) }
+pub fn near_top_within(y: f32, max: f32, runway: f32) -> bool { y.min(max) < runway }
 
 #[cfg(test)]
 mod tests {
@@ -2368,5 +2495,179 @@ mod tests {
         let placed_eol = chip_bar_bounds(wide_span, bar, lh, vw, None);
         assert!(placed_eol.left() >= wide_span.right(), "at EOL, bar sits to the right of the span: {placed_eol:?}");
         assert!(placed_eol.right() <= vw, "stays within viewport: {placed_eol:?}");
+    }
+
+    #[test] fn parse_cache_lru_evicts_oldest_half_and_caches_user_segments() {
+        let mut cache = ParseCache::default();
+        let node = vec![serde_json::json!({"tag": "p", "kids": [{"text": "hello"}]})];
+        for i in 0..PARSE_KEEP {
+            cache.get(&format!("m{i}"), "hello", &node);
+        }
+        // Touch an early entry so it becomes hot before overflow
+        let hot_before = cache.get("m0", "hello", &node);
+        // Trigger overflow eviction
+        cache.get("m-overflow", "hello", &node);
+        assert!(cache.items.len() <= PARSE_KEEP / 2 + 2, "evicted oldest half, got {}", cache.items.len());
+        let hot_after = cache.get("m0", "hello", &node);
+        assert!(Rc::ptr_eq(&hot_before, &hot_after), "recently accessed entry survived LRU eviction");
+
+        // User-message segments cache hit and invalidation
+        let models = vec![ModelChip { word: "&claude/opus".into(), label: "Opus".into() }];
+        let refs = vec!["@bot".to_string()];
+        let u1 = cache.get_user_segments("u1", "hi @bot &claude/opus https://example.com", &refs, &models, true);
+        let u2 = cache.get_user_segments("u1", "hi @bot &claude/opus https://example.com", &refs, &models, true);
+        assert!(Rc::ptr_eq(&u1, &u2), "user segments reused on identical inputs");
+        let u3 = cache.get_user_segments("u1", "changed text", &refs, &models, true);
+        assert!(!Rc::ptr_eq(&u1, &u3), "user segments invalidated on text change");
+    }
+
+    #[test] fn registry_indexed_lookup_stays_in_sync_across_enter_and_resolve() {
+        let mut r = Registry::default();
+        r.begin_rows();
+        for row in [5usize, 2, 8] {
+            let id = format!("e{row}");
+            r.enter(row, &id);
+            for k in 0..3 {
+                let idx = r.next_idx();
+                r.push_block(Info { text: format!("{id}-{k}"), entry: row, id: id.clone(), idx, links: vec![], copy_spans: vec![], layout: None, more: More::default() });
+            }
+        }
+        // Duplicate draw of e2 replaces its blocks cleanly
+        r.enter(2, "e2");
+        let idx = r.next_idx();
+        r.push_block(Info { text: "e2-fresh".into(), entry: 2, id: "e2".into(), idx, links: vec![], copy_spans: vec![], layout: None, more: More::default() });
+        r.resolve();
+        assert_eq!(r.at("e2", 0), Some(0));
+        assert_eq!(r.blocks[0].text, "e2-fresh");
+        assert_eq!(r.at("e5", 2), Some(3));
+        assert_eq!(r.at("e8", 1), Some(5));
+        assert_eq!(r.at("e2", 1), None);
+    }
+
+    #[test]
+    #[ignore]
+    fn gpui_timeline_perf_bench() {
+        use std::collections::HashSet;
+        use std::time::Instant;
+        // 1. Streaming merge on 4,000-entry thread (200 ticks): BEFORE (full-thread HashSet + tail clone + merge) vs AFTER (merge_changed)
+        let base_rows: Vec<Value> = (0..4000).map(|i| serde_json::json!({
+            "id": format!("m{i}"), "kind": "assistant", "text": format!("Response {i} with code"),
+            "blocks": [{"tag": "p", "kids": [{"text": format!("Paragraph {i} content with details.")}]},
+                       {"tag": "pre", "kids": [{"text": "fn main() { println!(\"hello\"); }\n"}]}]
+        })).collect();
+        let ticks_fresh: Vec<Vec<Value>> = (0..200).map(|tick| {
+            let mut fresh: Vec<Value> = base_rows[3950..].to_vec();
+            fresh[49]["text"] = serde_json::json!(format!("Streaming tick {tick} {}", "word ".repeat(tick % 40 + 1)));
+            fresh[49]["streaming"] = serde_json::json!(true);
+            fresh
+        }).collect();
+
+        let mut held_old = base_rows.clone();
+        let t_old_merge = Instant::now();
+        for fresh in ticks_fresh.clone() {
+            let _held_ids: HashSet<String> = held_old.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+            let i = super::super::history::merge_point(&held_old, &fresh).unwrap();
+            let before = held_old[i..].to_vec();
+            let had: HashSet<String> = held_old.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+            let rows = super::super::history::merge(held_old, fresh);
+            let _ = super::super::history::changed(&before, &rows[i..], 0);
+            let _new_count = rows.iter().filter_map(|r| r["id"].as_str()).filter(|id| !had.contains(*id)).count();
+            held_old = rows;
+        }
+        let merge_before_ms = t_old_merge.elapsed().as_secs_f64() * 1000.0;
+
+        let mut held_new = base_rows;
+        let t_new_merge = Instant::now();
+        for fresh in ticks_fresh {
+            let (merged, _, _, _, _) = super::super::history::merge_changed(held_new, fresh).unwrap();
+            held_new = merged;
+        }
+        let merge_after_ms = t_new_merge.elapsed().as_secs_f64() * 1000.0;
+
+        // 2. ParseCache scrolling through 1,200 heavy assistant entries + 400 user entries (3 passes): BEFORE (cap=400 clear-all + uncached user) vs AFTER (LRU 2048 + cached user)
+        let nodes: Vec<Value> = serde_json::from_str(r#"[
+            {"tag":"p","kids":[{"text":"Check "},{"tag":"code","kids":[{"text":"native/gpui/src/ui.rs"}]},{"text":" and https://example.com/docs"}]},
+            {"tag":"pre","kids":[{"text":"fn fast(x: usize) -> usize { // comment\n  let s = \"ok\";\n  x * 2 + 42\n}\n"}]}
+        ]"#).unwrap();
+        let models = vec![ModelChip { word: "&claude/opus".into(), label: "Opus".into() }];
+        let refs = vec!["@bot".to_string()];
+
+        let mut old_map: std::collections::HashMap<String, (u64, Rc<Vec<Block>>)> = Default::default();
+        let t_old_cache = Instant::now();
+        for _pass in 0..3 {
+            for i in 0..1200 {
+                let id = format!("a{i}");
+                let f = fingerprint("body", &nodes, 0);
+                if old_map.get(&id).map_or(true, |(g, _)| *g != f) {
+                    if old_map.len() >= 400 { old_map.clear(); }
+                    old_map.insert(id, (f, Rc::new(md::parse(&nodes))));
+                }
+            }
+            for _i in 0..400 {
+                let _ = md::user_segments_scoped("Please check /home/user/src/main.rs with @bot and &claude/opus", &refs, &models, true);
+            }
+        }
+        let cache_before_ms = t_old_cache.elapsed().as_secs_f64() * 1000.0;
+
+        let mut cache = ParseCache::default();
+        let t_new_cache = Instant::now();
+        for _pass in 0..3 {
+            for i in 0..1200 {
+                let _ = cache.get(&format!("a{i}"), "body", &nodes);
+            }
+            for i in 0..400 {
+                let _ = cache.get_user_segments(&format!("u{i}"), "Please check /home/user/src/main.rs with @bot and &claude/opus", &refs, &models, true);
+            }
+        }
+        let cache_after_ms = t_new_cache.elapsed().as_secs_f64() * 1000.0;
+
+        // 3. Registry enter + SelText::new + at() for 40 visible rows (200 blocks/frame) x 100 scroll frames
+        let reg: Reg = Default::default();
+        let spans = vec![Span { text: "Typical paragraph text with inline code and links in a thread message.".into(), style: md::Style::default() }];
+        let t_reg = Instant::now();
+        for _frame in 0..100 {
+            reg.borrow_mut().begin_rows();
+            for row in 0..40 {
+                let id = format!("r{row}");
+                reg.borrow_mut().enter(row, &id);
+                for _b in 0..5 {
+                    let _ = SelText::new(&reg, spans.clone(), Kind::Body, false);
+                }
+            }
+            reg.borrow_mut().resolve();
+            let r = reg.borrow();
+            for row in 0..40 {
+                let id = format!("r{row}");
+                for b in 0..5 {
+                    assert!(r.at(&id, b).is_some());
+                }
+            }
+        }
+        let reg_ms = t_reg.elapsed().as_secs_f64() * 1000.0;
+
+        // 4. Large image shrink + decode (3000x1500 PNG): BEFORE (shrink_to + decode) vs AFTER (single-pass shrink_and_decode)
+        let mut big = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(3000, 1500, image::Rgba([10, 20, 30, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut big), image::ImageFormat::Png).unwrap();
+        let orig = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, big));
+        let t_img_old = Instant::now();
+        for _ in 0..3 {
+            let s = super::super::images::shrink_to(orig.clone(), super::super::images::MAX_SIDE);
+            let _ = super::super::images::decode(&s);
+        }
+        let img_before_ms = t_img_old.elapsed().as_secs_f64() * 1000.0 / 3.0;
+        let t_img_new = Instant::now();
+        for _ in 0..3 {
+            let _ = super::super::images::shrink_and_decode(orig.clone(), super::super::images::MAX_SIDE);
+        }
+        let img_after_ms = t_img_new.elapsed().as_secs_f64() * 1000.0 / 3.0;
+
+        eprintln!(
+            "GPUI_PERF_BENCH\n  merge_200x4000: BEFORE={merge_before_ms:.2}ms AFTER={merge_after_ms:.2}ms ({:.1}x)\n  parse_cache_3x1600: BEFORE={cache_before_ms:.2}ms AFTER={cache_after_ms:.2}ms ({:.1}x)\n  reg_100x200blk: AFTER={reg_ms:.2}ms ({:.3}ms/frame)\n  img_3000x1500: BEFORE={img_before_ms:.2}ms AFTER={img_after_ms:.2}ms ({:.2}x)",
+            merge_before_ms / merge_after_ms.max(0.001),
+            cache_before_ms / cache_after_ms.max(0.001),
+            reg_ms / 100.0,
+            img_before_ms / img_after_ms.max(0.001),
+        );
     }
 }

@@ -58,9 +58,16 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
     # BQ_WAIT_MAX (seconds; the merge gate sets it): a wait that long ends with a line instead of waiting for good
     if [ -n "${BQ_WAIT_MAX:-}" ] && [ "$tick" -ge "$BQ_WAIT_MAX" ]; then [ -z "$tk" ] || rm -f "$tk"; echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($n here$([ -n "${BQ_OFFLOAD:-}" ] && echo ', and no Boat box free' || echo ', Boat not usable for this command')): giving up" >&2; return 75; fi
     tick=$((tick + 1)); sleep 1; done; }
-# sccache shares compiled dependencies between worktrees (a new lane no longer compiles tokio, naga, zbus... from cold); through sccache-tmp, so the shared server never lives in a test run's TMPDIR
+# sccache shares compiled dependencies between worktrees (a new lane no longer compiles tokio, naga, zbus... from cold); through sccache-tmp, so the shared server never lives in a test run's TMPDIR.
+# Check once per build here (setting BQ_CC_CHECKED=1) so sccache-tmp doesn't fork pgrep/tr/sed on every rustc invocation.
 bq_cc() { [ -z "${NO_SCCACHE:-}" ] && [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache > /dev/null 2>&1 || return 0
-  export RUSTC_WRAPPER=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sccache-tmp SCCACHE_DIR=${SCCACHE_DIR:-$BP_DATA/sccache} SCCACHE_CACHE_SIZE=${SCCACHE_CACHE_SIZE:-$([ "$BP_DATA" = "$HOME/.cache" ] && echo 20G || echo 80G)}; }
+  local cc=${BQ_CC_TMP:-${BP_TMP:-$HOME/.cache/bp-tmp}/sccache} p t
+  mkdir -p "$cc"
+  for p in $(pgrep -x -u "$(id -u)" sccache 2>/dev/null); do
+    t=$({ tr '\0' '\n' < "/proc/$p/environ"; } 2>/dev/null | sed -n 's/^TMPDIR=//p')
+    [ -n "$t" ] && [ ! -d "$t" ] && TMPDIR=$cc sccache --stop-server > /dev/null 2>&1
+  done
+  export BQ_CC_TMP=$cc BQ_CC_CHECKED=1 RUSTC_WRAPPER=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sccache-tmp SCCACHE_DIR=${SCCACHE_DIR:-$BP_DATA/sccache} SCCACHE_CACHE_SIZE=${SCCACHE_CACHE_SIZE:-$([ "$BP_DATA" = "$HOME/.cache" ] && echo 20G || echo 80G)}; }
 
 # A private temp dir for a test run. The tests make dirs under std::env::temp_dir() (bp-<area>-<pid>-<name>) and never remove them; temp_dir() honours TMPDIR, so every run gets its own
 # TMPDIR and drops it when it ends. /tmp here is a RAM tmpfs with an inode quota, and leftovers once stopped every agent shell.

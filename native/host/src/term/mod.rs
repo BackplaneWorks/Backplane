@@ -53,6 +53,22 @@ static TERMS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Terms>>>> = OnceLoc
 /// The terminals of the hub with this home (one hub per home).
 pub fn get(hub: &Hub) -> Option<Arc<Terms>> { TERMS.get()?.lock().unwrap().get(&hub.cfg.home).cloned() }
 
+/// The hub's info `rail.term` (present/rail.rs, every client's rail): a JSON object of thread to "run" (a chat terminal of it runs a
+/// command) or "idle" (only its panel's shell is alive); a thread with no terminal is left out.
+fn rail_text(g: &Inner) -> String {
+    let mut m = std::collections::BTreeMap::new();
+    for k in g.shells.keys() {
+        if quiet(k) || k.starts_with("s:") { continue }
+        let (thread, run) = (thread_of(k), emb::is_key(k));
+        if thread.is_empty() { continue }
+        let e = m.entry(thread.to_string()).or_insert("idle"); if run { *e = "run" }
+    }
+    if m.is_empty() { String::new() } else { json!(m).to_string() }
+}
+/// Say `rail.term` after the shells changed (a start, an end, a hang-up): set_info pushes it only when it differs, and the presenter
+/// draws the thread again on it. Off the caller's path: the terminal table's lock is never held across it.
+fn rail_say(hub: &Arc<Hub>, g: &Inner) { let (hub, text) = (hub.clone(), rail_text(g)); tokio::spawn(async move { hub.set_info("rail.term", &text).await; }); }
+
 /// The one line main.rs calls, after `Hub::start`.
 pub fn start(hub: Arc<Hub>) {
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
@@ -109,7 +125,8 @@ impl Terms {
         let pid = sp.pty.pid; let (mut out, exit) = (sp.output, sp.exit);
         { let mut g = self.inner.lock().await;
           g.shells.insert(key.into(), Shell { pid, pty: Arc::new(sp.pty) });
-          g.screens.insert(key.into(), Screen::new(title, Vt::new(cols as usize, rows as usize), seen, "running", pid, cwd)); }
+          g.screens.insert(key.into(), Screen::new(title, Vt::new(cols as usize, rows as usize), seen, "running", pid, cwd));
+          rail_say(&self.hub, &g); }
         let (me, k) = (self.clone(), key.to_string());
         tokio::spawn(async move {
             while let Some(chunk) = out.recv().await { me.fed(&k, pid, &chunk).await }
@@ -162,7 +179,7 @@ impl Terms {
     /// TGone: the program ended. A chat terminal keeps its last screen on disk.
     async fn gone(&self, key: &str, pid: i32, code: i32) {
         let mut g = self.inner.lock().await;
-        if g.shells.get(key).map_or(false, |s| s.pid == pid) { g.shells.remove(key); }
+        if g.shells.get(key).map_or(false, |s| s.pid == pid) { g.shells.remove(key); rail_say(&self.hub, &g); }
         let mut sf = None;
         if let Some(sc) = g.screens.get_mut(key) { if sc.pid == pid {
             sc.seen = emb::stays(sc.seen, &sc.state);
@@ -241,7 +258,7 @@ impl Terms {
         let (c, r) = (emb::cols(cols), emb::rows(rows));
         { let mut g = self.inner.lock().await; let running = g.shells.contains_key(key); let has = running || g.screens.contains_key(key);
             if has && !again { return }
-            if let Some(sh) = g.shells.remove(key) { sh.pty.hangup() }
+            if let Some(sh) = g.shells.remove(key) { sh.pty.hangup(); rail_say(&self.hub, &g); }
             let mine = format!("{}:", key.rsplitn(2, ':').nth(1).unwrap_or(""));
             if !running && g.shells.len() >= MAX_SHELLS { drop(g); self.hub.push_all(&frame(key, Some(0), b"[too many terminals are open]\r\n", None)); return }
             if !running && g.shells.keys().filter(|k| k.starts_with(&mine)).count() >= MAX_PER_THREAD { drop(g); self.hub.push_all(&frame(key, Some(0), b"[too many terminals are open in this chat]\r\n", None)); return }
@@ -321,7 +338,7 @@ impl Terms {
     pub async fn run_alone(self: &Arc<Self>, key: &str, title: &str, cwd: &str, prog: &str, args: &[String], cols: u16, rows: u16) -> Result<i32, String> {
         let (cols, rows) = (cols.clamp(20, vt::MAX_COLS as u16), rows.clamp(3, vt::MAX_ROWS as u16));
         { let mut g = self.inner.lock().await;
-          if let Some(sh) = g.shells.remove(key) { sh.pty.hangup() }
+          if let Some(sh) = g.shells.remove(key) { sh.pty.hangup(); rail_say(&self.hub, &g); }
           if g.shells.len() >= MAX_SHELLS { return Err("too many terminals are open".into()) } }
         let (prog, args) = if prog.is_empty() { (self.shell.clone(), vec!["-l".to_string()]) } else { (prog.to_string(), args.to_vec()) };
         self.launch(key, &prog, &args, cwd, cols, rows, title, true).await

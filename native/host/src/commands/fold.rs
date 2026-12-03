@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct T { pub pinned: bool, pub pinned_at: u64, pub forced: u8, pub settled_at: u64, pub unsettled_at: u64, pub session: String, pub project: String, pub title: String, pub provider: String, pub model: String, pub branch: String, pub worktree: String, pub env: String, pub turn: String,
-    pub archived: bool, pub deleted: bool, pub runtime: String, pub interaction: String }
+    pub archived: bool, pub deleted: bool, pub runtime: String, pub interaction: String,
+    /// whether a turn has ever run on it: a thread an agent has worked on keeps its agent (agents.fresh), whatever its session is now
+    #[serde(default)] pub ran: bool }
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct P { pub title: String, pub root: String, pub at: u64, pub removed: bool }
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -117,7 +119,7 @@ impl Fold {
             "WorktreeRemoved" => if let Some(x) = self.threads.get_mut(&g("id")) { x.worktree = String::new() },
             "SessionSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.session = g("session") },
             "MessagePosted" | "ActivityLogged" | "Reminded" => { let th = g("thread"); if !th.is_empty() { if t == "MessagePosted" && th.starts_with("home-") { self.home_msgs.insert(format!("{th}\u{1}{}", g("msg"))); } if t == "MessagePosted" && g("role") == "user" { if let Some(x) = self.threads.get_mut(&th) { x.unsettled_at = at } } *self.count.entry(th).or_default() += 1 } }
-            "TurnChanged" => if let Some(x) = self.threads.get_mut(&g("thread")) { x.turn = g("state") },
+            "TurnChanged" => if let Some(x) = self.threads.get_mut(&g("thread")) { x.turn = g("state"); if x.turn == "running" { x.ran = true } },
             "WorktreeSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.branch = g("branch"); x.worktree = g("worktree") },
             "ModesSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.runtime = g("runtime"); x.interaction = g("interaction"); x.model = g("model") },
             _ => {}

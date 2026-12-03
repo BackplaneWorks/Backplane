@@ -133,13 +133,13 @@ def main():
     # the panel: what B has, asked of B
     act(A, "machine-signin-open", link)
     head = wait(lambda: row(A, "Codex"), 60)
-    check("B's panel opens on A", bool(row(A, "Sign in on hub-b")) and bool(head), json.dumps(rows(A))[:600])
+    check("B's panel opens on A", bool(row(A, "Agents on hub-b")) and bool(head), json.dumps(rows(A))[:600])
     check("Codex on B: installed, not signed in", "not signed in" in (row(A, "Codex") or {}).get("note", "") and "0.167.0" in row(A, "Codex")["note"], json.dumps(row(A, "Codex")))
     check("Claude on B: not signed in", "not signed in" in (row(A, "Claude") or {}).get("note", ""), json.dumps(row(A, "Claude")))
-    g = row(A, "Grok")
-    check("Grok is not on B, with Install there", "Not installed on hub-b" in (g or {}).get("note", "") and ("machine-signin-install", link + US + "grok") in buttons(g), json.dumps(g))
-    m = row(A, "Oh My Pi")
-    check("Oh My Pi has no installer: a terminal there", ("machine-signin-shell", link + US + "omp") in buttons(m), json.dumps(m))
+    g = row(A, "Not installed on hub-b")
+    check("Grok is not on B, with Install Grok", "Grok" in (g or {}).get("note", "") and ("machine-signin-install", link + US + "grok") in buttons(g), json.dumps(g))
+    m = g
+    check("Oh My Pi has no installer: a terminal there", "Oh My Pi" in (m or {}).get("note", "") and any(a == "machine-signin-shell" for a, _ in buttons(m)), json.dumps(m))
 
     # Codex: device code, shown here; a phone's poll of the page all along (every 0.3 s), as the apps poll while busy
     import threading
@@ -186,7 +186,7 @@ def main():
     check("Enter from A reaches it on B", bool(ag2))
     act(A, "machine-signin-stop", link + US + "agy")
     st = wait(lambda: row(A, "Antigravity"), 20)
-    check("Stop ends it there", bool(st) and "cannot ask it" in st.get("note", ""), json.dumps(st))
+    check("Stop ends it there", bool(st) and "Sign in to be sure" in st.get("note", ""), json.dumps(st))
 
     la, lb = Listen(A), Listen(B)  # every frame A's and B's clients get from here on
     # a key typed with "This is a key": through B's vault; the CLI echoes it and shows an old token unasked
@@ -226,11 +226,11 @@ def main():
 
     # the Claude sync token, made here
     act(A, "machine-signin-sync")
-    sy = wait(lambda: (lambda r: r if r and ("secret-save", "@signin-sync") in buttons(r) else None)(row(A, "Claude sync token")), 30)
-    check("the sync token's sign-in shows its link and a code box on A", bool(sy) and any(a == "open-url" for a, _ in buttons(sy)), json.dumps(row(A, "Claude sync token"))[:400])
+    sy = wait(lambda: (lambda r: r if r and ("secret-save", "@signin-sync") in buttons(r) else None)(row(A, "Claude on all your machines")), 30)
+    check("the sync token's sign-in shows its link and a code box on A", bool(sy) and any(a == "open-url" for a, _ in buttons(sy)), json.dumps(row(A, "Claude on all your machines"))[:400])
     act(A, "secret-save", "@signin-sync", sicode="CODE#SYNCSTATE")
-    reach = wait(lambda: (lambda r: r if r and "on hub-b" in r.get("note", "") else None)(row(A, "Claude sync token")), 60)
-    check("the sync token is said to reach B", bool(reach), json.dumps(row(A, "Claude sync token")))
+    reach = wait(lambda: (lambda r: r if r and "on hub-b" in r.get("note", "") else None)(row(A, "Claude on all your machines")), 60)
+    check("the sync token is said to reach B", bool(reach), json.dumps(row(A, "Claude on all your machines")))
     check("and B holds it (the same token, never a login file)", not os.path.exists(os.path.join(B.user, ".claude")))
 
     # an away machine says so
@@ -239,7 +239,7 @@ def main():
     away = wait(lambda: row(A, "Could not reach it"), 30)
     check("with B down the panel says it cannot reach it", bool(away) and "away" in away.get("note", ""), json.dumps(away))
     act(A, "machine-signin-close", link)
-    check("Close takes the panel away", wait(lambda: row(A, "Sign in on hub-b") is None, 10))
+    check("Close takes the panel away", wait(lambda: row(A, "Agents on hub-b") is None, 10))
     stop("A")
     finish()
 

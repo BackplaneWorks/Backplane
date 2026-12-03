@@ -10,6 +10,12 @@ use serde_json::Value;
 pub(crate) struct RailRow<'a> {
     pub id: &'a str, pub label: &'a str, icon: &'a str, group: &'a str, pub key: &'a str,
     pub state: &'a str, why: &'a str, present: bool,
+    /// The hub's `fold`: the entry cannot open here, so the rail does not draw it; the palette still lists it and says why.
+    pub fold: bool,
+    /// The hub's `badge`: its text (empty for a dot) and tone.
+    pub badge: Option<(&'a str, &'a str)>,
+    /// The hub's `under`: the entry is offered from this row's header (Gerbers under Board), whose row is lit while it is on show.
+    pub under: &'a str,
 }
 
 /// The address of the link under the pointer, at the bottom left of a list of messages (the thread, a room, a swarm): on one line, as wide as it
@@ -28,7 +34,8 @@ pub(crate) fn rail_rows(viewer: &Value, simulation: bool) -> Vec<RailRow<'_>> {
         return rows.iter().filter(|r| (simulation || r["id"] != "simulation") && r["id"] != "commands").map(|row| {
             let field = |name: &str| row[name].as_str().unwrap_or("");
             RailRow { id: field("id"), label: field("label"), icon: field("icon"), group: field("group"),
-                key: field("key"), state: field("state"), why: field("why"), present: row["present"] == true }
+                key: field("key"), state: field("state"), why: field("why"), present: row["present"] == true,
+                fold: row["fold"] == true, under: field("under"), badge: row["badge"].is_object().then(|| (row["badge"]["text"].as_str().unwrap_or(""), row["badge"]["tone"].as_str().unwrap_or("dim"))) }
         }).collect();
     }
     // Older hubs send choices and simFrame. Keep their existing rail and grouping.
@@ -45,7 +52,7 @@ pub(crate) fn rail_rows(viewer: &Value, simulation: bool) -> Vec<RailRow<'_>> {
 /// A room's or a linked machine's bot page (`data.bot.kind` room/remote, not a swarm): no thread is open, so every rail entry that needs one is drawn
 /// off and says why, as on a bot's own page; Terminal stays.
 pub(crate) fn rail_rows_off(rows: Vec<RailRow<'_>>) -> Vec<RailRow<'_>> {
-    rows.into_iter().map(|r| if r.id == "terminal" { r } else { RailRow { state: "disabled", why: "Open a thread to use this" /* i18n-ok: drawn through trs (gpui.rail.no.thread) */, present: false, ..r } }).collect()
+    rows.into_iter().map(|r| if r.id == "terminal" { r } else { RailRow { state: "disabled", why: "Open a thread to use this" /* i18n-ok: drawn through trs (gpui.rail.no.thread) */, present: false, fold: true, badge: None, ..r } }).collect()
 }
 /// The top bar's crumb after Backplane on a bot's, a room's or a remote bot's page: Some(None) for a bot (its chat's title, the bot's name, follows),
 /// `#room` for a room, the bot's name for a remote one; None on any other page (the project's crumb).
@@ -137,6 +144,41 @@ fn viewer_row_on(row: &RailRow, kicad_on: Option<&str>, pending: Option<&str>, a
 fn split_shows(open: &str, id: &str) -> bool { open == "split" && matches!(id, "board" | "schematic" | "3d") }
 /// A rail row the rail does not draw: the hub's layout rows (Split), offered from the pane's layout menu and their key instead.
 pub(crate) fn rail_row_hidden(group: &str) -> bool { group == "layout" }
+/// What a rail row's tooltip says under its name and key: what Review holds, and its badge in words.
+fn rail_tip_lines(id: &str, badge: Option<(&str, &str)>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if id == "review" { lines.push(["review.bom", "review.checks", "review.comments", "review.release"].map(crate::i18n::t).join(", ")); }
+    match (id, badge) {
+        ("diff", Some((n, _))) if !n.is_empty() => lines.push(tf("gpui.rail.badge.diff", &[("n", n.into())])),
+        ("review", Some((n, _))) if !n.is_empty() => lines.push(tf("gpui.rail.badge.review", &[("n", n.into())])),
+        ("terminal", Some(_)) => lines.push(crate::i18n::t("gpui.rail.badge.terminal")),
+        ("browser", Some(_)) => lines.push(crate::i18n::t("gpui.rail.badge.browser")),
+        _ => {}
+    }
+    lines
+}
+/// The room a tools-only page's header keeps free at its right end for the rail's tool button (Terminal: icon, word, padding, the gap to the
+/// edge), before the text size's scale: the header's own controls (Keep this room) end left of it, never under it.
+pub(crate) const RAIL_TOOL_ROOM: f32 = 116.;
+/// Whether the rail draws tools only (and at least one): then it is no column, its tools are buttons at the page's top right.
+fn rail_tools_only(groups: &[&str]) -> bool { !groups.is_empty() && groups.iter().all(|g| *g == "tools") }
+/// A badge's colour token: the hub's tone when it is one of the theme's, else dim.
+fn rail_badge_tone(tone: &str) -> &'static str { match tone { "accent" => "accent", "bad" => "bad", "warn" => "warn", "ok" => "ok", _ => "dim" } }
+/// A rail row's live signal at the icon's top right: a count in a small box, or a dot when the hub sends no text. Tone is never the only
+/// cue: an error's box is filled, a warning's is an outline, a plain count's is tinted, so they differ in greyscale too.
+fn rail_badge(light: bool, text: &str, tone: &str) -> Div {
+    let tone = rail_badge_tone(tone);
+    let ink = theme::color(light, tone);
+    let at = div().absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(45.));
+    if text.is_empty() { return at.size(crate::scale::tpx(6.)).bg(ink); }
+    let at = at.h(crate::scale::tpx(13.)).min_w(crate::scale::tpx(13.)).px(crate::scale::tpx(3.)).flex().items_center().justify_center()
+        .border_1().border_color(ink).text_size(crate::scale::tpx(9.)).line_height(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD);
+    match tone {
+        "bad" => at.bg(ink).text_color(theme::color(light, "bg")),
+        "warn" => at.bg(theme::color(light, "panel")).text_color(ink),
+        _ => at.bg(theme::color(light, "panel")).child(div().absolute().inset_0().bg(gpui::Rgba { a: 0.18, ..ink })).text_color(ink),
+    }.child(text.to_owned())
+}
 
 /// Whether `BACKPLANE_GPUI_RECTS` is enabled for the process (checked once; off in normal use).
 pub(crate) fn rail_rects_on() -> bool {
@@ -210,7 +252,7 @@ pub(crate) fn block_in(node: &Value, light: bool, depth: usize, reg: Option<&cra
             list.into_any_element()
         }
         "pre" => { inline_text(node, &mut text); div().font(art::mono_font()).w_full().bg(c("raise")).border_1().border_color(c("line")).p_2().text_size(crate::scale::tpx(12.)).child(words(text)).into_any_element() }
-        t if t.starts_with('h') && t.len() == 2 => { inline_text(node, &mut text); div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(15.)).child(words(text)).into_any_element() }
+        t if t.starts_with('h') && t.len() == 2 => { inline_text(node, &mut text); div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(18.)).child(words(text)).into_any_element() }
         "blockquote" => {
             let mut q = div().border_l_2().border_color(c("line")).pl_3().text_color(c("dim"));
             if depth < 4 { for k in node["kids"].as_array().into_iter().flatten() { q = q.child(block_in(k, light, depth + 1, reg)); } }
@@ -576,12 +618,12 @@ impl Backplane {
         let light = self.light();
         let c = |name: &str| theme::color(light, name);
         let reg = self.screens.reg.clone();
-        let e = self.data["thread"]["entries"][ei].clone();
-        let id = string(&e, "id");
+        let e = &self.data["thread"]["entries"][ei];
+        let id = string(e, "id");
         reg.borrow_mut().enter(ei, &id);
         let kind = e["kind"].as_str().unwrap_or("");
-        let text = string(&e, "text");
-        let stamp = string(&e, "stamp");
+        let text = string(e, "text");
+        let stamp = string(e, "stamp");
         // a reply whose stream was on screen takes the streamed row's place as it is: no fade, no slide
         let was_streamed = kind == "assistant" && !id.starts_with('@') && !self.screens.streamed.is_empty() && { let a: String = self.screens.streamed.trim().chars().take(60).collect(); text.trim_start().starts_with(&a) };
         let allow_rel = {
@@ -602,7 +644,7 @@ impl Backplane {
                         other_ref_words.push(word);
                     }
                 }
-                let (body, inline_models) = crate::screens::timeline::user_text_with_models_scoped(&reg, light, &text, &other_ref_words, &model_chips, allow_rel);
+                let (body, inline_models) = crate::screens::timeline::user_text_with_models_cached(&mut self.screens.parsed, &id, &reg, light, &text, &other_ref_words, &model_chips, allow_rel);
                 let wide = crate::screens::timeline::bubble_full_width_with_chips(&text, &e["attachments"], !inline_models.is_empty());
                 let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, self.screens.attacher.target.as_ref(), &self.screens.images);
                 // r05: a follow-up the agent has not read yet: its text a step dimmer, its time ("not read yet · 06:13") in the queued colour
@@ -635,7 +677,7 @@ impl Backplane {
                 }
             }
             "fold" => {
-                let value = string(&e, "value");
+                let value = string(e, "value");
                 self.screens.parts.rows_ctl.push(CtlEntry { id: format!("fold:{id}"), label: text.clone(), ctl: Ctl::Fold(value.clone()) });
                 // the label is one clipped line beside the chevron, never wider than the row; the chevron is centred on it
                 div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(
@@ -646,15 +688,12 @@ impl Backplane {
                         // a click opens and shuts it, and the keyboard too: Tab to it, Enter or Space (screens/thought.rs)
                         .map(|d| crate::screens::thought::keyed(d, &id, value, light, cx))).into_any_element()
             }
-            // the agent still working: a blue square that breathes beside the word (the one animation on screen, only while this row is; blue as the sidebar's and the head's working dots, 0.14's --st-work)
+            // the agent still working: a blue square that breathes beside the word in its own isolated view so the 83 ms pulse never rebuilds the timeline
             "assistant" if id.starts_with("@live:") || id.starts_with("@working:") => {
-                // drawn at crate::part::PULSE's rate, not every display frame: each step draws this part (the visible messages) and the root's shell again
-                let (d, dots) = crate::part::pulse(self.started.elapsed());
-                self.screens.parts.tick(Backplane::timeline_part, crate::part::PULSE, cx);
-                let square = div().size(px(12.)).flex_shrink_0().flex().items_center().justify_center().child(div().size(px(5. + 7. * d)).opacity(0.45 + 0.55 * d).bg(c("accent")));
-                div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().items_center().gap_2().text_color(c("dim")).child(square)
-                    // the dots count up and start over: "Working." "Working.." "Working..." (a fixed width so the line does not jitter)
-                    .child(div().min_w(px(86.)).child(format!("{}{}", trs("Working"), ".".repeat(dots)))).into_any_element()
+                let started = self.started;
+                let pulse = self.screens.working_pulse.get_or_insert_with(|| cx.new(|_| crate::screens::timeline::WorkingPulse::new(started, light))).clone();
+                if pulse.read(cx).light != light { pulse.update(cx, |p, _| p.light = light); }
+                div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(pulse).into_any_element()
             }
             "assistant" => {
                 let mut col = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().flex_col().gap_2();
@@ -668,7 +707,7 @@ impl Backplane {
                 let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, streaming, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
                 let tools = if streaming { div() } else { msg_tools(cx, light, &id, &text, del) };
                 // s04: a reply inside a turn has no stamp of its own; its time (`hover`) shows while the pointer is on it
-                let hover = string(&e, "hover"); let group = SharedString::from(format!("msg-{id}"));
+                let hover = string(e, "hover"); let group = SharedString::from(format!("msg-{id}"));
                 // (after Copy and Reply, so the hidden time leaves no gap in front of them)
                 let foot = div().flex().items_center().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint"));
                 // (the stamp, "Finished 03:55 · 46s", is selectable as the reply above it is)
@@ -676,27 +715,28 @@ impl Backplane {
                     else { foot.child(if stamp.is_empty() { div().into_any_element() } else { crate::screens::timeline::line_text(&reg, light, crate::i18n::trs(&stamp), "") }).child(tools) };
                 col.group(group).when(!streaming, |d| d.child(foot)).into_any_element()
             }
-            "term" => self.term_card(&e, light, cx),
-            "handoff" => crate::screens::handoff::card(cx, light, &e),
-            "halt" => crate::screens::halt::card(self, cx, light, &e),
-            "step" => crate::screens::histbar::step_row(cx, light, &e),
+            "term" => { let e = e.clone(); self.term_card(&e, light, cx) }
+            "handoff" => crate::screens::handoff::card(cx, light, e),
+            "halt" => { let e = e.clone(); crate::screens::halt::card(self, cx, light, &e) }
+            "step" => crate::screens::histbar::step_row(cx, light, e),
             // an Agent or Task call: its subagent's own view opens from it (the hub names it `sub`)
-            _ if !string(&e, "sub").is_empty() => {
-                let key = string(&e, "sub");
-                self.screens.parts.rows_ctl.push(CtlEntry { id: format!("sub:{key}"), label: string(&e, "label"), ctl: Ctl::Sub(key.clone()) });
+            _ if !string(e, "sub").is_empty() => {
+                let key = string(e, "sub");
+                self.screens.parts.rows_ctl.push(CtlEntry { id: format!("sub:{key}"), label: string(e, "label"), ctl: Ctl::Sub(key.clone()) });
                 let rid = format!("sub:{key}");
                 with_rect(div().id(SharedString::from(format!("e-{id}"))), || rid).w_full().flex().items_center().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")))
                     .on_click(cx.listener(move |this, _, _, cx| this.sub_open(key.clone(), cx)))
-                    .child(div().flex_shrink_0().text_color(c("faint")).child(string(&e, "label"))).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string()))
+                    .child(div().flex_shrink_0().text_color(c("faint")).child(string(e, "label"))).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string()))
                     .child(div().flex_shrink_0().text_color(c("accent")).child(trs("Open"))).child(ic(light, "chevron-right", 12., "accent")).into_any_element()
             }
             // s03: the call that runs now, in an open fold of the running turn: its name in the accent with the live mark beside it
             _ if !text.is_empty() && e["now"] == true => div().id(SharedString::from(format!("e-{id}"))).flex().items_center().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("text"))
-                .child(div().size(px(6.)).flex_shrink_0().bg(c("accent"))).child(div().text_color(c("accent")).child(string(&e, "label"))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string())).into_any_element(),
+                .child(div().size(px(6.)).flex_shrink_0().bg(c("accent"))).child(div().text_color(c("accent")).child(string(e, "label"))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string())).into_any_element(),
             // a thought (#1325): folded to its first line, opened by a click or Enter on it (screens/thought.rs), as a run of tool calls is
             _ if e["folds"] == true && !text.is_empty() => {
                 let body = match e["blocks"].as_array() { Some(b) if e["open"] == true && !b.is_empty() => { let parsed = self.screens.parsed.get(&id, &text, b); crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) }
                     _ if e["open"] == true => vec![crate::screens::timeline::user_text_scoped(&reg, light, &text, &[], allow_rel)], _ => vec![] };
+                let e = e.clone();
                 crate::screens::thought::row(self, cx, light, &e, body)
             }
             // an activity: its kind faint, what it did on one line (a heredoc's first line, "…"), as 0.14's .act; an error, a warning or a restart says all of it
@@ -704,7 +744,7 @@ impl Backplane {
                 // a row of a run the person opened (the hub's `run`; a steer is one too): all the call says, wrapped and selectable, where it was one clipped
                 // line. The hub sends these rows only while the run is open and bounds each (present/thread.rs `detail`), and the list draws only the rows
                 // on screen, so a shut run costs its one row.
-                let tone = string(&e, "tone"); let in_run = run_row(&e); let whole = act_whole(&tone) || in_run;
+                let tone = string(e, "tone"); let in_run = run_row(e); let whole = act_whole(&tone) || in_run;
                 let body = match e["blocks"].as_array() {
                     Some(b) if !b.is_empty() => {
                         let parsed = self.screens.parsed.get(&id, &text, b);
@@ -719,11 +759,11 @@ impl Backplane {
                 };
                 // a long or many-line row drawn on one line: all of it under the pointer
                 let tip = (!whole && e["blocks"].as_array().map_or(true, |b| b.is_empty()) && act_cut(&text)).then(|| text.chars().take(2000).collect::<String>());
-                div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(div().flex_shrink_0().text_color(c("faint")).child(crate::i18n::trs(&string(&e, "label")))).child(body)
+                div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(div().flex_shrink_0().text_color(c("faint")).child(crate::i18n::trs(&string(e, "label")))).child(body)
                     .when_some(tip, |d, t| d.tooltip(crate::keys::tip_raw(&t, "", light))).into_any_element()
             }
             // a call whose summary is only its name (WebSearch, TaskUpdate...): its name alone, so an open fold shows as many rows as it counts
-            _ if !string(&e, "label").is_empty() => div().id(SharedString::from(format!("e-{id}"))).flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(&e, "label")).into_any_element(),
+            _ if !string(e, "label").is_empty() => div().id(SharedString::from(format!("e-{id}"))).flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(e, "label")).into_any_element(),
             _ => div().into_any_element(),
         };
         // the message the find bar (or Find across threads) is on: a band in the accent beside it
@@ -1355,10 +1395,18 @@ impl Render for Backplane {
         let (mut m_page_lit, mut m_page_entries, mut m_page_disabled): (Vec<&str>, Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new(), Vec::new());
         let (mut m_tool_lit, mut m_tool_entries, mut m_tool_disabled): (Vec<&str>, Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new(), Vec::new());
         // a layout row has no button: a script still reaches it by its old id (`rail:Split`)
-        for row in rows.iter().filter(|row| rail_row_hidden(row.group) && row.state != "disabled") {
-            ctl.push(CtlEntry { id: format!("rail:{}", row.label), label: row.label.into(), ctl: Ctl::Rail(row.id.into()) });
+        // (so does an entry offered from another's header: `rail:Gerbers`, `rail:Simulation`)
+        for row in rows.iter().filter(|row| (rail_row_hidden(row.group) || !row.under.is_empty()) && row.state != "disabled") {
+            let action = if row.id == "simulation" { Ctl::KicadAct("simulation".into()) } else { Ctl::Rail(row.id.into()) };
+            ctl.push(CtlEntry { id: format!("rail:{}", row.label), label: row.label.into(), ctl: action });
         }
-        let rows: Vec<_> = rows.into_iter().filter(|row| !rail_row_hidden(row.group)).collect();
+        // an entry offered from another's header (the hub's `under`) lights that row while it is on show, so the rail never has none lit
+        let lit_under: Vec<&str> = rows.iter().filter(|row| !row.under.is_empty() && row.state != "disabled"
+            && viewer_row_on(row, kicad_on, self.screens.rail_pending.as_deref(), &active_kind)).map(|row| row.under).collect();
+        let rows: Vec<_> = rows.into_iter().filter(|row| !rail_row_hidden(row.group) && !row.fold).collect();
+        // a page whose rail draws tools only (a room's: the hub folds every entry that needs a thread): no column; the tool is a small
+        // button at the page's top right, with the same key, and the page takes the width
+        let tools_only = rail_tools_only(&rows.iter().map(|row| row.group).collect::<Vec<_>>());
         let labels: Vec<_> = rows.iter().map(|row| trs(row.label)).collect();
         let (label_size, ellipsis) = self.screens.rail_labels.size(&labels, &self.local.font, f32::from(crate::scale::tpx(11.)), window);
         for (row, label) in rows.into_iter().zip(labels) {
@@ -1375,7 +1423,7 @@ impl Render for Backplane {
             let disabled = row.state == "disabled";
             let active = !disabled && match id {
                 "terminal" => self.screens.term.open,
-                _ => viewer_row_on(&row, kicad_on, self.screens.rail_pending.as_deref(), &active_kind),
+                _ => lit_under.contains(&id) || viewer_row_on(&row, kicad_on, self.screens.rail_pending.as_deref(), &active_kind),
             };
             if !is_tool {
                 if active { selected_row = Some((row.id, page_top)); }
@@ -1397,6 +1445,13 @@ impl Render for Backplane {
                 .text_color(c(if active { "text" } else if disabled { "rail-disabled" } else { "dim" }))
                 .child(ic(light, icon_resolved.unwrap_or("folder"), 18., if active { "accent" } else if disabled { "rail-disabled-icon" } else { "dim" })).child(div().max_w_full().when(ellipsis, |d| d.whitespace_nowrap().overflow_hidden().text_ellipsis()).child(label))
                 .child({ let at = at.clone(); canvas(move |b, _, _| at.set(b), |_, _, _, _| ()).absolute().inset_0() });
+            if tools_only {
+                button = button.flex_row().h(crate::scale::tpx(26.)).px_2().gap_1().border_1().border_color(c(if active { "accent" } else { "line" })).bg(c("panel"));
+            }
+            if let Some((text, tone)) = row.badge.filter(|_| !disabled) {
+                let text = text.to_owned();
+                button = button.child(rail_badge(light, &text, tone).when(tools_only, |d| d.top(crate::scale::tpx(2.)).left(crate::scale::tpx(20.))).when(art::rects_on(), |d| d.child(art::probe_rect(format!("rail-badge:{id}:{text}")))));
+            }
             if disabled {
                 button = button.tooltip(crate::keys::tip_left_of(&crate::i18n::tr(row.why), light, at.clone()));
                 if collect_inv {
@@ -1424,6 +1479,7 @@ impl Render for Backplane {
                 let add_beside = !is_tool && id != "split" && layout["focus"].is_string()
                     && !dock_editor_active;
                 let mut tooltip = crate::keys::tip_text(&trs(row.label), &hint);
+                for line in rail_tip_lines(id, row.badge) { tooltip.push('\n'); tooltip.push_str(&line); }
                 if add_beside {
                     tooltip.push('\n');
                     tooltip.push_str(&crate::i18n::t("viewer.tile.rail.add"));
@@ -1435,6 +1491,21 @@ impl Render for Backplane {
                 }
                 button = button.cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text")))
                     .tooltip(crate::keys::tip_left_of(&tooltip, light, at.clone())).children(cap_el);
+                // Add beside in one press: a plus at the row's top left while the pointer is on a row that is not the one on show
+                // (what Shift-click and the middle button do, without having to know them).
+                if add_beside && !active {
+                    let kind = id.to_owned();
+                    let group = SharedString::from(format!("rail-row-{id}"));
+                    let plus = div().id(SharedString::from(format!("rail-add-{id}"))).absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.))
+                        .size(crate::scale::tpx(18.)).flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel"))
+                        .invisible().group_hover(group.clone(), |s| s.visible()).hover(|s| s.border_color(c("accent")))
+                        .child(ic(light, "plus", 13., "text"))
+                        .tooltip(crate::keys::tip(&crate::i18n::t("gpui.rail.add.beside"), "", light))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { crate::screens::tile_menu::rail_add(this, &kind, cx); cx.stop_propagation(); }));
+                    ctl.push(CtlEntry { id: format!("rail-add:{}", row.label), label: row.label.into(), ctl: Ctl::None });
+                    // (its probe is a box of its own: `with_rect` would put the plus back in the row's flow)
+                    button = button.group(group).when(art::rects_on(), |b| b.child(div().absolute().top(crate::scale::tpx(3.)).left(crate::scale::tpx(6.)).size(crate::scale::tpx(18.)).child(art::probe_rect(format!("rail-add:{id}"))))).child(plus);
+                }
                 let action = match id {
                     "terminal" => Ctl::ToggleTerminal, "commands" => Ctl::OpenPalette, "simulation" => Ctl::KicadAct("simulation".into()),
                     "diff" => Ctl::Node("diff".into(), "".into()), _ => Ctl::Rail(id.into()),
@@ -1757,7 +1828,9 @@ impl Render for Backplane {
                 .children(crate::perf::mark("viewer"))
                 .children(crate::screens::viewer::is_open(thread).then(|| self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx)).and_then(|page| crate::screens::viewer::pane(cx, light, thread, page)))
                 // right rail
-                .child(div().w(px(72.)).h_full().flex_shrink_0().relative().child(art::probe("rail")).children(crate::perf::mark("rail")).border_l_1().border_color(c("rule")).flex().flex_col().py_2().when(kscreen, |d| d.w(px(0.)).border_l_0().py_0().overflow_hidden()).when(!kscreen, |d| d.child(rail_sections(self.screens.rail_scroll.clone(), reveal, rail_pages, rail_tools, c("rail-rule"))))))
+                .child(div().w(px(72.)).h_full().flex_shrink_0().relative().child(art::probe("rail")).children(crate::perf::mark("rail")).border_l_1().border_color(c("rule")).flex().flex_col().py_2().when(kscreen, |d| d.w(px(0.)).border_l_0().py_0().overflow_hidden()).when(tools_only && !kscreen, |d| d.w(px(0.)).border_l_0().py_0())
+                    .map(|d| if kscreen { d } else if tools_only { d.child(div().absolute().top(crate::scale::tpx(5.)).right(px(8.)).flex().gap_1().children(rail_tools)) }
+                        else { d.child(rail_sections(self.screens.rail_scroll.clone(), reveal, rail_pages, rail_tools, c("rail-rule"))) })))
             // the one-time telemetry notice (screens/tmnotice.rs)
             .children({ let (n, shown) = (self.screens.tm_notice.clone(), self.screens.tm_shown.clone()); crate::screens::tmnotice::strip(cx, n.as_ref(), &shown, light) })
             // the one-time notice that the hub no longer pushes on its own (#1171)
@@ -1939,7 +2012,7 @@ mod tests {
         }
     }
 
-    use super::{bot_crumb, kicad_lit_id, kicad_rail_id, rail_inventory_json, rail_lit_id, rail_metric_change, rail_off_page, rail_rows, rail_rows_off, viewer_row_on, RailInvRow, RailRow};
+    use super::{bot_crumb, kicad_lit_id, kicad_rail_id, rail_inventory_json, rail_lit_id, rail_metric_change, rail_off_page, rail_rows, rail_rows_off, rail_badge_tone, rail_tip_lines, rail_tools_only, viewer_row_on, RailInvRow, RailRow};
     use serde_json::{json, Value};
     #[test]
     fn rail_rows_follow_hub_order_content_and_empty_list() {
@@ -1990,6 +2063,26 @@ mod tests {
         }
         assert_eq!(super::rail_layout(px(160.), px(48.), 0), (px(160.), px(0.)));
     }
+    #[test]
+    fn hub_rows_carry_fold_and_badge_and_a_page_with_no_thread_folds_all_but_the_terminal() {
+        let viewer = serde_json::json!({"rail": [
+            {"id": "board", "state": "disabled", "group": "design", "fold": true, "why": "No board in this project"},
+            {"id": "diff", "state": "off", "group": "work", "badge": {"text": "3", "tone": "accent"}},
+            {"id": "browser", "state": "off", "group": "work", "badge": {"tone": "ok"}},
+            {"id": "terminal", "state": "off", "group": "tools"}]});
+        let rows = rail_rows(&viewer, false);
+        assert_eq!(rows.iter().map(|r| (r.id, r.fold, r.badge)).collect::<Vec<_>>(),
+            [("board", true, None), ("diff", false, Some(("3", "accent"))), ("browser", false, Some(("", "ok"))), ("terminal", false, None)]);
+        let off = rail_rows_off(rows);
+        assert_eq!(off.iter().filter(|r| !r.fold).map(|r| r.id).collect::<Vec<_>>(), ["terminal"]);
+        assert!(off.iter().all(|r| r.badge.is_none()));
+        assert_eq!(rail_tip_lines("review", Some(("12", "bad"))), ["BOM, Checks, Comments, Release", "12 checks failing"]);
+        assert_eq!(rail_tip_lines("diff", Some(("99+", "accent"))), ["99+ files changed"]);
+        assert!(rail_tip_lines("files", None).is_empty() && rail_tip_lines("terminal", None).is_empty());
+        assert!(rail_tools_only(&["tools"]) && !rail_tools_only(&[]) && !rail_tools_only(&["work", "tools"]));
+        assert_eq!(["accent", "bad", "warn", "ok", "odd"].map(rail_badge_tone), ["accent", "bad", "warn", "ok", "dim"]);
+    }
+
     #[test]
     fn pending_press_lights_the_target_until_the_hub_replies() {
         let files = RailRow { id: "files", state: "on", ..Default::default() };
@@ -2266,11 +2359,11 @@ mod home_tests {
         assert_eq!(home_away_line(&json!({"kind":"local","name":"desk","online":true,"queuedCount":0})), None);
         let (away_txt, away_err) = home_away_line(&json!({"kind":"peer","name":"desktop","online":false,"awaySince":50520000,"queuedCount":3})).unwrap();
         assert!(!away_err);
-        /* i18n-ok: test */ assert!(away_txt.starts_with("Home (desktop) is away since ") && away_txt.ends_with(" \u{b7} 3 queued"), "{away_txt}");
+        /* i18n-ok: test */ assert!(away_txt.starts_with("Uberbot is on desktop, which has not answered since ") && away_txt.ends_with(" \u{b7} 3 queued"), "{away_txt}");
         let mv = home_away_line(&json!({"kind":"peer","name":"desktop","online":true,"moving":{"to":"laptop","state":"moving","step":"copying"}}));
-        /* i18n-ok: test */ assert_eq!(mv, Some(("Moving home to laptop: copying".into(), false)));
+        /* i18n-ok: test */ assert_eq!(mv, Some(("Moving Uberbot to laptop: copying".into(), false)));
         let fail = home_away_line(&json!({"kind":"peer","name":"desktop","online":true,"moving":{"to":"laptop","state":"failed","note":"disk full"}}));
-        /* i18n-ok: test */ assert_eq!(fail, Some(("Home move failed: disk full".into(), true)));
+        /* i18n-ok: test */ assert_eq!(fail, Some(("Uberbot did not move: disk full".into(), true)));
     }
 
     #[test]

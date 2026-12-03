@@ -26,33 +26,34 @@ pub fn account_rows(v: &Value) -> Vec<Value> {
     if a.is_object() && !s(a, "email").is_empty() {
         let plan = if s(a, "plan").is_empty() { String::new() } else { format!("{} plan. ", s(a, "plan")) };
         let left = if a["hours"].as_f64().unwrap_or(0.0) > 0.0 { format!("{} of {} plan hours left until {}.", hours(a["hours_left"].as_f64().unwrap_or(0.0)), hours(a["hours"].as_f64().unwrap_or(0.0)), day(s(a, "period_end"))) } else { String::new() };
-        r.push(row(&format!("Boat account: {}", s(a, "email")), &format!("{plan}{left} Boat bills this account; Backplane does not."), vec![btn("Forget", "alwayson-forget", "", false)]));
-        if a["can_start"] == false { r.push(tone(row("Boat will not start a sandbox now", s(a, "blocked"), vec![btn("Open Boat", "open-url", "https://boat.dev/dashboard?tab=billing", false)]), "warn")) }
+        r.push(row(&format!("Hosting account: {}", s(a, "email")), &format!("{plan}{left} The hosting provider bills this account; Backplane does not."), vec![btn("Forget", "alwayson-forget", "", false)]));
+        if a["can_start"] == false { r.push(tone(row("The hosting provider will not start a Cloud VM now", s(a, "blocked"), vec![btn("Open the provider's dashboard", "open-url", "https://boat.dev/dashboard?tab=billing", false)]), "warn")) }
         let lacks: Vec<&str> = a["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         if !lacks.is_empty() {
-            let what = if lacks.contains(&"sandbox.create") { "This key cannot make a Boat" } else { "This key cannot run an always-on Boat" };
-            r.push(tone(row(what, &format!("It lacks {}. Make a key with the command below, or on boat.dev, Dashboard, API Keys, with these actions: {}. Then Forget this one and paste the new key.", lacks.join(", "), super::boat::ACTIONS.join(", ")),
+            let what = if lacks.contains(&"sandbox.create") { "This key cannot make a Cloud VM" } else { "This key cannot run an always-on Cloud VM" };
+            r.push(tone(row(what, &format!("It lacks {}. Make a key with the command below, or on the provider's dashboard, API Keys, with these actions: {}. Then Forget this one and paste the new key.", lacks.join(", "), super::boat::ACTIONS.join(", ")),
                 vec![btn("Copy the command", "copy", &super::boat::key_command(), true), btn("Forget this key", "alwayson-forget", "", false)]), "bad"));
         } else if a["actions"].as_array().map_or(false, |x| x.iter().any(|v| v == "*")) && v["login_err"].as_str().map_or(true, str::is_empty) && a["session"] != true {
-            r.push(tone(row("This key can do everything on your account", "The always-on Boat needs less. A key with only what it needs is safer: make one with the command below, then Forget this one and paste the new key.",
+            r.push(tone(row("This key can do everything on your account", "The always-on Cloud VM needs less. A key with only what it needs is safer: make one with the command below, then Forget this one and paste the new key.",
                 vec![btn("Copy the command", "copy", &super::boat::key_command(), false)]), "warn"));
         }
         return r
     }
-    if v["key"] == true && v["account_err"].as_str().map_or(true, str::is_empty) { return vec![row("Boat account", "Reading your account.", vec![])] }
-    if let Some(e) = v["account_err"].as_str().filter(|e| !e.is_empty()) { r.push(tone(row("Boat account", e, vec![btn("Try again", "alwayson-account", "", false), btn("Forget the key", "alwayson-forget", "", false)]), "bad")) }
+    if v["key"] == true && v["account_err"].as_str().map_or(true, str::is_empty) { return vec![row("Hosting account", "Reading your account.", vec![])] }
+    if let Some(e) = v["account_err"].as_str().filter(|e| !e.is_empty()) { r.push(tone(row("Hosting account", e, vec![btn("Try again", "alwayson-account", "", false), btn("Forget the key", "alwayson-forget", "", false)]), "bad")) }
     let l = &v["login"];
     if l.is_object() && !s(l, "url").is_empty() {
-        r.push(row("Finish signing in to Boat", &format!("Open the page and sign in{}. This page carries on by itself.", if s(l, "code").is_empty() { String::new() } else { format!("; Boat shows the code {}", s(l, "code")) }),
+        r.push(row("Finish signing in to the hosting provider", &format!("Open the page and sign in{}. This page carries on by itself.", if s(l, "code").is_empty() { String::new() } else { format!("; the page shows the code {}", s(l, "code")) }),
             vec![btn("Open the sign-in page", "open-url", s(l, "url"), true), btn("Cancel", "alwayson-login-cancel", "", false)]));
     } else {
-        r.push(row("Connect your Boat account", "Your own Boat account runs the always-on machine, and Boat bills it. Sign in, or paste an API key below.",
+        r.push(row("Connect a hosting account", "Your own hosting account runs the always-on machine and the hosting provider bills it, not Backplane. Sign in, or paste an API key below.",
             vec![btn("Sign in with GitHub", "alwayson-login", "github", true), btn("Sign in with Google", "alwayson-login", "google", false)]));
     }
-    if let Some(e) = v["login_err"].as_str().filter(|e| !e.is_empty()) { r.push(tone(row("Boat sign-in", e, vec![]), "warn")) }
-    let (f, b) = vault_box(super::boat::KEY, "Boat account for the always-on machine", "Boat API key, boat_...");
-    let mut k = row("Or paste an API key", &format!("Make a key with only what the always-on Boat needs, with Boat's command: {}. Or on boat.dev, Dashboard, API Keys: New key, expiry a year, with these actions: {}. It is kept in this computer's vault.", super::boat::key_command(), super::boat::ACTIONS.join(", ")),
-        vec![b, btn("Copy the command", "copy", &super::boat::key_command(), false), btn("Open Boat", "open-url", "https://boat.dev/dashboard?tab=api-keys", false)]);
+    if let Some(e) = v["login_err"].as_str().filter(|e| !e.is_empty()) { r.push(tone(row("Hosting sign-in", e, vec![]), "warn")) }
+    let (f, b) = vault_box(super::boat::KEY, "Hosting account for the always-on Cloud VM", "Hosting API key");
+    let mut k = row("Or paste an API key", "For a key you made yourself: it needs only the actions the copied command names. It is kept in this computer's vault.",
+        vec![b, btn("Copy the command that makes one", "copy", &super::boat::key_command(), false), btn("Open the provider's dashboard", "open-url", "https://boat.dev/dashboard?tab=api-keys", false)]);
+    k["adv"] = json!(true);
     k["fields"] = json!([f]);
     r.push(k);
     r
@@ -69,23 +70,23 @@ pub fn make_rows(v: &Value) -> Vec<Value> {
     }
     r.push(row("Memory", s(v, "need"), vec![]));
     let d = v["dictation"] != false;
-    r.push(row("Hear dictation there", "Installs local dictation on the Boat, so phones and the ring are heard there. About 0.5 GB to download, and 0.7 to 1.2 GB of memory while it listens.",
+    r.push(row("Hear dictation there", "Installs local dictation on the Cloud VM, so phones and the ring are heard there. About 0.5 GB to download, and 0.7 to 1.2 GB of memory while it listens.",
         vec![btn("On", "alwayson-dictation", "on", d), btn("Off", "alwayson-dictation", "off", !d)]));
     if v["network"] == "tailnet" {
-        r.push(row("Reached over your tailnet", "This computer is on Tailscale: the Boat joins your tailnet, so only your devices reach it.", vec![btn("Use Boat's public address instead", "alwayson-network", "public", false)]));
+        r.push(row("Reached over your tailnet", "This computer is on Tailscale: the Cloud VM joins your tailnet, so only your devices reach it.", vec![btn("Use a public address instead", "alwayson-network", "public", false)]));
         if v["ts_key"] != true {
-            let (f, b) = vault_box(super::TS_KEY, "Tailscale auth key for the always-on Boat", "Tailscale auth key, tskey-auth-...");
-            let mut k = row("Tailscale auth key", "Make one in Tailscale's admin console, Settings, Keys: not reusable, pre-approved. It is sent to the Boat once and deleted there.", vec![b, btn("Open Tailscale", "open-url", "https://login.tailscale.com/admin/settings/keys", false)]);
+            let (f, b) = vault_box(super::TS_KEY, "Tailscale auth key for the always-on Cloud VM", "Tailscale auth key, tskey-auth-...");
+            let mut k = row("Tailscale auth key", "Make one in Tailscale's admin console, Settings, Keys: not reusable, pre-approved. It is sent to the Cloud VM once and deleted there.", vec![b, btn("Open Tailscale", "open-url", "https://login.tailscale.com/admin/settings/keys", false)]);
             k["fields"] = json!([f]);
             r.push(k);
         }
     } else {
-        r.push(row("Reached at Boat's public address", "A fixed https address on boat.dev. Anyone can reach it, so everything but pairing and hooks needs this computer's or a paired device's credential.",
+        r.push(row("Reached at a public address", "A fixed https address from the hosting provider. Anyone can reach it, so everything but pairing and hooks needs this computer's or a paired device's credential.",
             vec![if v["tailnet"] == true { btn("Use my tailnet", "alwayson-network", "tailnet", false) } else { Value::Null }].into_iter().filter(|b| !b.is_null()).collect()));
     }
     let lacks = v["account"]["missing"].as_array().map_or(false, |m| !m.is_empty());
     let ready = v["account"]["email"].as_str().map_or(false, |e| !e.is_empty()) && (v["network"] != "tailnet" || v["ts_key"] == true) && !lacks;
-    let why = if lacks { "This key cannot make and run the Boat: see above." } else if v["network"] == "tailnet" && v["ts_key"] != true { "Paste the Tailscale auth key first." } else { "Connect your Boat account first." };
+    let why = if lacks { "This key cannot make and run the Cloud VM: see above." } else if v["network"] == "tailnet" && v["ts_key"] != true { "Paste the Tailscale auth key first." } else { "Connect a hosting account first." };
     r.push(row("Make it", if ready { "Takes about five minutes. You can leave this page; it carries on." } else { why }, if ready { vec![btn("Make it", "alwayson-make", "", true)] } else { vec![] }));
     r
 }
@@ -98,7 +99,7 @@ pub fn progress_rows(v: &Value) -> Vec<Value> {
     let line = steps.iter().map(|x| format!("{} {}", mark(s(x, "state")), s(x, "label"))).collect::<Vec<_>>().join("   ");
     let failed = steps.iter().find(|x| x["state"] == "fail");
     let running = v["running"] == true;
-    let title = if running { "Making your always-on Boat" } else if failed.is_some() { "Your always-on Boat is not finished" } else { "Your always-on Boat is ready" };
+    let title = if running { "Making your always-on Cloud VM" } else if failed.is_some() { "Your always-on Cloud VM is not finished" } else { "Your always-on Cloud VM is ready" };
     let mut r = vec![row(title, &line, vec![])];
     if let Some(f) = failed {
         let mut b = vec![btn("Try again", "alwayson-retry", "", true)];
@@ -109,7 +110,7 @@ pub fn progress_rows(v: &Value) -> Vec<Value> {
     r
 }
 fn delete_note(v: &Value) -> String {
-    format!("Deletes the Boat {} and everything on it: its hub's home, and the bots and threads there. Its link to this computer goes too, and Boat stops billing for it.", s(&v["boat"], "id"))
+    format!("Deletes the Cloud VM {} and everything on it: its hub's home, and the bots and threads there. Its link to this computer goes too, and the hosting provider stops billing for it.", s(&v["boat"], "id"))
 }
 
 /// Sub-steps 3 and 4 once a machine is linked: sign it in to the agents (present/signin_there.rs: its button opens that machine's panel),
@@ -119,18 +120,21 @@ pub fn after_rows(link: &str, name: &str) -> Vec<Value> { after_rows_with(link, 
 pub fn after_rows_with(link: &str, name: &str, v: &Value) -> Vec<Value> {
     if link.is_empty() { return vec![] }
     let mv = &v["move"];
-    let mut m = row("Move your uberbot there", "One press: your uberbot, the bots, rooms, reminders and phone alerts move, and its chat shows the move. With no uberbot yet, it is made first.",
-        vec![btn(&format!("Move it to {name}"), "alwayson-move", link, false)]);
+    let mut m = row(&format!("Move Uberbot to {name}"), &format!("Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts. With no Uberbot yet, it is made first.\nStays on this computer: your projects, KiCad, repos and hardware.\nYou can move it back at any time."),
+        vec![btn(&format!("Move Uberbot to {name}"), "alwayson-move", link, false)]);
+    m["step"] = json!("todo");
     match (s(mv, "state"), s(v, "move_err")) {
         (_, e) if !e.is_empty() => { m["note"] = json!(format!("The move did not start: {e}")); m["tone"] = json!("bad"); }
         ("failed", _) => { m["note"] = json!(format!("The move failed{}: {}", if s(mv, "step").is_empty() { String::new() } else { format!(" at {}", s(mv, "step")) }, if s(mv, "note").is_empty() { "no reason was given" } else { s(mv, "note") })); m["tone"] = json!("bad"); }
         ("moving", _) => { m["note"] = json!(format!("Moving to {name}: {}", if s(mv, "step").is_empty() { "starting" } else { s(mv, "step") })); m["buttons"] = json!([]); }
-        ("done", _) => { m["note"] = json!(format!("Your uberbot lives on {name} now.")); m["buttons"] = json!([]); }
+        ("done", _) => { m["note"] = json!(format!("Uberbot runs on {name} now.")); m["buttons"] = json!([]); m["step"] = json!("done"); m["tone"] = json!("ok"); }
         _ => {}
     }
     // the check's warnings (net/homemove.rs): providers of other bots not signed in there yet; the move does not wait for them
     if let Some(w) = crate::net::homemove::warn_note(mv) { let n = s(&m, "note").to_string(); m["note"] = json!(if n.is_empty() { w } else { format!("{n} {w}") }); if s(&m, "tone").is_empty() { m["tone"] = json!("warn"); } }
-    vec![row("Sign it in to your agents", &format!("{name} signs in to Claude, Codex and the others on its own. Account files never travel."), vec![crate::present::signin_there::open_button(link)]), m]
+    let mut a = row(&format!("Sign in your agents on {name}"), &format!("{name} signs in to Claude, Codex and the others on its own. Account files never travel."), vec![crate::present::signin_there::open_button(link)]);
+    a["step"] = json!("todo");
+    vec![a, m]
 }
 
 /// Step 4's "An always-on Boat": the account, then making it (or its progress), then the two sub-steps after it.
@@ -149,7 +153,7 @@ pub fn boat_rows(v: &Value) -> Vec<Value> {
 pub fn status_rows(v: &Value, now_s: u64) -> Vec<Value> {
     let b = &v["boat"]; if s(b, "id").is_empty() { return vec![] }
     let st = &v["status"]; let c = &v["cost"]; let a = &v["account"];
-    let state = match (s(st, "hub"), s(st, "state")) { ("up", _) => "Running".to_string(), ("down", "archived") => "Stopped".into(), ("down", "") => "Not answering".into(), ("down", x) => format!("Not answering, Boat says {x}"), _ => "Checking".into() };
+    let state = match (s(st, "hub"), s(st, "state")) { ("up", _) => "Running".to_string(), ("down", "archived") => "Stopped".into(), ("down", "") => "Not answering".into(), ("down", x) => format!("Not answering, the provider says {x}"), _ => "Checking".into() };
     let size = if s(st, "size").is_empty() { s(b, "size") } else { s(st, "size") };
     let mut note = format!("{state} · {} · {}", size, if s(b, "network") == "tailnet" { "on your tailnet" } else { "public address" });
     if !s(b, "build").is_empty() { note.push_str(&format!(" · build {}", s(b, "build"))) }
@@ -169,7 +173,7 @@ pub fn status_rows(v: &Value, now_s: u64) -> Vec<Value> {
     else {
         let cur = size;
         let chips: Vec<Value> = super::sizes::SIZES.iter().map(|z| btn(z.label, "alwayson-resize", z.id, z.id == cur)).collect();
-        r.push(row("Resize", "Stops the Boat and starts it again on the new size; its disk stays.", chips));
+        r.push(row("Resize", "Stops the Cloud VM and starts it again on the new size; its disk stays.", chips));
     }
     if !s(v, "note").is_empty() { r.push(row("", s(v, "note"), vec![])) }
     r
@@ -198,22 +202,20 @@ pub fn stays_on_row(on: bool, systemd: bool) -> Value {
     row("This machine stays on", "Say so when this computer never sleeps (a home server): other machines can then use it as the always-on one.", vec![btn("On", "alwayson-other-stayson", "on", on), btn("Off", "alwayson-other-stayson", "off", !on)])
 }
 
-/// Settings, Machines' always-on part.
-pub fn machines_rows(info: &Value, stays_on: bool) -> Vec<Value> {
-    let v = view_of(info);
-    let mut r = vec![];
-    if v.is_object() {
-        if s(&v["boat"], "id").is_empty() && v["steps"].as_array().map_or(true, |a| a.is_empty()) {
-            r.push(row("Always-on machine", "None. An always-on Boat on your own Boat account keeps your uberbot, reminders, bots and phone alerts running while this computer sleeps.", vec![]));
-            r.extend(account_rows(&v));
-            if v["account"]["email"].as_str().map_or(false, |e| !e.is_empty()) { r.extend(make_rows(&v)) }
-        } else {
-            r.extend(progress_rows(&v));
-            if v["boat"]["made"] == true { r.extend(status_rows(&v, crate::hub::now_ms() / 1000)) }
-            r.extend(after_rows_with(s(&v["boat"], "link"), s(&v["boat"], "name"), &v));
-        }
-    }
-    r.push(stays_on_row(stays_on, super::other::under_systemd()));
+/// Settings, Machines, "Your machines": the always-on Cloud VM this computer made (or is making): its progress, then how it is and what it
+/// costs, with Restart, Resize and Delete. Its sign-in and the uberbot's move are the machine's own set-up list (net/machinespage.rs).
+pub fn cloud_rows(v: &Value) -> Vec<Value> {
+    if !v.is_object() { return vec![] }
+    let mut r = progress_rows(v);
+    if v["boat"]["made"] == true { r.extend(status_rows(v, crate::hub::now_ms() / 1000)) }
+    r
+}
+/// Settings, Machines, "Add a machine": a new always-on Cloud VM: what it is for, the hosting account, then its size and Make it.
+pub fn new_cloud_rows(v: &Value) -> Vec<Value> {
+    if !v.is_object() { return vec![] }
+    let mut r = vec![row("New always-on Cloud VM", "A small cloud server that stays on, set up and managed by Backplane on your own hosting account. It keeps your Uberbot, bots, reminders and phone alerts running while this computer sleeps.", vec![])];
+    r.extend(account_rows(v));
+    if v["account"]["email"].as_str().map_or(false, |e| !e.is_empty()) { r.extend(make_rows(v)) }
     r
 }
 
@@ -230,7 +232,7 @@ mod tests {
     #[test] fn with_no_account_it_offers_the_sign_in_and_the_masked_key_box() {
         let r = boat_rows(&view(json!({})));
         let a = acts(&r);
-        assert!(a.contains(&"alwayson-login:github".to_string()) && a.contains(&"secret-save:boat.api_key\u{1f}Boat account for the always-on machine\u{1f}".to_string()), "{a:?}");
+        assert!(a.contains(&"alwayson-login:github".to_string()) && a.contains(&"secret-save:boat.api_key\u{1f}Hosting account for the always-on Cloud VM\u{1f}".to_string()), "{a:?}");
         let f = r.iter().find_map(|x| x["fields"].as_array().cloned()).unwrap();
         assert_eq!((f[0]["secret"].as_bool(), f[0]["vault"].as_bool(), f[0]["value"].as_str()), (Some(true), Some(true), Some("")), "the key is never in a draft");
         assert!(!a.iter().any(|x| x.starts_with("alwayson-make")), "nothing to make before the account");
@@ -239,7 +241,7 @@ mod tests {
         let acc = json!({"email": "a@b.c", "hours": 10.0, "hours_left": 5.0, "can_start": true, "missing": ["sandbox.create", "sandbox.stop", "sandbox.resume", "sandbox.delete-own"], "actions": ["sandbox.read", "exec"]});
         let r = boat_rows(&view(json!({"account": acc, "ts_key": true})));
         let bad = r.iter().find(|x| x["tone"] == "bad").expect("a red row");
-        assert_eq!(s(bad, "label"), "This key cannot make a Boat"); assert!(s(bad, "note").starts_with("It lacks sandbox.create, sandbox.stop"));
+        assert_eq!(s(bad, "label"), "This key cannot make a Cloud VM"); assert!(s(bad, "note").starts_with("It lacks sandbox.create, sandbox.stop"));
         assert!(acts(&r).contains(&format!("copy:{}", super::super::boat::key_command())));
         assert!(!acts(&r).contains(&"alwayson-make:".to_string()), "no Make it with that key");
         let ok = json!({"email": "a@b.c", "hours": 10.0, "hours_left": 5.0, "can_start": true, "missing": [], "actions": super::super::boat::ACTIONS});
@@ -247,26 +249,27 @@ mod tests {
         let admin = json!({"email": "a@b.c", "can_start": true, "missing": [], "actions": ["*"]});
         let r = boat_rows(&view(json!({"account": admin, "ts_key": true}))); assert!(r.iter().any(|x| x["tone"] == "warn" && s(x, "label").contains("everything")), "an admin key is usable but said to be more than needed");
         let none = boat_rows(&view(json!({})));
-        assert!(none.iter().any(|x| s(x, "note").contains("boat api-key create backplane-always-on --ttl 365d --actions sandbox.create")), "the key row says how to make the key");
+        assert!(acts(&none).iter().any(|a| a.starts_with("copy:boat api-key create backplane-always-on --ttl 365d --actions sandbox.create")), "the key row's button copies the command that makes the key");
+        assert!(!none.iter().any(|x| format!("{}{}", x["label"], x["note"]).to_lowercase().contains("boat")), "no provider's name in the words drawn: {none:?}");
     }
     #[test] fn the_move_row_says_why_it_did_not_start_or_failed_and_how_it_goes() {
-        let r = after_rows_with("p1", "bp", &json!({"move_err": "the home is not on this machine"}));
-        assert_eq!((r[1]["tone"].as_str(), r[1]["note"].as_str()), (Some("bad"), Some("The move did not start: the home is not on this machine")));
+        let r = after_rows_with("p1", "bp", &json!({"move_err": "Uberbot does not run on this computer"}));
+        assert_eq!((r[1]["tone"].as_str(), r[1]["note"].as_str()), (Some("bad"), Some("The move did not start: Uberbot does not run on this computer")));
         let r = after_rows_with("p1", "bp", &json!({"move": {"state": "failed", "step": "checking", "note": "codex is not signed in there"}}));
         assert_eq!(r[1]["note"], "The move failed at checking: codex is not signed in there"); assert_eq!(r[1]["tone"], "bad");
         let r = after_rows_with("p1", "bp", &json!({"move": {"state": "moving", "step": "copying"}})); assert_eq!(r[1]["note"], "Moving to bp: copying"); assert_eq!(r[1]["buttons"], json!([]));
         assert_eq!(acts(&after_rows_with("p1", "bp", &Value::Null)), ["machine-signin-open:p1", "alwayson-move:p1"]);
     }
     #[test] fn a_failed_sign_in_says_so_and_the_key_box_stays() {
-        let r = boat_rows(&view(json!({"login_err": "Boat's sign-in did not start: Boat answered 404. Paste an API key instead."})));
+        let r = boat_rows(&view(json!({"login_err": "The hosting provider's sign-in did not start: The hosting provider answered 404. Paste an API key instead."})));
         assert!(r.iter().any(|x| x["tone"] == "warn" && s(x, "note").contains("Paste an API key instead")));
         assert!(acts(&r).iter().any(|a| a.starts_with("secret-save:boat.api_key")));
     }
     #[test] fn with_an_account_it_shows_the_plan_the_sizes_and_the_tailnet_key() {
         let acc = json!({"email": "a@b.c", "plan": "Standard", "hours": 2777.8, "hours_left": 2413.0, "period_end": "2026-12-03T17:19:55.000Z", "types": [], "can_start": true});
         let r = boat_rows(&view(json!({"account": acc})));
-        assert_eq!(s(&r[0], "label"), "Boat account: a@b.c"); assert!(s(&r[0], "note").contains("2,413 of 2,778 plan hours left until 2026-12-03"), "{}", r[0]);
-        let small = r.iter().find(|x| s(x, "label") == "Small").unwrap(); assert_eq!(s(small, "note"), "2 vCPU, 4 GB, about $13 a month on your Boat plan."); assert_eq!(small["buttons"][0]["on"], true);
+        assert_eq!(s(&r[0], "label"), "Hosting account: a@b.c"); assert!(s(&r[0], "note").contains("2,413 of 2,778 plan hours left until 2026-12-03"), "{}", r[0]);
+        let small = r.iter().find(|x| s(x, "label") == "Small").unwrap(); assert_eq!(s(small, "note"), "2 vCPU, 4 GB, about $13 a month on your hosting plan."); assert_eq!(small["buttons"][0]["on"], true);
         assert!(r.iter().any(|x| s(x, "label") == "Hear dictation there" && x["buttons"][0]["on"] == true), "on by default");
         assert!(acts(&r).iter().any(|a| a.starts_with("secret-save:tailscale.boat")), "the tailnet key is asked in the masked box");
         assert!(!acts(&r).contains(&"alwayson-make:".to_string()), "not before the tailnet key");
@@ -274,9 +277,9 @@ mod tests {
         assert!(acts(&r).contains(&"alwayson-make:".to_string()));
     }
     #[test] fn the_run_is_one_row_and_a_failure_names_its_step_with_try_again_and_delete_it() {
-        let steps = json!([{"id":"create","label":"Make the Boat","state":"done","note":"bx_1"},{"id":"ready","label":"Start it","state":"done","note":""},{"id":"build","label":"Install Backplane","state":"fail","note":"the upload failed: HTTP 500"}]);
+        let steps = json!([{"id":"create","label":"Make the Cloud VM","state":"done","note":"bx_1"},{"id":"ready","label":"Start it","state":"done","note":""},{"id":"build","label":"Install Backplane","state":"fail","note":"the upload failed: HTTP 500"}]);
         let r = progress_rows(&view(json!({"steps": steps, "boat": {"id": "bx_1"}})));
-        assert_eq!(s(&r[0], "note"), "✓ Make the Boat   ✓ Start it   ✗ Install Backplane");
+        assert_eq!(s(&r[0], "note"), "✓ Make the Cloud VM   ✓ Start it   ✗ Install Backplane");
         assert_eq!(s(&r[1], "label"), "Failed at Install Backplane"); assert_eq!(r[1]["tone"], "bad");
         assert_eq!(acts(&r[1..2]), ["alwayson-retry:", "alwayson-delete:"]);
     }
@@ -288,7 +291,7 @@ mod tests {
         assert_eq!(acts(&r[..1]), ["alwayson-restart:", "alwayson-delete:"]);
         assert!(acts(&r).contains(&"alwayson-resize:large".to_string()));
         let mut armed = v.clone(); armed["busy"] = json!("delete");
-        let r = status_rows(&armed, 1000); assert_eq!(s(&r[0]["buttons"][1], "label"), "Delete it: press again"); assert!(s(&r[1], "note").contains("Deletes the Boat bx_1 and everything on it"));
+        let r = status_rows(&armed, 1000); assert_eq!(s(&r[0]["buttons"][1], "label"), "Delete it: press again"); assert!(s(&r[1], "note").contains("Deletes the Cloud VM bx_1 and everything on it"));
         let mut down = v.clone(); down["status"]["hub"] = json!("down"); down["down_since"] = json!(100);
         assert_eq!(status_rows(&down, 1100)[0]["tone"], "bad");
         let b = boat_rows(&v); assert!(acts(&b).contains(&"machine-signin-open:p1".to_string()) && acts(&b).contains(&"alwayson-move:p1".to_string()), "sign in there and move it there");

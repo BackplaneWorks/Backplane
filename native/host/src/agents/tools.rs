@@ -122,7 +122,7 @@ impl Agents {
         let target = if sv(a, "threadId").is_empty() { thread } else { sv(a, "threadId") };
         if crate::net::far::is(target) { return fail("name the thread (threadId)") }
         if !self.same_project(thread, target).await { return fail(NOT_HERE) }
-        if a.get("provider").is_some() || a.get("model").is_some() { return self.tool_update_provider(thread, target, a).await }
+        if a.get("provider").is_some() || a.get("model").is_some() || a.get("effort").is_some() { return self.tool_update_provider(thread, target, a).await }
         if a.get("account").is_some() { if a.get("title").is_some() || a.get("report").is_some() || a.get("parent").is_some() { return fail("account cannot be combined with title, report or parent") } return self.tool_update_account(thread, target, a).await }
         // pinned: the sidebar's Pin and Unpin (thread.pin / thread.unpin); alone, like account
         if let Some(pv) = a.get("pinned") {
@@ -174,12 +174,21 @@ impl Agents {
         let to = { let p = sv(a, "provider").trim().to_lowercase(); if p.is_empty() { from.clone() } else { p } };
         if to != "claude" && super::providers::driver(&to).is_none() { return fail(&format!("{to} is not a provider this hub runs (orchestrator_capabilities lists them)")) }
         let raw_model = match a.get("model") { Some(Value::String(m)) => m.trim().to_string(), Some(Value::Null) | None => if to == from { was_model.clone() } else { String::new() }, Some(_) => return fail("model is a string (empty for the provider's default)") };
+        // a model named loosely ("sol6.2medium") is the one exact id it matches, its trailing word the effort (settings/model_find.rs)
+        let given = matches!(a.get("model"), Some(Value::String(m)) if !m.trim().is_empty());
+        let (raw_model, effort) = if !given && sv(a, "effort").trim().is_empty() { (raw_model, String::new()) } else {
+            match crate::settings::model_find::resolve(&crate::settings::models::info_value(), &to, if given { &raw_model } else { "" }, sv(a, "effort")) {
+                Ok(f) => (if given { f.model } else { raw_model }, f.effort), Err(e) => return fail(&e) } };
         let model = crate::settings::models::sanitize_model_now(&to, &raw_model);
         if running { return fail(if target == thread { "a thread's provider and model change between turns, and this is its turn: ask from another thread, or the person, once it ends" } else { "a provider changes between turns: that thread is running; thread_interrupt it first, or wait for its turn to end" }) }
         if to != from || model != was_model {
             let Some(h) = self.hub.rpc_for("thread.provider") else { return fail("switching providers is not available") };
             let r = h.call(&self.hub, &crate::api::Caller { gen: "agents".into(), client: 0 }, &json!(0), "thread.provider", &json!({"thread":target,"provider":to,"model":model})).await.into_iter().next().unwrap_or(Value::Null);
             if r["ok"] != true { return fail(r["error"].as_str().unwrap_or("the provider could not be changed")) }
+        }
+        if !effort.is_empty() {
+            let Some(h) = self.hub.rpc_for("thread.effort") else { return fail("setting the effort is not available") };
+            let _ = h.call(&self.hub, &crate::api::Caller { gen: "agents".into(), client: 0 }, &json!(0), "thread.effort", &json!({"thread":target,"effort":effort})).await;
         }
         let mut out = self.thread_json(target).await.unwrap_or(Value::Null); out["threadId"] = json!(target);
         if a.get("account").is_some() { // the account is the new provider's, chosen as thread_update {account} alone chooses one

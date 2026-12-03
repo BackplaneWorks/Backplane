@@ -1,0 +1,31 @@
+//! Pure and platform-only KiCad parsers, geometry, plotting, simulation, and IPC framing modules.
+pub use bp_plat::{copy, plat, proc};
+
+pub mod bj;
+pub mod board;
+pub mod cad;
+pub mod checks;
+pub mod drawings;
+pub mod fl;
+pub mod glb;
+pub mod hostlibs;
+pub mod kexport;
+pub mod kipc;
+pub mod kserve;
+pub mod ksim_log;
+pub mod ksim_wave;
+pub mod locks;
+pub mod mem;
+pub mod mesh;
+pub mod nng;
+pub mod plot;
+pub mod png;
+pub mod proto;
+pub mod release;
+pub mod review;
+pub mod schematic;
+pub mod schlint;
+pub mod sexpr;
+pub mod stepglb;
+pub mod strokefont;
+pub mod strokefont_data;

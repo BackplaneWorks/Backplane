@@ -1,0 +1,418 @@
+/* Sidebar lifecycle & calm density (2026-12-03): Waiting section, compact 1-line Running/unread Recent, project age & settle. */
+/* Uses Backplane's exact tokens from assets/web/style.css: --text, --dim, --faint, --line, --rule, --raise, --accent, --ok, --warn, --bad */
+
+.bp-side-sec-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bp-side-head-act {
+  appearance: none;
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 0;
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bp-side-head-act:hover {
+  color: var(--text);
+  border-color: var(--text);
+}
+.bp-side-head-undo {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* G2(i): Filled red Approve / Input / Sign in pill matching GPUI */
+.bp-status-pill.bp-pill-bad {
+  background: var(--bad);
+  color: #ffffff;
+  border-color: var(--bad);
+  font-weight: 600;
+}
+
+.bp-sec-summary {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--dim);
+}
+.bp-sec-summary-wait {
+  color: var(--warn);
+}
+.bp-sec-summary-ok {
+  color: var(--ok);
+}
+
+/* B2 ONE LEFT EDGE: align all inbox/running/waiting/recent titles on 16px, dots in the left gutter */
+.bp-thread-row.bp-inbox-row {
+  padding-left: 16px;
+  position: relative;
+}
+
+/* Compact 1-line Running / folded-unread / snoozed rows at rest; reveal detail only on hover or selected */
+.bp-thread-row.bp-run-compact {
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+.bp-run-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  position: relative;
+}
+.bp-run-dot {
+  position: absolute;
+  left: -11px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.bp-run-dot-wait {
+  background: var(--warn);
+}
+.bp-run-dot-ok {
+  background: var(--ok);
+}
+.bp-run-dot-bad,
+.bp-run-dot-bad-out {
+  background: var(--bad);
+  border-radius: 1px;
+}
+.bp-run-dot-dim {
+  background: var(--faint);
+}
+.bp-run-line .bp-thread-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.bp-run-proj {
+  flex: 0 1 78px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--dim);
+}
+.bp-thread-row.bp-run-compact .bp-run-detail {
+  display: none;
+  margin-top: 3px;
+}
+.bp-thread-row.bp-run-compact:hover .bp-run-detail,
+.bp-thread-row.bp-run-compact.active .bp-run-detail {
+  display: block;
+}
+
+/* Recently finished: unread stands out with crisp dot; read dims softly */
+.bp-unread-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+  margin-right: 6px;
+  margin-top: 5px;
+}
+.bp-thread-row.bp-row-unread .bp-thread-title {
+  font-weight: 600;
+  color: var(--text);
+}
+.bp-thread-row.bp-row-read {
+  opacity: 0.62;
+}
+.bp-thread-row.bp-row-read:hover {
+  opacity: 0.92;
+}
+
+/* B1: Hide detail on failed/stopped rows at rest (reveal on hover/selected); single-line clamp when shown */
+.bp-inbox-row:not(.bp-run-compact) .bp-inbox-detail {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.bp-inbox-row.bp-row-failed:not(.active):not(:hover) .bp-inbox-detail {
+  display: none;
+}
+.bp-inbox-checks-inline {
+  font-size: 10px;
+  padding: 0 4px;
+  line-height: 1.4;
+}
+
+/* R2-1(ii) / B3: folded Recently finished / New results "N more" link aligned on B2 left rail */
+.bp-recent-more {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 2px 12px 4px 16px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+.bp-recent-more:hover {
+  color: var(--text);
+}
+
+/* R2-4: foldable section head with inline headAction ("Settle 5") */
+.bp-side-fold-wrap {
+  gap: 6px;
+}
+.bp-side-fold-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  text-align: left;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* R2-5: Waiting snoozed-thread clock glyph in B2 left gutter */
+.bp-wait-clock {
+  position: absolute;
+  left: -13px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 10px;
+  color: var(--dim);
+  line-height: 1;
+}
+
+/* R2-1(i): Compact 2-line due-wait rows in Needs you with quiet trailing/hover actions */
+.bp-thread-row.bp-wait-due-row {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+.bp-wait-due-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.bp-wait-due-top .bp-thread-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.bp-wait-due-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  min-width: 0;
+}
+.bp-wait-due-prompt {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+.bp-wait-due-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+.bp-thread-row.bp-wait-due-row:hover .bp-wait-due-acts {
+  opacity: 1;
+}
+.bp-wait-due-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: 0;
+  cursor: pointer;
+}
+.bp-wait-due-btn.bp-wait-resume {
+  border-color: var(--rule);
+  color: var(--text);
+}
+.bp-wait-due-btn:hover {
+  background: var(--raise);
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* Compact 1-line Waiting project rows aligned on B2 16px left rail (name · tag · when · hover Resume) */
+.bp-wait-proj-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 16px;
+  cursor: pointer;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.bp-wait-proj-row:hover {
+  background: var(--raise);
+}
+.bp-wait-proj-row.active {
+  background: var(--raise);
+}
+.bp-wait-proj-row svg {
+  flex-shrink: 0;
+}
+.bp-wait-proj-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.bp-wait-tag {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  color: var(--dim);
+  line-height: 1.2;
+}
+.bp-wait-when {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--dim);
+}
+.bp-wait-resume-btn {
+  display: none;
+  flex-shrink: 0;
+}
+.bp-wait-proj-row:hover .bp-wait-resume-btn {
+  display: inline-flex;
+}
+.bp-wait-proj-row:hover .bp-wait-when {
+  display: none;
+}
+
+/* Bench project rows: small 6px tone dot (red square = needs, accent circle = running) + faint age (>=3d) + hover settleReady ✓ */
+.bp-proj-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.bp-proj-dot-need {
+  background: var(--bad);
+  border-radius: 1px;
+}
+.bp-proj-dot-run {
+  background: var(--accent);
+}
+.bp-proj-age {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--faint);
+  flex-shrink: 0;
+}
+.bp-proj-settle-btn {
+  display: none;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  padding: 2px 3px;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+}
+.bp-proj-settle-btn:hover {
+  color: var(--ok);
+}
+.bp-proj-head:hover .bp-proj-settle-btn {
+  display: inline-flex;
+}
+.bp-proj-head:hover .bp-proj-age {
+  display: none;
+}
+
+/* Project context menu */
+.bp-proj-menu-pop {
+  min-width: 170px;
+  padding: 4px 0;
+}
+.bp-proj-menu-hdr {
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+  padding: 5px 10px 2px;
+}
+.bp-proj-menu-sub {
+  padding-left: 18px !important;
+}
+
+/* B4: Reversible Settle N undo bar */
+.bp-settle-undo-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px 5px 16px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--dim);
+  background: var(--raise);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.bp-settle-undo-btn {
+  appearance: none;
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.bp-settle-undo-btn:hover {
+  border-color: var(--accent);
+}

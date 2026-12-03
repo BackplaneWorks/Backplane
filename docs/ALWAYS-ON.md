@@ -171,6 +171,23 @@ Setup's sub-step shows each row as Signed in / Sign in there / Not on that machi
      A setting, off by default (Settings, Appearance, "Group projects", `sidebar.groups`): off, the rest stays in Active, newest first, and
      only a group the person made (Move to group, New group…) is a section.
   6. **Quiet:** nothing for 2 weeks; auto-collapsed, never deleted, searchable.
+- **D12, revised Dec 3 (whose move it is; a project's lifecycle):** fifty projects, many of them hardware that waits for weeks on the
+  world, read as one flat list: nothing said what was the person's to do next, what was old, or when to settle a project. The sections are
+  now in the order of whose move it is (`present/sections.rs`, drawn the same by GPUI, the web and the phones):
+  1. **Needs you** (the person's): approvals, questions, stops, then the waits that are due. Every row is two lines.
+  2. **Running** (the agents'): one line a row at rest. A thread that only watches an order is not listed while its project waits.
+  3. **Waiting** (the world's): a project that waits on the fab, parts, a print, a review, a bench test or something else
+     (`sidebar.wait.<key>` = `<on>|<since>|<until>`, from the project's menu "Waiting on", the palette, or by itself from a placed order:
+     `order.state.<thread>`), one line each with what it waits on and when it asks ("Fab · in 4d"), the soonest first; then the threads
+     the person snoozed (the old Snoozed fold). At `until` the wait leaves Waiting and asks in Needs you ("Boards arrived?": Resume, or
+     +3 days). Open unless the person shuts it; shut, its head still says what asks next.
+  4. **New results**: the finished threads the person has not read (the settle clock's own read mark), three listed and the rest behind
+     "n more"; read ones leave after two days ("Recently finished" once the fold is open or nothing is unread).
+  5. Chats, **Pinned**, **Recent** (the bench of eight), the groups, **All projects**, **Quiet**. A project row says its age from three
+     days on; one with nothing for a week and nothing running, asked or waited on is ready to settle: a check under the pointer, and
+     "Settle n" on the head of Recent and of All projects ("5 idle"), which Quiet's head undoes for ten minutes ("Undo n").
+  The thread label "Waiting" is gone ("Background" for work left behind a turn, "Limit" for a usage hold): Waiting means the world's move.
+  The pictures and the scores of the rounds are in `docs/ADE_SIDEBAR_BENCHMARK.md`.
 - **D12, revised Nov 23 (the crew band, the inbox, the bench):** with forty projects the bots and rooms were a screen below the list, and
   "Active" held nearly every project. Now, top to bottom:
   1. **The crew band**, above the list and never scrolled with it: Bub, the bots as one strip of cats (name and note under the pointer, a red

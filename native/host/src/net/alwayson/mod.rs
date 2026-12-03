@@ -170,7 +170,7 @@ pub async fn check(hub: &Arc<Hub>, sh: &Arc<Shared>, id: &str, now_s: u64) {
             match make::follow(hub, &b, id, saved["build"].as_str().unwrap_or(""), saved["network"].as_str().unwrap_or("")).await {
                 Ok(Some(n)) => { save(hub, sh, |k| { k["build"] = json!(n); }).await; }
                 Ok(None) => {}
-                Err(e) => { sh.st.lock().unwrap().note = format!("The Boat could not take this computer's build: {e}"); }
+                Err(e) => { sh.st.lock().unwrap().note = format!("The Cloud VM could not take this computer's build: {e}"); }
             }
         }
     }
@@ -178,7 +178,7 @@ pub async fn check(hub: &Arc<Hub>, sh: &Arc<Shared>, id: &str, now_s: u64) {
         let mut g = sh.st.lock().unwrap();
         g.status = status;
         if up { g.down_since = 0; g.alerted = false; None }
-        else { if g.down_since == 0 { g.down_since = now_s } if !g.alerted && now_s >= g.down_since + 900 { g.alerted = true; Some(g.saved["name"].as_str().unwrap_or("The always-on Boat").to_string()) } else { None } }
+        else { if g.down_since == 0 { g.down_since = now_s } if !g.alerted && now_s >= g.down_since + 900 { g.alerted = true; Some(g.saved["name"].as_str().unwrap_or("The always-on Cloud VM").to_string()) } else { None } }
     };
     if let Some(name) = alert { tell_down(hub, &name, now_s).await }
     sh.publish(hub).await;
@@ -226,13 +226,13 @@ pub async fn act(hub: &Arc<Hub>, sh: &Arc<Shared>, action: &str, value: &str, fi
         "alwayson-network" => { if !matches!(value, "tailnet" | "public") { return Err("tailnet or public".into()) } sh.st.lock().unwrap().opts.network = value.into(); Ok(json!({})) }
         // Make it, and Try again from the step that failed
         "alwayson-make" | "alwayson-retry" => {
-            let b = Boat::from_vault(&home).ok_or("connect your Boat account first")?;
+            let b = Boat::from_vault(&home).ok_or("connect a hosting account first")?;
             {
                 let mut g = sh.st.lock().unwrap();
                 if g.running { return Err("it is being made already".into()) }
                 let lacks: Vec<String> = g.account["missing"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
                 if !lacks.is_empty() && action == "alwayson-make" { return Err(format!("this key lacks {}: make one with {}", lacks.join(", "), boat::key_command())) }
-                if g.saved["made"] == true && action == "alwayson-make" { return Err("this computer has an always-on Boat already".into()) }
+                if g.saved["made"] == true && action == "alwayson-make" { return Err("this computer has an always-on Cloud VM already".into()) }
                 let info = hub.info_now();
                 if g.opts.size.is_empty() { let types: Vec<String> = g.account["types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect(); g.opts.size = sizes::pick(g.opts.dictation, 2, &types).into(); }
                 if g.opts.network.is_empty() { g.opts.network = if on_tailnet(&info) { "tailnet".into() } else { "public".into() }; }
@@ -245,14 +245,14 @@ pub async fn act(hub: &Arc<Hub>, sh: &Arc<Shared>, action: &str, value: &str, fi
         }
         // Delete: two presses (the first arms it and says what goes); the Boat and all its data, the link, the setting
         "alwayson-delete" => {
-            let id = sh.box_id(); if id.is_empty() { return Err("no always-on Boat".into()) }
+            let id = sh.box_id(); if id.is_empty() { return Err("no always-on Cloud VM".into()) }
             if sh.saved()["adopted"] == true && id == BP_HUB.0 { return Err("bp-hub was made by hand: delete it with the boat CLI (docs/BOAT-HUB.md)".into()) }
             if sh.st.lock().unwrap().busy != "delete" { sh.st.lock().unwrap().busy = "delete".into(); return Ok(json!({"armed": true})) }
-            let b = Boat::from_vault(&home).ok_or("connect your Boat account first")?;
+            let b = Boat::from_vault(&home).ok_or("connect a hosting account first")?;
             if sh.st.lock().unwrap().running { return Err("wait for the step that runs to end".into()) }
             // off the person's tailnet first (best-effort: a Boat that does not answer is deleted all the same)
             if sh.saved()["network"] == "tailnet" { let _ = b.sh(&id, "sudo -n tailscale logout", 60).await; }
-            b.delete(&id).await.or_else(|e| if e.contains("404") { Ok(()) } else if e.contains("api_key_action_forbidden") || e.contains("403") { Err("This key may delete only the Boats it made, and another key made this one. Delete it on boat.dev, or paste a key with sandbox.delete.".to_string()) } else { Err(e) })?;
+            b.delete(&id).await.or_else(|e| if e.contains("404") { Ok(()) } else if e.contains("api_key_action_forbidden") || e.contains("403") { Err("This key may delete only the Cloud VMs it made, and another key made this one. Delete it on the provider's dashboard, or paste a key with sandbox.delete.".to_string()) } else { Err(e) })?;
             let link = sh.saved()["link"].as_str().unwrap_or("").to_string();
             if let (false, Some(p)) = (link.is_empty(), crate::net::start::peering()) {
                 let name = p.table.with(|t| t.peer(&link).map(|r| r.name.clone()).unwrap_or_default());
@@ -266,16 +266,16 @@ pub async fn act(hub: &Arc<Hub>, sh: &Arc<Shared>, action: &str, value: &str, fi
         // Restart: the hub's service there (the Boat itself is power-cycled only when it does not answer)
         "alwayson-restart" | "alwayson-resize" if sh.saved()["adopted"] == true => Err("bp-hub was made by hand: restart or resize it with scripts/boat-hub.sh (docs/BOAT-HUB.md)".into()),
         "alwayson-restart" => {
-            let id = sh.box_id(); let b = Boat::from_vault(&home).ok_or("connect your Boat account first")?;
+            let id = sh.box_id(); let b = Boat::from_vault(&home).ok_or("connect a hosting account first")?;
             match b.sh(&id, "sudo -n systemctl restart bp-hub", 90).await {
                 Ok(_) => { sh.st.lock().unwrap().note = "Restarting the hub there.".into(); Ok(json!({})) }
-                Err(_) => { b.stop(&id).await.ok(); b.resume(&id, "").await?; sh.st.lock().unwrap().note = "The Boat did not answer: it was stopped and started again.".into(); Ok(json!({})) }
+                Err(_) => { b.stop(&id).await.ok(); b.resume(&id, "").await?; sh.st.lock().unwrap().note = "The Cloud VM did not answer: it was stopped and started again.".into(); Ok(json!({})) }
             }
         }
         // Resize: stop, resume on the new size (Boat keeps the disk), no auto-stop again
         "alwayson-resize" => {
             let id = sh.box_id(); if sizes::of(value).is_none() { return Err("no such size".into()) }
-            let b = Boat::from_vault(&home).ok_or("connect your Boat account first")?;
+            let b = Boat::from_vault(&home).ok_or("connect a hosting account first")?;
             sh.st.lock().unwrap().busy = format!("resize:{value}");
             let (h, s, v) = (hub.clone(), sh.clone(), value.to_string());
             tokio::spawn(async move {
@@ -330,9 +330,9 @@ async fn login_wait(hub: Arc<Hub>, sh: Arc<Shared>) {
                 let name = format!("backplane-always-on-{}", crate::net::botnet::name().await.replace(' ', "-"));
                 let (keep, note) = match session.make_key(&name).await {
                     Ok(k) => { let _ = session.logout().await; (k, String::new()) }
-                    Err(e) => (tok.clone(), format!("Signed in, but Boat would not make a narrower key: {e}. This sign-in is kept as it is, and it can do everything on your account.")),
+                    Err(e) => (tok.clone(), format!("Signed in, but the hosting provider would not make a narrower key: {e}. This sign-in is kept as it is, and it can do everything on your account.")),
                 };
-                let r = crate::settings::vault::put(boat::KEY, &keep, "Boat account for the always-on machine", "hub");
+                let r = crate::settings::vault::put(boat::KEY, &keep, "Hosting account for the always-on Cloud VM", "hub");
                 { let mut g = sh.st.lock().unwrap(); g.login = Value::Null; g.login_err = if !r.starts_with("ok") { format!("signed in, but the key could not be kept: {r}") } else { note }; }
                 refresh_account(&hub, &sh).await; sh.publish(&hub).await; return
             }

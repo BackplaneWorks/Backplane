@@ -123,6 +123,15 @@ def main():
             n = norm.norm(d, env(work)["cli"]); json.dump(n, open(f"{work}/ref/{t['id']}.json", "w"))
             base = norm.diff(norm.norm(f"{env(work)['fixtures']}/{t['fixture']}", env(work)["cli"]), n)
             print(t["id"], r.get("state"), open(f"{work}/out/ref-{t['id']}.oracle.log").read().strip().splitlines()[-1:], "| vs fixture:", len(base), "differences", base[:3], flush=True)
+    elif cmd == "create":  # kicad_edit's create and new sheets against a real KiCad (create_e2e.py): a new project from an empty folder
+        d = f"{work}/runs/create-new"; shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+        # (a hub's first turn can start before it has found its agent, and then never reaches the oracle: asked once more)
+        lf = f"{work}/out/create-new.oracle.log"; r = turn(work, d, f"ORACLE {HERE}/create_e2e.py", 60000)
+        if not os.path.exists(lf): r = turn(work, d, f"ORACLE {HERE}/create_e2e.py", 300000)
+        if not os.path.exists(lf): print("no oracle log; the turn:", r, flush=True); sys.exit(1)
+        log = open(lf).read().strip()
+        print(log, flush=True); print("turn:", r.get("state"), flush=True)
+        sys.exit(0 if log.splitlines()[-1:] and log.splitlines()[-1].startswith("PASS") else 1)
     elif cmd == "e2e":  # kicad_edit against a real KiCad: each task as one call must give the reference result
         bad = 0
         for t in tasks:

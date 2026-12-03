@@ -196,5 +196,42 @@ check(enterSplit.tab == "Split" && enterSplit.tabChanged && enterSplit.shouldWat
 let exitSplit = enterSplit.state.toggleSplit(currentTab: "Split", lastDesignTab: "Schematic")
 check(exitSplit.tab == "Schematic" && exitSplit.tabChanged && exitSplit.shouldWatch && !exitSplit.stopWatch, "toggleSplit returns to last design tab")
 
+// Fold omits dead rows from the strip while badge decodes both pill and live dot, and group is preserved for dividers
+let badgeJson = """
+{
+  "rail": [
+    {"id": "board", "label": "Board", "group": "design", "state": "disabled", "why": "No board", "fold": true},
+    {"id": "files", "label": "Files", "group": "work", "state": "on"},
+    {"id": "diff", "label": "Diff", "group": "work", "state": "off", "badge": {"text": "4", "tone": "accent"}},
+    {"id": "review", "label": "Review", "group": "work", "state": "off", "badge": {"text": "99+", "tone": "bad"}},
+    {"id": "browser", "label": "Browser", "group": "work", "state": "off", "badge": {"tone": "ok"}}
+  ]
+}
+""".data(using: .utf8)!
+let decoded = try! JSONDecoder().decode(DViewerRailReply.self, from: badgeJson)
+let foldedTabs = ViewerRail.phoneTabs(decoded.rail, gerbersSupported: false)
+check(foldedTabs.map(\.tab) == ["Files", "Diff", "Review", "Browser"], "fold omits disabled board from phone strip", foldedTabs.map(\.tab))
+check(foldedTabs[0].badge == nil, "idle tab has nil badge")
+check(foldedTabs[1].badge == DViewerRailBadge(text: "4", tone: "accent") && !(foldedTabs[1].badge?.isDot ?? true), "diff carries pill badge")
+check(foldedTabs[2].badge == DViewerRailBadge(text: "99+", tone: "bad"), "review carries capped bad pill badge")
+check(foldedTabs[3].badge == DViewerRailBadge(text: "", tone: "ok") && (foldedTabs[3].badge?.isDot ?? false), "browser carries live dot badge")
+check(foldedTabs.allSatisfy { $0.group == "work" }, "group preserved on tabs for strip dividers")
+
+// Gerbers folded with under == "board" omits Gerbers tab, exposes Board-header toggle, and keeps Board lit
+let underEntries = [
+    DViewerRailEntry(id: "board", label: "Board", group: "design", state: "off"),
+    DViewerRailEntry(id: "gerbers", label: "Gerbers", group: "design", state: "on", fold: true, under: "board"),
+    DViewerRailEntry(id: "files", label: "Files", group: "work", state: "off"),
+]
+let underTabs = ViewerRail.phoneTabs(underEntries, gerbersSupported: true)
+check(underTabs.map(\.tab) == ["Board", "Files"], "folded gerbers omitted from strip", underTabs.map(\.tab))
+check(ViewerRail.isTabLit(underTabs[0], currentTab: "Gerbers", entries: underEntries), "Board tab stays lit while Gerbers is active")
+let (sg2, rg2) = ViewerRailState(threadId: "t1").beginRequest(threadId: "t1", hasRail: true)
+let gOut = sg2.onReply(rg2, entries: underEntries, has: DViewerRailHas(board: true, schematic: false, mech: false, gerbers: true), hasRail: true, gerbersSupported: true, currentTab: "Board", hasFileLink: false)
+check(gOut.accepted && gOut.tab == "Gerbers", "onReply preserves hub-selected Gerbers even when folded", gOut)
+check(gOut.state.gerbersToggle(hasRail: true, gerbersSupported: true, currentTab: "Gerbers") == DViewerGerbersToggle(available: true, active: true, visible: true), "gerbersToggle active on Gerbers")
+check(gOut.state.gerbersToggle(hasRail: true, gerbersSupported: true, currentTab: "Board") == DViewerGerbersToggle(available: true, active: false, visible: true), "gerbersToggle visible on Board")
+check(gOut.state.toggleGerbers(currentTab: "Gerbers").tab == "Board", "toggleGerbers returns to Board")
+
 print("viewer-rail: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

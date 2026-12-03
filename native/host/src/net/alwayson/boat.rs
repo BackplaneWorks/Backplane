@@ -25,14 +25,14 @@ impl Resp {
     pub fn json(&self) -> Value { serde_json::from_slice(&self.body).unwrap_or(Value::Null) }
     /// Boat's own message for a failed call (`message`, `error.message`, `code`), or what curl said.
     pub fn why(&self) -> String {
-        if self.code == "000" { return format!("Boat did not answer: {}", if self.err.is_empty() { "no connection" } else { &self.err }) }
+        if self.code == "000" { return format!("The hosting provider did not answer: {}", if self.err.is_empty() { "no connection" } else { &self.err }) }
         let j = self.json();
         let m = j["message"].as_str().or_else(|| j["error"]["message"].as_str()).or_else(|| j["error"].as_str()).or_else(|| j["code"].as_str()).unwrap_or("");
         let m: String = m.chars().take(240).collect();
         match self.code.as_str() {
-            "401" => "Boat refused the key: it was revoked or mistyped. Connect the account again.".into(),
-            "402" => format!("Boat asks for billing first{}", if m.is_empty() { String::new() } else { format!(": {m}") }),
-            c => if m.is_empty() { format!("Boat answered {c}") } else { format!("Boat answered {c}: {m}") },
+            "401" => "The hosting provider refused the key: it was revoked or mistyped. Connect the account again.".into(),
+            "402" => format!("The hosting provider asks for billing first{}", if m.is_empty() { String::new() } else { format!(": {m}") }),
+            c => if m.is_empty() { format!("The hosting provider answered {c}") } else { format!("The hosting provider answered {c}: {m}") },
         }
     }
 }
@@ -99,7 +99,7 @@ impl Boat {
     /// `GET /me` and `GET /limits`, as the account row shows them: `{email, login, plan, plan_dollars, hours_left, hours, period_end, rate_hour, types, trial}`,
     /// and what this key may do: `actions` (["*"] for a sign-in or an admin key) and `missing`, the actions the always-on Boat needs that it lacks.
     pub async fn account(&self) -> Result<Value, String> {
-        let me = self.get("/me").await.map_err(|e| if e.contains("api_key_action_forbidden") || e.contains("403") { format!("This key cannot read your Boat account: it lacks account.read. {}", MAKE_KEY) } else { e })?;
+        let me = self.get("/me").await.map_err(|e| if e.contains("api_key_action_forbidden") || e.contains("403") { format!("This key cannot read your hosting account: it lacks account.read. {}", MAKE_KEY) } else { e })?;
         let l = self.get("/limits").await?;
         let mut a = account_of(&me, &l);
         let acts = self.get("/api-keys").await.ok().and_then(|k| key_actions(&k, &self.key));
@@ -110,7 +110,7 @@ impl Boat {
     /// A key of the always-on Boat's own (`ACTIONS`, a year), made with this sign-in's token: the secret, shown once by Boat.
     pub async fn make_key(&self, name: &str) -> Result<String, String> {
         let r = self.call("POST", "/api-keys/scoped", Some(json!({"name": name, "ttl": "365d", "actions": ACTIONS})), 40).await?;
-        r["secret"].as_str().or_else(|| r["apiKey"]["secret"].as_str()).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| "Boat made the key but did not hand it over".into())
+        r["secret"].as_str().or_else(|| r["apiKey"]["secret"].as_str()).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| "The hosting provider made the key but did not hand it over".into())
     }
     /// End this sign-in's session (the CLI's own logout), once its narrower key is kept.
     pub async fn logout(&self) -> Result<(), String> {
@@ -158,7 +158,7 @@ impl Boat {
     pub async fn detach(&self, id: &str, cmd: &str) -> Result<String, String> {
         let r = self.call("POST", &format!("/sandboxes/{id}/commands"), Some(json!({"command": cmd, "detached": true})), 60).await?;
         // (Boat's processId is a number; commandId names its history entry)
-        r["processId"].as_u64().map(|n| n.to_string()).or_else(|| r["processId"].as_str().map(str::to_string)).ok_or_else(|| "Boat started the command but named no process".into())
+        r["processId"].as_u64().map(|n| n.to_string()).or_else(|| r["processId"].as_str().map(str::to_string)).ok_or_else(|| "The hosting provider started the command but named no process".into())
     }
     pub async fn command_status(&self, id: &str, pid: &str) -> Result<Value, String> { self.get(&format!("/sandboxes/{id}/commands/{pid}")).await }
     /// A small text file on the Boat (`PUT /files`).
@@ -168,7 +168,7 @@ impl Boat {
     /// A local file to the Boat: a signed upload URL (`POST /files/upload-url`), then the file PUT to it. The URL is never shown or kept.
     pub async fn upload(&self, id: &str, local: &Path, path: &str) -> Result<(), String> {
         let u = self.call("POST", &format!("/sandboxes/{id}/files/upload-url"), Some(json!({"path": path, "ttlSeconds": 900})), 40).await?;
-        let Some(url) = u["url"].as_str() else { return Err("Boat gave no upload address".into()) };
+        let Some(url) = u["url"].as_str() else { return Err("The hosting provider gave no upload address".into()) };
         let mut c = Call::new(u["method"].as_str().unwrap_or("PUT"), url.to_string(), "").secs(900);
         c.upload = Some(local.to_path_buf());
         let r = send(&self.home, c).await;
@@ -177,7 +177,7 @@ impl Boat {
     /// `POST /host`: a stable HTTPS address for a port on the Boat's loopback. `public`: no Boat token in front (the hub's own auth is).
     pub async fn host(&self, id: &str, port: u16, public: bool) -> Result<String, String> {
         let r = self.call("POST", &format!("/sandboxes/{id}/host"), Some(json!({"port": port, "public": public, "localhost": true, "title": "Backplane"})), 60).await?;
-        r["url"].as_str().map(|u| u.split('?').next().unwrap_or(u).trim_end_matches('/').to_string()).ok_or_else(|| "Boat gave no address".into())
+        r["url"].as_str().map(|u| u.split('?').next().unwrap_or(u).trim_end_matches('/').to_string()).ok_or_else(|| "The hosting provider gave no address".into())
     }
     /// What the Boat used since `since` (ISO time): `{seconds, dollars, billingMultiplier}`.
     pub async fn usage(&self, id: &str, since: &str) -> Result<Value, String> {
@@ -192,7 +192,7 @@ impl Boat {
 pub const ACTIONS: &[&str] = &["sandbox.create", "sandbox.read", "sandbox.update", "sandbox.stop", "sandbox.resume", "sandbox.delete-own", "exec", "file.write", "host", "account.read"];
 /// How to make that key, said where the key is pasted.
 pub fn key_command() -> String { format!("boat api-key create backplane-always-on --ttl 365d --actions {}", ACTIONS.join(",")) }
-pub const MAKE_KEY: &str = "Make one with the Boat command below, or on boat.dev, Dashboard, API Keys: New key, with the actions listed.";
+pub const MAKE_KEY: &str = "Make one with the command below, or on the provider's dashboard, API Keys: New key, with the actions listed.";
 /// This key's actions, from `GET /api-keys` (Boat shows each key's prefix and last four). None when it is not listed: a sign-in's session, which may do everything.
 pub fn key_actions(list: &Value, key: &str) -> Option<Vec<String>> {
     let k = list["apiKeys"].as_array()?.iter().find(|k| {
@@ -230,23 +230,23 @@ pub fn account_of(me: &Value, l: &Value) -> Value {
 /// The browser sign-in Boat's CLI uses (best-effort: not in the documented API). `provider` is github or google.
 pub async fn login_start(home: &Path, provider: &str) -> Result<Value, String> {
     let r = send(home, Call::new("POST", format!("{}/api/boat/cli/login/start", web_base()), "").secs(30).json(&json!({"provider": provider}))).await;
-    if !r.ok() { return Err(format!("Boat's sign-in did not start: {}. Paste an API key instead.", r.why())) }
+    if !r.ok() { return Err(format!("The hosting provider's sign-in did not start: {}. Paste an API key instead.", r.why())) }
     let j = r.json();
     match (j["login_url"].as_str(), j["poll_token"].as_str()) {
         (Some(u), Some(p)) if u.starts_with("https://") && !p.is_empty() => Ok(json!({"url": u, "poll": p, "code": j["user_code"].as_str().unwrap_or(""), "expires": j["expires_at"].as_str().unwrap_or("")})),
-        _ => Err("Boat's sign-in answered in a form this Backplane does not know. Paste an API key instead.".into()),
+        _ => Err("The hosting provider's sign-in answered in a form this Backplane does not know. Paste an API key instead.".into()),
     }
 }
 /// One poll: Ok(Some(token)) once signed in, Ok(None) while pending, Err when it ended (expired, refused, or the endpoint changed).
 pub async fn login_poll(home: &Path, poll: &str) -> Result<Option<String>, String> {
     if !poll.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return Err("bad sign-in".into()) }
     let r = send(home, Call::new("GET", format!("{}/api/boat/cli/login/poll/{poll}", web_base()), "").secs(20)).await;
-    if !r.ok() { return Err(format!("Boat's sign-in stopped: {}. Paste an API key instead.", r.why())) }
+    if !r.ok() { return Err(format!("The hosting provider's sign-in stopped: {}. Paste an API key instead.", r.why())) }
     let j = r.json();
     match (j["status"].as_str().unwrap_or(""), j["token"].as_str()) {
         (_, Some(t)) if !t.is_empty() => Ok(Some(t.to_string())),
         ("pending" | "waiting" | "", _) => Ok(None),
-        (s, _) => Err(format!("Boat's sign-in ended: {s}. Try again, or paste an API key.")),
+        (s, _) => Err(format!("The hosting provider's sign-in ended: {s}. Try again, or paste an API key.")),
     }
 }
 
@@ -270,7 +270,7 @@ mod tests {
             {"keyPrefix": "boat_4ftM", "keyLastFour": "EsZ1", "scope": {"actions": ["*"]}},
             {"keyPrefix": "boat_abcd", "keyLastFour": "WXYZ", "scope": {"actions": ["sandbox.read", "sandbox.update", "exec", "file.read", "file.write", "host", "account.read"]}}]});
         let fs = key_actions(&list, "boat_abcd1234567890WXYZ").unwrap();
-        assert_eq!(missing(&fs), ["sandbox.create", "sandbox.stop", "sandbox.resume", "sandbox.delete-own"], "Boat's full-sandbox preset cannot create");
+        assert_eq!(missing(&fs), ["sandbox.create", "sandbox.stop", "sandbox.resume", "sandbox.delete-own"], "the provider's full-sandbox preset cannot create");
         assert!(missing(&key_actions(&list, "boat_4ftMzzzEsZ1").unwrap()).is_empty(), "an admin key");
         assert_eq!(key_actions(&list, "session-token-not-listed"), None, "a sign-in's session is not a listed key");
         assert!(missing(&ACTIONS.iter().map(|a| a.to_string()).collect::<Vec<_>>()).is_empty());
@@ -280,7 +280,7 @@ mod tests {
     }
     #[test] fn a_refused_key_says_to_connect_again_and_boats_message_is_kept() {
         assert!(Resp { code: "401".into(), body: b"{}".to_vec(), err: String::new() }.why().contains("Connect the account again"));
-        assert_eq!(Resp { code: "409".into(), body: br#"{"ok":false,"message":"sandbox_starting"}"#.to_vec(), err: String::new() }.why(), "Boat answered 409: sandbox_starting");
-        assert!(Resp { code: "000".into(), body: vec![], err: "timeout".into() }.why().starts_with("Boat did not answer"));
+        assert_eq!(Resp { code: "409".into(), body: br#"{"ok":false,"message":"sandbox_starting"}"#.to_vec(), err: String::new() }.why(), "The hosting provider answered 409: sandbox_starting");
+        assert!(Resp { code: "000".into(), body: vec![], err: "timeout".into() }.why().starts_with("The hosting provider did not answer"));
     }
 }

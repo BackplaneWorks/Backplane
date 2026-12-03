@@ -753,7 +753,8 @@ impl Accounts {
                 let w = &b[kind]; let Some(u) = w["usedPercent"].as_f64().filter(|u| (0.0..=100.0).contains(u)) else { continue };
                 let name = label(b["limitName"].as_str().or(b["limitId"].as_str()).unwrap_or(&key));
                 let mut o = json!({"name":format!("{name}/{kind}"),"scope":label(b["limitId"].as_str().unwrap_or(&key)),"shared":true,"used_percent":u});
-                if let Some(r) = w["resetsAt"].as_f64() { o["resets_at"] = json!(r) } if let Some(m) = w["windowDurationMins"].as_f64() { o["window_minutes"] = json!(m) }
+                if let Some(r) = w["resetsAt"].as_u64().or_else(|| w["resetsAt"].as_f64().filter(|r| *r >= 0.0).map(|r| r as u64)) { o["resets_at"] = json!(r) }
+                if let Some(m) = w["windowDurationMins"].as_f64() { o["window_minutes"] = json!(m) }
                 out.push(o);
             }
         }
@@ -1540,7 +1541,13 @@ impl Accounts {
                 let mut g = self.inner.lock().unwrap();
                 let signed_in = read.as_ref().map_or(false, |a| a["account"]["type"] == "chatgpt");
                 if !signed_in { if g.default_codex_allowance.take().is_some() { g.revision += 1 } }
-                else if !windows.is_empty() { g.default_codex_allowance = Some(json!({"provider":"codex","state":"ok","at":n,"attempted_at":n,"auth":"chatgpt","source":"codex-app-server","windows":windows})); g.revision += 1 }
+                else if !windows.is_empty() {
+                    let email = read.as_ref().ok().and_then(|a| a["account"]["email"].as_str()).map(label).unwrap_or_default();
+                    let mut al = json!({"provider":"codex","state":"ok","at":n,"attempted_at":n,"auth":"chatgpt","source":"codex-app-server","windows":windows});
+                    if !email.is_empty() { al["email"] = json!(email) }
+                    g.default_codex_allowance = Some(al);
+                    g.revision += 1;
+                }
                 else if let Some(a) = g.default_codex_allowance.as_mut() { if a["state"] == "ok" { a["state"] = json!("stale"); g.revision += 1 } }
             }
             say("codex", match read {
@@ -1868,7 +1875,7 @@ for l in sys.stdin:
         assert_eq!(w.len(), 3); assert_eq!((w[0]["name"].clone(), w[0]["shared"].clone(), w[0]["window_minutes"].clone(), w[0]["resets_at"].clone()), (json!("five_hour"), json!(true), json!(300), json!(1_793_880_000u64)));
         assert_eq!(w[1]["used_percent"], 100.0, "over the limit is out, not unknown"); assert_eq!(w[2]["scope"], "seven_day_opus"); assert_eq!(w[2]["shared"], false); assert!(Accounts::claude_windows(&json!({"rate_limits_available":false})).is_empty());
         let c = Accounts::codex_windows(&json!({"rateLimits":{"limitId":"codex","primary":{"usedPercent":10,"resetsAt":5,"windowDurationMins":300},"secondary":{"usedPercent":-1}}}));
-        assert_eq!(c.len(), 1); assert_eq!((c[0]["name"].clone(), c[0]["used_percent"].clone(), c[0]["window_minutes"].clone()), (json!("codex/primary"), json!(10.0), json!(300.0)));
+        assert_eq!(c.len(), 1); assert_eq!((c[0]["name"].clone(), c[0]["used_percent"].clone(), c[0]["window_minutes"].clone(), c[0]["resets_at"].as_u64()), (json!("codex/primary"), json!(10.0), json!(300.0), Some(5)));
     }
     /// Each login's usage is read with its own token from its own store; the CLI's own login with the one in its store; an expired token is not sent (the CLI is
     /// asked instead); a 401 is a dead login; nothing of one account lands on another.
