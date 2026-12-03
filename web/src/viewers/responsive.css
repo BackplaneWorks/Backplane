@@ -1027,7 +1027,7 @@ html.light .bp-v-overlay {
 .bp-rail-edge {
   display: none;
 }
-/* Tools-only rail (e.g. bot room with Terminal alone): collapse the 72px column and dock Terminal as a compact corner button. */
+/* Tools-only rail (e.g. bot room with Terminal alone): collapse the 72px column and dock Terminal as a 26px top-right corner button (never over the composer). */
 @media (min-width: 601px) {
   .bp-rail.bp-rail-tools-only {
     width: 0;
@@ -1037,8 +1037,8 @@ html.light .bp-v-overlay {
   }
   .bp-rail.bp-rail-tools-only > .bp-rail-tools {
     position: fixed;
+    top: 44px;
     right: 12px;
-    bottom: 12px;
     z-index: 20;
     margin: 0;
     padding: 0;
@@ -1046,8 +1046,20 @@ html.light .bp-v-overlay {
     background: var(--panel);
   }
   .bp-rail.bp-rail-tools-only > .bp-rail-tools > .bp-rail-btn {
-    width: 64px;
-    height: 44px;
+    width: auto;
+    height: 26px;
+    flex-direction: row;
+    gap: 5px;
+    padding: 0 8px;
+    border-left: 0;
+  }
+  .bp-rail.bp-rail-tools-only > .bp-rail-tools > .bp-rail-btn svg {
+    width: 14px;
+    height: 14px;
+  }
+  .bp-rail.bp-rail-tools-only > .bp-rail-tools > .bp-rail-btn > .bp-rail-dot {
+    position: static;
+    margin-left: 2px;
   }
 }
 @media (max-width: 600px) {
