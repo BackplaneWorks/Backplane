@@ -181,6 +181,7 @@ jobs:
         working-directory: native/host
         shell: bash
         run: |
+          mkdir -p "$RUNNER_TEMP/hub-extracted"
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/hub-extracted" --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/4
 
   hub-build-windows:
@@ -298,6 +299,7 @@ jobs:
         working-directory: native/host
         shell: bash
         run: |
+          mkdir -p "$RUNNER_TEMP/hub-extracted"
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/hub-extracted" --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/2
 
   window:
