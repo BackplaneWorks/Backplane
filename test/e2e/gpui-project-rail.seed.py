@@ -22,6 +22,7 @@ def thread(tid, pid, title, ago, reply=''):
         seed.append({'$': 'MessagePosted', 'thread': tid, 'msg': tid + 'a', 'role': 'assistant', 'text': reply, 'at': at - 5})
         seed.append({'$': 'TurnChanged', 'thread': tid, 'state': 'running', 'at': at - 580}); seed.append({'$': 'TurnChanged', 'thread': tid, 'state': 'completed', 'at': at})
 S('ui.theme', os.environ.get('RAIL_THEME', 'dark'), now - 86400)
+S('git.auto_push.notice', 'none', now - 86400)   # no one-time notice strip under the pictures
 project('hw', 'boost-48v', hardware=True, mech=True)
 thread('h1', 'hw', 'Route the gate drive loop', 40 * 60, 'Gate loop routed on the top layer, 0.4 mm; the return runs under it. DRC is clean.')
 thread('h2', 'hw', 'Thermal vias under the FETs', 3 * 3600, 'Twelve 0.3 mm vias under each FET pad, tented.')
@@ -31,3 +32,11 @@ thread('s1', 'sw', 'Cell balancing state machine', 20 * 60, 'The state machine h
 thread('s2', 'sw', 'Unit tests for the SoC estimator', 5 * 3600, '14 tests added, all pass.')
 project('hw0', 'pogo-test-jig', hardware=True)
 project('sw0', 'docs-site', git=True)
+# the Browser's start page: a page this rig serves itself (no outside address is ever loaded), so the rail's Browser dot has a loaded page
+class _Page(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        b = b'<!doctype html><title>Bench notes</title><body style="font:15px sans-serif;margin:32px;color:#222"><h2>Bench notes</h2><p>Load step 2 A to 8 A: 180 mV droop, settles in 400 us.</p><p>Thermal after 30 min at 480 W: FETs 71 C, inductor 64 C.</p></body>'
+        self.send_response(200); self.send_header('content-type', 'text/html'); self.send_header('content-length', str(len(b))); self.end_headers(); self.wfile.write(b)
+_page_srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _Page); threading.Thread(target=_page_srv.serve_forever, daemon=True).start()
+S('browser.start', 'http://127.0.0.1:%d/' % _page_srv.server_address[1], now - 86400)

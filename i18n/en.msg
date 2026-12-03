@@ -2481,6 +2481,7 @@ gpui.star.on.github = Star on GitHub
 gpui.star.dont.ask = Don't ask again
 gpui.star.why = Stars help other hardware designers find Backplane, and tell us what to keep building.
 gpui.projects.unpushed = {n, plural, one {# commit not pushed to {upstream}} other {# commits not pushed to {upstream}}}
+gpui.projects.panes.of = Panes of
 gpui.projects.push = Push
 
 # quick chats: threads in no project (sidebar New chat, the Chats section, Move to project)
