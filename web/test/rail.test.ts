@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 mock.module("virtual:i18n", () => ({ CATALOGS: { en: {}, es: {}, ja: {} } }));
-const { frameAffectsRail, infoAffectsRail, pickOffscreenBadge, railBadgeSpec, railLayoutEntry, railOwnerActive, visibleRailEntries } = await import("../src/rail");
+const { frameAffectsRail, infoAffectsRail, isToolsOnlyRail, pickOffscreenBadge, railBadgeSpec, railLayoutEntry, railOwnerActive, visibleRailEntries } = await import("../src/rail");
 import type { RailEntry } from "../src/rail";
 const { gerbersControlState, splitControlState } = await import("../src/viewers/viewer-pane");
 
@@ -133,6 +133,16 @@ describe("web viewer rail filtering", () => {
     expect(frameAffectsRail({ t: "d", k: "term", state: "running" })).toBe(true);
     expect(frameAffectsRail({ t: "d", k: "term", b: "aGVsbG8=" })).toBe(false);
     expect(frameAffectsRail({ t: "voice" })).toBe(false);
+  });
+
+  test("isToolsOnlyRail detects bot-room rails with Terminal alone so desktop collapses to a corner button", () => {
+    const botRoom: RailEntry[] = [
+      { id: "files", label: "Files", icon: "folder", group: "work", key: "f", state: "disabled", fold: true },
+      { id: "terminal", label: "Terminal", icon: "terminal", group: "tools", key: "`", state: "off" },
+    ];
+    expect(isToolsOnlyRail(botRoom)).toBe(true);
+    expect(isToolsOnlyRail(sample)).toBe(false);
+    expect(isToolsOnlyRail([])).toBe(false);
   });
 
   test("splitControlState drives pane-header Split toggle on board/schematic/3d/split only", () => {

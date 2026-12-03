@@ -1027,6 +1027,29 @@ html.light .bp-v-overlay {
 .bp-rail-edge {
   display: none;
 }
+/* Tools-only rail (e.g. bot room with Terminal alone): collapse the 72px column and dock Terminal as a compact corner button. */
+@media (min-width: 601px) {
+  .bp-rail.bp-rail-tools-only {
+    width: 0;
+    padding: 0;
+    border-left: 0;
+    overflow: visible;
+  }
+  .bp-rail.bp-rail-tools-only > .bp-rail-tools {
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    z-index: 20;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--rule);
+    background: var(--panel);
+  }
+  .bp-rail.bp-rail-tools-only > .bp-rail-tools > .bp-rail-btn {
+    width: 64px;
+    height: 44px;
+  }
+}
 @media (max-width: 600px) {
   .bp-rail-pages-shell {
     flex: 1 1 auto;
@@ -1050,29 +1073,25 @@ html.light .bp-v-overlay {
     width: 5px;
     height: 5px;
   }
+  /* Dedicated solid-background slot flanking .bp-rail-pages so off-screen badge never covers adjacent tab. */
   .bp-rail-edge:not([hidden]) {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    z-index: 4;
+    flex: 0 0 auto;
+    height: 100%;
     display: inline-flex;
     align-items: center;
     gap: 3px;
     border: 0;
-    padding: 0 5px;
+    padding: 0 6px;
     cursor: pointer;
     color: var(--text);
+    background: var(--bg);
     font-family: var(--mono);
   }
   .bp-rail-edge-right {
-    right: 0;
-    padding-left: 20px;
-    background: linear-gradient(to right, transparent 0%, var(--bg) 42%, var(--bg) 100%);
+    border-left: 1px solid var(--line);
   }
   .bp-rail-edge-left {
-    left: 0;
-    padding-right: 20px;
-    background: linear-gradient(to left, transparent 0%, var(--bg) 42%, var(--bg) 100%);
+    border-right: 1px solid var(--line);
   }
   .bp-rail-edge-chev {
     font-size: 14px;
