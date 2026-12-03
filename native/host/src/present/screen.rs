@@ -984,7 +984,7 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
       if !key.is_empty() { shown["projectPage"]=super::sections::page(st,&rows,key,&c,open.contains("page-done"));
         // the page's own rail (present/rail.rs `page`): this project's entries and the thread that carries its panes, whatever thread was on show before
         let pid=text(&shown["projectPage"]["project"],"newThread").to_string();
-        if let Some(pr)=st.projects.get(&pid).filter(|pr|!pr.removed) { let (rail,host)=page_rail(st,&pid,&pr.root,side_sel,p.get("hubInfo").unwrap_or(&Value::Null)); shown["projectPage"]["rail"]=rail; shown["projectPage"]["host"]=json!(host); } } }
+        if let Some(pr)=st.projects.get(&pid).filter(|pr|!pr.removed) { let (rail,host)=page_rail(st,&pid,&pr.root,side_sel,p.get("hubInfo").unwrap_or(&Value::Null)); shown["projectPage"]["hostQuiet"]=json!(super::sections::page_host_quiet(st,&host)); shown["projectPage"]["rail"]=rail; shown["projectPage"]["host"]=json!(host); } } }
     // the Active view: what needs the person first, then the recently settled folded under "Settled N" (a search shows them)
     if mode=="active" {
         let keep=|title:&str,proj:&str| query.is_empty() || fuzzy_hit(title,&query) || fuzzy_hit(proj,&query);

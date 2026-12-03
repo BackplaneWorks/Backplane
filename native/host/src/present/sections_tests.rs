@@ -1219,3 +1219,18 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     // putting it off makes the wait the person's own, with what it waits on and since when kept
     let more = sets_of(&s, "project-wait", &format!("{kb}\u{1f}+1w"), NOW + 7200).unwrap(); assert_eq!(more, vec![(format!("sidebar.wait.{kb}"), format!("fab|{}|{}", NOW + 3600, NOW + 7200 + 7 * DAY))]);
 }
+
+/// A thread a project's page made to carry its panes is in no list until someone writes in it.
+#[test] fn a_page_host_nobody_wrote_in_is_in_no_list() {
+    let evs = vec![pc("p1", "Proj", "/nowhere/proj", NOW - 100), tc("t1", "p1", NOW - 90), set("sidebar.pagehost.t1", "1", NOW - 89), tc("t2", "p1", NOW - 80)];
+    let rows_of = |s: &State| -> Vec<String> { let rows = merged_projects(s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        let pg = page(s, &rows, &rows[0].key, &ctx(&HashSet::new()), true);
+        pg["sections"].as_array().unwrap().iter().flat_map(|x| x["rows"].as_array().cloned().unwrap_or_default()).map(|r| r["id"].as_str().unwrap_or("").rsplit('|').next().unwrap().to_string()).collect() };
+    let s = st(&evs);
+    assert!(page_host_quiet(&s, "t1") && !page_host_quiet(&s, "t2"));
+    assert_eq!(rows_of(&s), ["t2"], "only the thread the person made");
+    let mut said = evs.clone(); said.push(json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"hello","at":NOW-10}));
+    let s = st(&said);
+    assert!(!page_host_quiet(&s, "t1"), "its first message makes it a thread like any other");
+    assert!(rows_of(&s).contains(&"t1".to_string()));
+}

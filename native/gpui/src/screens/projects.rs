@@ -389,7 +389,10 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     // the first thread a press on a threadless project's page asked for: the hub names it as the page's host, and the press is done on it
     if let Some((pid, what, at)) = this.screens.projects.host_wait.clone() {
         let host = if this.project_page.as_deref() == Some(pid.as_str()) { page_of(&this.data, &pid).map(|pp| string(pp, "host")).unwrap_or_default() } else { String::new() };
-        if !host.is_empty() { this.screens.projects.host_wait = None; this.page_act(host, what, cx); }
+        if !host.is_empty() { this.screens.projects.host_wait = None;
+            // made to carry the page's panes: the hub keeps it out of every list until someone writes in it (present/sections.rs `page_host_quiet`)
+            let _ = this.tx.try_send(Command::Rpc("setting.set".into(), super::settings::Secret(serde_json::json!({"key": format!("sidebar.pagehost.{host}"), "value": "1"})), "page-host"));
+            this.page_act(host, what, cx); }
         else if at.elapsed() > std::time::Duration::from_secs(10) || this.project_page.as_deref() != Some(pid.as_str()) { this.screens.projects.host_wait = None; }
     }
     if let Some(th) = this.screens.projects.buy_edit.clone() {
@@ -876,19 +879,22 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
             .child(crate::ui::with_rect(action_button(cx, light, "page-push", "arrow-up", crate::i18n::trs("Push"), false), || "page-push".to_string())
                 .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Rpc("project.push".into(), super::settings::Secret(serde_json::json!({"project": pid2.clone()})), "project-push")); cx.notify(); })));
     }
-    out.push(bar.into_any_element());
-    // the panes beside the page (and the rail's counts) are one thread's of the project: which one, and a press opens it
+    // the panes beside the page (and the rail's counts) are one thread's of the project: which one, at the row's right end, and a press opens
+    // it; a thread the page made only to carry them, with nothing written in it yet, is "this project"
     { let th = &data["thread"]; let id = string(th, "id");
       if !id.is_empty() && super::viewer::is_open(th) && !page_foreign(data, Some(pid), &id) {
+        let quiet = data["projectPage"]["hostQuiet"] == true;
         let title = { let t = string(th, "title"); if t.is_empty() { crate::i18n::trs("New thread") } else { t } };
         /* i18n-ok: a ctl id */ ctl.push(CtlEntry { id: "page-host".into(), label: title.clone(), ctl: Ctl::Select(id.clone()) });
-        out.push(crate::ui::with_rect(div().id("page-host"), || "page-host".to_string()).flex().items_center().gap_1().pt_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
-            .child(crate::ui::ic(light, "layout-panel-left", 12., "dim"))
-            .child(div().flex_shrink_0().child(crate::i18n::trs("Panes of")))
-            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(crate::streamer::shown(&title)))
-            .child(crate::ui::ic(light, "chevron-right", 12., "dim"))
-            .on_click(cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))).into_any_element());
+        let chip = crate::ui::with_rect(div().id("page-host"), || "page-host".to_string()).ml_auto().min_w_0().flex().items_center().gap_1().h(crate::scale::tpx(30.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
+            .child(crate::ui::ic(light, "layout-panel-left", 12., "dim"));
+        let chip = if quiet { chip.child(div().flex_shrink_0().child(crate::i18n::trs("Panes of this project"))) } else {
+            chip.child(div().flex_shrink_0().child(crate::i18n::trs("Panes of")))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(crate::streamer::shown(&title)))
+                .child(crate::ui::ic(light, "chevron-right", 12., "dim")) };
+        bar = bar.child(chip.on_click(cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))));
       } }
+    out.push(bar.into_any_element());
     if loaded && buy_button(&card).is_some() {
         let (lead_days, warns) = fab_estimate_meta(&card);
         if lead_days > 0 || !warns.is_empty() {
@@ -930,7 +936,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
                 .on_click(cx.listener(move |this, _, window, cx| { let raw = top.rsplit('|').next().unwrap_or("").to_string(); this.screens.projects.intent_edit = Some((raw, text.clone())); this.select(top.clone(), window, cx); })).into_any_element()
         });
         out.push(section(light, crate::i18n::trs("GOAL & NOTES"), edit));
-        if intent.trim().is_empty() { out.push(div().py_2().text_color(c("dim")).child(crate::i18n::trs("No goal yet. Ask an agent to write what this project is for, or edit .backplane/intent.md.")).into_any_element()); }
+        if intent.trim().is_empty() { out.push(div().py_2().text_color(c("dim")).child(crate::i18n::trs("No goal yet. Edit to say what this project is for.")).into_any_element()); }
         if !intent.trim().is_empty() {
             let mut col = div().id("home-intent").flex().flex_col().gap_1().py_2().text_size(crate::scale::tpx(13.));
             for (k, t) in intent_lines(&intent) {

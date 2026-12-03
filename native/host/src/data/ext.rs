@@ -782,6 +782,8 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                         let r = rpc(hub, c, "thread.create", json!({"project": project, "env": "local"})).await?;
                         host = r["thread"].as_str().unwrap_or("").to_string();
                         if host.is_empty() { return Err(err("no thread was made")) }
+                        // made to carry the page's panes: in no list until someone writes in it (present/sections.rs `page_host_quiet`)
+                        rpc(hub, c, "setting.set", json!({"key": format!("sidebar.pagehost.{host}"), "value": "1"})).await?;
                     }
                     // no thread yet: the project's own folder by its standing name (files/threadpath.rs), which the pages that only read take
                     if host.is_empty() { host = format!("project-home-{project}"); }

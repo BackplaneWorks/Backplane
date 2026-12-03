@@ -2505,6 +2505,7 @@ gpui.star.dont.ask = 今後表示しない
 gpui.star.why = スターは、ほかのハードウェア設計者がBackplaneを見つける助けになり、私たちが何を作り続けるべきかを知る手がかりにもなります。
 gpui.projects.unpushed = {upstream} にプッシュしていないコミット: {n} 件
 gpui.projects.panes.of = 表示中のペインのスレッド:
+gpui.projects.panes.project = このプロジェクトのペイン
 gpui.projects.push = プッシュ
 
 # quick chats: threads in no project (sidebar New chat, the Chats section, Move to project)

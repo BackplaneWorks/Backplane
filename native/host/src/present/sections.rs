@@ -42,7 +42,13 @@ fn num(st: &State, k: &str) -> u64 { get(st, k).parse().unwrap_or(0) }
 /// One thread's facts as the sections read them, from its live state or from the registry's row.
 pub struct Th<'a> { t: &'a MergedThread<'a>, word: &'static str, show: bool, needs: bool, kid: bool, settled: bool }
 /// An archived thread is gone from every list unless it asks the person (Needs you shows it, so the ask is never hidden).
-fn listed(f: &Th) -> bool { !f.t.archived || f.word == "needs" }
+fn listed(f: &Th) -> bool { (!f.t.archived || f.word == "needs") && !f.t.src.is_some_and(|st| page_host_quiet(st, &f.t.id)) }
+/// A thread a project's page made only to carry its panes (`sidebar.pagehost.<id>`: a rail press on the page of a project with no thread,
+/// `viewer.rail {project, ensure}` and the desktop's page) and that nobody has written in yet: it is in no list, so looking at a project's
+/// files leaves no "New thread" row behind. Its first message makes it a thread like any other.
+pub fn page_host_quiet(st: &State, id: &str) -> bool {
+    !get(st, &format!("sidebar.pagehost.{id}")).is_empty() && st.threads.get(id).is_some_and(|t| t.activity == t.created && t.pending == 0 && matches!(t.turn, Turn::Idle))
+}
 fn word_of(s: &str) -> &'static str {
     match s { "needs" => "needs", "running" => "running", "limit" => "limit", "failed" => "failed", "cut" => "cut", "interrupted" => "interrupted", "monitoring" => "monitoring", "done" => "done", _ => "idle" }
 }
