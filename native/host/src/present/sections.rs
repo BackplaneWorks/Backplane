@@ -1146,7 +1146,7 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
     if !waiting.is_empty() || !snoozed_rows.is_empty() {
         let has_sel = { let sel = json!(qid(c.hub, c.selected)); waiting.iter().any(|(_, r)| ["threads", "done"].iter().any(|k| r[*k].as_array().map_or(false, |t| t.iter().any(|x| x["id"] == sel)))) };
         let open = !c.open.contains("sec:waiting.shut") || !c.query.is_empty() || has_sel;
-        let summary = { waiting.iter().find(|(_, r)| !text_of(r, "waitWhen").is_empty()).map(|(_, r)| format!("{} \u{b7} {}", text_of(r, "waitTag"), text_of(r, "waitWhen"))).unwrap_or_default() };
+        let summary = { waiting.iter().find(|(_, r)| !text_of(r, "waitWhen").is_empty()).map(|(_, r)| format!("{} \u{b7} {}", text_of(r, "title"), text_of(r, "waitWhen"))).unwrap_or_default() };
         let n = waiting.len() + snoozed_rows.len();
         let rows: Vec<Value> = if open { waiting.into_iter().map(|x| x.1).chain(snoozed_rows).collect() } else { vec![] };
         out.push(json!({"id":"waiting","kind":"waiting","title":"Waiting","count":n,"fold":true,"open":open,"toggle":"sec:waiting.shut","summary":summary,"summaryTone":"","rows":rows}));

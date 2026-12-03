@@ -90,7 +90,7 @@ impl Backplane {
             let count_col = match tone.as_str() { "bad" => c("bad"), "run" => c("accent"), _ => c("faint") };
             bar = bar.child(with_rect(div().id(SharedString::from(format!("side-tab-{id}"))), { let id = id.clone(); move || format!("side-tab:{id}") })
                 .h_full().px(px(6.)).flex().items_center().gap(px(6.)).cursor_pointer().text_size(crate::scale::tpx(12.))
-                .border_b_2().border_color(if on { c("accent") } else { transparent_black().into() }).text_color(if on { c("text") } else { c("dim") })
+                .border_b_2().border_color(if on { c("accent") } else { transparent_black().into() }).text_color(if on { c("text") } else { c("dim") }).when(on, |d| d.font_weight(FontWeight::BOLD))
                 .hover(|s| s.text_color(c("text")))
                 .child(trs(&title))
                 .children((n > 0).then(|| div().text_size(crate::scale::tpx(11.)).text_color(count_col).child(n.to_string())))
