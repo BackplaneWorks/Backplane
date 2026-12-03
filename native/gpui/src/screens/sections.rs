@@ -137,20 +137,20 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
         .child(if line { super::siderow::word_dot(light, super::siderow::WAIT) } else { crate::screens::badge::mark(light, p) })
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::streamer::project_shown(&string(p, "title"))))
         // what it waits on in the world, and when that asks ("Fab", "in 3d"; "due" in the waiting colour once it has)
-        .children(life.wait.as_ref().map(|w| div().flex_shrink_0().flex().items_center().gap(px(5.))
+        .children(life.wait.as_ref().map(|w| div().flex_shrink_0().flex().items_center().gap(px(5.)).group_hover(proj_group.clone(), |s| s.invisible())
             .text_size(crate::scale::tpx(11.))
             .child(div().text_color(c(super::siderow::WAIT)).child(trs(&w.tag)))
             .children((!w.when.is_empty()).then(|| crate::screens::siderow::sep(light)))
             .children((!w.when.is_empty()).then(|| div().text_color(c(if w.over { super::siderow::WAIT } else { "dim" })).child(trs(&w.when))))))
         // how old it is, said only when that says something (the hub's `age`: nothing under three days); a row that waits says when it asks instead
-        .children((!life.age.is_empty() && life.wait.as_ref().map_or(true, |w| w.when.is_empty())).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&life.age))))
+        .children((!life.age.is_empty() && life.wait.as_ref().map_or(true, |w| w.when.is_empty())).then(|| div().flex_shrink_0().group_hover(proj_group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&life.age))))
         .children((!dots.is_empty()).then(|| div().flex().gap_1().items_center().children(dots)))
         // what of it runs (its rows are in Running): a count in the running colour, outlined as the Working label is
         // (a dot, not a boxed digit: the rows themselves are above; the number is in its tip)
-        .children((running > 0 && needs_n == 0).then(|| div().id(SharedString::from(format!("prun-{pid}"))).flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("accent")).child(tf("gpui.sections.running", &[("n", running.into())]))))
+        .children((running > 0 && needs_n == 0).then(|| div().id(SharedString::from(format!("prun-{pid}"))).flex_shrink_0().group_hover(proj_group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("accent")).child(tf("gpui.sections.running", &[("n", running.into())]))))
         // what of it waits on the person (its rows are in Needs you): said in words, in the asking colour
-        .children((needs_n > 0).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("bad")).child(trs("Needs you"))))
-        .when(pinned, |d| d.child(crate::ui::ic(light, "pin", 12., "dim")))
+        .children((needs_n > 0).then(|| div().flex_shrink_0().group_hover(proj_group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("bad")).child(trs("Needs you"))))
+        .when(pinned, |d| d.child(div().flex_shrink_0().group_hover(proj_group.clone(), |s| s.invisible()).child(crate::ui::ic(light, "pin", 12., "dim"))))
         // its buttons, under the pointer only and laid over the row's end on its hover colour: they take no width from the name at rest
         // (kept in the row, forty + signs were the loudest thing on the bench and cut a waiting project's name to two letters)
         .child(div().absolute().right(px(8.)).top_0().bottom_0().flex().items_center().gap_2().pl(px(6.)).invisible().group_hover(proj_group.clone(), { let raise = c("raise"); move |s| s.visible().bg(raise) })

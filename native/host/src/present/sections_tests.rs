@@ -1144,7 +1144,7 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     let v2 = view_at(&s, &none, NOW + 2 * DAY);
     let n = &sec(&v2, "needs")["rows"]; assert_eq!(n.as_array().unwrap().len(), 1);
     assert_eq!((n[0]["kind"].as_str(), n[0]["title"].as_str(), n[0]["label"].as_str(), n[0]["detail"].as_str(), n[0]["want"].as_str()), (Some("wait"), Some("Printed"), Some("Print"), Some("Print done?"), Some("check")));
-    assert_eq!(n[0]["actions"], json!([{"label":"Resume","action":"project-wait","value":format!("{kp}\u{1f}")},{"label":"+3 days","action":"project-wait","value":format!("{kp}\u{1f}+3d")}]));
+    assert_eq!(n[0]["actions"], json!([{"label":"Resume","action":"project-wait","value":format!("{kp}\u{1f}")},{"label":"+3d","action":"project-wait","value":format!("{kp}\u{1f}+3d")}]));
     assert_eq!(titles(sec(&v2, "waiting")), ["Board"], "a due wait has left Waiting: Needs you is the one place that says it"); assert!(titles(sec(&v2, "active")).contains(&"Printed".to_string()));
     let order = ids(&v2); assert!(order.iter().position(|x| x == "needs") < order.iter().position(|x| x == "waiting") && order.iter().position(|x| x == "waiting") < order.iter().position(|x| x == "active"), "{order:?}");
     // an ask outranks it
