@@ -180,6 +180,8 @@ Setup's sub-step shows each row as Signed in / Sign in there / Not on that machi
   and whoever asks or works in sight. A search lists every section whatever the tab. Which tab is on show is each client's own.
   Rows: no boxed status words anywhere; a dot and a plain word in its colour ("Approve · ecc83-preamp · 22m", "Fab · in 4d"), one
   12 px gutter for every head and row, one-line rows 28 px, two-line rows 40 px, heads 26 px, head presses are plain words.
+  A shut New results is one line when Focus is full (over `FOCUS_ROOM` rows in Needs you, Running and Waiting) and lists its first
+  three unread results when it is calm. A thread that only watches its order makes its project wait on the fab with no tag (`order_of`).
 - **D12, revised Dec 3 (whose move it is; a project's lifecycle):** fifty projects, many of them hardware that waits for weeks on the
   world, read as one flat list: nothing said what was the person's to do next, what was old, or when to settle a project. The sections are
   now in the order of whose move it is (`present/sections.rs`, drawn the same by GPUI, the web and the phones):

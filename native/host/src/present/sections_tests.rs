@@ -1196,10 +1196,29 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
         tc("t2", "p1", NOW - 3600), turn("t2", "completed", NOW - 3600), out("t2", "m2"), set("autosettle.read.t2", "m2", NOW - 40),
         tc("t3", "p1", NOW - 5 * DAY), turn("t3", "completed", NOW - 5 * DAY), out("t3", "m3"), set("autosettle.read.t3", "m3", NOW - 40)]);
     let none = HashSet::new(); let v = view_at(&s, &none, NOW); let r = sec(&v, "recent");
-    assert_eq!((r["title"].as_str(), r["count"].as_u64(), r["open"].as_bool(), r["more"].as_u64(), r["summary"].as_str()), (Some("New results"), Some(1), Some(false), Some(0), Some("T t1")), "shut: one line, the unread ones counted and named in its head (five days old: kept because it was not read)");
-    assert!(titles(r).is_empty(), "shut, its rows are a press away: Focus fits one screen");
+    assert_eq!((r["title"].as_str(), r["count"].as_u64(), r["open"].as_bool(), r["more"].as_u64(), r["summary"].as_str()), (Some("New results"), Some(1), Some(false), Some(0), Some("")), "shut on a calm Focus: the unread ones counted and listed (five days old: kept because it was not read)");
+    assert_eq!(titles(r), ["T t1"], "Focus has room: the unread result shows through the fold"); assert!(r["rows"][0]["detail"].is_null() && r["rows"][0]["unread"] == true);
+    // a full Focus (more than FOCUS_ROOM rows that ask): New results is its head's one line, naming what is unread
+    let mut evs = vec![pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t1", "p1", NOW - 5 * DAY), turn("t1", "completed", NOW - 5 * DAY), out("t1", "m1")];
+    for i in 0..=FOCUS_ROOM { let id = format!("q{i}"); evs.push(tc(&id, "p1", NOW - 600)); evs.push(json!({"$":"PendingChanged","thread":id,"count":1,"at":NOW - 500})); }
+    let full = st(&evs); let v = view_at(&full, &none, NOW); let r = sec(&v, "recent");
+    assert!(sec(&v, "needs")["rows"].as_array().unwrap().len() > FOCUS_ROOM, "{:?}", ids(&v));
+    assert_eq!((titles(r).len(), r["more"].as_u64(), r["summary"].as_str()), (0, Some(0), Some("T t1")), "shut, its rows are a press away: Focus fits one screen");
     let open: HashSet<String> = ["sec:recent".to_string()].into(); let v = view_at(&s, &open, NOW);
     assert_eq!(titles(sec(&v, "recent")), ["T t1", "T t2"], "unread first, then the newest"); assert_eq!((sec(&v, "recent")["title"].as_str(), sec(&v, "recent")["count"].as_u64(), sec(&v, "recent")["summary"].as_str(), sec(&v, "recent")["more"].as_u64()), (Some("Recently finished"), Some(2), Some("1 unread"), Some(0))); assert!(sec(&v, "recent")["rows"][1]["unread"].is_null());
+}
+#[test] fn a_thread_that_only_watches_its_order_makes_its_project_wait_on_the_fab() {
+    let mut s = life_world(); let none = HashSet::new();
+    let in_waiting = |v: &Value| v.as_array().unwrap().iter().filter(|x| x["id"] == "waiting").flat_map(|x| x["rows"].as_array().cloned().unwrap_or_default()).any(|r| r["title"] == "Board");
+    assert!(!in_waiting(&view_at(&s, &none, NOW)));
+    s.apply(&set("order.wait.tb", "1", NOW - 6 * DAY));
+    let v = view_at(&s, &none, NOW); let w = sec(&v, "waiting");
+    let b = w["rows"].as_array().unwrap().iter().find(|r| r["title"] == "Board").expect("the project of the order waits, with no tag and no recorded step");
+    assert_eq!(b["waitTag"], "Fab"); assert_eq!(w["tab"], "focus");
+    assert!(v.as_array().unwrap().iter().filter(|x| x["id"] == "running").flat_map(|x| x["rows"].as_array().cloned().unwrap_or_default()).all(|x| x["id"] != "tb"), "the thread that only watches the order is not in Running: its project's row of Waiting stands for it");
+    // a thread that also works (a shell of its own) is no order alone
+    let mut s2 = life_world(); s2.apply(&set("order.wait.tb", "1", NOW - 6 * DAY)); s2.apply(&set("bg.tb", "b1\tmake\t\t\tshell", NOW - 6 * DAY));
+    assert!(!in_waiting(&view_at(&s2, &none, NOW)));
 }
 #[test] fn a_placed_order_is_a_wait_nobody_has_to_set() {
     assert_eq!(order_wait("placed", 100), Some(Wait { on: "fab", since: 100, until: 100 + ORDER_MADE })); assert_eq!(order_wait("shipped", 100).unwrap().until, 100 + ORDER_SHIPPED);
