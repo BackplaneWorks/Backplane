@@ -157,6 +157,8 @@ fn rail_tip_lines(id: &str, badge: Option<(&str, &str)>) -> Vec<String> {
     }
     lines
 }
+/// Whether the rail draws tools only (and at least one): then it is no column, its tools are buttons at the page's top right.
+fn rail_tools_only(groups: &[&str]) -> bool { !groups.is_empty() && groups.iter().all(|g| *g == "tools") }
 /// A badge's colour token: the hub's tone when it is one of the theme's, else dim.
 fn rail_badge_tone(tone: &str) -> &'static str { match tone { "accent" => "accent", "bad" => "bad", "warn" => "warn", "ok" => "ok", _ => "dim" } }
 /// A rail row's live signal at the icon's top right: a count in a small box, or a dot when the hub sends no text. Tone is never the only
@@ -1399,6 +1401,9 @@ impl Render for Backplane {
         let lit_under: Vec<&str> = rows.iter().filter(|row| !row.under.is_empty() && row.state != "disabled"
             && viewer_row_on(row, kicad_on, self.screens.rail_pending.as_deref(), &active_kind)).map(|row| row.under).collect();
         let rows: Vec<_> = rows.into_iter().filter(|row| !rail_row_hidden(row.group) && !row.fold).collect();
+        // a page whose rail draws tools only (a room's: the hub folds every entry that needs a thread): no column; the tool is a small
+        // button at the page's top right, with the same key, and the page takes the width
+        let tools_only = rail_tools_only(&rows.iter().map(|row| row.group).collect::<Vec<_>>());
         let labels: Vec<_> = rows.iter().map(|row| trs(row.label)).collect();
         let (label_size, ellipsis) = self.screens.rail_labels.size(&labels, &self.local.font, f32::from(crate::scale::tpx(11.)), window);
         for (row, label) in rows.into_iter().zip(labels) {
@@ -1437,9 +1442,12 @@ impl Render for Backplane {
                 .text_color(c(if active { "text" } else if disabled { "rail-disabled" } else { "dim" }))
                 .child(ic(light, icon_resolved.unwrap_or("folder"), 18., if active { "accent" } else if disabled { "rail-disabled-icon" } else { "dim" })).child(div().max_w_full().when(ellipsis, |d| d.whitespace_nowrap().overflow_hidden().text_ellipsis()).child(label))
                 .child({ let at = at.clone(); canvas(move |b, _, _| at.set(b), |_, _, _, _| ()).absolute().inset_0() });
+            if tools_only {
+                button = button.flex_row().h(crate::scale::tpx(26.)).px_2().gap_1().border_1().border_color(c(if active { "accent" } else { "line" })).bg(c("panel"));
+            }
             if let Some((text, tone)) = row.badge.filter(|_| !disabled) {
                 let text = text.to_owned();
-                button = button.child(rail_badge(light, &text, tone).when(art::rects_on(), |d| d.child(art::probe_rect(format!("rail-badge:{id}:{text}")))));
+                button = button.child(rail_badge(light, &text, tone).when(tools_only, |d| d.top(crate::scale::tpx(2.)).left(crate::scale::tpx(20.))).when(art::rects_on(), |d| d.child(art::probe_rect(format!("rail-badge:{id}:{text}")))));
             }
             if disabled {
                 button = button.tooltip(crate::keys::tip_left_of(&crate::i18n::tr(row.why), light, at.clone()));
@@ -1817,7 +1825,9 @@ impl Render for Backplane {
                 .children(crate::perf::mark("viewer"))
                 .children(crate::screens::viewer::is_open(thread).then(|| self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx)).and_then(|page| crate::screens::viewer::pane(cx, light, thread, page)))
                 // right rail
-                .child(div().w(px(72.)).h_full().flex_shrink_0().relative().child(art::probe("rail")).children(crate::perf::mark("rail")).border_l_1().border_color(c("rule")).flex().flex_col().py_2().when(kscreen, |d| d.w(px(0.)).border_l_0().py_0().overflow_hidden()).when(!kscreen, |d| d.child(rail_sections(self.screens.rail_scroll.clone(), reveal, rail_pages, rail_tools, c("rail-rule"))))))
+                .child(div().w(px(72.)).h_full().flex_shrink_0().relative().child(art::probe("rail")).children(crate::perf::mark("rail")).border_l_1().border_color(c("rule")).flex().flex_col().py_2().when(kscreen, |d| d.w(px(0.)).border_l_0().py_0().overflow_hidden()).when(tools_only && !kscreen, |d| d.w(px(0.)).border_l_0().py_0())
+                    .map(|d| if kscreen { d } else if tools_only { d.child(div().absolute().top(crate::scale::tpx(5.)).right(px(8.)).flex().gap_1().children(rail_tools)) }
+                        else { d.child(rail_sections(self.screens.rail_scroll.clone(), reveal, rail_pages, rail_tools, c("rail-rule"))) })))
             // the one-time telemetry notice (screens/tmnotice.rs)
             .children({ let (n, shown) = (self.screens.tm_notice.clone(), self.screens.tm_shown.clone()); crate::screens::tmnotice::strip(cx, n.as_ref(), &shown, light) })
             // the one-time notice that the hub no longer pushes on its own (#1171)
@@ -1999,7 +2009,7 @@ mod tests {
         }
     }
 
-    use super::{bot_crumb, kicad_lit_id, kicad_rail_id, rail_inventory_json, rail_lit_id, rail_metric_change, rail_off_page, rail_rows, rail_rows_off, rail_badge_tone, rail_tip_lines, viewer_row_on, RailInvRow, RailRow};
+    use super::{bot_crumb, kicad_lit_id, kicad_rail_id, rail_inventory_json, rail_lit_id, rail_metric_change, rail_off_page, rail_rows, rail_rows_off, rail_badge_tone, rail_tip_lines, rail_tools_only, viewer_row_on, RailInvRow, RailRow};
     use serde_json::{json, Value};
     #[test]
     fn rail_rows_follow_hub_order_content_and_empty_list() {
@@ -2066,6 +2076,7 @@ mod tests {
         assert_eq!(rail_tip_lines("review", Some(("12", "bad"))), ["BOM, Checks, Comments, Release", "12 checks failing"]);
         assert_eq!(rail_tip_lines("diff", Some(("99+", "accent"))), ["99+ files changed"]);
         assert!(rail_tip_lines("files", None).is_empty() && rail_tip_lines("terminal", None).is_empty());
+        assert!(rail_tools_only(&["tools"]) && !rail_tools_only(&[]) && !rail_tools_only(&["work", "tools"]));
         assert_eq!(["accent", "bad", "warn", "ok", "odd"].map(rail_badge_tone), ["accent", "bad", "warn", "ok", "dim"]);
     }
 
