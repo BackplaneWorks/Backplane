@@ -176,8 +176,15 @@ to what an edit in twenty was:
   most of all (`kedit::file_prop`): an edit KiCad answered OK but the file does not show is an error, never "done".
   Items KiCad deferred because the person is editing them (`deferred` in the answer) are not read back.
 - **The person's KiCad.** With it open the edit lands in their live document, under the agent's name in the Agents
-  panel, and waits while they have paused the agent. A document their KiCad has not opened is theirs to open: nothing
-  is opened, shown or raised for an agent there (headless, the hub opens it; it never closes one).
+  panel, and waits while they have paused the agent. A document their KiCad has not opened (only the PCB Editor open,
+  and the edit is the schematic's) is opened there by Backplane, never by the person (`embed::agent_open`): out of sight
+  where the runtime can (`open_hidden`, as the BOM edit does; the frame they see is not switched), else as the editor's
+  own tab would (`show_for`); the edit then waits, up to 40 s, until KiCad's IPC reports the document, and goes on.
+  When that KiCad cannot open it, the edit goes to the file: the project's headless KiCad beside it opens, edits and
+  saves the document, and is retired after when the edit started it (the answer's `file_edit` says so). That is refused
+  while the person's KiCad holds unsaved edits of a document of that kind, or another live KiCad has the file open
+  (`embed::file_edit_refused`). No answer tells the agent to ask the person to open an editor or tab. Headless, the hub
+  opens the document itself; it never closes one.
 - **The person first.** While the person is working in that KiCad (a selection or change in the last two minutes,
   `coedit::person_now`), a call that changes anything is answered with what they are doing and changes nothing. The
   agent asks them if its edit touches that, else repeats the call with `person_seen: true`. (Over `kicad_ipc` the agent
@@ -241,7 +248,8 @@ symbol is updated on its own sheet, so one `set` reaches every sheet of a hierar
 (`Agents::tool_kicad_ipc`):
 
 - a write to a document nobody holds takes its lock (`kicad_gate_take`); a document another thread holds is refused as before;
-- a command that finds its document closed opens it and runs again (headless only: never in the person's KiCad);
+- a command that finds its document closed opens it and runs again; `"$doc"` for a document the person's KiCad has not
+  opened opens it there first (`embed::agent_open`), never asking the person;
 - a short or misplaced command name is completed (`GetItems`, `kiapi.board.commands.CreateItems`), and `"$doc"` /
   `"$project"` in a message stand for the open document and its project. Only the name is completed: a misspelt field
   in the message is still KiCad's error.

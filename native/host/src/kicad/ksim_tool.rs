@@ -33,10 +33,10 @@ impl Agents {
         struct Via<'a> { ag: &'a Arc<Agents>, thread: &'a str, path: &'a str, person: std::sync::Mutex<Value>, caps: Vec<String> }
         impl kedit::Call for Via<'_> {
             fn call<'b>(&'b self, ty: &'b str, msg: Value) -> kedit::Fut<'b> { Box::pin(async move {
-                // the person's KiCad has the project: a document it has not opened is theirs to open (no window is opened or raised for an agent)
-                if ty.ends_with(".OpenDocument") && super::embed::gui_route(&super::ipc::pro_of(self.path)).is_some() {
-                    return Err(format!("{} is not open in the person's KiCad, which has this project: ask them to open it there (Backplane opens no window for an agent)", self.path))
-                }
+                // the person's KiCad has the project but not this schematic: Backplane opens its editor there and waits for it (never the person)
+                if ty.ends_with(".OpenDocument") { if let Some(g) = super::embed::gui_route(&super::ipc::pro_of(self.path)) {
+                    if let Some(doc) = super::embed::agent_open(&g, self.path, super::embed::AGENT_OPEN_WAIT, false).await? { return Ok(json!({"document": doc})) }
+                } }
                 let mut v = self.ag.kicad_call(self.thread, self.path, ty, msg).await?;
                 if !v["person"].is_null() { *self.person.lock().unwrap() = v["person"].clone() }
                 let mut m = v["message"].take(); // (taken, never copied: a run's vectors are held once)

@@ -93,7 +93,10 @@ impl Agents {
     }
     /// One command of an agent's for the project's KiCad: the approval refusals, the document's gate, the command, and a save's commit
     /// to main. Ok is `kicad_ipc`'s answer ({type, message, ...}).
-    pub async fn kicad_call(self: &Arc<Self>, thread: &str, path: &str, ty: &str, msg: Value) -> Result<Value, String> {
+    pub async fn kicad_call(self: &Arc<Self>, thread: &str, path: &str, ty: &str, msg: Value) -> Result<Value, String> { self.kicad_call_on(thread, path, ty, msg, false).await }
+    /// The same, `beside`: to the project's headless KiCad beside the editor's KiCad that could not open the document (kicad_edit's file
+    /// edit, `embed::agent_open`).
+    pub async fn kicad_call_on(self: &Arc<Self>, thread: &str, path: &str, ty: &str, msg: Value, beside: bool) -> Result<Value, String> {
         use crate::files::kicad::ipc;
         if let Some(why) = ipc::approval_refused(ty, &msg) { return Err(why) }
         // #1163, before the gate and any save: a review refuses writes, the turn's first write is snapshotted, a mass deletion waits for the person (snapguard.rs)
@@ -103,7 +106,7 @@ impl Agents {
         let short = ty.rsplit('.').next().unwrap_or(""); let run_key = |id: &Value| format!("{}|{}", ipc::pro_of(&routed), id.as_str().map(String::from).unwrap_or_else(|| id.to_string()));
         if short == "StopSimulation" && sim_runs().lock().unwrap().get(&run_key(&msg["run_id"])).map(String::as_str) != Some(thread) {
             return Err("StopSimulation stops a run this thread started (its run_id, from RunSimulation): this one is not this thread's. The person stops any run in KiCad's Simulator".into()) }
-        let v = ipc::kicad_ipc_in(&self.hub, Some(thread), &routed, ty, msg).await?;
+        let v = if beside { ipc::kicad_ipc_beside(&self.hub, Some(thread), &routed, ty, msg).await? } else { ipc::kicad_ipc_in(&self.hub, Some(thread), &routed, ty, msg).await? };
         if short == "RunSimulation" && !v["message"]["run_id"].is_null() { let mut m = sim_runs().lock().unwrap(); if m.len() > 512 { m.clear() } m.insert(run_key(&v["message"]["run_id"]), thread.to_string()); }
         // a saved document is committed straight to main
         if ty.rsplit('.').next() == Some("SaveDocument") && v["not_saved"].is_null() { self.design_record_note(thread, "save", v["format_upgrade"].as_str().unwrap_or("")).await }
@@ -152,7 +155,11 @@ impl Agents {
             let gui = crate::files::kicad::embed::gui_route(&crate::files::kicad::ipc::pro_of(path)).is_some();
             let doc = match self.kicad_call(thread, path, "kiapi.common.commands.GetOpenDocuments", json!({"type": doc_kind})).await { Ok(v) => v["message"]["documents"].get(0).cloned(), Err(_) => None };
             match doc { Some(d) => kedit::fill(&mut msg, &d),
-                None if gui => return fail(&format!("{path} is not open in the person's KiCad, which has this project")),
+                // the person's KiCad has the project but not this document: Backplane opens its editor there (never the person)
+                None if gui => match crate::files::kicad::embed::gui_route(&crate::files::kicad::ipc::pro_of(path)) {
+                    Some(g) => match crate::files::kicad::embed::agent_open(&g, path, crate::files::kicad::embed::AGENT_OPEN_WAIT, false).await {
+                        Ok(Some(d)) => kedit::fill(&mut msg, &d), Ok(None) => return fail(&format!("{path} could not be opened")), Err(e) => return fail(&e) },
+                    None => match self.kicad_open(thread, path, doc_kind).await { Ok(d) => kedit::fill(&mut msg, &d), Err(e) => return fail(&e) } },
                 None => match self.kicad_open(thread, path, doc_kind).await { Ok(d) => kedit::fill(&mut msg, &d), Err(e) => return fail(&e) } }
         }
         match self.kicad_call(thread, path, &ty, msg.clone()).await {
@@ -181,14 +188,25 @@ impl Agents {
     /// The MCP tool `kicad_edit` (kicad/kedit.rs): a whole edit in one call, each of its commands through [`Self::kicad_call`].
     pub async fn tool_kicad_edit(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         use crate::files::kicad::kedit;
-        struct Via<'a> { ag: &'a Arc<Agents>, thread: &'a str, path: &'a str, person: std::sync::Mutex<Value>, caps: Vec<String> }
+        // `file`: the KiCad that has the project could not open the document, so this edit goes to the file through the headless KiCad
+        // beside it (`started`: this edit started that KiCad, retired after)
+        struct Via<'a> { ag: &'a Arc<Agents>, thread: &'a str, path: &'a str, person: std::sync::Mutex<Value>, caps: Vec<String>, file: std::sync::atomic::AtomicBool, started: std::sync::atomic::AtomicBool }
         impl kedit::Call for Via<'_> {
             fn call<'b>(&'b self, ty: &'b str, msg: Value) -> kedit::Fut<'b> { Box::pin(async move {
-                // the person's KiCad has the project: a document it has not opened is theirs to open (no window is opened or raised for an agent)
-                if ty.ends_with(".OpenDocument") && crate::files::kicad::embed::gui_route(&crate::files::kicad::ipc::pro_of(self.path)).is_some() {
-                    return Err(format!("{} is not open in the person's KiCad, which has this project: ask them to open it there (Backplane opens no window for an agent)", self.path))
+                use std::sync::atomic::Ordering::SeqCst;
+                use crate::files::kicad::{embed, ipc};
+                // the person's KiCad has the project but not this document: Backplane opens its editor there and waits for it (never the
+                // person); when it cannot, the edit goes to the file, unless that KiCad holds unsaved edits it would lose (embed::agent_open)
+                if ty.ends_with(".OpenDocument") && !self.file.load(SeqCst) {
+                    let pro = ipc::pro_of(self.path);
+                    if let Some(g) = embed::gui_route(&pro) {
+                        match embed::agent_open(&g, self.path, embed::AGENT_OPEN_WAIT, true).await? {
+                            Some(doc) => return Ok(json!({"document": doc})),
+                            None => { self.started.store(!ipc::headless_active(&pro).await, SeqCst); self.file.store(true, SeqCst); }
+                        }
+                    }
                 }
-                let v = self.ag.kicad_call(self.thread, self.path, ty, msg).await?;
+                let v = self.ag.kicad_call_on(self.thread, self.path, ty, msg, self.file.load(SeqCst)).await?;
                 if !v["person"].is_null() { *self.person.lock().unwrap() = v["person"].clone() }
                 let mut m = v["message"].clone();
                 for k in ["not_saved", "format_upgrade", "kicad_load_changes"] { if v[k].is_string() { if !m.is_object() { m = json!({}) } m[k] = v[k].clone() } }
@@ -245,7 +263,7 @@ impl Agents {
             if a["show"].as_bool().unwrap_or(true) && self.viewer_show(thread, path, "", false, false).await.0 { v["shown"] = json!(true) }
             return (true, v)
         }
-        let via = Via { ag: self, thread, path, person: std::sync::Mutex::new(Value::Null), caps: crate::files::kicad::ipc::runtime(&self.hub).await.caps };
+        let via = Via { ag: self, thread, path, person: std::sync::Mutex::new(Value::Null), caps: crate::files::kicad::ipc::runtime(&self.hub).await.caps, file: false.into(), started: false.into() };
         let spill_dir = std::path::PathBuf::from(&self.hub.cfg.home).join("cache").join("kicad-edit");
         // which KiCad served this call's requests, counted as they are sent (ipc::SERVED, this call's own)
         use crate::files::kicad::ipc::{Served, SERVED};
@@ -254,9 +272,13 @@ impl Agents {
             (r, SERVED.with(|s| s.borrow().word()))
         }).await;
         if kedit::writes(&a["ops"]) { crate::files::kicad::coedit::agent_wrote(&crate::files::kicad::ipc::pro_of(path)) }
+        let filed = via.file.load(std::sync::atomic::Ordering::SeqCst);
+        // the headless KiCad this edit started beside the editor's is retired: no second KiCad keeps the project's locks
+        if filed && via.started.load(std::sync::atomic::Ordering::SeqCst) { crate::files::kicad::ipc::retire(&crate::files::kicad::ipc::pro_of(path)).await; }
         let served = json!(served);
         match r {
             Ok(mut v) => { v["served_by"] = served;
+                if filed { v["file_edit"] = json!("The KiCad that has this project could not open this document, so the edit was made in the file (and saved there); that KiCad shows it when it opens the document. Nobody needs to open anything."); }
                 if !created.is_empty() { v["created"] = json!(created) }
                 let p = via.person.lock().unwrap().clone(); if !p.is_null() { v["person"] = p }
                 // a saved edit is shown: the person's viewer turns to the document, as `viewer_show` after the save would have it (show: false leaves it)
