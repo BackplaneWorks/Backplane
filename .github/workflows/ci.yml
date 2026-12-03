@@ -123,28 +123,78 @@ jobs:
         working-directory: native/guard
         run: cargo test --locked
 
-  # Build the hub's test suite once per OS into a nextest archive, then fan out test shards with zero redundant compilation.
-  hub-build:
+  # Build each OS's hub test suite once into a nextest archive, then fan out per-OS test shards immediately (no cross-OS matrix barrier).
+  hub-build-linux:
     needs: changes
+    if: needs.changes.outputs.host == 'true'
+    name: hub build ubuntu-latest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/host
+          shared-key: hub-ubuntu-latest
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: nextest
+      - name: build test archive
+        working-directory: native/host
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hub-archive"
+          cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hub-tests-ubuntu-latest
+          path: ${{ runner.temp }}/hub-archive
+          retention-days: 1
+
+  hub-linux:
+    needs: [changes, hub-build-linux]
     if: needs.changes.outputs.host == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    name: hub build ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+        partition: [1, 2, 3, 4]
+    name: hub ubuntu-latest ${{ matrix.partition }}/4
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hub-tests-ubuntu-latest
+          path: ${{ runner.temp }}/hub-archive
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: nextest
+      - name: tests
+        working-directory: native/host
+        shell: bash
+        run: |
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/hub-extracted" --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/4
+
+  hub-build-windows:
+    needs: changes
+    if: needs.changes.outputs.host == 'true'
+    name: hub build windows-latest
+    runs-on: windows-latest
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
-        if: runner.os == 'Linux'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/host
-          shared-key: hub-${{ matrix.os }}
+          shared-key: hub-windows-latest
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
@@ -156,43 +206,30 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/hub-archive"
           # Windows: bp-sh goes beside the test binaries (the hub runs every sh through it: src/bin/bp-sh.rs)
-          if [ "$RUNNER_OS" = Windows ]; then
-            cargo build --locked --bin bp-sh
-            cp target/debug/bp-sh.exe "$RUNNER_TEMP/hub-archive/bp-sh.exe"
-          fi
+          cargo build --locked --bin bp-sh
+          cp target/debug/bp-sh.exe "$RUNNER_TEMP/hub-archive/bp-sh.exe"
           cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: hub-tests-${{ matrix.os }}
+          name: hub-tests-windows-latest
           path: ${{ runner.temp }}/hub-archive
           retention-days: 1
 
-  # The hub's tests, fanned out from the prebuilt nextest archive (no Rust toolchain or recompilation per shard).
-  hub:
-    needs: [changes, hub-build]
+  hub-windows:
+    needs: [changes, hub-build-windows]
     if: needs.changes.outputs.host == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, partition: 1, total: 4 }
-          - { os: ubuntu-latest, partition: 2, total: 4 }
-          - { os: ubuntu-latest, partition: 3, total: 4 }
-          - { os: ubuntu-latest, partition: 4, total: 4 }
-          - { os: windows-latest, partition: 1, total: 4 }
-          - { os: windows-latest, partition: 2, total: 4 }
-          - { os: windows-latest, partition: 3, total: 4 }
-          - { os: windows-latest, partition: 4, total: 4 }
-          - { os: macos-latest, partition: 1, total: 2 }
-          - { os: macos-latest, partition: 2, total: 2 }
-    name: hub ${{ matrix.os }} ${{ matrix.partition }}/${{ matrix.total }}
-    runs-on: ${{ matrix.os }}
+        partition: [1, 2, 3, 4]
+    name: hub windows-latest ${{ matrix.partition }}/4
+    runs-on: windows-latest
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: hub-tests-${{ matrix.os }}
+          name: hub-tests-windows-latest
           path: ${{ runner.temp }}/hub-archive
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
@@ -201,14 +238,64 @@ jobs:
         working-directory: native/host
         shell: bash
         run: |
-          args=(--archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/hub-extracted" --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/${{ matrix.total }})
-          # Windows: ensure bp-sh.exe sits beside the extracted test binaries (target/debug/bp-sh.exe), then apply the Windows filter
-          if [ "$RUNNER_OS" = Windows ]; then
-            mkdir -p "$RUNNER_TEMP/hub-extracted/target/debug"
-            cp "$RUNNER_TEMP/hub-archive/bp-sh.exe" "$RUNNER_TEMP/hub-extracted/target/debug/bp-sh.exe"
-            args+=(--retries 1 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)")
-          fi
-          cargo-nextest nextest run "${args[@]}"
+          mkdir -p "$RUNNER_TEMP/hub-extracted/target/debug"
+          cp "$RUNNER_TEMP/hub-archive/bp-sh.exe" "$RUNNER_TEMP/hub-extracted/target/debug/bp-sh.exe"
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/hub-extracted" --extract-overwrite --no-fail-fast --retries 1 --partition count:${{ matrix.partition }}/4 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)"
+
+  hub-build-macos:
+    needs: changes
+    if: needs.changes.outputs.host == 'true'
+    name: hub build macos-latest
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/host
+          shared-key: hub-macos-latest
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: nextest
+      - name: build test archive
+        working-directory: native/host
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hub-archive"
+          cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hub-tests-macos-latest
+          path: ${{ runner.temp }}/hub-archive
+          retention-days: 1
+
+  hub-macos:
+    needs: [changes, hub-build-macos]
+    if: needs.changes.outputs.host == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2]
+    name: hub macos-latest ${{ matrix.partition }}/2
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hub-tests-macos-latest
+          path: ${{ runner.temp }}/hub-archive
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: nextest
+      - name: tests
+        working-directory: native/host
+        shell: bash
+        run: |
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/hub-extracted" --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/2
 
   window:
     needs: changes
