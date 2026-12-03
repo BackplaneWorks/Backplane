@@ -501,7 +501,7 @@ impl Backplane {
                 let in_folder = t["inFolder"] == true;
                 let folder_indent = if in_folder { 14. } else { 0. };
                 let tree = sub.is_empty() && !pid.is_empty() && !under;
-                let gutter = if under { 44. + depth * 14. + folder_indent } else { 6. + depth * 14. + 16. }; // the indent and the chevron's slot (under a project: its title lines up with the project's name, the L hangs from the project's icon; a subthread's or filed row's one step further)
+                let gutter = if under { 28. + depth * 14. + folder_indent } else if tree { 6. + depth * 14. + 16. } else { crate::screens::sidetabs::GUTTER - 2. + depth * 14. }; // the indent and the chevron's slot (under a project: its title lines up with the project's name, the L hangs from the project's icon; a subthread's or filed row's one step further)
                 // the chevron's target is the row's full height and the whole gutter left of the dot (the arrow alone, 16 x 14, was easy to miss: a near miss selected the thread)
                 let toggle = (kids > 0 && tree).then(|| {
                     let tid = id.clone();
@@ -515,7 +515,7 @@ impl Backplane {
                 let inbox = labelled && !sub.is_empty();
                 let row_scope = if inbox { "in" } else { "pr" };
                 let pin_group = SharedString::from(format!("row-{row_scope}-{id}"));
-                let gutter = if inbox { 10. } else { gutter };
+                let gutter = if inbox { 2. } else { gutter }; // (then the row's gap: its dot on the sidebar's one gutter)
                 // its title box takes the row's whole text width: the hover buttons, the machine, the label and the age step aside while it is open
                 let renaming = crate::screens::siderow::renaming(&self.data, &id, "thread");
                 { let (snz, wake) = (&t["snooze"], string(t, "wake"));
@@ -524,7 +524,7 @@ impl Backplane {
                 { let v = crate::screens::siderow::settle_value(t);
                   if !v.is_empty() { ctl.push(CtlEntry { id: format!("settle:{}", v.rsplit('|').next().unwrap_or("")), label: "Settle".into() /* i18n-ok: a ctl label */, ctl: Ctl::Node("row-settle".into(), v) }); } }
                 { let (action, value) = crate::screens::siderow::pin_press(t); ctl.push(CtlEntry { id: format!("pin:{raw}"), label: action.into(), ctl: Ctl::Node(action.into(), value) }); }
-                with_rect(div().id(SharedString::from(format!("thread-{row_scope}-{id}"))), || format!("thread:{raw}")).group(pin_group.clone()).relative().flex().items_center().gap_2().pr_3().h(crate::scale::tpx(if inbox { crate::screens::siderow::inbox_height(t) } else { 32. })).when(faded || t["off"] == true, |d| d.opacity(0.55))
+                with_rect(div().id(SharedString::from(format!("thread-{row_scope}-{id}"))), || format!("thread:{raw}")).group(pin_group.clone()).relative().flex().items_center().gap_2().pr_3().h(crate::scale::tpx(if inbox { crate::screens::siderow::inbox_height(t) } else { crate::screens::sidetabs::ROW })).when(faded || t["off"] == true, |d| d.opacity(0.55))
                     // a row under its project: no bar and no block when open (the person, 2026-11-15); its L says where it is
                     .border_l_2().border_color(if selected && !under { c("accent") } else { transparent_black().into() })
                     .bg(if selected && !under { c("raise") } else { transparent_black().into() }).hover(|s| s.bg(c("raise"))).cursor_pointer()
@@ -558,14 +558,18 @@ impl Backplane {
                     // a row under its project row: a small faint L in the indent (half a row down, then right to the dot), so it reads
                     // as the project's own; the open one's L a shade brighter
                     .child(toggle.map_or_else(|| div().w(px(gutter)).h_full().flex_shrink_0().relative().when(under, |d| { let l = c(if selected { "dim" } else { "line" });
-                        d.child(div().absolute().left(px(36. + depth * 14. + folder_indent)).top_0().w(px(1.)).h(relative(0.5)).bg(l))
-                         .child(div().absolute().left(px(36. + depth * 14. + folder_indent)).top(relative(0.5)).w(px(11.)).h(px(1.)).bg(l)) }).into_any_element(), |t| t.into_any_element())).children((!labelled).then(|| crate::screens::siderow::dot(light, t))).child(if renaming { crate::screens::siderow::field(light, &self.screens.fields, &id, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()) } else if inbox {
-                        let (proj, ago) = (sub.trim().to_string(), trs(&string(t, "ago")));
+                        d.child(div().absolute().left(px(19. + depth * 14. + folder_indent)).top_0().w(px(1.)).h(relative(0.5)).bg(l))
+                         .child(div().absolute().left(px(19. + depth * 14. + folder_indent)).top(relative(0.5)).w(px(6.)).h(px(1.)).bg(l)) }).into_any_element(), |t| t.into_any_element()))
+                    // its dot: on a two-line row it sits on the title's line; the row's word (Approve, Failed, Working, New) is plain text in the same colour
+                    .child(if inbox { div().h_full().flex_shrink_0().pt(crate::scale::tpx(10.)).child(crate::screens::siderow::dot(light, t)).into_any_element() } else { crate::screens::siderow::dot(light, t) }).child(if renaming { crate::screens::siderow::field(light, &self.screens.fields, &id, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()) } else if inbox {
+                        let (proj, ago) = (sub.trim().to_string(), trs(&string(t, "ago"))); let has_proj = !proj.is_empty();
                         div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.)).relative()
                             .child(div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().line_height(crate::scale::tpx(18.)).child(string(t, "title")))
                             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
                                 .children(pill.clone_el())
+                                .children((pill.is_some() && !proj.is_empty()).then(|| crate::screens::siderow::sep(light)))
                                 .children((!proj.is_empty()).then(|| div().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(proj)))
+                                .children((!ago.is_empty() && (pill.is_some() || has_proj)).then(|| crate::screens::siderow::sep(light)))
                                 .child(div().flex_shrink_0().child(ago))
                                 // how its checks went and the pull requests and commits it names (the hub's `checks`, `refs`: present/home.rs)
                                 .children(crate::screens::siderow::inbox_facts(light, t, &id)))
@@ -788,92 +792,16 @@ impl Backplane {
     pub(crate) fn sidebar_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let light = self.light();
         let c = |name: &str| theme::color(light, name);
-        // bots: (name, mood, note, look seed) copied out so the cat cache can be filled
-        // the uberbot (flagged by the hub) is drawn in its own spot above the projects, so it is kept apart from the BOTS list
-        let uber_data: Vec<(String, String, String, u64, String, bool)> = self.data["bots"].as_array().into_iter().flatten().filter(|b| b["uber"].as_bool().unwrap_or(false))
-            .map(|b| (string(b, "name"), string(b, "mood"), string(b, "note"), b["look"].as_u64().unwrap_or(0), string(b, "id"), b["sel"].as_bool().unwrap_or(false))).collect();
-        // each bot's fur colour ("#rrggbb", "" its coat's own), by id
-        let colors: std::collections::HashMap<String, String> = self.data["bots"].as_array().into_iter().flatten().map(|b| (string(b, "id"), string(b, "color"))).collect();
-        let fur = |id: &str| colors.get(id).cloned().unwrap_or_default();
-        let uber_rigs: Vec<_> = uber_data.iter().map(|(_, mood, _, look, id, _)| self.cats.rig(*look, mood, &fur(id))).collect();
-        // a bot or room of a linked machine carries that machine's marker (the hub's `mark`, as threads elsewhere do); none for this machine's
-        let marks: std::collections::HashMap<String, Value> = ["bots", "rooms"].iter().flat_map(|k| self.data[*k].as_array().into_iter().flatten()).filter(|b| b["mark"].is_object()).map(|b| (string(b, "id"), b["mark"].clone())).collect();
-        let bot_data: Vec<(String, String, String, u64, String, bool)> = self.data["bots"].as_array().into_iter().flatten().filter(|b| !b["uber"].as_bool().unwrap_or(false))
-            .map(|b| (string(b, "name"), string(b, "mood"), string(b, "note"), b["look"].as_u64().unwrap_or(0), string(b, "id"), b["sel"].as_bool().unwrap_or(false))).collect();
-        let bot_rigs: Vec<_> = bot_data.iter().map(|(_, mood, _, look, id, _)| self.cats.rig(*look, mood, &fur(id))).collect();
-        // a bot's or room's right-click menu: the hub's `menu` on its row (Delete bot; Rename, Delete room), drawn as it is
-        let row_menus: std::collections::HashMap<String, Value> = ["bots", "rooms"].iter().flat_map(|k| self.data[*k].as_array().into_iter().flatten()).filter(|b| b["menu"].as_array().map_or(false, |m| !m.is_empty())).map(|b| (string(b, "id"), b["menu"].clone())).collect();
-        let started = self.started;
         let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(r) = crate::screens::onboard::resume_row(cx, light, &self.data) { rows.push(r); }
         // always on: listening is shown at the top of the sidebar whenever it is on
         if let Some(r) = crate::screens::voice::always_row(cx, light, &self.screens.voice, self.screens.voice.always_wanted) { rows.push(r); }
         let mut ctl: Vec<CtlEntry> = Vec::new();
-        // the crew band (Bub, the bots in one strip, the rooms as chips): above the list and never scrolled with it, so forty projects cannot bury it
-        let mut crew: Vec<AnyElement> = Vec::new();
-        for ((bname, mood, note, _, bid, bsel), rig) in uber_data.iter().zip(uber_rigs.iter()) {
-            let note_color = match mood.as_str() { "wait" | "error" => c("bad"), "work" | "talk" => c("accent"), _ => c("faint") };
-            ctl.push(CtlEntry { id: format!("bot:{bname}"), label: bname.clone(), ctl: Ctl::Node("bot".into(), bid.clone()) });
-            let bid2 = bid.clone();
-            crew.push(with_rect(div().id(SharedString::from(format!("bot-{bid}"))), || format!("bot:{bname}")).flex().items_center().gap_2().px_3().h(px(44.)).border_l_2().border_color(if *bsel { c("accent") } else { transparent_black().into() }).cursor_pointer().when(*bsel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
-                .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid2.clone(), cx)))
-                .child(art::cat(rig.clone(), mood, 36., started, if art::rects_on() { format!("cat:{bname}") } else { String::new() }))
-                .child(div().flex_shrink_0().text_size(crate::scale::tpx(14.)).whitespace_nowrap().child(bname.clone()))
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(note_color).child(trs(note)))
-                .children(marks.get(bid).and_then(|m| crate::screens::badge::machine_mark(light, m, false, bid))).into_any_element());
-        }
-        {
-            // the bots: a wrapping row of name tags, each its cat and its name (what it does and how it is under the pointer), then +.
-            // A tag's look comes from its mood (`bot_tag_tone`): an accent underline while it works, red (and a red corner) while it waits or failed, a dim name asleep
-            let abouts: std::collections::HashMap<String, String> = self.data["bots"].as_array().into_iter().flatten().map(|b| (string(b, "id"), string(b, "about"))).collect();
-            let mut strip: Vec<AnyElement> = Vec::new();
-            let names: Vec<&str> = bot_data.iter().map(|b| b.0.as_str()).collect();
-            for ((bname, mood, note, _, bid, bsel), rig) in bot_data.iter().zip(bot_rigs.iter()) {
-                ctl.push(CtlEntry { id: format!("bot:{bname}"), label: bname.clone(), ctl: Ctl::Node("bot".into(), bid.clone()) });
-                let bid2 = bid.clone();
-                let tone = bot_tag_tone(mood);
-                let tip = bot_tag_tip(bname, &trs(note), abouts.get(bid).map(String::as_str).unwrap_or(""));
-                let line = if *bsel || tone == TagTone::Busy { c("accent") } else if tone == TagTone::Wants { c("bad") } else { transparent_black().into() };
-                strip.push(with_rect(div().id(SharedString::from(format!("bot-{bid}"))), || format!("bot:{bname}")).relative().flex_shrink_0().max_w(px(120.)).h(px(22.)).pr(px(5.)).flex().items_center().gap(px(2.)).cursor_pointer()
-                    .border_b_2().border_color(line)
-                    .when(*bsel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
-                    .tooltip(crate::keys::tip_raw(&tip, "", light))
-                    .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid2.clone(), cx)))
-                    .when_some(row_menus.get(bid).cloned(), |d, menu| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
-                    .child(div().flex_none().relative().child(art::cat(rig.clone(), mood, 18., started, if art::rects_on() { format!("cat:{bname}") } else { String::new() }))
-                        .children((tone == TagTone::Wants).then(|| div().absolute().top(px(0.)).right(px(0.)).size(px(4.)).bg(c("bad")))))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.))
-                        .text_color(if *bsel { c("text") } else { c("dim") }).child(tag_label(bname, &names)))
-                    .children(crate::screens::badge::machine_mark(light, &marks.get(bid).cloned().unwrap_or(Value::Null), false, bid)).into_any_element());
-            }
-            /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New bot".into(), label: "New bot".into(), ctl: Ctl::Node("bot-new".into(), String::new()) });
-            // with no bot yet, the + says what it makes (a faint word, as the room's below does): the two lone + read alike
-            let no_bots = strip.is_empty();
-            /* i18n-ok: a ui: id the drivers press */ strip.push(with_rect(div().id("ui:New bot"), || "ui:New bot".to_string()).flex_shrink_0().h(px(22.)).when(no_bots, |d| d.px(px(4.)).gap_1()).when(!no_bots, |d| d.w(px(22.)).justify_center()).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(12.)).text_color(c("faint")).hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip("New bot", "", light))
-                .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("bot-new".into(), String::new())); cx.notify(); })).child(ic(light, "plus", 14., "dim")).when(no_bots, |d| d.child(trs("bot"))).into_any_element());
-            // four rows at most, clipped on a row boundary (the padding sits outside the scroll box, so no next row's ears peek in)
-            crew.push(div().px(px(7.)).pb(px(4.)).child(div().id("crew-bots").flex().flex_wrap().items_center().gap_x(px(2.)).max_h(px(4. * 22.)).overflow_y_scroll().children(strip)).into_any_element());
-            // the rooms: chips (#name and its members), wrapping, three lines at most (the rest scroll within the band), then +
-            let mut chips: Vec<AnyElement> = Vec::new();
-            for r in self.data["rooms"].as_array().into_iter().flatten() {
-                let (rid, rname, sel) = (string(r, "id"), string(r, "name"), r["sel"].as_bool().unwrap_or(false));
-                ctl.push(CtlEntry { id: format!("room:{rname}"), label: rname.clone(), ctl: Ctl::Node("room".into(), rid.clone()) });
-                let rid2 = rid.clone();
-                chips.push(with_rect(div().id(SharedString::from(format!("room-{rid}"))), || format!("room:{rname}")).flex_shrink_0().max_w(px(150.)).h(px(22.)).px(px(5.)).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(12.))
-                    .border_b_1().border_color(if sel { c("accent") } else { transparent_black().into() }).when(sel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
-                    /* i18n-ok: a room name and a count */ .tooltip(crate::keys::tip_raw(&format!("#{rname} · {}", r["members"]), "", light))
-                    .on_click(cx.listener(move |this, _, _, cx| this.go("room", rid2.clone(), cx)))
-                    .when_some(row_menus.get(&rid).cloned(), |d, menu| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
-                    .child(div().text_color(c("faint")).child("#")).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if sel { c("text") } else { c("dim") }).child(rname.clone()))
-                    .children(crate::screens::badge::machine_mark(light, &r["mark"], false, &rid)).into_any_element());
-            }
-            /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New room".into(), label: "New room".into(), ctl: Ctl::Node("room-new".into(), String::new()) });
-            let no_rooms = chips.is_empty();
-            /* i18n-ok: a ui: id the drivers press */ chips.push(with_rect(div().id("ui:New room"), || "ui:New room".to_string()).flex_shrink_0().h(px(22.)).px(px(4.)).flex().items_center().gap_1().cursor_pointer().text_size(crate::scale::tpx(12.)).text_color(c("faint")).hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip("New room", "", light))
-                .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("room-new".into(), String::new())); cx.notify(); })).child(ic(light, "plus", 14., "dim")).when(no_rooms, |d| d.child(trs("room"))).into_any_element());
-            // (the same left edge as the bots' strip: an empty strip's "+ bot" and "+ room" sit on one line)
-            crew.push(div().id("crew-rooms").flex().flex_wrap().items_center().px(px(6.)).pb(px(6.)).max_h(px(3. * 22. + 6.)).overflow_y_scroll().children(chips).into_any_element());
-        }
+        // the tabs (Focus, Projects, Crew) over the list, the Crew tab's rows, and the crew's dock at the foot (screens/sidetabs.rs): no band of
+        // cats over the list, so the first row of work is right under the tabs
+        let tab = self.side_tab();
+        let searching = !crate::screens::projects::query(&self.data).is_empty();
+        let crew = self.side_crew(cx, light, &mut ctl);
         if let Some((line, bad)) = home_away_line(&self.data["home"]) {
             let dismissible = home_move_dismissible(&self.data["home"]);
             let mut row = div().id("home-away-row").px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
@@ -897,9 +825,11 @@ impl Backplane {
         let new_here = crate::keys::new_target(&self.data, &self.selected, self.project_page.as_deref());
         // the hub's sections (Needs you, Pinned, Active, groups, Quiet: screens/sections.rs); an older hub sends projects and the Active view
         let sectioned = crate::screens::sections::on(&self.data);
-        if sectioned { self.section_rows(cx, light, &mut rows, &mut ctl); }
+        if sectioned { self.section_rows(cx, light, &tab, searching, &mut rows, &mut ctl); }
         // the Search field's words match no name: one dim line in place of the list
         rows.extend(crate::screens::projects::nomatch(light, &self.data));
+        // what follows is the Projects tab's (an older hub's lists, the chats with no project): the other tabs end here
+        let tab_end = rows.len();
         if !sectioned {
         for project in self.data["projects"].as_array().into_iter().flatten() {
             let pid = string(project, "id"); let pid = pid.rsplit_once('|').map_or(pid.as_str(), |(_, r)| r).to_string();
@@ -1003,12 +933,15 @@ impl Backplane {
                 .child(ic(light, if open { "chevron-down" } else { "chevron-right" }, 14., "dim")).child(tf(if open { "gpui.b.older.open" } else { "gpui.b.older" }, &[("n", n.into())]))
                 .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("side-older".into(), String::new())); cx.notify(); })).into_any_element());
         }
+        if tab != "projects" && !searching { rows.truncate(tab_end); }
+        if tab == "crew" && !searching { rows.extend(crew.rows); }
         self.screens.parts.side_ctl = ctl;
         /* i18n-ok: a key context */ div().id("sidebar").size_full().flex().flex_col().track_focus(&self.screens.side_focus).key_context("Sidebar")
-            .child(div().id("crew").flex_none().flex().flex_col().border_b_1().border_color(c("line")).children(crew))
+            .child(crew.tabs)
             .child(div().flex_1().min_h_0().relative().flex().flex_col()
                 .child(div().id("sidebar-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.screens.side_scroll).pb_3().children(rows))
-                .child(crate::screens::scrollbar::bar("sidebar", crate::screens::scrollbar::Src::Handle(self.screens.side_scroll.clone()), light))).into_any_element()
+                .child(crate::screens::scrollbar::bar("sidebar", crate::screens::scrollbar::Src::Handle(self.screens.side_scroll.clone()), light)))
+            .child(crew.dock).into_any_element()
     }
     /// The viewer's page, a part of the window (part.rs): a board or schematic is drawn again only when the page itself changed, not for
     /// a hover in the sidebar or the caret's blink.

@@ -1041,9 +1041,12 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
           // shut with something unread it is "New results n" (n unread, the first RECENT_FOLDED listed and `more` saying how many are behind
           // it); open, or with nothing unread, "Recently finished n" as before
           let news = !open && un > 0;
-          let more = if news { n - shown.len() } else { 0 };
+          // shut, it is one line in the Focus tab: its head names the newest unread results (`summary`), and a press lists them all
+          let names = shown.iter().map(|r| text_of(r, "title")).collect::<Vec<_>>().join(", ");
+          let shown = if news { vec![] } else { shown };
+          let more = 0;
           out.push(json!({"id":"recent","kind":"threads","title":if news { "New results" } else { "Recently finished" },"count":if news { un } else { n },"fold":true,"open":open,"toggle":"sec:recent",
-              "summary":if open && un > 0 { format!("{un} unread") } else { String::new() },"summaryTone":if open && un > 0 { "ok" } else { "" },"more":more,"rows":shown})); } }
+              "summary":if open && un > 0 { format!("{un} unread") } else if news { names } else { String::new() },"summaryTone":if open && un > 0 { "ok" } else { "" },"more":more,"rows":shown})); } }
     // Reminders & tasks: what is coming up (the reminders set, the open items of the task board), as the bots' ticker last read them
     { let a = super::home::agenda_section(super::home::agenda(), c.query, c.open.contains("sec:agenda"), |t| qid(c.hub, t)); if !a.is_null() { out.push(a); } }
     // Snoozed: what the person put off (a stop, or work they do not want to watch), soonest to wake first. They are rows of Waiting (below, with
