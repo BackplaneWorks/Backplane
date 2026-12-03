@@ -12,7 +12,7 @@ answers "this KiCad has no simulation (it is 10.99.0-bp.12.1): kicad_sim needs B
 The hub:
 
 1. refuses a writing call while the person works in this KiCad, as `kicad_edit` does (`person_seen: true` repeats it);
-2. opens the schematic if it is not open (never in the person's KiCad: that is theirs to open);
+2. opens the schematic if it is not open (in the person's KiCad too: Backplane opens its editor there and waits for it, never the person);
 3. runs `ops` in order. A model, an exclusion or a saved analysis is KiCad's own commit (one undo step each); a
    source, a probe's label and a tune's written value are a nested `kicad_edit`;
 4. saves what changed (through the save gate, committed to main like any save);

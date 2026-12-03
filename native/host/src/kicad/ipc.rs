@@ -1471,7 +1471,14 @@ pub async fn kicad_ipc_status_in(hub: &Arc<Hub>, thread: Option<&str>, path: &st
 /// (the hub's BOM edit with only the board, or nothing, open there: a GUI KiCad refuses OpenDocument).
 pub async fn kicad_ipc_headless(hub: &Arc<Hub>, path: &str, type_: &str, message: Value) -> Result<Value, String> {
     if let Some(why) = copy_ipc_refused(crate::copy::on(), type_) { return Err(why) }
-    run_on(hub, None, path, type_, message, false, false).await
+    run_on(hub, None, path, type_, message, false, false, false).await
+}
+/// One command of an agent's `kicad_edit` for the project's headless KiCad beside the editor's KiCad that has the project: only for a
+/// document that KiCad could not open for it and holds no unsaved edits of (`embed::file_edit_refused`). The headless KiCad writes and
+/// saves the file; the edit retires it after (`retire`) when it started it, so no second KiCad holds the project's locks.
+pub async fn kicad_ipc_beside(hub: &Arc<Hub>, thread: Option<&str>, path: &str, type_: &str, message: Value) -> Result<Value, String> {
+    if let Some(why) = copy_ipc_refused(crate::copy::on(), type_) { return Err(why) }
+    run_on(hub, thread, path, type_, message, false, false, true).await
 }
 /// Before an agent's SaveDocument through the open KiCad: Err(the answer) when nothing is to be written (KiCad says the document is
 /// unmodified; or the board's only change since it opened is KiCad's own load-time migration, which has no way back: lane P, bp.12.2,
@@ -1490,8 +1497,8 @@ pub async fn save_gate(gui: &super::embed::GuiRoute, msg: &Value, path: &str, sa
 pub fn board_save(msg: &Value, path: &str) -> bool {
     match msg["document"]["type"].as_str() { Some(t) => t == "DOCTYPE_PCB", None => path.ends_with(".kicad_pcb") }
 }
-async fn run(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg: Value, status: bool) -> Result<Value, String> { run_on(hub, thread, path, ty, msg, status, true).await }
-async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg: Value, status: bool, gui_first: bool) -> Result<Value, String> {
+async fn run(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg: Value, status: bool) -> Result<Value, String> { run_on(hub, thread, path, ty, msg, status, true, false).await }
+async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg: Value, status: bool, gui_first: bool, beside: bool) -> Result<Value, String> {
     let msg = if msg.is_object() { msg } else { json!({}) }; // KIpc.msg: a missing message is {}
     let routed = super::canonical::route(path); let path = &routed; // main's copy, whichever thread named it
     let pro = pro_of(path);
@@ -1505,7 +1512,8 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
     }
     // a headless KiCad is never started beside the editor's KiCad for the same project (it would hold the project's and the document's locks:
     // bp.13 opens over them, bp.12.4 asks outside the pane): the hub's own edits go through the editor's KiCad (embed::open_hidden)
-    if !gui_first && !pro.is_empty() && super::embed::gui_route(&pro).is_some() && !headless_active(&pro).await {
+    // (`beside`: an agent's file edit of a document the editor's KiCad could not open, kicad_ipc_beside)
+    if !gui_first && !beside && !pro.is_empty() && super::embed::gui_route(&pro).is_some() && !headless_active(&pro).await {
         return Err(HEADLESS_BESIDE_EDITOR.into())
     }
     if let Some(gui) = (gui_first && !pro.is_empty()).then(|| super::embed::gui_route(&pro)).flatten() {
@@ -1664,7 +1672,7 @@ const GUI_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 90 });
 pub const HEADLESS_BESIDE_EDITOR: &str = "the editor's KiCad has this project open: no second KiCad is started for it (it would hold the project's locks); the change goes through the editor's KiCad";
 pub const STARTING_IN_EDITOR: &str = "KiCad is starting in the editor for this project: retry in a moment (no second KiCad is started meanwhile: it would hold the project's lock)";
 /// Whether the project's headless KiCad is running (starting or ready).
-async fn headless_active(pro: &str) -> bool {
+pub(crate) async fn headless_active(pro: &str) -> bool {
     let Some(i) = IPC.get() else { return false };
     info_on(i).await.lines().any(|l| { let mut f = l.split('|'); f.next() == Some(pro) && f.next().is_some_and(ks::active) })
 }

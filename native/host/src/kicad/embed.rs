@@ -1882,6 +1882,60 @@ pub async fn open_hidden(gui: &GuiRoute, kind: &str, doc: &str) -> Result<(), St
     if r["ok"] != true { return Err(format!("the editor's KiCad did not open it: {}", r["error"].as_str().unwrap_or(""))) }
     Ok(())
 }
+/// How long an agent's command waits for the person's KiCad to open a document for it: inside `kicad_edit`'s per-step IPC bound (45 s).
+pub const AGENT_OPEN_WAIT: Duration = Duration::from_secs(40);
+/// An agent's command on a document that the person's KiCad, which has the project, has not opened (only the board editor open, and the
+/// agent edits the schematic): Backplane opens that editor itself, never the person. Out of sight where the runtime can (`open_hidden`, as
+/// the BOM edit does: the frame the person sees is not switched), else as the editor's own tab would (`show_for`: the desktop KiCad's
+/// action, or the fork's frame). Then it waits, up to `wait`, until KiCad's IPC reports the document. Ok(the document's specifier).
+pub async fn open_for_agent(gui: &GuiRoute, path: &str, wait: Duration) -> Result<Value, String> {
+    let (kind, doc_kind) = if path.ends_with(".kicad_pcb") { ("PCB", "DOCTYPE_PCB") } else if path.ends_with(".kicad_sch") { ("SCH", "DOCTYPE_SCHEMATIC") }
+        else { return Err(format!("{path} is not a board or a schematic")) };
+    let doc = super::canonical::route(path);
+    let open_doc = || async { let r = gui_call(gui, "kiapi.common.commands.GetOpenDocuments", json!({"type": doc_kind})).await;
+        if r["ok"] == true { r["message"]["documents"].get(0).cloned() } else { None } };
+    if let Some(d) = open_doc().await { return Ok(d) }
+    let hidden = gui.mode == "fork" && !gui.desc.is_empty() && proto::load(&gui.desc).has_field("kiapi.backplane.embed.ShowFrame", "prewarm");
+    if hidden { open_hidden(gui, kind, &doc).await? } else {
+        if !Path::new(&doc).is_file() { return Err(format!("{doc} does not exist: KiCad was not asked to open it")) }
+        show_for(&gui.pro, kind, "").await?;
+    }
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        if let Some(d) = open_doc().await { return Ok(d) }
+        if tokio::time::Instant::now() >= until { break }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Err(format!("the KiCad that has this project did not report {} open within {} s", Path::new(&doc).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), wait.as_secs()))
+}
+/// Whether an agent's edit of `path` may go to the file (the project's headless KiCad beside the editor's, which then writes and saves it)
+/// when the editor's KiCad could not open it: refused (Some(why)) while that KiCad holds unsaved edits of a document of its kind (a
+/// schematic's sheets are one editor's), or another live KiCad has the file open. None: safe.
+pub fn file_edit_refused(pro: &str, path: &str) -> Option<String> {
+    let doc = super::canonical::route(path);
+    let name = Path::new(&doc).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = Path::new(&doc).extension().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+    if let Some(u) = unsaved_docs_for(pro).into_iter().find(|u| u.ends_with(&name) || (!ext.is_empty() && u.ends_with(&format!(".{ext}")))) {
+        return Some(format!("the KiCad that has this project holds unsaved edits of {u}: {name} was not changed in the file, which would lose them"))
+    }
+    match lock_verdict(&doc) {
+        v @ super::locks::Verdict::Foreign { .. } => Some(format!("{name} is open in {}: not changed", super::locks::holder_words(&v))),
+        _ => None,
+    }
+}
+/// What an agent's command on a document the person's KiCad has not opened is given (kicad_edit, kicad_ipc, kicad_sim): Ok(Some(the
+/// document)) once that KiCad opened it (`open_for_agent`); Ok(None) when it could not and `file_ok` (kicad_edit), the edit then going to the
+/// file (`file_edit_refused` says when it may not); else Err, in words for the agent that never send it to the person: Backplane opens
+/// documents itself.
+pub async fn agent_open(gui: &GuiRoute, path: &str, wait: Duration, file_ok: bool) -> Result<Option<Value>, String> {
+    let e = match open_for_agent(gui, path, wait).await { Ok(d) => return Ok(Some(d)), Err(e) => e };
+    let name = Path::new(path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    if !file_ok { return Err(format!("Backplane could not open {name} in the KiCad that has this project ({e}): nothing was done. Try the call again in a moment (Backplane opens the editor itself; kicad_edit makes the change in the file when KiCad cannot open it)")) }
+    match file_edit_refused(&gui.pro, path) {
+        Some(why) => Err(format!("Backplane could not open {name} in the KiCad that has this project ({e}), and {why}. Try the call again in a moment")),
+        None => Ok(None),
+    }
+}
 /// The same, as `client` (an agent's actor, `agent:<thread>`): the fork's co-editing attributes, groups and undoes its changes by it.
 /// The hub's commands that never change KiCad's selection: they do not make a later selection the hub's.
 const NEVER_SELECTS: &[&str] = &["SetAgentActivity", "SetHostMarkers", "RunChecks", "HideFrame", "AttachToParent", "Shutdown", "SaveDocument", "SetVisibleLayers", "SetActiveLayer"];
@@ -1951,8 +2005,11 @@ pub(crate) fn mock_gui_route_for_test(
     let handler = std::sync::Arc::new(handler);
     tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            if let Msg::Raw { ty, msg, reply, .. } = msg {
-                handler(ty, msg, reply);
+            match msg {
+                Msg::Raw { ty, msg, reply, .. } => handler(ty, msg, reply),
+                // a show (an editor opened for an agent): the handler sees `show:<frame>`, and the show is answered as done
+                Msg::Show { frame, reply, .. } => { let (t, _r) = oneshot::channel(); handler(format!("show:{frame}"), json!({}), t); let _ = reply.send(Ok(json!({}))); }
+                _ => {}
             }
         }
     });
@@ -5198,6 +5255,57 @@ mod tests {
         assert!(gui_route(&format!("{}/b.kicad_pro", link.display())).is_some(), "the link's spelling finds the open editor");
         routes().lock().unwrap().remove(&norm_pro_key(&pro));
         let _ = std::fs::remove_file(&link); let _ = std::fs::remove_dir_all(&real);
+    }
+    /// Bug: with only the PCB Editor open in the person's KiCad, an agent's schematic edit was refused ("not open in the person's KiCad")
+    /// and the agent asked the person to open the Schematic tab. Backplane opens the editor itself, waits until IPC reports the
+    /// schematic, and the edit goes on; when it cannot be opened the edit goes to the file, unless KiCad holds unsaved edits of it.
+    #[tokio::test] async fn an_agent_edit_opens_the_schematic_the_persons_kicad_has_not_opened() {
+        use std::sync::{Arc, Mutex};
+        let dir = crate::plat::tmp::uncreated("agent-open"); std::fs::create_dir_all(&dir).unwrap();
+        let pro = format!("{}/board.kicad_pro", dir.display()); std::fs::write(&pro, "{}").unwrap();
+        let sch = format!("{}/power_usb_mcu.kicad_sch", dir.display()); std::fs::write(&sch, "(kicad_sch)").unwrap();
+        let doc = json!({"type": "DOCTYPE_SCHEMATIC", "project": {"name": "board", "path": dir.display().to_string()}});
+        // the stand-in KiCad: the board editor alone is open; a show of SCH opens the schematic after two more polls (`opens`)
+        let stand_in = |opens: bool| {
+            let seen = Arc::new(Mutex::new(Vec::<String>::new())); let polls = Arc::new(Mutex::new(None::<u32>));
+            let (s2, p2, d2) = (seen.clone(), polls.clone(), doc.clone());
+            let route = mock_gui_route_for_test(&pro, move |ty, _m, reply| {
+                let short = ty.rsplit('.').next().unwrap_or("").to_string(); s2.lock().unwrap().push(short.clone());
+                if short == "show:SCH" && opens { *p2.lock().unwrap() = Some(2) }
+                if short == "GetOpenDocuments" { let mut p = p2.lock().unwrap();
+                    let docs = match p.as_mut() { Some(0) => vec![d2.clone()], Some(n) => { *n -= 1; vec![] } None => vec![] };
+                    let _ = reply.send(json!({"ok": true, "message": {"documents": docs}})); }
+            });
+            routes().lock().unwrap().insert(norm_pro_key(&pro), route.clone());
+            (route, seen)
+        };
+        // opened by Backplane, then reported: the document, with no word for the person
+        let (route, seen) = stand_in(true);
+        let got = agent_open(&route, &sch, Duration::from_secs(5), true).await;
+        assert_eq!(got, Ok(Some(doc.clone())), "the schematic is opened for the agent and its edit goes on");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.first().map(String::as_str), Some("GetOpenDocuments"), "{seen:?}");
+        assert_eq!(seen.iter().filter(|s| *s == "show:SCH").count(), 1, "the schematic editor is opened once: {seen:?}");
+        assert_eq!(seen.last().map(String::as_str), Some("GetOpenDocuments"), "it waits until IPC reports the document: {seen:?}");
+        // it never opens: the edit goes to the file (nothing unsaved there)
+        let (route, _) = stand_in(false);
+        set_unsaved_docs_for_test(&pro, vec![]);
+        assert_eq!(agent_open(&route, &sch, Duration::from_millis(600), true).await, Ok(None), "the file edit, when KiCad cannot open it");
+        // ... but never over unsaved edits of a schematic there, and kicad_ipc/kicad_sim are told to try again: never to ask the person
+        set_unsaved_docs_for_test(&pro, vec!["power_usb_mcu.kicad_sch".into()]);
+        let e = agent_open(&route, &sch, Duration::from_millis(300), true).await.unwrap_err();
+        assert!(e.contains("unsaved edits of power_usb_mcu.kicad_sch") && e.contains("Try the call again"), "{e}");
+        set_unsaved_docs_for_test(&pro, vec!["board.kicad_pcb".into()]);
+        assert_eq!(agent_open(&route, &sch, Duration::from_millis(300), true).await, Ok(None), "the board's unsaved edits are not the schematic's");
+        set_unsaved_docs_for_test(&pro, vec![]);
+        let e = agent_open(&route, &sch, Duration::from_millis(300), false).await.unwrap_err();
+        assert!(e.contains("Backplane could not open power_usb_mcu.kicad_sch") && e.contains("Try the call again"), "{e}");
+        for e in [e] { let l = e.to_lowercase(); assert!(!l.contains("ask them") && !l.contains("ask the person") && !l.contains("open it there"), "{e}") }
+        // a document that is not there is never opened (KiCad would ask to create it)
+        let e = open_for_agent(&route, &format!("{}/gone.kicad_sch", dir.display()), Duration::from_millis(100)).await.unwrap_err();
+        assert!(e.contains("does not exist"), "{e}");
+        routes().lock().unwrap().remove(&norm_pro_key(&pro));
+        let _ = std::fs::remove_dir_all(&dir);
     }
     /// A named client's request holds the checks while in flight and a moment after; the hub's unnamed reads only while in flight.
     #[tokio::test] async fn others_busy_counts_named_clients_after_and_polls_only_during() {
