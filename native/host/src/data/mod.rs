@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "unanswered", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project"];
 const PREVIEW: usize = 140;
 const ASK_SCAN: usize = 4000;
 
@@ -623,7 +623,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
         return Ok(r) } }
     let before: u64 = s(p, "before").parse().unwrap_or(0);
     let bot = bot_chat(th);
-    let (thread, picks, older_picks, running) = {
+    let (thread, picks, older_picks) = {
         let m = hub.model().await;
         let asks = open_ask_counts(hub);
         let thread = thread_json(hub, &m, th, &asks).ok_or_else(|| err("unknown thread"))?;
@@ -631,8 +631,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
         let older_picks = if bot {
             picks.picks.iter().map(|e| e.ord as u64).min().filter(|&o| o > 1).map(|o| m.page_picks(th, o, 32))
         } else { None };
-        let running = m.threads.get(th).is_some_and(|t| t.turn == "running");
-        (thread, picks, older_picks, running)
+        (thread, picks, older_picks)
     };
     let page = crate::model::Model::hydrate_page(&hub.store, picks).map_err(err)?;
     let ids: HashSet<u64> = page.ids.iter().filter_map(|i| i.parse().ok()).collect();
@@ -659,9 +658,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
         out.extend(open_asks_for(hub, th).await);
         if let Some((_, text)) = hub.live_snapshot().into_iter().find(|(t, _)| t == th) { out.push(live_entry(th, &text)) }
     }
-    let unans_val = hub.setting(&crate::agents::unanswered::key(th)).await.unwrap_or_default();
-    let unanswered = crate::agents::unanswered::picture(&unans_val, running);
-    let mut resp = json!({"thread":thread,"entries":out,"next":next,"unanswered":unanswered});
+    let mut resp = json!({"thread":thread,"entries":out,"next":next});
     if before == 0 {
         let now_s = now_ms() / 1000;
         let read_meta = |st: &crate::state::State| {

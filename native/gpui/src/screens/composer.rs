@@ -117,6 +117,9 @@ pub struct Composer {
     scroll_x: Pixels,
     /// The text's full height as last laid out (`scroll_y` runs over 0..total - view).
     total_h: Pixels,
+    /// The width the text was last wrapped at when painted: the layout measures the box's height at it, so the box is always as tall as the rows
+    /// drawn in it (taffy may measure at another width than the one it then gives the box, and the last row was drawn under the border).
+    painted_w: Option<Pixels>,
     /// What the view last followed the caret for (text, caret, box size): prepaint follows the caret again only when it changes, so a wheel scroll stays put.
     followed: Option<(u64, gpui::Size<Pixels>)>,
     selecting: bool,
@@ -144,7 +147,7 @@ impl Composer {
     /// A composer with its own key context: "Composer" sends on Enter (main.rs), "AskInput" emits Submit.
     pub fn with_context(cx: &mut Context<Self>, ctx: &'static str) -> Self {
         /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, chips: vec![], placeholder: "Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw".into(),
-            rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), followed: None, selecting: false, elsewhere: false, recalled: None }
+            rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None }
     }
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) { self.ed.set(&text); self.sync(cx); }
     /// Replace the draft text and place the caret at UTF-8 byte offset `caret` (clamped to a char boundary).
@@ -395,6 +398,11 @@ fn runs_for(len: usize, base: &TextRun, marked: Option<&Range<usize>>) -> Vec<Te
 }
 
 
+/// The width the layout measures the box's rows at: the width the box was last painted at, else what the layout offers. Taffy measures
+/// a leaf at widths that need not be the one it gives it; measured at another width, a row that just fit wrapped once more when painted and the
+/// last row was drawn under the box's border, over the line below it.
+/// A box painted with no room (a pane shut to nothing) does not count.
+pub fn measure_wrap(painted: Option<Pixels>, offered: Option<Pixels>) -> Option<Pixels> { painted.filter(|w| *w > px(8.)).or(offered) }
 /// Wrap width passed to `shape_rows`: a one-row box never wraps, its text or its placeholder (it scrolls sideways: `scroll_x`).
 pub fn wrap_width_for(max_lines: f32, width: Option<Pixels>) -> Option<Pixels> {
     if max_lines <= 1.0 { None } else { width }
@@ -422,12 +430,12 @@ impl gpui::Element for Element_ {
         let empty = input.content.is_empty();
         let text: SharedString = if empty { input.shown_placeholder() } else if input.masked { mask(&input.content).into() } else { input.content.clone() };
         let style = window.text_style();
-        let max_lines = input.max_lines;
+        let (max_lines, painted_w) = (input.max_lines, input.painted_w);
         let (font_size, lh) = (style.font_size.to_pixels(window.rem_size()), window.line_height());
         let base = TextRun { len: text.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
         let layout = window.request_measured_layout(Style { size: gpui::Size { width: relative(1.).into(), height: gpui::Length::Auto }, ..Default::default() }, move |known, avail, window, _| {
             let w = known.width.or(match avail.width { gpui::AvailableSpace::Definite(w) => Some(w), _ => None });
-            let rows = shape_rows(window, &text, &base, None, font_size, wrap_width_for(max_lines, w), lh, &Chips::default());
+            let rows = shape_rows(window, &text, &base, None, font_size, wrap_width_for(max_lines, measure_wrap(painted_w, w)), lh, &Chips::default());
             let h = rows.last().map_or(lh, |r| r.top + r.height(lh));
             size(w.unwrap_or(px(100.)), h.max(lh).min(lh * max_lines))
         });
@@ -506,7 +514,9 @@ impl gpui::Element for Element_ {
         }
         let rows = std::mem::take(&mut pre.rows);
         let (scroll, sx, empty, total, follow_sig) = (pre.scroll, pre.scroll_x, pre.empty, pre.total, pre.follow_sig);
-        self.input.update(cx, |i, _| { i.rows = if empty { vec![] } else { rows }; i.bounds = Some(bounds); i.line_height = lh; i.scroll_y = scroll; i.scroll_x = sx; i.total_h = total; i.followed = Some(follow_sig); });
+        let rewrap = self.input.update(cx, |i, _| { i.rows = if empty { vec![] } else { rows }; i.bounds = Some(bounds); i.line_height = lh; i.scroll_y = scroll; i.scroll_x = sx; i.total_h = total; i.followed = Some(follow_sig);
+            std::mem::replace(&mut i.painted_w, Some(bounds.size.width)) != Some(bounds.size.width) });
+        if rewrap { window.refresh(); } // a new width: the next frame measures the height at it (once per width change, never a loop)
         let drag_input = self.input.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == gpui::DispatchPhase::Bubble && drag_input.read(cx).selecting {
@@ -787,6 +797,12 @@ mod tests {
         assert_eq!(format_context_insert("draft", "BOM Component:\nMPN: ABC"), "\n\nBOM Component:\nMPN: ABC\n\n");
         assert_eq!(format_context_insert("draft\n", "BOM Component:\nMPN: ABC"), "\nBOM Component:\nMPN: ABC\n\n");
         assert_eq!(format_context_insert("", "   "), "");
+    }
+    #[test] fn the_box_is_measured_at_the_width_it_is_painted_at() {
+        assert_eq!(measure_wrap(Some(px(240.)), Some(px(266.))), Some(px(240.)), "painted narrower than offered: rows at the painted width");
+        assert_eq!(measure_wrap(Some(px(300.)), None), Some(px(300.)), "an intrinsic pass (no width offered) still wraps as painted");
+        assert_eq!(measure_wrap(None, Some(px(266.))), Some(px(266.)), "the first frame: what the layout offers");
+        assert_eq!(measure_wrap(Some(px(0.)), Some(px(266.))), Some(px(266.)), "painted with no room: what the layout offers");
     }
     #[test] fn a_one_row_box_never_wraps() {
         assert_eq!(wrap_width_for(1.0, Some(px(120.))), None, "a one-row box's text and placeholder stay on one line");
