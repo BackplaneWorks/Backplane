@@ -35,8 +35,12 @@ impl Agents {
         let chosen = match self.account_arg(a, &asked).await { Ok(c) => c, Err(e) => return fail(&e) };
         let provider = chosen.as_ref().map(|c| c.provider.clone()).unwrap_or(if asked.is_empty() { default_prov.clone() } else { asked });
         let raw_model = if !s(a, "model").is_empty() { s(a, "model").to_string() } else if s(a, "provider").is_empty() && provider == default_prov { default_model } else { String::new() };
-        let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
         if provider != "claude" && super::providers::driver(&provider).is_none() { return fail(&format!("{provider} threads are not run by the Rust hub yet")) }
+        // a model named loosely ("sol6.2medium") is the one exact id it matches, its trailing word the effort (settings/model_find.rs)
+        let (raw_model, effort) = if s(a, "model").is_empty() && s(a, "effort").is_empty() { (raw_model, String::new()) } else {
+            match crate::settings::model_find::resolve(&crate::settings::models::info_value(), &provider, if s(a, "model").is_empty() { "" } else { &raw_model }, s(a, "effort")) {
+                Ok(f) => (if s(a, "model").is_empty() { raw_model } else { f.model }, f.effort), Err(e) => return fail(&e) } };
+        let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
         let (now, report) = (now_s(), a.get("report").and_then(Value::as_bool).unwrap_or(true));
         let seq = self.seq_n();
         // `_id`: a swarm names its member threads before they start (the room lists them first, so the agent's first tools/list has the room's tools)
@@ -45,6 +49,7 @@ impl Agents {
         let by = if caller.is_some() || far_by { thread.to_string() } else { String::new() }; // Mcp.launch.go: the launcher, parent or not
         let mut ev = vec![json!({"$":"ThreadCreated","id":th,"project":proj,"title":title,"env":"local","branch":"","worktree":"","provider":provider,"model":model,"at":now})];
         ev.extend(self.thread_account(thread, &th, &provider, chosen.as_ref(), now).await);
+        if !effort.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort,"at":now})) }
         if !by.is_empty() { ev.push(json!({"$":"ThreadLaunched","id":th,"by":by,"report":report,"at":now})) }
         if !parent.is_empty() { ev.push(json!({"$":"ThreadParentSet","id":th,"parent":parent,"at":now})); ev.push(json!({"$":"SettingSet","key":format!("thread.tree.{parent}"),"value":"1","at":now})) }
         let mid = hub_id("m", now, seq + 1);
@@ -53,7 +58,9 @@ impl Agents {
         self.commit_events(ev).await;
         if let Err(e) = self.deliver_as("user", &th, &mid, &prompt, None, vec![]).await { return fail(&format!("could not start the thread: {e}")) }
         let note = if report && !by.is_empty() { "Its reports will come to you as messages when its turn ends or it asks the person something. End your turn instead of polling." } else { "" };
-        (true, json!({"threadId":th,"parent":parent,"title":title,"provider":provider,"account":chosen.map(|c| c.label),"state":"started","note":note}))
+        let mut v = json!({"threadId":th,"parent":parent,"title":title,"provider":provider,"account":chosen.map(|c| c.label),"state":"started","note":note});
+        if !effort.is_empty() || model != s(a, "model") && !s(a, "model").is_empty() { v["model"] = json!(model); v["effort"] = json!(effort) } // a loose name: what it was taken as
+        (true, v)
     }
 }
 

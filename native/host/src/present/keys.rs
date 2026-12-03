@@ -86,7 +86,8 @@ pub fn permissions(rt: &str) -> Value {
 }
 
 fn effort_label(e: &str) -> String { if e.is_empty() { "auto".into() } else { e.to_string() } }
-fn levels(provider: &str) -> &'static [&'static str] {
+/// The effort levels Backplane passes to each provider's CLI.
+pub fn levels(provider: &str) -> &'static [&'static str] {
     match provider { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["low", "medium", "high", "xhigh"], "grok" => &["low", "medium", "high"],
         "muse" => &["minimal", "low", "medium", "high", "xhigh", "max"], "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         "omp" => &["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"],

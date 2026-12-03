@@ -45,6 +45,7 @@ pub mod onboard;
 pub mod tools_install;
 pub mod models;
 pub mod model_compat;
+pub mod model_find;
 pub mod favorites;
 pub mod models_probe;
 pub mod agent_versions;

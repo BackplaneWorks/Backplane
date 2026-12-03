@@ -1420,6 +1420,21 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     assert!(!ag.tool_task_status("someone-else", &json!({"taskId":task})).await.0, "another thread's task is not its business");
     ag.shutdown();
 }
+#[tokio::test(flavor = "multi_thread")] async fn a_delegated_or_launched_child_gets_the_effort_asked_for_and_a_bad_one_is_refused() {
+    // the names a loose model resolves to are settings/model_find.rs's tests; here the effort reaches the child (`effort.<child>`, which its turns read)
+    let (hub, ag, _sd) = codex_start("dge").await; let from = len(&hub).await;
+    let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"child work","provider":"codex","model":"gpt-6.2-sol","effort":"Medium"})).await; assert!(ok, "{r}");
+    assert_eq!((r["model"].as_str(), r["effort"].as_str()), (Some("gpt-6.2-sol"), Some("medium")), "{r}");
+    let child = r["childThreadId"].as_str().unwrap().to_string();
+    let (ok, l) = ag.tool_launch(T1, &json!({"prompt":"more work","provider":"codex","effort":"high"})).await; assert!(ok, "{l}");
+    let th = l["threadId"].as_str().unwrap().to_string();
+    let ev = log_from(&hub, from).await;
+    for (t, e) in [(&child, "medium"), (&th, "high")] { assert!(ev.iter().any(|x| is(x, "SettingSet") && x["key"] == format!("effort.{t}") && x["value"] == e), "effort.{t} = {e}") }
+    let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"child work","provider":"codex","effort":"ultra"})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("takes the efforts low, medium, high, xhigh"), "{r}");
+    let n = log_from(&hub, from).await.iter().filter(|e| is(e, "ThreadCreated")).count(); assert_eq!(n, 2, "a refused spawn makes no thread");
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn delegation_depth_is_limited_and_a_running_task_can_be_cancelled() {
     let (hub, ag, _sd) = codex_start("dg2").await;
     let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"hang for a long time"})).await; assert!(ok); let (task, child) = (r["taskId"].as_str().unwrap().to_string(), r["childThreadId"].as_str().unwrap().to_string());
