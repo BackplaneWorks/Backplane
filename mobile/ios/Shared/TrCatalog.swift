@@ -515,6 +515,8 @@ ios.clone.signin.done	Signed in to GitHub.	GitHub にサインインしました
 ios.clone.signin.open	Open the page	ページを開く	Abrir la página
 ios.clone.loading	Reading your repositories…	リポジトリを読み込み中…	Leyendo tus repositorios…
 mobile.tab.inbox	Inbox	受信トレイ	Bandeja
+mobile.tab.focus	Focus	フォーカス	Enfoque
+mobile.tab.projects	Projects	プロジェクト	Proyectos
 mobile.tab.crew	Crew	クルー	Equipo
 mobile.tab.bench	Bench	ベンチ	Banco
 mobile.inbox.clear	All clear	対応待ちなし	Todo en orden
@@ -522,6 +524,18 @@ mobile.inbox.clear.note	Nothing needs you and nothing is running.	対応待ち�
 mobile.inbox.talk.bub	Talk to Bub	Bubと話す	Hablar con Bub
 mobile.inbox.jump.in	Jump back in	最近開いたプロジェクト	Volver a entrar
 mobile.inbox.open.bench	Open Bench	ベンチを開く	Abrir el banco
+mobile.inbox.open.projects	Open Projects	プロジェクトを開く	Abrir Proyectos
+sidebar.tab.focus	Focus	フォーカス	Enfoque
+sidebar.tab.projects	Projects	プロジェクト	Proyectos
+sidebar.tab.crew	Crew	クルー	Equipo
+sidebar.idle	Idle	アイドル	Inactivo
+sidebar.crew.bots	Bots	ボット	Bots
+sidebar.crew.rooms	Rooms	ルーム	Salas
+sidebar.crew.asks	asks	確認待ち	pregunta
+sidebar.crew.working	working	実行中	trabajando
+sidebar.focus.clear	Nothing needs you. Nothing is running.	対応待ちはありません。実行中のものもありません。	Nada te necesita. Nada está en marcha.
+sidebar.needs	Needs you	要対応	Te necesita
+sidebar.running.lower	running	実行中	en marcha
 mobile.badge.pcb	PCB	PCB	PCB
 mobile.pill.waiting	Waiting	待機中	En espera
 mobile.snooze.wakes	Wakes in {time}	{time}後に再開	Vuelve en {time}
