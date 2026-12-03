@@ -197,7 +197,16 @@ pub fn agenda_row(cx: &mut Context<Backplane>, light: bool, r: &Value) -> AnyEle
 /// A one-line thread row of the sections' lists (Running at rest, a snoozed thread in Waiting): its dot in the gutter, then its title on the
 /// same left edge as every two-line row's, its project (faint) and its age; under the pointer its actions lie over the row's end. A press
 /// opens the thread, a right press its menu.
+/// Whether a one-line row has room for its project after its whole title, in a sidebar `side` px wide: the title is never cut to make room
+/// for the project, and a project is named whole or (a long one) cut in a column of its own, never as a lone ellipsis. Pure; widths are
+/// the mono face's at scale 1 (13 px title, 11 px project).
+pub fn project_fits(title: &str, sub: &str, side: f32) -> bool {
+    let room = side - 2. * super::sidetabs::GUTTER - 14. - 36. - 16.; // the gutters, the dot and its gap, the age, the gaps
+    let (t, s) = (title.chars().count() as f32 * 7.8, (sub.trim().chars().count().min(9)) as f32 * 6.6);
+    !sub.trim().is_empty() && t + s <= room
+}
 pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &str, selected: bool, ctl: &mut Vec<crate::script::CtlEntry>) -> AnyElement {
+    let sub = if project_fits(&string(t, "title"), sub, t["sideWidth"].as_f64().unwrap_or(264.) as f32) { sub } else { "" };
     let c = |n: &str| theme::color(light, n);
     let id = string(t, "id"); let raw = id.rsplit('|').next().unwrap_or("").to_string();
     let off = t["off"] == true;
@@ -214,8 +223,8 @@ pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &st
         // the title has the row: its project takes only the room the title leaves (a column of 64 at most, cut at its end, gone before the
         // title loses a letter to it), then its age. Under the pointer the project and the age give their place whole to the row's actions
         .child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(string(t, "title")))
-        .child(div().flex_1().min_w_0().flex().justify_end().group_hover(group.clone(), |s| s.invisible())
-            .children((!sub.trim().is_empty()).then(|| div().min_w_0().max_w(crate::scale::tpx(64.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(sub.trim().to_string()))))
+        .child(div().flex_1().min_w_0().flex().justify_end().group_hover(group.clone(), |s| s.min_w(px(40.)))
+            .children((!sub.trim().is_empty()).then(|| div().group_hover(group.clone(), |s| s.invisible()).min_w_0().max_w(crate::scale::tpx(64.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(sub.trim().to_string()))))
         .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id))
         .child(div().flex_shrink_0().group_hover(group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago"))))
         .child(actions_of(cx, light, t, group.clone(), &hover_actions(t)).absolute().right(px(8.)).top_0().bottom_0().pl(px(4.)).pr(px(2.)).group_hover(group, move |s| s.bg(raise)))
@@ -247,7 +256,7 @@ pub fn wait_due_row(cx: &mut Context<Backplane>, light: bool, t: &Value, ctl: &m
         .on_click(cx.listener(move |this, _, _, cx| this.open_project(pid.clone(), cx)))
         .child(div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.))
             .child(div().w_full().flex().items_center().gap_2().pr(px(4.)).line_height(crate::scale::tpx(18.))
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::streamer::project_shown(&string(t, "title"))))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(crate::streamer::project_shown(&string(t, "title"))))
                 .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago")))))
             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
                 .child(word_dot(light, WAIT))
@@ -400,6 +409,12 @@ mod tests {
         assert_eq!((super::checks_mark("passed"), super::checks_mark("failed"), super::checks_mark("")), (Some(("\u{2713}", "ok")), Some(("\u{d7}", "bad")), None));
     }
     use super::*; use core::prelude::v1::test; use serde_json::json;
+    #[test] fn a_one_line_rows_project_is_named_only_when_the_whole_title_leaves_it_room() {
+        assert!(project_fits("Fix the registry", "hub", 264.));
+        assert!(!project_fits("Watch the nightly symbol check", "kicad-skills", 264.), "the title is not cut for its project");
+        assert!(project_fits("Watch the nightly symbol check", "kicad-skills", 420.), "a wider sidebar has the room");
+        assert!(!project_fits("Short", "  ", 264.));
+    }
     #[test] fn a_rows_pin_unpins_a_pinned_thread_and_pins_the_others() {
         assert_eq!(pin_press(&serde_json::json!({"id":"http://h:1|t7","pinned":true})), ("row-unpin", "http://h:1|t7".to_string()));
         assert_eq!(pin_press(&serde_json::json!({"id":"t1"})), ("row-pin", "t1".to_string()));

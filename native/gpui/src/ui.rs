@@ -564,7 +564,7 @@ impl Backplane {
                         div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.)).relative()
                             // its title, and its age at the row's end: a column the eye runs down
                             .child(div().w_full().flex().items_center().gap_2().line_height(crate::scale::tpx(18.))
-                                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(string(t, "title")))
+                                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(string(t, "title")))
                                 .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(ago)))
                             // its state: a dot and the word in one colour (Approve, Failed, New), then its project
                             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
