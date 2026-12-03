@@ -991,6 +991,33 @@ async fn viewer_rail_returns_hub_rail_for_local_and_far_threads() {
     assert_eq!(drawn, ["terminal"]);
     assert!(rr["result"]["rail"].as_array().unwrap().iter().filter(|r| r["id"] != "terminal").all(|r| r["state"] == "disabled" && r["why"] == "Open a thread to use this"));
 
+    // A project's page: the list of the project's thread that carries its panes (`host`), which every thread-keyed call takes as it is
+    let rp = ask(&mut ws, 30, "viewer.rail", json!({"project":"p1","page":"files"})).await;
+    assert_eq!((rp["ok"].clone(), rp["result"]["mode"].clone()), (json!(true), json!("project")), "{rp}");
+    let host = rp["result"]["host"].as_str().unwrap().to_string();
+    assert!(!host.is_empty(), "{rp}");
+    let same = ask(&mut ws, 31, "viewer.rail", json!({"thread":host,"page":"files"})).await;
+    assert_eq!((&rp["result"]["rail"], &rp["result"]["has"]), (&same["result"]["rail"], &same["result"]["has"]), "one source: the host's own list");
+    assert!(rp["result"]["rail"].as_array().unwrap().iter().all(|r| r["why"] != "Open a thread to use this"), "never the room's fold");
+    // `prefer` holds the host while it is one of the project's; a thread of another project is not taken
+    assert_eq!(ask(&mut ws, 32, "viewer.rail", json!({"project":"p1","prefer":"t1"})).await["result"]["host"], "t1");
+    assert_eq!(ask(&mut ws, 33, "viewer.rail", json!({"project":"p1","prefer":"t_noroot"})).await["result"]["host"], json!(host));
+    // a project with no thread: its own folder's list, nothing folded for want of a thread, carried by the folder's standing name until `ensure` makes the one thread
+    let dir = crate::plat::tmp::dir("data-viewer-rail-proj");
+    hub.commit(&json!({"$":"ProjectCreated","id":"p_new","title":"fresh","root":dir.to_string_lossy(),"at":1700000050})).await.unwrap();
+    let r0 = ask(&mut ws, 34, "viewer.rail", json!({"project":"p_new","page":"files"})).await;
+    assert_eq!((r0["result"]["mode"].clone(), r0["result"]["host"].clone()), (json!("project"), json!("project-home-p_new")), "{r0}");
+    let drawn: Vec<&str> = r0["result"]["rail"].as_array().unwrap().iter().filter(|r| r["fold"] != true && r["group"] != "layout").map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(drawn, ["files", "diff", "browser", "terminal"], "a folder with no design is a code project's rail");
+    let made = ask(&mut ws, 35, "viewer.rail", json!({"project":"p_new","ensure":true})).await;
+    let first = made["result"]["host"].as_str().unwrap().to_string();
+    assert!(!first.is_empty(), "{made}");
+    assert_eq!(ask(&mut ws, 36, "viewer.rail", json!({"project":"p_new","ensure":true})).await["result"]["host"], json!(first), "one thread, however often it is asked");
+    assert_eq!(hub.model().await.threads.iter().filter(|(_, t)| t.project == "p_new").count(), 1);
+    for (i, pr) in ["nope", "L~p1", crate::sidebar::CHATS].iter().enumerate() {
+        assert_eq!(ask(&mut ws, 40 + i as u64, "viewer.rail", json!({"project":pr})).await["ok"], false, "{pr}");
+    }
+
     // Refused cases: unknown/deleted/unshown/rootless linked threads, unknown local, rootless local
     for (i, th) in ["L~nope", "L~del", "L~noroot", "H~t1", "nope", "t_noroot"].iter().enumerate() {
         let bad = ask(&mut ws, 10 + i as u64, "viewer.rail", json!({"thread":th,"page":"board"})).await;

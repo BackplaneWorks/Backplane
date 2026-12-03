@@ -763,6 +763,30 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                     }
                     return Ok(json!({"rail": items, "has": has, "mode": "room"}));
                 }
+                // a project's page (`project: <id>`, no thread of its own): the list is the one of the project's thread that carries the page's
+                // panes (`host`: `prefer` while it is a live thread of the project, else its most recent one), so every thread-keyed call
+                // (the layout, the files, the browser, the terminal) takes `host` as it is and the badges are what those pages show. A project
+                // with no thread yet answers from its own folder as `host: "project-home-<id>"` (the pages that only read take it: Files, Board,
+                // Schematic, 3D, Mech, Review); `ensure: true` makes its first thread, once, and no turn, for the pages that need one.
+                let project = s(p, "project");
+                let mut host = String::new();
+                if !project.is_empty() {
+                    if machines::is_far(project) { return Err(err("That project is shown on its own machine only for now.")) }
+                    static ENSURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+                    let _one = if p["ensure"] == true { Some(ENSURE.lock().await) } else { None };
+                    let known = { let m = hub.model().await;
+                        host = crate::present::rail::host(m.threads.iter().filter(|(_, t)| t.project == project && !t.archived && !t.deleted).map(|(id, t)| (id.as_str(), t.activity)), s(p, "prefer"));
+                        m.projects.get(project).is_some_and(|pr| !pr.removed) && !crate::sidebar::is_chats(project) };
+                    if !known { return Err(err("that project is not here")) }
+                    if host.is_empty() && p["ensure"] == true {
+                        let r = rpc(hub, c, "thread.create", json!({"project": project, "env": "local"})).await?;
+                        host = r["thread"].as_str().unwrap_or("").to_string();
+                        if host.is_empty() { return Err(err("no thread was made")) }
+                    }
+                    // no thread yet: the project's own folder by its standing name (files/threadpath.rs), which the pages that only read take
+                    if host.is_empty() { host = format!("project-home-{project}"); }
+                }
+                let th = if project.is_empty() { th } else { host.as_str() };
                 let (mut items, has) = if machines::is_far(th) {
                     machines::far_root(hub, th).ok_or_else(|| err("that thread has no folder"))?;
                     (
@@ -795,6 +819,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                         arr.retain(|it| it["id"].as_str() != Some("split"));
                     }
                 }
+                if !project.is_empty() { return Ok(json!({"rail": items, "has": has, "mode": "project", "host": host})) }
                 Ok(json!({"rail": items, "has": has, "mode": "viewer"}))
             }
             "viewer.follow" => {
