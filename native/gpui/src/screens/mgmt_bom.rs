@@ -11,8 +11,24 @@ use serde_json::{json, Value};
 pub enum Col { #[default] Refs, Qty, Value, Footprint, Mpn, Stock, Price, Class }
 pub const COLS: &[(Col, &str, &str)] = &[(Col::Refs, "refs", "Refs"), (Col::Qty, "qty", "Qty"), (Col::Value, "value", "Value"), (Col::Footprint, "footprint", "Footprint"), (Col::Mpn, "mpn", "MPN"), (Col::Stock, "stock", "Stock"), (Col::Price, "price", "Price"), (Col::Class, "class", "Class")]; // i18n-ok: ids; labels go through trs
 
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum StockFilter { #[default] All, Issues, Out, Missing, Extended }
+
+#[derive(Default)]
+pub struct CatalogSearch {
+    pub open: bool,
+    pub for_id: String,
+    pub input: Option<Entity<Composer>>,
+    pub no_fee_only: bool,
+    pub same_package: bool,
+    pub in_stock_only: bool,
+    pub loading: bool,
+    pub result: Option<Value>,
+}
+
 #[derive(Default)]
 pub struct Ui { pub scroll: ScrollHandle, pub sort: Col, pub desc: bool, pub filter: Option<Entity<Composer>>, pub sel: Option<String>,
+    pub stock_filter: StockFilter, pub rechecking: bool, pub recheck_note: Option<String>, pub catalog: CatalogSearch,
     /// the selected line's fields (EDIT order), the line they hold, and what the last edit said (ok, words)
     pub fields: Vec<Entity<Composer>>, pub filled: String, pub filled_vals: Vec<String>,
     /// the alternatives asked for a line (its id, the hub's answer; Null while asked), and the filter over them
@@ -27,6 +43,60 @@ fn s<'a>(l: &'a Value, k: &str) -> &'a str { l[k].as_str().unwrap_or("") }
 pub fn short_fp(fp: &str) -> &str { fp.rsplit_once(':').map_or(fp, |(_, n)| n) }
 /// A line's references as shown: "R1, R2, R5".
 pub fn refs_text(l: &Value) -> String { l["refs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ") }
+/// Whether a line matches the active quick stock-readiness filter chip.
+pub fn matches_stock_filter(l: &Value, f: StockFilter) -> bool {
+    if f == StockFilter::All { return true }
+    if l["dnp"] == true { return false }
+    let has_id = !s(l, "mpn").trim().is_empty() || !s(l, "fab").trim().is_empty();
+    let status = l["stock"]["status"].as_str().unwrap_or("");
+    let class = l["stock"]["class"].as_str().unwrap_or("");
+    match f {
+        StockFilter::All => true,
+        StockFilter::Issues => !has_id || matches!(status, "out" | "low" | "unknown"),
+        StockFilter::Out => status == "out",
+        StockFilter::Missing => !has_id || status == "unknown",
+        StockFilter::Extended => class == "extended",
+    }
+}
+/// Smart default catalog query for a BOM line: MPN when present, else `value + package` (or `value`).
+pub fn default_catalog_query(l: &Value) -> String {
+    let mpn = s(l, "mpn").trim();
+    if !mpn.is_empty() { return mpn.to_string() }
+    let val = s(l, "value").trim();
+    let pkg = package(s(l, "footprint")).unwrap_or_default();
+    match (val.is_empty(), pkg.is_empty()) {
+        (false, false) => format!("{val} {pkg}"),
+        (false, true) => val.to_string(),
+        (true, false) => pkg,
+        (true, true) => s(l, "fab").trim().to_string(),
+    }
+}
+/// Structured chat prompt listing every non-DNP BOM line that is out of stock, low, not in fab stock, or missing a part number.
+pub fn fix_stock_ai_prompt(lines: &[Value], boards: u64) -> String {
+    let mut items = Vec::new();
+    for l in lines {
+        if l["dnp"] == true { continue }
+        let has_id = !s(l, "mpn").trim().is_empty() || !s(l, "fab").trim().is_empty();
+        let status = l["stock"]["status"].as_str().unwrap_or("");
+        let why = if !has_id { "missing MPN/Fab PN" } // i18n-ok: AI prompt context
+            else if status == "out" { "out of stock" } // i18n-ok: AI prompt context
+            else if status == "unknown" { "not in fab stock" } // i18n-ok: AI prompt context
+            else if status == "low" { "low stock" } // i18n-ok: AI prompt context
+            else { continue };
+        let refs = refs_text(l);
+        let val = s(l, "value").trim();
+        let fp = package(s(l, "footprint")).unwrap_or_else(|| short_fp(s(l, "footprint")).to_string());
+        let mpn = s(l, "mpn").trim();
+        let fab = fab_of(l).trim();
+        let need = l["stock"]["need"].as_u64().unwrap_or_else(|| l["qty"].as_u64().unwrap_or(1) * boards.max(1));
+        let mut detail = format!("- {refs}: {val} ({fp}, need {need}) — {why}"); // i18n-ok: AI prompt context
+        if !mpn.is_empty() { detail.push_str(&format!(", MPN={mpn}")); } // i18n-ok: AI prompt context
+        if !fab.is_empty() { detail.push_str(&format!(", Fab PN={fab}")); } // i18n-ok: AI prompt context
+        items.push(detail);
+    }
+    if items.is_empty() { return String::new() }
+    format!("Please replace these BOM lines with in-stock Basic or Preferred fab parts matching the same footprint and electrical specs, and update their MPN and LCSC fields in the schematic:\n{}", items.join("\n")) // i18n-ok: AI prompt context
+}
 /// Whether a line matches the filter: every word of it is in the line's references, value, footprint, MPN, maker or fab number (any case);
 /// the word `dnp` matches DNP lines.
 pub fn matches(l: &Value, q: &str) -> bool {
@@ -340,6 +410,10 @@ pub fn undo(app: &mut Backplane, cx: &mut Context<Backplane>) {
 pub fn edit_value(l: &Value, field: &str) -> String { match field { "dnp" => if l["dnp"] == true { "yes".into() } else { "no".into() }, f => s(l, f).to_string() } }
 /// The tag of `mgmt.bom.alts`' answer (Command::Ask).
 pub const ALTS_TAG: u64 = 0x6d67_616c;
+/// The tag of `mgmt.bom.search`'s answer (Command::Ask).
+pub const SEARCH_TAG: u64 = 0x6d67_7372;
+/// The tag of `mgmt.bom.recheck`'s answer (Command::Ask).
+pub const RECHECK_TAG: u64 = 0x6d67_7263;
 fn ask_alts(app: &mut Backplane, id: &str, fab: &str, need: u64, cx: &mut Context<Backplane>) {
     app.screens.mgmt.bom.alts = Some((id.to_string(), Value::Null));
     if let Some(f) = app.screens.mgmt.bom.alt_filter.clone() { f.update(cx, |i, cx| i.set(String::new(), cx)); }
@@ -351,6 +425,84 @@ pub fn alts_answered(app: &mut Backplane, reply: &Value, cx: &mut Context<Backpl
     let v = if reply["ok"] == false { json!({"error": crate::hub::rpc_error(reply)}) } else if reply["result"].is_object() { reply["result"].clone() } else { reply.clone() };
     eprintln!("GPUI_LOG {}", json!({"event": "bom_alts", "id": id, "n": v["alternatives"].as_array().map_or(0, Vec::len), "error": v["error"]}));
     app.screens.mgmt.bom.alts = Some((id, v)); cx.notify();
+}
+/// Trigger an immediate batch stock re-check for the current project's BOM (`mgmt.bom.recheck`).
+pub fn recheck_stock(app: &mut Backplane, cx: &mut Context<Backplane>) {
+    if app.screens.mgmt.project.is_empty() || app.screens.mgmt.bom.rechecking { return }
+    app.screens.mgmt.bom.rechecking = true;
+    app.screens.mgmt.bom.recheck_note = None;
+    let _ = app.tx.try_send(Command::Ask("mgmt.bom.recheck".into(), json!({"project": app.screens.mgmt.project}), RECHECK_TAG));
+    cx.notify();
+}
+pub fn recheck_answered(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) {
+    app.screens.mgmt.bom.rechecking = false;
+    if reply["ok"] == false {
+        app.screens.mgmt.bom.recheck_note = Some(crate::hub::rpc_error(reply));
+    } else {
+        let r = if reply["result"].is_object() { &reply["result"] } else { reply };
+        let checked = r["checked"].as_u64().unwrap_or(0);
+        let queued = r["queued"].as_u64().unwrap_or(0);
+        app.screens.mgmt.bom.recheck_note = Some(if queued > 0 {
+            format!("{} {checked}, {} {queued}", trs("Checked"), trs("refreshing")) // i18n-ok: formatted with trs labels
+        } else {
+            format!("{} {checked}", trs("Stock checked:")) // i18n-ok: formatted with trs label
+        });
+    }
+    cx.notify();
+}
+/// Open the inline fab catalog search for `l` and run an initial search using its MPN or value+package.
+fn open_catalog_search(app: &mut Backplane, l: &Value, cx: &mut Context<Backplane>) {
+    let id = s(l, "id").to_string();
+    let has_pkg = package(s(l, "footprint")).is_some();
+    let q = default_catalog_query(l);
+    if app.screens.mgmt.bom.catalog.input.is_none() {
+        let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        f.update(cx, |i, _| i.set_placeholder(&trs("Search fab catalog (MPN, value, LCSC)…")));
+        cx.subscribe(&f, |this, _, ev: &ComposerEvent, cx| {
+            if matches!(ev, ComposerEvent::Submit) { run_catalog_search(this, cx); }
+        }).detach();
+        app.screens.mgmt.bom.catalog.input = Some(f);
+    }
+    let cs = &mut app.screens.mgmt.bom.catalog;
+    let switching = !cs.open || cs.for_id != id;
+    cs.open = true;
+    cs.for_id = id;
+    if switching {
+        cs.no_fee_only = true;
+        cs.same_package = has_pkg;
+        cs.in_stock_only = true;
+        cs.result = None;
+        if let Some(inp) = cs.input.clone() { inp.update(cx, |i, cx| i.set(q.clone(), cx)); }
+    }
+    if !q.trim().is_empty() { run_catalog_search(app, cx); } else { cx.notify(); }
+}
+/// Execute `mgmt.bom.search` with the current catalog search input and filter chips.
+pub fn run_catalog_search(app: &mut Backplane, cx: &mut Context<Backplane>) {
+    let q = app.screens.mgmt.bom.catalog.input.as_ref().map_or(String::new(), |i| i.read(cx).content.trim().to_string());
+    if q.is_empty() || app.screens.mgmt.project.is_empty() { return }
+    let d = app.screens.mgmt.data("bom");
+    let id = app.screens.mgmt.bom.catalog.for_id.clone();
+    let line = d["lines"].as_array().into_iter().flatten().find(|l| l["id"] == id.as_str()).cloned();
+    let pkg = if app.screens.mgmt.bom.catalog.same_package {
+        line.as_ref().and_then(|l| package(s(l, "footprint"))).unwrap_or_default()
+    } else { String::new() };
+    let need = line.as_ref().and_then(|l| l["stock"]["need"].as_u64()).unwrap_or_else(|| d["boards"].as_u64().unwrap_or(1));
+    let lt = if app.screens.mgmt.bom.catalog.no_fee_only { "no_fee" } else { "all" };
+    let min_stock = if app.screens.mgmt.bom.catalog.in_stock_only { 10 } else { 0 };
+    app.screens.mgmt.bom.catalog.loading = true;
+    let _ = app.tx.try_send(Command::Ask(
+        "mgmt.bom.search".into(),
+        json!({"project": app.screens.mgmt.project, "query": q, "package": pkg, "library_type": lt, "min_stock": min_stock, "need": need, "limit": 20}),
+        SEARCH_TAG,
+    ));
+    cx.notify();
+}
+pub fn search_answered(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) {
+    let v = if reply["ok"] == false { json!({"error": crate::hub::rpc_error(reply)}) } else if reply["result"].is_object() { reply["result"].clone() } else { reply.clone() };
+    eprintln!("GPUI_LOG {}", json!({"event": "bom_search", "n": v["results"].as_array().map_or(0, Vec::len), "error": v["error"]}));
+    app.screens.mgmt.bom.catalog.loading = false;
+    app.screens.mgmt.bom.catalog.result = Some(v);
+    cx.notify();
 }
 /// The hub's answer to an edit: where it went and who can take it back, or why not.
 pub fn edited(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) {
@@ -394,13 +546,54 @@ pub fn panel(app: &mut Backplane, d: &Value, bottom: bool, light: bool, cx: &mut
     let all: Vec<Value> = d["lines"].as_array().cloned().unwrap_or_default();
     let q = filter_text(app, cx);
     let (col, desc) = (app.screens.mgmt.bom.sort, app.screens.mgmt.bom.desc);
-    let rows: Vec<Value> = sorted(&all, col, desc).into_iter().filter(|l| matches(l, &q)).collect();
+    let sf = app.screens.mgmt.bom.stock_filter;
+    let rows: Vec<Value> = sorted(&all, col, desc).into_iter().filter(|l| matches(l, &q) && matches_stock_filter(l, sf)).collect();
     let started = all.iter().any(|l| !s(l, "mpn").is_empty() || !s(l, "fab").is_empty());
     let sel = app.screens.mgmt.bom.sel.clone();
     // the panel's top row, on the same band as the page's bar: what it holds, where from, and the filter
     let summary = tf("gpui.mgmt.bom.summary", &[("parts", d["parts"].as_u64().unwrap_or(0).into()), ("lines", (all.len() as u64).into())]);
     // where stock and prices come from (the hub's words): one catalogue; other distributors by the agent's API keys
     let stock_note: Option<AnyElement> = d["stock_note"].as_str().filter(|t| !t.is_empty()).map(|t| div().flex_shrink_0().px_2().py(px(3.)).border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(trs(t)).into_any_element());
+    let readiness_bar: Option<AnyElement> = (!all.is_empty()).then(|| {
+        let r = &d["readiness"];
+        let issues = r["issues"].as_u64().unwrap_or_else(|| all.iter().filter(|l| matches_stock_filter(l, StockFilter::Issues)).count() as u64);
+        let out_n = r["out"].as_u64().unwrap_or_else(|| all.iter().filter(|l| matches_stock_filter(l, StockFilter::Out)).count() as u64);
+        let miss_n = r["unassigned"].as_u64().unwrap_or(0) + r["unknown"].as_u64().unwrap_or(0);
+        let ext_n = r["extended"].as_u64().unwrap_or_else(|| all.iter().filter(|l| matches_stock_filter(l, StockFilter::Extended)).count() as u64);
+        let rechecking = app.screens.mgmt.bom.rechecking;
+        let pill = |id: &'static str, f: StockFilter, label: String, tone: &'static str| {
+            let active = sf == f;
+            div().id(id).flex_shrink_0().px(px(6.)).h(crate::scale::tpx(20.)).flex().items_center().border_1()
+                .border_color(c(if active { "accent" } else { "line" }))
+                .bg(c(if active { "raise" } else { "panel" }))
+                .text_color(c(if active { "accent" } else { tone }))
+                .cursor_pointer().hover(|s| s.bg(c("raise")))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| { this.screens.mgmt.bom.stock_filter = f; cx.notify(); }))
+        };
+        let mut bar = div().flex_shrink_0().flex().flex_wrap().items_center().gap_1().px_2().py(px(4.)).border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(10.))
+            .child(pill("bom-sf-all", StockFilter::All, trs("All"), "dim"))
+            .child(pill("bom-sf-issues", StockFilter::Issues, if issues > 0 { format!("{} ({issues})", trs("Issues")) } else { trs("Issues") }, if out_n > 0 { "bad" } else if issues > 0 { "warn" } else { "dim" })) // i18n-ok: count suffix on trs label
+            .when(out_n > 0, |d| d.child(pill("bom-sf-out", StockFilter::Out, format!("{} ({out_n})", trs("Out")), "bad"))) // i18n-ok: count suffix on trs label
+            .when(miss_n > 0, |d| d.child(pill("bom-sf-miss", StockFilter::Missing, format!("{} ({miss_n})", trs("Unmatched")), "warn"))) // i18n-ok: count suffix on trs label
+            .when(ext_n > 0, |d| d.child(pill("bom-sf-ext", StockFilter::Extended, format!("{} ({ext_n})", trs("Extended")), "dim"))) // i18n-ok: count suffix on trs label
+            .child(div().flex_1());
+        if let Some(note) = app.screens.mgmt.bom.recheck_note.clone() {
+            bar = bar.child(div().flex_shrink_0().text_color(c("dim")).child(note));
+        }
+        bar = bar.child(div().id("bom-recheck").flex_shrink_0().px(px(6.)).h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).text_color(c(if rechecking { "faint" } else { "text" })).cursor_pointer().hover(|s| s.bg(c("bg")))
+            .tooltip(crate::keys::tip(&trs("Check live fab stock across every BOM line now"), "", light))
+            .child(if rechecking { trs("Checking…") } else { trs("Check stock") })
+            .on_click(cx.listener(|this, _, _, cx| recheck_stock(this, cx))));
+        let fix_prompt = fix_stock_ai_prompt(&all, d["boards"].as_u64().unwrap_or(1));
+        if !fix_prompt.is_empty() {
+            bar = bar.child(div().id("bom-fix-ai").flex_shrink_0().px(px(6.)).h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("accent")).bg(c("raise")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("bg")))
+                .tooltip(crate::keys::tip(&trs("Ask the agent to replace out-of-stock or unmatched parts with in-stock Basic/Preferred parts"), "", light))
+                .child(trs("Fix stock with AI"))
+                .on_click(cx.listener(move |this, _, window, cx| { this.insert_context_into_composer(&fix_prompt, window, cx); })));
+        }
+        bar.into_any_element()
+    });
     let top = div().flex_shrink_0().min_h(crate::scale::tpx(super::head::ROW_H)).flex().items_center().gap_2().px_2().border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(11.))
         .child(div().flex_shrink_0().text_color(c("dim")).child(summary))
         // where the lines come from, as a state: live from the open KiCad (its unsaved edits too), or the saved file
@@ -474,10 +667,10 @@ pub fn panel(app: &mut Backplane, d: &Value, bottom: bool, light: bool, cx: &mut
     // docked at the bottom the panel is short and wide: the line's editor sits beside the list instead of under it
     if bottom {
         let left = div().flex_1().min_w_0().h_full().flex().flex_col().child(head).child(list);
-        return div().size_full().flex().flex_col().child(top).children(stock_note).child(div().flex_1().min_h_0().flex().flex_row().child(left)
+        return div().size_full().flex().flex_col().child(top).children(readiness_bar).children(stock_note).child(div().flex_1().min_h_0().flex().flex_row().child(left)
             .children(editor.map(|e| div().id("bom-editor").w(px(380.)).flex_shrink_0().h_full().border_l_1().border_color(c("rule")).overflow_y_scroll().child(e)))).into_any_element()
     }
-    div().size_full().flex().flex_col().child(top).children(stock_note).child(head).child(list).children(editor).into_any_element()
+    div().size_full().flex().flex_col().child(top).children(readiness_bar).children(stock_note).child(head).child(list).children(editor).into_any_element()
 }
 
 /// The selected line's editor, under the list: its fields (Enter writes one), DNP, and where the last edit went.
@@ -528,15 +721,83 @@ fn line_editor(app: &mut Backplane, l: &Value, light: bool, cx: &mut Context<Bac
     rows = rows.children(note.map(|(tone, t, offer)| div().flex().items_center().gap_2().child(div().flex_1().min_w_0().text_color(c(tone)).child(t))
         .when(offer, |d| d.child(crate::ui::with_rect(div().id("bom-undo"), || "mgmt:bom:undo".to_string()).flex_shrink_0().px_2().h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|d| d.bg(c("bg")))
             .tooltip(crate::keys::tip(&trs("Put the old value back"), "", light)).child(trs("Undo")).on_click(cx.listener(|this, _, _, cx| undo(this, cx)))))));
-    // the fab's stock for the line, and parts that could stand in for it
+    // the fab's stock for the line, interactive catalog search, and parts that could stand in for it
     let st = &l["stock"];
     let fab = st["fab"].as_str().filter(|f| !f.is_empty()).unwrap_or(s(l, "fab")).to_string();
-    if let Some((t, tone, tip)) = stock_view(st) {
-        let id = s(l, "id").to_string();
-        rows = rows.child(div().flex().items_center().gap_2().child(div().w(crate::scale::tpx(64.)).flex_shrink_0().text_color(c("dim")).child(trs("Stock")))
-            .child(div().flex_1().min_w_0().text_color(c(tone)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(tip.clone()))
-            .when(!fab.is_empty(), |d| d.child(crate::ui::with_rect(div().id("bom-alts"), || "mgmt:bom:alts".to_string()).flex_shrink_0().px_2().h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|d| d.bg(c("bg")))
-                .child(trs("Alternatives")).on_click({ let (fab, id) = (fab.clone(), id.clone()); let need = st["need"].as_u64().unwrap_or(1); cx.listener(move |this, _, _, cx| ask_alts(this, &id, &fab, need, cx)) }))));
+    let id = s(l, "id").to_string();
+    let stock_label = stock_view(st).map(|(_, tone, tip)| (tone, tip)).unwrap_or(("warn", trs("No part number assigned")));
+    rows = rows.child(div().flex().items_center().gap_1().child(div().w(crate::scale::tpx(64.)).flex_shrink_0().text_color(c("dim")).child(trs("Stock")))
+        .child(div().flex_1().min_w_0().text_color(c(stock_label.0)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(stock_label.1))
+        .child(div().id("bom-catalog-btn").flex_shrink_0().px_2().h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("accent")).bg(c("raise")).text_color(c("accent")).cursor_pointer().hover(|d| d.bg(c("bg")))
+            .tooltip(crate::keys::tip(&trs("Search the fab's in-stock catalog and apply a part to this BOM line"), "", light))
+            .child(trs("Search catalog"))
+            .on_click({ let l2 = l.clone(); cx.listener(move |this, _, _, cx| open_catalog_search(this, &l2, cx)) }))
+        .when(!fab.is_empty(), |d| d.child(crate::ui::with_rect(div().id("bom-alts"), || "mgmt:bom:alts".to_string()).flex_shrink_0().px_2().h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|d| d.bg(c("bg")))
+            .child(trs("Alternatives")).on_click({ let (fab, id) = (fab.clone(), id.clone()); let need = st["need"].as_u64().unwrap_or(1); cx.listener(move |this, _, _, cx| ask_alts(this, &id, &fab, need, cx)) }))));
+
+    // Inline Fab Catalog Search drawer for this line
+    if app.screens.mgmt.bom.catalog.open && app.screens.mgmt.bom.catalog.for_id == id {
+        let no_fee = app.screens.mgmt.bom.catalog.no_fee_only;
+        let same_pkg = app.screens.mgmt.bom.catalog.same_package;
+        let in_stock = app.screens.mgmt.bom.catalog.in_stock_only;
+        let loading = app.screens.mgmt.bom.catalog.loading;
+        let line_pkg = package(s(l, "footprint"));
+        let mut box_el = div().flex().flex_col().gap_1().p_2().mt_1().border_1().border_color(c("line")).bg(c("bg"));
+        box_el = box_el.child(div().flex().items_center().gap_1()
+            .child(div().flex_1().min_w_0().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.bom.catalog.input.clone()))
+            .child(div().id("bom-cat-go").flex_shrink_0().px_2().h(crate::scale::tpx(22.)).flex().items_center().border_1().border_color(c("accent")).bg(c("raise")).text_color(c("accent")).cursor_pointer().hover(|d| d.bg(c("panel")))
+                .child(trs("Search")).on_click(cx.listener(|this, _, _, cx| run_catalog_search(this, cx))))
+            .child(div().id("bom-cat-close").flex_shrink_0().px_2().h(crate::scale::tpx(22.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).text_color(c("dim")).cursor_pointer().hover(|d| d.bg(c("panel")))
+                .child("×").on_click(cx.listener(|this, _, _, cx| { this.screens.mgmt.bom.catalog.open = false; cx.notify(); }))));
+        let chip = |cid: &'static str, active: bool, label: String| {
+            div().id(cid).px(px(6.)).h(crate::scale::tpx(18.)).flex().items_center().border_1()
+                .border_color(c(if active { "accent" } else { "line" }))
+                .bg(c(if active { "raise" } else { "panel" }))
+                .text_size(crate::scale::tpx(10.)).text_color(c(if active { "accent" } else { "dim" }))
+                .cursor_pointer().child(label)
+        };
+        let mut filters = div().flex().flex_wrap().items_center().gap_1()
+            .child(chip("bom-cat-nofee", no_fee, trs("No-fee (Basic/Pref)")).on_click(cx.listener(|this, _, _, cx| { this.screens.mgmt.bom.catalog.no_fee_only = !this.screens.mgmt.bom.catalog.no_fee_only; run_catalog_search(this, cx); })))
+            .child(chip("bom-cat-instock", in_stock, trs("In stock")).on_click(cx.listener(|this, _, _, cx| { this.screens.mgmt.bom.catalog.in_stock_only = !this.screens.mgmt.bom.catalog.in_stock_only; run_catalog_search(this, cx); })));
+        if let Some(pkg) = line_pkg {
+            filters = filters.child(chip("bom-cat-pkg", same_pkg, format!("{}: {pkg}", trs("Pkg"))).on_click(cx.listener(|this, _, _, cx| { this.screens.mgmt.bom.catalog.same_package = !this.screens.mgmt.bom.catalog.same_package; run_catalog_search(this, cx); })));
+        }
+        box_el = box_el.child(filters);
+        if loading {
+            box_el = box_el.child(div().text_color(c("faint")).child(trs("Searching the fab's catalog…")));
+        } else if let Some(res) = app.screens.mgmt.bom.catalog.result.clone() {
+            if let Some(e) = res["error"].as_str() {
+                box_el = box_el.child(div().text_color(c("bad")).child(e.to_string()));
+            } else {
+                let hits: Vec<Value> = res["results"].as_array().cloned().unwrap_or_default();
+                if hits.is_empty() {
+                    box_el = box_el.child(div().text_color(c("faint")).child(trs("No matching parts in the fab's catalog. Try widening filters.")));
+                } else {
+                    for (i, x) in hits.iter().take(12).enumerate() {
+                        let (xf, xm) = (s(x, "fab").to_string(), s(x, "model").to_string());
+                        let cls = s(x, "class").to_string();
+                        let pkg = s(x, "package").to_string();
+                        let st_tone = match s(x, "status") { "out" => "bad", "low" => "warn", "in" => "ok", _ => "dim" };
+                        let cls_tone = if matches!(cls.as_str(), "basic" | "preferred") { "ok" } else { "faint" };
+                        let price = x["price"].as_f64().map(money).unwrap_or_default();
+                        box_el = box_el.child(div().id(SharedString::from(format!("bom-cat-hit-{i}"))).flex().items_center().gap_2().px_1().py(px(2.)).cursor_pointer().hover(|d| d.bg(c("raise")))
+                            .tooltip(crate::keys::tip(&trs("Use this part: writes its MPN and Fab PN to this BOM line"), "", light))
+                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(format!("{xm} · {}", s(x, "mfr"))))
+                            .when(!pkg.is_empty(), |d| d.child(div().flex_shrink_0().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(pkg)))
+                            .child(div().flex_shrink_0().text_size(crate::scale::tpx(10.)).text_color(c(cls_tone)).child(cls))
+                            .child(div().w(crate::scale::tpx(42.)).flex().justify_end().flex_shrink_0().text_color(c(st_tone)).child(abbrev(x["stock"].as_i64().unwrap_or(-1))))
+                            .when(!price.is_empty(), |d| d.child(div().w(crate::scale::tpx(48.)).flex().justify_end().flex_shrink_0().text_color(c("dim")).child(price)))
+                            .on_click(cx.listener(move |this, _, _, cx| { edit(this, "mpn", &xm, cx); edit(this, "fab", &xf, cx); this.screens.mgmt.bom.catalog.open = false; }))
+                            .on_mouse_down(MouseButton::Right, cx.listener({ let (l, hit, all_hits) = (l.clone(), x.clone(), hits.clone()); move |this, e: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let items = alt_menu_items(&l, &hit, &all_hits);
+                                if !items.is_empty() { this.ctx_open(e.position, items, cx); }
+                            } })));
+                    }
+                }
+            }
+        }
+        rows = rows.child(box_el);
     }
     let id = s(l, "id").to_string();
     if let Some((_, a)) = app.screens.mgmt.bom.alts.clone().filter(|(i, _)| *i == id) {
@@ -712,5 +973,21 @@ mod tests {
             assert_eq!(trs("Copy All Alternatives"), "すべての代替品をコピー");
             assert_eq!(trs("Ask AI\u{2026}"), "AIに質問\u{2026}");
         });
+    }
+    #[test] fn stock_readiness_filters_catalog_query_and_fix_prompt() {
+        let mut v = sample();
+        v[0]["stock"] = json!({"status": "in", "class": "basic", "stock": 50000, "need": 10});
+        v[1]["stock"] = Value::Null; // missing MPN & Fab PN
+        v[2]["stock"] = json!({"status": "out", "class": "extended", "stock": 0, "need": 5, "fab": "C42458750"});
+        assert_eq!(ids(&v.iter().filter(|x| matches_stock_filter(x, StockFilter::Issues)).cloned().collect::<Vec<_>>()), ["R1", "U1"]);
+        assert_eq!(ids(&v.iter().filter(|x| matches_stock_filter(x, StockFilter::Out)).cloned().collect::<Vec<_>>()), ["U1"]);
+        assert_eq!(ids(&v.iter().filter(|x| matches_stock_filter(x, StockFilter::Missing)).cloned().collect::<Vec<_>>()), ["R1"]);
+        assert_eq!(ids(&v.iter().filter(|x| matches_stock_filter(x, StockFilter::Extended)).cloned().collect::<Vec<_>>()), ["U1"]);
+        assert_eq!(default_catalog_query(&v[0]), "GRM155");
+        assert_eq!(default_catalog_query(&v[1]), "10k 0603");
+        let prompt = fix_stock_ai_prompt(&v, 5);
+        assert!(prompt.contains("R1: 10k") && prompt.contains("missing MPN/Fab PN"));
+        assert!(prompt.contains("U1: nRF54L15") && prompt.contains("out of stock") && prompt.contains("C42458750"));
+        assert!(!prompt.contains("C1, C2") && !prompt.contains("R9"), "in-stock and DNP lines stay out of the fix prompt");
     }
 }

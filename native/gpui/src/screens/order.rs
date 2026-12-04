@@ -30,7 +30,41 @@ pub fn payable(card: &Card) -> bool { card.pay.starts_with("https://") || card.p
 pub fn requote_request(thread: &str) -> Value { serde_json::json!({"thread": thread.rsplit('|').next().unwrap_or(""), "text": REQUOTE_TEXT, "mode": "steer"}) }
 pub const REQUOTE_TAG: u64 = 0xF1_0000_0000;
 
-pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value) -> Option<AnyElement> {
+/// Summarize pre-flight fab stock readiness from `mgmt.bom.<digest>` for display on the Order card.
+/// Returns `(tone, text)` where tone is `"bad"`, `"warn"`, `"dim"`, or `"ok"`.
+pub fn bom_readiness_banner(bom: &Value) -> Option<(&'static str, String)> {
+    let r = bom.get("readiness").filter(|v| v.is_object())?;
+    let total = r["total"].as_u64().unwrap_or(0);
+    if total == 0 { return None }
+    let out = r["out"].as_u64().unwrap_or(0);
+    let low = r["low"].as_u64().unwrap_or(0);
+    let unknown = r["unknown"].as_u64().unwrap_or(0);
+    let unassigned = r["unassigned"].as_u64().unwrap_or(0);
+    let checking = r["checking"].as_u64().unwrap_or(0);
+    let extended = r["extended"].as_u64().unwrap_or(0);
+    let no_fee = r["basic"].as_u64().unwrap_or(0) + r["preferred"].as_u64().unwrap_or(0);
+    if out > 0 || unknown > 0 || unassigned > 0 || low > 0 {
+        let mut bits: Vec<String> = Vec::new();
+        if out > 0 { bits.push(format!("{out} {}", trs("out of stock"))); } // i18n-ok: formatted with trs label
+        if low > 0 { bits.push(format!("{low} {}", trs("low stock"))); } // i18n-ok: formatted with trs label
+        if unknown > 0 { bits.push(format!("{unknown} {}", trs("not in fab stock"))); } // i18n-ok: formatted with trs label
+        if unassigned > 0 { bits.push(format!("{unassigned} {}", trs("missing part number"))); } // i18n-ok: formatted with trs label
+        if extended > 0 { bits.push(format!("{extended} {}", trs("extended"))); } // i18n-ok: formatted with trs label
+        let tone = if out > 0 { "bad" } else { "warn" };
+        return Some((tone, format!("{}: {}", trs("Parts check"), bits.join(" · "))));
+    }
+    if checking > 0 {
+        return Some(("dim", format!("{} ({checking}/{total})", trs("Checking fab stock…")))); // i18n-ok: formatted with trs label
+    }
+    let detail = if extended > 0 {
+        format!("{no_fee} {} · {extended} {}", trs("no-fee"), trs("extended")) // i18n-ok: formatted with trs labels
+    } else {
+        format!("{no_fee} {}", trs("no-fee")) // i18n-ok: formatted with trs label
+    };
+    Some(("ok", format!("✓ {total} {} ({detail})", trs("BOM lines in fab stock")))) // i18n-ok: formatted with trs label
+}
+
+pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value) -> Option<AnyElement> {
     let card = parse(order)?;
     let c = |n: &str| theme::color(light, n);
     let steps = div().flex().flex_wrap().gap_1().items_center().children(card.steps.iter().enumerate().map(|(i, (label, mark))| {
@@ -43,6 +77,13 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value) -> Option<A
         .child(div().flex().items_center().gap_2().child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).child(if card.name.is_empty() { trs("Order") } else { tf("gpui.order.named", &[("name", card.name.as_str().into())]) })))
         .child(steps)
         .child(div().text_size(crate::scale::tpx(12.)).text_color(if card.waiting { c("dim") } else { c("text") }).child(trs(&card.line)));
+    if let Some((tone, text)) = bom_readiness_banner(bom) {
+        let show_btn = matches!(tone, "bad" | "warn");
+        col = col.child(div().flex().items_center().gap_2().px_2().py_1().border_l_2().border_color(c(tone)).bg(c("raise")).text_size(crate::scale::tpx(11.))
+            .child(div().flex_1().min_w_0().text_color(c(tone)).child(text))
+            .when(show_btn, |d| d.child(div().id("order-review-bom").flex_shrink_0().px_2().py(px(1.)).border_1().border_color(c("line")).bg(c("panel")).text_color(c("text")).cursor_pointer().hover(|s| s.bg(c("bg")))
+                .child(trs("Review BOM")).on_click(cx.listener(|this, _, _, cx| crate::screens::mgmt::open_bom_issues(this, cx))))));
+    }
     if !card.total.is_empty() {
         col = col.child(div().flex().flex_col().gap_1().child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(14.)).child(card.total.clone()))
             .children((!card.customs.is_empty()).then(|| div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&card.customs)))));
@@ -91,5 +132,16 @@ mod tests {
         assert_eq!(c_extra.lead_days, 9); assert_eq!(c_extra.estimate_warnings, "thin board");
         let mut v2 = v.clone(); v2["pay"] = "".into(); assert!(!payable(&parse(&v2).unwrap()), "no link, no button");
         v2["pay"] = "javascript:alert(1)".into(); assert!(!payable(&parse(&v2).unwrap()), "only http(s) opens");
+    }
+    #[test] fn bom_readiness_banner_surfaces_stock_blockers_before_checkout() {
+        assert_eq!(bom_readiness_banner(&Value::Null), None);
+        let bad = serde_json::json!({"readiness": {"total": 10, "out": 2, "low": 1, "unknown": 1, "unassigned": 1, "extended": 3, "basic": 5, "preferred": 0}});
+        let (tone, text) = bom_readiness_banner(&bad).unwrap();
+        assert_eq!(tone, "bad");
+        assert!(text.contains("2 ") && text.contains("out of stock") && text.contains("missing part number"));
+        let ok = serde_json::json!({"readiness": {"total": 12, "in_stock": 12, "out": 0, "low": 0, "unknown": 0, "unassigned": 0, "checking": 0, "basic": 8, "preferred": 2, "extended": 2}});
+        let (tone_ok, text_ok) = bom_readiness_banner(&ok).unwrap();
+        assert_eq!(tone_ok, "ok");
+        assert!(text_ok.contains("12") && text_ok.contains("10 "));
     }
 }

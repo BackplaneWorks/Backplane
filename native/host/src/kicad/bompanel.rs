@@ -42,6 +42,39 @@ pub fn missing_mpn(ls: &[Value]) -> usize {
     if !started { return 0 }
     ls.iter().filter(|l| l["dnp"] != true && l["mpn"].as_str().map_or(true, str::is_empty)).count()
 }
+/// Pre-flight fab assembly readiness summary across non-DNP BOM lines: stock blockers, unassigned part numbers, and Basic/Preferred vs Extended counts.
+pub fn readiness(ls: &[Value], missing_mpn: usize) -> Value {
+    let (mut total, mut in_stock, mut low, mut out, mut unknown, mut checking, mut unassigned) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut basic, mut preferred, mut extended) = (0usize, 0usize, 0usize);
+    for l in ls {
+        if l["dnp"] == true { continue }
+        total += 1;
+        let has_id = !l["mpn"].as_str().unwrap_or("").trim().is_empty() || !l["fab"].as_str().unwrap_or("").trim().is_empty();
+        if !has_id { unassigned += 1; continue }
+        match l["stock"]["status"].as_str().unwrap_or("") {
+            "in" => in_stock += 1,
+            "low" => low += 1,
+            "out" => out += 1,
+            "unknown" => unknown += 1,
+            "checking" => checking += 1,
+            _ => unknown += 1,
+        }
+        match l["stock"]["class"].as_str().unwrap_or("") {
+            "basic" => basic += 1,
+            "preferred" => preferred += 1,
+            "extended" => extended += 1,
+            _ => {}
+        }
+    }
+    let issues = out + low + unknown + unassigned;
+    let ready = total > 0 && checking == 0 && out == 0 && unknown == 0 && unassigned == 0 && missing_mpn == 0;
+    json!({
+        "total": total, "in_stock": in_stock, "low": low, "out": out, "unknown": unknown,
+        "checking": checking, "unassigned": unassigned, "missing_mpn": missing_mpn,
+        "basic": basic, "preferred": preferred, "extended": extended,
+        "extended_fee_est": extended * 3, "issues": issues, "ready": ready,
+    })
+}
 /// The panel's data for a set of parts. `boards`: how many boards are made (the fab file's qty); `quote`: the fab's stock for a lookup key
 /// (kicad/parts.rs), None while it is being checked. Each line that can be looked up carries `stock` (parts::line_stock) for its quantity
 /// on all the boards, and the BOM `cost`: the lines' unit prices times their quantities, for one board (`priced` lines of `lookups`).
@@ -60,10 +93,11 @@ pub fn data(ps: &[bom::Part], source: &str, at: u64, boards: u64, quote: &dyn Fn
         if let Some(p) = st["price"].as_f64() { priced += 1; cost += p * qty as f64; }
         l["key"] = json!(k); l["stock"] = st;
     }
+    let ready = readiness(&ls, miss);
     let more = ls.len().saturating_sub(MAX_LINES); ls.truncate(MAX_LINES);
     let n = miss + out;
     json!({"badge": {"n": n, "tone": if out > 0 { "bad" } else if n > 0 { "warn" } else { "" }}, "source": source, "at": at, "parts": ps.len(), "lines": ls,
-        "missing_mpn": miss, "out": out, "checking": checking, "dnp": dnp, "more": more, "boards": boards.max(1), "lookups": looked, "priced": priced, "paused": checking > 0 && parts::paused(), "cost": (cost * 10000.0).round() / 10000.0, "stock_note": STOCK_NOTE})
+        "missing_mpn": miss, "out": out, "checking": checking, "dnp": dnp, "more": more, "boards": boards.max(1), "lookups": looked, "priced": priced, "paused": checking > 0 && parts::paused(), "cost": (cost * 10000.0).round() / 10000.0, "stock_note": STOCK_NOTE, "readiness": ready})
 }
 /// Where the stock and prices come from, said under the panel's top row on every client (parts.rs: one parts catalogue, by MCP); other distributors are the
 /// agent's, by their API keys. Names no fab.
@@ -193,6 +227,18 @@ pub async fn publish(hub: &Arc<Hub>, pro: &str) {
     mgmt::publish(hub, "bom", pro, d).await;
 }
 
+/// All non-DNP lookup keys currently known for `pro` (used by `mgmt.bom.recheck`).
+pub fn project_keys(pro: &str) -> Vec<String> {
+    let ps = w().lock().unwrap().get(pro).map(|x| x.ps.clone()).unwrap_or_else(|| parts_now(pro, &sch_of(pro)).0);
+    let mut keys = Vec::new();
+    for l in lines(&ps) {
+        if l["dnp"] == true { continue }
+        if let Some(k) = parts::key_of(l["fab"].as_str().unwrap_or(""), l["mpn"].as_str().unwrap_or("")) {
+            if !keys.contains(&k) { keys.push(k); }
+        }
+    }
+    keys
+}
 /// The project's root schematic.
 pub fn sch_of(pro: &str) -> String {
     let sch = super::project::read(std::path::Path::new(pro).parent().and_then(|p| p.to_str()).unwrap_or("")).sch;
@@ -307,5 +353,26 @@ mod tests {
         assert_eq!(paths.len(), 2); assert_eq!(ps.iter().map(|p| p.reference.as_str()).collect::<Vec<_>>(), ["R1", "R2"]);
         let before = stamps(&paths); std::thread::sleep(Duration::from_millis(20)); std::fs::write(&sub, format!("(kicad_sch (version 20250114) {} {})", sym("R2"), sym("R3"))).unwrap();
         assert_ne!(before, stamps(&paths), "a saved sheet is seen");
+    }
+    #[test] fn readiness_summarizes_stock_blockers_and_extended_parts() {
+        let ps = vec![
+            part("R1", "10k", "0402", "RC1", "C1", false),
+            part("C1", "100n", "0402", "CL1", "C2", false),
+            part("U1", "LDO", "SOT-223", "AMS1117", "C3", false),
+            part("U2", "MCU", "QFN-48", "STM32", "", false),
+            part("J1", "HDR", "PinHeader", "", "", false),
+            part("R9", "0R", "0402", "", "", true),
+        ];
+        let q = |k: &str| match k {
+            "fab:C1" => Some(parts::Quote { stock: 5000, class: "basic".into(), breaks: vec![(1, 0.01)], ..Default::default() }),
+            "fab:C2" => Some(parts::Quote { stock: 12, class: "preferred".into(), breaks: vec![(1, 0.02)], ..Default::default() }),
+            "fab:C3" => Some(parts::Quote { stock: 0, class: "extended".into(), breaks: vec![(1, 0.2)], ..Default::default() }),
+            "mpn:STM32" => Some(parts::Quote { stock: -1, missing: true, ..Default::default() }),
+            _ => None,
+        };
+        let d = data(&ps, "file", 0, 5, &q);
+        let r = &d["readiness"];
+        assert_eq!((r["total"], r["in_stock"], r["low"], r["out"], r["unknown"], r["unassigned"]), (json!(5), json!(1), json!(1), json!(1), json!(1), json!(1)));
+        assert_eq!((r["basic"], r["preferred"], r["extended"], r["extended_fee_est"], r["issues"], r["ready"]), (json!(1), json!(1), json!(1), json!(3), json!(4), json!(false)));
     }
 }

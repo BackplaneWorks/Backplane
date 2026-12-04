@@ -156,6 +156,14 @@ impl Book {
         self.want(&ks, now);
         for (k, t) in held { self.wanted.insert(k, t); } // a sweep is not someone showing it
     }
+    /// Force a fresh lookup for `keys` (dropping any cached answer and queueing them at the front).
+    pub fn force_want(&mut self, keys: &[String], now: Instant) {
+        for k in keys {
+            self.wanted.insert(k.clone(), now);
+            self.quotes.remove(k);
+            if !self.asking.contains(k) && self.queued.insert(k.clone()) { self.queue.push_front(k.clone()) }
+        }
+    }
     /// The next key to ask (it is being asked until `put`: a BOM shown meanwhile does not queue it again).
     pub fn next(&mut self) -> Option<String> { let k = self.queue.pop_front()?; self.queued.remove(&k); self.asking.insert(k.clone()); Some(k) }
     pub fn put(&mut self, k: &str, q: Quote, now: Instant) { self.asking.remove(k); self.quotes.insert(k.to_string(), (q, now)); }
@@ -235,6 +243,111 @@ pub async fn alternatives(hub: &Arc<Hub>, fab: &str, need: u64) -> Result<Value,
     let v = crate::mcpx::health::call_tool(&url(), "jlc_find_alternatives", &json!({"lcsc": fab, "limit": 8, "board_quantity": need.max(1)})).await?;
     let list = v["alternatives"].as_array().or(v["results"].as_array()).or(v["verified_alternatives"].as_array()).cloned().unwrap_or_default();
     Ok(json!({"fab": fab, "alternatives": list.iter().take(8).map(|a| { let q = quote_of(a, 0); json!({"fab": q.fab, "model": q.model, "mfr": q.mfr, "stock": q.stock, "class": q.class, "price": unit_price(&q.breaks, need), "package": a["package"]}) }).collect::<Vec<_>>()}))
+}
+/// Normalize a `jlc_search` / `jlc_stock_check` response for the BOM catalog search UI.
+pub fn search_results(v: &Value, need: u64, limit: usize) -> Value {
+    let list = v["results"].as_array().cloned().unwrap_or_default();
+    let results: Vec<Value> = list.iter().take(limit).map(|a| {
+        let q = quote_of(a, 0);
+        json!({
+            "fab": q.fab,
+            "model": q.model,
+            "mfr": q.mfr,
+            "package": a["package"].as_str().unwrap_or(""),
+            "stock": q.stock,
+            "status": status(q.stock, need),
+            "class": q.class,
+            "price": unit_price(&q.breaks, need),
+            "pcba_type": a["pcba_type"].as_str().unwrap_or(""),
+            "category": a["category"].as_str().unwrap_or(""),
+            "subcategory": a["subcategory"].as_str().unwrap_or(""),
+        })
+    }).collect();
+    let total = v["total"].as_u64().unwrap_or(results.len() as u64);
+    let counts = v["library_type_counts"].clone();
+    json!({
+        "results": results,
+        "total": total,
+        "counts": if counts.is_object() { counts } else { json!({}) },
+        "no_fee_available": v["no_fee_available"].as_bool().unwrap_or(false),
+    })
+}
+/// `mgmt.bom.search {project, query, package?, library_type?, min_stock?, need?, limit?}`: interactive fab catalog search via `jlc_search` (falling back to `jlc_stock_check` for out-of-stock or exact-code queries).
+pub async fn search(hub: &Arc<Hub>, query: &str, package: &str, library_type: &str, min_stock: u64, need: u64, limit: u64) -> Result<Value, String> {
+    if !enabled(hub).await { return Err("the parts search (pcbparts) is turned off in Settings > MCP servers".into()) }
+    let q = query.trim();
+    if q.is_empty() { return Err("query: enter a part number, value, or keyword".into()) }
+    let lim = limit.clamp(1, 50);
+    let lt = match library_type { "basic" | "preferred" | "no_fee" | "extended" | "all" => library_type, _ => "all" };
+    let mut args = json!({"query": q, "limit": lim, "min_stock": min_stock, "library_type": lt, "prefer_no_fee": true});
+    if !package.trim().is_empty() { args["package"] = json!(package.trim()); }
+    let mut v = crate::mcpx::health::call_tool(&url(), "jlc_search", &args).await?;
+    let empty = v["results"].as_array().map_or(true, Vec::is_empty);
+    let exact_code = q.len() >= 2 && q.starts_with(['C', 'c']) && q[1..].bytes().all(|b| b.is_ascii_digit());
+    if empty && (min_stock == 0 || exact_code) {
+        let mut live_args = json!({"query": q, "limit": lim, "min_stock": min_stock, "library_type": lt});
+        if !package.trim().is_empty() { live_args["package"] = json!(package.trim()); }
+        if let Ok(v2) = crate::mcpx::health::call_tool(&url(), "jlc_stock_check", &live_args).await { v = v2; }
+    }
+    let mut out = search_results(&v, need.max(1), lim as usize);
+    out["query"] = json!(q);
+    Ok(out)
+}
+/// Match a `jlc_get_parts` batch answer back onto our lookup keys (`fab:C...` or `mpn:...`).
+pub fn apply_batch(keys: &[String], v: &Value, at: u64) -> Vec<(String, Quote)> {
+    let items: Vec<&Value> = v["results"].as_array().or(v["parts"].as_array()).into_iter().flatten().collect();
+    if items.is_empty() { return vec![] }
+    let mut out = Vec::new();
+    for k in keys {
+        let found = if let Some(fab) = k.strip_prefix("fab:") {
+            items.iter().copied().find(|it| it["lcsc"].as_str().is_some_and(|c| c.eq_ignore_ascii_case(fab)))
+        } else {
+            let mpn = k.strip_prefix("mpn:").unwrap_or(k);
+            items.iter().copied().find(|it| same_mpn(it["model"].as_str().unwrap_or(""), mpn) || same_mpn(it["query"].as_str().unwrap_or(""), mpn))
+        };
+        if let Some(it) = found {
+            if it["found"] == false || (it["lcsc"].as_str().unwrap_or("").is_empty() && it["stock"].is_null()) {
+                out.push((k.clone(), Quote { stock: -1, at, missing: true, ..Default::default() }));
+            } else {
+                out.push((k.clone(), quote_of(it, at)));
+            }
+        }
+    }
+    out
+}
+/// `mgmt.bom.recheck`: fast batch stock check of a project's BOM keys via `jlc_get_parts` (up to 50 at once), queuing any unresolved keys for immediate live fallback.
+pub async fn recheck_batch(hub: &Arc<Hub>, keys: &[String]) -> Result<Value, String> {
+    if !enabled(hub).await { return Err("the parts search (pcbparts) is turned off in Settings > MCP servers".into()) }
+    let mut uniq: Vec<String> = Vec::new();
+    for k in keys { if !k.is_empty() && !uniq.contains(k) { uniq.push(k.clone()); } }
+    if uniq.is_empty() { return Ok(json!({"checked": 0, "queued": 0, "total": 0})) }
+    let now_s = super::ipc::now_s();
+    let mut resolved: HashSet<String> = HashSet::new();
+    for chunk in uniq.chunks(50) {
+        let req: Vec<Value> = chunk.iter().map(|k| {
+            if let Some(f) = k.strip_prefix("fab:") { json!(f) }
+            else { json!({"mpn": k.strip_prefix("mpn:").unwrap_or(k)}) }
+        }).collect();
+        if let Ok(v) = crate::mcpx::health::call_tool(&url(), "jlc_get_parts", &json!({"parts": req})).await {
+            let hits = apply_batch(chunk, &v, now_s);
+            if !hits.is_empty() {
+                let mut b = book().lock().unwrap();
+                let now = Instant::now();
+                for (k, q) in hits {
+                    if q.err.is_empty() { super::parthist::record(&hub.cfg.home, &k, &q); }
+                    b.put(&k, q, now);
+                    resolved.insert(k);
+                }
+            }
+        }
+    }
+    let remaining: Vec<String> = uniq.iter().filter(|k| !resolved.contains(*k)).cloned().collect();
+    if !remaining.is_empty() {
+        book().lock().unwrap().force_want(&remaining, Instant::now());
+        wake().notify_one();
+    }
+    GEN.fetch_add(1, Ordering::Relaxed);
+    Ok(json!({"checked": resolved.len(), "queued": remaining.len(), "total": uniq.len()}))
 }
 
 async fn enabled(hub: &Arc<Hub>) -> bool { hub.setting(crate::mcpx::svc::PCBPARTS_KEY).await.as_deref() != Some("off") }
@@ -379,5 +492,30 @@ mod tests {
         b.sweep(t0 + RETRY); assert_eq!(b.pending(), 1, "a failure is asked again after RETRY"); assert_eq!(b.next(), Some(k("mpn:B"))); b.put("mpn:B", Quote { err: "down".into(), ..Default::default() }, t0 + RETRY);
         b.sweep(t0 + FRESH); let mut q = vec![b.next().unwrap(), b.next().unwrap()]; q.sort(); assert_eq!(q, [k("mpn:A"), k("mpn:B")], "an answer goes stale after FRESH");
         b.sweep(t0 + FRESH + Duration::from_secs(25 * 3600)); assert_eq!(b.wanted.len(), 0, "parts nobody shows are forgotten");
+        b.put("fab:C1", Quote { stock: 99, ..Default::default() }, t0);
+        b.force_want(&[k("fab:C1")], t0 + Duration::from_secs(1));
+        assert!(b.get("fab:C1").is_none() && b.next() == Some(k("fab:C1")), "force_want clears cached quote and queues immediately");
+    }
+    #[test] fn search_results_and_batch_recheck_normalize_catalog_answers() {
+        let raw = json!({
+            "results": [
+                {"lcsc": "C6186", "model": "AMS1117-3.3", "manufacturer": "AMS", "package": "SOT-223", "stock": 990655, "price": 0.2016, "library_type": "basic", "preferred": false, "pcba_type": "economic", "category": "PMIC", "subcategory": "LDO"},
+                {"lcsc": "C9999", "model": "AMS1117-3.3-OUT", "manufacturer": "Other", "package": "SOT-223", "stock": 2, "price": 0.05, "library_type": "extended", "preferred": true}
+            ],
+            "total": 2,
+            "library_type_counts": {"basic": 1, "preferred": 1, "extended": 0},
+            "no_fee_available": true
+        });
+        let out = search_results(&raw, 5, 10);
+        assert_eq!(out["total"], 2);
+        assert_eq!(out["no_fee_available"], true);
+        assert_eq!((out["results"][0]["fab"].as_str(), out["results"][0]["status"].as_str(), out["results"][0]["class"].as_str(), out["results"][0]["package"].as_str()),
+            (Some("C6186"), Some("in"), Some("basic"), Some("SOT-223")));
+        assert_eq!((out["results"][1]["status"].as_str(), out["results"][1]["class"].as_str()), (Some("out"), Some("preferred")));
+
+        let batch = apply_batch(&["fab:C6186".into(), "mpn:AMS1117-3.3-OUT".into(), "mpn:NOPE".into()], &raw, 123);
+        assert_eq!(batch.len(), 2);
+        assert_eq!((batch[0].0.as_str(), batch[0].1.fab.as_str(), batch[0].1.stock), ("fab:C6186", "C6186", 990655));
+        assert_eq!((batch[1].0.as_str(), batch[1].1.fab.as_str(), batch[1].1.class.as_str()), ("mpn:AMS1117-3.3-OUT", "C9999", "preferred"));
     }
 }
