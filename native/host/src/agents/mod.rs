@@ -994,24 +994,113 @@ impl Actor {
                 let u = w.setting(&format!("usage.{}", self.th)).to_string(); let mut it = u.split('/').map(|x| x.parse::<u64>().unwrap_or(0)); (p, (it.next().unwrap_or(0), it.next().unwrap_or(0))) };
             halt::enrich(&mut ev, if prov.is_empty() { "claude" } else { &prov }, usage, now_s());
         }
-        // Optional per-task budget (agents/budget.rs; off by default): if TurnUsage pushes spend to/past the cap, record pause state now.
-        let batch_cost: u64 = ev.iter().filter(|e| e["$"] == "TurnUsage" && e["thread"].as_str() == Some(self.th.as_str())).filter_map(|e| e["cost"].as_u64()).sum();
-        if batch_cost > 0 {
-            let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano(&w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
-            let total = spent.saturating_add(batch_cost);
-            if let Some(lim) = limit {
-                if budget::reached(total, Some(lim)) && !budget::paused_at_limit(&paused, lim) {
-                    let now = now_s();
-                    ev.extend(budget::pause_events(&self.th, total, lim, now, hub_id("bdg", now, self.ag.seq())));
+        // Optional per-task & whole-bot budget guardrails (agents/budget.rs): if TurnUsage pushes spend, tokens, or
+        // 10-minute turn velocity past any active cap, record pause state immediately.
+        let batch_usage: Vec<(u64, u64, u64)> = ev.iter()
+            .filter(|e| e["$"] == "TurnUsage" && e["thread"].as_str() == Some(self.th.as_str()))
+            .map(|e| (
+                e["cost"].as_u64().unwrap_or(0),
+                e["input"].as_u64().unwrap_or(0)
+                    .saturating_add(e["cread"].as_u64().unwrap_or(0))
+                    .saturating_add(e["cwrite"].as_u64().unwrap_or(0))
+                    .saturating_add(e["output"].as_u64().unwrap_or(0)),
+                e["at"].as_u64().unwrap_or_else(now_s),
+            ))
+            .collect();
+        if !batch_usage.is_empty() {
+            let batch_cost: u64 = batch_usage.iter().map(|(c, _, _)| *c).sum();
+            let batch_toks: u64 = batch_usage.iter().map(|(_, t, _)| *t).sum();
+            let now = now_s();
+            let day = crate::state::fam::day_of(now);
+            let (spent, limit, paused, owner_info) = {
+                let w = self.ag.world().await;
+                let owner = w.owning_bot(&self.th);
+                let oi = if owner.is_empty() {
+                    None
+                } else {
+                    let (day_cost, day_toks) = w.bot_today(&owner, &day);
+                    let mut ring = w.bot_ring(&owner).to_string();
+                    for (_, t, at) in &batch_usage {
+                        ring = budget::push_bot_ring(&ring, *at, *t);
+                    }
+                    let (turns_10m, _) = budget::turns_in_window(&ring, now, budget::BOT_LOOP_WINDOW_S);
+                    Some((
+                        owner.clone(),
+                        w.setting(&budget::bot_daily_usd_key(&owner)).to_string(),
+                        w.setting(&budget::bot_daily_tokens_key(&owner)).to_string(),
+                        w.setting(&budget::bot_loop_turns_key(&owner)).to_string(),
+                        w.setting(&budget::bot_paused_key(&owner)).to_string(),
+                        day_cost.saturating_add(batch_cost),
+                        day_toks.saturating_add(batch_toks),
+                        turns_10m,
+                    ))
+                };
+                (
+                    w.spent_nano(&self.th),
+                    budget::effective_limit_nano(&w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))),
+                    w.setting(&budget::paused_key(&self.th)).to_string(),
+                    oi,
+                )
+            };
+            if batch_cost > 0 {
+                let total = spent.saturating_add(batch_cost);
+                if let Some(lim) = limit {
+                    if budget::reached(total, Some(lim)) && !budget::paused_at_limit(&paused, lim) {
+                        ev.extend(budget::pause_events(&self.th, total, lim, now, hub_id("bdg", now, self.ag.seq())));
+                    }
+                }
+            }
+            if let Some((bot, d_usd, d_tok, l_turns, b_paused, tot_cost, tot_toks, turns_10m)) = owner_info {
+                if b_paused.is_empty() {
+                    if let Some((why, detail)) = budget::bot_breach(&d_usd, &d_tok, &l_turns, tot_cost, tot_toks, turns_10m) {
+                        ev.extend(budget::bot_pause_events(&bot, &self.th, why, &detail, now, hub_id("bbdg", now, self.ag.seq())));
+                    }
                 }
             }
         }
         self.ag.stats.events.fetch_add(ev.len() as u64, Relaxed);
         if let Err(e) = self.ag.hub.commit_many(&ev).await { self.ag.stats.commit_errors.fetch_add(1, Relaxed); eprintln!("agents: {}: could not write {} events: {e:#}", self.th, ev.len()) }
     }
-    /// Optional per-task budget check before starting an autonomous turn: returns true (and records pause state) when capped.
+    /// Optional per-task and whole-bot budget/loop check before starting an autonomous turn: returns true when capped/paused.
     async fn budget_pause_if_reached(&mut self, now: u64) -> bool {
-        let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano(&w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
+        let day = crate::state::fam::day_of(now);
+        let (spent, limit, paused, bot_check) = {
+            let w = self.ag.world().await;
+            let owner = w.owning_bot(&self.th);
+            let bc = if owner.is_empty() {
+                None
+            } else {
+                let (day_cost, day_toks) = w.bot_today(&owner, &day);
+                let (turns_10m, _) = budget::turns_in_window(w.bot_ring(&owner), now, budget::BOT_LOOP_WINDOW_S);
+                Some((
+                    owner.clone(),
+                    w.setting(&budget::bot_daily_usd_key(&owner)).to_string(),
+                    w.setting(&budget::bot_daily_tokens_key(&owner)).to_string(),
+                    w.setting(&budget::bot_loop_turns_key(&owner)).to_string(),
+                    w.setting(&budget::bot_paused_key(&owner)).to_string(),
+                    day_cost,
+                    day_toks,
+                    turns_10m,
+                ))
+            };
+            (
+                w.spent_nano(&self.th),
+                budget::effective_limit_nano(&w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))),
+                w.setting(&budget::paused_key(&self.th)).to_string(),
+                bc,
+            )
+        };
+        if let Some((bot, d_usd, d_tok, l_turns, b_paused, day_cost, day_toks, turns_10m)) = bot_check {
+            if budget::bot_manually_paused(&b_paused) {
+                return true;
+            }
+            if let Some((why, detail)) = budget::bot_breach(&d_usd, &d_tok, &l_turns, day_cost, day_toks, turns_10m) {
+                if b_paused.is_empty() {
+                    self.commit(budget::bot_pause_events(&bot, &self.th, why, &detail, now, hub_id("bbdg", now, self.ag.seq()))).await;
+                }
+                return true;
+            }
+        }
         let Some(lim) = limit else { return false };
         if !budget::reached(spent, Some(lim)) { return false }
         if !budget::paused_at_limit(&paused, lim) {

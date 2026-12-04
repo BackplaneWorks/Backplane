@@ -69,11 +69,12 @@ const LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
 /// "claude-sonnet-5-5" "anthropic/claude-sonnet-5.5" (the trailing version's dash a dot). A provider prefix, a "[1m]" window tag and a
 /// dated suffix ("-20251101", "@20251101") are dropped; None for a family it cannot place.
 pub fn openrouter_id(model: &str) -> Option<String> {
-    let m = model.trim().to_ascii_lowercase();
-    let m = m.rsplit('|').next().unwrap_or(&m);
-    let m = m.rsplit('/').next().unwrap_or(m);
-    let m = m.split('[').next().unwrap_or(m).trim();
-    let m = m.split('@').next().unwrap_or(m).trim();
+    let raw = model.trim().to_ascii_lowercase();
+    let raw = raw.rsplit('|').next().unwrap_or(&raw);
+    let raw = raw.strip_prefix("openrouter/").unwrap_or(raw);
+    let raw = raw.split('[').next().unwrap_or(raw).trim();
+    let raw = raw.split('@').next().unwrap_or(raw).trim();
+    let m = raw.rsplit('/').next().unwrap_or(raw);
     let m = match m.rsplit_once('-') { Some((b, d)) if d.len() == 8 && d.bytes().all(|c| c.is_ascii_digit()) => b, _ => m };
     if m.is_empty() { return None }
     match m {
@@ -91,6 +92,14 @@ pub fn openrouter_id(model: &str) -> Option<String> {
         let n = ps.len();
         if n >= 4 && short_num(ps[n - 2]) && short_num(ps[n - 1]) { return Some(format!("anthropic/{}.{}", ps[..n - 1].join("-"), ps[n - 1])) }
         return Some(format!("anthropic/{m}"))
+    }
+    // Preserve explicit OpenRouter / OpenCode `vendor/model` slugs (e.g. `openrouter/deepseek/deepseek-r1`, `x-ai/grok-4.7`)
+    // so OpenCode models look up live OpenRouter pricing automatically.
+    if let Some((vendor, slug)) = raw.split_once('/') {
+        if !vendor.is_empty() && !slug.is_empty() && !slug.contains('/') {
+            let slug = match slug.rsplit_once('-') { Some((b, d)) if d.len() == 8 && d.bytes().all(|c| c.is_ascii_digit()) => b, _ => slug };
+            return Some(format!("{vendor}/{slug}"));
+        }
     }
     None
 }
@@ -199,6 +208,8 @@ pub fn start(hub: Arc<crate::hub::Hub>) {
         assert_eq!(m("opus").as_deref(), Some("anthropic/claude-opus-5.5"));
         assert_eq!(m("Fable 5.2").as_deref(), Some("anthropic/claude-fable-5.2"));
         assert_eq!(m("Google/Gemini-4-Carbon").as_deref(), Some("google/gemini-4-carbon"));
+        assert_eq!(m("openrouter/deepseek/deepseek-r1").as_deref(), Some("deepseek/deepseek-r1"), "OpenCode openrouter/ slugs stay priceable");
+        assert_eq!(m("x-ai/grok-4.7").as_deref(), Some("x-ai/grok-4.7"));
         for x in ["grok-4.7", "default", "", "mystery", "codex"] { assert_eq!(m(x), None, "{x}") }
     }
     /// OpenRouter's list as it answers (trimmed): USD a token, as strings; a batch variant and a pro model listed apart; the auto router's -1.
