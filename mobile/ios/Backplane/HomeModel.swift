@@ -18,12 +18,14 @@ enum HomeTab: String, CaseIterable {
     }
 }
 
-/// One sidebar mode tab supplied by the hub (`tabs` in `sidebar.sections` / `shell.sync`): Focus, Projects, Crew.
+/// One stacked sidebar pane supplied by the hub (`tabs` in `sidebar.sections` / `shell.sync`): Crew, Focus, Projects.
 struct DSideTab: Codable, Equatable, Identifiable {
     var id: String; var title: String; var count: Int; var tone: String
-    enum CodingKeys: String, CodingKey { case id, title, count, tone }
-    init(id: String, title: String, count: Int = 0, tone: String = "") {
+    var open: Bool; var size: Int
+    enum CodingKeys: String, CodingKey { case id, title, count, tone, open, size }
+    init(id: String, title: String, count: Int = 0, tone: String = "", open: Bool = true, size: Int? = nil) {
         self.id = id; self.title = title; self.count = count; self.tone = tone
+        self.open = open; self.size = size ?? (id == "crew" ? 20 : 40)
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -31,6 +33,8 @@ struct DSideTab: Codable, Equatable, Identifiable {
         title = (try? c.decode(String.self, forKey: .title)) ?? ""
         count = (try? c.decode(Int.self, forKey: .count)) ?? 0
         tone = (try? c.decode(String.self, forKey: .tone)) ?? ""
+        open = (try? c.decode(Bool.self, forKey: .open)) ?? true
+        size = (try? c.decode(Int.self, forKey: .size)) ?? (id == "crew" ? 20 : 40)
     }
 }
 

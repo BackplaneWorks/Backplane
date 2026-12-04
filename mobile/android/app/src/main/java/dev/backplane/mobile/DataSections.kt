@@ -374,13 +374,14 @@ data class DMenuItem(val id: String, val label: String, val action: String, val 
         fun phone(menu: List<DMenuItem>, swarms: Boolean): List<DMenuItem> = menu.filter { it.id != "open" && (swarms || it.id != "swarm") && it.label.isNotEmpty() }
     }
 }
-/** One sidebar mode tab supplied by the hub (`tabs` in `sidebar.sections` / `shell.sync`): Focus, Projects, Crew. */
-data class DSideTab(val id: String, val title: String, val count: Int = 0, val tone: String = "") {
+/** One stacked sidebar pane supplied by the hub (`tabs` in `sidebar.sections` / `shell.sync`): Crew, Focus, Projects. */
+data class DSideTab(val id: String, val title: String, val count: Int = 0, val tone: String = "", val open: Boolean = true, val size: Int = if (id == "crew") 20 else 40) {
     companion object {
         fun list(a: JSONArray?): List<DSideTab> = (0 until (a?.length() ?: 0)).mapNotNull { i ->
             a!!.optJSONObject(i)?.let { o ->
                 val id = o.optString("id")
-                if (id.isNotEmpty()) DSideTab(id, o.optString("title"), o.optInt("count"), o.optString("tone")) else null
+                val defSize = if (id == "crew") 20 else 40
+                if (id.isNotEmpty()) DSideTab(id, o.optString("title"), o.optInt("count"), o.optString("tone"), o.optBoolean("open", true), o.optInt("size", defSize)) else null
             }
         }
     }

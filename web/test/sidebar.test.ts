@@ -12,6 +12,9 @@ const {
   agendaMetaText,
   sectionTabOf,
   deriveSideTabs,
+  defaultPaneSize,
+  formatPaneSizes,
+  resizePanePair,
   botMoodWord,
   botEffectiveMood,
   botNeedsAttention,
@@ -56,9 +59,9 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(got.map((p) => p.id)).toEqual(["p1", "p2"]);
   });
 
-  test("The crew lives in the top bar (not the sidebar's foot) and tabs sit directly under search", () => {
+  test("The crew lives in the top bar (not the sidebar's foot) and stacked panes sit directly under search", () => {
     expect(sidebarSrc).toContain('this.crewEl.className = "bp-crew-top bp-hidden"');
-    expect(sidebarSrc).toContain("this.el.append(hostRow, head, this.tabsEl, this.homeBanner, this.listEl, footer)");
+    expect(sidebarSrc).toContain("this.el.append(hostRow, head, this.homeBanner, this.listEl, footer)");
     expect(sidebarSrc).not.toContain("bp-crew-dock");
     expect(sidebarSrc).not.toContain("bp-bots-group");
     // app.ts hands SidebarView the top bar's slot, first in the right group, and can unfold the sidebar for "Crew ›"
@@ -101,9 +104,9 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
       ],
     );
     expect(derived).toEqual([
-      { id: "focus", title: "Focus", count: 7, tone: "bad" },
-      { id: "projects", title: "Projects", count: 41, tone: "" },
-      { id: "crew", title: "Crew", count: 1, tone: "bad" },
+      { id: "crew", title: "Crew", count: 1, tone: "bad", open: true, size: 20 },
+      { id: "focus", title: "Focus", count: 7, tone: "bad", open: true, size: 40 },
+      { id: "projects", title: "Projects", count: 41, tone: "", open: true, size: 40 },
     ]);
 
     expect(botMoodWord("wait")).toEqual({ word: "asks", tone: "bad" });
@@ -259,5 +262,38 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(lifecycleCss).toContain(".bp-crew-pop {");
     expect(lifecycleCss).not.toContain(".bp-crew-dock");
     expect(lifecycleCss).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+
+  test("Stacked panes: defaultPaneSize, formatPaneSizes, resizePanePair, fold/size actions, and CSS", () => {
+    const lifecycleCss = readFileSync(join(root, "src/sidebar-lifecycle.css"), "utf8");
+    expect(defaultPaneSize("crew")).toBe(20);
+    expect(defaultPaneSize("focus")).toBe(40);
+    expect(defaultPaneSize("projects")).toBe(40);
+
+    expect(formatPaneSizes({ crew: 20, focus: 40, projects: 40 }))
+      .toBe("crew=200,focus=400,projects=400");
+    expect(formatPaneSizes({ crew: 25, focus: 45, projects: 30 }, ["focus", "crew", "projects"]))
+      .toBe("focus=450,crew=250,projects=300");
+
+    const resized = resizePanePair(200, 400, 0.25);
+    expect(resized).toEqual([350, 250]);
+
+    // Clamping preserves minimum share for both panes and exact combined sum
+    const clampedTop = resizePanePair(200, 400, -2);
+    expect(clampedTop[0]).toBeGreaterThanOrEqual(72);
+    expect(Math.round(clampedTop[0] + clampedTop[1])).toBe(600);
+    const clampedBot = resizePanePair(200, 400, 2);
+    expect(clampedBot[1]).toBeGreaterThanOrEqual(72);
+    expect(Math.round(clampedBot[0] + clampedBot[1])).toBe(600);
+
+    expect(sidebarSrc).toContain('"pane-fold"');
+    expect(sidebarSrc).toContain('"pane-size"');
+    expect(sidebarSrc).toContain('"tabs-order"');
+    expect(sidebarSrc).toContain("bp-side-panes");
+    expect(sidebarSrc).toContain("bp-pane-body");
+    expect(sidebarSrc).toContain("bp-pane-sash");
+    expect(lifecycleCss).toContain(".bp-side-list.bp-side-panes");
+    expect(lifecycleCss).toContain(".bp-pane-body");
+    expect(lifecycleCss).toContain(".bp-pane-sash");
   });
 });

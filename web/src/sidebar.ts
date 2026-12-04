@@ -332,6 +332,39 @@ export interface SideTab {
   title: string;
   count: number;
   tone?: string;
+  /** Whether this stacked pane is open (hub `open`, default true). */
+  open?: boolean;
+  /** Relative vertical height weight of this stacked pane (hub `size`, defaults: crew 20, focus 40, projects 40). */
+  size?: number;
+}
+
+/** Default vertical height weight per stacked sidebar pane. */
+export function defaultPaneSize(id: string): number {
+  return id === "crew" ? 20 : 40;
+}
+
+/** Format pane weights for the hub's `pane-size` action, normalised to a sum of 1000 with all three ids (e.g. `crew=200,focus=400,projects=400`). */
+export function formatPaneSizes(sizes: Record<string, number>, order: string[] = ["crew", "focus", "projects"]): string {
+  const ids = ["crew", "focus", "projects"];
+  const ordered = [...order.filter((id) => ids.includes(id)), ...ids.filter((id) => !order.includes(id))];
+  const raw = ordered.map((id) => Math.max(1, Number(sizes[id]) || defaultPaneSize(id)));
+  const sum = raw.reduce((a, b) => a + b, 0) || 1;
+  const scaled = raw.map((v) => Math.max(1, Math.round((v / sum) * 1000)));
+  const diff = 1000 - scaled.reduce((a, b) => a + b, 0);
+  if (diff !== 0 && scaled.length > 0) {
+    let maxIdx = 0;
+    for (let i = 1; i < scaled.length; i++) if (scaled[i] > scaled[maxIdx]) maxIdx = i;
+    scaled[maxIdx] = Math.max(1, scaled[maxIdx] + diff);
+  }
+  return ordered.map((id, i) => `${id}=${scaled[i]}`).join(",");
+}
+
+/** Adjust two adjacent open panes' weights by `deltaRatio` of their combined height, preserving their sum and enforcing a minimum share. */
+export function resizePanePair(wA: number, wB: number, deltaRatio: number, minFrac = 0.12): [number, number] {
+  const total = Math.max(2, wA + wB);
+  const minW = Math.max(1, total * minFrac);
+  const nextA = Math.min(total - minW, Math.max(minW, wA + total * deltaRatio));
+  return [Math.round(nextA * 10) / 10, Math.round(Math.max(minW, total - nextA) * 10) / 10];
 }
 
 export interface SidebarSection {
@@ -379,6 +412,8 @@ export function deriveSideTabs(
   const crewAsks = bots.filter((b) => b.mood === "wait" || b.mood === "error").length;
   if (Array.isArray(hubTabs) && hubTabs.length > 0) {
     return hubTabs.map((tb) => {
+      const open = tb.open !== false;
+      const size = typeof tb.size === "number" && tb.size > 0 ? tb.size : defaultPaneSize(tb.id);
       if (tb.id === "crew") {
         const c = Math.max(tb.count || 0, crewAsks);
         return {
@@ -386,6 +421,8 @@ export function deriveSideTabs(
           title: tb.title || t("sidebar.tab.crew", "Crew"),
           count: c,
           tone: c > 0 ? "bad" : (tb.tone ?? ""),
+          open,
+          size,
         };
       }
       return {
@@ -393,6 +430,8 @@ export function deriveSideTabs(
         title: tb.title || (tb.id === "focus" ? t("sidebar.tab.focus", "Focus") : t("sidebar.tab.projects", "Projects")),
         count: tb.count || 0,
         tone: tb.tone ?? "",
+        open,
+        size,
       };
     });
   }
@@ -415,22 +454,28 @@ export function deriveSideTabs(
   }
   return [
     {
+      id: "crew",
+      title: t("sidebar.tab.crew", "Crew"),
+      count: crewAsks,
+      tone: crewAsks > 0 ? "bad" : "",
+      open: true,
+      size: defaultPaneSize("crew"),
+    },
+    {
       id: "focus",
       title: t("sidebar.tab.focus", "Focus"),
       count: needs > 0 ? needs : running,
       tone: needs > 0 ? "bad" : running > 0 ? "run" : "",
+      open: true,
+      size: defaultPaneSize("focus"),
     },
     {
       id: "projects",
       title: t("sidebar.tab.projects", "Projects"),
       count: projCount,
       tone: "",
-    },
-    {
-      id: "crew",
-      title: t("sidebar.tab.crew", "Crew"),
-      count: crewAsks,
-      tone: crewAsks > 0 ? "bad" : "",
+      open: true,
+      size: defaultPaneSize("projects"),
     },
   ];
 }
@@ -998,6 +1043,9 @@ export class SidebarView {
   private activeTab: SidebarTabId = loadSideTab();
   private crewOpen = false;
   private hubTabs: SideTab[] | null = null;
+  private paneOpenLocal = new Map<string, boolean>();
+  private paneSizeLocal = new Map<string, number>();
+  private paneScrollTop = new Map<string, number>();
   private allFilter: "all" | "hw" | "sw" = "all";
   private snoozeMenuRowId = "";
   private settleUndo: { keys: string[]; count: number } | null = null;
@@ -1101,7 +1149,7 @@ export class SidebarView {
     this.homeBanner.setAttribute("data-testid", "home-away-banner");
 
     this.listEl = document.createElement("div");
-    this.listEl.className = "bp-side-list";
+    this.listEl.className = "bp-side-list bp-side-panes";
     this.listEl.setAttribute("data-testid", "sidebar-list");
 
     // the crew lives in the top bar (Bub and the switcher), not at the sidebar's foot
@@ -1124,7 +1172,8 @@ export class SidebarView {
     this.connEl.setAttribute("data-testid", "conn-status");
     footer.appendChild(this.connEl);
 
-    this.el.append(hostRow, head, this.tabsEl, this.homeBanner, this.listEl, footer);
+    // No horizontal tab bar: Crew, Focus, and Projects stack vertically as independently scrollable panes inside listEl.
+    this.el.append(hostRow, head, this.homeBanner, this.listEl, footer);
   }
 
   public setHome(home: HomeInfo | null): void {
@@ -1175,16 +1224,19 @@ export class SidebarView {
     this.sections = sections;
     this.bots = bots;
     this.rooms = rooms;
-    if (tabs !== undefined) this.hubTabs = tabs;
+    if (tabs !== undefined) {
+      this.hubTabs = tabs;
+      this.paneOpenLocal.clear();
+      this.paneSizeLocal.clear();
+    }
     this.render();
   }
 
   public setActiveTab(tab: SidebarTabId): void {
-    if (this.activeTab === tab) return;
     this.pickTab(tab);
   }
 
-  /** A tab pressed: that tab at once and from its top, kept for the next visit; a search on is ended (its results are under no tab). */
+  /** Reveal/unfold a pane (e.g. from the top bar's "Crew ›" button) and scroll it to top. */
   private pickTab(tab: SidebarTabId): void {
     if (this.filterText) {
       this.filterText = "";
@@ -1192,6 +1244,14 @@ export class SidebarView {
     }
     this.activeTab = tab;
     saveSideTab(tab);
+    const tabs = deriveSideTabs(this.sections, this.bots, this.hubTabs);
+    const cur = tabs.find((x) => x.id === tab);
+    const isOpen = this.paneOpenLocal.has(tab) ? this.paneOpenLocal.get(tab)! : (cur?.open !== false);
+    if (!isOpen) {
+      this.paneOpenLocal.set(tab, true);
+      this.cb.onSidebarAct?.("pane-fold", tab);
+    }
+    this.paneScrollTop.set(tab, 0);
     this.render();
     this.listEl.scrollTop = 0;
   }
@@ -2682,32 +2742,13 @@ export class SidebarView {
     };
   }
 
-  private renderHubSections(frag: DocumentFragment, q: string): void {
+  private renderHubSections(frag: DocumentFragment, q: string, paneId: "focus" | "projects"): void {
     const allSections = this.sections ?? [];
 
-    if (!q && this.activeTab === "crew") {
-      this.renderCrewTab(frag, "");
-      return;
-    }
-
-    if (q) {
-      // Search shows matching crew + all sections flat (bypasses tabs)
-      this.renderCrewTab(frag, q);
-    }
-
-    const withStale = !q && this.activeTab === "focus"
-      ? (() => {
-          const synth = this.fallbackStaleSection(allSections);
-          return synth ? [...allSections, synth] : allSections;
-        })()
-      : allSections;
-
-    const sections = q
-      ? withStale
-      : withStale.filter((sec) => {
-          const tab = sectionTabOf(sec);
-          return tab !== "" && tab === this.activeTab;
-        });
+    const sections = allSections.filter((sec) => {
+      const tab = sectionTabOf(sec);
+      return tab !== "" && tab === paneId;
+    });
 
     const listedThreadIds = new Set<string>();
     for (const sec of sections) {
@@ -3324,20 +3365,182 @@ export class SidebarView {
       }
     }
 
-    if (!renderedAny && !q && this.activeTab === "focus") {
+    if (!renderedAny && !q && paneId === "focus") {
       const empty = document.createElement("div");
       empty.className = "bp-side-empty bp-focus-clear";
       const msg = document.createElement("div");
       msg.textContent = t("sidebar.focus.clear", "Nothing needs you. Nothing is running.");
-      const goProj = document.createElement("button");
-      goProj.type = "button";
-      goProj.className = "bp-text-act-btn";
-      goProj.textContent = t("sidebar.tab.projects", "Projects");
-      goProj.addEventListener("click", () => {
-        this.pickTab("projects");
-      });
-      empty.append(msg, goProj);
+      empty.append(msg);
       frag.appendChild(empty);
+    }
+  }
+
+  /** Render the 3 vertically stacked, independently scrollable, collapsible, draggable & resizable panes (Crew, Focus, Projects). */
+  private renderStackedPanes(frag: DocumentFragment, q: string): void {
+    const tabs = deriveSideTabs(this.sections, this.bots, this.hubTabs);
+    const order = tabs.map((tb) => tb.id);
+    const paneEls = new Map<string, HTMLElement>();
+    const weights: Record<string, number> = {};
+    const openMap: Record<string, boolean> = {};
+    for (const tb of tabs) {
+      openMap[tb.id] = Boolean(q) || (this.paneOpenLocal.has(tb.id) ? this.paneOpenLocal.get(tb.id)! : tb.open !== false);
+      weights[tb.id] = this.paneSizeLocal.get(tb.id) ?? tb.size ?? defaultPaneSize(tb.id);
+    }
+
+    let prevOpenId: string | null = null;
+    for (const tb of tabs) {
+      const isOpen = openMap[tb.id];
+
+      // Resizable sash between two consecutive open panes
+      if (isOpen && prevOpenId !== null) {
+        const idA = prevOpenId;
+        const idB = tb.id;
+        const sash = document.createElement("div");
+        sash.className = "bp-pane-sash";
+        sash.setAttribute("role", "separator");
+        sash.setAttribute("aria-orientation", "horizontal");
+        sash.setAttribute("data-testid", `sidebar-sash-${idA}-${idB}`);
+        sash.addEventListener("mousedown", (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          const elA = paneEls.get(idA);
+          const elB = paneEls.get(idB);
+          if (!elA || !elB) return;
+          const startY = e.clientY;
+          const hA = elA.getBoundingClientRect().height;
+          const hB = elB.getBoundingClientRect().height;
+          const pairPx = Math.max(1, hA + hB);
+          const startA = weights[idA];
+          const startB = weights[idB];
+          sash.classList.add("dragging");
+          document.body.classList.add("bp-pane-resizing");
+          const onMove = (ev: MouseEvent): void => {
+            const [nextA, nextB] = resizePanePair(startA, startB, (ev.clientY - startY) / pairPx);
+            weights[idA] = nextA;
+            weights[idB] = nextB;
+            elA.style.flex = `${nextA} 1 0`;
+            elB.style.flex = `${nextB} 1 0`;
+          };
+          const onUp = (): void => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            sash.classList.remove("dragging");
+            document.body.classList.remove("bp-pane-resizing");
+            this.paneSizeLocal.set(idA, weights[idA]);
+            this.paneSizeLocal.set(idB, weights[idB]);
+            this.cb.onSidebarAct?.("pane-size", formatPaneSizes(weights, order));
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+        frag.appendChild(sash);
+      }
+
+      const pane = document.createElement("section");
+      pane.className = `bp-side-pane bp-pane-${tb.id} ${isOpen ? "is-open" : "is-folded"}`;
+      pane.setAttribute("data-pane-id", tb.id);
+      pane.setAttribute("data-testid", `sidebar-pane-${tb.id}`);
+      pane.style.flex = isOpen ? `${weights[tb.id]} 1 0` : "0 0 auto";
+      paneEls.set(tb.id, pane);
+
+      const head = document.createElement("div");
+      head.className = "bp-pane-head";
+      head.draggable = true;
+      head.setAttribute("role", "button");
+      head.setAttribute("tabindex", "0");
+      head.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      head.setAttribute("data-tab", tb.id);
+      head.setAttribute("data-testid", `sidebar-tab-${tb.id}`);
+
+      const chev = document.createElement("span");
+      chev.className = "bp-pane-chev";
+      chev.textContent = isOpen ? "▾" : "▸";
+      chev.setAttribute("aria-hidden", "true");
+      head.appendChild(chev);
+
+      const title = document.createElement("span");
+      title.className = "bp-pane-title";
+      title.textContent = tb.title;
+      head.appendChild(title);
+
+      if (tb.count > 0) {
+        const cnt = document.createElement("span");
+        cnt.className =
+          "bp-side-tab-cnt" +
+          (tb.tone === "bad" ? " bp-tab-cnt-bad" : tb.tone === "run" ? " bp-tab-cnt-run" : "");
+        cnt.textContent = String(tb.count);
+        head.appendChild(cnt);
+      }
+
+      const toggleFold = (): void => {
+        if (q) return;
+        const nextOpen = !openMap[tb.id];
+        this.paneOpenLocal.set(tb.id, nextOpen);
+        this.render();
+        this.cb.onSidebarAct?.("pane-fold", tb.id);
+      };
+      head.addEventListener("click", () => toggleFold());
+      head.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleFold(); }
+      });
+
+      // Vertical drag-and-drop reordering of the 3 stacked pane headers
+      head.addEventListener("dragstart", (e) => {
+        this.draggingTab = tb.id;
+        head.classList.add("bp-tab-dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", tb.id);
+        }
+      });
+      head.addEventListener("dragover", (e) => {
+        if (!this.draggingTab || this.draggingTab === tb.id) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        head.classList.add("bp-pane-drop-over");
+      });
+      head.addEventListener("dragleave", () => { head.classList.remove("bp-pane-drop-over"); });
+      head.addEventListener("dragend", () => {
+        this.draggingTab = null;
+        head.classList.remove("bp-tab-dragging", "bp-pane-drop-over");
+      });
+      head.addEventListener("drop", (e) => {
+        e.preventDefault();
+        head.classList.remove("bp-pane-drop-over");
+        const from = this.draggingTab || e.dataTransfer?.getData("text/plain") || "";
+        this.draggingTab = null;
+        const next = reorderTabs(order, from, tb.id);
+        if (!next) return;
+        const nextIds = next.split(",");
+        if (this.hubTabs && this.hubTabs.length > 0) {
+          const byId = new Map(this.hubTabs.map((x) => [x.id, x]));
+          this.hubTabs = nextIds.map((id) => byId.get(id)).filter((x): x is SideTab => Boolean(x));
+        }
+        this.render();
+        this.cb.onSidebarAct?.("tabs-order", next);
+      });
+
+      pane.appendChild(head);
+
+      if (isOpen) {
+        const body = document.createElement("div");
+        body.className = "bp-pane-body";
+        body.setAttribute("data-testid", `sidebar-pane-body-${tb.id}`);
+        const bodyFrag = document.createDocumentFragment();
+        if (tb.id === "crew") {
+          this.renderCrewTab(bodyFrag, q);
+        } else {
+          this.renderHubSections(bodyFrag, q, tb.id);
+        }
+        body.appendChild(bodyFrag);
+        const savedScroll = this.paneScrollTop.get(tb.id) ?? 0;
+        if (savedScroll > 0) queueMicrotask(() => { body.scrollTop = savedScroll; });
+        body.addEventListener("scroll", () => { this.paneScrollTop.set(tb.id, body.scrollTop); }, { passive: true });
+        pane.appendChild(body);
+        prevOpenId = tb.id;
+      }
+
+      frag.appendChild(pane);
     }
   }
 
@@ -3345,13 +3548,19 @@ export class SidebarView {
     this.addShown = false;
     const q = this.filterText;
 
-    this.renderTabs(q);
+    // Save existing pane scroll positions before replacing children
+    this.listEl.querySelectorAll<HTMLElement>(".bp-side-pane").forEach((p) => {
+      const id = p.getAttribute("data-pane-id");
+      const b = p.querySelector<HTMLElement>(".bp-pane-body");
+      if (id && b) this.paneScrollTop.set(id, b.scrollTop);
+    });
+
     this.renderCrewTop();
 
     const frag = document.createDocumentFragment();
 
     if (this.sections !== null) {
-      this.renderHubSections(frag, q);
+      this.renderStackedPanes(frag, q);
     } else if (!q && this.activeTab === "crew") {
       this.renderCrewTab(frag, "");
     } else {
