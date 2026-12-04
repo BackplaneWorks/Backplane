@@ -569,12 +569,20 @@ impl Backplane {
                             .child(div().w_full().flex().items_center().gap_2().line_height(crate::scale::tpx(18.))
                                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(string(t, "title")))
                                 .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(ago)))
-                            // its state: a dot and the word in one colour (Approve, Failed, New), then its project
+                            // its state: the status word in its tone (Approve, Failed, Unread, Done), then its project as a link to the project page
                             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
                                 .children(pill.clone_el())
                                 .children((pill.is_some() && has_proj).then(|| crate::screens::siderow::sep(light)))
-                                .children(has_proj.then(|| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(proj)))
-                                // how its checks went and the pull requests and commits it names (the hub's `checks`, `refs`: present/home.rs)
+                                .children(has_proj.then(|| {
+                                    let proj_id = string(t, "projectId");
+                                    let accent = c("accent");
+                                    div().id(SharedString::from(format!("rproj-{id}"))).flex_shrink().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim"))
+                                        .when(!proj_id.is_empty(), |d| d.cursor_pointer().hover(move |s| s.text_color(accent).underline())
+                                            .tooltip(crate::keys::tip(&trs("Open project"), "", light))
+                                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.open_project(proj_id.clone(), cx); })))
+                                        .child(proj)
+                                }))
+                                // the pull requests and commits it names (the hub's `refs`: present/home.rs)
                                 .children(crate::screens::siderow::inbox_facts(light, t, &id)))
                             // what it asks, the step it is on or what it did, and the decision it leaves (`detail`, `next`): a status word alone said nothing
                             .children(crate::screens::siderow::inbox_lines(light, t))

@@ -237,6 +237,7 @@ struct DBoardBadge: View {
 struct DataSectionThread: View {
     let r: DSecRow; var indent: CGFloat = 14; var showProject = false; var faded = false; var sectionId = ""
     var onAct: ((String, String) -> Void)? = nil
+    var onOpenProject: (() -> Void)? = nil
     let open: (String) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
@@ -254,7 +255,7 @@ struct DataSectionThread: View {
         if r.kind == "wait" {
             if !r.detail.isEmpty { parts.append(r.detail) }
         } else {
-            if showProject && !r.project.isEmpty { parts.append(r.project) }
+            if showProject && !r.project.isEmpty && onOpenProject == nil { parts.append(r.project) }
             if r.kind == "swarm" && r.members > 0 {
                 parts.append(r.working > 0 ? "\(r.working)/\(r.members)" : "\(r.members)")
             }
@@ -262,6 +263,8 @@ struct DataSectionThread: View {
         if let m = r.mark { parts.append(dAway(m.short, m.away)) }
         return parts.joined(separator: " · ")
     }
+    private var hasProjectBadge: Bool { !r.icon.isEmpty || !r.css.isEmpty }
+    private var hasLeadingMark: Bool { hasProjectBadge || !glyphName.isEmpty }
     private var timeText: String {
         if !r.wake.isEmpty { return Tr.mobile_snooze_wakes(time: r.ago) }
         return r.ago
@@ -274,7 +277,12 @@ struct DataSectionThread: View {
     private var glyphTone: String { r.kind == "wait" ? "wait" : !r.wake.isEmpty ? "" : (sectionId == "running" ? "run" : r.badgeTone) }
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-        if !glyphName.isEmpty {
+        if hasProjectBadge {
+            Group {
+                if r.icon == "backplane" { BrandMark(size: 20) }
+                else { Image(systemName: dataBadgeSymbol(r.icon)).font(.system(size: 18, weight: .medium)).foregroundStyle(Color(css: r.css) ?? BackplaneDesign.ok) }
+            }.frame(width: 22, height: 22).padding(.leading, indent).padding(.top, 8).accessibilityIdentifier("data.section.badge." + r.id)
+        } else if !glyphName.isEmpty {
             Image(systemName: dGlyphSymbol(glyphName)).font(.system(size: 14, weight: .medium)).foregroundStyle(dGlyphColor(glyphTone))
                 .frame(width: 18, height: 20).padding(.leading, indent).padding(.top, 8).accessibilityIdentifier("data.section.glyph." + r.id)
         }
@@ -282,7 +290,7 @@ struct DataSectionThread: View {
             VStack(alignment: .leading, spacing: 3) {
                 Button { if !r.off { open(r.kind == "wait" && !r.page.isEmpty ? r.page : r.nav) } } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if r.unread && glyphName.isEmpty { Circle().fill(BackplaneDesign.ok).frame(width: 6, height: 6) }
+                        if r.unread && !hasLeadingMark { Circle().fill(BackplaneDesign.ok).frame(width: 6, height: 6) }
                         Text(r.title).dui(15, weight: (r.word == "needs" || r.unread) ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                         if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.pinned." + r.id) }
                         Spacer(minLength: 6)
@@ -291,20 +299,22 @@ struct DataSectionThread: View {
                         }
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
-                if displayPill != nil || !meta.isEmpty || r.checks == "passed" || r.checks == "failed" || (r.kind == "wait" && !r.actions.isEmpty) || (dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty) {
+                let showProjLink = showProject && r.kind != "wait" && !r.project.isEmpty && onOpenProject != nil
+                if displayPill != nil || showProjLink || !meta.isEmpty || (r.kind == "wait" && !r.actions.isEmpty) || (dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        if let p = displayPill { DStatusPill(pill: p, dot: glyphName.isEmpty).accessibilityIdentifier("data.section.pill." + r.id) }
-                        if displayPill != nil && !meta.isEmpty { Text("·").dui(12).foregroundStyle(BackplaneDesign.faint) }
+                        if let p = displayPill { DStatusPill(pill: p, dot: !hasLeadingMark).accessibilityIdentifier("data.section.pill." + r.id) }
+                        if showProjLink, let onOpenProject {
+                            if displayPill != nil { Text("·").dui(12).foregroundStyle(BackplaneDesign.faint) }
+                            Button { onOpenProject() } label: {
+                                Text(r.project).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
+                            }.buttonStyle(.plain).accessibilityIdentifier("data.section.projlink." + r.id)
+                        }
+                        if (displayPill != nil || showProjLink) && !meta.isEmpty { Text("·").dui(12).foregroundStyle(BackplaneDesign.faint) }
                         if !meta.isEmpty { Text(meta).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
                         if dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty {
                             Text("· " + timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
                         }
                         Spacer(minLength: 4)
-                        if r.checks == "passed" || r.checks == "failed" {
-                            let ok = r.checks == "passed"
-                            Text((ok ? "✓ " : "✕ ") + Tr.t("Checks")).dui(11, weight: .medium)
-                                .foregroundStyle(ok ? BackplaneDesign.ok : BackplaneDesign.bad).lineLimit(1).fixedSize()
-                        }
                         if r.kind == "wait" && !r.actions.isEmpty, let onAct {
                             HStack(spacing: 10) {
                                 ForEach(Array(r.actions.enumerated()), id: \.element.id) { idx, a in
@@ -342,7 +352,7 @@ struct DataSectionThread: View {
                         Text(r.next).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                     }.accessibilityIdentifier("data.section.next." + r.id)
                 }
-            }.padding(.leading, glyphName.isEmpty ? indent : 0).padding(.trailing, 12).padding(.vertical, 7).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off || faded ? 0.55 : 1)
+            }.padding(.leading, hasLeadingMark ? 0 : indent).padding(.trailing, 12).padding(.vertical, 7).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off || faded ? 0.55 : 1)
             .onTapGesture { if !r.off { open(r.kind == "wait" && !r.page.isEmpty ? r.page : r.nav) } }
         }
         }.accessibilityHint(r.tip)

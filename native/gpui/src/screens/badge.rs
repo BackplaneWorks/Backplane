@@ -19,13 +19,15 @@ pub fn parse_css(css: &str) -> Option<Rgba> {
     let h = css.strip_prefix('#').filter(|h| h.len() == 6)?;
     u32::from_str_radix(h, 16).ok().map(rgb)
 }
-/// The project's mark: its icon in its colour (the theme's `ok` while the hub names none).
-pub fn mark(light: bool, project: &Value) -> AnyElement {
+/// The project's mark at a given pixel size: its icon in its colour (the theme's `ok` while the hub names none).
+pub fn mark_sized(light: bool, project: &Value, size: f32) -> AnyElement {
     // a project named Backplane: the app's own logo (the hub's `backplane`, which no editor offers)
-    if logo(project) { return div().size(px(14.)).flex_shrink_0().child(art::logo(light, 14., "badge-logo")).into_any_element() }
+    if logo(project) { return div().size(px(size)).flex_shrink_0().child(art::logo(light, size, "badge-logo")).into_any_element() }
     // a name this client cannot draw (not in its list, or missing from its icons.json) is the folder: a project's mark is never blank
-    art::icon(drawable(icon_name(project["icon"].as_str().unwrap_or("")), art::has_icon), 14., parse_css(project["css"].as_str().unwrap_or("")).unwrap_or_else(|| theme::color(light, "ok")))
+    art::icon(drawable(icon_name(project["icon"].as_str().unwrap_or("")), art::has_icon), size, parse_css(project["css"].as_str().unwrap_or("")).unwrap_or_else(|| theme::color(light, "ok")))
 }
+/// The project's mark: its icon in its colour (the theme's `ok` while the hub names none).
+pub fn mark(light: bool, project: &Value) -> AnyElement { mark_sized(light, project, 14.) }
 /// The editor's choices as (label, value, on, css).
 pub fn choices(look: &Value, key: &str) -> Vec<(String, String, bool, String)> {
     look[key].as_array().into_iter().flatten().map(|c| (c["label"].as_str().unwrap_or("").to_string(), c["value"].as_str().unwrap_or("").to_string(), c["on"].as_bool().unwrap_or(false), c["css"].as_str().unwrap_or("").to_string())).collect()

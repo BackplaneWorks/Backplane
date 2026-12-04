@@ -14,7 +14,7 @@ describe("sidebar glyphs, folds and tabs (2026-12-03)", () => {
   test("every glyph the hub names has a path here", () => {
     const named = new Set<string>();
     for (const m of hubSrc.matchAll(/=> "([a-z-]+)"/g)) named.add(m[1]);
-    for (const g of ["circle", "circle-alert", "circle-x", "circle-pause", "circle-play", "circle-check", "user", "message-square", "radio", "clock", "layers", "bell", "archive", "pin", "history", "moon", "folder"]) {
+    for (const g of ["circle", "circle-alert", "circle-x", "circle-pause", "circle-play", "user", "message-square", "radio", "clock", "layers", "bell", "archive", "pin", "history", "moon", "folder"]) {
       expect(named.has(g) || g === "folder").toBe(true);
       expect(GLYPH_PATHS[g]?.length ?? 0).toBeGreaterThan(0);
     }

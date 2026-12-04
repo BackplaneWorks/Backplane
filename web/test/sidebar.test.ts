@@ -225,7 +225,9 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
       .toEqual("open");
 
     expect(sidebarSrc).toContain("bp-inbox-detail");
-    expect(sidebarSrc).toContain("bp-inbox-checks");
+    expect(sidebarSrc).toContain("bp-focus-proj-badge");
+    expect(sidebarSrc).toContain("bp-proj-link");
+    expect(sidebarSrc).not.toContain("bp-inbox-checks");
     expect(sidebarSrc).toContain("bp-inbox-ref");
     expect(sidebarSrc).toContain("bp-inbox-next");
     expect(sidebarSrc).toContain('sec.kind === "agenda"');

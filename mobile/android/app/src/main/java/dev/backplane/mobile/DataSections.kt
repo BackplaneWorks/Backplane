@@ -142,8 +142,8 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
     val unread: Boolean = false, val page: String = "", val actions: List<DSecAction> = emptyList(),
     val age: String = "", val waitTag: String = "", val waitWhen: String = "", val waitOver: Boolean = false,
     val settleReady: Boolean = false, val settleAction: String = "",
-    /** the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits) and what a finished row did (`tip`) */
-    val glyph: String = "", val tip: String = "") {
+    /** the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits), what a finished row did (`tip`), and Focus row `projectKey` */
+    val glyph: String = "", val tip: String = "", val projectKey: String = "") {
     companion object {
         fun of(o: JSONObject): DSecRow = DSecRow(o.optString("id"), o.optString("title"), o.optString("word"), o.optString("say"), o.optString("want"), o.optString("ago"),
             parseMark(o.optJSONObject("mark")), o.optString("project"), o.optBoolean("off"), o.optString("nav"), o.optBoolean("pinned"), o.optString("key"), o.optInt("running"),
@@ -156,7 +156,7 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
             o.optInt("members"), o.optInt("working"), o.optString("when"), o.optString("status"),
             o.optBoolean("unread"), o.optString("page"), DSecAction.list(o.optJSONArray("actions")),
             o.optString("age"), o.optString("waitTag"), o.optString("waitWhen"), o.optBoolean("waitOver"),
-            o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"))
+            o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"), o.optString("projectKey"))
         fun list(a: JSONArray?): List<DSecRow> = (0 until (a?.length() ?: 0)).map { of(a!!.getJSONObject(it)) }
     }
     /** a chevron on the row: something is under it, or it is folded (an older hub sends no fold) */
@@ -539,7 +539,7 @@ fun NoteSectionRow(s: DSection) {
  *  and native Material 3 swipe actions (trailing swipe = Snooze sheet, leading swipe = Settle or Wake). */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, faded: Boolean = false, sectionId: String = "", openThread: (String) -> Unit = {}, open: (String) -> Unit) {
+fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, faded: Boolean = false, sectionId: String = "", openThread: (String) -> Unit = {}, onOpenProject: (() -> Unit)? = null, open: (String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var snoozeSheet by remember { mutableStateOf(false) }
     var moveSheet by remember { mutableStateOf<DMenuItem?>(null) }
@@ -558,11 +558,12 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
 
     val uriHandler = LocalUriHandler.current
     val timeText = if (r.ago.isNotEmpty()) (if (r.wake.isNotEmpty()) Msg.mobile_snooze_wakes(r.ago) else r.ago) else ""
+    val showProjLink = showProject && r.kind != "wait" && r.project.isNotEmpty() && onOpenProject != null
     val meta = buildList {
         if (r.kind == "wait") {
             if (r.detail.isNotEmpty()) add(r.detail)
         } else {
-            if (showProject && r.project.isNotEmpty()) add(r.project)
+            if (showProject && r.project.isNotEmpty() && !showProjLink) add(r.project)
             if (r.kind == "swarm" && r.members > 0) add(if (r.working > 0) "${r.working}/${r.members}" else "${r.members}")
         }
         r.mark?.let { add(it.short + if (it.away) " · " + Msg.android_away else "") }
@@ -584,9 +585,15 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                         .testTag("home.section.thread.${r.id}"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // the row's status glyph (the hub's; a clock on a snoozed or due-wait row) leads it, in its tone's colour
+                    // On Focus rows, the project's larger badge leads; elsewhere, the status glyph leads.
+                    val hasProjBadge = r.icon.isNotEmpty() || r.css.isNotEmpty()
                     val glyph = r.glyph.ifEmpty { if (r.wake.isNotEmpty() || r.kind == "wait") "clock" else "" }
-                    if (glyph.isNotEmpty()) {
+                    val hasLeadingMark = hasProjBadge || glyph.isNotEmpty()
+                    if (hasProjBadge) {
+                        if (r.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (dcs.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), r.project.ifEmpty { null }, Modifier.size(20.dp).testTag("home.section.badge.${r.id}"))
+                        else Icon(badgeGlyph(r.icon), r.project.ifEmpty { null }, tint = runCatching { Color(android.graphics.Color.parseColor(r.css)) }.getOrDefault(dok), modifier = Modifier.size(20.dp).testTag("home.section.badge.${r.id}"))
+                        Spacer(Modifier.width(10.dp))
+                    } else if (glyph.isNotEmpty()) {
                         val tone = if (r.kind == "wait") "wait" else if (r.wake.isNotEmpty()) "" else if (sectionId == "running") "run" else r.tone
                         Icon(glyphIcon(glyph), r.tip.ifEmpty { null }, tint = glyphColor(tone), modifier = Modifier.size(16.dp).testTag("home.section.glyph.${r.id}"))
                         Spacer(Modifier.width(10.dp))
@@ -594,7 +601,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         // Line 1: title flush at gutter + right-aligned muted age
                         Row(verticalAlignment = Alignment.Top) {
-                            if (r.unread && glyph.isEmpty()) {
+                            if (r.unread && !hasLeadingMark) {
                                 Box(Modifier.padding(top = 6.dp, end = 6.dp).size(6.dp).background(dok, CircleShape))
                             }
                             Text(
@@ -616,11 +623,24 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 DMono(timeText, dfaint, 11, Modifier.padding(top = 3.dp))
                             }
                         }
-                        // Line 2: leading round dot + plain coloured status word + muted metadata + right-aligned checks / due-wait actions
-                        if ((pill != null && need == null) || meta.isNotEmpty() || r.checks == "passed" || r.checks == "failed" || (r.kind == "wait" && r.actions.isNotEmpty())) {
+                        // Line 2: plain coloured status word + clickable project link + muted metadata + due-wait actions
+                        if ((pill != null && need == null) || showProjLink || meta.isNotEmpty() || (r.kind == "wait" && r.actions.isNotEmpty())) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                if (pill != null && need == null) StatusPill(pill, dot = r.glyph.isEmpty() && r.wake.isEmpty() && r.kind != "wait")
-                                if (pill != null && need == null && meta.isNotEmpty()) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
+                                if (pill != null && need == null) StatusPill(pill, dot = !hasLeadingMark)
+                                if (showProjLink && onOpenProject != null) {
+                                    if (pill != null && need == null) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
+                                    Text(
+                                        r.project,
+                                        color = dcs.primary,
+                                        fontFamily = BpUi,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.clickable { onOpenProject() }.testTag("home.section.projlink.${r.id}"),
+                                    )
+                                }
+                                if ((pill != null && need == null || showProjLink) && meta.isNotEmpty()) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
                                 if (meta.isNotEmpty()) {
                                     Text(
                                         meta,
@@ -633,18 +653,6 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                     )
                                 } else {
                                     Spacer(Modifier.weight(1f))
-                                }
-                                if (r.checks == "passed" || r.checks == "failed") {
-                                    val ok = r.checks == "passed"
-                                    val tint = if (ok) dok else dcs.error
-                                    Text(
-                                        (if (ok) "✓ " else "✕ ") + Msg.review_checks,
-                                        color = tint,
-                                        fontFamily = BpUi,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                    )
                                 }
                                 if (r.kind == "wait" && r.actions.isNotEmpty()) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -978,11 +986,12 @@ fun LazyListScope.inboxItems(
             } else {
                 val faded = s.id == "recent" && !r.unread
                 val room = r.swarmRoom
-                if (room != null) SectionThread(r, showProject = true, faded = faded, sectionId = s.id, openThread = open) { openSwarm(room) }
+                val openProj: (() -> Unit)? = if (r.projectKey.isNotEmpty()) ({ openProject(r.copy(key = r.projectKey, title = r.project)) }) else null
+                if (room != null) SectionThread(r, showProject = true, faded = faded, sectionId = s.id, openThread = open, onOpenProject = openProj) { openSwarm(room) }
                 else if (r.kind == "wait") SectionThread(r, showProject = true, faded = faded, sectionId = s.id) {
                     if (r.page.isNotEmpty()) openProject(r.copy(key = r.page))
                 }
-                else SectionThread(r, showProject = true, faded = faded, sectionId = s.id, open = open)
+                else SectionThread(r, showProject = true, faded = faded, sectionId = s.id, onOpenProject = openProj, open = open)
             }
         }
         if (s.more > 0 && s.toggle.isNotEmpty()) {

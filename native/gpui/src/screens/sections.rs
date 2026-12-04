@@ -37,10 +37,10 @@ fn head(this: &Backplane, cx: &mut Context<Backplane>, light: bool, s: &Value, c
     let mut d = crate::ui::with_rect(div().id(SharedString::from(format!("sec-{id}"))), { let id = id.clone(); move || format!("section:{id}") })
         // one quiet line: the title and its count on the gutter every row starts on, what it says of itself, its one press, and its fold at the end
         .flex().items_center().gap(px(8.)).h(crate::scale::tpx(super::sidetabs::HEAD + 4.)).mt(px(6.)).pl(px(2.)).pr(px(super::sidetabs::GUTTER - 4.)).text_size(crate::scale::tpx(11.)).text_color(if needs { c("bad") } else { c("faint") })
-        // its fold first (every head with rows folds: ▸ shut, ▾ open), then what kind of list it is, on the same column as its rows' glyphs
+        // its fold first (every head with rows folds: ▸ shut, ▾ open), then what kind of list it is when named
         .child(div().flex_shrink_0().flex().items_center()
             .child(div().w(px(10.)).flex().items_center().justify_center().children(fold.then(|| crate::ui::ic(light, if open { "chevron-down" } else { "chevron-right" }, 10., "dim"))))
-            .child(div().w(px(super::siderow::GLYPH)).flex().items_center().justify_center().children(Some(string(s, "glyph")).filter(|g| !g.is_empty()).map(|g| crate::art::icon(crate::screens::badge::glyph_name(&g), 11., c(head_token(&id)))))))
+            .children(Some(string(s, "glyph")).filter(|g| !g.is_empty()).map(|g| div().w(px(super::siderow::GLYPH)).flex().items_center().justify_center().child(crate::art::icon(crate::screens::badge::glyph_name(&g), 11., c(head_token(&id)))))))
         .child(div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(label))
         // what the section says of itself after its count (the hub's `summary`: "Fab in 3d", "2 due", "1 unread"), so a shut one still says when to look
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(summary_color(light, &string(s, "summaryTone"))).child(phrases(&string(s, "summary"))));
@@ -137,7 +137,7 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
             this.ctx_open(e.position, items, cx);
         }))
         .children((!line).then_some(twisty))
-        .child(if line { div().w(px(super::siderow::GLYPH)).flex_shrink_0().flex().items_center().justify_center().child(crate::art::icon("clock", 12., c(super::siderow::WAIT))).into_any_element() } else { crate::screens::badge::mark(light, p) })
+        .child(if line { div().w(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(crate::screens::badge::mark_sized(light, p, super::siderow::FOCUS_BADGE)).into_any_element() } else { crate::screens::badge::mark(light, p) })
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::streamer::project_shown(&string(p, "title"))))
         // what it waits on in the world, and when that asks ("Fab", "in 3d"; "due" in the waiting colour once it has)
         .children(life.wait.as_ref().map(|w| div().flex_shrink_0().flex().items_center().gap(px(5.)).group_hover(proj_group.clone(), |s| s.invisible())

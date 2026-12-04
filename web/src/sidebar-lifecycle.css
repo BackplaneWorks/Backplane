@@ -1081,3 +1081,31 @@
 .bp-glyph-tone-ok { color: var(--ok); }
 .bp-glyph-tone-dim { color: var(--dim); }
 .bp-side-tabs-searching .bp-side-tab.active { box-shadow: none; }
+
+.bp-focus-proj-badge {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ok, #22c55e);
+}
+.bp-proj-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.bp-proj-link:hover {
+  color: var(--accent, #5b9cf5);
+  text-decoration: underline;
+}
+.bp-inbox-sep {
+  color: var(--faint, #888);
+  flex-shrink: 0;
+}

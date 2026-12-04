@@ -520,15 +520,16 @@ struct DataThreadsView: View {
     }
     @ViewBuilder private func inboxRow(_ r: DSecRow, sectionId: String = "") -> some View {
         let faded = sectionId == "recent" && !r.unread
+        let openProj: (() -> Void)? = !r.projectKey.isEmpty ? { path.append(DProjectRoute(key: r.projectKey, title: r.project)) } : nil
         // a swarm that waits on the person opens the swarm's page
         if let room = r.swarmRoom, let n = r.need { DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { path.append(DSwarmRoute(id: room, name: r.title)) }, openThread: { path.append($0) }).dataRow(BackplaneDesign.background) }
-        else if let room = r.swarmRoom { DataSectionThread(r: r, showProject: true, faded: faded, sectionId: sectionId) { _ in path.append(DSwarmRoute(id: room, name: r.title)) }.dataRow(BackplaneDesign.background) }
+        else if let room = r.swarmRoom { DataSectionThread(r: r, showProject: true, faded: faded, sectionId: sectionId, onOpenProject: openProj) { _ in path.append(DSwarmRoute(id: room, name: r.title)) }.dataRow(BackplaneDesign.background) }
         else if r.kind == "wait" {
             DataSectionThread(r: r, showProject: true, sectionId: sectionId, onAct: { act, val in Task { await client.sidebarAct(act, val) } }) { _ in
                 if !r.projectKey.isEmpty { path.append(DProjectRoute(key: r.projectKey, title: r.title)) }
             }.dataRow(BackplaneDesign.background)
         }
-        else { DataSectionThread(r: r, showProject: true, faded: faded, sectionId: sectionId) { path.append($0) }.farHide(r, client).rowSwipes(r, client).dataRow(BackplaneDesign.background) }
+        else { DataSectionThread(r: r, showProject: true, faded: faded, sectionId: sectionId, onOpenProject: openProj) { path.append($0) }.farHide(r, client).rowSwipes(r, client).dataRow(BackplaneDesign.background) }
     }
     @ViewBuilder private var allClear: some View {
         VStack(alignment: .leading, spacing: 10) {
