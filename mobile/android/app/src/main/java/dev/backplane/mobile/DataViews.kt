@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.RectangleShape
@@ -750,7 +751,29 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                     DataClient.sideTabs.map { it.id }.filter { it in validTabs }.forEach { if (it !in this) add(it) }
                     validTabs.forEach { if (it !in this) add(it) }
                 }
-                for (tabId in orderedTabs) {
+                for ((idx, tabId) in orderedTabs.withIndex()) {
+                    val dragMod = Modifier.pointerInput(orderedTabs, tabId) {
+                        var dx = 0f
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { dx = 0f },
+                            onDragCancel = { dx = 0f },
+                            onDragEnd = {
+                                val target = when {
+                                    dx > 40f && idx + 1 < orderedTabs.size -> idx + 1
+                                    dx < -40f && idx > 0 -> idx - 1
+                                    else -> -1
+                                }
+                                dx = 0f
+                                if (target >= 0) {
+                                    val next = orderedTabs.toMutableList()
+                                    val moved = next.removeAt(idx)
+                                    next.add(target, moved)
+                                    DataClient.sidebarAct("tabs-order", next.joinToString(","))
+                                }
+                            },
+                            onDrag = { _, dragAmount -> dx += dragAmount.x },
+                        )
+                    }
                     when (tabId) {
                         "focus" -> NavigationBarItem(
                             selected = tab == HomeTab.INBOX,
@@ -762,7 +785,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                             },
                             label = { Text(focusTitle, color = if (tab == HomeTab.INBOX) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.INBOX) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
                             colors = NavigationBarItemDefaults.colors(selectedIconColor = dcs.primary, unselectedIconColor = dcs.onSurfaceVariant, indicatorColor = dcs.primary.copy(alpha = 0.14f)),
-                            modifier = Modifier.testTag("home.tab.inbox"),
+                            modifier = dragMod.testTag("home.tab.inbox"),
                         )
                         "projects" -> NavigationBarItem(
                             selected = tab == HomeTab.BENCH,
@@ -770,7 +793,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                             icon = { Icon(Icons.Default.DeveloperBoard, projectsTitle) },
                             label = { Text(projectsTitle, color = if (tab == HomeTab.BENCH) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.BENCH) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
                             colors = NavigationBarItemDefaults.colors(selectedIconColor = dcs.primary, unselectedIconColor = dcs.onSurfaceVariant, indicatorColor = dcs.primary.copy(alpha = 0.14f)),
-                            modifier = Modifier.testTag("home.tab.bench"),
+                            modifier = dragMod.testTag("home.tab.bench"),
                         )
                         else -> NavigationBarItem(
                             selected = tab == HomeTab.CREW,
@@ -782,7 +805,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                             },
                             label = { Text(crewTitle, color = if (tab == HomeTab.CREW) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.CREW) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
                             colors = NavigationBarItemDefaults.colors(selectedIconColor = dcs.primary, unselectedIconColor = dcs.onSurfaceVariant, indicatorColor = dcs.primary.copy(alpha = 0.14f)),
-                            modifier = Modifier.testTag("home.tab.crew"),
+                            modifier = dragMod.testTag("home.tab.crew"),
                         )
                     }
                 }

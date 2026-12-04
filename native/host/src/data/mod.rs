@@ -896,7 +896,7 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
             pol.with_state(|st| crate::present::merged::merged_of(st, hub.mirrors(), |rows| {
                 let c = crate::present::sections::Ctx { hub: "", now, query: &q, open: &open, selected: "" };
                 let mut v = json!({"sections": crate::present::sections::build(st, &rows, &Value::Null, &c), "groupsTo": crate::present::sections::move_targets(st, &rows)});
-                // the sidebar's tabs (in the person's saved order, defaulting to Crew, Focus, Projects) with their counts, as the window's `sideTabs`
+                // the sidebar's tabs (in the person's saved order, defaulting to Focus, Projects, Crew) with their counts, as the window's `sideTabs`
                 v["tabs"] = crate::present::sections::tabs_for(st, &v["sections"], 0);
                 if p["jump"] == true { v["jump"] = crate::present::sections::jump(st, &rows, &c); }
                 if !key.is_empty() { v["page"] = crate::present::sections::page(st, &rows, &key, &c, done); }

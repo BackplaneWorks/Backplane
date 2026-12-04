@@ -294,6 +294,13 @@ struct DataThreadsView: View {
                         Button(k) { client.useHub(k) }.accessibilityIdentifier("data.hub.use.\(k)")
                     }
                     if client.has("terms") { Button(Tr.t("Terminals")) { path.append(DTermsRoute(project: "")) }.accessibilityIdentifier("data.hub.terms") }
+                    if sectioned {
+                        Menu(Tr.t("Tabs")) {
+                            Button(focusTabTitle) { Task { await client.sidebarAct("tabs-order", "focus,projects,crew") } }
+                            Button(projectsTabTitle) { Task { await client.sidebarAct("tabs-order", "projects,focus,crew") } }
+                            Button(crewTabTitle) { Task { await client.sidebarAct("tabs-order", "crew,focus,projects") } }
+                        }
+                    }
                     Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }.accessibilityIdentifier("data.hub.add")
                 } label: {
                     HStack(spacing: 6) {

@@ -1293,7 +1293,7 @@ pub fn parse_tab_order(raw: &str) -> Vec<&'static str> {
     for &d in &DEFAULT_TABS { if !out.contains(&d) { out.push(d); } }
     out
 }
-/// The saved tab order for this hub (`sidebar.tabs`), defaulting to `["crew", "focus", "projects"]`.
+/// The saved tab order for this hub (`sidebar.tabs`), defaulting to `["focus", "projects", "crew"]`.
 pub fn tab_order(st: &State) -> Vec<&'static str> { parse_tab_order(get(st, SIDE_TABS)) }
 fn tabs_with_order(sections: &Value, crew_asks: u64, order: &[&str]) -> Value {
     let n = |id: &str| sections.as_array().into_iter().flatten().find(|s| s["id"] == id).map_or(0, |s| s["count"].as_u64().unwrap_or(0));
@@ -1307,9 +1307,9 @@ fn tabs_with_order(sections: &Value, crew_asks: u64, order: &[&str]) -> Value {
     };
     json!(order.iter().map(|id| tab(id)).collect::<Vec<_>>())
 }
-/// The sidebar's tabs in the default order (`Crew`, `Focus`, `Projects`).
+/// The sidebar's tabs in the default order (`Focus`, `Projects`, `Crew`).
 pub fn tabs(sections: &Value, crew_asks: u64) -> Value { tabs_with_order(sections, crew_asks, &DEFAULT_TABS) }
-/// The sidebar's tabs in the person's saved order (`sidebar.tabs`), defaulting to `Crew`, `Focus`, `Projects`.
+/// The sidebar's tabs in the person's saved order (`sidebar.tabs`), defaulting to `Focus`, `Projects`, `Crew`.
 pub fn tabs_for(st: &State, sections: &Value, crew_asks: u64) -> Value { tabs_with_order(sections, crew_asks, &tab_order(st)) }
 
 /// Every group once, by name (`Groups`): what an older client's menu lists to move a project to. A row's own `menu` leaves out its group.

@@ -52,11 +52,12 @@ pub fn reorder_tabs(order: &[String], from: &str, to: &str) -> Option<String> {
     Some(next.join(","))
 }
 #[derive(Clone)]
-struct DragTab { id: String, label: String }
-struct TabGhost(String);
+struct DragTab { id: String, label: String, light: bool }
+struct TabGhost { label: String, light: bool }
 impl Render for TabGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px_2().py_1().bg(rgb(0x1f242c)).border_1().border_color(rgb(0x5b9cf5)).text_size(px(12.)).text_color(rgb(0xf0f4f8)).child(self.0.clone())
+        let c = |n: &str| theme::color(self.light, n);
+        div().px_2().py_1().bg(c("panel")).border_1().border_color(c("accent")).text_size(px(12.)).text_color(c("text")).child(self.label.clone())
     }
 }
 /// Whether a section's rows are drawn: it is under the tab on show, or a search is on (every hit is listed where it is).
@@ -215,7 +216,7 @@ impl Backplane {
                 .hover(|s| s.text_color(c("text")))
                 .child(trs(&title))
                 .children((n > 0).then(|| div().text_size(crate::scale::tpx(11.)).text_color(count_col).child(n.to_string())))
-                .on_drag(DragTab { id: drag_id, label: drag_lbl }, |d, _, _, cx| { let l = d.label.clone(); cx.new(|_| TabGhost(l)) })
+                .on_drag(DragTab { id: drag_id, label: drag_lbl, light }, |d, _, _, cx| { let (label, light) = (d.label.clone(), d.light); cx.new(|_| TabGhost { label, light }) })
                 .drag_over::<DragTab>(move |s, d: &DragTab, _, _| if d.id != over_id { s.border_l_2().border_color(accent).bg(raise) } else { s })
                 .on_drop(cx.listener(move |this, d: &DragTab, _, cx| {
                     let cur: Vec<String> = tabs_of(&this.data).iter().map(|t| string(t, "id")).collect();
