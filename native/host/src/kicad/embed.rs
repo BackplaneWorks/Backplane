@@ -2727,28 +2727,45 @@ impl Actor {
                 }
                 if snap.mode == "fork" {
                     let me = self.me.clone(); let cid = client;
+                    let seq = next_show(&snap.sock);
+                    // Register an early reply just like `show`: if AttachToParent or ShowFrame/HideFrame waits on a running
+                    // KiCad task (e.g. DRC), the client gets an immediate reply so it receives `task_wait` info updates
+                    // instead of stalling on "Starting KiCad…".
+                    early_replies().lock().unwrap().insert((snap.sock.clone(), seq), reply);
                     tokio::spawn(async move {
+                        let take = || early_replies().lock().unwrap().remove(&(snap.sock.clone(), seq));
                         let attach_holder = if container > 0 {
-                            let at = raw_on(&me, &snap.sock, &snap.desc, "kiapi.backplane.embed.AttachToParent",
-                                json!({"window": container, "toplevel": snap.toplevel, "scale": 1.0}), 15000).await;
+                            let at = raw_gated(&me, &snap.sock, &snap.desc, "kiapi.backplane.embed.AttachToParent",
+                                json!({"window": container, "toplevel": snap.toplevel, "scale": 1.0}), 15000, "", Some(seq)).await;
+                            if at["superseded"] == true {
+                                if let Some(r) = take() { let _ = r.send(Ok(snap.info_json())); }
+                                return;
+                            }
                             u64_of(&at["message"]["holder"])
                         } else {
                             0
                         };
-                        match switch_fork_frame(&me, &snap.sock, &snap.desc, &snap.active, "", "", false, false).await {
+                        match switch_fork_frame_n(&me, &snap.sock, &snap.desc, &snap.active, "", "", false, false, Some(seq)).await {
                             Ok(Some((holder, _, frames)))
                                 if !cfg!(windows) || container == 0 || container == prev_cont || frames.iter().any(|f| f.shown && f.xid > 0) =>
                             {
                                 let eff_holder = (holder > 0).then_some(holder).or_else(|| (attach_holder > 0).then_some(attach_holder));
-                                let _ = me.send(Msg::FramesUpdated { pro: snap.pro.clone(), gen: snap.gen, holder: eff_holder, frames, reply: Some((cid, reply)) });
+                                let reply = take().map(|r| (cid, r));
+                                let _ = me.send(Msg::FramesUpdated { pro: snap.pro.clone(), gen: snap.gen, holder: eff_holder, frames, reply });
+                            }
+                            Err(e) if e == SUPERSEDED => {
+                                if let Some(r) = take() { let _ = r.send(Ok(snap.info_json())); }
                             }
                             _ if cfg!(windows) && container > 0 && prev_cont > 0 && container != prev_cont => {
                                 // On Windows, if the previous client crashed and the OS destroyed `prev_cont` (tearing down `bp.8` `WS_CHILD` frames),
                                 // automatically restart the session into the new client's container.
-                                let _ = me.send(Msg::Restart { client: cid, pro: snap.pro.clone(), env, reply });
+                                if let Some(r) = take() {
+                                    let _ = me.send(Msg::Restart { client: cid, pro: snap.pro.clone(), env, reply: r });
+                                }
                             }
                             _ => {
-                                let _ = me.send(Msg::FramesUpdated { pro: snap.pro.clone(), gen: snap.gen, holder: None, frames: snap.frames.clone(), reply: Some((cid, reply)) });
+                                let reply = take().map(|r| (cid, r));
+                                let _ = me.send(Msg::FramesUpdated { pro: snap.pro.clone(), gen: snap.gen, holder: None, frames: snap.frames.clone(), reply });
                             }
                         }
                     });
@@ -2995,6 +3012,16 @@ impl Actor {
                         return;
                     }
                 }
+                // On remount with a live container (e.g. a Windows frame parked/unparented after a DRC-gated hide or container swap),
+                // re-assert AttachToParent under the same show sequence before hiding/re-showing the frame so it lands back inside the pane.
+                let remount_holder = if remount && snap.container > 0 {
+                    let at = raw_gated(&me, &snap.sock, &snap.desc, "kiapi.backplane.embed.AttachToParent",
+                        json!({"window": snap.container, "toplevel": snap.toplevel, "scale": 1.0}), 15000, "", Some(seq)).await;
+                    if at["superseded"] == true { if let Some(r) = take() { let _ = r.send(Ok(snap.info_json())); } return; }
+                    u64_of(&at["message"]["holder"])
+                } else {
+                    0
+                };
                 let synced = match switch_fork_frame_n(&me, &snap.sock, &snap.desc, &snap.active, &doc, &item, remount, focus, Some(seq)).await {
                     Ok(v) => v,
                     Err(e) if e == SUPERSEDED => { if let Some(r) = take() { let _ = r.send(Ok(snap.info_json())); } return; }
@@ -3002,9 +3029,10 @@ impl Actor {
                 };
                 let reply = take().map(|r| (cid, r));
                 if let Some((holder, _, frames)) = synced {
-                    let _ = me.send(Msg::FramesUpdated { pro: snap.pro.clone(), gen: snap.gen, holder: (holder > 0).then_some(holder), frames, reply });
+                    let eff_holder = (holder > 0).then_some(holder).or_else(|| (remount_holder > 0).then_some(remount_holder));
+                    let _ = me.send(Msg::FramesUpdated { pro: snap.pro.clone(), gen: snap.gen, holder: eff_holder, frames, reply });
                 } else {
-                    let _ = me.send(Msg::FramesUpdated { pro: snap.pro.clone(), gen: snap.gen, holder: None, frames: snap.frames.clone(), reply });
+                    let _ = me.send(Msg::FramesUpdated { pro: snap.pro.clone(), gen: snap.gen, holder: (remount_holder > 0).then_some(remount_holder), frames: snap.frames.clone(), reply });
                 }
             });
         } else {
@@ -3553,16 +3581,18 @@ impl Actor {
                 if snap.mode == "fork" && (snap.container != spawn_container || snap.active != spawn_active) {
                     let me = self.me.clone();
                     let s2 = snap.clone();
+                    let seq = next_show(&s2.sock);
                     tokio::spawn(async move {
                         let attach_holder = if s2.container != spawn_container {
-                            let at = raw_on(&me, &s2.sock, &s2.desc, "kiapi.backplane.embed.AttachToParent",
-                                json!({"window": s2.container, "toplevel": if s2.container > 0 { s2.toplevel } else { 0 }, "scale": 1.0}), 15000).await;
+                            let at = raw_gated(&me, &s2.sock, &s2.desc, "kiapi.backplane.embed.AttachToParent",
+                                json!({"window": s2.container, "toplevel": if s2.container > 0 { s2.toplevel } else { 0 }, "scale": 1.0}), 15000, "", Some(seq)).await;
+                            if at["superseded"] == true { return; }
                             if s2.container > 0 { u64_of(&at["message"]["holder"]) } else { 0 }
                         } else {
                             0
                         };
                         if s2.container > 0 {
-                            if let Ok(Some((h, _, f))) = switch_fork_frame(&me, &s2.sock, &s2.desc, &s2.active, "", "", false, false).await {
+                            if let Ok(Some((h, _, f))) = switch_fork_frame_n(&me, &s2.sock, &s2.desc, &s2.active, "", "", false, false, Some(seq)).await {
                                 let eff_holder = (h > 0).then_some(h).or_else(|| (attach_holder > 0).then_some(attach_holder));
                                 let _ = me.send(Msg::FramesUpdated { pro: s2.pro, gen: s2.gen, holder: eff_holder, frames: f, reply: None });
                             }
@@ -4064,8 +4094,9 @@ async fn show_fork_frame_n(me: &mpsc::UnboundedSender<Msg>, sock: &str, desc: &s
     // layers; `doc` lists them a line each), which shows its frame; ShowFrame shows it again after
     if canon_frame(kind) == "GERBVIEW" && !doc.is_empty() {
         let files: Vec<&str> = doc.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        let o = raw_on(me, sock, desc, "kiapi.backplane.embed.OpenGerbers", json!({ "files": files, "show": true }), 60000).await;
+        let o = raw_gated(me, sock, desc, "kiapi.backplane.embed.OpenGerbers", json!({ "files": files, "show": true }), 60000, "", seq).await;
         if o["ok"].as_bool().unwrap_or(false) { return Ok(o) }
+        if o["superseded"] == true { return Err(SUPERSEDED.into()) }
         return Err(format!("OpenGerbers: {}", o["error"].as_str().unwrap_or("failed")));
     }
     let mut body = json!({ "kind": fk_of(kind), "focus": focus });
@@ -4154,7 +4185,8 @@ async fn switch_fork_frame_n(
         if gf0["ok"].as_bool().unwrap_or(false) {
             let (_, _, f0) = parse_get_frames(&gf0["message"]);
             for f in f0.into_iter().filter(|f| f.kind == target_kind && f.xid > 0) {
-                let _ = raw_on(me, sock, desc, "kiapi.backplane.embed.HideFrame", json!({ "window": f.xid }), 5000).await;
+                let hr = raw_gated(me, sock, desc, "kiapi.backplane.embed.HideFrame", json!({ "window": f.xid }), 5000, "", seq).await;
+                if hr["superseded"] == true { return Err(SUPERSEDED.into()) }
             }
         }
     }
@@ -4176,7 +4208,8 @@ async fn switch_fork_frame_n(
         .collect() };
     if !others.is_empty() {
         for win in others {
-            let _ = raw_gated(me, sock, desc, "kiapi.backplane.embed.HideFrame", json!({ "window": win }), 5000, "", seq).await;
+            let hr = raw_gated(me, sock, desc, "kiapi.backplane.embed.HideFrame", json!({ "window": win }), 5000, "", seq).await;
+            if hr["superseded"] == true { return Err(SUPERSEDED.into()) }
         }
         let gf2 = raw_on(me, sock, desc, "kiapi.backplane.embed.GetFrames", json!({}), 10000).await;
         if gf2["ok"].as_bool().unwrap_or(false) {
@@ -6493,6 +6526,47 @@ mod tests {
         assert_eq!((o["ok"].clone(), o["status"].clone(), o["task"].clone()), (json!(false), json!("AS_BUSY"), json!("DRC")), "{o}");
         let e = o["error"].as_str().unwrap();
         assert!(e.contains("KiCad is busy with DRC") && e.contains("Nothing was done") && e.contains("ask again") && !e.contains("token"), "{e}");
+    }
+    /// A remount's HideFrame refused AS_BUSY during DRC must release `early_replies` immediately (so the client displays
+    /// `task_wait` instead of hanging on "Starting KiCad…") and abort cleanly with SUPERSEDED if a newer show arrives.
+    #[tokio::test] async fn remount_hide_refused_for_a_task_releases_early_reply_and_respects_supersede() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
+        let sock = "/stand-in-remount-gate".to_string();
+        note_task_gate(&sock, &["task-gate-reads".to_string()]);
+        let hide_calls = Arc::new(Mutex::new(0usize));
+        let hc2 = hide_calls.clone();
+        tokio::spawn(async move {
+            while let Some(m) = rx.recv().await {
+                if let Msg::Raw { ty, reply, .. } = m {
+                    let o = if ty.ends_with("GetFrames") {
+                        json!({"ok": true, "message": {"holder": 10, "events_socket": "", "frames": [{"kind": "FK_PCB_EDITOR", "window": 42, "shown": true}]}})
+                    } else if ty.ends_with("HideFrame") {
+                        *hc2.lock().unwrap() += 1;
+                        json!({"ok": false, "status": "AS_BUSY", "error": "a task is running: DRC (token tk_remount, for 2.0 s); waits"})
+                    } else if ty.ends_with("GetTaskStatus") {
+                        json!({"ok": true, "message": {"state": "TS_RUNNING"}})
+                    } else {
+                        json!({"ok": true, "message": {}})
+                    };
+                    let _ = reply.send(o);
+                }
+            }
+        });
+        let seq = next_show(&sock);
+        let (etx, erx) = oneshot::channel::<Result<Value, String>>();
+        early_replies().lock().unwrap().insert((sock.clone(), seq), etx);
+        let sock2 = sock.clone();
+        let h = tokio::spawn(async move {
+            switch_fork_frame_n(&tx, &sock2, "", "PCB", "", "", true, false, Some(seq)).await
+        });
+        let early = tokio::time::timeout(Duration::from_secs(2), erx).await.expect("early reply must arrive while HideFrame waits on DRC").unwrap().unwrap();
+        assert_eq!(early["waiting"], true);
+        assert_eq!(early["task_wait"], "DRC");
+        // A newer show arrives while remount's HideFrame is waiting on DRC -> remount must yield SUPERSEDED without sending a second HideFrame.
+        let _newer = next_show(&sock);
+        let res = tokio::time::timeout(Duration::from_secs(2), h).await.expect("superseded remount must exit promptly").unwrap();
+        assert_eq!(res, Err(SUPERSEDED.to_string()));
+        assert_eq!(*hide_calls.lock().unwrap(), 1, "superseded remount must never retry HideFrame after task ends");
     }
     /// An agent's read (plan_get's GetPlan with derived data) refused AS_BUSY by KiCad's task gate during a 0.5 s DRC: the hub asks the
     /// task's status until it ends and reads again; the agent gets the plan, never the refusal (lane K's clean-box run on bp.13).
