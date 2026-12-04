@@ -447,7 +447,7 @@ impl Plots {
     }
     /// kicad.warm / PWarm: a saved version plotted ahead and kept, no view watching it (scrubbing the history comes back to it at once).
     pub fn warm(self: &Arc<Self>, hub: &Arc<Hub>, kind: u32, root: &str, path: &str) {
-        if path.is_empty() || kind > 1 { return }
+        if path.is_empty() || !(kind <= 1 || kind == plotgen::NETCOLOR) { return }
         let ky = key(kind, root, path);
         let need = { let mut st = self.st.lock().unwrap();
             let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind, root: root.to_string(), file: path.to_string(), ..Default::default() });
@@ -1204,9 +1204,10 @@ impl RpcHandler for KicadRpc {
                 },
                 "kicad.warm" => { // the saved versions before and after a step, plotted ahead
                     let (kind, root) = (s("kind"), s("root"));
+                    let k = kind_of(&kind).filter(|k| *k <= 1 || *k == plotgen::NETCOLOR).unwrap_or(0);
                     for path in [s("before"), s("after")] {
                         if path.is_empty() || !super::known_root(hub, &root, &path).await { continue }
-                        self.0.warm(hub, if kind == "schematic" { 1 } else { 0 }, &root, &path);
+                        self.0.warm(hub, k, &root, &path);
                     }
                     vec![json!({"t":"reply","id":id,"ok":true})]
                 }
