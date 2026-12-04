@@ -47,7 +47,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
 /// Other names a page is found by in a client's search (`aka` on its menu row, one a line).
 const AKA: &[(&str, &[&str])] = &[
     ("general", &["Appearance", "Theme", "Dark", "Light", "Font", "Font size", "Scale", "Text size", "Sidebar", "Thread list", "Tray", "System tray", "Menu bar", "Menu bar icon", "Threads", "Threads and git", "Git", "Worktrees", "Attachments", "Mouse", "Trackpad", "Zoom", "Pan", "Scroll", "Browser", "Start page", "Keyboard", "Shortcuts"]),
-    ("accounts", &["AI providers", "Providers", "API keys", "API key", "Token", "Secret", "Secrets", "Credentials", "Usage", "Budget", "Limits", "Spend limit", "Cost cap", "Quota", "Usage reserve", "Ordering", "Buy it", "Order", "Prices", "Failover", "Fallback"]),
+    ("accounts", &["AI providers", "Providers", "API keys", "API key", "Token", "Secret", "Secrets", "Credentials", "Usage", "Budget", "Spend", "Cost", "Tokens", "Credits", "OpenRouter", "Bot monitor", "Billing", "Top up", "Limits", "Spend limit", "Cost cap", "Quota", "Usage reserve", "Ordering", "Buy it", "Order", "Prices", "Failover", "Fallback"]),
     ("enterprise", &["Cloud", "SSO", "Hubs", "Remote hub", "Sync", "Autolink", "Sign in"]),
     ("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "DND", "Sleep", "Mute", "Alerts", "Sound"]),
     ("agents", &["Writing", "Model", "Provider", "Thinking", "Titles and commit messages", "Permissions", "Approvals", "Grants", "MCP", "MCP servers", "Skills", "Custom skills", "SKILL.md", "Rules", "Task board", "Assistant", "Bots", "Executive Focus", "Chief of Staff", "Morning Brief", "End-of-Day Sweep", "Focus"]),
@@ -1100,12 +1100,33 @@ fn voice(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     rows
 }
 
-/// Settings > Usage: the thread totals the agents lane counts (`tok.<epoch>.t.<thread>`: "turns/in/cread/cwrite/out/reasoning/cost/costTurns/knownTurns"), added up per provider:
-/// a thread several agents ran counts each one's turns under that agent (`tok.<epoch>.tm.<thread>`), not all of them under the agent it has now.
+/// Billing / credit top-up URL for each provider, shown as a quick `open-url` button on Settings > Usage.
+fn billing_link(provider: &str) -> Option<(&'static str, &'static str)> {
+    match provider {
+        "opencode" => Some(("OpenRouter credits", "https://openrouter.ai/settings/credits")),
+        "claude" => Some(("Anthropic billing", "https://console.anthropic.com/settings/billing")),
+        "codex" => Some(("OpenAI billing", "https://platform.openai.com/settings/organization/billing/overview")),
+        "grok" => Some(("xAI billing", "https://console.x.ai/")),
+        "antigravity" => Some(("Google AI", "https://aistudio.google.com/")),
+        _ => None,
+    }
+}
+
+/// Settings > Usage: one-page Usage & Bot Budget Monitor.
+/// Compiles Today / Month spend, the Bot Fleet budget & loop-guard table (with 1-click Pause/Resume/Raise),
+/// per-provider totals + billing top-up links, and the top models of the current month.
 fn usage(st: &State) -> Vec<Value> {
-    use super::tokstats::{num, usd};
+    usage_at(st, crate::hub::now_ms() / 1000)
+}
+fn usage_at(st: &State, now: u64) -> Vec<Value> {
+    use super::tokstats::{money, num, short, totals, usd};
+    use crate::agents::budget;
     let ep = format!("{}{}", set(st, "tok.epoch", ""), set(st, "tok.recount", ""));
     let pre = if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") };
+    let day = crate::state::fam::day_of(now);
+    let month: String = day.chars().take(7).collect();
+
+    // 1. Per-provider totals across all non-deleted threads (preserving exact existing format & test contract)
     let mut per: std::collections::BTreeMap<String, [u64; 7]> = Default::default();
     let mut add = |pv: &str, v: &str| {
         let n: Vec<u64> = v.split('/').map(|x| x.parse().unwrap_or(0)).collect();
@@ -1118,11 +1139,169 @@ fn usage(st: &State) -> Vec<Value> {
         let mix = super::tokstats::mix_lines(st.settings.get(&format!("{pre}tm.{id}")).map(String::as_str).unwrap_or(""));
         if mix.is_empty() { add(&t.provider, v) } else { for (pv, _, tv, _, _) in &mix { add(pv, tv) } }
     }
-    let line = |a: &[u64; 7]| format!("{} turn{} · input {} · cache read {} · cache write {} · output {} · {}", num(a[0]), if a[0] == 1 { "" } else { "s" }, num(a[1]), num(a[2]), num(a[3]), num(a[4]), if a[6] == 0 { "cost not reported".to_string() } else { usd(a[5]) });
-    if per.is_empty() { return vec![row("Tokens and cost", "No turns counted yet.", vec![])] }
-    let mut all = [0u64; 7]; for a in per.values() { for i in 0..7 { all[i] += a[i]; } }
-    let mut v: Vec<Value> = per.iter().map(|(p, a)| row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), vec![])).collect();
-    v.push(row("All threads", &line(&all), vec![])); v
+
+    // 2. Local bots with whole-bot rollups + live budget/loop guardrails
+    let mut bots: Vec<(&String, &crate::state::BotNav)> = st.bots_nav.iter()
+        .filter(|(id, b)| !id.contains('~') && !b.thread.is_empty())
+        .collect();
+    bots.sort_by(|(ia, a), (ib, b)| a.created.cmp(&b.created).then(ia.cmp(ib)));
+
+    let day_tot = set(st, &format!("{pre}d.{day}"), "");
+    let month_tot = set(st, &format!("{pre}m.{month}"), "");
+    let month_models = set(st, &format!("{pre}ml.{month}"), "");
+    let has_rich = !bots.is_empty() || !day_tot.is_empty() || !month_tot.is_empty() || !month_models.is_empty();
+
+    let line = |a: &[u64; 7]| format!(
+        "{} turn{} · input {} · cache read {} · cache write {} · output {} · {}",
+        num(a[0]), if a[0] == 1 { "" } else { "s" },
+        num(a[1]), num(a[2]), num(a[3]), num(a[4]),
+        if a[6] == 0 { "cost not reported".to_string() } else { usd(a[5]) }
+    );
+
+    if per.is_empty() && !has_rich {
+        return vec![row("Tokens and cost", "No turns counted yet.", vec![])];
+    }
+
+    let mut out: Vec<Value> = vec![];
+
+    // Section A: Today & This Month overview (when daily/monthly rollups or bots exist)
+    if has_rich {
+        let fmt_period = |v: &str| -> String {
+            if v.is_empty() { return "0 turns".into() }
+            let (toks, cost) = totals(v);
+            let turns = v.split('/').next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            let ck = v.split('/').nth(7).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) > 0;
+            if ck { format!("{} · {} tok · {} turn{}", money(cost), short(toks), num(turns), if turns == 1 { "" } else { "s" }) }
+            else { format!("{} tok · {} turn{} (cost unpriced)", short(toks), num(turns), if turns == 1 { "" } else { "s" }) }
+        };
+        let paused_n = bots.iter().filter(|(id, _)| !set(st, &budget::bot_paused_key(id), "").is_empty()).count();
+        let fleet_note = if bots.is_empty() {
+            String::new()
+        } else if paused_n > 0 {
+            format!(" · {} bot{} ({} paused)", bots.len(), if bots.len() == 1 { "" } else { "s" }, paused_n)
+        } else {
+            format!(" · {} bot{} active", bots.len(), if bots.len() == 1 { "" } else { "s" })
+        };
+        let mut overview_btns = vec![];
+        if per.contains_key("opencode") || bots.iter().any(|(_, b)| st.threads.get(&b.thread).is_some_and(|t| t.provider == "opencode")) {
+            overview_btns.push(btn("OpenRouter credits", "open-url", "https://openrouter.ai/settings/credits", false));
+        }
+        let mut ov = row(
+            "Spend & activity overview",
+            &format!("Today ({day}): {} · This month ({month}): {}{fleet_note}", fmt_period(day_tot), fmt_period(month_tot)),
+            overview_btns,
+        );
+        if paused_n > 0 { ov["tone"] = json!("warn"); }
+        out.push(ov);
+    }
+
+    // Section B: Bot Fleet & Budget Monitor (paused / alert bots sorted to top, then highest daily spend/tokens)
+    if !bots.is_empty() {
+        out.push(head("Bot fleet & budgets"));
+        let mut entries: Vec<(bool, u64, u64, Value)> = Vec::with_capacity(bots.len());
+        for (id, b) in &bots {
+            let (brain, bdg) = crate::bots::api::bot_runtime_json(st, id, &b.thread, now);
+            let paused = bdg["paused"] == true;
+            let today_cost = bdg["todayCostNano"].as_u64().unwrap_or(0);
+            let today_tok = bdg["todayTokens"].as_u64().unwrap_or(0);
+            let today_turns = bdg["todayTurns"].as_u64().unwrap_or(0);
+            let recent_10m = bdg["recentTurns10m"].as_u64().unwrap_or(0);
+            let usd_frac = bdg["dailyUsdFrac"].as_f64().unwrap_or(0.0);
+            let tok_frac = bdg["dailyTokFrac"].as_f64().unwrap_or(0.0);
+            let label = format!(
+                "{} · {} / {} ({})",
+                b.name,
+                brain["providerLabel"].as_str().unwrap_or(""),
+                brain["modelLabel"].as_str().unwrap_or("Default"),
+                brain["effortLabel"].as_str().unwrap_or("auto"),
+            );
+            let today_cost_s = bdg["todayCostText"].as_str().unwrap_or("");
+            let tot_cost_s = bdg["totalCostText"].as_str().unwrap_or("");
+            let today_part = if today_cost_s.is_empty() {
+                format!("{} tok ({today_turns}t)", bdg["todayTokensText"].as_str().unwrap_or("0"))
+            } else {
+                format!("{today_cost_s} · {} tok ({today_turns}t)", bdg["todayTokensText"].as_str().unwrap_or("0"))
+            };
+            let tot_part = if tot_cost_s.is_empty() {
+                format!("{} tok", bdg["totalTokensText"].as_str().unwrap_or("0"))
+            } else {
+                format!("{tot_cost_s} · {} tok", bdg["totalTokensText"].as_str().unwrap_or("0"))
+            };
+            let cap_part = format!(
+                "Caps: {} / {} · loop {}",
+                bdg["dailyUsdLabel"].as_str().unwrap_or("Off"),
+                bdg["dailyTokensLabel"].as_str().unwrap_or("Off"),
+                bdg["maxTurns10mLabel"].as_str().unwrap_or("Off"),
+            );
+            let mut note = format!("Today: {today_part} · 10m: {recent_10m}t · Total: {tot_part} · {cap_part}");
+            if paused {
+                let why = bdg["pausedDetail"].as_str().unwrap_or("Paused");
+                note = format!("PAUSED ({why}) · {note}");
+            }
+            let mut btns = vec![
+                if paused {
+                    btn("Resume", "usage-bot-pause", &format!("{id}|0"), true)
+                } else {
+                    btn("Pause", "usage-bot-pause", &format!("{id}|1"), false)
+                }
+            ];
+            let cur_lim = budget::parse_usd_nano(bdg["dailyUsd"].as_str().unwrap_or(""));
+            if let Some(lim) = cur_lim {
+                let next = budget::next_raise_usd(today_cost, lim);
+                btns.push(btn(&format!("Raise cap to ${next}"), "usage-bot-raise", &format!("{id}|{next}"), false));
+            }
+            let mut r = row(&label, &note, btns);
+            if paused {
+                r["tone"] = json!("bad");
+            } else if usd_frac >= 0.75 || tok_frac >= 0.75 {
+                r["tone"] = json!("warn");
+            }
+            entries.push((paused, today_cost, today_tok, r));
+        }
+        entries.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
+        for (_, _, _, r) in entries { out.push(r); }
+    }
+
+    // Section C: Per-provider thread totals + billing top-up links
+    if !per.is_empty() {
+        if has_rich { out.push(head("Providers & billing")); }
+        let mut all = [0u64; 7];
+        for a in per.values() { for i in 0..7 { all[i] += a[i]; } }
+        for (p, a) in &per {
+            let btns = billing_link(p).map(|(lbl, url)| vec![btn(lbl, "open-url", url, false)]).unwrap_or_default();
+            out.push(row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), btns));
+        }
+        out.push(row("All threads", &line(&all), vec![]));
+    }
+
+    // Section D: Top models this month (from tok.ml.<month> & tok.mm.<month>|<provider>|<model>)
+    if !month_models.is_empty() {
+        let mut models: Vec<(u64, u64, String, String)> = vec![];
+        for pm in month_models.lines().filter(|l| !l.is_empty()) {
+            let mv = set(st, &format!("{pre}mm.{month}|{pm}"), "");
+            if mv.is_empty() { continue }
+            let (toks, cost) = totals(mv);
+            let turns = mv.split('/').next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            let ck = mv.split('/').nth(7).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) > 0;
+            let (pv, mo) = pm.split_once('|').unwrap_or((pm, "default"));
+            let label = format!("{pv} · {mo}");
+            let note = if ck {
+                format!("{} · {} tok · {} turn{}", money(cost), short(toks), num(turns), if turns == 1 { "" } else { "s" })
+            } else {
+                format!("{} tok · {} turn{} · cost not reported", short(toks), num(turns), if turns == 1 { "" } else { "s" })
+            };
+            models.push((cost, toks, label, note));
+        }
+        if !models.is_empty() {
+            models.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+            out.push(head("Top models this month"));
+            for (_, _, label, note) in models.into_iter().take(12) {
+                out.push(row(&label, &note, vec![]));
+            }
+        }
+    }
+
+    out
 }
 
 /// Settings > Ring (docs/ring.md): the rows the phones get too (voice/ringpage.rs), from the hub's `ring.setup` and `ring.notes`, the search field as typed here.
@@ -1664,6 +1843,21 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                 Err(e) => json!({"drafts": {"@tbudget.err": e}}),
             }
         }
+        // Settings > Usage > Bot Fleet quick controls: Pause/Resume a bot or raise its daily USD cap
+        "usage-bot-pause" => {
+            let (bot, flag) = value.split_once('|')?;
+            if bot.is_empty() { return None }
+            let pause = flag == "1" || flag == "true";
+            send(session, hub, "bots.edit", json!({"bot": bot, "pause": pause}), &mut cmds, &mut rid);
+            json!({})
+        }
+        "usage-bot-raise" => {
+            let (bot, usd_raw) = value.split_once('|')?;
+            if bot.is_empty() { return None }
+            let Ok(v) = crate::agents::budget::validate_input(usd_raw) else { return Some(Out { patch: json!({}), cmds }) };
+            send(session, hub, "bots.edit", json!({"bot": bot, "daily_usd": v}), &mut cmds, &mut rid);
+            json!({})
+        }
         // Settings › Threads and git › Unattended usage-window stop (agents/quota.rs): optional 5h / weekly % stop, off by default
         a if a == crate::agents::quota::FIVE_HOUR_ACTION || a == crate::agents::quota::WEEKLY_ACTION => {
             use crate::agents::quota;
@@ -1707,6 +1901,7 @@ mod tests {
         let v = palette_pages(); let a = v.as_array().unwrap(); assert_eq!(a.len(), PAGES.len());
         let mach = a.iter().find(|p| p["id"] == "machines").unwrap(); assert_eq!(mach["title"], "Machines"); assert!(mach["aka"].as_array().unwrap().iter().any(|w| w == "Phone"));
         assert!(a.iter().find(|p| p["id"] == "accounts").unwrap()["aka"].as_array().unwrap().iter().any(|w| w == "Usage"));
+        assert!(a.iter().find(|p| p["id"] == "accounts").unwrap()["aka"].as_array().unwrap().iter().any(|w| w == "OpenRouter"));
     }
     fn st(kv: &[(&str, &str)]) -> State { let mut s = State::new(); for (k, v) in kv { s.settings.insert(k.to_string(), v.to_string()); } s }
     #[test]
@@ -2292,6 +2487,58 @@ mod tests {
         assert!(note("All threads").starts_with("6 turns · input 111"), "{}", note("All threads"));
         assert_eq!(note_of_empty(), "No turns counted yet.");
     }
+    #[test] fn usage_monitor_surfaces_bot_fleet_paused_first_top_models_and_billing_actions() {
+        let now = 1_793_900_200u64; // 2026-11-05
+        let paused_json = crate::agents::budget::bot_paused_value("loop", "Loop guard tripped: 15 turns in 10 minutes", now);
+        let mut s = st(&[
+            ("tok.t.t1", "4/1000/0/0/500/0/1500000000/4/4"),
+            ("tok.t.t2", "15/20000/0/0/5000/0/0/0/15"),
+            ("tok.bot.b1", "4/1000/0/0/500/0/1500000000/4/4"),
+            ("tok.bd.b1", "2026-11-05|4/1000/0/0/500/0/1500000000/4/4|"),
+            ("tok.bot.b2", "15/20000/0/0/5000/0/0/0/15"),
+            ("tok.bd.b2", "2026-11-05|15/20000/0/0/5000/0/0/0/15|"),
+            ("tok.d.2026-11-05", "19/21000/0/0/5500/0/1500000000/4/19"),
+            ("tok.m.2026-11", "19/21000/0/0/5500/0/1500000000/4/19"),
+            ("tok.ml.2026-11", "opencode|openrouter/deepseek/deepseek-r1\nantigravity|gemini-4-neon"),
+            ("tok.mm.2026-11|opencode|openrouter/deepseek/deepseek-r1", "15/20000/0/0/5000/0/0/0/15"),
+            ("tok.mm.2026-11|antigravity|gemini-4-neon", "4/1000/0/0/500/0/1500000000/4/4"),
+            ("effort.t1", "xhigh"),
+            ("bot.budget.daily_usd.b1", "5"),
+            ("bot.budget.daily_usd.b2", "5"),
+            ("bot.budget.daily_tokens.b2", "2M"),
+            ("bot.budget.max_turns_10m.b2", "15"),
+            ("bot.budget.paused.b2", &paused_json),
+        ]);
+        s.apply(&json!({"$":"ThreadCreated","id":"t1","project":"","title":"SchBot","at":1,"env":"local","branch":"","worktree":"","provider":"antigravity","model":"gemini-4-neon"}));
+        s.apply(&json!({"$":"BotSet","id":"b1","name":"SchBot","thread":"t1","look":1,"persona":"","at":1}));
+        s.apply(&json!({"$":"ThreadCreated","id":"t2","project":"","title":"LoopBot","at":2,"env":"local","branch":"","worktree":"","provider":"opencode","model":"openrouter/deepseek/deepseek-r1"}));
+        s.apply(&json!({"$":"BotSet","id":"b2","name":"LoopBot","thread":"t2","look":2,"persona":"","at":2}));
+
+        let rows = usage_at(&s, now);
+        assert_eq!(rows[0]["label"], "Spend & activity overview");
+        assert_eq!(rows[0]["tone"], "warn", "paused bot flags overview");
+        assert!(rows[0]["buttons"].as_array().unwrap().iter().any(|b| b["value"] == "https://openrouter.ai/settings/credits"));
+
+        let fleet_idx = rows.iter().position(|r| r["label"] == "Bot fleet & budgets").expect("bot fleet section");
+        let first_bot = &rows[fleet_idx + 1];
+        assert!(first_bot["label"].as_str().unwrap().starts_with("LoopBot"), "paused bot bubbles to top: {}", first_bot["label"]);
+        assert_eq!(first_bot["tone"], "bad");
+        assert!(first_bot["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "usage-bot-pause" && b["value"] == "b2|0"));
+        assert!(first_bot["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "usage-bot-raise" && b["value"] == "b2|10"));
+
+        let opencode_row = rows.iter().find(|r| r["label"] == "opencode").expect("opencode provider row");
+        assert_eq!(opencode_row["buttons"][0]["action"], "open-url");
+        assert_eq!(opencode_row["buttons"][0]["value"], "https://openrouter.ai/settings/credits");
+
+        let models_idx = rows.iter().position(|r| r["label"] == "Top models this month").expect("top models section");
+        assert_eq!(rows[models_idx + 1]["label"], "antigravity · gemini-4-neon", "highest spend model first");
+
+        // Quick actions emit bots.edit RPCs
+        let p = act("h", &json!({"rid": 7}), "usage-bot-pause", "b2|0").unwrap();
+        assert!(p.cmds[0]["text"].as_str().unwrap().contains(r#""m":"bots.edit""#) && p.cmds[0]["text"].as_str().unwrap().contains(r#""pause":false"#));
+        let r = act("h", &json!({"rid": 8}), "usage-bot-raise", "b2|10").unwrap();
+        assert!(r.cmds[0]["text"].as_str().unwrap().contains(r#""daily_usd":"10""#));
+    }
     fn note_of_empty() -> String { by(&page_rows(&st(&[]), "usage", json!({})), "Tokens and cost")["note"].as_str().unwrap().to_string() }
     #[test] fn a_page_leads_with_the_way_back_and_marks_the_current_chip() {
         let v = view(&st(&[("settle.idle.minutes", "30"), ("restart.continue", "off")]), &json!({"drafts": {"@settings.page": "threads"}}), &json!({}));
@@ -2616,6 +2863,7 @@ mod tests {
         let aka = |page: &str| v["rows"].as_array().unwrap().iter().find(|r| r["buttons"][0]["value"] == page).unwrap()["aka"].as_str().unwrap().to_string();
         assert!(aka("about").lines().any(|l| l == "About and updates"), "{}", aka("about"));
         assert!(aka("notifications").lines().any(|l| l == "Time zone")); assert!(aka("agents").lines().any(|l| l == "Writing"));
+        assert!(aka("accounts").lines().any(|l| l == "Bot monitor"), "{}", aka("accounts"));
         assert!(AKA.iter().all(|(id, _)| PAGES.iter().any(|(p, _)| p == id)), "every aka names a page");
     }
     #[test] fn a_changed_choice_is_marked_with_the_press_that_puts_it_back() {

@@ -90,7 +90,12 @@ fn bot_rows(st: &State, hub: &str, now: u64, uber: &str, mark: &Value) -> Vec<Va
     bots.iter().map(|(id,b)| {
         let name=if bots.iter().filter(|(_,other)|other.name.eq_ignore_ascii_case(&b.name)).count()>1 { format!("{} ({})",b.name,crate::net::far::local(id)) }else{b.name.clone()};
         let t=st.threads.get(&b.thread);
+        let bot_paused_why = serde_json::from_str::<Value>(setting(st, &crate::agents::budget::bot_paused_key(id)))
+            .ok().and_then(|v| v["why"].as_str().map(str::to_string)).unwrap_or_default();
         let (mood,note)=if crate::state::visible::wants_person(st, &b.thread) { ("wait","needs you") }
+            else if bot_paused_why == "loop" { ("wait", "paused · loop") }
+            else if bot_paused_why == "daily_usd" || bot_paused_why == "daily_tokens" { ("wait", "paused · budget") }
+            else if bot_paused_why == "manual" { ("sleep", "paused") }
             else if t.map_or(false,|t|t.turn==crate::state::Turn::Running) || st.queue.get(&b.thread).map_or(false,|q|!q.is_empty()) {
                 if now<=b.talked.saturating_add(60) { ("talk","talking") }else{("work","working")}
             } else if t.map_or(false,|t|t.turn==crate::state::Turn::Failed) { ("error","failed") }
