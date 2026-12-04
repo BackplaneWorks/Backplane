@@ -38,6 +38,7 @@ export interface HelloFrame {
   commands?: Array<{ word: string; label: string; desc: string }>;
   theme?: string;
   locale?: string;
+  notifySound?: boolean;
   favoriteModels?: string[];
   notice?: unknown;
   noProvider?: NoProviderNotice | null;

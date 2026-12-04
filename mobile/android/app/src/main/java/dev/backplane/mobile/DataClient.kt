@@ -189,6 +189,7 @@ object DataClient {
         Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; telemetryNotice = null; noProvider = null; migrating = null; migrateOpen = false
         projects = emptyList(); threads = emptyList(); entries = emptyMap(); older = emptyMap(); listsLoaded = false; open = null
         sections = emptyList(); groupsTo = emptyList(); sideTabs = emptyList(); sectionsJson = null; groupsToJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
+        needsSoundTracker.reset()
         home = null
         if (clearDisk) link?.let { Pairing.key(it) }?.let { cacheFile(it).delete() }
     }
@@ -290,6 +291,8 @@ object DataClient {
                 scope.launch { Clones.reconcile() }   // a clone followed across the reconnect: its pushes meanwhile were missed
                 heardOffer(o.optString("hubOffer"))
                 noProvider = DNoProvider.of(o.opt("noProvider"))
+                if (o.has("notifySound")) notifySoundEnabled = o.optBoolean("notifySound", true)
+                needsSoundTracker.reset()
             }
             "reply" -> {
                 val d = calls.remove(o.optInt("id", -1)) ?: return
@@ -448,11 +451,13 @@ object DataClient {
                     sectionsJson = s.optJSONArray("sections")
                     groupsToJson = s.optJSONArray("groupsTo")
                     sections = DSection.list(sectionsJson)
+                    observeNeedsSound(sections)
                     groupsTo = DSection.groups(groupsToJson)
                     sideTabs = DSideTab.list(s.optJSONArray("tabs") ?: s.optJSONArray("sideTabs"))
                 } ?: r.optJSONArray("sections")?.let { a ->
                     sectionsJson = a
                     sections = DSection.list(a)
+                    observeNeedsSound(sections)
                 }
                 r.optJSONObject("h")?.let { h ->
                     val next = HashMap<String, String>()
@@ -475,6 +480,15 @@ object DataClient {
     suspend fun refresh() { if (conn == Conn.ONLINE) { val g = gen; runCatching { loadProjects(g); loadThreads(g); loadLocks(); loadHistory(); Swarms.load(); loadSections() } } }
     // ---- the sidebar's sections (feature sections, docs/ALWAYS-ON.md section 8): Needs you, Pinned, Active, the groups, Quiet, as the hub presents them
     var sections by mutableStateOf<List<DSection>>(emptyList()); private set
+    var notifySoundEnabled = true
+    fun playTestSound() { NotifySound.play(app, force = true) }
+    private val needsSoundTracker = NeedsSoundTracker()
+    private fun observeNeedsSound(list: List<DSection>) {
+        val ids = list.filter { it.id == "needs" }.flatMap { s -> s.rows.map { it.id } }
+        if (needsSoundTracker.observe(ids, notifySoundEnabled)) {
+            NotifySound.play(app)
+        }
+    }
     var groupsTo by mutableStateOf<List<Pair<String, String>>>(emptyList()); private set
     var sideTabs by mutableStateOf<List<DSideTab>>(emptyList()); private set
     var sectionsOpen by mutableStateOf<Set<String>>(emptySet()); private set
@@ -485,6 +499,7 @@ object DataClient {
         val r = runCatching { call("sidebar.sections", JSONObject().put("open", openArr())) }.getOrNull() ?: return
         sectionsJson = r.optJSONArray("sections"); groupsToJson = r.optJSONArray("groupsTo")
         sections = DSection.list(sectionsJson); groupsTo = DSection.groups(groupsToJson)
+        observeNeedsSound(sections)
         sideTabs = DSideTab.list(r.optJSONArray("tabs") ?: r.optJSONArray("sideTabs"))
         save()
     }
@@ -1251,11 +1266,22 @@ object DataClient {
     /** The notification channels, named in the app's language (again when it changes: a channel keeps its id, its name follows). */
     fun channels() {
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        nm.createNotificationChannel(android.app.NotificationChannel("data-alerts", Msg.native_notify_channel_personal, android.app.NotificationManager.IMPORTANCE_DEFAULT))
+        val alerts = android.app.NotificationChannel(NotifySound.CHANNEL_ID, Msg.native_notify_channel_personal, android.app.NotificationManager.IMPORTANCE_DEFAULT).apply {
+            setSound(NotifySound.soundUri(app), NotifySound.audioAttributes())
+        }
+        val silent = android.app.NotificationChannel(NotifySound.SILENT_CHANNEL_ID, Msg.native_notify_channel_personal, android.app.NotificationManager.IMPORTANCE_LOW).apply {
+            setSound(null, null)
+        }
+        nm.createNotificationChannel(alerts)
+        nm.createNotificationChannel(silent)
         nm.createNotificationChannel(android.app.NotificationChannel(LiveService.CHANNEL, Msg.native_notify_channel_live, android.app.NotificationManager.IMPORTANCE_LOW))
     }
     private fun notify(o: JSONObject) {
-        if (foreground) return
+        val soundOn = notifySoundEnabled && o.optBoolean("sound", true)
+        if (foreground) {
+            if (needsSoundTracker.takeSlot(soundOn)) NotifySound.play(app)
+            return
+        }
         if (!AppSettings.alertsOn() && !o.optBoolean("through")) return
         val tid = o.optString("thread"); val key = o.optString("key"); val ask = o.optString("ask")
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
@@ -1263,7 +1289,8 @@ object DataClient {
         // a notice of the hub's own (kind import) has no thread: its tap opens the lists
         val intent = android.content.Intent(app, DataActivity::class.java).apply { if (tid.isNotEmpty()) putExtra("thread", tid) }.putExtra("ask", ask).putExtra("link", o.optString("link")).putExtra("hub", o.optString("hub")).addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = android.app.PendingIntent.getActivity(app, key.hashCode(), intent, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
-        val n = android.app.Notification.Builder(app, "data-alerts").setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(o.optString("title").ifEmpty { "Backplane" })
+        val channelId = if (soundOn) NotifySound.CHANNEL_ID else NotifySound.SILENT_CHANNEL_ID
+        val n = android.app.Notification.Builder(app, channelId).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(o.optString("title").ifEmpty { "Backplane" })
             .setContentText(Tr.t(o.optString("body"))).apply { if (tid.isNotEmpty()) setGroup(tid) }.setNumber(o.optInt("badge")).setContentIntent(open).setAutoCancel(true).build()
         nm.notify(alertTag, key.hashCode(), n)
     }

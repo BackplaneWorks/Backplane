@@ -22,8 +22,8 @@ pub fn devices_info<'a>(devices: impl Iterator<Item = &'a Device>) -> String {
     Value::Array(v.into_iter().map(|x| x.1).collect()).to_string()
 }
 
-/// The settings a press of `setting` may write here: the alert kinds and urgent, each on or off.
-const TOGGLES: [&str; 5] = ["notify.needs", "notify.settled", "notify.reminders", "notify.all", super::QUIET_URGENT];
+/// The settings a press of `setting` may write here: the alert kinds, sound, and urgent, each on or off.
+const TOGGLES: [&str; 6] = ["notify.needs", "notify.settled", "notify.reminders", "notify.all", super::SOUND, super::QUIET_URGENT];
 
 /// The rows, for a client that asks, the rarely needed ones marked and last as on the desktop (`present::settings::mark_adv`).
 pub async fn rows(hub: &Arc<Hub>, bots: &Bots) -> Vec<Value> {
@@ -65,6 +65,7 @@ pub async fn act(hub: &Arc<Hub>, bots: &Bots, action: &str, value: &str, fields:
             let token = { let w = bots.world().await; w.devices.values().find(|d| handle(&d.token) == h).map(|d| d.token.clone()) }.ok_or("that phone is not registered any more")?;
             crate::net::devices::prefs(&json!({"token": token, "mute": v == "on"}), now).ok_or("bad device")?
         }
+        "notify-sound-test" => return Ok(()),
         _ => return Err("unknown action".into()),
     };
     hub.commit(&ev).await.map(|_| ()).map_err(|e| format!("{e:#}"))

@@ -14,12 +14,21 @@ final class NotifyModel {
     }
     /// A press on a row's button; returns the hub's error for the row, if any.
     func act(action: String, value: String, fields: [String: String]) async -> String {
+        if action == "notify-sound-test" {
+            NotifySound.play(force: true)
+            return ""
+        }
         guard let client else { return "" }
         do {
             _ = try await client.call("notify.page.act", ["action": action, "value": value, "fields": fields], as: DEmpty.self)
             // this phone's own row is its Alerts switch too: keep the switch in step, or the next connect (registerPush -> pushMute) would undo the press
             if action == "notify-mute", let eq = value.firstIndex(of: "="), !client.pushHandle.isEmpty, String(value[..<eq]) == client.pushHandle {
                 AppSettings.shared.alerts = value[value.index(after: eq)...] == "off"
+            }
+            if action == "setting", value.hasPrefix("notify.sound=") {
+                let on = value != "notify.sound=off"
+                client.notifySoundEnabled = on
+                AppSettings.shared.alertSound = on
             }
             await load()
             return ""

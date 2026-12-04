@@ -45,6 +45,7 @@ pub const SPECS: &[Spec] = &[
     Spec { key: "notify.settled", label: "Settled", page: "Notifications", default: "on", check: on_off },
     Spec { key: "notify.reminders", label: "Reminders", page: "Notifications", default: "on", check: on_off },
     Spec { key: "notify.all", label: "Everything", page: "Notifications", default: "off", check: on_off },
+    Spec { key: "notify.sound", label: "Notification sounds", page: "Notifications", default: "on", check: on_off },
     Spec { key: "notify.quiet", label: "Quiet hours", page: "Notifications", default: "off", check: quiet },
     Spec { key: "notify.quiet.urgent", label: "Urgent asks come through", page: "Notifications", default: "on", check: on_off },
     Spec { key: "agent.provider", label: "Provider", page: "Agents", default: "claude", check: provider },

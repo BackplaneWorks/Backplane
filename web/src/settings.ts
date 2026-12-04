@@ -144,6 +144,9 @@ export interface SettingsCallbacks {
   onGetNoProvider?: () => NoProviderNotice | null;
   onGetThemePref?: () => WebThemePref;
   onSetThemePref?: (pref: WebThemePref) => void;
+  onGetNotifySound?: () => boolean;
+  onSetNotifySound?: (on: boolean) => void | Promise<void>;
+  onTestNotifySound?: () => void;
   onGetHubTheme?: () => "dark" | "light";
   onGetLocalePref?: () => WebLocalePref;
   onSetLocalePref?: (pref: WebLocalePref) => void;
@@ -1196,6 +1199,37 @@ export class SettingsModal {
           this.render();
         },
       ));
+    }
+
+    const soundTitle = t("settings.notify.sound", "Notification sounds");
+    if (!onlyRows || onlyRows.has(soundTitle)) {
+      const soundOn = this.cb.onGetNotifySound?.() ?? true;
+      const row = this.makeSegmentedRow(
+        soundTitle,
+        "Play a chime when an item needs your attention.",
+        [
+          { value: "on", label: "On" },
+          { value: "off", label: "Off" },
+        ],
+        soundOn ? "on" : "off",
+        "settings-notify-sound",
+        "appearance-notify-sound",
+        (next) => {
+          void this.cb.onSetNotifySound?.(next === "on");
+          this.render();
+        },
+      );
+      const testBtn = document.createElement("button");
+      testBtn.type = "button";
+      testBtn.className = "bp-btn";
+      testBtn.textContent = "Test sound";
+      testBtn.setAttribute("data-testid", "settings-notify-sound-test");
+      testBtn.addEventListener("click", () => {
+        this.cb.onTestNotifySound?.();
+      });
+      const ctrl = row.querySelector(".bp-settings-row-ctrl") ?? row;
+      ctrl.appendChild(testBtn);
+      frag.appendChild(row);
     }
   }
 

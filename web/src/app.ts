@@ -14,6 +14,7 @@ import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueStrip } 
 import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { MgmtStrip } from "./mgmt";
+import { NotifySoundPlayer } from "./notify-sound";
 import { CommandPalette, type PaletteAction, type PaletteSearchResult } from "./palette";
 import { ProjectHomeView, type HomeThreadRow } from "./project-home";
 import { parseProjectHome, rawProjectId } from "./project-home-model";
@@ -353,6 +354,8 @@ function mountApp(): void {
 
   const hub = new HubClient();
   let sections: SidebarSection[] | null = null;
+  const notifySound = new NotifySoundPlayer();
+  notifySound.installUnlockListeners();
   const openSectionFolds = new Set<string>();
   let sectionsGen = 0;
   let sectionsRefreshTimer: number | null = null;
@@ -1248,6 +1251,18 @@ function mountApp(): void {
       applyEffectiveTheme();
     },
     onGetHubTheme: () => hubTheme,
+    onGetNotifySound: () => notifySound.isEnabled(),
+    onSetNotifySound: async (on) => {
+      notifySound.setEnabled(on);
+      if (hub.getState() === "connected") {
+        await hub.rpc("notify.page.act", {
+          action: "setting",
+          value: on ? "notify.sound=on" : "notify.sound=off",
+          fields: {},
+        }).catch(() => {});
+      }
+    },
+    onTestNotifySound: () => notifySound.playTest(),
     onGetLocalePref: () => localePref,
     onSetLocalePref: (next) => {
       localePref = next;
@@ -1914,6 +1929,7 @@ function mountApp(): void {
       const list = Array.isArray(res.sections) ? res.sections : [];
       const tabs = Array.isArray(res.tabs) ? res.tabs : null;
       sections = list;
+      notifySound.onSections(list);
       syncProjectsFromSections(list);
       sidebar.setData(projects, threads, bots, rooms);
       sidebar.setSections(list, bots, rooms, tabs);
@@ -1993,6 +2009,7 @@ function mountApp(): void {
         }
         if (list) {
           sections = list;
+          notifySound.onSections(list);
           syncProjectsFromSections(list);
         }
       }
@@ -2558,6 +2575,7 @@ function mountApp(): void {
         applyEffectiveLocale();
       }
       if (hello.theme) applyHubTheme(hello.theme);
+      if (typeof hello.notifySound === "boolean") notifySound.setEnabled(hello.notifySound);
       if (hello.name) {
         hostDisplayName = hello.name;
         sidebar.setHostName(hello.name);
@@ -2594,6 +2612,10 @@ function mountApp(): void {
   });
 
   hub.onFrame((frame) => {
+    if (frame.t === "notify") {
+      notifySound.onNotifyFrame(frame);
+      return;
+    }
     if (frame.t === "voice") {
       voice.handleFrame(frame as Record<string, unknown>);
       return;
@@ -2614,6 +2636,10 @@ function mountApp(): void {
     }
     if (frame.t !== "d") return;
     const p = frame as DataPush;
+    if (p.k === "notify") {
+      notifySound.onNotifyFrame(p);
+      return;
+    }
     if (p.k === "clone" || p.k === "clone.repos" || p.k === "clone.signin") {
       addProject.handleFrame(p);
       return;
@@ -2833,6 +2859,7 @@ function mountApp(): void {
   });
   hub.onState((state) => {
     if (state === "connected") void refreshStreamerIds();
+    else notifySound.reset();
   });
   // a project or group added or renamed: the masker learns its name (the page's lists changed after a push)
   hub.onFrame((frame) => {
