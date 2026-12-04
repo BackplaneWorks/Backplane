@@ -390,9 +390,10 @@ impl<'p> Enc<'p> {
 fn chunk_look(kind: u32, rank: u32) -> (u32, u32) {
     let (layer, mode, width, bucket) = (rank >> 27, (rank >> 25) & 3, (rank >> 4) & 2097151, rank & 15);
     if mode == 0 && width != 0 { return (board::tint_color(width), board::tint_alpha(width)); }
-    if kind == NETCOLOR && (matches!(layer, 5..=13) || layer == 23) {
+    if (kind & 7) == NETCOLOR && (matches!(layer, 5..=13) || layer == 23) {
         let color = NET_PALETTE[bucket as usize].0;
-        let alpha = if layer == 23 { 255 } else if bucket == 0 { 165 } else { 242 };
+        let base_alpha = if layer == 23 { 255 } else if bucket == 0 { 165 } else { 242 };
+        let alpha = if kind >= DIFF { base_alpha / 3 } else { base_alpha };
         return (color, alpha);
     }
     look(kind, layer)
@@ -439,18 +440,20 @@ impl Shown {
         if it.layer == self.edge_layer { edge.edge(&it.prim) }
         if look(self.kind, it.layer).1 == 0 { return None }
         let kh = fnv(&it.key, board::FNV);
-        if self.kind == NETCOLOR && (matches!(it.layer, 5..=13) || it.layer == 23) {
+        if (self.kind & 7) == NETCOLOR && (matches!(it.layer, 5..=13) || it.layer == 23) {
             let net_name = field(&it.info, "net").unwrap_or("");
             let (slot, explicit) = self.net_theme.classify(net_name);
+            let dim = self.kind >= DIFF;
             if it.info.starts_with("zone") {
                 if let Prim::Poly { ps, fill: true, .. } = it.prim {
                     let color = explicit.unwrap_or(NET_PALETTE[slot as usize].0);
-                    let alpha = if slot == 0 { 52 } else { 96 };
+                    let base_alpha = if slot == 0 { 52 } else { 96 };
+                    let alpha = if dim { base_alpha / 3 } else { base_alpha };
                     it.prim = Prim::Tint { ps, color, alpha };
                 }
             } else if let Some(rgb) = explicit {
                 if let Prim::Poly { ps, fill: true, .. } = it.prim {
-                    it.prim = Prim::Tint { ps, color: rgb, alpha: 242 };
+                    it.prim = Prim::Tint { ps, color: rgb, alpha: if dim { 242 / 3 } else { 242 } };
                 }
             }
             return Some(piece_bucket(it.prim, it.layer, slot, kh, shared(it.info)));
@@ -466,7 +469,7 @@ fn board_form<'b>(f: &'b [u8], i: usize, sig: bool, nets: &board::Nets) -> Vec<I
     o
 }
 fn board_plot_kind(fs: &[&[u8]], kind: u32, path: &str) -> (Plot, String) {
-    let theme = if kind == NETCOLOR { NetTheme::for_pcb(path) } else { NetTheme::default() };
+    let theme = if (kind & 7) == NETCOLOR { NetTheme::for_pcb(path) } else { NetTheme::default() };
     let (sh, nets) = (Shown::with_theme(kind, theme), board::nets(fs));
     let per: Vec<(Vec<Option<Piece>>, Bx)> = par_map(fs.len(), &|i| {
         let mut e = Bx::empty();
@@ -495,8 +498,8 @@ pub fn sch_items(fs: &[&[u8]]) -> Vec<Item> {
 }
 /// Plot.of over items
 pub fn items_plot(its: Vec<Item>, kind: u32) -> (Plot, String) { items_plot_at(its, kind, "") }
-fn items_plot_at(its: Vec<Item>, kind: u32, path: &str) -> (Plot, String) {
-    let theme = if kind == NETCOLOR { NetTheme::for_pcb(path) } else { NetTheme::default() };
+pub fn items_plot_at(its: Vec<Item>, kind: u32, path: &str) -> (Plot, String) {
+    let theme = if (kind & 7) == NETCOLOR { NetTheme::for_pcb(path) } else { NetTheme::default() };
     let (sh, mut edge) = (Shown::with_theme(kind, theme), Bx::empty());
     let ps: Vec<Option<Piece>> = its.into_iter().map(|it| sh.take(it, &mut edge)).collect();
     SEEN.with(|m| m.borrow_mut().clear());
@@ -529,7 +532,7 @@ pub fn of_bytes_at(kind: u32, b: &[u8], fixed: bool, path: &str) -> Read {
         return Read::Plot(Box::new(p), t)
     }
     let Some(fs) = sexpr::forms(b) else { return if fixed { Read::Fail(UNREAD.into()) } else { Read::Half } };
-    let is_board = kind == 0 || kind == NETCOLOR;
+    let is_board = (kind & 7) == 0 || (kind & 7) == NETCOLOR;
     let (mut p, t) = if is_board { board_plot_kind(&fs, kind, path) } else { items_plot(sch_items(&fs), kind) };
     p.thick = if is_board { thick(b) } else { 0 };
     Read::Plot(Box::new(p), t)
@@ -741,6 +744,17 @@ mod tests {
         assert!(zone.alpha <= 105 && zone.alpha >= 85, "zone pour should be ~38% translucent, got alpha {}", zone.alpha);
         let edge = p.cs.iter().find(|c| c.layer == 22).expect("Edge.Cuts chunk");
         assert_eq!((edge.color, edge.alpha), (0xffffff, 255));
+
+        // Diff / Highlight-edits in NETCOLOR mode dims unchanged net-colored copper under bright diff marks (layers 26..=28)
+        let fs = sexpr::forms(pcb).unwrap();
+        let its = board_items(&fs);
+        let (dp, _) = items_plot(its, NETCOLOR | DIFF);
+        let diff_tracks: Vec<&Chunk> = dp.cs.iter().filter(|c| c.layer == 12 && c.mode == 1).collect();
+        assert_eq!(diff_tracks.len(), 4);
+        assert!(diff_tracks.iter().all(|c| c.alpha == 242 / 3), "unchanged net tracks should dim to 1/3 alpha in diff");
+        assert_eq!(diff_tracks.iter().map(|c| c.color).collect::<std::collections::HashSet<_>>(), fcu_tracks, "net colors stay distinct in diff mode");
+        let diff_zone = dp.cs.iter().find(|c| c.layer == 12 && c.mode == 0 && c.width != 0).expect("dimmed GND zone");
+        assert!(diff_zone.alpha <= 36, "zone pour should also dim in diff, got {}", diff_zone.alpha);
     }
     #[test] fn info_scan_finds_a_field_across_pieces() {
         let (a, b) = ("pad 1;net=GND;ref=R1\0pad 2;net=VCC;ref=R1", "track;net=GND"); let t = &format!("7 {} {a}\n9 {} {b}", a.chars().count(), b.chars().count());
