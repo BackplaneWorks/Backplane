@@ -63,6 +63,8 @@ fn lock_rows(st: &State, thread: &str) -> Vec<Value> {
         Some(acting(format!("lock: {name}"), "lock", if held { "held" } else { "waiting" }, doing, if l.owner() == thread { "lock-release" } else { "lock-cancel" }, name, if l.owner() == thread { "Release" } else { "Cancel" }))
     }).collect()
 }
+/// Elapsed seconds after which a quiet background shell is flagged as potentially hung.
+const SHELL_STALL_S: u64 = 600;
 /// Subs.window: how many entries of a thread's subagent log (`@sub:<thread>`) are read, newest first. Subs.shown: the steps an open row lists.
 pub const SUB_WINDOW: usize = 600;
 const SHOWN: usize = 6;
@@ -164,6 +166,15 @@ pub fn subs_at(st: &State, thread: &str, log: &Value, now: u64) -> Value {
         if kind == "subagent" && log.is_object() {
             r["key"] = json!(if call.is_empty() { bg::field(l, 0) } else { call.clone() });
             for (k, v) in sub_info(st, thread, !ended, l, &log["calls"][call.as_str()], host, now) { r[k] = v; }
+        } else if log.is_object() {
+            let info = &log["calls"][call.as_str()];
+            let since = info["since"].as_u64().unwrap_or(0);
+            let until = info["until"].as_u64().unwrap_or(0);
+            let t = took(!ended, since, until, now);
+            if !t.is_empty() { r["took"] = json!(t); }
+            if !ended && since > 0 && now.saturating_sub(since) >= SHELL_STALL_S && r["doing"].as_str().unwrap_or("").is_empty() {
+                r["doing"] = json!("running long with no output \u{2014} may be hung");
+            }
         }
         r
     }).chain(fg.iter().map(|(call, i)| {
@@ -383,5 +394,17 @@ mod tests {
         let ls = locks(&s1, 301, |t| format!("title of {t}"));
         assert_eq!((ls[0]["holder"].as_str(), ls[0]["line"].as_str(), ls[0]["waiting"].as_u64()), (Some("title of t1"), Some("title of t1 · 5m"), Some(1)));
         assert_eq!(ls[1]["line"], "held outside Backplane by pid 7");
+    }
+    #[test] fn background_shell_row_shows_elapsed_time_and_flags_long_quiet_runs() {
+        let r = |c: &str, k: &str, t: &str, at: u64| (c.to_string(), k.to_string(), t.to_string(), at);
+        let log = vec![r("call1", "start:shell", "Export KiCad project zip", 1000)];
+        let s = st(&[("bg.t1", "bow1\tExport KiCad project zip\tcall1\tExport KiCad project zip\tshell")]);
+        let calls = sub_log(&log);
+        let early = subs_at(&s, "t1", &json!({"host": "desk", "calls": calls}), 1180);
+        assert_eq!(early["rows"][0]["took"], "3m");
+        assert_eq!(early["rows"][0]["doing"], "");
+        let stalled = subs_at(&s, "t1", &json!({"host": "desk", "calls": calls}), 2200);
+        assert_eq!(stalled["rows"][0]["took"], "20m");
+        assert!(stalled["rows"][0]["doing"].as_str().unwrap().contains("may be hung"), "{stalled}");
     }
 }

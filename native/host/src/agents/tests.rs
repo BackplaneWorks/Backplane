@@ -3328,3 +3328,40 @@ async fn tool_read_respects_max_bytes_and_keeps_newest_entries() {
     assert_eq!(slow.rooms.lock().unwrap().as_slice(), ["r1"]);
     ag.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")] async fn stop_escalates_and_kills_wedged_claude_process_tree() {
+    let sd = dir("wedged-stop-bin"); script(&sd, "claude", DEAF);
+    let (hub, ag, _h, _w) = start("wedged-stop", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let from = len(&hub).await;
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"run a hung foreground command"})).await;
+    let end = Instant::now() + Duration::from_secs(15);
+    while ag.stats.procs_spawned.load(Relaxed) == 0 && Instant::now() < end { tokio::time::sleep(Duration::from_millis(20)).await }
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1, "DEAF claude spawned");
+
+    // First Stop sends soft interrupt; DEAF ignores it, so within ~5s escalation terminates the process tree.
+    assert_eq!(rpc(&hub, "turn.interrupt", json!({"thread":T1})).await["ok"], true);
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "stop" && e["summary"].as_str().unwrap_or("").contains("terminated its process tree"))).await;
+    assert!(ev.iter().any(|e| turn_is(e, "interrupted")), "turn marked interrupted");
+    assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "stop" && e["summary"].as_str().unwrap_or("").contains("terminated its process tree")), "escalation logged");
+    assert_eq!(ag.stats.procs_exited.load(Relaxed), 1, "wedged process was killed");
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn second_stop_immediately_terminates_wedged_claude_process() {
+    let sd = dir("wedged-stop2-bin"); script(&sd, "claude", DEAF);
+    let (hub, ag, _h, _w) = start("wedged-stop2", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let from = len(&hub).await;
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"run another hung command"})).await;
+    let end = Instant::now() + Duration::from_secs(15);
+    while ag.stats.procs_spawned.load(Relaxed) == 0 && Instant::now() < end { tokio::time::sleep(Duration::from_millis(20)).await }
+
+    // First Stop + immediate second Stop escalates immediately without waiting out the 5s grace.
+    assert_eq!(rpc(&hub, "turn.interrupt", json!({"thread":T1})).await["ok"], true);
+    let t0 = Instant::now();
+    assert_eq!(rpc(&hub, "turn.interrupt", json!({"thread":T1})).await["ok"], true);
+    let ev = until(&hub, from, 10, |ev| ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "stop" && e["summary"].as_str().unwrap_or("").contains("Stopped the agent process tree"))).await;
+    assert!(t0.elapsed() < Duration::from_secs(3), "second Stop escalated immediately, took {:?}", t0.elapsed());
+    assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "stop"));
+    assert_eq!(ag.stats.procs_exited.load(Relaxed), 1);
+    ag.shutdown();
+}
