@@ -135,7 +135,10 @@ struct W { file: File, size: u64, torn: bool }
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         // the saved index (ckpt/index.bin) covers the first part of the log; only the bytes past it are scanned
-        let (mut idx, mut size, mut bad) = Self::load_index(path).unwrap_or_default();
+        let (mut idx, mut size, mut bad) = match Self::load_index(path) {
+            Some(v) => { crate::ckpt::saved("index", v.0.len()); v }
+            None => Default::default(),
+        };
         let mut torn_bytes = 0usize;
         if path.exists() {
             let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
@@ -218,7 +221,7 @@ impl Store {
         let bad = self.bad;
         let (mut offs, mut lens) = (Vec::with_capacity(idx.len() * 8), Vec::with_capacity(idx.len() * 4));
         for (o, l) in &idx { offs.extend(o.to_le_bytes()); lens.extend(l.to_le_bytes()); }
-        let sum = crate::ckpt::fnv(&[&offs[..], &lens[..]].concat());
+        let sum = crate::ckpt::fnv_parts(&[&offs[..], &lens[..]]);
         let header = format!("{{\"v\":{},\"lines\":{},\"scanned\":{},\"bad\":{},\"head\":{},\"tail\":{},\"sum\":{}}}\n", crate::ckpt::VERSION, idx.len(), size, bad, head, tail, sum);
         crate::ckpt::write_atomic(&Self::index_path(&self.inner.path), &[header.as_bytes(), &offs, &lens])?;
         Ok(idx.len())

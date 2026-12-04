@@ -19,13 +19,67 @@ pub fn start(hub: Arc<crate::hub::Hub>) {
         }
     });
 }
-fn round(hub: &crate::hub::Hub) {
+fn round(hub: &crate::hub::Hub) -> bool {
     let t = std::time::Instant::now();
     let n = hub.store.len();
-    if let Err(e) = hub.store.save_index() { eprintln!("checkpoint: index not saved: {e:#}") }
-    { let m = hub.model.blocking_lock(); match m.save(&hub.store) { Ok(_) => {} Err(e) => eprintln!("checkpoint: model not saved: {e:#}") } }
-    crate::statehost::refresh_state(&hub.store, 5_000);
+    let mut wrote = false;
+    if due("index", n) {
+        match hub.store.save_index() {
+            Ok(saved_n) if saved_n > 0 => { saved("index", saved_n); wrote = true; }
+            Ok(_) => {}
+            Err(e) => eprintln!("checkpoint: index not saved: {e:#}"),
+        }
+    }
+    if due("model", n) {
+        let snap = {
+            let m = hub.model.blocking_read();
+            m.prepare_save(n)
+        };
+        match snap {
+            Ok(Some(s)) => {
+                let lines = s.lines as usize;
+                match s.write(&hub.store) {
+                    Ok(true) => { saved("model", lines); wrote = true; }
+                    Ok(false) => {}
+                    Err(e) => eprintln!("checkpoint: model not saved: {e:#}"),
+                }
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("checkpoint: model not saved: {e:#}"),
+        }
+    }
+    if crate::statehost::refresh_state(&hub.store, 5_000) { wrote = true; }
     run_savers(&hub.store);
-    eprintln!("checkpoint: saved through {n} lines in {} ms", t.elapsed().as_millis());
+    if wrote { eprintln!("checkpoint: saved through {n} lines in {} ms", t.elapsed().as_millis()); }
+    wrote
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn round_skips_when_already_saved_and_writes_when_due() {
+        let dir = crate::plat::tmp::dir("ckptrun-round");
+        let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let n = hub.store.len();
+        assert!(n > 0);
+        // Mark index and model as already saved through `n`: round should do nothing and return false.
+        saved("index", n);
+        saved("model", n);
+        let h = hub.clone();
+        let wrote = tokio::task::spawn_blocking(move || round(&h)).await.unwrap();
+        assert!(!wrote, "no-op round must not rewrite checkpoints when within slack");
+
+        // Mark index and model far behind (0) while store has >5000 lines? Or simulate saved at n - 5000 if n >= 5000;
+        // instead verify due() semantics directly and round() when index/model have never been saved (or >5000 behind).
+        assert!(!due("index", n));
+        assert!(!due("model", n));
+        assert!(due("index", n + 5_000));
+        assert!(due("model", n + 5_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

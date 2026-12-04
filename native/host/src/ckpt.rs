@@ -13,7 +13,15 @@ pub mod stamps { include!(concat!(env!("OUT_DIR"), "/fold_stamps.rs")); }
 /// `<home>/ckpt` for a log at `<home>/events.jsonl`.
 pub fn dir(events: &Path) -> PathBuf { events.parent().unwrap_or(Path::new(".")).join("ckpt") }
 
-pub fn fnv(bytes: &[u8]) -> u64 { let mut h = 0xcbf29ce484222325u64; for b in bytes { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); } h }
+pub fn fnv(bytes: &[u8]) -> u64 { fnv_parts(&[bytes]) }
+/// FNV-1a over several slices without concatenating them into a temporary buffer.
+pub fn fnv_parts(parts: &[&[u8]]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for bytes in parts {
+        for b in *bytes { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); }
+    }
+    h
+}
 
 /// Written whole beside and renamed over: a reader never sees a half file.
 pub fn write_atomic(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
@@ -125,5 +133,11 @@ mod tests {
     #[test] fn every_fold_has_its_own_stamp() {
         let all = [stamps::MODEL, stamps::STATE, stamps::COMMANDS, stamps::AGENTS, stamps::BOTS, stamps::WAKES, stamps::FEED, stamps::PEERS];
         let mut u = all.to_vec(); u.sort(); u.dedup(); assert_eq!(u.len(), all.len(), "one fold changing must not refold the others"); assert!(!all.contains(&0));
+    }
+    #[test] fn fnv_parts_matches_concat_fnv() {
+        let (a, b, c) = (b"hello world", b"1234567890", b"\x00\xffbackplane");
+        let joined = [&a[..], &b[..], &c[..]].concat();
+        assert_eq!(fnv_parts(&[a, b, c]), fnv(&joined));
+        assert_eq!(fnv_parts(&[]), fnv(&[]));
     }
 }

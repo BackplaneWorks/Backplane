@@ -280,7 +280,7 @@ async fn forward(hub: &Arc<Hub>, machine: &str, body: &[u8]) -> HttpReply {
 pub fn start(hub: &Arc<Hub>) {
     hub.register_http(Arc::new(Routes)); hub.register_rpc(Arc::new(Rpc));
     { let h = hub.clone(); watch("writer", move || { let h = h.clone(); Box::pin(async move { let _ = h.commit_many(&[]).await; }) }); }
-    { let h = hub.clone(); watch("model", move || { let h = h.clone(); Box::pin(async move { drop(h.model.lock().await); }) }); }
+    { let h = hub.clone(); watch("model", move || { let h = h.clone(); Box::pin(async move { drop(h.model.read().await); }) }); }
     let h = hub.clone();
     tokio::spawn(async move { loop {
         let s = status(&h.cfg.home); let n = notice(&s);

@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, RwLock};
 
 
 pub struct Cfg { pub home: PathBuf, pub version: String, pub commit: String, pub listen: String, pub os: String, pub arch: String }
@@ -19,7 +19,7 @@ pub enum Rebuilt { Ran(bool), Merged }
 static FAR_READS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(u64, String), (String, String, Value)>>> = std::sync::LazyLock::new(Default::default);
 pub struct Hub {
     pub cfg: Cfg, pub auth: Auth, pub epoch: String, pub presenter: Arc<dyn Presenter>,
-    pub store: Store, pub model: Mutex<Model>, gen: AtomicU64, pub changed: broadcast::Sender<u64>, pub frames: broadcast::Sender<Value>, pub native_key: String,
+    pub store: Store, pub model: RwLock<Model>, gen: AtomicU64, pub changed: broadcast::Sender<u64>, pub frames: broadcast::Sender<Value>, pub native_key: String,
     commits: tokio::sync::mpsc::UnboundedSender<Commit>,
     rpc: std::sync::RwLock<Vec<(&'static str, Arc<dyn RpcHandler>)>>, http: std::sync::RwLock<Vec<(&'static str, Arc<dyn HttpHandler>)>>,
     observers: std::sync::RwLock<Vec<Arc<dyn Observer>>>, transforms: std::sync::RwLock<Vec<Arc<dyn Transform>>>, far: std::sync::OnceLock<Arc<dyn FarView>>, far_router: std::sync::OnceLock<Arc<dyn crate::api::FarRouter>>, far_mcp: std::sync::OnceLock<Arc<dyn crate::api::FarMcp>>, mirror_feed: std::sync::OnceLock<Arc<dyn crate::api::MirrorFeed>>, mirror_gate: tokio::sync::Mutex<()>, mirrors: crate::mirror::Mirrors, rebuild_run: tokio::sync::Mutex<()>, rebuild_again: std::sync::atomic::AtomicBool, pairing: std::sync::OnceLock<Arc<dyn Pairing>>, auth_route: std::sync::OnceLock<Arc<dyn AuthRoute>>,
@@ -130,7 +130,7 @@ impl Hub {
         let (ftx, _) = broadcast::channel(1024);
         let model = Model::open(&store)?;
         crate::startup::mark("model built");
-        let hub = Arc::new(Hub { cfg, auth, epoch, presenter, store: store.clone(), commits: ctx, model: Mutex::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
+        let hub = Arc::new(Hub { cfg, auth, epoch, presenter, store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
             rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), extra_info: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), me: Default::default(), outboxes: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub));
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
@@ -154,7 +154,7 @@ impl Hub {
     /// hub's start-up housekeeping events, written once when the log lacks them (a hub that already ran
     /// here has them): the machine's id, the time zone and its rule, empty account and allowance state.
     fn bootstrap(&self) -> Result<()> {
-        let have = |k: &str| self.model.try_lock().map_or(true, |m| m.setting_seq(k).is_some());
+        let have = |k: &str| self.model.try_read().map_or(true, |m| m.setting_seq(k).is_some());
         let at = now_ms() / 1000;
         let zone = machine_zone();
         let mut evs: Vec<Value> = vec![];
@@ -164,15 +164,15 @@ impl Hub {
         if !have("allowance.codex") { set("allowance.codex", format!("{{\"provider\":\"codex\",\"at\":0,\"attempted_at\":{at},\"state\":\"error\",\"auth\":\"unknown\",\"windows\":[],\"source\":\"codex-app-server\",\"phase\":\"complete\"}}")) }
         if !have("tz.machine") { set("tz.machine", zone.0.clone()); set(&format!("tz.rule.{}", zone.0), zone.1.clone()); set("tz.checked", at.to_string()) }
         // projects whose root folder is gone: " <id> <id> "
-        let missing = { let m = self.model.try_lock().map_err(|_| anyhow::anyhow!("model busy at start"))?;
+        let missing = { let m = self.model.try_read().map_err(|_| anyhow::anyhow!("model busy at start"))?;
             let mut ids: Vec<&String> = m.projects.iter().filter(|(_, p)| !p.removed && !p.root.is_empty() && !std::path::Path::new(&p.root).exists()).map(|(i, _)| i).collect(); ids.sort();
             if ids.is_empty() { String::new() } else { format!(" {} ", ids.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")) } };
-        let current = match self.model.try_lock() { Ok(m) => m.setting_seq("projects.missing").and_then(|s| self.store.get(s as usize - 1).ok()).and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v["value"].as_str().map(str::to_string)).unwrap_or_default(), Err(_) => missing.clone() };
+        let current = match self.model.try_read() { Ok(m) => m.setting_seq("projects.missing").and_then(|s| self.store.get(s as usize - 1).ok()).and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v["value"].as_str().map(str::to_string)).unwrap_or_default(), Err(_) => missing.clone() };
         if missing != current { evs.push(json!({"$":"SettingSet","key":"projects.missing","value":missing,"at":at})); }
         if evs.is_empty() { return Ok(()) }
         let lines: Vec<String> = evs.iter().map(|e| e.to_string()).collect();
         let first = self.store.append_many(&lines.iter().map(String::as_str).collect::<Vec<_>>())?;
-        let mut m = self.model.try_lock().map_err(|_| anyhow::anyhow!("model busy at start"))?;
+        let mut m = self.model.try_write().map_err(|_| anyhow::anyhow!("model busy at start"))?;
         for (i, l) in lines.iter().enumerate() { m.apply_line((first + i + 1) as u32, l); }
         m.settle(&self.store);
         Ok(())
@@ -313,7 +313,7 @@ impl Hub {
         let t_sync = t0.elapsed().as_millis() as u64;
         match wrote {
             Ok(Ok(first_idx)) => {
-                { let mut m = hub.model.lock().await; for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
+                { let mut m = hub.model.write().await; for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
                 RAW_TIMES.store((t_sync << 32) | (t0.elapsed().as_millis() as u64 - t_sync).min(u32::MAX as u64), Relaxed);
                 // (parsed only for a presenter that keeps the log: the hub's own takes none, and a client's write waits while this runs)
                 if hub.need_resync.swap(false, Relaxed) { if let Err(e) = hub.fold_log().await { eprintln!("presenter resync failed: {e:#}"); hub.need_resync.store(true, Relaxed); } }
@@ -358,7 +358,7 @@ impl Hub {
             let wrote = tokio::task::spawn_blocking(move || store.append_many(&owned.iter().map(String::as_str).collect::<Vec<_>>())).await;
             match wrote {
                 Ok(Ok(first_idx)) => {
-                    { let mut m = hub.model.lock().await; for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
+                    { let mut m = hub.model.write().await; for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
                     let all: Vec<Value> = batch.iter().flat_map(|c| c.events.iter().cloned()).collect();
                     { let obs: Vec<Arc<dyn Observer>> = hub.observers.read().unwrap().clone(); for o in obs { let first = (first_idx + 1) as u32; let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| o.committed(&hub, &all, first))); } }
                     // after a presenter restart the whole log (this batch included) is folded instead of the batch
@@ -484,10 +484,10 @@ impl Hub {
     /// Ends the connections a revoke named.
     pub fn close_clients(&self, ids: &[u64]) { let o = self.outboxes.lock().unwrap(); for id in ids { if let Some(t) = o.get(id) { let _ = t.tx.send((Out::Close, 0)); } } }
     /// Read access to the model: threads, projects, entry indexes, pages.
-    pub async fn model(&self) -> tokio::sync::MutexGuard<'_, Model> { self.model.lock().await }
+    pub async fn model(&self) -> tokio::sync::RwLockReadGuard<'_, Model> { self.model.read().await }
     /// A setting's current value (None when it has none or was removed); read from the log line the model points at.
     pub async fn setting(&self, key: &str) -> Option<String> {
-        let seq = self.model.lock().await.setting_seq(key)?;
+        let seq = self.model.read().await.setting_seq(key)?;
         let v: Value = serde_json::from_str(&self.store.get(seq as usize - 1).ok()?).ok()?;
         v["value"].as_str().map(str::to_string)
     }
@@ -654,7 +654,7 @@ impl Hub {
     /// events are the JS hub's first two for it (MessagePosted, TurnQueued); the agent turn is M5.
     async fn turn_start(&self, id: &Value, p: &Value) -> Vec<Value> {
         let (thread, text) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("text").and_then(Value::as_str).unwrap_or(""));
-        if thread.is_empty() || !self.model.lock().await.threads.contains_key(thread) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown thread"})] }
+        if thread.is_empty() || !self.model.read().await.threads.contains_key(thread) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown thread"})] }
         let at = now_ms() / 1000;
         let msg = p.get("msg").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_string).unwrap_or_else(|| format!("m{at}-{}", id.as_u64().unwrap_or(0)));
         // `agentText`: what the agent is told when it differs from what the person sees (the phone data API adds the paths of attached images); `attachments`: their metadata, kept on the message
@@ -929,7 +929,7 @@ mod write_tests {
         let out = h.request(&mut c, &json!({"id":9,"m":"turn.start","p":{"thread":"t1","text":"hello","msg":"m1"}})).await;
         assert_eq!(out[0]["ok"], true);
         let disk = Store::open(&dir.join("events.jsonl")).unwrap(); assert_eq!(disk.len(), n0 + 2); assert!(disk.get(n0).unwrap().contains("\"MessagePosted\""));
-        assert_eq!(h.model.lock().await.entries(), 1);
+        assert_eq!(h.model.read().await.entries(), 1);
         let bad = h.request(&mut c, &json!({"id":10,"m":"turn.start","p":{"thread":"nope","text":"x"}})).await; assert_eq!(bad[0]["ok"], false);
     }
 

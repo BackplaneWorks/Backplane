@@ -380,7 +380,7 @@ impl Worker {
         let b: Value = serde_json::from_str(v).unwrap_or(Value::Null);
         let (thread, purpose) = (b["thread"].as_str().unwrap_or("").to_string(), b["purpose"].as_str().unwrap_or("").to_string());
         let at = b["at"].as_u64().filter(|a| *a > 0).unwrap_or_else(now_s);
-        let title = { let m = self.hub.model.lock().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
+        let title = { let m = self.hub.model.read().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
         let (e, home) = { let w = self.bots.world().await; (secret_order(&w, name, &thread, &secret_say(name, &purpose, &title, false), at), w.triage_thread()) };
         let Some(e) = e else { eprintln!("push: an agent asked for the secret {name} and there is no uberbot to alert the phones"); return };
         // the uberbot's conversation: the ask in its own words, linking to the masked box (a `tell:` line, as notify_person writes from a private turn)
@@ -430,7 +430,7 @@ impl Worker {
     async fn deliver(&mut self, mut items: Vec<Item>) {
         let now = now_s();
         let (devices, home) = { let w = self.bots.world().await; (w.devices.values().cloned().collect::<Vec<_>>(), w.triage_thread()) };
-        let title = { let m = self.hub.model.lock().await; items.first().and_then(|i| m.threads.get(&i.thread)).map(|t| t.title.clone()).unwrap_or_default() };
+        let title = { let m = self.hub.model.read().await; items.first().and_then(|i| m.threads.get(&i.thread)).map(|t| t.title.clone()).unwrap_or_default() };
         let say = collapse(&items, &title, &home, &format!("{now}-{}", items.len()));
         for i in &mut items { i.key = say.key.clone() }
         self.book.open.extend(items.iter().cloned()); self.book.last = now; self.book.trim(now);

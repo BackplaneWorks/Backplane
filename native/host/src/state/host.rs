@@ -60,15 +60,36 @@ fn fold_tail(store: &crate::store::Store, core: &mut Core, from: usize, len: usi
         at = to;
     }
 }
+/// Read only the header prefix of `ckpt/state.json` (first 256 bytes) to extract its `lines` count without reading
+/// or parsing the full checkpoint (which can be >100 MB). Returns `None` if missing, malformed, or version/stamp mismatch.
+pub(crate) fn state_checkpoint_lines(store: &crate::store::Store) -> Option<usize> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(state_path(store)).ok()?;
+    let mut buf = [0u8; 256];
+    let n = f.read(&mut buf).ok()?;
+    let head = std::str::from_utf8(&buf[..n]).ok()?;
+    let num = |key: &str| -> Option<u64> {
+        let rest = head.split_once(key)?.1;
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
+    };
+    if num("\"v\":")? != crate::ckpt::VERSION { return None }
+    if num("\"stamp\":")? != crate::ckpt::stamps::STATE { return None }
+    Some(num("\"lines\":")? as usize)
+}
 /// A saved fold that is far behind the log is brought forward and saved again (a lean fold, line by line, so it is exactly what a fold of the whole log gives).
 /// Called by the checkpoint task; nothing when the saved fold is within `slack` lines of the log's end or there is none yet (the start saves that).
-pub fn refresh_state(store: &crate::store::Store, slack: usize) {
+/// Returns true if a refreshed checkpoint was written.
+pub fn refresh_state(store: &crate::store::Store, slack: usize) -> bool {
     let len = store.len();
-    let Some((st, lines)) = load_state(store) else { return };
-    if len < lines + slack { return }
+    let Some(lines) = state_checkpoint_lines(store) else { return false };
+    if len < lines + slack { return false }
+    let Some((st, lines)) = load_state(store) else { return false };
+    if len < lines + slack { return false }
     let mut core = Core { st };
     fold_tail(store, &mut core, lines, len);
     save_state(store, &core.st, len);
+    true
 }
 
 /// Begin reading the saved fold now (the start joins it when the policies boot).
@@ -269,6 +290,29 @@ mod tests {
         hub.commit_many(&[json!({"$":"MessagePosted","thread":"t1","msg":"ma1","role":"assistant","text":"yo","at":1002})]).await.unwrap();
         let text = hub.store.range(n0, hub.store.len()).unwrap().join("\n");
         for want in [r#""key":"autosettle.quiet.t1""#, r#""key":"liveness.t1""#, r#""key":"autosettle.audience.t1""#, r#""key":"autosettle.output.t1""#] { assert!(text.contains(want), "{want} missing in:\n{text}"); }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test] fn state_checkpoint_lines_and_refresh_fast_path() {
+        let dir = crate::plat::tmp::dir("statehost-ckpt-lines");
+        let events = dir.join("events.jsonl");
+        std::fs::write(&events, "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"p\",\"root\":\"/r\",\"at\":1}\n").unwrap();
+        let store = crate::store::Store::open(&events).unwrap();
+        assert_eq!(state_checkpoint_lines(&store), None, "no checkpoint yet");
+        assert!(!refresh_state(&store, 5_000));
+
+        save_state(&store, &crate::state::State::default(), 1);
+        assert_eq!(state_checkpoint_lines(&store), Some(1));
+        assert!(!refresh_state(&store, 5_000), "within slack: skips full load and rewrite");
+
+        // Append 2 lines: with slack=2, refresh_state catches up and returns true.
+        store.append_many(&[
+            "{\"$\":\"SettingSet\",\"key\":\"k1\",\"value\":\"v1\",\"at\":2}",
+            "{\"$\":\"SettingSet\",\"key\":\"k2\",\"value\":\"v2\",\"at\":3}",
+        ]).unwrap();
+        assert!(refresh_state(&store, 2), "past slack: folds tail and saves");
+        assert_eq!(state_checkpoint_lines(&store), Some(3));
+        assert!(!refresh_state(&store, 2), "now up to date");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
