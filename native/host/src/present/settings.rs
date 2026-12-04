@@ -1100,29 +1100,120 @@ fn voice(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     rows
 }
 
-/// Settings > Usage: the thread totals the agents lane counts (`tok.<epoch>.t.<thread>`: "turns/in/cread/cwrite/out/reasoning/cost/costTurns/knownTurns"), added up per provider:
-/// a thread several agents ran counts each one's turns under that agent (`tok.<epoch>.tm.<thread>`), not all of them under the agent it has now.
+/// Settings > Usage: the thread totals the agents lane counts (`tok.<epoch>.t.<thread>`: "turns/in/cread/cwrite/out/reasoning/cost/costTurns/knownTurns"), added up per provider,
+/// plus spend-insight breakdowns (top threads by spend, by model, today's total, and active plan guardrails) so smaller-plan users can immediately see where tokens went.
 fn usage(st: &State) -> Vec<Value> {
-    use super::tokstats::{num, usd};
+    use super::tokstats::{human, model_nice, money, num, usd};
     let ep = format!("{}{}", set(st, "tok.epoch", ""), set(st, "tok.recount", ""));
     let pre = if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") };
     let mut per: std::collections::BTreeMap<String, [u64; 7]> = Default::default();
+    let mut by_model: std::collections::BTreeMap<String, (u64, u64, u64, u64)> = Default::default(); // (turns, tokens, cost_nano, cost_turns)
+    let mut threads_rank: Vec<(String, String, u64, u64, u64, u64)> = vec![]; // (title, meta, turns, tokens, cost_nano, cost_turns)
+    let mut today_tot = [0u64; 4]; // (turns, tokens, cost_nano, cost_turns)
+    let today_day = crate::state::fam::day_of(crate::hub::now_ms() / 1000);
+    let parse_n = |v: &str| -> Vec<u64> { v.split('/').map(|x| x.parse().unwrap_or(0)).collect() };
     let mut add = |pv: &str, v: &str| {
-        let n: Vec<u64> = v.split('/').map(|x| x.parse().unwrap_or(0)).collect();
+        let n = parse_n(v);
         if n.first().copied().unwrap_or(0) == 0 { return }
         let a = per.entry(pv.to_string()).or_default();
         for (i, k) in [0usize, 1, 2, 3, 4, 6, 7].into_iter().enumerate() { a[i] += n.get(k).copied().unwrap_or(0); }
     };
     for (id, t) in st.threads.iter().filter(|(_, t)| !t.deleted) {
         let Some(v) = st.settings.get(&format!("{pre}t.{id}")) else { continue };
+        let n = parse_n(v);
+        let turns = n.first().copied().unwrap_or(0);
+        if turns == 0 { continue }
+        let tok: u64 = [1usize, 2, 3, 4].iter().map(|k| n.get(*k).copied().unwrap_or(0)).sum();
+        let cost = n.get(6).copied().unwrap_or(0);
+        let ct = n.get(7).copied().unwrap_or(0);
         let mix = super::tokstats::mix_lines(st.settings.get(&format!("{pre}tm.{id}")).map(String::as_str).unwrap_or(""));
-        if mix.is_empty() { add(&t.provider, v) } else { for (pv, _, tv, _, _) in &mix { add(pv, tv) } }
+        if mix.is_empty() {
+            add(&t.provider, v);
+            let mname = if t.model.is_empty() { if t.provider.is_empty() { "Unknown".into() } else { t.provider.clone() } } else { model_nice(&t.model).0 };
+            let e = by_model.entry(mname).or_default();
+            e.0 += turns; e.1 += tok; e.2 += cost; e.3 += ct;
+        } else {
+            for (pv, mo, tv, _, _) in &mix {
+                add(pv, tv);
+                let mn = parse_n(tv);
+                let mturns = mn.first().copied().unwrap_or(0);
+                let mtok: u64 = [1usize, 2, 3, 4].iter().map(|k| mn.get(*k).copied().unwrap_or(0)).sum();
+                let mcost = mn.get(6).copied().unwrap_or(0);
+                let mct = mn.get(7).copied().unwrap_or(0);
+                let mname = if mo.is_empty() || mo == "default" { super::tokstats::agent_name(pv) } else { model_nice(mo).0 };
+                let e = by_model.entry(mname).or_default();
+                e.0 += mturns; e.1 += mtok; e.2 += mcost; e.3 += mct;
+            }
+        }
+        if let Some(td) = st.settings.get(&format!("{pre}td.{id}")) {
+            let mut it = td.splitn(3, '|');
+            if it.next() == Some(today_day.as_str()) {
+                let dn = parse_n(it.next().unwrap_or(""));
+                let dt = dn.first().copied().unwrap_or(0);
+                if dt > 0 {
+                    today_tot[0] += dt;
+                    today_tot[1] += [1usize, 2, 3, 4].iter().map(|k| dn.get(*k).copied().unwrap_or(0)).sum::<u64>();
+                    today_tot[2] += dn.get(6).copied().unwrap_or(0);
+                    today_tot[3] += dn.get(7).copied().unwrap_or(0);
+                }
+            }
+        }
+        let mut tags = vec![];
+        if !t.model.is_empty() { tags.push(model_nice(&t.model).0); } else if !t.provider.is_empty() { tags.push(t.provider.clone()); }
+        let eff = set(st, &format!("effort.{id}"), "");
+        if !eff.is_empty() { tags.push(eff.to_string()); }
+        let spd = set(st, &format!("speed.{id}"), "");
+        if !spd.is_empty() { tags.push(crate::agents::speed::label(spd).to_string()); }
+        let title = if t.title.trim().is_empty() { id.clone() } else { t.title.trim().chars().take(42).collect() };
+        threads_rank.push((title, tags.join("/"), turns, tok, cost, ct));
     }
     let line = |a: &[u64; 7]| format!("{} turn{} · input {} · cache read {} · cache write {} · output {} · {}", num(a[0]), if a[0] == 1 { "" } else { "s" }, num(a[1]), num(a[2]), num(a[3]), num(a[4]), if a[6] == 0 { "cost not reported".to_string() } else { usd(a[5]) });
     if per.is_empty() { return vec![row("Tokens and cost", "No turns counted yet.", vec![])] }
     let mut all = [0u64; 7]; for a in per.values() { for i in 0..7 { all[i] += a[i]; } }
+    let total_tok = all[1] + all[2] + all[3] + all[4];
     let mut v: Vec<Value> = per.iter().map(|(p, a)| row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), vec![])).collect();
-    v.push(row("All threads", &line(&all), vec![])); v
+    v.push(row("All threads", &line(&all), vec![]));
+    if today_tot[0] > 0 {
+        let c = if today_tot[3] == 0 { "cost not reported".to_string() } else { money(today_tot[2]) };
+        v.push(row("Today", &format!("{} turn{} · {} tokens · {c}", num(today_tot[0]), if today_tot[0] == 1 { "" } else { "s" }, human(today_tot[1])), vec![]));
+    }
+    if !by_model.is_empty() {
+        let mut ms: Vec<(String, u64, u64, u64, u64)> = by_model.into_iter().map(|(m, (tr, tk, c, ct))| (m, tr, tk, c, ct)).collect();
+        ms.sort_by(|a, b| b.3.cmp(&a.3).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
+        let summary: Vec<String> = ms.into_iter().take(5).map(|(m, tr, tk, c, ct)| {
+            let pct = if total_tok > 0 { format!(" ({}%)", tk * 100 / total_tok) } else { String::new() };
+            let cs = if ct == 0 { String::new() } else { format!(" · {}", money(c)) };
+            format!("{m}{pct}: {} turn{} · {} tok{cs}", num(tr), if tr == 1 { "" } else { "s" }, human(tk))
+        }).collect();
+        v.push(row("By model", &summary.join(" | "), vec![]));
+    }
+    if !threads_rank.is_empty() {
+        threads_rank.sort_by(|a, b| b.4.cmp(&a.4).then(b.3.cmp(&a.3)).then(a.0.cmp(&b.0)));
+        let top: Vec<String> = threads_rank.into_iter().take(5).map(|(title, meta, tr, tk, c, ct)| {
+            let pct = if total_tok > 0 { format!(" ({}%)", tk * 100 / total_tok) } else { String::new() };
+            let m = if meta.is_empty() { String::new() } else { format!(" [{meta}]") };
+            let cs = if ct == 0 { String::new() } else { format!(" · {}", money(c)) };
+            format!("{title}{m}{pct}: {} turn{} · {} tok{cs}", num(tr), if tr == 1 { "" } else { "s" }, human(tk))
+        }).collect();
+        v.push(row("Top threads by spend", &top.join(" | "), vec![]));
+    }
+    let q5 = crate::agents::quota::parse_pct(set(st, crate::agents::quota::FIVE_HOUR_KEY, "")).ok().flatten();
+    let qw = crate::agents::quota::parse_pct(set(st, crate::agents::quota::WEEKLY_KEY, "")).ok().flatten();
+    let bdg = crate::agents::budget::parse_usd_nano(set(st, crate::agents::budget::DEFAULT_KEY, ""));
+    let q_s = match (q5, qw) {
+        (Some(a), Some(b)) => format!("5-hour {a}%, weekly {b}%"),
+        (Some(a), None) => format!("5-hour {a}%"),
+        (None, Some(b)) => format!("weekly {b}%"),
+        (None, None) => "off".into(),
+    };
+    let b_s = bdg.map(crate::agents::budget::format_cap).unwrap_or_else(|| "off".into());
+    let g_note = if q5.is_none() && qw.is_none() && bdg.is_none() {
+        "Quota stop: off · Task budget: off. Set thresholds in Settings > Threads and git to pause unattended runs before draining your plan.".to_string()
+    } else {
+        format!("Quota stop: {q_s} · Default task budget: {b_s}.")
+    };
+    v.push(row("Plan guardrails", &g_note, vec![]));
+    v
 }
 
 /// Settings > Ring (docs/ring.md): the rows the phones get too (voice/ringpage.rs), from the hub's `ring.setup` and `ring.notes`, the search field as typed here.
@@ -2290,7 +2381,26 @@ mod tests {
         assert_eq!(note("claude"), "3 turns · input 110 · cache read 50 · cache write 0 · output 35 · $2.00");
         assert!(note("codex").starts_with("3 turns") && note("codex").ends_with("cost not reported"));
         assert!(note("All threads").starts_with("6 turns · input 111"), "{}", note("All threads"));
+        assert!(note("Top threads by spend").starts_with("a [m] (90%): 2 turns · 180 tok · $2.00"), "{}", note("Top threads by spend"));
+        assert!(note("By model").contains("m (100%): 6 turns"), "{}", note("By model"));
+        assert!(note("Plan guardrails").contains("Quota stop: off"), "{}", note("Plan guardrails"));
         assert_eq!(note_of_empty(), "No turns counted yet.");
+    }
+    #[test] fn usage_insights_reflect_active_quota_and_budget_guardrails_and_effort_tags() {
+        let mut s = st(&[
+            ("tok.t.a", "10/50000/100000/0/10000/0/5000000000/10/10"),
+            ("effort.a", "xhigh"),
+            ("speed.a", "fast"),
+            ("quota.stop.five_hour_pct", "80"),
+            ("task.budget.default_usd", "5"),
+        ]);
+        s.apply(&json!({"$":"ThreadCreated","id":"a","project":"p","title":"DDR3 routing","at":1,"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-5-5"}));
+        let v = view(&s, &json!({"drafts": {"@settings.page": "usage"}}), &json!({}));
+        let rows = v["rows"].as_array().unwrap();
+        let note = |l: &str| rows.iter().find(|r| r["label"] == l).unwrap()["note"].as_str().unwrap().to_string();
+        assert!(note("Top threads by spend").contains("DDR3 routing [Opus 5.5/xhigh/Fast] (100%)"), "{}", note("Top threads by spend"));
+        assert!(note("By model").contains("Opus 5.5 (100%): 10 turns · 160k tok · $5.00"), "{}", note("By model"));
+        assert_eq!(note("Plan guardrails"), "Quota stop: 5-hour 80% · Default task budget: $5.");
     }
     fn note_of_empty() -> String { by(&page_rows(&st(&[]), "usage", json!({})), "Tokens and cost")["note"].as_str().unwrap().to_string() }
     #[test] fn a_page_leads_with_the_way_back_and_marks_the_current_chip() {

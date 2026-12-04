@@ -274,6 +274,27 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
             );
         }
 
+        let eff_line = u["efficiency"]["line"].as_str().unwrap_or("").to_string();
+        if !eff_line.is_empty() {
+            sec = sec.child(div().text_size(z(11.)).text_color(c("dim")).child(eff_line));
+        }
+        card = card.child(rule()).child(sec);
+    }
+
+    // actionable spend & quota insights (only shown when something needs attention)
+    let insights = u["insights"].as_array().cloned().unwrap_or_default();
+    if !insights.is_empty() {
+        let mut sec = sect().child(head(trs("Spend insights")));
+        for (i, ins) in insights.iter().enumerate() {
+            let tone = tone_color(ins["tone"].as_str().unwrap_or(""));
+            let title = string(ins, "title");
+            let detail = string(ins, "detail");
+            sec = sec.child(div().id(SharedString::from(format!("usage-ins-{i}"))).flex().items_start().gap(z(7.))
+                .child(div().mt(z(4.)).size(z(6.)).flex_shrink_0().rounded_full().bg(c(tone)))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(z(1.))
+                    .child(div().text_size(z(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(title))
+                    .when(!detail.is_empty(), |d| d.child(div().text_size(z(11.)).text_color(c("dim")).child(detail)))));
+        }
         card = card.child(rule()).child(sec);
     }
 
