@@ -2231,6 +2231,11 @@ struct DataEntryRow: View {
                 }
             }.padding(.vertical, 4).modifier(DReplySwipe(ref: replyRef, reply: reply)).accessibilityIdentifier("data.entry.user")
         case "assistant":
+            if let push = entry.push, !push.items.isEmpty {
+                DataPushCard(client: client, thread: thread, entry: entry, push: push)
+                    .contentShape(Rectangle()).contextMenu { replyMenu }.modifier(DReplySwipe(ref: replyRef, reply: reply))
+                    .accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.push")
+            } else {
             VStack(alignment: .leading, spacing: 4) {
                 DataMarkdown(text: entry.text, thread: thread, entry: entry.id, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), allowRelativePaths: dThreadAllowsRelativePaths(client, thread))
                 // the pictures the reply names (the hub lists them as attachments); tap for the full size
@@ -2238,6 +2243,7 @@ struct DataEntryRow: View {
                 if !entry.live { HStack(spacing: 8) { Text(dStamp(entry.at)).dmono(12).foregroundStyle(BackplaneDesign.faint) }.dChromeCap() }
             }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).contextMenu { replyMenu }.modifier(DReplySwipe(ref: replyRef, reply: reply))
             .accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.assistant")
+            }
         case "tool", "step":
             DataToolRow(entry: entry).accessibilityIdentifier("data.entry.tool")
         case "ask":
@@ -2299,6 +2305,95 @@ struct DReplySwipe: ViewModifier {
             if let r = ref, ReplyDraft.swipe(dx: g.translation.width, dy: g.translation.height) { UIImpactFeedbackGenerator(style: .light).impactOccurred(); reply(r) }
             withAnimation(.easeOut(duration: 0.15)) { pull = 0 }
         })
+    }
+}
+
+/// Mailroom push notification card: crisp single update or grouped burst stack with semantic accent bar and one-tap links.
+struct DataPushCard: View {
+    let client: DataClient
+    let thread: String
+    let entry: DEntry
+    let push: DPush
+    @State private var expanded = false
+    private func toneColor(_ t: String) -> Color {
+        switch t {
+        case "warn": return BackplaneDesign.warn
+        case "ok": return BackplaneDesign.ok
+        case "accent": return BackplaneDesign.accent
+        case "bad": return BackplaneDesign.bad
+        default: return BackplaneDesign.dim
+        }
+    }
+    private func open(_ url: String) {
+        if let u = URL(string: url) { client.openLink(u, thread: thread) }
+    }
+    var body: some View {
+        let primaryTone = push.urgent ? BackplaneDesign.warn : toneColor(push.items.first?.tone ?? "dim")
+        HStack(spacing: 0) {
+            Rectangle().fill(primaryTone).frame(width: 3)
+            VStack(alignment: .leading, spacing: 6) {
+                if push.items.count == 1, let item = push.items.first {
+                    HStack(spacing: 6) {
+                        Text(item.badge).dmono(10, bold: true).foregroundStyle(toneColor(item.tone))
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .overlay(RoundedRectangle(cornerRadius: DRadius.chip).stroke(toneColor(item.tone), lineWidth: 1))
+                        if !item.source.isEmpty { Text(item.source).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
+                        Spacer(minLength: 0)
+                        Text(dStamp(entry.at)).dmono(11).foregroundStyle(BackplaneDesign.faint)
+                    }
+                    Text(item.title).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text)
+                    if !item.body.isEmpty {
+                        Text(item.body).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(expanded ? nil : 2)
+                            .onTapGesture { expanded.toggle() }
+                    }
+                    if !item.checks.isEmpty || !item.next.isEmpty {
+                        HStack(spacing: 8) {
+                            if item.checks == "passed" { Text("✓ checks passed").dmono(11).foregroundStyle(BackplaneDesign.ok) }
+                            else if item.checks == "failed" { Text("✕ checks failed").dmono(11).foregroundStyle(BackplaneDesign.bad) }
+                            if !item.next.isEmpty { Text("Next: \(item.next)").dui(12).foregroundStyle(BackplaneDesign.accent).lineLimit(2) }
+                        }
+                    }
+                    if !item.refLabel.isEmpty && !item.refUrl.isEmpty {
+                        Button { open(item.refUrl) } label: {
+                            Text("\(item.refLabel) ↗").dmono(11, bold: true).foregroundStyle(BackplaneDesign.accent)
+                                .padding(.horizontal, 8).padding(.vertical, 4).dbox(fill: BackplaneDesign.panel)
+                        }.buttonStyle(.plain)
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        Text("\(push.items.count) UPDATES").dmono(10, bold: true).foregroundStyle(primaryTone)
+                        let needs = push.items.filter { $0.kind == "needs_you" }.count
+                        if needs > 0 { Text("\(needs) NEEDS YOU").dmono(10, bold: true).foregroundStyle(BackplaneDesign.warn) }
+                        Spacer(minLength: 0)
+                        Text(dStamp(entry.at)).dmono(11).foregroundStyle(BackplaneDesign.faint)
+                    }
+                    ForEach(Array(push.items.enumerated()), id: \.offset) { _, item in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Circle().fill(toneColor(item.tone)).frame(width: 6, height: 6)
+                                Text(item.badge).dmono(10, bold: true).foregroundStyle(toneColor(item.tone))
+                                Text(item.title).dui(13, weight: item.kind == "needs_you" ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                                Spacer(minLength: 0)
+                                if !item.refLabel.isEmpty && !item.refUrl.isEmpty {
+                                    Button { open(item.refUrl) } label: { Text("\(item.refLabel) ↗").dmono(10).foregroundStyle(BackplaneDesign.accent) }.buttonStyle(.plain)
+                                }
+                            }
+                            if (expanded || item.kind == "needs_you") && !item.body.isEmpty {
+                                Text(item.body).dui(12).foregroundStyle(BackplaneDesign.dim).padding(.leading, 12)
+                            }
+                        }.padding(.vertical, 2)
+                    }
+                    Button { expanded.toggle() } label: {
+                        Text(expanded ? "Collapse all" : "Expand all").dmono(11).foregroundStyle(BackplaneDesign.accent)
+                    }.buttonStyle(.plain)
+                }
+            }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(BackplaneDesign.raised)
+        .clipShape(RoundedRectangle(cornerRadius: DRadius.card))
+        .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(push.urgent ? BackplaneDesign.warn : BackplaneDesign.line, lineWidth: 1))
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("push.card")
     }
 }
 

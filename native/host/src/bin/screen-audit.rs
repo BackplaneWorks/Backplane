@@ -39,6 +39,7 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
     pub mod proposal { pub const TOOL: &str = "settings_proposal"; pub fn card_of(_: &str, _: &str, _: &dyn Fn(&str) -> Option<String>) -> Option<serde_json::Value> { None } }
 }
 #[path="../present/thread.rs"] mod thread;
+#[path="../present/mailpush.rs"] #[allow(dead_code)] mod mailpush;
 #[path="../present/window.rs"] mod window;
 #[path="../present/audit_files.rs"] mod files;
 #[path="../present/design_mode.rs"] mod design_mode;

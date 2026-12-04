@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 334248,
+  "totalAssetGzipBytes": 336153,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -521,7 +521,7 @@
     "web/src/addproject.ts": "06a7ff3e13cd78d993ebca7f638d5d623da06c0099186ad534bae8f184dbe44f",
     "web/src/app.ts": "4da661df6d47d15d52705640cee1158ec7c789e67c75db9727e87057c1536e79",
     "web/src/budget-notice.ts": "8eae86b5b53bd130b6616b8c9cc7680f8df0515276addd03859f69740fdc4e7c",
-    "web/src/chat.ts": "49c4e8a215fc1e333631684df1af24adcd2b25c9028417e939a9b3d839659cb3",
+    "web/src/chat.ts": "2d182f41d19a1b8030484409b7137c725b4969a4c91f321ad5e7aa41eec67793",
     "web/src/clone-model.ts": "d265df49436e14f415bbeb2a271ffa3552f9163be62bdc0158cecc10c3cdae45",
     "web/src/composer-triggers.ts": "e75e8ef5de55fe14d1522bc80079ec4d02d1f0c80932b414ae747d8682683f38",
     "web/src/composer.ts": "257f9403369b4cadbf68a00da98895d3d1b25341cd9e87fb7ab0ea2a5432e07d",
@@ -554,7 +554,7 @@
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/settings-model.ts": "c2a57a60c902d13cbfa07473438b0c41226192293f2e0ae77211e97ccf1f1e7c",
     "web/src/settings.ts": "72261c5a38c60459d2a104333f97a5c27e10ab708d9b929d5f85e7c1322e88f6",
-    "web/src/shell.css": "9585844cf15dcb4d1f5bd6bad7290f9af4d86ac0976e2393628eba2e42771839",
+    "web/src/shell.css": "493cd1f7a13f5c6ce26cb1356e13ded749253164b9d0c39fa2187394fcc5f6ab",
     "web/src/sidebar-lifecycle.css": "c3e36d9e6157479a1dd3669bb6b5a45ca4556676539fc6f6ab8a01ef83c267fc",
     "web/src/sidebar.ts": "0a1c338902eebe2c9f130e1f010ec9ee71817a1e00e6005cffeea24e846e0f9a",
     "web/src/streamer.ts": "6a9199ee7bb50d1c12aa87dc7ff76b1842ca2aa4662fc7fe63da33e20870856f",
@@ -604,9 +604,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 738409,
-      "gzipBytes": 206071,
-      "sha256": "e65b88899fe07c51f85c5c0a8a81ae5983deecf0db12a44f53cf86e72dfb97f7"
+      "bytes": 744561,
+      "gzipBytes": 207489,
+      "sha256": "7860fa76401dd5ebd9e40c730970cb608d015370c57fe65fa07f00f7c678818f"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -634,9 +634,9 @@
       "sha256": "c48e1dd0dce948bc730ecb00d101551abd3a6279cd1dbb63ddfe0845f7b64415"
     },
     "assets/style.css": {
-      "bytes": 145932,
-      "gzipBytes": 23521,
-      "sha256": "593e9ed0dbc1835810721b3183d1396220fcfb6bc6c2b2c105063b3e0f3816af"
+      "bytes": 149927,
+      "gzipBytes": 24008,
+      "sha256": "686df42fd331057c6cdd1062118579d60215ce1f8c9516a551f4939538e2dcb1"
     },
     "assets/terminal.js": {
       "bytes": 300931,

@@ -322,11 +322,17 @@ impl<'a> Ctx<'a> {
     }
     /// Publication into the uberbot's conversation on behalf of `bot` (with optional back-office `lane`).
     pub(super) fn private_tell_as(&mut self, bot: &str, lane: &str, text: &str, key: &str) -> Step {
+        self.private_tell_as_with_push(bot, lane, text, key, None)
+    }
+    /// Publication into the uberbot's conversation on behalf of `bot`, with optional structured push-notification metadata.
+    pub(super) fn private_tell_as_with_push(&mut self, bot: &str, lane: &str, text: &str, key: &str, push: Option<Value>) -> Step {
         let target = self.w.triage_thread();
         if bot.is_empty() || target.is_empty() || !self.setting(&private_told_key(bot, key), "").is_empty() { return Step::none() }
         let msg = self.id("tell:"); let now = self.now; // Bot.told: `tell:` always shows in the chat
         let from = if lane.is_empty() { format!("bot:{bot}") } else { format!("thread:{lane}") };
-        let mut cs = vec![json!({"$":"MessagePosted","thread":target,"msg":msg,"role":"assistant","text":text,"at":now}), json!({"$":"MessageFrom","thread":target,"msg":msg,"from":from,"kind":"tell-person","ref":key,"at":now}),
+        let mut posted = json!({"$":"MessagePosted","thread":target,"msg":msg,"role":"assistant","text":text,"at":now});
+        if let Some(p) = push { posted["push"] = p; }
+        let mut cs = vec![posted, json!({"$":"MessageFrom","thread":target,"msg":msg,"from":from,"kind":"tell-person","ref":key,"at":now}),
             set(private_told_key(bot, key), &msg, now)];
         if !lane.is_empty() { cs.push(set(said_key(lane), &msg, now)); }
         if self.policy_on("needs") || self.policy_on("settled") { cs.push(self.alert_set(&target, "note", &format!("tell-{msg}"), &Self::alert_text(text, 500))) }

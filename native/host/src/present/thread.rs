@@ -419,6 +419,7 @@ pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &
             let mut row = json!({"id": e.id, "kind": "assistant", "text": text, "blocks": blocks, "images": imgs, "stamp": if mid { String::new() } else { s.clone() }});
             // the files it names that every client may open or download (files/share.rs)
             if !e.id.starts_with("@live:") { let f = crate::files::share::linkable(&e.text); if !f.is_empty() { row["files"] = json!(f) } }
+            if !e.id.starts_with("@live:") { if let Some(p) = super::mailpush::card(&e.id, &e.akind, &e.text, e.at) { row["push"] = p } }
             if mid && !s.is_empty() { row["hover"] = json!(s) }
             out.push(row);
         }

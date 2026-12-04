@@ -66,6 +66,7 @@ data class DEntry(
     val folds: Boolean = false, // a note that is a thought (data/1 `folds`): drawn folded to its first line, a tap opens the whole of it
     val term: DTermRef? = null, // a chat terminal (feature `terms`, kind "term"): its card
     val handoff: DHandoff? = null, // a `/give` received (kind "handoff"): its card
+    val push: DPush? = null, // mailroom push notification card (data/1 `push`)
     val replyTo: DReplyTo? = null, // the person's reply to a message (data/1 `replyTo`): the chip over the bubble
     val voice: DVoiceMark? = null, // spoken (data/1 `voice`): the mic on the bubble, the engine and its confidence
     val copy: List<CopyPiece>? = null, // what of a reply or a notice is to copy (feature `copy`, data/1 `copy`); null: the hub said nothing
@@ -83,6 +84,16 @@ data class DVoiceMark(val stt: String, val conf: Double?, val doubt: List<String
 fun parseVoiceMark(o: JSONObject) = DVoiceMark(o.str("stt"), if (o.has("conf") && !o.isNull("conf")) o.optDouble("conf") else null, o.optJSONArray("doubt")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(), o.optBoolean("edited", false))
 /** What a reply answers (docs/PHONE-DATA.md, Entry): the message's id and its first line. */
 data class DReplyTo(val id: String, val quote: String)
+/** Mailroom push notification card (data/1 `push`): crisp single update or grouped burst stack. */
+data class DPushItem(val kind: String, val badge: String, val tone: String, val title: String, val body: String, val source: String, val ref: String, val refLabel: String, val refUrl: String, val checks: String, val next: String, val at: Long)
+data class DPush(val urgent: Boolean, val summary: String, val items: List<DPushItem>)
+fun parsePush(o: JSONObject) = DPush(
+    o.optBoolean("urgent", false), o.str("summary"),
+    o.optJSONArray("items").list { DPushItem(it.str("kind"), it.str("badge"), it.str("tone"), it.str("title"), it.str("body"), it.str("source"), it.str("ref"), it.str("refLabel"), it.str("refUrl"), it.str("checks"), it.str("next"), it.lng("at")) },
+)
+fun pushJson(p: DPush): JSONObject = JSONObject().put("urgent", p.urgent).put("summary", p.summary).put("items", JSONArray(p.items.map {
+    JSONObject().put("kind", it.kind).put("badge", it.badge).put("tone", it.tone).put("title", it.title).put("body", it.body).put("source", it.source).put("ref", it.ref).put("refLabel", it.refLabel).put("refUrl", it.refUrl).put("checks", it.checks).put("next", it.next).put("at", it.at)
+}))
 /** A `/give` received: where it came from, the person's note, the summary and what the work touched; a reference opens by `link.resolve {url, thread}`. */
 data class DHandoff(val from: String, val title: String, val note: String, val summary: String, val refs: List<DRef>)
 data class DRef(val kind: String, val label: String, val url: String, val thread: String)
@@ -149,6 +160,7 @@ fun parseEntry(o: JSONObject) = DEntry(
     label = o.str("label"), tone = o.str("tone"), folds = o.optBoolean("folds", false), agentOnly = o.optBoolean("agentOnly", false),
     term = o.optJSONObject("term")?.let { DTermRef(it.str("key"), it.str("id"), it.str("title"), it.optInt("cols", 80), it.optInt("rows", 24), it.str("cmd")) },
     handoff = o.optJSONObject("handoff")?.let(::parseHandoff),
+    push = o.optJSONObject("push")?.let(::parsePush),
     replyTo = o.optJSONObject("replyTo")?.takeIf { it.str("id").isNotEmpty() }?.let { DReplyTo(it.str("id"), it.str("quote")) },
     voice = o.optJSONObject("voice")?.let(::parseVoiceMark),
     copy = parseCopy(o.optJSONArray("copy")),

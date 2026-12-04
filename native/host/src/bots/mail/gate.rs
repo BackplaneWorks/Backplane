@@ -11,10 +11,10 @@
 use super::{escalate::private_told_key, route::{jshow, Ctx, Step}};
 use serde_json::{json, Value};
 
-/// Gate.batch: seconds material tells are collected before they go out, and the least time between two collected messages
-pub const BATCH: u64 = 1800;
-/// Gate.gap: the least time between any two tells, a `needs_you` one included
-pub const GAP: u64 = 60;
+/// Gate.batch: seconds material tells are micro-coalesced before they push out, and the least time between two bursts
+pub const BATCH: u64 = 15;
+/// Gate.gap: burst guard in seconds between consecutive urgent `needs_you` pushes (first goes immediately)
+pub const GAP: u64 = 10;
 fn set(k: String, v: &str, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
 pub fn batch_key(bot: &str) -> String { format!("mail.private.tell.batch.{bot}") }
 pub fn due_key(bot: &str) -> String { format!("mail.private.tell.due.{bot}") }
@@ -302,8 +302,9 @@ impl<'a> Ctx<'a> {
         let mut xs = xs; xs.sort_by_key(|i| i["kind"] != "needs_you");
         let texts: Vec<String> = xs.iter().map(t).collect();
         let text = format_tell_batch(&texts);
+        let push = crate::present::mailpush::from_batch(&xs, |th| self.th(th).title, self.now);
         let key = format!("tell-batch:{}", self.id("tb"));
-        let told = self.private_tell_as(bot, &lane, &text, &key);
+        let told = self.private_tell_as_with_push(bot, &lane, &text, &key, Some(push));
         Step { cs, outs: vec![] }.cat(told)
     }
     /// the owner with a tell batch whose time has come

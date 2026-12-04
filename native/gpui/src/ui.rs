@@ -713,6 +713,12 @@ impl Backplane {
                 div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(pulse).into_any_element()
             }
             "assistant" => {
+                if e["push"].is_object() {
+                    let streaming = e["streaming"] == true;
+                    let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, streaming, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
+                    let tools = if streaming { div().into_any_element() } else { msg_tools(cx, light, &id, &text, del).into_any_element() };
+                    return crate::screens::mailpush::card(cx, light, e, &id, &text, &stamp, tools);
+                }
                 let mut col = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().flex_col().gap_2();
                 match e["blocks"].as_array() {
                     Some(blocks) if !blocks.is_empty() => { let parsed = self.screens.parsed.get(&id, &text, blocks); for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { col = col.child(el); } }

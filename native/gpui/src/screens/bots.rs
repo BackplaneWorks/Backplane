@@ -313,6 +313,18 @@ fn status_page(light: bool, bot: &Value) -> AnyElement {
 
 /// A mailroom row's second line: who wrote last and its first words ("Scout: Bot report…"); a conversation with nothing in it yet draws nothing (it drew ":").
 fn mail_line(from: &str, head: &str) -> String { if from.is_empty() || head.is_empty() { format!("{from}{head}") } else { format!("{from}: {head}") /* i18n-ok: a name and the hub's words */ } }
+fn mail_kind_badge(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "ask" => ("ASK", "warn"),
+        "launch" => ("THREAD", "accent"),
+        "wake" => ("WAKE", "accent"),
+        "routine" => ("ROUTINE", "dim"),
+        "hook" => ("HOOK", "warn"),
+        "room" => ("ROOM", "ok"),
+        "pair" => ("DM", "accent"),
+        _ => ("MAIL", "dim"),
+    }
+}
 fn mail_page(light: bool, bot: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let items: Vec<&Value> = arr(bot, "mail").collect();
@@ -320,10 +332,19 @@ fn mail_page(light: bool, bot: &Value) -> AnyElement {
     let total = bot["mailTotal"].as_u64().unwrap_or(0);
     div().flex().flex_col().children(items.iter().map(|m| {
         let unread = m["unread"] == true;
-        div().flex().flex_col().gap_1().px_3().py_2().border_b_1().border_color(c("line"))
-            .child(div().flex().gap_2().child(div().when(unread, |d| d.font_weight(FontWeight::BOLD)).child(string(m, "subject")))
-                .child(div().flex_1()).child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(format!("{} · {}", m["n"], string(m, "ago")))))
-            .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(mail_line(&string(m, "from"), &string(m, "head")))).into_any_element()
+        let (klabel, ktone) = mail_kind_badge(&string(m, "kind"));
+        let status = string(m, "status");
+        div().flex().gap_2().px_3().py_2().border_b_1().border_color(c("line")).when(unread, |d| d.bg(c("raise")))
+            .child(div().pt(px(5.)).child(div().size(px(6.)).bg(if unread { c("accent") } else { c("line") })))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                .child(div().flex().items_center().gap_2()
+                    .child(div().px(px(4.)).py(px(1.)).border_1().border_color(c(ktone)).font(crate::art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c(ktone)).child(klabel))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(unread, |d| d.font_weight(FontWeight::BOLD)).child(string(m, "subject")))
+                    .children((status == "snoozed").then(|| div().font(crate::art::mono_font()).text_size(crate::scale::tpx(10.)).text_color(c("warn")).child("SNOOZED")))
+                    .child(div().flex_1())
+                    .child(div().font(crate::art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(format!("{} · {}", m["n"], string(m, "ago")))))
+                .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(mail_line(&string(m, "from"), &string(m, "head")))))
+            .into_any_element()
     }).collect::<Vec<_>>()).children((total as usize > items.len()).then(|| div().p_3().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.bots.mail.older", &[("n", (total as usize - items.len()).into())])))).into_any_element()
 }
 
