@@ -103,3 +103,117 @@ async fn expect_recovered(r: &Rig, from: usize, text: &str) {
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(r.starts().len(), 2, "one retry at most: {:?}", r.starts()); r.ag.shutdown();
 }
+
+#[test] fn session_gone_matches_claude_agy_and_codex_without_false_positives() {
+    use super::super::session_gone;
+    for yes in [
+        "No conversation found with session ID: 1dc9129b-3d61-464e-9673-8010422a9e76",
+        r#"conversation "1dc9129b-3d61-464e-9673-8010422a9e76" not found"#,
+        r#"Error: Conversation "1dc9129b-3d61-464e-9673-8010422a9e76" not found"#,
+        "conversation 'abc-123' not found",
+        "No recorded session found with id 0194-abc",
+        "session not found: S0",
+        "conversation not found",
+        r#"session "S0" not found"#,
+    ] {
+        assert!(session_gone(yes), "expected session_gone to match: {yes}");
+    }
+    for no in [
+        r#"file "foo.txt" not found"#,
+        r#"file "conversation.txt" not found"#,
+        "model not found: x/y",
+        "command not found: agy",
+        "404 Not Found",
+        r#"conversation "" not found"#,
+        r#"conversation "two words" not found"#,
+        "not found",
+    ] {
+        assert!(!session_gone(no), "expected session_gone NOT to match: {no}");
+    }
+}
+
+/// Stand-in driver CLI (`codex`) that simulates a stale conversation error (Antigravity's `conversation "<id>" not found`) on resume,
+/// or an unrelated `"not found"` error (`FAKE_MODE=other`), or stderr-only exit (`FAKE_MODE=stderr`), or failing even fresh (`FAKE_MODE=nofresh`).
+const LOST_DRIVER: &str = r#"#!/bin/sh
+log=${FAKE_LOG:-/dev/null}; prev=; res=; prompt=
+for a in "$@"; do
+  [ "$prev" = resume ] && res=$a
+  prev=$a
+  prompt=$a
+done
+if [ "$prompt" = "-" ]; then prompt=$(cat); fi
+echo "START resume=$res" >> "$log"
+if [ "$FAKE_MODE" = other ]; then
+  printf '%s\n' '{"type":"turn.failed","message":"file \"foo.txt\" not found"}'
+  exit 1
+fi
+lost=
+[ -n "$res" ] && case "$res" in fresh-*) ;; *) lost=1 ;; esac
+[ "$FAKE_MODE" = nofresh ] && lost=1
+if [ -n "$lost" ]; then
+  [ "$FAKE_MODE" != stderr ] && printf '%s\n' '{"type":"turn.failed","message":"conversation \"'"$res"'\" not found"}'
+  echo "conversation \"$res\" not found" >&2
+  exit 1
+fi
+sid="fresh-$$"
+printf 'USER %s\n' "$(printf '%s' "$prompt" | tr '\n' ' ')" >> "$log"
+printf '%s\n' '{"type":"thread.started","thread_id":"'"$sid"'"}'
+printf '%s\n' '{"type":"item.completed","item":{"id":"m'"$$"'","type":"agent_message","text":"ok"}}'
+printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":2}}'
+"#;
+const GONE_UUID: &str = "1dc9129b-3d61-464e-9673-8010422a9e76";
+
+async fn driver_rig(name: &str, mode: &str) -> Rig {
+    let mut sd = dir(&format!("{name}-bin")); let rec = sd.join("rec");
+    script(&sd, "codex", &LOST_DRIVER.replacen("\n", &format!("\nexport FAKE_MODE={mode} FAKE_LOG={}\n", crate::plat::fs::script_path(&rec)), 1));
+    let (hub, ag, h, w) = start(name, |w| {
+        base_log(w, 1, &format!("{{\"$\":\"SessionSet\",\"id\":\"{T1}\",\"session\":\"{GONE_UUID}\",\"at\":1700000050}}\n{{\"$\":\"MessagePosted\",\"thread\":\"{T1}\",\"msg\":\"m0\",\"role\":\"user\",\"text\":\"earlier question\",\"at\":1700000051}}\n{{\"$\":\"MessagePosted\",\"thread\":\"{T1}\",\"msg\":\"m0a\",\"role\":\"assistant\",\"text\":\"earlier answer\",\"at\":1700000052}}\n"))
+            .replace("\"provider\":\"claude\"", "\"provider\":\"codex\"")
+    }, |_| Cli::standin(&sd)).await;
+    sd.keep(h); sd.keep(w); Rig { hub, ag, rec, _tmp: sd }
+}
+
+async fn expect_driver_recovered(r: &Rig, from: usize, text: &str) {
+    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    assert!(!failed(&ev), "the turn must not fail: {ev:?}");
+    assert!(ev.iter().any(|e| turn_is(e, "completed")), "{ev:?}");
+    assert_eq!(lost_say(&ev).len(), 1, "said once: {ev:?}");
+    assert_eq!(lost_say(&ev)[0]["tone"], "info");
+    assert!(ev.iter().any(|e| is(e, "SessionSet") && e["session"] == ""), "old session cleared: {ev:?}");
+    assert!(ev.iter().any(|e| is(e, "SessionSet") && e["session"].as_str().map_or(false, |s| s.starts_with("fresh-"))), "new session recorded: {ev:?}");
+    assert_eq!(r.starts(), vec![format!("START resume={GONE_UUID}"), "START resume=".to_string()], "one resume, one fresh start");
+    let u = r.users(); assert_eq!(u.len(), 1, "{u:?}");
+    assert!(u[0].contains(text), "the same message runs: {}", u[0]);
+    assert!(u[0].contains("earlier question") && u[0].contains("earlier answer"), "the recent conversation goes with it: {}", u[0]);
+    assert!(!ev.iter().any(|e| e["$"] == "SettingSet" && e["key"].as_str().map_or(false, |k| k.starts_with("failed."))), "no failed marker");
+    assert!(r.ag.world().await.threads.get(T1).unwrap().session.starts_with("fresh-"));
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn a_driver_turn_with_a_lost_conversation_runs_afresh_with_the_conversation() {
+    let r = driver_rig("ls-drv-result", "result").await; let from = len(&r.hub).await;
+    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort hello again"})).await;
+    expect_driver_recovered(&r, from, "zqshort hello again").await; r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_driver_turn_with_a_lost_conversation_on_stderr_only_recovers() {
+    let r = driver_rig("ls-drv-stderr", "stderr").await; let from = len(&r.hub).await;
+    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort hello again"})).await;
+    expect_driver_recovered(&r, from, "zqshort hello again").await; r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_driver_fresh_session_that_says_conversation_not_found_fails_and_does_not_loop() {
+    let r = driver_rig("ls-drv-loop", "nofresh").await; let from = len(&r.hub).await;
+    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort hello"})).await;
+    let ev = until(&r.hub, from, 20, |ev| failed(ev) || ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(failed(&ev), "the second refusal is an ordinary failure: {ev:?}");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(r.starts().len(), 2, "one retry at most: {:?}", r.starts()); r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn an_unrelated_not_found_error_fails_without_clearing_the_session() {
+    let r = driver_rig("ls-drv-other", "other").await; let from = len(&r.hub).await;
+    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort hello"})).await;
+    let ev = until(&r.hub, from, 20, |ev| failed(ev) || ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(failed(&ev), "unrelated not-found fails normally: {ev:?}");
+    assert!(lost_say(&ev).is_empty(), "must not trigger session recovery: {ev:?}");
+    assert_eq!(r.starts().len(), 1, "no retry: {:?}", r.starts());
+    assert_eq!(r.ag.world().await.threads.get(T1).unwrap().session, GONE_UUID, "session kept intact");
+    r.ag.shutdown();
+}

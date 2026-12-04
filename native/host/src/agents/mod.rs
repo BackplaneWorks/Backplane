@@ -748,8 +748,40 @@ pub(crate) fn folder_gone(cwd: &str, root: &str) -> Option<String> {
 fn start_failed(cli: &str, e: &str) -> (String, &'static str) { if e.starts_with(FOLDER_GONE) { (e.to_string(), "git") } else { (format!("could not start {cli}: {e}"), "spawn") } }
 /// A thread that waits for its worktree before it starts: made with a branch, or an improvement thread. One whose job found no repository (`skipped`) runs in the project folder.
 fn wants_worktree(id: &str, branch: &str, env: &str, skipped: bool) -> bool { !skipped && (id.starts_with("improvement-") || (!branch.is_empty() && env != "local")) }
-/// What the Claude CLI says when `--resume` names a session it does not have.
-const SESSION_GONE: &str = "No conversation found with session ID";
+/// Whether a provider's error says the session/conversation it was asked to resume no longer exists.
+pub(crate) fn session_gone(err: &str) -> bool {
+    let l = err.to_ascii_lowercase();
+    if l.contains("no conversation found with session id")
+        || l.contains("no recorded session found")
+        || l.contains("session not found")
+        || l.contains("conversation not found")
+    {
+        return true;
+    }
+    // e.g. Antigravity (`agy`): `conversation "1dc9129b-3d61-464e-9673-8010422a9e76" not found`
+    for prefix in ["conversation \"", "conversation '", "session \"", "session '"] {
+        let quote = prefix.as_bytes()[prefix.len() - 1] as char;
+        let mut rest = l.as_str();
+        while let Some(i) = rest.find(prefix) {
+            let after = &rest[i + prefix.len()..];
+            if let Some(end) = after.find(quote) {
+                let id = &after[..end];
+                let tail = &after[end + 1..];
+                if !id.is_empty() && !id.chars().any(char::is_whitespace) && tail.trim_start().starts_with("not found") {
+                    return true;
+                }
+            }
+            rest = after;
+        }
+    }
+    false
+}
+/// The error message from a Codex-shaped `turn.failed` event (`error.message` or `message`).
+fn codex_fail_msg(v: &Value) -> &str {
+    v.get("error").and_then(|e| e.get("message")).and_then(Value::as_str)
+        .or_else(|| v.get("message").and_then(Value::as_str))
+        .unwrap_or("")
+}
 struct Live { input: mpsc::Sender<String>, pid: u32, key: String, person: bool, _busy: Option<crate::settings::accounts_hub::Busy> }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1138,7 +1170,7 @@ impl Actor {
         if let Err(e) = remake_folder(cwd, &root).await { let (why, kind) = start_failed("codex", &e); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(why, kind, &format!("spawn-{now}")).await; return }
         let Some(made) = providers::driver(&t.provider) else { self.fail(format!("{} threads are not run by the Rust hub yet", t.provider), "spawn", &format!("spawn-{now}")).await; return };
         let mut prog = match (if self.person { self.person_prog(made.cli) } else { self.ag.cli.resolve(made.cli) }) { Ok(p) => p, Err(e) => { let hint = made.driver.install_hint().map(|h| format!(". {h}")).unwrap_or_default(); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}{hint}", made.cli), "spawn", &format!("spawn-{now}")).await; return } };
-        self.stop().await; self.lines = None; self.exit = None;
+        self.stop().await; self.lines = None; self.exit = None; self.resumed.clear(); self.spawn_in = None;
         // as for Claude (`spawn`): a thread bound to a named account runs under that profile's own home, after its identity is rechecked; one that cannot start goes on another login (`account_route`)
         let (mut acct_env, mut acct_args, mut busy, mut session_over) = (vec![], vec![], None, None::<String>);
         if !self.person && crate::settings::accounts::supported(&t.provider) {
@@ -1160,6 +1192,8 @@ impl Actor {
         // infinite context (agents/recall.rs): a new turn runs in a fresh session with the view ahead of its text; a steer keeps the running turn's session
         let fresh = !self.person && !self.steering && self.ag.recall_on(&th);
         let session = if fresh { String::new() } else { session };
+        let resumed_session = session.clone();
+        let orig_text = text.to_string();
         let text = if fresh { let v = self.ag.recall_view(&th).await; if v.is_empty() { text.to_string() } else { format!("{v}\n\n{text}") } } else { text.to_string() };
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let (host, cwd2, text2, prov2, model2) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone());
@@ -1189,7 +1223,7 @@ impl Actor {
         match spawned {
             Ok(mut p) => { self.ag.memory_watch(&th, p.pid); self.ag.stats.procs_spawned.fetch_add(1, Relaxed); self.heard = Instant::now();
                 // a fresh ledger, as a Claude spawn starts with: one a Claude process left (lifecycle mode) would let beat's Stuck end this provider's turns after 120 s of quiet thinking
-                self.cmds = cmds::Cmds::new(); self.wait.clear();
+                self.cmds = cmds::Cmds::new(); self.wait.clear(); self.resumed = resumed_session; self.spawn_in = Some((String::new(), orig_text.clone(), orig_text)); self.spawn_n += 1;
                 for l in start { let _ = p.input.try_send(l); }
                 if driver.closes_stdin() { p.input = mpsc::channel(1).0 } /* the writer ends once what was queued is written, and the process reads EOF */ self.driver = Some(driver); self.live_proc = Some(Live { input: p.input, pid: p.pid, key: String::new(), person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit) }
             Err(e) => { self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}", made.cli), "spawn", &format!("spawn-{now}")).await; }
@@ -1262,7 +1296,7 @@ impl Actor {
     async fn codex_batch(&mut self, ls: Vec<String>) {
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
         let at = now_s(); self.heard = Instant::now();
-        let mut events: Vec<Value> = vec![]; let mut clear = false; let mut ended = false; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
+        let mut events: Vec<Value> = vec![]; let mut clear = false; let mut ended = false; let mut lost = false; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
         for l in ls {
             if l.trim().is_empty() { continue }
             let raw = crate::store::clean(&l);
@@ -1273,6 +1307,8 @@ impl Actor {
             if !self.cx.running { continue } // stopped_turn_quiet: what a stopped turn's process still says is old news
             for v in re.shapes {
             if v["type"] == "bp.ask" { if let Some(e) = self.driver_ask(&v["request"], at).await { events.extend(e) } continue }
+            if v["type"] == "thread.started" || v["type"] == "item.delta" || v["type"] == "item.completed" { self.resumed.clear() }
+            if v["type"] == "turn.failed" && self.can_retry_lost() && session_gone(codex_fail_msg(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
             let fx = self.cx.codex_line(&v, &self.prov.clone(), &self.model.clone(), at);
             let end = turn_end(&fx.events);
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await;
@@ -1301,6 +1337,7 @@ impl Actor {
         if dropped { clear = true; self.cx.running = false; if let Some(e) = self.partial(at) { events.push(e) } } // the process may exit before the switch stops it: that is no failed turn
         if clear { self.live_close().await }
         self.commit(events).await;
+        if lost && self.session_lost().await { return }
         if let Some(a) = act { crate::settings::driver::spawn_act(self.ag.clone(), self.th.clone(), a) }
         if ended && self.driver.as_ref().map_or(false, |d| d.ends_on_turn_end()) { self.stop().await; self.lines = None; self.exit = None; self.asked.clear(); self.live_proc = None; self.ag.stats.procs_exited.fetch_add(1, Relaxed); } // Grok.stop: SIGTERM after the turn's events
         if ended { if self.live_proc.is_none() { self.codex_next().await } else { self.next_ride = true } }
@@ -1617,7 +1654,7 @@ impl Actor {
             if l.trim().is_empty() { continue }
             let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(&l)) else { self.ag.stats.bad_lines.fetch_add(1, Relaxed); continue };
             if v["type"] == "system" && v["subtype"] == "init" { self.resumed.clear() } // the session it resumed (or made) exists
-            if v["type"] == "result" && v["is_error"] == true && self.can_retry_lost() && lines::Cx::why_of(&v).contains(SESSION_GONE) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
+            if v["type"] == "result" && v["is_error"] == true && self.can_retry_lost() && session_gone(&lines::Cx::why_of(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
             if let Some(p) = crate::statehost::policies() { events.extend(p.line(&self.th, at, &v)) } // Watchdog.line: a long streamed turn is not silent to the liveness record
             // Prog: a main-agent task_progress line is written at most once every few seconds (the newest of each task always lands)
             if v["type"] == "system" && v["subtype"] == "task_progress" && v["parent_tool_use_id"].as_str().unwrap_or("").is_empty() {
@@ -1714,7 +1751,7 @@ impl Actor {
         if self.spawn_n != n0 { return } // what it wrote was its lost session: another process runs the message now (session_lost)
         let gone_pid = self.live_proc.as_ref().map_or(0, |l| l.pid);
         self.live_proc = None; self.ag.stats.procs_exited.fetch_add(1, Relaxed);
-        if self.cx.running && e.stderr.contains(SESSION_GONE) && self.can_retry_lost() && self.session_lost().await { return } // it said so on stderr only
+        if self.cx.running && session_gone(&e.stderr) && self.can_retry_lost() && self.session_lost().await { return } // it said so on stderr only
         if self.cx.running { // it ended on a limit or a failed login: what the turn's end would have done
             let v = crate::settings::driver::on_exit(&self.ag.hub, self.ag.accounts.get(), &self.th, &e.stderr, &mut self.limit_seen).await;
             if v.drop_turn_end {
@@ -1747,11 +1784,10 @@ impl Actor {
         let cleared = self.cx.bg_clear(now_s()); self.commit(cleared).await; // lostwork_exit_clears: the process is gone, and with it every row it filed
     }
 
-    /// A Claude start that asked to resume a session may be refused because the CLI no longer has it; only then, and only for the message that started the process.
-    fn can_retry_lost(&self) -> bool { !self.codex && self.cx.running && !self.resumed.is_empty() && self.spawn_in.is_some() }
-    /// The CLI says "No conversation found with session ID": the thread's id is cleared and the same message runs in a fresh session with the recent conversation
+    /// A start that asked to resume a session may be refused because the CLI no longer has it; only then, and only for the message that started the process.
+    fn can_retry_lost(&self) -> bool { self.cx.running && !self.resumed.is_empty() && self.spawn_in.is_some() }
+    /// The CLI says the resumed session/conversation is gone: the thread's id is cleared and the same message runs in a fresh session with the recent conversation
     /// handed over, said once as an info row. One retry at most: the new process resumes nothing (`resumed` is empty), so a second refusal is an ordinary failed turn.
-    /// Every start of a Claude turn (a person's, a bot's, a queued message, a restart's carry-on, a ride) goes through `claude_send`, which remembers what started the process.
     async fn session_lost(&mut self) -> bool {
         let Some((msg, text, agent_text)) = self.spawn_in.clone() else { return false };
         if !self.can_retry_lost() { return false }
@@ -1759,14 +1795,14 @@ impl Actor {
         if t.archived || t.deleted { return false }
         let (now, th) = (now_s(), self.th.clone());
         if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); }
-        self.stop().await; self.lines = None; self.exit = None; self.cmds = cmds::Cmds::new(); self.wait.clear(); self.resumed.clear(); self.spawn_in = None; self.cx.session.clear();
+        self.stop().await; self.lines = None; self.exit = None; self.driver = None; self.asked.clear(); self.cmds = cmds::Cmds::new(); self.wait.clear(); self.resumed.clear(); self.spawn_in = None; self.cx.session.clear();
         self.live_close().await;
         let ctx = crate::commands::lost_session_context(&self.ag.hub, &th, &text).await;
         self.commit(vec![json!({"$":"SessionSet","id":th,"session":"","at":now}),
             json!({"$":"ActivityLogged","thread":th,"act":hub_id("ls", now, self.ag.seq()),"tone":"info","kind":"session","summary":"The agent's earlier session is gone, so this message runs in a new session with the recent conversation handed over.","at":now})]).await;
         let mut t = t; t.session.clear();
         let agent_text = if ctx.is_empty() { agent_text } else { format!("{ctx}\n\n{agent_text}") };
-        self.claude_send(&t, &cwd, &msg, &text, &agent_text, now).await;
+        if self.codex { self.codex_run(&t, &cwd, &agent_text).await } else { self.claude_send(&t, &cwd, &msg, &text, &agent_text, now).await }
         true
     }
 
