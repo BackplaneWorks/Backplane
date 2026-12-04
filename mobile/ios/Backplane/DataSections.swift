@@ -62,9 +62,9 @@ struct DSecRow: Codable, Identifiable, Equatable {
     /// lifecycle fields: unread finished result, due-wait project page & inline actions, project age (>=3d), wait tag/when/over, settleReady
     var unread: Bool; var page: String; var actions: [DSecAction]
     var age: String; var waitTag: String; var waitWhen: String; var waitOver: Bool; var settleReady: Bool; var settleAction: String
-    /// the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits) and what a finished row did (`tip`)
-    var glyph: String; var tip: String
-    enum CodingKeys: String, CodingKey { case glyph, tip, id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
+    /// the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits), what a finished row did (`tip`), and whether it is a project-free chat
+    var glyph: String; var tip: String; var chat: Bool
+    enum CodingKeys: String, CodingKey { case glyph, tip, chat, id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); title = c.str(.title); word = c.str(.word); say = c.str(.say); want = c.str(.want); ago = c.str(.ago); machine = c.str(.machine)
@@ -81,7 +81,7 @@ struct DSecRow: Codable, Identifiable, Equatable {
         members = c.int(.members); working = c.int(.working); when = c.str(.when); status = c.str(.status)
         unread = c.bool(.unread); page = c.str(.page); actions = (try? c.decode([DSecAction].self, forKey: .actions)) ?? []
         age = c.str(.age); waitTag = c.str(.waitTag); waitWhen = c.str(.waitWhen); waitOver = c.bool(.waitOver); settleReady = c.bool(.settleReady); settleAction = c.str(.settleAction)
-        glyph = c.str(.glyph); tip = c.str(.tip)
+        glyph = c.str(.glyph); tip = c.str(.tip); chat = c.bool(.chat)
     }
     var isProject: Bool { !key.isEmpty }
     /// a chevron on the row: something is under it, or it is folded (an older hub sends no fold)
@@ -264,7 +264,8 @@ struct DataSectionThread: View {
         return parts.joined(separator: " · ")
     }
     private var hasProjectBadge: Bool { !r.icon.isEmpty || !r.css.isEmpty }
-    private var hasLeadingMark: Bool { hasProjectBadge || !glyphName.isEmpty }
+    private var hasChatBadge: Bool { !hasProjectBadge && r.chat && showProject }
+    private var hasLeadingMark: Bool { hasProjectBadge || hasChatBadge || !glyphName.isEmpty }
     private var timeText: String {
         if !r.wake.isEmpty { return Tr.mobile_snooze_wakes(time: r.ago) }
         return r.ago
@@ -282,6 +283,9 @@ struct DataSectionThread: View {
                 if r.icon == "backplane" { BrandMark(size: 20) }
                 else { Image(systemName: dataBadgeSymbol(r.icon)).font(.system(size: 18, weight: .medium)).foregroundStyle(Color(css: r.css) ?? BackplaneDesign.ok) }
             }.frame(width: 22, height: 22).padding(.leading, indent).padding(.top, 8).accessibilityIdentifier("data.section.badge." + r.id)
+        } else if hasChatBadge {
+            Image(systemName: "bubble.left").font(.system(size: 16, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
+                .frame(width: 22, height: 22).padding(.leading, indent).padding(.top, 8).accessibilityIdentifier("data.section.badge." + r.id)
         } else if !glyphName.isEmpty {
             Image(systemName: dGlyphSymbol(glyphName)).font(.system(size: 14, weight: .medium)).foregroundStyle(dGlyphColor(glyphTone))
                 .frame(width: 18, height: 20).padding(.leading, indent).padding(.top, 8).accessibilityIdentifier("data.section.glyph." + r.id)

@@ -452,12 +452,25 @@ struct DataThreadsView: View {
 
     // MARK: the home's tabs (a hub with sections): Focus, Projects, Crew
 
-    /// The three worded mode tabs matching Desktop & Web: Focus, Projects, Crew.
+    /// The three worded mode tabs matching Desktop & Web in the hub's saved order (`sidebar.tabs`).
+    private var orderedTabIds: [String] {
+        let valid = ["focus", "projects", "crew"]
+        var out = client.sideTabs.map(\.id).filter { valid.contains($0) }
+        for v in valid where !out.contains(v) { out.append(v) }
+        return out
+    }
     private var tabs: some View {
         TabView(selection: $tab) {
-            inboxList.tabItem { Label(focusTabTitle, systemImage: "scope") }.tag(HomeTab.inbox).badge(focusBadge)
-            benchList.tabItem { Label(projectsTabTitle, systemImage: "folder") }.tag(HomeTab.bench)
-            crewList.tabItem { Label(crewTabTitle, systemImage: "person.2") }.tag(HomeTab.crew).badge(crewBadge)
+            ForEach(orderedTabIds, id: \.self) { id in
+                switch id {
+                case "crew":
+                    crewList.tabItem { Label(crewTabTitle, systemImage: "person.2") }.tag(HomeTab.crew).badge(crewBadge)
+                case "projects":
+                    benchList.tabItem { Label(projectsTabTitle, systemImage: "folder") }.tag(HomeTab.bench)
+                default:
+                    inboxList.tabItem { Label(focusTabTitle, systemImage: "scope") }.tag(HomeTab.inbox).badge(focusBadge)
+                }
+            }
         }
         .toolbarBackground(BackplaneDesign.panel, for: .tabBar).toolbarBackground(.visible, for: .tabBar)
         #if DEBUG

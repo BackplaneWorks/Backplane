@@ -142,8 +142,8 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
     val unread: Boolean = false, val page: String = "", val actions: List<DSecAction> = emptyList(),
     val age: String = "", val waitTag: String = "", val waitWhen: String = "", val waitOver: Boolean = false,
     val settleReady: Boolean = false, val settleAction: String = "",
-    /** the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits), what a finished row did (`tip`), and Focus row `projectKey` */
-    val glyph: String = "", val tip: String = "", val projectKey: String = "") {
+    /** the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits), what a finished row did (`tip`), Focus row `projectKey`, and whether it is a project-free chat */
+    val glyph: String = "", val tip: String = "", val projectKey: String = "", val chat: Boolean = false) {
     companion object {
         fun of(o: JSONObject): DSecRow = DSecRow(o.optString("id"), o.optString("title"), o.optString("word"), o.optString("say"), o.optString("want"), o.optString("ago"),
             parseMark(o.optJSONObject("mark")), o.optString("project"), o.optBoolean("off"), o.optString("nav"), o.optBoolean("pinned"), o.optString("key"), o.optInt("running"),
@@ -156,7 +156,7 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
             o.optInt("members"), o.optInt("working"), o.optString("when"), o.optString("status"),
             o.optBoolean("unread"), o.optString("page"), DSecAction.list(o.optJSONArray("actions")),
             o.optString("age"), o.optString("waitTag"), o.optString("waitWhen"), o.optBoolean("waitOver"),
-            o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"), o.optString("projectKey"))
+            o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"), o.optString("projectKey"), o.optBoolean("chat"))
         fun list(a: JSONArray?): List<DSecRow> = (0 until (a?.length() ?: 0)).map { of(a!!.getJSONObject(it)) }
     }
     /** a chevron on the row: something is under it, or it is folded (an older hub sends no fold) */
@@ -585,13 +585,17 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                         .testTag("home.section.thread.${r.id}"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // On Focus rows, the project's larger badge leads; elsewhere, the status glyph leads.
+                    // On Focus rows, the project's larger badge (or chat icon for Chats) leads; elsewhere, the status glyph leads.
                     val hasProjBadge = r.icon.isNotEmpty() || r.css.isNotEmpty()
+                    val hasChatBadge = !hasProjBadge && r.chat && showProject
                     val glyph = r.glyph.ifEmpty { if (r.wake.isNotEmpty() || r.kind == "wait") "clock" else "" }
-                    val hasLeadingMark = hasProjBadge || glyph.isNotEmpty()
+                    val hasLeadingMark = hasProjBadge || hasChatBadge || glyph.isNotEmpty()
                     if (hasProjBadge) {
                         if (r.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (dcs.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), r.project.ifEmpty { null }, Modifier.size(20.dp).testTag("home.section.badge.${r.id}"))
                         else Icon(badgeGlyph(r.icon), r.project.ifEmpty { null }, tint = runCatching { Color(android.graphics.Color.parseColor(r.css)) }.getOrDefault(dok), modifier = Modifier.size(20.dp).testTag("home.section.badge.${r.id}"))
+                        Spacer(Modifier.width(10.dp))
+                    } else if (hasChatBadge) {
+                        Icon(Icons.Outlined.GlyphMessage, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp).testTag("home.section.badge.${r.id}"))
                         Spacer(Modifier.width(10.dp))
                     } else if (glyph.isNotEmpty()) {
                         val tone = if (r.kind == "wait") "wait" else if (r.wake.isNotEmpty()) "" else if (sectionId == "running") "run" else r.tone

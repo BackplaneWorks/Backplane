@@ -34,11 +34,30 @@ pub fn tabs_of(data: &Value) -> Vec<Value> {
     /* i18n-ok: the hub's words, drawn through trs */ vec![json!({"id":"focus","title":"Focus","count":if needs > 0 { needs } else { running },"tone":if needs > 0 { "bad" } else if running > 0 { "run" } else { "" }}),
         /* i18n-ok: the hub's word, drawn through trs */ json!({"id":"projects","title":"Projects","count":projects,"tone":""}), crew]
 }
-/// The tab on show: the one the person pressed while the hub still has it, else the first (Focus; Projects on a hub with no sections).
+/// The tab on show: the one the person pressed while the hub still has it, else Focus when present (position never hijacks launch), else the first.
 pub fn current(data: &Value, picked: &str) -> String {
     let tabs = tabs_of(data);
     if tabs.iter().any(|t| t["id"] == picked) { return picked.to_string() }
+    if tabs.iter().any(|t| t["id"] == "focus") { return "focus".to_string() }
     tabs.first().map(|t| string(t, "id")).unwrap_or_default()
+}
+/// Move tab `from` onto `to`'s slot in `order`; returns the comma-separated new order for `tabs-order`, or None if unchanged.
+pub fn reorder_tabs(order: &[String], from: &str, to: &str) -> Option<String> {
+    if from == to { return None }
+    let fi = order.iter().position(|x| x == from)?;
+    let ti = order.iter().position(|x| x == to)?;
+    let mut next = order.to_vec();
+    let item = next.remove(fi);
+    next.insert(ti, item);
+    Some(next.join(","))
+}
+#[derive(Clone)]
+struct DragTab { id: String, label: String }
+struct TabGhost(String);
+impl Render for TabGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px_2().py_1().bg(rgb(0x1f242c)).border_1().border_color(rgb(0x5b9cf5)).text_size(px(12.)).text_color(rgb(0xf0f4f8)).child(self.0.clone())
+    }
 }
 /// Whether a section's rows are drawn: it is under the tab on show, or a search is on (every hit is listed where it is).
 pub fn shows(s: &Value, tab: &str, searching: bool) -> bool { searching || tab_of(s) == tab }
@@ -188,14 +207,22 @@ impl Backplane {
             let on = id == tab && !searching;
             /* i18n-ok: a ctl id the drivers press */ ctl.push(CtlEntry { id: format!("side-tab:{id}"), label: title.clone(), ctl: Ctl::SideTab(id.clone()) });
             let count_col = match tone.as_str() { "bad" => c("bad"), "run" => c("accent"), _ => c("faint") };
+            let (accent, raise) = (c("accent"), c("raise"));
+            let (drag_id, drag_lbl, over_id, drop_id) = (id.clone(), trs(&title), id.clone(), id.clone());
             bar = bar.child(with_rect(div().id(SharedString::from(format!("side-tab-{id}"))), { let id = id.clone(); move || format!("side-tab:{id}") })
                 .h_full().px(px(6.)).flex().items_center().gap(px(6.)).cursor_pointer().text_size(crate::scale::tpx(12.))
-                .border_b_2().border_color(if on { c("accent") } else { transparent_black().into() }).text_color(if on { c("text") } else { c("dim") }).when(on, |d| d.font_weight(FontWeight::BOLD))
+                .border_b_2().border_color(if on { accent } else { transparent_black().into() }).text_color(if on { c("text") } else { c("dim") }).when(on, |d| d.font_weight(FontWeight::BOLD))
                 .hover(|s| s.text_color(c("text")))
                 .child(trs(&title))
                 .children((n > 0).then(|| div().text_size(crate::scale::tpx(11.)).text_color(count_col).child(n.to_string())))
+                .on_drag(DragTab { id: drag_id, label: drag_lbl }, |d, _, _, cx| { let l = d.label.clone(); cx.new(|_| TabGhost(l)) })
+                .drag_over::<DragTab>(move |s, d: &DragTab, _, _| if d.id != over_id { s.border_l_2().border_color(accent).bg(raise) } else { s })
+                .on_drop(cx.listener(move |this, d: &DragTab, _, cx| {
+                    let cur: Vec<String> = tabs_of(&this.data).iter().map(|t| string(t, "id")).collect();
+                    if let Some(next) = reorder_tabs(&cur, &d.id, &drop_id) { this.go("tabs-order", next, cx); }
+                }))
                 // on the press itself (the button's down), not its release: the tab changes the moment it is pressed
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.pick_side_tab(&id, cx); })));
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { this.pick_side_tab(&id, cx); })));
         }
         // the bots, copied out so the cats' cache can be filled
         let bots = self.crew_bots();
@@ -280,6 +307,12 @@ mod tests {
         assert_eq!((t[0]["count"].as_u64(), t[0]["tone"].as_str(), t[1]["count"].as_u64(), t[2]["count"].as_u64(), t[2]["tone"].as_str()), (Some(2), Some("bad"), Some(20), Some(1), Some("bad")));
         let none = json!({"projects":[{"id":"p"}]});
         assert_eq!(tabs_of(&none).iter().map(|t| string(t, "id")).collect::<Vec<_>>(), ["projects", "crew"]); assert_eq!(current(&none, ""), "projects");
+        let reordered = json!({"sideTabs":[{"id":"crew","title":"Crew","count":0,"tone":""},{"id":"focus","title":"Focus","count":1,"tone":"run"},{"id":"projects","title":"Projects","count":3,"tone":""}]});
+        assert_eq!(current(&reordered, ""), "focus", "tab position never hijacks launch default");
+        let ord: Vec<String> = vec!["focus".into(), "projects".into(), "crew".into()];
+        assert_eq!(reorder_tabs(&ord, "crew", "focus"), Some("crew,focus,projects".into()));
+        assert_eq!(reorder_tabs(&ord, "focus", "crew"), Some("projects,crew,focus".into()));
+        assert_eq!(reorder_tabs(&ord, "focus", "focus"), None);
     }
     #[test] fn needs_attention_bounce_hops_gently_and_rests_between_hops() {
         assert!(bot_needs_attention("wait") && bot_needs_attention("error"));

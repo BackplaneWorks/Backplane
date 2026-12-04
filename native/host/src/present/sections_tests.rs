@@ -1298,6 +1298,14 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     assert_eq!(t[2], json!({"id":"crew","title":"Crew","count":1,"tone":"bad"}));
     let calm = tabs(&json!([{"id":"running","kind":"threads","count":3}]), 0);
     assert_eq!((calm[0]["count"].as_u64(), calm[0]["tone"].as_str(), calm[2]["tone"].as_str()), (Some(3), Some("run"), Some("")), "nothing asks: Focus counts what runs");
+    // custom tab order saved in sidebar.tabs via tabs-order
+    let mut s = one(&[]);
+    let sets = sets_of(&s, "tabs-order", "crew,focus,projects", NOW).unwrap();
+    assert_eq!(sets, vec![(SIDE_TABS.to_string(), "crew,focus,projects".to_string())]);
+    apply_sets(&mut s, &sets);
+    let custom = tabs_for(&s, &v, 1);
+    assert_eq!((custom[0]["id"].as_str(), custom[1]["id"].as_str(), custom[2]["id"].as_str()), (Some("crew"), Some("focus"), Some("projects")));
+    assert_eq!(parse_tab_order("crew,bogus,crew"), vec!["crew", "focus", "projects"]);
 }
 
 #[test] fn every_head_with_rows_folds_and_every_row_and_head_says_what_it_is_by_its_glyph() {
