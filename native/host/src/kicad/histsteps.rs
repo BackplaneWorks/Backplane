@@ -297,7 +297,8 @@ pub async fn steps(hub: &Arc<Hub>, thread: &str, kind: &str, file: &str) -> Valu
 }
 async fn steps_now(hub: &Arc<Hub>, thread: &str, kind: &str, file: &str, until: Instant) -> Value {
     let Some(cwd) = crate::files::root_of(hub, thread).await else { return json!({"thread": thread, "steps": [], "live": "Live", "note": ""}) };
-    let cwd = cwd.to_string_lossy().into_owned();
+    // Worktree threads keep design files in the main checkout (canonical::design_root); read repo dirs and project board/sch there.
+    let cwd = super::canonical::design_root(&cwd.to_string_lossy());
     let out = tokio::time::timeout(GIT_LIMIT, fgit::repo_dirs(&cwd)).await.unwrap_or_default(); let mut ls = out.split('\n');
     let (gd, top) = (norm_win_sep(cfg!(windows), ls.next().unwrap_or("").trim()), norm_win_sep(cfg!(windows), ls.next().unwrap_or("").trim()));
     let f = super::project::read(&cwd);
