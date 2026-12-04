@@ -187,8 +187,9 @@ struct DataThreadsView: View {
     @State private var flash = ""   // the project a link just opened
 
     @State private var newSwarm: String?        // a project id: the New swarm sheet
-    // the home's tabs (HomeModel.swift), over a hub with sections: Inbox first, every time the app opens
-    @State private var tab: HomeTab = .inbox
+    // Optimistic local overrides for stacked pane folds (`pane-fold`), cleared when hub `sideTabs` refreshes.
+    @State private var paneOpenLocal: [String: Bool] = [:]
+    @State private var scrollToPane = ""
     // the top bar's crew switcher (crewPill): open, and what a press in it does once it has slid away (a page, New bot)
     @State private var crewSheet = false
     @State private var crewAfter: (() -> Void)?
@@ -296,9 +297,9 @@ struct DataThreadsView: View {
                     if client.has("terms") { Button(Tr.t("Terminals")) { path.append(DTermsRoute(project: "")) }.accessibilityIdentifier("data.hub.terms") }
                     if sectioned {
                         Menu(Tr.t("Tabs")) {
+                            Button(crewTabTitle) { Task { await client.sidebarAct("tabs-order", "crew,focus,projects") } }
                             Button(focusTabTitle) { Task { await client.sidebarAct("tabs-order", "focus,projects,crew") } }
                             Button(projectsTabTitle) { Task { await client.sidebarAct("tabs-order", "projects,focus,crew") } }
-                            Button(crewTabTitle) { Task { await client.sidebarAct("tabs-order", "crew,focus,projects") } }
                         }
                     }
                     Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }.accessibilityIdentifier("data.hub.add")
@@ -457,58 +458,154 @@ struct DataThreadsView: View {
         .refreshable { await client.refresh() }
     }
 
-    // MARK: the home's tabs (a hub with sections): Focus, Projects, Crew
+    // MARK: the home's stacked panes (a hub with sections): Crew, Focus, Projects
 
-    /// The three worded mode tabs matching Desktop & Web in the hub's saved order (`sidebar.tabs`).
+    /// The three stacked panes matching Desktop & Web in the hub's saved order (`sidebar.tabs`, default `crew,focus,projects`).
     private var orderedTabIds: [String] {
-        let valid = ["focus", "projects", "crew"]
+        let valid = ["crew", "focus", "projects"]
         var out = client.sideTabs.map(\.id).filter { valid.contains($0) }
         for v in valid where !out.contains(v) { out.append(v) }
         return out
     }
-    private var tabs: some View {
-        TabView(selection: $tab) {
-            ForEach(orderedTabIds, id: \.self) { id in
-                switch id {
-                case "crew":
-                    crewList.tabItem { Label(crewTabTitle, systemImage: "person.2") }.tag(HomeTab.crew).badge(crewBadge)
-                case "projects":
-                    benchList.tabItem { Label(projectsTabTitle, systemImage: "folder") }.tag(HomeTab.bench)
-                default:
-                    inboxList.tabItem { Label(focusTabTitle, systemImage: "scope") }.tag(HomeTab.inbox).badge(focusBadge)
+    private func isPaneOpen(_ id: String) -> Bool {
+        paneOpenLocal[id] ?? sideTab(id)?.open ?? true
+    }
+    private func togglePane(_ id: String) {
+        let next = !isPaneOpen(id)
+        paneOpenLocal[id] = next
+        Task { await client.sidebarAct("pane-fold", id) }
+    }
+    private func jumpToPane(_ id: String) {
+        if !isPaneOpen(id) { togglePane(id) }
+        scrollToPane = id
+    }
+    private func paneCount(_ id: String) -> (count: Int, tone: String) {
+        switch id {
+        case "crew":
+            let n = crewBadge
+            return (n, n > 0 ? (sideTab("crew")?.tone.isEmpty == false ? sideTab("crew")!.tone : "bad") : "")
+        case "focus":
+            let n = focusBadge
+            return (n, n > 0 ? (sideTab("focus")?.tone.isEmpty == false ? sideTab("focus")!.tone : "bad") : "")
+        default:
+            let t = sideTab("projects")
+            return (t?.count ?? 0, t?.tone ?? "")
+        }
+    }
+    private func paneTitle(_ id: String) -> String {
+        switch id {
+        case "crew": return crewTabTitle
+        case "projects": return projectsTabTitle
+        default: return focusTabTitle
+        }
+    }
+    private func paneBadgeColor(_ tone: String) -> Color {
+        switch tone {
+        case "bad": return BackplaneDesign.bad
+        case "run": return BackplaneDesign.accent
+        case "wait": return BackplaneDesign.warn
+        case "ok": return BackplaneDesign.ok
+        default: return BackplaneDesign.dim
+        }
+    }
+    @ViewBuilder private func paneHeader(_ id: String) -> some View {
+        let open = isPaneOpen(id)
+        let info = paneCount(id)
+        Button { togglePane(id) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(BackplaneDesign.dim)
+                    .frame(width: 12, alignment: .leading)
+                Text(paneTitle(id).uppercased())
+                    .dmono(12, bold: true)
+                    .foregroundStyle(BackplaneDesign.text)
+                if info.count > 0 {
+                    Text("\(info.count)")
+                        .dmono(11, bold: info.tone == "bad")
+                        .foregroundStyle(paneBadgeColor(info.tone))
                 }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 40)
+            .background(BackplaneDesign.panel)
+            .overlay(alignment: .top) { DLine() }
+            .overlay(alignment: .bottom) { DLine() }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .dataRow(BackplaneDesign.panel)
+        .id("pane." + id)
+        .accessibilityIdentifier("data.pane.head." + id)
+        .contextMenu {
+            Button(Tr.t("Move to top")) {
+                let rest = orderedTabIds.filter { $0 != id }
+                Task { await client.sidebarAct("tabs-order", ([id] + rest).joined(separator: ",")) }
+            }
+            Button(Tr.t("Move to bottom")) {
+                let rest = orderedTabIds.filter { $0 != id }
+                Task { await client.sidebarAct("tabs-order", (rest + [id]).joined(separator: ",")) }
             }
         }
-        .toolbarBackground(BackplaneDesign.panel, for: .tabBar).toolbarBackground(.visible, for: .tabBar)
+    }
+    private var tabs: some View {
+        ScrollViewReader { proxy in
+            List {
+                // At most one promo/permission banner at a time: alerts first, star promo only after alerts is resolved.
+                if client.alertsAsk && client.conn == .online {
+                    DataAlertsBanner(client: client).dataRow(BackplaneDesign.background)
+                } else {
+                    DataStarBanner(client: client).dataRow(BackplaneDesign.background)
+                }
+                awayRow
+                ForEach(orderedTabIds, id: \.self) { id in
+                    paneHeader(id)
+                    if isPaneOpen(id) {
+                        switch id {
+                        case "crew": crewPaneRows
+                        case "projects": projectsPaneRows
+                        default: focusPaneRows
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)
+            .background(BackplaneDesign.background).refreshable { await client.refresh() }
+            .accessibilityIdentifier("data.home.panes")
+            .overlay(alignment: .bottom) { reconnectingPill }
+            .onChange(of: client.sideTabs) { _, _ in paneOpenLocal = [:] }
+            .onChange(of: scrollToPane) { _, id in
+                guard !id.isEmpty else { return }
+                scrollToPane = ""
+                withAnimation { proxy.scrollTo("pane." + id, anchor: .top) }
+            }
+        }
         #if DEBUG
-        // a check without hands: BACKPLANE_TAB opens on a tab (focus|inbox, projects|bench, crew)
-        .task { if let t = ProcessInfo.processInfo.environment["BACKPLANE_TAB"], let h = HomeTab.parse(t) { tab = h } }
+        // a check without hands: BACKPLANE_TAB opens/scrolls to a pane (crew, focus|inbox, projects|bench)
+        .task {
+            if let t = ProcessInfo.processInfo.environment["BACKPLANE_TAB"], let h = HomeTab.parse(t) {
+                let id = h == .crew ? "crew" : (h == .bench ? "projects" : "focus")
+                jumpToPane(id)
+            }
+        }
         // BACKPLANE_CREW=1 opens the top bar's crew switcher
         .task { if ProcessInfo.processInfo.environment["BACKPLANE_CREW"] == "1" { try? await Task.sleep(nanoseconds: 2_000_000_000); crewSheet = true } }
         #endif
-        // a project link: the Bench, and its page
+        // a project link: unfold Projects and open its page
         .onChange(of: client.focusProject, initial: true) { _, id in
             guard !id.isEmpty else { return }
-            client.focusProject = ""; tab = .bench
+            client.focusProject = ""; jumpToPane("projects")
             if let r = client.sections.flatMap(\.rows).first(where: { $0.isProject && $0.id == id }) { path.append(DProjectRoute(key: r.key, title: r.title)) }
         }
     }
-    /// Inbox: Needs you, Running and Snoozed as the hub lists them. A row swipes left to snooze and right to settle. With nothing to need the
-    /// person and nothing running it says so, and offers Bub and the projects the person was in last.
-    private var inboxList: some View {
-        List {
-            // At most one promo/permission banner at a time on Inbox: alerts first, star promo only after alerts is resolved.
-            if client.alertsAsk && client.conn == .online {
-                DataAlertsBanner(client: client).dataRow(BackplaneDesign.background)
+    /// Focus pane rows: Needs you, Running, Unread, Agenda, Waiting and Snoozed as the hub lists them.
+    @ViewBuilder private var focusPaneRows: some View {
+        if Home.allClear(inboxSections.map(\.id)) { allClear }
+        ForEach(inboxSections) { s in
+            if s.kind == "note" {
+                DataNoteSection(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }).dataRow(BackplaneDesign.background)
             } else {
-                DataStarBanner(client: client).dataRow(BackplaneDesign.background)
-            }
-            awayRow
-            if Home.allClear(inboxSections.map(\.id)) { allClear }
-            ForEach(inboxSections) { s in
-                if s.kind == "note" {
-                    DataNoteSection(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }).dataRow(BackplaneDesign.background)
-                } else {
                 DataSectionHead(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
                 ForEach(s.rows) { r in
                     if s.kind == "agenda" {
@@ -533,12 +630,8 @@ struct DataThreadsView: View {
                             .padding(.leading, 14).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).dataRow(BackplaneDesign.background)
                 }
-                }
             }
         }
-        .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)
-        .background(BackplaneDesign.background).refreshable { await client.refresh() }.accessibilityIdentifier("data.home.inbox")
-        .overlay(alignment: .bottom) { reconnectingPill }
     }
     @ViewBuilder private func inboxRow(_ r: DSecRow, sectionId: String = "") -> some View {
         let faded = sectionId == "recent" && !r.unread
@@ -562,81 +655,59 @@ struct DataThreadsView: View {
             Text(Tr.t("Nothing needs you and nothing is running.")).dui(14).foregroundStyle(BackplaneDesign.dim)
             HStack(spacing: 8) {
                 if let b = bub { Button(Tr.t("Talk to Bub")) { path.append(b.thread) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("data.inbox.bub") }
-                Button(Tr.t("Open Projects")) { tab = .bench }.buttonStyle(DButton()).accessibilityIdentifier("data.inbox.bench")
+                Button(Tr.t("Open Projects")) { jumpToPane("projects") }.buttonStyle(DButton()).accessibilityIdentifier("data.inbox.bench")
             }.padding(.top, 4)
-        }.padding(.horizontal, 14).padding(.vertical, 18).frame(maxWidth: .infinity, alignment: .leading).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.inbox.clear")
-        // the projects the person was in last (the hub's Pinned, then Recent): three, a thumb away
-        let jump = Array(benchSections.filter { $0.id == "pinned" || $0.id == "active" }.flatMap(\.rows).prefix(3))
-        if !jump.isEmpty {
-            DHeading(text: Tr.t("Jump back in")).padding(.leading, 14).padding(.top, 10).padding(.bottom, 4).dataRow(BackplaneDesign.background)
-            ForEach(jump) { r in projectRow(r, tall: true) }
-        }
+        }.padding(.horizontal, 14).padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.inbox.clear")
     }
-    /// Crew: Bub, the bots and the rooms, then the old chats with no project.
-    private var crewList: some View {
+    /// Crew pane rows: Bub, the bots and the rooms, then old chats with no project.
+    @ViewBuilder private var crewPaneRows: some View {
         let isEmptyCrew = client.bots.allSatisfy({ $0.thread.isEmpty }) && client.rooms.isEmpty && client.history.count == 0
-        return Group {
-            if isEmptyCrew {
-                VStack(spacing: 12) {
-                    Image(systemName: "person.2").font(.system(size: 32)).foregroundStyle(BackplaneDesign.faint)
-                    Text(client.listsLoaded ? Tr.t("No bots or rooms yet. The ones you make show here.") : Tr.t("Loading…")).dui(14).foregroundStyle(BackplaneDesign.dim).multilineTextAlignment(.center)
-                    if client.listsLoaded {
-                        Button(Tr.t("New bot")) { newThread = Home.chats }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("crew.new.bot")
-                    }
+        if isEmptyCrew {
+            HStack(spacing: 10) {
+                Text(client.listsLoaded ? Tr.t("No bots or rooms yet. The ones you make show here.") : Tr.t("Loading…")).dui(13).foregroundStyle(BackplaneDesign.dim)
+                Spacer(minLength: 0)
+                if client.listsLoaded {
+                    Button(Tr.t("New bot")) { newThread = Home.chats }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("crew.new.bot")
                 }
-                .padding(32)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(BackplaneDesign.background)
-                .accessibilityIdentifier("crew.empty")
-            } else {
-                List {
-                    bubRows
-                    awayRow
-                    crewRows
-                    historyRows
-                }
-                .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)
-                .background(BackplaneDesign.background).refreshable { await client.refresh() }
             }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .dataRow(BackplaneDesign.background)
+            .accessibilityIdentifier("crew.empty")
+        } else {
+            bubRows
+            crewRows
+            historyRows
         }
-        .accessibilityIdentifier("data.home.crew")
-        .overlay(alignment: .bottom) { reconnectingPill }
     }
-    /// Bench: the projects as the hub sections them. Pinned and Recent (the ones the person was in last) are tall rows on top; the groups, All
-    /// projects and Quiet are folds under them, so no one scrolls through every project to reach a board.
-    private var benchList: some View {
-        List {
-            noProjects
-            Button { addingProject = true } label: {
-                HStack(spacing: 8) { Image(systemName: "plus").font(.system(size: 14, weight: .medium)).frame(width: 20); Text(Tr.t("Add project")).dui(15, weight: .medium); Spacer(minLength: 0) }
-                    .foregroundStyle(BackplaneDesign.accent).padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.project.add")
-            ForEach(benchSections) { s in
-                DataSectionHead(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
-                    .contextMenu { if s.rename { Button(Tr.t("Rename group"), systemImage: "pencil") { groupTitle = s.title; renamingGroup = s.group } } }
-                ForEach(s.rows) { r in
-                    projectRow(r, faded: s.id == "quiet" || s.id == "archived", tall: s.id == "pinned" || s.id == "active")
-                    // its live swarms (the client's own rows, feature swarm), above its threads; their members have no rows
-                    if client.has("swarm") && !r.folded { ForEach(Swarm.listed(client.swarms, project: r.id).filter { x in !(client.sections.first { $0.id == "needs" }?.rows.contains { $0.swarmRoom == x.id } ?? false) }) { x in DataSwarmRow(row: x) { path.append(DSwarmRoute(id: x.id, name: x.name)) }.dataRow(BackplaneDesign.background) } }
-                    ForEach(r.threads) { t in DataSectionThread(r: t, indent: 36) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
-                    if !r.folded && (r.doneCount > 0 || r.doneOpen) && !r.doneToggle.isEmpty {
-                        Button { client.toggleSection(r.doneToggle) } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: r.doneOpen ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
-                                Text(Tr.gpui_sections_done(n: r.doneCount)).dmono(11).foregroundStyle(BackplaneDesign.faint)
-                                Spacer(minLength: 0)
-                            }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 30).contentShape(Rectangle())
-                        }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.done." + r.key)
-                        if r.doneOpen {
-                            ForEach(r.done) { t in DataSectionThread(r: t, indent: 36) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
-                        }
+    /// Projects pane rows: Pinned, Recent, groups, All projects and Quiet as the hub sections them.
+    @ViewBuilder private var projectsPaneRows: some View {
+        noProjects
+        Button { addingProject = true } label: {
+            HStack(spacing: 8) { Image(systemName: "plus").font(.system(size: 14, weight: .medium)).frame(width: 20); Text(Tr.t("Add project")).dui(15, weight: .medium); Spacer(minLength: 0) }
+                .foregroundStyle(BackplaneDesign.accent).padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.project.add")
+        ForEach(benchSections) { s in
+            DataSectionHead(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
+                .contextMenu { if s.rename { Button(Tr.t("Rename group"), systemImage: "pencil") { groupTitle = s.title; renamingGroup = s.group } } }
+            ForEach(s.rows) { r in
+                projectRow(r, faded: s.id == "quiet" || s.id == "archived", tall: s.id == "pinned" || s.id == "active")
+                // its live swarms (the client's own rows, feature swarm), above its threads; their members have no rows
+                if client.has("swarm") && !r.folded { ForEach(Swarm.listed(client.swarms, project: r.id).filter { x in !(client.sections.first { $0.id == "needs" }?.rows.contains { $0.swarmRoom == x.id } ?? false) }) { x in DataSwarmRow(row: x) { path.append(DSwarmRoute(id: x.id, name: x.name)) }.dataRow(BackplaneDesign.background) } }
+                ForEach(r.threads) { t in DataSectionThread(r: t, indent: 36) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
+                if !r.folded && (r.doneCount > 0 || r.doneOpen) && !r.doneToggle.isEmpty {
+                    Button { client.toggleSection(r.doneToggle) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: r.doneOpen ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
+                            Text(Tr.gpui_sections_done(n: r.doneCount)).dmono(11).foregroundStyle(BackplaneDesign.faint)
+                            Spacer(minLength: 0)
+                        }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 30).contentShape(Rectangle())
+                    }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.done." + r.key)
+                    if r.doneOpen {
+                        ForEach(r.done) { t in DataSectionThread(r: t, indent: 36) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
                     }
                 }
             }
         }
-        .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)
-        .background(BackplaneDesign.background).refreshable { await client.refresh() }.accessibilityIdentifier("data.home.bench")
-        .overlay(alignment: .bottom) { reconnectingPill }
     }
     /// A project row of the Bench (and of the Inbox's Jump back in): a press opens its page, a long press its menu.
     private func projectRow(_ r: DSecRow, faded: Bool = false, tall: Bool = false) -> some View {
@@ -795,7 +866,7 @@ struct DataThreadsView: View {
                 Button { crewAfter = { newThread = Home.chats }; crewSheet = false } label: {
                     Label(Tr.t("New bot"), systemImage: "plus").dmono(12).foregroundStyle(BackplaneDesign.dim)
                 }.buttonStyle(.plain).accessibilityIdentifier("data.crew.switch.new")
-                Button { tab = .crew; crewSheet = false } label: {
+                Button { jumpToPane("crew"); crewSheet = false } label: {
                     HStack(spacing: 3) { Text(Tr.t("Crew")).dmono(12); Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)) }.foregroundStyle(BackplaneDesign.dim)
                 }.buttonStyle(.plain).accessibilityIdentifier("data.crew.switch.tab")
             }

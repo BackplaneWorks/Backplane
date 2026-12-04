@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 330253,
+  "totalAssetGzipBytes": 331987,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -553,8 +553,8 @@
     "web/src/settings-model.ts": "c2a57a60c902d13cbfa07473438b0c41226192293f2e0ae77211e97ccf1f1e7c",
     "web/src/settings.ts": "f56b83fcb7940edc2965684570a811940063efa0f30e0a4e237c9b300222c0cb",
     "web/src/shell.css": "1b5ad2ac7552162c846720657476fdc015c5c5721a4b3304a59930e2e38ad5e5",
-    "web/src/sidebar-lifecycle.css": "3dac314d46d8cf64c0a92b895b768133ddf8e85b15f58f7a953dd010a25afaba",
-    "web/src/sidebar.ts": "80cb5c6fa03d12d7e8ff896108e3bcdc2c53fde9c6df2a0702f43e482ec0b9d6",
+    "web/src/sidebar-lifecycle.css": "c3e36d9e6157479a1dd3669bb6b5a45ca4556676539fc6f6ab8a01ef83c267fc",
+    "web/src/sidebar.ts": "0a1c338902eebe2c9f130e1f010ec9ee71817a1e00e6005cffeea24e846e0f9a",
     "web/src/streamer.ts": "6a9199ee7bb50d1c12aa87dc7ff76b1842ca2aa4662fc7fe63da33e20870856f",
     "web/src/sub-view.ts": "8781feb9d33ffcb443f03ceb284f7eb87003758c092a6823f95c7716082f5ebb",
     "web/src/swarm-need.ts": "503bbf5ffe0389f068847571c792321b0ad5c8d26a18c73b8e41c0a8989e227f",
@@ -600,9 +600,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 726658,
-      "gzipBytes": 202449,
-      "sha256": "af194285379351553719efa057b0741c3823bf397f055f1d703d82261748fca9"
+      "bytes": 731620,
+      "gzipBytes": 203900,
+      "sha256": "566da7c85213cfc515ccd1934c9edd1d0321d219c61e4f70759305d4a53807c8"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -625,9 +625,9 @@
       "sha256": "c48e1dd0dce948bc730ecb00d101551abd3a6279cd1dbb63ddfe0845f7b64415"
     },
     "assets/style.css": {
-      "bytes": 143901,
-      "gzipBytes": 23148,
-      "sha256": "abfa74775a4e89e5ecd0e2701bdb0ad3cec30c57a7c937b47462cfd031d3cae4"
+      "bytes": 145439,
+      "gzipBytes": 23431,
+      "sha256": "abb398b69f738ae384880f202f85c3876c82d45e65197517d590854fd0b6677e"
     },
     "assets/terminal.js": {
       "bytes": 300931,

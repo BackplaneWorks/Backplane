@@ -579,134 +579,204 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                 }
             }
             if (!searchOpen || q.isBlank()) {
+                val sideTabOf = { id: String -> DataClient.sideTabs.firstOrNull { it.id == id } }
+                val focusTitle = sideTabOf("focus")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_focus
+                val projectsTitle = sideTabOf("projects")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_projects
+                val crewTitle = sideTabOf("crew")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_crew
+                val focusBadge = sideTabOf("focus")?.takeIf { it.tone == "bad" }?.count ?: partition.needsCount
+                val localCrewAsks = DataClient.bots.count { b -> b.thread.isNotEmpty() && (DataClient.threads.firstOrNull { it.id == b.thread }?.waiting ?: 0) > 0 }
+                val crewBadge = maxOf(sideTabOf("crew")?.count ?: 0, localCrewAsks)
+                val validTabs = listOf("crew", "focus", "projects")
+                val orderedTabs = buildList {
+                    DataClient.sideTabs.map { it.id }.filter { it in validTabs }.forEach { if (it !in this) add(it) }
+                    validTabs.forEach { if (it !in this) add(it) }
+                }
+                val paneOpenLocal = remember { mutableStateMapOf<String, Boolean>() }
+                LaunchedEffect(DataClient.sideTabs) { paneOpenLocal.clear() }
+                fun isPaneOpen(id: String): Boolean = paneOpenLocal[id] ?: sideTabOf(id)?.open ?: true
+                fun togglePane(id: String) {
+                    paneOpenLocal[id] = !isPaneOpen(id)
+                    DataClient.sidebarAct("pane-fold", id)
+                }
+                val bots = DataClient.bots.filter { !it.uber && it.thread.isNotEmpty() }
+                val rooms = DataClient.rooms
+                val hist = DataClient.history
+
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    when (tab) {
-                        HomeTab.INBOX -> {
-                            LazyColumn(Modifier.fillMaxSize().testTag("home.list")) {
-                                item("inbox.machines") { MachineChips() }
-                                if (partition.inboxEmpty) {
-                                    item("inbox.clear") {
-                                        InboxAllClearCard(
-                                            bub = uberBot,
-                                            quickProjects = partition.quickJumpProjects(3),
-                                            openBub = open,
-                                            openProject = { showSec(it) },
-                                            openBench = { tab = HomeTab.BENCH },
-                                        )
-                                    }
-                                    // keep Waiting/Snoozed reachable underneath All clear
-                                    inboxItems(quietInbox(partition.inbox), open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
-                                } else {
-                                    inboxItems(partition.inbox, open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
-                                }
+                    LazyColumn(Modifier.fillMaxSize().testTag("home.list"), state = listState) {
+                        item("panes.machines") { MachineChips() }
+                        for ((idx, tabId) in orderedTabs.withIndex()) {
+                            val openNow = isPaneOpen(tabId)
+                            val title = when (tabId) {
+                                "crew" -> crewTitle
+                                "projects" -> projectsTitle
+                                else -> focusTitle
                             }
-                        }
-                        HomeTab.CREW -> {
-                            val bots = DataClient.bots.filter { !it.uber && it.thread.isNotEmpty() }
-                            val rooms = DataClient.rooms
-                            LazyColumn(Modifier.fillMaxSize().testTag("home.crew")) {
-                                uberBot?.let { b ->
-                                    item("crew.bub") {
-                                        Row(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 50.dp)
-                                                .clickable { open(b.thread) }
-                                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                                                .testTag("crew.bub"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 36.dp, botNeeds(b))
-                                            else DMono("@", dcs.primary, 15, bold = true)
-                                            Spacer(Modifier.width(10.dp))
-                                            Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
-                                            Text(onMachine(b.note.ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
-                                        }
-                                    }
-                                }
-                                if (bots.isNotEmpty()) {
-                                    item("crew.bots.head") { DMono(Msg.plane_heading_bots.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 14.dp, top = 10.dp, bottom = 4.dp), bold = true) }
-                                    items(bots, key = { "cb:${it.id}" }) { b ->
-                                        Row(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 46.dp)
-                                                .combinedClickable(onClick = { open(b.thread) }, onLongClick = if (b.delete) ({ botDelete = b }) else null)
-                                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                                                .testTag("side.@${b.name}"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 26.dp, botNeeds(b))
-                                            else DMono("@", dcs.primary, 14, bold = true)
-                                            Spacer(Modifier.width(10.dp))
-                                            Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
-                                            Text(onMachine(b.note.ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
-                                        }
-                                    }
-                                }
-                                if (rooms.isNotEmpty()) {
-                                    item("crew.rooms.head") { DMono(Msg.plane_heading_rooms.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 14.dp, top = 12.dp, bottom = 4.dp), bold = true) }
-                                    items(rooms, key = { "cr:${it.id}" }) { r ->
-                                        Row(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 46.dp)
-                                                .combinedClickable(onClick = { openRoom(r) }, onLongClick = if (r.delete) ({ roomDelete = r }) else null)
-                                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                                                .testTag("side.#${r.name}"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
-                                                DMono("#", dcs.primary, 14, bold = true)
+                            val count = when (tabId) {
+                                "crew" -> crewBadge
+                                "focus" -> focusBadge
+                                else -> sideTabOf("projects")?.count ?: 0
+                            }
+                            val tone = when (tabId) {
+                                "crew" -> if (crewBadge > 0) (sideTabOf("crew")?.tone?.ifEmpty { "bad" } ?: "bad") else ""
+                                "focus" -> if (focusBadge > 0) (sideTabOf("focus")?.tone?.ifEmpty { "bad" } ?: "bad") else ""
+                                else -> sideTabOf("projects")?.tone ?: ""
+                            }
+                            item("pane.head.$tabId") {
+                                val dragMod = Modifier.pointerInput(orderedTabs, tabId) {
+                                    var dy = 0f
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { dy = 0f },
+                                        onDragCancel = { dy = 0f },
+                                        onDragEnd = {
+                                            val target = when {
+                                                dy > 40f && idx + 1 < orderedTabs.size -> idx + 1
+                                                dy < -40f && idx > 0 -> idx - 1
+                                                else -> -1
                                             }
-                                            Spacer(Modifier.width(10.dp))
-                                            Text(r.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
-                                            if (r.mark.isNotEmpty()) Text(r.mark, color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1)
-                                        }
-                                    }
+                                            dy = 0f
+                                            if (target >= 0) {
+                                                val next = orderedTabs.toMutableList()
+                                                val moved = next.removeAt(idx)
+                                                next.add(target, moved)
+                                                DataClient.sidebarAct("tabs-order", next.joinToString(","))
+                                            }
+                                        },
+                                        onDrag = { _, dragAmount -> dy += dragAmount.y },
+                                    )
                                 }
-                                if (uberBot == null && bots.isEmpty() && rooms.isEmpty()) {
-                                    item("crew.empty") {
-                                        Column(Modifier.fillMaxWidth().padding(32.dp).testTag("crew.empty"), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text(if (DataClient.listsLoaded) Msg.mobile_crew_empty else Msg.viewer_loading, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant)) {
+                                    DLine()
+                                    Row(
+                                        dragMod
+                                            .fillMaxWidth()
+                                            .heightIn(min = 40.dp)
+                                            .clickable { togglePane(tabId) }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                                            .testTag("home.pane.$tabId"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            if (openNow) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                                            null,
+                                            tint = dcs.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        DMono(title.uppercase(), dcs.onSurface, 12, bold = true)
+                                        if (count > 0) {
+                                            val badgeColor = when (tone) {
+                                                "bad" -> dcs.error
+                                                "run" -> dcs.primary
+                                                "wait" -> dwarn
+                                                "ok" -> dok
+                                                else -> dcs.onSurfaceVariant
+                                            }
+                                            DMono("$count", badgeColor, 11, bold = tone == "bad")
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        if (tabId == "projects") {
+                                            IconButton(onClick = addProject, modifier = Modifier.size(32.dp).testTag("home.add")) {
+                                                Icon(Icons.Default.Add, Msg.sidebar_add_project, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                            }
                                         }
                                     }
+                                    DLine()
                                 }
                             }
-                        }
-                        HomeTab.BENCH -> {
-                            val hist = DataClient.history
-                            Column(Modifier.fillMaxSize()) {
-                                Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (DataClient.has("search") && !searchOpen) {
-                                        Row(
-                                            Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 40.dp)
-                                                .clip(dShape)
-                                                .background(dview)
-                                                .border(BorderStroke(1.dp, dcs.outlineVariant), dShape)
-                                                .clickable { searchOpen = true }
-                                                .padding(horizontal = 10.dp)
-                                                .testTag("home.bench.search"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Icon(Icons.Default.Search, null, tint = dfaint, modifier = Modifier.size(16.dp))
-                                            DText(Msg.android_search_hint, dfaint, 15, lines = 1)
+                            if (!openNow) continue
+                            when (tabId) {
+                                "crew" -> {
+                                    uberBot?.let { b ->
+                                        item("crew.bub") {
+                                            Row(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 50.dp)
+                                                    .clickable { open(b.thread) }
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                    .testTag("crew.bub"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 36.dp, botNeeds(b))
+                                                else DMono("@", dcs.primary, 15, bold = true)
+                                                Spacer(Modifier.width(10.dp))
+                                                Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
+                                                Text(onMachine(b.note.ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
+                                            }
                                         }
-                                    } else Spacer(Modifier.weight(1f))
-                                    IconButton(onClick = addProject, modifier = Modifier.testTag("home.add")) { Icon(Icons.Default.Add, Msg.sidebar_add_project, tint = dcs.onSurfaceVariant) }
+                                    }
+                                    if (bots.isNotEmpty()) {
+                                        item("crew.bots.head") { DMono(Msg.plane_heading_bots.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 14.dp, top = 10.dp, bottom = 4.dp), bold = true) }
+                                        items(bots, key = { "cb:${it.id}" }) { b ->
+                                            Row(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 46.dp)
+                                                    .combinedClickable(onClick = { open(b.thread) }, onLongClick = if (b.delete) ({ botDelete = b }) else null)
+                                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                                                    .testTag("side.@${b.name}"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 26.dp, botNeeds(b))
+                                                else DMono("@", dcs.primary, 14, bold = true)
+                                                Spacer(Modifier.width(10.dp))
+                                                Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                                                Text(onMachine(b.note.ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                    if (rooms.isNotEmpty()) {
+                                        item("crew.rooms.head") { DMono(Msg.plane_heading_rooms.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 14.dp, top = 12.dp, bottom = 4.dp), bold = true) }
+                                        items(rooms, key = { "cr:${it.id}" }) { r ->
+                                            Row(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 46.dp)
+                                                    .combinedClickable(onClick = { openRoom(r) }, onLongClick = if (r.delete) ({ roomDelete = r }) else null)
+                                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                                                    .testTag("side.#${r.name}"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
+                                                    DMono("#", dcs.primary, 14, bold = true)
+                                                }
+                                                Spacer(Modifier.width(10.dp))
+                                                Text(r.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                                                if (r.mark.isNotEmpty()) Text(r.mark, color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                    if (uberBot == null && bots.isEmpty() && rooms.isEmpty()) {
+                                        item("crew.empty") {
+                                            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp).testTag("crew.empty")) {
+                                                Text(if (DataClient.listsLoaded) Msg.mobile_crew_empty else Msg.viewer_loading, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 14.sp)
+                                            }
+                                        }
+                                    }
                                 }
-                                MachineChips()
-                                DLine()
-                                LazyColumn(Modifier.fillMaxSize().testTag("home.bench"), state = listState) {
+                                "focus" -> {
+                                    if (partition.inboxEmpty) {
+                                        item("inbox.clear") {
+                                            InboxAllClearCard(
+                                                bub = uberBot,
+                                                quickProjects = emptyList(),
+                                                openBub = open,
+                                                openProject = { showSec(it) },
+                                                openBench = { if (!isPaneOpen("projects")) togglePane("projects") },
+                                            )
+                                        }
+                                        inboxItems(quietInbox(partition.inbox), open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
+                                    } else {
+                                        inboxItems(partition.inbox, open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
+                                    }
+                                }
+                                else -> {
                                     if (!benchShows(partition.bench)) {
-                                        // no project yet; or the hub's sections lag behind a project this phone knows: say Loading and ask for them again
                                         val none = DataClient.projects.isEmpty()
                                         item("bench.empty") {
                                             if (!none) LaunchedEffect(DataClient.projects.size) { DataClient.loadSections() }
-                                            Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                                 Text(if (DataClient.listsLoaded && none) Msg.android_projects_none else Msg.viewer_loading, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
                                                 if (DataClient.listsLoaded && none) { Spacer(Modifier.height(12.dp)); DBtn(Msg.android_project_add, true, true, onClick = addProject) }
                                             }
@@ -732,82 +802,6 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                         }
                     }
                     ReconnectingPill()
-                }
-            }
-            // the keyboard up (search): the tabs give their room to the list
-            @OptIn(ExperimentalLayoutApi::class)
-            val imeUp = WindowInsets.isImeVisible
-            if (!imeUp) DLine()
-            if (!imeUp) NavigationBar(containerColor = dcs.surfaceVariant, tonalElevation = 0.dp, modifier = Modifier.testTag("home.tabs")) {
-                val sideTabOf = { id: String -> DataClient.sideTabs.firstOrNull { it.id == id } }
-                val focusTitle = sideTabOf("focus")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_focus
-                val projectsTitle = sideTabOf("projects")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_projects
-                val crewTitle = sideTabOf("crew")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_crew
-                val focusBadge = sideTabOf("focus")?.takeIf { it.tone == "bad" }?.count ?: partition.needsCount
-                val localCrewAsks = DataClient.bots.count { b -> b.thread.isNotEmpty() && (DataClient.threads.firstOrNull { it.id == b.thread }?.waiting ?: 0) > 0 }
-                val crewBadge = maxOf(sideTabOf("crew")?.count ?: 0, localCrewAsks)
-                val validTabs = listOf("focus", "projects", "crew")
-                val orderedTabs = buildList {
-                    DataClient.sideTabs.map { it.id }.filter { it in validTabs }.forEach { if (it !in this) add(it) }
-                    validTabs.forEach { if (it !in this) add(it) }
-                }
-                for ((idx, tabId) in orderedTabs.withIndex()) {
-                    val dragMod = Modifier.pointerInput(orderedTabs, tabId) {
-                        var dx = 0f
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { dx = 0f },
-                            onDragCancel = { dx = 0f },
-                            onDragEnd = {
-                                val target = when {
-                                    dx > 40f && idx + 1 < orderedTabs.size -> idx + 1
-                                    dx < -40f && idx > 0 -> idx - 1
-                                    else -> -1
-                                }
-                                dx = 0f
-                                if (target >= 0) {
-                                    val next = orderedTabs.toMutableList()
-                                    val moved = next.removeAt(idx)
-                                    next.add(target, moved)
-                                    DataClient.sidebarAct("tabs-order", next.joinToString(","))
-                                }
-                            },
-                            onDrag = { _, dragAmount -> dx += dragAmount.x },
-                        )
-                    }
-                    when (tabId) {
-                        "focus" -> NavigationBarItem(
-                            selected = tab == HomeTab.INBOX,
-                            onClick = { tab = HomeTab.INBOX; searchOpen = false; q = "" },
-                            icon = {
-                                BadgedBox(badge = { if (focusBadge > 0) Badge(containerColor = dcs.error, contentColor = dcs.onError) { DMono("$focusBadge", dcs.onError, 10, bold = true) } }) {
-                                    Icon(Icons.Default.Inbox, focusTitle)
-                                }
-                            },
-                            label = { Text(focusTitle, color = if (tab == HomeTab.INBOX) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.INBOX) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
-                            colors = NavigationBarItemDefaults.colors(selectedIconColor = dcs.primary, unselectedIconColor = dcs.onSurfaceVariant, indicatorColor = dcs.primary.copy(alpha = 0.14f)),
-                            modifier = dragMod.testTag("home.tab.inbox"),
-                        )
-                        "projects" -> NavigationBarItem(
-                            selected = tab == HomeTab.BENCH,
-                            onClick = { tab = HomeTab.BENCH; searchOpen = false; q = "" },
-                            icon = { Icon(Icons.Default.DeveloperBoard, projectsTitle) },
-                            label = { Text(projectsTitle, color = if (tab == HomeTab.BENCH) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.BENCH) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
-                            colors = NavigationBarItemDefaults.colors(selectedIconColor = dcs.primary, unselectedIconColor = dcs.onSurfaceVariant, indicatorColor = dcs.primary.copy(alpha = 0.14f)),
-                            modifier = dragMod.testTag("home.tab.bench"),
-                        )
-                        else -> NavigationBarItem(
-                            selected = tab == HomeTab.CREW,
-                            onClick = { tab = HomeTab.CREW; searchOpen = false; q = "" },
-                            icon = {
-                                BadgedBox(badge = { if (crewBadge > 0) Badge(containerColor = dcs.error, contentColor = dcs.onError) { DMono("$crewBadge", dcs.onError, 10, bold = true) } }) {
-                                    Icon(Icons.Default.Groups, crewTitle)
-                                }
-                            },
-                            label = { Text(crewTitle, color = if (tab == HomeTab.CREW) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (tab == HomeTab.CREW) FontWeight.Bold else FontWeight.Medium, maxLines = 1) },
-                            colors = NavigationBarItemDefaults.colors(selectedIconColor = dcs.primary, unselectedIconColor = dcs.onSurfaceVariant, indicatorColor = dcs.primary.copy(alpha = 0.14f)),
-                            modifier = dragMod.testTag("home.tab.crew"),
-                        )
-                    }
                 }
             }
         } else {

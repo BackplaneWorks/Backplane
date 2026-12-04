@@ -22,8 +22,8 @@ check(Home.tab(section: "chats", kind: "threads", tab: "projects") == .bench, "e
 check(Home.tab(section: "x", kind: "unknown", tab: "crew") == .crew, "explicit crew tab")
 check(HomeTab.parse("focus") == .inbox && HomeTab.parse("projects") == .bench && HomeTab.parse("crew") == .crew && HomeTab.parse("inbox") == .inbox && HomeTab.parse("bench") == .bench, "HomeTab parses focus/projects/crew and legacy names")
 check(Home.allClear([]) && Home.allClear(["recent", "agenda", "chats", "snoozed", "stale"]) && !Home.allClear(["needs", "recent"]) && !Home.allClear(["running", "agenda"]), "All clear when nothing needs you and nothing is running")
-let sideTabs = (try? JSONDecoder().decode([DSideTab].self, from: Data(#"[{"id":"focus","title":"Focus","count":4,"tone":"bad"},{"id":"projects","title":"Projects","count":41,"tone":""},{"id":"crew","title":"Crew","count":1,"tone":"bad"}]"#.utf8))) ?? []
-check(sideTabs.count == 3 && sideTabs[0].title == "Focus" && sideTabs[0].count == 4 && sideTabs[0].tone == "bad" && sideTabs[1].count == 41, "DSideTab decodes hub tabs", sideTabs)
+let sideTabs = (try? JSONDecoder().decode([DSideTab].self, from: Data(#"[{"id":"crew","title":"Crew","count":1,"tone":"bad","open":false,"size":250},{"id":"focus","title":"Focus","count":4,"tone":"bad"},{"id":"projects","title":"Projects","count":41,"tone":""}]"#.utf8))) ?? []
+check(sideTabs.count == 3 && sideTabs[0].title == "Crew" && sideTabs[0].open == false && sideTabs[0].size == 250 && sideTabs[1].open == true && sideTabs[1].size == 40 && sideTabs[2].count == 41, "DSideTab decodes hub tabs with open/size", sideTabs)
 
 // the status pill: the hub's label and tone as they come
 check(Home.pill(label: "Approve", tone: "bad", word: "needs", want: "approval") == HomePill(label: "Approve", tone: "bad", symbol: "exclamationmark"), "the hub's label and tone")
