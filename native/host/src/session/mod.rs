@@ -192,6 +192,17 @@ impl Hub {
             let v = self.sub_view_for(th, k).await; if let Some(o) = params.as_object_mut() { o.insert("subView".into(), v); } } }
         if let (Some(o), true) = (params.as_object_mut(), p.get("session").map_or(false, Value::is_object)) { o.insert("session".into(), actor::input(c.client, &view_id, &p)); }
         { let reads = actor::take_reads(c.client, &view_id, &p["target"]); if let Some(o) = params.as_object_mut() { o.remove("reads"); if !reads.is_empty() { o.insert("reads".into(), Value::Array(reads)); } } }   // only the hub says what it read
+        // Hub.autosettle.read_view: mark the opened thread read before building the view so the reply itself reflects the read state immediately.
+        let mut rev = rev;
+        if m == "view.open" {
+            let th = match p["target"]["kind"].as_str() { Some("thread") => p["target"]["id"].as_str().map(str::to_string), Some("bot") => bot.as_ref().map(|(_, t)| t.clone()), _ => None };
+            if let (Some(th), Some(pol)) = (th.filter(|t| !t.is_empty() && acknowledges(m, self.far().map_or(false, |f| f.has(t)))), crate::statehost::policies()) {
+                let evs = pol.read(&th, now_ms() / 1000).await;
+                if !evs.is_empty() && self.commit_many(&evs).await.is_ok() {
+                    rev = self.revision().await;
+                }
+            }
+        }
         actor::set_local(&mut params, actor::local_in(c.client, &view_id, m, &p["target"]));
         let mut pol = match self.presenter.view(&params).await { Ok(v) => v, Err(e) => { eprintln!("view unavailable: target {} action {:?}{}: {e:#}", params["target"]["kind"].as_str().unwrap_or("?"), params["action"].as_str().unwrap_or(""), field_of(&params)); return vec![unavailable(&id)] } }; // (content-free: kind, action and the presenter's reason)
         // the policy's verdicts on the request: a refused native-sidebar-page action (Hub.thin.act.native) and a target that does not exist
@@ -210,16 +221,6 @@ impl Hub {
         if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) { o.insert("home".into(), crate::net::home::now(&self.arc()).await); }
         if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), w); } }
         let result = Self::delta_reply(c, &p, result);
-        // Hub.autosettle.read_view: runs after any rendered view.open (its context's anchor is always 0, `Hub.thin.dispatch` kind 0, so the request's
-        // own `anchor` plays no part); errors never get here. Only a mirror (hub.far().has) is left out. The policies decide (0 or 1 SettingSet
-        // autosettle.read.<t>); committed in a spawned task after the answer is built.
-        if m == "view.open" {
-            let th = match p["target"]["kind"].as_str() { Some("thread") => p["target"]["id"].as_str().map(str::to_string), Some("bot") => bot.as_ref().map(|(_, t)| t.clone()), _ => None };
-            if let (Some(th), Some(pol)) = (th.filter(|t| !t.is_empty() && acknowledges(m, self.far().map_or(false, |f| f.has(t)))), crate::statehost::policies()) {
-                let me = self.arc();
-                tokio::spawn(async move { let evs = pol.read(&th, now_ms() / 1000).await; if !evs.is_empty() { let _ = me.commit_many(&evs).await; } });
-            }
-        }
         let answer = json!({"t":"reply","id":id,"ok":true,"result":result});
         if p.get("viewControl") != Some(&json!(1)) { return vec![answer] } // as the JS hub: sent whole, the client refuses it
         // Measure serialized byte length without allocating a full JSON String unless segmentation is actually needed.

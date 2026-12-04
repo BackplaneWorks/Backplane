@@ -35,9 +35,18 @@ pub fn glyph_token(t: &Value) -> &'static str {
 }
 /// The width of a row's glyph slot (its icon is 12 px), so every row's title starts on one edge.
 pub const GLYPH: f32 = 14.;
-/// A row's status glyph: the hub's `glyph` (present/sections.rs `glyph`: asks, works, finished, failed, waits) in its tone's colour; a row of
-/// an older hub keeps its 6 px dot, centred in the same slot.
+/// The size of a project badge on Focus rows (larger than the 14 px project-tree mark so projects read at a glance).
+pub const FOCUS_BADGE: f32 = 18.;
+/// Whether a thread row carries its project's badge (`icon` or `css`: sent on Focus rows).
+pub fn has_project_badge(t: &Value) -> bool { !string(t, "icon").is_empty() || !string(t, "css").is_empty() }
+/// A row's leading mark: on Focus rows, the project's own larger badge (or chat icon for project-free Chats); elsewhere, its status glyph or 6 px dot.
 pub fn dot(light: bool, t: &Value) -> AnyElement {
+    if has_project_badge(t) {
+        return div().w(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(super::badge::mark_sized(light, t, FOCUS_BADGE)).into_any_element()
+    }
+    if t["chat"] == true {
+        return div().w(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(crate::art::icon("message-square", 15., theme::color(light, "dim"))).into_any_element()
+    }
     let g = t["glyph"].as_str().unwrap_or("");
     let g = if g.is_empty() && t["status"] == "snoozed" { "clock" } else { g };
     if !g.is_empty() {
@@ -154,13 +163,10 @@ pub fn inbox_extra(t: &Value) -> usize { ["detail", "next"].iter().filter(|k| !s
 pub fn inbox_height(t: &Value) -> f32 { 42. + 16. * inbox_extra(t) as f32 }
 /// How the hub's `checks` word reads on a row: its mark and colour token ("passed": a tick in the ok colour, "failed": a cross in the bad one).
 pub fn checks_mark(word: &str) -> Option<(&'static str, &'static str)> { match word { "passed" => Some(("\u{2713}", "ok")), "failed" => Some(("\u{d7}", "bad")), _ => None } }
-/// What a row's label line says after its age: how its checks went, then the pull requests and commits it names (`refs`), each opening its link
+/// What a row's label line says after its project: the pull requests and commits it names (`refs`), each opening its link
 /// in the browser when it has one (a press on one does not select the row).
 pub fn inbox_facts(light: bool, t: &Value, id: &str) -> Vec<AnyElement> {
     let mut out = vec![];
-    if let Some((mark, token)) = checks_mark(&string(t, "checks")) {
-        out.push(div().flex_shrink_0().text_color(theme::color(light, token)).child(/* i18n-ok: a mark and a catalog word */ format!("{mark} {}", crate::i18n::t("review.checks"))).into_any_element());
-    }
     for (i, r) in t["refs"].as_array().into_iter().flatten().take(3).enumerate() {
         let (label, url) = (string(r, "label"), string(r, "url")); if label.is_empty() { continue }
         let chip = div().id(SharedString::from(format!("ref-{id}-{i}"))).flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(theme::color(light, "dim")).child(label);
@@ -235,7 +241,14 @@ pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &st
         // title loses a letter to it), then its age. Under the pointer the project and the age give their place whole to the row's actions
         .child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(string(t, "title")))
         .child(div().flex_1().min_w_0().flex().justify_end().group_hover(group.clone(), |s| s.min_w(px(40.)))
-            .children((!sub.trim().is_empty()).then(|| div().group_hover(group.clone(), |s| s.invisible()).min_w_0().max_w(crate::scale::tpx(64.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(sub.trim().to_string()))))
+            .children((!sub.trim().is_empty()).then(|| {
+                let proj_id = string(t, "projectId");
+                let accent = c("accent");
+                div().id(SharedString::from(format!("cproj-{id}"))).group_hover(group.clone(), |s| s.invisible()).min_w_0().max_w(crate::scale::tpx(76.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("dim"))
+                    .when(!proj_id.is_empty(), |d| d.cursor_pointer().hover(move |s| s.text_color(accent).underline())
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.open_project(proj_id.clone(), cx); })))
+                    .child(sub.trim().to_string())
+            })))
         .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id))
         .child(div().flex_shrink_0().group_hover(group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago"))))
         .child(actions_of(cx, light, t, group.clone(), &hover_actions(t)).absolute().right(px(8.)).top_0().bottom_0().pl(px(4.)).pr(px(2.)).group_hover(group, move |s| s.bg(raise)))
@@ -265,7 +278,7 @@ pub fn wait_due_row(cx: &mut Context<Backplane>, light: bool, t: &Value, ctl: &m
     crate::ui::with_rect(div().id(SharedString::from(format!("wait-{id}"))), { let p = pid.clone(); move || format!("wait:{p}") })
         .flex().items_center().pl(px(super::sidetabs::GUTTER - 2.)).pr(px(super::sidetabs::GUTTER - 4.)).h(crate::scale::tpx(38.)).border_l_2().border_color(transparent_black()).cursor_pointer().hover(move |s| s.bg(theme::color(light, "raise")))
         .on_click(cx.listener(move |this, _, _, cx| this.open_project(pid.clone(), cx)))
-        .gap(px(8.)).child(div().w(px(GLYPH)).flex_shrink_0().flex().justify_center().child(crate::art::icon("clock", 12., c(WAIT))))
+        .gap(px(8.)).child(div().w(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(if has_project_badge(t) { super::badge::mark_sized(light, t, FOCUS_BADGE) } else { crate::art::icon("clock", 14., c(WAIT)) }))
         .child(div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.))
             .child(div().w_full().flex().items_center().gap_2().pr(px(4.)).line_height(crate::scale::tpx(18.))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(crate::streamer::project_shown(&string(t, "title"))))

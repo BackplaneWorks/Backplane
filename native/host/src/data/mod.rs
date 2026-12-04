@@ -923,7 +923,7 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
                 return Ok(json!({}))
             }
             // `project-page` <key>: the person opened a project's page on this client, a visit (the bench orders by it; at most one write in ten minutes)
-            if !matches!(a, "project-pin" | "project-fold" | "thread-hide" | "swarm-settle" | "group-rename" | "group-move" | "project-archive" | "project-wait" | "projects-settle" | "projects-unsettle" | "project-page" | "folder-new" | "folder-rename" | "folder-delete" | "folder-fold" | "thread-file") { return Err(err("no such action")) }
+            if !matches!(a, "project-pin" | "project-fold" | "thread-hide" | "swarm-settle" | "group-rename" | "group-move" | "project-archive" | "project-wait" | "projects-settle" | "projects-unsettle" | "project-page" | "recent-read-all" | "folder-new" | "folder-rename" | "folder-delete" | "folder-fold" | "thread-file") { return Err(err("no such action")) }
             let Some(pol) = crate::statehost::policies() else { return Err(err("state is starting")) };
             let now = crate::hub::now_ms() / 1000;
             let sets = pol.with_state(|st| crate::present::merged::merged_of(st, hub.mirrors(), |rows| crate::present::sections::act(st, &rows, a, v, &json!({}), now).map(|x| x.sets))).flatten().ok_or_else(|| err("unknown project or group"))?;
@@ -1103,6 +1103,10 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
             "SettingSet" if matches!(s(&e, "key"), "home.moving" | "home.at") => bots_moved = true,
             "SettingSet" if s(&e, "key").starts_with("plan.once.") || s(&e, "key").starts_with("plan.executing.") => {
                 let t = s(&e, "key").rsplit_once('.').map(|x| x.1).unwrap_or("");
+                if !t.is_empty() && !upsert.contains(&t.to_string()) { upsert.push(t.to_string()) }
+            }
+            "SettingSet" if s(&e, "key").starts_with("autosettle.read.") => {
+                let t = s(&e, "key").strip_prefix("autosettle.read.").unwrap_or("");
                 if !t.is_empty() && !upsert.contains(&t.to_string()) { upsert.push(t.to_string()) }
             }
             "SettingSet" if s(&e, "key") == crate::settings::models::FAVORITES_KEY => {

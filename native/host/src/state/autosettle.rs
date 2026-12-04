@@ -231,7 +231,8 @@ pub fn reopen(pre: &State, list: &[Value]) -> Vec<Value> {
 
 /// Auto.read: the person read the thread's newest reply (it opened in a viewer): the mark that stops it counting as unread. `st` is current.
 pub fn read(st: &State, th: &str, now: u64) -> Vec<Value> {
-    let output = st.get(&format!("autosettle.output.{th}"), st.ext.sum.get(th).map_or("", |s| s.output.as_str()));
+    let o = st.get(&format!("autosettle.output.{th}"), "");
+    let output = if o.is_empty() { st.ext.sum.get(th).map_or(String::new(), |s| s.output.clone()) } else { o };
     if !output.is_empty() && output != st.get(&format!("autosettle.read.{th}"), "") { vec![set_ev(format!("autosettle.read.{th}"), output, now)] } else { vec![] }
 }
 

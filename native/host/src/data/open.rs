@@ -31,6 +31,13 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     let th = s(p, "thread").to_string();
     let known = hub.model().await.threads.get(&th).map_or(false, |t| !t.deleted) || hub.far().map_or(false, |f| f.has(&th));
     if !known { return Err(err("unknown thread")) }
+    // Opening a local thread marks its newest reply read (same as view.open), so Recently finished clears Unread across Web/iOS/Android.
+    if !hub.far().map_or(false, |f| f.has(&th)) {
+        if let Some(pol) = crate::statehost::policies() {
+            let evs = pol.read(&th, crate::hub::now_ms() / 1000).await;
+            if !evs.is_empty() { let _ = hub.commit_many(&evs).await; }
+        }
+    }
     let have = p.get("have").filter(|h| h.is_object()).cloned().unwrap_or(json!({}));
     let page = entries(hub, &json!({"thread": th, "limit": limit_of(p, 40, 32)})).await?;
     let mut panels = serde_json::Map::new();

@@ -150,9 +150,8 @@ fn world() -> State {
     let mut s = world(); s.apply(&set(GROUPS, "", NOW)); let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
     assert!(!groups_on(&s) && groups_on(&world()));
     let v = build(&s, &rows, &Value::Null, &ctx(&HashSet::new()));
-    assert_eq!(ids(&v), ["needs", "recent", "active", "quiet", "stale"], "no group section (Idle, the Focus tab's note of what a week old can be settled, is last)");
-    assert_eq!((v[4]["tab"].as_str(), v[4]["kind"].as_str(), v[0]["tab"].as_str(), v[2]["tab"].as_str()), (Some("focus"), Some("note"), Some("focus"), Some("projects")));
-    assert!(v[4]["headAction"]["label"].as_str().unwrap().starts_with("Settle ") && v[4]["rows"].as_array().unwrap().is_empty());
+    assert_eq!(ids(&v), ["needs", "recent", "active", "quiet"], "no group section and no Idle in Focus");
+    assert_eq!((v[0]["tab"].as_str(), v[2]["tab"].as_str()), (Some("focus"), Some("projects")));
     assert_eq!(titles(sec(&v, "active")), ["Alive", "Failing", "Grouped", "Recent"], "the grouped one is in the list, by name like the rest");
     assert!(groups_due(&s, &rows).is_empty(), "nothing asks Haiku for a name");
     let g = sec(&v, "active")["rows"].as_array().unwrap().iter().find(|r| r["title"] == "Grouped").unwrap().clone(); assert_eq!(g["group"], "");
@@ -208,8 +207,10 @@ fn world() -> State {
     let r = &sec(&vo, "recent")["rows"][0];
     assert_eq!((r["word"].as_str(), r["label"].as_str()), (Some("done"), Some("Done")));
     for k in ["refs", "checks", "model", "tip", "glyph"] { assert!(!r[k].is_null(), "{k}: a finished row carries its checks, its model, what it did as its tip and its glyph"); }
-    // two lines, no wall of text: no third line of summary, no next step, no commit hashes or pull requests (2026-12-03)
-    assert!(r["detail"].is_null() && r["next"].is_null() && r["refs"].as_array().unwrap().is_empty()); assert_eq!(r["glyph"], "circle-check");
+    // two lines, no wall of text: no third line of summary, no next step, no commit hashes or pull requests, no circle-check glyph or checks text
+    assert!(r["detail"].is_null() && r["next"].is_null() && r["refs"].as_array().unwrap().is_empty());
+    assert_eq!((r["glyph"].as_str(), r["checks"].as_str(), r["projectId"].as_str()), (Some(""), Some(""), Some("p1")));
+    assert!(!r["icon"].is_null() && !r["css"].is_null(), "Focus row carries project badge fields");
     // two days on it has left the list (it stays on its project's page)
     let open = HashSet::new(); let mut c = ctx(&open); c.now = NOW + 50 + crate::present::home::RECENT + 1;
     assert!(sec(&build(&s, &rows, &Value::Null, &c), "recent").is_null());
@@ -1198,9 +1199,21 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
         tc("t2", "p1", NOW - 3600), turn("t2", "completed", NOW - 3600), out("t2", "m2"), set("autosettle.read.t2", "m2", NOW - 40),
         tc("t3", "p1", NOW - 5 * DAY), turn("t3", "completed", NOW - 5 * DAY), out("t3", "m3"), set("autosettle.read.t3", "m3", NOW - 40)]);
     let none = HashSet::new(); let v = view_at(&s, &none, NOW); let r = sec(&v, "recent");
-    assert_eq!((r["title"].as_str(), r["count"].as_u64(), r["open"].as_bool(), r["more"].as_u64(), r["summary"].as_str()), (Some("New results"), Some(1), Some(false), Some(0), Some("")), "shut on a calm Focus: the unread ones counted and listed (five days old: kept because it was not read)");
-    assert_eq!(titles(r), ["T t1"], "Focus has room: the unread result shows through the fold"); assert!(r["rows"][0]["detail"].is_null() && r["rows"][0]["unread"] == true);
-    // a full Focus (more than FOCUS_ROOM rows that ask): New results is its head's one line, naming what is unread
+    assert_eq!((r["title"].as_str(), r["count"].as_u64(), r["open"].as_bool(), r["more"].as_u64(), r["summary"].as_str()), (Some("Unread"), Some(1), Some(false), Some(0), Some("")), "shut on a calm Focus: the unread ones counted and listed (five days old: kept because it was not read)");
+    assert_eq!(titles(r), ["T t1"], "Focus has room: the unread result shows through the fold");
+    assert!(r["rows"][0]["detail"].is_null() && r["rows"][0]["unread"] == true && r["rows"][0]["label"] == "Unread");
+    assert_eq!((r["headAction"]["label"].as_str(), r["headAction"]["action"].as_str()), (Some("Mark all read"), Some("recent-read-all")));
+    // Mark all read clears unread in one action
+    { let mut s2 = st(&[pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t1", "p1", NOW - 5 * DAY), turn("t1", "completed", NOW - 5 * DAY), out("t1", "m1"),
+        tc("t2", "p1", NOW - 3600), turn("t2", "completed", NOW - 3600), out("t2", "m2"), set("autosettle.read.t2", "m2", NOW - 40)]);
+      let sets = sets_of(&s2, "recent-read-all", r["headAction"]["value"].as_str().unwrap(), NOW).unwrap(); apply_sets(&mut s2, &sets);
+      let v2 = view_at(&s2, &none, NOW); let r2 = sec(&v2, "recent");
+      assert_eq!((r2["title"].as_str(), r2["count"].as_u64(), r2["headAction"].is_null()), (Some("Recently finished"), Some(1), true)); }
+    // When all open rows are unread, summary does not repeat "<n> unread" beside the count
+    { let s_all = st(&[pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t1", "p1", NOW - 3600), turn("t1", "completed", NOW - 3600), out("t1", "m1")]);
+      let open: HashSet<String> = ["sec:recent".to_string()].into(); let v_all = view_at(&s_all, &open, NOW);
+      assert_eq!((sec(&v_all, "recent")["count"].as_u64(), sec(&v_all, "recent")["summary"].as_str()), (Some(1), Some(""))); }
+    // a full Focus (more than FOCUS_ROOM rows that ask): Unread is its head's one line, naming what is unread
     let mut evs = vec![pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t1", "p1", NOW - 5 * DAY), turn("t1", "completed", NOW - 5 * DAY), out("t1", "m1")];
     for i in 0..=FOCUS_ROOM { let id = format!("q{i}"); evs.push(tc(&id, "p1", NOW - 600)); evs.push(json!({"$":"PendingChanged","thread":id,"count":1,"at":NOW - 500})); }
     let full = st(&evs); let v = view_at(&full, &none, NOW); let r = sec(&v, "recent");
@@ -1285,7 +1298,7 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     }
     assert_eq!(sec(&v, "needs")["rows"][0]["glyph"], "circle-alert", "an approval");
     assert_eq!(sec(&v, "running")["rows"][0]["glyph"], "circle-play");
-    assert_eq!((sec(&v, "recent")["glyph"].as_str(), sec(&v, "recent")["fold"].as_bool()), (Some("circle-check"), Some(true)));
+    assert_eq!((sec(&v, "recent")["glyph"].as_str(), sec(&v, "recent")["fold"].as_bool()), (None, Some(true)));
     // shut: its head and count stay, its rows go; a search opens it again
     let shut: HashSet<String> = [shut_key("needs"), shut_key("pinned")].into();
     let v = build(&s, &rows, &Value::Null, &ctx(&shut));
@@ -1295,8 +1308,8 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     assert_eq!(sec(&v, "needs")["open"], true, "a search lists every hit");
     // a head with no rows does not fold (nothing to put away), and an unknown fold is refused
     assert!(act(&s, &rows, "side-section", "sec:nonsense.shut", &json!({}), NOW).is_none());
-    // the words of a glyph, one per state
+    // the words of a glyph, one per state (done has no circle-check glyph; the project badge leads Focus rows)
     assert_eq!([glyph("needs", "question"), glyph("needs", "sign-in"), glyph("failed", ""), glyph("interrupted", ""), glyph("monitoring", ""), glyph("limit", ""), glyph("done", ""), glyph("idle", "")],
-        ["message-square", "user", "circle-x", "circle-pause", "radio", "clock", "circle-check", "circle"]);
+        ["message-square", "user", "circle-x", "circle-pause", "radio", "clock", "", "circle"]);
     assert_eq!((clean_summary("Thread summary: Added the port numbers"), clean_summary("  Summary: x "), clean_summary("Plain")), ("Added the port numbers".into(), "x".into(), "Plain".into()));
 }

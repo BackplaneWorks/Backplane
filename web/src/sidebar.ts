@@ -250,6 +250,11 @@ export interface SectionThreadRow {
   next?: string;
   /** Model label for running/recent threads. */
   model?: string;
+  /** Project badge on Focus rows (hub `icon`, `color`, `css`, `projectId`). */
+  icon?: string;
+  color?: string;
+  css?: string;
+  projectId?: string;
 }
 
 /** Pure metadata parts for an Inbox thread/swarm row (project, swarm active/total, model). */
@@ -624,13 +629,55 @@ export const GLYPH_PATHS: Record<string, string[]> = {
   moon: ["M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"],
   folder: ["M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"],
   check: ["M20 6L9 17l-5-5"],
+  "circuit-board": ["M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M11 9h4a2 2 0 0 0 2-2V3", "M9 9m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0", "M7 21v-4a2 2 0 0 1 2-2h4", "M15 15m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0"],
+  cpu: ["M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z", "M9 9h6v6H9z", "M9 1v3", "M15 1v3", "M9 20v3", "M15 20v3", "M20 9h3", "M20 14h3", "M1 9h3", "M1 14h3"],
+  zap: ["M13 2L3 14h9l-1 8 10-12h-9l1-8z"],
+  box: ["M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z", "M3.3 7l8.7 5 8.7-5", "M12 22V12"],
+  code: ["M16 18l6-6-6-6", "M8 6l-6 6 6 6"],
+  terminal: ["M4 17l6-6-6-6", "M12 19h8"],
+  globe: [GLYPH_CIRCLE, "M2 12h20", "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"],
+  wrench: ["M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"],
+  "flask-conical": ["M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2", "M8.5 2h7", "M7 16h10"],
+  book: ["M4 19.5A2.5 2.5 0 0 1 6.5 17H20", "M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"],
+  star: ["M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"],
+  usb: ["M10 7l5 5-5 5", "M4 12h16"],
+  plug: ["M12 22v-5", "M9 8V2", "M15 8V2", "M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"],
+  presentation: ["M2 3h20", "M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3", "M7 21l5-5 5 5"],
+  gauge: ["M12 14l4-4", "M3.34 19a10 10 0 1 1 17.32 0"],
+  "file-text": ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6", "M16 13H8", "M16 17H8"],
+  image: ["M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M8.5 8.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0", "M21 15l-5-5L5 21"],
 };
+/** A project's badge icon at `size` px in its `css` colour (falling back to folder + ok green). */
+export function makeProjectBadge(icon?: string, css?: string, size = 18): HTMLElement {
+  const name = icon && GLYPH_PATHS[icon] ? icon : "folder";
+  const wrap = document.createElement("span");
+  wrap.className = "bp-focus-proj-badge";
+  wrap.setAttribute("aria-hidden", "true");
+  wrap.setAttribute("data-project-icon", name);
+  if (css && /^#[0-9a-fA-F]{6}$/.test(css)) wrap.style.color = css;
+  const svg = document.createElementNS(GLYPH_SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  for (const d of GLYPH_PATHS[name]) {
+    const p = document.createElementNS(GLYPH_SVG_NS, "path");
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  }
+  wrap.appendChild(svg);
+  return wrap;
+}
 /** A row with no `glyph` (an older hub, or a row this window adds itself): its glyph from its status word, "" for none. */
 export function glyphOfLabel(label: string): string {
   switch (label.trim().toLowerCase()) {
     case "approve": return "circle-alert"; case "input": return "message-square"; case "sign in": return "user";
     case "failed": return "circle-x"; case "stopped": return "circle-pause"; case "working": case "running": return "circle-play";
-    case "background": return "radio"; case "limit": return "clock"; case "done": case "new": return "circle-check";
+    case "background": return "radio"; case "limit": return "clock";
     default: return "";
   }
 }
@@ -2177,10 +2224,23 @@ export class SidebarView {
       title.title = row.detail ? `${row.title} — ${row.detail}` : (row.title || "");
       line.appendChild(title);
       if (row.project && !row.chat && (row.title || "").length <= 20) {
-        const proj = document.createElement("span");
-        proj.className = "bp-run-proj";
-        proj.textContent = row.project;
-        line.appendChild(proj);
+        if (row.projectId && this.cb.onOpenProject) {
+          const proj = document.createElement("button");
+          proj.type = "button";
+          proj.className = "bp-run-proj bp-proj-link";
+          proj.textContent = row.project;
+          proj.title = t("web.home.open", "Open project home");
+          proj.addEventListener("click", (e) => {
+            e.stopPropagation();
+            this.cb.onOpenProject?.(row.projectId!);
+          });
+          line.appendChild(proj);
+        } else {
+          const proj = document.createElement("span");
+          proj.className = "bp-run-proj";
+          proj.textContent = row.project;
+          line.appendChild(proj);
+        }
       }
       if (acts) line.appendChild(acts);
       if (row.ago) {
@@ -2236,7 +2296,6 @@ export class SidebarView {
       }
 
       const refs = Array.isArray(row.refs) ? row.refs.filter((r) => r && r.label).slice(0, 3) : [];
-      const hasChecks = row.checks === "passed" || row.checks === "failed";
       if (refs.length > 0) {
         const chips = document.createElement("div");
         chips.className = "bp-inbox-chips";
@@ -2276,26 +2335,38 @@ export class SidebarView {
       const line2 = document.createElement("div");
       line2.className = "bp-inbox-meta";
       if (pill) line2.appendChild(this.renderStatusPill(pill, row.say));
-      const metaParts: string[] = [];
-      if (row.project && !row.chat) metaParts.push(row.project);
+      if (row.project && !row.chat) {
+        if (pill) {
+          const sep = document.createElement("span");
+          sep.className = "bp-inbox-sep";
+          sep.textContent = "·";
+          line2.appendChild(sep);
+        }
+        if (row.projectId && this.cb.onOpenProject) {
+          const proj = document.createElement("button");
+          proj.type = "button";
+          proj.className = "bp-inbox-proj bp-proj-link";
+          proj.textContent = row.project;
+          proj.title = t("web.home.open", "Open project home");
+          proj.addEventListener("click", (e) => {
+            e.stopPropagation();
+            this.cb.onOpenProject?.(row.projectId!);
+          });
+          line2.appendChild(proj);
+        } else {
+          const proj = document.createElement("span");
+          proj.className = "bp-inbox-proj";
+          proj.textContent = row.project;
+          proj.title = row.project;
+          line2.appendChild(proj);
+        }
+      }
       if (row.kind === "swarm" && typeof row.members === "number" && row.members > 0) {
         const w = typeof row.working === "number" ? row.working : 0;
-        metaParts.push(w > 0 ? `${w}/${row.members}` : `${row.members}`);
-      }
-      const metaText = metaParts.join(" · ");
-      if (metaText) {
-        const proj = document.createElement("span");
-        proj.className = "bp-inbox-proj";
-        proj.textContent = pill ? `· ${metaText}` : metaText;
-        proj.title = metaText;
-        line2.appendChild(proj);
-      }
-      if (hasChecks) {
-        const ok = row.checks === "passed";
-        const chk = document.createElement("span");
-        chk.className = `bp-inbox-checks bp-inbox-checks-inline ${ok ? "ok" : "bad"}`;
-        chk.textContent = `${ok ? "✓" : "×"} ${t("review.checks", "Checks")}`;
-        line2.appendChild(chk);
+        const sw = document.createElement("span");
+        sw.className = "bp-inbox-proj";
+        sw.textContent = `· ${w > 0 ? `${w}/${row.members}` : `${row.members}`}`;
+        line2.appendChild(sw);
       }
       main.appendChild(line2);
       el.appendChild(main);
@@ -2330,9 +2401,18 @@ export class SidebarView {
       }
     }
 
-    // the hub's status glyph leads the row (asks, works, finished, failed, waits) in place of the small dots
+    // On Focus rows, the project's larger badge leads the row; elsewhere, the status glyph leads.
+    const hasProjBadge = Boolean(row.icon || row.css);
     const glyphName = row.glyph || (isWaitDue ? "clock" : row.wake ? "clock" : glyphOfLabel(row.label ?? ""));
-    if (glyphName) {
+    if (hasProjBadge) {
+      el.querySelectorAll(".bp-inline-dot, .bp-wait-clock, .bp-unread-dot").forEach((d) => d.remove());
+      el.insertBefore(makeProjectBadge(row.icon, row.css, 18), el.firstChild);
+      el.classList.add("bp-has-glyph");
+    } else if (row.chat && (isInbox || isCompactRun)) {
+      el.querySelectorAll(".bp-inline-dot, .bp-wait-clock, .bp-unread-dot").forEach((d) => d.remove());
+      el.insertBefore(makeGlyph("message-square", "dim", "bp-focus-proj-badge"), el.firstChild);
+      el.classList.add("bp-has-glyph");
+    } else if (glyphName) {
       el.querySelectorAll(".bp-inline-dot, .bp-wait-clock, .bp-unread-dot").forEach((d) => d.remove());
       el.insertBefore(makeGlyph(glyphName, isWaitDue || row.wake ? (isWaitDue ? "wait" : "dim") : glyphTone(row)), el.firstChild);
       el.classList.add("bp-has-glyph");
