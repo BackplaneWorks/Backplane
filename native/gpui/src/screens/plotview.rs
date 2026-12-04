@@ -973,7 +973,8 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
     div().id(SharedString::from(format!("plot-{slot}"))).flex_1().min_h_0().bg(if net_color { rgb(0x000000) } else { bg }).child(el)
         .when_some(focus, |d, f| d.track_focus(&f).key_context("Viewer Plot").on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
             // keys on the plot: arrows move the view, + and - zoom at the centre, 0 or Home fits again, N toggles Net-Color / PDN on Boards, Escape puts the tapped piece away
-            if e.keystroke.key.as_str() == "n" && !e.keystroke.modifiers.control && !e.keystroke.modifiers.platform && !e.keystroke.modifiers.alt && crate::viewers::layers::supports_net_color(&key_kbd, gerbers) {
+            let km = crate::mousecfg::mods(&e.keystroke.modifiers);
+            if e.keystroke.key.as_str() == "n" && !km.ctrl && !km.alt && !e.keystroke.modifiers.platform && crate::viewers::layers::supports_net_color(&key_kbd, gerbers) {
                 let _ = this.tx.try_send(Command::Action("view-net-color".into(), String::new()));
                 cx.notify(); return
             }
