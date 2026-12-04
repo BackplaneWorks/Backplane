@@ -1293,11 +1293,11 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     let v = json!([{"id":"needs","kind":"threads","count":2},{"id":"running","kind":"threads","count":3},
         {"id":"waiting","kind":"waiting","count":2,"rows":[{"kind":"project"},{"id":"t"}]},{"id":"pinned","kind":"projects","count":1},{"id":"active","kind":"projects","count":8},{"id":"all","kind":"projects","count":12,"rows":[]}]);
     let t = tabs(&v, 1);
-    assert_eq!(t[0], json!({"id":"focus","title":"Focus","count":2,"tone":"bad"}), "what waits on the person counts first");
-    assert_eq!(t[1], json!({"id":"projects","title":"Projects","count":22,"tone":""}), "every project once: pinned, bench, all, and the ones that wait");
-    assert_eq!(t[2], json!({"id":"crew","title":"Crew","count":1,"tone":"bad"}));
+    assert_eq!(t[1], json!({"id":"focus","title":"Focus","count":2,"tone":"bad"}), "what waits on the person counts first");
+    assert_eq!(t[2], json!({"id":"projects","title":"Projects","count":22,"tone":""}), "every project once: pinned, bench, all, and the ones that wait");
+    assert_eq!(t[0], json!({"id":"crew","title":"Crew","count":1,"tone":"bad"}));
     let calm = tabs(&json!([{"id":"running","kind":"threads","count":3}]), 0);
-    assert_eq!((calm[0]["count"].as_u64(), calm[0]["tone"].as_str(), calm[2]["tone"].as_str()), (Some(3), Some("run"), Some("")), "nothing asks: Focus counts what runs");
+    assert_eq!((calm[1]["count"].as_u64(), calm[1]["tone"].as_str(), calm[0]["tone"].as_str()), (Some(3), Some("run"), Some("")), "nothing asks: Focus counts what runs");
     // custom tab order saved in sidebar.tabs via tabs-order
     let mut s = one(&[]);
     let sets = sets_of(&s, "tabs-order", "crew,focus,projects", NOW).unwrap();
@@ -1305,7 +1305,19 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     apply_sets(&mut s, &sets);
     let custom = tabs_for(&s, &v, 1);
     assert_eq!((custom[0]["id"].as_str(), custom[1]["id"].as_str(), custom[2]["id"].as_str()), (Some("crew"), Some("focus"), Some("projects")));
-    assert_eq!(parse_tab_order("crew,bogus,crew"), vec!["crew", "focus", "projects"]);
+    assert_eq!(parse_tab_order("projects,bogus,projects"), vec!["projects", "crew", "focus"]);
+    assert_eq!(tab_order(&one(&[])), vec!["crew", "focus", "projects"], "nothing saved: the crew is on top");
+    // the panes: all open at their default weights; a fold and a divider's drag are the hub's, so every client follows
+    let fresh = one(&[]);
+    let p = tabs_for(&fresh, &v, 0);
+    assert_eq!(p.as_array().unwrap().iter().map(|t| (t["id"].as_str().unwrap(), t["open"].as_bool().unwrap(), t["size"].as_u64().unwrap())).collect::<Vec<_>>(), [("crew", true, 20), ("focus", true, 40), ("projects", true, 40)]);
+    let mut s = one(&[]);
+    let sets = sets_of(&s, "pane-fold", "focus", NOW).unwrap(); assert_eq!(sets, vec![(PANE_SHUT.to_string(), "focus".to_string())]); apply_sets(&mut s, &sets);
+    let sets = sets_of(&s, "pane-size", "crew=30,focus=0,bogus=9", NOW).unwrap(); assert_eq!(sets, vec![(PANE_SIZE.to_string(), "crew=30,focus=1,projects=40".to_string())]); apply_sets(&mut s, &sets);
+    let p = tabs_for(&s, &v, 0);
+    assert_eq!((p[1]["id"].as_str(), p[1]["open"].as_bool(), p[1]["size"].as_u64(), p[0]["size"].as_u64()), (Some("focus"), Some(false), Some(1), Some(30)));
+    let sets = sets_of(&s, "pane-fold", "focus", NOW).unwrap(); assert_eq!(sets, vec![(PANE_SHUT.to_string(), String::new())], "a second press opens it again");
+    assert!(sets_of(&s, "pane-fold", "bogus", NOW).is_none() && sets_of(&s, "pane-size", "wide", NOW).is_none());
 }
 
 #[test] fn every_head_with_rows_folds_and_every_row_and_head_says_what_it_is_by_its_glyph() {

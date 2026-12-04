@@ -1,8 +1,9 @@
-//! The sidebar's tabs and its crew. Three worded tabs sit under the search row, each with its count (the hub's `sideTabs`): Focus (whose move
-//! it is: the person's, the agents', the world's, what finished, what is idle), Projects (the places) and Crew (Bub, the bots, the rooms).
-//! The hub says which tab a section is under (`tab`) and counts them; which tab is on show is this window's own. A search lists every
-//! section whatever the tab. The crew has no band over the list any more: its tab lists it with words, and the top bar's crew pill
-//! (screens/crewbar.rs) keeps Bub and whoever asks or works in sight from every tab.
+//! The sidebar's panes and its crew. Three panes are stacked under the search row, all in sight at once (the person, 2026-12-04: "not tabs
+//! anymore", "see all three sections at once each has a scroll bar"), each with a header saying its name and count (the hub's `sideTabs`):
+//! Crew (Bub, the bots, the rooms), Focus (whose move it is: the person's, the agents', the world's, what finished) and Projects (the places).
+//! The hub says which pane a section is under (`tab`), their order, which are folded and how the open ones share the height, so every client
+//! follows a fold, a header dragged onto another and a divider's drag. A search filters each pane's own rows. The top bar's crew pill
+//! (screens/crewbar.rs) keeps Bub and whoever asks or works in sight while the Crew pane is folded.
 use crate::i18n::trs;
 use crate::script::{Ctl, CtlEntry};
 use crate::ui::{bot_tag_tip, bot_tag_tone, ic, tag_label, with_rect, TagTone};
@@ -12,10 +13,9 @@ use serde_json::{json, Value};
 
 /// The left edge every row's content starts on (heads, dots, cats, tabs): one gutter down the whole sidebar.
 pub const GUTTER: f32 = 12.;
-/// A one-line row, a two-line row's first step, a section head and the tabs' row, at scale 1.
+/// A one-line row, a two-line row's first step, and a section head, at scale 1.
 pub const ROW: f32 = 28.;
 pub const HEAD: f32 = 24.;
-pub const TABS: f32 = 30.;
 
 /// The tab a section is under: the hub's `tab`, else (an older hub) by its id, as present/sections.rs `tab_of` has it.
 pub fn tab_of(s: &Value) -> &'static str {
@@ -34,12 +34,35 @@ pub fn tabs_of(data: &Value) -> Vec<Value> {
     /* i18n-ok: the hub's words, drawn through trs */ vec![json!({"id":"focus","title":"Focus","count":if needs > 0 { needs } else { running },"tone":if needs > 0 { "bad" } else if running > 0 { "run" } else { "" }}),
         /* i18n-ok: the hub's word, drawn through trs */ json!({"id":"projects","title":"Projects","count":projects,"tone":""}), crew]
 }
-/// The tab on show: the one the person pressed while the hub still has it, else Focus when present (position never hijacks launch), else the first.
-pub fn current(data: &Value, picked: &str) -> String {
-    let tabs = tabs_of(data);
-    if tabs.iter().any(|t| t["id"] == picked) { return picked.to_string() }
-    if tabs.iter().any(|t| t["id"] == "focus") { return "focus".to_string() }
-    tabs.first().map(|t| string(t, "id")).unwrap_or_default()
+/// A pane of the sidebar as the hub's `sideTabs` has it: the three are stacked, each open one with its own scroll. An older hub says
+/// neither `open` nor `size`: every pane open, the crew a short one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pane { pub id: String, pub title: String, pub count: u64, pub tone: String, pub open: bool, pub size: f32 }
+pub fn panes_of(data: &Value) -> Vec<Pane> {
+    tabs_of(data).iter().map(|t| { let id = string(t, "id");
+        Pane { title: string(t, "title"), count: t["count"].as_u64().unwrap_or(0), tone: string(t, "tone"), open: t["open"].as_bool().unwrap_or(true),
+            size: t["size"].as_f64().filter(|n| *n > 0.).unwrap_or(if id == "crew" { 20. } else { 40. }) as f32, id } }).collect()
+}
+/// The least an open pane's rows keep while a divider is dragged (about two rows).
+pub const PANE_LEAST: f32 = 56.;
+/// A divider dragged between two open panes `ha` and `hb` px tall, the upper one now `want` px: their two heights (their sum is kept, neither
+/// under PANE_LEAST while there is room for both).
+pub fn resplit(ha: f32, hb: f32, want: f32) -> (f32, f32) {
+    let total = (ha + hb).max(0.);
+    let least = PANE_LEAST.min(total / 2.);
+    let a = want.clamp(least, total - least);
+    (a, total - a)
+}
+/// The weights `pane-size` sends once a drag rests: every pane's, the open ones by the heights on screen (`px`: id and height), a folded one
+/// keeping its share of the whole. Out of 1000, so a later drag on any client reads the same split.
+pub fn sizes_value(panes: &[Pane], px: &[(String, f32)]) -> String {
+    let open_w: f32 = panes.iter().filter(|p| px.iter().any(|x| x.0 == p.id)).map(|p| p.size).sum();
+    let open_px: f32 = px.iter().map(|x| x.1).sum();
+    let all: f32 = panes.iter().map(|p| p.size).sum();
+    panes.iter().map(|p| {
+        let w = match px.iter().find(|x| x.0 == p.id) { Some(x) if open_px > 0. => open_w * x.1 / open_px, _ => p.size };
+        format!("{}={}", p.id, ((w / all.max(1.)) * 1000.).round().max(1.) as u64)
+    }).collect::<Vec<_>>().join(",")
 }
 /// Move tab `from` onto `to`'s slot in `order`; returns the comma-separated new order for `tabs-order`, or None if unchanged.
 pub fn reorder_tabs(order: &[String], from: &str, to: &str) -> Option<String> {
@@ -60,8 +83,13 @@ impl Render for TabGhost {
         div().px_2().py_1().bg(c("panel")).border_1().border_color(c("accent")).text_size(px(12.)).text_color(c("text")).child(self.label.clone())
     }
 }
-/// Whether a section's rows are drawn: it is under the tab on show, or a search is on (every hit is listed where it is).
-pub fn shows(s: &Value, tab: &str, searching: bool) -> bool { searching || tab_of(s) == tab }
+/// A divider's drag: the open pane over it and the one under it.
+#[derive(Clone)]
+struct DragSplit { above: String, below: String }
+struct NoGhost;
+impl Render for NoGhost { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div() } }
+/// A pane's header at scale 1.
+pub const PANE_HEAD: f32 = 26.;
 
 /// The colour of a bot's status words by its mood.
 pub(crate) fn note_token(mood: &str) -> &'static str { match bot_tag_tone(mood) { TagTone::Wants => "bad", TagTone::Busy => "accent", _ => "faint" } }
@@ -161,29 +189,96 @@ fn crew_head(cx: &mut Context<Backplane>, light: bool, title: &str, n: usize, ad
             .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action(action.into(), String::new())); cx.notify(); }))).into_any_element()
 }
 
-/// What the sidebar draws of the tabs and the crew: the tabs' row and the Crew tab's rows.
-pub struct Crew { pub tabs: AnyElement, pub rows: Vec<AnyElement> }
+/// What the sidebar draws of the crew: the Crew pane's rows.
+pub struct Crew { pub rows: Vec<AnyElement> }
 
 /// A bot as the crew's views draw it, copied out of the hub's `bots` so the cats' cache can be filled.
 pub(crate) struct CrewBot { pub name: String, pub mood: String, pub note: String, pub id: String, pub sel: bool, pub uber: bool, pub about: String, pub mark: Value, pub menu: Value, pub rig: Option<std::sync::Arc<art::Rig>> }
 
 impl Backplane {
-    /// The tab on show (`sidetabs::current`).
-    pub(crate) fn side_tab(&self) -> String { current(&self.data, if self.screens.side_tab.is_empty() { &self.local.side_tab } else { &self.screens.side_tab }) }
-    /// A press on a tab: that tab, at once and from its top. A search on lists every section whatever the tab (its results), so a tab
-    /// pressed then ends the search first: before this the press changed nothing that could be seen ("the tabs seem to not do anything",
-    /// 2026-12-03, with "fast" left in the search box). Only the sidebar's part is drawn again (part.rs), not the thread and the viewer.
+    /// The panes as they are drawn: the hub's, with the heights of a divider's drag still on its way to the hub over them.
+    pub(crate) fn side_panes(&mut self) -> Vec<Pane> {
+        let mut panes = panes_of(&self.data);
+        let key = panes.iter().map(|p| format!("{}={}", p.id, p.size)).collect::<Vec<_>>().join(",");
+        // the hub answered the drag (its sizes moved): its split is the one drawn again
+        if self.screens.pane_over.as_ref().is_some_and(|o| o.0 != key) { self.screens.pane_over = None; }
+        if let Some((_, over)) = &self.screens.pane_over { for p in panes.iter_mut() { if let Some(x) = over.iter().find(|x| x.0 == p.id) { p.size = x.1; } } }
+        panes
+    }
+    /// A pane brought into sight (the top bar's Crew, a driver's `side-tab:<id>`): opened if it was folded. A search on is ended first, as a
+    /// tab's press did.
     pub(crate) fn pick_side_tab(&mut self, id: &str, cx: &mut Context<Self>) {
-        let searching = !crate::screens::projects::query(&self.data).is_empty();
-        self.screens.side_tab = id.to_string();
-        if self.local.side_tab != id { self.local.side_tab = id.to_string(); self.local.save(); }
-        self.screens.side_scroll.set_offset(point(px(0.), px(0.)));
-        if searching {
-            // the box empties (its observer sends the empty query) and the list stops being the search's now, before the hub answers
+        if !crate::screens::projects::query(&self.data).is_empty() {
             if let Some(input) = self.screens.projects.search.clone() { input.update(cx, |i, cx| i.set(String::new(), cx)); }
             if self.data["search"].is_object() { self.data["search"]["query"] = json!(""); }
-            cx.notify();
-        } else if !self.screens.parts.notify(Backplane::sidebar_part, cx) { cx.notify(); }
+        }
+        if panes_of(&self.data).iter().any(|p| p.id == id && !p.open) { self.go("pane-fold", id.to_string(), cx); }
+        cx.notify();
+    }
+    /// The scroll of a pane's rows (one each, kept while the window lives).
+    pub(crate) fn pane_scroll(&mut self, id: &str) -> ScrollHandle { self.screens.pane_scrolls.entry(id.to_string()).or_default().clone() }
+    /// A pane's header: its fold, its name and its count. A press folds or opens it (the hub's, so every client follows), a drag onto another
+    /// header moves it there, and the strip on its top edge (when an open pane is over it) is the divider between the two.
+    pub(crate) fn pane_head(&mut self, cx: &mut Context<Self>, light: bool, p: &Pane, above: Option<String>, first: bool, ctl: &mut Vec<CtlEntry>) -> AnyElement {
+        let c = |n: &str| theme::color(light, n);
+        let id = p.id.clone();
+        /* i18n-ok: a ctl id the drivers press */ ctl.push(CtlEntry { id: format!("side-tab:{id}"), label: p.title.clone(), ctl: Ctl::SideTab(id.clone()) });
+        /* i18n-ok: a ctl id the drivers press */ ctl.push(CtlEntry { id: format!("side-pane-fold:{id}"), label: p.title.clone(), ctl: Ctl::Node("pane-fold".into(), id.clone()) });
+        let count_col = match p.tone.as_str() { "bad" => c("bad"), "run" => c("accent"), _ => c("faint") };
+        let accent = c("accent");
+        let (fold_id, drop_id, over_id) = (id.clone(), id.clone(), id.clone());
+        let mut head = with_rect(div().id(SharedString::from(format!("side-pane-{id}"))), { let id = id.clone(); move || format!("side-tab:{id}") })
+            .relative().flex_none().flex().items_center().gap(px(6.)).h(crate::scale::tpx(PANE_HEAD)).pl(px(GUTTER - 8.)).pr(px(GUTTER)).bg(c("panel")).cursor_pointer()
+            .when(!first, |d| d.border_t_1().border_color(c("line")))
+            .text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD).text_color(if p.open { c("text") } else { c("dim") }).hover(|s| s.text_color(c("text")))
+            .child(ic(light, if p.open { "chevron-down" } else { "chevron-right" }, 14., "dim"))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(trs(&p.title).to_uppercase()))
+            .children((p.count > 0).then(|| div().font_weight(FontWeight::NORMAL).text_color(count_col).child(p.count.to_string())))
+            .on_click(cx.listener(move |this, _, _, cx| this.go("pane-fold", fold_id.clone(), cx)))
+            .on_drag(DragTab { id: id.clone(), label: trs(&p.title), light }, |d, _, _, cx| { let (label, light) = (d.label.clone(), d.light); cx.new(|_| TabGhost { label, light }) })
+            .drag_over::<DragTab>(move |s, d: &DragTab, _, _| if d.id != over_id { s.border_t_2().border_color(accent) } else { s })
+            .on_drop(cx.listener(move |this, d: &DragTab, _, cx| {
+                let cur: Vec<String> = tabs_of(&this.data).iter().map(|t| string(t, "id")).collect();
+                if let Some(next) = reorder_tabs(&cur, &d.id, &drop_id) { this.go("tabs-order", next, cx); }
+            }));
+        if let Some(above) = above.filter(|_| p.open) {
+            let split = DragSplit { above, below: id.clone() };
+            /* i18n-ok: a ui: id the drivers press */ head = head.child(with_rect(div().id(SharedString::from(format!("side-split-{id}"))), { let id = id.clone(); move || format!("ui:Pane divider {id}") })
+                .absolute().left_0().right_0().top(px(-3.)).h(px(6.)).cursor_row_resize().hover(|d| d.bg(rgba(0x80808040)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .on_drag(split, |_, _, _, cx| cx.new(|_| NoGhost))
+                .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DragSplit>, _, cx| {
+                    let d = e.drag(cx).clone();
+                    this.pane_split(&d.above, &d.below, f32::from(e.event.position.y), cx);
+                })));
+        }
+        head.into_any_element()
+    }
+    /// The divider over `below` dragged to window y `y`: the two panes' heights on screen at once, and `pane-size` to the hub once the drag
+    /// rests (300 ms: not an event per pointer move).
+    fn pane_split(&mut self, above: &str, below: &str, y: f32, cx: &mut Context<Self>) {
+        let panes = self.side_panes();
+        let (sa, sb) = (self.pane_scroll(above), self.pane_scroll(below));
+        let (ba, bb) = (sa.bounds(), sb.bounds());
+        let (ha, hb) = (f32::from(ba.size.height), f32::from(bb.size.height));
+        if ha + hb <= 0. { return }
+        // what lies between the upper pane's rows and the pointer: the headers of the folded panes between the two (the divider is on the lower one's)
+        let between = f32::from(bb.origin.y - ba.origin.y) - ha - f32::from(crate::scale::tpx(PANE_HEAD));
+        let (na, nb) = resplit(ha, hb, y - f32::from(ba.origin.y) - between.max(0.));
+        if (na - ha).abs() < 0.5 { return }
+        // the open panes' heights: the two that moved, the others as they are on screen
+        let px: Vec<(String, f32)> = panes.iter().filter(|p| p.open).map(|p| { let h = if p.id == above { na } else if p.id == below { nb } else { f32::from(self.pane_scroll(&p.id).bounds().size.height) }; (p.id.clone(), h) }).collect();
+        let value = sizes_value(&panes, &px);
+        let key = panes_of(&self.data).iter().map(|p| format!("{}={}", p.id, p.size)).collect::<Vec<_>>().join(",");
+        let over: Vec<(String, f32)> = value.split(',').filter_map(|x| x.split_once('=')).filter_map(|(k, v)| Some((k.to_string(), v.parse::<f32>().ok()?))).collect();
+        self.screens.pane_over = Some((key, over));
+        self.screens.pane_gen += 1; let turn = self.screens.pane_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            let _ = this.update(cx, |this, cx| { if this.screens.pane_gen == turn { this.go("pane-size", value, cx); } });
+        }).detach();
+        if !self.screens.parts.notify(Backplane::sidebar_part, cx) { cx.notify(); }
     }
     /// The hub's bots in its order, each with its cat's rig.
     pub(crate) fn crew_bots(&mut self) -> Vec<CrewBot> {
@@ -197,34 +292,7 @@ impl Backplane {
     }
     pub(crate) fn side_crew(&mut self, cx: &mut Context<Self>, light: bool, ctl: &mut Vec<CtlEntry>) -> Crew {
         let c = |n: &str| theme::color(light, n);
-        let tab = self.side_tab();
         let started = self.started;
-        // the tabs: words and their counts on one row, the one on show underlined in the accent
-        // while a search is on, the list is its results under no tab: none is drawn as the one on show
-        let searching = !crate::screens::projects::query(&self.data).is_empty();
-        let mut bar = div().id("side-tabs").flex_none().flex().items_center().h(crate::scale::tpx(TABS)).px(px(GUTTER - 6.)).gap(px(2.)).border_b_1().border_color(c("line"));
-        for t in tabs_of(&self.data) {
-            let (id, title, n, tone) = (string(&t, "id"), string(&t, "title"), t["count"].as_u64().unwrap_or(0), string(&t, "tone"));
-            let on = id == tab && !searching;
-            /* i18n-ok: a ctl id the drivers press */ ctl.push(CtlEntry { id: format!("side-tab:{id}"), label: title.clone(), ctl: Ctl::SideTab(id.clone()) });
-            let count_col = match tone.as_str() { "bad" => c("bad"), "run" => c("accent"), _ => c("faint") };
-            let (accent, raise) = (c("accent"), c("raise"));
-            let (drag_id, drag_lbl, over_id, drop_id) = (id.clone(), trs(&title), id.clone(), id.clone());
-            bar = bar.child(with_rect(div().id(SharedString::from(format!("side-tab-{id}"))), { let id = id.clone(); move || format!("side-tab:{id}") })
-                .h_full().px(px(6.)).flex().items_center().gap(px(6.)).cursor_pointer().text_size(crate::scale::tpx(12.))
-                .border_b_2().border_color(if on { accent } else { transparent_black().into() }).text_color(if on { c("text") } else { c("dim") }).when(on, |d| d.font_weight(FontWeight::BOLD))
-                .hover(|s| s.text_color(c("text")))
-                .child(trs(&title))
-                .children((n > 0).then(|| div().text_size(crate::scale::tpx(11.)).text_color(count_col).child(n.to_string())))
-                .on_drag(DragTab { id: drag_id, label: drag_lbl, light }, |d, _, _, cx| { let (label, light) = (d.label.clone(), d.light); cx.new(|_| TabGhost { label, light }) })
-                .drag_over::<DragTab>(move |s, d: &DragTab, _, _| if d.id != over_id { s.border_l_2().border_color(accent).bg(raise) } else { s })
-                .on_drop(cx.listener(move |this, d: &DragTab, _, cx| {
-                    let cur: Vec<String> = tabs_of(&this.data).iter().map(|t| string(t, "id")).collect();
-                    if let Some(next) = reorder_tabs(&cur, &d.id, &drop_id) { this.go("tabs-order", next, cx); }
-                }))
-                // on the press itself (the button's down), not its release: the tab changes the moment it is pressed
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { this.pick_side_tab(&id, cx); })));
-        }
         // the bots, copied out so the cats' cache can be filled
         let bots = self.crew_bots();
         let names: Vec<String> = bots.iter().filter(|b| !b.uber).map(|b| b.name.clone()).collect();
@@ -234,7 +302,8 @@ impl Backplane {
         /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New bot".into(), label: "New bot".into(), ctl: Ctl::Node("bot-new".into(), String::new()) });
         /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New room".into(), label: "New room".into(), ctl: Ctl::Node("room-new".into(), String::new()) });
         for r in self.data["rooms"].as_array().into_iter().flatten() { ctl.push(CtlEntry { id: format!("room:{}", string(r, "name")), label: string(r, "name"), ctl: Ctl::Node("room".into(), string(r, "id")) }); }
-        let in_crew = tab == "crew";
+        // the Crew pane lists them while it is open
+        let in_crew = panes_of(&self.data).iter().any(|p| p.id == "crew" && p.open);
         let mut bounce_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
         // the Crew tab: Bub, then every bot on a line of its own (its cat, its name, how it is in words), then the rooms
         let mut rows: Vec<AnyElement> = vec![];
@@ -284,7 +353,7 @@ impl Backplane {
         self.screens.crew_bounces.retain(|k, ent| {
             if bounce_keys.contains(k) { true } else { ent.update(cx, |v, _| { v.active = false; }); false }
         });
-        Crew { tabs: bar.into_any_element(), rows }
+        Crew { rows }
     }
 }
 
@@ -296,20 +365,27 @@ mod tests {
         for id in ["needs", "running", "waiting", "recent", "agenda", "stale"] { assert_eq!(tab_of(&json!({"id":id})), "focus", "{id}"); }
         for id in ["pinned", "active", "all", "quiet", "chats", "group:g"] { assert_eq!(tab_of(&json!({"id":id})), "projects", "{id}"); }
         assert_eq!(tab_of(&json!({"id":"bub"})), "");
-        let s = json!({"id":"quiet"});
-        assert!(shows(&s, "projects", false) && !shows(&s, "focus", false) && shows(&s, "focus", true), "a search lists every section");
     }
     #[test] fn the_tabs_are_the_hubs_and_the_one_on_show_is_the_persons_while_it_is_there() {
         let hub = json!({"sideTabs":[{"id":"focus","title":"Focus","count":7,"tone":"bad"},{"id":"projects","title":"Projects","count":41,"tone":""},{"id":"crew","title":"Crew","count":0,"tone":""}]});
         assert_eq!(tabs_of(&hub).len(), 3); assert_eq!(tabs_of(&hub)[0]["count"], 7);
-        assert_eq!(current(&hub, ""), "focus"); assert_eq!(current(&hub, "crew"), "crew"); assert_eq!(current(&hub, "gone"), "focus");
+        // an older hub's tabs say neither `open` nor `size`: every pane open, the crew the short one
+        assert_eq!(panes_of(&hub).iter().map(|p| (p.id.as_str(), p.open, p.size)).collect::<Vec<_>>(), [("focus", true, 40.), ("projects", true, 40.), ("crew", true, 20.)]);
+        let stacked = json!({"sideTabs":[{"id":"crew","title":"Crew","count":1,"tone":"bad","open":false,"size":250},{"id":"focus","title":"Focus","count":0,"tone":"","open":true,"size":450},{"id":"projects","title":"Projects","count":3,"tone":"","open":true,"size":300}]});
+        let p = panes_of(&stacked);
+        assert_eq!((p[0].open, p[0].size, p[0].count, p[1].open, p[2].size), (false, 250., 1, true, 300.));
+        // a divider's drag keeps the two panes' sum and neither under PANE_LEAST
+        assert_eq!(resplit(300., 200., 350.), (350., 150.)); assert_eq!(resplit(300., 200., 490.), (500. - PANE_LEAST, PANE_LEAST)); assert_eq!(resplit(300., 200., -40.), (PANE_LEAST, 500. - PANE_LEAST));
+        assert_eq!(resplit(40., 40., 70.), (40., 40.), "no room for two: an even split");
+        // what the hub is told: every pane out of 1000, the open ones by their heights, the folded one keeping its share
+        assert_eq!(sizes_value(&p, &[("focus".into(), 500.), ("projects".into(), 250.)]), "crew=250,focus=500,projects=250");
         let older = json!({"sections":[{"id":"needs","kind":"threads","count":2},{"id":"active","kind":"projects","count":8},{"id":"all","kind":"projects","count":12}],"bots":[{"mood":"wait"},{"mood":"sleep"}]});
         let t = tabs_of(&older);
         assert_eq!((t[0]["count"].as_u64(), t[0]["tone"].as_str(), t[1]["count"].as_u64(), t[2]["count"].as_u64(), t[2]["tone"].as_str()), (Some(2), Some("bad"), Some(20), Some(1), Some("bad")));
         let none = json!({"projects":[{"id":"p"}]});
-        assert_eq!(tabs_of(&none).iter().map(|t| string(t, "id")).collect::<Vec<_>>(), ["projects", "crew"]); assert_eq!(current(&none, ""), "projects");
+        assert_eq!(tabs_of(&none).iter().map(|t| string(t, "id")).collect::<Vec<_>>(), ["projects", "crew"]);
         let reordered = json!({"sideTabs":[{"id":"crew","title":"Crew","count":0,"tone":""},{"id":"focus","title":"Focus","count":1,"tone":"run"},{"id":"projects","title":"Projects","count":3,"tone":""}]});
-        assert_eq!(current(&reordered, ""), "focus", "tab position never hijacks launch default");
+        assert_eq!(panes_of(&reordered)[0].id, "crew", "the hub's order is the stack's");
         let ord: Vec<String> = vec!["focus".into(), "projects".into(), "crew".into()];
         assert_eq!(reorder_tabs(&ord, "crew", "focus"), Some("crew,focus,projects".into()));
         assert_eq!(reorder_tabs(&ord, "focus", "crew"), Some("projects,crew,focus".into()));

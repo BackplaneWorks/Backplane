@@ -315,8 +315,8 @@ impl Backplane {
         let open_room = if self.data["bot"]["kind"] == "room" { string(&self.data["bot"], "id") } else { String::new() };
         let from = rows.len();
         for s in &sections {
-            // only the sections of the tab on show (screens/sidetabs.rs); a search lists every section
-            if s["kind"] != "bub" && !super::sidetabs::shows(s, tab, searching) { continue }
+            // only this pane's sections (screens/sidetabs.rs); a search filters each pane's own
+            if s["kind"] != "bub" && super::sidetabs::tab_of(s) != tab { continue }
             match s["kind"].as_str().unwrap_or("") {
                 "bub" => continue,
                 // a line of its own with no rows (Idle: what a week old can be settled, named in its head with the press that does it)

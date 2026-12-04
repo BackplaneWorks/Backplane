@@ -808,9 +808,8 @@ impl Backplane {
         // always on: listening is shown at the top of the sidebar whenever it is on
         if let Some(r) = crate::screens::voice::always_row(cx, light, &self.screens.voice, self.screens.voice.always_wanted) { rows.push(r); }
         let mut ctl: Vec<CtlEntry> = Vec::new();
-        // the tabs (Focus, Projects, Crew) over the list and the Crew tab's rows (screens/sidetabs.rs); Bub and the crew's switcher are in the
-        // top bar (screens/crewbar.rs): no band of cats over the list, so the first row of work is right under the tabs
-        let tab = self.side_tab();
+        // the three panes (Crew, Focus, Projects: screens/sidetabs.rs), stacked and all in sight, each with its own scroll. What comes before
+        // them (a setup to resume, listening, the home's move) is `rows`, over the stack; `focus_rows` and `rows` after `top` are the panes'
         let searching = !crate::screens::projects::query(&self.data).is_empty();
         let crew = self.side_crew(cx, light, &mut ctl);
         if let Some((line, bad)) = home_away_line(&self.data["home"]) {
@@ -836,11 +835,12 @@ impl Backplane {
         let new_here = crate::keys::new_target(&self.data, &self.selected, self.project_page.as_deref());
         // the hub's sections (Needs you, Pinned, Active, groups, Quiet: screens/sections.rs); an older hub sends projects and the Active view
         let sectioned = crate::screens::sections::on(&self.data);
-        if sectioned { self.section_rows(cx, light, &tab, searching, &mut rows, &mut ctl); }
+        let top = rows.len();
+        let mut focus_rows: Vec<AnyElement> = Vec::new();
+        if sectioned { self.section_rows(cx, light, "focus", searching, &mut focus_rows, &mut ctl); self.section_rows(cx, light, "projects", searching, &mut rows, &mut ctl); }
         // the Search field's words match no name: one dim line in place of the list
         rows.extend(crate::screens::projects::nomatch(light, &self.data));
-        // what follows is the Projects tab's (an older hub's lists, the chats with no project): the other tabs end here
-        let tab_end = rows.len();
+        // what follows is the Projects pane's too (an older hub's lists, the chats with no project)
         if !sectioned {
         for project in self.data["projects"].as_array().into_iter().flatten() {
             let pid = string(project, "id"); let pid = pid.rsplit_once('|').map_or(pid.as_str(), |(_, r)| r).to_string();
@@ -944,14 +944,29 @@ impl Backplane {
                 .child(ic(light, if open { "chevron-down" } else { "chevron-right" }, 14., "dim")).child(tf(if open { "gpui.b.older.open" } else { "gpui.b.older" }, &[("n", n.into())]))
                 .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("side-older".into(), String::new())); cx.notify(); })).into_any_element());
         }
-        if tab != "projects" && !searching { rows.truncate(tab_end); }
-        if tab == "crew" && !searching { rows.extend(crew.rows); }
+        let project_rows = rows.split_off(top);
+        let mut bodies: std::collections::HashMap<&'static str, Vec<AnyElement>> = [("crew", crew.rows), ("focus", focus_rows), ("projects", project_rows)].into_iter().collect();
+        let panes = self.side_panes();
+        let mut stack = div().flex_1().min_h_0().flex().flex_col();
+        // the open pane over the one being drawn: the divider on a header's top edge is between those two
+        let mut above: Option<String> = None;
+        for (i, p) in panes.iter().enumerate() {
+            stack = stack.child(self.pane_head(cx, light, p, above.clone(), i == 0, &mut ctl));
+            if !p.open { continue }
+            above = Some(p.id.clone());
+            let (scroll, key) = (self.pane_scroll(&p.id), match p.id.as_str() { "crew" => "sidebar-crew", "focus" => "sidebar-focus", _ => "sidebar" });
+            let mut body = div().min_h(px(crate::screens::sidetabs::PANE_LEAST.min(40.))).relative().flex().flex_col()
+                .child(div().id(SharedString::from(format!("sidebar-list-{}", p.id))).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pb_2().children(bodies.remove(p.id.as_str()).unwrap_or_default()))
+                .child(crate::screens::scrollbar::bar(key, crate::screens::scrollbar::Src::Handle(scroll), light));
+            // the open panes share the height left by the headers in proportion to their sizes
+            { let st = body.style(); st.flex_grow = Some(p.size.max(1.)); st.flex_shrink = Some(1.); st.flex_basis = Some(relative(0.).into()); }
+            stack = stack.child(body);
+        }
+        // every pane folded: the headers stay at the top
         self.screens.parts.side_ctl = ctl;
         /* i18n-ok: a key context */ div().id("sidebar").size_full().flex().flex_col().track_focus(&self.screens.side_focus).key_context("Sidebar")
-            .child(crew.tabs)
-            .child(div().flex_1().min_h_0().relative().flex().flex_col()
-                .child(div().id("sidebar-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.screens.side_scroll).pb_3().children(rows))
-                .child(crate::screens::scrollbar::bar("sidebar", crate::screens::scrollbar::Src::Handle(self.screens.side_scroll.clone()), light))).into_any_element()
+            .children(rows)
+            .child(stack).into_any_element()
     }
     /// The viewer's page, a part of the window (part.rs): a board or schematic is drawn again only when the page itself changed, not for
     /// a hover in the sidebar or the caret's blink.
