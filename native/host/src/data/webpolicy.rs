@@ -34,6 +34,8 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "models.favorite"
         | "project.act"
         | "project.add"
+        | "push.ack"
+        | "push.ack_all"
         | "queue.act"
         | "review.comment"
         | "review.tick"

@@ -713,6 +713,8 @@ function mountApp(): void {
     onLoadOlder: () => { void loadOlderEntries(); },
     onGoToEntry: (id) => { void goToEntry(id); },
     onOpenLink: (href, project) => { void handleMessageLink(href, project); },
+    onAckPush: (id, acked) => { void hub.rpc("push.ack", { id, acked }).catch(() => {}); },
+    onAckAllPush: (threadId) => { void hub.rpc("push.ack_all", { thread: threadId }).catch(() => {}); },
     onOpenAccounts: () => { openAccounts(); },
     onAnswerAsk: (askId, answer) => {
       void hub.rpc("ask.answer", { ask: askId, answer }).catch((e) => {

@@ -196,11 +196,11 @@ struct DPushItem: Codable, Equatable {
     }
 }
 struct DPush: Codable, Equatable {
-    var urgent = false; var summary = ""; var items: [DPushItem] = []
-    enum CodingKeys: String, CodingKey { case urgent, summary, items }
+    var urgent = false; var acked = false; var summary = ""; var items: [DPushItem] = []
+    enum CodingKeys: String, CodingKey { case urgent, acked, summary, items }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        urgent = c.bool(.urgent); summary = c.str(.summary)
+        urgent = c.bool(.urgent); acked = c.bool(.acked); summary = c.str(.summary)
         items = (try? c.decode([DPushItem].self, forKey: .items)) ?? []
     }
 }

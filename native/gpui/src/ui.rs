@@ -1706,6 +1706,7 @@ impl Render for Backplane {
                 .child(div().flex_1().min_w(px(thread_least)).when(pane_full, |d| d.flex_none().w(px(0.)).overflow_hidden()).h_full().relative().child(art::probe("main")).children(crate::perf::mark("main")).flex().flex_col()
                     .children(shows_bot_overlay(has_home).then(|| crate::screens::bots::bar(cx, light, &self.data["bot"])).flatten())
                     .children(head_row)
+                    .children(chrome.then(|| crate::screens::mailpush::summary_bar(cx, light, thread, &self.selected)).flatten())
                     .children(chrome.then(|| crate::screens::panels::dock(cx, light, &self.screens.fields, &self.screens.panels, thread)).flatten())
                     .when(page_list, |d| d.child(list(self.screens.home_list.clone(), cx.processor(|this, ix, _, cx| this.page_item(ix, cx))).flex_1().min_h_0()))
                     .when(page_list, |d| d.child(canvas({ let reg = self.screens.reg.clone(); move |_, _, _| {

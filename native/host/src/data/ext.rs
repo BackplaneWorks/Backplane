@@ -492,6 +492,20 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         // (a reply still being written, a message of the running turn). Open threads then hear `entry.removed`, the lists `room.post.removed`.
         "message.delete" => rpc(hub, c, "message.delete", json!({"thread":s(p, "thread"),"msg":s(p, "id")})).await.map(|_| json!({})),
         "room.post.delete" => rpc(hub, c, "message.delete", json!({"room":s(p, "room"),"post":s(p, "id")})).await.map(|_| json!({})),
+        "push.ack" => {
+            let id = s(p, "id");
+            if id.is_empty() { return Some(Err(err("missing id"))) }
+            let acked = p.get("acked").and_then(Value::as_bool).unwrap_or(true);
+            let k = crate::present::mailpush::ack_key(id);
+            rpc(hub, c, "setting.set", json!({"key": k, "value": if acked { "1" } else { "" }})).await.map(|_| json!({}))
+        }
+        "push.ack_all" => {
+            let th = s(p, "thread");
+            if th.is_empty() { return Some(Err(err("missing thread"))) }
+            let k = crate::present::mailpush::ack_all_key(th);
+            let now = (now_ms() / 1000).to_string();
+            rpc(hub, c, "setting.set", json!({"key": k, "value": now})).await.map(|_| json!({}))
+        }
         "solidcraft.web.status" => {
             let home = hub.cfg.home.clone();
             Ok(tokio::task::spawn_blocking(move || crate::solidcraft::web::status_json(&home)).await.unwrap_or_else(|_| json!({"installed": false})))

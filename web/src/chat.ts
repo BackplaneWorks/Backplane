@@ -54,6 +54,7 @@ export interface EntryPushItem {
 export interface EntryPush {
   v?: number;
   urgent?: boolean;
+  acked?: boolean;
   summary?: string;
   items: EntryPushItem[];
 }
@@ -100,6 +101,8 @@ export interface ChatCallbacks {
   /** a reply's quote: go to the message it answers, reading older pages until it is loaded */
   onGoToEntry?: (entryId: string) => void;
   onOpenLink?: (href: string, project?: string) => void;
+  onAckPush?: (id: string, acked: boolean) => void;
+  onAckAllPush?: (threadId: string) => void;
   onLoadImage: (entryId: string, path: string) => Promise<{ url?: string; mime?: string; data?: string } | null>;
 }
 
@@ -433,6 +436,9 @@ function estimateRowHeight(row: DisplayRow, isOpenFold: boolean): number {
 
 export class ChatView {
   private bannerEl: HTMLElement;
+  private pushBannerEl: HTMLElement;
+  private pushToastEl: HTMLElement;
+  private pushToastTimer = 0;
   private scrollEl: HTMLElement;
   private listEl: HTMLElement;
   private topSpacerEl: HTMLElement;
@@ -471,6 +477,12 @@ export class ChatView {
 
     this.bannerEl = document.createElement("div");
     this.bannerEl.className = "bp-thread-banners";
+
+    this.pushBannerEl = document.createElement("div");
+    this.pushBannerEl.className = "bp-push-summary-bar bp-hidden";
+
+    this.pushToastEl = document.createElement("div");
+    this.pushToastEl.className = "bp-push-toast bp-hidden";
 
     this.scrollEl = document.createElement("div");
     this.scrollEl.className = "bp-timeline-scroll";
@@ -533,7 +545,7 @@ export class ChatView {
 
     attachTimelineCopyHandler(this.scrollEl);
     this.scrollEl.append(this.olderBtn, this.listEl);
-    container.append(this.bannerEl, this.scrollEl);
+    container.append(this.bannerEl, this.pushBannerEl, this.pushToastEl, this.scrollEl);
   }
 
   private resetRowCaches(): void {
@@ -733,6 +745,7 @@ export class ChatView {
     }
 
     this.rebuildDisplayRows();
+    this.renderPushSummaryBar();
     const addedRows = prevFirstKey
       ? Math.max(0, this.displayRows.findIndex((r) => r.key === prevFirstKey))
       : Math.max(0, this.displayRows.length - prevRowCount);
@@ -1173,7 +1186,7 @@ export class ChatView {
       e.files?.length ?? 0,
       e.refs?.length ?? 0,
       e.replyTo?.id ?? "",
-      e.push ? `push:${e.push.items.length}:${this.expandedPush.has(e.id) ? 1 : 0}:${Array.from(this.expandedPush).filter((k) => k.startsWith(`${e.id}:`)).length}` : "",
+      e.push ? `push:${e.push.items.length}:${e.push.acked ? 1 : 0}:${this.expandedPush.has(e.id) ? 1 : 0}:${this.expandedPush.has(`acked:${e.id}`) ? 1 : 0}:${Array.from(this.expandedPush).filter((k) => k.startsWith(`${e.id}:`)).length}` : "",
       delState,
       canDel,
       this.allowsRelativePaths() ? 1 : 0,
@@ -1224,6 +1237,7 @@ export class ChatView {
       return;
     }
     this.rebuildDisplayRows();
+    this.renderPushSummaryBar();
     if (this.displayRows.length === 0) {
       this.liveNodes.clear();
       this.lastWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
@@ -1904,8 +1918,145 @@ export class ChatView {
     return card;
   }
 
+  private renderPushSummaryBar(): void {
+    let unread = 0;
+    let needs = 0;
+    for (const e of this.entries) {
+      if (e.kind !== "assistant" || !e.push || e.push.acked) continue;
+      unread += e.push.items.length;
+      needs += e.push.items.filter((i) => i.kind === "needs_you").length;
+    }
+    if (unread === 0) {
+      this.pushBannerEl.classList.add("bp-hidden");
+      this.pushBannerEl.replaceChildren();
+      return;
+    }
+    this.pushBannerEl.classList.remove("bp-hidden");
+    this.pushBannerEl.classList.toggle("has-urgent", needs > 0);
+    this.pushBannerEl.replaceChildren();
+
+    const dot = document.createElement("span");
+    dot.className = "bp-push-dot " + (needs > 0 ? "tone-warn" : "tone-accent");
+    const lbl = document.createElement("span");
+    lbl.className = "bp-push-summary-lbl";
+    lbl.textContent = unread === 1 ? "1 unread notification" : `${unread} unread notifications`;
+    this.pushBannerEl.append(dot, lbl);
+
+    if (needs > 0) {
+      const badge = document.createElement("span");
+      badge.className = "bp-push-badge tone-warn";
+      badge.textContent = `${needs} NEEDS YOU`;
+      this.pushBannerEl.appendChild(badge);
+    }
+
+    const ackAll = document.createElement("button");
+    ackAll.type = "button";
+    ackAll.className = "bp-push-summary-act";
+    ackAll.textContent = "Mark all read ✓";
+    ackAll.addEventListener("click", () => {
+      for (const e of this.entries) {
+        if (e.push) e.push.acked = true;
+      }
+      if (this.thread) this.cb.onAckAllPush?.(this.thread.id);
+      this.renderEntries(false);
+    });
+    this.pushBannerEl.appendChild(ackAll);
+  }
+
+  public showPushToast(entry: EntryItem): void {
+    const push = entry.push;
+    if (!push || push.items.length === 0) return;
+    const first = push.items[0];
+    this.pushToastEl.className = "bp-push-toast" + (push.urgent ? " is-urgent" : "");
+    this.pushToastEl.replaceChildren();
+
+    const badge = document.createElement("span");
+    badge.className = "bp-push-badge " + (first.tone === "warn" ? "tone-warn" : first.tone === "ok" ? "tone-ok" : "tone-accent");
+    badge.textContent = first.badge || "UPDATE";
+    const title = document.createElement("span");
+    title.className = "bp-push-stack-title";
+    title.textContent = first.title;
+    const jump = document.createElement("button");
+    jump.type = "button";
+    jump.className = "bp-push-ack";
+    jump.textContent = "Jump ↓";
+    jump.addEventListener("click", () => {
+      this.pushToastEl.classList.add("bp-hidden");
+      this.scrollToBottom();
+    });
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "bp-push-ack";
+    close.textContent = "✕";
+    close.addEventListener("click", () => this.pushToastEl.classList.add("bp-hidden"));
+
+    this.pushToastEl.append(badge, title, jump, close);
+    window.clearTimeout(this.pushToastTimer);
+    this.pushToastTimer = window.setTimeout(() => this.pushToastEl.classList.add("bp-hidden"), 6000);
+  }
+
   private renderPushCard(entry: EntryItem, push: EntryPush): HTMLElement {
     const items = push.items;
+    const acked = Boolean(push.acked);
+    const ackKey = `acked:${entry.id}`;
+    const ts = formatTime24(entry.at);
+
+    // Collapsed 1-line acknowledged receipt (click to expand full card).
+    if (acked && !this.expandedPush.has(ackKey)) {
+      const first = items[0];
+      const rcpt = document.createElement("div");
+      rcpt.className = "bp-push-receipt";
+      rcpt.setAttribute("data-testid", `push-rcpt-${entry.id}`);
+      rcpt.addEventListener("click", () => {
+        this.expandedPush.add(ackKey);
+        this.renderEntries(false);
+      });
+      const ok = document.createElement("span");
+      ok.className = "bp-push-receipt-ok";
+      ok.textContent = "✓";
+      const badge = document.createElement("span");
+      badge.className = "bp-push-receipt-badge";
+      badge.textContent = items.length === 1 ? (first.badge || "UPDATE") : `${items.length} UPDATES`;
+      const title = document.createElement("span");
+      title.className = "bp-push-receipt-title";
+      title.textContent = first.title;
+      rcpt.append(ok, badge, title);
+      if (first.refLabel && first.refUrl) {
+        const refBtn = document.createElement("button");
+        refBtn.type = "button";
+        refBtn.className = "bp-push-ref";
+        refBtn.textContent = `${first.refLabel} ↗`;
+        refBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          this.cb.onOpenLink?.(first.refUrl!, this.thread?.project);
+        });
+        rcpt.appendChild(refBtn);
+      }
+      if (ts) {
+        const tm = document.createElement("span");
+        tm.className = "bp-push-time";
+        tm.textContent = ts;
+        rcpt.appendChild(tm);
+      }
+      return rcpt;
+    }
+
+    const makeAckBtn = (): HTMLButtonElement => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bp-push-ack";
+      btn.title = acked ? "Mark unread" : "Dismiss notification";
+      btn.textContent = acked ? "Mark unread" : "✓";
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const next = !acked;
+        push.acked = next;
+        if (next) this.expandedPush.delete(ackKey);
+        this.cb.onAckPush?.(entry.id, next);
+        this.renderEntries(false);
+      });
+      return btn;
+    };
     const toneClass = (tone?: string) => {
       switch (tone) {
         case "warn": return "tone-warn";
@@ -1986,7 +2137,6 @@ export class ChatView {
     const card = document.createElement("div");
     card.className = "bp-push-card" + (push.urgent ? " is-urgent" : "");
     card.setAttribute("data-testid", `push-${entry.id}`);
-    const ts = formatTime24(entry.at);
 
     if (items.length === 1) {
       const item = items[0];
@@ -1997,6 +2147,11 @@ export class ChatView {
 
       const top = document.createElement("div");
       top.className = "bp-push-top";
+      if (!acked) {
+        const dot = document.createElement("span");
+        dot.className = `bp-push-dot ${toneClass(item.tone)}`;
+        top.appendChild(dot);
+      }
       const badge = document.createElement("span");
       badge.className = `bp-push-badge ${toneClass(item.tone)}`;
       badge.textContent = item.badge || "UPDATE";
@@ -2013,6 +2168,7 @@ export class ChatView {
         tm.textContent = ts;
         top.appendChild(tm);
       }
+      top.appendChild(makeAckBtn());
       inner.appendChild(top);
 
       const title = document.createElement("div");
@@ -2086,6 +2242,7 @@ export class ChatView {
       tm.textContent = ts;
       head.appendChild(tm);
     }
+    head.appendChild(makeAckBtn());
     inner.appendChild(head);
 
     const allOpen = this.expandedPush.has(entry.id);

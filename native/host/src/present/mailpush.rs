@@ -6,6 +6,61 @@
 //! while keeping regular conversational replies plain.
 use serde_json::{json, Value};
 
+/// Setting key for acknowledging a single push notification message (`SettingSet` = `"1"`).
+pub fn ack_key(msg_id: &str) -> String { format!("mail.push.ack.{msg_id}") }
+
+/// Setting key for marking all push notifications in a thread read up to a unix timestamp (seconds).
+pub fn ack_all_key(thread: &str) -> String { format!("mail.push.ack_all.{thread}") }
+
+/// Whether a push notification at `at` (seconds) is acknowledged by either its own key or `ack_all`.
+pub fn is_acked(at: u64, ack_all_at: u64, has_ack: bool) -> bool {
+    has_ack || (ack_all_at > 0 && at <= ack_all_at)
+}
+
+/// Apply hub-persisted ack state onto a slice of presented timeline entries and compute the
+/// unread push summary `{unread, needsYou, latestId}` (or `None` when 0 unread).
+pub fn apply_acks_and_summary(
+    entries: &mut [Value],
+    ack_all_at: u64,
+    is_id_acked: impl Fn(&str) -> bool,
+) -> Option<Value> {
+    let mut unread: u64 = 0;
+    let mut needs_you: u64 = 0;
+    let mut latest_id = String::new();
+    for entry in entries.iter_mut() {
+        let id = entry["id"].as_str().unwrap_or("").to_string();
+        let Some(push) = entry.get_mut("push").and_then(Value::as_object_mut) else { continue };
+        let at = push
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|i| i["at"].as_u64())
+            .unwrap_or(0);
+        let acked = is_acked(at, ack_all_at, is_id_acked(&id));
+        push.insert("acked".into(), json!(acked));
+        if !acked {
+            let n = push.get("items").and_then(Value::as_array).map(|a| a.len() as u64).unwrap_or(1);
+            unread += n;
+            let urg = push
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter(|i| i["kind"] == "needs_you").count() as u64)
+                .unwrap_or(0);
+            needs_you += urg;
+            latest_id = id;
+        }
+    }
+    if unread == 0 {
+        None
+    } else {
+        Some(json!({
+            "unread": unread,
+            "needsYou": needs_you,
+            "latestId": latest_id,
+        }))
+    }
+}
+
 /// Metadata for one badge/tone pair from a mailroom kind.
 pub fn kind_meta(kind: &str) -> (&'static str, &'static str, &'static str) {
     match kind.trim().to_ascii_lowercase().as_str() {
@@ -394,5 +449,29 @@ mod tests {
         let p = out[2].get("push").expect("tell: entry emits structured push card");
         assert_eq!(p["items"][0]["badge"], "LANDED");
         assert_eq!(p["items"][0]["refLabel"], "PR #1842");
+    }
+
+    #[test]
+    fn apply_acks_and_summary_tracks_unread_and_collapses_acknowledged() {
+        let p1 = from_batch(&[json!({"kind":"landed","ref":"pr:o/r#1","text":"PR #1 merged.","at":100})], |_| String::new(), 100);
+        let p2 = from_batch(&[json!({"kind":"needs_you","ref":"ask:a1","text":"Approve deploy?","at":200})], |_| String::new(), 200);
+        let mut entries = vec![
+            json!({"id":"tell:1","kind":"assistant","push":p1}),
+            json!({"id":"tell:2","kind":"assistant","push":p2}),
+        ];
+        // Neither acked
+        let s = apply_acks_and_summary(&mut entries, 0, |_| false).unwrap();
+        assert_eq!((s["unread"].as_u64(), s["needsYou"].as_u64(), s["latestId"].as_str()), (Some(2), Some(1), Some("tell:2")));
+        assert_eq!(entries[0]["push"]["acked"], false);
+        assert_eq!(entries[1]["push"]["acked"], false);
+        // Ack tell:1 specifically
+        let s = apply_acks_and_summary(&mut entries, 0, |id| id == "tell:1").unwrap();
+        assert_eq!((s["unread"].as_u64(), s["needsYou"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(entries[0]["push"]["acked"], true);
+        assert_eq!(entries[1]["push"]["acked"], false);
+        // Ack all up to 200 -> summary disappears (None)
+        assert!(apply_acks_and_summary(&mut entries, 200, |_| false).is_none());
+        assert_eq!(entries[0]["push"]["acked"], true);
+        assert_eq!(entries[1]["push"]["acked"], true);
     }
 }

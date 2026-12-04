@@ -4245,3 +4245,69 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
   background: var(--panel);
 }
 .bp-push-stack-foot .bp-entry-foot { margin-left: auto; margin-top: 0; }
+.bp-push-summary-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.bp-push-summary-bar.has-urgent { border-bottom-color: var(--warn); }
+.bp-push-summary-lbl { font-weight: 700; color: var(--text); }
+.bp-push-summary-act {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+.bp-push-summary-act:hover { border-color: var(--accent); color: var(--text); }
+.bp-push-ack {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bp-push-ack:hover { border-color: var(--ok); color: var(--ok); }
+.bp-push-receipt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 640px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  cursor: pointer;
+  font-size: 12px;
+}
+.bp-push-receipt:hover { background: var(--raise); }
+.bp-push-receipt-ok { font-family: var(--mono); font-size: 11px; color: var(--ok); flex-shrink: 0; }
+.bp-push-receipt-badge { font-family: var(--mono); font-size: 10px; font-weight: 700; color: var(--faint); flex-shrink: 0; }
+.bp-push-receipt-title { flex: 1; min-width: 0; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-push-toast {
+  position: fixed;
+  top: 14px;
+  right: 18px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 440px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-left: 3px solid var(--accent);
+  background: var(--raise);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+}
+.bp-push-toast.is-urgent { border-color: var(--warn); border-left-color: var(--warn); }

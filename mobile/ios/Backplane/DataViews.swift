@@ -2315,6 +2315,15 @@ struct DataPushCard: View {
     let entry: DEntry
     let push: DPush
     @State private var expanded = false
+    @State private var localAck: Bool? = nil
+    @State private var openAcked = false
+    private var isAcked: Bool { localAck ?? push.acked }
+    private func toggleAck() {
+        let next = !isAcked
+        localAck = next
+        if next { openAcked = false }
+        Task { _ = try? await client.rpc("push.ack", ["id": entry.id, "acked": next]) }
+    }
     private func toneColor(_ t: String) -> Color {
         switch t {
         case "warn": return BackplaneDesign.warn
@@ -2328,18 +2337,39 @@ struct DataPushCard: View {
         if let u = URL(string: url) { client.openLink(u, thread: thread) }
     }
     var body: some View {
+        if isAcked && !openAcked, let first = push.items.first {
+            HStack(spacing: 6) {
+                Text("✓").dmono(11, bold: true).foregroundStyle(BackplaneDesign.ok)
+                Text(push.items.count == 1 ? first.badge : "\(push.items.count) UPDATES").dmono(10, bold: true).foregroundStyle(BackplaneDesign.faint)
+                Text(first.title).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                Spacer(minLength: 0)
+                Text(dStamp(entry.at)).dmono(10).foregroundStyle(BackplaneDesign.faint)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(BackplaneDesign.panel)
+            .clipShape(RoundedRectangle(cornerRadius: DRadius.card))
+            .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1))
+            .padding(.vertical, 2)
+            .onTapGesture { openAcked = true }
+            .accessibilityIdentifier("push.receipt")
+        } else {
         let primaryTone = push.urgent ? BackplaneDesign.warn : toneColor(push.items.first?.tone ?? "dim")
         HStack(spacing: 0) {
             Rectangle().fill(primaryTone).frame(width: 3)
             VStack(alignment: .leading, spacing: 6) {
                 if push.items.count == 1, let item = push.items.first {
                     HStack(spacing: 6) {
+                        if !isAcked { Circle().fill(toneColor(item.tone)).frame(width: 6, height: 6) }
                         Text(item.badge).dmono(10, bold: true).foregroundStyle(toneColor(item.tone))
                             .padding(.horizontal, 5).padding(.vertical, 2)
                             .overlay(RoundedRectangle(cornerRadius: DRadius.chip).stroke(toneColor(item.tone), lineWidth: 1))
                         if !item.source.isEmpty { Text(item.source).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
                         Spacer(minLength: 0)
                         Text(dStamp(entry.at)).dmono(11).foregroundStyle(BackplaneDesign.faint)
+                        Button { toggleAck() } label: {
+                            Text(isAcked ? "Unread" : "✓").dmono(10, bold: true).foregroundStyle(BackplaneDesign.dim)
+                                .padding(.horizontal, 5).padding(.vertical, 2).dbox(fill: BackplaneDesign.panel)
+                        }.buttonStyle(.plain)
                     }
                     Text(item.title).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text)
                     if !item.body.isEmpty {
@@ -2394,6 +2424,7 @@ struct DataPushCard: View {
         .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(push.urgent ? BackplaneDesign.warn : BackplaneDesign.line, lineWidth: 1))
         .padding(.vertical, 4)
         .accessibilityIdentifier("push.card")
+        }
     }
 }
 

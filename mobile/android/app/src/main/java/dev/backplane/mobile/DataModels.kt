@@ -86,12 +86,12 @@ fun parseVoiceMark(o: JSONObject) = DVoiceMark(o.str("stt"), if (o.has("conf") &
 data class DReplyTo(val id: String, val quote: String)
 /** Mailroom push notification card (data/1 `push`): crisp single update or grouped burst stack. */
 data class DPushItem(val kind: String, val badge: String, val tone: String, val title: String, val body: String, val source: String, val ref: String, val refLabel: String, val refUrl: String, val checks: String, val next: String, val at: Long)
-data class DPush(val urgent: Boolean, val summary: String, val items: List<DPushItem>)
+data class DPush(val urgent: Boolean, val acked: Boolean, val summary: String, val items: List<DPushItem>)
 fun parsePush(o: JSONObject) = DPush(
-    o.optBoolean("urgent", false), o.str("summary"),
+    o.optBoolean("urgent", false), o.optBoolean("acked", false), o.str("summary"),
     o.optJSONArray("items").list { DPushItem(it.str("kind"), it.str("badge"), it.str("tone"), it.str("title"), it.str("body"), it.str("source"), it.str("ref"), it.str("refLabel"), it.str("refUrl"), it.str("checks"), it.str("next"), it.lng("at")) },
 )
-fun pushJson(p: DPush): JSONObject = JSONObject().put("urgent", p.urgent).put("summary", p.summary).put("items", JSONArray(p.items.map {
+fun pushJson(p: DPush): JSONObject = JSONObject().put("urgent", p.urgent).put("acked", p.acked).put("summary", p.summary).put("items", JSONArray(p.items.map {
     JSONObject().put("kind", it.kind).put("badge", it.badge).put("tone", it.tone).put("title", it.title).put("body", it.body).put("source", it.source).put("ref", it.ref).put("refLabel", it.refLabel).put("refUrl", it.refUrl).put("checks", it.checks).put("next", it.next).put("at", it.at)
 }))
 /** A `/give` received: where it came from, the person's note, the summary and what the work touched; a reference opens by `link.resolve {url, thread}`. */

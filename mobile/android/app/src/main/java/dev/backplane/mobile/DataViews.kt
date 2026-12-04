@@ -1636,6 +1636,30 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
 @Composable
 private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply: (DReplyRef) -> Unit) {
     var expanded by remember(e.id) { mutableStateOf(false) }
+    var localAck by remember(e.id, push.acked) { mutableStateOf(push.acked) }
+    var openAcked by remember(e.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun toggleAck() {
+        val next = !localAck
+        localAck = next
+        if (next) openAcked = false
+        scope.launch { runCatching { DataClient.rpc("push.ack", JSONObject().put("id", e.id).put("acked", next)) } }
+    }
+    if (localAck && !openAcked && push.items.isNotEmpty()) {
+        val first = push.items.first()
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp)
+                .clip(dShapeCard).background(dcs.surfaceContainer).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
+                .clickable { openAcked = true }.padding(horizontal = 10.dp, vertical = 6.dp).testTag("push.receipt"),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DMono("✓", dcs.secondary, 11, bold = true)
+            DMono(if (push.items.size == 1) first.badge else "${push.items.size} UPDATES", dfaint, 10, bold = true)
+            Text(first.title, color = dcs.onSurfaceVariant, fontSize = 12.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            DMono(dStamp(e.at), dfaint, 10)
+        }
+        return
+    }
     fun toneColor(t: String) = when (t) {
         "warn" -> dcs.tertiary
         "ok" -> dcs.secondary
@@ -1656,12 +1680,16 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
                 val item = push.items.first()
                 val tc = toneColor(item.tone)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!localAck) Box(Modifier.size(6.dp).clip(dShape).background(tc))
                     Box(Modifier.clip(dShape).border(BorderStroke(1.dp, tc), dShape).padding(horizontal = 5.dp, vertical = 1.dp)) {
                         DMono(item.badge, tc, 10, bold = true)
                     }
                     if (item.source.isNotEmpty()) DMono(item.source, dcs.onSurfaceVariant, 11, Modifier.weight(1f), lines = 1)
                     else Spacer(Modifier.weight(1f))
                     DMono(dStamp(e.at), dfaint, 11)
+                    Box(Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { toggleAck() }.padding(horizontal = 5.dp, vertical = 1.dp)) {
+                        DMono(if (localAck) "Unread" else "✓", dcs.onSurfaceVariant, 10, bold = true)
+                    }
                 }
                 Text(item.title, color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = BpUi)
                 if (item.body.isNotEmpty()) {
