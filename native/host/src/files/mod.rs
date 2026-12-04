@@ -185,7 +185,8 @@ impl RpcHandler for GitRpc {
             let Some(cwd_p) = root_of(hub, &thread).await else { return vec![threadpath::refusal(id)] };
             let cwd = cwd_p.to_string_lossy().into_owned();
             if method == "history.refs" {
-                let out = git::refs(&cwd, &thread).await;
+                let dcwd = kicad::canonical::design_root(&cwd);
+                let out = git::refs(&dcwd, &thread).await;
                 let ls: Vec<&str> = out.split('\n').collect(); let at = |i: usize| ls.get(i).copied().unwrap_or("");
                 let f = kicad::canonical::for_cwd(&cwd); // history names main's canonical board, never the worktree twin
                 return vec![reply(true, json!({"thread":thread,"git":at(0),"top":at(1),"refs":ls.iter().skip(2).copied().collect::<Vec<_>>().join("\n"),"pcb":f.pcb,"sch":f.sch}))];
