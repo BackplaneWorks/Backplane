@@ -649,7 +649,7 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
 }
 
 /// Notifications for a `lists` subscription: an ask opened, a turn that ended (done or failed).
-pub fn notify_of(e: &Value) -> Value { json!({"kind":e["kind"],"thread":e["thread"],"ask":e["ask"],"key":e["key"],"title":e["title"],"body":e["body"],"badge":e["badge"],"through":e["through"],"link":e["link"].as_str().unwrap_or("")}) }
+pub fn notify_of(e: &Value) -> Value { json!({"kind":e["kind"],"thread":e["thread"],"ask":e["ask"],"key":e["key"],"title":e["title"],"body":e["body"],"badge":e["badge"],"through":e["through"],"sound":e["sound"].as_bool().unwrap_or(true),"link":e["link"].as_str().unwrap_or("")}) }
 
 
 /// `project.card`'s answer from a `fab.look` card: the goal, and the boards by name (the project's own first, as the card lists them).

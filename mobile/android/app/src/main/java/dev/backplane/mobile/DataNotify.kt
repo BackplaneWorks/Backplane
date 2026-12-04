@@ -16,8 +16,15 @@ object DataNotify {
     }
     /** A press, then the page again. A refusal (a quiet time like 25:00) stays on the page after the reload: the reload succeeding is not the press succeeding. */
     suspend fun act(action: String, value: String, fields: Map<String, String>) {
+        if (action == "notify-sound-test") {
+            DataClient.playTestSound()
+            return
+        }
         val refused = try {
             DataClient.call("notify.page.act", JSONObject().put("action", action).put("value", value).put("fields", JSONObject(fields as Map<*, *>)))
+            if (action == "setting" && value.startsWith("notify.sound=")) {
+                DataClient.notifySoundEnabled = value != "notify.sound=off"
+            }
             ""
         } catch (e: Exception) { e.message ?: "" }
         load()

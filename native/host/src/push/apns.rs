@@ -10,12 +10,19 @@ use std::{io::Write, path::Path, sync::{atomic::{AtomicBool, AtomicU64, Ordering
 /// Apple accepts a token for an hour, and refuses one refreshed too often: this is in between.
 const TOKEN_S: u64 = 40 * 60;
 
+/// The bundled custom notification sound filename in the iOS app bundle.
+pub const SOUND_FILE: &str = "backplane_notify.caf";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame { pub push_type: &'static str, pub priority: u8, pub collapse: String, pub payload: Value }
 impl Frame {
     /// An alert: `thread-id` groups by thread, the collapse id is the notification's identifier on the phone, and `key` is how a clear finds it.
-    pub fn alert(s: &Say, badge: u64) -> Frame {
-        Frame { push_type: "alert", priority: 10, collapse: s.key.clone(), payload: json!({"aps":{"alert":{"title":s.title,"body":s.body},"badge":badge,"sound":"default","thread-id":s.thread},
+    pub fn alert(s: &Say, badge: u64) -> Frame { Self::alert_with_sound(s, badge, true) }
+    /// An alert with optional custom notification sound (`backplane_notify.caf` when enabled; omitted when muted).
+    pub fn alert_with_sound(s: &Say, badge: u64, sound: bool) -> Frame {
+        let mut aps = json!({"alert":{"title":s.title,"body":s.body},"badge":badge,"thread-id":s.thread});
+        if sound { aps["sound"] = json!(SOUND_FILE); }
+        Frame { push_type: "alert", priority: 10, collapse: s.key.clone(), payload: json!({"aps":aps,
             "thread":s.thread,"ask":s.ask,"key":s.key,"kind":s.reason,"link":s.link,"hub":crate::push::hub_url()}) }
     }
     /// A silent clear: the badge, and the notifications to take away. It shows nothing.

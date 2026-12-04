@@ -1169,6 +1169,7 @@ fn static_asset(path: &str, paired: bool) -> Option<(&'static str, &'static [u8]
         "/assets/style.css" => asset!("text/css", "assets/style.css"),
         "/assets/favicon.svg" => asset!("image/svg+xml", "assets/favicon.svg"),
         "/assets/favicon-light.svg" => asset!("image/svg+xml", "assets/favicon-light.svg"),
+        "/assets/notify.mp3" => asset!("audio/mpeg", "assets/notify.mp3"),
         _ => None,
     }
 }

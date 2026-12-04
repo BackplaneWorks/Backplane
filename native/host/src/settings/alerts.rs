@@ -135,7 +135,9 @@ impl Observer for Alerts {
                     #[cfg(test)] let _held = held;
                     let title = { let m = hub.model.read().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
                     let Some(c) = lead(&desks.live(&hub)) else { return };
-                    hub.push(c, secret_frame(&name, &purpose, &thread, &title));
+                    let mut f = secret_frame(&name, &purpose, &thread, &title);
+                    f["sound"] = json!(crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref()));
+                    hub.push(c, f);
                     let mut m = desks.secrets.lock().unwrap(); if m.len() > 256 { m.clear() } m.insert(name, (c, thread));
                 });
                 continue
@@ -158,7 +160,7 @@ impl Observer for Alerts {
                 let now = now_ms() / 1000;
                 let looks = desks.live(&hub);
                 let watched = holds(&kind) && seen(&looks, &thread, now);
-                if !watched { if let Some(c) = lead(&looks) { hub.push(c, frame(&thread, &title, &text_body, &kind, &key)); if kind == "ask" { desks.needs.lock().unwrap().told(&thread, c, &key); } } }
+                if !watched { if let Some(c) = lead(&looks) { let mut f = frame(&thread, &title, &text_body, &kind, &key); f["sound"] = json!(crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref())); hub.push(c, f); if kind == "ask" { desks.needs.lock().unwrap().told(&thread, c, &key); } } }
                 // the phones: the same record is a push of its own unless a focused desk in use shows the thread (0.14's rule; push/mod.rs `alert`)
                 if !watched {
                     let ask = if kind == "ask" { desks.needs.lock().unwrap().ask_of(&thread) } else { String::new() };

@@ -79,6 +79,7 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
             this.screens.offers.on_home = None;
             this.error.clear();
             this.note.clear();
+            super::sound::reset();
             if let Some(cached) = this.screens.offers.hub_cache.get(&new_key).cloned() {
                 this.data = cached;
                 this.ui_epoch += 1;

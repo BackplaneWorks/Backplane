@@ -364,6 +364,7 @@ final class DataClient {
         dueThreads = []; dueProjects = []
         projects = []; threads = []; entries = [:]; older = [:]; loadedThreads = []; listsLoaded = false; open = nil; queues = [:]; queueError = [:]
         features = []; sections = []; groupsTo = []; sideTabs = []; bots = []; rooms = []; swarms = []
+        needsSoundTracker.reset()
         mgmt = [:]; mgmtDigest = ""; mgmtProject = ""; mgmtAsked = ""; mgmtRev += 1
         if clearDisk, let k = link.flatMap({ Pairing.key($0) }) { try? FileManager.default.removeItem(at: Self.cacheURL(for: k)) }
     }
@@ -583,6 +584,8 @@ final class DataClient {
             Task { await self.synchronise(g) }
             heardOffer(o["hubOffer"] as? String ?? "")
             noProvider = DNoProvider.of(o["noProvider"])
+            if let s = o["notifySound"] as? Bool { notifySoundEnabled = s }
+            needsSoundTracker.reset()
         case "reply":
             guard let id = o["id"] as? Int ?? (o["id"] as? Double).map(Int.init), let k = calls.removeValue(forKey: id) else { return }
             if o["ok"] as? Bool == true {
@@ -675,7 +678,7 @@ final class DataClient {
                     if nextThreads != threads { threads = nextThreads }
                 }
                 if let s = r.sections {
-                    if s.sections != sections { sections = s.sections }
+                    if s.sections != sections { sections = s.sections; observeNeedsSound(s.sections) }
                     if s.groupsTo != groupsTo { groupsTo = s.groupsTo }
                     if s.tabs != sideTabs { sideTabs = s.tabs }
                 }
@@ -710,11 +713,19 @@ final class DataClient {
     private(set) var sections: [DSection] = []
     private(set) var groupsTo: [DGroupTo] = []
     private(set) var sideTabs: [DSideTab] = []
+    var notifySoundEnabled = true
+    @ObservationIgnored private var needsSoundTracker = NeedsSoundTracker()
+    private func observeNeedsSound(_ list: [DSection]) {
+        let ids = list.filter { $0.id == "needs" }.flatMap { $0.rows.map(\.id) }
+        if needsSoundTracker.observe(ids, enabled: notifySoundEnabled && AppSettings.shared.alertSound) {
+            NotifySound.play()
+        }
+    }
     private(set) var sectionsOpen = Set(UserDefaults.standard.stringArray(forKey: "data.sections.open") ?? [])
     func loadSections() async {
         guard has("sections"), let r: DSections = try? await call("sidebar.sections", ["open": Array(sectionsOpen)]) else { return }
         var changed = false
-        if r.sections != sections { sections = r.sections; changed = true }
+        if r.sections != sections { sections = r.sections; observeNeedsSound(r.sections); changed = true }
         if r.groupsTo != groupsTo { groupsTo = r.groupsTo; changed = true }
         if r.tabs != sideTabs { sideTabs = r.tabs; changed = true }
         if changed { scheduleSave() }
@@ -1665,7 +1676,12 @@ final class DataClient {
 
     // MARK: alerts: only what the hub's gate lets through reaches here (native/host/src/push): an APNs push, or the same on the socket for a phone with no token
     private func notified(_ o: [String: Any]) {
-        guard pushToken == nil, UIApplication.shared.applicationState != .active else { return }
+        let soundOn = notifySoundEnabled && AppSettings.shared.alertSound && (o["sound"] as? Bool ?? true)
+        if UIApplication.shared.applicationState == .active {
+            if needsSoundTracker.takeSlot(enabled: soundOn) { NotifySound.play() }
+            return
+        }
+        guard pushToken == nil else { return }
         guard AppSettings.shared.alerts || o["through"] as? Bool == true else { return }
         let n = UNMutableNotificationContent()
         n.title = (o["title"] as? String ?? "").isEmpty ? "Backplane" : o["title"] as? String ?? ""
@@ -1674,7 +1690,7 @@ final class DataClient {
         n.threadIdentifier = thread
         n.userInfo = ["thread": thread, "ask": o["ask"] as? String ?? "", "key": key]
         if let b = o["badge"] as? Int { n.badge = NSNumber(value: b) }
-        if AppSettings.shared.alertSound { n.sound = .default }
+        if soundOn { n.sound = NotifySound.notificationSound }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: n, trigger: nil))
     }
     /// A clear from the hub: what was dealt with leaves this phone, by its key.

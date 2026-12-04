@@ -267,6 +267,10 @@ pub fn notifications(st: &State, session: &Value, info: &Value) -> Vec<Value> {
         let on = match set(st, &format!("notify.{kind}"), "") { "on" => true, "off" => false, _ => kind != "all" };
         v.push(row(name, note, chips(&["on", "off"], onoff(on), &format!("notify.{kind}"))));
     }
+    let sound = crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str));
+    let mut sound_btns = chips(&["on", "off"], onoff(sound), crate::push::SOUND);
+    sound_btns.push(btn("Test sound", "notify-sound-test", "", false));
+    v.push(row("Notification sounds", "Play a chime when an item needs your attention.", sound_btns));
     v.push(row("Phones", "Only your uberbot pushes to a phone, and a phone window open on the thread is not pushed to.", vec![]));
     let ends = quiet_ends(st);
     v.push(row("Quiet hours", "A push waits until the end of quiet hours, in your time zone, and goes then as one.",
@@ -1446,6 +1450,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             if a == "notify-quiet" && value != "save" { json!({"drafts": {"@f.qfrom": Value::Null, "@f.qto": Value::Null, "@quiet.err": ""}}) } else if a == "notify-quiet" {
                 json!({"drafts": {"@quiet.err": format!("{}\u{1f}{}", draft(session, "@f.qfrom"), draft(session, "@f.qto"))}}) } else { json!({}) }
         }
+        "notify-sound-test" => json!({}),
         "key-sent" => json!({"drafts": {"@f.kname": "", "@key.err": "", "@keys.rm": ""}}),
         "key-err" => json!({"drafts": {"@key.err": value}}),
         "bfield" => {

@@ -34,6 +34,9 @@ pub fn command(f: &Value) -> (String, Vec<String>) {
 static SHOWN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Shows the notification and keeps its id under the alert's key; a missing notify-send is not an error.
 pub fn show(f: &Value) {
+    if f["sound"].as_bool().unwrap_or(true) {
+        super::sound::play_alert();
+    }
     let (prog, args) = command(f);
     eprintln!("GPUI_LOG {}", json!({"notify": f["kind"], "thread": f["thread"]}));
     let key = f["key"].as_str().unwrap_or("").to_string();
