@@ -509,18 +509,18 @@ mod tests {
         // three closed loops (closed footprint outlines that joined on their own) plus the board's real edge left open with a
         // seam past the join's tolerance: the open chains are taken in, because with them the outline is far bigger than without
         let mut o = square(100.0, 60.0);
-        // break the outer ring: cut one side into two strokes whose endpoints sit 30 um apart (past the 10 um pass)
+        // break the outer ring: cut one side into two strokes whose endpoints sit 250 um apart (past the 100 um pass)
         o.clear();
         o.push(seg((0.0, 0.0), (100.0, 0.0)));
         o.push(seg((100.0, 0.0), (100.0, 60.0)));
         o.push(seg((100.0, 60.0), (0.0, 60.0)));
-        o.push(seg((0.0, 60.03), (0.0, 0.0)));
+        o.push(seg((0.0, 60.25), (0.0, 0.0)));
         // an unrelated closed loop inside: a footprint's own closed outline
         let mut fp = vec![];
         for (a, b) in [((10.0, 10.0), (14.0, 10.0)), ((14.0, 10.0), (14.0, 14.0)), ((14.0, 14.0), (10.0, 14.0)), ((10.0, 14.0), (10.0, 10.0))] { fp.push(seg(a, b)) }
         o.extend(fp);
         let (s, from) = outline(&Board { outline: o, ..Default::default() });
-        assert_eq!(from, OutlineFrom::EdgeOpen, "the seam is 30 um: past the 10 um pass");
+        assert_eq!(from, OutlineFrom::EdgeOpen, "the seam is 250 um: past the 100 um pass");
         // the outline covers the whole board again (about 100 x 60, the footprint's square a dent in it), not the bare loops
         let a = geom::area(&s);
         assert!(a > 5900.0 && a < 6100.0, "{a}");
