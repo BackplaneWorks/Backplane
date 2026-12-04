@@ -2322,7 +2322,7 @@ struct DataPushCard: View {
         let next = !isAcked
         localAck = next
         if next { openAcked = false }
-        Task { _ = try? await client.rpc("push.ack", ["id": entry.id, "acked": next]) }
+        Task { _ = try? await client.call("push.ack", ["id": entry.id, "acked": next], as: DEmpty.self) }
     }
     private func toneColor(_ t: String) -> Color {
         switch t {
@@ -2362,7 +2362,7 @@ struct DataPushCard: View {
                         if !isAcked { Circle().fill(toneColor(item.tone)).frame(width: 6, height: 6) }
                         Text(item.badge).dmono(10, bold: true).foregroundStyle(toneColor(item.tone))
                             .padding(.horizontal, 5).padding(.vertical, 2)
-                            .overlay(RoundedRectangle(cornerRadius: DRadius.chip).stroke(toneColor(item.tone), lineWidth: 1))
+                            .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(toneColor(item.tone), lineWidth: 1))
                         if !item.source.isEmpty { Text(item.source).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
                         Spacer(minLength: 0)
                         Text(dStamp(entry.at)).dmono(11).foregroundStyle(BackplaneDesign.faint)
