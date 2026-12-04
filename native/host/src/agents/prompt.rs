@@ -257,6 +257,8 @@ pub fn build(e: &PromptEnv) -> String {
         blocks.push(format!("Additional KiCad project files (relative to the main checkout):\n{}", e.all));
     }
     blocks.extend([orchestration(e.may_delegate, &e.models), background().into(), order_project(e.orders_on)]);
+    let mac_note = macos_privacy(cfg!(target_os = "macos"));
+    if !mac_note.is_empty() { blocks.push(mac_note.into()); }
     let mut s = blocks.join("\n\n");
     if let Some(k) = e.kistack.as_ref().filter(|k| !k.skills.is_empty()) { s += "\n\n"; s += &kistack_skills(k) }
     if !e.skills.is_empty() { s += "\n\n"; s += &bundled_skills(&e.skills) }
@@ -277,9 +279,22 @@ pub fn build(e: &PromptEnv) -> String {
     let l = lang_line(&e.lang); if l.is_empty() { s } else { s + "\n" + l }
 }
 
+/// Prompt guidance injected on macOS so agents never run unfiltered recursive searches over `$HOME`
+/// (e.g. `find ~`, `rg ~`, `ls -R ~`) that descend into `~/Pictures/Photos Library.photoslibrary`
+/// or `~/Library/Application Support/AddressBook` and trigger macOS TCC popups blamed on `Backplane.app`.
+pub fn macos_privacy(is_macos: bool) -> &'static str {
+    if !is_macos { return "" }
+    "<macos_privacy>\nOn macOS, never run unfiltered recursive searches over `$HOME` (such as `find ~`, `rg ~`, or `ls -R ~`): traversing `~/Pictures`, `~/Library`, `~/Music`, `~/Movies`, `~/Desktop`, `~/Documents`, or `~/Downloads` triggers macOS Photo Library, Contacts, and Files & Folders privacy prompts attributed to `Backplane.app`. Search the specific config or app folder (for example `~/.config`, `~/Library/Application Support/<AppName>`, or the project folder) or explicitly prune `~/Library`, `~/Pictures`, `~/Movies`, `~/Music`, and `*.photoslibrary`.\n</macos_privacy>"
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[test] fn macos_privacy_guidance_warns_against_unfiltered_home_scans() {
+        assert_eq!(macos_privacy(false), "");
+        let m = macos_privacy(true);
+        assert!(m.contains("<macos_privacy>") && m.contains("find ~") && m.contains("~/Library") && m.contains("*.photoslibrary"));
+    }
     #[test] fn mixed_cad_discovery_agrees_with_the_canonical_viewer() {
         let r = crate::plat::tmp::dir("in-mixed-cad");
         let touch = |p: std::path::PathBuf| { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "x").unwrap() };
