@@ -65,6 +65,8 @@ internal fun swarmMs(t: Long) = if (t in 1 until 100_000_000_000L) t * 1000 else
 private fun <T> JSONArray?.objs(f: (JSONObject) -> T): List<T> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }.map(f)
 
 object SwarmParse {
+    /** Whether a room link opens a swarm's board: the hub's `link.resolve` says so (`swarm`), or the swarm list here knows the room. */
+    fun linkOpensBoard(swarm: Boolean, room: String, known: List<String>) = swarm || room in known
     fun swarm(o: JSONObject) = DSwarm(o.s("id"), o.s("name"), o.s("project"), o.s("goal"), o.s("state"), o.s("reason"), o.optInt("members", 0), swarmMs(o.optLong("last", 0)))
     fun list(o: JSONObject) = o.optJSONArray("swarms").objs(::swarm)
     fun board(o: JSONObject): DSwarmBoard {

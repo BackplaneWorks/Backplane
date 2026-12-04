@@ -18,6 +18,13 @@ class SwarmUiTest {
                {"id":"m4","from":"codex","thread":"t2","color":"#61afef","text":"still","tags":["critique"],"reply":"","mentions":[],"files":[],"guard":false,"held":"paused","at":13}],
       "claims":[{"post":"m1","thread":"t1","files":["src/a.rs"],"state":"held"},{"post":"m2","thread":"t2","files":["src/a.rs"],"state":"waiting"}]}""")
 
+    // a room link (link.resolve) to a swarm opens its board, as the hub says or as the swarm list knows it; a plain room opens its page
+    @Test fun aSwarmLinkOpensItsBoard() {
+        assertTrue(SwarmParse.linkOpensBoard(true, "r7", emptyList()))
+        assertTrue(SwarmParse.linkOpensBoard(false, "r1", listOf("r1")))
+        assertFalse(SwarmParse.linkOpensBoard(false, "r8", listOf("r1")))
+    }
+
     @Test fun theBoardReadsAsTheHubWritesIt() {
         val b = SwarmParse.board(got)
         assertEquals(listOf("paused", "circular", "a debounced encoder"), listOf(b.room.state, b.room.reason, b.room.goal))

@@ -296,6 +296,13 @@ pub async fn room_deletable(hub: &Arc<Hub>, room: &str) -> bool {
     if room.is_empty() || room.contains('~') || room.starts_with("dm:") { return false }
     let Some(b) = of(hub) else { return false }; let w = b.world().await; w.room(room).map_or(false, |r| r.listed() && !r.swarm())
 }
+/// What a room link opens (`link.resolve`): any room that is not deleted (a listed room, a bots' exchange, a swarm), here or in a linked machine's mirror,
+/// as `(swarm, name)`. Not the directory: that one lists neither swarms nor exchanges, and a link to a swarm Bub wrote opened nothing (Dec 2026).
+pub async fn room_link(hub: &Arc<Hub>, room: &str) -> Option<(bool, String)> {
+    if room.is_empty() || crate::net::far::local(room).starts_with("dm:") { return None }
+    if room.contains('~') { let mut got = None; on_far(hub, &crate::net::far::link(room), |_, w| got = w.room(room).filter(|r| !r.deleted).map(|r| (r.swarm(), r.name.clone()))); return got }
+    let b = of(hub)?; let w = b.world().await; w.room(room).filter(|r| !r.deleted).map(|r| (r.swarm(), r.name.clone()))
+}
 pub async fn room_life(hub: &Arc<Hub>, room: &str) -> Option<(bool, bool)> {
     if room.contains('~') { let mut life = None; on_far(hub, &crate::net::far::link(room), |_, w| life = w.room(room).map(|r| (r.ephemeral, r.closed))); return life }
     let b = of(hub)?; let w = b.world().await; w.room(room).map(|r| (r.ephemeral, r.closed))
