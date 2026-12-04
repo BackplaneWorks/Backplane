@@ -41,6 +41,8 @@ impl Agents {
             match crate::settings::model_find::resolve(&crate::settings::models::info_value(), &provider, if s(a, "model").is_empty() { "" } else { &raw_model }, s(a, "effort")) {
                 Ok(f) => (if s(a, "model").is_empty() { raw_model } else { f.model }, f.effort), Err(e) => return fail(&e) } };
         let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
+        let speed = match super::speed::parse(s(a, "speed")) { Ok(v) => v, Err(e) => return fail(&e) };
+        let read_only = a.get("read_only").or_else(|| a.get("readOnly")).and_then(Value::as_bool).unwrap_or(false);
         let (now, report) = (now_s(), a.get("report").and_then(Value::as_bool).unwrap_or(true));
         let seq = self.seq_n();
         // `_id`: a swarm names its member threads before they start (the room lists them first, so the agent's first tools/list has the room's tools)
@@ -50,6 +52,8 @@ impl Agents {
         let mut ev = vec![json!({"$":"ThreadCreated","id":th,"project":proj,"title":title,"env":"local","branch":"","worktree":"","provider":provider,"model":model,"at":now})];
         ev.extend(self.thread_account(thread, &th, &provider, chosen.as_ref(), now).await);
         if !effort.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort,"at":now})) }
+        if !speed.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("speed.{th}"),"value":speed,"at":now})) }
+        if read_only { ev.push(json!({"$":"SettingSet","key":super::review_mode::review_key(&th),"value":super::review_mode::PINNED,"at":now})) }
         if !by.is_empty() { ev.push(json!({"$":"ThreadLaunched","id":th,"by":by,"report":report,"at":now})) }
         if !parent.is_empty() { ev.push(json!({"$":"ThreadParentSet","id":th,"parent":parent,"at":now})); ev.push(json!({"$":"SettingSet","key":format!("thread.tree.{parent}"),"value":"1","at":now})) }
         let mid = hub_id("m", now, seq + 1);
@@ -60,6 +64,12 @@ impl Agents {
         let note = if report && !by.is_empty() { "Its reports will come to you as messages when its turn ends or it asks the person something. End your turn instead of polling." } else { "" };
         let mut v = json!({"threadId":th,"parent":parent,"title":title,"provider":provider,"account":chosen.map(|c| c.label),"state":"started","note":note});
         if !effort.is_empty() || model != s(a, "model") && !s(a, "model").is_empty() { v["model"] = json!(model); v["effort"] = json!(effort) } // a loose name: what it was taken as
+        if !speed.is_empty() {
+            v["speed"] = json!(speed);
+            let sc = super::speed::cost(&provider, speed);
+            if !sc.is_empty() { v["speedCost"] = json!(sc); }
+        }
+        if read_only { v["readOnly"] = json!(true); }
         (true, v)
     }
 }
