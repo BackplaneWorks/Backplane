@@ -1213,6 +1213,23 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     { let s_all = st(&[pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t1", "p1", NOW - 3600), turn("t1", "completed", NOW - 3600), out("t1", "m1")]);
       let open: HashSet<String> = ["sec:recent".to_string()].into(); let v_all = view_at(&s_all, &open, NOW);
       assert_eq!((sec(&v_all, "recent")["count"].as_u64(), sec(&v_all, "recent")["summary"].as_str()), (Some(1), Some(""))); }
+    // When >8 unread results exist, count reflects all of them, open shows all, and Mark all read clears every one in a single action
+    { let mut evs = vec![pc("p1", "Proj", "/w/p", NOW - 30 * DAY)];
+      for i in 0..12u64 {
+          let id = format!("u{i}");
+          evs.push(tc(&id, "p1", NOW - 3600 - i * 60));
+          evs.push(turn(&id, "completed", NOW - 3600 - i * 60));
+          evs.push(out(&id, &format!("m{i}")));
+      }
+      let mut s12 = st(&evs);
+      let v12 = view_at(&s12, &none, NOW); let r12 = sec(&v12, "recent");
+      assert_eq!((r12["title"].as_str(), r12["count"].as_u64(), r12["rows"].as_array().unwrap().len(), r12["more"].as_u64()), (Some("Unread"), Some(12), RECENT_FOLDED, Some(12 - RECENT_FOLDED as u64)));
+      let open: HashSet<String> = ["sec:recent".to_string()].into();
+      assert_eq!(sec(&view_at(&s12, &open, NOW), "recent")["rows"].as_array().unwrap().len(), 12, "open lists all 12 without truncating at 8");
+      let sets = sets_of(&s12, "recent-read-all", r12["headAction"]["value"].as_str().unwrap(), NOW).unwrap();
+      assert_eq!(sets.len(), 12, "Mark all read clears all 12 in one press");
+      apply_sets(&mut s12, &sets);
+      assert!(sec(&view_at(&s12, &none, NOW), "recent")["headAction"].is_null()); }
     // a full Focus (more than FOCUS_ROOM rows that ask): Unread is its head's one line, naming what is unread
     let mut evs = vec![pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t1", "p1", NOW - 5 * DAY), turn("t1", "completed", NOW - 5 * DAY), out("t1", "m1")];
     for i in 0..=FOCUS_ROOM { let id = format!("q{i}"); evs.push(tc(&id, "p1", NOW - 600)); evs.push(json!({"$":"PendingChanged","thread":id,"count":1,"at":NOW - 500})); }
