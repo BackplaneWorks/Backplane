@@ -371,7 +371,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     }
     const msg = document.createElement("span");
     msg.className = "bp-sc-install-msg";
-    const sizeMb = Math.max(1, Math.round((scWebStatus.size || 158_127_721) / (1 << 20)));
+    const sizeMb = Math.max(1, Math.round((scWebStatus.size || 88_196_915) / (1 << 20)));
     if (scWebStatus.installing) {
       const doneMb = Math.round((scWebStatus.install?.done || 0) / (1 << 20));
       const step = doneMb > 0 ? `${doneMb}/${sizeMb} MB` : (scWebStatus.install?.note || "");

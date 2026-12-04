@@ -36,7 +36,7 @@ tab is for the KiCad board; standalone models belong on **Mech**.
 
 ## Model a part with an agent
 
-Install **SolidCraft** (`v0.52.0`) from onboarding or **Settings → CAD** (one-click download), or set `BACKPLANE_SOLIDCRAFT` when starting the hub; you can also install FreeCAD optionally for legacy `.FCStd` workflows (`BACKPLANE_FREECAD`). Existing GLB models can be viewed without a conversion.
+Install **SolidCraft** (`v0.54.1`) from onboarding or **Settings → CAD** (one-click download), or set `BACKPLANE_SOLIDCRAFT` when starting the hub; you can also install FreeCAD optionally for legacy `.FCStd` workflows (`BACKPLANE_FREECAD`). Existing GLB models can be viewed without a conversion.
 
 Start with a small, concrete request, for example:
 

@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.52.0.
+/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.54.1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebPin {
     pub version: &'static str,
@@ -28,13 +28,13 @@ pub struct WebPin {
 
 pub const WEB_PIN: WebPin = WebPin {
     version: runtime::VERSION,
-    asset: "solidcraft-web-0.52.0.zip",
-    root: "solidcraft-web-0.52.0",
-    sha256: "4908c2cb4408e8f2a626b5b2781a96e7726c42eb74ae292c63be3f5105d961da",
-    size: 158_127_721,
+    asset: "solidcraft-web-0.54.1.zip",
+    root: "solidcraft-web-0.54.1",
+    sha256: "fa6099bd609df1b20918662f1784d3fecfd0c0625f5812d36b7d4152ad71d37e",
+    size: 88_196_915,
 };
 
-/// Unpacked bundle cap (the 0.52.0 bundle unpacks to ~433 MiB).
+/// Unpacked bundle cap (the 0.54.1 bundle unpacks well under 768 MiB).
 pub const WEB_UNZIP_CAP: u64 = 768 << 20;
 
 /// Where managed web bundles live: `<home>/solidcraft/web` (or `%LOCALAPPDATA%\Backplane\solidcraft\web` on Windows).
@@ -290,6 +290,11 @@ pub fn check_pin(p: &WebPin) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a managed `solidcraft-web` bundle is older than `target` and should be upgraded.
+pub fn needs_upgrade(found: Option<&WebBundle>, target: &str) -> bool {
+    found.is_some_and(|b| b.source == "managed" && runtime::version_older(&b.version, target))
+}
+
 pub fn refusal(consent: bool, is_running: bool, installed: bool, copy: bool) -> Option<String> {
     if copy {
         return Some("This is a copy of a hub: it installs nothing".into());
@@ -458,9 +463,12 @@ pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<Value, String> {
     let home = hub.cfg.home.clone();
     let installed = {
         let h = home.clone();
-        tokio::task::spawn_blocking(move || find(&h).is_some())
-            .await
-            .unwrap_or(false)
+        tokio::task::spawn_blocking(move || {
+            let found = find(&h);
+            found.is_some() && !needs_upgrade(found.as_ref(), WEB_PIN.version)
+        })
+        .await
+        .unwrap_or(false)
     };
     let already_running = {
         let mut map = installs().lock().unwrap();
@@ -1722,6 +1730,16 @@ pub fn start(hub: &Arc<Hub>) {
     let hub = hub.clone();
     tokio::spawn(async move {
         publish(&hub).await;
+        if !cfg!(test) && !crate::copy::on() && std::env::var_os("BACKPLANE_NO_AUTO_UPGRADE").is_none() {
+            let h = hub.cfg.home.clone();
+            let old = tokio::task::spawn_blocking(move || {
+                find(&h).filter(|b| needs_upgrade(Some(b), WEB_PIN.version)).map(|b| b.version)
+            }).await.ok().flatten();
+            if let Some(v) = old {
+                eprintln!("solidcraft-web: upgrading managed bundle {v} -> {}", WEB_PIN.version);
+                let _ = install(&hub, true).await;
+            }
+        }
     });
 }
 
@@ -1745,7 +1763,7 @@ mod tests {
         check_pin(&WEB_PIN).unwrap();
         let bad = WebPin { sha256: "xyz", ..WEB_PIN.clone() };
         assert!(check_pin(&bad).is_err());
-        let bad2 = WebPin { asset: "../x-0.52.0.zip", ..WEB_PIN.clone() };
+        let bad2 = WebPin { asset: "../x-0.54.1.zip", ..WEB_PIN.clone() };
         assert!(check_pin(&bad2).is_err());
         assert!(refusal(false, false, false, false).unwrap().contains("consent"));
         assert!(refusal(true, true, false, false).unwrap().contains("already being"));
@@ -1777,8 +1795,11 @@ mod tests {
         let found = find(&home).unwrap();
         assert_eq!(
             (found.source, found.version.as_str(), found.js.as_str(), found.wasm.as_str(), found.worker.as_str()),
-            ("managed", "0.52.0", "solidcraft-web-abc123.js", "solidcraft-web-abc123_bg.wasm", "workers/c0683560cb48ff374ffb63ed8fd299e9f564acf5659db19c2c5edc9469457cc0/solidcraft-compute-worker_loader.js")
+            ("managed", "0.54.1", "solidcraft-web-abc123.js", "solidcraft-web-abc123_bg.wasm", "workers/c0683560cb48ff374ffb63ed8fd299e9f564acf5659db19c2c5edc9469457cc0/solidcraft-compute-worker_loader.js")
         );
+        assert!(!needs_upgrade(Some(&found), WEB_PIN.version));
+        let older = WebBundle { version: "0.50.0".into(), ..found.clone() };
+        assert!(needs_upgrade(Some(&older), WEB_PIN.version));
         assert!(place_web(&unpack, &web_parent(&home), &WEB_PIN).is_err());
 
         // Symlink escape rejected
@@ -1796,7 +1817,7 @@ mod tests {
     fn self_hosted_html_and_boot_have_zero_external_calls() {
         let mut b = WebBundle {
             dir: PathBuf::from("/tmp/none"),
-            version: "0.52.0".into(),
+            version: "0.54.1".into(),
             source: "managed",
             js: "solidcraft-web-abc123.js".into(),
             wasm: "solidcraft-web-abc123_bg.wasm".into(),

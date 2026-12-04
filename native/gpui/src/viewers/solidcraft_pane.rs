@@ -974,7 +974,13 @@ impl SolidCraftPane {
         let prev_pid = self.info["pid"].as_u64().unwrap_or(0);
         let new_pid = info["pid"].as_u64().unwrap_or(0);
         if new_pid != prev_pid {
-            self.frames.clear();
+            if new_pid > 0 && prev_pid == 0 {
+                if let Some(c) = self.container {
+                    self.frames = nc::frames(c);
+                }
+            } else {
+                self.frames.clear();
+            }
             self.placed = None;
             self.last_place = None;
             self.adopt_started = (new_pid > 0).then(Instant::now);
@@ -1209,7 +1215,12 @@ impl SolidCraftPane {
         self.last_place = None;
         self.bg_applied = None;
         self.place_seq = self.place_seq.wrapping_add(1);
-        if self.info["state"] == "ready" && !self.frames.is_empty() && self.toplevel == self.home {
+        if matches!(
+            self.info["state"].as_str(),
+            Some("starting" | "ready" | "unresponsive")
+        ) && !self.frames.is_empty()
+            && self.toplevel == self.home
+        {
             for old in keep(Kept {
                 toplevel: self.toplevel,
                 root: self.pane_key().to_string(),
@@ -2752,8 +2763,8 @@ mod tests {
 
     #[test]
     fn the_install_words_say_the_size_as_settings_does() {
-        let rt = json!({"installed": false, "offer": {"available": true, "version": "0.52.0", "size": 249268930u64}});
-        assert_eq!(crate::i18n::with_lang("en", || install_words(&rt)), "Install SolidCraft 0.52.0 (about 238 MB) to view and edit STEP, SolidCraft, STL, and mesh files.");
+        let rt = json!({"installed": false, "offer": {"available": true, "version": "0.54.1", "size": 159831501u64}});
+        assert_eq!(crate::i18n::with_lang("en", || install_words(&rt)), "Install SolidCraft 0.54.1 (about 152 MB) to view and edit STEP, SolidCraft, STL, and mesh files.");
         assert_eq!(crate::i18n::with_lang("en", || install_words(&json!({"installed": false}))), "Install SolidCraft to view and edit STEP, SolidCraft, STL, and mesh files.");
     }
     #[test]
