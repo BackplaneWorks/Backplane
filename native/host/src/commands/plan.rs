@@ -14,10 +14,13 @@ pub struct Plan { pub events: Vec<Value>, pub reply: Value, /// a running turn t
 pub struct Line { pub id: String, pub msg: bool, pub role: String, pub kind: String, pub text: String }
 /// The entries of the thread a request names (`thread`), newest first, for the requests that hand its conversation over.
 #[derive(Default)]
-pub struct Ctx { pub entries: Vec<Line>, pub buy: Buy }
+pub struct Ctx { pub entries: Vec<Line>, pub buy: Buy, pub cancel_buy: CancelBuy }
 /// What `order.buy` asks of the settings (read from the hub's model: the fold keeps only a few, and a saved fold would not know older ones).
 #[derive(Default)]
 pub struct Buy { pub on: bool, pub buying: bool, pub last: String }
+/// What `order.cancel` reads from settings so it can validate quote state and clear `buy.<thread>` / `buy.last.<src>`.
+#[derive(Default)]
+pub struct CancelBuy { pub src: String, pub last: String, pub quote: String }
 
 /// The requests that read the thread's whole conversation.
 pub fn needs_entries(m: &str) -> bool { matches!(m, "thread.fork" | "thread.back" | "thread.provider" | "thread.move_project" | "accounts.select" | "accounts.choose" | "fallback.switch") }
@@ -262,6 +265,7 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
         "thread.fork" => fork(f, at, id, &th, cx),
         "thread.back" => back(f, at, id, &th, cx),
         "order.buy" => buy(f, at, id, &th, &cx.buy),
+        "order.cancel" => cancel_buy(f, at, id, &th, p, &cx.cancel_buy),
         _ => None,
     }
 }
@@ -428,6 +432,52 @@ fn buy(f: &Fold, at: u64, id: &Value, src: &str, b: &Buy) -> Option<Plan> {
     ev.extend([json!({"$":"ModesSet","id":th,"runtime":if t.runtime.is_empty() { "full-access" } else { &t.runtime },"interaction":if t.interaction.is_empty() { "default" } else { &t.interaction },"model":model,"at":at}),
         json!({"$":"SettingSet","key":format!("buy.{th}"),"value":src,"at":at}), json!({"$":"SettingSet","key":format!("buy.last.{src}"),"value":th,"at":at})]);
     Some(Plan { events: ev, reply: made(id, &th), stop: None, wt: None, scratch: None, chat: None, act: Some(("post", th, "Buy it".to_string())) })
+}
+
+/// Cancel an active unpaid order (or dismiss a terminal order card) on a buy thread, clearing `buy.<th_id>`, `buy.last.<src>`,
+/// `order.wait.<th_id>`, `order.quote.<th_id>`, closing any open order asks, and interrupting any running order-prep turn.
+fn cancel_buy(f: &Fold, at: u64, id: &Value, th: &str, p: &Value, cb: &CancelBuy) -> Option<Plan> {
+    let no = |m: &str| Some(Plan { events: vec![], reply: err(id, m), stop: None, wt: None, scratch: None, chat: None, act: None });
+    let Some(t) = f.threads.get(th).filter(|t| !t.deleted) else { return no("no such thread") };
+    if cb.src.is_empty() { return no("no active order on this thread") }
+    let q: Value = serde_json::from_str(&cb.quote).unwrap_or(Value::Null);
+    let qstate = q.get("state").and_then(Value::as_str).unwrap_or("");
+    let force = p.get("force").and_then(Value::as_bool).unwrap_or(false);
+    if !crate::settings::order_view::can_cancel_state(qstate) && !force {
+        return no("Cannot cancel an order that has already been paid or placed");
+    }
+    let mut ev = vec![
+        json!({"$":"SettingSet","key":format!("buy.{th}"),"value":"","at":at}),
+        json!({"$":"SettingSet","key":format!("order.wait.{th}"),"value":"","at":at}),
+        json!({"$":"SettingSet","key":format!("order.quote.{th}"),"value":"","at":at}),
+    ];
+    if cb.last == th {
+        ev.push(json!({"$":"SettingSet","key":format!("buy.last.{}", cb.src),"value":"","at":at}));
+    }
+    let mut closed_asks = 0usize;
+    for (aid, ask) in &f.asks {
+        if ask.thread == th && (ask.tool.starts_with("order_ask") || ask.tool == "order_quote") {
+            ev.push(json!({"$":"AskClosed","id":aid,"answer":"cancelled","at":at}));
+            if ask.tool == crate::settings::order_view::PICK_TOOL {
+                ev.push(json!({"$":"SettingSet","key":crate::settings::order_view::pick_key(aid),"value":"","at":at}));
+            }
+            closed_asks += 1;
+        }
+    }
+    let reason = s(p, "reason", "");
+    let base = if crate::settings::order_view::is_terminal_state(qstate) { "Order dismissed" } else { "Order cancelled" };
+    let summary = if reason.trim().is_empty() { base.to_string() } else { format!("{base}: {}", reason.trim()) };
+    ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", at, f.n()),"tone":"info","kind":"order","summary":summary,"at":at}));
+    let stop = (t.turn == "running").then(|| th.to_string());
+    Some(Plan {
+        events: ev,
+        reply: json!({"t":"reply","id":id,"ok":true,"thread":th,"cancelled":true,"closed_asks":closed_asks}),
+        stop,
+        wt: None,
+        scratch: None,
+        chat: None,
+        act: None,
+    })
 }
 
 fn fork(f: &Fold, at: u64, id: &Value, src: &str, cx: &Ctx) -> Option<Plan> {
@@ -695,6 +745,41 @@ fn start(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
         let mut f = fold(); let off = go(&f, 100, &Buy::default()); assert!(off.events.is_empty()); assert_eq!(off.reply["error"], "Ordering is off: turn it on in Settings to buy");
         let again = go(&f, 100, &Buy { on: true, buying: true, ..Default::default() }); assert!(again.events.is_empty() && again.act.is_none()); assert_eq!(again.reply["thread"], "t1");
         f.threads.get_mut("t1").unwrap().deleted = true; assert_eq!(go(&f, 100, &on()).reply["error"], "no such thread");
+    }
+    #[test] fn order_cancel_clears_buy_state_closes_asks_and_stops_running_turn() {
+        let mut f = fold();
+        f.threads.insert("b1".into(), T { project: "p".into(), title: "Buy: Lamp".into(), turn: "running".into(), ..Default::default() });
+        f.asks.insert("q1".into(), super::super::fold::Ask { thread: "b1".into(), kind: "input".into(), tool: "order_ask.pick".into() });
+        f.asks.insert("q2".into(), super::super::fold::Ask { thread: "b1".into(), kind: "approval".into(), tool: "Bash".into() });
+        let cb = CancelBuy { src: "t1".into(), last: "b1".into(), quote: String::new() };
+        let pl = cancel_buy(&f, 200, &json!(1), "b1", &json!({"reason": "clicked by mistake"}), &cb).unwrap();
+        assert_eq!(pl.reply["ok"], true);
+        assert_eq!(pl.reply["cancelled"], true);
+        assert_eq!(pl.reply["closed_asks"], 1);
+        assert_eq!(pl.stop.as_deref(), Some("b1"));
+        assert!(pl.events.iter().any(|e| e["key"] == "buy.b1" && e["value"] == ""));
+        assert!(pl.events.iter().any(|e| e["key"] == "buy.last.t1" && e["value"] == ""));
+        assert!(pl.events.iter().any(|e| e["key"] == "order.wait.b1" && e["value"] == ""));
+        assert!(pl.events.iter().any(|e| e["key"] == "order.quote.b1" && e["value"] == ""));
+        assert!(pl.events.iter().any(|e| e["$"] == "AskClosed" && e["id"] == "q1"));
+        assert!(!pl.events.iter().any(|e| e["$"] == "AskClosed" && e["id"] == "q2"), "non-order asks stay untouched");
+        assert!(pl.events.iter().any(|e| e["$"] == "ActivityLogged" && e["summary"] == "Order cancelled: clicked by mistake"));
+    }
+    #[test] fn order_cancel_refuses_paid_order_unless_forced_and_allows_terminal_dismiss() {
+        let mut f = fold();
+        f.threads.insert("b1".into(), T { project: "p".into(), title: "Buy: Lamp".into(), ..Default::default() });
+        let paid = CancelBuy { src: "t1".into(), last: "b1".into(), quote: r#"{"id":"q1","state":"paid"}"#.into() };
+        let r = cancel_buy(&f, 200, &json!(1), "b1", &json!({}), &paid).unwrap();
+        assert_eq!(r.reply["ok"], false);
+        assert!(r.reply["error"].as_str().unwrap().contains("paid or placed"));
+        let forced = cancel_buy(&f, 200, &json!(1), "b1", &json!({"force": true}), &paid).unwrap();
+        assert_eq!(forced.reply["ok"], true);
+        let done_cb = CancelBuy { src: "t1".into(), last: "b1".into(), quote: r#"{"id":"q1","state":"delivered"}"#.into() };
+        let dismissed = cancel_buy(&f, 200, &json!(1), "b1", &json!({}), &done_cb).unwrap();
+        assert_eq!(dismissed.reply["ok"], true);
+        assert!(dismissed.events.iter().any(|e| e["$"] == "ActivityLogged" && e["summary"] == "Order dismissed"));
+        let no_order = cancel_buy(&f, 200, &json!(1), "b1", &json!({}), &CancelBuy::default()).unwrap();
+        assert_eq!(no_order.reply["error"], "no active order on this thread");
     }
 }
 

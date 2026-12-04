@@ -43,6 +43,10 @@ fn quote_tool() -> Value {
         json!({"dir":prop("The order's folder, from this thread's folder.")}), json!(["dir"]))
 }
 fn status_tool() -> Value { def("order_status", "Where this thread's last quote or order stands: waiting, quoted (with its total), paid, placed, shipped (with tracking) or delivered.", json!({}), json!([])) }
+fn cancel_tool() -> Value {
+    def("order_cancel", "Cancel this thread's unpaid order and remove the Order card from the chat (or dismiss a delivered/expired/failed order card). Use when the person clicked Buy it by mistake, changed their mind, or asks to remove the order card.",
+        json!({"reason": prop("Optional short reason why the order is being cancelled or dismissed.")}), json!([]))
+}
 fn ask_tool() -> Value {
     def("order_ask", "Ask the person one question, shown in its own card above the message box on every device: choices they can tap, or with typed a box to type the answer in (where it ships); they may always type their own answer. Answers at once: end your turn, and their answer comes as their next message, however long they take.",
         json!({"question":prop("The question, short and plain."),"options":{"type":"array","items":{"type":"string"},"description":"Two to four short choices, the likely one first; none with typed."},
@@ -52,7 +56,7 @@ fn ask_tool() -> Value {
 /// Bots.order.tools: what a thread's agent is shown: none with Ordering off, a buy thread's own only in a buy thread.
 pub fn defs(on: bool, buy: bool) -> Vec<Value> {
     if !on { return vec![] }
-    let mut v = if buy { vec![quote_tool(), status_tool(), ask_tool()] } else { vec![] }; v.push(review_tool()); v
+    let mut v = if buy { vec![quote_tool(), status_tool(), ask_tool(), cancel_tool()] } else { vec![] }; v.push(review_tool()); v
 }
 pub async fn listed(ag: &Arc<Agents>, thread: &str) -> Vec<Value> { let w = ag.world().await; defs(w.setting("order.enabled") != "off", !w.setting(&format!("buy.{thread}")).is_empty()) }
 
@@ -65,6 +69,7 @@ pub async fn call(ag: &Arc<Agents>, thread: &str, name: &str, a: &Value) -> (boo
         "order_ask" => question(ag, thread, a).await,
         "order_quote" => quote(ag, thread, &cwd, a).await,
         "order_status" => status(ag, thread).await,
+        "order_cancel" => cancel_order(ag, thread, a).await,
         "order_review" => match sv(a, "action") {
             "gate" => gate(ag, thread, &cwd).await,
             "record" if crate::copy::on() => fail(crate::copy::HOME_ONLY),
@@ -446,6 +451,51 @@ async fn status(ag: &Arc<Agents>, thread: &str) -> (bool, Value) {
     if crate::copy::on() { return fail(COPY_SENDS_NOTHING) }
     (true, json!(said(&get(&home, &r).await).to_string()))
 }
+
+/// Cancel an unpaid order (or dismiss a terminal order card) directly from the buy thread's agent.
+async fn cancel_order(ag: &Arc<Agents>, thread: &str, a: &Value) -> (bool, Value) {
+    if crate::copy::on() { return fail(crate::copy::HOME_ONLY) }
+    let src = ag.hub.setting(&format!("buy.{thread}")).await.unwrap_or_default();
+    if src.is_empty() { return fail("no active order on this thread") }
+    let quote_raw = ag.hub.setting(&format!("order.quote.{thread}")).await.unwrap_or_default();
+    let q: Value = serde_json::from_str(&quote_raw).unwrap_or(Value::Null);
+    let qstate = sv(&q, "state");
+    if !can_cancel_state(qstate) {
+        return fail("Cannot cancel an order that has already been paid or placed");
+    }
+    let last = ag.hub.setting(&format!("buy.last.{src}")).await.unwrap_or_default();
+    let now = now_s();
+    let mut ev = vec![
+        json!({"$":"SettingSet","key":format!("buy.{thread}"),"value":"","at":now}),
+        json!({"$":"SettingSet","key":format!("order.wait.{thread}"),"value":"","at":now}),
+        json!({"$":"SettingSet","key":format!("order.quote.{thread}"),"value":"","at":now}),
+    ];
+    if last == thread {
+        ev.push(json!({"$":"SettingSet","key":format!("buy.last.{src}"),"value":"","at":now}));
+    }
+    let open_order_asks: Vec<(String, String)> = {
+        let w = ag.world().await;
+        w.asks.iter()
+            .filter(|(_, ask)| ask.thread == thread && (ask.tool.starts_with("order_ask") || ask.tool == "order_quote"))
+            .map(|(id, ask)| (id.clone(), ask.tool.clone()))
+            .collect()
+    };
+    let closed_asks = open_order_asks.len();
+    for (aid, tool) in &open_order_asks {
+        ag.order_asks.lock().unwrap().remove(aid);
+        ev.push(json!({"$":"AskClosed","id":aid,"answer":"cancelled","at":now}));
+        if tool == PICK_TOOL {
+            ev.push(json!({"$":"SettingSet","key":pick_key(aid),"value":"","at":now}));
+        }
+        ev.push(ag.pending_ev(thread, 0, aid, now).await);
+    }
+    let reason = sv(a, "reason").trim();
+    let base = if is_terminal_state(qstate) { "Order dismissed" } else { "Order cancelled" };
+    let summary = if reason.is_empty() { base.to_string() } else { format!("{base}: {reason}") };
+    ev.push(json!({"$":"ActivityLogged","thread":thread,"act":hub_id("k", now, ag.seq_n()),"tone":"info","kind":"order","summary":summary,"at":now}));
+    ag.commit_events(ev).await;
+    (true, json!({"cancelled": true, "closed_asks": closed_asks, "summary": summary}))
+}
 /// Od.resume: at start, every order not done is followed again, and a quote the hub was getting is waited on and posted. On a copy: nothing, not even the links.
 pub fn resume(ag: Arc<Agents>) {
     if crate::copy::on() { return }
@@ -602,7 +652,7 @@ mod tests {
     }
     #[test] fn order_tools_follow_ordering_and_the_buy_thread() {
         let names = |on, buy| defs(on, buy).iter().map(|t| sv(t, "name").to_string()).collect::<Vec<_>>();
-        assert!(names(false, true).is_empty(), "Ordering off lists none"); assert_eq!(names(true, false), ["order_review"], "every thread reviews"); for n in ["order_quote", "order_status", "order_ask", "order_review"] { assert!(names(true, true).contains(&n.to_string()), "{n}") }
+        assert!(names(false, true).is_empty(), "Ordering off lists none"); assert_eq!(names(true, false), ["order_review"], "every thread reviews"); for n in ["order_quote", "order_status", "order_ask", "order_cancel", "order_review"] { assert!(names(true, true).contains(&n.to_string()), "{n}") }
         for t in defs(true, true) { assert_eq!(t["inputSchema"]["type"], "object"); assert!(!sv(&t, "description").is_empty()); }
     }
 }

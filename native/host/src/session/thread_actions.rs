@@ -209,6 +209,10 @@ pub fn act<F: Facts>(f: &F, hub: &str, session: &Value, sel: &str, action: &str,
                 b.rpc("order.buy", json!({"thread": sel}));
             }
         }
+        "order-cancel" => {
+            if sel.is_empty() || sel.contains('~') || !crate::session::select::Facts::thread_exists(f, sel) { return None }
+            b.rpc("order.cancel", json!({"thread": sel}));
+        }
         // the phones' thread search / file picker: the palette opens (files also asks for the thread's files, through the table)
         "find-open" => {
             if value != "search" && value != "files" { return None }
