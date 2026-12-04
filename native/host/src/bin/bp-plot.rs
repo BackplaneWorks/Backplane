@@ -51,7 +51,7 @@ fn main() {
         return
     }
     let kind: u32 = k.parse().unwrap_or(0);
-    if kind >= 2 {
+    if matches!(kind, 2..=4) {
         // BACKPLANE_PLOT_ASKED: the person asked for this model past the size limit (the hub's kicad.big)
         let asked = std::env::var("BACKPLANE_PLOT_ASKED").map_or(false, |v| v == "1");
         let g = solidread::read_streaming(kind, file, &std::env::var("BACKPLANE_KICAD_CLI").unwrap_or_default(), &tools(), a.get(2).map_or("", String::as_str), None, asked, None);
