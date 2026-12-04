@@ -858,10 +858,11 @@ pub fn solidcraft_rows(st: &State, session: &Value, info: &Value) -> Vec<Value> 
     let path = if session["drafts"]["@f.scpath"].is_string() { draft(session, "@f.scpath") } else { saved };
     let mut v = vec![row_f("SolidCraft", &status, vec![field("scpath", "SolidCraft's folder", path)], vec![btn("Set", "solidcraft-path", "", true)])];
     let offer = &rt["offer"];
-    let can = offer["available"] == true && gui.is_empty() && (offer["window"] == true || cli.is_empty());
+    let ov = g(offer, "version");
+    let upgrade = offer["available"] == true && source == "managed" && crate::solidcraft::runtime::version_older(&version, &ov);
+    let can = offer["available"] == true && (upgrade || (gui.is_empty() && (offer["window"] == true || cli.is_empty())));
     let (state, note) = (g(&inst, "state"), g(&inst, "note"));
     let mb = |b: u64| (b + (1 << 19)) >> 20;
-    let ov = g(offer, "version");
     if state == "running" {
         let (done, total) = (inst["done"].as_u64().unwrap_or(0), inst["total"].as_u64().unwrap_or(0));
         let step = if total > 0 && matches!(note.as_str(), "" | "Downloading") { format!("Downloading: {} of {} MB.", mb(done.min(total)), mb(total)) } else if note.is_empty() { "Starting.".to_string() } else { format!("{note}.") };
@@ -869,13 +870,14 @@ pub fn solidcraft_rows(st: &State, session: &Value, info: &Value) -> Vec<Value> 
         if total > 0 { r["progress"] = json!((done as f64 / total as f64).min(1.)); }
         v.push(r);
     } else if can {
+        let verb = if upgrade { "Update" } else { "Install" };
         v.push(if draft(session, "@scinstall") == "ask" {
-            row("Install SolidCraft?", &format!("Downloads SolidCraft {ov} (about {} MB) from {}, checks its checksum and unpacks it into {}. It needs no administrator password and changes nothing else on this computer.", mb(offer["size"].as_u64().unwrap_or(0)), g(offer, "from"), g(offer, "folder")),
-                vec![btn("Install", "solidcraft-install", "", true), btn("Cancel", "solidcraft-install-cancel", "", false)])
+            row(&format!("{verb} SolidCraft?"), &format!("Downloads SolidCraft {ov} (about {} MB) from {}, checks its checksum and unpacks it into {}. It needs no administrator password and changes nothing else on this computer.", mb(offer["size"].as_u64().unwrap_or(0)), g(offer, "from"), g(offer, "folder")),
+                vec![btn(verb, "solidcraft-install", "", true), btn("Cancel", "solidcraft-install-cancel", "", false)])
         } else if state == "failed" {
-            row("Install SolidCraft", &format!("{}.", note.trim_end_matches('.')), vec![btn("Try again", "solidcraft-install-ask", "", true)])
+            row(&format!("{verb} SolidCraft"), &format!("{}.", note.trim_end_matches('.')), vec![btn("Try again", "solidcraft-install-ask", "", true)])
         } else {
-            row("Install SolidCraft", &format!("SolidCraft {ov} for this computer, from {}. 3D models open in it inside Backplane, and agents model parts with it.", g(offer, "from")), vec![btn("Install SolidCraft", "solidcraft-install-ask", "", true)])
+            row(&format!("{verb} SolidCraft"), &format!("SolidCraft {ov} for this computer, from {}. 3D models open in it inside Backplane, and agents model parts with it.", g(offer, "from")), vec![btn(&format!("{verb} SolidCraft"), "solidcraft-install-ask", "", true)])
         });
     } else if gui.is_empty() && cli.is_empty() && !rt.is_null() && offer["available"] != true {
         v.push(row("Install SolidCraft", "No SolidCraft download is published for this computer. Install it from github.com/tangency-labs/solidcraft, then set its folder above.", vec![]));
@@ -1537,7 +1539,7 @@ mod tests {
     fn st(kv: &[(&str, &str)]) -> State { let mut s = State::new(); for (k, v) in kv { s.settings.insert(k.to_string(), v.to_string()); } s }
     #[test]
     fn cad_says_what_solidcraft_this_computer_has_and_asks_before_installing() {
-        let offer = json!({"available": true, "window": true, "version": "0.52.0", "size": 249268930u64, "from": "github.com/tangency-labs/solidcraft", "folder": "/home/user/.backplane/solidcraft"});
+        let offer = json!({"available": true, "window": true, "version": "0.54.1", "size": 159831501u64, "from": "github.com/tangency-labs/solidcraft", "folder": "/home/user/.backplane/solidcraft"});
         let info = |rt: Value, inst: Value| json!({"solidcraft.runtime": rt.to_string(), "solidcraft.install": if inst.is_null() { String::new() } else { inst.to_string() }});
         let none = json!({"installed": false, "gui": "", "cli": "", "version": "", "source": "", "offer": offer});
         // none: the row says so with its folder field, and the install row under it asks first
@@ -1546,17 +1548,19 @@ mod tests {
         assert_eq!((r[0]["fields"][0]["name"].as_str(), r[0]["buttons"][0]["action"].as_str()), (Some("scpath"), Some("solidcraft-path")));
         assert_eq!((r[1]["label"].as_str(), r[1]["buttons"][0]["action"].as_str()), (Some("Install SolidCraft"), Some("solidcraft-install-ask")));
         let r = solidcraft_rows(&st(&[]), &json!({"drafts": {"@scinstall": "ask"}}), &info(none.clone(), Value::Null));
-        assert_eq!(r[1]["label"], "Install SolidCraft?"); assert!(r[1]["note"].as_str().unwrap().starts_with("Downloads SolidCraft 0.52.0 (about 238 MB) from github.com/tangency-labs/solidcraft, checks its checksum and unpacks it into /home/user/.backplane/solidcraft."));
+        assert_eq!(r[1]["label"], "Install SolidCraft?"); assert!(r[1]["note"].as_str().unwrap().starts_with("Downloads SolidCraft 0.54.1 (about 152 MB) from github.com/tangency-labs/solidcraft, checks its checksum and unpacks it into /home/user/.backplane/solidcraft."));
         assert_eq!((r[1]["buttons"][0]["action"].as_str(), r[1]["buttons"][1]["action"].as_str()), (Some("solidcraft-install"), Some("solidcraft-install-cancel")));
         // running: a bar; failed: why and again
-        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(none.clone(), json!({"state": "running", "note": "Downloading", "version": "0.52.0", "done": 62317233u64, "total": 249268930u64})));
-        assert_eq!((r[1]["label"].as_str(), r[1]["note"].as_str(), r[1]["progress"].as_f64().map(|p| (p * 100.).round())), (Some("Installing SolidCraft 0.52.0"), Some("Downloading: 59 of 238 MB."), Some(25.))); assert!(r[1]["buttons"].as_array().unwrap().is_empty());
-        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(none.clone(), json!({"state": "failed", "note": "SolidCraft archive checksum mismatch", "version": "0.52.0"})));
+        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(none.clone(), json!({"state": "running", "note": "Downloading", "version": "0.54.1", "done": 39957875u64, "total": 159831501u64})));
+        assert_eq!((r[1]["label"].as_str(), r[1]["note"].as_str(), r[1]["progress"].as_f64().map(|p| (p * 100.).round())), (Some("Installing SolidCraft 0.54.1"), Some("Downloading: 38 of 152 MB."), Some(25.))); assert!(r[1]["buttons"].as_array().unwrap().is_empty());
+        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(none.clone(), json!({"state": "failed", "note": "SolidCraft archive checksum mismatch", "version": "0.54.1"})));
         assert_eq!((r[1]["note"].as_str(), r[1]["buttons"][0]["label"].as_str()), (Some("SolidCraft archive checksum mismatch."), Some("Try again")));
-        // found: one row, where it is and whose it is; nothing to install
+        // found: one row, where it is and whose it is; nothing to install when current, Update row when older managed install
         let have = |source: &str, version: &str| json!({"installed": true, "gui": "/opt/sc/bin/solidcraft", "cli": "/opt/sc/bin/solidcraft-cli", "version": version, "source": source, "offer": offer});
-        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(have("managed", "0.52.0"), json!({"state": "done"})));
-        assert_eq!(r.len(), 1); assert_eq!(r[0]["note"], "version 0.52.0 · /opt/sc/bin/solidcraft · installed by Backplane");
+        let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(have("managed", "0.54.1"), json!({"state": "done"})));
+        assert_eq!(r.len(), 1); assert_eq!(r[0]["note"], "version 0.54.1 · /opt/sc/bin/solidcraft · installed by Backplane");
+        let r_old = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(have("managed", "0.50.0"), Value::Null));
+        assert_eq!(r_old.len(), 2); assert_eq!(r_old[1]["label"], "Update SolidCraft");
         assert_eq!(solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(have("system", ""), Value::Null))[0]["note"], "found · /opt/sc/bin/solidcraft");
         assert_eq!(solidcraft_rows(&st(&[("solidcraft.path", "/opt/sc")]), &json!({"drafts": {}}), &info(have("set", ""), Value::Null))[0]["note"], "found · /opt/sc/bin/solidcraft · the folder set here");
         // a folder set that holds none: said, and the one in use named; the field shows the saved folder, then what is being typed

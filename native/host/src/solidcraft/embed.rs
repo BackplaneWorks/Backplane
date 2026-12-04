@@ -55,6 +55,8 @@ pub struct Session {
     pub remote: Option<String>,
     /// Sync state for remote mirrored sessions (`{state: syncing|synced|conflict|offline, ...}`).
     pub sync: Value,
+    /// A file requested while `state == "starting"` to open as soon as the control channel is ready.
+    pub pending_file: String,
 }
 impl Session {
     pub fn is_live(&self) -> bool { self.pid != 0 && matches!(self.state.as_str(), "starting" | "ready" | "unresponsive") }
@@ -209,6 +211,44 @@ pub fn control_dir(home: &Path) -> PathBuf { home.join("solidcraft").join("contr
 pub fn settings_dir(home: &Path) -> PathBuf { home.join("solidcraft").join("settings") }
 /// Its recovery files, crash reports and logs (`XDG_DATA_HOME`): the hub's, never the person's own SolidCraft's.
 pub fn data_dir(home: &Path) -> PathBuf { home.join("solidcraft").join("data") }
+/// SolidCraft's recovery directory under Backplane's isolated `XDG_DATA_HOME`.
+pub fn recovery_dir(home: &Path) -> PathBuf { data_dir(home).join("solidcraft").join("recovery") }
+/// Extract the PID from a SolidCraft recovery filename (`<saved_at>-<pid>-<idx>.<ext>`).
+pub fn parse_recovery_pid(name: &str) -> Option<u32> {
+    let stem = name.split('.').next()?;
+    let mut parts = stem.split('-');
+    let _ts = parts.next()?.parse::<u64>().ok()?;
+    let pid = parts.next()?.parse::<u32>().ok()?;
+    let _idx = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() || pid == 0 { return None }
+    Some(pid)
+}
+/// Remove stale recovery files in `dir` whose owning PID is no longer alive.
+/// Never touches live processes' recovery files or real project `.sc`/`.step` files.
+pub fn prune_stale_recovery_with(dir: &Path, is_alive: impl Fn(u32) -> bool) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_file() { continue }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(pid) = parse_recovery_pid(&name) {
+            if !is_alive(pid) && std::fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+/// Remove stale dead-PID recovery entries from Backplane's isolated SolidCraft recovery folder.
+pub fn prune_stale_recovery(home: &Path) -> usize {
+    prune_stale_recovery_with(&recovery_dir(home), crate::plat::proc::alive)
+}
+/// Remove recovery entries belonging to a specific exited embedded SolidCraft `pid`.
+pub fn prune_pid_recovery(home: &Path, pid: u32) -> usize {
+    if pid == 0 { return 0 }
+    prune_stale_recovery_with(&recovery_dir(home), |p| p != pid)
+}
 /// The environment every SolidCraft the hub starts gets (the window program and the agent's `solidcraft-cli` alike, so they share
 /// one settings and recovery folder): its folders under the hub's home, no usage statistics, no update check.
 pub fn data_env(home: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
@@ -219,7 +259,7 @@ pub fn data_env(home: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
 /// what it leaves out keeps its default). Without them a first start asks how to import a STEP in a dialog nobody can answer in a
 /// headless run (seen with 0.50.0: the model never loads), and shows a statistics notice and donation and chat buttons in the pane.
 pub fn seed_text() -> String {
-    let prefs = json!({"preferences": {"ask_import_options": false, "show_discord_button": false, "show_donate_button": false, "check_updates": false, "usage_statistics": false, "show_home_on_startup": false}});
+    let prefs = json!({"preferences": {"ask_import_options": false, "show_discord_button": false, "show_donate_button": false, "check_updates": false, "usage_statistics": false, "show_home_on_startup": false, "keep_unsaved_also_asks": false, "keep_unsaved_in_browser": false}});
     let stats = json!({"install_id": "", "notice_ok": true, "days": {}, "forget": []});
     let q = |v: &Value| Value::String(v.to_string()).to_string();
     format!("{{\n    \"solidcraft.prefs\": {},\n    \"usage_statistics\": {},\n}}\n", q(&prefs), q(&stats))
@@ -281,7 +321,15 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
     let gui = rt.gui.clone().ok_or_else(|| if rt.cli.is_some() { "This computer has SolidCraft's command-line program but not its window program".to_string() } else { "SolidCraft is not installed".to_string() })?;
     let (port, token) = (free_port()?, new_token()?);
     let home = hub.cfg.home.clone();
-    { let h = home.clone(); tokio::task::spawn_blocking(move || seed_settings(&h)).await.map_err(|e| e.to_string())??; }
+    {
+        let h = home.clone();
+        tokio::task::spawn_blocking(move || {
+            seed_settings(&h)?;
+            let n = prune_stale_recovery(&h);
+            if n > 0 { eprintln!("solidcraft embed: pruned {n} stale recovery file(s) before launch"); }
+            Ok::<_, String>(())
+        }).await.map_err(|e| e.to_string())??;
+    }
     let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &gui);
     c.args(argv(port, file)).current_dir(root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
         .env("SOLIDCRAFT_CONTROL_TOKEN", &token).envs(data_env(&home))
@@ -312,7 +360,22 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
             if with(&root, |s| s.gen != gen || s.state != "starting") { return }
             match call(port, &token, "control.capabilities", json!({}), Duration::from_secs(5)).await {
                 Ok(_) => {
-                    if with(&root, |s| { if s.gen == gen && s.state == "starting" { s.state = "ready".into(); true } else { false } }) { publish(&hub, &root).await; }
+                    let pending = with(&root, |s| {
+                        if s.gen == gen && s.state == "starting" {
+                            s.state = "ready".into();
+                            let p = std::mem::take(&mut s.pending_file);
+                            (true, p)
+                        } else {
+                            (false, String::new())
+                        }
+                    });
+                    if pending.0 {
+                        publish(&hub, &root).await;
+                        if !pending.1.is_empty() && !same_path(&pending.1, &snapshot(&root).file) {
+                            let fresh = super::is_design(&pending.1) && !Path::new(&pending.1).exists();
+                            let _ = if fresh { new_in(&hub, &root, &pending.1).await } else { open_in(&hub, &root, &pending.1).await };
+                        }
+                    }
                     return
                 }
                 Err(_) if t0.elapsed() < START_LIMIT => {}
@@ -326,19 +389,57 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
         }
     }); }
     // its exit
-    { let (hub, root) = (hub.clone(), root.to_string()); tokio::spawn(async move {
+    { let (hub, root, home) = (hub.clone(), root.to_string(), home.clone()); tokio::spawn(async move {
         let status = crate::proc::wait(&mut child).await;
         let code = status.ok().and_then(|s| s.code());
         tokio::time::sleep(Duration::from_millis(50)).await; // the last stderr lines
         let tail = tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
-        let ours = with(&root, |s| { if s.gen != gen { return false } let kept = std::mem::take(&mut s.reason); exit_step(s, code, &tail); if s.state == "failed" && kept.contains("control channel") { s.reason = kept; } true });
+        let (ours, clean_exit) = with(&root, |s| {
+            if s.gen != gen { return (false, false) }
+            let kept = std::mem::take(&mut s.reason);
+            let was_closing = s.closing;
+            exit_step(s, code, &tail);
+            if s.state == "failed" && kept.contains("control channel") { s.reason = kept; }
+            (true, was_closing || s.state == "stopped")
+        });
+        if clean_exit && pid != 0 {
+            let h = home.clone();
+            let _ = tokio::task::spawn_blocking(move || prune_pid_recovery(&h, pid)).await;
+        }
         if ours { publish(&hub, &root).await; }
     }); }
     Ok(())
 }
+/// Ensure the newly opened document tab is active and any Start page is dismissed.
+async fn ensure_active_doc(root: &str, open_reply: &Value, file: &str) {
+    if let Some(doc_id) = open_reply.get("document_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        let _ = command(root, "document.activate", json!({"document_id": doc_id}), Duration::from_secs(10)).await;
+        return;
+    }
+    let Ok(list) = command(root, "document.list", json!({}), Duration::from_secs(5)).await else { return };
+    let start_page = list.get("start_page").and_then(Value::as_bool).unwrap_or(false);
+    let Some(docs) = list.get("documents").and_then(Value::as_array) else { return };
+    let stem = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let target = docs.iter().rev().find(|d| {
+        d.get("path").and_then(Value::as_str).is_some_and(|p| !p.is_empty() && same_path(p, file))
+    }).or_else(|| {
+        (!stem.is_empty()).then(|| docs.iter().rev().find(|d| {
+            d.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(stem))
+        })).flatten()
+    });
+    if let Some(doc) = target {
+        let active = doc.get("active").and_then(Value::as_bool).unwrap_or(false);
+        if !active || start_page {
+            if let Some(id) = doc.get("document_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let _ = command(root, "document.activate", json!({"document_id": id}), Duration::from_secs(10)).await;
+            }
+        }
+    }
+}
 /// Ask the live window to show `file` (a tab of its own, made active). The session's `file` follows on success.
 async fn open_in(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
-    command(root, "doc.open", json!({"path": file}), Duration::from_secs(120)).await?;
+    let res = command(root, "doc.open", json!({"path": file}), Duration::from_secs(120)).await?;
+    ensure_active_doc(root, &res, file).await;
     with(root, |s| s.file = file.to_string());
     publish(hub, root).await;
     Ok(())
@@ -551,7 +652,14 @@ impl RpcHandler for EmbedRpc {
                 "editor.solidcraft.attach" | "editor.solidcraft.bring_back" => {
                     let s = snapshot(&root);
                     if s.is_live() {
-                        with(&root, |x| { x.container = container; x.toplevel = toplevel; x.parked_at = 0; });
+                        with(&root, |x| {
+                            x.container = container;
+                            x.toplevel = toplevel;
+                            x.parked_at = 0;
+                            if x.state == "starting" && !file.is_empty() && !same_path(&file, &x.file) {
+                                x.pending_file = file.clone();
+                            }
+                        });
                         let fresh = super::is_design(&file) && !Path::new(&file).exists();
                         if !file.is_empty() && !same_path(&file, &s.file) && s.state != "starting" { if let Err(why) = if fresh { new_in(hub, &root, &file).await } else { open_in(hub, &root, &file).await } { let mut v = publish(hub, &root).await; v["open_error"] = json!(why); return ok_reply(id, v) } }
                         return ok_reply(id, publish(hub, &root).await)
@@ -647,6 +755,13 @@ impl RpcHandler for EmbedRpc {
 
 pub fn start(hub: &Arc<Hub>) {
     hub.register_rpc(Arc::new(EmbedRpc));
+    if !crate::copy::on() {
+        let home = hub.cfg.home.clone();
+        tokio::task::spawn_blocking(move || {
+            let n = prune_stale_recovery(&home);
+            if n > 0 { eprintln!("solidcraft embed: pruned {n} stale recovery file(s) on hub startup"); }
+        });
+    }
     let hub = hub.clone();
     // health: a ready window that stops answering is said so, and said ready again when it answers; an install's progress reaches
     // every stopped pane's picture
@@ -757,10 +872,35 @@ mod tests {
         let line = t.lines().nth(1).unwrap().trim().trim_end_matches(','); let (_, v) = line.split_once(": ").unwrap();
         let inner: String = serde_json::from_str(v).unwrap(); let p: Value = serde_json::from_str(&inner).unwrap();
         assert_eq!(p["preferences"]["ask_import_options"], false); assert_eq!(p["preferences"]["show_donate_button"], false); assert_eq!(p["preferences"]["usage_statistics"], false);
+        assert_eq!(p["preferences"]["keep_unsaved_also_asks"], false); assert_eq!(p["preferences"]["keep_unsaved_in_browser"], false);
         let line = t.lines().nth(2).unwrap().trim().trim_end_matches(','); let (k, v) = line.split_once(": ").unwrap();
         let inner: String = serde_json::from_str(v).unwrap(); assert_eq!(k, "\"usage_statistics\""); assert_eq!(serde_json::from_str::<Value>(&inner).unwrap()["notice_ok"], true);
         let env = data_env(Path::new("/home/user/.bp")); assert_eq!(env.len(), 5);
         assert!(env.iter().any(|(k, v)| *k == "XDG_DATA_HOME" && v == "/home/user/.bp/solidcraft/data"));
+    }
+    #[test]
+    fn stale_recovery_pruning() {
+        assert_eq!(parse_recovery_pid("1796353749-15624-1.sc"), Some(15624));
+        assert_eq!(parse_recovery_pid("1796353749-15624-1.json"), Some(15624));
+        assert_eq!(parse_recovery_pid("1796353749-15624-1.lock"), Some(15624));
+        assert_eq!(parse_recovery_pid("not-a-recovery.sc"), None);
+        assert_eq!(parse_recovery_pid("1796353749-0-1.sc"), None);
+        let t = crate::plat::tmp::dir("sc-rec");
+        let rec = recovery_dir(&t);
+        std::fs::create_dir_all(&rec).unwrap();
+        for f in ["1796353749-100-1.sc", "1796353749-100-1.json", "1796353749-100-1.lock", "1796353749-200-1.sc", "other.txt"] {
+            std::fs::write(rec.join(f), "x").unwrap();
+        }
+        // PID 100 is dead, PID 200 is alive: only PID 100's recovery entries are pruned; non-recovery files untouched.
+        let removed = prune_stale_recovery_with(&rec, |pid| pid == 200);
+        assert_eq!(removed, 3);
+        assert!(!rec.join("1796353749-100-1.sc").exists());
+        assert!(rec.join("1796353749-200-1.sc").exists());
+        assert!(rec.join("other.txt").exists());
+        // prune_pid_recovery removes only the named PID's files.
+        assert_eq!(prune_pid_recovery(&t, 200), 1);
+        assert!(!rec.join("1796353749-200-1.sc").exists());
+        assert!(rec.join("other.txt").exists());
     }
     #[test]
     fn wire() {
@@ -768,7 +908,7 @@ mod tests {
         assert!(l.ends_with('\n') && !l[..l.len() - 1].contains('\n'));
         assert_eq!(serde_json::from_str::<Value>(&l).unwrap(), json!({"id": 1, "method": "control.capabilities", "params": {}, "token": "ab"}));
         assert_eq!(execute("doc.open", json!({"path": "/p/a.step"})), ("engine.execute", json!({"command": "doc.open", "params": {"path": "/p/a.step"}})));
-        assert_eq!(parse_reply("{\"id\":1,\"ok\":true,\"result\":{\"version\":\"0.52.0\"}}\n").unwrap()["version"], "0.52.0");
+        assert_eq!(parse_reply("{\"id\":1,\"ok\":true,\"result\":{\"version\":\"0.54.1\"}}\n").unwrap()["version"], "0.54.1");
         assert_eq!(parse_reply("{\"ok\":false,\"error\":\"unauthorized: bad token\"}").unwrap_err(), "unauthorized: bad token");
         assert!(parse_reply("nonsense").is_err());
     }
@@ -865,7 +1005,8 @@ mod tests {
             let Ok((s, _)) = l.accept().await else { return }; let (r, mut w) = s.into_split(); let mut line = String::new();
             if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 { continue }
             let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-            let reply = if v["token"] != token.as_str() { json!({"ok": false, "error": "unauthorized"}) } else if v["method"] == "control.capabilities" { json!({"id": 1, "ok": true, "result": {"version": "0.52.0"}}) }
+            let reply = if v["token"] != token.as_str() { json!({"ok": false, "error": "unauthorized"}) } else if v["method"] == "control.capabilities" { json!({"id": 1, "ok": true, "result": {"version": "0.54.1"}}) }
+                else if v["params"]["command"] == "document.list" { json!({"id": 1, "ok": true, "result": {"documents": []}}) }
                 else { opened.lock().unwrap().push(format!("{} {}", v["params"]["command"].as_str().unwrap_or(""), v["params"]["params"]["path"].as_str().unwrap_or(""))); json!({"id": 1, "ok": true, "result": {}}) };
             let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
         } }); }
@@ -921,7 +1062,7 @@ mod tests {
                     if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 { return }
                     let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                     let reply = if v["token"] != token { json!({"ok": false, "error": "unauthorized: wrong token"}) }
-                        else if v["method"] == "control.capabilities" { json!({"id": v["id"], "ok": true, "result": {"version": "0.52.0"}}) }
+                        else if v["method"] == "control.capabilities" { json!({"id": v["id"], "ok": true, "result": {"version": "0.54.1"}}) }
                         else if v["method"] == "engine.execute" && v["params"]["command"] == "doc.open" { json!({"id": v["id"], "ok": true, "result": {"path": v["params"]["params"]["path"]}}) }
                         else if v["method"] == "slow" { tokio::time::sleep(Duration::from_secs(30)).await; json!({}) }
                         else { json!({"id": v["id"], "ok": false, "error": "unknown method"}) };
@@ -934,7 +1075,7 @@ mod tests {
     #[tokio::test]
     async fn control_calls() {
         let port = stand_in("tok").await;
-        assert_eq!(call(port, "tok", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap()["version"], "0.52.0", "event lines are skipped");
+        assert_eq!(call(port, "tok", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap()["version"], "0.54.1", "event lines are skipped");
         assert!(call(port, "nope", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap_err().contains("unauthorized"));
         assert_eq!(call(port, "tok", "doc.open", json!({}), Duration::from_secs(5)).await.unwrap_err(), "unknown method");
         assert!(call(port, "tok", "slow", json!({}), Duration::from_millis(200)).await.unwrap_err().contains("did not answer slow"));
