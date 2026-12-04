@@ -9,6 +9,32 @@ use std::collections::BTreeMap;
 pub const DIM: f32 = 0.25;
 pub const NO_LIFT: u32 = 255;
 
+/// Whether a plot frame is rendered in host Cadence Allegro Net-Color / PDN mode (`5|...`).
+pub fn is_net_color(frame_key: &str) -> bool { frame_key.starts_with("5|") }
+
+/// Whether a plot supports toggling Net-Color / PDN mode (live Boards — not Schematics or Gerber sets).
+pub fn supports_net_color(frame_key: &str, gerbers: bool) -> bool {
+    !gerbers && (frame_key.starts_with("0|") || frame_key.starts_with("5|"))
+}
+
+/// Compact Cadence Allegro Net-Color / PDN legend entries matching host `plotgen::NET_PALETTE`.
+/* i18n-ok: technical electrical rail and bus abbreviations */
+pub const NET_LEGEND: &[(u32, &str)] = &[(0x1e78ff, "GND"), (0xffe600, "+5V/PWR"), (0xff1e90, "+3V3"), (0x39ff14, "1.35/1.8V"), (0xff8c32, "CORE"), (0xb24bff, "VREF"), (0x00ffa6, "SW/REG"), (0xff2438, "CLK/DQS"), (0x00f0ff, "DATA"), (0x00d4b8, "ADDR")]; // i18n-ok: electrical net abbreviations
+
+/// Floating Net-Color / PDN legend HUD chip shown at the bottom-right of the board canvas while Net-Color mode is active.
+pub fn net_legend_el() -> AnyElement {
+    let items = NET_LEGEND.iter().map(|&(col, label)| {
+        div().flex().items_center().gap_1()
+            .child(div().size(px(8.)).rounded(px(1.)).bg(rgb(col)))
+            .child(div().text_size(crate::scale::tpx(10.)).text_color(rgb(0xd8e4ee)).child(label))
+    });
+    div().id("net-color-legend").absolute().right_2().bottom_2().flex().flex_wrap().items_center().gap_x_2().gap_y_1()
+        .max_w(px(440.)).px_2().py_1().border_1().border_color(rgb(0x1e2c3a)).bg(rgba(0x080c12d8))
+        .children(items)
+        .child(div().ml_1().text_size(crate::scale::tpx(10.)).text_color(rgb(0x6c8499)).child("[N]")) // i18n-ok: shortcut hint
+        .into_any_element()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Masks { pub off: u32, pub dim: u32, pub lift: u32 }
 impl Default for Masks { fn default() -> Self { Masks { off: 0, dim: 0, lift: NO_LIFT } } }
@@ -70,7 +96,7 @@ pub fn escape(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
     this.screens.plots[slot].layers_open = false; cx.notify(); true
 }
 /// The open Layers panel: absolute over the canvas (the button row keeps its height, so the canvas never jumps), its own scroll past `max_h`.
-pub fn panel_el(cx: &mut Context<Backplane>, slot: usize, light: bool, s: &Strip, open: bool, cap: f32, scroll: &ScrollHandle) -> Option<AnyElement> {
+pub fn panel_el(cx: &mut Context<Backplane>, slot: usize, light: bool, s: &Strip, open: bool, show_net_toggle: bool, net_color: bool, cap: f32, scroll: &ScrollHandle) -> Option<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     if !open || s.rows.is_empty() { return None; }
     // a cap of 0: as tall as the pane lets it be before it scrolls
@@ -80,11 +106,18 @@ pub fn panel_el(cx: &mut Context<Backplane>, slot: usize, light: bool, s: &Strip
         .on_mouse_down_out(cx.listener(move |this, _, _, cx| { this.screens.plots[slot].layers_open = false; crate::screens::popover::shut("layers"); cx.notify(); }));
     if s.modes {
         let present = s.present;
+        let nets_pill = show_net_toggle.then(|| {
+            let d = div().id("layer-mode-nets").px_2().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
+            (if net_color { d.bg(rgb(0x00f0ff)).text_color(rgb(0x000000)).border_color(rgb(0x00f0ff)) } else { d.border_color(c("line")).hover(|s| s.bg(c("raise"))) })
+                .tooltip(crate::keys::tip("Net & power-rail color mode (Cadence Allegro PDN view)", "N", light)) // i18n-ok: technical PDN mode tooltip
+                .child("Nets") // i18n-ok: short technical toggle label
+                .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-net-color".into(), String::new())); cx.notify(); }))
+        });
         /* i18n-ok: drawn through trs */ panel = panel.child(div().flex().gap_1().children(["All", "Dim", "Only"].iter().enumerate().map(|(i, label)| {
             let on = s.mode == i as u32; let d = div().id(SharedString::from(format!("layer-mode-{i}"))).px_2().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
             (if on { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else { d.border_color(c("line")).hover(|s| s.bg(c("raise"))) }).child(trs(label))
                 /* i18n-ok: an action value */ .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-layer-mode".into(), format!("{i} {present}"))); cx.notify(); }))
-        })));
+        })).children(nets_pill));
     }
     for r in &s.rows {
         let (l, on, active, name) = (r.layer, r.on, r.active, r.name.clone());
@@ -145,4 +178,16 @@ mod tests {
         assert_eq!(cycle_value(false, 32), " 32"); assert_eq!(cycle_value(true, 32), "schematic 32");
     }
     #[test] fn a_comparison_keeps_to_the_hubs_bits() { assert_eq!(bits(&json!({"layerBits": 4096})), 4096); assert_eq!(bits(&json!({})), 0); }
+    #[test] fn net_color_helpers_identify_board_and_net_keys_only() {
+        use super::{is_net_color, supports_net_color, NET_LEGEND};
+        assert!(is_net_color("5|/p/b.kicad_pcb|"));
+        assert!(!is_net_color("0|/p/b.kicad_pcb|"));
+        assert!(!is_net_color("1|/p/b.kicad_sch|"));
+        assert!(supports_net_color("0|/p/b.kicad_pcb|", false));
+        assert!(supports_net_color("5|/p/b.kicad_pcb|", false));
+        assert!(!supports_net_color("0|/p/mfg|", true), "Gerber sets do not expose Net-Color toggle");
+        assert!(!supports_net_color("1|/p/b.kicad_sch|", false));
+        assert!(!supports_net_color("", false));
+        assert!(NET_LEGEND.len() >= 8);
+    }
 }

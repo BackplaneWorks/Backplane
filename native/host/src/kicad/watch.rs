@@ -88,7 +88,7 @@ pub fn is_retryable_err(why: &str) -> bool {
 pub fn key(kind: u32, root: &str, path: &str) -> String { format!("{kind}|{root}|{path}") }
 /// An Altium board file (.PcbDoc, any case): read by altium/pcb.rs
 pub fn is_altium_board(p: &str) -> bool { p.to_ascii_lowercase().ends_with(".pcbdoc") }
-pub fn kind_of(name: &str) -> Option<u32> { Some(match name { "board" => 0, "schematic" => 1, "3d" => 2, "3d-bare" => 3, "3d-full" => 4, _ => return None }) }
+pub fn kind_of(name: &str) -> Option<u32> { Some(match name { "board" => 0, "schematic" => 1, "3d" => 2, "3d-bare" => 3, "3d-full" => 4, "board-net" => plotgen::NETCOLOR, _ => return None }) }
 /// FNV-1a of a key (Key.hash), the info file's name.
 pub fn fnv(s: &str) -> u32 { s.chars().fold(2166136261u32, |h, c| (h ^ c as u32).wrapping_mul(16777619)) }
 
@@ -251,7 +251,7 @@ impl Plots {
         let keys: Vec<String> = views.iter().map(|v| v.1.clone()).collect();
         let mut todo = vec![];
         { let mut st = self.st.lock().unwrap();
-          let carry = if force { Default::default() } else { st.subs.get(&client).and_then(|v| v.iter().find(|s| s.key.starts_with("0|") || s.key.starts_with("1|"))).map(|s| (s.held.clone(), s.base.clone())).unwrap_or_default() };
+          let carry = if force { Default::default() } else { st.subs.get(&client).and_then(|v| v.iter().find(|s| s.key.starts_with("0|") || s.key.starts_with("1|") || s.key.starts_with("5|"))).map(|s| (s.held.clone(), s.base.clone())).unwrap_or_default() };
           // a model this client was already sent for the same source stays sent: a second watch of it (the Mech page's own beside the
           // view's) does not send its frames again; a forced watch (Retry) drops held state and re-reads even with an unchanged stamp
           let mut had: Vec<(String, Vec<u8>, usize)> = if fold { vec![] } else if force { st.subs.remove(&client); vec![] } else { st.subs.remove(&client).unwrap_or_default().into_iter().filter(|s| !s.mesh.is_empty()).map(|s| (s.key, s.mesh, s.parts_at)).collect() };
@@ -1072,8 +1072,10 @@ fn resolve_tree_file(root: &str, own_sch: &str, path: &str, tree: &str) -> Strin
     tree_root(own_sch, path, &inferred)
 }
 /// Hist.key.family for a live source: "kind|root|path" with the path's family (the live file a version is of).
+/// Net-Color board plots (`5|`) share the normal board family (`0|`) so toggling Net-Color preserves the viewer's camera pan & zoom.
 pub fn family(ky: &str) -> String {
     let mut it = ky.splitn(3, '|'); let (k, r, p) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
+    let k = if k == "5" { "0" } else { k };
     format!("{k}|{r}|{}", live_path(p))
 }
 
@@ -1166,7 +1168,7 @@ impl RpcHandler for KicadRpc {
                     let mut views = vec![]; let mut tiles: serde_json::Map<String, Value> = serde_json::Map::new();
                     for src in list {
                         let (tile, kind, path) = (src["tile"].as_str().unwrap_or(""), src["kind"].as_str().unwrap_or(""), src["path"].as_str().unwrap_or("").to_string());
-                        let Some(k) = kind_of(kind).filter(|k| *k <= 2) else { return vec![json!({"t":"reply","id":id,"ok":false,"error":"a tile watches a board, a schematic or a 3D model"})] };
+                        let Some(k) = kind_of(kind).filter(|k| *k <= 2 || *k == plotgen::NETCOLOR) else { return vec![json!({"t":"reply","id":id,"ok":false,"error":"a tile watches a board, a schematic or a 3D model"})] };
                         if tile.is_empty() || tile.len() > 32 { return vec![json!({"t":"reply","id":id,"ok":false,"error":"a tile has an id"})] }
                         let tree = src["tree"].as_str().unwrap_or("");
                         if !tree.is_empty() && !super::known_root(hub, &root, tree).await { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that folder is not in this project"})] }

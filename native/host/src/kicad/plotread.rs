@@ -92,7 +92,7 @@ fn side(kind: u32, path: &str) -> Option<Vec<Item>> {
     let b = version(path);
     if b.is_empty() { return Some(vec![]) }
     let fs = forms(&b)?;
-    Some(if kind == 0 { plotgen::board_items(&fs) } else { plotgen::sch_items(&fs) })
+    Some(if kind == 0 || kind == plotgen::NETCOLOR { plotgen::board_items(&fs) } else { plotgen::sch_items(&fs) })
 }
 fn u32_read(s: &str) -> u32 { if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { 0 } else { s.parse().unwrap_or(0) } }
 /// Pv.child.plot: a source path as a plot (kind 0 board, 1 schematic)

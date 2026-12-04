@@ -107,7 +107,7 @@ pub fn shown(key: &str) -> Result<(&'static str, String), String> {
     if !file.is_empty() { return Err(format!("The file the viewer shows is gone: {file}")) }
     let f = project::read(&super::canonical::design_root(root));
     let has = |p: &str| !p.is_empty() && Path::new(p).is_file();
-    let pick_kind = match kind { "1" if has(&f.sch) => Some(("eeschema", f.sch.clone())), "0" | "2" if has(&f.pcb) => Some(("pcbnew", f.pcb.clone())), _ => None };
+    let pick_kind = match kind { "1" if has(&f.sch) => Some(("eeschema", f.sch.clone())), "0" | "2" | "5" if has(&f.pcb) => Some(("pcbnew", f.pcb.clone())), _ => None };
     pick_kind.or_else(|| pick(&f)).ok_or_else(|| format!("The viewer's folder has no KiCad project: {root}"))
 }
 /// The Altium file to open for a viewer key (or, with none, the thread's root): the Altium document it names, else for an Altium
@@ -121,7 +121,7 @@ pub fn altium_target(key: &str, root: &str) -> Option<String> {
     let f = project::read(&super::canonical::design_root(root));
     if !project::is_altium(&f) { return None }
     let has = |p: &str| !p.is_empty() && Path::new(p).is_file();
-    Some(match kind { "1" if has(&f.sch) => f.sch, "0" | "2" if has(&f.pcb) => f.pcb, _ => f.pro })
+    Some(match kind { "1" if has(&f.sch) => f.sch, "0" | "2" | "5" if has(&f.pcb) => f.pcb, _ => f.pro })
 }
 const NOTHING: &str = "Nothing KiCad is on show in this thread's viewer: show a board or schematic first, then Open in KiCad opens it";
 /// `kicad.open {thread, key}`: exactly what the thread's viewer shows (`key`, the client's viewer key; with none, its last

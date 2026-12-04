@@ -881,16 +881,21 @@ fn paint_lit(window: &mut Window, p: &super::plot::Pick, v: &View, o: Point<Pixe
 
 /// The canvas for a frame; its size comes from the layout, the camera from `Screens.plotview`.
 /// `slot` is the camera this canvas drives: 0 the Board/Schematic page, 1 and 2 a Split's schematic and board panes (`Screens::pv`).
-pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHandle>, light: bool, frame: &Frame, view: Option<View>, masks: crate::viewers::layers::Masks) -> AnyElement {
+pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHandle>, light: bool, gerbers: bool, frame: &Frame, view: Option<View>, masks: crate::viewers::layers::Masks) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let chunks = frame.chunks.clone(); let fkey = frame.key.clone();
+    let net_color = crate::viewers::layers::is_net_color(&fkey);
     // the hub's masks decide which chunks are drawn, dimmed, and which one is painted last
     let order = crate::viewers::layers::plan(&chunks.iter().map(|c| c.layer).collect::<Vec<_>>(), &masks);
     let this = cx.entity();
-    let (key, off) = (frame.key.clone(), masks.off); let (key2, key3) = (key.clone(), key.clone());
+    let (key, off) = (frame.key.clone(), masks.off); let (key2, key3, key_kbd) = (key.clone(), key.clone(), key.clone());
     let bg = crate::viewers::ae_theme::canvas_bg(light, &fkey);
     // a probe: the rest dims towards the canvas's ground, and what it lights gets an edge in the text's colour (light on the dark ground, dark on the light)
-    let (dim, edge): (Hsla, Hsla) = ({ let mut d = bg; d.a = PROBE_DIM; d.into() }, { let mut e = c("text"); e.a = 0.77; e.into() });
+    let (dim, edge): (Hsla, Hsla) = if net_color {
+        ({ let mut d = rgb(0x000000); d.a = PROBE_DIM; d.into() }, { let mut e = rgb(0x00ffff); e.a = 0.92; e.into() })
+    } else {
+        ({ let mut d = bg; d.a = PROBE_DIM; d.into() }, { let mut e = c("text"); e.a = 0.77; e.into() })
+    };
     let el = canvas(|b, _, _| b, move |_, b, window, cx| {
         let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
         this.update(cx, |app, _| { app.screens.pv(slot).bounds = Some(b); });
@@ -955,7 +960,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
             if let Some(p) = &lit { paint_lit(window, p, &v, b.origin, w, h); }
             // the routing plan's bands and regions over the board, read-only (the hub's mgmt.plan data; steering is in KiCad), only while the Plan panel is
             // open: drawn always, a proposed plan's grey corridors covered the board with nothing saying what they were or how to hide them (Nov 16)
-            if fkey.starts_with("0|") { let draw = this.update(cx, |app, _| if plan_shown(&app.screens.mgmt.peek()) { app.screens.mgmt.data("plan")["draw"].clone() } else { serde_json::Value::Null }); if !draw.is_null() { paint_plan(window, &draw, &v, b.origin, w, h); } }
+            if fkey.starts_with("0|") || fkey.starts_with("5|") { let draw = this.update(cx, |app, _| if plan_shown(&app.screens.mgmt.peek()) { app.screens.mgmt.data("plan")["draw"].clone() } else { serde_json::Value::Null }); if !draw.is_null() { paint_plan(window, &draw, &v, b.origin, w, h); } }
         });
         if let Some(t0) = t0 {
             let ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -965,9 +970,13 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
         // (a paint of the plot that was on show at the press is not it: the press asked for another)
         this.update(cx, |app, _| { if app.screens.plot_click.as_ref().map_or(false, |c| c.1 != fkey) { let (t, _) = app.screens.plot_click.take().unwrap(); app.m("plot_painted", serde_json::json!({"ms": (t.elapsed().as_secs_f64() * 1e6).round() / 1e3, "key": fkey.clone(), "chunks": chunks.len()})); } });
     }).size_full();
-    div().id(SharedString::from(format!("plot-{slot}"))).flex_1().min_h_0().bg(bg).child(el)
+    div().id(SharedString::from(format!("plot-{slot}"))).flex_1().min_h_0().bg(if net_color { rgb(0x000000) } else { bg }).child(el)
         .when_some(focus, |d, f| d.track_focus(&f).key_context("Viewer Plot").on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-            // keys on the plot: arrows move the view, + and - zoom at the centre, 0 or Home fits again, Escape puts the tapped piece away
+            // keys on the plot: arrows move the view, + and - zoom at the centre, 0 or Home fits again, N toggles Net-Color / PDN on Boards, Escape puts the tapped piece away
+            if e.keystroke.key.as_str() == "n" && !e.keystroke.modifiers.control && !e.keystroke.modifiers.platform && !e.keystroke.modifiers.alt && crate::viewers::layers::supports_net_color(&key_kbd, gerbers) {
+                let _ = this.tx.try_send(Command::Action("view-net-color".into(), String::new()));
+                cx.notify(); return
+            }
             let pv = this.screens.pv(slot);
             let (Some(v), Some(b)) = (pv.view, pv.bounds) else { return };
             let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
@@ -1225,7 +1234,7 @@ pub fn probe_one(app: &mut Backplane, slot: usize, key: &str, card: &super::plot
     if key.is_empty() { return }
     let get = |k: &str| card.rows.iter().find(|r| r.0 == k).map(|r| r.1.clone()).filter(|v| !v.is_empty());
 
-    let board = |k: &str| k.starts_with("0|");
+    let board = |k: &str| k.starts_with("0|") || k.starts_with("5|");
     // (a schematic pin names its part as `symbol`: the part is probed)
     let net = get("net").and_then(|n| if board(key) { Some(n) } else if board(&card.src) { Some(format!("{}\u{1}{n}", card.src)) } else { None });
     // (a pin or a symbol is its part; a wire, label or junction is its connection)
