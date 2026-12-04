@@ -126,7 +126,11 @@ pub async fn page_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from: usi
         "mail" => {
             let l = super::mail::requests::list(&w, &json!({"bot":bot,"n":40}));
             let title = |th: &str| crate::statehost::policies().and_then(|p| p.with_state(|st| st.threads.get(th).map(|t| t.title.clone()))).flatten().filter(|t| !t.is_empty());
-            let rows: Vec<Value> = l["convs"].as_array().map(|a| a.iter().map(|c| json!({"id":c["id"],"subject":c["subject"],"from":mail_who(&w, c["from"].as_str().unwrap_or(""), &title),"head":mail_head(&w, c["head"].as_str().unwrap_or(""), &title),"n":c["n"],"unread":c["unread"],"status":c["status"],"ago":ago(now, c["last"].as_u64().unwrap_or(0))})).collect()).unwrap_or_default();
+            let rows: Vec<Value> = l["convs"].as_array().map(|a| a.iter().map(|c| {
+                let id = c["id"].as_str().unwrap_or("");
+                let kind = c["kind"].as_str().filter(|k| !k.is_empty()).unwrap_or_else(|| id.split(':').next().unwrap_or("system"));
+                json!({"id":c["id"],"kind":kind,"subject":c["subject"],"from":mail_who(&w, c["from"].as_str().unwrap_or(""), &title),"head":mail_head(&w, c["head"].as_str().unwrap_or(""), &title),"n":c["n"],"unread":c["unread"],"status":c["status"],"ago":ago(now, c["last"].as_u64().unwrap_or(0))})
+            }).collect()).unwrap_or_default();
             v["mail"] = Value::Array(rows); v["mailTotal"] = l["total"].clone();
         }
         "tasks" => { if let Some(d) = crate::term::driver::get(hub) { let t = d.tasks_view(bot).await; v["tasks"] = t["items"].clone(); v["taskRuns"] = t["runs"].clone(); } }

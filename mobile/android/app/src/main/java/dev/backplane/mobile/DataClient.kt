@@ -1575,6 +1575,7 @@ object DataClient {
         if (o.label.isNotEmpty()) put("label", o.label); if (o.tone.isNotEmpty()) put("tone", o.tone); if (o.folds) put("folds", true)
         o.copy?.let { put("copy", copyJson(it)) }
         o.handoff?.let { put("handoff", handoffJson(it)) }
+        o.push?.let { put("push", pushJson(it)) }
         o.term?.let { t -> put("term", JSONObject().put("key", t.key).put("id", t.id).put("title", t.title).put("cols", t.cols).put("rows", t.rows).put("cmd", t.cmd)) }
         o.tool?.let { put("tool", JSONObject().put("name", it.name).put("summary", it.summary).put("state", it.state)) }
         o.ask?.let { a -> put("ask", JSONObject().put("id", a.id).put("state", a.state).put("kind", a.kind).put("revise", a.revise).put("head", a.head).put("question", a.question).put("answered", a.answered ?: JSONObject.NULL)

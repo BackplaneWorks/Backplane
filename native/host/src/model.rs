@@ -44,6 +44,7 @@ struct RowEv<'a> {
     #[serde(borrow)] kind: Option<Cow<'a, str>>,
     #[serde(borrow)] text: Option<Cow<'a, str>>,
     #[serde(borrow)] summary: Option<Cow<'a, str>>,
+    #[serde(default)] push: Option<Value>,
     at: Option<u64>,
 }
 
@@ -52,7 +53,10 @@ fn parse_row(ent: Ent, line: &str, cut: bool) -> Result<Row> {
         let s = |o: Option<Cow<'_, str>>| o.map(Cow::into_owned).unwrap_or_default();
         let at = e.at.unwrap_or(0);
         let (id, kind, role, akind, text) = match &*e.t {
-            "MessagePosted" => (s(e.msg), "msg", s(e.role), String::new(), s(e.text)),
+            "MessagePosted" => {
+                let p = e.push.filter(|v| v.is_object()).map(|v| format!("push{v}")).unwrap_or_default();
+                (s(e.msg), "msg", s(e.role), p, s(e.text))
+            }
             "ActivityLogged" => (s(e.act), "act", s(e.tone), s(e.kind), s(e.summary)),
             _ => (format!("remind:{}:{}", s(e.id), at), "act", "remind".into(), "reminder".into(), s(e.text)),
         };
@@ -66,7 +70,10 @@ fn parse_row(ent: Ent, line: &str, cut: bool) -> Result<Row> {
     let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let at = v.get("at").and_then(Value::as_u64).unwrap_or(0);
     let (id, kind, role, akind, text) = match v["$"].as_str().unwrap_or("") {
-        "MessagePosted" => (s("msg"), "msg", s("role"), String::new(), s("text")),
+        "MessagePosted" => {
+            let p = v.get("push").filter(|x| x.is_object()).map(|x| format!("push{x}")).unwrap_or_default();
+            (s("msg"), "msg", s("role"), p, s("text"))
+        }
         "ActivityLogged" => (s("act"), "act", s("tone"), s("kind"), s("summary")),
         _ => (format!("remind:{}:{}", s("id"), at), "act", "remind".into(), "reminder".into(), s("text")),
     };

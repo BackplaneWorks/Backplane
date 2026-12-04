@@ -1593,7 +1593,9 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
                 else { if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "thread.entry.copy", size = 12); replyLink(); DMono(dStamp(e.at), dfaint) }
             }
         }
-        "assistant" -> Column(Modifier.fillMaxWidth().replySwipe(rr, reply).padding(horizontal = 14.dp, vertical = 6.dp)) {
+        "assistant" -> if (e.push != null && e.push.items.isNotEmpty()) {
+            PushCard(tid, e, e.push, rr, reply)
+        } else Column(Modifier.fillMaxWidth().replySwipe(rr, reply).padding(horizontal = 14.dp, vertical = 6.dp)) {
             MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy"), e.live), allowRelativePaths = threadAllowsRelativePaths(tid))
             // the pictures the reply names (the hub lists them as attachments or `images`), tap for the full size
             e.attachments.forEach { Spacer(Modifier.height(6.dp)); PicById(it.id, 240, zoom = true) }
@@ -1625,6 +1627,91 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
                     else if (md) MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy")), color = c, fontSize = 12, mono = true, allowRelativePaths = threadAllowsRelativePaths(tid))
                     else LinkText(e.text, tid, color = c, size = 12)
                 }
+            }
+        }
+    }
+}
+
+/** Mailroom push notification card: crisp single update or grouped burst stack with semantic accent bar and one-tap links. */
+@Composable
+private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply: (DReplyRef) -> Unit) {
+    var expanded by remember(e.id) { mutableStateOf(false) }
+    fun toneColor(t: String) = when (t) {
+        "warn" -> dcs.tertiary
+        "ok" -> dcs.secondary
+        "accent" -> dcs.primary
+        "bad" -> dcs.error
+        else -> dcs.onSurfaceVariant
+    }
+    val accent = if (push.urgent) dcs.tertiary else toneColor(push.items.first().tone)
+    val border = if (push.urgent) dcs.tertiary else dcs.outlineVariant
+    Row(
+        Modifier.fillMaxWidth().replySwipe(rr, reply).padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(dShapeCard).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, border), dShapeCard)
+            .testTag("push.card"),
+    ) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(accent))
+        Column(Modifier.weight(1f).padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (push.items.size == 1) {
+                val item = push.items.first()
+                val tc = toneColor(item.tone)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.clip(dShape).border(BorderStroke(1.dp, tc), dShape).padding(horizontal = 5.dp, vertical = 1.dp)) {
+                        DMono(item.badge, tc, 10, bold = true)
+                    }
+                    if (item.source.isNotEmpty()) DMono(item.source, dcs.onSurfaceVariant, 11, Modifier.weight(1f), lines = 1)
+                    else Spacer(Modifier.weight(1f))
+                    DMono(dStamp(e.at), dfaint, 11)
+                }
+                Text(item.title, color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = BpUi)
+                if (item.body.isNotEmpty()) {
+                    Text(
+                        item.body, color = dcs.onSurfaceVariant, fontSize = 13.sp, fontFamily = BpUi,
+                        maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { expanded = !expanded },
+                    )
+                }
+                if (item.checks.isNotEmpty() || item.next.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (item.checks == "passed") DMono("✓ checks passed", dcs.secondary, 11)
+                        else if (item.checks == "failed") DMono("✕ checks failed", dcs.error, 11)
+                        if (item.next.isNotEmpty()) Text("Next: ${item.next}", color = dcs.primary, fontSize = 12.sp, fontFamily = BpUi)
+                    }
+                }
+                if (item.refLabel.isNotEmpty() && item.refUrl.isNotEmpty()) {
+                    Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.primary), dShape).clickable { DataClient.openLink(item.refUrl, tid) }.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                            DMono("${item.refLabel} ↗", dcs.primary, 11, bold = true)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "push.copy", size = 12)
+                    }
+                }
+            } else {
+                val needs = push.items.count { it.kind == "needs_you" }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DMono("${push.items.size} UPDATES", accent, 10, bold = true)
+                    if (needs > 0) DMono("$needs NEEDS YOU", dcs.tertiary, 10, bold = true)
+                    Spacer(Modifier.weight(1f))
+                    DMono(dStamp(e.at), dfaint, 11)
+                }
+                push.items.forEach { item ->
+                    val tc = toneColor(item.tone)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(Modifier.size(6.dp).clip(dShape).background(tc))
+                            DMono(item.badge, tc, 10, bold = true)
+                            Text(item.title, color = dcs.onSurface, fontSize = 13.sp, fontWeight = if (item.kind == "needs_you") FontWeight.SemiBold else FontWeight.Medium, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            if (item.refLabel.isNotEmpty() && item.refUrl.isNotEmpty()) {
+                                DMono("${item.refLabel} ↗", dcs.primary, 10, Modifier.clickable { DataClient.openLink(item.refUrl, tid) })
+                            }
+                        }
+                        if ((expanded || item.kind == "needs_you") && item.body.isNotEmpty()) {
+                            Text(item.body, color = dcs.onSurfaceVariant, fontSize = 12.sp, fontFamily = BpUi, modifier = Modifier.padding(start = 12.dp))
+                        }
+                    }
+                }
+                DMono(if (expanded) "Collapse all" else "Expand all", dcs.primary, 11, Modifier.clickable { expanded = !expanded }.padding(top = 2.dp))
             }
         }
     }

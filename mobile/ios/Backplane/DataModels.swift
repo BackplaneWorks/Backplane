@@ -138,6 +138,7 @@ struct DEntry: Codable, Equatable, Identifiable {
     var ask: DAsk?
     var term: DTermInfo?   // a chat terminal (feature `terms`, kind "term")
     var handoff: DHandoff?   // a `/give` received (kind "handoff"): its card
+    var push: DPush?         // mailroom push notification card (data/1 `push`)
     var attachments: [DAttachment] = []
     var images: [String] = []   // the images a reply names (feature replyImages): drawn where they are named, read with message.image
     var replyTo: DReplyTo?   // the person's reply to a message (data/1 `replyTo`): the chip over the bubble
@@ -153,7 +154,7 @@ struct DEntry: Codable, Equatable, Identifiable {
     var localImages: [Data] = []   // the pictures of a message this phone is sending (JPEG), shown before the hub has them
     var attached: [DAttachedFile] = []   // the files (not pictures) a person's message carries (data/1 `attached`): chips in the bubble
     var replyParam: [String: String]?   // the `replyTo {id, text}` a message this phone is sending carries (feature `reply`), for Retry
-    enum CodingKeys: String, CodingKey { case id, kind, text, at, label, tone, folds, clientId, replaces, live, agentOnly, tool, ask, term, handoff, attachments, images, replyTo, voice, copy, restore, h, queued, files, attached }
+    enum CodingKeys: String, CodingKey { case id, kind, text, at, label, tone, folds, clientId, replaces, live, agentOnly, tool, ask, term, handoff, push, attachments, images, replyTo, voice, copy, restore, h, queued, files, attached }
     init(id: String, kind: String, text: String, at: Int, clientId: String? = nil, live: Bool = false) {
         self.id = id; self.kind = kind; self.text = text; self.at = at; self.clientId = clientId; self.live = live
     }
@@ -168,6 +169,7 @@ struct DEntry: Codable, Equatable, Identifiable {
         ask = try? c.decode(DAsk.self, forKey: .ask)
         term = try? c.decode(DTermInfo.self, forKey: .term)
         handoff = try? c.decode(DHandoff.self, forKey: .handoff)
+        push = try? c.decode(DPush.self, forKey: .push)
         attachments = (try? c.decode([DAttachment].self, forKey: .attachments)) ?? []
         attached = (try? c.decode([DAttachedFile].self, forKey: .attached)) ?? []
         images = (try? c.decode([String].self, forKey: .images)) ?? []
@@ -178,6 +180,28 @@ struct DEntry: Codable, Equatable, Identifiable {
         h = c.str(.h)
         queued = c.bool(.queued)
         files = ((try? c.decode([DFileLink].self, forKey: .files)) ?? []).filter { !$0.path.isEmpty }
+    }
+}
+
+/// Mailroom push notification card (data/1 `push`): crisp single notification or grouped burst stack.
+struct DPushItem: Codable, Equatable {
+    var kind = "notice"; var badge = "UPDATE"; var tone = "dim"; var title = ""; var body = ""
+    var source = ""; var ref = ""; var refLabel = ""; var refUrl = ""; var checks = ""; var next = ""; var at = 0
+    enum CodingKeys: String, CodingKey { case kind, badge, tone, title, body, source, ref, refLabel, refUrl, checks, next, at }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        kind = c.str(.kind); badge = c.str(.badge); tone = c.str(.tone); title = c.str(.title); body = c.str(.body)
+        source = c.str(.source); ref = c.str(.ref); refLabel = c.str(.refLabel); refUrl = c.str(.refUrl)
+        checks = c.str(.checks); next = c.str(.next); at = c.int(.at)
+    }
+}
+struct DPush: Codable, Equatable {
+    var urgent = false; var summary = ""; var items: [DPushItem] = []
+    enum CodingKeys: String, CodingKey { case urgent, summary, items }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        urgent = c.bool(.urgent); summary = c.str(.summary)
+        items = (try? c.decode([DPushItem].self, forKey: .items)) ?? []
     }
 }
 

@@ -9,6 +9,7 @@ pub mod sections; pub mod sidetabs; pub mod crewbar;
 pub mod find;
 pub mod kicad_update;
 pub mod handoff;
+pub mod mailpush;
 pub mod thought;
 pub mod halt;
 pub mod budget;
