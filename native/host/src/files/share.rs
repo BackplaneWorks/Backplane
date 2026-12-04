@@ -354,6 +354,7 @@ pub fn ctype(name: &str) -> &'static str {
     let l = name.to_ascii_lowercase(); let e = l.rsplit('.').next().unwrap_or("");
     match e {
         "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "bmp" => "image/bmp",
+        "mp4" => "video/mp4", "mov" => "video/quicktime", "m4v" => "video/x-m4v", "webm" => "video/webm", "3gp" => "video/3gpp", "mkv" => "video/x-matroska",
         "pdf" => "application/pdf", "zip" => "application/zip", "csv" => "text/csv; charset=utf-8", "json" => "application/json",
         "txt" | "md" | "log" | "yaml" | "yml" | "gbr" | "drl" | "xln" | "gbrjob" => "text/plain; charset=utf-8",
         "step" | "stp" => "model/step", "glb" => "model/gltf-binary", "stl" => "model/stl",
@@ -384,8 +385,8 @@ pub fn head_bytes(who: Who, status: &str, ctype: &str, len: u64, extra: &str) ->
     let cache = if who == Who::Native { "private, no-cache" } else { "private, no-store" };
     format!("HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len}\r\nCache-Control: {cache}\r\nAccept-Ranges: bytes\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox\r\nCross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n{extra}\r\n").into_bytes()
 }
-/// The types a file may be shown inline as (`inline=1`): pictures, PDF and plain text only; never HTML, SVG or anything a browser runs.
-pub fn inline_ok(ctype: &str) -> bool { matches!(ctype, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "application/pdf" | "text/plain; charset=utf-8") }
+/// The types a file may be shown inline as (`inline=1`): pictures, videos, PDF and plain text only; never HTML, SVG or anything a browser runs.
+pub fn inline_ok(ctype: &str) -> bool { matches!(ctype, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "video/mp4" | "video/quicktime" | "video/x-m4v" | "video/webm" | "video/3gpp" | "application/pdf" | "text/plain; charset=utf-8") }
 pub fn refusal(status: &str, why: &str) -> Vec<u8> { refusal_with(status, why, "") }
 /// A 416 says the file's size (`Content-Range: bytes */<size>`, RFC 9110): a client that has every byte knows it is done.
 pub fn unsatisfiable(size: u64) -> Vec<u8> { refusal_with("416 Range Not Satisfiable", "range not satisfiable", &format!("Content-Range: bytes */{size}\r\n")) }

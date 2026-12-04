@@ -370,10 +370,27 @@ internal fun DBtn(label: String, primary: Boolean, enabled: Boolean = true, modi
 /** The composer's picture tools, the same in a thread and on New thread: Attach (Choose a photo, Take a photo, and what `more` adds) and Draw;
  *  each picture made ready (DataClient.prepared) goes into `pending`; `say` gets the line for the composer's notice ("" clears it). */
 @Composable
-internal fun PhotoTools(pending: androidx.compose.runtime.snapshots.SnapshotStateList<ByteArray>, say: (String) -> Unit, tag: String, more: @Composable (close: () -> Unit) -> Unit = {}) {
+internal fun PhotoTools(
+    pending: androidx.compose.runtime.snapshots.SnapshotStateList<ByteArray>,
+    say: (String) -> Unit,
+    tag: String,
+    onVideos: ((List<android.net.Uri>) -> Unit)? = null,
+    more: @Composable (close: () -> Unit) -> Unit = {},
+) {
     val ctx = androidx.compose.ui.platform.LocalContext.current; val scope = rememberCoroutineScope()
-    val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch { val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DataClient.prepared(ctx, uri) }; if (b != null) pending.add(b) else say(Msg.android_picture_bad) }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
+        if (uris.isNotEmpty()) scope.launch {
+            val vids = mutableListOf<android.net.Uri>()
+            for (uri in uris) {
+                if (VideoMedia.isVideoUri(ctx, uri)) {
+                    vids.add(uri)
+                } else {
+                    val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DataClient.prepared(ctx, uri) }
+                    if (b != null) pending.add(b) else say(Msg.android_picture_bad)
+                }
+            }
+            if (vids.isNotEmpty()) onVideos?.invoke(vids)
+        }
     }
     // the camera's photo (Take a photo, by Attach): into the app's cache through its FileProvider, then made ready like a chosen one
     var shotUri by remember { mutableStateOf<android.net.Uri?>(null) }
@@ -395,7 +412,7 @@ internal fun PhotoTools(pending: androidx.compose.runtime.snapshots.SnapshotStat
     Box(Modifier.size(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) attachMenu = true else say(Msg.android_pictures_old) }.testTag("$tag.attach"), contentAlignment = Alignment.Center) {
         Icon(Icons.Default.AttachFile, Msg.composer_attach, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
         DropdownMenu(attachMenu, { attachMenu = false }) {
-            DropdownMenuItem({ Text(Msg.android_photo_choose, fontFamily = BpUi) }, { attachMenu = false; pick.launch("image/*") }, Modifier.testTag("$tag.attach.pick"), leadingIcon = { Icon(Icons.Default.Image, null) })
+            DropdownMenuItem({ Text(Msg.android_photo_choose, fontFamily = BpUi) }, { attachMenu = false; pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }, Modifier.testTag("$tag.attach.pick"), leadingIcon = { Icon(Icons.Default.Image, null) })
             DropdownMenuItem({ Text(Msg.android_photo_take, fontFamily = BpUi) }, { attachMenu = false
                 if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) takePhoto() else camAsk.launch(android.Manifest.permission.CAMERA)
             }, Modifier.testTag("$tag.attach.camera"), leadingIcon = { Icon(Icons.Default.PhotoCamera, null) })
@@ -1184,6 +1201,29 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         if (uri != null) scope.launch { uploading = uri.lastPathSegment?.substringAfterLast('/').orEmpty().ifEmpty { "…" }; notice = ""
             try { pendingFiles.add(DataClient.attachFile(ctx, id, uri)) } catch (e: Exception) { notice = e.message ?: Msg.upload_failed } finally { uploading = "" } }
     }
+    fun uploadVideos(uris: List<android.net.Uri>, cleanupFiles: Boolean = false) {
+        scope.launch {
+            for (u in uris) {
+                uploading = u.lastPathSegment?.substringAfterLast('/').orEmpty().ifEmpty { "video" }; notice = ""
+                try { pendingFiles.add(DataClient.attachFile(ctx, id, u)) } catch (e: Exception) { notice = e.message ?: Msg.upload_failed } finally { uploading = "" }
+                if (cleanupFiles && u.scheme == "file") runCatching { java.io.File(u.path.orEmpty()).delete() }
+            }
+        }
+    }
+    LaunchedEffect(id, DataClient.incomingImages.size) {
+        if (DataClient.incomingImages.isNotEmpty()) {
+            val imgs = DataClient.incomingImages.toList()
+            DataClient.incomingImages.clear()
+            for (b in imgs) { if (pending.size < 4) pending.add(b) }
+        }
+    }
+    LaunchedEffect(id, DataClient.incomingVideos.size) {
+        if (DataClient.incomingVideos.isNotEmpty()) {
+            val vids = DataClient.incomingVideos.toList()
+            DataClient.incomingVideos.clear()
+            uploadVideos(vids, cleanupFiles = true)
+        }
+    }
     var openRuns by remember(id) { mutableStateOf(emptySet<String>()) }
     thread?.let { t -> ThreadMenus(t, menu, { menu = false }, { back() }, if (DataClient.has("search")) ({ finding = true }) else null, buy?.label?.let { it to startBuy }, opened = { go(it) }); if (models) PickerSheet(t.id, DNewThreadChoice(), {}) { models = false } }
     // go to a message (a find match, a home search hit): its row, loading earlier pages until it is there; marked until the next one or the find bar closes
@@ -1246,7 +1286,10 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             }
             PendingPics(pending, "thread")
             if (pendingFiles.isNotEmpty() || uploading.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                pendingFiles.toList().forEach { f -> FileChip(f.name, Modifier.testTag("thread.pending.file")) { pendingFiles.remove(f) } }
+                pendingFiles.toList().forEach { f ->
+                    if (VideoMedia.isVideoName(f.name)) VideoChip(f, Modifier.testTag("thread.pending.video")) { pendingFiles.remove(f) }
+                    else FileChip(f.name, Modifier.testTag("thread.pending.file")) { pendingFiles.remove(f) }
+                }
                 if (uploading.isNotEmpty()) DMono(Msg.gpui_attach_uploading(uploading), dfaint, 12, Modifier.testTag("thread.pending.uploading"))
             }
             if (dictate) VoiceStrip(id)
@@ -1327,7 +1370,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         }
                     }
                 }
-                PhotoTools(pending, { notice = it }, "thread") { close -> DropdownMenuItem({ Text(Msg.android_attach_file, fontFamily = BpUi) }, { close(); pickFile.launch(arrayOf("*/*")) }, Modifier.testTag("thread.attach.file"), leadingIcon = { Icon(Icons.Default.Description, null) }) }
+                PhotoTools(pending, { notice = it }, "thread", onVideos = { uploadVideos(it) }) { close -> DropdownMenuItem({ Text(Msg.android_attach_file, fontFamily = BpUi) }, { close(); pickFile.launch(arrayOf("*/*")) }, Modifier.testTag("thread.attach.file"), leadingIcon = { Icon(Icons.Default.Description, null) }) }
                 if (dictate && (DataVoice.always || DataVoice.alwaysWanted)) AlwaysPill()
                 if (dictate) MicChip(DataVoice.on(id), held = { begins -> DataVoice.held(id, begins) { if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id) else micAsk.launch(android.Manifest.permission.RECORD_AUDIO) } }) {
                     if (DataVoice.on(id) || androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id)
@@ -1516,7 +1559,10 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
             e.replyTo?.let { r -> DMono(Msg.gpui_b_in_reply_to(r.quote), dfaint, modifier = Modifier.clickable { goTo(r.id) }.padding(bottom = 3.dp).testTag("thread.entry.replyto")) }
             e.localImages.forEach { Pic(it, 160); Spacer(Modifier.height(4.dp)) }
             e.attachments.filter { e.localImages.isEmpty() }.forEach { PicById(it.id, 160); Spacer(Modifier.height(4.dp)) }
-            e.attached.forEach { FileChip(it.name, Modifier.padding(bottom = 4.dp).testTag("thread.entry.file")) }
+            e.attached.forEach {
+                if (VideoMedia.isVideoName(it.name)) VideoChip(it, Modifier.padding(bottom = 4.dp).testTag("thread.entry.video"))
+                else FileChip(it.name, Modifier.padding(bottom = 4.dp).testTag("thread.entry.file"))
+            }
             // long-press: Reply, Copy, and Restore to before this when the hub has the snapshot before the turn this message started (asked first, with the snapshot's info)
             var menu by remember { mutableStateOf(false) }; var asking by remember { mutableStateOf(false) }
             val press = if (e.restore != null || rr != null || canDel) Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true }) else Modifier
@@ -2019,12 +2065,29 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
             if (where.isNotEmpty()) DMono(Tr.t(where) + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
             DField(text, { text = it }, Msg.android_thread_new_hint, Modifier.heightIn(min = 120.dp).focusRequester(focus).testTag("new.text"), 8, dcs.primary)
             if (err.isNotEmpty()) Text(Tr.t(err), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val pendingVideos = remember { mutableStateListOf<android.net.Uri>() }
             PendingPics(pending, "new")
+            if (pendingVideos.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pendingVideos.toList().forEach { u -> PendingVideoThumb(u) { pendingVideos.remove(u) } }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (DataClient.has("picker")) ModelChip(chip.ifEmpty { " " }, "new.model", Modifier.weight(1f), provider = choice.provider ?: "") { picking = true } else Spacer(Modifier.weight(1f))
-                PhotoTools(pending, { err = it }, "new")
+                PhotoTools(pending, { err = it }, "new", onVideos = { vids -> for (v in vids) if (pending.size + pendingVideos.size < 4) pendingVideos.add(v) })
                 DBtn(if (busy) Msg.state_starting else Msg.android_start, true, !busy, Modifier.testTag("new.start")) {
-                    busy = true; scope.launch { try { created(DataClient.createThread(target, text, choice, pending.toList()).id) } catch (e: Exception) { err = e.message ?: ""; busy = false } }
+                    busy = true; scope.launch {
+                        try {
+                            if (pendingVideos.isEmpty()) {
+                                created(DataClient.createThread(target, text, choice, pending.toList()).id)
+                            } else {
+                                val t = DataClient.createThread(target, "", choice, emptyList())
+                                val uploaded = mutableListOf<DAttachedFile>()
+                                for (u in pendingVideos.toList()) { uploaded.add(DataClient.attachFile(ctx, t.id, u)) }
+                                DataClient.send(t.id, text, pending.toList(), files = uploaded)
+                                created(t.id)
+                            }
+                        } catch (e: Exception) { err = e.message ?: ""; busy = false }
+                    }
                 }
             }
         }

@@ -68,7 +68,9 @@ pub fn viewable(p: &str) -> bool {
 pub fn ctype(p: &str) -> &'static str {
     let l = p.to_lowercase();
     if preview(&l) == "text" { "text/plain; charset=utf-8" } else if l.ends_with(".pdf") { "application/pdf" } else if l.ends_with(".png") { "image/png" }
-    else if l.ends_with(".jpg") || l.ends_with(".jpeg") { "image/jpeg" } else if l.ends_with(".gif") { "image/gif" } else if l.ends_with(".webp") { "image/webp" } else if l.ends_with(".svg") { "image/svg+xml" } else { "image/bmp" }
+    else if l.ends_with(".jpg") || l.ends_with(".jpeg") { "image/jpeg" } else if l.ends_with(".gif") { "image/gif" } else if l.ends_with(".webp") { "image/webp" } else if l.ends_with(".svg") { "image/svg+xml" }
+    else if l.ends_with(".mp4") { "video/mp4" } else if l.ends_with(".mov") { "video/quicktime" } else if l.ends_with(".m4v") { "video/x-m4v" } else if l.ends_with(".webm") { "video/webm" } else if l.ends_with(".3gp") { "video/3gpp" } else if l.ends_with(".mkv") { "video/x-matroska" }
+    else { "image/bmp" }
 }
 
 /// Att.from_uri("file://" ++ s): trim, then percent-decode as UTF-8 (a bad escape stays as written, `+` stays).
@@ -164,5 +166,6 @@ mod tests {
         assert!(viewable("/x/a.PNG")); assert!(viewable("~/a.jpg")); assert!(!viewable("rel/note.md")); assert!(viewable("/x/note.md")); assert!(viewable("/a/b.pdf")); assert!(viewable("~/a.PDF"));
         assert!(!viewable("/etc/passwd")); assert!(!viewable("rel/a.pdf")); assert!(!viewable("/a/b.png.exe")); assert!(!viewable("/a/key.pem")); assert!(!viewable(""));
         assert_eq!(ctype("/a.PNG"), "image/png"); assert_eq!(ctype("/a.md"), "text/plain; charset=utf-8"); assert_eq!(ctype("/a.pdf"), "application/pdf"); assert_eq!(ctype("/a.bmp"), "image/bmp"); assert!(viewable("/x/logo.svg")); assert_eq!(ctype("/x/logo.SVG"), "image/svg+xml");
+        assert_eq!(ctype("/a.mp4"), "video/mp4"); assert_eq!(ctype("/a.MOV"), "video/quicktime"); assert_eq!(ctype("/a.m4v"), "video/x-m4v"); assert_eq!(ctype("/a.webm"), "video/webm"); assert_eq!(ctype("/a.3gp"), "video/3gpp");
     }
 }

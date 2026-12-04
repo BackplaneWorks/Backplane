@@ -1667,13 +1667,40 @@ pub fn split_attachments(list: &Value) -> (Vec<Value>, Vec<String>) {
     }
     (pics, files)
 }
+/// Non-image attachment entries with their label, path, and whether they are a video file.
+pub fn attachment_file_items(list: &Value) -> Vec<(String, String, bool)> {
+    let mut files = Vec::new();
+    for a in list.as_array().into_iter().flatten() {
+        if a["image"].as_bool().unwrap_or(false) && a["url"].as_str().map_or(false, |u| !u.is_empty()) { continue; }
+        let path = a["path"].as_str().unwrap_or("").to_string();
+        let l = a["label"].as_str().filter(|l| !l.is_empty()).or_else(|| a["path"].as_str()).unwrap_or("").rsplit(['/', '\\']).next().unwrap_or("").to_string();
+        if !l.is_empty() {
+            let is_vid = super::attach::is_video_ext(&super::attach::ext_of_name(&l));
+            files.push((l, path, is_vid));
+        }
+    }
+    files
+}
 pub fn attachments(cx: &mut Context<Backplane>, light: bool, list: &Value, key: &str, target: Option<&super::attach::Target>, imgs: &super::images::Images) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
-    let (pics, files) = split_attachments(list);
+    let (pics, _) = split_attachments(list);
+    let files = attachment_file_items(list);
     let mut out = Vec::new();
     let numbered = pics.len() > 1; // the agent is told them as Image 1, Image 2, ... in this order
     if let Some(p) = images_n(cx, light, &Value::Array(pics), key, target, imgs, numbered) { out.push(p); }
-    if !files.is_empty() { out.push(div().flex().flex_wrap().gap_1().children(files.into_iter().map(|f| div().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(f))).into_any_element()); }
+    if !files.is_empty() {
+        out.push(div().flex().flex_wrap().gap_1().children(files.into_iter().enumerate().map(|(idx, (f, path, is_vid))| {
+            let text = if is_vid { format!("▶ {f}") } else { f };
+            let chip = div().id(("att-file", idx)).px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(if is_vid { c("text") } else { c("dim") }).child(text);
+            if !path.is_empty() {
+                chip.cursor_pointer().hover(|s| s.border_color(c("accent"))).on_click(cx.listener(move |this, _, _, _| {
+                    let _ = this.tx.try_send(crate::hub::Command::Rpc("file.open".into(), crate::screens::settings::Secret(serde_json::json!({"path": path, "thread": "", "how": "open"})), "fileopen"));
+                })).into_any_element()
+            } else {
+                chip.into_any_element()
+            }
+        })).into_any_element());
+    }
     out
 }
 
@@ -2134,8 +2161,10 @@ mod tests {
         assert!(near_top(9000., 300.), "at the end of a short list, past its range");
     }
     #[test] fn a_sent_messages_attachments_split_into_pictures_and_file_chips() {
-        let l: Value = serde_json::from_str(r#"[{"label":"a.png","path":"/h/attachments/t1/k-a.png","image":true,"url":"/img?p=1"},{"label":"b.pdf","path":"/h/attachments/t1/k-b.pdf","image":false,"url":""}]"#).unwrap();
-        let (p, f) = split_attachments(&l); assert_eq!(p.len(), 1); assert_eq!(f, vec!["b.pdf".to_string()]); assert_eq!(split_attachments(&Value::Null), (vec![], vec![]));
+        let l: Value = serde_json::from_str(r#"[{"label":"a.png","path":"/h/attachments/t1/k-a.png","image":true,"url":"/img?p=1"},{"label":"b.pdf","path":"/h/attachments/t1/k-b.pdf","image":false,"url":""},{"label":"clip.mp4","path":"/h/attachments/t1/k-clip.mp4","image":false,"url":""}]"#).unwrap();
+        let (p, f) = split_attachments(&l); assert_eq!(p.len(), 1); assert_eq!(f, vec!["b.pdf".to_string(), "clip.mp4".to_string()]); assert_eq!(split_attachments(&Value::Null), (vec![], vec![]));
+        let items = attachment_file_items(&l);
+        assert_eq!(items, vec![("b.pdf".into(), "/h/attachments/t1/k-b.pdf".into(), false), ("clip.mp4".into(), "/h/attachments/t1/k-clip.mp4".into(), true)]);
     }
     #[test] fn a_message_that_may_wrap_takes_the_bubbles_full_width() {
         let none = Value::Null;

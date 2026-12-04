@@ -1045,6 +1045,33 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
         } else {
             asset_json_response("400 Bad Request", json!({"ok":false,"error":"invalid request"}))
         }
+    } else if req.method == "POST" && req.route() == "/attach" {
+        let device = crate::net::start::registry(&hub.cfg.home).and_then(|r| crate::auth::browser_device(&r, &req, &login));
+        let size = single_header(&req, "content-length").and_then(|v| v.parse::<u64>().ok());
+        if device.is_none() {
+            asset_json_response("401 Unauthorized", json!({"state":"unpaired"}))
+        } else if req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding")) || size.is_none() {
+            asset_json_response("411 Length Required", json!({"ok":false,"error":"Content-Length required"}))
+        } else {
+            let len = size.unwrap();
+            let thread = crate::files::fm::from_uri(&req.param("thread"));
+            let key = crate::files::fm::from_uri(&req.param("key"));
+            let name = crate::files::fm::from_uri(&req.param("name"));
+            let known = !thread.is_empty() && hub.model().await.threads.get(&thread).map_or(false, |t| !t.deleted);
+            let lim = hub.setting(crate::files::attach::KEY).await.unwrap_or_default();
+            let cap = crate::files::attach::max_bytes(&lim).min(crate::api::STREAM_MAX);
+            if !known {
+                asset_json_response("404 Not Found", crate::files::attach::failed_plain(&thread, "No folder for this thread or project: unknown, deleted, removed or unavailable"))
+            } else if len > cap {
+                asset_json_response("413 Payload Too Large", crate::files::attach::failure(&thread, "upload.cap", &(cap / 1048576).to_string()))
+            } else if (bytes.len() - end) as u64 > len {
+                asset_json_response("400 Bad Request", crate::files::attach::failed_plain(&thread, "invalid request"))
+            } else {
+                let mut stream = (&bytes[end..]).chain(&mut reader);
+                let (status, v) = crate::files::attach::receive(&hub.cfg.home, &thread, &key, &name, len, &lim, crate::api::STREAM_MAX, &mut stream).await;
+                asset_json_response(status, v)
+            }
+        }
     } else if req.method == "GET" && (req.target == "/" || req.target.starts_with("/assets/")) {
         let paired = crate::net::start::registry(&hub.cfg.home)
             .and_then(|r| crate::auth::browser_device(&r, &req, &login)).is_some();

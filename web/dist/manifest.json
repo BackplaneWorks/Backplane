@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 333120,
+  "totalAssetGzipBytes": 334248,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "agy.gcp.none",
@@ -519,12 +519,12 @@
     "web/src/accounts-model.ts": "38bcc76cfba71f013f1e56c8183dff40195ed0023c8f7a70108d3954515c026b",
     "web/src/accounts.ts": "1c050f28f431ba0c14edb6ab3e3fcf2878661cf39b7a9e315a8c0441f33a0725",
     "web/src/addproject.ts": "06a7ff3e13cd78d993ebca7f638d5d623da06c0099186ad534bae8f184dbe44f",
-    "web/src/app.ts": "d1ac8407f9c0e08b94b51e8de4e7df0ea7fede733f3cb881284ea058641b59f3",
+    "web/src/app.ts": "4da661df6d47d15d52705640cee1158ec7c789e67c75db9727e87057c1536e79",
     "web/src/budget-notice.ts": "8eae86b5b53bd130b6616b8c9cc7680f8df0515276addd03859f69740fdc4e7c",
-    "web/src/chat.ts": "af69a13e880f5cdfbf5bd520d839251c4539e7f8af421a9f8b16c8fc971cbbb3",
+    "web/src/chat.ts": "49c4e8a215fc1e333631684df1af24adcd2b25c9028417e939a9b3d839659cb3",
     "web/src/clone-model.ts": "d265df49436e14f415bbeb2a271ffa3552f9163be62bdc0158cecc10c3cdae45",
     "web/src/composer-triggers.ts": "e75e8ef5de55fe14d1522bc80079ec4d02d1f0c80932b414ae747d8682683f38",
-    "web/src/composer.ts": "f178411b7063dfcc197f51534441c9aa6ed2096ab8466800ef736822656959b4",
+    "web/src/composer.ts": "257f9403369b4cadbf68a00da98895d3d1b25341cd9e87fb7ab0ea2a5432e07d",
     "web/src/copy-kind.ts": "7674172254e71057ef773c7050a05772891553127b109da482c7e4ac3ad16f85",
     "web/src/i18n-format.ts": "8561ca443ba371ad804b1cba75c144df666b1871a8250026c9806b66318c0c7b",
     "web/src/i18n.ts": "068561f33d911ed7c71d8c5f86d7a024b2ea9fe1dcd0bb766169cf19b82513b8",
@@ -554,7 +554,7 @@
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/settings-model.ts": "c2a57a60c902d13cbfa07473438b0c41226192293f2e0ae77211e97ccf1f1e7c",
     "web/src/settings.ts": "72261c5a38c60459d2a104333f97a5c27e10ab708d9b929d5f85e7c1322e88f6",
-    "web/src/shell.css": "1b5ad2ac7552162c846720657476fdc015c5c5721a4b3304a59930e2e38ad5e5",
+    "web/src/shell.css": "9585844cf15dcb4d1f5bd6bad7290f9af4d86ac0976e2393628eba2e42771839",
     "web/src/sidebar-lifecycle.css": "c3e36d9e6157479a1dd3669bb6b5a45ca4556676539fc6f6ab8a01ef83c267fc",
     "web/src/sidebar.ts": "0a1c338902eebe2c9f130e1f010ec9ee71817a1e00e6005cffeea24e846e0f9a",
     "web/src/streamer.ts": "6a9199ee7bb50d1c12aa87dc7ff76b1842ca2aa4662fc7fe63da33e20870856f",
@@ -567,6 +567,7 @@
     "web/src/usage-popover.ts": "13b41a051c05c1e61d729a8503783b20655ff6f2be60009941ca3b8fbd156b57",
     "web/src/user-refs.ts": "56bcf0dc116d5f14260606f07cf9af9becbbd7cbb102dc9e0687a4ea5f894011",
     "web/src/vendor.d.ts": "862796d1c91afa168a7cbaa9513f53f4e9e21fb266bfa84321bb2fc3a5fdd725",
+    "web/src/video-attach.ts": "ec8b017afca4793c094993f634baa4ffa0d1ee35c55e3219f6921f3058d37573",
     "web/src/viewers/browser-input.ts": "2be7672b8bfaded19f385ef56196793b9125130bffee7ac70afd493a3a91a9ab",
     "web/src/viewers/browser.ts": "44ba909e0e7d4c2d31672c97d41ad7e8039a8654e9929c2ba2650c7581f398ba",
     "web/src/viewers/cbor.ts": "2f441bcf2042b3cbd8f37c926eadaeaedbfe97569bf3480661a93293924530ad",
@@ -603,9 +604,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 735176,
-      "gzipBytes": 205033,
-      "sha256": "b53ef38dc6bbdae856a2a579e8b426ccbd70e0fa0d62c688ca7d595f610e0941"
+      "bytes": 738409,
+      "gzipBytes": 206071,
+      "sha256": "e65b88899fe07c51f85c5c0a8a81ae5983deecf0db12a44f53cf86e72dfb97f7"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -633,9 +634,9 @@
       "sha256": "c48e1dd0dce948bc730ecb00d101551abd3a6279cd1dbb63ddfe0845f7b64415"
     },
     "assets/style.css": {
-      "bytes": 145439,
-      "gzipBytes": 23431,
-      "sha256": "abb398b69f738ae384880f202f85c3876c82d45e65197517d590854fd0b6677e"
+      "bytes": 145932,
+      "gzipBytes": 23521,
+      "sha256": "593e9ed0dbc1835810721b3183d1396220fcfb6bc6c2b2c105063b3e0f3816af"
     },
     "assets/terminal.js": {
       "bytes": 300931,

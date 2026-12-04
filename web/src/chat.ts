@@ -30,6 +30,13 @@ export interface EntryAttachment {
   path?: string;
   previewUrl?: string;
 }
+import { attachedFileUrl, isVideoAttachment } from "./video-attach";
+
+export interface EntryAttachedFile {
+  name: string;
+  path: string;
+}
+export { attachedFileUrl, isVideoAttachment };
 export interface EntryItem {
   id: string;
   h?: string;
@@ -48,6 +55,7 @@ export interface EntryItem {
   refs?: MessageRef[];
   images?: string[];
   attachments?: EntryAttachment[];
+  attached?: EntryAttachedFile[];
   files?: MarkdownFileLink[];
 }
 export interface ReviewBar { on?: boolean; text?: string; button?: string; }
@@ -395,7 +403,7 @@ function estimateRowHeight(row: DisplayRow, isOpenFold: boolean): number {
   const e = row.entry;
   if (e.kind === "ask") return 180;
   const len = (e.text || "").length;
-  const imgExtra = ((e.images?.length ?? 0) + (e.attachments?.length ?? 0)) * 180;
+  const imgExtra = ((e.images?.length ?? 0) + (e.attachments?.length ?? 0) + (e.attached?.length ?? 0)) * 180;
   if (e.kind === "user") {
     return Math.min(480, Math.max(64, 48 + Math.ceil(len / 60) * 20)) + imgExtra;
   }
@@ -1088,7 +1096,8 @@ export class ChatView {
       const hasBody = Boolean(entry.text && entry.text.trim().length > 0);
       const hasImages = Boolean(entry.images && entry.images.length > 0);
       const hasAtts = Boolean(entry.attachments && entry.attachments.length > 0);
-      if (!hasBody && !hasImages && !hasAtts && !entry.live) continue;
+      const hasAttached = Boolean(entry.attached && entry.attached.length > 0);
+      if (!hasBody && !hasImages && !hasAtts && !hasAttached && !entry.live) continue;
 
       rows.push({
         kind: "entry",
@@ -1138,6 +1147,7 @@ export class ChatView {
       row.prevUserAt ?? 0,
       e.images?.length ?? 0,
       e.attachments?.length ?? 0,
+      e.attached?.length ?? 0,
       e.files?.length ?? 0,
       e.refs?.length ?? 0,
       e.replyTo?.id ?? "",
@@ -1447,6 +1457,7 @@ export class ChatView {
 
     const hasBody = Boolean(entry.text && entry.text.trim().length > 0);
     const hasAtts = Boolean(entry.attachments && entry.attachments.length > 0);
+    const hasAttached = Boolean(entry.attached && entry.attached.length > 0);
 
     if (entry.replyTo?.quote) {
       const rq = document.createElement("div");
@@ -1479,7 +1490,22 @@ export class ChatView {
       const atts = document.createElement("div");
       atts.className = "bp-entry-images";
       for (const a of entry.attachments) {
-        if (a.previewUrl) {
+        const isVid = isVideoAttachment(a.mime, a.name || a.path);
+        if (isVid && a.previewUrl) {
+          const vid = document.createElement("video");
+          vid.className = "bp-reply-video";
+          vid.controls = true;
+          vid.playsInline = true;
+          vid.preload = "metadata";
+          vid.src = a.previewUrl;
+          vid.setAttribute("aria-label", a.name || "video");
+          atts.appendChild(vid);
+        } else if (isVid) {
+          const pill = document.createElement("span");
+          pill.className = "bp-tool-pill bp-video-pill";
+          pill.textContent = `▶ ${a.name || a.path || "video"}`;
+          atts.appendChild(pill);
+        } else if (a.previewUrl) {
           const img = document.createElement("img");
           img.className = "bp-reply-img";
           img.loading = "lazy";
@@ -1495,6 +1521,39 @@ export class ChatView {
         }
       }
       if (atts.childElementCount > 0) row.appendChild(atts);
+    }
+
+    if (hasAttached && entry.attached) {
+      const filesWrap = document.createElement("div");
+      filesWrap.className = "bp-entry-images";
+      for (const f of entry.attached) {
+        if (isVideoAttachment(undefined, f.path || f.name)) {
+          const card = document.createElement("div");
+          card.className = "bp-video-card";
+          const vid = document.createElement("video");
+          vid.className = "bp-reply-video";
+          vid.controls = true;
+          vid.playsInline = true;
+          vid.preload = "metadata";
+          vid.src = attachedFileUrl(f.path, true);
+          vid.setAttribute("aria-label", f.name || "video");
+          const cap = document.createElement("a");
+          cap.className = "bp-tool-pill bp-video-pill";
+          cap.href = attachedFileUrl(f.path, false);
+          cap.download = f.name || "";
+          cap.textContent = f.name || f.path;
+          card.append(vid, cap);
+          filesWrap.appendChild(card);
+        } else {
+          const link = document.createElement("a");
+          link.className = "bp-tool-pill";
+          link.href = attachedFileUrl(f.path, false);
+          link.download = f.name || "";
+          link.textContent = f.name || f.path;
+          filesWrap.appendChild(link);
+        }
+      }
+      if (filesWrap.childElementCount > 0) row.appendChild(filesWrap);
     }
 
     if (entry.images && entry.images.length > 0) {

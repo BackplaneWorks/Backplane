@@ -41,12 +41,17 @@ export interface MentionItem {
 export interface PendingAttachment {
   name: string;
   mime: string;
-  data: string; // raw base64
+  data: string; // raw base64 (empty for streamed video files)
   previewUrl: string;
+  file?: File;
 }
 
 export interface ComposerCallbacks {
-  onSend: (text: string, attachments: Array<{ name: string; mime: string; data: string }>) => void;
+  onSend: (
+    text: string,
+    attachments: Array<{ name: string; mime: string; data: string }>,
+    videos?: Array<{ name: string; mime: string; file: File; previewUrl: string }>,
+  ) => void;
   onRunCommand: (text: string) => void;
   onInterrupt: () => void;
   onQueryMentions: (q: string, kind?: string) => Promise<MentionItem[]>;
@@ -65,8 +70,12 @@ export interface ComposerCallbacks {
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+import { isAllowedVideoFile } from "./video-attach";
 const MAX_ATTACHMENTS = 4;
-const ALLOWED_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+function isAllowedVideo(file: File): boolean {
+  return isAllowedVideoFile(file);
+}
 
 function makeComposerIcon(paths: string[]): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -225,7 +234,7 @@ export class ComposerView {
 
     this.fileInput = document.createElement("input");
     this.fileInput.type = "file";
-    this.fileInput.accept = "image/png,image/jpeg,image/webp,image/gif";
+    this.fileInput.accept = "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,video/x-m4v,video/3gpp";
     this.fileInput.multiple = true;
     this.fileInput.className = "bp-hidden";
     this.fileInput.setAttribute("data-testid", "composer-file-input");
@@ -1265,13 +1274,24 @@ export class ComposerView {
   private async addFiles(files: File[]): Promise<void> {
     this.clearError();
     for (const file of files) {
-      if (!ALLOWED_MIMES.has(file.type)) {
-        this.showError(t("web.composer.unsupported", "Unsupported image type: {type}", { type: file.type || file.name }));
+      const isVid = isAllowedVideo(file);
+      if (!ALLOWED_IMAGE_MIMES.has(file.type) && !isVid) {
+        this.showError(t("web.composer.unsupported", "Unsupported media type: {type}", { type: file.type || file.name }));
         continue;
       }
       if (this.attachments.length >= MAX_ATTACHMENTS) {
-        this.showError(t("web.composer.maximages", "At most {max} images per message.", { max: MAX_ATTACHMENTS }));
+        this.showError(t("web.composer.maximages", "At most {max} attachments per message.", { max: MAX_ATTACHMENTS }));
         break;
+      }
+      if (isVid) {
+        this.attachments.push({
+          name: file.name || `video-${this.attachments.length + 1}.mp4`,
+          mime: file.type || "video/mp4",
+          data: "",
+          previewUrl: URL.createObjectURL(file),
+          file,
+        });
+        continue;
       }
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -1301,20 +1321,35 @@ export class ComposerView {
     this.attachments.forEach((att, idx) => {
       const chip = document.createElement("div");
       chip.className = "bp-attach-chip";
-      const img = document.createElement("img");
-      img.src = att.previewUrl;
-      img.alt = att.name;
-      img.className = "bp-attach-thumb";
+      if (att.file) {
+        const vid = document.createElement("video");
+        vid.src = att.previewUrl;
+        vid.muted = true;
+        vid.playsInline = true;
+        vid.preload = "metadata";
+        vid.className = "bp-attach-thumb";
+        const badge = document.createElement("span");
+        badge.className = "bp-attach-play";
+        badge.textContent = "▶";
+        chip.append(vid, badge);
+      } else {
+        const img = document.createElement("img");
+        img.src = att.previewUrl;
+        img.alt = att.name;
+        img.className = "bp-attach-thumb";
+        chip.append(img);
+      }
       const rm = document.createElement("button");
       rm.type = "button";
       rm.className = "icon bp-attach-rm";
       rm.textContent = "×";
       rm.title = t("common.remove", "Remove");
       rm.addEventListener("click", () => {
-        this.attachments.splice(idx, 1);
+        const [removed] = this.attachments.splice(idx, 1);
+        if (removed?.file && removed.previewUrl.startsWith("blob:")) URL.revokeObjectURL(removed.previewUrl);
         this.renderAttachments();
       });
-      chip.append(img, rm);
+      chip.append(rm);
       frag.appendChild(chip);
     });
     this.attachStripEl.replaceChildren(frag);
@@ -1338,12 +1373,15 @@ export class ComposerView {
       }
     }
 
-    const outAtts = this.attachments.map(({ name, mime, data }) => ({ name, mime, data }));
+    const outAtts = this.attachments.filter((a) => !a.file).map(({ name, mime, data }) => ({ name, mime, data }));
+    const outVideos = this.attachments
+      .filter((a): a is PendingAttachment & { file: File } => Boolean(a.file))
+      .map(({ name, mime, file, previewUrl }) => ({ name, mime, file, previewUrl }));
     this.attachments = [];
     this.renderAttachments();
     this.textarea.value = "";
     this.autoGrow();
-    this.cb.onSend(text, outAtts);
+    this.cb.onSend(text, outAtts, outVideos);
   }
 }
 

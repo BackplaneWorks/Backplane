@@ -80,6 +80,9 @@ object DataClient {
     var pairingError by mutableStateOf(""); var pairingBusy by mutableStateOf(false)
     /** a pairing link that came from outside the app: nothing happens until the person says so */
     var askLink by mutableStateOf<String?>(null)
+    /** photos and videos handed over by Android Share (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`): wait for the open thread's composer */
+    val incomingImages = androidx.compose.runtime.mutableStateListOf<ByteArray>()
+    val incomingVideos = androidx.compose.runtime.mutableStateListOf<android.net.Uri>()
     fun hubLabel(key: String): String = EnterpriseAuth.displayNameForKey(key) ?: key
     val hubName get() = link?.let { Pairing.key(it)?.let(::hubLabel) } ?: ""
 
@@ -1473,8 +1476,15 @@ object DataClient {
         val key = java.lang.Long.toHexString(System.nanoTime() and 0xffffffffL)
         val l = link ?: throw Exception(Msg.upload_network)
         val u = Pairing.http(l, "/attach", "thread=" + android.net.Uri.encode(tid) + "&key=" + key + "&name=" + android.net.Uri.encode(name), token = false) ?: throw Exception(Msg.upload_network)
-        // a provider that does not say the size: read whole first (the hub takes a Content-Length body only)
-        if (size < 0) size = runCatching { cr.openInputStream(uri)?.use { it.readBytes().size.toLong() } }.getOrNull() ?: throw Exception(Msg.upload_failed)
+        // a provider that does not say the size: count bytes in a stream first (the hub takes a Content-Length body only)
+        if (size < 0) size = runCatching {
+            if (uri.scheme == "file") java.io.File(uri.path.orEmpty()).length()
+            else cr.openInputStream(uri)?.use { input ->
+                val buf = ByteArray(65536); var total = 0L
+                while (true) { val n = input.read(buf); if (n <= 0) break; total += n }
+                total
+            }
+        }.getOrNull() ?: throw Exception(Msg.upload_failed)
         val body = object : okhttp3.RequestBody() {
             override fun contentType() = okhttp3.MediaType.Companion.run { "application/octet-stream".toMediaType() }
             override fun contentLength() = size

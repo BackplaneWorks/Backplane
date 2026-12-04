@@ -40,6 +40,13 @@ fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::canonical(&form
     let r = String::from_utf8(refusal("403 Forbidden", "that file is not shared")).unwrap();
     for need in ["X-Content-Type-Options: nosniff", "sandbox", "Cross-Origin-Resource-Policy: same-origin", "Referrer-Policy: no-referrer", "no-store", "Content-Length: 23"] { assert!(r.contains(need), "{need}: {r}") }
 }
+#[test] fn video_ctypes_and_inline_policy() {
+    for (name, want) in [("a.mp4", "video/mp4"), ("a.MOV", "video/quicktime"), ("a.m4v", "video/x-m4v"), ("a.webm", "video/webm"), ("a.3gp", "video/3gpp")] {
+        assert_eq!(ctype(name), want, "{name}");
+        assert!(inline_ok(want), "{want} should be allowed inline for playback");
+    }
+    assert_eq!(ctype("a.mkv"), "video/x-matroska");
+}
 fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
 
 #[test] fn a_file_under_a_root_is_served_and_nothing_else_is() {
