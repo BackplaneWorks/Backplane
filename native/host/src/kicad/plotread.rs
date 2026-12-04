@@ -103,7 +103,7 @@ pub fn read_in(kind: u32, path: &str, root: Option<&std::path::Path>) -> Read {
     if kind_of(path) == 2 {
         let (a, b) = (side(kind, at(path, '\n', 1)), side(kind, at(path, '\n', 2)));
         let (Some(a), Some(b)) = (a, b) else { return Read::Half };
-        let (mut p, t) = plotgen::items_plot(mark_on(u32_read(at(path, '\n', 3)), a, b), kind | plotgen::DIFF);
+        let (mut p, t) = plotgen::items_plot_at(mark_on(u32_read(at(path, '\n', 3)), a, b), kind | plotgen::DIFF, &family(at(path, '\n', 2)));
         p.thick = 0;
         return Read::Plot(Box::new(p), t)
     }
