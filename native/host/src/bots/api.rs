@@ -278,13 +278,6 @@ pub async fn room_page(hub: &Arc<Hub>, room: &str, now: u64) -> Option<Value> {
                         crate::md::links::filter_file_links(&mut blocks, &|href| crate::present::filelink::rel_exists_in_roots(&roots, href));
                     }
                     p["blocks"] = json!(blocks);
-                } else if let Some(Value::Array(blocks)) = p.get_mut("blocks") {
-                    if proj_root.is_empty() {
-                        crate::md::links::filter_file_links(blocks, &|_| false);
-                    } else if !room.contains('~') {
-                        let roots = [proj_root.as_str()];
-                        crate::md::links::filter_file_links(blocks, &|href| crate::present::filelink::rel_exists_in_roots(&roots, href));
-                    }
                 }
                 if i + 30 >= n_posts && crate::files::mimg::may(&text) {
                     let imgs = crate::present::thread::images(&id, &text);

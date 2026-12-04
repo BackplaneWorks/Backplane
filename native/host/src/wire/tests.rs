@@ -130,6 +130,32 @@ async fn a_requests_changes_come_before_its_reply() {
     assert_eq!(live_notice_every(&seen, "t1", 14, ms(480), live_gap(ms(60))), Tell::Now);
 }
 
+#[test] fn change_gap_scales_with_picture_cost() {
+    let ms = Duration::from_millis;
+    assert_eq!(change_gap(Duration::ZERO), ms(50));
+    assert_eq!(change_gap(ms(20)), ms(50));
+    assert_eq!(change_gap(ms(180)), ms(180));
+    assert_eq!(change_gap(ms(900)), ms(500));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_view_is_not_spammed_with_duplicate_view_changed_before_updating() {
+    let (hub, port) = test_hub("wire-dedup", FIXTURE).await;
+    let (frames, task) = view_on(port, "t1").await;
+    let told = |f: &Items| f.lock().unwrap().iter().filter(|f| f["t"] == "view.changed").count();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let base = told(&frames);
+    // Burst of commits without the client sending view.update yet: at most one view.changed notice is sent.
+    for i in 0..8 {
+        hub.commit(&json!({"$":"SettingSet","key":format!("k.{i}"),"value":"v","at":100 + i})).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(70)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let got = told(&frames) - base;
+    assert_eq!(got, 1, "expected 1 coalesced view.changed before client updates, got {got}");
+    task.abort();
+}
+
 /// A view stream on `thread`: opened, its frames collected.
 async fn view_on(port: u16, thread: &str) -> (Items, tokio::task::JoinHandle<()>) {
     let (ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok")).await.unwrap();

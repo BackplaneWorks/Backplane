@@ -133,7 +133,7 @@ impl Observer for Alerts {
                 #[cfg(test)] let held = desks.held();
                 tokio::spawn(async move {
                     #[cfg(test)] let _held = held;
-                    let title = { let m = hub.model.lock().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
+                    let title = { let m = hub.model.read().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
                     let Some(c) = lead(&desks.live(&hub)) else { return };
                     hub.push(c, secret_frame(&name, &purpose, &thread, &title));
                     let mut m = desks.secrets.lock().unwrap(); if m.len() > 256 { m.clear() } m.insert(name, (c, thread));
@@ -149,7 +149,7 @@ impl Observer for Alerts {
             #[cfg(test)] let held = desks.held();
             tokio::spawn(async move {
                 #[cfg(test)] let _held = held;
-                let title = { let m = hub.model.lock().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
+                let title = { let m = hub.model.read().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
                 let title = if title.is_empty() { "Backplane".to_string() } else { title };
                 // Bot.backend: a bot's turn that was not the person's (a restart's wake, a report, another bot, a routine, a webhook) alerts no one by its end; the bot
                 // tells the person through notify_person, which orders its own push

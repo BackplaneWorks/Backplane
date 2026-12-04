@@ -149,6 +149,37 @@ pub struct Model {
     dead: Vec<(String, String, u32)>,
 }
 
+/// Pre-serialized model snapshot built under the `Model` read lock and written to disk outside the lock.
+pub struct ModelSave {
+    pub lines: u32,
+    next_ord: u32,
+    all_len: usize,
+    meta: Vec<u8>,
+    bin: Vec<u8>,
+    own_counts: Vec<(String, usize)>,
+    sent_counts: Vec<(String, usize)>,
+}
+impl ModelSave {
+    /// Fingerprint, checksum (zero-copy streaming FNV) and atomically write `ckpt/model.bin`.
+    pub fn write(self, store: &Store) -> Result<bool> {
+        let sum = crate::ckpt::fnv_parts(&[&self.meta[..], &self.bin[..]]);
+        let header = serde_json::to_vec(&json!({
+            "v": crate::ckpt::VERSION,
+            "stamp": crate::ckpt::stamps::MODEL,
+            "lines": self.lines,
+            "fp": crate::ckpt::fingerprint(store, self.lines as usize),
+            "next_ord": self.next_ord,
+            "meta": self.meta.len(),
+            "all": self.all_len,
+            "own": self.own_counts.iter().map(|(k, n)| json!([k, n])).collect::<Vec<_>>(),
+            "sent": self.sent_counts.iter().map(|(k, n)| json!([k, n])).collect::<Vec<_>>(),
+            "sum": sum,
+        }))?;
+        crate::ckpt::write_atomic(&Model::path(store), &[&header, b"\n", &self.meta, &self.bin])?;
+        Ok(true)
+    }
+}
+
 fn before_seq(v: &[Ent], s: u64) -> usize { v.partition_point(|e| (e.seq as u64) < s) }
 
 impl Model {
@@ -157,7 +188,7 @@ impl Model {
     pub fn open(store: &Store) -> Result<Model> {
         // a checkpoint is only ever a shortcut: one that cannot be read, however badly, is one that is not there
         let from = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::load(store))).unwrap_or_else(|_| { eprintln!("model: the checkpoint broke its reader: folding the log"); None });
-        if from.is_some() { crate::startup::mark(&format!("model checkpoint loaded ({} lines)", from.as_ref().map_or(0, |m| m.lines))); }
+        if let Some(m) = from.as_ref() { crate::ckpt::saved("model", m.lines as usize); crate::startup::mark(&format!("model checkpoint loaded ({} lines)", m.lines)); }
         let loaded = from.is_some();
         let m = Self::fold_from(from.unwrap_or_default(), store)?;
         if loaded && crate::ckpt::check_on() { let s = store.clone(); let a = m.digest(); std::thread::spawn(move || { if let Ok(b) = Self::build(&s) { crate::ckpt::check("model", a, b.digest()) } }); }
@@ -179,21 +210,23 @@ impl Model {
         Ok(m)
     }
     fn path(store: &Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("model.bin") }
-    /// File: a JSON header line {v, lines, fp, next_ord, meta, all, own:[[thread, n]...], sent:[...]}, `meta` bytes of JSON (threads, projects, settings),
-    /// then `all` as u32 LE, then every own and sent entry as (seq, ord) u32 LE pairs, in the header's order.
-    pub fn save(&self, store: &Store) -> Result<bool> {
-        if self.lines as usize != store.len() || !self.dead.is_empty() { return Ok(false) } // a write is between the log and the model: the next round
+    /// Snapshot the model's bytes in memory so the lock can be dropped before fingerprinting, hashing and disk I/O (`ModelSave::write`).
+    pub fn prepare_save(&self, store_len: usize) -> Result<Option<ModelSave>> {
+        if self.lines as usize != store_len || !self.dead.is_empty() { return Ok(None) } // a write is between the log and the model: the next round
         let meta = serde_json::to_vec(&json!({"threads": self.threads, "projects": self.projects, "settings": self.settings}))?;
         let mut own: Vec<(&String, &Vec<Ent>)> = self.own.iter().collect(); own.sort_by(|a, b| a.0.cmp(b.0));
         let mut sent: Vec<(&String, &Vec<Ent>)> = self.sent.iter().collect(); sent.sort_by(|a, b| a.0.cmp(b.0));
-        let header = serde_json::to_vec(&json!({"v": crate::ckpt::VERSION, "stamp": crate::ckpt::stamps::MODEL, "lines": self.lines, "fp": crate::ckpt::fingerprint(store, self.lines as usize), "next_ord": self.next_ord,
-            "meta": meta.len(), "all": self.all.len(), "own": own.iter().map(|(k, v)| json!([k, v.len()])).collect::<Vec<_>>(), "sent": sent.iter().map(|(k, v)| json!([k, v.len()])).collect::<Vec<_>>()}))?;
         let mut bin = Vec::with_capacity(self.all.len() * 4 + (self.own.values().chain(self.sent.values()).map(Vec::len).sum::<usize>()) * 8);
         for s in &self.all { bin.extend(s.to_le_bytes()); }
         for (_, v) in own.iter().chain(sent.iter()) { for e in v.iter() { bin.extend(e.seq.to_le_bytes()); bin.extend(e.ord.to_le_bytes()); } }
-        let mut header: Value = serde_json::from_slice(&header)?; header["sum"] = json!(crate::ckpt::fnv(&[&meta[..], &bin[..]].concat())); let header = serde_json::to_vec(&header)?;
-        crate::ckpt::write_atomic(&Self::path(store), &[&header, b"\n", &meta, &bin])?;
-        Ok(true)
+        let own_counts = own.into_iter().map(|(k, v)| (k.clone(), v.len())).collect();
+        let sent_counts = sent.into_iter().map(|(k, v)| (k.clone(), v.len())).collect();
+        Ok(Some(ModelSave { lines: self.lines, next_ord: self.next_ord, all_len: self.all.len(), meta, bin, own_counts, sent_counts }))
+    }
+    /// File: a JSON header line {v, lines, fp, next_ord, meta, all, own:[[thread, n]...], sent:[...]}, `meta` bytes of JSON (threads, projects, settings),
+    /// then `all` as u32 LE, then every own and sent entry as (seq, ord) u32 LE pairs, in the header's order.
+    pub fn save(&self, store: &Store) -> Result<bool> {
+        match self.prepare_save(store.len())? { Some(snap) => snap.write(store), None => Ok(false) }
     }
     fn load(store: &Store) -> Option<Model> {
         let raw = std::fs::read(Self::path(store)).ok()?;
