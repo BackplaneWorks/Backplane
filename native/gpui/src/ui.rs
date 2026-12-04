@@ -2450,7 +2450,8 @@ pub(crate) fn home_away_line(home: &Value) -> Option<(String, bool)> {
             let s = if !note.is_empty() {
                 crate::i18n::tf("home.move.failed.note", &[("note", note.into())])
             } else {
-                crate::i18n::tr("home.move.failed").to_string()
+                // by key, like its siblings: tr() looks English text up, and a key is no message's English
+                crate::i18n::tf("home.move.failed", &[])
             };
             return Some((s, true));
         }
@@ -2645,6 +2646,11 @@ mod home_tests {
         /* i18n-ok: test */ assert_eq!(mv, Some(("Moving Uberbot to laptop: copying".into(), false)));
         let fail = home_away_line(&json!({"kind":"peer","name":"desktop","online":true,"moving":{"to":"laptop","state":"failed","note":"disk full"}}));
         /* i18n-ok: test */ assert_eq!(fail, Some(("Uberbot did not move: disk full".into(), true)));
+        // a failed move with no note says its message, not the raw key: the bare banner goes through the catalog (tf by key)
+        let bare = home_away_line(&json!({"kind":"peer","name":"desktop","online":true,"moving":{"to":"laptop","state":"failed","note":""}}));
+        /* i18n-ok: test */ assert_eq!(bare, Some(("Uberbot did not move".into(), true)));
+        let ja = crate::i18n::with_lang("ja", || home_away_line(&json!({"kind":"peer","name":"desktop","online":true,"moving":{"to":"laptop","state":"failed","note":""}})));
+        /* i18n-ok: test */ assert_eq!(ja, Some(("Uberbot は移動しませんでした".into(), true)), "the bare failed banner is translated, not the raw key");
     }
 
     #[test]
