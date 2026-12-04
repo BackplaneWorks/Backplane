@@ -595,4 +595,17 @@ mod tests {
         let o = std::process::Command::new("sh").args(["-c", RUN]).arg(&exe).env("CHROME_CRASHPAD_PIPE_NAME", "\\\\.\\pipe\\stale").env(UNSET_VAR, "").output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "[]\n");
     }
+    /// Stale `--conversation <uuid>` error from agy maps to `turn.failed` recognized by `session_gone`, and a cleared session starts fresh without `--conversation`.
+    #[test] fn conversation_not_found_triggers_session_gone_and_fresh_args_omit_conversation() {
+        let mut s = St { session: "1dc9129b-3d61-464e-9673-8010422a9e76".into(), ..Default::default() };
+        let got = feed(&mut s, r#"{"event":"result","result":{"status":"ERROR","error":"conversation \"1dc9129b-3d61-464e-9673-8010422a9e76\" not found"}}"#);
+        assert_eq!(got.len(), 1);
+        let v: Value = serde_json::from_str(&got[0]).unwrap();
+        assert_eq!(v["type"], "turn.failed");
+        assert!(crate::agents::session_gone(v["message"].as_str().unwrap()), "{v}");
+        let fresh_args = args(&ti("", "auto"), &[]);
+        assert!(!fresh_args.iter().any(|a| a == "--conversation"), "fresh retry must not pass --conversation: {fresh_args:?}");
+        let fresh_in = j(&input(&ti("", "auto")));
+        assert!(fresh_in["message"]["content"].as_str().unwrap().contains("<backplane_instructions>"), "fresh retry includes instructions");
+    }
 }
