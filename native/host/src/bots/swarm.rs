@@ -22,7 +22,9 @@ pub struct ThreadInfo { pub provider: String, pub model: String, pub title: Stri
     /// the plain words of the error its newest turn ended on (agents world `T.why`), "" while it runs or ended well
     pub why: String,
     /// the work it owns between turns (background work, a watched work_run, a wake it set): a member that owns some is not idle
-    pub busy: u64 }
+    pub busy: u64,
+    /// per-member effort, speed, read-only state, and accumulated token/cost usage
+    pub effort: String, pub speed: String, pub read_only: bool, pub tokens: u64, pub spent_nano: u64 }
 impl ThreadInfo {
     /// the chip's word: working, waiting (an ask open), failed, monitoring (its turn is over, work it owns still runs: a landing, a build), idle
     pub fn word(&self) -> &'static str { if self.gone { "removed" } else if self.asking { "waiting" } else { match self.turn.as_str() { "running" => "working", "failed" => "failed", _ if self.busy > 0 => "monitoring", _ => "idle" } } }
@@ -140,6 +142,24 @@ enum After { Nothing, Tell(String), Wake }
 /// A file-lock claim to acquire after `bots.world` is released (never under `bots.world`: `inbox.claim` takes `agents.work_lock`,
 /// while lock grants/leases under `agents.work_lock` deliver notices through the mailroom which takes `bots.world`).
 pub(super) struct ClaimReq { thread: String, files: Vec<String>, mid: String, room_id: String, room_name: String, now: u64 }
+
+const READ_ONLY_BRIEF: &str = "\n\nYou are a read-only reviewer: inspect, critique, and post findings on the board without editing design files.";
+fn bool_arg(a: &Value, k1: &str, k2: &str) -> bool { a.get(k1).or_else(|| a.get(k2)).and_then(Value::as_bool).unwrap_or(false) }
+/// Validate and normalize one swarm member's `(model, effort, speed, read_only)`.
+fn member_opts(m: &Value, prov: &str) -> Result<(String, String, &'static str, bool), String> {
+    let raw_model = gs(m, "model");
+    let raw_effort = gs(m, "effort");
+    let (resolved_model, effort) = if raw_effort.is_empty() {
+        (raw_model.to_string(), String::new())
+    } else {
+        let f = crate::settings::model_find::resolve(&crate::settings::models::info_value(), prov, raw_model, raw_effort)?;
+        (if raw_model.is_empty() { String::new() } else { f.model }, f.effort)
+    };
+    let model = crate::settings::models::sanitize_model_now(prov, &resolved_model);
+    let speed = crate::agents::speed::parse(gs(m, "speed"))?;
+    let read_only = bool_arg(m, "read_only", "readOnly");
+    Ok((model, effort, speed, read_only))
+}
 
 impl Bots {
     fn arc(&self) -> Option<Arc<Bots>> { self.swarm.me.get().and_then(Weak::upgrade) }
@@ -499,7 +519,15 @@ impl Bots {
         if crate::copy::on() { return fail("a copy run starts no swarm") }
         let topic: String = gs(a, "topic").trim().chars().take(60).collect(); if topic.is_empty() { return fail("a swarm needs a topic") }
         let ms: Vec<Value> = a.get("members").and_then(Value::as_array).cloned().unwrap_or_default();
-        if ms.len() < 2 || ms.len() > MAX_MEMBERS { return fail(&format!("a swarm has 2 to {MAX_MEMBERS} members (each {{provider, model?, role?, account?}})")) }
+        if ms.len() < 2 || ms.len() > MAX_MEMBERS { return fail(&format!("a swarm has 2 to {MAX_MEMBERS} members (each {{provider, model?, role?, effort?, speed?, read_only?, account?}})")) }
+        let mut parsed_members = Vec::with_capacity(ms.len());
+        for m in &ms {
+            let prov = gs(m, "provider");
+            match member_opts(m, prov) {
+                Ok(opts) => parsed_members.push((m.clone(), opts)),
+                Err(e) => return fail(&e),
+            }
+        }
         let caller = if by.is_empty() { None } else { self.inbox.info(by).await };
         let now = now_s(); let goal = gs(a, "goal").trim().to_string(); let seed = gs(a, "seed").trim().to_string();
         let (rid, plan, project) = { let w = self.world().await;
@@ -507,16 +535,19 @@ impl Bots {
             let project = if !asked.is_empty() { w.projects.iter().find(|(id, p)| !p.2 && (id.as_str() == asked || p.0.eq_ignore_ascii_case(asked))).map(|(id, _)| id.clone()) } else { caller.as_ref().map(|c| c.project.clone()).filter(|p| !p.is_empty()) };
             let Some(project) = project else { return fail("name the swarm's project (project_list)") };
             let rid = self.id("r", now); let mut taken: Vec<String> = vec![]; let mut plan = vec![]; let mut evs = vec![];
-            for (i, m) in ms.iter().enumerate() {
-                let (prov, raw_model, role) = (gs(m, "provider"), gs(m, "model"), gs(m, "role"));
-                let model = crate::settings::models::sanitize_model_now(prov, raw_model);
+            for (i, (m, (model, effort, speed, read_only))) in parsed_members.into_iter().enumerate() {
+                let (prov, role) = (gs(&m, "provider"), gs(&m, "role"));
                 let nm = gate::short_name(role, prov, &model, &taken); taken.push(nm.clone());
                 let tid = self.id("t", now); let key = format!("{THREAD}{tid}");
-                evs.push(json!({"$":"SettingSet","key":format!("room.member.{rid}.{key}"),"value":json!({"name":nm,"color":gate::color(i),"role":role,"provider":prov,"model":model}).to_string(),"at":now}));
-                plan.push((tid, nm, m.clone()));
+                let mut meta = json!({"name":nm,"color":gate::color(i),"role":role,"provider":prov,"model":model});
+                if !effort.is_empty() { meta["effort"] = json!(effort); }
+                if !speed.is_empty() { meta["speed"] = json!(speed); }
+                if read_only { meta["readOnly"] = json!(true); }
+                evs.push(json!({"$":"SettingSet","key":format!("room.member.{rid}.{key}"),"value":meta.to_string(),"at":now}));
+                plan.push((tid, nm, m, model, effort, speed, read_only));
             }
             let mut budget = gate::SWARM_BUDGET; if let Some(b) = a.get("budget") { if let Ok(x) = serde_json::from_value::<Budget>(b.clone()) { budget = Budget { posts: if x.posts > 0 { x.posts } else { budget.posts }, turns: if x.turns > 0 { x.turns } else { budget.turns }, tokens: if x.tokens > 0 { x.tokens } else { budget.tokens } } } }
-            let members: Vec<String> = plan.iter().map(|(t, _, _)| format!("{THREAD}{t}")).collect();
+            let members: Vec<String> = plan.iter().map(|(t, _, _, _, _, _, _)| format!("{THREAD}{t}")).collect();
             let set = json!({"$":"RoomSet","id":rid,"name":topic,"members":members.join("\n"),"ephemeral":false,"closed":false,"kind":"swarm","project":project,"goal":goal,"by":by,"state":"","reason":"","budget":budget,"at":now});
             let mut all = vec![set]; all.extend(evs);
             let byname = if by.is_empty() { "you".to_string() } else { w.run_bot(by).map(|b| b.name.clone()).or_else(|| caller.as_ref().map(|c| c.title.clone())).unwrap_or_else(|| "the starter".into()) };
@@ -528,13 +559,23 @@ impl Bots {
         { let _w = self.world().await; } // the member cache sees the room before any member's agent lists its tools
         let names: Vec<String> = plan.iter().map(|p| p.1.clone()).collect();
         let mut started = vec![]; let mut failed = vec![];
-        for (tid, nm, m) in &plan {
+        for (tid, nm, m, model, effort, speed, read_only) in &plan {
             let peers: Vec<String> = names.iter().filter(|x| *x != nm).cloned().collect();
-            let mut prompt = brief(&topic, &rid, &goal, nm, gs(m, "role"), &peers, false); if !seed.is_empty() { prompt.push_str(&format!("\n\nTo start with:\n{seed}")) }
-            let model = crate::settings::models::sanitize_model_now(gs(m, "provider"), gs(m, "model"));
+            let mut prompt = brief(&topic, &rid, &goal, nm, gs(m, "role"), &peers, false);
+            if *read_only { prompt.push_str(READ_ONLY_BRIEF); }
+            if !seed.is_empty() { prompt.push_str(&format!("\n\nTo start with:\n{seed}")) }
             let mut args = json!({"project":project,"prompt":prompt,"provider":gs(m, "provider"),"model":model,"title":member_title(nm, &topic),"subthread":false,"report":false,"_id":tid});
             if !gs(m, "account").is_empty() { args["account"] = m["account"].clone() }
-            match self.inbox.launch(by, args).await { Ok(t) if &t == tid => started.push(json!({"thread":t,"name":nm})), Ok(t) => failed.push(format!("{nm}: started as {t}, not the id the room lists")), Err(e) => failed.push(format!("{nm}: {e}")) }
+            if !effort.is_empty() { args["effort"] = json!(effort); }
+            if !speed.is_empty() { args["speed"] = json!(speed); }
+            if *read_only { args["read_only"] = json!(true); }
+            match self.inbox.launch(by, args).await { Ok(t) if &t == tid => {
+                let mut entry = json!({"thread":t,"name":nm});
+                if !effort.is_empty() { entry["effort"] = json!(effort); }
+                if !speed.is_empty() { entry["speed"] = json!(speed); }
+                if *read_only { entry["readOnly"] = json!(true); }
+                started.push(entry);
+            }, Ok(t) => failed.push(format!("{nm}: started as {t}, not the id the room lists")), Err(e) => failed.push(format!("{nm}: {e}")) }
         }
         if !failed.is_empty() { // a member that did not start is no member
             let w = self.world().await; if let Some(r) = w.room(&rid).cloned() { let keep: Vec<String> = started.iter().map(|s| format!("{THREAD}{}", s["thread"].as_str().unwrap_or(""))).collect();
@@ -590,11 +631,15 @@ impl Bots {
                     }
                     "retry" => { let _ = self.inbox_ride(&th, &format!("room:{}:retry:{now}", r.id), &format!("[#{}] {who} asks you to carry on: your last turn failed. Read the board (room_read {{room: \"{}\"}}) and go on with your part.", r.name, r.id)).await;
                         (true, json!({"room":r.id,"thread":th})) }
-                    _ => { // move: a Claude member with the same role joins, then the failed one leaves (its claims go)
+                    _ => { // move: a Claude member with the same role/options joins, then the failed one leaves (its claims go)
                         let role = meta["role"].as_str().unwrap_or("").to_string();
+                        let mut moved_member = json!({"provider":"claude","role":role});
+                        if let Some(e) = meta["effort"].as_str().filter(|s| !s.is_empty()) { moved_member["effort"] = json!(e); }
+                        if let Some(sp) = meta["speed"].as_str().filter(|s| !s.is_empty()) { moved_member["speed"] = json!(sp); }
+                        if meta["readOnly"] == true { moved_member["read_only"] = json!(true); }
                         let full = r.members.len() >= MAX_MEMBERS; // a full swarm frees the failed member's place first
                         if full { let (ok, x) = Box::pin(self.swarm_control(by, &json!({"room":r.id,"action":"remove","thread":th}))).await; if !ok { return (false, x) } }
-                        let (ok, added) = Box::pin(self.swarm_control(by, &json!({"room":r.id,"action":"add","member":{"provider":"claude","role":role}}))).await;
+                        let (ok, added) = Box::pin(self.swarm_control(by, &json!({"room":r.id,"action":"add","member":moved_member}))).await;
                         if !ok { return (false, added) }
                         if !full { let (ok, x) = Box::pin(self.swarm_control(by, &json!({"room":r.id,"action":"remove","thread":th}))).await; if !ok { return (false, x) } }
                         let w = self.world().await; let mut rec = need_rec(&w, &r.id); if let Some(f) = rec["failed"].as_array_mut() { f.retain(|x| x["thread"] != th.as_str()) }
@@ -618,20 +663,36 @@ impl Bots {
                 let _ = self.inbox_note(&th, &format!("room:{}:removed", r.id), &format!("[#{}] You were removed from the swarm: nothing more is needed from you there.", r.name)).await;
                 (true, json!({"room":r.id,"removed":th})) }
             "add" => { if r.members.len() >= MAX_MEMBERS { return fail(&format!("a swarm has at most {MAX_MEMBERS} members")) }
-                let m = a.get("member").cloned().unwrap_or_else(|| json!({"provider":gs(a, "provider"),"model":gs(a, "model"),"role":gs(a, "role")}));
-                let (prov, model) = (gs(&m, "provider"), crate::settings::models::sanitize_model_now(gs(&m, "provider"), gs(&m, "model")));
+                let m = a.get("member").cloned().unwrap_or_else(|| json!({"provider":gs(a, "provider"),"model":gs(a, "model"),"role":gs(a, "role"),"effort":gs(a, "effort"),"speed":gs(a, "speed"),"read_only":bool_arg(a, "read_only", "readOnly")}));
+                let prov = gs(&m, "provider");
+                let (model, effort, speed, read_only) = match member_opts(&m, prov) { Ok(o) => o, Err(e) => return fail(&e) };
                 let taken: Vec<String> = names(&w, &r).into_iter().map(|x| x.1).collect();
                 let nm = gate::short_name(gs(&m, "role"), prov, &model, &taken);
                 let tid = self.id("t", now); let key = format!("{THREAD}{tid}");
                 let ann = self.guard_post(&r.id, &format!("{nm} joined the swarm (added by {who})."), &[], true, now); let ann_id = gs(&ann, "id").to_string();
+                let mut meta = json!({"name":nm,"color":gate::color(r.members.len()),"role":gs(&m, "role"),"provider":prov,"model":model});
+                if !effort.is_empty() { meta["effort"] = json!(effort); }
+                if !speed.is_empty() { meta["speed"] = json!(speed); }
+                if read_only { meta["readOnly"] = json!(true); }
                 let ev = vec![r.set_ev(now, |x| x.members.push(key.clone())),
-                    json!({"$":"SettingSet","key":format!("room.member.{}.{key}", r.id),"value":json!({"name":nm,"color":gate::color(r.members.len()),"role":gs(&m, "role"),"provider":prov,"model":model}).to_string(),"at":now}),
+                    json!({"$":"SettingSet","key":format!("room.member.{}.{key}", r.id),"value":meta.to_string(),"at":now}),
                     json!({"$":"SettingSet","key":format!("room.joined.{}.{key}", r.id),"value":ann_id,"at":now}), ann];
                 if let Err(e) = self.hub.commit_many(&w.also(now, ev)).await { return fail(&format!("{e:#}")) }
                 let project = r.project.clone(); drop(w); { let _w = self.world().await; }
-                let mut args = json!({"project":project,"prompt":brief(&r.name, &r.id, &r.goal, &nm, gs(&m, "role"), &taken, true),"provider":prov,"model":model,"title":member_title(&nm, &r.name),"subthread":false,"report":false,"_id":tid});
+                let mut prompt = brief(&r.name, &r.id, &r.goal, &nm, gs(&m, "role"), &taken, true);
+                if read_only { prompt.push_str(READ_ONLY_BRIEF); }
+                let mut args = json!({"project":project,"prompt":prompt,"provider":prov,"model":model,"title":member_title(&nm, &r.name),"subthread":false,"report":false,"_id":tid});
                 if !gs(&m, "account").is_empty() { args["account"] = m["account"].clone() }
-                match self.inbox.launch(&r.by, args).await { Ok(t) => (true, json!({"room":r.id,"thread":t,"name":nm})), Err(e) => {
+                if !effort.is_empty() { args["effort"] = json!(effort); }
+                if !speed.is_empty() { args["speed"] = json!(speed); }
+                if read_only { args["read_only"] = json!(true); }
+                match self.inbox.launch(&r.by, args).await { Ok(t) => {
+                    let mut res = json!({"room":r.id,"thread":t,"name":nm});
+                    if !effort.is_empty() { res["effort"] = json!(effort); }
+                    if !speed.is_empty() { res["speed"] = json!(speed); }
+                    if read_only { res["readOnly"] = json!(true); }
+                    (true, res)
+                }, Err(e) => {
                     let w = self.world().await; if let Some(r2) = w.room(&r.id).cloned() { let _ = self.hub.commit_many(&w.also(now_s(), vec![r2.set_ev(now_s(), |x| x.members.retain(|m| m != &key))])).await; }
                     fail(&format!("{nm} did not start: {e}")) } } }
             _ => fail("action: pause, resume, raise, stop, add, remove, budget, signin, retry or move"),
@@ -654,8 +715,31 @@ impl Bots {
         for (i, (m, n, meta)) in members.iter().enumerate() {
             let (thread, info) = match m.strip_prefix(THREAD) { Some(t) => (t.to_string(), self.inbox.info(t).await), None => (String::new(), None) };
             let c = if meta["color"].is_string() { meta["color"].as_str().unwrap().to_string() } else { gate::color(i).to_string() };
-            ms.push(json!({"member":m,"thread":thread,"name":n,"color":c,"role":meta["role"],"provider":info.as_ref().map(|x| x.provider.clone()).unwrap_or_else(|| meta["provider"].as_str().unwrap_or("").into()),
-                "model":info.as_ref().map(|x| x.model.clone()).unwrap_or_else(|| meta["model"].as_str().unwrap_or("").into()),"state":info.as_ref().map_or(if thread.is_empty() { "bot" } else { "removed" }, |x| x.word()),"title":info.map(|x| x.title).unwrap_or_default()}));
+            let prov_s = info.as_ref().map(|x| x.provider.clone()).unwrap_or_else(|| meta["provider"].as_str().unwrap_or("").into());
+            let eff = info.as_ref().map(|x| x.effort.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| meta["effort"].as_str().unwrap_or("").into());
+            let spd = info.as_ref().map(|x| x.speed.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| meta["speed"].as_str().unwrap_or("").into());
+            let ro = info.as_ref().map(|x| x.read_only).unwrap_or_else(|| meta["readOnly"] == true);
+            let (tokens, spent_nano) = info.as_ref().map_or((0, 0), |x| (x.tokens, x.spent_nano));
+            let mut row = json!({"member":m,"thread":thread,"name":n,"color":c,"role":meta["role"],"provider":prov_s,
+                "model":info.as_ref().map(|x| x.model.clone()).unwrap_or_else(|| meta["model"].as_str().unwrap_or("").into()),
+                "state":info.as_ref().map_or(if thread.is_empty() { "bot" } else { "removed" }, |x| x.word()),
+                "title":info.map(|x| x.title).unwrap_or_default()});
+            if !eff.is_empty() { row["effort"] = json!(eff); }
+            if !spd.is_empty() {
+                row["speed"] = json!(spd);
+                let sc = crate::agents::speed::cost(&prov_s, &spd);
+                if !sc.is_empty() { row["speedCost"] = json!(sc); }
+            }
+            if ro { row["readOnly"] = json!(true); }
+            if tokens > 0 || spent_nano > 0 {
+                row["tokens"] = json!(tokens);
+                row["tokensHuman"] = json!(crate::present::tokstats::short(tokens));
+                if spent_nano > 0 {
+                    row["spentNano"] = json!(spent_nano);
+                    row["spent"] = json!(crate::present::tokstats::money(spent_nano));
+                }
+            }
+            ms.push(row);
         }
         // a post held while the swarm was paused and released by a resume after it is no longer held (it was delivered)
         let resumed = posts.iter().rposition(resumes);
@@ -714,14 +798,14 @@ pub fn defs() -> Vec<Value> {
             "project":{"type":"string","description":"The project's name or id (default: this thread's; bots must give one)."},
             "topic":{"type":"string","description":"The swarm's name, a few words."},
             "goal":{"type":"string","description":"What it is to achieve, in a line."},
-            "members":{"type":"array","description":"2 to 8 members.","items":{"type":"object","properties":{"provider":{"type":"string","description":"claude, codex, antigravity, grok, opencode, pi, omp, muse"},"model":{"type":"string"},"role":{"type":"string","description":"A hint of its strength (its name on the board comes from it)."},"account":{"type":"string"}},"required":["provider"]}},
+            "members":{"type":"array","description":"2 to 8 members.","items":{"type":"object","properties":{"provider":{"type":"string","description":"claude, codex, antigravity, grok, opencode, pi, omp, muse"},"model":{"type":"string"},"role":{"type":"string","description":"A hint of its strength (its name on the board comes from it)."},"effort":{"type":"string","description":"Reasoning effort for this member (low, medium, high, xhigh, max). Use low/medium for lightweight roles to conserve plan quota."},"speed":{"type":"string","description":"Speed tier: normal (default), fast (2x-2.5x cost/usage), or ultrafast (8x usage). Keep normal unless latency matters."},"read_only":{"type":"boolean","description":"Pin this member to read-only review mode so it inspects and critiques without modifying design files."},"account":{"type":"string"}},"required":["provider"]}},
             "seed":{"type":"string","description":"The first message every member gets after the brief: the problem, its context, paths."},
             "budget":{"type":"object","description":"Optional limits: posts, turns, tokens (defaults 300, 120, 4000000).","properties":{"posts":{"type":"number"},"turns":{"type":"number"},"tokens":{"type":"number"}}}},"required":["topic","members"]}},
         {"name":"swarm_control","description":"For the swarm's starter acting for the person: pause, resume, stop it, add or remove a member, or change its budget. Members cannot control it; they post on the board.","inputSchema":{"type":"object","properties":{
             "room":{"type":"string","description":"The swarm's room id or name."},
             "action":{"type":"string","enum":["pause","resume","raise","stop","add","remove","budget","signin","retry","move"]},
             "thread":{"type":"string","description":"remove, retry, move, signin: the member's thread (remove also takes member: its name). raise: the budget part that ran out half again, then resume; move: a Claude member takes a failed member's part."},
-            "member":{"description":"add: {provider, model?, role?, account?}; remove: the member's name."},
+            "member":{"description":"add: {provider, model?, role?, effort?, speed?, read_only?, account?}; remove: the member's name."},
             "budget":{"type":"object","properties":{"posts":{"type":"number"},"turns":{"type":"number"},"tokens":{"type":"number"}}}},"required":["room","action"]}}
     ])).unwrap()
 }
@@ -745,5 +829,19 @@ impl RpcHandler for SwarmRpc {
                 _ => err(id, "unknown method"),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod opts_tests {
+    use super::*;
+    #[test]
+    fn member_opts_validates_effort_speed_and_readonly() {
+        let (m, eff, spd, ro) = member_opts(&json!({"provider":"claude","model":"opus","effort":"med","speed":"fast","read_only":true}), "claude").unwrap();
+        assert_eq!((m.as_str(), eff.as_str(), spd, ro), ("opus", "medium", "fast", true));
+        let (m2, eff2, spd2, ro2) = member_opts(&json!({"provider":"codex","effort":"xhigh","speed":"normal","readOnly":true}), "codex").unwrap();
+        assert_eq!((m2.as_str(), eff2.as_str(), spd2, ro2), ("", "xhigh", "", true));
+        assert!(member_opts(&json!({"provider":"claude","speed":"ludicrous"}), "claude").is_err());
+        assert!(member_opts(&json!({"provider":"claude","effort":"bogus"}), "claude").is_err());
     }
 }
