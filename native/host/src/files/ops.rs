@@ -119,7 +119,7 @@ fn collect(dir: &Path, base: &str, prefix: &str, out: &mut Vec<(String, PathBuf)
         let Ok(lm) = std::fs::symlink_metadata(e.path()) else { continue };
         let rel = format!("{prefix}{n}");
         if zip_skip(&fm::join(base, &rel)) { continue }
-        if lm.is_dir() { collect(&e.path(), base, &format!("{rel}/"), out, total)? }
+        if lm.is_dir() { if !crate::plat::tcc_protected_dir(&e.path()) { collect(&e.path(), base, &format!("{rel}/"), out, total)? } }
         else if lm.is_file() { *total += lm.len(); if *total > MAX_ZIP { return Err("too large to zip here".into()) } out.push((rel, e.path())) }
     }
     Ok(())

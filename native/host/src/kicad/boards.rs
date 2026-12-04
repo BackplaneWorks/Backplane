@@ -42,7 +42,7 @@ pub fn find(root: &Path) -> Vec<String> {
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             if ft.is_dir() { // a symlink to a folder is not -type d: find lists nothing for it
-                if depth < 5 && !name.starts_with('.') && name != "node_modules" && p != "extra" && p != "mfg" { walk(&e.path(), &p, depth + 1, out) }
+                if depth < 5 && !name.starts_with('.') && name != "node_modules" && p != "extra" && p != "mfg" && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) }
             } else if (name.ends_with(".kicad_pcb") || name.ends_with(".kicad_pro") || (alt(&name, ".pcbdoc") || alt(&name, ".prjpcb")) && !altium_backup(&p)) && !name.starts_with("_autosave-") && !name.contains("backup") { out.push(p) }
         }
     }
@@ -68,7 +68,7 @@ mod tests {
     }
     #[test] fn find_prunes_and_sorts() {
         let d = crate::plat::tmp::dir("boards");
-        for f in ["b/y.kicad_pcb", "a/x.kicad_pcb", "a/x.kicad_pro", ".hid/h.kicad_pcb", "node_modules/n.kicad_pcb", "extra/e.kicad_pcb", "mfg/m.kicad_pcb", "a/_autosave-x.kicad_pcb", "a/x-backup.kicad_pcb", "a/b/c/d/e/deep.kicad_pcb", "top.kicad_pro", "a/notes.txt"] { std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap(); std::fs::write(d.join(f), "").unwrap() }
+        for f in ["b/y.kicad_pcb", "a/x.kicad_pcb", "a/x.kicad_pro", ".hid/h.kicad_pcb", "node_modules/n.kicad_pcb", "extra/e.kicad_pcb", "mfg/m.kicad_pcb", "a/_autosave-x.kicad_pcb", "a/x-backup.kicad_pcb", "a/b/c/d/e/deep.kicad_pcb", "top.kicad_pro", "a/notes.txt", "Library/Application Support/AddressBook/bad.kicad_pcb", "Pictures/Photos Library.photoslibrary/bad.kicad_pcb"] { std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap(); std::fs::write(d.join(f), "").unwrap() }
         assert_eq!(find(&d), s(&["a/x.kicad_pcb", "a/x.kicad_pro", "b/y.kicad_pcb", "top.kicad_pro"]));
     }
 }

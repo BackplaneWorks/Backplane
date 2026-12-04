@@ -61,7 +61,7 @@ pub fn signature(root: &Path, kind: &str) -> String {
             let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
             let Ok(meta) = std::fs::symlink_metadata(e.path()) else { continue };
             if meta.file_type().is_symlink() { continue }
-            if meta.is_dir() { if !skipped_dir(&name) { stack.push((e.path(), rel)); } }
+            if meta.is_dir() { if !skipped_dir(&name) && !crate::plat::tcc_protected_dir(&e.path()) { stack.push((e.path(), rel)); } }
             else if meta.is_file() && follows(kind, &rel) {
                 let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
                 rows.push((rel, meta.len(), at));
@@ -277,5 +277,16 @@ mod tests {
         assert!(changed(&b.hub, &link, "nope", "kicad", "").await.is_err());
         assert!(changed(&b.hub, &link, "p1", "pixels", "").await.is_err());
         conn.abort(); srv.abort();
+    }
+    #[test] fn signature_skips_macos_tcc_protected_dirs() {
+        let d = crate::plat::tmp::dir("fw-tcc");
+        std::fs::create_dir_all(d.join("mech")).unwrap();
+        std::fs::write(d.join("mech/case.sc"), b"v1").unwrap();
+        let before = signature(&d, "solidcraft");
+        std::fs::create_dir_all(d.join("Library/Application Support/AddressBook")).unwrap();
+        std::fs::write(d.join("Library/Application Support/AddressBook/bad.sc"), b"x").unwrap();
+        std::fs::create_dir_all(d.join("Pictures/Photos Library.photoslibrary")).unwrap();
+        std::fs::write(d.join("Pictures/Photos Library.photoslibrary/bad.sc"), b"x").unwrap();
+        assert_eq!(signature(&d, "solidcraft"), before, "TCC-protected dirs must not be descended into");
     }
 }

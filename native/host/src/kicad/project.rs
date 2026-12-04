@@ -18,7 +18,7 @@ pub fn found(root: &Path) -> Vec<String> {
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && !name.ends_with("-backups") { walk(&e.path(), &p, depth + 1, out) } }
+            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && !name.ends_with("-backups") && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
             else if name.ends_with(".kicad_pro") { out.push(p) } // find -type f/other: a link to a file is not -type d, so it prints too
         }
     }
@@ -50,7 +50,7 @@ pub fn altium_found(root: &Path) -> Vec<String> {
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && !name.starts_with("__") && !copies(&name.to_lowercase()) { walk(&e.path(), &p, depth + 1, out) } }
+            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && !name.starts_with("__") && !copies(&name.to_lowercase()) && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
             else if name.to_lowercase().ends_with(".prjpcb") { out.push(p) }
         }
     }
@@ -132,5 +132,22 @@ mod tests {
         let e = tmp("d"); let f = read(e.to_str().unwrap()); assert_eq!((f.pro.as_str(), f.pcb.as_str()), ("", ""));
         assert_eq!(abs(r"C:\bp\proj", "sub/a.kicad_pcb"), r"C:\bp\proj\sub\a.kicad_pcb");
         assert_eq!(abs(r"C:\bp\proj\", "ecc83-pp.kicad_pro"), r"C:\bp\proj\ecc83-pp.kicad_pro");
+    }
+    #[test] fn skips_macos_tcc_protected_dirs_and_bundles() {
+        let r = tmp("tcc");
+        for f in [
+            "Library/Application Support/AddressBook/bad.kicad_pro",
+            "Library/Application Support/AddressBook/bad.PrjPcb",
+            "Pictures/Photos Library.photoslibrary/bad.kicad_pro",
+            "Pictures/Photos Library.photoslibrary/bad.PrjPcb",
+            "Pictures/Photo Booth Library/bad.kicad_pro",
+            "hw/good.kicad_pro",
+            "library/sub.kicad_pro",
+            "alt/good.PrjPcb",
+        ] { touch(r.join(f)) }
+        let k = found(&r);
+        assert_eq!(k, vec!["hw/good.kicad_pro", "library/sub.kicad_pro"], "must skip Library/AddressBook and Photos libraries, keep project library/: {k:?}");
+        let a = altium_found(&r);
+        assert_eq!(a, vec!["alt/good.PrjPcb"], "altium_found must skip TCC-protected dirs: {a:?}");
     }
 }

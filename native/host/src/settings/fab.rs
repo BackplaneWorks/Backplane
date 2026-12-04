@@ -35,7 +35,7 @@ pub fn find_fab(root: &Path) -> Vec<String> {
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             if name.starts_with('.') { continue } // -not -path '*/.*': a hidden file or folder anywhere in the path
-            if ft.is_dir() { if depth < 5 && name != "node_modules" && p != "extra" && p != "mfg" { walk(&e.path(), &p, depth + 1, out) } }
+            if ft.is_dir() { if depth < 5 && name != "node_modules" && p != "extra" && p != "mfg" && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
             else if name.ends_with(".fab.json") && !p.starts_with("extra/") && !p.starts_with("mfg/") { out.push(p) }
         }
     }
@@ -330,7 +330,7 @@ fn folders(root: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
-            if name.starts_with('.') || name == "node_modules" || !e.file_type().map_or(false, |t| t.is_dir()) { continue }
+            if name.starts_with('.') || name == "node_modules" || !e.file_type().map_or(false, |t| t.is_dir()) || crate::plat::tcc_protected_dir(&e.path()) { continue }
             walk(&e.path(), depth + 1, out)
         }
     }
@@ -618,5 +618,16 @@ mod tests {
         let c = call("fab.look", json!({"thread":"missing"})).await["result"].clone(); assert_eq!((c["parts"].clone(), c["intent"].clone(), c["boards"].clone()), (json!([]), json!(""), json!(0)));
         assert!(!std::fs::read_dir(home.join("secrets")).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("o-"))).unwrap_or(false), "no curl file is left behind");
         let _ = std::fs::remove_dir_all(&home); let _ = std::fs::remove_dir_all(&work);
+    }
+    #[test] fn find_fab_and_folders_skip_macos_tcc_protected_dirs() {
+        let r = tmp("tcc");
+        put(r.join("Library/Application Support/AddressBook/bad.fab.json"), "{}");
+        put(r.join("Pictures/Photos Library.photoslibrary/bad.fab.json"), "{}");
+        put(r.join("boards/good.fab.json"), "{}");
+        assert_eq!(find_fab(&r), vec!["boards/good.fab.json"]);
+        let mut dirs = vec![];
+        folders(&r, &mut dirs);
+        assert!(!dirs.iter().any(|p| p.to_string_lossy().contains("AddressBook") || p.to_string_lossy().contains("photoslibrary")), "folders() must not descend into TCC dirs: {dirs:?}");
+        let _ = std::fs::remove_dir_all(&r);
     }
 }

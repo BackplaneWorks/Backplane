@@ -115,7 +115,7 @@ fn count_files(dir: &Path, cap: usize) -> usize {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() { if !name.starts_with('.') && !name.ends_with("-backups") && !matches!(name.as_str(), "node_modules" | "target" | "build") { stack.push(e.path()) } }
+            if ft.is_dir() { if !name.starts_with('.') && !name.ends_with("-backups") && !matches!(name.as_str(), "node_modules" | "target" | "build") && !crate::plat::tcc_protected_dir(&e.path()) { stack.push(e.path()) } }
             else { n += 1; if n >= cap { return n } }
         }
     }

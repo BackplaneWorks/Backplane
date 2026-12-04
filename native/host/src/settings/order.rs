@@ -126,7 +126,7 @@ pub fn fingerprint(root: &Path) -> String {
             let mut p = rel.to_vec(); p.push(b'/'); p.extend_from_slice(n);
             if [&b"./mfg"[..], b"./extra", b"./.git", b"./.backplane"].contains(&p.as_slice()) || n == b"node_modules" || n.windows(6).any(|w| w == b"backup") { continue }
             let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() { walk(&e.path(), &p, out) }
+            if ft.is_dir() { if !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, out) } }
             else if ft.is_file() && !n.starts_with(b"_autosave-") && [&b".kicad_pcb"[..], b".kicad_sch", b".step", b".stp", b".dxf", b".fab.json"].iter().any(|s| n.ends_with(s)) { out.push(p) }
         }
     }

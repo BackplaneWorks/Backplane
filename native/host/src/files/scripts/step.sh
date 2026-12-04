@@ -15,7 +15,7 @@ if top=$(git rev-parse --show-toplevel) && [ -n "$top" ]; then
 else
   top=$(bp_pwd); ltop=$(pwd); gd=$top/.backplane/history.git; lgd=$ltop/.backplane/history.git; pd=$gd; shadow=1
   [ "$top" = / ] || [ "$ltop" = / ] || [ "$top" = "$HOME" ] || [ "$ltop" = "$HOME" ] && exit 0
-  [ -d "$gd" ] || [ -L "$gd" ] || [ -n "$(find . -maxdepth 4 \( -name '*.kicad_pcb' -o -name '*.kicad_sch' -o -name '*.kicad_pro' -o -iname '*.pcbdoc' -o -iname '*.schdoc' -o -iname '*.prjpcb' \) -print | head -n 1)" ] || exit 0
+  [ -d "$gd" ] || [ -L "$gd" ] || [ -n "$(find . -maxdepth 4 \( -type d \( \( -name '.*' ! -name '.' \) -o -name node_modules -o -iname '*.photoslibrary' -o -iname '*.photolibrary' -o -iname '*.migratedphotolibrary' -o -iname '*.tvlibrary' -o -iname '*.musiclibrary' -o -iname 'Photo Booth Library*' -o -iname 'AddressBook' \) -prune \) -o \( -name '*.kicad_pcb' -o -name '*.kicad_sch' -o -name '*.kicad_pro' -o -iname '*.pcbdoc' -o -iname '*.schdoc' -o -iname '*.prjpcb' \) -print | head -n 1)" ] || exit 0
   if [ -e "$gd" ] || [ -L "$gd" ]; then
     # trusted: the registry names this folder with its inode (the device number before the colon is not compared: it changes when the disk is mounted again)
     if ! { [ -n "$reg" ] && [ ! -L "$gd" ] && [ -d "$gd" ] && i=$(ino "$gd") && awk -v i="${i#*:}" -v g="$gd" -v g2="$lgd" '{ k = $1; sub(/^[^:]*:/, "", k); p = substr($0, length($1) + 2) } k == i && (p == g || p == g2) { f = 1 } END { exit !f }' "$reg"; }; then
@@ -34,7 +34,7 @@ ref=refs/backplane/checkpoints/$name/steps
 spec='*.kicad_[ps][cr][boh]'
 # Altium's boards, sheets and projects (any case; History/ is Altium's own backups)
 aspec1=':(icase)*.pcbdoc' aspec2=':(icase)*.schdoc' aspec3=':(icase)*.prjpcb'
-[ -n "$shadow" ] || git rev-parse -q --verify "$ref" >/dev/null || [ -n "$(git ls-files -- "$spec" "$aspec1" "$aspec2" "$aspec3" | head -n 1)" ] || [ -n "$(find . -maxdepth 4 \( -name '*.kicad_pcb' -o -name '*.kicad_sch' -o -name '*.kicad_pro' -o -iname '*.pcbdoc' -o -iname '*.schdoc' -o -iname '*.prjpcb' \) -not -path './.backplane/*' -print | head -n 1)" ] || exit 0
+[ -n "$shadow" ] || git rev-parse -q --verify "$ref" >/dev/null || [ -n "$(git ls-files -- "$spec" "$aspec1" "$aspec2" "$aspec3" | head -n 1)" ] || [ -n "$(find . -maxdepth 4 \( -type d \( \( -name '.*' ! -name '.' \) -o -name node_modules -o -iname '*.photoslibrary' -o -iname '*.photolibrary' -o -iname '*.migratedphotolibrary' -o -iname '*.tvlibrary' -o -iname '*.musiclibrary' -o -iname 'Photo Booth Library*' -o -iname 'AddressBook' \) -prune \) -o \( -name '*.kicad_pcb' -o -name '*.kicad_sch' -o -name '*.kicad_pro' -o -iname '*.pcbdoc' -o -iname '*.schdoc' -o -iname '*.prjpcb' \) -print | head -n 1)" ] || exit 0
 idx=$pd/backplane-$name.steps.index
 lock=$pd/backplane-$name.steps.lock
 n=0

@@ -218,7 +218,7 @@ impl Agents {
                 if !self.path.ends_with(".kicad_sch") { return None }
                 fn walk(d: &std::path::Path, depth: u32, out: &mut Vec<String>) {
                     for e in std::fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path();
-                        if p.is_dir() { if depth < 3 && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n.to_string_lossy().ends_with("-backups")) { walk(&p, depth + 1, out) } }
+                        if p.is_dir() { if depth < 3 && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n.to_string_lossy().ends_with("-backups")) && !crate::plat::tcc_protected_dir(&p) { walk(&p, depth + 1, out) } }
                         else if p.extension().is_some_and(|x| x == "kicad_sch") { if let Ok(t) = std::fs::read_to_string(&p) { out.push(t) } } }
                 }
                 let mut out = vec![]; walk(std::path::Path::new(&kc::route(self.path)).parent()?, 0, &mut out); Some(out)

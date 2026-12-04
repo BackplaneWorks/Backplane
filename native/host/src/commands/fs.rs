@@ -15,7 +15,7 @@ const TMO: &str = "tmo() { t=$1; shift; if command -v timeout >/dev/null 2>&1; t
 fn list_sh() -> String { format!("exec 2>&1; set -e; {PATH}{SHOWN}{DIR}{NATIVE}echo \"$d\"; find \"$d\" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sed 's|^.*/||' | LC_ALL=C sort | head -n 5000") }
 fn mkdir_sh() -> String { format!("exec 2>&1; set -e; {PATH}{SHOWN}if [ -e \"$d\" ] || [ -L \"$d\" ]; then echo \"already exists: $n\"; exit 3; fi; mkdir -p -- \"$d\"; {DIR}{NATIVE}echo \"$d\"") }
 fn resolve_sh() -> String { format!("exec 2>&1; set -e; {PATH}{SHOWN}{DIR}{NATIVE}echo \"$d\"") }
-fn find_sh() -> String { format!("exec 2>/dev/null; {TMO}echo \"$HOME\"; tmo 5 find \"$HOME\" -xdev -mindepth 1 -maxdepth 5 \\( -type d \\( -name node_modules -o -path \"$HOME/Library\" -o \\( -name '.*' ! -name .backplane \\) \\) -prune \\) -o \\( -type d -name .backplane -print -prune \\) -o \\( -name .backplane.json -print \\) | sed 's|/[^/]*$||' | grep -vxF \"$HOME\" | LC_ALL=C sort -u | head -n 500; true") }
+fn find_sh() -> String { format!("exec 2>/dev/null; {TMO}h=\"${{HOME%/}}\"; echo \"$HOME\"; tmo 5 find \"$HOME\" -xdev -mindepth 1 -maxdepth 5 \\( -type d \\( -name node_modules -o -path \"$h/Library\" -o -path \"$h/Movies/TV\" -o -path \"$h/Music/Music\" -o -path \"$h/Music/iTunes\" -o -iname '*.photoslibrary' -o -iname '*.photolibrary' -o -iname '*.migratedphotolibrary' -o -iname '*.tvlibrary' -o -iname '*.musiclibrary' -o -iname 'Photo Booth Library*' -o -iname 'AddressBook' -o \\( -name '.*' ! -name .backplane \\) \\) -prune \\) -o \\( -type d -name .backplane -print -prune \\) -o \\( -name .backplane.json -print \\) | sed 's|/[^/]*$||' | grep -vxF \"$HOME\" | LC_ALL=C sort -u | head -n 500; true") }
 
 /// A Windows drive or UNC path with its backslashes as slashes (`C:\x\y` -> `C:/x/y`, `\\srv\s` -> `//srv/s`); any other path as it is.
 /// Git for Windows' sh reads a `-c` script from a command line that MSYS2 parses again, so the script's `[\\/]` reaches it as `[\/]` and a
@@ -154,5 +154,28 @@ mod native_tests {
         let l = native::list("", &home); assert_eq!(l["entries"], serde_json::json!(["a", "b"]), "{l}");
         assert!(native::resolve("f", &home).unwrap_err().starts_with("not a folder")); assert!(native::resolve("nope", &home).unwrap_err().starts_with("no such folder"));
         let m = native::make("new/proj", &home).unwrap(); assert!(m.ends_with("new/proj") && !m.contains('\\'), "{m}"); assert!(native::make("new/proj", &home).unwrap_err().starts_with("already exists"));
+    }
+    #[cfg(unix)]
+    #[test] fn find_sh_skips_macos_tcc_protected_dirs() {
+        let tmp = crate::plat::tmp::dir("fs-find-tcc");
+        for p in [
+            "Library/Application Support/AddressBook/.backplane",
+            "Pictures/Photos Library.photoslibrary/.backplane",
+            "Pictures/Photo Booth Library/.backplane",
+            "Movies/TV/.backplane",
+            "Music/Music/.backplane",
+            "projects/board/.backplane",
+        ] {
+            std::fs::create_dir_all(tmp.join(p)).unwrap();
+        }
+        let out = std::process::Command::new("sh")
+            .args(["-c", &super::find_sh()])
+            .env("HOME", tmp.as_os_str())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let lines: Vec<String> = String::from_utf8_lossy(&out.stdout).trim().lines().map(str::to_string).collect();
+        assert_eq!(lines.len(), 2, "expected only HOME + projects/board, got: {lines:?}");
+        assert!(lines[1].ends_with("/projects/board"), "unexpected match: {lines:?}");
     }
 }

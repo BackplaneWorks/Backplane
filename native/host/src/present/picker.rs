@@ -74,7 +74,11 @@ fn check(c: &Shared, dir: &str, name: &str) {
 /// What each child in `shown` of `dir` looks like: "KiCad", "git" or "". Those not known yet are looked at (outside the lock) and kept with the listing.
 fn tags(c: &Shared, dir: &str, shown: &[&str]) -> Vec<&'static str> {
     let mut out: Vec<Option<&'static str>> = { let g = lock(c); let l = g.dirs.get(dir); shown.iter().map(|n| l.and_then(|l| l.tags.get(*n).copied())).collect() };
-    let found: Vec<(usize, &'static str)> = out.iter().enumerate().filter(|(_, t)| t.is_none()).map(|(i, _)| (i, if crate::plat::privacy_guarded(&format!("{dir}{}", shown[i])) { "" } else { look(&format!("{dir}{}", shown[i])) })).collect();
+    let found: Vec<(usize, &'static str)> = out.iter().enumerate().filter(|(_, t)| t.is_none()).map(|(i, _)| {
+        let child = format!("{dir}{}", shown[i]);
+        let tag = if crate::plat::privacy_guarded(&child) || crate::plat::tcc_protected_dir(Path::new(&child)) { "" } else { look(&child) };
+        (i, tag)
+    }).collect();
     if !found.is_empty() {
         let mut g = lock(c);
         for (i, t) in &found { out[*i] = Some(t); if let Some(l) = g.dirs.get_mut(dir) { l.tags.insert(shown[*i].to_string(), t); } }
@@ -270,6 +274,21 @@ mod tests {
         assert!(f["items"].as_array().unwrap().iter().filter(|i| i["label"] != "mine/").all(|i| i.get("project").is_none()));
         assert!(f["items"][0].get("tag").is_none() && f["items"][0]["kind"] == "add", "the other rows are as they were");
         assert_eq!(look(&format!("{h}/nope")), "");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+    #[test] fn picker_never_peeks_into_macos_tcc_protected_dirs() {
+        let home = d("tcc"); let h = home.to_str().unwrap(); let c = Shared::default();
+        std::fs::create_dir_all(home.join("Library/Application Support/AddressBook")).unwrap();
+        std::fs::write(home.join("Library/board.kicad_pro"), "{}").unwrap();
+        std::fs::create_dir_all(home.join("Photos Library.photoslibrary/.git")).unwrap();
+        std::fs::write(home.join("Photos Library.photoslibrary/board.kicad_pro"), "{}").unwrap();
+        std::fs::create_dir_all(home.join("AddressBook/.git")).unwrap();
+        let f = folders_in(&c, &open("~/"), h, &[]);
+        let items = f["items"].as_array().unwrap();
+        for name in ["Library/", "Photos Library.photoslibrary/", "AddressBook/"] {
+            let row = items.iter().find(|i| i["label"] == name).unwrap_or_else(|| panic!("missing {name}: {f}"));
+            assert!(row.get("tag").is_none(), "must not peek/tag TCC-protected dir {name}: {row}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
     #[test] fn closed_is_null_and_open_lists_folders_with_add_and_up() {
