@@ -100,6 +100,8 @@ struct DataRoot: View {
             if t.id == "accounts" { path.append(DPage(name: "accounts")) }
             else if t.id == "ring" { path.append(DPage(name: DSettingsPage.ring.rawValue)) }
         case .room:
+            // a swarm's room opens its board (the room list holds no swarm): as the hub says, or as the swarm list here knows it
+            if Swarm.opensBoard(swarm: t.swarm, room: t.id, known: client.swarms) { path.append(DSwarmRoute(id: t.id, name: t.name)); return }
             Task {
                 if !client.rooms.contains(where: { $0.id == t.id }) { await client.loadBots() }
                 if let r = client.rooms.first(where: { $0.id == t.id }) { path.append(r) } else { client.say("That room is not on this hub.") }

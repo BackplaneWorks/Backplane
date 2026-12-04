@@ -111,6 +111,10 @@ struct DSwarmMemberDraft: Equatable, Identifiable {
 enum Swarm {
     static let minMembers = 2, maxMembers = 8
 
+    /// Whether a room link opens a swarm's board: the hub's `link.resolve` says so (`swarm`), or the swarm list here knows the room. The room
+    /// list holds no swarm, so a swarm Bub linked to said "That room is not on this hub." (Dec 2026).
+    static func opensBoard(swarm: Bool, room: String, known: [DSwarmRow]) -> Bool { swarm || known.contains(where: { $0.id == room }) }
+
     /// The rows a project's list shows: its swarms that are active or paused, in the hub's order (newest first).
     static func listed(_ rows: [DSwarmRow], project: String) -> [DSwarmRow] { rows.filter { $0.project == project && ($0.state == "active" || $0.state == "paused") } }
     /// The threads a project's list leaves out: a swarm's members (their `swarm` is the room).

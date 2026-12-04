@@ -27,11 +27,11 @@ pub fn plan(st: &State, far: &[(String, &State)], here: &str, url: &str, now: u6
     match r.kind.as_str() {
         "thread" => thread(st, far, here, &id, now),
         "project" => project(st, &id, now),
-        "room" => room(st, &id),
+        "room" => room(st, far, &id),
         "bot" => bot(st, &id),
         // a conversation id: `room:<id>`, `bot:<id>`, `pair:bot:<id>|person` (the bot's own chat)
         "conv" => match id.split_once(':') {
-            Some(("room", rest)) => room(st, rest),
+            Some(("room", rest)) => room(st, far, rest),
             Some(("bot", rest)) => bot(st, rest),
             Some(("pair", rest)) => bot(st, rest.strip_prefix("bot:").unwrap_or(rest).split('|').next().unwrap_or("")),
             _ => Plan::Note("That conversation has no screen here."),
@@ -62,7 +62,12 @@ fn project(st: &State, id: &str, _now: u64) -> Plan {
     let top = st.threads.iter().filter(|(_, t)| t.project == id && !t.archived && !t.deleted).max_by_key(|(i, t)| (t.pinned, t.activity, i.to_string())).map(|(i, _)| i.clone());
     match top { Some(t) => Plan::Select { id: t, open: vec![(format!("project-closed:{id}"), false)] }, None => Plan::Note("That project has no threads yet.") }
 }
-fn room(st: &State, id: &str) -> Plan { let id = id.strip_prefix("room:").unwrap_or(id); if !id.starts_with("dm:") && st.rooms_nav.contains_key(id) { Plan::Room(id.to_string()) } else { Plan::Note("That room is not on this hub.") } }
+/// Any room the sidebar's `room` row action opens: a listed room, a bots' exchange or a swarm, here or a linked machine's (its mirror has it)
+fn room(st: &State, far: &[(String, &State)], id: &str) -> Plan {
+    let id = id.strip_prefix("room:").unwrap_or(id);
+    let known = st.rooms_nav.contains_key(id) || (id.contains('~') && far.iter().any(|(_, f)| f.rooms_nav.contains_key(id)));
+    if !crate::net::far::local(id).starts_with("dm:") && known { Plan::Room(id.to_string()) } else { Plan::Note("That room is not on this hub.") }
+}
 fn bot(st: &State, id: &str) -> Plan { let id = id.strip_prefix("bot:").unwrap_or(id); if st.bots_nav.contains_key(id) { Plan::Bot(id.to_string()) } else { Plan::Note("That conversation is not on this hub.") } }
 
 /// The request `link-open` becomes: `link-far` (go to this thread, the sidebar flags already in the session), a room's or a bot's row action, or a note.
@@ -113,6 +118,21 @@ mod tests {
         assert!(matches!(plan(&s, &[], "", "backplane://conv/room%3Anone", 1), Plan::Note(_)));
         assert!(matches!(plan(&s, &[], "", "backplane://nonsense/x", 1), Plan::Note(_)));
         assert!(matches!(plan(&s, &[], "", "", 1), Plan::Note(_)));
+    }
+    /// A swarm Bub links to (`backplane://room/<id>`, or its conversation `backplane://conv/room%3A<id>`) opens as its sidebar row does, here or a linked machine's
+    #[test] fn a_swarm_room_link_opens_its_room_in_both_spellings() {
+        let mut s = st(); let mut f = State::new(); f.lean = true;
+        let sw = json!({"$":"RoomSet","id":"r1796352091-3612551","name":"Sidebar","members":"thread:t1700000001-1","kind":"swarm","project":"pa","at":9});
+        assert!(s.apply(&sw), "{sw}");
+        assert!(f.apply(&json!({"$":"RoomSet","id":"L~r5","name":"Far","members":"","kind":"swarm","at":9})));
+        let far = [("L".to_string(), &f)];
+        for u in ["backplane://room/r1796352091-3612551", "backplane://conv/room%3Ar1796352091-3612551", "r1796352091-3612551"] {
+            assert_eq!(plan(&s, &far, "", u, 1), Plan::Room("r1796352091-3612551".into()), "{u}");
+        }
+        assert_eq!(plan(&s, &far, "", "backplane://room/L~r5", 1), Plan::Room("L~r5".into()), "a linked machine's swarm");
+        assert_eq!(plan(&s, &[], "", "backplane://room/L~r5", 1), Plan::Note("That room is not on this hub."), "not mirrored");
+        let c = request(&s, &far, "", &json!({"hub":"h","value":"backplane://conv/room%3Ar1796352091-3612551"}));
+        assert_eq!((c["action"].as_str(), c["value"].as_str()), (Some("room"), Some("r1796352091-3612551")));
     }
     #[test] fn the_request_carries_the_flags_and_the_row_action() {
         let s = st();

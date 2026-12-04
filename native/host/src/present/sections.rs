@@ -285,13 +285,16 @@ pub fn folder_get(st: &State, fid: &str) -> Option<TaskFolder> {
 /// All live task folders belonging to `project_key`, ordered by creation time then id.
 pub fn folders_of(st: &State, project_key: &str) -> Vec<TaskFolder> {
     if project_key.is_empty() { return vec![] }
-    let mut out: Vec<TaskFolder> = st.settings.keys()
-        .filter_map(|k| k.strip_prefix(FOLDER_DEF))
-        .filter_map(|fid| folder_get(st, fid))
-        .filter(|f| f.project == project_key)
-        .collect();
-    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
-    out
+    folders_by_project(st).remove(project_key).unwrap_or_default()
+}
+/// Every live task folder by its project, each list as `folders_of` orders it. One pass over the settings for a whole sidebar (`build`): a pass
+/// per project row walked every setting of the home once per project, two thirds of each desktop view (Dec 2026: 60 projects, 150 ms a view,
+/// all of it under the policies' lock that every commit and every other window's view waits on).
+pub fn folders_by_project(st: &State) -> HashMap<String, Vec<TaskFolder>> {
+    let mut by: HashMap<String, Vec<TaskFolder>> = HashMap::new();
+    for f in st.settings.keys().filter_map(|k| k.strip_prefix(FOLDER_DEF)).filter_map(|fid| folder_get(st, fid)) { by.entry(f.project.clone()).or_default().push(f); }
+    for v in by.values_mut() { v.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id))); }
+    by
 }
 
 /// When a task folder was collapsed (`sidebar.folder.fold.<fid>`), 0 for open.
@@ -776,7 +779,7 @@ fn is_done_fold(f: &Th) -> bool {
 }
 
 /// One project row: the merged row (`merged::row_json`) with its counts and its visible threads (Needs you's are not repeated under it).
-fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], gid: &str, groups: &Groups) -> Value {
+fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], gid: &str, groups: &Groups, folders: &HashMap<String, Vec<TaskFolder>>) -> Value {
     let mut r = super::merged::row_json(p);
     // what runs: a turn running (one that also asks the person counts here and in Needs you), work it owns, a turn held for a reset
     let running = ths.iter().filter(|f| !snoozed(f, c.now)).filter(|f| matches!(f.word, "running" | "monitoring" | "limit") || (f.word == "needs" && f.t.src.map_or(false, |s| s.threads.get(&f.t.id).map_or(false, |x| x.turn == Turn::Running)))).count();
@@ -788,7 +791,7 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], gid: &str, gr
     let sw_unfolded: Vec<&SwarmEntry> = sw.iter().filter(|x| !x.settled && (x.word == "running" || (x.word == "idle" && c.now.saturating_sub(x.activity) < crate::sidebar::SWARM_STALE))).collect();
     // Filed non-pinned threads are grouped into their folder; in attention-only mode, a filed thread that needs the person
     // still appears in the top-level `Needs you` section (so asks are never hidden) as well as inside its folder.
-    let proj_folders = folders_of(st, &p.key);
+    let proj_folders: &[TaskFolder] = if p.key.is_empty() { &[] } else { folders.get(&p.key).map_or(&[], Vec::as_slice) };
     let mut by_folder: HashMap<String, Vec<&Th>> = HashMap::new();
     let mut filed_ids: HashSet<&str> = HashSet::new();
     if q.is_empty() && !proj_folders.is_empty() {
@@ -822,8 +825,8 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], gid: &str, gr
         let done_total = done_ths.len();
         let done_count = if folded { 0 } else { done_total };
         let done_open = !folded && done_total > 0 && done_open_req;
-        let rows: Vec<Value> = if folded { vec![] } else { active_ths.iter().take(under_active).map(|f| thread_row_with(c.hub, c.now, p, f, &proj_folders, "")).collect() };
-        let done_rows: Vec<Value> = if done_open { done_ths.iter().take(PAGE).map(|f| thread_row_with(c.hub, c.now, p, f, &proj_folders, "")).collect() } else { vec![] };
+        let rows: Vec<Value> = if folded { vec![] } else { active_ths.iter().take(under_active).map(|f| thread_row_with(c.hub, c.now, p, f, proj_folders, "")).collect() };
+        let done_rows: Vec<Value> = if done_open { done_ths.iter().take(PAGE).map(|f| thread_row_with(c.hub, c.now, p, f, proj_folders, "")).collect() } else { vec![] };
         let under = under_active + done_total + sw_unfolded.len() + proj_folders.len();
         (rows, done_rows, done_count, done_open, if done_count > 0 { done_toggle } else { String::new() }, folded, under)
     } else {
@@ -845,7 +848,7 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], gid: &str, gr
         let has_selected = has_selected_in_folder || shown.iter().take(under_threads).any(|f| on_show(f));
         let folded = q.is_empty() && folded_at(st, &p.key) > 0 && !has_selected;
         let under = if q.is_empty() { under_threads + proj_folders.len() } else { 0 };
-        let rows: Vec<Value> = if folded { vec![] } else { shown.iter().take(under_threads).map(|f| thread_row_with(c.hub, c.now, p, f, &proj_folders, "")).collect() };
+        let rows: Vec<Value> = if folded { vec![] } else { shown.iter().take(under_threads).map(|f| thread_row_with(c.hub, c.now, p, f, proj_folders, "")).collect() };
         (rows, vec![], 0, false, String::new(), folded, under)
     };
     let folders_json: Vec<Value> = if q.is_empty() && !folded && !proj_folders.is_empty() {
@@ -856,7 +859,7 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], gid: &str, gr
             let capped: Vec<&Th> = fths.into_iter().take(PAGE).collect();
             let count = capped.len();
             let render_row = |f: &&Th| {
-                let mut row = thread_row_with(c.hub, c.now, p, f, &proj_folders, &fld.id);
+                let mut row = thread_row_with(c.hub, c.now, p, f, proj_folders, &fld.id);
                 if is_done_fold(f) { row["faded"] = json!(true); }
                 row
             };
@@ -1183,10 +1186,11 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
     let mut rest: Vec<(String, Value)> = vec![];
     let mut groups: Vec<(String, String, Vec<Value>)> = vec![];
     let all = Groups::of(st, rows);
+    let folders = folders_by_project(st);
     let held = rows.iter().zip(&facts_of).find(|(_, ths)| ths.iter().any(|f| f.t.id == c.selected)).map(|(p, _)| p.key.clone()).unwrap_or_default();
     for (p, ths) in rows.iter().zip(&facts_of) {
         let gid = all.of_project(st, p);
-        let mut row = project_row(st, c, p, ths, &gid, &all);
+        let mut row = project_row(st, c, p, ths, &gid, &all, &folders);
         if !c.query.is_empty() && !hit(&p.name, c.query) && !ths.iter().any(|f| crate::sidebar::word_hit(&f.t.title, c.query)) && row["swarms"].as_array().map_or(true, |a| a.is_empty()) { continue }
         let pin = pinned_at(st, &p.key);
         let shows = ths.iter().any(|f| f.show && !f.kid && !snoozed(f, c.now)) || row["swarms"].as_array().map_or(false, |a| !a.is_empty()) || row["running"].as_u64().unwrap_or(0) > 0 || row["needsCount"].as_u64().unwrap_or(0) > 0;

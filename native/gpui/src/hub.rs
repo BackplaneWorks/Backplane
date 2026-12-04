@@ -415,8 +415,8 @@ impl View {
             let p1 = next_picture(&ev_rx).await;
             assert_ne!(p1["shown"]["phase"], "stale_old_page");
             assert_eq!(p1["shown"]["phase"], "fresh_open");
-            let p2 = next_picture(&ev_rx).await;
-            assert_eq!(p2["shown"]["phase"], "after_dirty");
+            // the stale page asks for no view of its own: the open after it was answered after it and is drawn (no `after_dirty` update, a whole view
+            // the hub built for nothing each time the window moved on)
             cmd_tx.send(Command::Sub("s2".into())).await.unwrap();
             assert_eq!(next_picture(&ev_rx).await["shown"]["phase"], "after_sub");
             drop(cmd_tx);
@@ -739,7 +739,10 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                                 sink.send(Message::Binary(wire::encode(&request).into())).await?;
                             }
                         }
-                        v.dirty=true;
+                        // asked again only when nothing newer is on its way: a newer view request's reply is drawn instead (it was answered after this one), and
+                        // asking anyway made every stale reply cost the hub one more whole view while agents kept the log moving (a history page's failed page is
+                        // finished below all the same)
+                        if stale_wants_update(v.pending.values().map(|(_,_,m)|m.as_str())) {v.dirty=true;}
                         if let Some(cursor)=paged {
                             let _=events.send(Event::Older(cursor,None)).await;
                             if let Some(request)=v.finish_failed_page(&target){sink.send(Message::Binary(wire::encode(&request).into())).await?;}
@@ -824,7 +827,20 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
     }}
 }
 
-/// A saved place on its way back: not asked yet / refused before the hub was known to be up / asked again now it is.
+/// A stale view reply (the window moved on while it was in flight): ask for the view again only when no newer request is pending that will
+/// draw it (a view.open, view.update or view.action sent after it; a history page draws no view, so it does not count).
+pub fn stale_wants_update<'a>(mut pending: impl Iterator<Item=&'a str>) -> bool { !pending.any(|m| m!="view.page") }
+#[cfg(test)] mod stale_tests { use super::*; use core::prelude::v1::test;
+    /// A stale reply asks for the view again only when no newer view request will draw it (a history page draws none)
+    #[test] fn a_stale_reply_asks_again_only_when_nothing_newer_will_draw() {
+        // nothing pending: ask again; only a page pending: it draws no view; a newer update or action draws the view
+        assert!(stale_wants_update(std::iter::empty()));
+        assert!(stale_wants_update(["view.page"].into_iter()));
+        assert!(!stale_wants_update(["view.update"].into_iter()));
+        assert!(!stale_wants_update(["view.page", "view.action"].into_iter()));
+    }
+}
+/// A saved place on its way back/// A saved place on its way back: not asked yet / refused before the hub was known to be up / asked again now it is.
 #[derive(Clone,Copy,Debug,PartialEq)] pub enum Restore { None, First, AfterList }
 #[derive(Debug,PartialEq)] pub enum Refusal { /** nothing to do here: the reply goes on as it did */ Show, Again, ListFirst, Gone }
 /// What a view reply means for the open in progress. Only a view.open is ever repeated; an action is not repeated behind the person's back. Once this

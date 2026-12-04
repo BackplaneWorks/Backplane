@@ -7,16 +7,19 @@ import UIKit
 struct DLinkTarget: Equatable {
     enum Kind { case thread, project, room, file, settings }
     var kind: Kind; var id: String; var path = ""; var line = 0
+    /// a room link to a swarm (the hub's `link.resolve` says `swarm`): its board opens, not a room's page; `name` titles it until the board loads
+    var swarm = false; var name = ""
     var n = UUID()
 }
 
 struct DLinkReply: Decodable {
-    var kind: String; var thread: String; var project: String; var room: String; var path: String; var absPath: String; var route: String; var line: Int; var note: String; var page: String; var name: String; var size: Int64
-    enum CodingKeys: String, CodingKey { case kind, thread, project, room, path, absPath, route, line, note, page, name, size }
+    var kind: String; var thread: String; var project: String; var room: String; var path: String; var absPath: String; var route: String; var line: Int; var note: String; var page: String; var name: String; var size: Int64; var swarm: Bool
+    enum CodingKeys: String, CodingKey { case kind, thread, project, room, path, absPath, route, line, note, page, name, size, swarm }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         kind = c.str(.kind); thread = c.str(.thread); project = c.str(.project); room = c.str(.room); path = c.str(.path); absPath = c.str(.absPath); route = c.str(.route); line = c.int(.line); note = c.str(.note); page = c.str(.page); name = c.str(.name)
         size = (try? c.decode(Int64.self, forKey: .size)) ?? Int64(c.int(.size))
+        swarm = (try? c.decode(Bool.self, forKey: .swarm)) ?? false
     }
 }
 
@@ -83,7 +86,7 @@ extension DataClient {
                 switch r.kind {
                 case "thread": linkTarget = DLinkTarget(kind: .thread, id: r.thread)
                 case "project": linkTarget = DLinkTarget(kind: .project, id: r.project)
-                case "room": linkTarget = DLinkTarget(kind: .room, id: r.room)
+                case "room": linkTarget = DLinkTarget(kind: .room, id: r.room, swarm: r.swarm, name: r.name)
                 case "file": linkTarget = DLinkTarget(kind: .file, id: r.thread, path: r.path, line: r.line)
                 case "download": DDownloads.shared.file(DFileLink(path: r.path, name: r.name, size: r.size, open: "download", project: r.project), thread: thread)
                 case "share":

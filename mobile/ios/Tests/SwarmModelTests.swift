@@ -92,5 +92,10 @@ let reply = try! JSONDecoder().decode(DSwarmActReply.self, from: Data(#"{"room":
 let bare = try! JSONDecoder().decode(DSwarmActReply.self, from: Data(#"{"room":"r1","state":"active","budget":{"posts":4}}"#.utf8))
 check(reply.open == "account:a9" && bare.open == "", "reply: open, or none")
 
+// a room link (link.resolve) to a swarm opens its board: as the hub says, or as the list here knows it; a plain room does not
+check(Swarm.opensBoard(swarm: true, room: "r7", known: []), "link: the hub says swarm")
+check(Swarm.opensBoard(swarm: false, room: "r1", known: rows), "link: a swarm the list knows")
+check(!Swarm.opensBoard(swarm: false, room: "r8", known: rows), "link: a plain room opens its page")
+
 print("swarm-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -27,7 +27,8 @@ import org.json.JSONObject
 // A tap on a link in a message (docs/PHONE-DATA.md, "Links in messages"; the iOS app's DataLinks.swift is the same). Web addresses open in the browser, emails in Mail,
 // phone numbers in the dialer. A backplane:// link or a path is asked of the hub (link.resolve), which says what it opens: a thread (also one on a linked machine), a
 // project, a room, a file at a line, or a short note why not. DataRoot follows `DataClient.linkTarget`.
-data class LinkTarget(val kind: Kind, val id: String, val path: String = "", val line: Int = 0, val n: Long = System.nanoTime()) {
+/** `swarm`: a room link to a swarm (the hub's `link.resolve` says so): its board opens, not a room's page. */
+data class LinkTarget(val kind: Kind, val id: String, val path: String = "", val line: Int = 0, val n: Long = System.nanoTime(), val swarm: Boolean = false) {
     enum class Kind { THREAD, PROJECT, ROOM, FILE, SETTINGS }
 }
 
@@ -97,7 +98,7 @@ fun DataClient.openLink(url: String, thread: String) {
             linkTarget = when (r.optString("kind")) {
                 "thread" -> LinkTarget(LinkTarget.Kind.THREAD, r.optString("thread"))
                 "project" -> LinkTarget(LinkTarget.Kind.PROJECT, r.optString("project"))
-                "room" -> LinkTarget(LinkTarget.Kind.ROOM, r.optString("room"))
+                "room" -> LinkTarget(LinkTarget.Kind.ROOM, r.optString("room"), swarm = r.optBoolean("swarm"))
                 "file" -> LinkTarget(LinkTarget.Kind.FILE, r.optString("thread"), r.optString("path"), r.optInt("line"))
                 "download" -> { MdLinks.ctx?.let { c -> Downloads.file(c, DFileLink(r.optString("path"), r.optString("name"), r.optLong("size", -1L), "download", r.optString("project")), thread) }; null }
                 "share" -> {

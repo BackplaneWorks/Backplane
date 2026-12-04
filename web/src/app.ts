@@ -61,6 +61,7 @@ import {
 import { VoiceController } from "./voice";
 import { CHANGE_EVENT as STREAMER_EVENT, Masker, StreamerDom, emptyIds, idsFromHub, isStreamerOn, mergeIds, setStreamer, type Ids } from "./streamer";
 import { HubClient, HubRpcError, type DataPush, type HelloFrame, type HomeInfo } from "./ws";
+import { swarmOfRoomLink } from "./linkroom";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore resolved by web/build.ts to ./viewers/viewer-pane.ts when present
 import { mountViewerPane } from "virtual:viewer-pane";
@@ -1607,6 +1608,7 @@ function mountApp(): void {
         thread?: string;
         project?: string;
         room?: string;
+        swarm?: boolean;
         path?: string;
         line?: number;
         route?: string;
@@ -1624,9 +1626,12 @@ function mountApp(): void {
         case "project":
           if (res.project) openProjectHome(res.project);
           break;
-        case "room":
-          if (res.room) openSwarm(res.room);
+        case "room": {
+          const swarm = swarmOfRoomLink(res);
+          if (swarm) openSwarm(swarm);
+          else composer.showError(res.note || "That link does not open here.");
           break;
+        }
         case "share": {
           const s = res.route ? parseShareRoute(res.route) : null;
           if (s) triggerRouteOpen(s);

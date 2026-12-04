@@ -342,3 +342,22 @@ fn line(b: &Value) -> String { b["room"]["need"]["line"].as_str().unwrap_or("").
     let bp = b["posts"].as_array().unwrap().iter().find(|p| p["from"] != "hub").unwrap();
     assert_eq!(bp["images"], json!([img_s]));
 }
+
+/// A link to a swarm (Bub's "Room: [..](backplane://room/<id>)", or its conversation `backplane://conv/room%3A<id>`) resolves to the room, saying it is a swarm,
+/// though the bots directory lists no swarm: the phones and the web open its board, never "That room is not on this hub."
+#[tokio::test] async fn a_link_to_a_swarm_resolves_in_both_spellings() {
+    let (hub, bots, _peers) = hub_of("link-swarm").await;
+    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"links","members":[{"provider":"claude"},{"provider":"codex"}]})).await;
+    assert!(ok, "{r}");
+    let room = r["room"].as_str().unwrap().to_string();
+    assert!(crate::bots::api::directory(&hub.hub).await["rooms"].as_array().unwrap().iter().all(|x| x["id"] != room.as_str()), "the directory lists no swarm");
+    assert_eq!(crate::bots::api::room_link(&hub.hub, &room).await, Some((true, "links".to_string())));
+    for url in [format!("backplane://room/{room}"), format!("backplane://conv/room%3A{room}"), room.clone()] {
+        let v = crate::data::link::resolve(&hub.hub, &json!({"url":url})).await.unwrap();
+        assert_eq!((v["kind"].as_str(), v["room"].as_str(), v["swarm"].as_bool()), (Some("room"), Some(room.as_str()), Some(true)), "{url}: {v}");
+    }
+    for url in ["backplane://room/r1700000000-9", "backplane://conv/room%3Ar1700000000-9", "backplane://room/L~r9"] {
+        let v = crate::data::link::resolve(&hub.hub, &json!({"url":url})).await.unwrap();
+        assert_eq!(v["kind"], "none", "{url}: {v}"); assert_eq!(v["note"], "That room is not on this hub.");
+    }
+}

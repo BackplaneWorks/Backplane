@@ -1,5 +1,5 @@
 //! `link.resolve {url, thread?, project?}` (feature "links"): what a link or path in a message opens, decided here so clients hold no rule.
-//! → `{kind: "thread", thread}` | `{kind: "project", project}` | `{kind: "room", room}` | `{kind: "share", route, name, size}`
+//! → `{kind: "thread", thread}` | `{kind: "project", project}` | `{kind: "room", room, swarm, name}` (`swarm`: the room is a swarm, its board opens) | `{kind: "share", route, name, size}`
 //!   | `{kind: "file", thread, project?, path, absPath?, line}` | `{kind: "download", path, name, size, project?}` | `{kind: "none", note}`.
 //! `url` may be a `backplane://` link (including `backplane://file/<scope>/<path>`), a share route `/s/<48-hex>/<name>`, a bare id (`t...`, `lab~t9`),
 //! a `file://` URL, or a relative/absolute path (`src/x.rs:12`, `src/x.rs#L12`). Cross-project paths resolve against the owning project (preferring `project` hint,
@@ -32,7 +32,7 @@ pub(crate) fn inside(root: &str, path: &str) -> Option<String> {
     Some(rel.components().map(|x| x.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
 }
 
-pub(super) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
+pub(crate) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let url = s(p, "url").trim(); let th = s(p, "thread"); let target_proj = s(p, "project").trim();
     if url.is_empty() || url.len() > 4096 { return none("That link is empty.") }
 
@@ -118,11 +118,15 @@ pub(super) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
                 "project" => if g.projects.get(&id).map_or(false, |p| !p.removed) { Ok(json!({"kind":"project","project":id})) } else if id.contains('~') { none("That project is on another machine.") } else { none("That project is not on this hub.") },
                 "room" | "conv" | "bot" => {
                     drop(g);
-                    let dir = crate::bots::api::directory(hub).await;
                     // a conversation id: `room:<id>`, `bot:<id>`, `pair:bot:<id>|person` (the bot's own chat)
                     let (kind, bid) = if r.kind == "conv" { match id.split_once(':') { Some(("pair", rest)) => ("bot", rest.strip_prefix("bot:").unwrap_or(rest).split('|').next().unwrap_or("").to_string()), Some((k, rest)) => (k, rest.to_string()), None => ("", String::new()) } } else { (r.kind.as_str(), id.clone()) };
                     let bid = bid.strip_prefix("bot:").unwrap_or(&bid).to_string();
-                    if kind == "room" { if dir["rooms"].as_array().map_or(false, |a| a.iter().any(|x| x["id"] == bid.as_str())) { return Ok(json!({"kind":"room","room":bid})) } return none("That room is not on this hub.") }
+                    // a room by the bots world itself, swarms and bots' exchanges too (the directory lists neither): `swarm` says which screen opens it
+                    if kind == "room" { let bid = bid.strip_prefix("room:").unwrap_or(&bid); return match crate::bots::api::room_link(hub, bid).await {
+                        Some((swarm, name)) => Ok(json!({"kind":"room","room":bid,"swarm":swarm,"name":name})),
+                        None => none("That room is not on this hub."),
+                    } }
+                    let dir = crate::bots::api::directory(hub).await;
                     if kind == "bot" { if let Some(b) = dir["bots"].as_array().and_then(|a| a.iter().find(|x| x["id"] == bid.as_str())) { return Ok(json!({"kind":"thread","thread":b["thread"]})) } return none("That conversation is not on this hub.") }
                     none("That conversation has no screen on the phone.")
                 }

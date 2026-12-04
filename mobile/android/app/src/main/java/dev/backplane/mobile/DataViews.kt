@@ -136,8 +136,9 @@ fun DataRoot() {
             LinkTarget.Kind.PROJECT -> { DataClient.focusProject = t.id; page = Page.Home }
             LinkTarget.Kind.SETTINGS -> page = if (t.id == "accounts") Page.Accounts else Page.Settings
             LinkTarget.Kind.ROOM -> {
-                if (Swarms.on() && !Swarms.isSwarm(t.id)) Swarms.load()
-                if (Swarms.isSwarm(t.id)) { page = Page.Swarm(t.id); return@LaunchedEffect }   // a swarm's page is its room's
+                // a swarm's page is its room's: as the hub's link.resolve says (`swarm`), else as the swarm list knows it (loaded once if it does not yet)
+                if (!t.swarm && Swarms.on() && !Swarms.isSwarm(t.id)) Swarms.load()
+                if (SwarmParse.linkOpensBoard(t.swarm, t.id, Swarms.all.map { it.id })) { page = Page.Swarm(t.id); return@LaunchedEffect }
                 if (DataClient.rooms.none { it.id == t.id }) runCatching { DataClient.loadBots() }
                 DataClient.rooms.firstOrNull { it.id == t.id }?.let { page = Page.Room(it) } ?: DataClient.say(Msg.android_room_gone)
             }
