@@ -31,8 +31,8 @@ impl Backplane {
         let started = self.started;
         let bots = self.crew_bots();
         if bots.is_empty() { self.screens.crew_open = false; self.drop_bounces(&Default::default(), cx); return None }
-        // the Crew tab's rows name the same bots for the drivers' rectangles while they are on show; the pill names them otherwise
-        let tab_rows = self.screens.side_shown && self.side_tab() == "crew" && crate::screens::projects::query(&self.data).is_empty();
+        // the Crew pane's rows name the same bots for the drivers' rectangles while they are on show; the pill names them otherwise
+        let tab_rows = self.screens.side_shown && crate::screens::sidetabs::panes_of(&self.data).iter().any(|p| p.id == "crew" && p.open);
         let rect_cat = |n: &str| if crate::art::rects_on() && !tab_rows { format!("cat:{n}") } else { String::new() };
         let mut keys: std::collections::HashSet<String> = Default::default();
         let names: Vec<String> = bots.iter().filter(|b| !b.uber).map(|b| b.name.clone()).collect();
@@ -99,7 +99,7 @@ impl Backplane {
                     .on_click(cx.listener(|this, _, _, cx| { this.screens.crew_open = false; let _ = this.tx.try_send(Command::Action("bot-new".into(), String::new())); cx.notify(); })))
                 .child(div().id("crew-switch-tab").h(px(20.)).px(px(4.)).flex().items_center().gap(px(2.)).cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
                     .child(trs("Crew")).child(ic(light, "chevron-right", 11., "dim"))
-                    // the sidebar's Crew tab, the sidebar unfolded if it was folded
+                    // the sidebar's Crew pane (opened if folded), the sidebar unfolded if it was folded
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.screens.crew_open = false; this.pick_side_tab("crew", cx);
                         if !this.screens.side_shown { this.side_flip(cx); }

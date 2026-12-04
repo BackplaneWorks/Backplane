@@ -1281,7 +1281,22 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
 pub fn tab_of(id: &str) -> &'static str { match id { "bub" => "", "needs" | "running" | "waiting" | "recent" | "agenda" | "stale" => "focus", _ => "projects" } }
 /// The sidebar's tabs order setting (`sidebar.tabs`: comma-separated `focus`, `projects`, `crew`).
 pub const SIDE_TABS: &str = "sidebar.tabs";
-pub const DEFAULT_TABS: [&str; 3] = ["focus", "projects", "crew"];
+pub const DEFAULT_TABS: [&str; 3] = ["crew", "focus", "projects"];
+/// The panes the person folded to their headers (`sidebar.pane.shut`: comma-separated ids) and the open panes' height weights
+/// (`sidebar.pane.size`: `crew=20,focus=40,projects=40`). The sidebar stacks the three as panes, each with its own scroll.
+pub const PANE_SHUT: &str = "sidebar.pane.shut";
+pub const PANE_SIZE: &str = "sidebar.pane.size";
+/// A pane's weight when the person set none: the crew is a short list, the other two share the rest.
+pub fn pane_default(id: &str) -> u64 { if id == "crew" { 20 } else { 40 } }
+/// The weights of `raw` (`id=n,...`): each known pane once, 1 to 10000 (a client may send pixel heights), the ones it leaves out at `pane_default`.
+pub fn parse_pane_sizes(raw: &str) -> Vec<(&'static str, u64)> {
+    DEFAULT_TABS.iter().map(|&id| {
+        let n = raw.split(',').filter_map(|p| p.trim().split_once('=')).find(|(k, _)| k.trim() == id).and_then(|(_, v)| v.trim().parse::<u64>().ok());
+        (id, n.map_or(pane_default(id), |n| n.clamp(1, 10000)))
+    }).collect()
+}
+/// The folded panes of `raw`, each known id once.
+pub fn parse_pane_shut(raw: &str) -> Vec<&'static str> { DEFAULT_TABS.iter().copied().filter(|d| raw.split(',').any(|p| p.trim() == *d)).collect() }
 /// Normalize a comma-separated tab order string to the 3 unique valid tab ids, filling any missing ones in default order.
 pub fn parse_tab_order(raw: &str) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::with_capacity(3);
@@ -1293,7 +1308,7 @@ pub fn parse_tab_order(raw: &str) -> Vec<&'static str> {
     for &d in &DEFAULT_TABS { if !out.contains(&d) { out.push(d); } }
     out
 }
-/// The saved tab order for this hub (`sidebar.tabs`), defaulting to `["focus", "projects", "crew"]`.
+/// The saved pane order for this hub (`sidebar.tabs`), defaulting to `["crew", "focus", "projects"]`.
 pub fn tab_order(st: &State) -> Vec<&'static str> { parse_tab_order(get(st, SIDE_TABS)) }
 fn tabs_with_order(sections: &Value, crew_asks: u64, order: &[&str]) -> Value {
     let n = |id: &str| sections.as_array().into_iter().flatten().find(|s| s["id"] == id).map_or(0, |s| s["count"].as_u64().unwrap_or(0));
@@ -1307,10 +1322,20 @@ fn tabs_with_order(sections: &Value, crew_asks: u64, order: &[&str]) -> Value {
     };
     json!(order.iter().map(|id| tab(id)).collect::<Vec<_>>())
 }
-/// The sidebar's tabs in the default order (`Focus`, `Projects`, `Crew`).
+/// The sidebar's panes in the default order (`Crew`, `Focus`, `Projects`).
 pub fn tabs(sections: &Value, crew_asks: u64) -> Value { tabs_with_order(sections, crew_asks, &DEFAULT_TABS) }
-/// The sidebar's tabs in the person's saved order (`sidebar.tabs`), defaulting to `Focus`, `Projects`, `Crew`.
-pub fn tabs_for(st: &State, sections: &Value, crew_asks: u64) -> Value { tabs_with_order(sections, crew_asks, &tab_order(st)) }
+/// The sidebar's panes in the person's saved order (`sidebar.tabs`, default Crew, Focus, Projects), each saying whether it is open (`open`)
+/// and its share of the sidebar's height among the open ones (`size`, a weight).
+pub fn tabs_for(st: &State, sections: &Value, crew_asks: u64) -> Value {
+    let mut v = tabs_with_order(sections, crew_asks, &tab_order(st));
+    let (shut, sizes) = (parse_pane_shut(get(st, PANE_SHUT)), parse_pane_sizes(get(st, PANE_SIZE)));
+    for t in v.as_array_mut().into_iter().flatten() {
+        let id = text_of(t, "id").to_string();
+        t["open"] = json!(!shut.contains(&id.as_str()));
+        t["size"] = json!(sizes.iter().find(|x| x.0 == id).map_or(pane_default(&id), |x| x.1));
+    }
+    v
+}
 
 /// Every group once, by name (`Groups`): what an older client's menu lists to move a project to. A row's own `menu` leaves out its group.
 pub fn move_targets(st: &State, rows: &[MergedProject]) -> Value {
@@ -1516,6 +1541,18 @@ pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts
             Some(Act { sets, ..none() })
         }
         // Save reordered sidebar tabs (`crew,focus,projects`, synced across clients)
+        // Fold or unfold a pane of the sidebar (`<id>`), on every client
+        "pane-fold" => {
+            let id = DEFAULT_TABS.iter().copied().find(|d| *d == value)?;
+            let mut shut = parse_pane_shut(get(st, PANE_SHUT));
+            if let Some(i) = shut.iter().position(|x| *x == id) { shut.remove(i); } else { shut.push(id); }
+            Some(Act { sets: vec![(PANE_SHUT.to_string(), shut.join(","))], ..none() })
+        }
+        // The panes' height weights after a divider was dragged (`crew=25,focus=45,projects=30`)
+        "pane-size" => {
+            if !value.contains('=') { return None }
+            Some(Act { sets: vec![(PANE_SIZE.to_string(), parse_pane_sizes(value).iter().map(|(k, n)| format!("{k}={n}")).collect::<Vec<_>>().join(","))], ..none() })
+        }
         "tabs-order" => {
             let ord = parse_tab_order(value);
             Some(Act { sets: vec![(SIDE_TABS.to_string(), ord.join(","))], ..none() })
