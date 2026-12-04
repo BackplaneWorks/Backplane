@@ -728,6 +728,25 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
             cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":m,"p":q}).to_string()}));
             session["rid"]=json!(rid+1);
         },
+        "push-ack" | "push-unack" if !value.is_empty() => {
+            let rid=session["rid"].as_u64().unwrap_or(0);
+            let k=super::mailpush::ack_key(value);
+            let v=if action=="push-ack" { "1" } else { "" };
+            cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"setting.set","p":{"key":k,"value":v}}).to_string()}));
+            session["rid"]=json!(rid+1);
+        },
+        "push-ack-all" if !value.is_empty() => {
+            let rid=session["rid"].as_u64().unwrap_or(0);
+            let k=super::mailpush::ack_all_key(value);
+            let now=(p["now"].as_u64().unwrap_or(0)/1000).to_string();
+            cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"setting.set","p":{"key":k,"value":now}}).to_string()}));
+            session["rid"]=json!(rid+1);
+        },
+        "mail-done" if bot_page.is_object() && !value.is_empty() => {
+            let bot=text(&p["target"],"id"); let rid=session["rid"].as_u64().unwrap_or(0);
+            cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"mail.mark","p":{"bot":bot,"conv":value,"status":"done"}}).to_string()}));
+            session["rid"]=json!(rid+1);
+        },
         // Mech's part chips and Refresh (present/viewer.rs `mech_action`)
         "mech-part" | "mech-refresh" => {
             let Some(o)=super::viewer::mech_action(st,hub,&session,value,action=="mech-refresh") else { return refused("action.mech-unported") };

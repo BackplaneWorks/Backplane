@@ -521,7 +521,15 @@ fn row_entry_hid_with(r: &crate::model::Row, bot: bool, backend: &HashSet<String
         if crate::present::thread::hidden(bot, &r.id, &r.role, &r.text) || (bot && backend.contains(&r.id)) { en["agentOnly"] = json!(true) }
         if kind == "assistant" {
             with_images(&mut en, &r.text); with_files(&mut en, &r.text); with_copy(&mut en);
-            if let Some(p) = crate::present::mailpush::card(&r.id, &r.akind, &r.text, r.at) { en["push"] = p }
+            if let Some(mut p) = crate::present::mailpush::card(&r.id, &r.akind, &r.text, r.at) {
+                let acked = crate::statehost::policies().and_then(|pol| pol.with_state(|st| {
+                    let all_at: u64 = st.settings.get(&crate::present::mailpush::ack_all_key(&r.thread)).and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let one = st.settings.get(&crate::present::mailpush::ack_key(&r.id)).is_some_and(|v| !v.is_empty() && v != "0");
+                    crate::present::mailpush::is_acked(r.at, all_at, one)
+                })).unwrap_or(false);
+                if let Some(o) = p.as_object_mut() { o.insert("acked".into(), json!(acked)); }
+                en["push"] = p;
+            }
         }
         return Some(en);
     }

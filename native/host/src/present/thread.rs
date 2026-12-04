@@ -405,21 +405,27 @@ pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &
             if let Some((rid, q)) = reply { row["replyTo"] = json!({"id": rid, "quote": q.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")}); }
             out.push(row);
         } else {
+            let push_card = if !e.id.starts_with("@live:") { super::mailpush::card(&e.id, &e.akind, &e.text, e.at) } else { None };
+            let is_push = push_card.is_some();
             let st = ends.get(&e.id).copied().unwrap_or(0);
-            // Stamp.mid: a reply inside a turn (not its last, not the newest of a running one) keeps its time for hover only (`hover`); the turn's own stamp always shows
-            let mid = !hub_note(e) && stamp::mid(&ends, &stamp::E::Assistant { id: e.id.clone(), at: e.at });
-            // Stamp.reply.s / .f / reply: how the turn ended says the word; a stopped one says it whether or not the page holds its start
-            let s = match c.clone() { None => String::new(), Some(c) => {
-                let took_s = |w: &str| if st > 1 { format!("{w} {c} · {}", took(e.at.saturating_sub(st))) } else { format!("{w} {c}") };
-                if waits.as_deref() == Some(e.id.as_str()) { took_s("Waiting since") } else {
-                match stops.get(&e.id).copied().unwrap_or(0) { 1 => took_s("Stopped"), 3 => if st == 0 { c } else { took_s("Failed") }, _ => if st == 0 { c } else { took_s("Finished") } } } } };
+            // Stamp.mid: a reply inside a turn (not its last, not the newest of a running one) keeps its time for hover only (`hover`); push notifications always keep their own crisp clock
+            let mid = !hub_note(e) && !is_push && stamp::mid(&ends, &stamp::E::Assistant { id: e.id.clone(), at: e.at });
+            // Stamp.reply.s / .f / reply: how the turn ended says the word; push cards show only their wall clock
+            let s = if is_push {
+                c.clone().unwrap_or_default()
+            } else {
+                match c.clone() { None => String::new(), Some(c) => {
+                    let took_s = |w: &str| if st > 1 { format!("{w} {c} · {}", took(e.at.saturating_sub(st))) } else { format!("{w} {c}") };
+                    if waits.as_deref() == Some(e.id.as_str()) { took_s("Waiting since") } else {
+                    match stops.get(&e.id).copied().unwrap_or(0) { 1 => took_s("Stopped"), 3 => if st == 0 { c } else { took_s("Failed") }, _ => if st == 0 { c } else { took_s("Finished") } } } } }
+            };
             // a synthetic "@live:" row is the agent still working; an API error reply reads as one sentence, its raw text kept for Copy
             let (text, blocks, s) = if e.id.starts_with("@live:") { ("Working".to_string(), md_blocks("Working"), String::new()) } else if api_err(&e.text) { (e.text.clone(), md_blocks(&api_say(&e.text)), s) } else { (e.text.clone(), md_blocks(&e.text), s) };
             let imgs = if newest_replies.contains(e.id.as_str()) { images(&e.id, &e.text) } else { vec![] };
             let mut row = json!({"id": e.id, "kind": "assistant", "text": text, "blocks": blocks, "images": imgs, "stamp": if mid { String::new() } else { s.clone() }});
             // the files it names that every client may open or download (files/share.rs)
             if !e.id.starts_with("@live:") { let f = crate::files::share::linkable(&e.text); if !f.is_empty() { row["files"] = json!(f) } }
-            if !e.id.starts_with("@live:") { if let Some(p) = super::mailpush::card(&e.id, &e.akind, &e.text, e.at) { row["push"] = p } }
+            if let Some(p) = push_card { row["push"] = p }
             if mid && !s.is_empty() { row["hover"] = json!(s) }
             out.push(row);
         }
@@ -732,6 +738,10 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     let (es, unread) = with_incoming(es, unread, &params["incoming"]);
     let unread = unread.as_str();
     let mut entries = entries_w(&es, running, waiting, unread, &|id| super::window::fold_choice(params, id), now_ms, zone.as_ref(), &mark, end).ok_or("rows.unsupported")?;
+    let ack_all_at: u64 = st.settings.get(&super::mailpush::ack_all_key(thread)).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let push_summary = super::mailpush::apply_acks_and_summary(&mut entries, ack_all_at, |id| {
+        st.settings.get(&super::mailpush::ack_key(id)).is_some_and(|v| !v.is_empty() && v != "0")
+    });
     // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
     if running {
         // the reply being streamed (the hub's live text), as it is written: a reply of its own above "Working", replaced by its message when that lands
@@ -765,6 +775,7 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     o.insert("viewer".into(), viewer);
     o.insert("diff".into(), crate::session::pages::diff_json(&params["session"], thread));
     o.insert("id".into(), json!(format!("{hub}|{thread}")));
+    if let Some(ps) = push_summary { o.insert("pushSummary".into(), ps); }
     o.insert("title".into(), json!(t.title));
     let is_chat = t.project == crate::sidebar::CHATS;
     // the header's crumb names the project (and opens its page): its raw id and title

@@ -47,10 +47,13 @@ fn memory_pages(sizes: impl Iterator<Item = usize>) -> Vec<usize> {
     starts
 }
 /// BU.ago, in words short enough for a row
-/// A mailroom row's sender as the person knows it: a bot by its name, a thread by its title (the address, `bot:<id>` / `thread:<id>`, when neither is known).
+/// A mailroom row's sender as the person knows it: a bot by its name, a thread by its title, or a clean label without internal prefixes.
 pub(crate) fn mail_who(w: &super::world::World, addr: &str, title: &dyn Fn(&str) -> Option<String>) -> String {
     if let Some(id) = addr.strip_prefix("bot:") { if let Some(b) = w.bot(id) { return b.name.clone() } }
     if let Some(th) = addr.strip_prefix("thread:") { if let Some(t) = thread_name(w, th, title) { return t } }
+    if let Some(r) = addr.strip_prefix("room:") { return format!("#{r}") }
+    if let Some(r) = addr.strip_prefix("routine:") { return r.to_string() }
+    if let Some(h) = addr.strip_prefix("hook:") { return h.to_string() }
     addr.to_string()
 }
 /// A thread as the person knows it: the bot whose chat it is, else its title.
@@ -129,7 +132,9 @@ pub async fn page_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from: usi
             let rows: Vec<Value> = l["convs"].as_array().map(|a| a.iter().map(|c| {
                 let id = c["id"].as_str().unwrap_or("");
                 let kind = c["kind"].as_str().filter(|k| !k.is_empty()).unwrap_or_else(|| id.split(':').next().unwrap_or("system"));
-                json!({"id":c["id"],"kind":kind,"subject":c["subject"],"from":mail_who(&w, c["from"].as_str().unwrap_or(""), &title),"head":mail_head(&w, c["head"].as_str().unwrap_or(""), &title),"n":c["n"],"unread":c["unread"],"status":c["status"],"ago":ago(now, c["last"].as_u64().unwrap_or(0))})
+                let thread = id.strip_prefix("launch:").unwrap_or("");
+                let want = w.mail.headers(id).first().map(|h| h.want.as_str()).unwrap_or("");
+                json!({"id":c["id"],"kind":kind,"thread":thread,"want":want,"subject":c["subject"],"from":mail_who(&w, c["from"].as_str().unwrap_or(""), &title),"head":mail_head(&w, c["head"].as_str().unwrap_or(""), &title),"n":c["n"],"unread":c["unread"],"status":c["status"],"ago":ago(now, c["last"].as_u64().unwrap_or(0))})
             }).collect()).unwrap_or_default();
             v["mail"] = Value::Array(rows); v["mailTotal"] = l["total"].clone();
         }

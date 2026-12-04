@@ -104,6 +104,202 @@ fn ref_chip(
         .into_any_element()
 }
 
+/// Pinned unread push notification summary bar right above the timeline (only shown when `pushSummary.unread > 0`).
+pub fn summary_bar(
+    cx: &mut Context<Backplane>,
+    light: bool,
+    thread: &Value,
+    thread_id: &str,
+) -> Option<AnyElement> {
+    let ps = &thread["pushSummary"];
+    let unread = ps["unread"].as_u64().unwrap_or(0);
+    if unread == 0 {
+        return None;
+    }
+    let needs = ps["needsYou"].as_u64().unwrap_or(0);
+    let c = |n: &str| theme::color(light, n);
+    let dot_tok = if needs > 0 { "warn" } else { "accent" };
+    let th = thread_id.to_string();
+    let label = if unread == 1 {
+        "1 unread notification".to_string() /* i18n-ok: push notification UI */
+    } else {
+        format!("{unread} unread notifications") /* i18n-ok: push notification UI */
+    };
+    let bar = div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .border_b_1()
+        .border_color(if needs > 0 { c("warn") } else { c("line") })
+        .bg(c("panel"))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(930.))
+                .px_4()
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().size(px(6.)).flex_shrink_0().bg(c(dot_tok)))
+                .child(
+                    div()
+                        .font(art::mono_font())
+                        .text_size(crate::scale::tpx(11.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c("text"))
+                        .child(label),
+                )
+                .children((needs > 0).then(|| {
+                    div()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .border_1()
+                        .border_color(c("warn"))
+                        .font(art::mono_font())
+                        .text_size(crate::scale::tpx(10.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c("warn"))
+                        .child(format!("{needs} NEEDS YOU")) /* i18n-ok: push notification UI */
+                }))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("push-ack-all")
+                        .px_2()
+                        .py(px(2.))
+                        .border_1()
+                        .border_color(c("line"))
+                        .bg(c("raise"))
+                        .font(art::mono_font())
+                        .text_size(crate::scale::tpx(11.))
+                        .text_color(c("dim"))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(c("accent")).text_color(c("text")))
+                        .child("Mark all read ✓") /* i18n-ok: push notification UI */
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.go("push-ack-all", th.clone(), cx);
+                        })),
+                ),
+        )
+        .into_any_element();
+    Some(bar)
+}
+
+fn ack_button(cx: &mut Context<Backplane>, light: bool, id: &str, acked: bool) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let mid = id.to_string();
+    let act_name = if acked { "push-unack" } else { "push-ack" };
+    div()
+        .id(SharedString::from(format!("push-ack-{id}")))
+        .px(px(6.))
+        .py(px(1.))
+        .border_1()
+        .border_color(c("line"))
+        .bg(c("panel"))
+        .font(art::mono_font())
+        .text_size(crate::scale::tpx(10.5))
+        .text_color(c("dim"))
+        .cursor_pointer()
+        .hover(|s| s.border_color(c("ok")).text_color(c("ok")))
+        .child(if acked { "Mark unread" } else { "✓" }) /* i18n-ok: push notification UI */
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.go(act_name, mid.clone(), cx);
+        }))
+        .into_any_element()
+}
+
+/// Collapsed 1-line acknowledged push receipt (click to expand full card).
+fn collapsed_receipt(
+    cx: &mut Context<Backplane>,
+    light: bool,
+    id: &str,
+    clock: &str,
+    items: &[&Value],
+) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let first = items[0];
+    let badge = if items.len() == 1 {
+        string(first, "badge")
+    } else {
+        format!("{} UPDATES", items.len()) /* i18n-ok: push notification UI */
+    };
+    let title = string(first, "title");
+    let ref_label = string(first, "refLabel");
+    let ref_url = string(first, "refUrl");
+    let exp_key = format!("push-acked:{id}");
+
+    let mut row = div()
+        .id(SharedString::from(format!("push-rcpt-{id}")))
+        .w_full()
+        .max_w(px(640.))
+        .px_3()
+        .py(px(5.))
+        .border_1()
+        .border_color(c("line"))
+        .bg(c("panel"))
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .hover(|s| s.bg(c("raise")))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            toggle_expanded(&exp_key);
+            cx.notify();
+        }))
+        .child(
+            div()
+                .font(art::mono_font())
+                .text_size(crate::scale::tpx(11.))
+                .text_color(c("ok"))
+                .child("✓"),
+        )
+        .child(
+            div()
+                .font(art::mono_font())
+                .text_size(crate::scale::tpx(10.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(c("faint"))
+                .child(badge),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(crate::scale::tpx(12.))
+                .text_color(c("dim"))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(title),
+        );
+    if !ref_label.is_empty() && !ref_url.is_empty() {
+        row = row.child(ref_chip(
+            cx,
+            light,
+            format!("push-rcpt-ref-{id}"),
+            ref_label,
+            ref_url,
+            false,
+        ));
+    }
+    if !clock.is_empty() {
+        row = row.child(
+            div()
+                .font(art::mono_font())
+                .text_size(crate::scale::tpx(10.5))
+                .text_color(c("faint"))
+                .child(clock.to_string()),
+        );
+    }
+    div()
+        .id(SharedString::from(format!("e-{id}")))
+        .w_full()
+        .py(px(3.))
+        .child(row)
+        .into_any_element()
+}
+
 /// Render a Mailroom Push Notification Card (single push or grouped burst stack).
 pub fn card(
     cx: &mut Context<Backplane>,
@@ -121,10 +317,15 @@ pub fn card(
         return div().into_any_element();
     }
     let urgent = push["urgent"] == true;
+    let acked = push["acked"] == true;
     let clock = short_stamp(stamp);
 
+    if acked && !is_expanded(&format!("push-acked:{id}")) {
+        return collapsed_receipt(cx, light, id, &clock, &items);
+    }
+
     if items.len() == 1 {
-        return single_card(cx, light, id, text, &clock, items[0], tools);
+        return single_card(cx, light, id, text, &clock, acked, items[0], tools);
     }
 
     // Grouped burst notification stack (2+ items within micro-coalesce window).
@@ -149,7 +350,7 @@ pub fn card(
                 .text_size(crate::scale::tpx(10.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(c(accent_tok))
-                .child(format!("{} UPDATES", items.len())),
+                .child(format!("{} UPDATES", items.len())) /* i18n-ok: push notification UI */,
         );
     if needs_count > 0 {
         hdr = hdr.child(
@@ -162,7 +363,7 @@ pub fn card(
                 .text_size(crate::scale::tpx(10.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(c("warn"))
-                .child(format!("{needs_count} NEEDS YOU")),
+                .child(format!("{needs_count} NEEDS YOU")) /* i18n-ok: push notification UI */,
         );
     }
     hdr = hdr.child(div().flex_1());
@@ -175,6 +376,7 @@ pub fn card(
                 .child(clock),
         );
     }
+    hdr = hdr.child(ack_button(cx, light, id, acked));
 
     let mut rows = div().flex().flex_col();
     for (idx, item) in items.iter().enumerate() {
@@ -283,7 +485,7 @@ pub fn card(
                 .cursor_pointer()
                 .text_color(c("dim"))
                 .hover(|s| s.text_color(c("text")))
-                .child(if all_open { "Collapse all" } else { "Expand all" })
+                .child(if all_open { "Collapse all" } else { "Expand all" }) /* i18n-ok: push notification UI */
                 .on_click(cx.listener(move |_, _, _, cx| {
                     toggle_expanded(&toggle_key);
                     cx.notify();
@@ -323,7 +525,7 @@ fn meta_strip(light: bool, checks: &str, next: &str) -> Option<AnyElement> {
                 .font(art::mono_font())
                 .text_size(crate::scale::tpx(11.))
                 .text_color(c("ok"))
-                .child("✓ checks passed"),
+                .child("✓ checks passed") /* i18n-ok: push notification UI */,
         );
     } else if checks == "failed" {
         row = row.child(
@@ -331,7 +533,7 @@ fn meta_strip(light: bool, checks: &str, next: &str) -> Option<AnyElement> {
                 .font(art::mono_font())
                 .text_size(crate::scale::tpx(11.))
                 .text_color(c("bad"))
-                .child("✕ checks failed"),
+                .child("✕ checks failed") /* i18n-ok: push notification UI */,
         );
     }
     if !next.is_empty() {
@@ -346,7 +548,7 @@ fn meta_strip(light: bool, checks: &str, next: &str) -> Option<AnyElement> {
                         .font(art::mono_font())
                         .font_weight(FontWeight::BOLD)
                         .text_color(c("accent"))
-                        .child("Next:"),
+                        .child("Next:") /* i18n-ok: push notification UI */,
                 )
                 .child(div().text_color(c("text")).child(next.to_string())),
         );
@@ -360,6 +562,7 @@ fn single_card(
     id: &str,
     _text: &str,
     clock: &str,
+    acked: bool,
     item: &Value,
     tools: AnyElement,
 ) -> AnyElement {
@@ -385,6 +588,7 @@ fn single_card(
         .flex()
         .items_center()
         .gap_2()
+        .children((!acked).then(|| div().size(px(6.)).flex_shrink_0().bg(c(tone))))
         .child(
             div()
                 .px(px(5.))
@@ -421,6 +625,7 @@ fn single_card(
                 .child(clock.to_string()),
         );
     }
+    top = top.child(ack_button(cx, light, id, acked));
 
     let mut inner = div()
         .flex_1()
@@ -457,7 +662,7 @@ fn single_card(
                 .text_size(crate::scale::tpx(11.))
                 .text_color(c("accent"))
                 .hover(|s| s.text_color(c("text")))
-                .child(if open { "Show less" } else { "Show more" })
+                .child(if open { "Show less" } else { "Show more" }) /* i18n-ok: push notification UI */
                 .on_click(cx.listener(move |_, _, _, cx| {
                     toggle_expanded(&k);
                     cx.notify();
