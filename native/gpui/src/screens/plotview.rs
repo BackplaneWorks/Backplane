@@ -692,20 +692,35 @@ pub fn outline(poly: &[f32], v: &View, w: f32, h: f32, out: &mut Vec<(f32, f32)>
     while out.len() > 1 { let (f, l) = (out[0], out[out.len() - 1]); if (f.0 - l.0).abs() < FINE && (f.1 - l.1).abs() < FINE { out.pop(); } else { break } }
 }
 
-/// A tap at window position `at` on canvas `slot`: the piece under it is lit and its info asked of the hub (the answer is the card), or, on nothing, the card goes.
+/// Resolve what a tap should select given the currently picked piece (`(chunk, info)`), whether a probe is active, and the hit under the cursor.
+/// Re-clicking the same piece toggles it off, and clicking open copper-pour space while something is already selected clears the selection
+/// instead of trapping the user on a full-board GND/power plane.
+pub fn resolve_tap(prev_picked: Option<(usize, u32)>, prev_has_probe: bool, found: Option<super::plot::Pick>) -> Option<super::plot::Pick> {
+    let p = found?;
+    if prev_picked == Some((p.chunk, p.info)) { return None }
+    if (prev_picked.is_some() || prev_has_probe) && p.is_zone() { return None }
+    Some(p)
+}
+
+/// A tap at window position `at` on canvas `slot`: the piece under it is lit and its info asked of the hub (the answer is the card), or, on nothing
+/// (or a toggle-off / empty-plane click while selected), the selection and probe clear.
 pub fn tap_at(app: &mut Backplane, slot: usize, key: &str, off: u32, at: (f32, f32), view: Option<View>, bounds: Option<Bounds<Pixels>>) {
     let (Some(v), Some(b)) = (view, bounds) else { return };
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let (x, y) = v.to_plot(at.0 - f32::from(b.origin.x), at.1 - f32::from(b.origin.y), w, h);
     let found = app.screens.plot.frame_for(key).and_then(|f| super::plot::hit(f, x, y, 14. / v.scale, off));
+    let prev_picked = app.screens.pv(slot).picked.as_ref().map(|p| (p.chunk, p.info));
+    let has_hub_probe = app.data["thread"]["viewer"]["probe"].as_str().map_or(false, |p| !p.is_empty());
+    let prev_has_probe = has_hub_probe || !app.screens.pv(slot).lit.is_empty();
+    let next = resolve_tap(prev_picked, prev_has_probe, found);
     let pv = app.screens.pv(slot); pv.card = None;
     for pv in app.screens.plots.mounted() { pv.lit.clear(); }
     let pv = app.screens.pv(slot);
-    match found {
+    match next {
         Some(p) => { let req = serde_json::json!({"key": key, "at": p.chunk, "idx": p.info}); pv.picked = Some(p); app.screens.pick_slot = Some(slot);
             if slot >= 3 { dock_request(app, slot, "pick", req); }
             else { let _ = app.tx.try_send(Command::Rpc("kicad.info".into(), crate::screens::settings::Secret(req), "pick")); } }
-        None => { pv.picked = None; if app.data["thread"]["viewer"]["probe"].as_str().map_or(false, |p| !p.is_empty()) { keep_probe(app, None); } }
+        None => { pv.picked = None; if has_hub_probe { keep_probe(app, None); } }
     }
 }
 
@@ -822,7 +837,8 @@ fn paint_plan(window: &mut Window, d: &serde_json::Value, v: &View, o: Point<Pix
     }
 }
 
-/// The tapped piece over everything: a stroke in a bright colour, a fill or a dot outlined in it.
+/// The tapped piece over everything: a stroke in a bright colour, a small fill or dot outlined in it, or a large copper pour / zone as a clean
+/// translucent fill (stroking a keyhole-bridged copper pour outline would illuminate every internal anti-pad slit edge across the board).
 fn paint_lit(window: &mut Window, p: &super::plot::Pick, v: &View, o: Point<Pixels>, w: f32, h: f32) {
     let pts: Vec<(f32, f32)> = p.pts.chunks_exact(2).map(|q| v.to_px(q[0], q[1], w, h)).collect();
     if pts.is_empty() { return }
@@ -839,6 +855,17 @@ fn paint_lit(window: &mut Window, p: &super::plot::Pick, v: &View, o: Point<Pixe
         let (ps, _) = chunk_paths(&c, v, o, w, h, 0.0, None);
         let col = color(&c, 1.0);
         for path in ps { window.paint_path(path, col); }
+        return
+    }
+    if p.is_zone() {
+        let mut simp = Vec::new();
+        outline(&p.pts, v, w, h, &mut simp);
+        if simp.len() >= 3 {
+            let mut pb = PathBuilder::fill();
+            for (i, q) in simp.iter().enumerate() { let q = point(o.x + px(q.0), o.y + px(q.1)); if i == 0 { pb.move_to(q) } else { pb.line_to(q) } }
+            pb.close();
+            if let Ok(path) = pb.build() { let zcol: Hsla = rgba(0xffe06644).into(); window.paint_path(path, zcol); }
+        }
         return
     }
     let mut pb = PathBuilder::stroke(px(2.5));
@@ -1032,14 +1059,36 @@ fn plot_down(this: &mut Backplane, slot: usize, e: &MouseDownEvent, window: &mut
     pv.down = scheme.selects(b, m).then_some(at);
     super::follow::person_input(this, slot); cx.notify();
 }
-/// A button came up: a press and release within 4 px of a selecting button is a tap, a double-click of it fits the plot again.
+/// Only double-clicking empty off-board background resets the camera to fit; double-clicking a trace, pad, via, or zone on the board
+/// must never yank the zoom all the way out.
+pub fn should_double_click_fit(selecting: bool, click_count: usize, is_tap: bool, hit_anything: bool) -> bool {
+    selecting && click_count >= 2 && is_tap && !hit_anything
+}
+
+/// A button came up: a press and release within 4 px of a selecting button is a tap; double-clicking empty off-board background fits the plot again.
 fn plot_up(this: &mut Backplane, slot: usize, key: &str, off: u32, e: &MouseUpEvent, cx: &mut Context<Backplane>) {
     if this.screens.pv(slot).drag_btn != Some(e.button) { return }
     let up = (f32::from(e.position.x), f32::from(e.position.y));
     let selecting = crate::mousecfg::plot().selects(crate::mousecfg::button(e.button).unwrap_or(crate::mouse::Button::Left), crate::mouse::Mods::NONE);
-    if selecting && e.click_count >= 2 { let pv = this.screens.pv(slot); pv.down = None; pv.drag = None; pv.drag_act = None; pv.view = None; cx.notify(); return }
     let (tap, view, bounds) = { let pv = this.screens.pv(slot); pv.drag = None; pv.drag_act = None; pv.drag_btn = None; (pv.down.take().filter(|d| (d.0 - up.0).abs() < 4. && (d.1 - up.1).abs() < 4.), pv.view, pv.bounds) };
-    if tap.is_some() { tap_at(this, slot, key, off, up, view, bounds); }
+    if tap.is_some() {
+        let hit_anything = if selecting && e.click_count >= 2 {
+            match (view, bounds) {
+                (Some(v), Some(b)) => {
+                    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+                    let (x, y) = v.to_plot(up.0 - f32::from(b.origin.x), up.1 - f32::from(b.origin.y), w, h);
+                    this.screens.plot.frame_for(key).and_then(|f| super::plot::hit(f, x, y, 14. / v.scale, off)).is_some()
+                }
+                _ => false,
+            }
+        } else { false };
+        if should_double_click_fit(selecting, e.click_count, true, hit_anything) {
+            this.screens.pv(slot).view = None;
+            cx.notify();
+            return;
+        }
+        tap_at(this, slot, key, off, up, view, bounds);
+    }
     cx.notify();
 }
 
@@ -1928,5 +1977,27 @@ mod tests {
         let s_fit = (1200.0 / sw).min(900.0 / sh) * 0.92;
         render_one("gpui_sch_zoom6x_u2_dark", &sch, View { cx: sb[0] + sw * 0.695, cy: sb[1] + sh * 0.505, scale: s_fit * 6.0 }, false);
         render_one("gpui_sch_zoom6x_u2_light", &sch, View { cx: sb[0] + sw * 0.695, cy: sb[1] + sh * 0.505, scale: s_fit * 6.0 }, true);
+    }
+    #[test] fn resolve_tap_toggles_off_same_piece_and_clears_on_background_zone() {
+        let trace = super::super::plot::Pick { chunk: 1, info: 7, layer: 12, area: 1_200, kind: 1, pts: vec![0., 0., 1000., 0.], r: 75. };
+        let gnd_zone = super::super::plot::Pick { chunk: 0, info: 1, layer: 5, area: 4_000_000, kind: 0, pts: vec![0., 0., 20000., 0., 20000., 20000., 0., 20000.], r: 0. };
+        // Fresh board: clicking trace picks trace; clicking zone directly picks zone.
+        assert_eq!(resolve_tap(None, false, Some(trace.clone())).map(|p| p.info), Some(7));
+        assert_eq!(resolve_tap(None, false, Some(gnd_zone.clone())).map(|p| p.info), Some(1));
+        // Re-clicking the same trace or same zone toggles selection off cleanly.
+        assert!(resolve_tap(Some((1, 7)), true, Some(trace.clone())).is_none());
+        assert!(resolve_tap(Some((0, 1)), true, Some(gnd_zone.clone())).is_none());
+        // With a trace selected (or any probe active), clicking empty copper-pour space clears instead of getting stuck on GND.
+        assert!(resolve_tap(Some((1, 7)), true, Some(gnd_zone.clone())).is_none());
+        assert!(resolve_tap(None, true, Some(gnd_zone)).is_none());
+        // Clicking a different trace switches selection straight to the new trace.
+        let trace2 = super::super::plot::Pick { chunk: 1, info: 9, ..trace };
+        assert_eq!(resolve_tap(Some((1, 7)), true, Some(trace2)).map(|p| p.info), Some(9));
+    }
+    #[test] fn double_click_on_board_piece_never_resets_zoom_while_off_board_does() {
+        assert!(!should_double_click_fit(true, 2, true, true), "double-clicking a trace/pad/zone on the board must keep zoom");
+        assert!(should_double_click_fit(true, 2, true, false), "double-clicking empty off-board background still fits");
+        assert!(!should_double_click_fit(true, 1, true, false), "single click off-board clears selection without fitting");
+        assert!(!should_double_click_fit(true, 2, false, false), "drag release never triggers double-click fit");
     }
 }

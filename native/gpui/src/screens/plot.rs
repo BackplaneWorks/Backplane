@@ -268,9 +268,16 @@ impl Store {
 }
 
 
+/// Minimum bounding-box area (in `Pick::area` units of 100 µm²) treated as a background copper pour / zone (25 mm², matching `plotview::EDGED`).
+pub const ZONE_AREA: u64 = 250_000;
+
 /// A piece a tap lies on: the chunk it is in (its index in the frame, which is the hub's `at`), its info index, its layer and its area (100 square micrometres).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick { pub chunk: usize, pub info: u32, pub layer: u32, pub area: u64, pub kind: u8, pub pts: Vec<f32>, pub r: f32 }
+impl Pick {
+    /// True when this pick is a large filled region (copper pour / plane zone >= 25 mm²) rather than a trace, via, or small pad.
+    pub fn is_zone(&self) -> bool { self.kind == 0 && self.area >= ZONE_AREA }
+}
 
 fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let (dx, dy) = (bx - ax, by - ay); let l2 = dx * dx + dy * dy;
@@ -291,10 +298,11 @@ fn distance(c: &Chunk, p: &Piece, x: f32, y: f32) -> f32 {
         _ => (pts.windows(4).step_by(2).map(|w| seg_dist(x, y, w[0], w[1], w[2], w[3])).fold(f32::MAX, f32::min) - c.r).max(0.),
     }
 }
-/// View.pick / Pick.best: of the pieces within `tol` micrometres of the tap on layers not hidden (`off` mask), one the tap is on beats one it is only near
-/// (a trace clicked beside a part's outline or text is the trace), then the smallest wins (a pad over the zone it sits in), then the one drawn on top.
+/// View.pick / Pick.best: of the pieces within `tol` micrometres of the tap on layers not hidden (`off` mask), traces/pads/vias and small fills
+/// always beat background copper pours (`>= ZONE_AREA`), then one the tap is directly on beats one it is only near (a trace clicked beside a part's
+/// outline or text is the trace), then the smallest wins, then the one drawn on top.
 pub fn hit(f: &Frame, x: f32, y: f32, tol: f32, off: u32) -> Option<Pick> {
-    let (mut best, mut best_on): (Option<Pick>, bool) = (None, false);
+    let mut best: Option<(Pick, (bool, bool, std::cmp::Reverse<u64>, u32))> = None;
     for (ci, c) in f.chunks.iter().enumerate() {
         if c.layer < 32 && (off >> c.layer) & 1 == 1 { continue }
         if c.has_bbox && (x < c.bbox[0] - tol || x > c.bbox[2] + tol || y < c.bbox[1] - tol || y > c.bbox[3] + tol) { continue }
@@ -303,12 +311,16 @@ pub fn hit(f: &Frame, x: f32, y: f32, tol: f32, off: u32) -> Option<Pick> {
             if x < b[0] - tol || x > b[2] + tol || y < b[1] - tol || y > b[3] + tol { continue }
             let d = distance(c, p, x, y);
             if d > tol { continue }
-            let (area, on) = ((((b[2] - b[0]).max(1.) * (b[3] - b[1]).max(1.)) / 100.).min(4e9) as u64, d <= tol * 0.25);
-            let take = match &best { None => true, Some(o) => (on && !best_on) || (on == best_on && (area < o.area || (area == o.area && c.layer >= o.layer))) };
-            if take { best_on = on; best = Some(Pick { chunk: ci, info: p.info, layer: c.layer, area, kind: p.kind, pts: c.pts[p.at as usize..p.at as usize + p.n as usize * 2].to_vec(), r: c.r }) }
+            let area = (((b[2] - b[0]).max(1.) * (b[3] - b[1]).max(1.)) / 100.).min(4e9) as u64;
+            let non_zone = !(p.kind == 0 && area >= ZONE_AREA);
+            let on = non_zone && d <= tol * 0.25;
+            let rank = (non_zone, on, std::cmp::Reverse(area), c.layer);
+            if best.as_ref().map_or(true, |(_, r)| rank >= *r) {
+                best = Some((Pick { chunk: ci, info: p.info, layer: c.layer, area, kind: p.kind, pts: c.pts[p.at as usize..p.at as usize + p.n as usize * 2].to_vec(), r: c.r }, rank));
+            }
         }
     }
-    best
+    best.map(|(p, _)| p)
 }
 
 /// The versions history.refs lists (the Compare menu): where the repository is, its top folder, and a row (kind, label, commit) for HEAD, the branch point, branches, tags and commits.
@@ -578,6 +590,16 @@ mod tests {
         let (trace, text) = (mk(5, 1, &[0., 0., 10000., 0.], 8), mk(16, 1, &[5000., 140., 5300., 140.], 9));
         let h = Frame { chunks: vec![Arc::new(trace), Arc::new(text)], ..Default::default() };
         assert_eq!(hit(&h, 5100., 10., 100., 0).map(|p| p.info), Some(8)); assert_eq!(hit(&h, 5100., 130., 100., 0).map(|p| p.info), Some(9), "on the text: the text");
+        // near-click next to a trace sitting over a full-board copper pour: the trace must win over the zone (even when d > tol * 0.25)
+        let gnd = mk(5, 0, &[0., 0., 20000., 0., 20000., 20000., 0., 20000.], 10);
+        let sig = mk(12, 1, &[1000., 5000., 9000., 5000.], 11);
+        let board = Frame { chunks: vec![Arc::new(gnd), Arc::new(sig)], ..Default::default() };
+        let near = hit(&board, 5000., 5120., 100., 0).expect("trace within tolerance");
+        assert_eq!(near.info, 11, "a trace within tap tolerance beats the underlying copper pour");
+        assert!(!near.is_zone());
+        let empty_pour = hit(&board, 15000., 15000., 100., 0).expect("open copper pour");
+        assert_eq!(empty_pour.info, 10);
+        assert!(empty_pour.is_zone(), "copper pour >= 25 mm^2 is classified as a zone");
     }
     #[test] fn the_card_is_a_title_and_key_value_rows_without_the_group() {
         let c = card("Pad;ref=U1;pin=3;net=GND;g=7").unwrap();
