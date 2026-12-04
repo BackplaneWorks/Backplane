@@ -372,7 +372,7 @@ mod tests {
         };
         let d = data(&ps, "file", 0, 5, &q);
         let r = &d["readiness"];
-        assert_eq!((r["total"], r["in_stock"], r["low"], r["out"], r["unknown"], r["unassigned"]), (json!(5), json!(1), json!(1), json!(1), json!(1), json!(1)));
-        assert_eq!((r["basic"], r["preferred"], r["extended"], r["extended_fee_est"], r["issues"], r["ready"]), (json!(1), json!(1), json!(1), json!(3), json!(4), json!(false)));
+        assert_eq!((r["total"].as_u64(), r["in_stock"].as_u64(), r["low"].as_u64(), r["out"].as_u64(), r["unknown"].as_u64(), r["unassigned"].as_u64()), (Some(5), Some(1), Some(1), Some(1), Some(1), Some(1)));
+        assert_eq!((r["basic"].as_u64(), r["preferred"].as_u64(), r["extended"].as_u64(), r["extended_fee_est"].as_u64(), r["issues"].as_u64(), r["ready"].as_bool()), (Some(1), Some(1), Some(1), Some(3), Some(4), Some(false)));
     }
 }
