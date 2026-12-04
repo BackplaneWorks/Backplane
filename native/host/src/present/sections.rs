@@ -1110,15 +1110,12 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
           recent.push((t.activity, concise(chat_row(st, c, id, t))));
       }
       recent.sort_by(|a, b| b.0.cmp(&a.0));
-      recent.truncate(RECENT_ROWS);
       if !recent.is_empty() {
           // folded, it still lists what the person has not read (a result waiting for a look is theirs to act on); the read ones are behind the fold
           let open = c.open.contains("sec:recent") || !c.query.is_empty();
-          let unread_ids: Vec<String> = recent.iter().filter(|x| x.1["unread"] == true)
-              .map(|x| text_of(&x.1, "id").rsplit('|').next().unwrap_or("").to_string())
-              .filter(|id| !id.is_empty()).collect();
-          let (n, un) = (recent.len(), unread_ids.len());
-          let shown: Vec<Value> = if open { recent.into_iter().map(|x| x.1).collect() } else {
+          let un = recent.iter().filter(|x| x.1["unread"] == true).count();
+          let n = recent.len();
+          let shown: Vec<Value> = if open { recent.into_iter().take(PAGE).map(|x| x.1).collect() } else {
               recent.into_iter().map(|x| x.1).filter(|r| r["unread"] == true).take(RECENT_FOLDED).map(|mut r| { if let Some(o) = r.as_object_mut() { for k in ["detail", "next"] { o.remove(k); } } r }).collect() };
           // shut with something unread it is "Unread n" (n unread, the first RECENT_FOLDED listed and `more` saying how many are behind
           // it); open, or with nothing unread, "Recently finished n" (without repeating "<n> unread" when every row is unread)
@@ -1130,7 +1127,7 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
           let mut sec = json!({"id":"recent","kind":"threads","title":if news { "Unread" } else { "Recently finished" },"count":if news { un } else { n },"fold":true,"open":open,"toggle":"sec:recent",
               "summary":if open && un > 0 && un < n { format!("{un} unread") } else if news { names } else { String::new() },"summaryTone":if open && un > 0 && un < n { "ok" } else { "" },"more":more,"rows":shown});
           if un > 0 && c.query.is_empty() {
-              sec["headAction"] = json!({"label":"Mark all read","action":"recent-read-all","value":unread_ids.join("\u{1f}"),"hint":"Mark all finished results as read"});
+              sec["headAction"] = json!({"label":"Mark all read","action":"recent-read-all","value":"*","hint":"Mark all finished results as read"});
           }
           out.push(sec); } }
     // Reminders & tasks: what is coming up (the reminders set, the open items of the task board), as the bots' ticker last read them
@@ -1467,14 +1464,31 @@ pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts
             if sets.is_empty() { return None } sets.push((SWEPT.to_string(), String::new()));
             Some(Act { sets, ..none() })
         }
-        // Mark all read (Recently finished / Unread head): mark every listed finished thread's newest reply as read
+        // Mark all read (Recently finished / Unread head): mark every unread finished thread's newest reply as read ("*" = all unread, or explicit ids)
         "recent-read-all" => {
             let mut sets = vec![];
-            for raw in value.split('\u{1f}').filter(|s| !s.is_empty()) {
-                let tid = raw.rsplit('|').next().unwrap_or(raw);
+            let mut seen = HashSet::new();
+            let mark = |tid: &str, sets: &mut Vec<(String, String)>, seen: &mut HashSet<String>| {
+                if !seen.insert(tid.to_string()) { return }
                 let out = { let o = get(st, &format!("autosettle.output.{tid}")); if o.is_empty() { st.ext.sum.get(tid).map_or("", |s| s.output.as_str()) } else { o } };
                 if !out.is_empty() && out != get(st, &format!("autosettle.read.{tid}")) {
                     sets.push((format!("autosettle.read.{tid}"), out.to_string()));
+                }
+            };
+            if value == "*" {
+                for p in rows {
+                    for t in &p.threads {
+                        if t.archived || !t.machine.is_empty() || st.swarm_of.contains_key(&t.id) { continue }
+                        let f = facts(st, p, t, now);
+                        if listed(&f) && !snoozed(&f, now) && unread(&f) && now.saturating_sub(f.t.activity) <= UNREAD_KEEP {
+                            mark(&f.t.id, &mut sets, &mut seen);
+                        }
+                    }
+                }
+            } else {
+                for raw in value.split('\u{1f}').filter(|s| !s.is_empty()) {
+                    let tid = raw.rsplit('|').next().unwrap_or(raw);
+                    mark(tid, &mut sets, &mut seen);
                 }
             }
             if sets.is_empty() { return None }
