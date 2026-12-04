@@ -173,7 +173,8 @@ async fn data_budget(port: u16) {
 // (+1024: each project row's menu now carries `New folder…` (~85 B × 8))
 // (+2048: each project row's menu now carries `Waiting on` with its six kinds, and the row its `age` (~215 B × 8))
 // (+512: every thread row and section head names its status glyph, and the heads that fold say how (`glyph`, `fold`, `open`, `toggle`: 2026-12-03))
-const LISTS_MAX: usize = 36 * 1024 + 512 + 1024 + 2048 + 512;
+// (+128: each of the sidebar's three panes says whether it is open and its share of the height (`open`, `size`: 2026-12-04))
+const LISTS_MAX: usize = 36 * 1024 + 512 + 1024 + 2048 + 512 + 128;
 const OPEN_MAX: usize = 8 * 1024;
 
 // ---- Phase 1: compressed, one round trip (docs/PHONE-DATA.md, Compression and one-round-trip reads) ----
