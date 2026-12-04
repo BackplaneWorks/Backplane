@@ -150,10 +150,17 @@ struct DataRoot: View {
         }
         else { client.opened(url) }
     }
-    // a picture from another app (Open in / Share, Files): a copy in the app's Inbox, or a file it may read for a moment
+    // a picture or video from another app (Open in / Share, Files): a copy in the app's Inbox, or a file it may read for a moment
     private func take(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if VideoMedia.isVideo(url: url) {
+            guard let staged = try? VideoMedia.stageTemporaryCopy(from: url) else { return }
+            if url.path.contains("/Inbox/") { try? FileManager.default.removeItem(at: url) }
+            client.incomingFiles.append(staged)
+            Task { try? await Task.sleep(for: .milliseconds(600)); if !client.incomingFiles.isEmpty { client.say("Picture ready: open a thread to send it.") } }
+            return
+        }
         guard let d = try? Data(contentsOf: url), UIImage(data: d) != nil else { return }
         if url.path.contains("/Inbox/") { try? FileManager.default.removeItem(at: url) }
         client.incomingImages.append(d)
@@ -1160,8 +1167,9 @@ struct DataNewThreadSheet: View {
     @State private var choice = DNewThreadChoice()
     @State private var chip = ""
     @State private var picking = false
-    // a thread can start with pictures, as a reply carries them: Attach (a photo, or one taken now) and Draw, sent with the first message
+    // a thread can start with pictures or videos, as a reply carries them: Attach (a photo/video, or one taken now) and Draw, sent with the first message
     @State private var pending: [Data] = []
+    @State private var pendingVideos: [URL] = []
     @State private var picked: [PhotosPickerItem] = []
     @State private var photoLibrary = false
     @State private var camera = false
@@ -1198,6 +1206,18 @@ struct DataNewThreadSheet: View {
             }.frame(minHeight: 120).dbox(BackplaneDesign.accent)
             if !error.isEmpty { Text(Tr.t(error)).dmono(12).foregroundStyle(BackplaneDesign.bad) }
             DataPendingPics(pending: $pending)
+            if !pendingVideos.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(pendingVideos, id: \.self) { u in
+                            DataPendingVideoThumb(url: u) {
+                                pendingVideos.removeAll { $0 == u }
+                                try? FileManager.default.removeItem(at: u)
+                            }
+                        }
+                    }
+                }.accessibilityIdentifier("data.thread.new.videos")
+            }
             HStack(spacing: 6) {
                 if client.has("picker") {
                     let pv = choice.provider.flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
@@ -1229,15 +1249,23 @@ struct DataNewThreadSheet: View {
         .presentationDetents([.medium, .large]).dataSheet()
         .sheet(isPresented: $picking) { DataPickerSheet(client: client, thread: nil, choice: $choice) }
         .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
-        .photosPicker(isPresented: $photoLibrary, selection: $picked, maxSelectionCount: max(1, 4 - pending.count), matching: .images)
+        .photosPicker(isPresented: $photoLibrary, selection: $picked, maxSelectionCount: max(1, 4 - pending.count - pendingVideos.count), matching: .any(of: [.images, .videos]))
         .fullScreenCover(isPresented: $camera) { DCamera { d in camera = false; if let d { add([d]) } }.ignoresSafeArea() }
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             Task {
                 var raw: [Data] = []
-                for it in items { if let d = try? await it.loadTransferable(type: Data.self) { raw.append(d) } }
+                for it in items {
+                    if VideoMedia.isVideoItem(it) {
+                        if let movie = try? await it.loadTransferable(type: PickedMovie.self) {
+                            if pending.count + pendingVideos.count < 4 { pendingVideos.append(movie.url) }
+                        }
+                    } else if let d = try? await it.loadTransferable(type: Data.self) {
+                        raw.append(d)
+                    }
+                }
                 picked = []
-                add(raw)
+                if !raw.isEmpty { add(raw) }
             }
         }
         .task(id: choice) { if client.has("picker") { chip = (try? await client.picker(thread: nil, choice))?.chip ?? chip } }
@@ -1245,8 +1273,20 @@ struct DataNewThreadSheet: View {
     private func start() async {
         busy = true; defer { busy = false }
         do {
-            let t = try await client.createThread(project: runTo, text: text, choice: choice, images: pending)
-            dismiss(); started(t.id)
+            if pendingVideos.isEmpty {
+                let t = try await client.createThread(project: runTo, text: text, choice: choice, images: pending)
+                dismiss(); started(t.id)
+            } else {
+                let t = try await client.createThread(project: runTo, text: "", choice: choice, images: [])
+                var uploaded: [DAttachedFile] = []
+                for u in pendingVideos {
+                    defer { try? FileManager.default.removeItem(at: u) }
+                    uploaded.append(try await client.attachFile(t.id, url: u))
+                }
+                pendingVideos = []
+                client.send(t.id, text, images: pending, files: uploaded)
+                dismiss(); started(t.id)
+            }
         } catch { self.error = error.localizedDescription }
     }
     // pictures chosen, taken or drawn: shrunk off the main thread, at most four to a message (as the thread's composer)
@@ -1549,22 +1589,47 @@ struct DataThreadView: View {
         .sheet(isPresented: $modelSheet) { DataPickerSheet(client: client, thread: id, choice: $noChoice) }
         // full screen, not a sheet: a pen stroke downward must not swipe it away
         .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
-        .photosPicker(isPresented: $photoLibrary, selection: $picked, maxSelectionCount: max(1, 4 - pending.count), matching: .images)
+        .photosPicker(isPresented: $photoLibrary, selection: $picked, maxSelectionCount: max(1, 4 - pending.count), matching: .any(of: [.images, .videos]))
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item]) { r in
             guard case .success(let url) = r else { return }
             uploading = url.lastPathComponent; notice = ""
             Task { do { pendingFiles.append(try await client.attachFile(id, url: url)) } catch { notice = (error as? DError)?.message ?? Tr.k("upload.failed") }; uploading = "" }
         }
         .fullScreenCover(isPresented: $camera) { DCamera { d in camera = false; if let d { add([d]) } }.ignoresSafeArea() }
-        // a picture another app handed over waits here, like one chosen from Photos (a modifier of its own: the body's chain is at the type checker's limit)
-        .modifier(DIncomingImages(client: client) { add($0) })
+        // a picture or video another app handed over waits here, like one chosen from Photos (a modifier of its own: the body's chain is at the type checker's limit)
+        .modifier(DIncomingImages(client: client, add: { add($0) }, addFiles: { urls in
+            Task {
+                for u in urls {
+                    uploading = u.lastPathComponent; notice = ""
+                    do { pendingFiles.append(try await client.attachFile(id, url: u)) }
+                    catch { notice = (error as? DError)?.message ?? Tr.k("upload.failed") }
+                    try? FileManager.default.removeItem(at: u)
+                    uploading = ""
+                }
+            }
+        }))
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             Task {
                 var raw: [Data] = []
-                for it in items { if let d = try? await it.loadTransferable(type: Data.self) { raw.append(d) } }
+                for it in items {
+                    if VideoMedia.isVideoItem(it) {
+                        uploading = "…"; notice = ""
+                        if let movie = try? await it.loadTransferable(type: PickedMovie.self) {
+                            uploading = movie.url.lastPathComponent
+                            do { pendingFiles.append(try await client.attachFile(id, url: movie.url)) }
+                            catch { notice = (error as? DError)?.message ?? Tr.k("upload.failed") }
+                            try? FileManager.default.removeItem(at: movie.url)
+                        } else {
+                            notice = Tr.k("upload.failed")
+                        }
+                        uploading = ""
+                    } else if let d = try? await it.loadTransferable(type: Data.self) {
+                        raw.append(d)
+                    }
+                }
                 picked = []
-                add(raw)
+                if !raw.isEmpty { add(raw) }
             }
         }
         .onAppear {
@@ -1723,7 +1788,13 @@ struct DataThreadView: View {
                 if !pendingFiles.isEmpty || !uploading.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(pendingFiles, id: \.self) { f in DataFileChip(name: f.name) { pendingFiles.removeAll { $0 == f } } }
+                            ForEach(pendingFiles, id: \.self) { f in
+                                if VideoMedia.isVideo(name: f.name) {
+                                    DataVideoChip(client: client, file: f) { pendingFiles.removeAll { $0 == f } }
+                                } else {
+                                    DataFileChip(name: f.name) { pendingFiles.removeAll { $0 == f } }
+                                }
+                            }
                             if !uploading.isEmpty { Text(Tr.gpui_attach_uploading(name: uploading)).dmono(12).foregroundStyle(BackplaneDesign.faint) }
                         }
                     }.accessibilityIdentifier("data.pending.files")
@@ -1887,12 +1958,15 @@ struct DataThreadView: View {
     }
 }
 
-/// The open thread takes the pictures another app handed over (DataClient.incomingImages) into its composer.
+/// The open thread takes the pictures or videos another app handed over (DataClient.incomingImages / incomingFiles) into its composer.
 struct DIncomingImages: ViewModifier {
     let client: DataClient
     let add: ([Data]) -> Void
+    var addFiles: (([URL]) -> Void)? = nil
     func body(content: Content) -> some View {
-        content.onChange(of: client.incomingImages, initial: true) { _, d in if !d.isEmpty { client.incomingImages = []; add(d) } }
+        content
+            .onChange(of: client.incomingImages, initial: true) { _, d in if !d.isEmpty { client.incomingImages = []; add(d) } }
+            .onChange(of: client.incomingFiles, initial: true) { _, urls in if !urls.isEmpty { client.incomingFiles = []; addFiles?(urls) } }
     }
 }
 
@@ -2125,7 +2199,13 @@ struct DataEntryRow: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(entry.localImages.enumerated()), id: \.offset) { _, d in DataLocalImage(data: d) }
                         if entry.localImages.isEmpty { ForEach(entry.attachments) { a in DataAttachmentImage(client: client, attachment: a) } }
-                        ForEach(entry.attached, id: \.self) { f in DataFileChip(name: f.name).accessibilityIdentifier("data.entry.file") }
+                        ForEach(entry.attached, id: \.self) { f in
+                            if VideoMedia.isVideo(name: f.name) {
+                                DataVideoChip(client: client, file: f).accessibilityIdentifier("data.entry.video")
+                            } else {
+                                DataFileChip(name: f.name).accessibilityIdentifier("data.entry.file")
+                            }
+                        }
                         if !entry.text.isEmpty { DLinkText(text: entry.text, thread: thread).foregroundStyle(BackplaneDesign.text).lineSpacing(3) }
                     }.padding(.horizontal, 10).padding(.vertical, 8).dbox(fill: BackplaneDesign.raised, radius: DRadius.card)
                     // long-press: Reply, Copy, and Restore to before this when the hub has the snapshot before the turn this message started

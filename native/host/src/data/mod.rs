@@ -773,8 +773,8 @@ fn recalled(id: &str) -> Option<Value> { SENT.lock().unwrap().as_ref().and_then(
 
 const MAX_ATTACH: usize = 4;
 const MAX_ATTACH_BYTES: usize = 8 << 20;
-fn mime_ok(m: &str) -> bool { matches!(m, "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/heic" | "image/heif") }
-fn mime_of(name: &str) -> &'static str { match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() { "jpg" | "jpeg" => "image/jpeg", "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "heic" => "image/heic", "heif" => "image/heif", _ => "application/octet-stream" } }
+fn mime_ok(m: &str) -> bool { matches!(m, "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/heic" | "image/heif" | "video/mp4" | "video/quicktime" | "video/webm" | "video/x-m4v" | "video/3gpp") }
+fn mime_of(name: &str) -> &'static str { match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() { "jpg" | "jpeg" => "image/jpeg", "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "heic" => "image/heic", "heif" => "image/heif", "mp4" => "video/mp4", "mov" => "video/quicktime", "webm" => "video/webm", "m4v" => "video/x-m4v", "3gp" => "video/3gpp", _ => "application/octet-stream" } }
 /// Stores a message's images under `<home>/attachments/<thread>/` (safe names, 0600) and returns their metadata and paths.
 fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value>, Vec<String>), Value> {
     use base64::Engine; use crate::plat::fs::{DirBuilderExt, OpenOptionsExt}; use std::io::Write;
@@ -784,7 +784,7 @@ fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value
     let (mut meta, mut paths) = (vec![], vec![]);
     for x in xs {
         let (name, mime) = (s(x, "name"), s(x, "mime"));
-        if !mime_ok(mime) { return Err(err("images only: jpeg, png, webp, gif, heic")) }
+        if !mime_ok(mime) { return Err(err("images and videos only: jpeg, png, webp, gif, heic, mp4, mov, webm, m4v")) }
         let bytes = base64::engine::general_purpose::STANDARD.decode(s(x, "data")).map_err(|_| err("an image is not valid base64"))?;
         if bytes.is_empty() || bytes.len() > MAX_ATTACH_BYTES { return Err(err("an image must be 1 byte to 8 MB")) }
         let key = hex::encode(&crate::net::pairing::urandom(8));

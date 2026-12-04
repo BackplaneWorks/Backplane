@@ -51,6 +51,19 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="backplane" android:host="enterprise" android:path="/callback" />
             </intent-filter>
+            <!-- Share photos and videos from Gallery / Photos / Files directly into Backplane -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
         </activity>
         <!-- while threads work: keeps the socket, so a thread's alert reaches the phone (LiveService.kt) -->
         <service

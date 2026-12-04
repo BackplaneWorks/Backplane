@@ -584,11 +584,13 @@ impl crate::api::RpcHandler for PushState {
 }
 #[test] fn data_a_messages_attached_files_are_listed() {
     // a file (not a picture) sent with a message: its line is not shown, so the entry lists it for the phone's chip, by its own name
-    let t = "read this\n\n[attachment: /h/attachments/t1/k9f-data sheet.pdf]\n[attachment: /h/attachments/t1/k1-x.png]\n[attachment: /p/notes.csv]";
-    assert_eq!(super::attached_files(t), vec![json!({"name":"data sheet.pdf","path":"/h/attachments/t1/k9f-data sheet.pdf"}), json!({"name":"notes.csv","path":"/p/notes.csv"})]);
+    let t = "read this\n\n[attachment: /h/attachments/t1/k9f-data sheet.pdf]\n[attachment: /h/attachments/t1/k1-x.png]\n[attachment: /p/notes.csv]\n[attachment: /h/attachments/t1/v2-demo.mp4]";
+    assert_eq!(super::attached_files(t), vec![json!({"name":"data sheet.pdf","path":"/h/attachments/t1/k9f-data sheet.pdf"}), json!({"name":"notes.csv","path":"/p/notes.csv"}), json!({"name":"demo.mp4","path":"/h/attachments/t1/v2-demo.mp4"})]);
     assert!(super::attached_files("hi\n\n[attachment: /a/x.jpg]").is_empty(), "pictures come as attachments");
     assert!(super::attached_files("no lines here").is_empty());
     assert_eq!(shown_text(t), "read this");
+    assert!(super::mime_ok("video/mp4") && super::mime_ok("video/quicktime") && super::mime_ok("video/webm") && super::mime_ok("video/x-m4v"));
+    assert_eq!((super::mime_of("clip.mp4"), super::mime_of("clip.MOV"), super::mime_of("clip.webm"), super::mime_of("clip.m4v")), ("video/mp4", "video/quicktime", "video/webm", "video/x-m4v"));
 }
 #[test] fn data_a_messages_attachment_lines_are_not_shown() {
     assert_eq!(shown_text("hi\n\n[attachment: /a/x.png]\n[attachment: /a/y.jpg]"), "hi");

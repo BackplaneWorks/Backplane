@@ -72,6 +72,7 @@ final class DataClient {
     var linkNote = ""
     /// pictures another app handed over (Open in / Share, an image file): the open thread's composer takes them, else the next thread opened
     var incomingImages: [Data] = []
+    var incomingFiles: [URL] = []
     /// a project a link named: the list opens its group and scrolls to it
     var focusProject = ""
     #if DEBUG

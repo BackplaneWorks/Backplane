@@ -826,7 +826,7 @@ function mountApp(): void {
 
   let voice: VoiceController;
   const composer = new ComposerView(centerEl, {
-    onSend: (text, attachments) => { void sendMessage(text, attachments); },
+    onSend: (text, attachments, videos) => { void sendMessage(text, attachments, videos); },
     onRunCommand: (text) => { void runSlashCommand(text); },
     onInterrupt: () => {
       if (selectedThreadId) void hub.rpc("turn.interrupt", { thread: selectedThreadId }).catch(() => {});
@@ -2437,9 +2437,26 @@ function mountApp(): void {
     );
   }
 
+  async function uploadAttachedFile(threadId: string, file: File): Promise<{ name: string; path: string }> {
+    const key = Math.random().toString(16).slice(2, 10);
+    const name = file.name || "video.mp4";
+    const url = `/attach?thread=${encodeURIComponent(threadId)}&key=${encodeURIComponent(key)}&name=${encodeURIComponent(name)}`;
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    const j = await resp.json().catch(() => ({})) as { attached?: string; text?: string };
+    if (!resp.ok || !j.attached) {
+      throw new Error(j.text || "Upload failed");
+    }
+    return { name, path: j.attached };
+  }
+
   async function sendMessage(
     text: string,
     attachments: Array<{ name: string; mime: string; data: string }> = [],
+    videos: Array<{ name: string; mime: string; file: File; previewUrl: string }> = [],
   ): Promise<void> {
     if (!selectedThreadId) return;
     const gen = threadGen;
@@ -2455,21 +2472,39 @@ function mountApp(): void {
       at: Date.now(),
       clientId,
       ...(reply ? { replyTo: { id: reply.id, quote: replyLine(reply.text) } } : {}),
-      attachments: attachments.map((a) => ({
-        name: a.name,
-        mime: a.mime,
-        previewUrl: `data:${a.mime};base64,${a.data}`,
-      })),
+      attachments: [
+        ...attachments.map((a) => ({
+          name: a.name,
+          mime: a.mime,
+          previewUrl: `data:${a.mime};base64,${a.data}`,
+        })),
+        ...videos.map((v) => ({
+          name: v.name,
+          mime: v.mime,
+          previewUrl: v.previewUrl,
+        })),
+      ],
     });
     try {
+      const uploaded: Array<{ name: string; path: string }> = [];
+      for (const v of videos) {
+        uploaded.push(await uploadAttachedFile(threadId, v.file));
+      }
+      const trimmed = text.trimEnd();
+      const fullText = uploaded.length > 0
+        ? `${trimmed}${trimmed ? "\n\n" : ""}${uploaded.map((u) => `[attachment: ${u.path}]`).join("\n")}`
+        : text;
       const params: Record<string, unknown> = {
         thread: threadId,
-        text,
+        text: fullText,
         clientId,
       };
       if (attachments.length > 0) params.attachments = attachments;
       if (reply) params.replyTo = { id: reply.id, text: reply.text };
       const res = await hub.rpc<{ entry?: EntryItem }>("message.send", params);
+      for (const v of videos) {
+        if (v.previewUrl.startsWith("blob:")) URL.revokeObjectURL(v.previewUrl);
+      }
       void refreshQueue(threadId);
       if (gen !== threadGen || selectedThreadId !== threadId) return;
       if (res.entry) chat.upsertEntry(res.entry);

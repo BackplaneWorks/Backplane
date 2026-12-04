@@ -88,4 +88,15 @@ mod tests {
         let imgs = read_images(&text); assert_eq!(imgs, vec![("image/png".to_string(), "AQID".to_string())]);
         let l: Value = serde_json::from_str(&claude_line(&text, &imgs, "U")).unwrap(); assert_eq!(l["uuid"], "U"); assert_eq!(l["message"]["content"][0]["type"], "image"); assert_eq!(l["message"]["content"][1]["text"], text.as_str());
     }
+    #[test] fn video_attachments_stay_paths_and_are_never_inlined_as_images() {
+        let r = tmp("vid");
+        let paths: Vec<_> = ["clip.mp4", "demo.mov", "rec.webm", "short.m4v"].iter().map(|n| {
+            let p = r.join(n); std::fs::write(&p, b"\x00\x00\x00\x18ftypmp42").unwrap(); p
+        }).collect();
+        let text = format!("watch these\n\n{}", paths.iter().map(|p| format!("[attachment: {}]", p.display())).collect::<Vec<_>>().join("\n"));
+        assert_eq!(att_paths(&text).len(), 4);
+        for p in &paths { assert_eq!(mime(&p.to_string_lossy()), ""); }
+        assert!(read_images(&text).is_empty(), "videos must never be base64-inlined as images");
+        assert!(image_blocks(&text).is_empty(), "videos must never produce image content blocks");
+    }
 }

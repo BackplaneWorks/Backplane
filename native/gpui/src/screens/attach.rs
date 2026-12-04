@@ -126,6 +126,7 @@ impl Previews {
 pub fn raw_id(id: &str) -> &str { id.rsplit('|').next().unwrap_or(id) }
 
 pub fn ext_of_name(name: &str) -> String { name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default() }
+pub fn is_video_ext(ext: &str) -> bool { matches!(ext, "mp4" | "mov" | "m4v" | "webm" | "3gp" | "mkv") }
 
 /// Everything attaching needs; one call from main.rs per composer event.
 pub struct Attacher { pub target: Option<Target>, pub previews: Previews, pub current: Current }
@@ -199,7 +200,7 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, previews: &Previews, thre
         let thumb = previews.get(&label).filter(|_| it["image"].as_bool().unwrap_or(false));
         let mark = match thumb {
             Some(img) => div().relative().size(px(64.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).child(gpui::img(ImageSource::Image(img)).id(("att-img", i)).size(px(64.)).object_fit(ObjectFit::Contain)).children(badge).into_any_element(),
-            /* i18n-ok: drawn through trs */ None => div().relative().children(badge).size(px(40.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(crate::i18n::trs(if it["image"].as_bool().unwrap_or(false) { "IMG" } else { "FILE" })).into_any_element(),
+            /* i18n-ok: drawn through trs */ None => div().relative().children(badge).size(px(40.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(crate::i18n::trs(if it["image"].as_bool().unwrap_or(false) { "IMG" } else if is_video_ext(&ext_of_name(&label)) { "VIDEO" } else { "FILE" })).into_any_element(),
         };
         row = row.child(div().id(("att", i)).flex().items_center().gap_2().pr_2().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.))
             .child(mark).child(div().max_w(px(180.)).overflow_hidden().whitespace_nowrap().child(label))
