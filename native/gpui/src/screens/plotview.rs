@@ -692,12 +692,13 @@ pub fn outline(poly: &[f32], v: &View, w: f32, h: f32, out: &mut Vec<(f32, f32)>
     while out.len() > 1 { let (f, l) = (out[0], out[out.len() - 1]); if (f.0 - l.0).abs() < FINE && (f.1 - l.1).abs() < FINE { out.pop(); } else { break } }
 }
 
-/// Resolve what a tap should select given the currently picked piece (`(chunk, info)`), whether a probe is active, and the hit under the cursor.
-/// Re-clicking the same piece toggles it off, and clicking open copper-pour space while something is already selected clears the selection
-/// instead of trapping the user on a full-board GND/power plane.
-pub fn resolve_tap(prev_picked: Option<(usize, u32)>, prev_has_probe: bool, found: Option<super::plot::Pick>) -> Option<super::plot::Pick> {
+/// Resolve what a tap should select given the currently picked piece, whether a probe is active, and the hit under the cursor.
+/// Re-clicking the exact same piece (matching geometry, not just shared net/layer info index) toggles it off, clicking a different
+/// segment of the same trace switches selection to that segment, and clicking open copper-pour space while something is already
+/// selected clears the selection instead of trapping the user on a full-board GND/power plane.
+pub fn resolve_tap(prev_picked: Option<&super::plot::Pick>, prev_has_probe: bool, found: Option<super::plot::Pick>) -> Option<super::plot::Pick> {
     let p = found?;
-    if prev_picked == Some((p.chunk, p.info)) { return None }
+    if prev_picked == Some(&p) { return None }
     if (prev_picked.is_some() || prev_has_probe) && p.is_zone() { return None }
     Some(p)
 }
@@ -709,10 +710,10 @@ pub fn tap_at(app: &mut Backplane, slot: usize, key: &str, off: u32, at: (f32, f
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let (x, y) = v.to_plot(at.0 - f32::from(b.origin.x), at.1 - f32::from(b.origin.y), w, h);
     let found = app.screens.plot.frame_for(key).and_then(|f| super::plot::hit(f, x, y, 14. / v.scale, off));
-    let prev_picked = app.screens.pv(slot).picked.as_ref().map(|p| (p.chunk, p.info));
+    let prev_picked = app.screens.pv(slot).picked.clone();
     let has_hub_probe = app.data["thread"]["viewer"]["probe"].as_str().map_or(false, |p| !p.is_empty());
     let prev_has_probe = has_hub_probe || !app.screens.pv(slot).lit.is_empty();
-    let next = resolve_tap(prev_picked, prev_has_probe, found);
+    let next = resolve_tap(prev_picked.as_ref(), prev_has_probe, found);
     let pv = app.screens.pv(slot); pv.card = None;
     for pv in app.screens.plots.mounted() { pv.lit.clear(); }
     let pv = app.screens.pv(slot);
@@ -720,7 +721,11 @@ pub fn tap_at(app: &mut Backplane, slot: usize, key: &str, off: u32, at: (f32, f
         Some(p) => { let req = serde_json::json!({"key": key, "at": p.chunk, "idx": p.info}); pv.picked = Some(p); app.screens.pick_slot = Some(slot);
             if slot >= 3 { dock_request(app, slot, "pick", req); }
             else { let _ = app.tx.try_send(Command::Rpc("kicad.info".into(), crate::screens::settings::Secret(req), "pick")); } }
-        None => { pv.picked = None; if has_hub_probe { keep_probe(app, None); } }
+        None => {
+            pv.picked = None;
+            for p in app.screens.plots.mounted() { p.probe_at = format!("{key}\u{1}"); }
+            if prev_has_probe || prev_picked.is_some() { keep_probe(app, None); }
+        }
     }
 }
 
@@ -1984,15 +1989,18 @@ mod tests {
         // Fresh board: clicking trace picks trace; clicking zone directly picks zone.
         assert_eq!(resolve_tap(None, false, Some(trace.clone())).map(|p| p.info), Some(7));
         assert_eq!(resolve_tap(None, false, Some(gnd_zone.clone())).map(|p| p.info), Some(1));
-        // Re-clicking the same trace or same zone toggles selection off cleanly.
-        assert!(resolve_tap(Some((1, 7)), true, Some(trace.clone())).is_none());
-        assert!(resolve_tap(Some((0, 1)), true, Some(gnd_zone.clone())).is_none());
+        // Re-clicking the exact same trace segment or same zone toggles selection off cleanly.
+        assert!(resolve_tap(Some(&trace), true, Some(trace.clone())).is_none());
+        assert!(resolve_tap(Some(&gnd_zone), true, Some(gnd_zone.clone())).is_none());
+        // Clicking a DIFFERENT segment of the SAME trace (same chunk + same info, different geometry) selects that segment instead of toggling out.
+        let trace_next_seg = super::super::plot::Pick { pts: vec![1000., 0., 2000., 1000.], ..trace.clone() };
+        assert_eq!(resolve_tap(Some(&trace), true, Some(trace_next_seg.clone())), Some(trace_next_seg));
         // With a trace selected (or any probe active), clicking empty copper-pour space clears instead of getting stuck on GND.
-        assert!(resolve_tap(Some((1, 7)), true, Some(gnd_zone.clone())).is_none());
+        assert!(resolve_tap(Some(&trace), true, Some(gnd_zone.clone())).is_none());
         assert!(resolve_tap(None, true, Some(gnd_zone)).is_none());
         // Clicking a different trace switches selection straight to the new trace.
-        let trace2 = super::super::plot::Pick { chunk: 1, info: 9, ..trace };
-        assert_eq!(resolve_tap(Some((1, 7)), true, Some(trace2)).map(|p| p.info), Some(9));
+        let trace2 = super::super::plot::Pick { chunk: 1, info: 9, ..trace.clone() };
+        assert_eq!(resolve_tap(Some(&trace), true, Some(trace2)).map(|p| p.info), Some(9));
     }
     #[test] fn double_click_on_board_piece_never_resets_zoom_while_off_board_does() {
         assert!(!should_double_click_fit(true, 2, true, true), "double-clicking a trace/pad/zone on the board must keep zoom");
