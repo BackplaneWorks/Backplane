@@ -1279,17 +1279,38 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
 /// The sidebar's tab a section is under: Focus holds whose move it is (the person's, the agents', the world's, what finished, what is idle),
 /// Projects the places (pinned, the bench, groups, all, quiet, chats). Bub is in neither: the crew has its own tab.
 pub fn tab_of(id: &str) -> &'static str { match id { "bub" => "", "needs" | "running" | "waiting" | "recent" | "agenda" | "stale" => "focus", _ => "projects" } }
-/// The sidebar's tabs, drawn as worded tabs over the list on every client (`sideTabs`): Focus counts what waits on the person (tone "bad"),
-/// else what runs (tone "run"); Projects counts the projects; Crew counts the bots that ask (`crew_asks`, tone "bad"). A count of 0 is not drawn.
-pub fn tabs(sections: &Value, crew_asks: u64) -> Value {
+/// The sidebar's tabs order setting (`sidebar.tabs`: comma-separated `focus`, `projects`, `crew`).
+pub const SIDE_TABS: &str = "sidebar.tabs";
+pub const DEFAULT_TABS: [&str; 3] = ["focus", "projects", "crew"];
+/// Normalize a comma-separated tab order string to the 3 unique valid tab ids, filling any missing ones in default order.
+pub fn parse_tab_order(raw: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::with_capacity(3);
+    for part in raw.split(',').map(|s| s.trim()) {
+        if let Some(&id) = DEFAULT_TABS.iter().find(|&&d| d == part) {
+            if !out.contains(&id) { out.push(id); }
+        }
+    }
+    for &d in &DEFAULT_TABS { if !out.contains(&d) { out.push(d); } }
+    out
+}
+/// The saved tab order for this hub (`sidebar.tabs`), defaulting to `["crew", "focus", "projects"]`.
+pub fn tab_order(st: &State) -> Vec<&'static str> { parse_tab_order(get(st, SIDE_TABS)) }
+fn tabs_with_order(sections: &Value, crew_asks: u64, order: &[&str]) -> Value {
     let n = |id: &str| sections.as_array().into_iter().flatten().find(|s| s["id"] == id).map_or(0, |s| s["count"].as_u64().unwrap_or(0));
     let (needs, running) = (n("needs"), n("running"));
     let projects: u64 = sections.as_array().into_iter().flatten().filter(|s| s["kind"] == "projects").map(|s| s["count"].as_u64().unwrap_or(0)).sum::<u64>()
         + sections.as_array().into_iter().flatten().filter(|s| s["kind"] == "waiting").flat_map(|s| s["rows"].as_array().into_iter().flatten()).filter(|r| r["kind"] == "project").count() as u64;
-    json!([{"id":"focus","title":"Focus","count":if needs > 0 { needs } else { running },"tone":if needs > 0 { "bad" } else if running > 0 { "run" } else { "" }},
-        {"id":"projects","title":"Projects","count":projects,"tone":""},
-        {"id":"crew","title":"Crew","count":crew_asks,"tone":if crew_asks > 0 { "bad" } else { "" }}])
+    let tab = |id: &str| match id {
+        "focus" => json!({"id":"focus","title":"Focus","count":if needs > 0 { needs } else { running },"tone":if needs > 0 { "bad" } else if running > 0 { "run" } else { "" }}),
+        "projects" => json!({"id":"projects","title":"Projects","count":projects,"tone":""}),
+        _ => json!({"id":"crew","title":"Crew","count":crew_asks,"tone":if crew_asks > 0 { "bad" } else { "" }}),
+    };
+    json!(order.iter().map(|id| tab(id)).collect::<Vec<_>>())
 }
+/// The sidebar's tabs in the default order (`Crew`, `Focus`, `Projects`).
+pub fn tabs(sections: &Value, crew_asks: u64) -> Value { tabs_with_order(sections, crew_asks, &DEFAULT_TABS) }
+/// The sidebar's tabs in the person's saved order (`sidebar.tabs`), defaulting to `Crew`, `Focus`, `Projects`.
+pub fn tabs_for(st: &State, sections: &Value, crew_asks: u64) -> Value { tabs_with_order(sections, crew_asks, &tab_order(st)) }
 
 /// Every group once, by name (`Groups`): what an older client's menu lists to move a project to. A row's own `menu` leaves out its group.
 pub fn move_targets(st: &State, rows: &[MergedProject]) -> Value {
@@ -1493,6 +1514,11 @@ pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts
             }
             if sets.is_empty() { return None }
             Some(Act { sets, ..none() })
+        }
+        // Save reordered sidebar tabs (`crew,focus,projects`, synced across clients)
+        "tabs-order" => {
+            let ord = parse_tab_order(value);
+            Some(Act { sets: vec![(SIDE_TABS.to_string(), ord.join(","))], ..none() })
         }
         // Task folders: create directly (`<projectKey>\u{1f}<title>` or `<projectKey>\u{1f}<title>\u{1f}<threadId>`)
         "folder-new" => {

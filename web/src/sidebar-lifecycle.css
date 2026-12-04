@@ -1109,3 +1109,11 @@
   color: var(--faint, #888);
   flex-shrink: 0;
 }
+
+.bp-side-tab.bp-tab-dragging {
+  opacity: 0.45;
+}
+.bp-side-tab.bp-tab-drop-over {
+  box-shadow: inset 2px 0 0 var(--accent, #5b9cf5);
+  background: var(--raise, rgba(255, 255, 255, 0.05));
+}

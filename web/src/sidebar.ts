@@ -718,6 +718,18 @@ export function makeGlyph(name: string, tone: string, cls = "bp-row-glyph"): HTM
 
 const SIDE_TAB_KEY = "bp.sidebar.tab";
 /** The tab the person left the sidebar on (Focus first). */
+/** Move tab `from` onto `to`'s slot in `order`; returns comma-separated new order for `tabs-order`, or null if unchanged. */
+export function reorderTabs(order: string[], from: string, to: string): string | null {
+  if (!from || !to || from === to) return null;
+  const fi = order.indexOf(from);
+  const ti = order.indexOf(to);
+  if (fi < 0 || ti < 0) return null;
+  const next = order.slice();
+  const [item] = next.splice(fi, 1);
+  next.splice(ti, 0, item);
+  return next.join(",");
+}
+
 export function loadSideTab(): SidebarTabId {
   try { const v = globalThis.localStorage?.getItem(SIDE_TAB_KEY); if (v === "focus" || v === "projects" || v === "crew") return v; } catch { /* no storage */ }
   return "focus";
@@ -1237,13 +1249,17 @@ export class SidebarView {
     this.render();
   }
 
+  private draggingTab: string | null = null;
+
   private renderTabs(q: string): void {
     const tabs = deriveSideTabs(this.sections, this.bots, this.hubTabs);
+    const order = tabs.map((t) => t.id);
     const frag = document.createDocumentFragment();
     this.tabsEl.classList.toggle("bp-side-tabs-searching", Boolean(q));
     for (const tb of tabs) {
       const btn = document.createElement("button");
       btn.type = "button";
+      btn.draggable = true;
       const isActive = !q && this.activeTab === tb.id;
       btn.className = "bp-side-tab" + (isActive ? " active" : "");
       btn.setAttribute("role", "tab");
@@ -1262,9 +1278,43 @@ export class SidebarView {
         cnt.textContent = String(tb.count);
         btn.appendChild(cnt);
       }
-      // on the press itself, not its release: the tab changes the moment it is pressed
-      btn.addEventListener("mousedown", (e) => { if (e.button === 0) { e.preventDefault(); this.pickTab(tb.id); } });
+      // on the press itself, not its release: the tab changes the moment it is pressed (no preventDefault so HTML5 drag still starts)
+      btn.addEventListener("mousedown", (e) => { if (e.button === 0) { this.pickTab(tb.id); } });
       btn.addEventListener("click", () => { if (this.activeTab !== tb.id) this.pickTab(tb.id); });
+      btn.addEventListener("dragstart", (e) => {
+        this.draggingTab = tb.id;
+        btn.classList.add("bp-tab-dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", tb.id);
+        }
+      });
+      btn.addEventListener("dragover", (e) => {
+        if (!this.draggingTab || this.draggingTab === tb.id) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        btn.classList.add("bp-tab-drop-over");
+      });
+      btn.addEventListener("dragleave", () => { btn.classList.remove("bp-tab-drop-over"); });
+      btn.addEventListener("dragend", () => {
+        this.draggingTab = null;
+        btn.classList.remove("bp-tab-dragging", "bp-tab-drop-over");
+      });
+      btn.addEventListener("drop", (e) => {
+        e.preventDefault();
+        btn.classList.remove("bp-tab-drop-over");
+        const from = this.draggingTab || e.dataTransfer?.getData("text/plain") || "";
+        this.draggingTab = null;
+        const next = reorderTabs(order, from, tb.id);
+        if (!next) return;
+        const nextIds = next.split(",");
+        if (this.hubTabs && this.hubTabs.length > 0) {
+          const byId = new Map(this.hubTabs.map((x) => [x.id, x]));
+          this.hubTabs = nextIds.map((id) => byId.get(id)).filter((x): x is SideTab => Boolean(x));
+          this.renderTabs(this.filterText);
+        }
+        this.cb.onSidebarAct?.("tabs-order", next);
+      });
       frag.appendChild(btn);
     }
     this.tabsEl.replaceChildren(frag);

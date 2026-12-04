@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
-const { GLYPH_PATHS, glyphTone, headGlyphTone, loadSideTab } = await import("../src/sidebar");
+const { GLYPH_PATHS, glyphTone, headGlyphTone, loadSideTab, reorderTabs } = await import("../src/sidebar");
 
 const root = join(import.meta.dir, "..");
 const sidebarSrc = readFileSync(join(root, "src/sidebar.ts"), "utf8");
@@ -32,5 +32,9 @@ describe("sidebar glyphs, folds and tabs (2026-12-03)", () => {
     expect(loadSideTab()).toBe("focus");
     expect(css).toContain(".bp-row-glyph");
     expect(css).toContain(".bp-sec-chev.bp-sec-chev-lead");
+    expect(reorderTabs(["focus", "projects", "crew"], "crew", "focus")).toBe("crew,focus,projects");
+    expect(reorderTabs(["focus", "projects", "crew"], "focus", "focus")).toBeNull();
+    expect(sidebarSrc).toContain("btn.draggable = true");
+    expect(sidebarSrc).toContain('"tabs-order"');
   });
 });
