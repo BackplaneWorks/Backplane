@@ -35,7 +35,7 @@ fn walk_files(root: &std::path::Path) -> Vec<String> {
             if name.starts_with('.') || out.len() >= 3000 { continue }
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 8 && name != "node_modules" { go(&e.path(), &p, depth + 1, out) } } else if ft.is_file() { out.push(p) }
+            if ft.is_dir() { if depth < 8 && name != "node_modules" && !crate::plat::tcc_protected_dir(&e.path()) { go(&e.path(), &p, depth + 1, out) } } else if ft.is_file() { out.push(p) }
         }
     }
     let mut v = vec![]; go(root, "", 1, &mut v); v
@@ -401,7 +401,7 @@ mod tests {
     }
     #[test] fn file_picker_walk_skips_hidden_and_node_modules() {
         let d = crate::plat::tmp::dir("walk");
-        for f in ["a.txt", "sub/b.txt", ".hid/c.txt", "node_modules/n.js", "sub/.dot", "x/y/z/w.txt"] { std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap(); std::fs::write(d.join(f), "").unwrap() }
+        for f in ["a.txt", "sub/b.txt", ".hid/c.txt", "node_modules/n.js", "sub/.dot", "x/y/z/w.txt", "Library/Application Support/AddressBook/contacts.db", "Pictures/Photos Library.photoslibrary/a.jpg"] { std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap(); std::fs::write(d.join(f), "").unwrap() }
         assert_eq!(walk_files(&d), ["a.txt", "sub/b.txt", "x/y/z/w.txt"]);
     }
     #[tokio::test] async fn resolve_script_names_a_ref_as_a_commit() {

@@ -73,7 +73,7 @@ pub fn scan(root: &Path) -> (bool, bool, bool) {
             let name = e.file_name().to_string_lossy().to_lowercase();
             if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "build" | "dist") { continue }
             let Ok(t) = e.file_type() else { continue };
-            if t.is_dir() { if name == "mech" { mech = true } if depth < 4 { stack.push((e.path(), depth + 1)) } }
+            if t.is_dir() { if name == "mech" { mech = true } if depth < 4 && !crate::plat::tcc_protected_dir(&e.path()) { stack.push((e.path(), depth + 1)) } }
             else if CAD_EXT.iter().any(|x| name.ends_with(x)) { cad = true }
             else if BOARD_EXT.iter().any(|x| name.ends_with(x)) { board = true }
         }

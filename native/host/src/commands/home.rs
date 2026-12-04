@@ -140,9 +140,9 @@ fn read_files(root: &str, req: &Value) -> (Value, bool, PathBuf) {
             let Ok(it) = std::fs::read_dir(dir) else { return };
             for e in it.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned(); let Ok(ft) = e.file_type() else { continue };
-                if ft.is_symlink() || skip.contains(&name.as_str()) { continue }
+                if ft.is_symlink() || name.starts_with('.') || skip.contains(&name.as_str()) { continue }
                 let p = e.path();
-                if ft.is_dir() { scan(&p, depth + 1, skip, start, ord, scanned, next, stem) } else {
+                if ft.is_dir() { if !crate::plat::tcc_protected_dir(&p) { scan(&p, depth + 1, skip, start, ord, scanned, next, stem) } } else {
                     *ord += 1; if *ord <= start { continue }
                     *scanned += 1;
                     if name.ends_with(".kicad_pro") && stem.is_none() { let s = p.to_string_lossy(); *stem = Some(s[..s.len() - 10].to_string()) }

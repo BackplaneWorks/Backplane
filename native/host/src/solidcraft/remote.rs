@@ -137,7 +137,7 @@ pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
                 continue;
             }
             if meta.is_dir() {
-                if !name.starts_with('.') {
+                if !name.starts_with('.') && !crate::plat::tcc_protected_dir(&path) {
                     stack.push((path, rel));
                 }
             } else if meta.is_file() && meta.len() <= MAX_CAD_FILE && is_syncable(&rel) {

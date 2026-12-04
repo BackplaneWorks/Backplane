@@ -440,7 +440,7 @@ pub fn worktree_changes(main: &str, wt: &str) -> Vec<String> {
         for e in rd.flatten() {
             let p = e.path(); let Ok(ft) = e.file_type() else { continue };
             let n = e.file_name().to_string_lossy().into_owned();
-            if ft.is_dir() { if !n.starts_with('.') && n != "node_modules" && n != "target" && !n.ends_with("-backups") { walk(base, &p, out) } }
+            if ft.is_dir() { if !n.starts_with('.') && n != "node_modules" && n != "target" && !n.ends_with("-backups") && !crate::plat::tcc_protected_dir(&p) { walk(base, &p, out) } }
             else if ft.is_file() { if let Ok(rel) = p.strip_prefix(base) { let rel = rel.to_string_lossy().replace('\\', "/"); if is_design(&rel) { out.push(rel) } } }
         }
     }

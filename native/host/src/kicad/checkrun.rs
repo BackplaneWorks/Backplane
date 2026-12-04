@@ -295,7 +295,7 @@ fn sheet_files(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     for e in rd.flatten() {
         let p = e.path(); let name = e.file_name().to_string_lossy().to_lowercase();
         let Ok(ft) = e.file_type() else { continue };
-        if ft.is_dir() { if depth > 0 && !name.starts_with('.') && !project::copies(&name) { sheet_files(&p, depth - 1, out) } }
+        if ft.is_dir() { if depth > 0 && !name.starts_with('.') && !project::copies(&name) && !crate::plat::tcc_protected_dir(&p) { sheet_files(&p, depth - 1, out) } }
         else if name.ends_with(".kicad_sch") { out.push(p) }
         if out.len() > 256 { return }
     }

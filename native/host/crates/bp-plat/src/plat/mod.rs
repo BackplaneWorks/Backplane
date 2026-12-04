@@ -270,12 +270,77 @@ pub fn privacy_block(path: &str) -> Option<String> {
     }
     None
 }
-/// macOS: `dir` is one of the folders its privacy settings guard (~/Desktop, ~/Documents, ~/Downloads), whose first read asks the person. A look
-/// inside that only tags a row (the folder picker's) must not: opening the picker at ~ asked for all three at once.
+/// macOS: `dir` is one of the folders its privacy settings guard (~/Desktop, ~/Documents, ~/Downloads, ~/Library, Photos/Media libraries,
+/// AddressBook, ~/.Trash), whose first read asks the person. A look inside that only tags a row (the folder picker's) must not: opening the
+/// picker at ~ asked for Desktop/Documents/Downloads at once, and peeking into ~/Pictures or ~/Library triggered Photos and Contacts prompts.
 pub fn privacy_guarded(dir: &str) -> bool { cfg!(target_os = "macos") && guarded_in(dir, &dirs::home_or_empty()) }
 fn guarded_in(dir: &str, home: &str) -> bool {
     let h = home.trim_end_matches('/'); let d = dir.trim_end_matches('/');
-    !h.is_empty() && ["Documents", "Desktop", "Downloads"].iter().any(|n| d == format!("{h}/{n}"))
+    (!h.is_empty() && ["Documents", "Desktop", "Downloads"].iter().any(|n| d == format!("{h}/{n}")))
+        || tcc_protected_in(std::path::Path::new(d), home)
+}
+/// Whether `path` is a macOS TCC-protected directory or bundle (`~/Library`, `AddressBook`, `*.photoslibrary`, `*.photolibrary`,
+/// `Photo Booth Library*`, `*.tvlibrary`, `*.musiclibrary`, `~/Movies/TV`, `~/Music/Music`, `~/Music/iTunes`, `.Trash`) that recursive
+/// directory scanners and watchers must never descend into or `read_dir`.
+///
+/// Checked unconditionally (not gated on `target_os = "macos"`) so unit tests exercise the exact same guard everywhere and copied macOS
+/// homes are skipped too. Legitimate project `library/` folders (e.g. KiCad symbol/footprint libraries) are untouched unless they are
+/// `~/Library`, `/Library`, `/System/Library`, or carry macOS `Library` subdirectories (`Application Support`, `Preferences`, `Caches`).
+pub fn tcc_protected_dir(path: &std::path::Path) -> bool { tcc_protected_in(path, &dirs::home_or_empty()) }
+pub fn tcc_protected_in(path: &std::path::Path, home: &str) -> bool {
+    let raw = path.to_string_lossy();
+    let d = raw.trim_end_matches(['/', '\\']);
+    if d.is_empty() { return false }
+    // Check home-relative TCC roots first (zero syscalls on real ~/Library, ~/.Trash, ~/Movies/TV, ~/Music/Music).
+    let h = home.trim_end_matches(['/', '\\']);
+    if !h.is_empty() {
+        if let Some(rest) = d.strip_prefix(h) {
+            if let Some(sub) = rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\')) {
+                let rel = sub.replace('\\', "/").to_ascii_lowercase();
+                if matches!(rel.as_str(), "library" | ".trash" | "movies/tv" | "music/music" | "music/itunes")
+                    || rel.starts_with("library/")
+                    || rel.starts_with(".trash/")
+                    || rel.starts_with("movies/tv/")
+                    || rel.starts_with("music/music/")
+                    || rel.starts_with("music/itunes/")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    let d_low = d.replace('\\', "/").to_ascii_lowercase();
+    if matches!(d_low.as_str(), "/library" | "/system/library")
+        || d_low.starts_with("/library/")
+        || d_low.starts_with("/system/library/")
+    {
+        return true;
+    }
+    // Check every path component for TCC-protected macOS bundles and directories anywhere in the tree.
+    for comp in path.components() {
+        if let std::path::Component::Normal(os) = comp {
+            let n = os.to_string_lossy().to_ascii_lowercase();
+            if n.ends_with(".photoslibrary")
+                || n.ends_with(".photolibrary")
+                || n.ends_with(".migratedphotolibrary")
+                || n.ends_with(".tvlibrary")
+                || n.ends_with(".musiclibrary")
+                || n.starts_with("photo booth library")
+                || n == ".trash"
+                || n == "addressbook"
+            {
+                return true;
+            }
+        }
+    }
+    // A copied or test macOS Library directory (outside the real $HOME) that holds macOS Library subfolders:
+    // never descend into it, while leaving normal project `library/` folders untouched.
+    if path.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("library"))
+        && (path.join("Application Support").is_dir() || path.join("Preferences").is_dir() || path.join("Caches").is_dir())
+    {
+        return true;
+    }
+    false
 }
 /// The words for `dir`, refused by macOS's privacy settings: the protected folder it is in (Documents, Desktop, Downloads, a drive) and where
 /// the person allows it; any other place is Full Disk Access's.
@@ -297,6 +362,40 @@ pub fn privacy_words(dir: &str, home: &str) -> String {
         assert!(super::privacy_words("/Users/a/Downloadsx/b", "/Users/a").contains("Full Disk Access"), "only the folder itself and what is in it");
         assert!(super::privacy_words("/Volumes/stick/p", "/Users/a").contains("removable or network volumes"));
         assert!(super::guarded_in("/Users/a/Documents/", "/Users/a") && super::guarded_in("/Users/a/Desktop", "/Users/a/") && !super::guarded_in("/Users/a/Documents/x", "/Users/a") && !super::guarded_in("/Users/a/Music", "/Users/a"));
+        assert!(super::guarded_in("/Users/a/Library", "/Users/a"));
+        assert!(super::guarded_in("/Users/a/Library/Application Support/AddressBook", "/Users/a"));
+        assert!(super::guarded_in("/Users/a/Pictures/Photos Library.photoslibrary", "/Users/a"));
+        // tcc_protected_in: home-relative roots, bundles anywhere, system Library, and copied Library dirs — but not a KiCad project's library/
+        for p in [
+            "/Users/a/Library",
+            "/Users/a/Library/Application Support/AddressBook",
+            "/Users/a/Library/Calendars",
+            "/Users/a/.Trash",
+            "/Users/a/Movies/TV",
+            "/Users/a/Music/Music",
+            "/Users/a/Music/iTunes",
+            "/Users/a/Pictures/Photos Library.photoslibrary",
+            "/Users/a/Pictures/Photos Library.photoslibrary/originals",
+            "/Users/a/Pictures/Old.photolibrary",
+            "/Users/a/Pictures/Photo Booth Library",
+            "/other/Media.tvlibrary",
+            "/other/Tunes.musiclibrary",
+            "/other/AddressBook",
+            "/Library/Preferences",
+            "/System/Library",
+        ] {
+            assert!(super::tcc_protected_in(std::path::Path::new(p), "/Users/a"), "should skip {p}");
+        }
+        for p in ["/Users/a/projects/board", "/Users/a/projects/board/library", "/Users/a/Pictures", "/Users/a/Documents/pcb"] {
+            assert!(!super::tcc_protected_in(std::path::Path::new(p), "/Users/a"), "should allow {p}");
+        }
+        // A copied macOS Library directory outside $HOME is still skipped, while a KiCad library/ dir is not.
+        let t = super::tmp::dir("tcc-lib");
+        std::fs::create_dir_all(t.join("Library/Application Support/AddressBook")).unwrap();
+        std::fs::create_dir_all(t.join("proj/library")).unwrap();
+        assert!(super::tcc_protected_in(&t.join("Library"), "/Users/someone-else"));
+        assert!(!super::tcc_protected_in(&t.join("proj/library"), "/Users/someone-else"));
+        let _ = std::fs::remove_dir_all(&t);
         // not macOS: never a word, whatever the folder
         if !cfg!(target_os = "macos") { assert_eq!(super::privacy_block("/root/x"), None); }
     }

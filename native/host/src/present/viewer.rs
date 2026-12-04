@@ -2107,7 +2107,7 @@ pub(crate) fn owning_top(root: &str, rel: &str) -> String {
             looked += 1; if looked > 400 { return String::new() }
             let name = e.file_name().to_string_lossy().into_owned();
             let path = lexical(&format!("{dir}/{name}"));
-            if e.file_type().is_ok_and(|t| t.is_dir()) { if depth < 3 && !name.starts_with('.') { stack.push((path, depth + 1)); } continue }
+            if e.file_type().is_ok_and(|t| t.is_dir()) { if depth < 3 && !name.starts_with('.') && !crate::plat::tcc_protected_dir(std::path::Path::new(&path)) { stack.push((path, depth + 1)); } continue }
             if name.ends_with(".kicad_sch") && beside(&path) && path != own && hierarchy_of(&path, root).contains(&abs) { return path }
         }
     }
