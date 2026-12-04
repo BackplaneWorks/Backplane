@@ -140,13 +140,18 @@ impl Agents {
     pub async fn shot_r(&self, provider: &str, model: &str, system: &str, input: &str, via: &Launch) -> Result<String, String> {
         if provider != "claude" && provider != "codex" { return Err(format!("{provider} one-shots are not wired")) }
         let prog = match &via.program { Some(p) => p.clone(), None => self.cli.resolve(provider)? };
-        let mut a = via.args.clone(); a.extend(args(provider, model, system));
+        let proxy_env = crate::settings::proxy::env_for(&self.hub, provider).await;
+        let mut a = via.args.clone();
+        if provider == "claude" && !proxy_env.is_empty() { crate::settings::proxy::strip_claude_force_login(&mut a); }
+        a.extend(args(provider, model, system));
         let mut keep = vec![];
         if cfg!(windows) && provider == "claude" {
             let rdir = proc::run_dir(&self.hub.cfg.home);
             if let Ok(Some(f)) = super::rules::system_prompt_to_run_file(&mut a, &rdir, &format!("oneshot-{}.system.md", proc::unique())) { keep.push(f); }
         }
-        let p = proc::spawn_holding(&prog, &a, &self.hub.cfg.home, self.cli.dir(), &via.env, keep).map_err(|e| format!("could not start {provider}: {e}"))?;
+        let mut child_env = via.env.clone();
+        child_env.extend(proxy_env);
+        let p = proc::spawn_holding(&prog, &a, &self.hub.cfg.home, self.cli.dir(), &child_env, keep).map_err(|e| format!("could not start {provider}: {e}"))?;
         let (pid, mut lines, input_tx, exit) = (p.pid, p.lines, p.input, p.exit);
         let stdin_body = if cfg!(windows) && provider == "codex" && !system.is_empty() { format!("{system}\n\n{input}") } else { input.to_string() };
         let _ = input_tx.try_send(stdin_body); drop(input_tx); // the text on stdin, then it closes

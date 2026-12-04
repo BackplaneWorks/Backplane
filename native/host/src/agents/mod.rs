@@ -1400,7 +1400,9 @@ impl Actor {
         if let Err(e) = driver.prepare(&a) { let hint = driver.install_hint().map(|h| format!(". {h}")).unwrap_or_default(); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}{hint}", made.cli), "spawn", &format!("spawn-{now}")).await; return }
         let prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
         let (mut args, mut env, start) = (driver.argv(&a), driver.env(&a), driver.start(&a));
-        if !acct_args.is_empty() { acct_args.extend(args); args = acct_args } env.extend(acct_env); env.extend(self.ag.kicad_env.lock().unwrap().clone());
+        if !acct_args.is_empty() { acct_args.extend(args); args = acct_args }
+        let proxy_env = if self.person { vec![] } else { crate::settings::proxy::env_for(&self.ag.hub, &t.provider).await };
+        env.extend(acct_env); env.extend(proxy_env); env.extend(self.ag.kicad_env.lock().unwrap().clone());
         // the KiCad actor its own scripts (KiStack's layout tools) name themselves by, so their edits are this thread's in the open editor
         env.push(("BACKPLANE_KICAD_ACTOR".into(), crate::files::kicad::coedit::client_name(&crate::files::kicad::coedit::Who::Agent(&th))));
         let keep = driver.take_files();
@@ -1807,10 +1809,12 @@ impl Actor {
             keep.extend(rules::prompt_to_run_file(&mut args, &rdir, &format!("{name}-{gen}-{}.prompt.md", proc::unique())).map_err(|e| format!("could not write the system prompt for Claude: {e}"))?);
             keep.extend(rules::json_to_file(&mut args, "--settings", &rdir, &format!("{name}-{gen}-{}.settings.json", proc::unique())).map_err(|e| format!("could not write the settings for Claude: {e}"))?);
         }
+        let proxy_env = if self.person { vec![] } else { crate::settings::proxy::env_for(&self.ag.hub, "claude").await };
+        if !proxy_env.is_empty() { crate::settings::proxy::strip_claude_force_login(&mut acct_args); }
         if !acct_args.is_empty() { acct_args.extend(args); args = acct_args }
         if self.person { args.extend(person::CLAUDE_STRICT.iter().map(|x| x.to_string())) } // only this hub's MCP config; the person's user-level hooks, MCP servers and rules do not load
         self.ag.set_gen(&th, &gen);
-        let p = if self.person { proc::spawn_person_holding(&self.person_child()?, &prog, &args, std::path::Path::new(cwd), &[], keep) } else { proc::spawn_holding(&prog, &args, std::path::Path::new(cwd), self.ag.cli.dir(), &[acct_env.clone(), self.ag.kicad_env.lock().unwrap().clone()].concat(), keep) }.map_err(|e| e.to_string())?;
+        let p = if self.person { proc::spawn_person_holding(&self.person_child()?, &prog, &args, std::path::Path::new(cwd), &[], keep) } else { proc::spawn_holding(&prog, &args, std::path::Path::new(cwd), self.ag.cli.dir(), &[acct_env.clone(), proxy_env, self.ag.kicad_env.lock().unwrap().clone()].concat(), keep) }.map_err(|e| e.to_string())?;
         self.ag.memory_watch(&th, p.pid);
         self.driver = None;
         self.cmds = cmds::Cmds::new(); self.wait.clear(); self.resumed = if self.person { String::new() } else { session.clone() }; self.spawn_n += 1;

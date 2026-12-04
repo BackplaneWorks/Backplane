@@ -50,6 +50,7 @@ pub mod favorites;
 pub mod models_probe;
 pub mod agent_versions;
 pub mod privacy;
+pub mod proxy;
 pub mod provider_notice;
 pub mod provider_usage;
 pub mod proposal;
