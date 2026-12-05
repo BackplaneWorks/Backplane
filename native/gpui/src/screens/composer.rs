@@ -60,19 +60,30 @@ pub enum ComposerEvent {
     Recall(i32),
 }
 
-/// Reference words drawn as chips in the draft (the colours are the accent over its own tint).
+/// Reference words drawn as chips in the draft (the colours are the accent over its own tint), and its `$skill` pills: each one's place in the text and
+/// the colours of its `$` and its name (the pill's box is painted behind the text, `pill_quads`).
 #[derive(Clone, Default)]
-pub struct Chips { pub words: Vec<String>, pub fg: gpui::Hsla, pub bg: gpui::Hsla }
-fn chip_runs(line: &str, base: &TextRun, chips: &Chips) -> Vec<TextRun> {
+pub struct Chips { pub words: Vec<String>, pub fg: gpui::Hsla, pub bg: gpui::Hsla, pub pills: Vec<(Range<usize>, gpui::Hsla, gpui::Hsla)> }
+/// The runs of one logical line that starts at `start` of the text: a pill's `$` and name in their colours, a reference word as a chip, the rest as `base`.
+/// Colours only: the layout measures the same line with no chips and must find the same widths.
+fn chip_runs(line: &str, start: usize, base: &TextRun, chips: &Chips) -> Vec<TextRun> {
+    let mut spans: Vec<(usize, usize, gpui::Hsla, Option<gpui::Hsla>)> = vec![];
+    for (r, mark, name) in &chips.pills {
+        if r.start >= start && r.end <= start + line.len() && r.len() > 1 { let a = r.start - start; spans.push((a, a + 1, *mark, None)); spans.push((a + 1, r.end - start, *name, None)); }
+    }
+    for (i, e) in super::md::word_ranges(line, &chips.words) { if !spans.iter().any(|s| i < s.1 && s.0 < e) { spans.push((i, e, chips.fg, Some(chips.bg))); } }
+    spans.sort_by_key(|s| s.0);
     let (mut runs, mut at) = (vec![], 0);
-    for (i, e) in super::md::word_ranges(line, &chips.words) {
+    for (i, e, color, bg) in spans {
         if i > at { runs.push(TextRun { len: i - at, ..base.clone() }); }
-        runs.push(TextRun { len: e - i, color: chips.fg, background_color: Some(chips.bg), ..base.clone() }); at = e;
+        runs.push(TextRun { len: e - i, color, background_color: bg, ..base.clone() }); at = e;
     }
     if at < line.len() { runs.push(TextRun { len: line.len() - at, ..base.clone() }); }
     if runs.is_empty() { runs.push(TextRun { len: line.len(), ..base.clone() }); }
     runs
 }
+/// How far a pill's box reaches past its word on each side, and how far the caret at its edge stands off it.
+const PILL_OUT: f32 = 2.5;
 
 /// One logical line, shaped on its own so an empty line (and a trailing newline) is a row too.
 struct Row { start: usize, len: usize, top: Pixels, line: Option<WrappedLine> }
@@ -91,7 +102,7 @@ fn shape_rows(window: &mut Window, text: &str, base: &TextRun, marked: Option<&R
     for l in text.split('\n') {
         let line = if l.is_empty() { None } else {
             let m = marked.and_then(|m| { let (a, b) = (m.start.max(start), m.end.min(start + l.len())); (a < b).then(|| a - start..b - start) });
-            let runs = if m.is_none() && !chips.words.is_empty() { chip_runs(l, base, chips) } else { runs_for(l.len(), base, m.as_ref()) };
+            let runs = if m.is_none() && !(chips.words.is_empty() && chips.pills.is_empty()) { chip_runs(l, start, base, chips) } else { runs_for(l.len(), base, m.as_ref()) };
             window.text_system().shape_text(SharedString::from(l.to_string()), font_size, &runs, width, None).ok().and_then(|v| v.into_iter().next())
         };
         let row = Row { start, len: l.len(), top, line };
@@ -108,6 +119,8 @@ pub struct Composer {
     pub popup_open: bool,
     /// Words the hub knows as references (`&claude/opus`...): painted as chips.
     pub chips: Vec<String>,
+    /// The draft's `$skill` words the hub has a word about and the word being typed (screens/pills.rs): each but that one is drawn as a pill and is one thing to the caret.
+    pills: super::pills::Draft,
     placeholder: SharedString,
     rows: Vec<Row>,
     bounds: Option<Bounds<Pixels>>,
@@ -146,25 +159,29 @@ impl Composer {
     /* i18n-ok: key contexts */ pub fn new(cx: &mut Context<Self>) -> Self { Self::with_context(cx, "Composer") }
     /// A composer with its own key context: "Composer" sends on Enter (main.rs), "AskInput" emits Submit.
     pub fn with_context(cx: &mut Context<Self>, ctx: &'static str) -> Self {
-        /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, chips: vec![], placeholder: "Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw".into(),
+        /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, chips: vec![], pills: Default::default(), placeholder: "Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw".into(),
             rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None }
     }
-    pub fn set(&mut self, text: String, cx: &mut Context<Self>) { self.ed.set(&text); self.sync(cx); }
+    pub fn set(&mut self, text: String, cx: &mut Context<Self>) { self.ed.set(&text); self.pills.live = None; self.sync(cx); }
+    /// The draft's `$skill` words as the hub knows them (word, names no skill): the box draws each as a pill. True when that changed what is drawn.
+    pub fn set_skills(&mut self, known: Vec<(String, bool)>, cx: &mut Context<Self>) -> bool { if self.pills.known == known { return false } self.pills.known = known; cx.notify(); true }
+    /// The pills of the draft as drawn now: each one's place and whether it names no skill.
+    pub fn pill_marks(&self) -> Vec<(Range<usize>, bool)> { if self.masked { vec![] } else { self.pills.marks(self.ed.text()) } }
     /// Replace the draft text and place the caret at UTF-8 byte offset `caret` (clamped to a char boundary).
     pub fn set_with_caret(&mut self, text: String, caret: usize, cx: &mut Context<Self>) {
-        self.ed.set(&text);
+        self.ed.set(&text); self.pills.live = None;
         let mut c = caret.min(self.ed.text().len());
         while c > 0 && !self.ed.text().is_char_boundary(c) { c -= 1; }
         self.ed.place(c, false);
         self.sync(cx);
     }
-    pub fn dictate(&mut self, range: std::ops::Range<usize>, with: &str, caret: usize, cx: &mut Context<Self>) { self.ed.dictate(range, with, caret); self.sync(cx); }
+    pub fn dictate(&mut self, range: std::ops::Range<usize>, with: &str, caret: usize, cx: &mut Context<Self>) { self.ed.dictate(range, with, caret); self.pills.live = None; self.sync(cx); }
     pub fn set_placeholder(&mut self, text: &str) { self.placeholder = text.to_string().into(); }
     /// The hint as drawn: English in the code, in the language in force on screen (measured and painted the same).
     fn shown_placeholder(&self) -> SharedString { crate::i18n::trs(&self.placeholder).into() }
     /// Move the caret one character: `dir` < 0 back, else forward.
-    pub fn caret(&mut self, dir: i32, cx: &mut Context<Self>) { self.edit(cx, |e| if dir < 0 { e.left(false, false) } else { e.right(false, false) }); }
-    pub fn reset(&mut self) { self.ed.set(""); self.content = "".into(); self.rows.clear(); self.scroll_y = px(0.); self.scroll_x = px(0.); self.followed = None; }
+    pub fn caret(&mut self, dir: i32, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.step(e, dir, false) { if dir < 0 { e.left(false, false) } else { e.right(false, false) } }); }
+    pub fn reset(&mut self) { self.ed.set(""); self.pills.live = None; self.content = "".into(); self.rows.clear(); self.scroll_y = px(0.); self.scroll_x = px(0.); self.followed = None; }
     pub fn editor(&self) -> &Editor { &self.ed }
     /// All of the text selected with the caret at its start (the anchor at the end): a one-row box opened this way (a rename) shows where
     /// the text begins, End shows its end, and typing still replaces it all.
@@ -189,21 +206,30 @@ impl Composer {
         match what { "cut" => self.cut(&Cut, window, cx), "copy" => self.copy(&Copy, window, cx), "paste" => self.paste(&Paste, window, cx), "all" => { self.elsewhere = false; self.select_all(&SelectAll, window, cx) } _ => {} }
     }
     fn sync(&mut self, cx: &mut Context<Self>) { self.elsewhere = false; self.content = self.ed.text().to_string().into(); cx.notify(); }
-    fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) { f(&mut self.ed); self.sync(cx); }
+    fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) { self.settled(cx, false, f); }
+    /// A key or a click on the text: `f` does it, then the pills settle (screens/pills.rs `Draft::settle`): the word being typed is found again, and a caret
+    /// left inside a pill goes to an edge, the nearer one for a click (`nearest`).
+    fn settled(&mut self, cx: &mut Context<Self>, nearest: bool, f: impl FnOnce(&mut Editor)) {
+        if !self.ed.text().contains('$') { f(&mut self.ed); self.pills.settle(&mut self.ed, "", 0, nearest); return self.sync(cx); }
+        let (old, head) = (self.ed.text().to_string(), self.ed.head());
+        f(&mut self.ed); self.pills.settle(&mut self.ed, &old, head, nearest); self.sync(cx);
+    }
+    /// A key that a pill at the caret takes: Left and Right cross it, Backspace and Delete remove it; else `f`, the editor's own.
+    fn pill_key(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&super::pills::Draft, &mut Editor)) { let d = self.pills.clone(); self.settled(cx, false, |e| f(&d, e)); }
 
     // ---- actions
-    fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.backspace(false)); }
-    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.delete(false)); }
-    fn word_backspace(&mut self, _: &WordBackspace, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.backspace(true)); }
-    fn word_delete(&mut self, _: &WordDelete, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.delete(true)); }
+    fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.remove(e, -1) { e.backspace(false) }); }
+    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.remove(e, 1) { e.delete(false) }); }
+    fn word_backspace(&mut self, _: &WordBackspace, _: &mut Window, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.remove(e, -1) { e.backspace(true) }); }
+    fn word_delete(&mut self, _: &WordDelete, _: &mut Window, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.remove(e, 1) { e.delete(true) }); }
     fn line_backspace(&mut self, _: &LineBackspace, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.backspace_line()); }
     fn line_delete(&mut self, _: &LineDelete, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.delete_line()); }
-    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.left(false, false)); }
-    fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.right(false, false)); }
+    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.step(e, -1, false) { e.left(false, false) }); }
+    fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.step(e, 1, false) { e.right(false, false) }); }
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.left(false, true)); }
     fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.right(false, true)); }
-    fn sel_left(&mut self, _: &SelLeft, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.left(true, false)); }
-    fn sel_right(&mut self, _: &SelRight, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.right(true, false)); }
+    fn sel_left(&mut self, _: &SelLeft, _: &mut Window, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.step(e, -1, true) { e.left(true, false) }); }
+    fn sel_right(&mut self, _: &SelRight, _: &mut Window, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.step(e, 1, true) { e.right(true, false) }); }
     fn sel_word_left(&mut self, _: &SelWordLeft, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.left(true, true)); }
     fn sel_word_right(&mut self, _: &SelWordRight, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.right(true, true)); }
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |e| e.home(false)); }
@@ -293,16 +319,16 @@ impl Composer {
         self.selecting = true;
         let i = self.index_at(e.position);
         match e.click_count {
-            2 => self.edit(cx, |ed| ed.select_word_at(i)),
-            n if n >= 3 => self.edit(cx, |ed| ed.select_line_at(i)),
-            _ if e.modifiers.shift => self.edit(cx, |ed| ed.extend_chars(i)),
-            _ => self.edit(cx, |ed| ed.place(i, false)),
+            2 => self.settled(cx, true, |ed| ed.select_word_at(i)),
+            n if n >= 3 => self.settled(cx, true, |ed| ed.select_line_at(i)),
+            _ if e.modifiers.shift => self.settled(cx, true, |ed| ed.extend_chars(i)),
+            _ => self.settled(cx, true, |ed| ed.place(i, false)),
         }
         if e.click_count >= 2 { self.to_primary(cx); }
     }
     /// A drag: by character after a click, by word after a double click, by line after a triple (`Editor::drag_to`).
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selecting { let i = self.index_at(e.position); self.edit(cx, |ed| ed.drag_to(i)); }
+        if self.selecting { let i = self.index_at(e.position); self.settled(cx, true, |ed| ed.drag_to(i)); }
     }
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) { if std::mem::take(&mut self.selecting) { self.to_primary(cx); } }
     /// A selection made with the mouse is the PRIMARY selection on Linux (middle click pastes it in other programs); a secret's never is.
@@ -331,7 +357,7 @@ impl Composer {
         cx.stop_propagation();
         window.focus(&self.focus);
         let i = self.index_at(e.position);
-        if !keeps_selection(&self.ed.selection(), i) { self.edit(cx, |ed| ed.place(i, false)); }
+        if !keeps_selection(&self.ed.selection(), i) { self.settled(cx, true, |ed| ed.place(i, false)); }
         FIELD_MENU.with(|m| *m.borrow_mut() = Some((cx.entity().downgrade(), e.position)));
         window.dispatch_action(Box::new(FieldMenu), cx);
     }
@@ -365,13 +391,13 @@ impl EntityInputHandler for Composer {
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) { self.ed.marked = None; }
     fn replace_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         let r8 = r.map(|r| self.r8(&r));
-        self.ed.ime(r8, text, false, None); self.sync(cx);
+        self.settled(cx, false, |e| e.ime(r8, text, false, None));
     }
     fn replace_and_mark_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, sel: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
         let r8 = r.map(|r| self.r8(&r));
         // the selection is relative to the new text, in utf16
         let sel8 = sel.map(|s| { let t: String = text.to_string(); let f = |o: usize| { let (mut b, mut u) = (0, 0); for ch in t.chars() { if u >= o { break; } u += ch.len_utf16(); b += ch.len_utf8(); } b }; f(s.start)..f(s.end) });
-        self.ed.ime(r8, text, true, sel8); self.sync(cx);
+        self.settled(cx, false, |e| e.ime(r8, text, true, sel8));
     }
     fn bounds_for_range(&mut self, r: Range<usize>, bounds: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let r8 = self.r8(&r);
@@ -385,7 +411,7 @@ impl EntityInputHandler for Composer {
 }
 
 struct Element_ { input: Entity<Composer> }
-struct Prepaint { rows: Vec<Row>, carets: Vec<gpui::PaintQuad>, sel: Vec<gpui::PaintQuad>, empty: bool, scroll: Pixels, scroll_x: Pixels, total: Pixels, follow_sig: (u64, gpui::Size<Pixels>) }
+struct Prepaint { rows: Vec<Row>, carets: Vec<gpui::PaintQuad>, sel: Vec<gpui::PaintQuad>, /** the pills' boxes, behind the text */ pills: Vec<gpui::PaintQuad>, empty: bool, scroll: Pixels, scroll_x: Pixels, total: Pixels, follow_sig: (u64, gpui::Size<Pixels>) }
 
 impl IntoElement for Element_ { type Element = Self; fn into_element(self) -> Self { self } }
 
@@ -450,7 +476,11 @@ impl gpui::Element for Element_ {
         let (text, color) = if empty { (input.shown_placeholder(), theme::color(light, "faint").into()) } else if input.masked { (mask(&input.content).into(), style.color) } else { (input.content.clone(), style.color) };
         let base = TextRun { len: text.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
         let marked = if empty { None } else { input.ed.marked.clone() };
-        let chips = if empty || input.masked { Chips::default() } else { let a = theme::color(light, "accent"); let mut bg: gpui::Hsla = a.into(); bg.a = 0.18; Chips { words: input.chips.clone(), fg: a.into(), bg } };
+        let marks = if empty || marked.is_some() { vec![] } else { input.pill_marks() };
+        let chips = if empty || input.masked { Chips::default() } else { let a = theme::color(light, "accent"); let mut bg: gpui::Hsla = a.into(); bg.a = 0.18;
+            // a pill: `$` in the accent and the name as the text around it; one that names no skill is dim
+            let pills = marks.iter().map(|(r, missing)| if *missing { (r.clone(), theme::color(light, "faint").into(), theme::color(light, "dim").into()) } else { (r.clone(), a.into(), style.color) }).collect();
+            Chips { words: input.chips.clone(), fg: a.into(), bg, pills } };
         let rows = shape_rows(window, &text, &base, marked.as_ref(), font_size, wrap_width_for(input.max_lines, Some(bounds.size.width)), lh, &chips);
         let total = rows.last().map_or(lh, |r| r.top + r.height(lh));
         // keep the caret in view, but only when the text, the caret or the box changed since the last frame: otherwise a wheel scroll would be pulled back
@@ -470,9 +500,23 @@ impl gpui::Element for Element_ {
         let origin = point(bounds.left() - sx, bounds.top() - scroll);
         let (accent, mut sel, mut carets) = (theme::color(light, "accent"), Vec::new(), Vec::new());
         let range = input.ed.selection();
+        // the pills' boxes: the accent's tint with its border around a skill's word, a dashed dim border around a word that names none; a word wrapped
+        // over two rows (longer than the box is wide) gets a box on each
+        let out = px(PILL_OUT * crate::scale::s());
+        let mut pill_quads = Vec::new();
+        for (r, missing) in &marks {
+            let Some(row) = rows.iter().rev().find(|w| w.start <= r.start) else { continue };
+            let (pa, pb) = (row.pos(r.start - row.start, lh), row.pos(r.end - row.start, lh));
+            let (bg, border): (gpui::Hsla, gpui::Hsla) = if *missing { (gpui::transparent_black(), theme::color(light, "faint").into()) } else { let a: gpui::Hsla = accent.into(); (a.opacity(0.12), a.opacity(0.45)) };
+            let mut boxed = |x0: Pixels, x1: Pixels, y: Pixels| pill_quads.push(gpui::quad(Bounds::from_corners(point(origin.x + x0 - out, origin.y + row.top + y + px(1.)), point(origin.x + x1 + out, origin.y + row.top + y + lh - px(1.))),
+                gpui::Corners::default(), bg, gpui::Edges::all(px(1.)), border, if *missing { gpui::BorderStyle::Dashed } else { gpui::BorderStyle::Solid }));
+            if pa.y == pb.y { boxed(pa.x, pb.x, pa.y); } else { boxed(pa.x, row.width(), pa.y); let mut y = pa.y + lh; while y < pb.y { boxed(px(0.), row.width(), y); y += lh; } boxed(px(0.), pb.x, pb.y); }
+        }
+        // the caret at a pill's edge stands just outside its box
+        let caret_dx = |at: usize| marks.iter().find_map(|(r, _)| if r.end == at { Some(out + px(1.)) } else if r.start == at { Some(-out - px(2.)) } else { None }).unwrap_or(px(0.));
         if empty || range.is_empty() {
             let at = if empty { Some(point(px(0.), px(0.))) } else { rows.iter().rev().find(|r| r.start <= head).map(|r| { let p = r.pos(head - r.start, lh); point(p.x, r.top + p.y) }) };
-            if let Some(p) = at { carets.push(fill(Bounds::new(point(origin.x + p.x, origin.y + p.y), size(px(2.), lh)), accent)); }
+            if let Some(p) = at { carets.push(fill(Bounds::new(point(origin.x + p.x + if empty { px(0.) } else { caret_dx(head) }, origin.y + p.y), size(px(2.), lh)), accent)); }
         } else {
             let c = super::select::highlight(light); let w = bounds.size.width;
             for r in &rows {
@@ -492,15 +536,19 @@ impl gpui::Element for Element_ {
                 }
             }
         }
-        Prepaint { rows, carets, sel, empty, scroll, scroll_x: sx, total, follow_sig }
+        Prepaint { rows, carets, sel, pills: pill_quads, empty, scroll, scroll_x: sx, total, follow_sig }
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), pre: &mut Prepaint, window: &mut Window, cx: &mut App) {
         let focus = self.input.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.input.clone()), cx);
         let lh = window.line_height();
         let origin = point(bounds.left() - pre.scroll_x, bounds.top() - pre.scroll);
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        // a pill at a row's start or end reaches a little past the text's own box, into the padding around it (a one-row box scrolls sideways and keeps its edge)
+        let side = if self.input.read(cx).max_lines > 1.0 { px((PILL_OUT + 2.) * crate::scale::s()) } else { px(0.) };
+        let mask = Bounds::from_corners(point(bounds.left() - side, bounds.top()), point(bounds.right() + side, bounds.bottom()));
+        window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
             for q in pre.sel.drain(..) { window.paint_quad(q); }
+            for q in pre.pills.drain(..) { window.paint_quad(q); }
             for r in &pre.rows { if let Some(l) = &r.line { let _ = l.paint(point(origin.x, origin.y + r.top), lh, TextAlign::Left, Some(bounds), window, cx); } }
             if focus.is_focused(window) && self.input.read(cx).blink.shown() { for q in pre.carets.drain(..) { window.paint_quad(q); } }
         });

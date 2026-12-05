@@ -380,11 +380,21 @@ fn chip(light: bool, label: String) -> Div {
     div().px_3().py_1().flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).whitespace_nowrap().child(label)
 }
 
-/// References kept as cards under a message (`bot`, `thread`, `project`, `room`, `skill`, `machine`, plus any model ref that was not rendered inline).
-fn card_refs<'a>(refs: &'a Value, inline_models: &std::collections::HashSet<String>) -> Vec<&'a Value> {
+/// References kept as cards under a message (`bot`, `thread`, `project`, `room`, `machine`, plus any model ref that was not rendered inline). A `$skill`
+/// word never is: its pill is drawn in the word's place in the message (`inline` holds the words drawn there).
+fn card_refs<'a>(refs: &'a Value, inline: &std::collections::HashSet<String>) -> Vec<&'a Value> {
     refs.as_array().into_iter().flatten().filter(|r| {
-        !(r["kind"].as_str() == Some("model") && r["word"].as_str().is_some_and(|w| inline_models.contains(w)))
+        r["kind"].as_str() != Some("skill") && !(r["kind"].as_str() == Some("model") && r["word"].as_str().is_some_and(|w| inline.contains(w)))
     }).collect()
+}
+
+/// What a `$skill` pill of a message says while the pointer is on it: the skill's name over its description (or that there is no such skill), under the pill.
+fn skill_tip(light: bool, at: Bounds<Pixels>, tip: &(String, String)) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let card = div().max_w(crate::scale::tpx(380.)).px_2().py_1().flex().flex_col().bg(c("panel")).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("text"))
+        .child(div().font_weight(FontWeight::BOLD).child(tip.0.clone()))
+        .children(tip.1.lines().map(|l| div().text_color(c("dim")).child(l.to_string())).collect::<Vec<_>>());
+    deferred(anchored().position(point(at.left(), at.bottom() + px(4.))).snap_to_window_with_margin(px(8.)).child(card)).with_priority(2).into_any_element()
 }
 
 /// A message's references as little cards under it: a bot, thread, project or room goes there on a click; any non-inline model ref is named too.
@@ -650,18 +660,21 @@ impl Backplane {
         let row: AnyElement = match kind {
             "user" => {
                 let mut model_chips = Vec::new();
+                let mut skill_chips = Vec::new();
                 let mut other_ref_words = Vec::new();
                 for r in e["refs"].as_array().into_iter().flatten() {
                     let word = string(r, "word");
                     if word.is_empty() { continue }
-                    if r["kind"].as_str() == Some("model") {
+                    if let Some(k) = crate::screens::md::SkillChip::of(r) {
+                        skill_chips.push(k);
+                    } else if r["kind"].as_str() == Some("model") {
                         let label = string(r, "label");
                         if !label.is_empty() { model_chips.push(crate::screens::md::ModelChip { word, label }); }
                     } else {
                         other_ref_words.push(word);
                     }
                 }
-                let (body, inline_models) = crate::screens::timeline::user_text_with_models_cached(&mut self.screens.parsed, &id, &reg, light, &text, &other_ref_words, &model_chips, allow_rel);
+                let (body, inline_models) = crate::screens::timeline::user_text_with_models_cached(&mut self.screens.parsed, &id, &reg, light, &text, &other_ref_words, &model_chips, &skill_chips, allow_rel);
                 let wide = crate::screens::timeline::bubble_full_width_with_chips(&text, &e["attachments"], !inline_models.is_empty());
                 let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, self.screens.attacher.target.as_ref(), &self.screens.images);
                 // r05: a follow-up the agent has not read yet: its text a step dimmer, its time ("not read yet · 06:13") in the queued colour
@@ -1016,10 +1029,12 @@ impl Backplane {
         let no_rows = thread["entries"].as_array().map_or(true, |e| e.is_empty());
         div().id("timeline").size_full().relative().flex().flex_col()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx))).on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
-            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| this.scroll_note(e)))
+            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| { this.scroll_note(e); if this.screens.reg.borrow().tip.is_some() { this.screens.reg.borrow_mut().tip = None; cx.notify(); } }))
             .on_mouse_move(cx.listener(|this, e, _, cx| this.timeline_move(e, cx))).on_mouse_up(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx))).on_mouse_up_out(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx)))
             .children(if has_thread && self.selected.rsplit('|').next() == Some(self.screens.find.thread.as_str()) { crate::screens::find::bar(cx, light, &self.screens.find) } else { None })
             .when(!self.screens.reg.borrow().hover.is_empty(), |d| { let t = self.screens.reg.borrow().hover.clone(); d.child(link_address(light, &t, self.timeline.viewport_bounds().size.width)) })
+            .children(self.screens.reg.borrow().tip.clone().map(|(at, t)| skill_tip(light, at, &t)))
+            .on_hover(cx.listener(|this, on: &bool, _, cx| { if !*on && this.screens.reg.borrow().tip.is_some() { this.screens.reg.borrow_mut().tip = None; cx.notify(); } }))
             .when(no_rows, |d| d.child(div().flex_1().flex().justify_center().items_end().child(div().w_full().max_w(px(930.)).px_4().py_6().text_color(c("dim")).child(if has_thread && thread["loading"] == true { trs("Loading…") } else if has_thread { trs("Start a conversation.") } else { trs("Pick a thread, or start one with + next to a project.") }))))
             .when(!no_rows, |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col()
                 .child(list(self.timeline.clone(), cx.processor(|this, ix, _, cx| this.timeline_row(ix, cx))).flex_1().min_h_0())
@@ -1293,10 +1308,17 @@ impl Render for Backplane {
                 }))));
         }
         // the reference words the hub has offered become chips in the draft (it knows them as models, bots, threads...)
-        { let fresh: Vec<String> = skills.into_iter().flatten().filter_map(|s| s.get("word").and_then(Value::as_str)).filter(|w| w.len() > 1 && w.starts_with(|c| matches!(c, '@' | '>' | '%' | '#' | '&' | '~' | '$')) && !w.starts_with("$install")).map(String::from).collect();
+        { let fresh: Vec<String> = skills.into_iter().flatten().filter_map(|s| s.get("word").and_then(Value::as_str)).filter(|w| w.len() > 1 && w.starts_with(|c| matches!(c, '@' | '>' | '%' | '#' | '&' | '~'))).map(String::from).collect();
           let mut changed = false;
           for w in fresh { if !self.screens.known_refs.contains(&w) { self.screens.known_refs.push(w); changed = true; } }
           if changed { self.screens.known_refs.sort_by_key(|w| std::cmp::Reverse(w.len())); self.screens.known_refs.truncate(300); let k = self.screens.known_refs.clone(); self.input.update(cx, |i, cx| { i.chips = k; cx.notify(); }); } }
+        // the draft's `$skill` words as the hub knows them (`draftRefs`): the box draws each as a pill in the word's place; a popup row's `$word` is a skill too
+        { if self.screens.draft_skills.0 != self.selected { self.screens.draft_skills = (self.selected.clone(), vec![]); }
+          let mut refs: Vec<(String, bool)> = thread["draftRefs"].as_array().into_iter().flatten().filter_map(|r| crate::screens::md::SkillChip::of(r)).map(|k| { let m = k.missing(); (k.word, m) }).collect();
+          for w in skills.into_iter().flatten().filter_map(|s| s.get("word").and_then(Value::as_str)).filter(|w| w.len() > 1 && w.starts_with('$') && !w.contains(['!', '/', '?'])) { if !refs.iter().any(|r| r.0 == w) { refs.push((w.to_string(), false)); } }
+          let in_sync = thread["draft"].as_str() == Some(self.input.read(cx).content.as_ref());
+          if crate::screens::pills::remember(&mut self.screens.draft_skills.1, &refs, thread["draft"].as_str().unwrap_or(""), in_sync) || self.screens.draft_skills.1.is_empty() {
+              let k = self.screens.draft_skills.1.clone(); self.input.update(cx, |i, cx| { i.set_skills(k, cx); }); } }
         let shut = self.screens.popup_off.as_ref().map_or(false, |(d, c)| {
             let r = self.input.read(cx);
             d == r.content.as_ref() && *c == r.editor().head()
