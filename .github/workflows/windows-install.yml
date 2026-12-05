@@ -5,14 +5,22 @@ name: windows-install
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths: ['native/host/src/kicad/install.rs', 'native/host/src/settings/tools_install.rs', 'native/host/src/present/onboard.rs', 'native/host/src/kicad/ipc.rs', '.github/workflows/windows-install.yml']
   push:
     branches: [main]
     paths: ['native/host/src/kicad/install.rs', 'native/host/src/settings/tools_install.rs', '.github/workflows/windows-install.yml']
+concurrency:
+  group: windows-install-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
 permissions:
   contents: read
 jobs:
   windows-install:
+    if: github.event.action != 'closed'
     runs-on: windows-latest
     timeout-minutes: 60
     # non-blocking until it is green once on a real runner
@@ -28,6 +36,12 @@ jobs:
           workspaces: native/host
           shared-key: windows-install
           save-if: ${{ github.ref == 'refs/heads/main' }}   # only main writes (branches read main's): the repo's 10 GB cache was evicting the release's (docs/release-retro-0.16.0.md)
+      - name: enable lld-link
+        shell: bash
+        run: |
+          if command -v lld-link >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
       - name: onboarding presenter tests
         working-directory: native/host
         shell: bash
