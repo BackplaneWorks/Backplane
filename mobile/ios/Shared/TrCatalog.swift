@@ -5758,6 +5758,17 @@ pill.label.project	Project {name}	プロジェクト {name}	Proyecto {name}
 pill.label.room	Room {name}	ルーム {name}	Sala {name}
 pill.label.model	Model {name}	モデル {name}	Modelo {name}
 pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
+approval.grants.head	Permissions	権限	Permisos
+approval.grants.note	Review saved tool permissions and revoke access you no longer need.	保存されたツールの権限を確認し、不要なアクセスを取り消せます。	Revisa los permisos de herramientas guardados y revoca los que ya no necesitas.
+approval.grants.empty	No saved permissions.	保存された権限はありません。	No hay permisos guardados.
+approval.grants.active	Active	有効	Activo
+approval.grants.expired	Expired	期限切れ	Caducado
+approval.grants.revoked	Revoked	取消済み	Revocado
+approval.grants.until.revoked	Until revoked	取り消すまで有効	Hasta que se revoque
+approval.grants.revoke	Revoke	取り消す	Revocar
+approval.grants.confirm	Confirm revoke	取り消しを確定	Confirmar revocación
+approval.grants.load.failed	Could not load permissions.	権限を読み込めませんでした。	No se pudieron cargar los permisos.
+approval.grants.revoke.failed	Could not revoke this permission.	この権限を取り消せませんでした。	No se pudo revocar este permiso.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
