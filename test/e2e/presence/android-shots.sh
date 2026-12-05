@@ -732,9 +732,11 @@ CHECK
 }
 
 policy_looks() {
-  local l=$1 task longer title revoke confirm prefs log
+  local l=$1 task longer title revoke confirm prefs log lead session scope
   task=$(words "$l" task.predispatch.statement | sed 's/{machine}/Lab Mac/g;s@{project}@acme/psu@g')
   longer=$(words "$l" approval.action.allow.longer)
+  lead=$(words "$l" approval.action.longer.tool | sed 's/{tool}/Bash/g')
+  session=$(words "$l" approval.action.session.tool | sed 's/{tool}/Bash/g')
   title=$(words "$l" approval.grants.head)
   revoke=$(words "$l" approval.grants.revoke)
   confirm=$(words "$l" approval.grants.confirm)
@@ -742,7 +744,7 @@ policy_looks() {
   log="$OUT/android-policy-$l.hub.jsonl"
   $A "am start -n $ACT -d bpgpui://thread/t-bub" >/dev/null 2>&1
   want "$task" exact && want "$longer" exact || return 1
-  m3b_capture "$l" before "$task" "$longer"
+  m3b_capture "$l" before "$task" "$longer" "$lead" "$session"
   m3b_query before > "$log" || return 1
   tapt "$longer" || return 1
   local preset
@@ -753,7 +755,8 @@ policy_looks() {
   [ -n "$preset" ] && tapt "$preset" || return 1
   m3b_query allowed >> "$log" || return 1
   settings "$title" && want "$prefs" exact && want "$revoke" exact || return 1
-  m3b_capture "$l" granted "$prefs" "$revoke"
+  scope=$(words "$l" approval.grants.thread.named | sed 's/{thread}/Bub/g')
+  m3b_capture "$l" granted "$prefs" "$revoke" "$scope"
   tapt "$revoke" && want "$confirm" exact || return 1
   m3b_capture "$l" confirm "$confirm"
   m3b_query confirm >> "$log" || return 1

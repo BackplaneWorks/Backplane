@@ -5772,6 +5772,13 @@ approval.grants.revoke.failed	Could not revoke this permission.	この権限を�
 approval.action.allow.longer	Allow longer	長めに許可	Permitir por más tiempo
 task.history	Recent tasks	最近のタスク	Tareas recientes
 task.predispatch.statement	Will run on {machine} using {project}.	{machine} で {project} を使って実行されます。	Se ejecutará en {machine} usando {project}.
+approval.action.session.tool	Allow all {tool} calls for this session	このセッション中の {tool} 呼び出しをすべて許可	Permitir todas las llamadas a {tool} en esta sesión
+approval.action.longer.tool	Allow all {tool} calls in this thread until the selected time.	選んだ日時まで、このスレッドでの {tool} 呼び出しをすべて許可します。	Permite todas las llamadas a {tool} en este hilo hasta la fecha que elijas.
+approval.action.project.tool	Allow all {tool} calls in {project} until revoked	{project} での {tool} 呼び出しをすべて許可（取り消すまで）	Permitir todas las llamadas a {tool} en {project} hasta revocar el permiso
+approval.grants.thread.named	All calls in {thread}	{thread} でのすべての呼び出し	Todas las llamadas en {thread}
+approval.grants.thread.scope	All calls in this thread	このスレッドでのすべての呼び出し	Todas las llamadas en este hilo
+approval.grants.project.named	All calls in {project}	{project} でのすべての呼び出し	Todas las llamadas en {project}
+approval.grants.project.scope	All calls in this project	このプロジェクトでのすべての呼び出し	Todas las llamadas en este proyecto
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9436,4 +9443,19 @@ task.predispatch.statement	Will run on {machine} using {project}.	{machine} で 
 
     /// task.predispatch.statement = Will run on {machine} using {project}.
     static func task_predispatch_statement(machine: String, project: String) -> String { f("task.predispatch.statement", ["machine": machine, "project": project]) }
+
+    /// approval.action.session.tool = Allow all {tool} calls for this session
+    static func approval_action_session_tool(tool: String) -> String { f("approval.action.session.tool", ["tool": tool]) }
+
+    /// approval.action.longer.tool = Allow all {tool} calls in this thread until the selected time.
+    static func approval_action_longer_tool(tool: String) -> String { f("approval.action.longer.tool", ["tool": tool]) }
+
+    /// approval.action.project.tool = Allow all {tool} calls in {project} until revoked
+    static func approval_action_project_tool(tool: String, project: String) -> String { f("approval.action.project.tool", ["tool": tool, "project": project]) }
+
+    /// approval.grants.thread.named = All calls in {thread}
+    static func approval_grants_thread_named(thread: String) -> String { f("approval.grants.thread.named", ["thread": thread]) }
+
+    /// approval.grants.project.named = All calls in {project}
+    static func approval_grants_project_named(project: String) -> String { f("approval.grants.project.named", ["project": project]) }
 }

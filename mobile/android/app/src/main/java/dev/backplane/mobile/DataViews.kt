@@ -398,11 +398,11 @@ internal fun dFieldLine(line: Color, focused: Boolean): BorderStroke =
     if (line != Color.Unspecified) BorderStroke(1.dp, line) else if (focused) BorderStroke(1.5.dp, dcs.primary) else BorderStroke(1.dp, dcs.outlineVariant)
 
 @Composable
-internal fun DBtn(label: String, primary: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, danger: Boolean = false, small: Boolean = false, onClick: () -> Unit) {
+internal fun DBtn(label: String, primary: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, danger: Boolean = false, small: Boolean = false, lines: Int = 1, onClick: () -> Unit) {
     val bg = if (primary && enabled) dcs.primary else dcs.surfaceContainerHigh
     val fg = if (primary && enabled) dcs.onPrimary else if (!enabled) dfaint else if (danger) dcs.error else dcs.onSurface
-    Box(modifier.clip(dShape).background(bg).border(BorderStroke(1.dp, if (primary && enabled) dcs.primary else dcs.outlineVariant), dShape).clickable(enabled = enabled, onClick = onClick).heightIn(min = if (small) 30.dp else 44.dp).padding(horizontal = if (small) 8.dp else 14.dp), contentAlignment = Alignment.Center) {
-        Text(label, color = fg, fontFamily = BpUi, fontSize = if (small) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    Box(modifier.clip(dShape).background(bg).border(BorderStroke(1.dp, if (primary && enabled) dcs.primary else dcs.outlineVariant), dShape).clickable(enabled = enabled, onClick = onClick).heightIn(min = if (small) 30.dp else 44.dp).padding(horizontal = if (small) 8.dp else 14.dp, vertical = if (lines > 1) 6.dp else 0.dp), contentAlignment = Alignment.Center) {
+        Text(label, color = fg, fontFamily = BpUi, fontSize = if (small) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = lines)
     }
 }
 
@@ -2023,30 +2023,41 @@ private fun ProjectedApproval(card: org.json.JSONObject, summary: String, open: 
             DText(outcome, dcs.onSurfaceVariant, 14, lines = 4)
         } else if (open && !stale) {
             approvalLine(card, "expiry_label_key", "expiry_args")?.let { DText(it, dcs.onSurfaceVariant, 13, lines = 4) }
+            val tool = (HubSays.args(card.optJSONArray("args"))["action"] as? String).orEmpty().trim()
             val actions = card.optJSONArray("allowed_actions")
             for (i in 0 until (actions?.length() ?: 0)) {
                 val action = actions?.optJSONObject(i) ?: continue
                 val label = approvalLine(action, APPROVAL_LABEL_KEY, "args") ?: continue
                 when (action.optString("id")) {
                     "allow_once" -> DBtn(label, true, enabled) { answer() }
-                    "allow_session" -> DBtn(label, false, enabled) { answer("session") }
-                    "allow_project" -> DBtn(label, false, enabled) { answer("this_project") }
+                    "allow_session" -> if (tool.isNotEmpty()) {
+                        DBtn(Msg.approval_action_session_tool(tool), false, enabled, lines = 3) { answer("session") }
+                    }
+                    "allow_project" -> {
+                        val project = (HubSays.args(action.optJSONArray("args"))["project"] as? String).orEmpty()
+                        if (tool.isNotEmpty() && project.isNotEmpty()) {
+                            DBtn(Msg.approval_action_project_tool(tool, project), false, enabled, lines = 3) { answer("this_project") }
+                        }
+                    }
                     "deny" -> DBtn(label, false, enabled, danger = true) { answer(deny = true) }
                     "allow_until" -> {
                         val scopes = card.optJSONArray("scopes")
                         val presets = (0 until (scopes?.length() ?: 0)).asSequence().mapNotNull { scopes?.optJSONObject(it) }
                             .firstOrNull { it.optString("scope") == APPROVAL_UNTIL_TIME }?.optJSONArray("presets")
-                        if (presets != null && presets.length() > 0) Box {
-                            DBtn(Msg.approval_action_allow_longer, false, enabled) { longer = true }
-                            DropdownMenu(expanded = longer, onDismissRequest = { longer = false }) {
-                                for (index in 0 until presets.length()) {
-                                    val preset = presets.optJSONObject(index) ?: continue
-                                    val until = preset.optLong("until_ms")
-                                    val title = HubSays.line(action.optString(APPROVAL_LABEL_KEY), HubSays.args(preset.optJSONArray("args")))
-                                    if (until > 0 && title != null) DropdownMenuItem(text = { Text(title) }, onClick = {
-                                        longer = false
-                                        answer(APPROVAL_UNTIL_TIME, until)
-                                    })
+                        if (tool.isNotEmpty() && presets != null && presets.length() > 0) {
+                            DText(Msg.approval_action_longer_tool(tool), dcs.onSurfaceVariant, 13, lines = 5)
+                            Box {
+                                DBtn(Msg.approval_action_allow_longer, false, enabled) { longer = true }
+                                DropdownMenu(expanded = longer, onDismissRequest = { longer = false }) {
+                                    for (index in 0 until presets.length()) {
+                                        val preset = presets.optJSONObject(index) ?: continue
+                                        val until = preset.optLong("until_ms")
+                                        val title = HubSays.line(action.optString(APPROVAL_LABEL_KEY), HubSays.args(preset.optJSONArray("args")))
+                                        if (until > 0 && title != null) DropdownMenuItem(text = { Text(title) }, onClick = {
+                                            longer = false
+                                            answer(APPROVAL_UNTIL_TIME, until)
+                                        })
+                                    }
                                 }
                             }
                         }
@@ -2445,8 +2456,10 @@ private fun PermissionsSettings() {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             DText(grant.tool, dcs.onSurface, 15, bold = true, lines = 3)
             val context = when (grant.scope) {
-                "this_project" -> grant.projectName
-                "session" -> grant.threadTitle.ifBlank { Msg.approval_scope_session }
+                "this_project" -> if (grant.projectName.isBlank()) Msg.approval_grants_project_scope
+                    else Msg.approval_grants_project_named(grant.projectName)
+                "session", APPROVAL_UNTIL_TIME -> if (grant.threadTitle.isBlank()) Msg.approval_grants_thread_scope
+                    else Msg.approval_grants_thread_named(grant.threadTitle)
                 else -> grant.threadTitle
             }
             if (context.isNotEmpty()) DText(context, dcs.onSurface, 14, lines = 3)
