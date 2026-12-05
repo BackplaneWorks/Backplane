@@ -84,15 +84,34 @@ data class DVoiceMark(val stt: String, val conf: Double?, val doubt: List<String
 fun parseVoiceMark(o: JSONObject) = DVoiceMark(o.str("stt"), if (o.has("conf") && !o.isNull("conf")) o.optDouble("conf") else null, o.optJSONArray("doubt")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(), o.optBoolean("edited", false))
 /** What a reply answers (docs/PHONE-DATA.md, Entry): the message's id and its first line. */
 data class DReplyTo(val id: String, val quote: String)
-/** Mailroom push notification card (data/1 `push`): crisp single update or grouped burst stack. */
-data class DPushItem(val kind: String, val badge: String, val tone: String, val title: String, val body: String, val source: String, val ref: String, val refLabel: String, val refUrl: String, val checks: String, val next: String, val at: Long)
+/**
+ * Mailroom push notification card (data/1 `push`): one update, or a burst of them in one card. The hub says every word: `title`, `body` and `next`
+ * are plain (a folded row, a read card's line); `titleMd`, `previewMd`, `bodyMd` and `nextMd` are the same as Markdown with every mark closed
+ * (`previewMd` only when the body folds); `links` are the card's buttons.
+ */
+data class DPushLink(val label: String, val url: String)
+data class DPushItem(val kind: String, val badge: String, val tone: String, val title: String, val body: String, val source: String, val ref: String, val refLabel: String, val refUrl: String, val checks: String, val next: String, val at: Long,
+    val titleMd: String = "", val bodyMd: String = "", val previewMd: String = "", val nextMd: String = "", val links: List<DPushLink> = emptyList()) {
+    /** The buttons as the hub lists them; an older hub's one (`refLabel`, `refUrl`). */
+    val shownLinks: List<DPushLink> get() = links.ifEmpty { if (refLabel.isEmpty() || refUrl.isEmpty()) emptyList() else listOf(DPushLink(refLabel, refUrl)) }
+    /** A field's Markdown, or its plain words from a hub that sends none. */
+    val titleText: String get() = titleMd.ifEmpty { title }
+    val bodyText: String get() = bodyMd.ifEmpty { body }
+    val nextText: String get() = nextMd.ifEmpty { next }
+}
 data class DPush(val urgent: Boolean, val acked: Boolean, val summary: String, val items: List<DPushItem>)
 fun parsePush(o: JSONObject) = DPush(
     o.optBoolean("urgent", false), o.optBoolean("acked", false), o.str("summary"),
-    o.optJSONArray("items").list { DPushItem(it.str("kind"), it.str("badge"), it.str("tone"), it.str("title"), it.str("body"), it.str("source"), it.str("ref"), it.str("refLabel"), it.str("refUrl"), it.str("checks"), it.str("next"), it.lng("at")) },
+    o.optJSONArray("items").list {
+        DPushItem(it.str("kind"), it.str("badge"), it.str("tone"), it.str("title"), it.str("body"), it.str("source"), it.str("ref"), it.str("refLabel"), it.str("refUrl"), it.str("checks"), it.str("next"), it.lng("at"),
+            it.str("titleMd"), it.str("bodyMd"), it.str("previewMd"), it.str("nextMd"),
+            it.optJSONArray("links").list { l -> DPushLink(l.str("label"), l.str("url")) }.filter { l -> l.label.isNotEmpty() && l.url.isNotEmpty() })
+    },
 )
 fun pushJson(p: DPush): JSONObject = JSONObject().put("urgent", p.urgent).put("acked", p.acked).put("summary", p.summary).put("items", JSONArray(p.items.map {
     JSONObject().put("kind", it.kind).put("badge", it.badge).put("tone", it.tone).put("title", it.title).put("body", it.body).put("source", it.source).put("ref", it.ref).put("refLabel", it.refLabel).put("refUrl", it.refUrl).put("checks", it.checks).put("next", it.next).put("at", it.at)
+        .put("titleMd", it.titleMd).put("bodyMd", it.bodyMd).put("previewMd", it.previewMd).put("nextMd", it.nextMd)
+        .put("links", JSONArray(it.links.map { l -> JSONObject().put("label", l.label).put("url", l.url) }))
 }))
 /** A `/give` received: where it came from, the person's note, the summary and what the work touched; a reference opens by `link.resolve {url, thread}`. */
 data class DHandoff(val from: String, val title: String, val note: String, val summary: String, val refs: List<DRef>)

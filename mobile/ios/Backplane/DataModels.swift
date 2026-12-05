@@ -183,17 +183,34 @@ struct DEntry: Codable, Equatable, Identifiable {
     }
 }
 
-/// Mailroom push notification card (data/1 `push`): crisp single notification or grouped burst stack.
+/// Mailroom push notification card (data/1 `push`): one update, or a burst of them in one card. The hub says every word: `title`, `body` and
+/// `next` are plain (a folded row, a read card's line); `titleMd`, `previewMd`, `bodyMd` and `nextMd` are the same as Markdown with every mark
+/// closed (`previewMd` only when the body folds); `links` are the card's buttons.
+struct DPushLink: Codable, Equatable, Hashable {
+    var label = ""; var url = ""
+    enum CodingKeys: String, CodingKey { case label, url }
+    init(label: String, url: String) { self.label = label; self.url = url }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); label = c.str(.label); url = c.str(.url) }
+}
 struct DPushItem: Codable, Equatable {
     var kind = "notice"; var badge = "UPDATE"; var tone = "dim"; var title = ""; var body = ""
     var source = ""; var ref = ""; var refLabel = ""; var refUrl = ""; var checks = ""; var next = ""; var at = 0
-    enum CodingKeys: String, CodingKey { case kind, badge, tone, title, body, source, ref, refLabel, refUrl, checks, next, at }
+    var titleMd = ""; var bodyMd = ""; var previewMd = ""; var nextMd = ""; var links: [DPushLink] = []
+    enum CodingKeys: String, CodingKey { case kind, badge, tone, title, body, source, ref, refLabel, refUrl, checks, next, at, titleMd, bodyMd, previewMd, nextMd, links }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         kind = c.str(.kind); badge = c.str(.badge); tone = c.str(.tone); title = c.str(.title); body = c.str(.body)
         source = c.str(.source); ref = c.str(.ref); refLabel = c.str(.refLabel); refUrl = c.str(.refUrl)
         checks = c.str(.checks); next = c.str(.next); at = c.int(.at)
+        titleMd = c.str(.titleMd); bodyMd = c.str(.bodyMd); previewMd = c.str(.previewMd); nextMd = c.str(.nextMd)
+        links = ((try? c.decode([DPushLink].self, forKey: .links)) ?? []).filter { !$0.label.isEmpty && !$0.url.isEmpty }
     }
+    /// The buttons as the hub lists them; an older hub's one (`refLabel`, `refUrl`).
+    var shownLinks: [DPushLink] { !links.isEmpty ? links : (refLabel.isEmpty || refUrl.isEmpty ? [] : [DPushLink(label: refLabel, url: refUrl)]) }
+    /// A field's Markdown, or its plain words from a hub that sends none.
+    var titleText: String { titleMd.isEmpty ? title : titleMd }
+    var bodyText: String { bodyMd.isEmpty ? body : bodyMd }
+    var nextText: String { nextMd.isEmpty ? next : nextMd }
 }
 struct DPush: Codable, Equatable {
     var urgent = false; var acked = false; var summary = ""; var items: [DPushItem] = []

@@ -1,7 +1,11 @@
 //! Mailroom push notification cards in the Uberbot (Bub) chat timeline.
-//! Drawn from the hub's `entry["push"]` payload (`{v, urgent, summary, items: [{kind, badge, tone, title, body, source, refLabel, refUrl, checks, next, at}]}`).
-//! Square corners, 3px semantic left accent bar, compact scannable layout, expandable details, direct action chips.
-use crate::{art, string, theme, ui::ic, Backplane};
+//! Drawn from the hub's `entry["push"]` payload (`{urgent, acked, items: [{kind, badge, tone, title, titleBlocks, previewBlocks, bodyBlocks, nextBlocks,
+//! source, links, checks, at}]}`, native/host/src/present/mailpush.rs). The hub says every word: a card's Markdown arrives as the blocks a reply's
+//! does and is drawn by the same code (bold, code, links that open), and a one-line row shows the hub's plain `title`, so no mark is ever drawn raw.
+//! A card is the conversation's width, a hairline box on the panel colour: a small square and a word say what it is, its links are quiet pills,
+//! Copy and Reply show under the pointer, and a card that was read folds to one line.
+use crate::screens::timeline::{self, ParseCache, Reg};
+use crate::{art, i18n::{t, tf}, string, theme, ui::ic, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -36,21 +40,22 @@ pub fn tone_token(tone: &str) -> &'static str {
     }
 }
 
-/// Truncate body preview to 2 lines / 180 chars when collapsed; returns `(preview, truncated)`.
-pub fn preview_body(body: &str) -> (String, bool) {
-    let clean = body.trim();
-    if clean.is_empty() {
-        return (String::new(), false);
-    }
-    let lines: Vec<&str> = clean.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let multi = lines.len() > 2;
-    let joined = lines.iter().take(2).copied().collect::<Vec<_>>().join("\n");
-    if joined.chars().count() > 180 {
-        let head: String = joined.chars().take(179).collect();
-        (format!("{}…", head.trim_end()), true)
-    } else {
-        (joined, multi)
-    }
+/// A card's buttons as the hub lists them (`links`: what it is about, then the pull requests and threads its words link); an older hub's one
+/// (`refLabel`, `refUrl`).
+pub fn links_of(item: &Value) -> Vec<(String, String)> {
+    let listed: Vec<(String, String)> = item["links"].as_array().into_iter().flatten().map(|l| (string(l, "label"), string(l, "url"))).filter(|(l, u)| !l.is_empty() && !u.is_empty()).collect();
+    if !listed.is_empty() { return listed }
+    let (l, u) = (string(item, "refLabel"), string(item, "refUrl"));
+    if l.is_empty() || u.is_empty() { Vec::new() } else { vec![(l, u)] }
+}
+
+/// A card's button as a link of the timeline, so a press on it goes where a link in a message goes (screens/linkroute.rs `route`): a web address
+/// (a pull request, a release) to the system browser, a `backplane://` one (a thread, a room) to the hub, a path or `file://` to its viewer. The
+/// hub's `link-open` knows only its own addresses: a pull request sent there answered "That link does not open here."
+pub fn link_of(url: &str) -> crate::screens::md::Link {
+    let u = url.trim();
+    let path = u.starts_with('/') || u.starts_with("~/") || (u.len() > 2 && u.as_bytes()[1] == b':' && u.as_bytes()[0].is_ascii_alphabetic());
+    crate::screens::md::Link { href: u.to_string(), file: path && crate::screens::linkroute::share_name(u).is_none() }
 }
 
 fn short_stamp(stamp: &str) -> String {
@@ -63,253 +68,310 @@ fn short_stamp(stamp: &str) -> String {
     s.split(" · ").next().unwrap_or(s).trim().to_string()
 }
 
-fn ref_chip(
-    cx: &mut Context<Backplane>,
-    light: bool,
-    elem_id: String,
-    label: String,
-    url: String,
-    primary: bool,
-) -> AnyElement {
+/// What a card's Markdown is drawn with: the timeline's selection registry, its parse cache and its pictures (as a reply's blocks are).
+pub struct Rich<'a> {
+    pub reg: &'a Reg,
+    pub parsed: &'a mut ParseCache,
+    pub images: &'a crate::screens::images::Images,
+    pub target: Option<&'a crate::screens::attach::Target>,
+}
+
+/// One Markdown field of an item (`titleBlocks` beside `titleMd`…) as the reply's renderer draws it; the plain words when the hub sent no blocks.
+fn rich(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, key: &str, item: &Value, field: &str, plain: &str) -> Div {
+    let col = div().w_full().min_w_0().flex().flex_col().gap_1();
+    match item[format!("{field}Blocks")].as_array() {
+        Some(b) if !b.is_empty() => {
+            let parsed = r.parsed.get(key, item[format!("{field}Md")].as_str().unwrap_or(plain), b);
+            col.children(timeline::chat_blocks(cx, r.reg, light, &parsed, key, r.images, r.target))
+        }
+        _ => col.child(timeline::line_text(r.reg, light, plain.to_string(), "")),
+    }
+}
+
+/// A link of a card: a quiet pill (a hairline, the words, the arrow that says it leaves), in the accent for the one a person must act on.
+fn pill(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: String, url: String, primary: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let mut d = div()
+    let tok = if primary { "accent" } else { "dim" };
+    div()
         .id(SharedString::from(elem_id))
+        .flex_shrink_0()
         .flex()
         .items_center()
-        .gap_1()
-        .px_2()
+        .gap(px(5.))
+        .px(px(7.))
         .py(px(2.))
         .border_1()
+        .border_color(if primary { c("accent") } else { c("line") })
+        .bg(c("bg"))
         .font(art::mono_font())
         .text_size(crate::scale::tpx(11.))
-        .cursor_pointer();
-    if primary {
-        d = d
-            .border_color(c("accent"))
-            .bg(c("panel"))
-            .text_color(c("accent"))
-            .hover(|s| s.bg(c("accent")).text_color(c("on-accent")));
-    } else {
-        d = d
-            .border_color(c("line"))
-            .bg(c("panel"))
-            .text_color(c("dim"))
-            .hover(|s| s.border_color(c("accent")).text_color(c("text")));
-    }
-    d.child(label)
-        .child(div().text_size(crate::scale::tpx(10.)).child("↗"))
+        .text_color(c(if primary { "accent" } else { "text" }))
+        .cursor_pointer()
+        .hover(|s| s.border_color(c("accent")).text_color(c("accent")))
+        .child(label)
+        .child(ic(light, "external-link", 10., tok))
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.go("link-open", url.clone(), cx);
+            cx.stop_propagation();
+            this.open_link(&link_of(&url), cx);
         }))
         .into_any_element()
 }
 
-/// Pinned unread push notification summary bar right above the timeline (only shown when `pushSummary.unread > 0`).
-pub fn summary_bar(
-    cx: &mut Context<Backplane>,
-    light: bool,
-    thread: &Value,
-    thread_id: &str,
-) -> Option<AnyElement> {
+/// A link with no box: in a folded row, where the line stays one line.
+fn text_link(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: String, url: String) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    div()
+        .id(SharedString::from(elem_id))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .font(art::mono_font())
+        .text_size(crate::scale::tpx(11.))
+        .text_color(c("dim"))
+        .cursor_pointer()
+        .hover(|s| s.text_color(c("accent")))
+        .child(label)
+        .child(ic(light, "external-link", 10., "faint"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.open_link(&link_of(&url), cx);
+        }))
+        .into_any_element()
+}
+
+/// A word that acts (Mark all read, Show more, Expand all): no box, dim until the pointer is on it.
+fn word(id: String, label: String, light: bool) -> Stateful<Div> {
+    let c = |n: &str| theme::color(light, n);
+    div()
+        .id(SharedString::from(id))
+        .flex_shrink_0()
+        .font(art::mono_font())
+        .text_size(crate::scale::tpx(11.))
+        .text_color(c("dim"))
+        .cursor_pointer()
+        .hover(|s| s.text_color(c("text")))
+        .child(label)
+}
+
+/// The kind of an update: a small square in its colour and its word. `lit`: not read yet (a read card's square is an outline).
+fn badge(light: bool, tone: &str, label: String, lit: bool) -> Div {
+    let c = |n: &str| theme::color(light, n);
+    let dot = div().size(px(6.)).flex_shrink_0();
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(if lit { dot.bg(c(tone)) } else { dot.border_1().border_color(c("faint")) })
+        .child(div().font(art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c(if lit { tone } else { "faint" })).child(label))
+}
+
+/// The unread push notifications of the thread, over its timeline in the conversation's column: how many, how many need the person, and the two
+/// things to do about them (only shown when `pushSummary.unread > 0`).
+pub fn summary_bar(cx: &mut Context<Backplane>, light: bool, thread: &Value, thread_id: &str) -> Option<AnyElement> {
     let ps = &thread["pushSummary"];
     let unread = ps["unread"].as_u64().unwrap_or(0);
     if unread == 0 {
         return None;
     }
     let needs = ps["needsYou"].as_u64().unwrap_or(0);
+    let latest = string(ps, "latestId");
     let c = |n: &str| theme::color(light, n);
-    let dot_tok = if needs > 0 { "warn" } else { "accent" };
     let th = thread_id.to_string();
-    let label = if unread == 1 {
-        "1 unread notification".to_string() /* i18n-ok: push notification UI */
-    } else {
-        format!("{unread} unread notifications") /* i18n-ok: push notification UI */
-    };
-    let bar = div()
+    let mut row = div()
         .w_full()
+        .max_w(px(930.))
+        .px_4()
+        .py(px(5.))
         .flex()
-        .justify_center()
-        .border_b_1()
-        .border_color(if needs > 0 { c("warn") } else { c("line") })
-        .bg(c("panel"))
-        .child(
-            div()
-                .w_full()
-                .max_w(px(930.))
-                .px_4()
-                .py(px(6.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().size(px(6.)).flex_shrink_0().bg(c(dot_tok)))
-                .child(
-                    div()
-                        .font(art::mono_font())
-                        .text_size(crate::scale::tpx(11.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c("text"))
-                        .child(label),
-                )
-                .children((needs > 0).then(|| {
-                    div()
-                        .px(px(5.))
-                        .py(px(1.))
-                        .border_1()
-                        .border_color(c("warn"))
-                        .font(art::mono_font())
-                        .text_size(crate::scale::tpx(10.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c("warn"))
-                        .child(format!("{needs} NEEDS YOU")) /* i18n-ok: push notification UI */
-                }))
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .id("push-ack-all")
-                        .px_2()
-                        .py(px(2.))
-                        .border_1()
-                        .border_color(c("line"))
-                        .bg(c("raise"))
-                        .font(art::mono_font())
-                        .text_size(crate::scale::tpx(11.))
-                        .text_color(c("dim"))
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(c("accent")).text_color(c("text")))
-                        .child("Mark all read ✓") /* i18n-ok: push notification UI */
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.go("push-ack-all", th.clone(), cx);
-                        })),
-                ),
-        )
-        .into_any_element();
-    Some(bar)
+        .items_center()
+        .gap(px(8.))
+        .font(art::mono_font())
+        .text_size(crate::scale::tpx(11.))
+        .child(div().size(px(6.)).flex_shrink_0().bg(c(if needs > 0 { "warn" } else { "accent" })))
+        .child(div().flex_shrink_0().text_color(c("text")).child(tf("push.card.unread", &[("n", unread.into())])));
+    if needs > 0 {
+        row = row.child(div().flex_shrink_0().text_color(c("faint")).child("·")).child(div().flex_shrink_0().text_color(c("warn")).child(tf("push.card.needyou", &[("n", needs.into())])));
+    }
+    row = row.child(div().flex_1().min_w_0());
+    if !latest.is_empty() {
+        row = row.child(word("push-jump".into(), t("push.card.jump"), light).on_click(cx.listener(move |this, _, _, cx| {
+            this.timeline_goto(&latest);
+            cx.notify();
+        })));
+    }
+    row = row.child(word("push-ack-all".into(), t("push.card.markallread"), light).ml(px(8.)).on_click(cx.listener(move |this, _, _, cx| {
+        this.go("push-ack-all", th.clone(), cx);
+    })));
+    Some(div().w_full().flex_shrink_0().flex().justify_center().border_b_1().border_color(c("line")).bg(c("bg")).child(row).into_any_element())
 }
 
+/// Mark read (a check) on an unread card; Mark unread, in words, on one that was read and opened again.
 fn ack_button(cx: &mut Context<Backplane>, light: bool, id: &str, acked: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let mid = id.to_string();
     let act_name = if acked { "push-unack" } else { "push-ack" };
+    let on = cx.listener(move |this, _: &ClickEvent, _, cx| {
+        cx.stop_propagation();
+        this.go(act_name, mid.clone(), cx);
+    });
+    if acked {
+        return word(format!("push-ack-{id}"), t("push.card.markunread"), light).on_click(on).into_any_element();
+    }
     div()
         .id(SharedString::from(format!("push-ack-{id}")))
-        .px(px(6.))
-        .py(px(1.))
-        .border_1()
-        .border_color(c("line"))
-        .bg(c("panel"))
-        .font(art::mono_font())
-        .text_size(crate::scale::tpx(10.5))
-        .text_color(c("dim"))
+        .flex_shrink_0()
+        .size(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
         .cursor_pointer()
-        .hover(|s| s.border_color(c("ok")).text_color(c("ok")))
-        .child(if acked { "Mark unread" } else { "✓" }) /* i18n-ok: push notification UI */
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.go(act_name, mid.clone(), cx);
-        }))
+        .hover(|s| s.bg(c("raise")))
+        .tooltip(crate::keys::tip_raw(&t("push.card.markread"), "", light))
+        .child(ic(light, "check", 12., "dim"))
+        .on_click(on)
         .into_any_element()
 }
 
-/// Collapsed 1-line acknowledged push receipt (click to expand full card).
-fn collapsed_receipt(
-    cx: &mut Context<Backplane>,
-    light: bool,
-    id: &str,
-    clock: &str,
-    items: &[&Value],
-) -> AnyElement {
+/// A card that was read: one line (a check, what it was, its headline, its link, when), opened again by a click.
+fn collapsed_receipt(cx: &mut Context<Backplane>, light: bool, id: &str, clock: &str, items: &[&Value]) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let first = items[0];
-    let badge = if items.len() == 1 {
-        string(first, "badge")
-    } else {
-        format!("{} UPDATES", items.len()) /* i18n-ok: push notification UI */
-    };
-    let title = string(first, "title");
-    let ref_label = string(first, "refLabel");
-    let ref_url = string(first, "refUrl");
+    let what = if items.len() == 1 { string(first, "badge") } else { tf("push.card.updates", &[("n", items.len().into())]) };
     let exp_key = format!("push-acked:{id}");
-
     let mut row = div()
         .id(SharedString::from(format!("push-rcpt-{id}")))
         .w_full()
-        .max_w(px(640.))
-        .px_3()
-        .py(px(5.))
+        .min_w_0()
+        .overflow_hidden()
+        .px_2()
+        .py_1()
         .border_1()
         .border_color(c("line"))
-        .bg(c("panel"))
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(8.))
         .cursor_pointer()
-        .hover(|s| s.bg(c("raise")))
+        .hover(|s| s.bg(c("panel")))
         .on_click(cx.listener(move |_, _, _, cx| {
             toggle_expanded(&exp_key);
             cx.notify();
         }))
-        .child(
-            div()
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(11.))
-                .text_color(c("ok"))
-                .child("✓"),
-        )
-        .child(
-            div()
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(10.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(c("faint"))
-                .child(badge),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(crate::scale::tpx(12.))
-                .text_color(c("dim"))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(title),
-        );
-    if !ref_label.is_empty() && !ref_url.is_empty() {
-        row = row.child(ref_chip(
-            cx,
-            light,
-            format!("push-rcpt-ref-{id}"),
-            ref_label,
-            ref_url,
-            false,
-        ));
+        .child(div().flex_shrink_0().flex().items_center().child(ic(light, "check", 12., "faint")))
+        .child(div().flex_shrink_0().font(art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c("faint")).child(what))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(first, "title")));
+    if let Some((label, url)) = links_of(first).into_iter().next() {
+        row = row.child(text_link(cx, light, format!("push-rcpt-ref-{id}"), label, url));
     }
     if !clock.is_empty() {
-        row = row.child(
-            div()
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(10.5))
-                .text_color(c("faint"))
-                .child(clock.to_string()),
+        row = row.child(div().flex_shrink_0().font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(clock.to_string()));
+    }
+    div().id(SharedString::from(format!("e-{id}"))).w_full().py(px(3.)).child(row).into_any_element()
+}
+
+/// Whether its checks passed, in a word and its colour.
+fn checks_el(light: bool, checks: &str) -> Option<AnyElement> {
+    let c = |n: &str| theme::color(light, n);
+    let (icon, tok, label) = match checks {
+        "passed" => ("check", "ok", t("push.card.checks.passed")),
+        "failed" => ("x", "bad", t("push.card.checks.failed")),
+        _ => return None,
+    };
+    Some(div().flex_shrink_0().flex().items_center().gap(px(4.)).font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c(tok)).child(ic(light, icon, 11., tok)).child(label).into_any_element())
+}
+
+/// What to do next: the word in the accent, the step beside it wrapping inside the card.
+fn next_row(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, key: &str, item: &Value) -> Option<AnyElement> {
+    let next = string(item, "next");
+    if next.is_empty() {
+        return None;
+    }
+    let c = |n: &str| theme::color(light, n);
+    Some(
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .child(div().flex_shrink_0().pt(px(2.)).font(art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c("accent")).child(t("push.card.next")))
+            .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(12.5)).child(rich(cx, light, r, key, item, "next", &next)))
+            .into_any_element(),
+    )
+}
+
+/// A card's last line: its links as pills, then whether its checks passed. None when it has neither.
+fn actions_row(cx: &mut Context<Backplane>, light: bool, key: &str, item: &Value, from: usize) -> Option<AnyElement> {
+    let links: Vec<(String, String)> = links_of(item).into_iter().skip(from).collect();
+    let checks = checks_el(light, &string(item, "checks"));
+    if links.is_empty() && checks.is_none() {
+        return None;
+    }
+    let urgent = item["kind"] == "needs_you";
+    let mut row = div().w_full().min_w_0().flex().flex_wrap().items_center().gap(px(6.));
+    for (i, (label, url)) in links.into_iter().enumerate() {
+        row = row.child(pill(cx, light, format!("push-link-{key}-{i}"), label, url, urgent && i == 0 && from == 0));
+    }
+    if let Some(ch) = checks {
+        row = row.child(div().pl(px(4.)).child(ch));
+    }
+    Some(row.into_any_element())
+}
+
+/// The body of an item: its preview while folded (with Show more), all of it when open or when it is short.
+fn body_el(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, key: &str, item: &Value, fold_key: Option<&str>) -> Option<AnyElement> {
+    let body = string(item, "body");
+    if body.is_empty() {
+        return None;
+    }
+    let folds = fold_key.is_some() && (item["previewBlocks"].is_array() || !string(item, "previewMd").is_empty());
+    let open = !folds || fold_key.is_some_and(is_expanded);
+    let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(3.)).text_size(crate::scale::tpx(12.5));
+    col = col.child(if open { rich(cx, light, r, &format!("{key}b"), item, "body", &body) } else { rich(cx, light, r, &format!("{key}p"), item, "preview", &body) });
+    if folds {
+        let k = fold_key.unwrap_or("").to_string();
+        col = col.child(
+            div().flex().child(
+                word(format!("push-more-{key}"), t(if open { "push.card.less" } else { "push.card.more" }), light)
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(ic(light, if open { "chevron-down" } else { "chevron-right" }, 11., "dim"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        toggle_expanded(&k);
+                        cx.notify();
+                    })),
+            ),
         );
     }
+    Some(col.into_any_element())
+}
+
+/// The box every card is: the conversation's width, a hairline on the panel colour (the warning's colour while one in it needs the person).
+fn shell(light: bool, id: &str, urgent: bool, acked: bool) -> Stateful<Div> {
+    let c = |n: &str| theme::color(light, n);
     div()
-        .id(SharedString::from(format!("e-{id}")))
+        .id(SharedString::from(format!("push-card-{id}")))
+        .group(SharedString::from(format!("push-{id}")))
         .w_full()
-        .py(px(3.))
-        .child(row)
-        .into_any_element()
+        .min_w_0()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(if urgent && !acked { c("warn") } else { c("line") })
+        .bg(c("panel"))
+}
+
+/// Copy and Reply, shown while the pointer is on the card.
+fn hover_tools(id: &str, tools: AnyElement) -> Div {
+    div().flex_shrink_0().invisible().group_hover(SharedString::from(format!("push-{id}")), |s| s.visible()).child(tools)
 }
 
 /// Render a Mailroom Push Notification Card (single push or grouped burst stack).
-pub fn card(
-    cx: &mut Context<Backplane>,
-    light: bool,
-    e: &Value,
-    id: &str,
-    text: &str,
-    stamp: &str,
-    tools: AnyElement,
-) -> AnyElement {
+pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, id: &str, stamp: &str, tools: AnyElement) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let push = &e["push"];
     let items: Vec<&Value> = push["items"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
@@ -325,409 +387,165 @@ pub fn card(
     }
 
     if items.len() == 1 {
-        return single_card(cx, light, id, text, &clock, acked, items[0], tools);
+        return single_card(cx, light, r, id, &clock, acked, items[0], tools);
     }
 
     // Grouped burst notification stack (2+ items within micro-coalesce window).
     let needs_count = items.iter().filter(|i| i["kind"] == "needs_you").count();
-    let accent_tok = if urgent { "warn" } else { tone_token(items[0]["tone"].as_str().unwrap_or("accent")) };
-    let border_col = if urgent { c("warn") } else { c("line") };
     let stack_key = format!("push-stack:{id}");
     let all_open = is_expanded(&stack_key);
+    let lead_tone = if urgent { "warn" } else { tone_token(items[0]["tone"].as_str().unwrap_or("accent")) };
 
     let mut hdr = div()
+        .w_full()
+        .min_w_0()
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(8.))
         .px_3()
-        .py(px(6.))
+        .py(px(7.))
         .border_b_1()
         .border_color(c("line"))
-        .bg(c("panel"))
-        .child(
-            div()
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(10.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(c(accent_tok))
-                .child(format!("{} UPDATES", items.len())) /* i18n-ok: push notification UI */,
-        );
+        .child(badge(light, lead_tone, tf("push.card.updates", &[("n", items.len().into())]), !acked));
     if needs_count > 0 {
-        hdr = hdr.child(
-            div()
-                .px(px(5.))
-                .py(px(1.))
-                .border_1()
-                .border_color(c("warn"))
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(10.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(c("warn"))
-                .child(format!("{needs_count} NEEDS YOU")) /* i18n-ok: push notification UI */,
-        );
+        hdr = hdr.child(div().flex_shrink_0().font(art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c("warn")).child(format!("· {}", tf("push.card.needyou.caps", &[("n", needs_count.into())]))));
     }
-    hdr = hdr.child(div().flex_1());
+    hdr = hdr.child(div().flex_1().min_w_0()).child(hover_tools(id, tools));
+    let toggle_key = stack_key.clone();
+    hdr = hdr.child(word(format!("push-toggle-{id}"), t(if all_open { "push.card.collapse" } else { "push.card.expand" }), light).on_click(cx.listener(move |_, _, _, cx| {
+        toggle_expanded(&toggle_key);
+        cx.notify();
+    })));
     if !clock.is_empty() {
-        hdr = hdr.child(
-            div()
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(11.))
-                .text_color(c("faint"))
-                .child(clock),
-        );
+        hdr = hdr.child(div().flex_shrink_0().font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(clock));
     }
     hdr = hdr.child(ack_button(cx, light, id, acked));
 
-    let mut rows = div().flex().flex_col();
+    // the kinds in a column of their own, so the headlines start on one line down the card
+    let kind_w = px(74. * crate::scale::s());
+    let mut rows = div().w_full().min_w_0().flex().flex_col();
     for (idx, item) in items.iter().enumerate() {
         let it_tone = tone_token(item["tone"].as_str().unwrap_or("dim"));
-        let it_badge = string(item, "badge");
-        let it_title = string(item, "title");
-        let it_body = string(item, "body");
-        let it_ref_label = string(item, "refLabel");
-        let it_ref_url = string(item, "refUrl");
-        let it_checks = string(item, "checks");
-        let it_next = string(item, "next");
-        let is_urgent_item = item["kind"] == "needs_you";
+        let title = string(item, "title");
+        let urgent_item = item["kind"] == "needs_you";
         let row_key = format!("push-item:{id}:{idx}");
-        let row_open = all_open || is_urgent_item || is_expanded(&row_key);
-        let has_detail = !it_body.is_empty() || !it_checks.is_empty() || !it_next.is_empty();
+        let key = format!("{id}\u{1}{idx}");
+        let has_detail = !string(item, "body").is_empty() || !string(item, "checks").is_empty() || !string(item, "next").is_empty() || links_of(item).len() > 1 || title.chars().count() > 80;
+        let row_open = all_open || urgent_item || is_expanded(&row_key);
+        let links = links_of(item);
 
-        let mut top = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().size(px(6.)).flex_shrink_0().bg(c(it_tone)))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font(art::mono_font())
-                    .text_size(crate::scale::tpx(10.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(c(it_tone))
-                    .child(it_badge),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(crate::scale::tpx(12.5))
-                    .font_weight(if is_urgent_item { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .text_color(c("text"))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(it_title),
-            );
-        if !it_ref_label.is_empty() && !it_ref_url.is_empty() {
-            top = top.child(ref_chip(
-                cx,
-                light,
-                format!("push-ref-{id}-{idx}"),
-                it_ref_label,
-                it_ref_url,
-                is_urgent_item,
-            ));
+        let mut top = div().w_full().min_w_0().flex().items_start().gap(px(8.)).child(div().w(kind_w).flex_shrink_0().pt(px(2.)).child(badge(light, it_tone, string(item, "badge"), !acked)));
+        top = top.child(if row_open {
+            div().flex_1().min_w_0().text_size(crate::scale::tpx(12.5)).font_weight(FontWeight::SEMIBOLD).child(rich(cx, light, r, &format!("{key}t"), item, "title", &title))
+        } else {
+            div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.5)).text_color(c("text")).child(title)
+        });
+        if !row_open {
+            if let Some((label, url)) = links.first().cloned() {
+                top = top.child(div().pt(px(2.)).flex_shrink_0().child(text_link(cx, light, format!("push-ref-{id}-{idx}"), label, url)));
+            }
+        }
+        if has_detail && !urgent_item && !all_open {
+            top = top.child(div().flex_shrink_0().pt(px(3.)).child(ic(light, if row_open { "chevron-down" } else { "chevron-right" }, 12., "faint")));
         }
 
         let mut row_el = div()
             .id(SharedString::from(format!("push-row-{id}-{idx}")))
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(5.))
             .px_3()
             .py(px(7.))
             .when(idx + 1 < items.len(), |d| d.border_b_1().border_color(c("line")))
-            .when(has_detail && !is_urgent_item, |d| {
+            .when(has_detail && !urgent_item && !all_open, |d| {
                 let k = row_key.clone();
-                d.cursor_pointer()
-                    .hover(|s| s.bg(c("panel")))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        toggle_expanded(&k);
-                        cx.notify();
-                    }))
+                d.cursor_pointer().hover(|s| s.bg(c("raise"))).on_click(cx.listener(move |_, _, _, cx| {
+                    toggle_expanded(&k);
+                    cx.notify();
+                }))
             })
             .child(top);
 
-        if row_open && has_detail {
-            let mut detail = div().pl(px(14.)).flex().flex_col().gap_1();
-            if !it_body.is_empty() {
-                detail = detail.child(
-                    div()
-                        .text_size(crate::scale::tpx(12.))
-                        .text_color(c("dim"))
-                        .child(it_body),
-                );
-            }
-            if let Some(meta) = meta_strip(light, &it_checks, &it_next) {
-                detail = detail.child(meta);
-            }
-            row_el = row_el.child(detail);
+        if row_open {
+            let mut detail = div().w_full().min_w_0().pl(kind_w + px(8.)).flex().flex_col().gap(px(6.));
+            let mut any = false;
+            if let Some(b) = body_el(cx, light, r, &key, item, None) { detail = detail.child(b); any = true; }
+            if let Some(n) = next_row(cx, light, r, &format!("{key}n"), item) { detail = detail.child(n); any = true; }
+            if let Some(a) = actions_row(cx, light, &format!("{id}-{idx}"), item, 0) { detail = detail.child(div().pt(px(1.)).child(a)); any = true; }
+            if any { row_el = row_el.child(detail); }
         }
         rows = rows.child(row_el);
     }
 
-    let toggle_key = stack_key.clone();
-    let foot = div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .px_3()
-        .py(px(5.))
-        .border_t_1()
-        .border_color(c("line"))
-        .bg(c("panel"))
-        .text_size(crate::scale::tpx(11.))
-        .text_color(c("faint"))
-        .child(
-            div()
-                .id(SharedString::from(format!("push-toggle-{id}")))
-                .cursor_pointer()
-                .text_color(c("dim"))
-                .hover(|s| s.text_color(c("text")))
-                .child(if all_open { "Collapse all" } else { "Expand all" }) /* i18n-ok: push notification UI */
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    toggle_expanded(&toggle_key);
-                    cx.notify();
-                })),
-        )
-        .child(div().flex_1())
-        .child(tools);
-
-    let _ = text;
-    div()
-        .id(SharedString::from(format!("e-{id}")))
-        .w_full()
-        .py_2()
-        .child(
-            div()
-                .w_full()
-                .max_w(px(640.))
-                .flex()
-                .border_1()
-                .border_color(border_col)
-                .bg(c("raise"))
-                .child(div().w(px(3.)).flex_shrink_0().bg(c(accent_tok)))
-                .child(div().flex_1().min_w_0().flex().flex_col().child(hdr).child(rows).child(foot)),
-        )
-        .into_any_element()
+    div().id(SharedString::from(format!("e-{id}"))).w_full().py(px(6.)).child(shell(light, id, urgent, acked).child(hdr).child(rows)).into_any_element()
 }
 
-fn meta_strip(light: bool, checks: &str, next: &str) -> Option<AnyElement> {
-    if checks.is_empty() && next.is_empty() {
-        return None;
-    }
-    let c = |n: &str| theme::color(light, n);
-    let mut row = div().flex().flex_wrap().items_center().gap_2().pt(px(2.));
-    if checks == "passed" {
-        row = row.child(
-            div()
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(11.))
-                .text_color(c("ok"))
-                .child("✓ checks passed") /* i18n-ok: push notification UI */,
-        );
-    } else if checks == "failed" {
-        row = row.child(
-            div()
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(11.))
-                .text_color(c("bad"))
-                .child("✕ checks failed") /* i18n-ok: push notification UI */,
-        );
-    }
-    if !next.is_empty() {
-        row = row.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .text_size(crate::scale::tpx(11.5))
-                .child(
-                    div()
-                        .font(art::mono_font())
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c("accent"))
-                        .child("Next:") /* i18n-ok: push notification UI */,
-                )
-                .child(div().text_color(c("text")).child(next.to_string())),
-        );
-    }
-    Some(row.into_any_element())
-}
-
-fn single_card(
-    cx: &mut Context<Backplane>,
-    light: bool,
-    id: &str,
-    _text: &str,
-    clock: &str,
-    acked: bool,
-    item: &Value,
-    tools: AnyElement,
-) -> AnyElement {
+fn single_card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, id: &str, clock: &str, acked: bool, item: &Value, tools: AnyElement) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let tone = tone_token(item["tone"].as_str().unwrap_or("dim"));
-    let badge = string(item, "badge");
     let title = string(item, "title");
-    let body = string(item, "body");
     let source = string(item, "source");
-    let ref_label = string(item, "refLabel");
-    let ref_url = string(item, "refUrl");
-    let checks = string(item, "checks");
-    let next = string(item, "next");
     let urgent = item["kind"] == "needs_you";
-    let border_col = if urgent { c("warn") } else { c("line") };
+    let key = format!("{id}\u{1}0");
 
-    let exp_key = format!("push-body:{id}");
-    let open = is_expanded(&exp_key);
-    let (preview, truncated) = preview_body(&body);
-    let shown_body = if open { body.clone() } else { preview };
-
-    let mut top = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .children((!acked).then(|| div().size(px(6.)).flex_shrink_0().bg(c(tone))))
-        .child(
-            div()
-                .px(px(5.))
-                .py(px(1.))
-                .border_1()
-                .border_color(c(tone))
-                .bg(c("panel"))
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(10.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(c(tone))
-                .child(badge),
-        );
-    if !source.is_empty() {
-        top = top.child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(11.))
-                .text_color(c("dim"))
-                .child(source),
-        );
-    }
-    top = top.child(div().flex_1());
+    let mut top = div().w_full().min_w_0().flex().items_center().gap(px(8.)).child(badge(light, tone, string(item, "badge"), !acked));
+    top = top.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(source));
+    top = top.child(hover_tools(id, tools));
     if !clock.is_empty() {
-        top = top.child(
-            div()
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(11.))
-                .text_color(c("faint"))
-                .child(clock.to_string()),
-        );
+        top = top.child(div().flex_shrink_0().font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(clock.to_string()));
     }
     top = top.child(ack_button(cx, light, id, acked));
 
     let mut inner = div()
-        .flex_1()
+        .w_full()
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(5.))
+        .gap(px(6.))
         .px_3()
-        .py(px(9.))
+        .pt(px(8.))
+        .pb(px(10.))
         .child(top)
-        .child(
-            div()
-                .text_size(crate::scale::tpx(13.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c("text"))
-                .child(title),
-        );
+        .child(div().w_full().min_w_0().text_size(crate::scale::tpx(13.5)).font_weight(FontWeight::SEMIBOLD).child(rich(cx, light, r, &format!("{key}t"), item, "title", &title)));
+    let fold_key = format!("push-body:{id}");
+    if let Some(b) = body_el(cx, light, r, &key, item, Some(&fold_key)) { inner = inner.child(b); }
+    if let Some(n) = next_row(cx, light, r, &format!("{key}n"), item) { inner = inner.child(div().pt(px(2.)).child(n)); }
+    if let Some(a) = actions_row(cx, light, id, item, 0) { inner = inner.child(div().pt(px(3.)).child(a)); }
 
-    if !shown_body.is_empty() {
-        inner = inner.child(
-            div()
-                .text_size(crate::scale::tpx(12.5))
-                .text_color(c("dim"))
-                .child(shown_body),
-        );
-    }
-    if truncated {
-        let k = exp_key.clone();
-        inner = inner.child(
-            div()
-                .id(SharedString::from(format!("push-more-{id}")))
-                .cursor_pointer()
-                .font(art::mono_font())
-                .text_size(crate::scale::tpx(11.))
-                .text_color(c("accent"))
-                .hover(|s| s.text_color(c("text")))
-                .child(if open { "Show less" } else { "Show more" }) /* i18n-ok: push notification UI */
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    toggle_expanded(&k);
-                    cx.notify();
-                })),
-        );
-    }
-    if let Some(meta) = meta_strip(light, &checks, &next) {
-        inner = inner.child(meta);
-    }
-
-    let mut foot = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .pt(px(4.))
-        .mt(px(2.))
-        .border_t_1()
-        .border_color(c("line"))
-        .text_size(crate::scale::tpx(11.))
-        .text_color(c("faint"));
-    if !ref_label.is_empty() && !ref_url.is_empty() {
-        foot = foot.child(ref_chip(
-            cx,
-            light,
-            format!("push-open-{id}"),
-            ref_label,
-            ref_url,
-            true,
-        ));
-    }
-    foot = foot.child(div().flex_1()).child(tools);
-    inner = inner.child(foot);
-
-    let _ = ic;
-    div()
-        .id(SharedString::from(format!("e-{id}")))
-        .w_full()
-        .py_2()
-        .child(
-            div()
-                .w_full()
-                .max_w(px(640.))
-                .flex()
-                .border_1()
-                .border_color(border_col)
-                .bg(c("raise"))
-                .child(div().w(px(3.)).flex_shrink_0().bg(c(tone)))
-                .child(inner),
-        )
-        .into_any_element()
+    div().id(SharedString::from(format!("e-{id}"))).w_full().py(px(6.)).child(shell(light, id, urgent, acked).child(inner)).into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[core::prelude::v1::test]
-    fn preview_body_truncates_long_and_multiline_text() {
-        let (p, t) = preview_body("Short line.");
-        assert_eq!(p, "Short line.");
-        assert!(!t);
+    fn a_cards_buttons_are_the_hubs_links_or_an_older_hubs_one_ref() {
+        let new = json!({"refLabel": "Open thread", "refUrl": "backplane://thread/t1", "links": [{"label": "Open thread", "url": "backplane://thread/t1"}, {"label": "PR #2014", "url": "https://github.com/o/r/pull/2014"}, {"label": "", "url": "x"}]});
+        assert_eq!(links_of(&new), vec![("Open thread".to_string(), "backplane://thread/t1".to_string()), ("PR #2014".to_string(), "https://github.com/o/r/pull/2014".to_string())]);
+        let old = json!({"refLabel": "PR #7", "refUrl": "https://github.com/o/r/pull/7"});
+        assert_eq!(links_of(&old), vec![("PR #7".to_string(), "https://github.com/o/r/pull/7".to_string())]);
+        assert!(links_of(&json!({"refLabel": "PR #7"})).is_empty());
+    }
 
-        let (p, t) = preview_body("Line 1\nLine 2\nLine 3");
-        assert_eq!(p, "Line 1\nLine 2");
-        assert!(t);
+    #[core::prelude::v1::test]
+    fn a_cards_button_goes_where_a_link_in_a_message_goes() {
+        use crate::screens::linkroute::{route, Route};
+        let go = |u: &str| { let l = link_of(u); route(&l.href, l.file) };
+        // outside: the system browser, never the hub (which answered "That link does not open here.")
+        assert_eq!(go("https://github.com/BackplaneWorks/Backplane/pull/2019"), Route::Web("https://github.com/BackplaneWorks/Backplane/pull/2019".into()));
+        assert_eq!(go("http://example.com/a"), Route::Web("http://example.com/a".into()));
+        assert_eq!(go(" https://github.com/o/r/releases/tag/v0.16.4 "), Route::Web("https://github.com/o/r/releases/tag/v0.16.4".into()));
+        // inside: the hub resolves its own addresses
+        assert_eq!(go("backplane://thread/t-ios"), Route::Hub("backplane://thread/t-ios".into()));
+        assert_eq!(go("backplane://room/r1"), Route::Hub("backplane://room/r1".into()));
+        // a file: the viewer, through the hub's link-file
+        assert_eq!(go("file:///home/user/proj/docs/dsc_encoder.md"), Route::File("file:///home/user/proj/docs/dsc_encoder.md".into()));
+        assert_eq!(go("/home/user/proj/docs/dsc_encoder.md"), Route::File("/home/user/proj/docs/dsc_encoder.md".into()));
+        assert!(matches!(go("nonsense"), Route::Note(_)));
     }
 
     #[core::prelude::v1::test]
@@ -735,5 +553,13 @@ mod tests {
         assert_eq!(short_stamp("Finished 14:32 · 4s"), "14:32");
         assert_eq!(short_stamp("14:32"), "14:32");
         assert_eq!(short_stamp(""), "");
+    }
+
+    #[core::prelude::v1::test]
+    fn what_is_open_is_remembered_by_key() {
+        let k = "push-test:toggle";
+        assert!(!is_expanded(k));
+        assert!(toggle_expanded(k) && is_expanded(k));
+        assert!(!toggle_expanded(k) && !is_expanded(k));
     }
 }

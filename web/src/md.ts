@@ -391,6 +391,20 @@ function matchBracketLink(text: string, idx: number): { isImg: boolean; label: s
   };
 }
 
+/** Where the `**` that closes a bold run opened just before `start` stands: past code spans, on the same line, after a word. -1: none. */
+function strongEnd(text: string, start: number): number {
+  let j = start;
+  while (j < text.length) {
+    const ch = text[j];
+    if (ch === "\n") return -1;
+    if (ch === "\\") { j += 2; continue; }
+    if (ch === "`") { const e = text.indexOf("`", j + 1); if (e < 0) return -1; j = e + 1; continue; }
+    if (ch === "*" && text[j + 1] === "*" && j > start && !/\s/.test(text[j - 1])) return text[j + 2] === "*" ? j + 1 : j;
+    j++;
+  }
+  return -1;
+}
+
 function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOptions, inLink = false): void {
   let last = 0;
   let i = 0;
@@ -400,6 +414,21 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
   while (i < text.length) {
     const c = text[i];
     if (c === "\\") { i += 2; continue; }
+    // a bold run with a code span or a link inside it (`**build (\`123\`)**`): the runs below would split it at the code span and leave both `**`
+    // as text, so it is read whole here; a bold run of plain words stays with appendStyledText
+    if (c === "*" && text[i + 1] === "*" && i + 2 < text.length && text[i + 2] !== "*" && !/\s/.test(text[i + 2])) {
+      const e = strongEnd(text, i + 2);
+      const inner = e > i + 2 ? text.slice(i + 2, e) : "";
+      if (inner && (inner.includes("`") || inner.includes("](") || inner.includes("://"))) {
+        flushPlain(i);
+        const strong = document.createElement("strong");
+        appendInline(strong, inner, opts, inLink);
+        parent.appendChild(strong);
+        i = e + 2;
+        last = i;
+        continue;
+      }
+    }
     if (c === "`") {
       const e = text.indexOf("`", i + 1);
       if (e > i) {

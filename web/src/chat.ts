@@ -50,6 +50,27 @@ export interface EntryPushItem {
   checks?: string;
   next?: string;
   at?: number;
+  /** the hub's Markdown of the same words, every mark closed (present/mailpush.rs); `previewMd` only when the body folds */
+  titleMd?: string;
+  bodyMd?: string;
+  previewMd?: string;
+  nextMd?: string;
+  /** the card's buttons: what it is about, then the pull requests and threads its words link */
+  links?: Array<{ label: string; url: string }>;
+}
+/**
+ * Where a card's button goes: "web" for an address outside Backplane (a pull request, a release: the browser opens it), "hub" for everything the
+ * hub resolves (`backplane://thread/…`, `backplane://room/…`, a path, `file://…`: its `link.resolve`). The hub knows only its own addresses, so a
+ * pull request sent there answered "That link does not open here."
+ */
+export function pushLinkTarget(url: string): "web" | "hub" {
+  return /^(https?:\/\/|mailto:)/i.test(url.trim()) ? "web" : "hub";
+}
+/** A card's buttons as the hub lists them; an older hub's one (`refLabel`, `refUrl`). */
+export function pushLinks(item: EntryPushItem): Array<{ label: string; url: string }> {
+  const listed = (item.links ?? []).filter((l) => l && l.label && l.url);
+  if (listed.length > 0) return listed;
+  return item.refLabel && item.refUrl ? [{ label: item.refLabel, url: item.refUrl }] : [];
 }
 export interface EntryPush {
   v?: number;
@@ -437,8 +458,6 @@ function estimateRowHeight(row: DisplayRow, isOpenFold: boolean): number {
 export class ChatView {
   private bannerEl: HTMLElement;
   private pushBannerEl: HTMLElement;
-  private pushToastEl: HTMLElement;
-  private pushToastTimer = 0;
   private scrollEl: HTMLElement;
   private listEl: HTMLElement;
   private topSpacerEl: HTMLElement;
@@ -481,8 +500,6 @@ export class ChatView {
     this.pushBannerEl = document.createElement("div");
     this.pushBannerEl.className = "bp-push-summary-bar bp-hidden";
 
-    this.pushToastEl = document.createElement("div");
-    this.pushToastEl.className = "bp-push-toast bp-hidden";
 
     this.scrollEl = document.createElement("div");
     this.scrollEl.className = "bp-timeline-scroll";
@@ -545,7 +562,7 @@ export class ChatView {
 
     attachTimelineCopyHandler(this.scrollEl);
     this.scrollEl.append(this.olderBtn, this.listEl);
-    container.append(this.bannerEl, this.pushBannerEl, this.pushToastEl, this.scrollEl);
+    container.append(this.bannerEl, this.pushBannerEl, this.scrollEl);
   }
 
   private resetRowCaches(): void {
@@ -1918,13 +1935,16 @@ export class ChatView {
     return card;
   }
 
+  /** The thread's unread push cards, over its timeline: how many, how many need the person, and the two things to do about them. */
   private renderPushSummaryBar(): void {
     let unread = 0;
     let needs = 0;
+    let latest = "";
     for (const e of this.entries) {
       if (e.kind !== "assistant" || !e.push || e.push.acked) continue;
       unread += e.push.items.length;
       needs += e.push.items.filter((i) => i.kind === "needs_you").length;
+      latest = e.id;
     }
     if (unread === 0) {
       this.pushBannerEl.classList.add("bp-hidden");
@@ -1932,27 +1952,35 @@ export class ChatView {
       return;
     }
     this.pushBannerEl.classList.remove("bp-hidden");
-    this.pushBannerEl.classList.toggle("has-urgent", needs > 0);
-    this.pushBannerEl.replaceChildren();
+    const row = document.createElement("div");
+    row.className = "bp-push-summary-row";
 
     const dot = document.createElement("span");
     dot.className = "bp-push-dot " + (needs > 0 ? "tone-warn" : "tone-accent");
     const lbl = document.createElement("span");
     lbl.className = "bp-push-summary-lbl";
-    lbl.textContent = unread === 1 ? "1 unread notification" : `${unread} unread notifications`;
-    this.pushBannerEl.append(dot, lbl);
-
+    lbl.textContent = t("push.card.unread", "{n} unread", { n: unread });
+    row.append(dot, lbl);
     if (needs > 0) {
-      const badge = document.createElement("span");
-      badge.className = "bp-push-badge tone-warn";
-      badge.textContent = `${needs} NEEDS YOU`;
-      this.pushBannerEl.appendChild(badge);
+      const urg = document.createElement("span");
+      urg.className = "bp-push-summary-urgent";
+      urg.textContent = "· " + t("push.card.needyou", "{n} need you", { n: needs });
+      row.appendChild(urg);
     }
+    const gap = document.createElement("span");
+    gap.className = "bp-push-gap";
+    row.appendChild(gap);
 
+    const jump = document.createElement("button");
+    jump.type = "button";
+    jump.className = "bp-push-word";
+    jump.textContent = t("push.card.jump", "Jump to latest");
+    jump.addEventListener("click", () => { if (latest) this.goTo(latest); });
     const ackAll = document.createElement("button");
     ackAll.type = "button";
-    ackAll.className = "bp-push-summary-act";
-    ackAll.textContent = "Mark all read ✓";
+    ackAll.className = "bp-push-word";
+    ackAll.setAttribute("data-testid", "push-ack-all");
+    ackAll.textContent = t("push.card.markallread", "Mark all read");
     ackAll.addEventListener("click", () => {
       for (const e of this.entries) {
         if (e.push) e.push.acked = true;
@@ -1960,102 +1988,24 @@ export class ChatView {
       if (this.thread) this.cb.onAckAllPush?.(this.thread.id);
       this.renderEntries(false);
     });
-    this.pushBannerEl.appendChild(ackAll);
+    row.append(jump, ackAll);
+    this.pushBannerEl.replaceChildren(row);
   }
 
-  public showPushToast(entry: EntryItem): void {
-    const push = entry.push;
-    if (!push || push.items.length === 0) return;
-    const first = push.items[0];
-    this.pushToastEl.className = "bp-push-toast" + (push.urgent ? " is-urgent" : "");
-    this.pushToastEl.replaceChildren();
-
-    const badge = document.createElement("span");
-    badge.className = "bp-push-badge " + (first.tone === "warn" ? "tone-warn" : first.tone === "ok" ? "tone-ok" : "tone-accent");
-    badge.textContent = first.badge || "UPDATE";
-    const title = document.createElement("span");
-    title.className = "bp-push-stack-title";
-    title.textContent = first.title;
-    const jump = document.createElement("button");
-    jump.type = "button";
-    jump.className = "bp-push-ack";
-    jump.textContent = "Jump ↓";
-    jump.addEventListener("click", () => {
-      this.pushToastEl.classList.add("bp-hidden");
-      this.scrollToBottom();
-    });
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "bp-push-ack";
-    close.textContent = "✕";
-    close.addEventListener("click", () => this.pushToastEl.classList.add("bp-hidden"));
-
-    this.pushToastEl.append(badge, title, jump, close);
-    window.clearTimeout(this.pushToastTimer);
-    this.pushToastTimer = window.setTimeout(() => this.pushToastEl.classList.add("bp-hidden"), 6000);
-  }
-
+  /**
+   * A mailroom push card: one update, or a burst of them in one box. Every word is the hub's: `title` is plain (a folded row, a read card's line),
+   * `titleMd`, `previewMd`, `bodyMd` and `nextMd` are Markdown drawn as a reply's is, so no mark is ever shown raw and nothing is cut inside one.
+   */
   private renderPushCard(entry: EntryItem, push: EntryPush): HTMLElement {
     const items = push.items;
     const acked = Boolean(push.acked);
     const ackKey = `acked:${entry.id}`;
     const ts = formatTime24(entry.at);
-
-    // Collapsed 1-line acknowledged receipt (click to expand full card).
-    if (acked && !this.expandedPush.has(ackKey)) {
-      const first = items[0];
-      const rcpt = document.createElement("div");
-      rcpt.className = "bp-push-receipt";
-      rcpt.setAttribute("data-testid", `push-rcpt-${entry.id}`);
-      rcpt.addEventListener("click", () => {
-        this.expandedPush.add(ackKey);
-        this.renderEntries(false);
-      });
-      const ok = document.createElement("span");
-      ok.className = "bp-push-receipt-ok";
-      ok.textContent = "✓";
-      const badge = document.createElement("span");
-      badge.className = "bp-push-receipt-badge";
-      badge.textContent = items.length === 1 ? (first.badge || "UPDATE") : `${items.length} UPDATES`;
-      const title = document.createElement("span");
-      title.className = "bp-push-receipt-title";
-      title.textContent = first.title;
-      rcpt.append(ok, badge, title);
-      if (first.refLabel && first.refUrl) {
-        const refBtn = document.createElement("button");
-        refBtn.type = "button";
-        refBtn.className = "bp-push-ref";
-        refBtn.textContent = `${first.refLabel} ↗`;
-        refBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          this.cb.onOpenLink?.(first.refUrl!, this.thread?.project);
-        });
-        rcpt.appendChild(refBtn);
-      }
-      if (ts) {
-        const tm = document.createElement("span");
-        tm.className = "bp-push-time";
-        tm.textContent = ts;
-        rcpt.appendChild(tm);
-      }
-      return rcpt;
-    }
-
-    const makeAckBtn = (): HTMLButtonElement => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "bp-push-ack";
-      btn.title = acked ? "Mark unread" : "Dismiss notification";
-      btn.textContent = acked ? "Mark unread" : "✓";
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const next = !acked;
-        push.acked = next;
-        if (next) this.expandedPush.delete(ackKey);
-        this.cb.onAckPush?.(entry.id, next);
-        this.renderEntries(false);
-      });
-      return btn;
+    const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] => {
+      const n = document.createElement(tag);
+      n.className = cls;
+      if (text !== undefined) n.textContent = text;
+      return n;
     };
     const toneClass = (tone?: string) => {
       switch (tone) {
@@ -2066,249 +2016,219 @@ export class ChatView {
         default: return "tone-dim";
       }
     };
-    const makeRefBtn = (label: string, url: string, primary: boolean): HTMLButtonElement => {
-      const btn = document.createElement("button");
+    const toggle = (key: string) => {
+      if (this.expandedPush.has(key)) this.expandedPush.delete(key);
+      else this.expandedPush.add(key);
+      this.renderEntries(false);
+    };
+    const md = (text: string): DocumentFragment =>
+      renderMarkdown(text, { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: false });
+    /** A field's Markdown, or its plain words from a hub that sends none. */
+    const rich = (cls: string, mdText: string | undefined, plain: string | undefined): HTMLElement => {
+      const box = el("div", cls);
+      if (mdText && mdText.trim()) box.appendChild(md(mdText));
+      else box.textContent = plain ?? "";
+      return box;
+    };
+    const kind = (tone: string | undefined, label: string, lit: boolean): HTMLElement => {
+      const k = el("span", `bp-push-kind ${lit ? toneClass(tone) : "is-read"}`);
+      k.append(el("span", "bp-push-dot"), el("span", "bp-push-kind-word", label));
+      return k;
+    };
+    const arrow = (): SVGSVGElement => makeTinyIcon(["M15 3h6v6", "M10 14 21 3", "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"]);
+    const linkBtn = (cls: string, label: string, url: string): HTMLElement => {
+      // an address outside Backplane is a real link (a new tab, as a web link in a reply is); the rest is the hub's to resolve
+      if (pushLinkTarget(url) === "web") {
+        const a = el("a", cls);
+        a.href = url.trim();
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.append(el("span", "bp-push-link-word", label), arrow());
+        a.addEventListener("click", (ev) => ev.stopPropagation());
+        return a;
+      }
+      const btn = el("button", cls);
       btn.type = "button";
-      btn.className = "bp-push-ref" + (primary ? " bp-push-ref-primary" : "");
-      btn.textContent = `${label} ↗`;
+      btn.append(el("span", "bp-push-link-word", label), arrow());
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        this.cb.onOpenLink?.(url, this.thread?.project);
+        this.cb.onOpenLink?.(url.trim(), this.thread?.project);
       });
       return btn;
     };
-    const makeMeta = (item: EntryPushItem): HTMLElement | null => {
-      if (!item.checks && !item.next) return null;
-      const meta = document.createElement("div");
-      meta.className = "bp-push-meta";
-      if (item.checks === "passed" || item.checks === "failed") {
-        const chk = document.createElement("span");
-        chk.className = "bp-push-checks " + (item.checks === "passed" ? "ok" : "bad");
-        chk.textContent = item.checks === "passed" ? "✓ checks passed" : "✕ checks failed";
-        meta.appendChild(chk);
-      }
-      if (item.next) {
-        const nxt = document.createElement("span");
-        nxt.className = "bp-push-next";
-        const lbl = document.createElement("span");
-        lbl.className = "bp-push-next-lbl";
-        lbl.textContent = "Next:";
-        const val = document.createElement("span");
-        val.textContent = item.next;
-        nxt.append(lbl, val);
-        meta.appendChild(nxt);
-      }
-      return meta;
-    };
-    const makeCompactActions = (): HTMLElement => {
-      const foot = document.createElement("div");
-      foot.className = "bp-entry-foot";
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "bp-entry-act";
-      const copyLbl = t("common.copy", "Copy");
-      const copySpan = document.createElement("span");
-      copySpan.textContent = copyLbl;
-      copyBtn.append(
-        makeTinyIcon(["M9 9h11v11H9z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"]),
-        copySpan,
+
+    // A card that was read: one line, opened again by a click.
+    if (acked && !this.expandedPush.has(ackKey)) {
+      const first = items[0];
+      const rcpt = el("div", "bp-push-receipt");
+      rcpt.setAttribute("data-testid", `push-rcpt-${entry.id}`);
+      rcpt.setAttribute("role", "button");
+      rcpt.tabIndex = 0;
+      const open = () => { this.expandedPush.add(ackKey); this.renderEntries(false); };
+      rcpt.addEventListener("click", open);
+      rcpt.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+      const ok = el("span", "bp-push-receipt-ok");
+      ok.appendChild(makeTinyIcon(["M20 6 9 17l-5-5"]));
+      rcpt.append(
+        ok,
+        el("span", "bp-push-receipt-kind", items.length === 1 ? (first.badge || "UPDATE") : t("push.card.updates", "{n} UPDATES", { n: items.length })),
+        el("span", "bp-push-receipt-title", first.title),
       );
-      copyBtn.addEventListener("click", () => {
+      const link = pushLinks(first)[0];
+      if (link) rcpt.appendChild(linkBtn("bp-push-textlink", link.label, link.url));
+      if (ts) rcpt.appendChild(el("span", "bp-push-time", ts));
+      return rcpt;
+    }
+
+    const makeAckBtn = (): HTMLButtonElement => {
+      const btn = el("button", acked ? "bp-push-word" : "bp-push-ack");
+      btn.type = "button";
+      btn.setAttribute("data-testid", `push-ack-${entry.id}`);
+      if (acked) btn.textContent = t("push.card.markunread", "Mark unread");
+      else { btn.title = t("push.card.markread", "Mark read"); btn.setAttribute("aria-label", btn.title); btn.appendChild(makeTinyIcon(["M20 6 9 17l-5-5"])); }
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const next = !acked;
+        push.acked = next;
+        if (next) this.expandedPush.delete(ackKey);
+        this.cb.onAckPush?.(entry.id, next);
+        this.renderEntries(false);
+      });
+      return btn;
+    };
+    /** Copy and Reply (and Delete), shown while the pointer or the keyboard is on the card. */
+    const makeTools = (): HTMLElement => {
+      const foot = el("div", "bp-entry-foot bp-push-tools");
+      const copyBtn = el("button", "bp-entry-act");
+      copyBtn.type = "button";
+      const copyLbl = t("common.copy", "Copy");
+      const copySpan = el("span", "", copyLbl);
+      copyBtn.append(makeTinyIcon(["M9 9h11v11H9z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"]), copySpan);
+      copyBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
         navigator.clipboard?.writeText(entry.text || "").then(() => {
           copySpan.textContent = "✓";
           window.setTimeout(() => { copySpan.textContent = copyLbl; }, 1000);
         }).catch(() => {});
       });
-      const replyBtn = document.createElement("button");
+      const replyBtn = el("button", "bp-entry-act");
       replyBtn.type = "button";
-      replyBtn.className = "bp-entry-act";
-      const replySpan = document.createElement("span");
-      replySpan.textContent = t("reply.action", "Reply");
-      replyBtn.append(
-        makeTinyIcon(["M9 17l-5-5 5-5", "M20 18v-2a4 4 0 0 0-4-4H4"]),
-        replySpan,
-      );
-      replyBtn.addEventListener("click", () => this.cb.onReplyEntry(entry));
+      replyBtn.append(makeTinyIcon(["M9 17l-5-5 5-5", "M20 18v-2a4 4 0 0 0-4-4H4"]), el("span", "", t("reply.action", "Reply")));
+      replyBtn.addEventListener("click", (ev) => { ev.stopPropagation(); this.cb.onReplyEntry(entry); });
       const delEl = this.makeDeleteSlot(entry);
       foot.append(copyBtn, replyBtn, ...(delEl ? [delEl] : []));
       return foot;
     };
+    const makeNext = (item: EntryPushItem): HTMLElement | null => {
+      if (!item.next) return null;
+      const row = el("div", "bp-push-next");
+      row.append(el("span", "bp-push-next-lbl", t("push.card.next", "NEXT")), rich("bp-push-next-text bp-push-md", item.nextMd, item.next));
+      return row;
+    };
+    const makeActions = (item: EntryPushItem): HTMLElement | null => {
+      const links = pushLinks(item);
+      const checked = item.checks === "passed" || item.checks === "failed";
+      if (links.length === 0 && !checked) return null;
+      const row = el("div", "bp-push-actions");
+      links.forEach((l, i) => row.appendChild(linkBtn("bp-push-pill" + (item.kind === "needs_you" && i === 0 ? " is-primary" : ""), l.label, l.url)));
+      if (checked) {
+        const ok = item.checks === "passed";
+        const chk = el("span", "bp-push-checks " + (ok ? "ok" : "bad"));
+        chk.append(makeTinyIcon(ok ? ["M20 6 9 17l-5-5"] : ["M18 6 6 18", "m6 6 12 12"]), el("span", "", ok ? t("push.card.checks.passed", "checks passed") : t("push.card.checks.failed", "checks failed")));
+        row.appendChild(chk);
+      }
+      return row;
+    };
+    /** An item's body: its preview while folded (with Show more), all of it when open, or when it is short (no `previewMd`). */
+    const makeBody = (item: EntryPushItem, foldKey: string | null): HTMLElement[] => {
+      const whole = (item.bodyMd ?? item.body ?? "").trim();
+      if (!whole) return [];
+      const folds = foldKey !== null && Boolean(item.previewMd && item.previewMd.trim());
+      const open = !folds || this.expandedPush.has(foldKey!);
+      const out: HTMLElement[] = [open ? rich("bp-push-body bp-push-md", item.bodyMd, item.body) : rich("bp-push-body bp-push-md", item.previewMd, item.body)];
+      if (folds) {
+        const more = el("button", "bp-push-word bp-push-more", open ? t("push.card.less", "Show less") : t("push.card.more", "Show more"));
+        more.type = "button";
+        more.setAttribute("aria-expanded", String(open));
+        more.addEventListener("click", (ev) => { ev.stopPropagation(); toggle(foldKey!); });
+        out.push(more);
+      }
+      return out;
+    };
 
-    const card = document.createElement("div");
-    card.className = "bp-push-card" + (push.urgent ? " is-urgent" : "");
+    const urgentNow = Boolean(push.urgent) && !acked;
+    const card = el("div", "bp-push" + (urgentNow ? " is-urgent" : "") + (acked ? " is-read" : ""));
     card.setAttribute("data-testid", `push-${entry.id}`);
 
     if (items.length === 1) {
       const item = items[0];
-      const bar = document.createElement("div");
-      bar.className = `bp-push-bar ${toneClass(item.tone)}`;
-      const inner = document.createElement("div");
-      inner.className = "bp-push-inner bp-push-single";
-
-      const top = document.createElement("div");
-      top.className = "bp-push-top";
-      if (!acked) {
-        const dot = document.createElement("span");
-        dot.className = `bp-push-dot ${toneClass(item.tone)}`;
-        top.appendChild(dot);
-      }
-      const badge = document.createElement("span");
-      badge.className = `bp-push-badge ${toneClass(item.tone)}`;
-      badge.textContent = item.badge || "UPDATE";
-      top.appendChild(badge);
-      if (item.source) {
-        const src = document.createElement("span");
-        src.className = "bp-push-src";
-        src.textContent = item.source;
-        top.appendChild(src);
-      }
-      if (ts) {
-        const tm = document.createElement("span");
-        tm.className = "bp-push-time";
-        tm.textContent = ts;
-        top.appendChild(tm);
-      }
-      top.appendChild(makeAckBtn());
-      inner.appendChild(top);
-
-      const title = document.createElement("div");
-      title.className = "bp-push-title";
-      title.textContent = item.title;
-      inner.appendChild(title);
-
-      if (item.body && item.body.trim()) {
-        const cleanBody = item.body.trim();
-        const lines = cleanBody.split("\n").map((l) => l.trim()).filter(Boolean);
-        const joined2 = lines.slice(0, 2).join("\n");
-        const truncated = lines.length > 2 || joined2.length > 180;
-        const open = this.expandedPush.has(entry.id);
-        const body = document.createElement("div");
-        body.className = "bp-push-body";
-        body.textContent = open || !truncated
-          ? cleanBody
-          : (joined2.length > 180 ? `${joined2.slice(0, 179).trimEnd()}…` : joined2);
-        inner.appendChild(body);
-        if (truncated) {
-          const more = document.createElement("button");
-          more.type = "button";
-          more.className = "bp-push-more";
-          more.textContent = open ? "Show less" : "Show more";
-          more.addEventListener("click", () => {
-            if (this.expandedPush.has(entry.id)) this.expandedPush.delete(entry.id);
-            else this.expandedPush.add(entry.id);
-            this.renderEntries(false);
-          });
-          inner.appendChild(more);
-        }
-      }
-
-      const meta = makeMeta(item);
-      if (meta) inner.appendChild(meta);
-
-      const foot = document.createElement("div");
-      foot.className = "bp-push-foot";
-      if (item.refLabel && item.refUrl) {
-        foot.appendChild(makeRefBtn(item.refLabel, item.refUrl, true));
-      }
-      foot.appendChild(makeCompactActions());
-      inner.appendChild(foot);
-
-      card.append(bar, inner);
+      const head = el("div", "bp-push-head");
+      head.append(kind(item.tone, item.badge || "UPDATE", !acked), el("span", "bp-push-src", item.source ?? ""), makeTools());
+      if (ts) head.appendChild(el("span", "bp-push-time", ts));
+      head.appendChild(makeAckBtn());
+      card.append(head, rich("bp-push-title bp-push-md", item.titleMd, item.title), ...makeBody(item, entry.id));
+      const next = makeNext(item);
+      if (next) card.appendChild(next);
+      const actions = makeActions(item);
+      if (actions) card.appendChild(actions);
       return card;
     }
 
-    // Grouped burst stack (2+ items)
+    // A burst: several updates in one box, each a row that opens.
+    card.classList.add("bp-push-burst");
     const needsCount = items.filter((i) => i.kind === "needs_you").length;
-    const stackTone = push.urgent ? "tone-warn" : toneClass(items[0].tone);
-    const bar = document.createElement("div");
-    bar.className = `bp-push-bar ${stackTone}`;
-    const inner = document.createElement("div");
-    inner.className = "bp-push-inner";
-
-    const head = document.createElement("div");
-    head.className = `bp-push-stack-head ${stackTone}`;
-    const countSpan = document.createElement("span");
-    countSpan.textContent = `${items.length} UPDATES`;
-    head.appendChild(countSpan);
-    if (needsCount > 0) {
-      const urg = document.createElement("span");
-      urg.className = "bp-push-badge tone-warn";
-      urg.textContent = `${needsCount} NEEDS YOU`;
-      head.appendChild(urg);
-    }
-    if (ts) {
-      const tm = document.createElement("span");
-      tm.className = "bp-push-time";
-      tm.textContent = ts;
-      head.appendChild(tm);
-    }
-    head.appendChild(makeAckBtn());
-    inner.appendChild(head);
-
     const allOpen = this.expandedPush.has(entry.id);
+    const head = el("div", "bp-push-head");
+    head.appendChild(kind(push.urgent ? "warn" : items[0].tone, t("push.card.updates", "{n} UPDATES", { n: items.length }), !acked));
+    if (needsCount > 0) head.appendChild(el("span", "bp-push-needs", "· " + t("push.card.needyou.caps", "{n} NEED YOU", { n: needsCount })));
+    head.append(el("span", "bp-push-src"), makeTools());
+    const all = el("button", "bp-push-word", allOpen ? t("push.card.collapse", "Collapse all") : t("push.card.expand", "Expand all"));
+    all.type = "button";
+    all.setAttribute("aria-expanded", String(allOpen));
+    all.addEventListener("click", () => toggle(entry.id));
+    head.appendChild(all);
+    if (ts) head.appendChild(el("span", "bp-push-time", ts));
+    head.appendChild(makeAckBtn());
+    card.appendChild(head);
+
     items.forEach((item, idx) => {
       const isUrg = item.kind === "needs_you";
       const rowKey = `${entry.id}:${idx}`;
-      const hasDetail = Boolean((item.body && item.body.trim()) || item.checks || item.next);
+      const links = pushLinks(item);
+      const hasDetail = Boolean((item.body && item.body.trim()) || item.checks || item.next || links.length > 1 || (item.title ?? "").length > 80);
       const rowOpen = allOpen || isUrg || this.expandedPush.has(rowKey);
+      const opens = hasDetail && !isUrg && !allOpen;
 
-      const row = document.createElement("div");
-      row.className = "bp-push-stack-row" + (hasDetail && !isUrg ? " expandable" : "");
-      if (hasDetail && !isUrg) {
-        row.addEventListener("click", () => {
-          if (this.expandedPush.has(rowKey)) this.expandedPush.delete(rowKey);
-          else this.expandedPush.add(rowKey);
-          this.renderEntries(false);
+      const row = el("div", "bp-push-row" + (opens ? " expandable" : "") + (rowOpen ? " is-open" : ""));
+      if (opens) {
+        row.setAttribute("role", "button");
+        row.tabIndex = 0;
+        row.setAttribute("aria-expanded", String(rowOpen));
+        row.addEventListener("click", (ev) => {
+          // a click on a link, or one that ends a selection of the words, is not a press on the row
+          if ((ev.target as HTMLElement).closest("a, button") || (window.getSelection()?.toString() ?? "") !== "") return;
+          toggle(rowKey);
         });
+        row.addEventListener("keydown", (e) => { if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(rowKey); } });
       }
-
-      const top = document.createElement("div");
-      top.className = "bp-push-stack-top";
-      const dot = document.createElement("span");
-      dot.className = `bp-push-dot ${toneClass(item.tone)}`;
-      const badge = document.createElement("span");
-      badge.className = `bp-push-badge ${toneClass(item.tone)}`;
-      badge.textContent = item.badge || "UPDATE";
-      const title = document.createElement("span");
-      title.className = "bp-push-stack-title" + (isUrg ? " urgent" : "");
-      title.textContent = item.title;
-      top.append(dot, badge, title);
-      if (item.refLabel && item.refUrl) {
-        top.appendChild(makeRefBtn(item.refLabel, item.refUrl, isUrg));
-      }
+      const top = el("div", "bp-push-row-top");
+      top.appendChild(kind(item.tone, item.badge || "UPDATE", !acked));
+      top.appendChild(rowOpen ? rich("bp-push-row-title bp-push-md", item.titleMd, item.title) : el("span", "bp-push-row-title is-line", item.title));
+      if (!rowOpen && links[0]) top.appendChild(linkBtn("bp-push-textlink", links[0].label, links[0].url));
+      if (opens) top.appendChild(el("span", "bp-push-chev" + (rowOpen ? " open" : "")));
       row.appendChild(top);
 
-      if (rowOpen && hasDetail) {
-        const detail = document.createElement("div");
-        detail.className = "bp-push-stack-detail";
-        if (item.body && item.body.trim()) {
-          const body = document.createElement("div");
-          body.className = "bp-push-body";
-          body.textContent = item.body.trim();
-          detail.appendChild(body);
-        }
-        const meta = makeMeta(item);
-        if (meta) detail.appendChild(meta);
-        row.appendChild(detail);
+      if (rowOpen) {
+        const detail = el("div", "bp-push-row-detail");
+        detail.append(...makeBody(item, null));
+        const next = makeNext(item);
+        if (next) detail.appendChild(next);
+        const actions = makeActions(item);
+        if (actions) detail.appendChild(actions);
+        if (detail.childElementCount > 0) row.appendChild(detail);
       }
-      inner.appendChild(row);
+      card.appendChild(row);
     });
-
-    const foot = document.createElement("div");
-    foot.className = "bp-push-stack-foot";
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "bp-push-more";
-    toggle.textContent = allOpen ? "Collapse all" : "Expand all";
-    toggle.addEventListener("click", () => {
-      if (this.expandedPush.has(entry.id)) this.expandedPush.delete(entry.id);
-      else this.expandedPush.add(entry.id);
-      this.renderEntries(false);
-    });
-    foot.append(toggle, makeCompactActions());
-    inner.appendChild(foot);
-
-    card.append(bar, inner);
     return card;
   }
 }

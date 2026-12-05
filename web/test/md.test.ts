@@ -145,6 +145,16 @@ function findAll(node: any, pred: (el: FakeEl) => boolean, out: FakeEl[] = []): 
 }
 
 describe("web md in-place copy", () => {
+  test("a bold run with a code span or a link inside it is bold whole, its marks never left as text", () => {
+    makeFakeDom();
+    const frag = renderMarkdown("iOS build **Backplane 0.16.5 (`202612041559`)** is up, **see [#2014](https://github.com/o/r/pull/2014) now** and **plain bold** too, 2 ** 3 ** 4.");
+    const strong = findAll(frag, (el) => el.tagName === "STRONG");
+    expect(strong.length).toBe(3);
+    // the code span and the link stand inside their bold run
+    expect(findAll(strong[0], (el) => el.classList.contains("bp-code-inline")).map((c) => c.textContent)).toEqual(["202612041559"]);
+    expect(findAll(strong[1], (el) => el.tagName === "A").length).toBe(1);
+  });
+
   test("exactCopyText strips trailing line breaks only", () => {
     expect(exactCopyText("git status\n\r\n")).toBe("git status");
     expect(exactCopyText("  keep spaces  ")).toBe("  keep spaces  ");

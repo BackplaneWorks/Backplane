@@ -54,5 +54,13 @@ check(kindsNoRel("see /home/user/proj/a.rs and /s/\(shareTok)/a.md and https://e
 check(dLinkURL("src/x.rs", allowRelativePaths: false) == nil, "dLinkURL rejects relative path when disallowed")
 check(dLinkURL("./foo.md", allowRelativePaths: false) == nil, "dLinkURL rejects dot-relative path when disallowed")
 check(dPathFrom(dLinkURL("/home/user/a.rs", allowRelativePaths: false)!) == "/home/user/a.rs", "dLinkURL keeps absolute path when disallowed")
+// a push card's button: outside Backplane (the browser) or the hub's to resolve
+check(dPushLinkIsWeb("https://github.com/BackplaneWorks/Backplane/pull/2019"), "a pull request opens in the browser")
+check(dPushLinkIsWeb(" http://example.com/a "), "http too, spaces around it or not")
+check(dPushLinkIsWeb("mailto:person@example.com"), "an email address")
+check(!dPushLinkIsWeb("backplane://thread/t9"), "a thread is the hub's")
+check(!dPushLinkIsWeb("backplane://room/r1"), "a room is the hub's")
+check(!dPushLinkIsWeb("file:///home/user/p/a.md"), "a file is the hub's")
+check(!dPushLinkIsWeb("/home/user/p/a.md"), "a path is the hub's")
 if failed == 0 { print("link grammar: ok") }
 exit(failed == 0 ? 0 : 1)

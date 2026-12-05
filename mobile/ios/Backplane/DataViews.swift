@@ -1435,6 +1435,7 @@ struct DataThreadView: View {
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
             if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w) }
+            DataPushBar(client: client, thread: id, entries: list)
             ScrollViewReader { proxy in
                 ScrollView {
                     // A VStack, not a LazyVStack: once a message with a picture and words was sent, the lazy stack's placement never settled
@@ -2308,21 +2309,62 @@ struct DReplySwipe: ViewModifier {
     }
 }
 
-/// Mailroom push notification card: crisp single update or grouped burst stack with semantic accent bar and one-tap links.
+/// A line of a push card's Markdown (its headline, its folded body, its next step): bold, code and links drawn, a link opening what it names.
+struct DPushInline: View {
+    let md: String
+    let thread: String
+    var size: CGFloat = 14
+    var bold = false
+    var color: Color = BackplaneDesign.text
+    @ScaledMetric(relativeTo: .footnote) private var unit: CGFloat = 13
+    var body: some View {
+        Text(dMdInline(md, size: unit * size / 13, bold: bold, textColor: color, ui: true, allowRelativePaths: false))
+            .foregroundStyle(color).lineSpacing(2).multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            .environment(\.openURL, OpenURLAction { url in dMdOpen(url, thread: thread) })
+    }
+}
+
+/// The thread's unread push cards, over its timeline: how many, how many need the person, and Mark all read.
+struct DataPushBar: View {
+    let client: DataClient
+    let thread: String
+    let entries: [DEntry]
+    var body: some View {
+        let unread = entries.filter { $0.push != nil && !client.pushAcked($0) }
+        let count = unread.reduce(0) { $0 + ($1.push?.items.count ?? 0) }
+        let needs = unread.reduce(0) { $0 + ($1.push?.items.filter { $0.kind == "needs_you" }.count ?? 0) }
+        if count > 0 {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 1.5).fill(needs > 0 ? BackplaneDesign.warn : BackplaneDesign.accent).frame(width: 6, height: 6)
+                Text(Tr.push_card_unread(n: String(count))).dmono(11).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                if needs > 0 { Text("· " + Tr.push_card_needyou(n: String(needs))).dmono(11).foregroundStyle(BackplaneDesign.warn).lineLimit(1) }
+                Spacer(minLength: 8)
+                Button { client.pushAckAll(thread, entries) } label: { Text(Tr.k("push.card.markallread")).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).frame(minHeight: 28) }
+                    .buttonStyle(.plain).accessibilityIdentifier("push.ackall")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 1)
+            .overlay(alignment: .bottom) { Rectangle().fill(BackplaneDesign.line).frame(height: 1) }
+            .dChromeCap().accessibilityIdentifier("push.bar")
+        }
+    }
+}
+
+/// A mailroom push card: one update, or a burst of them in one card. A hairline card on the panel colour, a small square and a word for what it
+/// is, the hub's Markdown drawn as a reply's is (never a raw mark), its links as pills that wrap, and one line once it was read.
 struct DataPushCard: View {
     let client: DataClient
     let thread: String
     let entry: DEntry
     let push: DPush
     @State private var expanded = false
-    @State private var localAck: Bool? = nil
+    @State private var openRows: Set<Int> = []
     @State private var openAcked = false
-    private var isAcked: Bool { localAck ?? push.acked }
+    private var isAcked: Bool { client.pushAcked(entry) }
     private func toggleAck() {
         let next = !isAcked
-        localAck = next
         if next { openAcked = false }
-        Task { _ = try? await client.call("push.ack", ["id": entry.id, "acked": next], as: DEmpty.self) }
+        withAnimation(.easeOut(duration: 0.15)) { client.pushAck(entry, next) }
     }
     private func toneColor(_ t: String) -> Color {
         switch t {
@@ -2333,96 +2375,134 @@ struct DataPushCard: View {
         default: return BackplaneDesign.dim
         }
     }
+    /// A button's link: an address outside Backplane (a pull request, a release) opens in the browser; a thread, a room or a file is the hub's to
+    /// resolve (it knows only its own addresses, and said "That link does not open here." to a pull request).
     private func open(_ url: String) {
-        if let u = URL(string: url) { client.openLink(u, thread: thread) }
+        let t = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let u = URL(string: t) ?? t.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:)) else { return }
+        if dPushLinkIsWeb(t) { UIApplication.shared.open(u) } else { client.openLink(u, thread: thread) }
+    }
+    /// What an update is: a small square in its colour and its word (an outline once read).
+    private func kind(_ tone: String, _ label: String) -> some View {
+        let c = isAcked ? BackplaneDesign.faint : toneColor(tone)
+        return HStack(spacing: 5) {
+            ZStack { if isAcked { RoundedRectangle(cornerRadius: 1.5).strokeBorder(c, lineWidth: 1) } else { RoundedRectangle(cornerRadius: 1.5).fill(c) } }.frame(width: 6, height: 6)
+            Text(label).dmono(10, bold: true).foregroundStyle(c).lineLimit(1).fixedSize()
+        }
+    }
+    private var ackButton: some View {
+        Button { toggleAck() } label: {
+            Group {
+                if isAcked { Text(Tr.k("push.card.markunread")).dmono(11).foregroundStyle(BackplaneDesign.dim) }
+                else { Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim) }
+            }.frame(minWidth: 28, minHeight: 28).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(Tr.k(isAcked ? "push.card.markunread" : "push.card.markread")).accessibilityIdentifier("push.ack")
+    }
+    private func pill(_ l: DPushLink, primary: Bool) -> some View {
+        Button { open(l.url) } label: {
+            HStack(spacing: 4) {
+                Text(l.label).dmono(11).lineLimit(1)
+                Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .semibold)).opacity(0.7)
+            }
+            .foregroundStyle(primary ? BackplaneDesign.accent : BackplaneDesign.text)
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .overlay(Capsule().strokeBorder(primary ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
+            .contentShape(Capsule())
+        }.buttonStyle(.plain).accessibilityIdentifier("push.link")
+    }
+    /// The body (its preview while folded), the next step, the links and the checks of one item.
+    @ViewBuilder private func detail(_ item: DPushItem, folds: Bool, open isOpen: Bool, toggle: @escaping () -> Void) -> some View {
+        if !item.bodyText.isEmpty {
+            if folds && !isOpen && !item.previewMd.isEmpty {
+                DPushInline(md: item.previewMd, thread: thread, size: 13).lineLimit(4)
+            } else {
+                DataMarkdown(text: item.bodyText, thread: thread, baseSize: 12, allowRelativePaths: false)
+            }
+            if folds && !item.previewMd.isEmpty {
+                Button(action: toggle) { Text(Tr.k(isOpen ? "push.card.less" : "push.card.more")).dmono(11).foregroundStyle(BackplaneDesign.dim).frame(minHeight: 22) }
+                    .buttonStyle(.plain).accessibilityIdentifier("push.more")
+            }
+        }
+        if !item.nextText.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(Tr.k("push.card.next")).dmono(10, bold: true).foregroundStyle(BackplaneDesign.accent).fixedSize()
+                DPushInline(md: item.nextText, thread: thread, size: 13)
+            }
+        }
+        let links = item.shownLinks
+        if !links.isEmpty || item.checks == "passed" || item.checks == "failed" {
+            FlowRow(spacing: 6) {
+                ForEach(Array(links.enumerated()), id: \.offset) { i, l in pill(l, primary: item.kind == "needs_you" && i == 0) }
+                if item.checks == "passed" { Label(Tr.k("push.card.checks.passed"), systemImage: "checkmark").labelStyle(.titleAndIcon).dmono(11).foregroundStyle(BackplaneDesign.ok).padding(.vertical, 5) }
+                else if item.checks == "failed" { Label(Tr.k("push.card.checks.failed"), systemImage: "xmark").labelStyle(.titleAndIcon).dmono(11).foregroundStyle(BackplaneDesign.bad).padding(.vertical, 5) }
+            }.padding(.top, 1)
+        }
     }
     var body: some View {
+        let urgent = push.urgent && !isAcked
         if isAcked && !openAcked, let first = push.items.first {
-            HStack(spacing: 6) {
-                Text("✓").dmono(11, bold: true).foregroundStyle(BackplaneDesign.ok)
-                Text(push.items.count == 1 ? first.badge : "\(push.items.count) UPDATES").dmono(10, bold: true).foregroundStyle(BackplaneDesign.faint)
-                Text(first.title).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
-                Spacer(minLength: 0)
-                Text(dStamp(entry.at)).dmono(10).foregroundStyle(BackplaneDesign.faint)
+            HStack(spacing: 7) {
+                Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.faint)
+                Text(push.items.count == 1 ? first.badge : Tr.push_card_updates(n: String(push.items.count))).dmono(10, bold: true).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
+                Text(first.title).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                Text(dStamp(entry.at)).dmono(10).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(BackplaneDesign.panel)
-            .clipShape(RoundedRectangle(cornerRadius: DRadius.card))
-            .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1))
-            .padding(.vertical, 2)
-            .onTapGesture { openAcked = true }
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+            .contentShape(Rectangle())
+            .padding(.vertical, 1)
+            .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { openAcked = true } }
             .accessibilityIdentifier("push.receipt")
         } else {
-        let primaryTone = push.urgent ? BackplaneDesign.warn : toneColor(push.items.first?.tone ?? "dim")
-        HStack(spacing: 0) {
-            Rectangle().fill(primaryTone).frame(width: 3)
-            VStack(alignment: .leading, spacing: 6) {
-                if push.items.count == 1, let item = push.items.first {
-                    HStack(spacing: 6) {
-                        if !isAcked { Circle().fill(toneColor(item.tone)).frame(width: 6, height: 6) }
-                        Text(item.badge).dmono(10, bold: true).foregroundStyle(toneColor(item.tone))
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(toneColor(item.tone), lineWidth: 1))
-                        if !item.source.isEmpty { Text(item.source).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
-                        Spacer(minLength: 0)
-                        Text(dStamp(entry.at)).dmono(11).foregroundStyle(BackplaneDesign.faint)
-                        Button { toggleAck() } label: {
-                            Text(isAcked ? "Unread" : "✓").dmono(10, bold: true).foregroundStyle(BackplaneDesign.dim)
-                                .padding(.horizontal, 5).padding(.vertical, 2).dbox(fill: BackplaneDesign.panel)
-                        }.buttonStyle(.plain)
-                    }
-                    Text(item.title).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text)
-                    if !item.body.isEmpty {
-                        Text(item.body).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(expanded ? nil : 2)
-                            .onTapGesture { expanded.toggle() }
-                    }
-                    if !item.checks.isEmpty || !item.next.isEmpty {
-                        HStack(spacing: 8) {
-                            if item.checks == "passed" { Text("✓ checks passed").dmono(11).foregroundStyle(BackplaneDesign.ok) }
-                            else if item.checks == "failed" { Text("✕ checks failed").dmono(11).foregroundStyle(BackplaneDesign.bad) }
-                            if !item.next.isEmpty { Text("Next: \(item.next)").dui(12).foregroundStyle(BackplaneDesign.accent).lineLimit(2) }
+        VStack(alignment: .leading, spacing: 0) {
+            if push.items.count == 1, let item = push.items.first {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 7) {
+                        kind(item.tone, item.badge)
+                        Text(item.source).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(dStamp(entry.at)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
+                        ackButton
+                    }.padding(.top, -3).padding(.trailing, -6)
+                    DPushInline(md: item.titleText, thread: thread, size: 15, bold: true)
+                    detail(item, folds: true, open: expanded) { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } }
+                }.padding(.horizontal, 12).padding(.top, 9).padding(.bottom, 12)
+            } else {
+                let needs = push.items.filter { $0.kind == "needs_you" }.count
+                HStack(spacing: 7) {
+                    kind(push.urgent ? "warn" : (push.items.first?.tone ?? "dim"), Tr.push_card_updates(n: String(push.items.count)))
+                    if needs > 0 { Text("· " + Tr.push_card_needyou_caps(n: String(needs))).dmono(10, bold: true).foregroundStyle(BackplaneDesign.warn).lineLimit(1).fixedSize() }
+                    Spacer(minLength: 4)
+                    Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: { Text(Tr.k(expanded ? "push.card.collapse" : "push.card.expand")).dmono(11).foregroundStyle(BackplaneDesign.dim).frame(minHeight: 28) }
+                        .buttonStyle(.plain).accessibilityIdentifier("push.expand")
+                    Text(dStamp(entry.at)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
+                    ackButton
+                }.padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 3)
+                ForEach(Array(push.items.enumerated()), id: \.offset) { idx, item in
+                    let must = item.kind == "needs_you"
+                    let hasDetail = !item.bodyText.isEmpty || !item.nextText.isEmpty || !item.checks.isEmpty || !item.shownLinks.isEmpty || item.title.count > 44
+                    let isOpen = expanded || must || openRows.contains(idx)
+                    Rectangle().fill(BackplaneDesign.line).frame(height: 1)
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            kind(item.tone, item.badge)
+                            if isOpen { DPushInline(md: item.titleText, thread: thread, size: 14, bold: true) }
+                            else { Text(item.title).dui(14).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading) }
+                            if hasDetail && !must && !expanded { Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.faint) }
                         }
+                        if isOpen { detail(item, folds: false, open: true) {} }
                     }
-                    if !item.refLabel.isEmpty && !item.refUrl.isEmpty {
-                        Button { open(item.refUrl) } label: {
-                            Text("\(item.refLabel) ↗").dmono(11, bold: true).foregroundStyle(BackplaneDesign.accent)
-                                .padding(.horizontal, 8).padding(.vertical, 4).dbox(fill: BackplaneDesign.panel)
-                        }.buttonStyle(.plain)
-                    }
-                } else {
-                    HStack(spacing: 6) {
-                        Text("\(push.items.count) UPDATES").dmono(10, bold: true).foregroundStyle(primaryTone)
-                        let needs = push.items.filter { $0.kind == "needs_you" }.count
-                        if needs > 0 { Text("\(needs) NEEDS YOU").dmono(10, bold: true).foregroundStyle(BackplaneDesign.warn) }
-                        Spacer(minLength: 0)
-                        Text(dStamp(entry.at)).dmono(11).foregroundStyle(BackplaneDesign.faint)
-                    }
-                    ForEach(Array(push.items.enumerated()), id: \.offset) { _, item in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Circle().fill(toneColor(item.tone)).frame(width: 6, height: 6)
-                                Text(item.badge).dmono(10, bold: true).foregroundStyle(toneColor(item.tone))
-                                Text(item.title).dui(13, weight: item.kind == "needs_you" ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                                Spacer(minLength: 0)
-                                if !item.refLabel.isEmpty && !item.refUrl.isEmpty {
-                                    Button { open(item.refUrl) } label: { Text("\(item.refLabel) ↗").dmono(10).foregroundStyle(BackplaneDesign.accent) }.buttonStyle(.plain)
-                                }
-                            }
-                            if (expanded || item.kind == "needs_you") && !item.body.isEmpty {
-                                Text(item.body).dui(12).foregroundStyle(BackplaneDesign.dim).padding(.leading, 12)
-                            }
-                        }.padding(.vertical, 2)
-                    }
-                    Button { expanded.toggle() } label: {
-                        Text(expanded ? "Collapse all" : "Expand all").dmono(11).foregroundStyle(BackplaneDesign.accent)
-                    }.buttonStyle(.plain)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                    .onTapGesture { if hasDetail && !must && !expanded { withAnimation(.easeOut(duration: 0.15)) { if openRows.contains(idx) { openRows.remove(idx) } else { openRows.insert(idx) } } } }
+                    .accessibilityIdentifier("push.row")
                 }
-            }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
-        .background(BackplaneDesign.raised)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BackplaneDesign.panel)
         .clipShape(RoundedRectangle(cornerRadius: DRadius.card))
-        .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(push.urgent ? BackplaneDesign.warn : BackplaneDesign.line, lineWidth: 1))
-        .padding(.vertical, 4)
+        .overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(urgent ? BackplaneDesign.warn : BackplaneDesign.line, lineWidth: 1))
+        .padding(.vertical, 2)
         .accessibilityIdentifier("push.card")
         }
     }
