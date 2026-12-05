@@ -55,6 +55,13 @@ pub fn shows_swarm_models(p: &Value) -> bool { (text(&p["target"],"kind")=="room
 /// A room the person may rename or delete from its row: this machine's, listed in the sidebar (no bots' exchange, swarm or direct line)
 fn room_mine(st: &State, id: &str) -> bool { !id.is_empty() && !id.contains('~') && !id.starts_with("dm:") && st.rooms_nav.get(id).map_or(false,|r|!r.ephemeral && !r.swarm()) }
 fn uber_in(st: &State) -> String { let u=setting(st,"uber.bot"); if !u.is_empty() && st.bots_nav.contains_key(u) { u.to_string() } else { String::new() } }
+/// The uberbot's row while its home machine does not answer, `(mood, note)`: asleep on a computer (most likely asleep or off), unreachable on a cloud machine: the presence line's word for each (net/presence.rs).
+pub fn away_word(cloud: bool) -> (&'static str, &'static str) { if cloud { ("away", "unreachable") } else { ("sleep", "asleep") } }
+/// Whether the machine holding the home (`home.at`) is the person's always-on Cloud VM (`alwayson.boat`), from the two settings.
+pub fn home_is_cloud(home_at: &str, boat: &str) -> bool {
+    let link = |t: &str| serde_json::from_str::<Value>(t).ok().and_then(|v| v["link"].as_str().map(str::to_string)).unwrap_or_default();
+    let l = link(home_at); !l.is_empty() && l == link(boat)
+}
 /// The sidebar's bots: this hub's, then each shown linked machine's (`<link>~<id>`, with its machine's `mark`). The uberbot leads: this hub's own, or with
 /// none a linked machine's (`bots::api::uber_shown`, the rule `bots.list` follows), drawn in Bub's place.
 fn bots(st: &State, far: &[(String,&State)], un: &Unified, hub: &str, now: u64) -> Vec<Value> {
@@ -63,7 +70,15 @@ fn bots(st: &State, far: &[(String,&State)], un: &Unified, hub: &str, now: u64) 
     for (m,f) in far { rows.extend(bot_rows(f,hub,now,&uber,&un.mark(m))); }
     rows.sort_by_key(|r| !r["uber"].as_bool().unwrap_or(false)); // (stable: each machine's own order kept)
     // a home move (net/homemove.rs, the setting `home.moving`): the uberbot's own row says where it is going while it goes, and once that it did not
-    if let Some((mood,note))=crate::net::homemove::moving_note(setting(st,"home.moving"),now) { if let Some(r)=rows.iter_mut().find(|r|r["uber"]==true && r["mark"].is_null()) { r["mood"]=json!(mood); r["note"]=json!(note); r["cat"]=json!(format!("{}:{mood}",r["look"])); } }
+    // while it moves the row says working; a move that did not happen leaves the row as it was (the bot is well and where it was: the presence line
+    // over the list carries the failure, net/presence.rs)
+    if let Some(("work",_))=crate::net::homemove::moving_note(setting(st,"home.moving"),now) { if let Some(r)=rows.iter_mut().find(|r|r["uber"]==true && r["mark"].is_null()) { r["mood"]=json!("work"); r["note"]=json!("working"); r["cat"]=json!(format!("{}:work",r["look"])); } }
+    // the uberbot on a machine that does not answer: asleep, the presence line's own word (away for a cloud machine, which the line says cannot be
+    // reached), whatever its last turn there left in its row
+    if let Some(r)=rows.iter_mut().find(|r|r["uber"]==true && r["mark"]["away"]==true) {
+        let (mood,note)=away_word(home_is_cloud(setting(st,"home.at"),setting(st,crate::net::alwayson::SETTING)));
+        r["mood"]=json!(mood); r["note"]=json!(note); r["cat"]=json!(format!("{}:{mood}",r["look"]));
+    }
     rows
 }
 /// One state's bots as sidebar rows (its own only: a mirror's bots are `<link>~<id>`, never re-listed by this hub's state)
@@ -78,7 +93,7 @@ fn bot_rows(st: &State, hub: &str, now: u64, uber: &str, mark: &Value) -> Vec<Va
             else if t.map_or(false,|t|t.turn==crate::state::Turn::Running) || st.queue.get(&b.thread).map_or(false,|q|!q.is_empty()) {
                 if now<=b.talked.saturating_add(60) { ("talk","talking") }else{("work","working")}
             } else if t.map_or(false,|t|t.turn==crate::state::Turn::Failed) { ("error","failed") }
-            else if now>t.map_or(0,|t|t.activity).saturating_add(900) { ("sleep","asleep") }else{("idle","ready")};
+            else if now>t.map_or(0,|t|t.activity).saturating_add(900) { ("sleep","resting") }else{("idle","ready")};
         json!({"id":format!("{hub}|{id}"),"name":name,"title":name,"act":if b.thread.is_empty(){"remote"}else{"bot"},
             "look":b.look,"color":b.color,"mood":mood,"note":note,"about":b.about,"uber":!uber.is_empty()&&**id==uber,"sel":false,"remote":false,"peer":"","cat":format!("{}:{mood}",b.look),"key":id,"link":"",
             "nav":if b.thread.is_empty(){format!("@remote:{id}")}else{format!("{hub}|{}",b.thread)},"mark":mark,"menu":bot_menu(id,&b.name,!far && **id!=uber)})

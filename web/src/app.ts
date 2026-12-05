@@ -62,7 +62,7 @@ import {
 } from "./sidebar";
 import { VoiceController } from "./voice";
 import { CHANGE_EVENT as STREAMER_EVENT, Masker, StreamerDom, emptyIds, idsFromHub, isStreamerOn, mergeIds, setStreamer, type Ids } from "./streamer";
-import { HubClient, HubRpcError, type DataPush, type HelloFrame, type HomeInfo } from "./ws";
+import { HubClient, HubRpcError, type DataPush, type HelloFrame, type HomeInfo, type PresenceInfo } from "./ws";
 import { swarmOfRoomLink } from "./linkroom";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore resolved by web/build.ts to ./viewers/viewer-pane.ts when present
@@ -709,7 +709,8 @@ function mountApp(): void {
         .then((res) => {
           if (res?.home !== undefined) {
             homeInfo = res.home ?? null;
-            sidebar.setHome(homeInfo);
+            if (presenceInfo) void hub.rpc<{ presence?: PresenceInfo | null }>("presence.get", {}).then((r) => { presenceInfo = r?.presence ?? null; sidebar.setHome(homeInfo, presenceInfo); }).catch(() => {});
+            sidebar.setHome(homeInfo, presenceInfo);
             if (settings.isOpen()) void settings.refresh();
           }
         })
@@ -1252,6 +1253,7 @@ function mountApp(): void {
   );
 
   let homeInfo: HomeInfo | null = null;
+  let presenceInfo: PresenceInfo | null = null;
   let noProvider: NoProviderNotice | null = null;
   const settings = new SettingsModal(root, {
     onLoadDevices: async () => {
@@ -2694,7 +2696,8 @@ function mountApp(): void {
         composer.updateFavoriteModels(favoriteModels);
       }
       homeInfo = hello.home ?? null;
-      sidebar.setHome(homeInfo);
+      presenceInfo = hello.presence ?? null;
+      sidebar.setHome(homeInfo, presenceInfo);
       applyNoProvider(parseNoProvider(hello.noProvider));
       if (settings.isOpen()) void settings.refresh();
       renderConnStatus(state);
@@ -2853,8 +2856,13 @@ function mountApp(): void {
       }
       case "home": {
         homeInfo = (p.home as HomeInfo | null | undefined) ?? null;
-        sidebar.setHome(homeInfo);
+        sidebar.setHome(homeInfo, presenceInfo);
         if (settings.isOpen()) void settings.refresh();
+        break;
+      }
+      case "presence": {
+        presenceInfo = (p.presence as PresenceInfo | null | undefined) ?? null;
+        sidebar.setHome(homeInfo, presenceInfo);
         break;
       }
       case "favorites": {

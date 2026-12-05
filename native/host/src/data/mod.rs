@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence"];
 const PREVIEW: usize = 140;
 const ASK_SCAN: usize = 4000;
 
@@ -1071,6 +1071,9 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
         // the same answer every client gets (its `result`, not the reply around it); the phones draw it
         "update.status" | "update.check" | "app.update" | "update.now" => Ok(rpc(hub, c, m, json!({})).await?["result"].clone()),
         "hub.offer.take" | "hub.offer.done" | "home.move.dismiss" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
+        // the bot's presence and a press on it (net/presence.rs): a stale press answers `{stale, label_key, presence}`. And `home.move`: the phones'
+        // Move here sent it and the data socket did not know the method, so the button did nothing (a browser is refused both: data/webpolicy.rs)
+        "presence.get" | "presence.act" | "home.move" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
         "update.channel" => { let ch = s(p, "channel"); if !["stable", "beta", "nightly"].contains(&ch) { return Err(err("no such channel")) } rpc(hub, c, "setting.set", json!({"key":"update.channel","value":ch})).await?; Ok(rpc(hub, c, "update.status", json!({})).await?["result"].clone()) }
         // Improvements: the projects of every machine a request may go to (searched on the hub) and the last one chosen, as the desktop gets them
         "improvements.projects" | "improvements.project" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
@@ -1471,6 +1474,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut hello = json!({"t":"hello","proto":PROTO,"hub":host,"name":name,"version":hub.cfg.version,"epoch":hub.epoch,"now":now_ms(),"features":FEATURES,"theme":theme,"locale":locale,"favoriteModels":favorite_models,"hubOffer":hub_offer,"hubBack":hub.info_now()["hub.back"].as_str().unwrap_or(""),"commands":crate::session::composer::words(),"notice":notice,"migrating":migrating,"noProvider":no_provider,"notifySound":notify_sound}); if let Some(c) = z { hello["z"] = json!(c) }
     // the home (feature "home", net/home.rs): where the uberbot lives, as this hub sees it; `k:"home"` pushes follow it on a lists subscription
     let mut home_sent = crate::net::home::now(&hub).await; hello["home"] = home_sent.clone();
+    // the bot's presence (feature "presence", net/presence.rs): keys and fields a client says in its own language; `k:"presence"` pushes follow it
+    let mut presence_sent = crate::net::presence::now(&hub).await; hello["presence"] = presence_sent.clone();
     tx.send(pack(&hello, json_mode)).await?;
     tx.arm(); // the hello went as it is: what follows is compressed (when a codec was chosen)
     let no_provider_now = crate::settings::provider_notice::for_hub(&hub).await.map_or(Value::Null, |n| n.json());
@@ -1545,6 +1550,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                         sent = true;
                     }
                     if home_changed && !subs.lists().is_empty() {
+                        { let pr = crate::net::presence::now(&hub).await; if pr != presence_sent { presence_sent = pr.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "presence", json!({"presence": pr})), json_mode)).await? { return Ok(()) } } } }
                         let h = crate::net::home::now(&hub).await;
                         if h != home_sent {
                             home_sent = h.clone();
@@ -1595,6 +1601,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     // hub info (set_info): what a phone draws of it (phone_info), as `{"t":"info","info":{...}}`
                     Out::Value(v) if v["t"] == "info" => {
                         if v["info"].get("home.move").is_some() && !subs.lists().is_empty() {
+                            { let pr = crate::net::presence::now(&hub).await; if pr != presence_sent { presence_sent = pr.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "presence", json!({"presence": pr})), json_mode)).await? { return Ok(()) } } } }
                             let h = crate::net::home::now(&hub).await;
                             if h != home_sent {
                                 home_sent = h.clone();
@@ -1616,6 +1623,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, frame).await? { return Ok(()) }
                     } } }
             _ = far_beat.tick() => { if !subs.lists().is_empty() {
+                { let pr = crate::net::presence::now(&hub).await; if pr != presence_sent { presence_sent = pr.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "presence", json!({"presence": pr})), json_mode)).await? { return Ok(()) } } } }
                 let h = crate::net::home::now(&hub).await;
                 if h != home_sent { home_sent = h.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "home", json!({"home": h})), json_mode)).await? { return Ok(()) } } }
             }

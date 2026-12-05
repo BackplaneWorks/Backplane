@@ -264,9 +264,14 @@ private fun BoxScope.ReconnectingPill() {
 private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
     MigrateBanner()
     HubBanner(hub)
-    DataClient.home?.awayLine()?.let { (line, isErr) ->
+    (DataClient.presence?.let { it.line() } ?: DataClient.home?.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) ->
         Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("home.away"), verticalAlignment = Alignment.CenterVertically) {
-            DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, Modifier.weight(1f))
+            // the whole sentence, wrapped: a move that failed says why and what to do, and that is the part an ellipsis would cut
+            DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 8)
+            // the hub offers it on a line that can be put away (a move that failed): pressed, the hub clears it for every client
+            if (DataClient.presence?.offers("dismiss") == true) Box(Modifier.size(40.dp).clickable { DataClient.presenceAct("dismiss") }.testTag("home.away.dismiss"), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Close, Msg.presence_act_dismiss, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            }
         }
     }
     TelemetryBanner(settings)
@@ -745,8 +750,11 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                                 if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 36.dp, botNeeds(b))
                                                 else DMono("@", dcs.primary, 15, bold = true)
                                                 Spacer(Modifier.width(10.dp))
-                                                Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
-                                                Text(onMachine(b.note.ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
+                                                // the name keeps its width; a long note (a move that failed) takes what is left and is cut with an ellipsis, never the name
+                                                Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                                Spacer(Modifier.width(10.dp))
+                                                Text(onMachine(Tr.t(b.note).ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
                                             }
                                         }
                                     }
@@ -766,7 +774,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                                 else DMono("@", dcs.primary, 14, bold = true)
                                                 Spacer(Modifier.width(10.dp))
                                                 Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
-                                                Text(onMachine(b.note.ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
+                                                Text(onMachine(Tr.t(b.note).ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
                                             }
                                         }
                                     }
@@ -876,7 +884,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
             }
         } else LazyColumn(Modifier.fillMaxSize().testTag("home.list"), state = listState) {
             val uber = DataClient.bots.filter { it.uber && it.thread.isNotEmpty() }
-            items(uber, key = { "u:${it.id}" }) { b -> SidebarRow("@", b.name, onMachine(b.note.ifEmpty { Msg.android_kind_uberbot }, b.mark), lead = botCat(b)) { open(b.thread) } }
+            items(uber, key = { "u:${it.id}" }) { b -> SidebarRow("@", b.name, onMachine(Tr.t(b.note).ifEmpty { Msg.android_kind_uberbot }, b.mark), lead = botCat(b)) { open(b.thread) } }
             var at = uber.size; rowOf.clear()
             for (p in projects) {
                 val closed = p.id in shut
@@ -2103,10 +2111,13 @@ private fun SettingsScreen(back: () -> Unit, hub: () -> Unit, accounts: () -> Un
                     "boat" -> "${h.name.ifEmpty { "Cloud VM" }} (Cloud VM)"
                     else -> h.name.ifEmpty { "Linked machine" }
                 }
-                DMono(whereText, dcs.onSurface, 13)
-                h.awayLine()?.let { (line, isErr) -> DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12) }
-                if (h.canMoveHere) {
-                    DBtn(Msg.home_move_here, true, modifier = Modifier.testTag("settings.home.move")) { DataClient.moveHomeHere() }
+                DMono(DataClient.presence?.whereText ?: whereText, dcs.onSurface, 13)
+                (DataClient.presence?.let { it.line() } ?: h.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) -> DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, lines = 8) }
+                // what may be pressed is what the hub offers on the presence (an older hub: the home's own flag)
+                val pr = DataClient.presence
+                if (DataClient.presenceStale) DMono(Msg.presence_stale, dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.stale"), lines = 4)
+                if (pr?.offers("move_here") ?: h.canMoveHere) {
+                    DBtn(if (pr != null) Msg.presence_act_move_here(pr.name) else Msg.home_move_here, true, modifier = Modifier.testTag("settings.home.move")) { DataClient.moveHomeHere() }
                 }
                 DLine()
             }

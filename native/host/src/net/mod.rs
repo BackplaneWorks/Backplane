@@ -17,6 +17,7 @@ pub mod enterprise_hub;
 pub mod botnet;
 pub mod homemove;
 pub mod home;
+pub mod presence;
 pub mod farblob;
 pub mod farfiles;
 pub mod farwatch;

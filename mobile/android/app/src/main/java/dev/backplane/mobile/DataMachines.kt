@@ -36,7 +36,8 @@ object DataMachines {
 @Composable
 internal fun MachinesSettings() {
     val ctx = LocalContext.current
-    LaunchedEffect(DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) DataMachines.load() }
+    // also when the bot's presence changes (its home moved): the page says where it runs, and said the old machine until a reconnect
+    LaunchedEffect(DataClient.conn, DataClient.presence?.revision) { if (DataClient.conn == DataClient.Conn.ONLINE) DataMachines.load() }
     // while a sign-in there runs, its link, code and screen change without a press: the page is read again every 2 s, as the desktop redraws
     LaunchedEffect(DataClient.conn, DataMachines.busy) {
         while (DataClient.conn == DataClient.Conn.ONLINE && DataMachines.busy) { kotlinx.coroutines.delay(2000); DataMachines.load() }

@@ -40,6 +40,8 @@ object DataClient {
     var notice by mutableStateOf(HubNotice()); private set   // hello `notice`, newer from /hub/status: the banner
     /** The designated home machine for Bub and shared state (docs/PHONE-DATA.md, The home). */
     var home by mutableStateOf<DHome?>(null); private set
+    /** The bot's presence (feature `presence`): null from a hub that sends none, and the home's own line is drawn as before. */
+    var presence by mutableStateOf<DPresence?>(null); private set
     var star by mutableStateOf<DStarOffer?>(null); private set
     // the hub's restart in the connection strip (feature "restarting", RestartStrip.kt): what it said as it went, its crash note as we join
     var restarting by mutableStateOf<RestartNote?>(null); private set
@@ -323,6 +325,7 @@ object DataClient {
                 inflater = if (o.optString("z") == "deflate") java.util.zip.Inflater(true) else null
                 features = o.optJSONArray("features")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
                 home = parseHome(o.optJSONObject("home"))
+                presence = parsePresence(o.optJSONObject("presence"))
                 notice = HubRescue.notice(o.optJSONObject("notice"))
                 heardMigrating(o.optJSONObject("migrating"))
                 commands = o.optJSONArray("commands")?.let { a -> (0 until a.length()).map { val w = a.getJSONObject(it); Word(w.optString("word"), w.optString("label"), w.optString("desc")) } } ?: emptyList()
@@ -626,7 +629,14 @@ object DataClient {
     }
     private suspend fun loadLocks() { if (has("work")) locks = parseLocks(call("locks.list").optJSONArray("locks")) }
     /** Move the designated home (Bub and shared state) onto this hub (`home.move {to:"back"}`). */
-    fun moveHomeHere() { scope.launch { runCatching { call("home.move", JSONObject().put("to", "back")) } } }
+    /** The last press on the presence found it changed (`presence.act` answered `stale`): the fresh state is drawn with a quiet line saying so. */
+    var presenceStale by mutableStateOf(false); private set
+    /** A press on the bot's presence (`presence.act {id, revision}`): it is done only on the state it was pressed on; a stale press brings the fresh state. */
+    fun presenceAct(id: String) { val p = presence ?: return; scope.launch { runCatching {
+        val r = call("presence.act", JSONObject().put("id", id).put("revision", p.revision))
+        presenceStale = r.optBoolean("stale"); parsePresence(r.optJSONObject("presence"))?.let { presence = it }
+    } } }
+    fun moveHomeHere() { if (presence != null) presenceAct("move_here") else scope.launch { runCatching { call("home.move", JSONObject().put("to", "back")) } } }
     private suspend fun loadWork(id: String) { if (has("work")) setWork(id, call("thread.work", JSONObject().put("thread", id)).optJSONObject("subs")) }
     private fun setWork(id: String, o: JSONObject?) { work = if (o == null) work - id else work + (id to parseWork(o)) }
     /** A row's button; what it changes comes back as a push. */
@@ -865,6 +875,7 @@ object DataClient {
             "clone", "clone.repos", "clone.signin" -> Clones.pushed(o) // Clone from git (DataClone.kt): a job moved, the repository list was read again, GitHub's sign-in moved
             "locks" -> locks = parseLocks(o.optJSONArray("locks"))
             "home" -> home = parseHome(o.optJSONObject("home"))
+            "presence" -> { val was = presence?.revision; presence = parsePresence(o.optJSONObject("presence")); if (presence?.revision != was) presenceStale = false }
             "swarm" -> Swarms.pushed(o.optString("room")) // a swarm's board, state or member turns moved: its list again, and an open board reads what is newer
             "text" -> {
                 val tid = o.optString("thread"); val eid = o.optString("entry"); val add = o.optString("append")

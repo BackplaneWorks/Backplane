@@ -89,6 +89,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "bot.cat"
         | "bot.delete"
         | "bots.list"
+        | "presence.get"
         | "cat.rig"
         | "desk.look"
         | "dirs.list"
@@ -234,6 +235,8 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "telemetry.notice.act" => Denied,
         // Native voice configuration, including model installation and settings writes.
         "voice.page.act" => Denied,
+        // Where the bots live is the person's to move from a paired machine or phone: a browser reads the presence and dismisses a notice, no more.
+        "presence.act" | "home.move" => Denied,
         _ => return None,
     })
 }
@@ -285,6 +288,8 @@ mod tests {
         for m in ["ring.page", "ring.page.act", "ring.setup", "ring.send", "ring.get", "ring.search"] { assert_eq!(policy(m, &Value::Null), Policy::Denied, "{m}"); }
         assert_eq!(policy("project.home", &json!({"project":"p1"})), Policy::Passive);
         assert_eq!(policy("home.move.dismiss", &Value::Null), Policy::Activity);
+        assert_eq!(policy("presence.get", &Value::Null), Policy::Passive);
+        for m in ["presence.act", "home.move"] { assert_eq!(policy(m, &Value::Null), Policy::Denied, "{m}: a browser reads the presence and moves nothing"); }
         assert_eq!(policy("devices.page", &Value::Null), Policy::Devices);
         assert_eq!(policy("devices.page.act", &Value::Null), Policy::Denied);
     }

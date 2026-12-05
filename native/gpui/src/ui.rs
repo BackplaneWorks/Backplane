@@ -793,8 +793,11 @@ impl Backplane {
         // them (a setup to resume, listening, the home's move) is `rows`, over the stack; `focus_rows` and `rows` after `top` are the panes'
         let searching = !crate::screens::projects::query(&self.data).is_empty();
         let crew = self.side_crew(cx, light, &mut ctl);
-        if let Some((line, bad)) = home_away_line(&self.data["home"]) {
-            let dismissible = home_move_dismissible(&self.data["home"]);
+        // the bot's one line (the hub's presence: its key and values, said from this client's catalog); a hub from before it sends the home alone
+        let presence = &self.data["presence"];
+        let said = if presence.is_object() { presence_line(presence) } else { home_away_line(&self.data["home"]) };
+        if let Some((line, bad)) = said {
+            let dismissible = if presence.is_object() { presence_offers(presence, "dismiss") } else { home_move_dismissible(&self.data["home"]) };
             let mut row = div().id("home-away-row").px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
                 .flex().items_center().gap_1()
                 .text_size(crate::scale::tpx(11.)).text_color(if bad { c("bad") } else { c("dim") })
@@ -2295,6 +2298,26 @@ pub(crate) fn home_away_line(home: &Value) -> Option<(String, bool)> {
     Some((s, false))
 }
 
+/// The bot's status line from the hub's presence (net/presence.rs): `label_key` said from the catalog with `args` (a time written as this
+/// machine's clock does), and whether it is a failure. None while there is nothing to know (`attention` false) or the key is not in the catalog
+/// (a newer hub's state: say nothing rather than a key).
+pub(crate) fn presence_line(p: &Value) -> Option<(String, bool)> {
+    if p["attention"].as_bool() != Some(true) { return None; }
+    let key = p["label_key"].as_str().filter(|k| !k.is_empty())?;
+    let args: Vec<(String, crate::i18n::Arg)> = p["args"].as_array().into_iter().flatten().filter_map(|a| {
+        let k = a["k"].as_str()?.to_string();
+        let v = if a["as"] == "time" { let (h, m) = crate::plat::local_hm(a["v"].as_i64()?); format!("{h:02}:{m:02}").into() }
+            else if let Some(n) = a["v"].as_u64() { n.into() } else { a["v"].as_str()?.into() };
+        Some((k, v))
+    }).collect();
+    let refs: Vec<(&str, crate::i18n::Arg)> = args.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let s = crate::i18n::tf(key, &refs);
+    if s == key { return None; }
+    Some((s, p["tone"] == "bad"))
+}
+/// Whether the hub offers this action on the presence now (`allowed_actions`): the client draws what is offered and decides nothing.
+pub(crate) fn presence_offers(p: &Value, id: &str) -> bool { p["allowed_actions"].as_array().into_iter().flatten().any(|a| a["id"] == id) }
+
 /// Whether the sidebar home status banner represents a failed move that the user can dismiss.
 pub(crate) fn home_move_dismissible(home: &Value) -> bool {
     home.get("moving").and_then(|m| m["state"].as_str()) == Some("failed")
@@ -2362,6 +2385,20 @@ mod home_tests {
         assert_eq!(tag_label("Calendar", &all), "Calendar");
         assert_eq!(tag_label("Backplane-", &all), "Backplane-", "nothing after the word: keep the name");
         assert_eq!(tag_label("Backplane-Chuddy", &["Backplane-Chuddy"]), "Backplane-Chuddy", "alone, nothing to tell apart");
+    }
+    #[test]
+    fn presence_line_says_the_hubs_key_with_its_values_and_nothing_while_awake() {
+        use super::{presence_line, presence_offers};
+        assert_eq!(presence_line(&json!({"attention":false,"label_key":"presence.awake","args":[{"k":"bot","v":"Bub"},{"k":"home","v":"Desktop"}]})), None);
+        let p = json!({"attention":true,"label_key":"presence.asleep.since.queued","tone":"","allowed_actions":[],
+            "args":[{"k":"bot","v":"Bub"},{"k":"home","v":"Desktop"},{"k":"time","v":50520000,"as":"time"},{"k":"n","v":2}]});
+        let (t, bad) = presence_line(&p).unwrap();
+        /* i18n-ok: test */ assert!(!bad && t.starts_with("Bub is asleep \u{b7} Desktop has not answered since ") && t.ends_with(" \u{b7} 2 waiting to be sent") && !t.contains('{'), "{t}");
+        let p = json!({"attention":true,"label_key":"presence.move.failed.disk.full","tone":"bad","allowed_actions":[{"id":"dismiss"}],
+            "args":[{"k":"bot","v":"Bub"},{"k":"home","v":"Desktop"},{"k":"to","v":"Mac mini"}]});
+        /* i18n-ok: test */ assert_eq!(presence_line(&p), Some(("Bub did not move: Mac mini is short of disk space. Free some space there, then try again. Bub still lives on Desktop.".into(), true)));
+        assert!(presence_offers(&p, "dismiss") && !presence_offers(&p, "move_here"));
+        assert_eq!(presence_line(&json!({"attention":true,"label_key":"presence.some.later.state","args":[]})), None, "a key this build has no words for is not drawn as a key");
     }
     #[test]
     fn home_away_line_formats_offline_queued_and_moving_states() {

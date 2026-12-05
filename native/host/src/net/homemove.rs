@@ -660,6 +660,16 @@ pub fn reasons(name: &str, me: (&str, &str), st: &Value, uber: &str, need_mb: u6
     if let Some(m) = st["mem_mb"].as_u64() { if m < MIN_MEM_MB { r.push(format!("{name} has {m} MB of memory free; Uberbot needs about {MIN_MEM_MB} MB")) } }
     r
 }
+/// The code of what `reasons` refuses for outside the verdict (the uberbot's own provider not signed in there, another build on a peer from before
+/// the verdict, too little disk or memory), most telling first; None when it refuses for none of these.
+pub fn legacy_reason_code(name: &str, me: (&str, &str), st: &Value, uber: &str, need_mb: u64) -> Option<&'static str> {
+    use botmove::PreflightReasonCode as C;
+    if !st["log_read_max"].is_u64() && (gs(st, "version") != me.0 || gs(st, "commit") != me.1) { return Some(C::ProtocolIncompatible.as_str()) }
+    if provider_issue(name, st, uber).is_some() { return Some(C::ProviderMissing.as_str()) }
+    if st["disk_mb"].as_u64().is_some_and(|d| d < need_mb) { return Some(C::DiskFull.as_str()) }
+    if st["mem_mb"].as_u64().is_some_and(|m| m < MIN_MEM_MB) { return Some(C::LowMemory.as_str()) }
+    None
+}
 /// What the move does not wait for: each other provider the moving bots use that `name` lacks (they run on the next provider of the fallback order there
 /// until it is signed in).
 pub fn warnings(name: &str, st: &Value, uber: &str, need: &[String]) -> Vec<String> {
@@ -685,7 +695,8 @@ pub async fn check(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
     let rs = reasons(&name, (&hub.cfg.version, &hub.cfg.commit), &st, &uber, need_mb);
     let ws = warnings(&name, &st, &uber, &need);
     let verdict = preflight_verdict(&name, &st, need_mb, &need);
-    let reason_code = verdict.reasons.first().map(|i| i.reason_code.as_str());
+    // (a refusal the older checks make and the verdict does not carry has its code too: without one a sign-in that is missing was said as a copy that failed)
+    let reason_code = verdict.reasons.first().map(|i| i.reason_code.as_str()).or_else(|| legacy_reason_code(&name, (&hub.cfg.version, &hub.cfg.commit), &st, &uber, need_mb));
     Ok(json!({
         "ready": rs.is_empty() && verdict.ready,
         "reasons": rs,
@@ -1025,7 +1036,9 @@ pub async fn begin(hub: &Arc<Hub>, l: &str) -> Result<(), String> {
         let rc = c["reason_code"].as_str().unwrap_or(botmove::PreflightReasonCode::TransferFailed.as_str());
         let lk = botmove::catalog_key(rc);
         tell(hub, "failed", "checking", &why).await;
-        set_moving(hub, json!({"to": name, "state": "failed", "why": why, "reason_code": rc, "label_key": lk, "verdict": c["verdict"], "at": now_s()})).await;
+        // (the uberbot's own agent by its name, for the line that says where to sign in)
+        let provider = crate::present::onboard::AGENTS.iter().find(|a| a.id == gs(&c, "uber")).map_or("", |a| a.name);
+        set_moving(hub, json!({"to": name, "state": "failed", "why": why, "reason_code": rc, "label_key": lk, "provider": provider, "verdict": c["verdict"], "at": now_s()})).await;
         return Err(why);
     }
     let threads = carried_threads(hub).await;
@@ -1056,7 +1069,8 @@ pub async fn start(hub: &Arc<Hub>, to: &str) -> Result<Value, String> {
     if STATE.lock().unwrap().as_ref().map_or(false, |s| s["state"] == "moving") { return Err("a move is running".into()) }
     if to == "back" {
         let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
-        let l = gs(&at, "link").to_string(); if l.is_empty() { return Err("Uberbot already runs on this computer".into()) }
+        // already here: nothing to do and nothing failed (a press that arrives late, or twice)
+        let l = gs(&at, "link").to_string(); if l.is_empty() { return Ok(already_here()) }
         far(hub, &l, "home.pull", &json!({})).await?;
         tell(hub, "moving", "back", gs(&at, "name")).await;
         // this hub's own row of the uberbot (a far row until the move is done) says it is coming here, until it is here or the other machine says the move failed
@@ -1078,9 +1092,14 @@ pub async fn start(hub: &Arc<Hub>, to: &str) -> Result<Value, String> {
         return Ok(json!({"started": true}))
     }
     let Some(l) = hub.far_machines().into_iter().find(|(lid, n, _)| lid == to || n.eq_ignore_ascii_case(to)).map(|(lid, _, _)| lid) else { return Err("no machine of yours by that name is linked".into()) };
+    // the machine asked for already holds it: nothing to do, and no failed move is recorded "to" where it already lives
+    let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
+    if gs(&at, "link") == l { return Ok(already_here()) }
     begin(hub, &l).await?;
     Ok(json!({"started": true}))
 }
+/// `home.move`'s answer when the home is already where it was asked to go.
+pub fn already_here() -> Value { json!({"started": false, "already": true, "reason_code": "presence.move.already_here"}) }
 /// The check's warnings on a move's state (info `home.move`) as one note, None when there are none.
 pub fn warn_note(mv: &Value) -> Option<String> {
     let w: Vec<&str> = mv["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -1173,6 +1192,21 @@ pub fn install(hub: &Arc<Hub>) {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn every_refusal_of_the_older_checks_has_its_own_code_never_a_failed_copy() {
+        let ok = json!({"log_read_max": 12, "disk_mb": 90_000, "mem_mb": 9_000, "providers": {"claude": {"installed": true, "signed": "yes"}}});
+        assert_eq!(legacy_reason_code("Mac mini", ("0.2", "y"), &ok, "claude", 900), None);
+        let mut st = ok.clone(); st["providers"]["claude"]["signed"] = json!("no");
+        assert_eq!(legacy_reason_code("Mac mini", ("0.2", "y"), &st, "claude", 900), Some("presence.move.failed.provider_missing"), "not signed in is said as that");
+        let mut st = ok.clone(); st["mem_mb"] = json!(100);
+        assert_eq!(legacy_reason_code("Mac mini", ("0.2", "y"), &st, "claude", 900), Some("presence.move.failed.low_memory"));
+        let mut st = ok.clone(); st["disk_mb"] = json!(10);
+        assert_eq!(legacy_reason_code("Mac mini", ("0.2", "y"), &st, "claude", 900), Some("presence.move.failed.disk_full"));
+        let old = json!({"version": "0.1", "commit": "x"});
+        assert_eq!(legacy_reason_code("Mac mini", ("0.2", "y"), &old, "claude", 900), Some("presence.move.failed.proto_incompatible"), "a peer from before the verdict on another build");
+        // and each sentence `reasons` gives for these has a code beside it
+        for st in [&old] { assert!(!reasons("Mac mini", ("0.2", "y"), st, "claude", 900).is_empty()); }
+    }
+
     use super::*;
     fn l(v: Value) -> String { v.to_string() }
     #[test] fn a_move_carries_the_home_and_leaves_the_projects() {

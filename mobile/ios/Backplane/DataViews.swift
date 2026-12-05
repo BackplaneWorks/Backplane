@@ -228,6 +228,7 @@ struct DataThreadsView: View {
     }
     private func botStatusInfo(_ b: DBot) -> (word: String, tone: String) {
         let th = botThread(b)
+        // the hub's one word for the row (working during a move, asleep or unreachable while its home does not answer): the presence line's own word
         return Home.botStatus(note: b.note, threadId: b.thread, threadState: th?.state, waiting: th?.waiting ?? 0, threadStatus: th?.status ?? "", needsRowIds: needsRowIds, uber: b.uber)
     }
     private func botToneColor(_ tone: String) -> Color {
@@ -756,10 +757,21 @@ struct DataThreadsView: View {
     }
     @ViewBuilder private var bubRows: some View { ForEach(client.bots.filter { $0.uber && !$0.thread.isEmpty }) { b in botRow(b) } }
     @ViewBuilder private var awayRow: some View {
-        if let away = client.home?.awayLine() {
-            Text(away.text).dmono(11).foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)
-                .padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
-                .background(BackplaneDesign.panel).dataRow().accessibilityIdentifier("data.home.away")
+        if let away = client.presence != nil ? client.presence?.line() : client.home?.awayLine() {
+            // one contained row: the line, whole, and its × when the hub offers to put it away (a move that did not happen)
+            HStack(alignment: .top, spacing: 8) {
+                Text(away.text).dmono(11).foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                if client.presence?.offers("dismiss") == true {
+                    Button { Task { await client.presenceAct("dismiss") } } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28) }
+                        .buttonStyle(.plain).accessibilityLabel(Tr.k("presence.act.dismiss")).accessibilityIdentifier("data.home.away.dismiss")
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+            .background(BackplaneDesign.panel)
+            .overlay(Rectangle().frame(height: 1).foregroundStyle(BackplaneDesign.line), alignment: .bottom)
+            // a container for accessibility: the row keeps its id and the × keeps its own (an id on a plain stack replaces its children's)
+            .dataRow().accessibilityElement(children: .contain).accessibilityIdentifier("data.home.away")
         }
     }
     /// Conversation history: the old Scratch chats. Its row opens or shuts the list; a chat that wants attention always has its row; nothing starts here
@@ -924,7 +936,8 @@ struct DataThreadsView: View {
         return HStack(spacing: 10) {
             DBouncingBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 36 : 26, bouncing: botNeeds(b))
             Text(b.name).dui(15, weight: b.uber ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer()
-            if let m = b.mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+            // a bot whose machine does not answer: the hub's word for it (asleep, unreachable) stands alone, with no second "away" beside the machine
+            if let m = b.mark { Text(dAway(m.short, m.away && b.note.isEmpty)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
             Text(Tr.t(st.word)).dui(12).foregroundStyle(botToneColor(st.tone))
         }.padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 46).contentShape(Rectangle())
     }
@@ -932,14 +945,14 @@ struct DataThreadsView: View {
         HStack(spacing: 10) {
             Text(sigil).dmono(14, bold: true).foregroundStyle(BackplaneDesign.accent).frame(width: 26)
             Text(name).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer()
-            if let m = mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+            if let m = mark { Text(dAway(m.short, m.away && detail.isEmpty)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
             if !detail.isEmpty { Text(Tr.t(detail)).dui(12).foregroundStyle(BackplaneDesign.dim) }
         }.padding(.horizontal, 14).frame(minHeight: 46).contentShape(Rectangle())
     }
     private func botRow(_ b: DBot) -> some View {
         Button { path.append(b.thread) } label: {
             // feature cats: the bot's cat in place of its @ (the uberbot's larger, as the desktop's sidebar has it)
-            if client.has("cats") { catRow(b) } else { sideRow("@", b.name, !b.note.isEmpty ? b.note : "asleep", b.mark) }
+            if client.has("cats") { catRow(b) } else { sideRow("@", b.name, !b.note.isEmpty ? b.note : Tr.k("bots.mood.sleep"), b.mark) }
         }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.bot." + b.id)
             // Delete bot (a long press on a bot the hub offers it for): asked first, then `bot.delete`
             .contextMenu { if b.delete { Button(Tr.t("Delete bot"), systemImage: "trash", role: .destructive) { botDelete = b } } }

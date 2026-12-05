@@ -1,0 +1,253 @@
+#!/bin/bash
+# The Android app drawing a bot's presence, as pictures from the real debug app on the headless emulator: for each state the two-hub rig
+# holds (states.py `hold STATE`), the app paired with hub A (the emulator reaches this machine's 127.0.0.1 as 10.0.2.2), in English and
+# Japanese (the app's own Settings > Language), on the main list (the row `home.away`) and on Settings > Home machine (where the bot
+# lives, and its line).
+#
+#   android-shots.sh HUB_BIN APK OUT [states...]   -> OUT/android-<state>-<lang>-<screen>.png   lang: en ja   screen: home settings
+#
+# The states `movehere`, `stale` and `dismiss` (not in the default list) press something instead: see movehere(), stale() and dismiss() below.
+#
+# Beside each picture: <same name>.txt, the texts the screen holds (the whole strings, also where the picture cuts one), and per state
+# android-<state>.presence.json, what hub A says its clients draw. A raw `presence.` key or the word "Boat" in a screen's texts fails the run.
+# The hubs run on 127.0.0.1 with temp homes and stand-in agents (the rig); the emulator is this script's own unit (scripts/android-emu.sh,
+# EMU_PORT/EMU_AVD) and is stopped at the end only if this run started it. Everything else is stopped by pid.
+# env: EMU_PORT (5596), EMU_AVD (bp-presence-android), PRESENCE_PORT_A (3951), PRESENCE_PORT_B (3952).
+set -u
+HUB=$(realpath "${1:?hub binary}"); APK=$(realpath "${2:?debug apk}"); OUT=$(mkdir -p "${3:?out dir}" && cd "$3" && pwd); shift 3
+STATES=${*:-awake1 awake2 awake3 cloud moving failed asleep unreachable}
+HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../../.." && pwd)
+. "$ROOT/scripts/lib-bptmp.sh"
+export EMU_PORT=${EMU_PORT:-5596} EMU_AVD=${EMU_AVD:-bp-presence-android}
+PA=${PRESENCE_PORT_A:-3951}; PB=${PRESENCE_PORT_B:-3952}
+E="$ROOT/scripts/android-emu.sh"; A="$E adb shell"; PKG=dev.backplane.mobile.gpui; ACT=$PKG/dev.backplane.mobile.DataActivity
+ui() { timeout 90 python3 "$ROOT/scripts/android-ui.py" "$@" 2>/dev/null; }
+RIG=; W=; state=; OUR_EMU=
+
+stop_rig() {
+  [ -n "$RIG" ] || return 0
+  exec 9>&-                       # the rig stops its hubs when its stdin closes
+  for _ in $(seq 60); do kill -0 "$RIG" 2>/dev/null || break; sleep 1; done
+  kill "$RIG" 2>/dev/null; RIG=
+  [ -n "$W" ] && { cp "$W/A.log" "$OUT/android-$state.hub-a.log" 2>/dev/null; rm -rf "$W"; }; W=
+}
+cleanup() {
+  stop_rig
+  $A am broadcast -a com.android.systemui.demo -e command exit >/dev/null 2>&1
+  [ -n "$OUR_EMU" ] && "$E" stop >/dev/null 2>&1
+}
+trap cleanup EXIT; trap "exit 143" INT TERM HUP
+
+tap() { $A input tap "$1" "$2"; }
+# tap the first node with this exact text; 1 when it is not on screen
+tapt() { local p; p=$(ui find "$1" exact) || return 1; tap $p; sleep 1.5; }
+want() { for _ in $(seq 20); do ui has "$1" ${2:-} && return 0; sleep 1; done; return 1; }
+# the screen's texts, whole (the tree holds a string the picture may cut), one per line
+texts() {
+  $A uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  $A cat /sdcard/ui.xml | python3 -I -c '
+import sys, xml.etree.ElementTree as ET
+x = sys.stdin.read()
+try: t = ET.fromstring(x[x.index("<?xml"):])
+except Exception: sys.exit(0)
+for n in t.iter("node"):
+    for k in ("text", "content-desc"):
+        v = (n.get(k) or "").strip()
+        if v: print(v.replace("\n", " / "))'
+}
+bad=
+shot() {   # shot STATE LANG SCREEN
+  local f="$OUT/android-$1-$2-$3"
+  sleep 1.5; $E adb exec-out screencap -p > "$f.png"; texts > "$f.txt"
+  if grep -n -E 'presence\.[a-z]|Boat' "$f.txt"; then echo "FAIL $f.txt: a raw key or a word that must not be drawn"; bad="$bad $1-$2-$3"; fi
+  echo "shot $f.png"
+}
+# the app's home list (MARK: a text only it shows; the rig's hubs have no project) from wherever it is: a thread a pairing opened is left with Back, the app started again if Back left it
+home() {
+  local mark=$1 b
+  for _ in $(seq 12); do
+    if ui has "Pair with this hub?"; then   # a link that pairs asks first; its Pair is the last "Pair" on screen
+      b=($(ui bounds "Pair" exact $(( $(ui count "Pair" exact) - 1 )))); tap $(( (b[0] + b[2]) / 2 )) $(( (b[1] + b[3]) / 2 )); sleep 4; continue
+    fi
+    if ui has Skip exact; then tapt Skip; sleep 1; continue; fi
+    if ui has "Close app" exact; then tapt "Close app"; sleep 1; continue; fi   # the emulator's own "Bluetooth keeps stopping" over the app
+    ui has "$mark" exact && return 0
+    if $A dumpsys window | grep -q "mCurrentFocus.*$PKG"; then $A input keyevent KEYCODE_BACK; else $A am start -n $ACT >/dev/null 2>&1; fi
+    sleep 2
+  done
+  return 1
+}
+# Settings, scrolled to a section by its chip in the index at the top (CHIP is the section's title in the app's language)
+settings() {
+  $A "am start -n $ACT -d bpgpui://settings" >/dev/null 2>&1; sleep 2
+  for _ in 1 2 3 4 5 6 7 8; do $A input swipe 540 700 540 2200 80; done; sleep 1.5   # to the top: the page is long, and longer with a machine to set up
+  for _ in 1 2 3 4 5; do tapt "$1" && { sleep 1.5; return 0; }; sleep 1; done
+  return 1
+}
+# the app's language through its own Settings > Language (LANGCHIP: that section's title now; BUTTON: the language's own name)
+lang() { settings "$1" || return 1; tapt "$2" || { $A input swipe 540 1800 540 1200 300; sleep 1; tapt "$2"; } || return 1; sleep 1.5; }
+
+# the emulator: ours, started here unless it is already up
+if ! systemctl --user is-active -q "bp-emu-$EMU_PORT"; then
+  [ -f "$ROOT/build/gpui/android/avd/$EMU_AVD.ini" ] || "$E" create >/dev/null 2>&1
+  "$E" start | tail -1; OUR_EMU=1
+fi
+up=; for _ in $(seq 15); do "$E" status 2>/dev/null | grep -q '^booted' && { up=1; break; }; sleep 2; done   # an adb server just started lists it a moment later
+[ -n "$up" ] || { echo "the emulator is not up (scripts/android-emu.sh create|start, EMU_PORT=$EMU_PORT EMU_AVD=$EMU_AVD)"; exit 3; }
+$E adb uninstall $PKG >/dev/null 2>&1; $E adb install "$APK" | tail -1
+$A pm grant $PKG android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
+$A cmd uimode night no >/dev/null
+$A settings put global sysui_demo_allowed 1; $A am broadcast -a com.android.systemui.demo -e command enter >/dev/null
+$A am broadcast -a com.android.systemui.demo -e command clock -e hhmm 1200 >/dev/null; $A am broadcast -a com.android.systemui.demo -e command notifications -e visible false >/dev/null
+$A input keyevent KEYCODE_HOME; sleep 1
+
+failed=
+miss() { echo "NOT CAPTURED $state: $1"; $E adb exec-out screencap -p > "$OUT/android-$state.not-captured.png"; failed="$failed $state"; }
+# the two-hub rig holding HOLD (states.py), then the app paired with hub A and on its list; 1 (and the rig stopped) when either did not happen
+rig() {
+  local hold=$1 held= ENC
+  W=$(mktemp -d "$BP_TMP/bp-presence-android.XXXXXX"); cp "$HUB" "$W/hub"; mkfifo "$W/in"
+  env -u DISPLAY -u WAYLAND_DISPLAY -u BACKPLANE_AGENT_OWNER PRESENCE_PORT_A=$PA PRESENCE_PORT_B=$PB \
+    python3 -I "$HERE/states.py" "$W/hub" "$W" hold "$hold" < "$W/in" > "$W/rig.out" 2>&1 & RIG=$!
+  exec 9> "$W/in"
+  for _ in $(seq 240); do
+    grep -q '^{' "$W/rig.out" 2>/dev/null && { held=1; break; }
+    kill -0 "$RIG" 2>/dev/null || break; sleep 1
+  done
+  grep '^fail' "$W/rig.out" | cut -c1-300
+  if [ -z "$held" ]; then
+    echo "NOT CAPTURED $state: the rig did not reach $hold"; tail -3 "$W/rig.out" | cut -c1-300; cp "$W/rig.out" "$OUT/android-$state.rig.txt"; failed="$failed $state"; stop_rig; return 1
+  fi
+  # what hub A says its clients draw, beside the pictures (the token is not kept)
+  grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; j=json.loads(sys.stdin.readline()); print(json.dumps(j.get("presence"), ensure_ascii=False, indent=1))' > "$OUT/android-$state.presence.json"
+  ENC=$(grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys,urllib.parse; j=json.loads(sys.stdin.readline()); print(urllib.parse.quote("http://10.0.2.2:%d/#token=%s" % (j["port"], j["token"]), safe=""))')
+  $A "am start -n $ACT -d 'bpgpui://pair?url=$ENC'" >/dev/null 2>&1; sleep 5
+  if ! home "No projects yet"; then miss "the app did not reach its list after pairing"; unpair; stop_rig; return 1; fi
+  sleep 3   # the hello's presence and the list's rows
+}
+unpair() { $A "am start -n $ACT -d bpgpui://unpair" >/dev/null 2>&1; sleep 2; }   # forgets hub A in the app's own process (no pm clear)
+# hub A's presence now, asked of the hub itself (its view socket), as JSON
+hub_presence() {
+  grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; j=json.loads(sys.stdin.readline()); print(j["base"]); print(j["token"])' | {
+    read -r base; read -r tok; python3 "$HERE/rpc.py" "$base" "$tok" presence.get 2>/dev/null; }
+}
+hub_says() {   # a few words of it: where the home is, the state, the line's key, what may be pressed
+  hub_presence | python3 -I -c 'import json,sys
+try: p = json.load(sys.stdin).get("presence") or {}
+except Exception: p = {}
+h = p.get("home") or {}
+print("home=%s here=%s state=%s label_key=%s actions=%s" % (h.get("name"), h.get("here"), p.get("state"), p.get("label_key"), [a.get("id") for a in p.get("allowed_actions", [])]))'
+}
+# a catalog's words for a key, {bot} filled in (what the app draws on the button)
+words() { python3 -I -c 'import sys
+for l in open(sys.argv[1], encoding="utf8"):
+    k, s, v = l.rstrip("\n").partition(" = ")
+    if s and k == sys.argv[2]: print(v.replace("{bot}", "Bub")); break' "$ROOT/i18n/$1.msg" "$2"; }
+
+# The Move here press (state `movehere`): the home on hub-b, the app on hub A, Settings > Home machine offers the button; it is pressed, and hub A
+# is asked where the home is before and after. Per language a rig of its own (the press moves the home).
+#   android-movehere-<lang>-1-before.png   the section with the button
+#   android-movehere-<lang>-2-after.png    right after the press (the move running, or already done)
+#   android-movehere-<lang>-3-done.png     once hub A says the home is here
+#   android-movehere-<lang>.hub.txt        what hub A said before the press and after
+movehere() {
+  local L=$1 chip btn p ok=
+  rig awake2 || return 1
+  if [ "$L" = ja ]; then lang "Language" "日本語" || { miss "the language did not switch"; unpair; stop_rig; return 1; }; chip="ホームマシン"; else chip="Home machine"; fi
+  btn=$(words "$L" presence.act.move.here)
+  if settings "$chip" && want "$btn" exact; then
+    echo "before: $(hub_says)" | tee "$OUT/android-movehere-$L.hub.txt"
+    shot movehere "$L" 1-before
+    p=$(ui find "$btn" exact) && tap $p
+    for _ in $(seq 15); do ui has "$btn" exact || break; done   # the press took: the button is gone (each look takes a second or two)
+    $E adb exec-out screencap -p > "$OUT/android-movehere-$L-2-after.png"; texts > "$OUT/android-movehere-$L-2-after.txt"; echo "shot $OUT/android-movehere-$L-2-after.png"
+    for _ in $(seq 90); do hub_says | grep -q 'here=True state=awake' && { ok=1; break; }; sleep 2; done
+    echo "after: $(hub_says)" | tee -a "$OUT/android-movehere-$L.hub.txt"
+    [ -n "$ok" ] || { echo "FAIL movehere $L: hub A does not say the home is here"; failed="$failed movehere-$L"; }
+    sleep 2; shot movehere "$L" 3-done
+    ui has "$btn" exact && { echo "FAIL movehere $L: the button is still offered"; failed="$failed movehere-$L-button"; }
+  else
+    miss "Settings > Home machine does not offer \"$btn\" ($L)"
+  fi
+  [ "$L" = ja ] && { lang "言語" "English" || echo "warn: the language did not go back to English"; }
+  home "No projects yet" >/dev/null; unpair
+  cp "$W/A.log" "$OUT/android-movehere-$L.hub-a.log" 2>/dev/null
+  stop_rig
+}
+
+# A press on a state that is gone (state `stale`, best effort: a race the app may win). The app is stopped (SIGSTOP to its own pid, by run-as),
+# the home is moved back from hub A's side, the button the frozen screen still shows is tapped, the app goes on: when the press leaves with the
+# old revision the hub does nothing and the app draws the quiet line (presence.stale) under the fresh state.
+#   android-stale-<lang>.png, or a line `NOT CAPTURED stale` (never a made-up picture)
+stale() {
+  local L=$1 chip btn p pid line got=
+  rig awake2 || return 1
+  if [ "$L" = ja ]; then lang "Language" "日本語" || { miss "the language did not switch"; unpair; stop_rig; return 1; }; chip="ホームマシン"; else chip="Home machine"; fi
+  btn=$(words "$L" presence.act.move.here); line=$(words "$L" presence.stale)
+  if settings "$chip" && p=$(ui find "$btn" exact); then
+    pid=$($A pidof $PKG | tr -d '\r')
+    if [ -n "$pid" ] && $A run-as $PKG kill -STOP "$pid"; then
+      grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; j=json.loads(sys.stdin.readline()); print(j["base"]); print(j["token"])' | {
+        read -r base; read -r tok; python3 "$HERE/rpc.py" "$base" "$tok" home.move '{"to":"back"}' >/dev/null 2>&1; }
+      for _ in $(seq 90); do hub_says | grep -q 'here=True state=awake' && break; sleep 2; done
+      echo "behind the app's back: $(hub_says)" | tee "$OUT/android-stale-$L.hub.txt"
+      $A input tap $p & sleep 1.5
+      $A run-as $PKG kill -CONT "$pid"; wait $! 2>/dev/null
+      for _ in 1 2 3 4; do ui has "$line" exact && { got=1; break; }; sleep 1; done
+    fi
+    if [ -n "$got" ]; then $E adb exec-out screencap -p > "$OUT/android-stale-$L.png"; texts > "$OUT/android-stale-$L.txt"; echo "shot $OUT/android-stale-$L.png"
+    else echo "NOT CAPTURED stale $L: the app had the fresh state before the press left"; $E adb exec-out screencap -p > "$OUT/android-stale-$L.not-captured.png"; fi
+  else
+    miss "Settings > Home machine does not offer \"$btn\" ($L)"
+  fi
+  [ "$L" = ja ] && { lang "言語" "English" || echo "warn: the language did not go back to English"; }
+  home "No projects yet" >/dev/null; unpair
+  cp "$W/A.log" "$OUT/android-stale-$L.hub-a.log" 2>/dev/null
+  stop_rig
+}
+
+# The × on a failed move's line (state `dismiss`, after `failed`: its pictures are named with it): the list with the line and its ×, the × pressed,
+# the list without the line, and hub A asked before and after. Per language a rig of its own (the press clears the failure for every client).
+#   android-failed-<lang>-dismissed.png, android-failed-<lang>-dismissed.hub.txt
+dismiss() {
+  local L=$1 x p mark="No projects yet" line gone=
+  rig failed || return 1
+  if [ "$L" = ja ]; then lang "Language" "日本語" || { miss "the language did not switch"; unpair; stop_rig; return 1; }; mark="プロジェクトはまだありません"; fi
+  x=$(words "$L" presence.act.dismiss); line=$(words "$L" presence.move.failed.provider.missing | cut -c1-8)
+  if home "$mark" && ui has "$line" && p=$(ui find "$x" exact); then
+    echo "before: $(hub_says)" | tee "$OUT/android-failed-$L-dismissed.hub.txt"
+    tap $p
+    for _ in $(seq 15); do ui has "$line" || { gone=1; break; }; done
+    echo "after: $(hub_says)" | tee -a "$OUT/android-failed-$L-dismissed.hub.txt"
+    [ -n "$gone" ] || { echo "FAIL dismiss $L: the line is still drawn"; failed="$failed dismiss-$L"; }
+    $E adb exec-out screencap -p > "$OUT/android-failed-$L-dismissed.png"; texts > "$OUT/android-failed-$L-dismissed.txt"; echo "shot $OUT/android-failed-$L-dismissed.png"
+  else
+    miss "the list has no failed line with a \"$x\" to press ($L)"
+  fi
+  [ "$L" = ja ] && { lang "言語" "English" || echo "warn: the language did not go back to English"; }
+  home "No projects yet" >/dev/null; unpair
+  stop_rig
+}
+
+for state in $STATES; do
+  if [ "$state" = dismiss ]; then dismiss en; dismiss ja; continue; fi
+  rm -f "$OUT"/android-$state-*.png "$OUT"/android-$state-*.txt "$OUT/android-$state.not-captured.png"
+  if [ "$state" = movehere ]; then movehere en; movehere ja; continue; fi
+  if [ "$state" = stale ]; then stale en; stale ja; continue; fi
+  rig "$state" || continue
+  shot "$state" en home
+  if settings "Home machine"; then shot "$state" en settings; else miss "Settings has no Home machine section (en)"; fi
+  if lang "Language" "日本語"; then
+    if settings "ホームマシン"; then shot "$state" ja settings; else miss "Settings has no Home machine section (ja)"; fi
+    if home "プロジェクトはまだありません"; then shot "$state" ja home; else miss "the list did not come back (ja)"; fi
+    lang "言語" "English" || echo "warn: the language did not go back to English"
+  else
+    miss "the language did not switch"
+  fi
+  home "No projects yet" >/dev/null
+  unpair
+  stop_rig
+done
+n=$(ls "$OUT"/android-*-*-*.png 2>/dev/null | wc -l)
+echo "$n pictures in $OUT${failed:+; not captured:$failed}${bad:+; bad texts:$bad}"
+[ -z "$failed" ] && [ -z "$bad" ]

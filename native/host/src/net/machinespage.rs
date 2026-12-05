@@ -86,6 +86,8 @@ pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
     let lives = s(&at, "link") == id;
     // the uberbot already lives on another machine: this one is not where it goes
     if s(l, "state") != "paired" || f.hidden.iter().any(|h| h == id) || (!s(&at, "link").is_empty() && !lives) { return vec![] }
+    // the machine the uberbot lives on does not answer: no list saying it is all set up, in green, under the line saying it cannot be reached
+    if lives && l["away"] == true { return vec![] }
     let sums = parsed(f.info, "signin.summary");
     let Agents { note: agents, signed, known, uber, uber_title } = agents_note(name, &sums[id], s(&sums, "@uber"));
     // all done: one closing row says so, until the person puts it away
@@ -140,7 +142,8 @@ pub fn linked_rows(f: &Facts) -> Vec<Value> {
                 // (eight sentences, each one in the catalogs)
                 let mut n = format!("{} · {}{}", if cloud { "Cloud VM" } else { "Computer" }, if l["away"] == true { "Not answering right now" } else { "Connected" }, if s(&at, "link") == id { " · Uberbot runs here" } else { "" });
                 // (while its set-up list is up, the list says what its agents are)
-                if !setting_up { n.push('\n'); n.push_str(&agents_note(name, &sums[id], s(&sums, "@uber")).note) }
+                // (and nothing is being checked on a machine that does not answer: its line above says so)
+                if !setting_up && !(l["away"] == true && sums[id]["known"] != true) { n.push('\n'); n.push_str(&agents_note(name, &sums[id], s(&sums, "@uber")).note) }
                 (n, if setting_up { vec![] } else if panel == id { vec![btn("Close", "machine-signin-close", id, false)] } else { vec![crate::present::signin_there::open_button(id)] })
             }
             "no" => ("Linked, but marked as not yours: nothing of yours is shared with it.".to_string(), vec![btn("It is mine", "machine-mine", id, false)]),
@@ -184,6 +187,10 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         else if linked.is_empty() && !made { "Everything runs on this computer, while it is on. Add a Cloud VM or another computer of yours below to keep Uberbot, bots, reminders and phone alerts running while this one sleeps.".to_string() }
         else { "Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run here too, so they stop when this computer sleeps.".to_string() }, vec![]);
     top["intro"] = json!(true);
+    // the machine that holds the uberbot does not answer: the page says that, once, and offers no move (nothing takes the home over while it is
+    // away, docs/remote-architecture.md 9.7; the presence line says since when and what waits)
+    let home_away = !s(&at, "link").is_empty() && linked.iter().any(|l| s(l, "id") == s(&at, "link") && l["away"] == true);
+    if home_away { top["note"] = json!(format!("Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {}, which is not answering right now.", s(&at, "name"))); }
     r.push(top);
     for q in d["requests"].as_array().into_iter().flatten() {
         r.push(row(&format!("{} wants to pair", s(q, "name")), &format!("{} · check code {} (it must match the one on that machine) · {}", s(q, "url"), s(q, "check"), left_words(q["left"].as_u64().unwrap_or(0))),
@@ -196,7 +203,12 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         // the always-on Cloud VM this computer made: how it is, what it costs, Restart, Resize, Delete
         r.extend(super::alwayson::rows::cloud_rows(&aon));
         let offer: Vec<&Value> = linked.iter().filter(|l| s(l, "state") == "paired" && setup_rows(l, f).is_empty()).collect();
-        r.extend(super::homemove::rows(f.uber, f.home_at, f.info["home.move"].as_str().unwrap_or(""), &json!(offer)));
+        let mut home_rows = super::homemove::rows(f.uber, f.home_at, f.info["home.move"].as_str().unwrap_or(""), &json!(offer));
+        if home_away { for x in &mut home_rows { if s(x, "label") == "Uberbot" {
+            x["note"] = json!(format!("Runs on {}, which is not answering right now. What you send waits here and goes when it is back. It can be moved once {} answers.", s(&at, "name"), s(&at, "name")));
+            x["buttons"] = json!([]); x["tone"] = json!("warn");
+        } } }
+        r.extend(home_rows);
     }
     // machines the linked ones are linked to: one press asks for a code through them, the person approves on that machine
     for v in d["via"].as_array().into_iter().flatten() {
@@ -460,6 +472,24 @@ mod tests {
         let m = rs.iter().find(|r| r["machine"] == "p1").unwrap();
         assert!(s(m, "note").starts_with("Cloud VM · Not answering right now\n") && m["tone"] == "warn");
         assert_eq!(rs.iter().find(|r| s(r, "label") == "Uberbot").unwrap()["buttons"][0], json!({"label": "Move Uberbot to cloud-vm", "action": "machine-home", "value": "p1", "on": false}));
+    }
+    #[test]
+    fn while_the_machine_holding_the_uberbot_does_not_answer_nothing_says_set_up_and_no_move_is_offered() {
+        let mut d = paired(); d["linked"][0]["away"] = json!(true);
+        let (id, name) = (s(&d["linked"][0], "id").to_string(), s(&d["linked"][0], "name").to_string());
+        let at = json!({"link": id, "name": name}).to_string();
+        let info = inf(json!({"signin.summary": json!({"@uber": "claude", id.clone(): {"known": true, "providers": [{"id": "claude", "title": "Claude Code", "installed": true, "signed": "yes"}]}}).to_string()}));
+        let rs = page(&facts(&d, &info, &at), &|_| String::new());
+        let all = rs.iter().map(|r| format!("{} {}", s(r, "label"), s(r, "note"))).collect::<Vec<_>>().join("\n");
+        assert!(!all.contains("is set up") && !all.contains("which stays on"), "no affirmative row under a machine that does not answer: {all}");
+        assert!(rs[0]["note"].as_str().unwrap().ends_with(&format!("run on {name}, which is not answering right now.")), "{}", rs[0]);
+        let u = rs.iter().find(|r| s(r, "label") == "Uberbot").unwrap();
+        assert!(u["buttons"].as_array().unwrap().is_empty() && u["tone"] == "warn" && s(u, "note").contains("It can be moved once"), "no move while the home is away: {u}");
+        assert!(!rs.iter().any(|r| r["buttons"].as_array().into_iter().flatten().any(|b| s(b, "action") == "machine-home")), "no press that moves the home");
+        // and when it answers again the page is as it was
+        d["linked"][0]["away"] = json!(false);
+        let rs = page(&facts(&d, &info, &at), &|_| String::new());
+        assert!(rs.iter().any(|r| r["buttons"].as_array().into_iter().flatten().any(|b| s(b, "action") == "machine-home")));
     }
     #[test]
     fn a_pairing_that_ended_in_a_link_leaves_no_row_and_nothing_drawn_names_a_provider_or_a_home() {

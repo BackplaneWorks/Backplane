@@ -36,6 +36,8 @@ object Tr {
     /** A message by key, for keys chosen at run time (a hub's word picks one): the key itself when there is none. */
     fun key(k: String): String { val i = index[k] ?: return k; return if (Msg.argNames.containsKey(i)) k else s(i) }
     fun has(k: String) = index.containsKey(k)
+    /** A message by key with named values, for a key and values a hub sends (a bot's presence line): the key itself when there is none. */
+    fun keyed(k: String, values: Map<String, Any>): String { val i = index[k] ?: return k; val l = lang; return render(nodes(l, i), values, l) }
 
     /** English display text in the current language: an exact catalog message, or a templated one with what it captured;
      *  anything else (names, agent text, paths) as it came. */
