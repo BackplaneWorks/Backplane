@@ -1326,6 +1326,9 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         thread?.mark?.let { m -> DMono(Msg.android_machine_on(m.name) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).testTag("thread.machine")) }
         if (finding && DataClient.has("find")) FindBar(id, { finding = false; jumping?.cancel(); found = "" }) { if (it.isEmpty()) { jumping?.cancel(); found = "" } else jump(it, false) }
         DataClient.work[id]?.takeIf { it.rows.isNotEmpty() }?.let { WorkPanel(id, it) }
+        if (DataClient.has("tasks")) DataClient.bots.firstOrNull { it.thread == id }?.let { bot ->
+            key(DataClient.usingKey, bot.id) { BotTasksPanel(bot.id, thread?.state) }
+        }
         PushBar(id, all)
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("thread.list"), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
             if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
@@ -1891,6 +1894,82 @@ private fun HandoffCard(tid: String, e: DEntry) {
             Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { DataClient.openLink(if (r.kind == "file" || r.kind == "board") PATH_SCHEME + r.url else r.url, r.thread) }.padding(horizontal = 8.dp, vertical = 6.dp).testTag("handoff.ref.$i")) {
                 DMono(mark, dcs.primary, 12, bold = true); Spacer(Modifier.width(8.dp)); DMono(r.label, dcs.onSurface, 12, Modifier.weight(1f))
             }
+        }
+    }
+}
+
+private fun wireRows(rows: org.json.JSONArray?): List<org.json.JSONObject> =
+    if (rows == null) emptyList() else (0 until rows.length()).mapNotNull(rows::optJSONObject)
+
+@Composable
+private fun BotTasksPanel(bot: String, threadState: String?) {
+    val uiScope = rememberCoroutineScope()
+    val online = DataClient.conn == DataClient.Conn.ONLINE
+    var rows by remember { mutableStateOf(emptyList<org.json.JSONObject>()) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var recent by remember { mutableStateOf(false) }
+    suspend fun load() {
+        if (!online) return
+        val params = org.json.JSONObject().put("bot_id", bot)
+        try {
+            rows = wireRows(DataClient.call("bot.tasks.get", params).optJSONArray("tasks"))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A failed refresh leaves the last rows in place.
+        }
+    }
+    LaunchedEffect(online, threadState) { load() }
+    val (finished, active) = rows.partition { it.optString("state") in setOf("succeeded", "cancelled") }
+    if (rows.isEmpty() && !failed) return
+    Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (failed) DText(Msg.gpui_c_kicad_try_again, dcs.error, 13)
+        val shown = if (recent) active + finished else active
+        for (row in shown) {
+            val state = row.optString("state")
+            val args = HubSays.args(row.optJSONArray("args"))
+            val titleArgs = HubSays.args(row.optJSONArray("title_args"))
+            val machine = args["machine"] as? String
+            val project = titleArgs["project"] as? String
+            val status = if (state == "reserved" && !machine.isNullOrBlank() && !project.isNullOrBlank())
+                Msg.task_predispatch_statement(machine, project)
+                else HubSays.line(row.optString(APPROVAL_LABEL_KEY), args)
+            if (status == null) continue
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                HubSays.line(row.optString("title_key"), titleArgs)?.let { DText(it, dcs.onSurface, 14, bold = true, lines = 3) }
+                DText(status, if (row.optString("tone") == "danger") dcs.error else dcs.onSurfaceVariant, 13, lines = 5)
+                HubSays.line(row.optString("reason_code"))?.let { DText(it, dcs.onSurfaceVariant, 13, lines = 5) }
+                for (action in wireRows(row.optJSONArray("allowed_actions"))) {
+                    val id = action.optString("id")
+                    if (id == "run_again" && state == "outcome_unknown") continue
+                    val label = HubSays.line(action.optString(APPROVAL_LABEL_KEY)) ?: continue
+                    DBtn(label, false, online && !busy) {
+                        if (!busy) {
+                            busy = true
+                            failed = false
+                            uiScope.launch {
+                                try {
+                                    val params = org.json.JSONObject()
+                                        .put("bot_id", row.getString("bot_id")).put("action_id", row.getString("action_id")).put("action", id)
+                                    val updated = DataClient.call("bot.tasks.act", params)
+                                    rows = rows.map { if (it.optString("action_id") == updated.optString("action_id")) updated else it }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    failed = true
+                                } finally {
+                                    busy = false
+                                }
+                                load()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (finished.isNotEmpty()) {
+            DBtn(Msg.task_history, false, small = true) { recent = !recent }
         }
     }
 }

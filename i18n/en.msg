@@ -5922,3 +5922,5 @@ approval.grants.confirm = Confirm revoke
 approval.grants.load.failed = Could not load permissions.
 approval.grants.revoke.failed = Could not revoke this permission.
 approval.action.allow.longer = Allow longer
+task.history = Recent tasks
+task.predispatch.statement = Will run on {machine} using {project}.
