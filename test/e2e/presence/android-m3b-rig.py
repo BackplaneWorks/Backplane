@@ -157,6 +157,12 @@ def main():
                     "helloConflicts": hello.get("memoryConflicts"),
                     "promoted": data(hub, "bot.memory.conflicts", uid=prior),
                     "resolved": resolved,
+                    "resolutionEvent": next(
+                        (event for event in reversed(m.events(hub))
+                         if event.get("$") == "UberOp" and event.get("uid") == prior
+                         and json.loads(event["op"]).get("resolve") is True),
+                        None,
+                    ),
                 }
             emit({"command": request, "reply": reply})
         except Exception as error:
