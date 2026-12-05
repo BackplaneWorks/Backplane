@@ -2669,7 +2669,7 @@ mod tests {
             g.bridges.insert("vm-a".into(), BridgeProcess {
                 gen: 1, vm_id: "vm-a".into(), vm_name: "alpha".into(),
                 peer_listen: "http://127.0.0.1:41001".into(), status: "paired".into(),
-                last_error: String::new(), stop_tx: Some(tx_a),
+                last_error: "reconnect timed out".into(), stop_tx: Some(tx_a),
             });
             g.bridges.insert("vm-b".into(), BridgeProcess {
                 gen: 2, vm_id: "vm-b".into(), vm_name: "beta".into(),
@@ -2682,13 +2682,15 @@ mod tests {
         assert_eq!(v["bridges"].as_array().unwrap().len(), 2);
         assert_eq!(v["bridge"]["vmId"], "vm-b", "primary bridge follows selectedVm for backwards compatibility");
 
-        // Both VMs render as connected simultaneously in rows().
+        // Both VMs render as connected simultaneously in rows(), and non-selected vm-a shows its own lastError.
         let info = json!({"enterprise": serde_json::to_string(&v).unwrap()});
         let r = rows(&info, &|_| String::new());
         let row_a = r.iter().find(|row| row["label"] == "Cloud VM: alpha").unwrap();
         let row_b = r.iter().find(|row| row["label"] == "Cloud VM: beta").unwrap();
         assert!(row_a["note"].as_str().unwrap().contains("Connected and paired"));
+        assert!(row_a["note"].as_str().unwrap().contains("reconnect timed out"), "non-selected VM row must show its own lastError");
         assert!(row_b["note"].as_str().unwrap().contains("Connected"));
+        assert!(!row_b["note"].as_str().unwrap().contains("reconnect timed out"), "selected VM row must not bleed another VM's error");
 
         // Disconnecting vm-a stops only vm-a and leaves vm-b alive.
         stop_bridge_for(&sh, "vm-a").await;
