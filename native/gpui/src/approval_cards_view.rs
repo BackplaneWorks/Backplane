@@ -214,26 +214,26 @@ pub fn grant_row_model(v: &Value) -> Option<GrantRowModel> {
         .filter(|s| !s.trim().is_empty())
         .map(String::from);
     let scope_title = if scope == "this_project" {
-        let proj = project_name.as_deref().unwrap_or("this project");
+        let proj = project_name.as_deref().unwrap_or("this project"); // i18n-ok: fallback for inline en/es/ja scope
         match i18n::active_lang() {
-            i18n::Lang::Ja => format!("{proj} の {tool} をすべて許可"),
-            i18n::Lang::Es => format!("Todo {tool} en {proj}"),
-            i18n::Lang::En => format!("All {tool} in {proj}"),
+            i18n::Lang::Ja => format!("{proj} の {tool} をすべて許可"), // i18n-ok: inline ja grant scope
+            i18n::Lang::Es => format!("Todo {tool} en {proj}"), // i18n-ok: inline es grant scope
+            i18n::Lang::En => format!("All {tool} in {proj}"), // i18n-ok: inline en grant scope
         }
     } else {
         match (thread_title.as_deref(), project_name.as_deref(), i18n::active_lang()) {
-            (Some(th), Some(proj), i18n::Lang::Ja) => format!("スレッド「{th}」({proj}) の {tool} をすべて許可"),
-            (Some(th), None, i18n::Lang::Ja) => format!("スレッド「{th}」の {tool} をすべて許可"),
-            (None, Some(proj), i18n::Lang::Ja) => format!("このスレッド ({proj}) の {tool} をすべて許可"),
-            (None, None, i18n::Lang::Ja) => format!("このスレッドの {tool} をすべて許可"),
-            (Some(th), Some(proj), i18n::Lang::Es) => format!("Todo {tool} en el hilo {th} ({proj})"),
-            (Some(th), None, i18n::Lang::Es) => format!("Todo {tool} en el hilo {th}"),
-            (None, Some(proj), i18n::Lang::Es) => format!("Todo {tool} en este hilo ({proj})"),
-            (None, None, i18n::Lang::Es) => format!("Todo {tool} en este hilo"),
-            (Some(th), Some(proj), i18n::Lang::En) => format!("All {tool} in thread {th} ({proj})"),
-            (Some(th), None, i18n::Lang::En) => format!("All {tool} in thread {th}"),
-            (None, Some(proj), i18n::Lang::En) => format!("All {tool} in this thread ({proj})"),
-            (None, None, i18n::Lang::En) => format!("All {tool} in this thread"),
+            (Some(th), Some(proj), i18n::Lang::Ja) => format!("スレッド「{th}」({proj}) の {tool} をすべて許可"), // i18n-ok: inline ja grant scope
+            (Some(th), None, i18n::Lang::Ja) => format!("スレッド「{th}」の {tool} をすべて許可"), // i18n-ok: inline ja grant scope
+            (None, Some(proj), i18n::Lang::Ja) => format!("このスレッド ({proj}) の {tool} をすべて許可"), // i18n-ok: inline ja grant scope
+            (None, None, i18n::Lang::Ja) => format!("このスレッドの {tool} をすべて許可"), // i18n-ok: inline ja grant scope
+            (Some(th), Some(proj), i18n::Lang::Es) => format!("Todo {tool} en el hilo {th} ({proj})"), // i18n-ok: inline es grant scope
+            (Some(th), None, i18n::Lang::Es) => format!("Todo {tool} en el hilo {th}"), // i18n-ok: inline es grant scope
+            (None, Some(proj), i18n::Lang::Es) => format!("Todo {tool} en este hilo ({proj})"), // i18n-ok: inline es grant scope
+            (None, None, i18n::Lang::Es) => format!("Todo {tool} en este hilo"), // i18n-ok: inline es grant scope
+            (Some(th), Some(proj), i18n::Lang::En) => format!("All {tool} in thread {th} ({proj})"), // i18n-ok: inline en grant scope
+            (Some(th), None, i18n::Lang::En) => format!("All {tool} in thread {th}"), // i18n-ok: inline en grant scope
+            (None, Some(proj), i18n::Lang::En) => format!("All {tool} in this thread ({proj})"), // i18n-ok: inline en grant scope
+            (None, None, i18n::Lang::En) => format!("All {tool} in this thread"), // i18n-ok: inline en grant scope
         }
     };
     let created = v["created_at_ms"]
@@ -242,29 +242,29 @@ pub fn grant_row_model(v: &Value) -> Option<GrantRowModel> {
         .unwrap_or_default();
     let until_revoked = v["until_revoked"].as_bool().unwrap_or(false);
     let (granted_lbl, until_lbl, exp_lbl, expired_lbl, rev_lbl) = match i18n::active_lang() {
-        i18n::Lang::Ja => ("許可", "取り消すまで有効", "期限", "期限切れ", "取消日時"),
-        i18n::Lang::Es => ("Concedido", "Hasta revocar", "Caduca", "Caducó", "Revocado"),
-        i18n::Lang::En => ("Granted", "Until revoked", "Expires", "Expired", "Revoked"),
+        i18n::Lang::Ja => ("許可", "取り消すまで有効", "期限", "期限切れ", "取消日時"), // i18n-ok: inline ja grant meta
+        i18n::Lang::Es => ("Concedido", "Hasta revocar", "Caduca", "Caducó", "Revocado"), // i18n-ok: inline es grant meta
+        i18n::Lang::En => ("Granted", "Until revoked", "Expires", "Expired", "Revoked"), // i18n-ok: inline en grant meta
     };
     let tail = if status == "revoked" {
         v["revoked_at_ms"]
             .as_i64()
-            .map(|ms| format!("{rev_lbl} {}", format_datetime_ms(ms)))
+            .map(|ms| format!("{rev_lbl} {}", format_datetime_ms(ms))) // i18n-ok: localized label + date
             .unwrap_or_else(|| rev_lbl.to_string())
     } else if status == "expired" {
         v["expires_at_ms"]
             .as_i64()
-            .map(|ms| format!("{expired_lbl} {}", format_datetime_ms(ms)))
+            .map(|ms| format!("{expired_lbl} {}", format_datetime_ms(ms))) // i18n-ok: localized label + date
             .unwrap_or_else(|| expired_lbl.to_string())
     } else if until_revoked || v["expires_at_ms"].is_null() {
         until_lbl.to_string()
     } else {
         v["expires_at_ms"]
             .as_i64()
-            .map(|ms| format!("{exp_lbl} {}", format_datetime_ms(ms)))
+            .map(|ms| format!("{exp_lbl} {}", format_datetime_ms(ms))) // i18n-ok: localized label + date
             .unwrap_or_else(|| until_lbl.to_string())
     };
-    let meta_line = format!("{granted_lbl} {created} · {tail}");
+    let meta_line = format!("{granted_lbl} {created} · {tail}"); // i18n-ok: composed localized meta line
     Some(GrantRowModel {
         id,
         tool,
@@ -404,7 +404,7 @@ pub fn format_short_date_ms(ms: i64, lang: &str) -> String {
         }
         _ => {
             const EN: [&str; 12] = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", // i18n-ok: English short month names
             ];
             format!("{} {d}", EN.get(m.saturating_sub(1)).copied().unwrap_or(""))
         }
@@ -431,32 +431,32 @@ pub fn tool_name_from_head(head: &str) -> String {
 
 pub fn session_button_label(tool: &str) -> String {
     match i18n::tag() {
-        "es" => format!("Permitir todo {tool} en esta sesión"),
-        "ja" => format!("セッション中は {tool} をすべて許可"),
-        _ => format!("Allow all {tool} for session"),
+        "es" => format!("Permitir todo {tool} en esta sesión"), // i18n-ok: inline es approval label
+        "ja" => format!("セッション中は {tool} をすべて許可"), // i18n-ok: inline ja approval label
+        _ => format!("Allow all {tool} for session"), // i18n-ok: inline en approval label
     }
 }
 
 pub fn longer_button_label(open: bool) -> String {
     let caret = if open { "▴" } else { "▾" };
     match i18n::tag() {
-        "es" => format!("Permitir más tiempo {caret}"),
-        "ja" => format!("期間指定で許可 {caret}"),
-        _ => format!("Allow longer {caret}"),
+        "es" => format!("Permitir más tiempo {caret}"), // i18n-ok: inline es approval label
+        "ja" => format!("期間指定で許可 {caret}"), // i18n-ok: inline ja approval label
+        _ => format!("Allow longer {caret}"), // i18n-ok: inline en approval label
     }
 }
 
 fn duration_phrase(hours: u64, lang: &str) -> String {
     match (hours, lang) {
-        (24, "es") => "24 horas".to_string(),
-        (24, "ja") => "24時間".to_string(),
-        (24, _) => "24 hours".to_string(),
-        (h, "es") if h % 24 == 0 => format!("{} días", h / 24),
-        (h, "ja") if h % 24 == 0 => format!("{}日間", h / 24),
-        (h, _) if h % 24 == 0 => format!("{} days", h / 24),
-        (h, "es") => format!("{h} horas"),
-        (h, "ja") => format!("{h}時間"),
-        (h, _) => format!("{h} hours"),
+        (24, "es") => "24 horas".to_string(), // i18n-ok: inline es duration
+        (24, "ja") => "24時間".to_string(), // i18n-ok: inline ja duration
+        (24, _) => "24 hours".to_string(), // i18n-ok: inline en duration
+        (h, "es") if h % 24 == 0 => format!("{} días", h / 24), // i18n-ok: inline es duration
+        (h, "ja") if h % 24 == 0 => format!("{}日間", h / 24), // i18n-ok: inline ja duration
+        (h, _) if h % 24 == 0 => format!("{} days", h / 24), // i18n-ok: inline en duration
+        (h, "es") => format!("{h} horas"), // i18n-ok: inline es duration
+        (h, "ja") => format!("{h}時間"), // i18n-ok: inline ja duration
+        (h, _) => format!("{h} hours"), // i18n-ok: inline en duration
     }
 }
 
@@ -465,17 +465,17 @@ pub fn longer_preset_label(tool: &str, hours: u64, until_ms: i64) -> String {
     let dur = duration_phrase(hours, lang);
     let date = format_short_date_ms(until_ms, lang);
     match lang {
-        "es" => format!("Permitir todo {tool} en este hilo durante {dur} (hasta {date})"),
-        "ja" => format!("このスレッドで {tool} を {dur} 許可（{date}まで）"),
-        _ => format!("Allow all {tool} in this thread for {dur} (until {date})"),
+        "es" => format!("Permitir todo {tool} en este hilo durante {dur} (hasta {date})"), // i18n-ok: inline es preset
+        "ja" => format!("このスレッドで {tool} を {dur} 許可（{date}まで）"), // i18n-ok: inline ja preset
+        _ => format!("Allow all {tool} in this thread for {dur} (until {date})"), // i18n-ok: inline en preset
     }
 }
 
 pub fn longer_project_label(tool: &str, project: &str) -> String {
     match i18n::tag() {
-        "es" => format!("Permitir todo {tool} en {project} hasta que lo revoque"),
-        "ja" => format!("{project} で取り消すまで {tool} をすべて許可"),
-        _ => format!("Allow all {tool} in {project} until I revoke"),
+        "es" => format!("Permitir todo {tool} en {project} hasta que lo revoque"), // i18n-ok: inline es project preset
+        "ja" => format!("{project} で取り消すまで {tool} をすべて許可"), // i18n-ok: inline ja project preset
+        _ => format!("Allow all {tool} in {project} until I revoke"), // i18n-ok: inline en project preset
     }
 }
 
@@ -488,11 +488,11 @@ pub fn resolved_grant_notice(
 ) -> String {
     let lang = i18n::tag();
     if scope == "this_project" {
-        let proj = project.unwrap_or("this project");
+        let proj = project.unwrap_or("this project"); // i18n-ok: fallback for inline grant notice
         return match lang {
-            "es" => format!("Permitido todo {tool} en {proj} hasta que lo revoques"),
-            "ja" => format!("{proj} で取り消すまで {tool} をすべて許可しました"),
-            _ => format!("Allowed all {tool} in {proj} until you revoke"),
+            "es" => format!("Permitido todo {tool} en {proj} hasta que lo revoques"), // i18n-ok: inline es notice
+            "ja" => format!("{proj} で取り消すまで {tool} をすべて許可しました"), // i18n-ok: inline ja notice
+            _ => format!("Allowed all {tool} in {proj} until you revoke"), // i18n-ok: inline en notice
         };
     }
     let dur = duration_phrase(hours.unwrap_or(168), lang);
@@ -500,17 +500,17 @@ pub fn resolved_grant_notice(
         .map(|ms| format_short_date_ms(ms, lang))
         .unwrap_or_default();
     match lang {
-        "es" => format!("Permitido todo {tool} en este hilo durante {dur} (hasta {date})"),
-        "ja" => format!("このスレッドで {tool} を {dur} 許可しました（{date}まで）"),
-        _ => format!("Allowed all {tool} in this thread for {dur} (until {date})"),
+        "es" => format!("Permitido todo {tool} en este hilo durante {dur} (hasta {date})"), // i18n-ok: inline es notice
+        "ja" => format!("このスレッドで {tool} を {dur} 許可しました（{date}まで）"), // i18n-ok: inline ja notice
+        _ => format!("Allowed all {tool} in this thread for {dur} (until {date})"), // i18n-ok: inline en notice
     }
 }
 
 pub fn change_link_label() -> &'static str {
     match i18n::tag() {
-        "es" => "Cambiar",
-        "ja" => "変更",
-        _ => "Change",
+        "es" => "Cambiar", // i18n-ok: inline es link label
+        "ja" => "変更", // i18n-ok: inline ja link label
+        _ => "Change", // i18n-ok: inline en link label
     }
 }
 
@@ -523,9 +523,9 @@ pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<
     if grants.is_empty() {
         let empty = keyed_line("permissions.grants.empty", None, true).unwrap_or_else(|| {
             match i18n::tag() {
-                "es" => "No hay permisos activos.",
-                "ja" => "有効な許可はありません。",
-                _ => "No active permission grants.",
+                "es" => "No hay permisos activos.", // i18n-ok: fallback for catalog key
+                "ja" => "有効な許可はありません。", // i18n-ok: fallback for catalog key
+                _ => "No active permission grants.", // i18n-ok: fallback for catalog key
             }
             .to_string()
         });
@@ -581,18 +581,18 @@ pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<
             let btn_lbl = if is_armed {
                 keyed_line("permissions.grants.revoke.confirm", None, true).unwrap_or_else(|| {
                     match i18n::tag() {
-                        "es" => "Revocar: pulsa otra vez",
-                        "ja" => "もう一度押して取り消す",
-                        _ => "Revoke: press again",
+                        "es" => "Revocar: pulsa otra vez", // i18n-ok: fallback for catalog key
+                        "ja" => "もう一度押して取り消す", // i18n-ok: fallback for catalog key
+                        _ => "Revoke: press again", // i18n-ok: fallback for catalog key
                     }
                     .to_string()
                 })
             } else {
                 keyed_line("permissions.grants.revoke", None, true).unwrap_or_else(|| {
                     match i18n::tag() {
-                        "es" => "Revocar",
-                        "ja" => "取り消す",
-                        _ => "Revoke",
+                        "es" => "Revocar", // i18n-ok: fallback for catalog key
+                        "ja" => "取り消す", // i18n-ok: fallback for catalog key
+                        _ => "Revoke", // i18n-ok: fallback for catalog key
                     }
                     .to_string()
                 })
