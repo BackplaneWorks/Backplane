@@ -56,7 +56,7 @@ pub const TAG_VJSON: u8 = 0x03;
 pub const TAG_BLOB: u8 = 0x04;
 pub const TAG_OPS: u8 = 0x05;
 pub const TAG_EXEC_STREAM: u8 = 0x06;
-// 0x07 reserved for TAG_FAR_DELTA (incremental thread/state delta frames)
+pub const TAG_FAR_DELTA: u8 = super::farprefetch::TAG_FAR_DELTA;
 pub const TAG_BLOB_RPC: u8 = 0x08;
 
 pub const BLOB_RPC_REQ: u8 = 0x01;
@@ -276,6 +276,7 @@ pub enum Frame {
         seq: u64,
         payload: Vec<u8>,
     },
+    FarDelta(super::farprefetch::DeltaFrame),
 }
 
 /// Decode one binary frame from `/far/ws`.
@@ -401,6 +402,7 @@ pub fn decode_frame(data: &[u8]) -> Option<Frame> {
                 payload,
             })
         }
+        TAG_FAR_DELTA => super::farprefetch::decode_delta(rest).map(Frame::FarDelta),
         _ => None,
     }
 }
@@ -634,6 +636,12 @@ pub fn push_viewer_json(home: &Path, link: &str, sub: u64, v: &Value) -> bool {
 pub fn send_json(home: &Path, link: &str, v: &Value) -> bool {
     let handle = reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string())).cloned();
     handle.is_some_and(|h| h.tx.try_send(encode_json(v)).is_ok())
+}
+
+/// Send one pre-encoded raw binary frame (e.g. `TAG_FAR_DELTA`) to a connected peer; false when no socket is open or its queue is full.
+pub fn send_raw(home: &Path, link: &str, bytes: Vec<u8>) -> bool {
+    let handle = reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string())).cloned();
+    handle.is_some_and(|h| h.tx.try_send(bytes).is_ok())
 }
 
 /// Whether `(home, link)` has an open `/far/ws` socket and the peer advertised v2 binary frames (`peerwsV2`).
@@ -1035,6 +1043,9 @@ where
                     Frame::Json(v) => match v["k"].as_str().unwrap_or("") {
                         "hello" => {
                             super::peerver::record_json(&hub.cfg.home, &link, &v);
+                            if super::farprefetch::supports_delta(&hub.cfg.home, &link) {
+                                let _ = super::farprefetch::request_sync_now(&hub.cfg.home, &sync.store, &link);
+                            }
                             hub.bump_views();
                         }
                         "req" => {
@@ -1211,6 +1222,12 @@ where
                                 h(&link, exec_id, channel, seq, payload);
                             }
                         }
+                    }
+                    Frame::FarDelta(delta) => {
+                        let (h2, s2, l2) = (hub.clone(), sync.clone(), link.clone());
+                        tokio::spawn(async move {
+                            super::farprefetch::handle_delta_frame(&h2, &s2, &l2, delta).await;
+                        });
                     }
                 }
             }

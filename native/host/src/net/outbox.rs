@@ -92,13 +92,29 @@ pub async fn run(hub: Arc<Hub>, peering: Arc<Peering>, out: Arc<Outbox>, mut rx:
 fn drive(hub: Arc<Hub>, peering: Arc<Peering>, out: Arc<Outbox>, link: String) {
     let Some(send) = out.next(&link) else { return };
     tokio::spawn(async move {
-        let url = peering.table.with(|p| p.url(&link));
         let epoch = feed::epoch(&hub);
-        let name = super::botnet::name().await;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let r = if url.is_empty() { super::botnet::Resp { code: 0, body: String::new() } } else { super::botnet::to_peer(&peering.home, &url, &link, now, "/far/push", true, &body(&epoch, &name, &send)).await };
-        let fails = out.done(&link, r.code == 200, send.to);
-        if r.code != 200 { tokio::time::sleep(Duration::from_secs(delay(fails))).await; out.release(&link) }
+        // Fast path: push binary `TAG_FAR_DELTA` directly over `/far/ws` v2 (zero double-JSON escaping, 1 MiB batching).
+        let ok = if let Some(ok) = super::farprefetch::push_delta(
+            &peering.home,
+            &link,
+            &epoch,
+            send.since,
+            send.to,
+            &send.items,
+            Duration::from_secs(15),
+        )
+        .await
+        {
+            ok
+        } else {
+            let url = peering.table.with(|p| p.url(&link));
+            let name = super::botnet::name().await;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let r = if url.is_empty() { super::botnet::Resp { code: 0, body: String::new() } } else { super::botnet::to_peer(&peering.home, &url, &link, now, "/far/push", true, &body(&epoch, &name, &send)).await };
+            r.code == 200
+        };
+        let fails = out.done(&link, ok, send.to);
+        if !ok { tokio::time::sleep(Duration::from_secs(delay(fails))).await; out.release(&link) }
         drive(hub, peering, out, link);
     });
 }

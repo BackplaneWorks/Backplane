@@ -186,4 +186,6 @@ pub trait FarView: Send + Sync {
     fn event(&self, _link: &str, _n: usize) -> Option<String> { None }
     /// The machine is no longer linked: its mirror goes, files and all (blocking: call it off the async workers). Whether there was one.
     fn drop_link(&self, _link: &str) -> bool { false }
+    /// Pre-warm a hot remote thread's newest page in the read-through cache (best-effort, off the hot path).
+    fn prefetch(&self, _thread: &str) {}
 }
