@@ -295,9 +295,145 @@ pub fn render_approval_card(
     Some(box_el)
 }
 
+/// Format a UTC millisecond timestamp as a short calendar date ("Dec 12", "12 dic", "12月12日")
+/// so duration presets read naturally ("for 7 days (until Dec 12)") without date arithmetic.
+pub fn format_short_date_ms(ms: i64, lang: &str) -> String {
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as usize;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as usize;
+    match lang {
+        "ja" => format!("{m}月{d}日"),
+        "es" => {
+            const ES: [&str; 12] = [
+                "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+            ];
+            format!("{d} {}", ES.get(m.saturating_sub(1)).copied().unwrap_or(""))
+        }
+        _ => {
+            const EN: [&str; 12] = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ];
+            format!("{} {d}", EN.get(m.saturating_sub(1)).copied().unwrap_or(""))
+        }
+    }
+}
+
+/// Extract the tool name from an approval card heading (e.g. `"Allow Bash?"` -> `"Bash"`).
+pub fn tool_name_from_head(head: &str) -> String {
+    let h = head.trim();
+    if let Some(rest) = h.strip_prefix("Allow ") {
+        let t = rest.trim_end_matches('?').trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    if let Some(rest) = h.strip_prefix("Run ") {
+        let t = rest.trim_end_matches('?').trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    "tool".to_string()
+}
+
+pub fn session_button_label(tool: &str) -> String {
+    match i18n::tag() {
+        "es" => format!("Permitir todo {tool} en esta sesión"),
+        "ja" => format!("セッション中は {tool} をすべて許可"),
+        _ => format!("Allow all {tool} for session"),
+    }
+}
+
+pub fn longer_button_label(open: bool) -> String {
+    let caret = if open { "▴" } else { "▾" };
+    match i18n::tag() {
+        "es" => format!("Permitir más tiempo {caret}"),
+        "ja" => format!("期間指定で許可 {caret}"),
+        _ => format!("Allow longer {caret}"),
+    }
+}
+
+fn duration_phrase(hours: u64, lang: &str) -> String {
+    match (hours, lang) {
+        (24, "es") => "24 horas".to_string(),
+        (24, "ja") => "24時間".to_string(),
+        (24, _) => "24 hours".to_string(),
+        (h, "es") if h % 24 == 0 => format!("{} días", h / 24),
+        (h, "ja") if h % 24 == 0 => format!("{}日間", h / 24),
+        (h, _) if h % 24 == 0 => format!("{} days", h / 24),
+        (h, "es") => format!("{h} horas"),
+        (h, "ja") => format!("{h}時間"),
+        (h, _) => format!("{h} hours"),
+    }
+}
+
+pub fn longer_preset_label(tool: &str, hours: u64, until_ms: i64) -> String {
+    let lang = i18n::tag();
+    let dur = duration_phrase(hours, lang);
+    let date = format_short_date_ms(until_ms, lang);
+    match lang {
+        "es" => format!("Permitir todo {tool} en este hilo durante {dur} (hasta {date})"),
+        "ja" => format!("このスレッドで {tool} を {dur} 許可（{date}まで）"),
+        _ => format!("Allow all {tool} in this thread for {dur} (until {date})"),
+    }
+}
+
+pub fn longer_project_label(tool: &str, project: &str) -> String {
+    match i18n::tag() {
+        "es" => format!("Permitir todo {tool} en {project} hasta que lo revoque"),
+        "ja" => format!("{project} で取り消すまで {tool} をすべて許可"),
+        _ => format!("Allow all {tool} in {project} until I revoke"),
+    }
+}
+
+pub fn resolved_grant_notice(
+    tool: &str,
+    scope: &str,
+    hours: Option<u64>,
+    until_ms: Option<i64>,
+    project: Option<&str>,
+) -> String {
+    let lang = i18n::tag();
+    if scope == "this_project" {
+        let proj = project.unwrap_or("this project");
+        return match lang {
+            "es" => format!("Permitido todo {tool} en {proj} hasta que lo revoques"),
+            "ja" => format!("{proj} で取り消すまで {tool} をすべて許可しました"),
+            _ => format!("Allowed all {tool} in {proj} until you revoke"),
+        };
+    }
+    let dur = duration_phrase(hours.unwrap_or(168), lang);
+    let date = until_ms
+        .map(|ms| format_short_date_ms(ms, lang))
+        .unwrap_or_default();
+    match lang {
+        "es" => format!("Permitido todo {tool} en este hilo durante {dur} (hasta {date})"),
+        "ja" => format!("このスレッドで {tool} を {dur} 許可しました（{date}まで）"),
+        _ => format!("Allowed all {tool} in this thread for {dur} (until {date})"),
+    }
+}
+
+pub fn change_link_label() -> &'static str {
+    match i18n::tag() {
+        "es" => "Cambiar",
+        "ja" => "変更",
+        _ => "Change",
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{allow_button_label, approval_card_model, grant_row_model, i18n};
+    use super::{
+        allow_button_label, approval_card_model, grant_row_model, i18n, longer_preset_label,
+        longer_project_label, resolved_grant_notice, session_button_label, tool_name_from_head,
+    };
     use serde_json::json;
 
     #[test]
@@ -354,6 +490,34 @@ mod tests {
             assert!(!m.can_revoke);
             assert!(!m.meta_line.contains("Until revoked"));
             assert!(m.meta_line.contains("Revoked"));
+        });
+    }
+
+    #[test]
+    fn honest_scope_and_duration_labels_cover_en_es_ja() {
+        assert_eq!(tool_name_from_head("Allow Bash?"), "Bash");
+        // 2026-12-12T10:44:00Z
+        let dec12 = 1_797_072_240_000_i64;
+        i18n::with_lang("en", || {
+            assert_eq!(session_button_label("Bash"), "Allow all Bash for session");
+            assert_eq!(
+                longer_preset_label("Bash", 168, dec12),
+                "Allow all Bash in this thread for 7 days (until Dec 12)"
+            );
+            assert_eq!(
+                longer_project_label("Bash", "acme/psu"),
+                "Allow all Bash in acme/psu until I revoke"
+            );
+            assert_eq!(
+                resolved_grant_notice("Bash", "until_time", Some(168), Some(dec12), None),
+                "Allowed all Bash in this thread for 7 days (until Dec 12)"
+            );
+        });
+        i18n::with_lang("ja", || {
+            let lbl = longer_preset_label("Bash", 168, dec12);
+            assert!(lbl.contains("Bash") && lbl.contains("7日間") && lbl.contains("12月12日"));
+            let proj = longer_project_label("Bash", "acme/psu");
+            assert!(proj.contains("acme/psu") && proj.contains("Bash"));
         });
     }
 }

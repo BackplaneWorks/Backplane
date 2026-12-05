@@ -7,7 +7,14 @@ use super::timeline::{line_text, Reg, Registry, ASK_ID, ASK_ROW};
 use crate::{hub::Command, i18n::trs, string, theme, ui::{ic, with_rect}, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::HashSet;
+
+thread_local! {
+    static LONGER_OPEN: RefCell<Option<String>> = const { RefCell::new(None) };
+    static GRANT_NOTICE: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    static ACTIVE_CTX: RefCell<(String, Option<String>)> = const { RefCell::new((String::new(), None)) };
+}
 
 #[derive(Debug, Clone, PartialEq)]
 /// `check`: an item of a list ticked on or off (Buy it's "what would be ordered", the hub's `on`), drawn as a checkbox.
@@ -258,45 +265,172 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     } else if let Some(detail) = detail_text {
         col = col.child(div().id(SharedString::from(format!("ask-{i}-detail"))).max_h(px(300.)).overflow_y_scroll().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(detail));
     }
-    let mut chip_els: Vec<AnyElement> = ask.buttons.iter().enumerate().map(|(j, b)| pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, false, ask.multi).into_any_element()).collect();
-    // Extend the existing Allow / Allow for session / Deny card with a bounded 7-day time-box option
-    // dispatching `approval.cards.act` directly, using the same square-corner pill chrome.
+    let mut chip_els: Vec<AnyElement> = Vec::new();
+    let mut longer_menu_el: Option<AnyElement> = None;
     if ask.kind == "approval" {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        let until_ms = now_ms + 7 * 86_400_000;
-        if let Some(lbl) = crate::bot_tasks_view::keyed_line(
-            "approval.action.allow.until",
-            Some(&serde_json::json!([{"k": "until", "v": until_ms, "as": "datetime"}])),
-            true,
-        ) {
-            let ask_id = ask.id.clone();
+        let tool = crate::approval_cards_view::tool_name_from_head(&ask.head);
+        let (active_thread, project_title) = ACTIVE_CTX.with(|ctx| ctx.borrow().clone());
+        let is_longer_open = LONGER_OPEN.with(|lo| lo.borrow().as_deref() == Some(ask.id.as_str()));
+        let mut deny_btns: Vec<(usize, &Button)> = Vec::new();
+        for (j, b) in ask.buttons.iter().enumerate() {
+            if b.value.ends_with("|decline") {
+                deny_btns.push((j, b));
+                continue;
+            }
+            if b.value.ends_with("|session") {
+                let mut honest = b.clone();
+                honest.label = crate::approval_cards_view::session_button_label(&tool);
+                chip_els.push(
+                    pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), &honest, false, ask.multi)
+                        .into_any_element(),
+                );
+            } else {
+                chip_els.push(
+                    pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, false, ask.multi)
+                        .into_any_element(),
+                );
+            }
+        }
+        // Calm "Allow longer ▾" toggle BEFORE Deny so Deny is never buried between allows.
+        let toggle_ask_id = ask.id.clone();
+        let longer_btn = with_rect(
+            div().id(SharedString::from(format!("ask-{i}-longer"))),
+            || format!("ask:{i}:longer"),
+        )
+        .px_3()
+        .py_1()
+        .text_size(crate::scale::tpx(12.))
+        .cursor_pointer()
+        .border_1()
+        .bg(if is_longer_open { c("panel") } else { c("raise") })
+        .border_color(if is_longer_open { c("input") } else { c("line") })
+        .text_color(c("text"))
+        .hover(|s| s.bg(c("panel")))
+        .child(crate::approval_cards_view::longer_button_label(is_longer_open))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            LONGER_OPEN.with(|lo| {
+                let mut cur = lo.borrow_mut();
+                if cur.as_deref() == Some(toggle_ask_id.as_str()) {
+                    *cur = None;
+                } else {
+                    *cur = Some(toggle_ask_id.clone());
+                }
+            });
+            cx.notify();
+        }));
+        chip_els.push(longer_btn.into_any_element());
+
+        for (j, b) in deny_btns {
             chip_els.push(
-                div()
-                    .id(SharedString::from(format!("ask-{i}-until-7d")))
+                pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, false, ask.multi)
+                    .into_any_element(),
+            );
+        }
+
+        if is_longer_open {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let mut menu_rows: Vec<AnyElement> = Vec::new();
+            for (tag, hours) in [("24h", 24_u64), ("7d", 168_u64), ("30d", 720_u64)] {
+                let until_ms = now_ms + (hours as i64) * 3_600_000;
+                let lbl = crate::approval_cards_view::longer_preset_label(&tool, hours, until_ms);
+                let notice = crate::approval_cards_view::resolved_grant_notice(
+                    &tool,
+                    "until_time",
+                    Some(hours),
+                    Some(until_ms),
+                    None,
+                );
+                let ask_id = ask.id.clone();
+                let th_id = active_thread.clone();
+                menu_rows.push(
+                    with_rect(
+                        div().id(SharedString::from(format!("ask-{i}-longer-{tag}"))),
+                        || format!("ask:{i}:longer:{tag}"),
+                    )
+                    .w_full()
                     .px_3()
                     .py_1()
                     .text_size(crate::scale::tpx(12.))
-                    .cursor_pointer()
-                    .border_1()
-                    .bg(c("raise"))
-                    .border_color(c("line"))
                     .text_color(c("text"))
-                    .hover(|s| s.bg(c("panel")))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c("raise")))
                     .child(lbl)
-                    .on_click(cx.listener(move |this, _, _, _| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        LONGER_OPEN.with(|lo| *lo.borrow_mut() = None);
+                        GRANT_NOTICE.with(|gn| *gn.borrow_mut() = Some((th_id.clone(), notice.clone())));
                         let _ = this.tx.try_send(crate::approval_cards_view::approval_decide_cmd(
                             &ask_id,
                             "until_time",
                             Some(until_ms),
                             false,
                         ));
+                        cx.notify();
                     }))
+                    .into_any_element(),
+                );
+            }
+            if let Some(proj) = project_title.filter(|p| !p.trim().is_empty()) {
+                let lbl = crate::approval_cards_view::longer_project_label(&tool, &proj);
+                let notice = crate::approval_cards_view::resolved_grant_notice(
+                    &tool,
+                    "this_project",
+                    None,
+                    None,
+                    Some(&proj),
+                );
+                let ask_id = ask.id.clone();
+                let th_id = active_thread.clone();
+                menu_rows.push(
+                    with_rect(
+                        div().id(SharedString::from(format!("ask-{i}-longer-project"))),
+                        || format!("ask:{i}:longer:project"),
+                    )
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .text_size(crate::scale::tpx(12.))
+                    .text_color(c("text"))
+                    .cursor_pointer()
+                    .border_t_1()
+                    .border_color(c("line"))
+                    .hover(|s| s.bg(c("raise")))
+                    .child(lbl)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        LONGER_OPEN.with(|lo| *lo.borrow_mut() = None);
+                        GRANT_NOTICE.with(|gn| *gn.borrow_mut() = Some((th_id.clone(), notice.clone())));
+                        let _ = this.tx.try_send(crate::approval_cards_view::approval_decide_cmd(
+                            &ask_id,
+                            "this_project",
+                            None,
+                            false,
+                        ));
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+            }
+            longer_menu_el = Some(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .bg(c("view"))
+                    .border_1()
+                    .border_color(c("line"))
+                    .children(menu_rows)
                     .into_any_element(),
             );
         }
+    } else {
+        chip_els = ask
+            .buttons
+            .iter()
+            .enumerate()
+            .map(|(j, b)| pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, false, ask.multi).into_any_element())
+            .collect();
     }
     let chips = div().flex().flex_wrap().gap_2().children(chip_els);
     if let (true, Some(input)) = ((ask.needs || ask.inline_input) && !ask.pre.is_empty(), input) {
@@ -309,6 +443,9 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
         col = if ask.typed { col.child(boxed).child(chips) } else if ask.buttons.is_empty() { col.child(boxed) } else { col.child(chips).child(boxed) };
     } else {
         col = col.child(chips);
+    }
+    if let Some(menu) = longer_menu_el {
+        col = col.child(menu);
     }
     div().w_full().flex().bg(c("panel")).border_1().border_color(c("line"))
         .child(div().w(px(3.)).flex_shrink_0().bg(c(rail)))
@@ -331,6 +468,13 @@ pub fn submit(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
 
 /// One box per open typed ask or plan-revise drawer (keyed by its id), made when the ask arrives and dropped when it goes.
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let proj_title = string(&this.data["thread"]["project"], "title");
+    ACTIVE_CTX.with(|ctx| {
+        *ctx.borrow_mut() = (
+            this.selected.clone(),
+            if proj_title.is_empty() { None } else { Some(proj_title) },
+        );
+    });
     let asks = parse(&this.data["thread"]["asks"]);
     let open_ids: HashSet<String> = asks.iter().map(|a| a.id.clone()).collect();
     this.screens.proposal_modal.prune(&open_ids);
@@ -357,8 +501,49 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
 pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::collections::HashMap<String, Entity<Composer>>, asks: &Value, expanded: &HashSet<String>, revising: Option<&str>) -> Option<AnyElement> {
     reg.borrow_mut().begin_asks();
     let asks: Vec<Ask> = parse(asks).into_iter().filter(|a| !a.has_proposal).collect();
-    if asks.is_empty() { return None; }
-    let cards: Vec<AnyElement> = asks.iter().enumerate().map(|(i, a)| card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()))).collect();
+    let active_thread = ACTIVE_CTX.with(|ctx| ctx.borrow().0.clone());
+    let notice = GRANT_NOTICE.with(|gn| {
+        gn.borrow()
+            .as_ref()
+            .filter(|(th, _)| th == &active_thread)
+            .map(|(_, msg)| msg.clone())
+    });
+    if asks.is_empty() && notice.is_none() { return None; }
+    let mut cards: Vec<AnyElement> = asks.iter().enumerate().map(|(i, a)| card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()))).collect();
+    if let Some(msg) = notice {
+        let c = |n: &str| theme::color(light, n);
+        let banner = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .bg(c("panel"))
+            .border_1()
+            .border_color(c("line"))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(crate::scale::tpx(12.))
+                    .text_color(c("ok"))
+                    .child(msg),
+            )
+            .child(
+                with_rect(div().id("ask-grant-change"), || "ask:grant:change".to_string())
+                    .text_size(crate::scale::tpx(12.))
+                    .text_color(c("accent"))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.85))
+                    .child(crate::approval_cards_view::change_link_label())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_settings(cx);
+                        cx.notify();
+                    })),
+            );
+        cards.push(banner.into_any_element());
+    }
     Some(div().id("asks").max_h(px(620.)).overflow_y_scroll().flex().flex_col().gap_2().children(cards)
         .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx))).on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
         .on_mouse_move(cx.listener(|this, e, _, cx| this.timeline_move(e, cx))).into_any_element())

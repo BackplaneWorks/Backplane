@@ -93,63 +93,89 @@ def main():
         token_file = os.path.join(hub_home, "token")
         base_url = f"http://127.0.0.1:{port}"
         made = []
-        for w, h in SIZES:
-            for lang, locale in LANGS:
-                sub = tempfile.mkdtemp(prefix="pg-", dir=run_dir)
-                os.chmod(sub, 0o700)
-                fake = os.path.join(sub, "home")
-                os.makedirs(fake + "/.cache", exist_ok=True)
-                procs = []
-                try:
-                    xenv = dict(base_env, LD_LIBRARY_PATH=XLIB) if XLIB else dict(base_env)
+        shots_plan = [
+            # (name, w, h, lang, locale, steps, sleep_s)
+            ("gpui-approval-en-1440", 1440, 900, "en", "C.UTF-8", [{"select": 0}, {"type": "approve: kicad-cli pcb drc acme/psu.kicad_pcb"}, {"send": True}, {"wait": 15000}], 7.0),
+            ("gpui-approval-ja-1440", 1440, 900, "ja", "ja_JP.UTF-8", [{"select": 0}, {"wait": 12000}], 4.5),
+            ("gpui-approval-en-800", 800, 600, "en", "C.UTF-8", [{"select": 0}, {"wait": 12000}], 4.5),
+            ("gpui-approval-ja-800", 800, 600, "ja", "ja_JP.UTF-8", [{"select": 0}, {"wait": 12000}], 4.5),
+            ("gpui-approval-menu-en-1440", 1440, 900, "en", "C.UTF-8", [{"select": 0}, {"wait": 1000}, {"pointer": "ask:0:longer"}, {"wait": 12000}], 5.5),
+            ("gpui-approval-menu-ja-1440", 1440, 900, "ja", "ja_JP.UTF-8", [{"select": 0}, {"wait": 1000}, {"pointer": "ask:0:longer"}, {"wait": 12000}], 5.5),
+            (
+                "gpui-approval-after-en-1440",
+                1440,
+                900,
+                "en",
+                "C.UTF-8",
+                [
+                    {"select": 0},
+                    {"wait": 1000},
+                    {"pointer": "ask:0:longer"},
+                    {"wait": 800},
+                    {"pointer": "ask:0:longer:7d"},
+                    {"wait": 2500},
+                    {"type": "approve: kicad-cli pcb drc acme/psu.kicad_pcb"},
+                    {"send": True},
+                    {"wait": 15000},
+                ],
+                10.5,
+            ),
+        ]
+        for name, w, h, lang, locale, steps, sleep_s in shots_plan:
+            sub = tempfile.mkdtemp(prefix="pg-", dir=run_dir)
+            os.chmod(sub, 0o700)
+            fake = os.path.join(sub, "home")
+            os.makedirs(fake + "/.cache", exist_ok=True)
+            procs = []
+            try:
+                xenv = dict(base_env, LD_LIBRARY_PATH=XLIB) if XLIB else dict(base_env)
+                procs.append(subprocess.Popen(
+                    [XV, DISP, "-screen", "0", f"{w}x{h}x24", "-nolisten", "tcp", "-xkbdir", "/usr/share/X11/xkb"],
+                    env=xenv,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                ))
+                time.sleep(1.2)
+                with open(sub + "/i3.conf", "w") as cf:
+                    cf.write(f'font pango:monospace 8\nnew_window none\nfor_window [class=".*"] border none\ndefault_border none\nhide_edge_borders both\nipc-socket {sub}/i3.sock\n')
+                denv = dict(
+                    base_env,
+                    DISPLAY=DISP,
+                    HOME=fake,
+                    XDG_CACHE_HOME=fake + "/.cache",
+                    XDG_CONFIG_HOME=fake + "/.config",
+                    XDG_DATA_HOME=fake + "/.local",
+                    XDG_RUNTIME_DIR=sub,
+                )
+                procs.append(subprocess.Popen(
+                    ["i3", "-c", sub + "/i3.conf"],
+                    env=denv,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                ))
+                time.sleep(0.8)
+                icd = (sorted(glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")) or ["/usr/share/vulkan/icd.d/lvp_icd.json"])[0]
+                cenv = dict(denv, VK_ICD_FILENAMES=icd, LP_NUM_THREADS="2", BACKPLANE_GPUI_ASSETS=ASSETS, BACKPLANE_GPUI_RECTS="1", LANG=locale, LC_ALL=locale)
+                script_path = os.path.join(sub, "script.json")
+                with open(script_path, "w") as sf:
+                    json.dump(steps, sf)
+                log_path = os.path.join(OUT, f"{name}.log")
+                with open(log_path, "w") as logf:
                     procs.append(subprocess.Popen(
-                        [XV, DISP, "-screen", "0", f"{w}x{h}x24", "-nolisten", "tcp", "-xkbdir", "/usr/share/X11/xkb"],
-                        env=xenv,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
+                        [CLIENT, "--url", base_url, "--token-file", token_file, "--script", script_path],
+                        env=cenv,
+                        stdout=logf,
+                        stderr=subprocess.STDOUT,
                     ))
-                    time.sleep(1.2)
-                    with open(sub + "/i3.conf", "w") as cf:
-                        cf.write(f'font pango:monospace 8\nnew_window none\nfor_window [class=".*"] border none\ndefault_border none\nhide_edge_borders both\nipc-socket {sub}/i3.sock\n')
-                    denv = dict(
-                        base_env,
-                        DISPLAY=DISP,
-                        HOME=fake,
-                        XDG_CACHE_HOME=fake + "/.cache",
-                        XDG_CONFIG_HOME=fake + "/.config",
-                        XDG_DATA_HOME=fake + "/.local",
-                        XDG_RUNTIME_DIR=sub,
-                    )
-                    procs.append(subprocess.Popen(
-                        ["i3", "-c", sub + "/i3.conf"],
-                        env=denv,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    ))
-                    time.sleep(0.8)
-                    icd = (sorted(glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")) or ["/usr/share/vulkan/icd.d/lvp_icd.json"])[0]
-                    cenv = dict(denv, VK_ICD_FILENAMES=icd, LP_NUM_THREADS="2", BACKPLANE_GPUI_ASSETS=ASSETS, LANG=locale, LC_ALL=locale)
-                    script_path = os.path.join(sub, "script.json")
-                    steps = [{"select": 0}, {"type": "approve: kicad-cli pcb drc acme/psu.kicad_pcb"}, {"send": True}, {"wait": 15000}] if not made else [{"select": 0}, {"wait": 12000}]
-                    with open(script_path, "w") as sf:
-                        json.dump(steps, sf)
-                    log_path = os.path.join(OUT, f"gpui-approval-{lang}-{w}.log")
-                    with open(log_path, "w") as logf:
-                        procs.append(subprocess.Popen(
-                            [CLIENT, "--url", base_url, "--token-file", token_file, "--script", script_path],
-                            env=cenv,
-                            stdout=logf,
-                            stderr=subprocess.STDOUT,
-                        ))
-                        time.sleep(7.0 if not made else 4.5)
-                        out_png = os.path.join(OUT, f"gpui-approval-{lang}-{w}.png")
-                        subprocess.run(["import", "-window", "root", out_png], env=denv, check=False)
-                        made.append({"lang": lang, "width": w, "file": out_png})
-                        print("shot", out_png, flush=True)
-                finally:
-                    stop(procs)
-                    shutil.rmtree(sub, ignore_errors=True)
-                    time.sleep(0.4)
+                    time.sleep(sleep_s)
+                    out_png = os.path.join(OUT, f"{name}.png")
+                    subprocess.run(["import", "-window", "root", out_png], env=denv, check=False)
+                    made.append({"name": name, "lang": lang, "width": w, "file": out_png})
+                    print("shot", out_png, flush=True)
+            finally:
+                stop(procs)
+                shutil.rmtree(sub, ignore_errors=True)
+                time.sleep(0.4)
         with open(os.path.join(OUT, "gpui-shots.json"), "w") as f:
             json.dump(made, f, indent=2)
     finally:
