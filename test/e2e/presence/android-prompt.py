@@ -6,6 +6,10 @@
   android-prompt.py decision HOME MID                what hub A's own log (HOME/events.jsonl) holds for `bot.tools.<MID>`: allow, skip, or nothing
   android-prompt.py costrows < machines.page's JSON  the page's rows that carry a `costCard`, as a JSON array (as the hub sent them)
   android-prompt.py cost LANG < that array           per such row three lines: its label, the card's first line, its second line
+  android-prompt.py toolsrow < machines.page's JSON  the page's row that says whether the bot may run builds and tools on a machine (a `sub`
+                                                     row with a `machine-tools-stop` or `machine-tools-allow` button), as sent, on one line; null without one
+  android-prompt.py tools LANG < that row            what a client draws of it, one per line: the label, the note, the button's words, then (for the
+                                                     driver, not drawn) the button's action, its value (the machine's link id) and the machine's name
 Money is written as the app writes dollars on an en-US phone ($0.018, $13.14); another currency is an error here, not a guess.
 Python 3.9, standard library only."""
 import json, os, sys
@@ -86,5 +90,27 @@ elif cmd == "cost":
     for r in json.load(sys.stdin):
         a, _, b = line(cat, r["costCard"]).partition("\n")
         print(r.get("label", "")); print(a); print(b)
+elif cmd == "toolsrow":
+    j = json.load(sys.stdin)
+    print(json.dumps(next((r for r in j.get("rows", []) if isinstance(r, dict) and any(str(b.get("action", "")).startswith("machine-tools-") for b in r.get("buttons", []))), None), ensure_ascii=False))
+elif cmd == "tools":
+    import re
+    en, cat = catalog("en"), catalog(sys.argv[2])
+    keys = [k for k in en if k.startswith("android.hub.tools.")] + ["approval.allow"]
+
+    def said(text):
+        # the hub's English sentence read back through the catalog's patterns, the names carried over
+        for k in keys:
+            m = re.fullmatch(re.sub(r"\\\{(\w+)\\\}", r"(?P<\1>.+)", re.escape(en[k])), text)
+            if m:
+                out = cat[k]
+                for name, v in m.groupdict().items():
+                    out = out.replace("{" + name + "}", v)
+                return out, m.groupdict()
+        sys.exit("android-prompt.py: the catalog has no words for: " + text)
+    r = json.load(sys.stdin)
+    b = r["buttons"][0]
+    label, names = said(r["label"])
+    print(label); print(said(r["note"])[0]); print(said(b["label"])[0]); print(b["action"]); print(b["value"]); print(names.get("name", ""))
 else:
     sys.exit(__doc__)

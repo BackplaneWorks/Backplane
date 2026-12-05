@@ -19,7 +19,8 @@
 # `(calm)` after a line the hub marks calm. The list draws the hub's line unless it is calm (then no bar); Settings > Home machine draws it
 # always. A raw `fleet.` key, a `{` in the bar, or one of those two screens not holding what the hub's line asks for fails the run.
 # The second-machine prompt (state `prompt`, not in the default list): see ask() below. The Cloud VM's price on Settings > Machines (state
-# `cost`): see cost(). One button for one move in Settings (state `onemove`): see onemove().
+# `cost`): see cost(). One button for one move in Settings (state `onemove`): see onemove(). Whether the bot may run builds and tools on a
+# paired machine, on Settings > Machines, and the press that changes it (state `tools`): see tools().
 # The hubs run on 127.0.0.1 with temp homes and stand-in agents (the rig); the emulator is this script's own unit (scripts/android-emu.sh,
 # EMU_PORT/EMU_AVD) and is stopped at the end only if this run started it. Everything else is stopped by pid.
 # env: EMU_PORT (5596), EMU_AVD (bp-presence-android), PRESENCE_PORT_A (3951), PRESENCE_PORT_B (3952).
@@ -509,10 +510,100 @@ for r in json.load(sys.stdin).get("rows", []):
   stop_rig
 }
 
+# Whether the bot may run builds and tools on a paired machine, where the prompt's hint says it can be changed (state `tools`): Settings >
+# Machines. The rig holds `prompt` (Bub lives on hub-a, hub-b was just paired); the prompt is answered Allow on hub A's side
+# (`prompt.second_machine.act`, what the app's own Allow sends: state `prompt`), and from then on hub A's `machines.page` carries under hub-b's
+# row a `sub` row: the sentence with the two names, a note, and one button for the other answer. The app draws it set in under the machine's
+# row; its button is pressed twice (Stop allowing, then Allow), and hub A is asked before and after each press: the row as `machines.page`
+# sends it, its hello's `secondMachinePrompt` (null throughout: stopping here does not ask again), and its own log's `bot.tools.<machine>`.
+# One rig for both languages (the second press puts back what the first changed).
+#   android-tools-<lang>-1-allowed.png        the row saying the bot may, with "Stop allowing"
+#   android-tools-<lang>-2-stopped.png        after that press: the bot may not, with "Allow"
+#   android-tools-<lang>-3-allowed-again.png  after that press
+#   android-tools-<lang>.hub.txt              what hub A said before and after each press
+tools_row() { hub_rpc machines.page | prompt_py toolsrow 2>/dev/null; }
+# one picture of the row as hub A has it now: tools_look LANG N-NAME WANT_ACTION MID; sets the caller's `btn` (the button's words); 1 when the row is not drawn
+tools_look() {
+  local L=$1 f="$OUT/android-tools-$1-$2" want=$3 mid=$4 row says label note name act w mb lb bb nb ok= other i
+  for _ in $(seq 20); do row=$(tools_row); case "$row" in *"\"$want\""*) ok=1; break ;; esac; sleep 0.5; done
+  says=$(printf '%s\n' "$row" | prompt_py tools "$L" 2>/dev/null)
+  label=$(printf '%s\n' "$says" | sed -n 1p); note=$(printf '%s\n' "$says" | sed -n 2p); btn=$(printf '%s\n' "$says" | sed -n 3p); act=$(printf '%s\n' "$says" | sed -n 4p); name=$(printf '%s\n' "$says" | sed -n 6p)
+  { echo "$2: machines.page row = $row"; echo "$2: hello.secondMachinePrompt = $(hub_prompt)"; echo "$2: prompt.second_machine.get = $(hub_rpc prompt.second_machine.get)"
+    echo "$2: hub A's log, bot.tools.$mid = $(prompt_py decision "$W/A" "$mid")"; } >> "$OUT/android-tools-$L.hub.txt"
+  [ -n "$ok" ] && [ "$act" = "$want" ] || { echo "FAIL tools $L $2: hub A's machines.page has no row with $want: $row"; failed="$failed tools-$L-$2-hub"; return 1; }
+  case "$row" in *'"sub": true'*) ;; *) echo "FAIL tools $L $2: hub A's row is not a sub row"; failed="$failed tools-$L-$2-sub" ;; esac
+  # the whole row on screen with its machine's row over it: the sentence, the note, the button, and the machine's name above them
+  # (the machine's name brought to the upper half, so the row under it is clear of the screen's lower edge)
+  ok=
+  for i in $(seq 14); do
+    if ui has "$label" exact && ui has "$btn" exact && mb=($(ui bounds "$name" exact)) && [ -n "${mb[1]:-}" ]; then
+      if [ "${mb[1]}" -gt 1000 ]; then $A input swipe 540 1700 540 $(( 1700 - (mb[1] - 700) )) 2500; sleep 1.5; continue; fi
+      ok=1; break
+    fi
+    # slow drags (no fling): down the page to the row, or back up when the machine's name went off the top
+    if ui has "$label" exact && ! ui has "$name" exact; then $A input swipe 540 1000 540 1300 2000; else $A input swipe 540 1500 540 1200 2000; fi; sleep 1.2
+  done
+  sleep 1.5; pic "$f"; echo "shot $f.png"
+  [ -n "$ok" ] || { echo "FAIL $f.txt: the row is not drawn whole under its machine (\"$name\", \"$label\", \"$btn\")"; failed="$failed tools-$L-$2"; return 1; }
+  for w in "$label" "$note" "$btn"; do grep -q -x -F "$w" "$f.txt" || { echo "FAIL $f.txt: the row does not hold \"$w\""; bad="$bad tools-$L-$2"; }; done
+  [ "$(grep -c -x -F "$btn" "$f.txt")" = 1 ] || { echo "FAIL $f.txt: \"$btn\" is not drawn exactly once"; bad="$bad tools-$L-$2-button"; }
+  # the other answer's sentence and button are gone
+  if [ "$want" = machine-tools-stop ]; then other="cannot.run.builds.and.tools"; else other="can.run.builds.and.tools"; fi
+  w=$(words "$L" "android.hub.tools.$other" | sed "s/{name}/$name/")
+  grep -n -x -F "$w" "$f.txt" && { echo "FAIL $f.txt: still holds the other answer \"$w\""; bad="$bad tools-$L-$2-other"; }
+  # in the texts' order: the machine's name, then the sentence, its note, its button; on screen: the sentence under the name and set in from it,
+  # the button inside the screen
+  w=$(grep -n -x -F -e "$name" -e "$label" -e "$note" -e "$btn" "$f.txt" | cut -d: -f2- | tr '\n' '|')
+  [ "$w" = "$name|$label|$note|$btn|" ] || { echo "FAIL $f.txt: not in the order machine, sentence, note, button: $w"; bad="$bad tools-$L-$2-order"; }
+  mb=($(ui bounds "$name" exact)); lb=($(ui bounds "$label" exact)); nb=($(ui bounds "$note" exact)); bb=($(ui bounds "$btn" exact))
+  echo "$2: on screen (l t r b): machine \"$name\" ${mb[*]} | sentence ${lb[*]} | note ${nb[*]} | button ${bb[*]}" | tee -a "$OUT/android-tools-$L.hub.txt"
+  [ "${lb[1]:-0}" -gt "${mb[1]:-9999}" ] && [ "${lb[0]:-0}" -gt "${mb[0]:-9999}" ] && [ "${nb[0]:-0}" = "${lb[0]:-1}" ] || { echo "FAIL tools $L $2: the row is not set in under its machine's row"; bad="$bad tools-$L-$2-sub"; }
+  [ "${bb[3]:-9999}" -lt 2200 ] && [ "${mb[1]:-0}" -gt 250 ] || { echo "FAIL tools $L $2: the row or its machine is at the screen's edge"; bad="$bad tools-$L-$2-cut"; }
+  # in another language the row has no English left: nothing in Latin letters but the two names
+  if [ "$L" != en ]; then
+    w=$(printf '%s\n%s\n%s\n' "$label" "$note" "$btn" | sed "s/Bub//g; s/$name//g" | grep -o '[A-Za-z][A-Za-z]*' | tr '\n' ' ')
+    [ -z "$w" ] || { echo "FAIL tools $L $2: English left in the row: $w"; bad="$bad tools-$L-$2-english"; }
+    grep -n -E 'builds and tools|Allowed|Not allowed|^Allow$|^Stop allowing$' "$f.txt" && { echo "FAIL $f.txt: the hub's English is drawn"; bad="$bad tools-$L-$2-english"; }
+  fi
+  clean "$f" "$mid" || bad="$bad tools-$L-$2-raw"
+  grep -n -E 'android\.hub|machine-tools' "$f.txt" && { echo "FAIL $f.txt: a raw key or an action's id"; bad="$bad tools-$L-$2-raw"; }
+  return 0
+}
+tools() {
+  local L f chip langchip=Language p mid btn xy dec
+  rm -f "$OUT"/android-tools*
+  rig prompt || return 1
+  p=$(hub_prompt); mid=$(printf '%s\n' "$p" | python3 -I -c 'import json,sys; print((json.load(sys.stdin) or {}).get("target_mid", ""))' 2>/dev/null)
+  [ -n "$mid" ] || { miss "hub A offers no second-machine prompt to answer (its hello: $p)"; unpair; stop_rig; return 1; }
+  echo "tools: the prompt answered Allow on hub A: $(hub_rpc prompt.second_machine.act "{\"mid\":\"$mid\",\"action\":\"allow_tools\"}")" | tee "$OUT/android-tools.hub.txt"
+  for L in en ja; do
+    : > "$OUT/android-tools-$L.hub.txt"
+    if [ "$L" = ja ]; then lang "Language" "日本語" || { miss "the language did not switch"; break; }; langchip="言語"; chip="マシン"; else chip="Machines"; fi
+    if ! settings "$chip"; then miss "Settings has no \"$chip\" section ($L)"; continue; fi
+    tools_look "$L" 1-allowed machine-tools-stop "$mid" || continue
+    xy=$(ui find "$btn" exact) && tap $xy
+    echo "pressed: \"$btn\" ($L)" >> "$OUT/android-tools-$L.hub.txt"
+    tools_look "$L" 2-stopped machine-tools-allow "$mid" || continue
+    dec=$(prompt_py decision "$W/A" "$mid"); [ "$dec" = skip ] || { echo "FAIL tools $L: after \"Stop allowing\" hub A's log says \"$dec\", not skip"; failed="$failed tools-$L-stop"; }
+    p=$(hub_prompt); [ "$p" = null ] || { echo "FAIL tools $L: hub A offers the prompt again after \"Stop allowing\": $p"; failed="$failed tools-$L-asked-again"; }
+    xy=$(ui find "$btn" exact) && tap $xy
+    echo "pressed: \"$btn\" ($L)" >> "$OUT/android-tools-$L.hub.txt"
+    tools_look "$L" 3-allowed-again machine-tools-stop "$mid" || continue
+    dec=$(prompt_py decision "$W/A" "$mid"); [ "$dec" = allow ] || { echo "FAIL tools $L: after \"Allow\" hub A's log says \"$dec\", not allow"; failed="$failed tools-$L-allow"; }
+    p=$(hub_prompt); [ "$p" = null ] || { echo "FAIL tools $L: hub A offers the prompt again after \"Allow\": $p"; failed="$failed tools-$L-asked-again"; }
+    cat "$OUT/android-tools-$L.hub.txt"
+  done
+  [ "$langchip" = "言語" ] && { lang "言語" "English" || echo "warn: the language did not go back to English"; }
+  home "No projects yet" >/dev/null; unpair
+  cp "$W/A.log" "$OUT/android-tools.hub-a.log" 2>/dev/null
+  stop_rig
+}
+
 for state in $STATES; do
   if [ "$state" = prompt ]; then for how in ${PROMPT_HOW:-allow skip}; do for l in ${PROMPT_LANGS:-en ja}; do ask "$l" "$how"; done; done; continue; fi
   if [ "$state" = cost ]; then cost; continue; fi
   if [ "$state" = onemove ]; then onemove; continue; fi
+  if [ "$state" = tools ]; then tools; continue; fi
   if [ "$state" = dismiss ]; then dismiss en; dismiss ja; continue; fi
   rm -f "$OUT"/android-$state-*.png "$OUT"/android-$state-*.txt "$OUT/android-$state.not-captured.png"
   if [ "$state" = movehere ]; then movehere en; movehere ja; continue; fi
