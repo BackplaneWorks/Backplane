@@ -88,13 +88,15 @@ mod tests {
         let t0 = std::fs::metadata(d.join("skills/sendcutsend/SKILL.md")).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20)); install(&h).unwrap();
         assert_eq!(std::fs::metadata(d.join("skills/sendcutsend/SKILL.md")).unwrap().modified().unwrap(), t0, "an unchanged file is not rewritten");
-        let l = list(&d); for name in ["backplane-buy", "manufacturing-review", "fab-spec", "kicad-sim", "freecad", "solidcraft-cad", "kicad-ipc", "add-mcp-server", "add-custom-skill", "altium", "sendcutsend"] {
+        let l = list(&d); for name in ["backplane-buy", "manufacturing-review", "fab-spec", "kicad-sim", "freecad", "solidcraft-cad", "kicad-ipc", "add-mcp-server", "add-custom-skill", "skill-creator", "altium", "sendcutsend"] {
             let (_, trigger, path) = l.iter().find(|s| s.0 == name).expect(name);
             assert!(!trigger.is_empty() && Path::new(path).is_file(), "{name}");
         }
+        assert!(std::fs::read_to_string(d.join("skills/skill-creator/SKILL.md")).unwrap().starts_with("---\nname: skill-creator\n"));
         let d2 = install_with_disabled(&h, &["add-mcp-server".into()]).unwrap();
         assert!(!d2.join("skills/add-mcp-server/SKILL.md").exists(), "disabled bundled skill is swept");
         assert!(d2.join("skills/add-custom-skill/SKILL.md").is_file(), "other bundled skills remain");
+        assert!(d2.join("skills/skill-creator/SKILL.md").is_file(), "skill-creator remains when another bundled skill is disabled");
         assert!(catalog(&d2).iter().any(|(n, _, _, raw)| n == "add-mcp-server" && raw.contains("mcp_add")), "catalog still knows disabled bundled skills");
         install_with_disabled(&h, &[]).unwrap();
         assert!(d2.join("skills/add-mcp-server/SKILL.md").is_file(), "re-enabled bundled skill is restored");
@@ -110,6 +112,10 @@ mod tests {
         assert_eq!((f.group.as_str(), f.kind), ("Backplane", crate::agents::skills::Kind::Hub));
         assert!(crate::agents::skills::prepare("$sendcutsend check the bracket", &ss, "codex", false).replace('\\', "/").contains("bundled/skills/sendcutsend/SKILL.md"), "Codex is told the file");
         assert!(crate::agents::skills::prepare("$sendcutsend check the bracket", &ss, "claude", false).starts_with("/sendcutsend"), "Claude loads it itself");
+        let sc = ss.iter().find(|f| f.name == "skill-creator").expect("skill-creator listed");
+        assert_eq!((sc.group.as_str(), sc.kind), ("Backplane", crate::agents::skills::Kind::Hub));
+        assert!(crate::agents::skills::prepare("$skill-creator make a review skill", &ss, "codex", false).replace('\\', "/").contains("bundled/skills/skill-creator/SKILL.md"), "Codex is told skill-creator SKILL.md");
+        assert!(crate::agents::skills::prepare("$skill-creator make a review skill", &ss, "claude", false).starts_with("/skill-creator"), "Claude loads skill-creator natively");
         let _ = std::fs::remove_dir_all(&h);
     }
 

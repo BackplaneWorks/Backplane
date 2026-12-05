@@ -15,6 +15,7 @@ pub const BUNDLED_FILES: &[(&str, &str)] = &[
     ("skills/kicad-ipc/SKILL.md", include_str!("../../../../../deploy/skills/kicad-ipc/SKILL.md")),
     ("skills/add-mcp-server/SKILL.md", include_str!("../../../../../deploy/skills/add-mcp-server/SKILL.md")),
     ("skills/add-custom-skill/SKILL.md", include_str!("../../../../../deploy/skills/add-custom-skill/SKILL.md")),
+    ("skills/skill-creator/SKILL.md", include_str!("../../../../../deploy/skills/skill-creator/SKILL.md")),
     ("skills/sendcutsend/SKILL.md", include_str!("../../../../../deploy/skills/sendcutsend/SKILL.md")),
     ("skills/sendcutsend/scripts/scs.py", include_str!("../../../../../deploy/skills/sendcutsend/scripts/scs.py")),
     ("skills/sendcutsend/scripts/scs_step.py", include_str!("../../../../../deploy/skills/sendcutsend/scripts/scs_step.py")),
