@@ -1486,4 +1486,96 @@ mod tests {
         let opened = custody::open_secret(&real_key, &good_env, "B01", 1, "test-sec").unwrap();
         assert_eq!(opened, b"val");
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_hub_warm_move_e2e_verifies_sealed_secret_staged_delta_and_blocked_preflight() {
+        use crate::net::{
+            farstore::FarStore,
+            farsync::FarSync,
+            peering::tests::{know, link_by_code, node_extra},
+            peerws,
+        };
+        use std::time::Duration;
+
+        // Spin up two linked hubs (source A -> target B) over a real persistent /far/ws socket.
+        let a = node_extra("warm-e2e-a", false, false, None).await;
+        let b = node_extra("warm-e2e-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link_id = link_by_code(&b, &a).await;
+
+        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+        a.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sa.clone(), false)));
+        b.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sb.clone(), false)));
+        peerws::start(&a.hub, sa.clone());
+        peerws::start(&b.hub, sb.clone());
+
+        let lb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_b = lb.local_addr().unwrap().port();
+        let url_b = format!("http://127.0.0.1:{port_b}");
+        let hb_srv = b.hub.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = lb.accept().await else { break };
+                let h = hb_srv.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+        let conn = tokio::spawn(peerws::connect_outbound(a.hub.clone(), sa.clone(), link_id.clone(), url_b));
+        for _ in 0..50 {
+            if peerws::connected(&a.home, &link_id) && peerws::connected(&b.home, &link_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(peerws::connected(&a.home, &link_id) && peerws::connected(&b.home, &link_id));
+
+        // 1. Blocked preflight: target with insufficient log_read_max returns structured verdict + label_key
+        //    over /far/ws while source stays home.
+        let (c_state, b_state) = a.hub.far_raw(&link_id, "home.state", &json!({})).await;
+        assert_eq!(c_state, 200, "{b_state}");
+        let target_state: Value = serde_json::from_str::<Value>(&b_state).unwrap()["result"].clone();
+        let mut blocked_state = target_state.clone();
+        blocked_state["log_read_max"] = json!(10);
+        let verdict = preflight_verdict("Target Mac", &blocked_state, 256, &[]);
+        assert!(!verdict.ready);
+        assert_eq!(verdict.reasons[0].reason_code, "presence.move.failed.log_too_old");
+        assert_eq!(verdict.reasons[0].label_key, "presence.move.failed.log.too.old");
+
+        // 2. Sealed secret transfer over live /far/ws using real paired peer_secret (no plaintext on wire!).
+        let peer_sec = crate::net::botnet::peer_secret(&a.home, &link_id);
+        assert!(!peer_sec.is_empty(), "paired hubs have shared peer_secret");
+        let target_mid = target_state["mid"].as_str().unwrap_or("");
+        let sealing_key = custody::derive_sealing_key(peer_sec.as_bytes(), target_mid);
+        let env = custody::seal_secret_random(&sealing_key, "B01E2E", 1, "api-key", b"super-secret-val").unwrap();
+        let wire_json = json!({"name": "api-key", "purpose": "e2e", "sealed": env});
+        assert!(!wire_json.to_string().contains("super-secret-val"), "plaintext secret must never appear on wire");
+        let (c_sec, b_sec) = a.hub.far_raw(&link_id, "home.secret", &wire_json).await;
+        assert_eq!(c_sec, 200, "{b_sec}");
+        let sec_rep: Value = serde_json::from_str(&b_sec).unwrap();
+        assert_eq!(sec_rep["ok"], true, "target B opened sealed custody envelope over /far/ws: {sec_rep}");
+
+        // 3. Incremental hash-chained delta staging over live /far/ws (`bot.stage.delta`).
+        let jl1 = r#"{"$":"RecallNoted","n":1,"text":"warm delta 1"}"#.to_string();
+        let h1 = botmove::chain_hash("", &jl1);
+        let delta = botmove::JournalDelta {
+            bid: "B01E2E".into(),
+            from_seq: 0,
+            prev_hash: String::new(),
+            lines: vec![jl1],
+            end_seq: 1,
+            end_hash: h1.clone(),
+        };
+        let (c_delta, b_delta) = a.hub.far_raw(&link_id, "bot.stage.delta", &serde_json::to_value(&delta).unwrap()).await;
+        assert_eq!(c_delta, 200, "{b_delta}");
+        let delta_rep: Value = serde_json::from_str(&b_delta).unwrap();
+        assert_eq!(delta_rep["ok"], true, "{delta_rep}");
+        assert_eq!(delta_rep["seq"], 1, "{delta_rep}");
+        assert_eq!(delta_rep["hash"], h1, "{delta_rep}");
+        assert!(b.home.join("bots-staged").join("B01E2E").join("journal.jsonl").exists());
+
+        conn.abort();
+        srv.abort();
+    }
 }

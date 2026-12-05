@@ -355,7 +355,7 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     }
     if m == "bots.mesh_code" { return super::mesh::serve_code(sync, hub, &o.get("p").cloned().unwrap_or(Value::Null)).await }
     if m == "ring.front" { return json_reply(&crate::bots::front::serve(hub, &link, &p).await) }
-    if m.starts_with("home.") { return json_reply(&super::homemove::serve(hub, &link, m, &p).await) }
+    if m.starts_with("home.") || m == "bot.stage.delta" { return json_reply(&super::homemove::serve(hub, &link, m, &p).await) }
     // the owner's sync accounts (settings/accounts_sync.rs): only ever between the owner's own machines (checked above)
     if m == "accounts.sync" || m == "accounts.drop" { return json_reply(&crate::settings::accounts_sync::serve(hub, &link, m, &p).await) }
     // sign in there (settings/accounts_there.rs): this machine signed in to its agents from the client the owner is using
