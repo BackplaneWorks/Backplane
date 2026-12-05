@@ -157,4 +157,38 @@ class HubSaysTest {
         assertFalse(PageRow.offers(rows.drop(1), "machine-home")); assertFalse(PageRow.offers(emptyList(), "machine-home"))
         assertFalse(PageRow.offers(listOf(JSONObject("""{"label":"x","buttons":[{"action":"machine-pair"}]}""")), "machine-home"))
     }
+
+    // Settings > Machines, under a paired machine on the hub the bot lives on (`machines.page`'s `sub` row): the hub's English sentences with
+    // the bot's and the machine's names in them, read back through the catalog (android.hub.tools.*; "Allow" is approval.allow)
+    @Test fun theToolsRowUnderAMachineIsSaidInThePersonsLanguageWithTheNamesFilledIn() {
+        val allowed = JSONObject("""{"label":"Bub can run builds and tools on hub-b","note":"Allowed. You can stop this at any time.","sub":true,"buttons":[{"label":"Stop allowing","action":"machine-tools-stop","value":"p6f37d9d9b9d635e7","on":false}]}""")
+        val refused = JSONObject("""{"label":"Bub cannot run builds and tools on hub-b","note":"Not allowed: what Bub tries to run on hub-b is refused.","sub":true,"buttons":[{"label":"Allow","action":"machine-tools-allow","value":"p6f37d9d9b9d635e7","on":false}]}""")
+        // what PlainRow draws of a row: its label, its note (line by line), its buttons' words
+        fun said(r: JSONObject) = listOf(Tr.t(r.getString("label")), Tr.lines(r.getString("note"))) + (0 until r.getJSONArray("buttons").length()).map { Tr.t(r.getJSONArray("buttons").getJSONObject(it).getString("label")) }
+        Tr.fixed = "en"
+        assertEquals(listOf("Bub can run builds and tools on hub-b", "Allowed. You can stop this at any time.", "Stop allowing"), said(allowed))
+        assertEquals(listOf("Bub cannot run builds and tools on hub-b", "Not allowed: what Bub tries to run on hub-b is refused.", "Allow"), said(refused))
+        Tr.fixed = "ja"
+        assertEquals(listOf("Bub は hub-b でビルドやツールを実行できます", "許可されています。いつでもやめられます。", "許可をやめる"), said(allowed))
+        assertEquals(listOf("Bub は hub-b でビルドやツールを実行できません", "許可されていません：Bub が hub-b で実行しようとするものは拒否されます。", "許可"), said(refused))
+        Tr.fixed = "es"
+        assertEquals(listOf("Bub puede ejecutar compilaciones y herramientas en hub-b", "Permitido. Puedes dejar de permitirlo cuando quieras.", "Dejar de permitir"), said(allowed))
+        assertEquals(listOf("Bub no puede ejecutar compilaciones y herramientas en hub-b", "No permitido: lo que Bub intente ejecutar en hub-b se rechaza.", "Permitir"), said(refused))
+        // other names go through whole, also ones with spaces and ones that are not Latin; nothing said is a key, a brace or the link's id
+        for (lang in listOf("ja", "es")) {
+            Tr.fixed = lang
+            for ((bot, name) in listOf("Bub" to "hub-b", "Ada" to "Helmut's MacBook Pro", "ボブ" to "cloud-vm 2")) {
+                val rows = listOf(JSONObject(allowed.toString().replace("Bub", bot).replace("hub-b", name)), JSONObject(refused.toString().replace("Bub", bot).replace("hub-b", name)))
+                for (r in rows) for ((i, t) in said(r).withIndex()) {
+                    assertFalse("$lang: $t", t.contains("{") || t.contains("android.hub") || t.contains("p6f37d9d9b9d635e7"))
+                    assertFalse("$lang: left in English: $t", t.contains("builds and tools") || t.contains("Allowed") || t.contains("Not allowed") || t == "Allow" || t == "Stop allowing")
+                    if (i == 0 || (i == 1 && r === rows[1])) assertTrue("$lang: the names in: $t", t.contains(bot) && t.contains(name))
+                }
+            }
+        }
+        // the row is a sub row with one press, which sends the link's id (never drawn)
+        assertTrue(allowed.optBoolean("sub") && refused.optBoolean("sub"))
+        assertTrue(PageRow.offers(listOf(allowed), "machine-tools-stop") && PageRow.offers(listOf(refused), "machine-tools-allow"))
+        assertFalse(PageRow.offers(listOf(allowed), "machine-tools-allow"))
+    }
 }
