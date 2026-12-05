@@ -197,6 +197,13 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
                 lineHeight = if (noteCopy.isNotEmpty()) 15.sp else 18.sp, modifier = Modifier.weight(1f, fill = false).testTag("$tag.note.$label"))
             if (noteCopy.isNotEmpty()) { Spacer(Modifier.width(4.dp)); CopyButton(noteCopy, tag = "$tag.copy.$label", size = 14) }
         }
+        // the price before the press (the row's `costCard`: the Cloud VM's): two quiet lines, what it is and costs, then who bills; no button of its own
+        parseCostCard(r.optJSONObject("costCard"))?.lines()?.let { (price, billed) ->
+            Column(Modifier.fillMaxWidth().clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(horizontal = 10.dp, vertical = 8.dp).testTag("$tag.cost.$label"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(price, color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.testTag("$tag.cost.price.$label"))
+                if (billed != null) Text(billed, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.testTag("$tag.cost.billed.$label"))
+            }
+        }
         // a code to scan (a pairing link's), as the hub drew it, and its line (the code, the address, until when)
         val qr = PageRow.qr(r)
         if (qr.isNotEmpty()) QrCode(qr, Modifier.fillMaxWidth().testTag("$tag.qr.$label"))
@@ -233,6 +240,8 @@ object PageRow {
         if (rows.isEmpty() || rows.any { it.length != rows.size || it.any { c -> c != '0' && c != '1' } }) return emptyList()
         return rows
     }
+    /** Whether these rows hold a button for [action] (the Machines page's `machine-home`: the move back is offered there already). */
+    fun offers(rows: List<JSONObject>, action: String): Boolean = rows.any { r -> r.optJSONArray("buttons")?.let { b -> (0 until b.length()).any { b.optJSONObject(it)?.optString("action") == action } } == true }
     /** A checklist row's mark (the hub's `step`): a check when done, an open ring when to do, nothing for any other row. */
     fun stepMark(step: String): String = when (step) { "done" -> "\u2713"; "todo" -> "\u25CB"; else -> "" }
     /** Done on the phone, never sent: copy (and the older copy-text), share-text, open-url (http and https only). */

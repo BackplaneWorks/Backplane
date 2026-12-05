@@ -8,6 +8,8 @@
 #                                                     (asleep, unreachable: also `machines`, Settings > Machines at the machine that does not answer)
 #
 # The states `movehere`, `stale` and `dismiss` (not in the default list) press something instead: see movehere(), stale() and dismiss() below.
+# (`stale` needs the presence's own Move button; while the hub's Machines rows offer the same move the app draws theirs alone, and `stale`
+# says NOT CAPTURED.)
 # `draining` (not in the default list either) lasts about 30 seconds from the rig's line: see draining() below.
 #
 # Beside each picture: <same name>.txt, the texts the screen holds (the whole strings, also where the picture cuts one), and per state
@@ -16,6 +18,8 @@
 # texts: `# fleet bar:` what the screen holds, `# hub fleet:` what hub A's hello makes it in that language (android-fleet.py), with
 # `(calm)` after a line the hub marks calm. The list draws the hub's line unless it is calm (then no bar); Settings > Home machine draws it
 # always. A raw `fleet.` key, a `{` in the bar, or one of those two screens not holding what the hub's line asks for fails the run.
+# The second-machine prompt (state `prompt`, not in the default list): see ask() below. The Cloud VM's price on Settings > Machines (state
+# `cost`): see cost(). One button for one move in Settings (state `onemove`): see onemove().
 # The hubs run on 127.0.0.1 with temp homes and stand-in agents (the rig); the emulator is this script's own unit (scripts/android-emu.sh,
 # EMU_PORT/EMU_AVD) and is stopped at the end only if this run started it. Everything else is stopped by pid.
 # env: EMU_PORT (5596), EMU_AVD (bp-presence-android), PRESENCE_PORT_A (3951), PRESENCE_PORT_B (3952).
@@ -211,6 +215,17 @@ for l in open(sys.argv[1], encoding="utf8"):
     k, s, v = l.rstrip("\n").partition(" = ")
     if s and k == sys.argv[2]: print(v.replace("{bot}", "Bub")); break' "$ROOT/i18n/$1.msg" "$2"; }
 
+# the one button that moves the bot here, on screen: the presence's (Settings > Home machine), or the Machines row's under it, which the app
+# draws alone when the hub's Machines rows offer the move (`machine-home`). Sets the caller's `btn` to its words; 1 when neither is found.
+move_btn() {   # move_btn LANG
+  local back; back=$(words "$1" android.hub.setup.uber.back)
+  for _ in 1 2 3 4 5 6; do
+    ui has "$btn" exact && return 0
+    ui has "$back" exact && { btn=$back; return 0; }
+    $A input swipe 540 1500 540 1150 600; sleep 1.5
+  done
+  return 1
+}
 # The Move here press (state `movehere`): the home on hub-b, the app on hub A, Settings > Home machine offers the button; it is pressed, and hub A
 # is asked where the home is before and after. Per language a rig of its own (the press moves the home).
 #   android-movehere-<lang>-1-before.png   the section with the button
@@ -222,7 +237,7 @@ movehere() {
   rig awake2 || return 1
   if [ "$L" = ja ]; then lang "Language" "日本語" || { miss "the language did not switch"; unpair; stop_rig; return 1; }; chip="ホームマシン"; else chip="Home machine"; fi
   btn=$(words "$L" presence.act.move.here)
-  if settings "$chip" && want "$btn" exact; then
+  if settings "$chip" && move_btn "$L"; then
     echo "before: $(hub_says)" | tee "$OUT/android-movehere-$L.hub.txt"
     shot movehere "$L" 1-before
     p=$(ui find "$btn" exact) && tap $p
@@ -357,7 +372,147 @@ draining() {
   stop_rig
 }
 
+# one request to hub A over its view socket, the reply as JSON
+hub_rpc() {
+  grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; j=json.loads(sys.stdin.readline()); print(j["base"]); print(j["token"])' | {
+    read -r base; read -r tok; python3 "$HERE/rpc.py" "$base" "$tok" "$@" 2>/dev/null; }
+}
+prompt_py() { python3 -I "$HERE/android-prompt.py" "$@"; }
+hub_prompt() { grep '^{' "$W/rig.out" | prompt_py hello 2>/dev/null; }
+# a screen's texts F.txt hold nothing a person must not see: a raw key, a brace, or one of the ids given after it; 1 (and a line) when they do
+clean() {   # clean F [ID...]
+  local f=$1 r=0 id; shift
+  if grep -n -E '(presence|prompt|onboard|fleet)\.[a-z]|[{}]|Boat' "$f.txt"; then echo "FAIL $f.txt: a raw key, a brace or a word that must not be drawn"; r=1; fi
+  for id in "$@"; do [ -n "$id" ] && grep -n -F "$id" "$f.txt" && { echo "FAIL $f.txt: an id on screen"; r=1; }; done
+  return $r
+}
+
+# The second-machine prompt (state `prompt`): Bub lives on hub-a and hub-b was just paired, so hub A offers the prompt (its hello's
+# `secondMachinePrompt`). The app's list draws it as a Needs-you item: the section's head with its count, the two sentences, Allow and
+# Not now, and the dim line saying where to change it later; the list does not say all is clear, and the Focus pane counts it. One button is
+# pressed (HOW: allow | skip), the item leaves, and hub A is asked before and after: its hello, `prompt.second_machine.get`, and what its
+# own log holds for the decision (`bot.tools.<machine>`: allow | skip). Per language and button a rig of its own (the press answers it for good).
+#   android-prompt-<lang>-<how>-1-before.png   the list with the item
+#   android-prompt-<lang>-<how>-2-after.png    the list once the press is answered
+#   android-prompt-<lang>-<how>.hub.txt        what hub A said before the press and after
+ask() {   # ask LANG allow|skip
+  local L=$1 how=$2 mark="No projects yet" want_dec=$2 f="$OUT/android-prompt-$1-$2" h p mid says sentence allow skip hint btn xy dec after gone= w n
+  h="$f.hub.txt"; rm -f "$f"-*.png "$f"-*.txt "$h"
+  rig prompt || return 1
+  if [ "$L" = ja ]; then
+    mark="プロジェクトはまだありません"
+    lang "Language" "日本語" && home "$mark" || { miss "the language did not switch"; lang "言語" "English"; home "No projects yet" >/dev/null; unpair; stop_rig; return 1; }
+  fi
+  p=$(hub_prompt); mid=$(printf '%s\n' "$p" | python3 -I -c 'import json,sys; print((json.load(sys.stdin) or {}).get("target_mid", ""))' 2>/dev/null)
+  says=$(printf '%s\n' "$p" | prompt_py says "$L")
+  sentence=$(printf '%s\n' "$says" | sed -n 1p); allow=$(printf '%s\n' "$says" | sed -n 2p); skip=$(printf '%s\n' "$says" | sed -n 3p); hint=$(printf '%s\n' "$says" | sed -n 4p)
+  { echo "before: hello.secondMachinePrompt = $p"; echo "before: prompt.second_machine.get = $(hub_rpc prompt.second_machine.get)"
+    echo "before: hub A's log, bot.tools.$mid = $(prompt_py decision "$W/A" "$mid")"; } > "$h"
+  if [ -n "$mid" ] && want "$hint" exact; then
+    f="$f-1-before"; sleep 1.5; pic "$f"; echo "shot $f.png"
+    for w in "$sentence" "$allow" "$skip" "$hint"; do grep -q -x -F "$w" "$f.txt" || { echo "FAIL $f.txt: the list does not hold \"$w\""; bad="$bad prompt-$L-$how-before"; }; done
+    # Needs you holds it: the section's head is drawn with it, the list does not say all is clear, and a count is drawn (the pane's, the section's)
+    w=$(words "$L" sidebar.sections.needs); grep -q -i -x -F "$w" "$f.txt" || { echo "FAIL $f.txt: no \"$w\" head over the item"; bad="$bad prompt-$L-$how-head"; }
+    for w in "$(words "$L" mobile.inbox.clear)" "$(words "$L" mobile.inbox.clear.note)"; do grep -n -x -F "$w" "$f.txt" && { echo "FAIL $f.txt: the list says \"$w\" over the item"; bad="$bad prompt-$L-$how-clear"; }; done
+    n=$(grep -c -x 1 "$f.txt"); [ "$n" -ge 2 ] || { echo "FAIL $f.txt: the item is not counted (the Focus pane's 1 and the section's 1: $n found)"; bad="$bad prompt-$L-$how-count"; }
+    clean "$f" "$mid" || bad="$bad prompt-$L-$how-before-raw"
+    if [ "$how" = allow ]; then btn=$allow; else btn=$skip; fi
+    xy=$(ui find "$btn" exact) && tap $xy
+    for _ in $(seq 15); do ui has "$hint" exact || { gone=1; break; }; done   # the item leaves with the hub's answer (each look takes a second or two)
+    f="$OUT/android-prompt-$L-$how-2-after"; sleep 1.5; pic "$f"; echo "shot $f.png"
+    [ -n "$gone" ] || { echo "FAIL prompt $L $how: the item is still drawn after \"$btn\""; failed="$failed prompt-$L-$how"; }
+    for w in "$sentence" "$allow" "$skip" "$hint"; do grep -n -x -F "$w" "$f.txt" && { echo "FAIL $f.txt: still holds \"$w\""; bad="$bad prompt-$L-$how-after"; }; done
+    clean "$f" "$mid" || bad="$bad prompt-$L-$how-after-raw"
+    after=$(hub_prompt); dec=$(prompt_py decision "$W/A" "$mid")
+    { echo "pressed: \"$btn\" ($L)"; echo "after: hello.secondMachinePrompt = $after"; echo "after: prompt.second_machine.get = $(hub_rpc prompt.second_machine.get)"
+      echo "after: hub A's log, bot.tools.$mid = $dec"; } >> "$h"
+    [ "$after" = null ] || { echo "FAIL prompt $L $how: hub A still offers the prompt"; failed="$failed prompt-$L-$how-hub"; }
+    [ "$dec" = "$want_dec" ] || { echo "FAIL prompt $L $how: hub A's log says \"$dec\", not $want_dec"; failed="$failed prompt-$L-$how-decision"; }
+    cat "$h"
+  else
+    miss "the list does not draw the prompt ($L; hub A's hello: $p)"
+  fi
+  [ "$L" = ja ] && { lang "言語" "English" || echo "warn: the language did not go back to English"; }
+  home "No projects yet" >/dev/null; unpair
+  cp "$W/A.log" "$OUT/android-prompt-$L-$how.hub-a.log" 2>/dev/null
+  stop_rig
+}
+
+# The Cloud VM's price before it is made (state `cost`): Settings > Machines on a hub with no hosting account (the rig's `awake1`). The row
+# "New always-on Cloud VM" carries a `costCard` when the hub prices it; the app draws under it two quiet lines (what it is and costs; who
+# bills) and no button of its own. What the hub sent is kept beside the pictures, and the card's lines are what the catalog makes of it.
+#   android-cost.rows.json            the rows of hub A's machines.page that carry a costCard, as sent ([] when it sends none: then no card is
+#                                     expected, and the picture shows the row without one)
+#   android-cost-<lang>-machines.png  Settings > Machines at that row
+cost() {
+  local L f rows want label l1 l2 chip langchip=Language n
+  rm -f "$OUT"/android-cost*
+  rig awake1 || return 1
+  hub_rpc machines.page | prompt_py costrows > "$OUT/android-cost.rows.json"
+  rows=$(cat "$OUT/android-cost.rows.json"); n=$(printf '%s\n' "$rows" | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+  echo "cost: hub A's machines.page has ${n:-0} row(s) with a costCard (android-cost.rows.json)"
+  for L in en ja; do
+    f="$OUT/android-cost-$L-machines"
+    if [ "$L" = ja ]; then lang "Language" "日本語" || { miss "the language did not switch"; break; }; langchip="言語"; fi
+    if [ "$L" = ja ]; then chip="マシン"; else chip="Machines"; fi   # the index chip: the section's title (android.machines.head) as the index writes it
+    label=$(words "$L" android.hub.setup.cloud.new)
+    want=$(printf '%s\n' "$rows" | prompt_py cost "$L"); l1=$(printf '%s\n' "$want" | sed -n 2p); l2=$(printf '%s\n' "$want" | sed -n 3p)
+    if settings "$chip"; then
+      # down to the row and what stands under it (the card, then the next row)
+      for _ in 1 2 3 4 5 6 7 8 9 10; do ui has "${l2:-$label}" exact && break; $A input swipe 540 1500 540 1150 600; sleep 1.2; done
+      $A input swipe 540 1500 540 1300 600; sleep 1.5
+      pic "$f"; echo "shot $f.png"
+      if [ "${n:-0}" -gt 0 ]; then
+        for w in "$l1" "$l2"; do grep -q -x -F "$w" "$f.txt" || { echo "FAIL $f.txt: the card's line \"$w\" is not drawn"; bad="$bad cost-$L"; }; done
+      fi
+      # the card adds no button: the catalog's own words for the card's presses are nowhere
+      for w in "$(words "$L" onboard.cloud.cost.confirm)"; do grep -n -x -F "$w" "$f.txt" && { echo "FAIL $f.txt: the card drew a button of its own"; bad="$bad cost-$L-button"; }; done
+      clean "$f" || bad="$bad cost-$L-raw"
+    else
+      miss "Settings has no \"$chip\" section ($L)"
+    fi
+  done
+  [ "$langchip" = "言語" ] && { lang "言語" "English" || echo "warn: the language did not go back to English"; }
+  home "No projects yet" >/dev/null; unpair
+  stop_rig
+}
+
+# One button for one move (state `onemove`): the home is on hub-b (the rig's `awake2`), so hub A's presence offers `move_here` and its Machines
+# rows offer the same move (`machine-home`). Settings draws one: the Machines row's; the presence's own ("Move Bub to this computer") is not drawn.
+#   android-onemove-<lang>-settings.png   Settings > Home machine and the Machines rows under it
+#   android-onemove.hub.txt               what hub A offers: the presence's actions, and the Machines rows' buttons
+onemove() {
+  local L f chip langchip=Language own back n
+  rm -f "$OUT"/android-onemove*
+  rig awake2 || return 1
+  { echo "presence: $(hub_says)"; echo "machines.page buttons:"; hub_rpc machines.page | python3 -I -c 'import json,sys
+for r in json.load(sys.stdin).get("rows", []):
+    for b in r.get("buttons", []): print("  %s | %s | action=%s" % (r.get("label"), b.get("label"), b.get("action")))'; } > "$OUT/android-onemove.hub.txt"
+  cat "$OUT/android-onemove.hub.txt"
+  for L in en ja; do
+    f="$OUT/android-onemove-$L-settings"
+    if [ "$L" = ja ]; then lang "Language" "日本語" || { miss "the language did not switch"; break; }; langchip="言語"; chip="ホームマシン"; else chip="Home machine"; fi
+    own=$(words "$L" presence.act.move.here); back=$(words "$L" android.hub.setup.uber.back)
+    if settings "$chip"; then
+      for _ in 1 2 3 4 5 6; do ui has "$back" exact && break; $A input swipe 540 1500 540 1300 600; sleep 1.2; done
+      sleep 1.5; pic "$f"; echo "shot $f.png"
+      n=$(grep -c -x -F "$back" "$f.txt")
+      [ "$n" = 1 ] || { echo "FAIL $f.txt: \"$back\" is drawn $n times, not once"; bad="$bad onemove-$L"; }
+      grep -n -x -F "$own" "$f.txt" && { echo "FAIL $f.txt: the same move is offered twice (\"$own\" beside \"$back\")"; bad="$bad onemove-$L-twice"; }
+      clean "$f" || bad="$bad onemove-$L-raw"
+    else
+      miss "Settings has no Home machine section ($L)"
+    fi
+  done
+  [ "$langchip" = "言語" ] && { lang "言語" "English" || echo "warn: the language did not go back to English"; }
+  home "No projects yet" >/dev/null; unpair
+  stop_rig
+}
+
 for state in $STATES; do
+  if [ "$state" = prompt ]; then for how in ${PROMPT_HOW:-allow skip}; do for l in ${PROMPT_LANGS:-en ja}; do ask "$l" "$how"; done; done; continue; fi
+  if [ "$state" = cost ]; then cost; continue; fi
+  if [ "$state" = onemove ]; then onemove; continue; fi
   if [ "$state" = dismiss ]; then dismiss en; dismiss ja; continue; fi
   rm -f "$OUT"/android-$state-*.png "$OUT"/android-$state-*.txt "$OUT/android-$state.not-captured.png"
   if [ "$state" = movehere ]; then movehere en; movehere ja; continue; fi
