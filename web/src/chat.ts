@@ -10,6 +10,14 @@ import { CHATS, type ThreadItem } from "./sidebar";
 import { splitUserRefs, type MessageRef } from "./user-refs";
 import { makeRefPill, type SkillPillOptions } from "./skill-pill-view";
 import { DeleteAsk, entryDeletable } from "./message-delete";
+import {
+  formatKeyedLine,
+  renderTaskList,
+  type PreDispatchView,
+  type TaskRowView,
+} from "./bot-tasks";
+import type { ApprovalDecideParams } from "./approval-cards";
+import "./bot-tasks.css";
 
 export interface EntryTool { name: string; summary?: string; state?: string; }
 export interface EntryAsk {
@@ -118,6 +126,10 @@ export interface ChatCallbacks {
   onReplyEntry: (entry: EntryItem) => void;
   /** feature `delete`: the confirmed Delete of a message (the hub's `message.delete`); absent or false from `canDeleteEntries`: no trash is drawn */
   onDeleteEntry?: (entry: EntryItem) => void;
+  /** Time-boxed / project-scoped approval decision (`approval.cards.act`). */
+  onDecideApproval?: (params: ApprovalDecideParams) => void | Promise<void>;
+  /** Remote bot task row button press (`bot.tasks.act`). */
+  onBotTaskAction?: (row: TaskRowView, actionId: string) => void | Promise<void>;
   canDeleteEntries?: () => boolean;
   onOpenAccounts?: () => void;
   /** a reply's quote: go to the message it answers, reading older pages until it is loaded */
@@ -441,6 +453,7 @@ export class ChatView {
   private pushBannerEl: HTMLElement;
   private scrollEl: HTMLElement;
   private listEl: HTMLElement;
+  private taskHost: HTMLElement;
   private topSpacerEl: HTMLElement;
   private bottomSpacerEl: HTMLElement;
   private olderBtn: HTMLButtonElement;
@@ -541,9 +554,26 @@ export class ChatView {
     this.bottomSpacerEl.style.height = "0px";
     this.bottomSpacerEl.style.flexShrink = "0";
 
+    this.taskHost = document.createElement("div");
+    this.taskHost.className = "bp-chat-tasks";
     attachTimelineCopyHandler(this.scrollEl);
-    this.scrollEl.append(this.olderBtn, this.listEl);
+    this.scrollEl.append(this.olderBtn, this.listEl, this.taskHost);
     container.append(this.bannerEl, this.pushBannerEl, this.scrollEl);
+  }
+
+  /** Render remote bot task rows + optional pre-dispatch sentence inside the conversation timeline. */
+  setBotTasks(rows: TaskRowView[], preDispatch?: PreDispatchView | null): void {
+    this.taskHost.innerHTML = "";
+    if (rows.length === 0 && !preDispatch) return;
+    this.taskHost.appendChild(
+      renderTaskList(
+        rows,
+        {
+          onAction: (row, actionId) => this.cb.onBotTaskAction?.(row, actionId),
+        },
+        preDispatch,
+      ),
+    );
   }
 
   private resetRowCaches(): void {
@@ -1428,6 +1458,28 @@ export class ChatView {
               btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
             }
             opts.appendChild(btn);
+          }
+        }
+        // Extend the existing Allow / Allow for session / Deny card with bounded time-box choices.
+        if (ask.kind === "approval" && this.cb.onDecideApproval) {
+          const untilMs = Date.now() + 7 * 86_400_000;
+          const untilLbl = formatKeyedLine("approval.action.allow.until", [
+            { k: "until", v: untilMs, as: "datetime" },
+          ]);
+          if (untilLbl) {
+            const untilBtn = document.createElement("button");
+            untilBtn.type = "button";
+            untilBtn.className = "bp-ask-opt-btn";
+            untilBtn.textContent = untilLbl;
+            untilBtn.addEventListener("click", () =>
+              void this.cb.onDecideApproval?.({
+                id: ask.id,
+                scope: "until_time",
+                until_ms: untilMs,
+                deny: false,
+              }),
+            );
+            opts.appendChild(untilBtn);
           }
         }
         if (opts.childNodes.length > 0) card.appendChild(opts);

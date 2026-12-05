@@ -1,0 +1,179 @@
+/* Remote bot task rows, cross-machine approval cards & Settings -> Permissions grants.
+ * Square corners on desktop, reusing Backplane's CSS tokens. */
+
+.bp-task-list,
+.bp-approval-list,
+.bp-grants-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-predispatch {
+  font-size: 12px;
+  color: var(--dim, #6b6860);
+  padding: 6px 10px;
+  border: 1px solid var(--line, #dcd8ce);
+  background: var(--panel, #f5f3ee);
+}
+
+.bp-task-row,
+.bp-ask-card,
+.bp-grant-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line, #dcd8ce);
+  border-left: 3px solid var(--line, #dcd8ce);
+  background: var(--panel, #f5f3ee);
+  color: var(--text, #1a1917);
+  min-width: 0;
+}
+
+.bp-tone-positive { border-left-color: var(--ok, #2f7d4b); }
+.bp-tone-attention { border-left-color: var(--warn, #b4690e); }
+.bp-tone-danger { border-left-color: var(--bad, #b91c1c); }
+.bp-muted { opacity: 0.65; }
+
+.bp-task-head,
+.bp-grant-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bp-task-main,
+.bp-grant-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bp-task-title,
+.bp-ask-prompt,
+.bp-grant-tool {
+  font-weight: 600;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.bp-grant-tool {
+  font-family: var(--mono, ui-monospace, monospace);
+}
+
+.bp-machine-chip,
+.bp-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11px;
+  border: 1px solid var(--line, #dcd8ce);
+  background: var(--raise, #ffffff);
+  color: var(--dim, #57534e);
+}
+
+.bp-tag-active { border-color: var(--ok, #2f7d4b); color: var(--ok, #2f7d4b); }
+.bp-tag-expired,
+.bp-tag-revoked { color: var(--dim, #6b6860); }
+
+.bp-task-status,
+.bp-task-reason,
+.bp-ask-meta,
+.bp-grant-meta,
+.bp-grant-project {
+  font-size: 12px;
+  color: var(--dim, #57534e);
+  overflow-wrap: anywhere;
+}
+
+.bp-task-actions,
+.bp-ask-actions,
+.bp-grant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.bp-scope-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bp-scope-opt {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.bp-radio-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 3px 8px;
+  border: 1px solid var(--line, #dcd8ce);
+  background: var(--raise, #ffffff);
+  cursor: pointer;
+}
+
+.bp-select-inline {
+  font-size: 12px;
+  padding: 3px 6px;
+  border: 1px solid var(--line, #dcd8ce);
+  background: var(--raise, #ffffff);
+  color: var(--text, #1a1917);
+  width: auto;
+}
+
+.bp-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  border: 1px solid var(--line, #dcd8ce);
+  background: var(--raise, #ffffff);
+  color: var(--text, #1a1917);
+  cursor: pointer;
+}
+
+.bp-btn-accent {
+  border-color: var(--accent, #2563eb);
+  background: var(--accent, #2563eb);
+  color: #ffffff;
+}
+
+.bp-btn-danger {
+  border-color: var(--bad, #b91c1c);
+  color: var(--bad, #b91c1c);
+}
+
+.bp-ask-outcome {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border: 1px solid var(--line, #dcd8ce);
+  background: var(--raise, #ffffff);
+  align-self: flex-start;
+}
+
+.bp-stale-banner {
+  font-size: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn, #b4690e);
+  background: var(--panel, #f5f3ee);
+  color: var(--text, #1a1917);
+}
+
+.bp-grants-empty {
+  font-size: 12px;
+  color: var(--dim, #57534e);
+  padding: 12px;
+  border: 1px dashed var(--line, #dcd8ce);
+}
