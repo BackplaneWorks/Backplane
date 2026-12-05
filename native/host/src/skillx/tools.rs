@@ -560,7 +560,13 @@ mod tests {
         let (ok4, list_res) = list(&sx, "t1").await;
         assert!(ok4);
         assert_eq!(list_res["custom"].as_array().unwrap().len(), 1);
-        assert!(list_res["bundled"].as_array().unwrap().iter().any(|b| b["name"] == "add-mcp-server"));
+        let bundled = list_res["bundled"].as_array().unwrap();
+        assert!(bundled.iter().any(|b| b["name"] == "add-mcp-server"));
+        assert!(bundled.iter().any(|b| b["name"] == "add-custom-skill"));
+        let sc = bundled.iter().find(|b| b["name"] == "skill-creator").expect("skill-creator in bundled list");
+        assert_eq!(sc["enabled"], json!(true));
+        assert!(!sc["description"].as_str().unwrap_or("").is_empty());
+        assert!(list_res["discovered"].as_array().unwrap().iter().any(|d| d["name"] == "skill-creator" && d["enabled"] == json!(true)));
 
         // Remove custom skill
         let (ok5, _) = remove(&sx, &json!({"id": "guide-only"})).await;

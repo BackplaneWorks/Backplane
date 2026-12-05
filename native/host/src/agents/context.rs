@@ -452,7 +452,7 @@ mod launch_tests {
         let discovered = crate::agents::skills::scan_all(&env, cwd.to_str().unwrap());
 
         // Across all 8 providers: my-flow is in <available_skills>, $my-flow is in autocomplete rows and prepare();
-        // add-mcp-server and add-custom-skill are exposed across providers (native plugin on Claude, <available_skills> on others).
+        // add-mcp-server, add-custom-skill, and skill-creator are exposed across providers (native plugin on Claude, <available_skills> on others).
         for prov in ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp"] {
             let p = Prompt::build_scoped("BASE".into(), &env, cwd.to_str().unwrap(), prov, "", "p1", "", false, ClaudeFiles::default());
             assert!(p.index.contains("my-flow"), "{prov} missing custom skill in <available_skills>: {}", p.index);
@@ -462,15 +462,27 @@ mod launch_tests {
             let active = crate::agents::skills::for_thread(&discovered, prov, "", "p1", "");
             assert!(active.iter().any(|f| f.name == "add-mcp-server"), "{prov} missing add-mcp-server");
             assert!(active.iter().any(|f| f.name == "add-custom-skill"), "{prov} missing add-custom-skill");
+            assert!(active.iter().any(|f| f.name == "skill-creator"), "{prov} missing skill-creator");
             if prov != "claude" {
-                assert!(p.index.contains("add-mcp-server") && p.index.contains("add-custom-skill"), "{prov} missing bundled meta-skills in <available_skills>");
+                assert!(
+                    p.index.contains("add-mcp-server") && p.index.contains("add-custom-skill") && p.index.contains("skill-creator"),
+                    "{prov} missing bundled meta-skills in <available_skills>"
+                );
             }
 
             let popup = crate::agents::skills::rows(&active, "$my-", prov, false);
             assert!(popup.iter().any(|r| r["word"] == "$my-flow"), "{prov} missing $my-flow in autocomplete");
+            let sc_popup = crate::agents::skills::rows(&active, "$skill-c", prov, false);
+            assert!(sc_popup.iter().any(|r| r["word"] == "$skill-creator"), "{prov} missing $skill-creator in autocomplete");
 
             let prep = crate::agents::skills::prepare("run $my-flow", &active, prov, false);
             assert!(prep.replace('\\', "/").contains("my-flow/SKILL.md"), "{prov} prepare missing SKILL.md instruction: {prep}");
+            let sc_prep = crate::agents::skills::prepare("use $skill-creator", &active, prov, false);
+            if prov == "claude" {
+                assert!(sc_prep.contains("/skill-creator"), "claude prepare should expand $skill-creator to /skill-creator: {sc_prep}");
+            } else {
+                assert!(sc_prep.replace('\\', "/").contains("bundled/skills/skill-creator/SKILL.md"), "{prov} prepare missing skill-creator SKILL.md: {sc_prep}");
+            }
         }
 
         // Scoping check: codex-proj only appears for codex + p1 + (no bot or b1)
@@ -482,6 +494,10 @@ mod launch_tests {
         assert!(!wrong_bot.index.contains("codex-proj"));
         let wrong_prov = Prompt::build_scoped("BASE".into(), &env, cwd.to_str().unwrap(), "grok", "", "p1", "b1", false, ClaudeFiles::default());
         assert!(!wrong_prov.index.contains("codex-proj"));
+        // Bundled skill-creator remains available across every project, bot, and provider
+        for (label, p) in [("ok_codex", &ok_codex), ("wrong_proj", &wrong_proj), ("wrong_bot", &wrong_bot), ("wrong_prov", &wrong_prov)] {
+            assert!(p.index.contains("skill-creator"), "{label} missing bundled skill-creator");
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

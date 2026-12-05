@@ -7,6 +7,8 @@ description: "Use when authoring a SKILL.md or registering, scoping, updating, o
 
 Backplane maintains a unified Custom Skills registry (`skill_*` tools and Settings › Skills) that delivers enabled, in-scope skills to every provider it runs (Claude Code, Codex, Antigravity/`agy`, Grok, Muse, OpenCode, Pi, and Oh My Pi) via prompt discovery (`<available_skills>`) and `$skill` composer autocomplete.
 
+> Designing a new skill from scratch, organizing `references/` / `scripts/` / `assets/`, or testing trigger and execution quality? Use the bundled `$skill-creator` skill for the full end-to-end authoring workflow; use this skill as a quick reference for registry operations.
+
 ## Workflow
 
 1. **Inspect existing skills first.**
