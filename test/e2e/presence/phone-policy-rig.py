@@ -23,8 +23,8 @@ def main():
     agents = Path(m.WORK) / "agents"
     agents.mkdir()
     standin = Path(__file__).resolve().parents[2] / "tools" / "claude_standin.ts"
-    bun = shutil.which("bun")
-    assert bun, "bun is required for the stand-in agent"
+    bun = shutil.which("bun") or str(Path.home() / ".bun" / "bin" / "bun")
+    assert Path(bun).is_file(), "bun is required for the stand-in agent"
     claude = agents / "claude"
     claude.write_text(f"#!/bin/sh\nexport BP_STANDIN_MODE=stream\nexec {shlex.quote(bun)} {shlex.quote(str(standin))} \"$@\"\n")
     claude.chmod(0o700)
