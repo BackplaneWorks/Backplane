@@ -1279,11 +1279,21 @@ impl crate::api::RpcHandler for BotTasksRpc {
     ) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let reply = |ok: bool, r: Value| {
-                vec![json!({
-                    "id": id,
-                    "ok": ok,
-                    "r": r,
-                })]
+                if ok {
+                    vec![json!({
+                        "t": "reply",
+                        "id": id,
+                        "ok": true,
+                        "result": r,
+                    })]
+                } else {
+                    vec![json!({
+                        "t": "reply",
+                        "id": id,
+                        "ok": false,
+                        "error": r,
+                    })]
+                }
             };
             match method {
                 "bot.tasks.get" => {
@@ -2089,7 +2099,7 @@ mod tests {
         // 1. approval.cards.get -> finds the pending ask
         let r_cards = call_rpc("approval.cards.get", json!({})).await;
         assert_eq!(r_cards["ok"], true);
-        assert_eq!(r_cards["r"]["cards"].as_array().unwrap().len(), 1);
+        assert_eq!(r_cards["result"]["cards"].as_array().unwrap().len(), 1);
 
         // 2. approval.cards.act (this_project) -> grants and persists
         let r_act = call_rpc(
@@ -2098,12 +2108,12 @@ mod tests {
         )
         .await;
         assert_eq!(r_act["ok"], true);
-        assert_eq!(r_act["r"]["stale"], false);
+        assert_eq!(r_act["result"]["stale"], false);
 
         // 3. approval.grants.get -> lists the active grant
         let r_grants = call_rpc("approval.grants.get", json!({})).await;
         assert_eq!(r_grants["ok"], true);
-        let grants = r_grants["r"]["grants"].as_array().unwrap();
+        let grants = r_grants["result"]["grants"].as_array().unwrap();
         assert_eq!(grants.len(), 1);
         assert_eq!(grants[0]["status"], "active");
         assert_eq!(grants[0]["tool"], "Bash");
@@ -2122,8 +2132,8 @@ mod tests {
         // 4. approval.grants.revoke -> revokes the grant; next identical request asks again!
         let r_rev = call_rpc("approval.grants.revoke", json!({"id": grant_id})).await;
         assert_eq!(r_rev["ok"], true);
-        assert_eq!(r_rev["r"]["revoked"], true);
-        assert_eq!(r_rev["r"]["grants"][0]["status"], "revoked");
+        assert_eq!(r_rev["result"]["revoked"], true);
+        assert_eq!(r_rev["result"]["grants"][0]["status"], "revoked");
         assert!(!has_active_timebox_grant(
             &hub.cfg.home,
             "t-rpc-2",
@@ -2135,6 +2145,6 @@ mod tests {
         // 5. bot.tasks.get via RPC dispatch returns empty list cleanly
         let r_tasks = call_rpc("bot.tasks.get", json!({"bot_id": "t-rpc-1"})).await;
         assert_eq!(r_tasks["ok"], true);
-        assert!(r_tasks["r"]["tasks"].as_array().unwrap().is_empty());
+        assert!(r_tasks["result"]["tasks"].as_array().unwrap().is_empty());
     }
 }

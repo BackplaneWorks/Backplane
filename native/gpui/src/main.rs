@@ -32,6 +32,8 @@ mod swatch;
 mod streamer;
 mod pane_tool;
 mod ui;
+mod bot_tasks_view;
+mod approval_cards_view;
 mod viewers;
 mod theme;
 mod wire;

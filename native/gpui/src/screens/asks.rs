@@ -258,7 +258,47 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     } else if let Some(detail) = detail_text {
         col = col.child(div().id(SharedString::from(format!("ask-{i}-detail"))).max_h(px(300.)).overflow_y_scroll().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(detail));
     }
-    let chips = div().flex().flex_wrap().gap_2().children(ask.buttons.iter().enumerate().map(|(j, b)| pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, false, ask.multi).into_any_element()).collect::<Vec<_>>());
+    let mut chip_els: Vec<AnyElement> = ask.buttons.iter().enumerate().map(|(j, b)| pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, false, ask.multi).into_any_element()).collect();
+    // Extend the existing Allow / Allow for session / Deny card with a bounded 7-day time-box option
+    // dispatching `approval.cards.act` directly, using the same square-corner pill chrome.
+    if ask.kind == "approval" {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let until_ms = now_ms + 7 * 86_400_000;
+        if let Some(lbl) = crate::bot_tasks_view::keyed_line(
+            "approval.action.allow.until",
+            Some(&serde_json::json!([{"k": "until", "v": until_ms, "as": "datetime"}])),
+            true,
+        ) {
+            let ask_id = ask.id.clone();
+            chip_els.push(
+                div()
+                    .id(SharedString::from(format!("ask-{i}-until-7d")))
+                    .px_3()
+                    .py_1()
+                    .text_size(crate::scale::tpx(12.))
+                    .cursor_pointer()
+                    .border_1()
+                    .bg(c("raise"))
+                    .border_color(c("line"))
+                    .text_color(c("text"))
+                    .hover(|s| s.bg(c("panel")))
+                    .child(lbl)
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        let _ = this.tx.try_send(crate::approval_cards_view::approval_decide_cmd(
+                            &ask_id,
+                            "until_time",
+                            Some(until_ms),
+                            false,
+                        ));
+                    }))
+                    .into_any_element(),
+            );
+        }
+    }
+    let chips = div().flex().flex_wrap().gap_2().children(chip_els);
     if let (true, Some(input)) = ((ask.needs || ask.inline_input) && !ask.pre.is_empty(), input) {
         let id = ask.id.clone();
         let boxed = div().flex().gap_2().items_center()
