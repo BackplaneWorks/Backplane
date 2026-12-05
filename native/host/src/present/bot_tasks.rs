@@ -989,39 +989,92 @@ pub fn has_active_timebox_grant(
     })
 }
 
-/// Resolve whether `thread_id` belongs to a named bot (returning `Some(bot_name)`), by scanning
-/// `BotSet` / `BotDeleted` events in `hub.store`.
-fn bot_name_for_thread(hub: &Arc<Hub>, thread_id: &str) -> Option<String> {
-    let mut bot_by_id: std::collections::HashMap<String, (String, String)> =
-        std::collections::HashMap::new();
-    let total = hub.store.len();
-    for idx in 0..total {
-        let Ok(line) = hub.store.get(idx) else { continue };
-        let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
-        match ev.get("$").and_then(Value::as_str).unwrap_or("") {
-            "BotSet" => {
-                let id = ev.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                let name = ev.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                let th = ev.get("thread").and_then(Value::as_str).unwrap_or("").to_string();
-                if !id.is_empty() && !th.is_empty() {
-                    bot_by_id.insert(id, (th, name));
-                }
-            }
-            "BotDeleted" => {
-                if let Some(id) = ev.get("id").and_then(Value::as_str) {
-                    bot_by_id.remove(id);
-                }
-            }
-            _ => {}
-        }
+struct BotThreadCache {
+    seen: usize,
+    bot_by_id: std::collections::HashMap<String, (String, String)>,
+}
+
+static BOT_THREAD_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<Vec<(std::path::PathBuf, BotThreadCache)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Resolve whether `thread_id` belongs to a named bot (returning `Some(bot_name)`).
+/// Uses the live `Bots` world or `statehost` fold in O(1); falls back to an incremental
+/// chunked scan for standalone unit-test hubs without `Bots` or `statehost`.
+async fn bot_name_for_thread(hub: &Arc<Hub>, thread_id: &str) -> Option<String> {
+    if let Some(bots) = crate::bots::api::of(hub) {
+        let w = bots.world().await;
+        return w
+            .bots
+            .values()
+            .find(|b| !b.deleted && b.thread == thread_id)
+            .map(|b| b.name.clone())
+            .filter(|n| !n.trim().is_empty());
     }
-    bot_by_id
-        .into_values()
+    if let Some(found) = crate::statehost::with_state_of(hub, |st| {
+        st.bot_of_thread(thread_id)
+            .and_then(|bid| st.bots_nav.get(&bid))
+            .map(|b| b.name.clone())
+            .filter(|n| !n.trim().is_empty())
+    }) {
+        return found;
+    }
+    let path = hub.store.path().to_path_buf();
+    let total = hub.store.len();
+    let mut cache = BOT_THREAD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let idx = if let Some(i) = cache.iter().position(|(p, _)| *p == path) {
+        i
+    } else {
+        if cache.len() >= 32 {
+            cache.remove(0);
+        }
+        cache.push((
+            path,
+            BotThreadCache { seen: 0, bot_by_id: std::collections::HashMap::new() },
+        ));
+        cache.len() - 1
+    };
+    let entry = &mut cache[idx].1;
+    if entry.seen > total {
+        *entry = BotThreadCache { seen: 0, bot_by_id: std::collections::HashMap::new() };
+    }
+    while entry.seen < total {
+        let to = (entry.seen + 4096).min(total);
+        if let Ok(lines) = hub.store.range(entry.seen, to) {
+            for line in lines {
+                if !(line.contains("\"BotSet\"") || line.contains("\"BotDeleted\"")) {
+                    continue;
+                }
+                let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
+                match ev.get("$").and_then(Value::as_str).unwrap_or("") {
+                    "BotSet" => {
+                        let id = ev.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                        let name = ev.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                        let th = ev.get("thread").and_then(Value::as_str).unwrap_or("").to_string();
+                        if !id.is_empty() && !th.is_empty() {
+                            entry.bot_by_id.insert(id, (th, name));
+                        }
+                    }
+                    "BotDeleted" => {
+                        if let Some(id) = ev.get("id").and_then(Value::as_str) {
+                            entry.bot_by_id.remove(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        entry.seen = to;
+    }
+    entry
+        .bot_by_id
+        .values()
         .find(|(th, _)| th == thread_id)
-        .map(|(_, name)| name)
+        .map(|(_, name)| name.clone())
         .filter(|n| !n.trim().is_empty())
 }
 
+#[derive(Clone)]
 struct OpenApprovalAsk {
     id: String,
     thread: String,
@@ -1029,35 +1082,129 @@ struct OpenApprovalAsk {
     at_s: u64,
 }
 
-fn open_approval_asks(hub: &Arc<Hub>) -> Vec<OpenApprovalAsk> {
-    let mut open: std::collections::BTreeMap<String, OpenApprovalAsk> =
-        std::collections::BTreeMap::new();
+const APPROVAL_ASK_TAIL: usize = 4096;
+
+struct ApprovalAskCache {
+    seen: usize,
+    open: std::collections::BTreeMap<String, OpenApprovalAsk>,
+    answered: std::collections::HashSet<String>,
+}
+
+static APPROVAL_ASK_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<Vec<(std::path::PathBuf, ApprovalAskCache)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Incrementally track approval asks over the bounded log tail (`APPROVAL_ASK_TAIL` on cold
+/// start, delta-only thereafter) in chunked `store.range` reads with substring pre-filtering.
+fn sync_approval_ask_tail(
+    hub: &Arc<Hub>,
+) -> (std::collections::BTreeMap<String, OpenApprovalAsk>, std::collections::HashSet<String>) {
+    let path = hub.store.path().to_path_buf();
     let total = hub.store.len();
-    for idx in 0..total {
-        let Ok(line) = hub.store.get(idx) else { continue };
-        let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
-        match ev.get("$").and_then(Value::as_str).unwrap_or("") {
-            "AskOpened" => {
-                if ev.get("kind").and_then(Value::as_str) != Some("approval") {
+    let floor = total.saturating_sub(APPROVAL_ASK_TAIL);
+    let mut cache = APPROVAL_ASK_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let idx = if let Some(i) = cache.iter().position(|(p, _)| *p == path) {
+        i
+    } else {
+        if cache.len() >= 32 {
+            cache.remove(0);
+        }
+        cache.push((
+            path,
+            ApprovalAskCache {
+                seen: floor,
+                open: std::collections::BTreeMap::new(),
+                answered: std::collections::HashSet::new(),
+            },
+        ));
+        cache.len() - 1
+    };
+    let entry = &mut cache[idx].1;
+    if entry.seen > total {
+        *entry = ApprovalAskCache {
+            seen: floor,
+            open: std::collections::BTreeMap::new(),
+            answered: std::collections::HashSet::new(),
+        };
+    }
+    let mut at = entry.seen.max(floor);
+    while at < total {
+        let to = (at + 4096).min(total);
+        if let Ok(lines) = hub.store.range(at, to) {
+            for line in lines {
+                if !(line.contains("\"AskOpened\"")
+                    || line.contains("\"AskClosed\"")
+                    || line.contains("\"AskAnswered\""))
+                {
                     continue;
                 }
-                let id = ev.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                let thread = ev.get("thread").and_then(Value::as_str).unwrap_or("").to_string();
-                let tool = ev.get("tool").and_then(Value::as_str).unwrap_or("").to_string();
-                let at_s = ev.get("at").and_then(Value::as_u64).unwrap_or(0);
-                if !id.is_empty() {
-                    open.insert(id.clone(), OpenApprovalAsk { id, thread, tool, at_s });
+                let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
+                match ev.get("$").and_then(Value::as_str).unwrap_or("") {
+                    "AskOpened" => {
+                        if ev.get("kind").and_then(Value::as_str) != Some("approval") {
+                            continue;
+                        }
+                        let id = ev.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                        let thread =
+                            ev.get("thread").and_then(Value::as_str).unwrap_or("").to_string();
+                        let tool = ev.get("tool").and_then(Value::as_str).unwrap_or("").to_string();
+                        let at_s = ev.get("at").and_then(Value::as_u64).unwrap_or(0);
+                        if !id.is_empty() {
+                            entry.answered.remove(&id);
+                            entry
+                                .open
+                                .insert(id.clone(), OpenApprovalAsk { id, thread, tool, at_s });
+                        }
+                    }
+                    "AskClosed" => {
+                        if let Some(id) = ev.get("id").and_then(Value::as_str) {
+                            entry.open.remove(id);
+                            entry.answered.remove(id);
+                        }
+                    }
+                    "AskAnswered" => {
+                        if let Some(id) = ev.get("id").and_then(Value::as_str) {
+                            entry.open.remove(id);
+                            entry.answered.insert(id.to_string());
+                            if entry.answered.len() > 1024 {
+                                entry.answered.clear();
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
-            "AskClosed" | "AskAnswered" => {
-                if let Some(id) = ev.get("id").and_then(Value::as_str) {
-                    open.remove(id);
-                }
-            }
-            _ => {}
         }
+        at = to;
     }
-    open.into_values().collect()
+    entry.seen = total;
+    (entry.open.clone(), entry.answered.clone())
+}
+
+fn open_approval_asks(hub: &Arc<Hub>) -> Vec<OpenApprovalAsk> {
+    if let Some(state_asks) = crate::statehost::with_state_of(hub, |st| {
+        st.ask_data
+            .iter()
+            .filter(|a| a.2 == "approval" && !a.0.is_empty())
+            .map(|a| (a.0.clone(), a.1.clone(), a.3.clone()))
+            .collect::<Vec<_>>()
+    }) {
+        if state_asks.is_empty() {
+            return Vec::new();
+        }
+        let (tail_open, tail_answered) = sync_approval_ask_tail(hub);
+        let mut by_id: std::collections::BTreeMap<String, OpenApprovalAsk> =
+            std::collections::BTreeMap::new();
+        for (id, thread, tool) in state_asks {
+            if tail_answered.contains(&id) {
+                continue;
+            }
+            let at_s = tail_open.get(&id).map_or(0, |a| a.at_s);
+            by_id.insert(id.clone(), OpenApprovalAsk { id, thread, tool, at_s });
+        }
+        return by_id.into_values().collect();
+    }
+    sync_approval_ask_tail(hub).0.into_values().collect()
 }
 
 /// Structured result of `apply_approval` (zero hub prose on stale requests).
@@ -1084,11 +1231,19 @@ pub async fn approval_cards_now(hub: &Arc<Hub>) -> Vec<ApprovalCardView> {
     }
     let now_ms = crate::hub::now_ms();
     let machine_name = crate::plat::hub::hostname();
+    let mut bot_names: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    for ask in &asks {
+        if !bot_names.contains_key(&ask.thread) {
+            let name = bot_name_for_thread(hub, &ask.thread).await;
+            bot_names.insert(ask.thread.clone(), name);
+        }
+    }
     let model = hub.model().await;
     asks.into_iter()
         .map(|ask| {
             let thread_meta = model.threads.get(&ask.thread);
-            let maybe_bot = bot_name_for_thread(hub, &ask.thread);
+            let maybe_bot = bot_names.get(&ask.thread).cloned().flatten();
             let is_bot_thread = maybe_bot.is_some();
             let subject_name = maybe_bot.unwrap_or_else(|| {
                 thread_meta
@@ -1176,7 +1331,7 @@ pub async fn apply_approval(
         });
     };
 
-    let maybe_bot = bot_name_for_thread(hub, &ask.thread);
+    let maybe_bot = bot_name_for_thread(hub, &ask.thread).await;
     let is_bot_thread = maybe_bot.is_some();
     let (subject_name, project_id, project_name) = {
         let model = hub.model().await;
@@ -2224,5 +2379,52 @@ mod tests {
         let r_tasks = call_rpc("bot.tasks.get", json!({"bot_id": "t-rpc-1"})).await;
         assert_eq!(r_tasks["ok"], true);
         assert!(r_tasks["result"]["tasks"].as_array().unwrap().is_empty());
+    }
+
+    /// Regression: repeated `approval_cards_now` calls on a large log must stay O(1)
+    /// and never do O(N) per-line `store.get(0..N)` full-log rescans.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn approval_cards_now_stays_bounded_without_full_log_rescan() {
+        let home = crate::plat::tmp::dir("approval-cards-bounded");
+        let mut seed = String::new();
+        seed.push_str("{\"$\":\"BotSet\",\"id\":\"b1\",\"name\":\"Bub\",\"thread\":\"t-bot\",\"at\":1}\n");
+        for i in 0..8_000 {
+            seed.push_str(&format!(
+                "{{\"$\":\"SettingSet\",\"key\":\"pad.{}\",\"value\":\"v-{i}\",\"at\":2}}\n",
+                i % 32
+            ));
+        }
+        seed.push_str("{\"$\":\"AskOpened\",\"id\":\"q-big-1\",\"thread\":\"t-bot\",\"kind\":\"approval\",\"tool\":\"Bash\",\"detail\":\"ls\",\"options\":\"\",\"at\":1700000000}\n");
+        std::fs::write(home.join("events.jsonl"), seed).unwrap();
+
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: home.to_path_buf(),
+                version: "0.18.0".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+
+        let first = approval_cards_now(&hub).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].approval_id, "q-big-1");
+        assert!(first[0].args.iter().any(|a| a.k == "bot" && a.v == "Bub"));
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..100 {
+            let cards = approval_cards_now(&hub).await;
+            assert_eq!(cards.len(), 1);
+        }
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "100 approval_cards_now calls took {:?}",
+            t0.elapsed()
+        );
     }
 }

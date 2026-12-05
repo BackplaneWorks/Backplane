@@ -99,20 +99,23 @@ pub async fn grandfather_existing_pairs(hub: &Arc<Hub>) {
     if hub.setting(BOT_TOOLS_GATE_KEY).await.as_deref() == Some("1") {
         return;
     }
-    let mut st = crate::state::State::new();
-    let len = hub.store.len();
-    for at in (0..len).step_by(2000) {
-        if let Ok(lines) = hub.store.range(at, (at + 2000).min(len)) {
-            for line in lines {
-                st.apply_line(&line);
-            }
+    let peer_own_keys: Vec<String> = {
+        let m = hub.model().await;
+        m.settings_with_prefix("peer.own.")
+            .filter_map(|(k, _)| k.strip_prefix("peer.own.").map(str::to_string))
+            .collect()
+    };
+    let mut mids: Vec<String> = Vec::new();
+    for mid in peer_own_keys {
+        if !mid.is_empty()
+            && hub
+                .setting(&format!("peer.own.{mid}"))
+                .await
+                .is_some_and(|v| !v.is_empty())
+        {
+            mids.push(mid);
         }
     }
-    let mut mids: Vec<String> = st
-        .settings
-        .keys()
-        .filter_map(|k| k.strip_prefix("peer.own.").map(str::to_string))
-        .collect();
     for (link, _) in hub.mirrors().names() {
         if !mids.contains(&link) {
             mids.push(link);
@@ -125,7 +128,7 @@ pub async fn grandfather_existing_pairs(hub: &Arc<Hub>) {
             continue;
         }
         let key = format!("bot.tools.{mid}");
-        if st.settings.get(&key).map_or(true, |v| v.is_empty()) {
+        if hub.setting(&key).await.map_or(true, |v| v.is_empty()) {
             batch.push(json!({"$": "SettingSet", "key": key, "value": "allow", "at": at}));
         }
     }
@@ -216,25 +219,106 @@ pub async fn apply_second_machine_action(
     Ok(decision.to_string())
 }
 
+struct BotNavFallback {
+    seen: usize,
+    bots: std::collections::BTreeMap<String, String>,
+}
+
+static BOT_NAV_FALLBACK: std::sync::LazyLock<
+    std::sync::Mutex<Vec<(std::path::PathBuf, BotNavFallback)>>,
+> = std::sync::LazyLock::new(Default::default);
+
 /// Find the hub's primary bot name (uberbot first, else first bot in `bots_nav`).
 /// Returns `None` when the hub has no bots (never offer a second-machine prompt for a nonexistent bot).
 pub fn primary_bot_name(hub: &Hub) -> Option<String> {
-    let mut st = crate::state::State::new();
-    let len = hub.store.len();
-    for at in (0..len).step_by(2000) {
-        if let Ok(lines) = hub.store.range(at, (at + 2000).min(len)) {
-            for line in lines {
-                st.apply_line(&line);
+    if let Some(found) = crate::statehost::with_state_of(hub, |st| {
+        if let Some(u) = st.bots_nav.get("uber").filter(|b| !b.name.is_empty()) {
+            return Some(u.name.clone());
+        }
+        let uber_id = st.settings.get("uber.bot").map(String::as_str).unwrap_or("");
+        if !uber_id.is_empty() {
+            if let Some(u) = st.bots_nav.get(uber_id).filter(|b| !b.name.is_empty()) {
+                return Some(u.name.clone());
             }
         }
+        st.bots_nav
+            .values()
+            .find(|b| !b.name.is_empty())
+            .map(|b| b.name.clone())
+    }) {
+        return found;
     }
-    if let Some(u) = st.bots_nav.get("uber").filter(|b| !b.name.is_empty()) {
-        return Some(u.name.clone());
+    let path = hub.store.path().to_path_buf();
+    let len = hub.store.len();
+    let mut cache = BOT_NAV_FALLBACK.lock().unwrap_or_else(|e| e.into_inner());
+    let idx = if let Some(i) = cache.iter().position(|(p, _)| *p == path) {
+        i
+    } else {
+        if cache.len() >= 32 {
+            cache.remove(0);
+        }
+        cache.push((
+            path,
+            BotNavFallback { seen: 0, bots: std::collections::BTreeMap::new() },
+        ));
+        cache.len() - 1
+    };
+    let entry = &mut cache[idx].1;
+    if entry.seen > len {
+        *entry = BotNavFallback { seen: 0, bots: std::collections::BTreeMap::new() };
     }
-    st.bots_nav
-        .values()
-        .find(|b| !b.name.is_empty())
-        .map(|b| b.name.clone())
+    while entry.seen < len {
+        let to = (entry.seen + 4096).min(len);
+        if let Ok(lines) = hub.store.range(entry.seen, to) {
+            for line in lines {
+                if !(line.contains("\"BotSet\"") || line.contains("\"BotDeleted\"")) {
+                    continue;
+                }
+                let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
+                match ev.get("$").and_then(Value::as_str).unwrap_or("") {
+                    "BotSet" => {
+                        let id = ev.get("id").and_then(Value::as_str).unwrap_or("");
+                        let name = ev.get("name").and_then(Value::as_str).unwrap_or("");
+                        if !id.is_empty() && !name.is_empty() {
+                            entry.bots.insert(id.to_string(), name.to_string());
+                        }
+                    }
+                    "BotDeleted" => {
+                        if let Some(id) = ev.get("id").and_then(Value::as_str) {
+                            entry.bots.remove(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        entry.seen = to;
+    }
+    if let Some(u) = entry.bots.get("uber").filter(|n| !n.is_empty()) {
+        return Some(u.clone());
+    }
+    entry.bots.values().find(|n| !n.is_empty()).cloned()
+}
+
+async fn primary_bot_name_async(hub: &Arc<Hub>) -> Option<String> {
+    if let Some(bots) = crate::bots::api::of(hub) {
+        let w = bots.world().await;
+        let uber_id = w.uber_bot();
+        if !uber_id.is_empty() {
+            if let Some(b) = w.bots.get(&uber_id).filter(|b| !b.deleted && !b.name.is_empty()) {
+                return Some(b.name.clone());
+            }
+        }
+        if let Some(b) = w.bots.get("uber").filter(|b| !b.deleted && !b.name.is_empty()) {
+            return Some(b.name.clone());
+        }
+        return w
+            .bots
+            .values()
+            .find(|b| !b.deleted && !b.name.is_empty())
+            .map(|b| b.name.clone());
+    }
+    primary_bot_name(hub)
 }
 
 /// Hub RPC handler for the second-machine Needs-you prompt:
@@ -256,7 +340,10 @@ impl crate::api::RpcHandler for PromptRpc {
     ) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let explicit_bot = p["bot"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
-            let bot = explicit_bot.or_else(|| primary_bot_name(hub));
+            let bot = match explicit_bot {
+                Some(b) => Some(b),
+                None => primary_bot_name_async(hub).await,
+            };
             let here = crate::net::botnet::name().await;
             let home = p["home"].as_str().filter(|s| !s.is_empty()).unwrap_or(&here);
             match method {
@@ -546,5 +633,54 @@ mod tests {
         assert!(r2[0]["result"]["prompt"].is_null());
         assert!(r2[0]["result"]["needs_row"].is_null());
         assert_eq!(hub.setting("bot.tools.link-bench").await.as_deref(), Some("allow"));
+    }
+
+    /// Regression: `grandfather_existing_pairs` uses `hub.model()` and `primary_bot_name`
+    /// uses incremental state without re-scanning the entire log per call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn grandfather_and_primary_bot_name_stay_bounded_on_large_log() {
+        let home = crate::plat::tmp::dir("prompts-bounded");
+        let mut seed = String::new();
+        seed.push_str("{\"$\":\"SettingSet\",\"key\":\"peer.own.p1\",\"value\":\"1\",\"at\":1}\n");
+        seed.push_str("{\"$\":\"SettingSet\",\"key\":\"peer.own.p2\",\"value\":\"1\",\"at\":1}\n");
+        seed.push_str("{\"$\":\"SettingSet\",\"key\":\"peer.own.p2\",\"value\":\"\",\"at\":2}\n");
+        seed.push_str("{\"$\":\"BotSet\",\"id\":\"uber\",\"name\":\"Bub\",\"thread\":\"t1\",\"at\":2}\n");
+        for i in 0..8_000 {
+            seed.push_str(&format!(
+                "{{\"$\":\"SettingSet\",\"key\":\"pad.{}\",\"value\":\"v-{i}\",\"at\":3}}\n",
+                i % 32
+            ));
+        }
+        std::fs::write(home.join("events.jsonl"), seed).unwrap();
+
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: home.to_path_buf(),
+                version: "0.18.0".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+
+        grandfather_existing_pairs(&hub).await;
+        assert_eq!(hub.setting("bot.tools.p1").await.as_deref(), Some("allow"));
+        assert!(hub.setting("bot.tools.p2").await.is_none());
+        assert_eq!(hub.setting(BOT_TOOLS_GATE_KEY).await.as_deref(), Some("1"));
+
+        assert_eq!(primary_bot_name(&hub).as_deref(), Some("Bub"));
+        let t0 = std::time::Instant::now();
+        for _ in 0..200 {
+            assert_eq!(primary_bot_name(&hub).as_deref(), Some("Bub"));
+        }
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "200 primary_bot_name calls took {:?}",
+            t0.elapsed()
+        );
     }
 }
