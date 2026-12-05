@@ -367,6 +367,8 @@ pub(crate) mod tests {
     }
     #[test] fn assembled_prompt_matches_the_golden_fixture() {
         let (want, _) = gold(); let got = build(&gold_env());
+        // the fixture is the prompt of every platform; macOS adds its own note (tested above), taken out here before the two are compared
+        let note = macos_privacy(cfg!(target_os = "macos")); let got = if note.is_empty() { got } else { got.replacen(&format!("\n\n{note}"), "", 1) };
         if got != want { let i = got.chars().zip(want.chars()).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len())); panic!("differs at {i} (assembled {} bytes, fixture {}):\nassembled …{}\nfixture   …{}", got.len(), want.len(), got.chars().skip(i.saturating_sub(40)).take(120).collect::<String>(), want.chars().skip(i.saturating_sub(40)).take(120).collect::<String>()) }
     }
     #[test] fn kicad_words_follow_the_status() {

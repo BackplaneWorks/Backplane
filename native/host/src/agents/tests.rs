@@ -892,9 +892,12 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     // arguments, prompt and the MCP config (its port, generation and key differ by run)
     let (g, w) = (norm(&got), norm(&want));
     // the MCP config is a private file under the hub's home (its key is on no command line, F-009): the argument is its path, not the JSON
+    // the fixture is the prompt of every platform: the note macOS adds to it (prompt.rs) is taken out before the two are compared
+    let mac_note = prompt::macos_privacy(cfg!(target_os = "macos"));
     for (i, (a, b)) in g.iter().zip(w.iter()).enumerate() { if a.ends_with(".mcp.json") && !a.starts_with('{') { assert!(b.starts_with("mcp:") && std::path::Path::new(a).is_absolute() && !a.contains("k="), "{a}"); continue }
         if a.starts_with('{') && a.contains("mcpServers") { assert!(a.contains("\"pcbparts\":{\"type\":\"http\",\"url\":\"https://pcbparts.dev/mcp\"}") && b.contains("pcbparts")); continue }
-        assert_eq!(a, b, "argument {i}") }
+        let a = if mac_note.is_empty() { a.to_string() } else { a.replacen(&format!("\n\n{mac_note}"), "", 1) };
+        assert_eq!(a[..], b[..], "argument {i}") }
     assert!(got.last().unwrap().ends_with(".mcp.json") && got.iter().all(|a| !a.contains("?k=") && !a.contains("mcpServers")), "no key and no config in argv: {got:?}"); ag.shutdown();
 }
 
