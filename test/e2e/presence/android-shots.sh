@@ -648,9 +648,9 @@ m3b_send() {
   local p
   p=$(ui edit) || return 1
   tap $p
-  $A input text "${2// /%s}"
-  tapt "$(words "$1" composer.send)" || return 1
-  if $A dumpsys input_method | grep -q "mInputShown=true"; then $A input keyevent KEYCODE_BACK; fi
+  sleep 1
+  $A input text "${2// /%s}" || return 1
+  want "$2" exact && tapt "$(words "$1" composer.send)"
 }
 
 delivery_looks() {
@@ -702,7 +702,12 @@ conflict_looks() {
   want "$keep" exact || return 1
   m3b_capture "$l" before "$keep" "$other" "$head" "0.12 mm" "0.15 mm"
   [ "$(grep -cx 1 "$OUT/android-conflict-$l-before.txt")" -ge 2 ] || bad="$bad conflict-$l-counts"
-  m3b_query resolve >> "$log" || return 1
+  if [ "${M3B_CONFLICT_REMOTE:-0}" = 1 ]; then
+    m3b_query resolve >> "$log" || return 1
+  else
+    tapt "$keep" || return 1
+    m3b_query after >> "$log" || return 1
+  fi
   python3 - "$log" <<'CHECK' || return 1
 import json, sys
 with open(sys.argv[1], encoding="utf8") as f:
@@ -710,9 +715,8 @@ with open(sys.argv[1], encoding="utf8") as f:
 assert before["helloUid"] == before["promoted"]["result"]["uid"] != "uber"
 assert before["helloConflicts"] == before["promoted"]["result"]["conflicts"]
 assert before["helloConflicts"]
-assert after["resolved"]["ok"], after["resolved"]
 assert not after["promoted"]["result"]["conflicts"]
-event = json.loads(after["resolved"]["result"]["event"]["op"])
+event = json.loads(after["resolutionEvent"]["op"])
 assert event["resolve"] is True and event["value"] == "0.12 mm"
 CHECK
   clear=$(words "$l" mobile.inbox.clear)
@@ -726,7 +730,7 @@ CHECK
 
 m3b_looks() {
   local l mark
-  for l in en ja; do
+  for l in ${M3B_LANGS:-en ja}; do
     rig "$state" || continue
     if [ "$l" = ja ]; then
       mark="プロジェクトはまだありません"
@@ -738,7 +742,6 @@ m3b_looks() {
       conflict_looks "$l" || miss "conflict proof stopped ($l)"
     fi
     if [ "$l" = ja ]; then lang "言語" "English"; fi
-    home "No projects yet" >/dev/null
     unpair
     stop_rig
   done
