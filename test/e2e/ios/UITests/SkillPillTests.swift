@@ -2,7 +2,7 @@ import XCTest
 
 // `$skill` pills on the iOS simulator (feature `skillrefs`, docs/PHONE-DATA.md, Skill pills), through real taps and typing, against a private hub whose
 // project has the skill `pdf-tools` (skill-hub.mjs, run by skill-pills.sh). Thread t5 holds a message naming `$pdf-tools` (the agent loads it),
-// `$cdx-notes` (read from its file), `$made-up-skill` (no skill) and `$HOME` (no word of the hub's). What a pill is cannot be read from the text
+// `$house-notes` (read from its file), `$made-up-skill` (no skill) and `$HOME` (no word of the hub's). What a pill is cannot be read from the text
 // view's value, which stays the text as written; it is read from what the keyboard does to it: one Backspace after a pill takes the whole word.
 final class SkillPillRows: XCTestCase {
     var d: Driver!
@@ -21,7 +21,7 @@ final class SkillPillRows: XCTestCase {
         func clear() { let n = draft().count; if n > 0 { back(n + 2) } }
 
         // a sent message: every word the hub gave a ref for is a pill, said as "Skill name"; $HOME stays text
-        let said = "Skill pdf-tools first, then Skill made-up-skill and Skill cdx-notes for the notes. $HOME stays as it is, and Skill pdf-tools again."
+        let said = "Skill pdf-tools first, then Skill made-up-skill and Skill house-notes for the notes. $HOME stays as it is, and Skill pdf-tools again."
         let msg = d.label("Skill pdf-tools first")
         d.step("the message's skill words are pills", timeout: 40, act: {}, expect: { msg.exists && msg.label == said })
         if msg.exists && msg.label != said { d.note("the message says: \(msg.label)") }
@@ -41,14 +41,14 @@ final class SkillPillRows: XCTestCase {
                 msg.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
                 guard card.waitForExistence(timeout: 0.8) else { continue }
                 let l = card.label
-                for (name, line) in [("made-up-skill", "No such skill here"), ("cdx-notes", "The agent reads this skill from its file")] where l.contains(name) && l.contains(line) && !seen.contains(name) {
+                for (name, line) in [("made-up-skill", "No such skill here"), ("house-notes", "The agent reads this skill from its file")] where l.contains(name) && l.contains(line) && !seen.contains(name) {
                     seen.append(name); d.shot("card-" + name)
                 }
                 d.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 _ = card.waitForNonExistence(timeout: 3)
             }
         }
-        d.step("the missing skill's card says so, the Codex skill's that it is read from its file", timeout: 1, act: {}, expect: { seen.sorted() == ["cdx-notes", "made-up-skill"] })
+        d.step("the missing skill's card says so, the other agents' skill's that it is read from its file", timeout: 1, act: {}, expect: { seen.sorted() == ["house-notes", "made-up-skill"] })
         // long-press: the message's own menu still comes (the pills' view takes only the taps on a pill)
         d.step("a long-press still offers the message's menu", timeout: 10, act: { msg.press(forDuration: 1.2) }, expect: { d.app.buttons["Copy"].exists })
         d.shot("menu")
@@ -63,10 +63,10 @@ final class SkillPillRows: XCTestCase {
         d.type(composer, "s and ")
         sleep(2)   // the space ended the word: mentions.resolve is asked (150 ms after the last change) and its answer styles it
         d.step("the text is kept as written", timeout: 5, act: {}, expect: { draft() == "use $pdf-tools and " })
-        d.type(composer, "$made-up-skill, $HOME then $cdx-no")
+        d.type(composer, "$made-up-skill, $HOME then $pdf-to")
         sleep(2)
         d.shot("composer-light")
-        d.step("Backspace in the last word takes one letter", timeout: 5, act: { back() }, expect: { draft() == "use $pdf-tools and $made-up-skill, $HOME then $cdx-n" })
+        d.step("Backspace in the last word takes one letter", timeout: 5, act: { back() }, expect: { draft() == "use $pdf-tools and $made-up-skill, $HOME then $pdf-t" })
         d.step("back to the word that is no skill: its letters go one by one", timeout: 5, act: { back(13) }, expect: { draft() == "use $pdf-tools and $made-up-skill, $HOM" })
         d.step("and on to the missing skill's word: the comma after it goes, the pill stays", timeout: 5, act: { back(6) }, expect: { draft() == "use $pdf-tools and $made-up-skill" })
         d.step("Backspace after the missing skill's pill takes the whole pill", timeout: 5, act: { back() }, expect: { draft() == "use $pdf-tools and " })
@@ -92,19 +92,28 @@ final class SkillPillRows: XCTestCase {
             composer.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 70, dy: 12)).tap(); sleep(1); composer.typeText("Z")
         }, expect: { ["ab Z$pdf-tools cd", "ab $pdf-toolsZ cd"].contains(draft()) })
         if !["ab Z$pdf-tools cd", "ab $pdf-toolsZ cd"].contains(draft()) { d.note("after the tap and Z: \(draft())") }
+        composer.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0)).withOffset(CGVector(dx: -8, dy: 12)).tap(); sleep(1)   // the caret to the line's end
         clear()
+        d.step("the box is empty again", timeout: 5, act: {}, expect: { draft().isEmpty || draft() == "Message" })
 
-        // dark: the same pills in the dark colours
-        d.type(composer, "use $pdf-tools and $made-up-skill then $cdx-no")
+        // sent: the message shows its pills at once (the composer hands what it knows to the message it sends), then as the hub has them
+        d.type(composer, "use $pdf-tools and $made-up-skill then $pdf-to")
         sleep(2)
-        XCUIDevice.shared.appearance = .dark
-        sleep(2)
-        d.shot("composer-dark")
         d.step("the draft goes as written", timeout: 30, act: { back(13); d.type(composer, " zqshort"); d.tap(d.el("thread.send")) },
                expect: { d.label("use Skill pdf-tools and Skill made-up-skill zqshort").exists })
-        d.app.swipeDown()   // the keyboard away
-        sleep(1)
-        d.shot("sent-dark")
-        XCUIDevice.shared.appearance = .light
+        // a draft left in the box is back after a relaunch, its words pills again once the hub has answered; and the dark appearance (the app's own setting)
+        d.type(composer, "next $house-notes, $made-up-skill and $pdf-to")
+        sleep(2)
+        d.app.terminate()
+        d.app.launchArguments = ["-app.alerts", "<false/>", "-app.appearance", "dark"]
+        d.app.launch()
+        _ = composer.waitForExistence(timeout: 40)
+        d.step("the draft is back", timeout: 20, act: {}, expect: { draft() == "next $house-notes, $made-up-skill and $pdf-to" })
+        sleep(3)
+        d.shot("dark")
+        d.tap(composer); sleep(2)
+        d.shot("composer-dark")
+        // the caret is at the draft's end after the tap or it is not: the pills are checked from the end only when it is
+        d.step("typing after the relaunch goes on in the draft", timeout: 5, act: { composer.typeText("Q") }, expect: { draft().contains("Q") })
     }
 }
