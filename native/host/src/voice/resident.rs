@@ -87,29 +87,21 @@ impl Resident {
         if crate::copy::on() || session::exe().is_none() { return None }
         let p = sock_path(home)?;
         let want = vdict::model_id(model);
-        let need_spawn = {
+        {
             let mut st = self.st.lock().unwrap();
             st.last_used = Some(Instant::now());
             if st.model.as_deref() == Some(want) {
                 self.busy.fetch_add(1, Ordering::SeqCst);
                 return Some((p.to_string_lossy().into_owned(), Hold(self.clone())));
             }
-            let room = avail_mb().map_or(true, |m| m >= ROOM_MB);
-            let ok_retry = st.retry.map_or(true, |t| Instant::now() >= t);
-            if !room || !ok_retry { return None }
-            if st.model.is_some() { st.stdin = None; st.up = false; }
-            true
-        };
-        if need_spawn {
-            let hub = self.hub.lock().unwrap().upgrade()?;
-            self.busy.fetch_add(1, Ordering::SeqCst);
-            if !self.spawn(&hub, want) {
-                self.busy.fetch_sub(1, Ordering::SeqCst);
-                return None;
-            }
-            return Some((p.to_string_lossy().into_owned(), Hold(self.clone())));
         }
-        None
+        let hub = self.hub.lock().unwrap().upgrade()?;
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        if !self.ensure_spawned(&hub, want, true) {
+            self.busy.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some((p.to_string_lossy().into_owned(), Hold(self.clone())))
     }
     /// The speaker check was turned on: its model may be fetched now (the one try a run allows is given back).
     pub fn may_fetch(&self) { self.st.lock().unwrap().turn_tried = false; self.kick() }
@@ -170,12 +162,38 @@ impl Resident {
                 else if idle_expired && want.is_some() { eprintln!("voice: resident recognizer idle for {} s; unloaded to free {} MB", ttl.map_or(0, |x| x.as_secs()), prev_rss) }
                 self.stop()
             }
-            Do::Start => { let ok = self.st.lock().unwrap().retry.map_or(true, |t| Instant::now() >= t); if ok { if let Some(m) = want { self.spawn(hub, &m); } } }
+            Do::Start => { if let Some(m) = want { self.ensure_spawned(hub, &m, false); } }
         }
         self.publish(hub).await;
     }
-    fn spawn(self: &Arc<Self>, hub: &Arc<Hub>, model: &str) -> bool {
+    /// Atomically reserves `st.model = Some(model)` under `self.st` before spawning `serve`, preventing double-spawn races between concurrent `server()` / `step()` calls.
+    /// Returns `true` when `model` is already reserved/loading/up or was just spawned cleanly.
+    fn ensure_spawned(self: &Arc<Self>, hub: &Arc<Hub>, model: &str, replace_other: bool) -> bool {
         let (Some(bin), Some(sock)) = (session::exe(), sock_path(&hub.cfg.home)) else { return false };
+        let gen = {
+            let mut s = self.st.lock().unwrap();
+            if s.model.as_deref() == Some(model) {
+                s.last_used = Some(Instant::now());
+                return true;
+            }
+            if s.model.is_some() && !replace_other { return false }
+            let room = avail_mb().map_or(true, |m| m >= ROOM_MB);
+            let ok_retry = s.retry.map_or(true, |t| Instant::now() >= t);
+            if !room || !ok_retry { return false }
+            if s.model.is_some() {
+                // Switching models: stop old server and unlink stale socket before spawning the new one.
+                s.stdin = None;
+                s.up = false;
+                let _ = std::fs::remove_file(&sock);
+            }
+            s.gen += 1;
+            s.model = Some(model.to_string());
+            s.up = false;
+            s.stdin = None;
+            s.pid = 0;
+            s.last_used = Some(Instant::now());
+            s.gen
+        };
         let home = hub.cfg.home.clone(); crate::net::botnet::mkdir(&home.join("voice"));
         let mut c = proc::tokio_cmd(Kind::Local, &bin);
         let mut args = vec!["serve".to_string(), "--local-dir".into(), home.join("voice/local").to_string_lossy().into_owned(), "--model".into(), model.to_string(), "--socket".into(), sock.to_string_lossy().into_owned()];
@@ -183,9 +201,26 @@ impl Resident {
         if idle > 0 { args.extend(["--idle-secs".into(), idle.saturating_add(15).to_string()]); }
         c.args(args).current_dir("/")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-        let Ok(mut child) = c.spawn() else { let mut s = self.st.lock().unwrap(); s.fails += 1; s.retry = Some(Instant::now() + wait(s.fails)); return false };
+        let Ok(mut child) = c.spawn() else {
+            let mut s = self.st.lock().unwrap();
+            if s.gen == gen {
+                s.model = None; s.up = false; s.stdin = None; s.pid = 0;
+                s.fails += 1; s.retry = Some(Instant::now() + wait(s.fails));
+            }
+            return false;
+        };
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        let gen = { let mut s = self.st.lock().unwrap(); s.gen += 1; s.model = Some(model.to_string()); s.up = false; s.stdin = stdin; s.pid = child.id().unwrap_or(0); s.last_used = Some(Instant::now()); s.gen };
+        {
+            let mut s = self.st.lock().unwrap();
+            if s.gen == gen {
+                s.stdin = stdin;
+                s.pid = child.id().unwrap_or(0);
+            } else {
+                // Superseded while spawning: drop stdin so this child exits cleanly.
+                drop(stdin);
+                return false;
+            }
+        }
         let (me, hub) = (self.clone(), hub.clone());
         tokio::spawn(async move {
             let t0 = Instant::now();
