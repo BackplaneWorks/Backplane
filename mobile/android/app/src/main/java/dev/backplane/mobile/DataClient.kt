@@ -21,7 +21,7 @@ object DataClient {
     enum class Conn { OFFLINE, CONNECTING, ONLINE }
     private lateinit var app: Context
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val http = OkHttpClient.Builder().pingInterval(0, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
 
     var conn by mutableStateOf(Conn.OFFLINE); private set
     var failure by mutableStateOf(""); private set
@@ -118,6 +118,17 @@ object DataClient {
 
     private var ws: WebSocket? = null
     private var inflater: java.util.zip.Inflater? = null
+    private lateinit var snapCache: SnapshotCache
+    var hubEpoch by mutableStateOf(""); private set
+    var shellSeq by mutableStateOf(0L); private set
+    private var shellSyncedThisGen = false
+    private val threadSeqs = HashMap<String, Long>()
+    private val deletedThreads = HashSet<String>()
+    var closedDeletedThread by mutableStateOf<String?>(null)
+    var threadBuys by mutableStateOf<Map<String, Buy>>(emptyMap()); private set
+    var activeRoute by mutableStateOf(ActiveRoute()); private set
+    private val scrollAnchors = HashMap<String, ScrollAnchor>()
+    private val loadedThreadsFromDisk = HashSet<String>()
     private var shellHashes = HashMap<String, String>()
     private var threadHashes = HashMap<String, Map<String, String>>()
     private var threadIds = HashMap<String, List<String>>()
@@ -134,10 +145,53 @@ object DataClient {
     private var watchdog: Job? = null
     private var reconnect: Job? = null
     private var saveJob: Job? = null
+    private var saveThreadJob: Job? = null
+    internal var coldStartMs: Long = 0L
+    internal var wakeStartMs: Long = 0L
+    private var firstCachedPaintLogged = false
+    private var firstLocalActionLogged = false
+
+    fun wakeLog(event: String, detail: String = "") {
+        if (BuildConfig.DEBUG) {
+            val suffix = if (detail.isEmpty()) "" else " $detail"
+            android.util.Log.i("BPWAKE", "$event$suffix")
+        }
+    }
+    fun markFirstCachedPaint(page: String, itemCount: Int) {
+        if (!firstCachedPaintLogged && coldStartMs > 0L) {
+            firstCachedPaintLogged = true
+            val dt = android.os.SystemClock.elapsedRealtime() - coldStartMs
+            wakeLog("first_cached_paint", "ms=$dt page=$page items=$itemCount conn=$conn")
+        }
+    }
+    fun markFirstLocalAction(action: String) {
+        if (!firstLocalActionLogged) {
+            firstLocalActionLogged = true
+            val base = if (wakeStartMs > 0L) wakeStartMs else coldStartMs
+            val dt = if (base > 0L) android.os.SystemClock.elapsedRealtime() - base else 0L
+            wakeLog("first_local_action", "ms=$dt action=$action conn=$conn")
+        }
+    }
+    fun setActiveRoute(kind: String, threadId: String = "", homeTab: String = "") {
+        val next = ActiveRoute(kind, threadId, homeTab)
+        if (next == activeRoute) return
+        activeRoute = next
+        save()
+    }
+    fun scrollAnchor(threadId: String): ScrollAnchor? = scrollAnchors[threadId]
+    fun updateScrollAnchor(threadId: String, entryId: String, offsetPx: Int, stick: Boolean) {
+        val next = ScrollAnchor(entryId, offsetPx.coerceAtLeast(0), stick)
+        if (scrollAnchors[threadId] == next) return
+        scrollAnchors[threadId] = next
+        save()
+    }
 
     fun init(ctx: Context) {
         if (this::app.isInitialized) return
+        coldStartMs = android.os.SystemClock.elapsedRealtime()
+        wakeStartMs = coldStartMs
         app = ctx.applicationContext
+        snapCache = SnapshotCache(app.filesDir)
         MeshDisk.dir = java.io.File(app.cacheDir, "models")
         links = HubList.decode(prefs().getString("links", null), prefs().getString("link", null))
         homeKey = prefs().getString("home", "") ?: ""
@@ -200,6 +254,7 @@ object DataClient {
     fun forgetHub(key: String) {
         val current = Pairing.key(link ?: "") == key
         cacheFile(key).delete()
+        if (this::snapCache.isInitialized) snapCache.deleteHub(key)
         save(HubList.forget(links, key) { Pairing.key(it) })
         if (key == homeKey) { setHome(""); if (onHome) { leaveHome(); close(); reset(); loadCache(); connect() } }
         if (!current) return
@@ -210,23 +265,31 @@ object DataClient {
     var pairEpoch by mutableStateOf(0); private set
     // forgets the hub and everything a pairing attempt left: a revoked mark, the last message, a pending question
     fun unpair() {
-        for (l in links) { Pairing.key(l)?.let { cacheFile(it).delete() } }
+        for (l in links) { Pairing.key(l)?.let { cacheFile(it).delete(); if (this::snapCache.isInitialized) snapCache.deleteHub(it) } }
         legacyCacheFile().delete()
+        if (this::snapCache.isInitialized) snapCache.clearAll()
         setHome(""); leaveHome(); keepOutbox(Outbox()); links = emptyList(); adding = false; prefs().edit().remove("link").remove("links").apply(); keepHubNames(emptyMap()); reset(clearDisk = true); close(); conn = Conn.OFFLINE; needsRepair = false; pairingError = ""; askLink = null; pairEpoch++
     }
     private var sectionsJson: JSONArray? = null
     private var groupsToJson: JSONArray? = null
+    private var sideTabsJson: JSONArray? = null
+    private var homeJson: JSONObject? = null
+    private var presenceJson: JSONObject? = null
+    private var fleetJson: JSONObject? = null
 
     private fun reset(clearDisk: Boolean = false) {
-        saveJob?.cancel()
+        saveJob?.cancel(); saveThreadJob?.cancel()
+        hubEpoch = ""; shellSeq = 0L; shellSyncedThisGen = false; threadSeqs.clear(); deletedThreads.clear(); closedDeletedThread = null
+        threadBuys = emptyMap(); activeRoute = ActiveRoute(); scrollAnchors.clear(); loadedThreadsFromDisk.clear()
         shellHashes.clear(); threadHashes.clear(); threadIds.clear(); subEntriesById.clear(); subEntryIds = emptyList()
         secondMachinePrompt = null; secondMachineBusy = false; memConflicts = emptyList(); memConflictBusy = ""; memConflictError = ""
         Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; telemetryNotice = null; noProvider = null; migrating = null; migrateOpen = false
         projects = emptyList(); threads = emptyList(); entries = emptyMap(); older = emptyMap(); listsLoaded = false; open = null
-        sections = emptyList(); groupsTo = emptyList(); sideTabs = emptyList(); sectionsJson = null; groupsToJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
+        sections = emptyList(); groupsTo = emptyList(); sideTabs = emptyList(); sectionsJson = null; groupsToJson = null; sideTabsJson = null
+        homeJson = null; presenceJson = null; fleetJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
         needsSoundTracker.reset()
-        home = null
-        if (clearDisk) link?.let { Pairing.key(it) }?.let { cacheFile(it).delete() }
+        home = null; presence = null; fleet = null
+        if (clearDisk) link?.let { Pairing.key(it) }?.let { cacheFile(it).delete(); if (this::snapCache.isInitialized) snapCache.deleteHub(it) }
     }
 
     // ---- connection
@@ -321,13 +384,42 @@ object DataClient {
         }
     }
     fun foreground() {
-        if (link != null && (conn != Conn.ONLINE || System.currentTimeMillis() - heard > 20_000)) connect()
-        else if (link != null) { sendDeskLook(force = false); startLookBeat(); scope.launch { syncPush(); loadMemConflicts() } }
+        wakeStartMs = android.os.SystemClock.elapsedRealtime()
+        val silentMs = System.currentTimeMillis() - heard
+        wakeLog("foreground", "conn=$conn silent_ms=$silentMs")
+        // Do not tear down a WebSocket that init() just opened moments ago during cold launch.
+        if (conn == Conn.CONNECTING && silentMs < 5_000L) return
+        if (link != null && (conn != Conn.ONLINE || silentMs > 15_000L)) {
+            connect()
+        } else if (link != null) {
+            sendDeskLook(force = false); startLookBeat()
+            val g = gen
+            scope.launch {
+                // Fast liveness probe: detect silently suspended NAT/Tailscale sockets within 2.5s instead of waiting 40s for watchdog.
+                val alive = runCatching {
+                    withTimeout(2_500L) {
+                        when {
+                            has("look") -> call("desk.look", JSONObject().put("thread", open ?: "").put("focused", true))
+                            has("push") -> call("push.state")
+                            else -> null
+                        }
+                    }
+                    true
+                }.getOrDefault(false)
+                if (!alive && g == gen && conn == Conn.ONLINE) {
+                    wakeLog("foreground_probe_timeout", "reconnecting")
+                    connect()
+                    return@launch
+                }
+                syncPush(); loadMemConflicts()
+            }
+        }
     }
     fun background() {
         foreground = false
         lookBeatJob?.cancel(); lookBeatJob = null
         sendDeskLook(force = false)
+        flushCacheNow()
     }
     private fun lost(g: Int, why: String) {
         if (g != gen) return
@@ -348,6 +440,14 @@ object DataClient {
                 if (!o.optString("proto").startsWith("data/")) { failure = Msg.android_proto_old; lost(g, failure); return }
                 inflater?.end()
                 inflater = if (o.optString("z") == "deflate") java.util.zip.Inflater(true) else null
+                val newEpoch = o.optString("epoch", "")
+                if (SnapshotCache.isEpochChanged(hubEpoch, newEpoch)) {
+                    wakeLog("epoch_mismatch", "old=$hubEpoch new=$newEpoch")
+                    shellSeq = 0L; threadSeqs.clear(); shellHashes.clear(); threadHashes.clear()
+                }
+                if (newEpoch.isNotEmpty()) hubEpoch = newEpoch
+                shellSyncedThisGen = false
+                deletedThreads.clear()
                 features = o.optJSONArray("features")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
                 keepHubNames(HubNames.heard(hubNames, hubKey(), o.opt("name") as? String))
                 memoryConflictUid = "uber"
@@ -356,9 +456,9 @@ object DataClient {
                 acceptMemoryConflicts(o)
                 memConflictBusy = ""
                 memConflictError = ""
-                home = parseHome(o.optJSONObject("home"))
-                presence = parsePresence(o.optJSONObject("presence"))
-                fleet = parseFleet(o.optJSONObject("fleet"))
+                homeJson = o.optJSONObject("home"); home = parseHome(homeJson)
+                presenceJson = o.optJSONObject("presence"); presence = parsePresence(presenceJson)
+                fleetJson = o.optJSONObject("fleet"); fleet = parseFleet(fleetJson)
                 secondMachinePrompt = parseSecondMachinePrompt(o.optJSONObject("secondMachinePrompt")); secondMachineBusy = false
                 notice = HubRescue.notice(o.optJSONObject("notice"))
                 heardMigrating(o.optJSONObject("migrating"))
@@ -366,6 +466,8 @@ object DataClient {
                 conn = Conn.ONLINE; failure = ""; backoff = 250; plots.reset(); DataVoice.connected()
                 restarting = null; heardBack(o.optString("hubBack"))
                 if (!onHome) downSince = 0L
+                val wsMs = if (wakeStartMs > 0L) android.os.SystemClock.elapsedRealtime() - wakeStartMs else 0L
+                wakeLog("ws_connected", "ms=$wsMs epoch=$hubEpoch hello_seq=${o.optLong("seq", 0L)} shell_seq=$shellSeq open=${open ?: ""}")
                 scope.launch { synchronise(g) }
                 scope.launch { Clones.reconcile() }   // a clone followed across the reconnect: its pushes meanwhile were missed
                 heardOffer(o.optString("hubOffer"))
@@ -498,66 +600,158 @@ object DataClient {
     }
 
     // ---- sync
+    private fun handleDeletedActiveThread(id: String) {
+        deletedThreads.add(id)
+        if (open == id) open = null
+        val s = threadSub; threadSub = 0
+        if (s != 0 && conn == Conn.ONLINE) scope.launch { runCatching { call("unsubscribe", JSONObject().put("sub", s)) } }
+        threads = threads.filter { it.id != id }
+        entries = entries - id
+        older = older - id
+        threadHashes.remove(id)
+        threadIds.remove(id)
+        threadSeqs.remove(id)
+        scrollAnchors.remove(id)
+        threadBuys = threadBuys - id
+        if (activeRoute.threadId == id) activeRoute = ActiveRoute("home", "", activeRoute.homeTab)
+        closedDeletedThread = id
+        hubKey()?.let { h -> scope.launch(Dispatchers.IO) { if (this@DataClient::snapCache.isInitialized) snapCache.deleteThread(h, id) } }
+        save()
+    }
+
     private suspend fun synchronise(g: Int) {
+        val syncT0 = android.os.SystemClock.elapsedRealtime()
         try {
+            val activeTid = open
             if (has("shell") && machine.isEmpty()) {
                 if (sectionsOpen.isEmpty()) sectionsOpen = prefs().getStringSet("sections.open", emptySet())?.toSet() ?: emptySet()
-                val have = JSONObject().also { h ->
-                    shellHashes.forEach { (k, v) ->
-                        if ((k == "@sections" && sections.isEmpty()) || (k.startsWith("p:") && projects.isEmpty())) return@forEach
-                        h.put(k, v)
+                // Pipeline shell.sync AND the active thread's thread.open concurrently in 1 RTT!
+                coroutineScope {
+                    launch { syncShell(g, syncT0) }
+                    if (activeTid != null && activeTid !in deletedThreads) {
+                        launch {
+                            if (has("open")) openThreadBundled(activeTid, g)
+                            else { subscribeThread(activeTid, g); refreshThread(activeTid) }
+                        }
                     }
                 }
-                val r = call("shell.sync", JSONObject().put("have", have).put("settled", 25).put("open", openArr()))
                 if (g != gen) return
-                listSub = r.optInt("sub")
-                val removed = r.optJSONArray("removed")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() } ?: emptySet()
-                val gotProjs = parseProjects(r.optJSONArray("projects"))
-                val changedPids = gotProjs.map { it.id }.toSet()
-                if (removed.isNotEmpty() || changedPids.isNotEmpty()) {
-                    projects = (projects.filter { it.id !in removed && it.id !in changedPids } + gotProjs).sortedByDescending { it.updatedAt }
-                    val gotThreads = parseThreads(r.optJSONArray("threads"))
-                    threads = (threads.filter { it.project !in removed && it.project !in changedPids } + gotThreads).sortedByDescending { it.updatedAt }
-                } else if (r.has("threads")) {
-                    val gotThreads = parseThreads(r.optJSONArray("threads"))
-                    if (gotThreads.isNotEmpty()) {
-                        val byId = threads.associateBy { it.id }.toMutableMap()
-                        for (t in gotThreads) byId[t.id] = t
-                        threads = byId.values.sortedByDescending { it.updatedAt }
+                // Secondary/non-critical syncs run in background without blocking first catch-up.
+                scope.launch {
+                    if (g != gen) return@launch
+                    coroutineScope {
+                        launch { runCatching { if (has("bots")) loadBots() } }
+                        launch { runCatching { loadLocks() } }
+                        launch { runCatching { loadStar() } }
+                        launch { runCatching { loadTelemetryNotice() } }
+                        launch { loadHistory() }
+                        launch { Swarms.load() }
+                        launch { syncPush() }
+                        launch { loadMemConflicts() }
                     }
                 }
-                r.optJSONObject("sections")?.let { s ->
-                    sectionsJson = s.optJSONArray("sections")
-                    groupsToJson = s.optJSONArray("groupsTo")
-                    sections = DSection.list(sectionsJson)
-                    observeNeedsSound(sections)
-                    groupsTo = DSection.groups(groupsToJson)
-                    sideTabs = DSideTab.list(s.optJSONArray("tabs") ?: s.optJSONArray("sideTabs"))
-                } ?: r.optJSONArray("sections")?.let { a ->
-                    sectionsJson = a
-                    sections = DSection.list(a)
-                    observeNeedsSound(sections)
-                }
-                r.optJSONObject("h")?.let { h ->
-                    val next = HashMap<String, String>()
-                    h.keys().forEach { k -> next[k] = h.optString(k) }
-                    shellHashes = next
-                }
-                listsLoaded = true; save()
-                coroutineScope { launch { runCatching { if (has("bots")) loadBots() } }; launch { runCatching { loadLocks() } }; launch { runCatching { loadStar() } }; launch { runCatching { loadTelemetryNotice() } }; launch { loadHistory() }; launch { Swarms.load() } }
             } else {
                 listSub = call("subscribe", JSONObject().put("topic", "lists")).optInt("sub")
                 if (g != gen) return
-                coroutineScope { launch { loadProjects(g) }; launch { loadThreads(g) }; launch { runCatching { if (has("bots")) loadBots() } }; launch { runCatching { loadLocks() } }; launch { runCatching { loadStar() } }; launch { runCatching { loadTelemetryNotice() } }; launch { loadHistory() }; launch { Swarms.load() }; launch { loadSections() } }
+                coroutineScope {
+                    launch { loadProjects(g) }
+                    launch { loadThreads(g) }
+                    if (activeTid != null && activeTid !in deletedThreads) {
+                        launch { if (has("open")) openThreadBundled(activeTid, g) else { subscribeThread(activeTid, g); refreshThread(activeTid) } }
+                    }
+                }
+                if (g != gen) return
+                scope.launch {
+                    if (g != gen) return@launch
+                    coroutineScope {
+                        launch { runCatching { if (has("bots")) loadBots() } }
+                        launch { runCatching { loadLocks() } }
+                        launch { runCatching { loadStar() } }
+                        launch { runCatching { loadTelemetryNotice() } }
+                        launch { loadHistory() }
+                        launch { Swarms.load() }
+                        launch { loadSections() }
+                        launch { syncPush() }
+                        launch { loadMemConflicts() }
+                    }
+                }
             }
-            syncPush()
-            scope.launch { loadMemConflicts() }
-            open?.let { if (has("open")) openThreadBundled(it, g) else { subscribeThread(it, g); refreshThread(it) } }
             sendDeskLook(force = true)
             if (foreground) startLookBeat()
             subOpen?.let { (t, k) -> subSub = 0; runCatching { readSub(t, k, g) } }
             flushOutbox(g)
         } catch (e: Exception) { if (g == gen) failure = e.message ?: "" }
+    }
+
+    private suspend fun syncShell(g: Int, syncT0: Long) {
+        val have = JSONObject().also { h ->
+            shellHashes.forEach { (k, v) ->
+                if ((k == "@sections" && sections.isEmpty()) || (k.startsWith("p:") && projects.isEmpty())) return@forEach
+                h.put(k, v)
+            }
+        }
+        val params = JSONObject().put("have", have).put("settled", 25).put("open", openArr())
+        val canSeq = shellSeq > 0L && hubEpoch.isNotEmpty() && (projects.isNotEmpty() || sections.isNotEmpty())
+        if (canSeq) {
+            params.put("sinceSeq", shellSeq).put("epoch", hubEpoch)
+        }
+        val r = call("shell.sync", params)
+        if (g != gen) return
+        listSub = r.optInt("sub")
+        r.optLong("seq", 0L).takeIf { it > shellSeq }?.let { shellSeq = it }
+        shellSyncedThisGen = true
+        val unchanged = r.optBoolean("unchanged", false)
+        if (!unchanged) {
+            val removed = r.optJSONArray("removed")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() } ?: emptySet()
+            val removedThreads = r.optJSONArray("removedThreads")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() } ?: emptySet()
+            val gotProjs = parseProjects(r.optJSONArray("projects"))
+            val changedPids = gotProjs.map { it.id }.toSet()
+            val prevThreads = threads
+            if (removed.isNotEmpty() || changedPids.isNotEmpty()) {
+                projects = (projects.filter { it.id !in removed && it.id !in changedPids } + gotProjs).sortedByDescending { it.updatedAt }
+                val gotThreads = parseThreads(r.optJSONArray("threads"))
+                val gotIds = gotThreads.map { it.id }.toSet()
+                // Detect any thread that belonged to a removed or refreshed project and is no longer present.
+                for (old in prevThreads) {
+                    if (old.id in removedThreads || old.project in removed || (old.project in changedPids && old.id !in gotIds && !old.settled && !old.history && bots.none { it.thread == old.id })) {
+                        deletedThreads.add(old.id)
+                    }
+                }
+                threads = (threads.filter { it.project !in removed && it.project !in changedPids && it.id !in removedThreads } + gotThreads).sortedByDescending { it.updatedAt }
+            } else if (r.has("threads") || removedThreads.isNotEmpty()) {
+                val gotThreads = parseThreads(r.optJSONArray("threads"))
+                val byId = threads.associateBy { it.id }.toMutableMap()
+                for (rid in removedThreads) { byId.remove(rid); deletedThreads.add(rid) }
+                for (t in gotThreads) byId[t.id] = t
+                threads = byId.values.sortedByDescending { it.updatedAt }
+            }
+            if (removedThreads.isNotEmpty()) deletedThreads.addAll(removedThreads)
+            r.optJSONObject("sections")?.let { s ->
+                sectionsJson = s.optJSONArray("sections")
+                groupsToJson = s.optJSONArray("groupsTo")
+                sideTabsJson = s.optJSONArray("tabs") ?: s.optJSONArray("sideTabs")
+                sections = DSection.list(sectionsJson)
+                observeNeedsSound(sections)
+                groupsTo = DSection.groups(groupsToJson)
+                sideTabs = DSideTab.list(sideTabsJson)
+            } ?: r.optJSONArray("sections")?.let { a ->
+                sectionsJson = a
+                sections = DSection.list(a)
+                observeNeedsSound(sections)
+            }
+            r.optJSONObject("h")?.let { h ->
+                val next = HashMap<String, String>()
+                h.keys().forEach { k -> next[k] = h.optString(k) }
+                shellHashes = next
+            }
+            listsLoaded = true; save()
+            // Reconcile active thread if shell.sync revealed it was deleted while offline.
+            open?.let { activeId -> if (activeId in deletedThreads) handleDeletedActiveThread(activeId) }
+        } else {
+            listsLoaded = true
+        }
+        val catchupMs = if (wakeStartMs > 0L) android.os.SystemClock.elapsedRealtime() - wakeStartMs else android.os.SystemClock.elapsedRealtime() - syncT0
+        wakeLog("catchup_done", "scope=shell ms=$catchupMs mode=${if (unchanged) "sinceSeq" else if (canSeq) "delta" else "have"} unchanged=$unchanged seq=$shellSeq")
     }
     suspend fun refresh() { if (conn == Conn.ONLINE) { val g = gen; runCatching { loadProjects(g); loadThreads(g); loadLocks(); loadHistory(); Swarms.load(); loadSections() } } }
     // ---- the sidebar's sections (feature sections, docs/ALWAYS-ON.md section 8): Needs you, Pinned, Active, the groups, Quiet, as the hub presents them
@@ -580,9 +774,10 @@ object DataClient {
         if (sectionsOpen.isEmpty()) sectionsOpen = prefs().getStringSet("sections.open", emptySet())?.toSet() ?: emptySet()
         val r = runCatching { call("sidebar.sections", JSONObject().put("open", openArr())) }.getOrNull() ?: return
         sectionsJson = r.optJSONArray("sections"); groupsToJson = r.optJSONArray("groupsTo")
+        sideTabsJson = r.optJSONArray("tabs") ?: r.optJSONArray("sideTabs")
         sections = DSection.list(sectionsJson); groupsTo = DSection.groups(groupsToJson)
         observeNeedsSound(sections)
-        sideTabs = DSideTab.list(r.optJSONArray("tabs") ?: r.optJSONArray("sideTabs"))
+        sideTabs = DSideTab.list(sideTabsJson)
         save()
     }
     fun toggleSection(t: String) { sectionsOpen = if (t in sectionsOpen) sectionsOpen - t else sectionsOpen + t; prefs().edit().putStringSet("sections.open", sectionsOpen).apply(); scope.launch { loadSections() } }
@@ -781,8 +976,31 @@ object DataClient {
             save()
         } finally { settledBusy.remove(project) }
     }
+    fun ensureThreadLoaded(id: String) {
+        if (entries[id] != null || id in loadedThreadsFromDisk) return
+        val hub = hubKey() ?: return
+        if (!this::snapCache.isInitialized) return
+        loadedThreadsFromDisk.add(id)
+        val snap = snapCache.loadThread(hub, id) ?: return
+        applyThreadSnapshot(snap)
+    }
+
+    private fun applyThreadSnapshot(snap: ThreadSnapshot) {
+        if (entries[snap.threadId] == null && snap.entries.isNotEmpty()) {
+            entries = entries + (snap.threadId to snap.entries)
+        }
+        if (snap.older != null && snap.threadId !in older) older = older + (snap.threadId to snap.older)
+        if (snap.ids.isNotEmpty() && snap.threadId !in threadIds) threadIds[snap.threadId] = snap.ids
+        if (snap.hashes.isNotEmpty() && snap.threadId !in threadHashes) threadHashes[snap.threadId] = snap.hashes
+        if (snap.seq > 0L && (snap.epoch.isEmpty() || snap.epoch == hubEpoch)) {
+            threadSeqs[snap.threadId] = maxOf(threadSeqs[snap.threadId] ?: 0L, snap.seq)
+        }
+    }
+
     fun openThread(id: String) {
         open = id
+        setActiveRoute("thread", id, activeRoute.homeTab)
+        ensureThreadLoaded(id)
         sendDeskLook(force = false)
         if (conn != Conn.ONLINE) return
         val g = gen
@@ -794,40 +1012,69 @@ object DataClient {
         }
     }
     private suspend fun openThreadBundled(id: String, g: Int) {
+        val openT0 = android.os.SystemClock.elapsedRealtime()
         val have = JSONObject()
         threadHashes[id]?.forEach { (k, v) -> have.put(k, v) }
         (entries[id] ?: emptyList()).forEach { e -> if (e.h.isNotEmpty()) have.put(e.id, e.h) }
-        val r = runCatching { call("thread.open", JSONObject().put("thread", id).put("limit", 40).put("have", have)) }.getOrNull() ?: return
+        val params = JSONObject().put("thread", id).put("limit", 40).put("have", have)
+        val tSeq = threadSeqs[id] ?: 0L
+        val canSeq = tSeq > 0L && hubEpoch.isNotEmpty() && (entries[id]?.isNotEmpty() == true)
+        if (canSeq) params.put("sinceSeq", tSeq).put("epoch", hubEpoch)
+        val r = try {
+            call("thread.open", params)
+        } catch (e: Refused) {
+            // Active thread deleted while offline (Reply Order B: thread.open refused before/after shell.sync).
+            if (g == gen && open == id) handleDeletedActiveThread(id)
+            return
+        } catch (_: Exception) {
+            return
+        }
         val sub = r.optInt("sub", 0)
-        if (g != gen || open != id) {
+        if (g != gen || open != id || id in deletedThreads) {
             if (sub != 0) runCatching { call("unsubscribe", JSONObject().put("sub", sub)) }
             return
         }
         if (sub != 0) threadSub = sub
-        val byId = (entries[id] ?: emptyList()).associateBy { it.id }.toMutableMap()
-        val delta = parseEntries(r.optJSONArray("entries"))
-        for (e in delta) byId[e.id] = e
-        val ids = r.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: threadIds[id] ?: delta.map { it.id }
-        threadIds[id] = ids
-        val fresh = ids.mapNotNull { byId[it] }
-        val pending = (entries[id] ?: emptyList()).filter { (it.sending || it.failed) && fresh.none { f -> f.clientId != null && f.clientId == it.clientId } }
-        entries = entries + (id to fresh + pending)
-        if (r.has("next")) older = if (r.isNull("next")) older - id else older + (id to r.optString("next"))
-        r.optJSONObject("thread")?.let { upsert(parseThread(it)) }
-        if (r.has("work")) {
-            val w = r.optJSONObject("work")
-            setWork(id, w?.optJSONObject("subs") ?: w)
+        r.optLong("seq", 0L).takeIf { it > 0L }?.let { s ->
+            if (s > (threadSeqs[id] ?: 0L)) threadSeqs[id] = s
         }
-        if (r.has("queue")) {
-            val rows = QRow.list(r.optJSONObject("queue")?.optJSONArray("rows"))
-            updateQueue(id, rows)
+        val unchanged = r.optBoolean("unchanged", false)
+        var deltaCount = 0
+        if (!unchanged) {
+            flushTextDeltas()
+            val delta = parseEntries(r.optJSONArray("entries"))
+            deltaCount = delta.size
+            val ids = r.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: threadIds[id]
+            if (ids != null) threadIds[id] = ids
+            val existing = entries[id] ?: emptyList()
+            val reconciled = SnapshotCache.reconcileThreadEntries(existing, delta, ids, unchanged = false)
+            if (reconciled !== existing) entries = entries + (id to reconciled)
+            if (r.has("next")) older = if (r.isNull("next")) older - id else older + (id to r.optString("next"))
+            r.optJSONObject("thread")?.let { upsert(parseThread(it)) }
+            if (r.has("work")) {
+                val w = r.optJSONObject("work")
+                setWork(id, w?.optJSONObject("subs") ?: w)
+            }
+            if (r.has("queue")) {
+                val rows = QRow.list(r.optJSONObject("queue")?.optJSONArray("rows"))
+                updateQueue(id, rows)
+            }
+            if (r.has("buy")) {
+                val bo = r.optJSONObject("buy")?.optJSONObject("buy") ?: r.optJSONObject("buy")
+                val parsedBuy = bo?.takeIf { it.optString("label").isNotEmpty() || it.optString("tip").isNotEmpty() }?.let {
+                    Buy(it.optString("label").ifEmpty { "Buy it" }, it.optString("tip"), it.optString("thread"), it.optInt("lead_days", 0).coerceAtLeast(0), it.optString("estimate_warnings"))
+                }
+                threadBuys = if (parsedBuy == null) threadBuys - id else threadBuys + (id to parsedBuy)
+            }
+            r.optJSONObject("h")?.let { h ->
+                val next = HashMap<String, String>()
+                h.keys().forEach { k -> next[k] = h.optString(k) }
+                threadHashes[id] = next
+            }
+            saveThread(id)
         }
-        r.optJSONObject("h")?.let { h ->
-            val next = HashMap<String, String>()
-            h.keys().forEach { k -> next[k] = h.optString(k) }
-            threadHashes[id] = next
-        }
-        save()
+        val catchupMs = if (wakeStartMs > 0L) android.os.SystemClock.elapsedRealtime() - wakeStartMs else android.os.SystemClock.elapsedRealtime() - openT0
+        wakeLog("catchup_done", "scope=thread id=$id ms=$catchupMs mode=${if (unchanged) "sinceSeq" else if (canSeq) "delta" else "have"} unchanged=$unchanged delta_entries=$deltaCount seq=${threadSeqs[id] ?: 0L}")
     }
     // cache-first, as the iOS app: a thread is read ahead when its row shows and again when a finger goes down on it, so opening it paints from memory
     private val prefetched = HashMap<String, Long>()
@@ -851,6 +1098,7 @@ object DataClient {
     }
     fun closeThread(id: String) {
         if (open == id) open = null
+        saveThreadNow(id)
         sendDeskLook(force = false)
         val s = threadSub; threadSub = 0
         if (s != 0 && conn == Conn.ONLINE) scope.launch { runCatching { call("unsubscribe", JSONObject().put("sub", s)) } }
@@ -918,12 +1166,34 @@ object DataClient {
 
     // ---- pushes
     private fun push(o: JSONObject) {
+        val pSeq = o.optLong("seq", 0L)
+        val pushSub = o.optInt("sub", 0)
+        val pushTid = o.optString("thread")
+        // Advance each scope's cursor strictly from its own applied stream (never cross-contaminate shell vs thread seq).
+        if (pSeq > 0L) {
+            if (shellSyncedThisGen && pushSub != 0 && pushSub == listSub && pSeq > shellSeq) shellSeq = pSeq
+            if (pushTid.isNotEmpty() && pushSub != 0 && pushSub == threadSub && pSeq > (threadSeqs[pushTid] ?: 0L)) threadSeqs[pushTid] = pSeq
+        }
         when (o.optString("k")) {
             "thread" -> o.optJSONObject("thread")?.let { val t = parseThread(it); upsert(t); if (t.history) historyMoved(); sectionsMoved() }
             "btw" -> { val tid = o.optString("thread"); if (btw[tid]?.q == o.optString("q")) btw = btw + (tid to Btw(o.optString("q"), o.optString("a"))) }
             "secret" -> scope.launch { refreshSecretAsks(o.optString("thread")) }
             "bots" -> scope.launch { runCatching { loadBots() } } // the bots or the home moved: read them again (an open uberbot chat follows it)
-            "thread.removed" -> { flushTextDeltas(); val id = o.optString("id"); threads = threads.filter { it.id != id }; entries = entries - id; save() }
+            "thread.removed" -> {
+                flushTextDeltas()
+                val id = o.optString("id")
+                if (open == id) {
+                    handleDeletedActiveThread(id)
+                } else {
+                    deletedThreads.add(id)
+                    threads = threads.filter { it.id != id }
+                    entries = entries - id
+                    older = older - id
+                    threadHashes.remove(id); threadIds.remove(id); threadSeqs.remove(id)
+                    hubKey()?.let { h -> scope.launch(Dispatchers.IO) { if (this@DataClient::snapCache.isInitialized) snapCache.deleteThread(h, id) } }
+                    save()
+                }
+            }
             "project.removed" -> { val id = o.optString("id"); projects = projects.filter { it.id != id }; save() }
             "project" -> o.optJSONObject("project")?.let { val p = parseProject(it); projects = (projects.filter { x -> x.id != p.id } + p).sortedByDescending { x -> x.updatedAt }; save() }
             "entry" -> { flushTextDeltas(); o.optJSONObject("entry")?.let { put(parseEntry(it), o.optString("thread")) } }
@@ -950,11 +1220,11 @@ object DataClient {
             "term" -> Terms.push(o)
             "clone", "clone.repos", "clone.signin" -> Clones.pushed(o) // Clone from git (DataClone.kt): a job moved, the repository list was read again, GitHub's sign-in moved
             "locks" -> locks = parseLocks(o.optJSONArray("locks"))
-            "home" -> home = parseHome(o.optJSONObject("home"))
-            "fleet" -> fleet = parseFleet(o.optJSONObject("fleet"))
+            "home" -> { homeJson = o.optJSONObject("home"); home = parseHome(homeJson); save() }
+            "fleet" -> { fleetJson = o.optJSONObject("fleet"); fleet = parseFleet(fleetJson); save() }
             "secondMachinePrompt" -> secondMachinePrompt = parseSecondMachinePrompt(o.optJSONObject("secondMachinePrompt"))
             "memoryConflicts" -> acceptMemoryConflicts(o)
-            "presence" -> { val was = presence?.revision; presence = parsePresence(o.optJSONObject("presence")); if (presence?.revision != was) presenceStale = false }
+            "presence" -> { val was = presence?.revision; presenceJson = o.optJSONObject("presence"); presence = parsePresence(presenceJson); if (presence?.revision != was) presenceStale = false; save() }
             "swarm" -> Swarms.pushed(o.optString("room")) // a swarm's board, state or member turns moved: its list again, and an open board reads what is newer
             "text" -> {
                 val tid = o.optString("thread"); val eid = o.optString("entry"); val add = o.optString("append")
@@ -969,17 +1239,12 @@ object DataClient {
         threads = (threads.filter { it.id != t.id } + t).sortedByDescending { it.updatedAt }; save()
     }
     private fun put(e: DEntry, tid: String) {
-        var l = entries[tid] ?: emptyList()
-        val mine = l.indexOfFirst { it.sending && ((it.clientId == e.clientId && e.clientId != null) || it.clientId == e.id) }
-        val rep = e.replaces?.let { r -> l.indexOfFirst { it.id == r } } ?: -1
-        val same = l.indexOfFirst { it.id == e.id }
-        l = when {
-            mine >= 0 -> l.toMutableList().also { it[mine] = e }
-            rep >= 0 -> l.toMutableList().also { it[rep] = e }.let { m -> var seen = false; m.filter { x -> if (x.id == e.id) { if (seen) false else { seen = true; true } } else true } }
-            same >= 0 -> l.toMutableList().also { it[same] = e }
-            else -> l + e
+        val existing = entries[tid] ?: emptyList()
+        val updated = SnapshotCache.reconcilePushedEntry(existing, e)
+        if (updated !== existing) {
+            entries = entries + (tid to updated)
+            saveThread(tid)
         }
-        entries = entries + (tid to l); save()
     }
 
     // ---- actions
@@ -1738,25 +2003,76 @@ object DataClient {
         java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
     }.getOrNull()
 
-    // ---- cache (per-hub disk cache: paints at launch and on hub switch, replaced as soon as the hub answers)
+    // ---- cache (per-hub split atomic disk cache: paints at launch and on hub switch, replaced/reconciled as soon as the hub answers)
     private fun legacyCacheFile() = java.io.File(app.filesDir, "data-cache-v1.json")
     private fun cacheFile(hub: String): java.io.File {
         val safe = hub.map { if (it.isLetterOrDigit() || it == '.' || it == '-') it else '_' }.joinToString("")
         return java.io.File(app.filesDir, "data-cache-v1-$safe.json")
     }
-    private fun J(o: DEntry) = JSONObject().put("id", o.id).put("kind", o.kind).put("text", o.text).put("at", o.at).apply {
-        if (o.agentOnly) put("agentOnly", true)
-        if (o.label.isNotEmpty()) put("label", o.label); if (o.tone.isNotEmpty()) put("tone", o.tone); if (o.folds) put("folds", true)
-        o.copy?.let { put("copy", copyJson(it)) }
-        o.handoff?.let { put("handoff", handoffJson(it)) }
-        o.push?.let { put("push", pushJson(it)) }
-        o.term?.let { t -> put("term", JSONObject().put("key", t.key).put("id", t.id).put("title", t.title).put("cols", t.cols).put("rows", t.rows).put("cmd", t.cmd)) }
-        o.tool?.let { put("tool", JSONObject().put("name", it.name).put("summary", it.summary).put("state", it.state)) }
-        o.ask?.let { a -> put("ask", JSONObject().put("id", a.id).put("state", a.state).put("kind", a.kind).put("revise", a.revise).put("head", a.head).put("question", a.question).put("answered", a.answered ?: JSONObject.NULL)
-            .put("options", JSONArray(a.options.map { JSONObject().put("id", it.id).put("label", it.label) }))) }
-    }
     private fun loadCache() {
         val hub = link?.let { Pairing.key(it) } ?: return
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val snap = if (this::snapCache.isInitialized) snapCache.loadShell(hub) else null
+        if (snap != null) {
+            hubEpoch = snap.epoch
+            shellSeq = snap.seq
+            projects = snap.projects
+            threads = snap.threads
+            features = snap.features
+            sectionsJson = snap.sectionsJson
+            groupsToJson = snap.groupsToJson
+            sideTabsJson = snap.sideTabsJson
+            sections = DSection.list(sectionsJson)
+            groupsTo = DSection.groups(groupsToJson)
+            sideTabs = DSideTab.list(sideTabsJson)
+            homeJson = snap.homeJson; home = parseHome(homeJson)
+            presenceJson = snap.presenceJson; presence = parsePresence(presenceJson)
+            fleetJson = snap.fleetJson; fleet = parseFleet(fleetJson)
+            bots = snap.bots
+            rooms = snap.rooms
+            snap.swarmsJson?.let { Swarms.restore(it) }
+            shellHashes = HashMap(snap.shellHashes)
+            activeRoute = snap.activeRoute
+            scrollAnchors.clear(); scrollAnchors.putAll(snap.scrollAnchors)
+            listsLoaded = threads.isNotEmpty() || projects.isNotEmpty() || sections.isNotEmpty() || bots.isNotEmpty()
+
+            // Load ONLY the active thread synchronously for 0-flash frame 0; pre-warm Mailroom/recent threads on IO.
+            val activeTid = openFromIntent ?: activeRoute.threadId.takeIf { activeRoute.kind == "thread" && it.isNotEmpty() }
+            var activeHit = false
+            if (activeTid != null) {
+                loadedThreadsFromDisk.add(activeTid)
+                snapCache.loadThread(hub, activeTid)?.let { ts ->
+                    applyThreadSnapshot(ts)
+                    activeHit = ts.entries.isNotEmpty()
+                }
+            }
+            val dt = android.os.SystemClock.elapsedRealtime() - t0
+            wakeLog("cold_init", "cache_load_ms=$dt shell_hit=true active_thread_hit=$activeHit active_tid=${activeTid ?: ""} threads=${threads.size} sections=${sections.size} sideTabs=${sideTabs.size}")
+
+            // Background IO pre-warm for uberbot/Mailroom + top 5 recent threads so offline/pre-catchup taps are instant too.
+            val prewarmIds = buildList {
+                bots.firstOrNull { it.uber && it.thread.isNotEmpty() }?.thread?.let { add(it) }
+                threads.take(5).forEach { add(it.id) }
+            }.distinct().filter { it != activeTid && it !in loadedThreadsFromDisk }
+            if (prewarmIds.isNotEmpty()) {
+                val expectedHub = hub
+                scope.launch(Dispatchers.IO) {
+                    val loaded = prewarmIds.mapNotNull { tid -> snapCache.loadThread(expectedHub, tid) }
+                    if (loaded.isNotEmpty()) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (hubKey() != expectedHub) return@withContext
+                            loaded.forEach { ts ->
+                                loadedThreadsFromDisk.add(ts.threadId)
+                                applyThreadSnapshot(ts)
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // Legacy v1 single-file fallback for seamless one-time upgrade.
         runCatching {
             val f = cacheFile(hub).takeIf { it.exists() } ?: legacyCacheFile()
             val c = JSONObject(f.readText()); if (c.optString("hub") != hub) return
@@ -1778,42 +2094,108 @@ object DataClient {
             c.optJSONObject("shellHashes")?.let { h ->
                 val next = HashMap<String, String>()
                 h.keys().forEach { k -> next[k] = h.optString(k) }
-                // a cache from before projects kept their key (and newOn, runsOn): without their hashes shell.sync sends the projects again, so a
-                // project page finds its project (New thread, Buy it, the boards) after a restart
                 val cp = c.optJSONArray("projects")
                 if (cp != null && (0 until cp.length()).any { cp.optJSONObject(it)?.has("key") == false }) next.keys.removeAll { it.startsWith("p:") }
                 shellHashes = next
             }
             listsLoaded = threads.isNotEmpty() || projects.isNotEmpty() || sections.isNotEmpty()
+            val dt = android.os.SystemClock.elapsedRealtime() - t0
+            wakeLog("cold_init", "cache_load_ms=$dt shell_hit=legacy active_thread_hit=false")
         }
     }
+
+    private fun buildShellSnapshot(hub: String): ShellSnapshot = ShellSnapshot(
+        hub = hub,
+        epoch = hubEpoch,
+        seq = shellSeq,
+        savedAt = System.currentTimeMillis(),
+        projects = projects,
+        threads = threads,
+        features = features,
+        sectionsJson = sectionsJson,
+        groupsToJson = groupsToJson,
+        sideTabsJson = sideTabsJson,
+        homeJson = homeJson,
+        presenceJson = presenceJson,
+        fleetJson = fleetJson,
+        bots = bots,
+        rooms = rooms,
+        swarmsJson = Swarms.rawJson,
+        shellHashes = HashMap(shellHashes),
+        activeRoute = activeRoute,
+        scrollAnchors = HashMap(scrollAnchors),
+    )
+
+    private fun buildThreadSnapshot(hub: String, tid: String): ThreadSnapshot? {
+        val list = entries[tid] ?: return null
+        return ThreadSnapshot(
+            hub = hub,
+            threadId = tid,
+            epoch = hubEpoch,
+            seq = threadSeqs[tid] ?: 0L,
+            older = older[tid],
+            ids = threadIds[tid] ?: list.map { it.id },
+            hashes = HashMap(threadHashes[tid] ?: emptyMap()),
+            entries = list,
+        )
+    }
+
     internal fun scheduleSave() = save()
     private fun save() {
+        if (!this::snapCache.isInitialized) return
         saveJob?.cancel()
         saveJob = scope.launch {
-            delay(1000)
+            delay(400)
             val hub = link?.let { Pairing.key(it) } ?: return@launch
-            val ps = projects; val ts = threads
-            val fs = features.sorted()
-            val sec = sectionsJson; val gto = groupsToJson
-            val bs = bots; val rs = rooms; val sw = Swarms.rawJson
-            val sh = HashMap(shellHashes)
-            val recent = ts.take(20).map { it.id }.toSet()
-            val es = entries.filterKeys { it in recent }.mapValues { (_, v) -> v.filter { !it.sending && !it.failed }.takeLast(40) }
-            withContext(Dispatchers.IO) {
-                val j = JSONObject().put("hub", hub)
-                    .put("projects", JSONArray(ps.map { JSONObject().put("id", it.id).put("title", it.title).put("root", it.root).put("threadCount", it.threadCount).apply { it.settledCount?.let { n -> put("settledCount", n) } }.put("updatedAt", it.updatedAt).put("waiting", it.waiting).put("also", it.also).put("mark", markJson(it.mark))
-                        .put("icon", it.icon).put("css", it.css).put("key", it.key).put("gone", it.gone).put("runsOn", it.runsOn).put("newOn", JSONArray(it.newOn.map { n -> JSONObject().put("value", n.value).put("label", n.label).put("away", n.away) })) }))
-                    .put("threads", JSONArray(ts.map { JSONObject().put("id", it.id).put("project", it.project).put("title", it.title).put("state", it.state).put("updatedAt", it.updatedAt).put("pinned", it.pinned).put("pinOrder", it.pinOrder).put("settled", it.settled).put("settledAt", it.settledAt).put("archived", it.archived).put("provider", it.provider).put("model", it.model).put("effort", it.effort).put("runtime", it.runtime).put("chip", it.chip).put("preview", it.preview).put("waiting", it.waiting).put("mark", markJson(it.mark)).put("swarm", it.swarm).apply { it.planMode?.let { pm -> put("planMode", planModeJson(pm)) } } }))
-                    .put("entries", JSONObject().also { o -> es.forEach { (k, v) -> o.put(k, JSONArray(v.map(::J))) } })
-                    .put("features", JSONArray(fs))
-                    .apply { if (sec != null) put("sections", sec); if (gto != null) put("groupsTo", gto) }
-                    .put("bots", JSONArray(bs.map { JSONObject().put("id", it.id).put("name", it.name).put("thread", it.thread).put("uber", it.uber).put("markShort", it.mark).put("note", it.note).put("delete", it.delete).put("look", it.look).put("color", it.color).put("ask", JSONObject().put("title", it.ask.title).put("body", it.ask.body).put("yes", it.ask.yes)) }))
-                    .put("rooms", JSONArray(rs.map { JSONObject().put("id", it.id).put("name", it.name).put("markShort", it.mark).put("delete", it.delete) }))
-                    .apply { if (sw != null) put("swarms", sw) }
-                    .put("shellHashes", JSONObject().also { o -> sh.forEach { (k, v) -> o.put(k, v) } })
-                runCatching { cacheFile(hub).writeText(j.toString()) }
-            }
+            val snap = buildShellSnapshot(hub)
+            withContext(Dispatchers.IO) { snapCache.saveShell(snap) }
+        }
+    }
+
+    private fun saveThread(tid: String) {
+        if (!this::snapCache.isInitialized) return
+        saveThreadJob?.cancel()
+        saveThreadJob = scope.launch {
+            delay(300)
+            saveThreadNow(tid)
+        }
+    }
+
+    private fun saveThreadNow(tid: String) {
+        if (!this::snapCache.isInitialized) return
+        val hub = link?.let { Pairing.key(it) } ?: return
+        val snap = buildThreadSnapshot(hub, tid) ?: return
+        val pinned = buildSet {
+            open?.let { add(it) }
+            bots.firstOrNull { it.uber && it.thread.isNotEmpty() }?.thread?.let { add(it) }
+            threads.take(8).forEach { add(it.id) }
+        }
+        scope.launch(Dispatchers.IO) {
+            snapCache.saveThread(snap)
+            snapCache.pruneThreads(hub, pinned)
+        }
+    }
+
+    /** Flush pending shell + active thread snapshots immediately on background/pause (atomic on IO). */
+    fun flushCacheNow() {
+        if (!this::snapCache.isInitialized) return
+        saveJob?.cancel(); saveThreadJob?.cancel()
+        val hub = link?.let { Pairing.key(it) } ?: return
+        val shellSnap = buildShellSnapshot(hub)
+        val activeTid = open
+        val activeSnap = activeTid?.let { buildThreadSnapshot(hub, it) }
+        val uberTid = bots.firstOrNull { it.uber && it.thread.isNotEmpty() }?.thread
+        val uberSnap = uberTid?.takeIf { it != activeTid }?.let { buildThreadSnapshot(hub, it) }
+        val pinned = buildSet {
+            activeTid?.let { add(it) }
+            uberTid?.let { add(it) }
+            threads.take(8).forEach { add(it.id) }
+        }
+        scope.launch(Dispatchers.IO) {
+            snapCache.saveShell(shellSnap)
+            activeSnap?.let { snapCache.saveThread(it) }
+            uberSnap?.let { snapCache.saveThread(it) }
+            snapCache.pruneThreads(hub, pinned)
         }
     }
 }
