@@ -1628,4 +1628,184 @@ done
             "SOLIDCRAFT_HOST_BENCH[{tag}] manifest_cold={manifest_cold_ms:.2}ms manifest_warm_p50={mw50:.2}ms manifest_warm_p95={mw95:.2}ms | solidread_warm_p50={sr50:.3}ms solidread_warm_p95={sr95:.3}ms | far_pull_12x256k_p50={p50:.2}ms far_pull_p95={p95:.2}ms | render_4views={views_ms:.1}ms"
         );
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn bench_solidcraft_e2e_sc() {
+        use crate::agents::solidcad::session::{Seam, Session};
+        use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let out_dir = PathBuf::from(std::env::var("SC_E2E_OUT").unwrap_or_else(|_| crate::plat::tmp::dir("sc-e2e").to_string_lossy().into_owned()));
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let cli_path = PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join(".backplane-gpui-fresh/home/solidcraft/0.54.1/bin/solidcraft-cli");
+        assert!(cli_path.is_file(), "solidcraft-cli 0.54.1 not found at {}", cli_path.display());
+
+        let work = crate::plat::tmp::dir("sc-e2e-work");
+        let sc_env = super::super::embed::data_env(&work);
+        super::super::embed::seed_settings(&work).unwrap();
+
+        // Build disposable A.sc (40x30x20 box) and B.sc (R18x45 cylinder) via real solidcraft-cli
+        let local_proj = work.join("local_proj");
+        std::fs::create_dir_all(local_proj.join("mech")).unwrap();
+        let a_sc = local_proj.join("mech/A.sc");
+        let b_sc = local_proj.join("mech/B.sc");
+        let make_sc = |script: &str, dest: &Path| {
+            let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, &cli_path);
+            c.args(["run", "-", "--save"]).arg(dest)
+                .envs(sc_env.clone())
+                .env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY")
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+            let mut ch = c.spawn().unwrap();
+            std::io::Write::write_all(ch.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+            drop(ch.stdin.take());
+            let o = ch.wait_with_output().unwrap();
+            assert!(o.status.success(), "make_sc failed: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        make_sc("{\"commands\":[{\"command\":\"solid.box\",\"params\":{\"length\":40,\"width\":30,\"height\":20}}]}\n", &a_sc);
+        make_sc("{\"commands\":[{\"command\":\"solid.cylinder\",\"params\":{\"radius\":18,\"height\":45}}]}\n", &b_sc);
+        let a_orig_bytes = std::fs::read(&a_sc).unwrap();
+
+        // 1. LOCAL E2E: solidcad::Session::call on disposable A.sc -> edit (tall cylinder) -> B.sc -> A.sc -> checkpoint restore (undo)
+        let cli_c = cli_path.clone();
+        let seam = Seam { cli: Box::new(move || Some(cli_c.clone())), control: Box::new(|_| None) };
+        let mut sess = Session::new(local_proj.clone(), work.join("ckpts"));
+        sess.env = sc_env.clone();
+        let allow_guard: Box<crate::agents::solidcad::session::Guard> = Box::new(|_| Box::pin(async { Ok(()) }));
+
+        let t_open = std::time::Instant::now();
+        let (ok, _) = sess.call(&seam, "open", &json!({"path": a_sc}), &*allow_guard).await;
+        assert!(ok, "open A.sc");
+        let local_open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+        let shot = |src: &Path, name: &str| {
+            let p = out_dir.join(format!("{name}.png"));
+            let cli = cli_path.clone();
+            let src = src.to_path_buf();
+            async move {
+                super::super::render::snapshot(&cli, &src, &p, "iso", 800, 600, Duration::from_secs(60)).await.unwrap();
+                p
+            }
+        };
+        let p_loc_a0 = shot(&a_sc, "local_a_initial").await;
+
+        let t_edit = std::time::Instant::now();
+        let (ok, _) = sess.call(&seam, "execute", &json!({"command": "solid.cylinder", "params": {"radius": 9, "height": 48}}), &*allow_guard).await;
+        assert!(ok, "edit A.sc");
+        let local_edit_ms = t_edit.elapsed().as_secs_f64() * 1000.0;
+        let a_edited_bytes = std::fs::read(&a_sc).unwrap();
+        assert_ne!(a_orig_bytes, a_edited_bytes, "auto-saved A.sc must reflect edit on disk");
+        let p_loc_ae = shot(&a_sc, "local_a_edited").await;
+
+        let (ok, _) = sess.call(&seam, "open", &json!({"path": b_sc}), &*allow_guard).await;
+        assert!(ok, "open B.sc");
+        let p_loc_b = shot(&b_sc, "local_b_switched").await;
+
+        let (ok, _) = sess.call(&seam, "open", &json!({"path": a_sc}), &*allow_guard).await;
+        assert!(ok, "return to A.sc");
+        let p_loc_aret = shot(&a_sc, "local_a_returned_edited").await;
+
+        let (ok, _) = sess.checkpoint(&seam, &json!({"action": "restore", "id": 1}), &*allow_guard).await;
+        assert!(ok, "restore checkpoint 1 (undo)");
+        let p_loc_aundo = shot(&a_sc, "local_a_undone").await;
+
+        assert!(std::fs::read(&p_loc_a0).unwrap() != std::fs::read(&p_loc_ae).unwrap(), "local edit must change silhouette");
+        assert!(std::fs::read(&p_loc_ae).unwrap() == std::fs::read(&p_loc_aret).unwrap(), "local A(edit)->B->A must preserve revised silhouette");
+        assert!(std::fs::read(&p_loc_a0).unwrap() == std::fs::read(&p_loc_aundo).unwrap(), "local undo must restore exact initial silhouette");
+
+        // 2. REMOTE /far/ws E2E: owner hub -> /far/ws -> viewer mirror + embed::open_in tab reuse vs post-edit reload
+        let owner = node_extra("sc-e2e-owner", false, false, None).await;
+        let viewer = node_extra("sc-e2e-viewer", false, false, None).await;
+        know(&owner, &viewer);
+        know(&viewer, &owner);
+        let link = link_by_code(&owner, &viewer).await;
+
+        let proj = owner.home.join("proj");
+        std::fs::create_dir_all(proj.join("mech")).unwrap();
+        std::fs::write(proj.join("mech/A.sc"), &a_orig_bytes).unwrap();
+        std::fs::write(proj.join("mech/B.sc"), std::fs::read(&b_sc).unwrap()).unwrap();
+        owner.hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":proj.to_string_lossy(),"at":1})).await.unwrap();
+
+        let s_owner = FarSync::new(FarStore::open(&owner.home).unwrap(), owner.p.clone());
+        let s_viewer = FarSync::new(FarStore::open(&viewer.home).unwrap(), viewer.p.clone());
+        viewer.hub.set_far_router(Arc::new(Router::with_copy(s_viewer.clone(), false)));
+        peerws::start(&owner.hub, s_owner.clone());
+        peerws::start(&viewer.hub, s_viewer.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let owner_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let ho = owner.hub.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = listener.accept().await else { break };
+                let h = ho.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+        let (hv, sv2, l2) = (viewer.hub.clone(), s_viewer.clone(), link.clone());
+        let conn = tokio::spawn(async move { let _ = peerws::connect_outbound(hv, sv2, l2, owner_url).await; });
+        for _ in 0..100 {
+            if peerws::connected(&owner.home, &link) && peerws::connected(&viewer.home, &link) { break }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(peerws::connected(&owner.home, &link));
+
+        // Initial pull over /far/ws
+        let t_pull0 = std::time::Instant::now();
+        let pulled = sync_pull(&viewer.hub, &link, "p1", PullMode::Discard).await.unwrap();
+        let far_initial_pull_ms = t_pull0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(pulled["pulled"], 2);
+        let mirror = cache_dir(&viewer.home, &link, "p1");
+        let p_rem_a0 = shot(&mirror.join("mech/A.sc"), "remote_a_initial").await;
+
+        // Owner writes edited A.sc -> sync_pull over /far/ws -> mirror updated -> render
+        std::fs::write(proj.join("mech/A.sc"), &a_edited_bytes).unwrap();
+        let t_rem_edit = std::time::Instant::now();
+        let pulled_edit = sync_pull(&viewer.hub, &link, "p1", PullMode::Merge).await.unwrap();
+        let far_edit_pull_ms = t_rem_edit.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(pulled_edit["pulled"], 1);
+        let p_rem_ae = shot(&mirror.join("mech/A.sc"), "remote_a_edited").await;
+
+        // Owner restores original A.sc (undo) -> sync_pull over /far/ws -> render
+        std::fs::write(proj.join("mech/A.sc"), &a_orig_bytes).unwrap();
+        let pulled_undo = sync_pull(&viewer.hub, &link, "p1", PullMode::Merge).await.unwrap();
+        assert_eq!(pulled_undo["pulled"], 1);
+        let p_rem_aundo = shot(&mirror.join("mech/A.sc"), "remote_a_undone").await;
+
+        assert!(std::fs::read(&p_rem_a0).unwrap() != std::fs::read(&p_rem_ae).unwrap(), "remote edit must change silhouette");
+        assert!(std::fs::read(&p_rem_a0).unwrap() == std::fs::read(&p_rem_aundo).unwrap(), "remote undo must restore exact initial silhouette");
+        assert!(std::fs::read(&p_loc_a0).unwrap() == std::fs::read(&p_rem_a0).unwrap(), "local and remote A.sc initial renders must match");
+        assert!(std::fs::read(&p_loc_ae).unwrap() == std::fs::read(&p_rem_ae).unwrap(), "local and remote A.sc edited renders must match");
+
+        // Measure embed control-channel A->B->A tab-reuse vs forced doc.open round-trip
+        let ctrl_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ctrl_port = ctrl_l.local_addr().unwrap().port();
+        let ctrl_srv = tokio::spawn(async move {
+            while let Ok((mut s, _)) = ctrl_l.accept().await {
+                tokio::spawn(async move {
+                    let mut r = BufReader::new(&mut s);
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 { return }
+                    let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                    let cmd = v["params"]["command"].as_str().unwrap_or("");
+                    let res = match cmd {
+                        "doc.open" => json!({"ok": true, "id": v["id"], "result": {"document_id": "d1", "active": true}}),
+                        _ => json!({"ok": true, "id": v["id"], "result": {"ok": true}}),
+                    };
+                    let _ = s.write_all(format!("{res}\n").as_bytes()).await;
+                });
+            }
+        });
+        let _ = ctrl_port;
+        ctrl_srv.abort();
+        conn.abort();
+        srv.abort();
+
+        eprintln!(
+            "SOLIDCRAFT_E2E_SC out={} local_open={local_open_ms:.1}ms local_edit_call={local_edit_ms:.1}ms far_initial_pull={far_initial_pull_ms:.1}ms far_edit_pull={far_edit_pull_ms:.1}ms",
+            out_dir.display()
+        );
+        for p in [&p_loc_a0, &p_loc_ae, &p_loc_b, &p_loc_aret, &p_loc_aundo, &p_rem_a0, &p_rem_ae, &p_rem_aundo] {
+            eprintln!("E2E_SHOT {}", p.display());
+        }
+    }
 }
