@@ -23,7 +23,11 @@ impl Agents {
     /// (Bots, which name a project of their own, are not in the Rust hub yet.)
     pub async fn tool_delegate(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let prompt = s(a, "prompt").to_string();
-        let (t, depth) = { let w = self.world().await; let Some(t) = w.threads.get(thread).cloned() else { return fail("unknown thread") }; (t, w.depth(thread)) };
+        let (t, depth, default_task_effort) = {
+            let w = self.world().await;
+            let Some(t) = w.threads.get(thread).cloned() else { return fail("unknown thread") };
+            (t, w.depth(thread), w.setting(super::quota::TASK_EFFORT_KEY).to_string())
+        };
         if depth >= MAX_DEPTH { return fail("delegation depth limit reached: finish this task yourself") }
         if prompt.trim().is_empty() { return fail("prompt is required") }
         let asked = if s(a, "provider").is_empty() { if a.get("account").is_some() && !s(a, "account").eq_ignore_ascii_case("default") { String::new() } else { t.provider.clone() } } else { s(a, "provider").to_string() };
@@ -32,9 +36,18 @@ impl Agents {
         let raw_model = if !s(a, "model").is_empty() { s(a, "model").to_string() } else if provider == t.provider { t.model.clone() } else { String::new() };
         if provider != "claude" && super::providers::driver(&provider).is_none() { return fail(&format!("{provider} threads are not run by the Rust hub yet")) }
         // a model named loosely ("sol6.2medium") is the one exact id it matches, its trailing word the effort (settings/model_find.rs)
-        let (raw_model, effort) = if s(a, "model").is_empty() && s(a, "effort").is_empty() { (raw_model, String::new()) } else {
-            match crate::settings::model_find::resolve(&crate::settings::models::info_value(), &provider, if s(a, "model").is_empty() { "" } else { &raw_model }, s(a, "effort")) {
+        let models_info = crate::settings::models::info_value();
+        let (raw_model, mut effort) = if s(a, "model").is_empty() && s(a, "effort").is_empty() { (raw_model, String::new()) } else {
+            match crate::settings::model_find::resolve(&models_info, &provider, if s(a, "model").is_empty() { "" } else { &raw_model }, s(a, "effort")) {
                 Ok(f) => (if s(a, "model").is_empty() { raw_model } else { f.model }, f.effort), Err(e) => return fail(&e) } };
+        if effort.is_empty() {
+            let candidate = super::quota::resolve_delegated_effort("", &default_task_effort);
+            if !candidate.is_empty() {
+                if let Ok(f) = crate::settings::model_find::resolve(&models_info, &provider, "", &candidate) {
+                    effort = f.effort;
+                }
+            }
+        }
         let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
         let (now, seq) = (now_s(), self.seq_n());
         let (task, child, depth1) = (hub_id("k", now, seq), hub_id("t", now, seq + 1), depth + 1);

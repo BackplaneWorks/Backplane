@@ -202,6 +202,22 @@ fn threads_core(st: &State) -> Vec<Value> {
     ]
 }
 
+/// Shared one-click Plan guardrails preset row (Settings > Accounts).
+fn plan_guardrails_row(st: &State) -> Value {
+    use crate::agents::{budget, quota};
+    let q5 = set(st, quota::FIVE_HOUR_KEY, "");
+    let qw = set(st, quota::WEEKLY_KEY, "");
+    let bdg = set(st, budget::DEFAULT_KEY, "");
+    let eff = set(st, quota::TASK_EFFORT_KEY, "");
+    let active = quota::active_preset(q5, qw, bdg, eff);
+    let btns = vec![
+        btn("Small plan (80% · $2 · med)", quota::PRESET_ACTION, "small", active == "small"),
+        btn("Balanced (90% · $5 · med)", quota::PRESET_ACTION, "balanced", active == "balanced"),
+        btn("Off", quota::PRESET_ACTION, "off", active == "off"),
+    ];
+    row("Plan guardrails", &quota::guardrails_summary(q5, qw, bdg, eff), btns)
+}
+
 /// Power-user thread timers and attachment limits (folded under Advanced on General).
 fn threads_adv(st: &State) -> Vec<Value> {
     let idle = set(st, "settle.idle.minutes", "15");
@@ -235,6 +251,17 @@ fn limits_rows(st: &State, session: &Value) -> Vec<Value> {
         ],
     );
     if !budget_err.is_empty() { budget_row["tone"] = json!("bad"); }
+    let cur_task_effort = quota::stored_task_effort(set(st, quota::TASK_EFFORT_KEY, ""));
+    let task_effort_row = row(
+        "Default subagent effort",
+        "Thinking effort applied to delegated tasks when no effort is passed explicitly. Use medium or low on smaller plans so subagents do not inherit xhigh and drain quota.",
+        vec![
+            btn("Inherit", "setting", &format!("{}=", quota::TASK_EFFORT_KEY), cur_task_effort.is_empty()),
+            btn("Low", "setting", &format!("{}=low", quota::TASK_EFFORT_KEY), cur_task_effort == "low"),
+            btn("Medium", "setting", &format!("{}=medium", quota::TASK_EFFORT_KEY), cur_task_effort == "medium"),
+            btn("High", "setting", &format!("{}=high", quota::TASK_EFFORT_KEY), cur_task_effort == "high"),
+        ],
+    );
     let quota_row = |label: &str, note: &str, key: &str, fld: &str, err_k: &str, act: &str| {
         let cur = quota::parse_pct_stored(set(st, key, "")).map(|n| n.to_string()).unwrap_or_default();
         let fk = format!("@f.{fld}");
@@ -272,7 +299,7 @@ fn limits_rows(st: &State, session: &Value) -> Vec<Value> {
         "@qwk.err",
         quota::WEEKLY_ACTION,
     );
-    vec![budget_row, q5h_row, qwk_row]
+    vec![plan_guardrails_row(st), budget_row, task_effort_row, q5h_row, qwk_row]
 }
 /// Settings > Notifications' webhook (under Advanced).
 fn webhook(st: &State, session: &Value) -> Vec<Value> {
@@ -1122,7 +1149,8 @@ fn usage(st: &State) -> Vec<Value> {
     if per.is_empty() { return vec![row("Tokens and cost", "No turns counted yet.", vec![])] }
     let mut all = [0u64; 7]; for a in per.values() { for i in 0..7 { all[i] += a[i]; } }
     let mut v: Vec<Value> = per.iter().map(|(p, a)| row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), vec![])).collect();
-    v.push(row("All threads", &line(&all), vec![])); v
+    v.push(row("All threads", &line(&all), vec![]));
+    v
 }
 
 /// Settings > Ring (docs/ring.md): the rows the phones get too (voice/ringpage.rs), from the hub's `ring.setup` and `ring.notes`, the search field as typed here.
@@ -1677,6 +1705,18 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                 Ok(v) => { send(session, hub, "setting.set", json!({"key": key, "value": v}), &mut cmds, &mut rid); json!({"drafts": {err_k: "", fld: Value::Null}}) }
                 Err(e) => json!({"drafts": {err_k: e}}),
             }
+        }
+        // Settings › Usage & Threads › One-click plan guardrail presets (agents/quota.rs)
+        a if a == crate::agents::quota::PRESET_ACTION => {
+            let Some(entries) = crate::agents::quota::preset_entries(value) else { return None };
+            for (k, v) in entries {
+                send(session, hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid);
+            }
+            json!({"drafts": {
+                "@tbudget.err": "", "@f.tbudget": Value::Null,
+                "@q5h.err": "", "@f.q5h": Value::Null,
+                "@qwk.err": "", "@f.qwk": Value::Null,
+            }})
         }
         "tz-set" => {
             let z = if !value.trim().is_empty() { value.trim().to_string() } else { draft(session, "@f.tzname").trim().to_string() };
@@ -2291,6 +2331,58 @@ mod tests {
         assert!(note("codex").starts_with("3 turns") && note("codex").ends_with("cost not reported"));
         assert!(note("All threads").starts_with("6 turns · input 111"), "{}", note("All threads"));
         assert_eq!(note_of_empty(), "No turns counted yet.");
+    }
+    #[test] fn plan_guardrail_presets_set_all_four_keys_and_light_active_chip() {
+        let sent = |o: &Out| -> Vec<(String, String)> {
+            o.cmds.iter().map(|c| {
+                let m: Value = serde_json::from_str(c["text"].as_str().unwrap()).unwrap();
+                (m["p"]["key"].as_str().unwrap().to_string(), m["p"]["value"].as_str().unwrap().to_string())
+            }).collect()
+        };
+        let sm = act("h", &json!({"rid": 1, "drafts": {"@q5h.err": "bad"}}), crate::agents::quota::PRESET_ACTION, "small").unwrap();
+        assert_eq!(sent(&sm), vec![
+            ("quota.stop.five_hour_pct".into(), "80".into()),
+            ("quota.stop.weekly_pct".into(), "85".into()),
+            ("task.budget.default_usd".into(), "2".into()),
+            ("task.effort.default".into(), "medium".into()),
+        ]);
+        assert_eq!(sm.patch["drafts"]["@q5h.err"], "");
+
+        let bal = act("h", &json!({"rid": 1}), crate::agents::quota::PRESET_ACTION, "balanced").unwrap();
+        assert_eq!(sent(&bal), vec![
+            ("quota.stop.five_hour_pct".into(), "90".into()),
+            ("quota.stop.weekly_pct".into(), "90".into()),
+            ("task.budget.default_usd".into(), "5".into()),
+            ("task.effort.default".into(), "medium".into()),
+        ]);
+
+        let off = act("h", &json!({"rid": 1}), crate::agents::quota::PRESET_ACTION, "off").unwrap();
+        assert_eq!(sent(&off), vec![
+            ("quota.stop.five_hour_pct".into(), "".into()),
+            ("quota.stop.weekly_pct".into(), "".into()),
+            ("task.budget.default_usd".into(), "".into()),
+            ("task.effort.default".into(), "".into()),
+        ]);
+        assert!(act("h", &json!({"rid": 1}), crate::agents::quota::PRESET_ACTION, "nope").is_none());
+
+        // Active preset chip lights up on Settings > Accounts (and legacy "usage" slug)
+        let s = st(&[
+            ("quota.stop.five_hour_pct", "80"),
+            ("quota.stop.weekly_pct", "85"),
+            ("task.budget.default_usd", "2"),
+            ("task.effort.default", "medium"),
+        ]);
+        for page in ["usage", "accounts"] {
+            let v = view(&s, &json!({"drafts": {"@settings.page": page}}), &json!({}));
+            let g = v["rows"].as_array().unwrap().iter().find(|r| r["label"] == "Plan guardrails").expect(page);
+            let on: Vec<&str> = g["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap()).collect();
+            assert_eq!(on, ["small"], "{page}");
+            assert!(g["note"].as_str().unwrap().contains("Subagent effort: medium"), "{}", g["note"]);
+        }
+        let tv = view(&s, &json!({"drafts": {"@settings.page": "accounts"}}), &json!({}));
+        let eff_row = tv["rows"].as_array().unwrap().iter().find(|r| r["label"] == "Default subagent effort").unwrap();
+        let eff_on: Vec<&str> = eff_row["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["label"].as_str().unwrap()).collect();
+        assert_eq!(eff_on, ["Medium"]);
     }
     fn note_of_empty() -> String { by(&page_rows(&st(&[]), "usage", json!({})), "Tokens and cost")["note"].as_str().unwrap().to_string() }
     #[test] fn a_page_leads_with_the_way_back_and_marks_the_current_chip() {

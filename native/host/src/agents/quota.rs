@@ -19,13 +19,102 @@ use serde_json::{json, Value};
 pub const FIVE_HOUR_KEY: &str = "quota.stop.five_hour_pct";
 /// Global unattended weekly usage stop threshold in percent (1..=99; empty or "0" = off).
 pub const WEEKLY_KEY: &str = "quota.stop.weekly_pct";
+/// Global default thinking effort for delegated tasks/subagents when none is specified explicitly ("" = inherit, "low" | "medium" | "high").
+pub const TASK_EFFORT_KEY: &str = "task.effort.default";
 
 /// Settings form field names (`@f.q5h`, `@f.qwk`).
 pub const FIVE_HOUR_FIELD: &str = "q5h";
 pub const WEEKLY_FIELD: &str = "qwk";
-/// Settings action names (`quota-stop-5h`, `quota-stop-weekly`).
+/// Settings action names (`quota-stop-5h`, `quota-stop-weekly`, `plan-guardrail`).
 pub const FIVE_HOUR_ACTION: &str = "quota-stop-5h";
 pub const WEEKLY_ACTION: &str = "quota-stop-weekly";
+pub const PRESET_ACTION: &str = "plan-guardrail";
+
+/// Parse and normalize `task.effort.default` (empty/"inherit"/"auto"/"off" -> "", else "low" | "medium" | "high").
+pub fn parse_task_effort(raw: &str) -> Result<&'static str, &'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "inherit" | "auto" | "off" | "default" => Ok(""),
+        "low" => Ok("low"),
+        "med" | "medium" => Ok("medium"),
+        "high" => Ok("high"),
+        _ => Err("Choose inherit, low, medium, or high."),
+    }
+}
+
+/// Lenient stored reader for `task.effort.default`.
+pub fn stored_task_effort(raw: &str) -> &'static str {
+    parse_task_effort(raw).unwrap_or("")
+}
+
+/// Effective effort for a delegated subagent: explicit effort always wins; otherwise apply `task.effort.default` if set.
+pub fn resolve_delegated_effort(explicit: &str, default_raw: &str) -> String {
+    let e = explicit.trim();
+    if !e.is_empty() {
+        return e.to_string();
+    }
+    stored_task_effort(default_raw).to_string()
+}
+
+/// One-click guardrail preset entries as `(setting_key, value)` pairs.
+/// Returns `None` for unknown preset names.
+pub fn preset_entries(name: &str) -> Option<[(&'static str, &'static str); 4]> {
+    use super::budget::DEFAULT_KEY as BUDGET_KEY;
+    match name.trim().to_ascii_lowercase().as_str() {
+        "small" => Some([
+            (FIVE_HOUR_KEY, "80"),
+            (WEEKLY_KEY, "85"),
+            (BUDGET_KEY, "2"),
+            (TASK_EFFORT_KEY, "medium"),
+        ]),
+        "balanced" => Some([
+            (FIVE_HOUR_KEY, "90"),
+            (WEEKLY_KEY, "90"),
+            (BUDGET_KEY, "5"),
+            (TASK_EFFORT_KEY, "medium"),
+        ]),
+        "off" => Some([
+            (FIVE_HOUR_KEY, ""),
+            (WEEKLY_KEY, ""),
+            (BUDGET_KEY, ""),
+            (TASK_EFFORT_KEY, ""),
+        ]),
+        _ => None,
+    }
+}
+
+/// Which one-click preset matches the current guardrail settings (`"small"`, `"balanced"`, `"off"`, or `"custom"`).
+pub fn active_preset(q5h_raw: &str, qwk_raw: &str, budget_raw: &str, task_effort_raw: &str) -> &'static str {
+    let q5 = parse_pct_stored(q5h_raw);
+    let qw = parse_pct_stored(qwk_raw);
+    let bdg = super::budget::parse_usd_nano(budget_raw);
+    let eff = stored_task_effort(task_effort_raw);
+    match (q5, qw, bdg, eff) {
+        (None, None, None, "") => "off",
+        (Some(80), Some(85), Some(2_000_000_000), "medium") => "small",
+        (Some(90), Some(90), Some(5_000_000_000), "medium") => "balanced",
+        _ => "custom",
+    }
+}
+
+/// Compact human-readable summary of the active plan guardrails for Settings > Usage & Threads.
+pub fn guardrails_summary(q5h_raw: &str, qwk_raw: &str, budget_raw: &str, task_effort_raw: &str) -> String {
+    let q5 = parse_pct_stored(q5h_raw);
+    let qw = parse_pct_stored(qwk_raw);
+    let bdg = super::budget::parse_usd_nano(budget_raw);
+    let eff = stored_task_effort(task_effort_raw);
+    if q5.is_none() && qw.is_none() && bdg.is_none() && eff.is_empty() {
+        return "Quota stop: off · Task budget: off · Subagent effort: inherit. Pick a preset below to protect smaller plans before unattended runs drain quota.".into();
+    }
+    let q_s = match (q5, qw) {
+        (Some(a), Some(b)) => format!("5-hour {a}%, weekly {b}%"),
+        (Some(a), None) => format!("5-hour {a}%"),
+        (None, Some(b)) => format!("weekly {b}%"),
+        (None, None) => "off".into(),
+    };
+    let b_s = bdg.map(super::budget::format_cap).unwrap_or_else(|| "off".into());
+    let e_s = if eff.is_empty() { "inherit" } else { eff };
+    format!("Quota stop: {q_s} · Default task budget: {b_s} · Subagent effort: {e_s}.")
+}
 
 pub const BAD: &str = "Enter a percentage from 1 to 99 (for example 80 or 80%), or leave empty for off.";
 
@@ -550,5 +639,39 @@ mod tests {
         assert!(picture(&paused, "80", "", "off", 1000, &clk).is_null());
         // Hidden once window resets
         assert!(picture(&paused, "80", "", "", 5000, &clk).is_null());
+    }
+
+    #[test]
+    fn small_plan_presets_and_subagent_effort_helpers_work() {
+        assert_eq!(active_preset("", "", "", ""), "off");
+        assert_eq!(active_preset("80", "85", "2", "medium"), "small");
+        assert_eq!(active_preset("90", "90", "$5", "med"), "balanced");
+        assert_eq!(active_preset("75", "", "5", ""), "custom");
+
+        let small = preset_entries("small").unwrap();
+        assert_eq!(
+            small,
+            [
+                (FIVE_HOUR_KEY, "80"),
+                (WEEKLY_KEY, "85"),
+                (crate::agents::budget::DEFAULT_KEY, "2"),
+                (TASK_EFFORT_KEY, "medium"),
+            ]
+        );
+        assert!(preset_entries("unknown").is_none());
+
+        assert_eq!(parse_task_effort("inherit"), Ok(""));
+        assert_eq!(parse_task_effort("MED"), Ok("medium"));
+        assert!(parse_task_effort("xhigh").is_err());
+
+        assert_eq!(resolve_delegated_effort("xhigh", "medium"), "xhigh");
+        assert_eq!(resolve_delegated_effort("", "medium"), "medium");
+        assert_eq!(resolve_delegated_effort("", ""), "");
+
+        assert!(guardrails_summary("", "", "", "").contains("Pick a preset"));
+        assert_eq!(
+            guardrails_summary("80", "85", "2", "medium"),
+            "Quota stop: 5-hour 80%, weekly 85% · Default task budget: $2 · Subagent effort: medium."
+        );
     }
 }

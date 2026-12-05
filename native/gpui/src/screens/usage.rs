@@ -58,8 +58,8 @@ pub fn compact_unpriced_note(u: &Value) -> String {
 
 /// What a press in the panel asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Act { Compact, Model, Accounts }
-pub fn act_of(id: &str) -> Option<Act> { match id { "compact" => Some(Act::Compact), "model" => Some(Act::Model), "accounts" => Some(Act::Accounts), _ => None } }
+pub enum Act { Compact, Model, Accounts, Guardrails }
+pub fn act_of(id: &str) -> Option<Act> { match id { "compact" => Some(Act::Compact), "model" => Some(Act::Model), "accounts" => Some(Act::Accounts), "guardrails" => Some(Act::Guardrails), _ => None } }
 
 /// The panel, anchored over the composer's box at the chip's right edge (`chip`, `top`: their bounds as last drawn), or None while shut.
 pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &Rc<Cell<Bounds<Pixels>>>, top: &Rc<Cell<Bounds<Pixels>>>, win: (f32, f32)) -> Option<AnyElement> {
@@ -499,6 +499,7 @@ fn act(this: &mut Backplane, what: Act, window: &mut Window, cx: &mut Context<Ba
         /* i18n-ok: Claude's own command, sent as the person would type it */ Act::Compact => { let _ = this.tx.try_send(crate::hub::Command::Send("/compact".into())); }
         Act::Model => this.combo_model(window, cx),
         Act::Accounts => { this.want_focus = true; this.open_settings(cx); this.screens.settings_ui.keys = false; this.screens.settings_ui.hubs = false; this.screens.settings_ui.accounts = true; super::accounts::open_page(this, cx); }
+        Act::Guardrails => { this.want_focus = true; this.open_settings(cx); super::settings::go_page(this, "usage"); }
     }
     cx.notify();
 }
@@ -526,6 +527,7 @@ mod tests {
         assert_eq!(act_of("compact"), Some(Act::Compact));
         assert_eq!(act_of("model"), Some(Act::Model));
         assert_eq!(act_of("accounts"), Some(Act::Accounts));
+        assert_eq!(act_of("guardrails"), Some(Act::Guardrails));
         assert_eq!(act_of("x"), None);
     }
 
