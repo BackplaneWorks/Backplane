@@ -453,11 +453,17 @@ impl Plots {
     }
     /// Pv.revision.ready: the exact revision of the file the plot is of, to the watchers (nothing for a version).
     fn revision(&self, hub: &Arc<Hub>, ky: &str, only: Option<u64>) {
+        self.revision_gen(hub, ky, only, None);
+    }
+    fn revision_gen(&self, hub: &Arc<Hub>, ky: &str, only: Option<u64>, expected_gen: Option<u64>) -> bool {
         let (rev, who): (String, Vec<u64>) = { let st = self.st.lock().unwrap();
-            (st.srcs.get(ky).and_then(|s| s.stamp.as_ref()).map(|s| s.rev.clone()).unwrap_or_default(),
+            let Some(src) = st.srcs.get(ky) else { return false };
+            if expected_gen.is_some_and(|g| src.read_gen != g) { return false }
+            (src.stamp.as_ref().map(|s| s.rev.clone()).unwrap_or_default(),
              st.subs.iter().filter(|(c, v)| only.map_or(true, |o| o == **c) && v.iter().any(|s| s.key == ky)).map(|(c, _)| *c).collect()) };
-        if rev.is_empty() { return }
+        if rev.is_empty() { return true }
         for c in who { hub.push(c, json!({"t":"plotrevision","key":ky,"revision":rev})); }
+        true
     }
     /// Pv.note: a 3D model's note (in its source's info file: the parts with no 3D model on this machine) to its watchers
     fn note(&self, hub: &Arc<Hub>, ky: &str, only: Option<u64>) {
@@ -481,8 +487,16 @@ impl Plots {
         for c in who { hub.push(c, json!({"t":"plot","key":ky,"stage":text,"ms":ms,"about":about})); }
     }
     fn send_to(&self, hub: &Arc<Hub>, ky: &str, p: &Arc<Plot>, only: Option<u64>) {
+        self.send_to_gen(hub, ky, p, only, None);
+    }
+    /// Publish `p` to watchers of `ky` only if `expected_gen` still matches `Src::read_gen` under `self.st`.
+    /// Prevents a late-finishing older render from ever overwriting a newer revision on the client.
+    fn send_to_gen(&self, hub: &Arc<Hub>, ky: &str, p: &Arc<Plot>, only: Option<u64>, expected_gen: Option<u64>) -> bool {
         let mut gone = vec![];
         { let mut st = self.st.lock().unwrap();
+          if let Some(g) = expected_gen {
+              if st.srcs.get(ky).map_or(true, |s| s.read_gen != g) { return false }
+          }
           for (client, subs) in st.subs.iter_mut() {
               if only.map_or(false, |o| o != *client) { continue }
               for sub in subs.iter_mut().filter(|s| s.key == ky) {
@@ -500,6 +514,7 @@ impl Plots {
               }
           } }
         for c in gone { self.stop(c) }
+        true
     }
 
     /// Each watcher of `key` (or just `only`) sent the part frames it has not had yet, in order.
@@ -721,49 +736,55 @@ impl Plots {
                 else if !fits { Some((3, solid::big_for(known, solidread::is_step(&file), asked), None)) } else if native() { me.run_native(&hub, kind, &root, &file, &ky, asked).await } else { me.run_child(kind, &root, &file, &ky, asked).await.map(|(c, t)| (c, t, None)) };
             let after = if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
             let (code, text, made) = match out { Some((c, t, m)) => if before != after { (2, String::new(), None) } else { (c, t, m) }, None => (1, "cannot run the plot reader".into(), None) };
-            let mut again = false;
-            let mut stale = false;
             let plot = if code == 0 { Some(Arc::new(made.unwrap_or_else(|| plot::parse_child(&text)))) } else { None };
-            { let mut st = me.st.lock().unwrap();
+            // Keep `s.busy = true` across publication (`send_to_gen` + `revision_gen`) so no concurrent reader can
+            // race into publication and reorder frames; also verify `s.read_gen == my_gen` under `self.st`.
+            let stale = { let mut st = me.st.lock().unwrap();
               if let Some(s) = st.srcs.get_mut(&ky) {
-                  s.busy = false;
-                  again = std::mem::take(&mut s.again);
                   if s.read_gen != my_gen {
-                      stale = true;
+                      true
                   } else {
                       s.stamp = Some(before.clone());
                       if let Some(p) = &plot { s.plot = Some(p.clone()) }
+                      false
                   }
-              } else { stale = true; } }
-            if stale {
-                if again { me.read(&hub, &ky) }
-                return;
-            }
-            if solid3 {
-                let ms = t0.elapsed().as_millis() as u64;
-                if code == 0 && !is_version(&file) { me.st.lock().unwrap().took.insert(file.clone(), ms); }
-                let mb = plot.as_ref().and_then(|p| p.solid.as_ref()).map_or(0.0, |s| s.d.len() as f64 / 1048576.0);
-                if mb >= 2.0 { say(&format!("Sending the model ({mb:.1} MB)…")) }
-            }
-            match (&plot, code) {
-                (Some(p), _) => {
-                    me.step_stream_end(&ky); // a STEP's streamed parts: the model replaces them, and no part of them comes after it
-                    me.send_to(&hub, &ky, p, None); me.revision(&hub, &ky, None);
-                    if let Some(plan) = parts.take() { me.start_parts(&hub, &ky, &file, before.rev.clone(), plan) }
+              } else { true } };
+            if !stale {
+                if solid3 {
+                    let ms = t0.elapsed().as_millis() as u64;
+                    if code == 0 && !is_version(&file) { me.st.lock().unwrap().took.insert(file.clone(), ms); }
+                    let mb = plot.as_ref().and_then(|p| p.solid.as_ref()).map_or(0.0, |s| s.d.len() as f64 / 1048576.0);
+                    if mb >= 2.0 { say(&format!("Sending the model ({mb:.1} MB)…")) }
                 }
-                (None, 0 | 2) => {} // half written or read again: the next poll sees the file change
-                (None, _) => { // Pv.fail: every watcher told why, and holding nothing
-                    let why: String = text.trim().chars().take(200).collect();
-                    let retryable = is_retryable_err(&why);
-                    // a model refused for its size, not asked for yet: `big`, the page offers "Load it anyway" (kicad.big)
-                    let mut frame = json!({"t":"plot","key":ky,"none":why,"retryable":retryable});
-                    if solid3 && !asked && solid::is_big(&why) { frame["big"] = json!(true) }
-                    let mut st = me.st.lock().unwrap(); let mut gone = vec![];
-                    for (c, subs) in st.subs.iter_mut() { for s in subs.iter_mut().filter(|s| s.key == ky) { s.held.clear(); if !hub.push(*c, frame.clone()) { gone.push(*c) } } }
-                    drop(st); for c in gone { me.stop(c) } }
+                match (&plot, code) {
+                    (Some(p), _) => {
+                        me.step_stream_end(&ky); // a STEP's streamed parts: the model replaces them, and no part of them comes after it
+                        if me.send_to_gen(&hub, &ky, p, None, Some(my_gen)) {
+                            me.revision_gen(&hub, &ky, None, Some(my_gen));
+                            if let Some(plan) = parts.take() { me.start_parts(&hub, &ky, &file, before.rev.clone(), plan) }
+                        }
+                    }
+                    (None, 0 | 2) => {} // half written or read again: the next poll sees the file change
+                    (None, _) => { // Pv.fail: every watcher told why, and holding nothing
+                        let why: String = text.trim().chars().take(200).collect();
+                        let retryable = is_retryable_err(&why);
+                        // a model refused for its size, not asked for yet: `big`, the page offers "Load it anyway" (kicad.big)
+                        let mut frame = json!({"t":"plot","key":ky,"none":why,"retryable":retryable});
+                        if solid3 && !asked && solid::is_big(&why) { frame["big"] = json!(true) }
+                        let mut st = me.st.lock().unwrap(); let mut gone = vec![];
+                        if st.srcs.get(&ky).is_some_and(|s| s.read_gen == my_gen) {
+                            for (c, subs) in st.subs.iter_mut() { for s in subs.iter_mut().filter(|s| s.key == ky) { s.held.clear(); if !hub.push(*c, frame.clone()) { gone.push(*c) } } }
+                        }
+                        drop(st); for c in gone { me.stop(c) } }
+                }
+                if matches!(code, 0 | 2) && (ky.starts_with("2|") || ky.starts_with("3|")) { me.note(&hub, &ky, None) } // Pv.handle PGot
+                if solid3 { say("") }
             }
-            if matches!(code, 0 | 2) && (ky.starts_with("2|") || ky.starts_with("3|")) { me.note(&hub, &ky, None) } // Pv.handle PGot
-            if solid3 { say("") }
+            let again = { let mut st = me.st.lock().unwrap();
+              if let Some(s) = st.srcs.get_mut(&ky) {
+                  if s.read_gen == my_gen { s.busy = false; }
+                  std::mem::take(&mut s.again)
+              } else { false } };
             if again { me.read(&hub, &ky) }
         });
     }
@@ -1742,5 +1763,41 @@ mod tests {
         // Verify KEPT > 4 keeps at least 6 idle sources warm
         assert!(KEPT >= 16);
         plots.stop(3);
+    }
+
+    #[tokio::test]
+    async fn stale_generation_cannot_publish_over_newer_revision() {
+        use crate::{hub::{Cfg, Out}, presenter::Canned};
+        let home = crate::plat::tmp::dir("stale-gen-home");
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let plots = Plots::new(&home);
+        let mut out = hub.attach(4);
+        let ky = key(0, "/p", "/p/board.kicad_pcb");
+        let plot_v1 = Arc::new(Plot { cs: vec![plot::Chunk { sig: 111, layer: 0, color: 1, alpha: 255, mode: 1, width: 100, d: vec![1, 2, 3], info: String::new() }], b: plot::Rect::default(), thick: 1600, solid: None, edge: plot::Rect::default(), note: String::new(), warn: false });
+        let plot_v2 = Arc::new(Plot { cs: vec![plot::Chunk { sig: 222, layer: 0, color: 2, alpha: 255, mode: 1, width: 200, d: vec![4, 5, 6], info: String::new() }], b: plot::Rect::default(), thick: 1600, solid: None, edge: plot::Rect::default(), note: String::new(), warn: false });
+        {
+            let mut st = plots.st.lock().unwrap();
+            st.srcs.insert(ky.clone(), Src { kind: 0, root: "/p".into(), file: "/p/board.kicad_pcb".into(), stamp: Some(Stamp { rev: "rev-2".into(), ok: true }), busy: true, read_gen: 2, plot: Some(plot_v2.clone()), again: false, parts: vec![], stop: None, focus: None, asked: false });
+            st.subs.insert(4, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0 }]);
+        }
+        // Forced interleaving: gen=2 publishes first, then late gen=1 attempts to publish over it.
+        assert!(plots.send_to_gen(&hub, &ky, &plot_v2, None, Some(2)), "current gen=2 must publish");
+        assert!(plots.revision_gen(&hub, &ky, None, Some(2)), "current gen=2 revision must publish");
+        assert!(!plots.send_to_gen(&hub, &ky, &plot_v1, None, Some(1)), "stale gen=1 plot must be dropped");
+        assert!(!plots.revision_gen(&hub, &ky, None, Some(1)), "stale gen=1 revision must be dropped");
+
+        let mut raw_count = 0usize;
+        let mut revs = Vec::new();
+        while let Ok(o) = out.try_recv() {
+            match o {
+                Out::Raw(_) => raw_count += 1,
+                Out::Value(v) if v["t"] == "plotrevision" => revs.push(v["revision"].as_str().unwrap_or("").to_string()),
+                _ => {}
+            }
+        }
+        assert_eq!(raw_count, 1, "only gen=2 plot frame must reach client");
+        assert_eq!(revs, vec!["rev-2".to_string()], "only gen=2 revision must reach client");
+        plots.stop(4);
     }
 }
