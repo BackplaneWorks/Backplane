@@ -166,7 +166,10 @@ miss() { echo "NOT CAPTURED $state: $1"; $E adb exec-out screencap -p > "$OUT/an
 rig_start() {
   W=$(mktemp -d "$BP_TMP/bp-presence-android.XXXXXX"); cp "$HUB" "$W/hub"; mkfifo "$W/in"
   local driver="$HERE/states.py" args=(hold "$1")
-  case "$1" in delivery|conflict) driver="$HERE/android-m3b-rig.py"; args=("$1");; esac
+  case "$1" in
+    delivery|conflict) driver="$HERE/android-m3b-rig.py"; args=("$1");;
+    policy) driver="$HERE/phone-policy-rig.py"; args=("$1");;
+  esac
   env -u DISPLAY -u WAYLAND_DISPLAY -u BACKPLANE_AGENT_OWNER PRESENCE_PORT_A=$PA PRESENCE_PORT_B=$PB PRESENCE_DRAIN_GATE="$W/go" \
     python3 -I "$driver" "$W/hub" "$W" "${args[@]}" < "$W/in" > "$W/rig.out" 2>&1 & RIG=$!
   exec 9> "$W/in"
@@ -728,6 +731,47 @@ CHECK
   fi
 }
 
+policy_looks() {
+  local l=$1 task longer title revoke confirm prefs log
+  task=$(words "$l" task.predispatch.statement | sed 's/{machine}/Lab Mac/g;s@{project}@acme/psu@g')
+  longer=$(words "$l" approval.action.allow.longer)
+  title=$(words "$l" approval.grants.head)
+  revoke=$(words "$l" approval.grants.revoke)
+  confirm=$(words "$l" approval.grants.confirm)
+  prefs=$(words "$l" approval.grants.note)
+  log="$OUT/android-policy-$l.hub.jsonl"
+  $A "am start -n $ACT -d bpgpui://thread/t-bub" >/dev/null 2>&1
+  want "$task" exact && want "$longer" exact || return 1
+  m3b_capture "$l" before "$task" "$longer"
+  m3b_query before > "$log" || return 1
+  tapt "$longer" || return 1
+  local preset
+  preset=$(texts | awk -v template="$(words "$l" approval.action.allow.until)" '
+    BEGIN { split(template, parts, /\{until\}/) }
+    index($0, parts[1]) == 1 && (parts[2] == "" || index($0, parts[2]) > 0) { print; exit }
+  ')
+  [ -n "$preset" ] && tapt "$preset" || return 1
+  m3b_query allowed >> "$log" || return 1
+  settings "$title" && want "$prefs" exact && want "$revoke" exact || return 1
+  m3b_capture "$l" granted "$prefs" "$revoke"
+  tapt "$revoke" && want "$confirm" exact || return 1
+  m3b_capture "$l" confirm "$confirm"
+  m3b_query confirm >> "$log" || return 1
+  tapt "$confirm" && want "$(words "$l" approval.grants.revoked)" exact || return 1
+  m3b_capture "$l" revoked "$(words "$l" approval.grants.revoked)"
+  m3b_query revoked >> "$log" || return 1
+  python3 - "$log" <<'CHECK' || return 1
+import json, sys
+with open(sys.argv[1], encoding="utf8") as f:
+    before, allowed, confirm, revoked = [json.loads(line)["reply"] for line in f]
+assert before["cards"][0]["approval_id"] == "q-phone"
+assert before["tasks"][0]["state"] == "reserved"
+assert not allowed["cards"] and allowed["grants"][0]["scope"] == "until_time"
+assert allowed["grants"][0]["status"] == confirm["grants"][0]["status"] == "active"
+assert revoked["grants"][0]["status"] == "revoked"
+CHECK
+}
+
 m3b_looks() {
   local l mark
   for l in ${M3B_LANGS:-en ja}; do
@@ -738,6 +782,8 @@ m3b_looks() {
     fi
     if [ "$state" = delivery ]; then
       delivery_looks "$l" || miss "delivery proof stopped ($l)"
+    elif [ "$state" = policy ]; then
+      policy_looks "$l" || miss "policy proof stopped ($l)"
     else
       conflict_looks "$l" || miss "conflict proof stopped ($l)"
     fi
@@ -748,7 +794,7 @@ m3b_looks() {
 }
 
 for state in $STATES; do
-  if [ "$state" = delivery ] || [ "$state" = conflict ]; then m3b_looks; continue; fi
+  if [ "$state" = delivery ] || [ "$state" = conflict ] || [ "$state" = policy ]; then m3b_looks; continue; fi
   if [ "$state" = prompt ]; then for how in ${PROMPT_HOW:-allow skip}; do for l in ${PROMPT_LANGS:-en ja}; do ask "$l" "$how"; done; done; continue; fi
   if [ "$state" = cost ]; then cost; continue; fi
   if [ "$state" = onemove ]; then onemove; continue; fi
