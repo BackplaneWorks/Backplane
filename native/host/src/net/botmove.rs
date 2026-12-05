@@ -7,10 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
+
+/// Post-move reason code surfaced on a bot's row when a provider is not yet signed in on the target.
+pub const POST_MOVE_PROVIDER_MISSING: &str = "bot.post_move.provider_missing";
 
 /// Closed set of preflight block reasons sharing the `presence.move.failed.<code>`
 /// namespace with client UX catalogs so blocked preflight and failed move render identically.
@@ -67,11 +69,49 @@ pub const ALL_PREFLIGHT_REASON_CODES: &[&str] = &[
     "presence.move.failed.unsafe_path",
 ];
 
+/// Typed preflight argument matching `presence.args` (`{name, value, as?: "bytes"|"version"|"time"}`)
+/// so clients can format numbers/bytes/versions per locale.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreflightArg {
+    pub name: String,
+    pub value: serde_json::Value,
+    #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
+    pub as_kind: Option<String>,
+}
+
+impl PreflightArg {
+    pub fn text(name: &str, value: impl Into<String>) -> Self {
+        Self {
+            name: name.to_string(),
+            value: serde_json::Value::String(value.into()),
+            as_kind: None,
+        }
+    }
+
+    pub fn bytes(name: &str, bytes: u64) -> Self {
+        Self {
+            name: name.to_string(),
+            value: serde_json::json!(bytes),
+            as_kind: Some("bytes".into()),
+        }
+    }
+
+    pub fn version(name: &str, ver: impl Into<String>) -> Self {
+        Self {
+            name: name.to_string(),
+            value: serde_json::Value::String(ver.into()),
+            as_kind: Some("version".into()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreflightIssue {
     pub reason_code: String,
     pub fix_hint_key: String,
-    pub args: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_move_reason_code: Option<String>,
+    pub args: Vec<PreflightArg>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,76 +151,86 @@ pub fn preflight_check(needs: &PreflightNeeds, target: &TargetCapabilities) -> P
     let mut reasons = Vec::new();
     let mut warnings = Vec::new();
 
-    let mut base_args = BTreeMap::new();
-    base_args.insert("machine".into(), target.name.clone());
+    let machine_arg = PreflightArg::text("machine", &target.name);
 
     if !target.online {
         reasons.push(PreflightIssue {
             reason_code: PreflightReasonCode::TargetAway.as_str().into(),
             fix_hint_key: PreflightReasonCode::TargetAway.fix_hint_key().into(),
-            args: base_args.clone(),
+            post_move_reason_code: None,
+            args: vec![machine_arg.clone()],
         });
     }
     if target.on_probation {
         reasons.push(PreflightIssue {
             reason_code: PreflightReasonCode::TargetOnProbation.as_str().into(),
             fix_hint_key: PreflightReasonCode::TargetOnProbation.fix_hint_key().into(),
-            args: base_args.clone(),
+            post_move_reason_code: None,
+            args: vec![machine_arg.clone()],
         });
     }
     if target.move_in_progress {
         reasons.push(PreflightIssue {
             reason_code: PreflightReasonCode::BotAlreadyMoving.as_str().into(),
             fix_hint_key: PreflightReasonCode::BotAlreadyMoving.fix_hint_key().into(),
-            args: base_args.clone(),
+            post_move_reason_code: None,
+            args: vec![machine_arg.clone()],
         });
     }
     if target.log_read_max < needs.source_log_level {
-        let mut args = base_args.clone();
-        args.insert("needed".into(), needs.source_log_level.to_string());
-        args.insert("found".into(), target.log_read_max.to_string());
         reasons.push(PreflightIssue {
             reason_code: PreflightReasonCode::LogSchemaTooOld.as_str().into(),
             fix_hint_key: PreflightReasonCode::LogSchemaTooOld.fix_hint_key().into(),
-            args,
+            post_move_reason_code: None,
+            args: vec![
+                machine_arg.clone(),
+                PreflightArg::version("needed", needs.source_log_level.to_string()),
+                PreflightArg::version("found", target.log_read_max.to_string()),
+            ],
         });
     }
     let proto_overlap =
         target.proto_min <= needs.source_proto_max && needs.source_proto_min <= target.proto_max;
     if !proto_overlap {
-        let mut args = base_args.clone();
-        args.insert(
-            "needed".into(),
-            format!("{}..={}", needs.source_proto_min, needs.source_proto_max),
-        );
-        args.insert(
-            "found".into(),
-            format!("{}..={}", target.proto_min, target.proto_max),
-        );
         reasons.push(PreflightIssue {
             reason_code: PreflightReasonCode::ProtocolIncompatible.as_str().into(),
             fix_hint_key: PreflightReasonCode::ProtocolIncompatible.fix_hint_key().into(),
-            args,
+            post_move_reason_code: None,
+            args: vec![
+                machine_arg.clone(),
+                PreflightArg::version(
+                    "needed",
+                    format!("{}..={}", needs.source_proto_min, needs.source_proto_max),
+                ),
+                PreflightArg::version(
+                    "found",
+                    format!("{}..={}", target.proto_min, target.proto_max),
+                ),
+            ],
         });
     }
     if target.free_disk_mb < needs.required_disk_mb {
-        let mut args = base_args.clone();
-        args.insert("needed_mb".into(), needs.required_disk_mb.to_string());
-        args.insert("found_mb".into(), target.free_disk_mb.to_string());
         reasons.push(PreflightIssue {
             reason_code: PreflightReasonCode::DiskFull.as_str().into(),
             fix_hint_key: PreflightReasonCode::DiskFull.fix_hint_key().into(),
-            args,
+            post_move_reason_code: None,
+            args: vec![
+                machine_arg.clone(),
+                PreflightArg::bytes("needed", needs.required_disk_mb.saturating_mul(1024 * 1024)),
+                PreflightArg::bytes("found", target.free_disk_mb.saturating_mul(1024 * 1024)),
+            ],
         });
     }
     for prov in &needs.required_providers {
         if !target.signed_in_providers.iter().any(|p| p == prov) {
-            let mut args = base_args.clone();
-            args.insert("provider".into(), prov.clone());
             warnings.push(PreflightIssue {
                 reason_code: PreflightReasonCode::ProviderMissing.as_str().into(),
                 fix_hint_key: PreflightReasonCode::ProviderMissing.fix_hint_key().into(),
-                args,
+                post_move_reason_code: Some(POST_MOVE_PROVIDER_MISSING.into()),
+                args: vec![
+                    machine_arg.clone(),
+                    PreflightArg::text("provider", prov),
+                ],
             });
         }
     }
@@ -203,18 +253,32 @@ pub struct ManifestEntry {
 
 /// Strictly validate a manifest relative path: rejects symlinks, absolute paths,
 /// `..` parent traversal, Windows drive prefixes, and null bytes.
-pub fn validate_manifest_entry(entry: &ManifestEntry) -> Result<(), PreflightReasonCode> {
+/// On failure, returns a structured `PreflightIssue` naming the offending file's basename.
+pub fn validate_manifest_entry(entry: &ManifestEntry) -> Result<(), PreflightIssue> {
+    let fail = || {
+        let basename = Path::new(&entry.rel)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+        PreflightIssue {
+            reason_code: PreflightReasonCode::ManifestUnsafePath.as_str().into(),
+            fix_hint_key: PreflightReasonCode::ManifestUnsafePath.fix_hint_key().into(),
+            post_move_reason_code: None,
+            args: vec![PreflightArg::text("file", basename)],
+        }
+    };
     if entry.is_symlink || entry.rel.is_empty() || entry.rel.contains('\0') || entry.rel.contains('\\') {
-        return Err(PreflightReasonCode::ManifestUnsafePath);
+        return Err(fail());
     }
     let p = Path::new(&entry.rel);
     if p.is_absolute() {
-        return Err(PreflightReasonCode::ManifestUnsafePath);
+        return Err(fail());
     }
     for c in p.components() {
         match c {
             Component::Normal(_) => {}
-            _ => return Err(PreflightReasonCode::ManifestUnsafePath),
+            _ => return Err(fail()),
         }
     }
     Ok(())
@@ -251,11 +315,14 @@ pub enum StageError {
     InvalidBid,
     GapOrMismatch { expected_seq: u64, got_seq: u64 },
     ChainHashMismatch,
+    /// `journal.jsonl` has fewer lines than `head.json` claims (corruption — fail closed).
+    JournalShorterThanHead { head_seq: u64, journal_lines: u64 },
     Io(String),
 }
 
 /// Stages incremental `jl` frames into `<home>/bots-staged/<bid>/` (outside `events.jsonl`)
-/// with hash-chain verification and fsync before advancing `head.json`.
+/// with hash-chain verification, crash-tail reconciliation on open, and Windows-safe atomic
+/// `head.json` replacement (`crate::plat::fs::rename`).
 pub struct WarmStager {
     root: PathBuf,
     head: StagedHead,
@@ -285,6 +352,45 @@ impl WarmStager {
                 hash: String::new(),
             }
         };
+
+        // Crash recovery reconciliation: if a crash happened after appending to `journal.jsonl`
+        // but before `head.json` was atomically renamed, truncate any uncommitted tail beyond
+        // `head.seq` so a retried delta NEVER appends duplicate lines. Fail closed if shorter!
+        let journal_path = root.join("journal.jsonl");
+        if journal_path.exists() {
+            let f = File::open(&journal_path).map_err(|e| StageError::Io(e.to_string()))?;
+            let lines: Vec<String> = BufReader::new(f)
+                .lines()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| StageError::Io(e.to_string()))?;
+            let count = lines.len() as u64;
+            if count < head.seq {
+                return Err(StageError::JournalShorterThanHead {
+                    head_seq: head.seq,
+                    journal_lines: count,
+                });
+            }
+            if count > head.seq {
+                let tmp = root.join("journal.jsonl.reconcile");
+                let mut tf = File::create(&tmp).map_err(|e| StageError::Io(e.to_string()))?;
+                for l in lines.into_iter().take(head.seq as usize) {
+                    tf.write_all(l.as_bytes())
+                        .map_err(|e| StageError::Io(e.to_string()))?;
+                    tf.write_all(b"\n")
+                        .map_err(|e| StageError::Io(e.to_string()))?;
+                }
+                tf.sync_data().map_err(|e| StageError::Io(e.to_string()))?;
+                drop(tf);
+                crate::plat::fs::rename(&tmp, &journal_path)
+                    .map_err(|e| StageError::Io(e.to_string()))?;
+            }
+        } else if head.seq > 0 {
+            return Err(StageError::JournalShorterThanHead {
+                head_seq: head.seq,
+                journal_lines: 0,
+            });
+        }
+
         Ok(Self { root, head })
     }
 
@@ -293,7 +399,8 @@ impl WarmStager {
     }
 
     /// Apply an incremental `JournalDelta`, verifying contiguous `from_seq`, `prev_hash`,
-    /// and `end_hash`, fsyncing `journal.jsonl` and atomically replacing `head.json`.
+    /// and `end_hash`, fsyncing `journal.jsonl` and atomically replacing `head.json` via
+    /// `crate::plat::fs::rename`.
     pub fn apply_delta(&mut self, delta: &JournalDelta) -> Result<StagedHead, StageError> {
         if delta.from_seq != self.head.seq {
             return Err(StageError::GapOrMismatch {
@@ -340,7 +447,8 @@ impl WarmStager {
             .map_err(|e| StageError::Io(e.to_string()))?;
         hf.sync_data().map_err(|e| StageError::Io(e.to_string()))?;
         drop(hf);
-        fs::rename(&head_tmp, &head_path).map_err(|e| StageError::Io(e.to_string()))?;
+        crate::plat::fs::rename(&head_tmp, &head_path)
+            .map_err(|e| StageError::Io(e.to_string()))?;
 
         self.head = new_head.clone();
         Ok(new_head)
@@ -395,7 +503,7 @@ mod tests {
             name: "Lab Mac".into(),
             online: true,
             on_probation: false,
-            log_read_max: 12, // newer reader >= source_log_level 11!
+            log_read_max: 12,
             proto_min: 3,
             proto_max: 5,
             free_disk_mb: 2048,
@@ -409,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn preflight_blocks_probation_old_log_and_disk_full_with_fix_hints() {
+    fn preflight_blocks_probation_old_log_and_disk_full_with_typed_args_and_post_move_code() {
         let needs = PreflightNeeds {
             bid: "B01MOVE".into(),
             source_log_level: 12,
@@ -436,12 +544,26 @@ mod tests {
         assert!(codes.contains(&"presence.move.failed.target_probation"));
         assert!(codes.contains(&"presence.move.failed.log_too_old"));
         assert!(codes.contains(&"presence.move.failed.disk_full"));
+
+        // Verify typed "bytes" arg on disk_full.
+        let disk = v
+            .reasons
+            .iter()
+            .find(|r| r.reason_code == "presence.move.failed.disk_full")
+            .unwrap();
+        assert!(disk.args.iter().any(|a| a.name == "needed" && a.as_kind.as_deref() == Some("bytes")));
+
+        // Verify post_move_reason_code on provider_missing warning.
         assert_eq!(v.warnings.len(), 1);
         assert_eq!(v.warnings[0].reason_code, "presence.move.failed.provider_missing");
+        assert_eq!(
+            v.warnings[0].post_move_reason_code.as_deref(),
+            Some(POST_MOVE_PROVIDER_MISSING)
+        );
     }
 
     #[test]
-    fn manifest_rejects_symlinks_and_path_traversal() {
+    fn manifest_rejects_symlinks_and_path_traversal_naming_basename() {
         assert!(validate_manifest_entry(&ManifestEntry {
             rel: "notes/memory.md".into(),
             size: 10,
@@ -449,68 +571,77 @@ mod tests {
             is_symlink: false,
         })
         .is_ok());
-        assert_eq!(
-            validate_manifest_entry(&ManifestEntry {
-                rel: "../secrets/vault.json".into(),
-                size: 10,
-                sha256: "abc".into(),
-                is_symlink: false,
-            }),
-            Err(PreflightReasonCode::ManifestUnsafePath)
-        );
-        assert_eq!(
-            validate_manifest_entry(&ManifestEntry {
-                rel: "link.txt".into(),
-                size: 10,
-                sha256: "abc".into(),
-                is_symlink: true,
-            }),
-            Err(PreflightReasonCode::ManifestUnsafePath)
-        );
+
+        let err = validate_manifest_entry(&ManifestEntry {
+            rel: "../secrets/vault.json".into(),
+            size: 10,
+            sha256: "abc".into(),
+            is_symlink: false,
+        })
+        .unwrap_err();
+        assert_eq!(err.reason_code, "presence.move.failed.unsafe_path");
+        assert!(err.args.iter().any(|a| a.name == "file" && a.value == "vault.json"));
+
+        let err2 = validate_manifest_entry(&ManifestEntry {
+            rel: "dir/link.txt".into(),
+            size: 10,
+            sha256: "abc".into(),
+            is_symlink: true,
+        })
+        .unwrap_err();
+        assert_eq!(err2.reason_code, "presence.move.failed.unsafe_path");
+        assert!(err2.args.iter().any(|a| a.name == "file" && a.value == "link.txt"));
     }
 
     #[test]
-    fn warm_stager_verifies_hash_chain_and_persists_incremental_deltas() {
-        let dir = std::env::temp_dir().join(format!("bp-botmove-test-{}", std::process::id()));
+    fn warm_stager_recovers_crash_between_journal_append_and_head_rename() {
+        let dir = std::env::temp_dir().join(format!("bp-botmove-crash-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        let mut stager = WarmStager::open(&dir, "B01WARM").unwrap();
         let l1 = r#"{"$":"ThreadMsg","n":1}"#.to_string();
         let l2 = r#"{"$":"RecallNoted","n":2}"#.to_string();
         let h1 = chain_hash("", &l1);
         let h2 = chain_hash(&h1, &l2);
 
-        // Tampered end_hash MUST be rejected without advancing head.
-        let bad = stager.apply_delta(&JournalDelta {
-            bid: "B01WARM".into(),
-            from_seq: 0,
-            prev_hash: String::new(),
-            lines: vec![l1.clone(), l2.clone()],
-            end_seq: 2,
-            end_hash: "tampered".into(),
-        });
-        assert_eq!(bad, Err(StageError::ChainHashMismatch));
-        assert_eq!(stager.head().seq, 0);
+        {
+            let mut stager = WarmStager::open(&dir, "B01CRASH").unwrap();
+            stager
+                .apply_delta(&JournalDelta {
+                    bid: "B01CRASH".into(),
+                    from_seq: 0,
+                    prev_hash: String::new(),
+                    lines: vec![l1.clone()],
+                    end_seq: 1,
+                    end_hash: h1.clone(),
+                })
+                .unwrap();
 
-        // Valid delta advances head and persists to disk.
-        let head = stager
+            // Simulate crash AFTER appending l2 to journal.jsonl but BEFORE updating head.json!
+            let jp = dir.join("bots-staged").join("B01CRASH").join("journal.jsonl");
+            let mut f = OpenOptions::new().append(true).open(&jp).unwrap();
+            writeln!(f, "{l2}").unwrap();
+            f.sync_data().unwrap();
+        }
+
+        // Reopen MUST reconcile/truncate uncommitted l2 back to head.seq=1,
+        // so retrying delta (1 -> 2) produces exactly [l1, l2] with ZERO duplicates!
+        let mut recovered = WarmStager::open(&dir, "B01CRASH").unwrap();
+        assert_eq!(recovered.head().seq, 1);
+        assert_eq!(recovered.staged_lines().unwrap(), vec![l1.clone()]);
+
+        let h_final = recovered
             .apply_delta(&JournalDelta {
-                bid: "B01WARM".into(),
-                from_seq: 0,
-                prev_hash: String::new(),
-                lines: vec![l1.clone(), l2.clone()],
+                bid: "B01CRASH".into(),
+                from_seq: 1,
+                prev_hash: h1,
+                lines: vec![l2.clone()],
                 end_seq: 2,
-                end_hash: h2.clone(),
+                end_hash: h2,
             })
             .unwrap();
-        assert_eq!(head.seq, 2);
-        assert_eq!(head.hash, h2);
-
-        // Reopen from disk -> resumes seamlessly from seq 2.
-        let reopened = WarmStager::open(&dir, "B01WARM").unwrap();
-        assert_eq!(reopened.head().seq, 2);
-        assert_eq!(reopened.staged_lines().unwrap(), vec![l1, l2]);
+        assert_eq!(h_final.seq, 2);
+        assert_eq!(recovered.staged_lines().unwrap(), vec![l1, l2]);
         let _ = fs::remove_dir_all(&dir);
     }
 

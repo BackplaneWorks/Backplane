@@ -159,14 +159,55 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             match crate::net::start::registry(&hub.cfg.home) { Some(r) => ok(json!({"added": r.adopt(&ds).unwrap_or(0)})), None => no("no device registry") }
         }
         "home.secret" => {
-            let (name, value, purpose) = (gs(p, "name"), gs(p, "value"), gs(p, "purpose"));
+            let (name, purpose) = (gs(p, "name"), gs(p, "purpose"));
+            let owned_val;
+            let value = if let Some(sealed_val) = p.get("sealed") {
+                let Ok(env) = serde_json::from_value::<custody::SealedCustodyEnvelope>(sealed_val.clone()) else {
+                    return no("invalid sealed custody envelope");
+                };
+                let mid = crate::bots::api::of(hub).map(|bots| bots.my_mid()).unwrap_or_default();
+                let key = custody::derive_sealing_key(link.as_bytes(), &mid);
+                let Ok(pt) = custody::open_secret(&key, &env, &env.bid, env.term, name) else {
+                    return no("sealed custody verification failed");
+                };
+                let Ok(s) = String::from_utf8(pt) else { return no("sealed secret is not utf-8") };
+                owned_val = s;
+                owned_val.as_str()
+            } else {
+                gs(p, "value")
+            };
             use crate::settings::vault as v;
             let r = if v::reserved(name) { if v::own_get(name).is_some() { "kept".to_string() } else { v::own_put(name, value, purpose) } }
                     else if v::names().iter().any(|n| n == name) { "kept".to_string() } else { v::put(name, value, purpose, "home move") };
             if r.starts_with("fail") { no(&r) } else { ok(json!({})) }
         }
+        "bot.stage.delta" => {
+            let Ok(delta) = serde_json::from_value::<botmove::JournalDelta>(p.clone()) else {
+                return no("invalid journal delta");
+            };
+            let home = hub.cfg.home.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut stager = botmove::WarmStager::open(&home, &delta.bid)?;
+                stager.apply_delta(&delta)
+            })
+            .await
+            {
+                Ok(Ok(head)) => ok(json!({"seq": head.seq, "hash": head.hash})),
+                Ok(Err(e)) => no(&format!("stage delta failed: {e:?}")),
+                Err(e) => no(&e.to_string()),
+            }
+        }
         "home.file" => {
             let (root, rel) = (gs(p, "root"), gs(p, "rel"));
+            let entry = botmove::ManifestEntry {
+                rel: rel.to_string(),
+                size: 0,
+                sha256: String::new(),
+                is_symlink: p["is_symlink"].as_bool().unwrap_or(false),
+            };
+            if let Err(issue) = botmove::validate_manifest_entry(&entry) {
+                return json!({"ok": false, "error": "unsafe manifest path", "reason_code": issue.reason_code, "issue": issue});
+            }
             if !rel_ok(root, rel) { return no("not a path a move writes") }
             let Some(dir) = root_dir(hub, root) else { return no("no such root") };
             use base64::Engine as _;
@@ -522,7 +563,17 @@ async fn signed_here(hub: &Arc<Hub>, cli: &crate::agents::proc::Cli, provider: &
 pub async fn ready_here(hub: &Arc<Hub>, providers: Vec<String>) -> Value {
     let cli = crate::agents::proc::Cli::from_env(); let mut ps = serde_json::Map::new();
     for p in providers.iter().take(12) { ps.insert(p.clone(), signed_here(hub, &cli, p).await); }
-    json!({"version": hub.cfg.version, "commit": hub.cfg.commit, "disk_mb": disk_mb(&hub.cfg.home), "mem_mb": mem_mb(), "providers": ps})
+    let on_probation = hub.setting("update.probation").await.unwrap_or_default() == "on";
+    json!({
+        "version": hub.cfg.version,
+        "commit": hub.cfg.commit,
+        "log_read_max": 12u32,
+        "proto": {"min": 3u32, "max": 4u32},
+        "on_probation": on_probation,
+        "disk_mb": disk_mb(&hub.cfg.home),
+        "mem_mb": mem_mb(),
+        "providers": ps
+    })
 }
 /// The providers the threads that move run on (the uberbot's, the bots', their routines'): the threads of no project.
 pub fn providers_of(lines: &[String]) -> Vec<String> {
@@ -544,12 +595,51 @@ fn provider_issue(name: &str, st: &Value, p: &str) -> Option<String> {
     if s["installed"] == false && s["signed"] != "yes" { Some(format!("{nm} is not installed on {name}")) }
     else if s["signed"] == "no" { Some(format!("{nm} is not signed in on {name}")) } else { None }
 }
-/// What stops a move to `name`, one reason each, from the receiver's answer `st` (an empty list: ready): another build, too little disk or memory,
-/// and the uberbot's own provider (`uber`) without a sign-in there. The other bots' providers are `warnings`: the fallback order covers a bot whose
-/// provider is missing there until it is signed in (the person's rule, Nov 11). `need_mb`: the room the carry takes there.
+/// Build a structured `PreflightVerdict` from a receiver's `home.ready` payload.
+pub fn preflight_verdict(name: &str, st: &Value, need_mb: u64, need_providers: &[String]) -> botmove::PreflightVerdict {
+    let signed_in: Vec<String> = need_providers
+        .iter()
+        .filter(|p| provider_issue(name, st, p).is_none())
+        .cloned()
+        .collect();
+    let needs = botmove::PreflightNeeds {
+        bid: String::new(),
+        source_log_level: 11,
+        source_proto_min: 3,
+        source_proto_max: 4,
+        required_disk_mb: need_mb,
+        required_providers: need_providers.to_vec(),
+    };
+    let target = botmove::TargetCapabilities {
+        mid: gs(st, "mid").to_string(),
+        name: name.to_string(),
+        online: true,
+        on_probation: st["on_probation"].as_bool().unwrap_or(false),
+        log_read_max: st["log_read_max"].as_u64().unwrap_or(11) as u32,
+        proto_min: st["proto"]["min"].as_u64().unwrap_or(3) as u32,
+        proto_max: st["proto"]["max"].as_u64().unwrap_or(4) as u32,
+        free_disk_mb: st["disk_mb"].as_u64().unwrap_or(need_mb),
+        signed_in_providers: signed_in,
+        move_in_progress: false,
+    };
+    botmove::preflight_check(&needs, &target)
+}
+
+/// What stops a move to `name`, one reason each, from the receiver's answer `st` (an empty list: ready):
+/// compatible log/proto (or equal build for legacy peers without `log_read_max`), too little disk or memory,
+/// and the uberbot's own provider (`uber`) without a sign-in there.
 pub fn reasons(name: &str, me: (&str, &str), st: &Value, uber: &str, need_mb: u64) -> Vec<String> {
     let mut r = vec![];
-    if gs(st, "version") != me.0 || gs(st, "commit") != me.1 { r.push(format!("{name} runs another build ({} {}; this one is {} {}): update it first", gs(st, "version"), gs(st, "commit"), me.0, me.1)) }
+    if st["log_read_max"].is_u64() {
+        let v = preflight_verdict(name, st, need_mb, &[uber.to_string()]);
+        for issue in &v.reasons {
+            if issue.reason_code != "presence.move.failed.disk_full" {
+                r.push(issue.reason_code.clone());
+            }
+        }
+    } else if gs(st, "version") != me.0 || gs(st, "commit") != me.1 {
+        r.push(format!("{name} runs another build ({} {}; this one is {} {}): update it first", gs(st, "version"), gs(st, "commit"), me.0, me.1));
+    }
     if let Some(why) = provider_issue(name, st, uber) { r.push(format!("{why}: the uberbot runs on it, so sign in there first")) }
     if let Some(d) = st["disk_mb"].as_u64() { if d < need_mb { r.push(format!("{name} has {d} MB of disk free; the move needs about {need_mb} MB")) } }
     if let Some(m) = st["mem_mb"].as_u64() { if m < MIN_MEM_MB { r.push(format!("{name} has {m} MB of memory free; Uberbot needs about {MIN_MEM_MB} MB")) } }
@@ -579,7 +669,19 @@ pub async fn check(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
     let need_mb = (bytes >> 20) * 3 + 512; // the log and its fold, twice over, and room to run
     let rs = reasons(&name, (&hub.cfg.version, &hub.cfg.commit), &st, &uber, need_mb);
     let ws = warnings(&name, &st, &uber, &need);
-    Ok(json!({"ready": rs.is_empty(), "reasons": rs, "warnings": ws, "machine": name, "needs": need, "uber": uber, "checks": st}))
+    let verdict = preflight_verdict(&name, &st, need_mb, &need);
+    let reason_code = verdict.reasons.first().map(|i| i.reason_code.as_str());
+    Ok(json!({
+        "ready": rs.is_empty() && verdict.ready,
+        "reasons": rs,
+        "warnings": ws,
+        "verdict": verdict,
+        "reason_code": reason_code,
+        "machine": name,
+        "needs": need,
+        "uber": uber,
+        "checks": st
+    }))
 }
 
 // ---- the sending side ----
@@ -1225,5 +1327,60 @@ mod tests {
 
         *STATE.lock().unwrap() = None;
         WARN.lock().unwrap().clear();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn warm_preflight_manifest_guard_and_stage_delta_handlers() {
+        // 1. Different-commit hubs with compatible log_read_max >= 11 + proto overlap PASS!
+        let st_compat = json!({
+            "version": "0.18.0",
+            "commit": "different-commit-sha",
+            "log_read_max": 12,
+            "proto": {"min": 3, "max": 4},
+            "on_probation": false,
+            "disk_mb": 4096,
+            "mem_mb": 2048,
+            "providers": {"claude": {"installed": true, "signed": "yes"}}
+        });
+        assert!(reasons("Lab Mac", ("0.17.0", "old-sha"), &st_compat, "claude", 512).is_empty());
+        let v_ok = preflight_verdict("Lab Mac", &st_compat, 512, &["claude".into()]);
+        assert!(v_ok.ready);
+
+        // 2. Incompatible log_read_max (10 < 11) FAILS with structured PreflightVerdict.
+        let mut st_old = st_compat.clone();
+        st_old["log_read_max"] = json!(10);
+        let v_old = preflight_verdict("Lab Mac", &st_old, 512, &["claude".into()]);
+        assert!(!v_old.ready);
+        assert_eq!(v_old.reasons[0].reason_code, "presence.move.failed.log_too_old");
+
+        // 3. Handler-level checks: unsafe home.file paths rejected, bot.stage.delta stages cleanly.
+        let home = crate::plat::tmp::dir("hm-warm-handlers");
+        let hub = Hub::start(
+            crate::hub::Cfg { home: home.to_path_buf(), version: "0.17.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+
+        let bad_trav = serve(&hub, "L", "home.file", &json!({"root":"home","rel":"../secrets/vault.json","off":0,"b64":"YWJj"})).await;
+        assert_eq!(bad_trav["ok"], false);
+        assert_eq!(bad_trav["reason_code"], "presence.move.failed.unsafe_path");
+
+        let bad_sym = serve(&hub, "L", "home.file", &json!({"root":"home","rel":"mail/link.txt","is_symlink":true,"off":0,"b64":"YWJj"})).await;
+        assert_eq!(bad_sym["ok"], false);
+        assert_eq!(bad_sym["reason_code"], "presence.move.failed.unsafe_path");
+
+        let line = r#"{"$":"RecallNoted","n":1}"#.to_string();
+        let h1 = botmove::chain_hash("", &line);
+        let delta = botmove::JournalDelta {
+            bid: "B01HANDLER".into(),
+            from_seq: 0,
+            prev_hash: String::new(),
+            lines: vec![line],
+            end_seq: 1,
+            end_hash: h1.clone(),
+        };
+        let staged = serve(&hub, "L", "bot.stage.delta", &serde_json::to_value(&delta).unwrap()).await;
+        assert_eq!(staged["ok"], true, "{staged}");
+        assert_eq!(staged["seq"], 1);
+        assert_eq!(staged["hash"], h1);
     }
 }
