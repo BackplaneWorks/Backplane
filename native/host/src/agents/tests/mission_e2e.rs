@@ -102,6 +102,12 @@ async fn scoped(hub: &Arc<Hub>, ag: &Arc<Agents>, extra: Value, tasks: Value) ->
     // each thread has its role's settings and belongs to the mission; only the validator is read-only
     assert_eq!((setting(&ev, &format!("effort.{s1}")), setting(&ev, &format!("review.ro.{s1}")), setting(&ev, &format!("review.ro.{val}"))), ("high".to_string(), String::new(), "pin".to_string()));
     for t in [&s1, &s2, &s3, &val] { assert_eq!(setting(&ev, &mission::of_key(t)), id, "{t}") }
+    // and from the commit that creates it, before its first message: an end that comes at once is still the mission's to take
+    for t in [&s1, &s2, &s3, &val] {
+        let bound = pos(&ev, "the thread is bound", |e| is(e, "SettingSet") && e["key"] == mission::of_key(t).as_str());
+        assert!(bound > pos(&ev, "the thread", |e| is(e, "ThreadCreated") && e["id"] == t.as_str()) && bound < pos(&ev, "its first message", |e| is(e, "MessagePosted") && e["thread"] == t.as_str()), "{t}");
+        assert_eq!(ev.iter().filter(|e| is(e, "SettingSet") && e["key"] == mission::of_key(t).as_str()).count(), 1, "{t} is bound once");
+    }
     // each is told its own part only; a later task gets the handoff of the task it needs; the validator gets the milestone's assertions and handoffs
     let (b1, b3, bv) = (brief_of(&ev, &s1), brief_of(&ev, &s3), brief_of(&ev, &val));
     assert!(b1.starts_with(&format!("[Backplane mission {id}] You are doing one task")) && b1.contains("Mission: A small sensor board.") && b1.contains("Task s1 (role schematic): Power\n\nDraw the power sheet."), "{b1}");
@@ -274,6 +280,54 @@ async fn scoped(hub: &Arc<Hub>, ag: &Arc<Agents>, extra: Value, tasks: Value) ->
     ag.shutdown();
 }
 
+/// A one-task mission at its validator: the mission and the validator's thread.
+async fn at_validator(hub: &Arc<Hub>, ag: &Arc<Agents>) -> (Mission, String) {
+    let ask = scoped(hub, ag, json!({}), json!([{"id":"w1","role":"worker","prompt":"Do the work.","asserts":["VAL-A-001"]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let m = mission_when(hub, "the validator", |m| !m.milestones[0].validator.is_empty()).await; let val = m.milestones[0].validator.clone(); (m, val)
+}
+
+/// The orchestrator's thread settled while its mission worked (it only waits, so it looks idle). A settled thread files what the hub sends
+/// it and starts no turn: the fix note brings it back first, then starts its turn, or the mission would wait for fixes nobody plans.
+#[tokio::test(flavor = "multi_thread")] async fn a_fix_note_reaches_a_settled_orchestrator() {
+    let (hub, ag, _sd) = mission_up("mi10", |w| codex_log(w)).await;
+    let (_, val) = at_validator(&hub, &ag).await;
+    ag.commit_events(vec![json!({"$":"ThreadSettled","id":T1,"manual":false,"at":now_s()})]).await;
+    assert!(ag.world().await.threads.get(T1).is_some_and(|t| t.settled), "the orchestrator's thread is settled");
+    let from = len(&hub).await;
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":["VAL-A-001"],"notes":"It does not work."})).await; assert!(ok, "{r}");
+    let ev = until(&hub, from, 60, |ev| ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1)).await;
+    let back = pos(&ev, "the thread is brought back", |e| is(e, "ThreadUnsettled") && e["id"] == T1);
+    let note = pos(&ev, "the note", |e| is(e, "MessagePosted") && e["thread"] == T1 && e["role"] == "system");
+    let turn = pos(&ev, "its turn", |e| turn_is(e, "running") && e["thread"] == T1);
+    assert!(back < note && note < turn, "brought back, then told, then at work: {back} {note} {turn}");
+    assert_eq!(ev[note]["msg"], format!("t:{val}:mi-M1-r1")); assert!(ev[note]["text"].as_str().unwrap().contains("(fix round 1 of 3): VAL-A-001.\n\nIt does not work."), "{}", ev[note]);
+    assert!(ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1), "the orchestrator's turn ran: {:?}", said(&ev));
+    assert!(!ag.world().await.threads.get(T1).is_some_and(|t| t.settled), "it is not settled any more");
+    let m = mission_when(&hub, "the note left the outbox", |m| m.outbox.is_empty() && m.told == ["M1-r1"]).await; assert!(m.state == State::Running && m.milestones[0].fixing, "{m:?}");
+    assert_eq!(told(&log_from(&hub, 0).await).len(), 1, "one note"); ag.shutdown();
+}
+
+/// A note counts as delivered by its marker, and the marker is written in the commit that posts the note: at no moment is the note in the
+/// thread and still owed (it would be sent twice), or marked and not in the thread (it would be lost).
+#[tokio::test(flavor = "multi_thread")] async fn the_told_marker_is_in_the_posts_commit() {
+    let (hub, ag, _sd) = mission_up("mi11", |w| codex_log(w)).await;
+    let (m, val) = at_validator(&hub, &ag).await; let mark = mission::told_key(&m.id, "M1-r1");
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":["VAL-A-001"],"notes":"It does not work."})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| !setting(ev, &mark).is_empty() && ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1)).await;
+    assert_eq!(setting(&ev, &mark), "1", "the note's marker: {:?}", said(&ev));
+    // the marker lies inside the commit that starts the orchestrator's turn: after the message, before what that commit writes after it
+    let post = pos(&ev, "the note", |e| is(e, "MessagePosted") && e["thread"] == T1 && e["role"] == "system");
+    let at = pos(&ev, "its marker", |e| is(e, "SettingSet") && e["key"] == mark.as_str());
+    let last = pos(&ev, "the turn's input", |e| is(e, "SettingSet") && e["key"] == format!("fallback.input.{T1}").as_str());
+    assert!(post < at && at < last, "the marker is written with the message: {post} {at} {last}");
+    assert_eq!((told(&ev).len(), ev.iter().filter(|e| is(e, "SettingSet") && e["key"] == mark.as_str()).count()), (1, 1), "one message, one marker");
+    // delivered, the note is out of the outbox, and pumping the mission again sends nothing
+    let m = mission_when(&hub, "the note left the outbox", |m| m.outbox.is_empty() && m.told == ["M1-r1"]).await; assert!(m.milestones[0].fixing, "{m:?}");
+    ag.mission_pump(&m.id).await; tokio::time::sleep(Duration::from_millis(300)).await;
+    let ev = log_from(&hub, 0).await; assert_eq!(told(&ev).len(), 1, "one note, however often the mission is pumped: {:?}", told(&ev)); ag.shutdown();
+}
+
 fn ev_line(v: Value) -> String { format!("{v}\n") }
 fn kept(state: State, tasks: Vec<Task>) -> Mission {
     let mut m = Mission { id: "miA".into(), project: "p1".into(), brief: "A small board.".into(), thread: T1.into(), state, parallel: 1, contract: vec!["VAL-A-001".into()], ..Default::default() };
@@ -325,6 +379,26 @@ fn kept_log(w: &Path, n: usize, m: &Mission, extra: &str) -> String {
     let ev = log_from(&hub, 0).await; assert!(!ev.iter().any(|e| is(e, "AskClosed")) && count(&ev, "TaskDelegated") == 0, "the ask stays open and nothing starts");
     ag.answer("q7", APPROVE_YES).await.unwrap();
     mission_when(&hub, "approved after the restart, it runs", |m| done(m, "w1") && !m.milestones[0].validator.is_empty()).await; ag.shutdown();
+}
+
+/// The hub stopped a moment after it counted a note's first try and before the message was in the log: at the next start the note is sent
+/// again without waiting for its gap, as a new message, and leaves the outbox. The mission was paused meanwhile: it is still told what it
+/// is owed, and it stays paused.
+#[tokio::test(flavor = "multi_thread")] async fn a_restart_sends_a_note_that_was_still_owed() {
+    let child = tid(1);
+    let w1 = Task { id: "w1".into(), role: "worker".into(), prompt: "First.".into(), asserts: vec!["VAL-A-001".into()], state: TaskState::Done, thread: child.clone(), ..Default::default() };
+    let mut m = kept(State::Paused, vec![w1]); m.why = "paused by its orchestrator".into();
+    m.milestones[0].round = 1; m.milestones[0].failed = vec!["VAL-A-001".into()]; m.milestones[0].fixing = true;
+    assert!(m.note("M1-r1", "", &child, "Milestone M1 failed its validation: it does not work. Plan the fixes.")); m.tried("M1-r1", now_s());
+    let (hub, ag, _sd) = mission_up("mi12", |w| kept_log(w, 2, &m, "")).await;
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty() && ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1)).await;
+    let note = told(&ev).first().cloned().cloned().unwrap_or_else(|| panic!("the owed note was not sent: {:?}", said(&ev)));
+    assert_eq!(note["msg"], format!("t:{child}:mi-M1-r1-2"), "the second try is a message of its own");
+    assert_eq!(note["text"], "Milestone M1 failed its validation: it does not work. Plan the fixes.");
+    assert!(ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1), "the orchestrator's turn ran");
+    assert_eq!(setting(&ev, &mission::told_key("miA", "M1-r1")), "1");
+    let m = mission_when(&hub, "the note left the outbox", |m| m.outbox.is_empty() && m.told == ["M1-r1"]).await; assert_eq!(m.state, State::Paused, "{m:?}");
+    assert_eq!(told(&log_from(&hub, 0).await).len(), 1, "one note"); ag.shutdown();
 }
 
 /// A mission of `milestones` with one assertion, scoped and waiting for the person; the approval's ask id.

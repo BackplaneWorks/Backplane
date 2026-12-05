@@ -6,8 +6,9 @@
 //! This file is the pure core: the mission as data, the checks a plan must pass, the transitions, and `next`, which says what the hub
 //! does now. It starts no thread and reads no file; the hub's tools drive it (and keep it in the log) and are not in this file.
 #![allow(dead_code)] // a few readers are for the client's view of a mission, which is not in this change
-pub mod brief;
-pub mod gates;
+// the children are named by path: a program that takes this file in by `#[path]` (bin/screen-audit.rs) would look for them beside itself
+#[path = "missions/brief.rs"] pub mod brief;
+#[path = "missions/gates.rs"] pub mod gates;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +19,14 @@ pub const GATES: [&str; 5] = ["erc_zero", "drc_zero", "unrouted_zero", "gerber_c
 pub const VALIDATOR: &str = "validator";
 /// Fix rounds a milestone gets before the mission pauses for the person, when the mission names none.
 pub const MAX_ROUNDS: u32 = 3;
+/// Times a note is sent before the mission pauses and says it could not reach the thread.
+pub const NOTE_TRIES: u32 = 5;
+/// Seconds between two tries of one note.
+pub const NOTE_GAP_S: u64 = 120;
+/// The most of a note's text that is kept (characters): it waits inside the mission's own record.
+pub const NOTE_MAX: usize = 12000;
+/// The keys of delivered notes a mission remembers (the newest).
+pub const TOLD_KEEP: usize = 200;
 
 /// Who does a kind of task: the thread it runs in is started with exactly this (delegate_task's provider, model, effort, speed, account, read_only).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +85,30 @@ pub struct Milestone {
 #[serde(rename_all = "snake_case")]
 pub enum State { #[default] Scoping, Awaiting, Running, Paused, Done }
 
+/// A message the hub owes one of the mission's threads. It waits in the mission's outbox until the log holds its marker, which is written
+/// with the message itself: a busy thread, an error or a restart delays a note and never loses it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    /// what it is about, once per mission (`M1-r1`: milestone M1's first fix round)
+    #[serde(default)] pub key: String,
+    /// the thread it goes to ("": the orchestrator's)
+    #[serde(default)] pub to: String,
+    /// the thread it comes from (a validator's, or the task's whose work Backplane's own check faulted)
+    #[serde(default)] pub from: String,
+    #[serde(default)] pub text: String,
+    /// times it was sent since the mission last went on: it has NOTE_TRIES, then the mission pauses for the person
+    #[serde(default)] pub tries: u32,
+    /// times it was ever sent: each send is a message of its own
+    #[serde(default)] pub sent: u32,
+    /// when it was last sent (seconds)
+    #[serde(default)] pub at: u64,
+}
+impl Note {
+    /// The id of the message the send it is at goes as. The first send's is the id a mission's note always had; a later one says which it
+    /// is, because a thread takes a message id once.
+    pub fn msg(&self) -> String { if self.sent <= 1 { format!("t:{}:mi-{}", self.from, self.key) } else { format!("t:{}:mi-{}-{}", self.from, self.key, self.sent) } }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mission {
     pub id: String,
@@ -98,6 +131,10 @@ pub struct Mission {
     #[serde(default)] pub max_rounds: u32,
     /// tasks at work at once (0: 1)
     #[serde(default)] pub parallel: usize,
+    /// what the hub still owes the mission's threads (a fix note to the orchestrator), each until its marker is in the log
+    #[serde(default)] pub outbox: Vec<Note>,
+    /// the keys of the notes that were delivered (the newest TOLD_KEEP), and `lost-<key>` for one the person was told could not be
+    #[serde(default)] pub told: Vec<String>,
 }
 
 /// What the hub does now.
@@ -209,7 +246,13 @@ impl Mission {
     pub fn revise(&mut self) -> Result<(), String> { if self.state != State::Awaiting { return Err("there is no plan waiting for approval".into()) } self.state = State::Scoping; Ok(()) }
     pub fn approve(&mut self) -> Result<(), String> { if self.state != State::Awaiting { return Err("there is no plan waiting for approval".into()) } self.state = State::Running; Ok(()) }
     pub fn pause(&mut self, why: &str) -> Result<(), String> { self.running()?; self.state = State::Paused; self.why = why.to_string(); Ok(()) }
-    pub fn resume(&mut self) -> Result<(), String> { if self.state != State::Paused { return Err("the mission is not paused".into()) } self.state = State::Running; self.why.clear(); Ok(()) }
+    /// It goes on. A note that ran out of tries has them again (as new messages): the person saw what kept it from its thread.
+    pub fn resume(&mut self) -> Result<(), String> {
+        if self.state != State::Paused { return Err("the mission is not paused".into()) }
+        self.state = State::Running; self.why.clear();
+        let again: Vec<String> = self.outbox.iter_mut().filter(|n| n.tries >= NOTE_TRIES).map(|n| { n.tries = 0; n.at = 0; format!("lost-{}", n.key) }).collect();
+        self.told.retain(|k| !again.contains(k)); Ok(())
+    }
 
     /// A task's thread was started.
     pub fn started(&mut self, task: &str, thread: &str) -> Result<(), String> {
@@ -269,9 +312,52 @@ impl Mission {
         let round = m.round;
         m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), spent_nano: 0, round, ..t }));
         m.fixing = false;
-        next.check_plan()?; *self = next; Ok(())
+        next.check_plan()?;
+        // the fixes are planned: the note that asked for them has nothing left to say, delivered or not (it must not start a turn later)
+        next.delivered(&fix_key(milestone, round));
+        *self = next; Ok(())
+    }
+
+    /// Whether a note of this key waits in the outbox or was delivered: a note is queued once.
+    pub fn noted(&self, key: &str) -> bool { self.outbox.iter().any(|n| n.key == key) || self.told.iter().any(|k| k == key) }
+    /// Queue a note for a thread of the mission (`to` "": its orchestrator), from the thread `from`. Whatever the mission's state: what is owed
+    /// is owed. False: one of this key already waits or was delivered, and nothing changed.
+    pub fn note(&mut self, key: &str, to: &str, from: &str, text: &str) -> bool {
+        if self.noted(key) { return false }
+        self.outbox.push(Note { key: key.into(), to: to.into(), from: from.into(), text: text.chars().take(NOTE_MAX).collect(), ..Default::default() }); true
+    }
+    /// The thread a note goes to.
+    pub fn note_to(&self, n: &Note) -> String { if n.to.is_empty() { self.thread.clone() } else { n.to.clone() } }
+    /// The notes to send now: one never sent, or one whose last try is NOTE_GAP_S old and that has tries left.
+    pub fn due(&self, now: u64) -> Vec<Note> { self.outbox.iter().filter(|n| n.tries < NOTE_TRIES && (n.tries == 0 || now >= n.at.saturating_add(NOTE_GAP_S))).cloned().collect() }
+    /// A note is being sent: counted before the send, so a send that is cut short is still a try.
+    pub fn tried(&mut self, key: &str, now: u64) { if let Some(n) = self.outbox.iter_mut().find(|n| n.key == key) { n.tries += 1; n.sent += 1; n.at = now } }
+    /// A note's marker is in the log: it leaves the outbox and its key is remembered, so it is not queued again.
+    pub fn delivered(&mut self, key: &str) { self.outbox.retain(|n| n.key != key); self.remember(key.to_string()) }
+    fn remember(&mut self, key: String) {
+        if !self.told.contains(&key) { self.told.push(key) }
+        let n = self.told.len(); if n > TOLD_KEEP { self.told.drain(..n - TOLD_KEEP); }
+    }
+    /// A note that used its tries and whose last one is NOTE_GAP_S old, and that the person was not yet told of: it did not reach its thread.
+    pub fn lost(&self, now: u64) -> Option<Note> {
+        self.outbox.iter().find(|n| n.tries >= NOTE_TRIES && now >= n.at.saturating_add(NOTE_GAP_S) && !self.told.contains(&format!("lost-{}", n.key))).cloned()
+    }
+    /// The person was told that a note is lost: said once (until the mission is resumed and it is sent again).
+    pub fn gave_up(&mut self, key: &str) { self.remember(format!("lost-{key}")) }
+    /// The milestone was validated and failed with a fix round left: the orchestrator is owed one note for the round, from the thread that
+    /// judged it (`from`), with the judge's `notes`. False: it passed, the rounds are used up (the person decides), or the note exists.
+    pub fn note_fix(&mut self, milestone: &str, from: &str, notes: &str) -> bool {
+        let Some(x) = self.milestones.iter().find(|x| x.id == milestone).cloned() else { return false };
+        if !x.fixing || self.state != State::Running { return false }
+        // long notes are cut here and the note says so: the cut of the whole note never takes the instruction that ends it
+        let (all, keep) = (notes.trim(), NOTE_MAX.saturating_sub(2000));
+        let notes = if all.chars().count() > keep { format!("{}\n[Backplane cut the notes here: they were longer than a note holds.]", all.chars().take(keep).collect::<String>()) } else { all.to_string() };
+        let text = brief::fix_note(self, &x, &notes);
+        self.note(&fix_key(milestone, x.round), "", from, &text)
     }
 }
+/// The key of the note that asks for a milestone's fix round: also the tail of its message id (`t:<from>:mi-M1-r1`).
+pub fn fix_key(milestone: &str, round: u32) -> String { format!("{milestone}-r{round}") }
 
 #[cfg(test)]
 mod tests {
@@ -375,5 +461,61 @@ mod tests {
         let text = serde_json::to_string(&m).unwrap(); assert!(text.contains("\"state\":\"running\"") && text.contains("\"read_only\":true"), "{text}");
         assert_eq!(serde_json::from_str::<Mission>(&text).unwrap(), m);
         let small: Mission = serde_json::from_str(r#"{"id":"m2","roles":{"validator":{"provider":"claude"}}}"#).unwrap(); assert_eq!((small.state, small.rounds()), (State::Scoping, MAX_ROUNDS));
+    }
+    #[test] fn a_note_is_queued_once_and_leaves_when_delivered() {
+        let mut m = demo(); m.thread = "t0".into();
+        assert!(m.note("M1-r1", "", "v1", "fix it") && !m.note("M1-r1", "", "v2", "again"), "one note per key"); assert!(m.noted("M1-r1") && !m.noted("M1-r2"));
+        assert_eq!(m.outbox.len(), 1); let n = m.outbox[0].clone();
+        assert_eq!((n.from.as_str(), n.text.as_str(), n.tries, n.msg(), m.note_to(&n)), ("v1", "fix it", 0, "t:v1:mi-M1-r1".to_string(), "t0".to_string()), "to nobody named is to the orchestrator");
+        m.delivered("M1-r1"); assert!(m.outbox.is_empty() && m.told == ["M1-r1"] && m.noted("M1-r1"));
+        assert!(!m.note("M1-r1", "", "v1", "fix it"), "delivered, it is not queued again"); m.delivered("M1-r1"); assert_eq!(m.told.len(), 1);
+        // a long text is cut, a named thread is kept, and only the newest keys are remembered
+        assert!(m.note("long", "t9", "v1", &"x".repeat(NOTE_MAX + 5))); assert_eq!((m.outbox[0].text.chars().count(), m.note_to(&m.outbox[0])), (NOTE_MAX, "t9".to_string()));
+        for i in 0..TOLD_KEEP + 3 { m.delivered(&format!("k{i}")) }
+        assert_eq!(m.told.len(), TOLD_KEEP); assert!(!m.noted("M1-r1") && !m.noted("k2") && m.noted("k3") && m.noted(&format!("k{}", TOLD_KEEP + 2)));
+    }
+    #[test] fn a_note_is_due_again_only_after_the_gap_and_lost_after_five() {
+        let mut m = demo(); m.submit().unwrap(); m.approve().unwrap(); m.note("k", "", "v1", "text");
+        assert_eq!(m.due(100).len(), 1, "a new note goes at once"); m.tried("k", 100); assert_eq!(m.outbox[0].msg(), "t:v1:mi-k", "the first try keeps the id a note always had");
+        assert!(m.due(100 + NOTE_GAP_S - 1).is_empty() && m.due(100 + NOTE_GAP_S).len() == 1, "the next try waits for the gap");
+        m.tried("k", 300); assert_eq!(m.outbox[0].msg(), "t:v1:mi-k-2", "a resend has its own id");
+        for i in 3..=NOTE_TRIES { assert!(m.lost(u64::MAX).is_none(), "it has tries left"); m.tried("k", 300 + i as u64) }
+        let last = 300 + NOTE_TRIES as u64; assert_eq!((m.outbox[0].tries, m.outbox[0].at), (NOTE_TRIES, last)); assert!(m.due(u64::MAX).is_empty(), "five tries, no sixth");
+        assert!(m.lost(last + NOTE_GAP_S - 1).is_none(), "the last try has its time too"); assert_eq!(m.lost(last + NOTE_GAP_S).map(|n| n.key), Some("k".to_string()));
+        m.gave_up("k"); assert!(m.lost(u64::MAX).is_none() && m.told == ["lost-k"] && m.outbox.len() == 1 && !m.note("k", "", "v1", "text"), "said once, and it stays owed");
+        // the person resumes the mission: the note has its tries again, and a second loss is said again
+        m.pause("could not reach thread t0 with note k").unwrap(); m.resume().unwrap();
+        assert_eq!((m.outbox[0].tries, m.outbox[0].sent, m.due(0).len()), (0, NOTE_TRIES, 1)); assert!(m.told.is_empty());
+        m.tried("k", 0); assert_eq!(m.outbox[0].msg(), format!("t:v1:mi-k-{}", NOTE_TRIES + 1), "no message id is used twice");
+        for i in 1..NOTE_TRIES { m.tried("k", i as u64) } assert!(m.lost(u64::MAX).is_some());
+        // one that arrived after all is not lost
+        m.delivered("k"); assert!(m.lost(u64::MAX).is_none() && m.due(u64::MAX).is_empty() && m.told == ["k"]);
+    }
+    #[test] fn an_old_mission_reads_back_with_an_empty_outbox() {
+        let small: Mission = serde_json::from_str(r#"{"id":"m2","roles":{"validator":{"provider":"claude"}}}"#).unwrap(); assert!(small.outbox.is_empty() && small.told.is_empty());
+        let n: Note = serde_json::from_str(r#"{"key":"M1-r1"}"#).unwrap(); assert_eq!((n.key.as_str(), n.to.as_str(), n.tries, n.at), ("M1-r1", "", 0, 0));
+        let mut m = demo(); m.note("M1-r1", "", "v1", "fix it"); m.tried("M1-r1", 7); m.delivered("gone");
+        let text = serde_json::to_string(&m).unwrap(); assert!(text.contains("\"outbox\":[{\"key\":\"M1-r1\",\"to\":\"\",\"from\":\"v1\",\"text\":\"fix it\",\"tries\":1,\"sent\":1,\"at\":7}]") && text.contains("\"told\":[\"gone\"]"), "{text}");
+        assert_eq!(serde_json::from_str::<Mission>(&text).unwrap(), m);
+    }
+    #[test] fn a_failed_validation_owes_the_orchestrator_one_note_and_planned_fixes_answer_it() {
+        let mut m = demo(); m.max_rounds = 1; m.submit().unwrap(); m.approve().unwrap(); for id in ["s1", "bom", "s2"] { run(&mut m, id) }
+        assert!(!m.note_fix("M1", "v1", "too early"), "nothing failed yet");
+        m.validated("M1", vec!["erc_zero".into()]).unwrap();
+        assert!(m.note_fix("M1", "v1", " The pin floats. ") && !m.note_fix("M1", "v1", "again"), "one note for the round"); let n = m.outbox[0].clone();
+        assert_eq!((n.key.as_str(), n.to.as_str(), n.msg()), ("M1-r1", "", "t:v1:mi-M1-r1".to_string())); assert_eq!(fix_key("M1", 1), "M1-r1");
+        assert!(n.text.contains("Milestone M1 failed its validation (fix round 1 of 1): erc_zero.\n\nThe pin floats.\n\nPlan the fixes with `mission_fix`"), "{}", n.text);
+        assert!(m.add_fix("M1", vec![task("f1", "nobody", &[], &[], &[])]).is_err() && m.outbox.len() == 1, "a bad fix plan answers nothing");
+        m.add_fix("M1", vec![task("f1", "schematic", &[], &[], &[])]).unwrap();
+        assert!(m.outbox.is_empty() && m.noted("M1-r1"), "the fixes are planned: the note that asked for them is not sent later");
+        // out of rounds the person decides, and a milestone that passed owes nothing
+        run(&mut m, "f1"); m.validated("M1", vec!["erc_zero".into()]).unwrap(); assert_eq!(m.state, State::Paused);
+        assert!(!m.note_fix("M1", "v2", "still") && m.outbox.is_empty());
+        m.resume().unwrap(); m.add_fix("M1", vec![task("f2", "schematic", &[], &[], &[])]).unwrap(); run(&mut m, "f2"); m.validated("M1", vec![]).unwrap();
+        assert!(!m.note_fix("M1", "v3", "") && m.outbox.is_empty());
+        // notes longer than a note holds are cut, the note says so, and the instruction that ends it is kept
+        let mut long = demo(); long.submit().unwrap(); long.approve().unwrap(); for id in ["s1", "bom", "s2"] { run(&mut long, id) }
+        long.validated("M1", vec!["erc_zero".into()]).unwrap(); assert!(long.note_fix("M1", "v1", &"y".repeat(NOTE_MAX * 2)));
+        let t = &long.outbox[0].text; assert!(t.chars().count() <= NOTE_MAX && t.contains("Backplane cut the notes here") && t.ends_with("Do not make the fixes yourself."), "{}", t.chars().count());
     }
 }

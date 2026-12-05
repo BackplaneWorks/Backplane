@@ -76,6 +76,10 @@ pub fn fix_note(m: &Mission, ms: &Milestone, notes: &str) -> String {
     format!("[Backplane mission {}] Milestone {} failed its validation (fix round {} of {}): {}.\n\n{}\n\nPlan the fixes with `mission_fix`: small tasks, each naming the files it writes and the assertions it fixes. Do not make the fixes yourself.",
         m.id, ms.id, ms.round, m.rounds(), ms.failed.join(", "), if notes.trim().is_empty() { "The validator gave no notes." } else { notes.trim() })
 }
+/// What the person reads when a note did not reach a thread of the mission (`to`) in all its tries, and the mission paused for it.
+pub fn lost_note(to: &str, key: &str) -> String {
+    format!("Mission paused: Backplane could not deliver a note to this mission's thread {to} after {} tries ({key}). Open that thread, then resume the mission.", super::NOTE_TRIES)
+}
 
 #[cfg(test)]
 mod tests {
@@ -127,5 +131,8 @@ mod tests {
         let n = fix_note(&m, &m.milestones[0], " U3 has no 100n. ");
         assert!(n.contains("Milestone M1 failed its validation (fix round 1 of 3): erc_zero, VAL-SCH-001.\n\nU3 has no 100n.\n\nPlan the fixes with `mission_fix`"), "{n}");
         assert!(fix_note(&m, &m.milestones[0], "").contains("The validator gave no notes."));
+    }
+    #[test] fn a_lost_note_says_which_thread_to_open() {
+        assert_eq!(lost_note("t7", "M1-r1"), "Mission paused: Backplane could not deliver a note to this mission's thread t7 after 5 tries (M1-r1). Open that thread, then resume the mission.");
     }
 }
