@@ -711,7 +711,7 @@ struct DMemoryConflict: Decodable, Equatable, Identifiable {
         let label_key: String
         let args: [DPresenceArg]
 
-        var label: String? { Tr.said(label_key, DPresenceArg.vars(args)) }
+        var label: String? { DPresenceArg.line(label_key, values: DPresenceArg.vars(args)) }
     }
 
     let key: String
@@ -721,7 +721,7 @@ struct DMemoryConflict: Decodable, Equatable, Identifiable {
     let allowed_actions: [Choice]
     var id: String { key }
 
-    var prompt: String? { Tr.said(label_key, DPresenceArg.vars(args)) }
+    var prompt: String? { DPresenceArg.line(label_key, values: DPresenceArg.vars(args)) }
     var choices: [Choice] {
         allowed_actions.filter { choice in
             choice.id == "keep_version" && choice.label != nil && versions.contains { $0.rn == choice.rn }

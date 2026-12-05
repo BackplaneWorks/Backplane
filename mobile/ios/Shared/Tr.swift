@@ -444,6 +444,11 @@ struct DPresenceArg: Decodable, Equatable {
         }
     }
     var value: String { written ?? "" }
+    /// Localize a wire line only when its values are present.
+    static func line(_ key: String, values: [String: String]) -> String? {
+        Tr.said(key, values.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+    }
+
     /// The values of a line by name; a value that cannot be written is left out, so its `{name}` stays and the line is not drawn.
     static func vars(_ args: [DPresenceArg]) -> [String: String] {
         Dictionary(args.compactMap { a in a.written.map { (a.k, $0) } }, uniquingKeysWith: { a, _ in a })
