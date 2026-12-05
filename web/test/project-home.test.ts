@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { intentIsEmpty, intentLines, parseProjectHome, rawProjectId, sizeText } from "../src/project-home-model";
+import { intentIsEmpty, intentLines, parseProjectHome, projectCrumbTarget, rawProjectId, sizeText } from "../src/project-home-model";
 import { shortenProjectPath } from "../src/project-home";
 
 describe("Project Home model", () => {
@@ -72,5 +72,23 @@ describe("Project Home model", () => {
     expect(shortenProjectPath("/home/user/projects/boost")).toBe("~/projects/boost");
     expect(shortenProjectPath("/Users/alex/work/pcb")).toBe("~/work/pcb");
     expect(shortenProjectPath("/data/bp-tmp/web-proj-rail-abc123/projs/boost-48v")).toBe("…/projs/boost-48v");
+  });
+
+  test("projectCrumbTarget resolves navigable local, remote and swarm projects and ignores non-projects", () => {
+    const projects = [
+      { id: "p1", title: "Sensor" },
+      { id: "lap~p9", title: "Remote Board" },
+      { id: "bench|p2", title: "Qualified" },
+    ];
+    expect(projectCrumbTarget({ homeProjectId: "", selectedSwarmId: "", threadProject: "p1", projects, hasProjectHome: true })).toBe("p1");
+    expect(projectCrumbTarget({ homeProjectId: "", selectedSwarmId: "", threadProject: "lap~p9", projects, hasProjectHome: true })).toBe("lap~p9");
+    expect(projectCrumbTarget({ homeProjectId: "", selectedSwarmId: "", threadProject: "p2", projects, hasProjectHome: true })).toBe("p2");
+    expect(projectCrumbTarget({ homeProjectId: "", selectedSwarmId: "r1", swarmProject: "p1", projects, hasProjectHome: true })).toBe("p1");
+    expect(projectCrumbTarget({ homeProjectId: "p1", selectedSwarmId: "", threadProject: "p1", projects, hasProjectHome: true })).toBe("");
+    expect(projectCrumbTarget({ homeProjectId: "", selectedSwarmId: "", threadProject: "chats", projects, hasProjectHome: true })).toBe("");
+    expect(projectCrumbTarget({ homeProjectId: "", selectedSwarmId: "", threadProject: "scratch", projects, hasProjectHome: true })).toBe("");
+    expect(projectCrumbTarget({ homeProjectId: "", selectedSwarmId: "", threadProject: "", projects, hasProjectHome: true })).toBe("");
+    expect(projectCrumbTarget({ homeProjectId: "", selectedSwarmId: "", threadProject: "removed", projects, hasProjectHome: true })).toBe("");
+    expect(projectCrumbTarget({ homeProjectId: "", selectedSwarmId: "", threadProject: "p1", projects, hasProjectHome: false })).toBe("");
   });
 });

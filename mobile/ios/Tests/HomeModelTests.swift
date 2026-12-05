@@ -70,5 +70,27 @@ let cp2 = Home.crewTopPlan(moods: ["idle", "sleep", "wait", "work", "idle", "idl
 let cp3 = Home.crewTopPlan(moods: ["wait", "error", "wait", "wait", "idle"], max: 3); check(cp3.faces == [0, 1, 2] && cp3.more == 2 && cp3.hiddenAsks, "an ask past the faces colours +n", cp3)
 let cp4 = Home.crewTopPlan(moods: ["idle", "wait"], max: 1); check(cp4.faces == [1] && cp4.more == 1 && !cp4.hiddenAsks, "a phone's one face is whoever asks", cp4)
 
+// project breadcrumb resolution for thread and swarm headers (local, remote, hub-qualified, section fallback, and non-projects)
+let bProjs = [
+    ProjectBreadcrumbRef(id: "p1", key: "github.com/o/sensor", title: "Sensor"),
+    ProjectBreadcrumbRef(id: "desk~p8", key: "desk/p8", title: "Remote Board"),
+    ProjectBreadcrumbRef(id: "p2", key: "", title: "FromSection"),
+]
+let bSecs = [
+    ProjectBreadcrumbRef(id: "h|p2", key: "laptop/p2", title: "FromSection"),
+    ProjectBreadcrumbRef(id: "h|p3", key: "laptop/p3", title: "SectionOnly"),
+]
+check(Home.projectBreadcrumb(projectId: "p1", projects: bProjs, sectionProjects: bSecs, hasSections: true) == ProjectBreadcrumbTarget(key: "github.com/o/sensor", title: "Sensor"), "local project breadcrumb")
+check(Home.projectBreadcrumb(projectId: "h|p1", projects: bProjs, sectionProjects: bSecs, hasSections: true) == ProjectBreadcrumbTarget(key: "github.com/o/sensor", title: "Sensor"), "hub-qualified project breadcrumb")
+check(Home.projectBreadcrumb(projectId: "desk~p8", projects: bProjs, sectionProjects: bSecs, hasSections: true) == ProjectBreadcrumbTarget(key: "desk/p8", title: "Remote Board"), "remote project breadcrumb")
+check(Home.projectBreadcrumb(projectId: "p2", projects: bProjs, sectionProjects: bSecs, hasSections: true) == ProjectBreadcrumbTarget(key: "laptop/p2", title: "FromSection"), "fallback key from section row")
+check(Home.projectBreadcrumb(projectId: "p3", projects: bProjs, sectionProjects: bSecs, hasSections: true) == ProjectBreadcrumbTarget(key: "laptop/p3", title: "SectionOnly"), "section-only project breadcrumb")
+check(Home.projectBreadcrumb(projectId: "chats", projects: bProjs, sectionProjects: bSecs, hasSections: true) == nil, "quick chat has no project breadcrumb")
+check(Home.projectBreadcrumb(projectId: "scratch", projects: bProjs, sectionProjects: bSecs, hasSections: true) == nil, "scratch has no project breadcrumb")
+check(Home.projectBreadcrumb(projectId: "p1", history: true, projects: bProjs, sectionProjects: bSecs, hasSections: true) == nil, "history thread has no project breadcrumb")
+check(Home.projectBreadcrumb(projectId: "", projects: bProjs, sectionProjects: bSecs, hasSections: true) == nil, "bot/unbound thread has no project breadcrumb")
+check(Home.projectBreadcrumb(projectId: "removed", projects: bProjs, sectionProjects: bSecs, hasSections: true) == nil, "unknown project has no breadcrumb")
+check(Home.projectBreadcrumb(projectId: "p1", projects: bProjs, sectionProjects: bSecs, hasSections: false) == nil, "older hub without sections has no project page breadcrumb")
+
 print("home-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

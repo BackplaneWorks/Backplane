@@ -164,8 +164,8 @@ fun DataRoot() {
                 viewerThread?.let { ViewerScreen(it, p.file, p.line) { page = backPage } }
                 ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() } } // never a blank page while the thread list comes
             is Page.Room -> { BackHandler { page = Page.Home }; RoomScreen(p.room) { page = Page.Home } }
-            is Page.Thread -> { BackHandler { page = p.from ?: Page.Home }; CompositionLocalProvider(LocalOpenSub provides { k -> page = Page.Sub(p.id, k) }) { ThreadScreen(p.id, { page = Page.Viewer(p.id) }, { page = Page.Hub(p) }, { page = Page.Thread(it) }, { page = Page.Settings }) { page = p.from ?: Page.Home } } }
-            is Page.Swarm -> { BackHandler { page = Page.Home }; SwarmScreen(p.room, { page = Page.Home }) { page = Page.Thread(it, p) } }
+            is Page.Thread -> { BackHandler { page = p.from ?: Page.Home }; CompositionLocalProvider(LocalOpenSub provides { k -> page = Page.Sub(p.id, k) }) { ThreadScreen(p.id, { page = Page.Viewer(p.id) }, { page = Page.Hub(p) }, { page = Page.Thread(it) }, { page = Page.Settings }, openProject = { row -> homeSecPage = DataClient.usingKey to row; page = Page.Home }) { page = p.from ?: Page.Home } } }
+            is Page.Swarm -> { BackHandler { page = Page.Home }; SwarmScreen(p.room, { page = Page.Home }, openProject = { row -> homeSecPage = DataClient.usingKey to row; page = Page.Home }) { page = Page.Thread(it, p) } }
             is Page.Sub -> { BackHandler { page = Page.Thread(p.id) }; SubScreen(p.id, p.key) { page = Page.Thread(p.id) } }
             Page.Settings -> { BackHandler { page = Page.Home }; SettingsScreen({ page = Page.Home }, { page = Page.Hub(Page.Settings) }, { page = Page.Accounts }, { page = Page.Mcp }) { page = Page.Improve } }
             Page.Mcp -> { BackHandler { page = Page.Settings }; McpScreen { page = Page.Settings } }
@@ -183,11 +183,47 @@ fun DataRoot() {
 }
 
 @Composable
-internal fun DBar(title: String, back: (() -> Unit)?, titleMenu: (@Composable ColumnScope.(dismiss: () -> Unit) -> Unit)? = null, trailing: @Composable RowScope.() -> Unit = {}) {
+internal fun DBar(
+    title: String,
+    back: (() -> Unit)?,
+    titleMenu: (@Composable ColumnScope.(dismiss: () -> Unit) -> Unit)? = null,
+    subtitle: String? = null,
+    onSubtitleClick: (() -> Unit)? = null,
+    subtitleTag: String = "",
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
     Column(Modifier.background(dcs.surfaceVariant)) {
         Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, Msg.tour_back, tint = dcs.onSurfaceVariant) } else { Spacer(Modifier.width(10.dp)); BrandMark(DataClient.conn == DataClient.Conn.ONLINE); Spacer(Modifier.width(8.dp)) }
-            if (titleMenu == null) Text(title.ifEmpty { Msg.thread_new }, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (titleMenu == null) {
+                if (!subtitle.isNullOrEmpty()) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                        Text(title.ifEmpty { Msg.thread_new }, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(
+                            Modifier
+                                .let { m -> if (onSubtitleClick != null) m.clickable(onClick = onSubtitleClick) else m }
+                                .let { m -> if (subtitleTag.isNotEmpty()) m.testTag(subtitleTag) else m },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                subtitle,
+                                color = if (onSubtitleClick != null) dcs.primary else dcs.onSurfaceVariant,
+                                fontFamily = BpUi,
+                                fontSize = 11.sp,
+                                fontWeight = if (onSubtitleClick != null) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (onSubtitleClick != null) {
+                                Icon(Icons.Default.ChevronRight, Msg.web_home_open, tint = dcs.primary, modifier = Modifier.size(12.dp))
+                            }
+                        }
+                    }
+                } else {
+                    Text(title.ifEmpty { Msg.thread_new }, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             else {
                 var open by remember { mutableStateOf(false) }
                 Box(Modifier.weight(1f)) {
@@ -1092,15 +1128,15 @@ internal fun computePrependAnchorIndex(prevFirstId: String?, newRowIds: List<Str
 }
 
 @Composable
-private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, back: () -> Unit) {
+private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, openProject: (DSecRow) -> Unit = {}, back: () -> Unit) {
     // the chat's own terminal (feature termChat): a project thread's in its folder, a bot's chat (the uberbot's too) in the home folder
     val ct = rememberChatTerm(RunInTerminal.threadKey(id))
-    CompositionLocalProvider(LocalChatTerm provides ct) { ThreadBody(id, viewer, hub, go, settings, back, ct) }
+    CompositionLocalProvider(LocalChatTerm provides ct) { ThreadBody(id, viewer, hub, go, settings, openProject, back, ct) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, back: () -> Unit, chatTerm: ChatTerm?) {
+private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, openProject: (DSecRow) -> Unit, back: () -> Unit, chatTerm: ChatTerm?) {
     val scope = rememberCoroutineScope()
     DisposableEffect(id) { DataClient.openThread(id); onDispose { DataClient.closeThread(id) } }
     val thread = DataClient.threads.firstOrNull { it.id == id }
@@ -1232,8 +1268,23 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     // a message hit tapped on the home search: once the thread's first page is here
     LaunchedEffect(id, DataClient.pendingMsg, all.isNotEmpty()) { val m = DataClient.pendingMsg; if (m.isNotEmpty() && all.isNotEmpty()) { DataClient.pendingMsg = ""; jump(m, false) } }
     if (finding && !DataClient.has("find")) FindInThread(id, { finding = false }) { msg -> jump(msg, true) }
+    val projTarget = thread?.let { t ->
+        projectBreadcrumbTarget(
+            projectId = t.project,
+            history = t.history,
+            projects = DataClient.projects,
+            sections = DataClient.sections,
+            hasSections = DataClient.has("sections"),
+        )
+    }
     Column(Modifier.fillMaxSize()) {
-        DBar(thread?.title ?: "", back) {
+        DBar(
+            thread?.title ?: "",
+            back,
+            subtitle = projTarget?.title,
+            onSubtitleClick = projTarget?.let { target -> { openProject(target.toSecRow()) } },
+            subtitleTag = "thread.project",
+        ) {
             // Buy it when there is something to buy; the thread's menu; the viewers in the corner (the person's order, 11-04)
             ChatTermButton(chatTerm)
             buy?.let { b -> IconButton(onClick = startBuy, enabled = !buying, modifier = Modifier.testTag("thread.buy")) { Icon(Icons.Default.ShoppingCart, Tr.t(b.label), tint = dcs.primary) } }

@@ -18,7 +18,7 @@ import { MgmtStrip } from "./mgmt";
 import { NotifySoundPlayer } from "./notify-sound";
 import { CommandPalette, type PaletteAction, type PaletteSearchResult } from "./palette";
 import { ProjectHomeView, type HomeThreadRow } from "./project-home";
-import { parseProjectHome, rawProjectId } from "./project-home-model";
+import { parseProjectHome, projectCrumbTarget, rawProjectId } from "./project-home-model";
 import { parseSwarmBoard, SwarmView } from "./swarm";
 import { isLocalNoProviderError, parseNoProvider, type NoProviderNotice } from "./provider-notice";
 import { parseRingList } from "./ring-model";
@@ -215,8 +215,15 @@ function mountApp(): void {
   const sep1 = document.createElement("span");
   sep1.className = "bp-crumb-sep bp-hide-phone";
   sep1.textContent = "/";
-  const projCrumb = document.createElement("span");
+  const projCrumb = document.createElement("button");
+  projCrumb.type = "button";
   projCrumb.className = "bp-crumb-proj bp-hide-phone";
+  projCrumb.setAttribute("data-testid", "crumb-project");
+  projCrumb.disabled = true;
+  let projCrumbTargetId = "";
+  projCrumb.addEventListener("click", () => {
+    if (projCrumbTargetId) openProjectHome(projCrumbTargetId);
+  });
   const sep2 = document.createElement("span");
   sep2.className = "bp-crumb-sep bp-hide-phone";
   sep2.textContent = "/";
@@ -1522,7 +1529,26 @@ function mountApp(): void {
     if (homeProjectId && proj) projectHome.setTitle(proj.title);
     // a chat that belongs to no project says so where a project's name would be
     const chat = !homeProjectId && !selectedSwarmId && th?.project === CHATS;
+    projCrumbTargetId = projectCrumbTarget({
+      homeProjectId,
+      selectedSwarmId,
+      swarmProject: sw?.project,
+      threadProject: th?.project,
+      projects,
+      hasProjectHome: hub.hasFeature("projecthome"),
+    });
     projCrumb.textContent = chat ? t("chats.title", "Chats") : (proj?.title ?? "");
+    projCrumb.classList.toggle("bp-hidden", !proj && !chat);
+    projCrumb.classList.toggle("is-clickable", Boolean(projCrumbTargetId));
+    projCrumb.disabled = !projCrumbTargetId;
+    if (projCrumbTargetId) {
+      const tip = t("web.home.open", "Open project home");
+      projCrumb.title = tip;
+      projCrumb.setAttribute("aria-label", `${tip}: ${proj?.title ?? projCrumbTargetId}`);
+    } else {
+      projCrumb.removeAttribute("title");
+      projCrumb.removeAttribute("aria-label");
+    }
     sep1.classList.toggle("bp-hidden", !proj && !chat);
     sep2.classList.toggle("bp-hidden", !th && !selectedSwarmId);
     threadCrumb.textContent = selectedSwarmId

@@ -110,3 +110,28 @@ export function rawProjectId(id: string): string {
   const idx = id.lastIndexOf("|");
   return idx >= 0 ? id.slice(idx + 1) : id;
 }
+
+export interface CrumbProjectRef {
+  id: string;
+  title: string;
+}
+
+/**
+ * The raw project id the top bar's project breadcrumb opens when clicked; empty when already on a project home,
+ * viewing a quick chat / scratch / bot / unbound thread, when the project does not exist, or when the hub lacks `projecthome`.
+ */
+export function projectCrumbTarget(opts: {
+  homeProjectId: string;
+  selectedSwarmId: string;
+  swarmProject?: string;
+  threadProject?: string;
+  projects: readonly CrumbProjectRef[];
+  hasProjectHome: boolean;
+}): string {
+  if (!opts.hasProjectHome || opts.homeProjectId) return "";
+  const raw = opts.selectedSwarmId ? (opts.swarmProject ?? "") : (opts.threadProject ?? "");
+  const pid = rawProjectId(raw);
+  if (!pid || pid === "chats" || pid === "scratch") return "";
+  const proj = opts.projects.find((p) => p.id === raw || rawProjectId(p.id) === pid);
+  return proj ? rawProjectId(proj.id) : "";
+}

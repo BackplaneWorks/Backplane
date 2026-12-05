@@ -31,6 +31,7 @@ struct DataSwarmRow: View {
 struct DataSwarmView: View {
     let client: DataClient
     let route: DSwarmRoute
+    var onOpenProject: ((DProjectRoute) -> Void)? = nil
     @State private var board = DSwarmBoard()
     @State private var loaded = false
     @State private var draft = ""
@@ -40,6 +41,13 @@ struct DataSwarmView: View {
     @State private var adding = false
     @State private var removing: DSwarmMember?
     private var state: String { board.room.state.isEmpty ? "active" : board.room.state }
+    private var projectRoute: DProjectRoute? {
+        guard !board.room.project.isEmpty else { return nil }
+        let projs = client.projects.map { ProjectBreadcrumbRef(id: $0.id, key: $0.key, title: $0.title) }
+        let secs = client.sections.filter { $0.kind == "projects" }.flatMap(\.rows).map { ProjectBreadcrumbRef(id: $0.id, key: $0.key.isEmpty ? $0.nav : $0.key, title: $0.title) }
+        guard let target = Home.projectBreadcrumb(projectId: board.room.project, projects: projs, sectionProjects: secs, hasSections: client.has("sections")) else { return nil }
+        return DProjectRoute(key: target.key, title: target.title)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -51,7 +59,12 @@ struct DataSwarmView: View {
             if !Swarm.ended(state) { DLine(); composer }
         }
         .background(BackplaneDesign.background)
-        .dataBar(board.room.name.isEmpty ? route.name : board.room.name)
+        .dataBar(
+            board.room.name.isEmpty ? route.name : board.room.name,
+            subtitle: projectRoute?.title,
+            onSubtitleTap: projectRoute.flatMap { r in onOpenProject.map { open in { open(r) } } },
+            subtitleId: "data.swarm.project"
+        )
         // the swarm's room has its own shell (`room:<id>`, in the swarm's project folder): Run in terminal and the bar's Terminal
         .environment(\.runInTerminal, dRunIn(client, chat: ChatTerm.key(room: route.id), title: route.name))
         .toolbar { ToolbarItem(placement: .topBarTrailing) { DChatTermButton(client: client, chat: ChatTerm.key(room: route.id), title: route.name) } }

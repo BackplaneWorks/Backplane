@@ -65,6 +65,18 @@ pub(crate) fn bot_crumb(bot: &Value) -> Option<Option<String>> {
         _ => None,
     }
 }
+/// The project id the top bar's project breadcrumb opens when clicked; None when already on a project page, on a bot/room/chat/scratch view,
+/// or when no navigable project exists for the current screen.
+pub(crate) fn crumb_project_target(data: &Value, page: Option<&str>, head_thread: bool, swarm_form: bool) -> Option<String> {
+    if page.is_some() { return None }
+    if swarm_form {
+        let pid = crate::screens::projects::resolve_pid(data, &string(&data["newSwarm"], "project"));
+        return (!pid.is_empty()).then_some(pid);
+    }
+    if bot_crumb(&data["bot"]).is_some() || !head_thread { return None }
+    let pid = crate::screens::projects::resolve_pid(data, &string(&data["thread"]["project"], "id"));
+    (!pid.is_empty()).then_some(pid)
+}
 /// Whether the page on show is a room's or a remote bot's (no swarm): the rail has no thread to act on.
 pub(crate) fn rail_off_page(data: &Value) -> bool { data["bot"]["swarm"].is_null() && matches!(data["bot"]["kind"].as_str(), Some("room" | "remote")) }
 
@@ -1366,6 +1378,10 @@ impl Render for Backplane {
         let crumb = match form_title.or_else(|| page.as_ref().and_then(|p| crate::screens::projects::find(&self.data, p)).map(|p| string(p, "title")).filter(|t| !t.is_empty())) {
             Some(t) => Some(crate::streamer::project_shown(&t)),
             None => match bot_crumb(&self.data["bot"]) { Some(c) => c, None if head_thread => { let t = string(&thread["project"], "title"); Some(if t.is_empty() { trs("Project") } else { crate::streamer::project_shown(&t) }) } None => Some(trs("Projects")) } };
+        let crumb_target = crumb_project_target(&self.data, page.as_deref(), head_thread, swarm_form);
+        if let (Some(label), Some(pid)) = (crumb.as_ref(), crumb_target.as_ref()) {
+            if !swarm_form { ctl.push(CtlEntry { id: "crumb:project".into(), label: label.clone(), ctl: Ctl::Home(pid.clone()) }); }
+        }
         let mut rail_pages = Vec::new();
         let mut rail_tools = Vec::new();
         // held Ctrl: each rail button's bare key in its corner (the old rail's keycaps), lit on the view on show
@@ -1672,7 +1688,24 @@ impl Render for Backplane {
                         .child(ic(light, "radio", 11., "warn")).child(if why.is_empty() { trs("Streamer mode") } else { format!("{} · {}", trs("Streamer mode"), trs(&why)) })))
                     .children(self.screens.elsewhere.clone().map(|(short, full)| div().id("elsewhere").flex().items_center().gap(px(3.)).px_1().border_1().border_color(c("accent")).text_size(crate::scale::tpx(11.)).text_color(c("accent"))
                         .tooltip(crate::keys::tip_raw(&tf("gpui.b.window.on.machine", &[("machine", full.into())]), "", light)).child(ic(light, "link", 11., "accent")).child(tf("gpui.b.on.machine", &[("machine", short.into())]))))
-                    .when_some(crumb, |d, crumb| d.child(div().text_color(c("faint")).child("/")).child(div().text_color(c("dim")).whitespace_nowrap().child(crumb)))
+                    .when_some(crumb, |d, crumb| {
+                        let d = d.child(div().text_color(c("faint")).child("/"));
+                        if let Some(pid) = crumb_target {
+                            let tip = trs("Open project");
+                            let is_form = swarm_form;
+                            d.child(with_rect(div().id("crumb-project"), || "ui:Project breadcrumb".to_string()) /* i18n-ok: ui: id */
+                                .px_1().py(px(2.)).text_color(c("dim")).whitespace_nowrap().cursor_pointer()
+                                .hover(|s| s.bg(c("raise")).text_color(c("text")))
+                                .tooltip(crate::keys::tip(&tip, "", light))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if is_form { this.go("form-close", "@snew".into(), cx); }
+                                    this.open_project(pid.clone(), cx);
+                                }))
+                                .child(crumb))
+                        } else {
+                            d.child(div().text_color(c("dim")).whitespace_nowrap().child(crumb))
+                        }
+                    })
                     .when(swarm_form, |d| d.child(div().text_color(c("faint")).child("/")).child(div().id("form-title").font_weight(FontWeight::BOLD).whitespace_nowrap().child(trs("New swarm"))))
                     // another machine's thread: "Project · on desktop" (this machine's looks as always)
                     .when(head_thread, |d| d.children(crate::screens::badge::place(light, &thread["mark"], "", "crumb").map(|p| div().flex().items_center().gap_2().child(div().text_color(c("faint")).child("·")).child(p))))
@@ -2019,7 +2052,7 @@ mod tests {
         }
     }
 
-    use super::{bot_crumb, kicad_lit_id, kicad_rail_id, rail_inventory_json, rail_lit_id, rail_metric_change, rail_off_page, rail_rows, rail_rows_off, rail_badge_tone, rail_tip_lines, rail_tools_only, viewer_row_on, RailInvRow, RailRow};
+    use super::{bot_crumb, crumb_project_target, kicad_lit_id, kicad_rail_id, rail_inventory_json, rail_lit_id, rail_metric_change, rail_off_page, rail_rows, rail_rows_off, rail_badge_tone, rail_tip_lines, rail_tools_only, viewer_row_on, RailInvRow, RailRow};
     use serde_json::{json, Value};
     #[test]
     fn rail_rows_follow_hub_order_content_and_empty_list() {
@@ -2043,6 +2076,32 @@ mod tests {
         assert_eq!(bot_crumb(&json!({"kind":"room","name":"#bench"})), Some(Some("#bench".into())));
         assert_eq!(bot_crumb(&json!({"kind":"remote","name":"Kit"})), Some(Some("Kit".into())));
         assert_eq!(bot_crumb(&Value::Null), None);
+    }
+
+    #[test]
+    fn project_breadcrumb_target_resolves_only_navigable_projects() {
+        let base = json!({
+            "projects": [{"id": "h|p1", "title": "Sensor"}, {"id": "h|desk~p8", "title": "Motor"}],
+            "sections": [{"kind": "projects", "rows": [
+                {"id": "h|p1", "nav": "k1", "ids": [{"machine": "", "id": "p1"}, {"machine": "desk", "id": "desk~p2"}]},
+                {"id": "h|desk~p8", "nav": "k8", "ids": [{"machine": "desk", "id": "desk~p8"}]}
+            ]}],
+            "jump": [{"kind": "project", "pid": "p3", "value": "k3"}]
+        });
+        let with_thread = |pid: &str| { let mut d = base.clone(); d["thread"] = json!({"id": "h|t1", "project": {"id": pid, "title": "Sensor"}}); d };
+        assert_eq!(crumb_project_target(&with_thread("p1"), None, true, false), Some("p1".into()));
+        assert_eq!(crumb_project_target(&with_thread("desk~p8"), None, true, false), Some("desk~p8".into()), "remote-only project is navigable");
+        assert_eq!(crumb_project_target(&with_thread("desk~p2"), None, true, false), Some("p1".into()), "merged remote project resolves to owner");
+        assert_eq!(crumb_project_target(&with_thread("p3"), None, true, false), Some("p3".into()), "folded project resolves via jump");
+        assert_eq!(crumb_project_target(&with_thread("p1"), Some("p1"), true, false), None, "already on project page");
+        assert_eq!(crumb_project_target(&with_thread("chats"), None, true, false), None, "quick chat has no project page");
+        assert_eq!(crumb_project_target(&with_thread("scratch"), None, true, false), None, "scratch has no project page");
+        assert_eq!(crumb_project_target(&with_thread("removed"), None, true, false), None, "removed project has no page");
+        assert_eq!(crumb_project_target(&with_thread("p1"), None, false, false), None, "no thread header");
+        let mut bot = with_thread("p1"); bot["bot"] = json!({"kind": "room", "name": "bench"});
+        assert_eq!(crumb_project_target(&bot, None, true, false), None, "room crumb is not a project");
+        let mut form = base.clone(); form["newSwarm"] = json!({"project": "p1", "title": "Sensor"});
+        assert_eq!(crumb_project_target(&form, None, false, true), Some("p1".into()), "new swarm form crumb navigates back to its project");
     }
 
     #[test]
