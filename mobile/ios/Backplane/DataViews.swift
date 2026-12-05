@@ -1474,6 +1474,7 @@ struct DataThreadView: View {
     @State private var atEnd: Bool
     @State private var anchorEntryId: String?
     @State private var restoringAnchor: Bool
+    @State private var fullWindowReady = false
     @State private var order: DOrder?
     @State private var review: DReviewBar?
     @State private var reviewing = false
@@ -1537,8 +1538,20 @@ struct DataThreadView: View {
     // a message the hub holds in the queue shows in the strip over the composer, not in the conversation (the row's msg is its entry)
     private var list: [DEntry] {
         let all = client.entries[id] ?? []; let q = client.queues[id] ?? []
-        guard !q.isEmpty else { return all }
-        let held = Set(q.map(\.msg)); return all.filter { !held.contains($0.id) && !($0.clientId.map(held.contains) ?? false) }
+        let filtered: [DEntry]
+        if q.isEmpty {
+            filtered = all
+        } else {
+            let held = Set(q.map(\.msg))
+            filtered = all.filter { !held.contains($0.id) && !($0.clientId.map(held.contains) ?? false) }
+        }
+        guard !fullWindowReady, filtered.count > 12 else { return filtered }
+        if let target = anchorEntryId, let idx = filtered.firstIndex(where: { $0.id == target }) {
+            let lo = max(0, idx - 2)
+            let hi = min(filtered.count, idx + 8)
+            return Array(filtered[lo..<hi])
+        }
+        return Array(filtered.suffix(10))
     }
     private var running: Bool { thread?.state == "working" }
     /// The draft's reference words the hub has not been asked about, in one line: what mentions.resolve is asked next ("" for nothing to ask).
@@ -1832,7 +1845,15 @@ struct DataThreadView: View {
             let had = !(client.entries[id] ?? []).isEmpty
             client.markFirstPaint("thread")
             text = client.drafts[id] ?? ""; client.openThread(id); client.voice.open(id)
-            DispatchQueue.main.async { client.shown(id, hadCopy: had) }
+            DispatchQueue.main.async {
+                client.shown(id, hadCopy: had)
+                if !fullWindowReady { fullWindowReady = true }
+                #if DEBUG || BP_MEASURE
+                if ProcessInfo.processInfo.environment["BACKPLANE_AUTO_ACTION"] == "1" {
+                    client.send(id, "Offline queued check-in")
+                }
+                #endif
+            }
             #if DEBUG
             // BACKPLANE_SHOW: picker, fold (either, comma-separated)
             let show = ProcessInfo.processInfo.environment["BACKPLANE_SHOW"] ?? ""
