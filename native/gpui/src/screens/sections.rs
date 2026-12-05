@@ -419,14 +419,14 @@ impl Backplane {
         }
         if tab == "focus" {
             if let Some(sm) = super::second_machine::prompt_el(cx, light, &self.data["secondMachinePrompt"]) {
-                rows.push(div().px_2().pt_2().pb_3().child(sm).into_any_element());
+                rows.push(div().px_2().pt_2().pb_2().child(sm).into_any_element());
             }
             if let Some(cards) = self.data["memoryConflicts"].as_array() {
                 let uid = string(&self.data, "memoryConflictUid");
                 let uid = if uid.is_empty() { "uber".to_string() } else { uid };
                 for (ci, card) in cards.iter().enumerate() {
                     if let Some(el) = super::memory_conflicts::card_el(cx, light, uid.clone(), card, ci) {
-                        rows.push(div().px_2().pt_2().pb_3().child(el).into_any_element());
+                        rows.push(div().px_2().pt_1().pb_2().child(el).into_any_element());
                     }
                 }
             }

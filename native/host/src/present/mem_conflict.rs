@@ -173,7 +173,7 @@ fn fold_hub_state(hub: &Hub) -> State {
 pub async fn conflict_cards_now(hub: &Arc<Hub>, uid: &str) -> Vec<MemoryConflictCard> {
     let st = fold_hub_state(hub);
     let names = hub.mirrors().names();
-    let here_name = crate::plat::hub::hostname();
+    let here_name = crate::net::botnet::name().await;
     conflict_cards_of(&st, uid, |mid| {
         if mid == "local" {
             return here_name.clone();

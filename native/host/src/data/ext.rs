@@ -371,6 +371,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             "o-remove" => rpc(hub, c, "outbox.remove", json!({"of":th,"msg":msg})).await.map(|_| json!({})),
             "o-edit" => rpc(hub, c, "outbox.remove", json!({"of":th,"msg":msg})).await.map(|r| json!({"text":r["result"]["text"]})),
             _ => Err(err("action: q-steer, q-remove, q-edit, q-up, q-resume, o-edit or o-remove")) } }
+        "outbox.remove" => rpc(hub, c, "outbox.remove", p.clone()).await.map(|r| r["result"].clone()),
         // feature "buy": Buy it on the phones. `thread.buy {thread}` → `{buy}`: null, or the button the desktop's header shows (present/ready.rs `header`, from the hub's own
         // `fab.look` card) as `{label, tip}`; `order.buy {thread}` → `{thread}`: the buy thread made (or the one just made by another press), for the app to open
         // `thread.buy {project}` → `{buy}` with `thread`: Buy it on the project's page, the same button for the thread the hub buys from (`fab.look {project}` → `buy`,

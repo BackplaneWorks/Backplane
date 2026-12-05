@@ -52,19 +52,65 @@ def stop(procs):
                 pass
 
 
+def data_rpc(base_url, tok, method, params):
+    import struct
+    pdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../pairing")
+    if pdir not in sys.path:
+        sys.path.insert(0, pdir)
+    from proto import Hub, Socket
+    ws = Socket(Hub(base_url, tok), tok)
+    try:
+        ws.hello(10)
+        raw = json.dumps({"id": 1, "m": method, "p": params}).encode()
+        mask = os.urandom(4)
+        n = len(raw)
+        hdr = bytearray([0x81])
+        if n < 126:
+            hdr.append(0x80 | n)
+        elif n < 65536:
+            hdr.append(0x80 | 126)
+            hdr.extend(struct.pack(">H", n))
+        else:
+            hdr.append(0x80 | 127)
+            hdr.extend(struct.pack(">Q", n))
+        hdr.extend(mask)
+        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(raw))
+        ws.s.sendall(bytes(hdr) + masked)
+        ws.s.settimeout(15)
+        while True:
+            op, body = ws.frame()
+            if op == 1:
+                j = json.loads(body)
+                if j.get("t") == "reply" and j.get("id") == 1:
+                    return j.get("result") if isinstance(j.get("result"), dict) else j
+    finally:
+        ws.close()
+
+
 def rpc(base_url, tok, method, params):
+    pdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../pairing")
+    if pdir not in sys.path:
+        sys.path.insert(0, pdir)
+    from proto import Hub
+    from settings_revoke import View
+    last_err = None
     for _ in range(30):
-        r = subprocess.run(
-            [sys.executable, "-I", RPC_PY, base_url, tok, method, json.dumps(params)],
-            capture_output=True, text=True,
-        )
-        if r.returncode == 0 and r.stdout.strip():
-            return json.loads(r.stdout.strip())
-        time.sleep(0.2)
-    raise RuntimeError("rpc %s failed" % method)
+        try:
+            v = View(Hub(base_url, tok))
+            try:
+                v.next += 1
+                v.send({"id": v.next, "m": method, "p": params})
+                r = v.until(lambda j: str(j.get("id")) == str(v.next))
+                return r["result"] if isinstance(r, dict) and isinstance(r.get("result"), dict) else r
+            finally:
+                v.close()
+        except Exception as e:
+            last_err = e
+            time.sleep(0.2)
+    raise RuntimeError("rpc %s failed: %r" % (method, last_err))
 
 
-def snap(base_url, tok_file, prefix, sizes=SIZES, langs=LANGS):
+def snap(base_url, tok_file, prefix, sizes=SIZES, langs=LANGS, open_tid=None):
     out = []
     for (w, h) in sizes:
         for lang, locale in langs:
@@ -98,6 +144,14 @@ def snap(base_url, tok_file, prefix, sizes=SIZES, langs=LANGS):
                        or ["/usr/share/vulkan/icd.d/lvp_icd.json"])[0]
                 cenv = dict(denv, VK_ICD_FILENAMES=icd, LP_NUM_THREADS="2",
                             BACKPLANE_GPUI_ASSETS=ASSETS, LANG=locale, LC_ALL=locale)
+                if open_tid:
+                    sp = os.path.join(run, "script.json")
+                    open(sp, "w").write(json.dumps([
+                        {"wait": 500},
+                        {"select": 0},
+                        {"wait": 60000},
+                    ]))
+                    cenv["BACKPLANE_GPUI_SCRIPT"] = sp
                 log = open(os.path.join(OUT, "%s-%s-%d.log" % (prefix, lang, w)), "w")
                 procs.append(subprocess.Popen(
                     [CLIENT, "--url", base_url, "--token-file", tok_file],
@@ -137,16 +191,31 @@ def main():
         ]
         open(os.path.join(home_a, "events.jsonl"), "w").write("\n".join(ops) + "\n")
 
+        other_proj = os.path.join(work, "laptop-pcb")
+        os.makedirs(other_proj, exist_ok=True)
+        now_sec = int(time.time())
+        b_ops = [
+            json.dumps({"$": "ProjectCreated", "id": "p-laptop", "title": "laptop-pcb", "root": other_proj, "at": now_sec - 60}),
+            json.dumps({"$": "ThreadCreated", "id": "t-laptop", "project": "p-laptop", "title": "Rev B Board Bringup", "at": now_sec - 30}),
+            json.dumps({"$": "MessagePosted", "thread": "t-laptop", "id": "m-laptop-1", "role": "user", "text": "Check Rev B schematic", "at": now_sec - 10}),
+        ]
+        open(os.path.join(home_b, "events.jsonl"), "w").write("\n".join(b_ops) + "\n")
+
         env_a = dict(base_env, BACKPLANE_NO_UPDATE="1", BACKPLANE_NAME="Desktop", BACKPLANE_ORDER_SERVER="http://127.0.0.1:9")
         env_b = dict(base_env, BACKPLANE_NO_UPDATE="1", BACKPLANE_NAME="Laptop", BACKPLANE_ORDER_SERVER="http://127.0.0.1:9")
-        procs.append(subprocess.Popen(
+        proc_a = subprocess.Popen(
             [HUB, "--home", home_a, "--port", str(port_a), "--no-tailscale", "--foreground"],
             env=env_a, stdout=open(os.path.join(OUT, "hub-a.log"), "w"), stderr=subprocess.STDOUT,
-        ))
-        procs.append(subprocess.Popen(
-            [HUB, "--home", home_b, "--port", str(port_b), "--no-tailscale", "--foreground"],
-            env=env_b, stdout=open(os.path.join(OUT, "hub-b.log"), "w"), stderr=subprocess.STDOUT,
-        ))
+        )
+        procs.append(proc_a)
+        def start_hub_b():
+            p = subprocess.Popen(
+                [HUB, "--home", home_b, "--port", str(port_b), "--no-tailscale", "--foreground"],
+                env=env_b, stdout=open(os.path.join(OUT, "hub-b.log"), "a"), stderr=subprocess.STDOUT,
+            )
+            procs.append(p)
+            return p
+        proc_b = start_hub_b()
         tok_a_file = os.path.join(home_a, "token")
         tok_b_file = os.path.join(home_b, "token")
         for _ in range(120):
@@ -160,6 +229,7 @@ def main():
 
         rpc(url_a, tok_a, "setting.set", {"key": "onboard.done", "value": "1"})
         rpc(url_a, tok_a, "bots.create", {"name": "Bub", "provider": "claude"})
+        tid_b = "t-laptop"
 
         # Pair real Hub B ("Laptop") onto Hub A -> FOCUS badge "1" + padded Second-Machine Prompt!
         code_res = rpc(url_b, tok_b, "machines.code", {})
@@ -200,6 +270,59 @@ def main():
         # 3. AFTER "Keep" (`bot.memory.resolve`): conflict card gone, FOCUS returns to calm line!
         rpc(url_a, tok_a, "bot.memory.resolve", {"uid": "uber", "key": "pcb", "keep": keep_rn})
         made.extend(snap(url_a, tok_a_file, "gpui-m7b-after-keep-clean", sizes=[(1440, 900)], langs=[("en", "C.UTF-8")]))
+
+        # 4. REAL Delivery Ladder in GPUI on Hub B's mirrored thread (`far_tid`):
+        far_tid = "%s~%s" % (prompt_obj["target_mid"], tid_b)
+
+        # 4a. Failed to send (`too_large`, real HTTP 413 from Hub B!)
+        data_rpc(url_a, tok_a, "message.send", {"thread": far_tid, "text": "x" * 270000})
+        q_too_large = None
+        for _ in range(60):
+            q = data_rpc(url_a, tok_a, "thread.queue", {"thread": far_tid})
+            rows = q.get("rows") or []
+            if rows and (rows[0].get("delivery") or {}).get("state") == "failed_to_send":
+                q_too_large = rows[0]
+                break
+            time.sleep(0.25)
+        assert q_too_large, "GPUI too_large delivery row never appeared"
+        made.extend(snap(url_a, tok_a_file, "gpui-m7b-delivery-too-large", sizes=[(1440, 900), (800, 600)], langs=[("en", "C.UTF-8"), ("ja", "ja_JP.UTF-8")], open_tid=far_tid))
+        data_rpc(url_a, tok_a, "outbox.remove", {"of": far_tid, "msg": q_too_large["msg"]})
+
+        # 4b. Waiting for Laptop (`home_asleep`) + Remove/Cancel before/after:
+        proc_b.terminate()
+        try:
+            proc_b.wait(timeout=5)
+        except Exception:
+            proc_b.kill()
+        time.sleep(1.0)
+        data_rpc(url_a, tok_a, "message.send", {"thread": far_tid, "text": "Run DRC on rev B"})
+        q_asleep = None
+        for _ in range(60):
+            q = data_rpc(url_a, tok_a, "thread.queue", {"thread": far_tid})
+            rows = q.get("rows") or []
+            if rows and (rows[0].get("delivery") or {}).get("state") == "home_asleep":
+                q_asleep = rows[0]
+                break
+            time.sleep(0.25)
+        assert q_asleep, "GPUI home_asleep delivery row never appeared"
+        made.extend(snap(url_a, tok_a_file, "gpui-m7b-delivery-asleep", sizes=[(1440, 900), (800, 600)], langs=[("en", "C.UTF-8"), ("ja", "ja_JP.UTF-8")], open_tid=far_tid))
+        data_rpc(url_a, tok_a, "outbox.remove", {"of": far_tid, "msg": q_asleep["msg"]})
+        made.extend(snap(url_a, tok_a_file, "gpui-m7b-delivery-after-cancel", sizes=[(1440, 900)], langs=[("en", "C.UTF-8")], open_tid=far_tid))
+
+        # 4c. Start Laptop again -> queued message is delivered & received!
+        data_rpc(url_a, tok_a, "message.send", {"thread": far_tid, "text": "Check power rails"})
+        time.sleep(1.0)
+        proc_b = start_hub_b()
+        drained = False
+        for _ in range(120):
+            q = data_rpc(url_a, tok_a, "thread.queue", {"thread": far_tid})
+            rows = q.get("rows") or []
+            if not rows:
+                drained = True
+                break
+            time.sleep(0.5)
+        assert drained, "GPUI queued message did not drain after Laptop woke up"
+        made.extend(snap(url_a, tok_a_file, "gpui-m7b-delivery-after-wake", sizes=[(1440, 900)], langs=[("en", "C.UTF-8")], open_tid=far_tid))
     finally:
         stop(procs)
         shutil.rmtree(work, ignore_errors=True)

@@ -1085,6 +1085,7 @@ export class SidebarView {
   private paneOpenLocal = new Map<string, boolean>();
   private paneSizeLocal = new Map<string, number>();
   private paneScrollTop = new Map<string, number>();
+  private focusObserver: MutationObserver | null = null;
   private allFilter: "all" | "hw" | "sw" = "all";
   private snoozeMenuRowId = "";
   private settleUndo: { keys: string[]; count: number } | null = null;
@@ -3600,6 +3601,35 @@ export class SidebarView {
         if (savedScroll > 0) queueMicrotask(() => { body.scrollTop = savedScroll; });
         body.addEventListener("scroll", () => { this.paneScrollTop.set(tb.id, body.scrollTop); }, { passive: true });
         pane.appendChild(body);
+        if (tb.id === "focus") {
+          const baseCount = tb.count;
+          const baseTone = tb.tone;
+          const syncFocusBadge = (): void => {
+            const extra =
+              body.querySelectorAll('[data-testid="second-machine-prompt"], .bp-mem-conflict-card').length;
+            const total = baseCount + extra;
+            let badge = head.querySelector<HTMLElement>(".bp-side-tab-cnt");
+            if (total > 0) {
+              if (!badge) {
+                badge = document.createElement("span");
+                head.appendChild(badge);
+              }
+              const tone = extra > 0 ? "bad" : baseTone;
+              badge.className =
+                "bp-side-tab-cnt" +
+                (tone === "bad" ? " bp-tab-cnt-bad" : tone === "run" ? " bp-tab-cnt-run" : "");
+              badge.textContent = String(total);
+            } else if (badge) {
+              badge.remove();
+            }
+          };
+          this.focusObserver?.disconnect();
+          if (typeof MutationObserver !== "undefined") {
+            this.focusObserver = new MutationObserver(() => syncFocusBadge());
+            this.focusObserver.observe(body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+          }
+          syncFocusBadge();
+        }
         prevOpenId = tb.id;
       }
 
