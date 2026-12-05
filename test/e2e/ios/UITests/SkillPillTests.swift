@@ -101,19 +101,34 @@ final class SkillPillRows: XCTestCase {
         sleep(2)
         d.step("the draft goes as written", timeout: 30, act: { back(13); d.type(composer, " zqshort"); d.tap(d.el("thread.send")) },
                expect: { d.label("use Skill pdf-tools and Skill made-up-skill zqshort").exists })
-        // a draft left in the box is back after a relaunch, its words pills again once the hub has answered; and the dark appearance (the app's own setting)
+        // a draft left in the box is back after a relaunch; a first tap in the box puts the caret where a draft without pills gets it too
+        // (asked both ways: where the letter typed after the tap lands is noted, and it must not land inside a pill)
+        d.type(composer, "next house notes, made up skill and more")
+        sleep(1)
+        d.app.terminate(); d.app.launch()
+        _ = composer.waitForExistence(timeout: 40)
+        d.step("a plain draft is back", timeout: 20, act: {}, expect: { draft() == "next house notes, made up skill and more" })
+        sleep(2)
+        d.tap(composer); sleep(1); composer.typeText("Q")
+        d.note("a plain draft after a relaunch, a tap in the box and Q: \(draft())")
+        // (emptied through the hub: a send)
+        d.step("the plain draft goes", timeout: 30, act: { d.type(composer, " zqshort"); d.tap(d.el("thread.send")) }, expect: { draft().isEmpty || draft() == "Message" })
         d.type(composer, "next $house-notes, $made-up-skill and $pdf-to")
         sleep(2)
         d.app.terminate()
         d.app.launchArguments = ["-app.alerts", "<false/>", "-app.appearance", "dark"]
         d.app.launch()
         _ = composer.waitForExistence(timeout: 40)
-        d.step("the draft is back", timeout: 20, act: {}, expect: { draft() == "next $house-notes, $made-up-skill and $pdf-to" })
+        d.step("the draft with skill words is back", timeout: 20, act: {}, expect: { draft() == "next $house-notes, $made-up-skill and $pdf-to" })
         sleep(3)
         d.shot("dark")
         d.tap(composer); sleep(2)
         d.shot("composer-dark")
-        // the caret is at the draft's end after the tap or it is not: the pills are checked from the end only when it is
-        d.step("typing after the relaunch goes on in the draft", timeout: 5, act: { composer.typeText("Q") }, expect: { draft().contains("Q") })
+        let pillDrafts = ["Qnext $house-notes, $made-up-skill and $pdf-to", "next Q$house-notes, $made-up-skill and $pdf-to", "next $house-notesQ, $made-up-skill and $pdf-to",
+                          "next $house-notes, Q$made-up-skill and $pdf-to", "next $house-notes, $made-up-skillQ and $pdf-to", "next $house-notes, $made-up-skill and Q$pdf-to",
+                          "next $house-notes, $made-up-skill and $pdf-toQ", "next $house-notes,Q $made-up-skill and $pdf-to", "next $house-notes, $made-up-skill Qand $pdf-to",
+                          "next $house-notes, $made-up-skill andQ $pdf-to", "nextQ $house-notes, $made-up-skill and $pdf-to"]
+        d.step("a letter typed after a tap in the box never lands inside a pill", timeout: 5, act: { composer.typeText("Q") }, expect: { pillDrafts.contains(draft()) })
+        d.note("the draft with pills after a relaunch, a tap in the box and Q: \(draft())")
     }
 }
