@@ -1895,6 +1895,9 @@ private fun HandoffCard(tid: String, e: DEntry) {
     }
 }
 
+private const val APPROVAL_LABEL_KEY = "label_key"
+private const val APPROVAL_UNTIL_TIME = "until_time"
+
 private fun approvalLine(card: org.json.JSONObject, label: String, args: String): String? =
     HubSays.line(card.optString(label), HubSays.args(card.optJSONArray(args)))
 
@@ -1944,7 +1947,7 @@ private fun ProjectedApproval(card: org.json.JSONObject, summary: String, open: 
             val actions = card.optJSONArray("allowed_actions")
             for (i in 0 until (actions?.length() ?: 0)) {
                 val action = actions?.optJSONObject(i) ?: continue
-                val label = approvalLine(action, "label_key", "args") ?: continue
+                val label = approvalLine(action, APPROVAL_LABEL_KEY, "args") ?: continue
                 when (action.optString("id")) {
                     "allow_once" -> DBtn(label, true, enabled) { answer() }
                     "allow_session" -> DBtn(label, false, enabled) { answer("session") }
@@ -1953,17 +1956,17 @@ private fun ProjectedApproval(card: org.json.JSONObject, summary: String, open: 
                     "allow_until" -> {
                         val scopes = card.optJSONArray("scopes")
                         val presets = (0 until (scopes?.length() ?: 0)).asSequence().mapNotNull { scopes?.optJSONObject(it) }
-                            .firstOrNull { it.optString("scope") == "until_time" }?.optJSONArray("presets")
+                            .firstOrNull { it.optString("scope") == APPROVAL_UNTIL_TIME }?.optJSONArray("presets")
                         if (presets != null && presets.length() > 0) Box {
                             DBtn(Msg.approval_action_allow_longer, false, enabled) { longer = true }
                             DropdownMenu(expanded = longer, onDismissRequest = { longer = false }) {
                                 for (index in 0 until presets.length()) {
                                     val preset = presets.optJSONObject(index) ?: continue
                                     val until = preset.optLong("until_ms")
-                                    val title = HubSays.line(action.optString("label_key"), HubSays.args(preset.optJSONArray("args")))
+                                    val title = HubSays.line(action.optString(APPROVAL_LABEL_KEY), HubSays.args(preset.optJSONArray("args")))
                                     if (until > 0 && title != null) DropdownMenuItem(text = { Text(title) }, onClick = {
                                         longer = false
-                                        answer("until_time", until)
+                                        answer(APPROVAL_UNTIL_TIME, until)
                                     })
                                 }
                             }
@@ -1988,7 +1991,7 @@ private fun AskCard(tid: String, e: DEntry) {
             .mapNotNull { cards.optJSONObject(it) }.firstOrNull { it.optString("approval_id") == a.id }
     }
     val projected = approval
-    val summary = projected?.let { approvalLine(it, "label_key", "args") }
+    val summary = projected?.let { approvalLine(it, APPROVAL_LABEL_KEY, "args") }
     if (projected != null && summary != null) {
         key(hub, a?.id) { ProjectedApproval(projected, summary, a?.open == true) { approval = it } }
         return
