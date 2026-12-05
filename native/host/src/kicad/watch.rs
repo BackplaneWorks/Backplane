@@ -31,7 +31,7 @@ const VERSIONS_KEPT: usize = 8; // saved versions no view watches: Src.versions.
 const WAIT_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct Stamp { rev: String, ok: bool }
+pub struct Stamp { pub(crate) rev: String, ok: bool }
 pub fn stamp(path: &str) -> Stamp { stamp_in(path, None) }
 pub fn stamp_in(path: &str, root: Option<&std::path::Path>) -> Stamp {
     use crate::plat::fs::MetadataExt;
@@ -159,9 +159,12 @@ impl Plots {
     }
 
     /// Event-driven immediate refresh for any watched source matching `path` (0ms poll wait).
+    /// Also matches hierarchical schematic sub-sheets sharing the same project root or parent directory.
     pub fn notify_path(self: &Arc<Self>, hub: &Arc<Hub>, path: &str) {
         if path.is_empty() { return }
         let target = norm_cmp_path(path);
+        let target_is_sch = target.to_ascii_lowercase().ends_with(".kicad_sch");
+        let target_dir = target.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
         let mut to_read = vec![];
         {
             let mut st = self.st.lock().unwrap();
@@ -169,7 +172,14 @@ impl Plots {
             for (k, s) in st.srcs.iter_mut() {
                 if !watched.contains(k) || is_version(&s.file) { continue }
                 let sf = norm_cmp_path(&s.file);
-                if sf != target && !target.starts_with(&format!("{sf}/")) { continue }
+                let direct = sf == target || target.starts_with(&format!("{sf}/"));
+                let sch_sibling = target_is_sch && s.kind == 1 && {
+                    let s_dir = sf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                    let s_root = norm_cmp_path(&s.root);
+                    (!target_dir.is_empty() && s_dir == target_dir)
+                        || (!s_root.is_empty() && (target == s_root || target.starts_with(&format!("{s_root}/"))))
+                };
+                if !direct && !sch_sibling { continue }
                 if s.busy { s.again = true; continue }
                 let rt = (!s.root.is_empty()).then(|| std::path::Path::new(&s.root));
                 let now = stamp_in(&s.file, rt);
@@ -1799,5 +1809,64 @@ mod tests {
         assert_eq!(raw_count, 1, "only gen=2 plot frame must reach client");
         assert_eq!(revs, vec!["rev-2".to_string()], "only gen=2 revision must reach client");
         plots.stop(4);
+    }
+
+    #[tokio::test]
+    async fn notify_path_refreshes_hierarchical_subsheet_and_preserves_parent_navigation() {
+        use crate::{hub::{Cfg, Out}, presenter::Canned};
+        let home = crate::plat::tmp::dir("subsheet-home");
+        let proj = crate::plat::tmp::dir("subsheet-proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let parent = proj.join("top.kicad_sch");
+        let child = proj.join("power.kicad_sch");
+        let parent_body = "(kicad_sch (version 20231120) (generator \"eeschema\") (uuid \"00000000-0000-4000-8000-000000000001\") (paper \"A4\") (sheet (at 50 50) (size 40 30) (uuid \"00000000-0000-4000-8000-000000000002\") (property \"Sheetname\" \"Power\" (at 50 49 0)) (property \"Sheetfile\" \"power.kicad_sch\" (at 50 81 0))))";
+        let child_v1 = "(kicad_sch (version 20231120) (generator \"eeschema\") (uuid \"00000000-0000-4000-8000-000000000003\") (paper \"A4\") (wire (pts (xy 40 40) (xy 80 40)) (stroke (width 0) (type default)) (uuid \"00000000-0000-4000-8000-000000000004\")))";
+        let child_v2 = "(kicad_sch (version 20231120) (generator \"eeschema\") (uuid \"00000000-0000-4000-8000-000000000003\") (paper \"A4\") (wire (pts (xy 40 40) (xy 80 40)) (stroke (width 0) (type default)) (uuid \"00000000-0000-4000-8000-000000000004\")) (wire (pts (xy 40 60) (xy 120 60)) (stroke (width 0) (type default)) (uuid \"00000000-0000-4000-8000-000000000005\")))";
+        std::fs::write(&parent, parent_body).unwrap();
+        std::fs::write(&child, child_v1).unwrap();
+
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let plots = Plots::new(&home);
+        let mut out = hub.attach(5);
+        let root = proj.to_string_lossy().into_owned();
+        let parent_s = parent.to_string_lossy().into_owned();
+        let child_s = child.to_string_lossy().into_owned();
+        let ky_child = key(1, &root, &child_s);
+        let ky_parent = key(1, &root, &parent_s);
+
+        async fn recv_rev(out: &mut crate::hub::Outbox, ky: &str, after: &str) -> Option<String> {
+            let dl = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < dl {
+                if let Ok(Some(Out::Value(v))) = tokio::time::timeout(Duration::from_millis(50), out.recv()).await {
+                    if v["t"] == "plotrevision" && v["key"] == ky {
+                        let r = v["revision"].as_str().unwrap_or("").to_string();
+                        if !r.is_empty() && r != after { return Some(r) }
+                    }
+                }
+            }
+            None
+        }
+
+        // Open child sub-sheet directly
+        plots.watch(&hub, 5, Some(1), &root, &child_s, &parent_s, ("", 0), false);
+        let rev0 = recv_rev(&mut out, &ky_child, "").await.expect("initial child plotrevision");
+        // Let poll back off toward POLL_MAX
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        // Edit child sheet, notify via parent path (verifying sibling/sub-sheet matching!)
+        let t0 = std::time::Instant::now();
+        std::fs::write(&child, child_v2).unwrap();
+        notify_changed(&hub, &parent_s);
+        let rev1 = recv_rev(&mut out, &ky_child, &rev0).await.expect("child refreshed immediately via sibling notify");
+        let dt = t0.elapsed();
+        assert_ne!(rev1, rev0);
+        assert!(dt < Duration::from_millis(350), "sub-sheet notify should beat POLL_MAX (got {dt:?})");
+        assert_eq!(plots.watched_keys(5), vec![ky_child.clone()], "active watched sheet stays on child");
+
+        // Navigate back to parent sheet
+        plots.watch(&hub, 5, Some(1), &root, &parent_s, &parent_s, ("", 0), false);
+        let parent_rev = recv_rev(&mut out, &ky_parent, "").await.expect("parent sheet navigation works");
+        assert!(!parent_rev.is_empty());
+        plots.stop(5);
     }
 }

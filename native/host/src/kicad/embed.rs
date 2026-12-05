@@ -4661,6 +4661,14 @@ pub fn notice_of(ev: &Value) -> Option<Value> {
     Some(json!({"kind": txt("kind"), "title": title, "detail": detail, "error": d["error"].as_bool().unwrap_or(false), "frame": frame}))
 }
 
+fn notify_project_saved(pro: &str) {
+    let Some(hub) = rt().lock().unwrap().hub.as_ref().and_then(|w| w.upgrade()) else { return };
+    if let Some(dir) = Path::new(pro).parent() {
+        super::watch::notify_dir(&hub, dir);
+    }
+    crate::net::farwatch::notify_changed(&hub.cfg.home);
+}
+
 fn spawn_fork_events_loop(me: mpsc::UnboundedSender<Msg>, pro: String, gen: u64, events_sock: String, desc: String, init_since: u64) {
     tokio::spawn(async move {
         let mut since: u64 = init_since;
@@ -4730,7 +4738,11 @@ fn spawn_fork_events_loop(me: mpsc::UnboundedSender<Msg>, pro: String, gen: u64,
                         continue
                     }
                     if super::coedit::on_notice(&pro, ev) { continue }
-                    if super::reload::on_event(&pro, ev) { need_sync = true; continue }
+                    if super::reload::on_event(&pro, ev) {
+                        notify_project_saved(&pro);
+                        need_sync = true;
+                        continue
+                    }
                     if super::comment::on_event(&pro, ev) { continue }
                     if super::progress::on_event(&pro, ev) {
                         // KiCad works: a library editor it opens is still on its way (at most one sign a second)
@@ -4760,6 +4772,9 @@ fn spawn_fork_events_loop(me: mpsc::UnboundedSender<Msg>, pro: String, gen: u64,
                         | "ET_TITLE_CHANGED" | "ET_MODIFIED_CHANGED" | "ET_DETACHED" | "ET_DOCUMENT_CHANGED" | "ET_ATTACHED")
                         || matches!(ty_n, 1 | 2 | 3 | 4 | 5 | 6 | 12 | 13 | 18)
                     {
+                        if matches!(ty, "ET_MODIFIED_CHANGED" | "ET_DOCUMENT_CHANGED") || matches!(ty_n, 6 | 13) {
+                            notify_project_saved(&pro);
+                        }
                         need_sync = true;
                     }
                 }
