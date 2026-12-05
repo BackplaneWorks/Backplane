@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { splitUserModelRefs, type MessageRef } from "../src/user-refs";
+import { splitUserModelRefs, splitUserRefs, type MessageRef } from "../src/user-refs";
 
 describe("splitUserModelRefs", () => {
   const models: MessageRef[] = [
@@ -60,5 +60,29 @@ describe("splitUserModelRefs", () => {
     expect(splitUserModelRefs("try &opencode/llama3:8b", tagModels)).toEqual([
       { kind: "text", text: "try &opencode/llama3:8b" },
     ]);
+  });
+});
+
+describe("splitUserRefs", () => {
+  const ok: MessageRef = { word: "$review", kind: "skill", id: "", label: "pk:review", name: "pk:review", state: "ok", desc: "Reviews a board." };
+  const gone: MessageRef = { word: "$skill-creator", kind: "skill", id: "", label: "skill-creator", name: "skill-creator", state: "missing", note: "no such skill here" };
+  const model: MessageRef = { word: "&claude/opus", kind: "model", id: "", label: "Opus" };
+
+  test("puts a pill in the place of each skill word and keeps every character", () => {
+    const text = "Do we have a $skill-creator skill? Run $review, then ($review) with &claude/opus; not $review/x or a$review or $review.md";
+    const segs = splitUserRefs(text, [ok, gone, model]);
+    expect(segs.map((s) => (s.kind === "text" ? s.text : s.word)).join("")).toBe(text);
+    expect(segs.filter((s) => s.kind === "skill").map((s) => (s.kind === "skill" ? [s.word, s.ref.state] : []))).toEqual([
+      ["$skill-creator", "missing"],
+      ["$review", "ok"],
+      ["$review", "ok"],
+    ]);
+    expect(segs.filter((s) => s.kind === "model").length).toBe(1);
+  });
+
+  test("a word the hub gave no ref for stays text, and a message without skills is cut as before", () => {
+    expect(splitUserRefs("cost $5 at $HOME with $review", [])).toEqual([{ kind: "text", text: "cost $5 at $HOME with $review" }]);
+    expect(splitUserRefs("use &claude/opus", [model])).toEqual(splitUserModelRefs("use &claude/opus", [model]));
+    expect(splitUserRefs("", [ok])).toEqual([]);
   });
 });

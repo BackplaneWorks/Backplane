@@ -1,13 +1,22 @@
+import { skillTokens } from "./skill-pills";
+
 export interface MessageRef {
   word: string;
   kind: string;
   id?: string;
   label: string;
+  /** A skill ref (`kind: "skill"`): its full name, how it stands in the thread (`ok` | `file` | `missing`), its description. */
+  name?: string;
+  note?: string;
+  state?: string;
+  desc?: string;
+  path?: string;
 }
 
 export type UserSegment =
   | { kind: "text"; text: string }
-  | { kind: "model"; word: string; label: string };
+  | { kind: "model"; word: string; label: string }
+  | { kind: "skill"; word: string; ref: MessageRef };
 
 const OPENS = new Set(["(", "[", "\"", "'", "`"]);
 
@@ -80,5 +89,28 @@ export function splitUserModelRefs(text: string, refs?: MessageRef[]): UserSegme
   if (at < text.length) {
     out.push({ kind: "text", text: text.slice(at) });
   }
+  return out;
+}
+
+/**
+ * A user message cut into plain text, inline model chips and `$skill` pills: every occurrence of a word the hub gave a
+ * skill ref for (`skillTokens` cuts them, as the hub and the other clients do). The segments' text and words concatenate
+ * to `text`.
+ */
+export function splitUserRefs(text: string, refs?: MessageRef[]): UserSegment[] {
+  if (!text) return [];
+  const skills = new Map<string, MessageRef>();
+  for (const r of refs ?? []) if (r.kind === "skill" && r.word) skills.set(r.word, r);
+  if (skills.size === 0) return splitUserModelRefs(text, refs);
+  const out: UserSegment[] = [];
+  let at = 0;
+  for (const t of skillTokens(text)) {
+    const ref = skills.get(t.word);
+    if (!ref) continue;
+    if (t.start > at) out.push(...splitUserModelRefs(text.slice(at, t.start), refs));
+    out.push({ kind: "skill", word: t.word, ref });
+    at = t.end;
+  }
+  if (at < text.length) out.push(...splitUserModelRefs(text.slice(at), refs));
   return out;
 }
