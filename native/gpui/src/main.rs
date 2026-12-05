@@ -454,6 +454,7 @@ impl Backplane {
         if let Some(i)=self.thread_cache.iter().position(|(k,_)|*k==raw) {let (_,t)=self.thread_cache.remove(i);self.data["thread"]=t;self.thread_source="cache";}
         else {let title=self.thread_title(&raw);self.data["thread"]=serde_json::json!({"id":raw,"title":title,"entries":[],"loading":true});self.thread_source="placeholder";}
         self.timeline_show(&raw);
+        self.screens.images.evict_stale(4 << 20);
         trim_allocator();
         let _=self.tx.try_send(Command::Select(id));self.want_focus=true;cx.notify();
     }
@@ -584,30 +585,34 @@ pub(crate) fn trim_allocator() {
 
 /// Choose a hardware Vulkan ICD path on Linux from detected PCI vendor IDs + available ICD manifests,
 /// avoiding loading unused Mesa/LLVM/lavapipe ICDs (+49 MB RSS) when a hardware GPU is active.
+/// Matches both Debian/Ubuntu (`radeon_icd.json`) and Fedora/Arch (`radeon_icd.x86_64.json`) filenames.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn select_hardware_vulkan_icd(
     vendors: &[&str],
     has_nvidia_dev: bool,
     available_icds: &[&str],
 ) -> Option<String> {
-    let find = |suffix: &str| {
+    let find = |prefix: &str| {
         available_icds
             .iter()
-            .find(|p| p.ends_with(suffix))
+            .find(|p| {
+                let name = p.rsplit('/').next().unwrap_or(p);
+                name.starts_with(prefix) && name.ends_with(".json")
+            })
             .map(|s| (*s).to_string())
     };
     if has_nvidia_dev && vendors.iter().any(|v| v.eq_ignore_ascii_case("0x10de")) {
-        if let Some(p) = find("nvidia_icd.json") {
+        if let Some(p) = find("nvidia_icd") {
             return Some(p);
         }
     }
     if vendors.iter().any(|v| v.eq_ignore_ascii_case("0x1002")) {
-        if let Some(p) = find("radeon_icd.json") {
+        if let Some(p) = find("radeon_icd") {
             return Some(p);
         }
     }
     if vendors.iter().any(|v| v.eq_ignore_ascii_case("0x8086")) {
-        if let Some(p) = find("intel_icd.json") {
+        if let Some(p) = find("intel_icd") {
             return Some(p);
         }
     }
@@ -615,12 +620,12 @@ pub(crate) fn select_hardware_vulkan_icd(
 }
 
 /// Process-start memory hygiene (must run at top of `main` before spawning threads or initializing Vulkan):
-/// 1. Cap glibc malloc arenas (prevents 30+ threads each retaining multi-MB arenas) and lower mmap threshold.
+/// 1. Cap glibc malloc arenas to 1 (so `malloc_trim(0)` reclaims freed heap from worker/hub threads too) and lower mmap threshold.
 /// 2. Narrow Vulkan ICD enumeration to the active hardware GPU when `VK_DRIVER_FILES`/`VK_ICD_FILENAMES` are unset.
 fn init_memory_hygiene() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
-        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_ARENA_MAX, 1);
         libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
     }
     #[cfg(target_os = "linux")]
@@ -653,7 +658,7 @@ fn init_memory_hygiene() {
         }
         let vendor_refs: Vec<&str> = vendors.iter().map(|s| s.as_str()).collect();
         let icd_refs: Vec<&str> = icds.iter().map(|s| s.as_str()).collect();
-        let has_nvidia_dev = std::path::Path::new("/dev/nvidia0").exists();
+        let has_nvidia_dev = std::fs::File::open("/dev/nvidia0").is_ok();
         if let Some(icd) = select_hardware_vulkan_icd(&vendor_refs, has_nvidia_dev, &icd_refs) {
             // SAFETY: called single-threaded at the start of `main()` before spawning threads.
             unsafe { std::env::set_var("VK_DRIVER_FILES", icd); }
@@ -825,7 +830,7 @@ mod tests {
 
     #[test]
     fn memory_budget_constants_stay_bounded() {
-        assert!(crate::screens::images::CACHE_BYTES <= 32 << 20, "image cache cap regressed");
+        assert!(crate::screens::images::CACHE_BYTES <= 16 << 20, "image cache cap regressed");
         assert!(crate::delta::BASES <= 4, "delta base cap regressed");
         assert!(crate::THREAD_CACHE_CAP <= 4, "thread cache cap regressed");
         assert!(crate::screens::timeline::PARSE_KEEP <= 512, "parse cache cap regressed");
@@ -855,6 +860,20 @@ mod tests {
         assert_eq!(
             crate::select_hardware_vulkan_icd(&[], false, &icds),
             None
+        );
+        // Fedora / Arch arch-suffixed manifests
+        let arch_icds = [
+            "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+            "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
+            "/usr/share/vulkan/icd.d/intel_icd.x86_64.json",
+        ];
+        assert_eq!(
+            crate::select_hardware_vulkan_icd(&["0x1002"], false, &arch_icds).as_deref(),
+            Some("/usr/share/vulkan/icd.d/radeon_icd.x86_64.json")
+        );
+        assert_eq!(
+            crate::select_hardware_vulkan_icd(&["0x8086"], false, &arch_icds).as_deref(),
+            Some("/usr/share/vulkan/icd.d/intel_icd.x86_64.json")
         );
     }
 }

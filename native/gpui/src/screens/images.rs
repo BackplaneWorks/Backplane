@@ -8,7 +8,7 @@ use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, net::TcpStream, s
 pub const MAX_BYTES: usize = 24 << 20;
 /// What the cache may hold, counted as drawn (width x height x 4: GPUI keeps each image decoded, and again in its texture atlas), and how
 /// many fetches run at once.
-pub const CACHE_BYTES: usize = 32 << 20;
+pub const CACHE_BYTES: usize = 16 << 20;
 pub const WORKERS: usize = 4;
 
 #[derive(Clone)]
@@ -271,6 +271,23 @@ impl Images {
     }
     pub fn loading(&self) -> bool { self.s.0.lock().map_or(false, |st| st.items.values().any(|e| matches!(e.slot, Slot::Loading))) }
     pub fn bytes(&self) -> usize { self.s.0.lock().map_or(0, |st| st.items.values().map(|e| e.bytes).sum()) }
+    /// Retires least-recently-used images not drawn in the current frame down to `budget_bytes`
+    /// (called on thread switches so off-screen decoded bitmaps and GPU atlas tiles are released promptly).
+    pub fn evict_stale(&self, budget_bytes: usize) {
+        let Ok(mut st) = self.s.0.lock() else { return };
+        let tick = st.tick;
+        while st.items.values().map(|e| e.bytes).sum::<usize>() > budget_bytes {
+            let old = st.items.iter().filter(|(_, e)| e.used < tick && e.bytes > 0).min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone());
+            match old {
+                Some(k) => {
+                    if let Some(Entry { slot: Slot::Ready(i), .. }) = st.items.remove(&k) { st.retired.push(i); }
+                    if let Some(r) = st.decoded.remove(&k) { st.retired_decoded.push(r); }
+                    st.shrunk.remove(&k);
+                }
+                None => break,
+            }
+        }
+    }
     fn work(&self) {
         loop {
             let job = {
@@ -824,5 +841,22 @@ mod tests {
         assert!(painted.is_some());
         let capped = decode_capped(&orig, 512).unwrap();
         assert_eq!(capped.size(0), gpui::size(gpui::DevicePixels(512), gpui::DevicePixels(256)));
+    }
+
+    #[test]
+    fn evict_stale_retires_offscreen_images_and_keeps_current_frame() {
+        let im = Images::default();
+        let dummy = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3, 4]));
+        {
+            let mut st = im.s.0.lock().unwrap();
+            st.tick = 5;
+            st.items.insert("/old".into(), Entry { slot: Slot::Ready(dummy.clone()), used: 1, bytes: 8 << 20 });
+            st.items.insert("/cur".into(), Entry { slot: Slot::Ready(dummy), used: 5, bytes: 4 << 20 });
+        }
+        assert_eq!(im.bytes(), 12 << 20);
+        im.evict_stale(4 << 20);
+        assert_eq!(im.bytes(), 4 << 20);
+        assert!(im.peek("/old").is_none());
+        assert!(im.peek("/cur").is_some());
     }
 }

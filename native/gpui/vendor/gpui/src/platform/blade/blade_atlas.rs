@@ -32,7 +32,7 @@ struct BladeAtlasState {
     /// every frame, the same size each time: a page of its own, or a whole atlas page): made once and reused. At most SPARES, the newest.
     spares: Vec<BladeAtlasTexture>,
 }
-const SPARES: usize = 3;
+const SPARES: usize = 1;
 
 #[cfg(gles)]
 unsafe impl Send for BladeAtlasState {}
