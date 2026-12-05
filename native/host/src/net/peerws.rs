@@ -914,6 +914,12 @@ where
                                 let _ = hub.live_end(&far::id(&link, th)).await;
                             }
                         }
+                        "browser_shot" => {
+                            let bot = v["bot"].as_str().unwrap_or("");
+                            if !bot.is_empty() && !far::is(bot) && sync.own(&link) {
+                                hub.push_all(&json!({"t":"shot","bot": far::id(&link, bot), "n": v.get("n").cloned().unwrap_or(json!(0))}));
+                            }
+                        }
                         "peer_draining" => {
                             if sync.own(&link) {
                                 let reason = v["reason"].as_str().unwrap_or("restart").to_string();

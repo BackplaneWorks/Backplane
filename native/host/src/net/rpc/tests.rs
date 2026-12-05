@@ -42,7 +42,15 @@ async fn ask(b: &Node, id: u64, m: &str, p: Value) -> Value {
     let client = b.hub.fresh_client(); let mut ob = b.hub.attach(client);
     let mut c = Conn { local_view_socket: false, sent: vec![], client, gen: "t".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
     if let Some(v) = b.hub.request(&mut c, &json!({"id": id, "m": m, "p": p})).await.into_iter().find(|v| v["t"] == "reply") { return v }
-    match tokio::time::timeout(std::time::Duration::from_secs(10), ob.recv()).await { Ok(Some(crate::hub::Out::Value(v))) => v, o => panic!("no reply (timeout or other frame): {}", o.is_ok()) }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match tokio::time::timeout(left, ob.recv()).await {
+            Ok(Some(crate::hub::Out::Value(v))) if v["t"] == "reply" && v["id"] == id => return v,
+            Ok(Some(_)) => continue,
+            o => panic!("no reply (timeout or other frame): {}", o.is_ok()),
+        }
+    }
 }
 async fn signed(from: &Node, to: &Node, link: &str, body: Value) -> botnet::Resp {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
@@ -545,4 +553,96 @@ async fn two_hub_bot_tools_consent_grandfathering_and_structured_refusal_code() 
     let rows = farsend::rows_with_names(&[after], &format!("{l_new}~t"), 200, &|_| "Lab Bench".into());
     assert_eq!(rows[0]["delivery"]["label_key"], "delivery.failed.not.allowed");
     assert_eq!(rows[0]["delivery"]["reason_code"], "delivery.failed.not_allowed");
+}
+
+/// End-to-end paired-hub browser session (macOS local hub `b` paired to Linux remote hub `a`):
+/// tab list sync (`browser.tabs.<l>~t9`), frame proxying (`GET /bots/<l>~t9/screen.jpg` + `%7E`),
+/// interactive toolbar/mouse/handback over `/far/rpc`, `drive` sync, and refusal of remote loopback `attach`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_remote_browser_syncs_tabs_screen_and_interactive_handoff() {
+    use crate::plat::fs::PermissionsExt;
+    const STANDIN: &str = "#!/bin/sh\nwhile IFS= read -r l; do\n  printf '%s\\n' \"$l\" >> \"$(dirname \"$0\")/standin.log\"\n  id=$(printf '%s' \"$l\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n  printf '{\"id\":%s,\"ok\":true,\"result\":{\"width\":1280,\"height\":800}}\\n' \"$id\"\ndone\n";
+
+    let (a, _fa) = side("br-a", true, false).await;
+    let (b, _fb) = side("br-b", false, false).await;
+    let l = link(&a, &b, true).await;
+
+    // Install stand-in browser helper on remote Linux hub `a` and start browser drivers on both hubs.
+    let exe_a = a.home.join("backplane-browser");
+    std::fs::write(&exe_a, STANDIN).unwrap();
+    std::fs::set_permissions(&exe_a, std::fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _g = ENV.lock().unwrap();
+        std::env::set_var("BACKPLANE_BROWSER", &exe_a);
+        crate::term::start(a.hub.clone());
+        crate::term::start(b.hub.clone());
+    }
+
+    // Create thread `t9` on remote hub `a` and wait for feed index to see it.
+    a.hub.commit(&json!({"$":"ThreadCreated","id":"t9","project":"","title":"Remote Browser","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1})).await.unwrap();
+    settle().await;
+    let far_id = format!("{l}~t9");
+
+    // 1. Agent opens a page on remote hub `a`: tabs + JPEG frame appear on `b` (`browser.tabs.<l>~t9` and `/bots/<l>~t9/screen.jpg`).
+    std::fs::create_dir_all(a.home.join("shots")).unwrap();
+    std::fs::write(a.home.join("shots/t9.jpg"), b"REMOTE-JPEG-FRAME").unwrap();
+    let br_a = crate::term::browser::get(&a.hub).unwrap();
+    let tabs_json = json!({"event":"tabs","page":"t9","url":"https://example.com/captcha","tabs":[{"id":"1","title":"Check","url":"https://example.com/captcha","active":true}]}).to_string();
+    br_a.line(&tabs_json).await;
+
+    let mut got_tabs = false;
+    for _ in 0..40 {
+        if b.hub.info_frame()["info"][format!("browser.tabs.{far_id}")].as_str().is_some_and(|s| s.contains("example.com/captcha")) {
+            got_tabs = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(got_tabs, "paired hub `b` must receive remote tab list `browser.tabs.{far_id}`");
+
+    let req_raw = crate::auth::Req::new("GET", &format!("/bots/{far_id}/screen.jpg"), vec![]);
+    let res_raw = b.hub.http_for(&format!("/bots/{far_id}/screen.jpg")).unwrap().call(&b.hub, &req_raw).await;
+    assert_eq!((res_raw.status, res_raw.ctype.as_str(), res_raw.body.as_slice()), ("200 OK", "image/jpeg", &b"REMOTE-JPEG-FRAME"[..]));
+
+    let encoded_path = format!("/bots/{l}%7Et9/screen.jpg");
+    let req_enc = crate::auth::Req::new("GET", &encoded_path, vec![]);
+    let res_enc = b.hub.http_for(&encoded_path).unwrap().call(&b.hub, &req_enc).await;
+    assert_eq!((res_enc.status, res_enc.body.as_slice()), ("200 OK", &b"REMOTE-JPEG-FRAME"[..]));
+
+    // 2. Remote user on `b` navigates (takes over), drags a CAPTCHA slider, and hands back over `/far/rpc`.
+    let r_open = ask(&b, 10, "bots.browser", json!({"bot": far_id, "op": "open"})).await;
+    assert_eq!(r_open["ok"], true, "remote open must succeed synchronously: {r_open}");
+
+    let r_nav = ask(&b, 11, "bots.browser", json!({"bot": far_id, "op": "toolbar", "command": "navigate", "url": "example.com/login"})).await;
+    assert_eq!(r_nav["ok"], true, "remote toolbar navigate must succeed: {r_nav}");
+    assert!(!br_a.agent_drives_ok("t9").await, "remote hub `a` must hold takeover while user drives");
+
+    let mut got_drive = false;
+    for _ in 0..40 {
+        if b.hub.info_frame()["info"][format!("drive.{far_id}")].as_str() == Some("takeover") {
+            got_drive = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(got_drive, "paired hub `b` must mirror drive state for Hand back button");
+
+    let (ok_blocked, _) = crate::term::browser::preview(&a.hub, "t9", "preview_status", &json!({})).await;
+    assert!(!ok_blocked, "agent preview_* on `a` must be refused while user on `b` has takeover");
+
+    for (i, t) in ["down", "move", "up"].iter().enumerate() {
+        let r = ask(&b, 12 + i as u64, "bots.browser", json!({"bot": far_id, "op": "mouse", "type": t, "x": 200 + i * 150, "y": 300})).await;
+        assert_eq!(r["ok"], true, "mouse {t} failed: {r}");
+    }
+
+    // 3. Remote attach over `/far/rpc` MUST be refused (cannot attach `b`'s loopback CEF to `a`).
+    let r_attach = ask(&b, 20, "bots.browser", json!({"bot": far_id, "op": "attach", "endpoint": "http://127.0.0.1:9222"})).await;
+    assert_eq!(r_attach["ok"], false, "far attach must be refused: {r_attach}");
+
+    // 4. User clicks Hand back on `b`: takeover clears on `a` and `b`, and agent resumes on the same page.
+    let r_back = ask(&b, 21, "bots.browser", json!({"bot": far_id, "op": "handback"})).await;
+    assert_eq!(r_back["ok"], true, "handback failed: {r_back}");
+    assert!(br_a.agent_drives_ok("t9").await);
+    let (ok_resumed, _) = crate::term::browser::preview(&a.hub, "t9", "preview_status", &json!({})).await;
+    assert!(ok_resumed, "agent preview_* on `a` must resume after remote handback");
 }

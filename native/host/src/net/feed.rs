@@ -91,6 +91,8 @@ impl Feed {
             "bots.space" | "bots.routine_run" => !(if g("bot").is_empty() { g("id") } else { g("bot") }).is_empty(),
             // a post in a room of this hub's (the bots lane says whether the room exists)
             "bots.post" => { let r = g("room"); !r.is_empty() && !r.starts_with("dm:") && !far::is(r) }
+            // a remote client driving a thread's browser here (never attach/detach a remote machine's loopback CDP)
+            "bots.browser" => { let b = g("bot"); !b.is_empty() && !far::is(b) && idx.thread(b) && !matches!(g("op"), "attach" | "detach") }
             "thread.create" | "project.remove" => idx.project_shared(g("project")),
             "project.add" | "project.new" | "fs.list" | "fs.mkdir" | "fs.find" => true,
             _ => idx.thread(g("thread")) && !far::is(g("thread")),

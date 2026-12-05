@@ -61,8 +61,8 @@ pub const METHODS: &[&str] = &["turn.start", "turn.interrupt", "ask.answer", "qu
     "git.diff", "files.dir", "files.get", "viewer.documents", "file.piece",
     // its Diff's Commit, PR and Revert act on that machine's repository
     "git.act", "git.revert",
-    // a person's post in a room there
-    "bots.post"];
+    // a person's post in a room there, and driving a remote thread's browser
+    "bots.post", "bots.browser"];
 pub fn may(m: &str) -> bool { METHODS.contains(&m) }
 /// The params that name a thing (the ones renamed on the way)
 const KEYS: &[&str] = &["thread", "id", "bot", "routine", "task", "parent", "child", "project", "ask", "room"];

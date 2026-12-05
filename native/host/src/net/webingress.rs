@@ -46,6 +46,12 @@ mod tests {
     fn a_ring_recording_is_a_protected_asset_by_its_own_id_only() {
         assert!(super::is_protected_asset("/ring/audio/n0123456789abcdef") && super::is_protected_asset("/ring/audio/n0123456789abcdef.m4a"));
         for no in ["/ring/audio/", "/ring/audio/../x", "/ring/audio/n0123456789ABCDEF", "/ring/audio/n0123456789abcdef/x", "/ring/hook", "/ring"] { assert!(!super::is_protected_asset(no), "{no}"); }
+        assert!(super::is_protected_asset("/bots/t1/screen.jpg"));
+        assert!(super::is_protected_asset("/bots/p1~t1/screen.jpg"));
+        assert!(super::is_protected_asset("/bots/p1%7Et1/screen.jpg"));
+        for no in ["/bots//screen.jpg", "/bots/../screen.jpg", "/bots/a~b~c/screen.jpg", "/bots/~t1/screen.jpg", "/bots/p1~/screen.jpg"] {
+            assert!(!super::is_protected_asset(no), "{no}");
+        }
         assert!(super::SECURITY_HEADERS.contains("media-src 'self'"), "the page may play a recording from its own origin, and from nowhere else");
     }
     #[test]
@@ -1176,7 +1182,14 @@ fn is_protected_asset(path: &str) -> bool {
         // a ring recording (Settings › Ring): its handler still wants the link's own key (bots/ring.rs `RingAudio`)
         path.strip_prefix("/ring/audio/").is_some_and(|id| crate::voice::ringbox::id_ok(id.trim_end_matches(".m4a"))) ||
         path.strip_prefix("/bots/").and_then(|p| p.strip_suffix("/screen.jpg"))
-            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+            .is_some_and(|id| {
+                let decoded = crate::term::driver::decode_owner(id);
+                let ok_part = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                match decoded.split_once('~') {
+                    Some((l, t)) => ok_part(l) && ok_part(t),
+                    None => ok_part(&decoded),
+                }
+            })
 }
 
 fn static_asset(path: &str, paired: bool) -> Option<(&'static str, &'static [u8])> {

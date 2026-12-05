@@ -256,7 +256,17 @@ impl Backplane {
             Event::Steps(r)=>{ self.screens.plots[0].hist.steps=screens::histbar::steps_of(&r); screens::histbar::arrived(self); cx.notify(); }
             Event::Sheets(rows,refs)=>{ self.screens.plot.sheets=screens::plot::sheet_rows(&rows); self.screens.plot.sheet_refs=screens::plot::sheet_refs(&refs); cx.notify(); }
             Event::BrowserDownload(owner,id,name,error)=>{if let Some((o,page))=&self.screens.browser {if *o==owner {let page=page.clone();page.update(cx,|p,cx|p.take_download(&id,&name,&error,cx));}}},
-            Event::BrowserTabs(owner,text)=>{if let Some((o,page))=&self.screens.browser {if *o==owner {let page=page.clone();page.update(cx,|p,cx|p.set_tabs(&text,cx));}}},
+            Event::BrowserTabs(owner,text)=>{
+                if text.is_empty() { self.screens.browser_tabs.remove(&owner); }
+                else if self.screens.browser_tabs.contains_key(&owner) || self.screens.browser_tabs.len() < 256 { self.screens.browser_tabs.insert(owner.clone(), text.clone()); }
+                if let Some((o,page))=&self.screens.browser {if *o==owner {let page=page.clone();page.update(cx,|p,cx|p.set_tabs(&text,cx));}}
+            },
+            Event::BrowserShot(owner,_n)=>{if let Some((o,page))=&self.screens.browser {if *o==owner {page.read(cx).shot_arrived();}}},
+            Event::BrowserDrive(owner,mode)=>{
+                if mode.is_empty() { self.screens.browser_drive.remove(&owner); }
+                else if self.screens.browser_drive.contains_key(&owner) || self.screens.browser_drive.len() < 256 { self.screens.browser_drive.insert(owner.clone(), mode.clone()); }
+                if let Some((o,page))=&self.screens.browser {if *o==owner {let page=page.clone();let taken=!mode.is_empty();page.update(cx,|p,cx|p.set_taken(taken,cx));}}
+            },
             Event::ViewShow(thread,kind,path,frame,token)=>{self.view_show(&thread,&kind,&path,&token,cx);self.kicad_bring(&thread,&frame,cx);self.solidcraft_follow(&thread,&path,cx);},
             Event::Pick(info)=>{ let slot=self.screens.pick_slot.unwrap_or(0); let card=screens::plot::card(&info); let pv=self.screens.pv(slot); if pv.picked.is_some() { pv.card=card.clone(); } if let Some(c)=card { screens::plotview::cross_probe(self,slot,&c); } screens::plotview::report_state(self); cx.notify(); }
             Event::Probe(slot,m) if slot>=3=>{ screens::plotview::frame_on(self,slot-3,&m); cx.notify(); }

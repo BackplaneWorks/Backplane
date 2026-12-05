@@ -99,15 +99,23 @@ impl Driver {
         }
     }
     /// The page's driver, and the three info keys (drive.<bot>, teach.<bot>, teach.draft.<bot>) a joining client gets and connected ones are told; an idle bot's are removed.
-    async fn put_drive(&self, b: &TeachBot) { self.br.set_drive(&b.bot, &b.drive).await; for (k, v) in b.kvs() { if !self.hub.set_info(&k, &v).await { eprintln!("term: info {k} refused (bounded)") } } }
+    async fn put_drive(&self, b: &TeachBot) {
+        self.br.set_drive(&b.bot, &b.drive).await;
+        for (k, v) in b.kvs() { if !self.hub.set_info(&k, &v).await { eprintln!("term: info {k} refused (bounded)") } }
+        if !b.bot.is_empty() && !crate::net::far::is(&b.bot) {
+            let (hub, ann) = (self.hub.clone(), json!({"bot": b.bot, "drive": b.drive}));
+            tokio::spawn(async move { hub.far_announce("browser.drive", &ann).await });
+        }
+    }
     async fn set_teach(&self, g: &mut DState, b: TeachBot) -> bool { let okk = g.teach.put(b.clone()); if okk { self.put_drive(&b).await } okk }
 
     // ---- bots.browser ----
     /// A page owner is a thread the log knows (or, with bots, a live bot): Cef.page.ok.
     async fn known_owner(&self, bot: &str) -> bool { !bot.is_empty() && Self::safe(bot) && self.hub.model().await.threads.contains_key(bot) }
     /// bots.browser {bot, op, ...}. None: the reply comes later (a toolbar command's own).
-    async fn browser(self: &Arc<Self>, p: &Value, client: u64, id: &Value) -> Option<Result<(), String>> {
+    async fn browser(self: &Arc<Self>, p: &Value, client: u64, gen: &str, id: &Value) -> Option<Result<(), String>> {
         let bot = s(p, "bot"); let op = s(p, "op");
+        let far_call = gen == "far";
         if !self.known_owner(bot).await { return Some(Err("unknown browser owner".into())) }
         let mut g = self.st.lock().await; let b = g.teach.get(bot);
         if op == "toolbar" {
@@ -115,6 +123,10 @@ impl Driver {
             let cmd = s(p, "command").to_string();
             if !matches!(cmd.as_str(), "navigate" | "back" | "forward" | "reload" | "tabs") { return Some(Err("unsupported browser toolbar command".into())) }
             let nb = b.takeover(); if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) } drop(g);
+            if far_call {
+                let line: Value = serde_json::from_str(&self.br.ask(bot, &cmd, &toolbar_args(&cmd, p)).await).unwrap_or(Value::Null);
+                return Some(if line.get("ok").and_then(Value::as_bool).unwrap_or(false) { Ok(()) } else { Err(s(&line, "error").to_string()) });
+            }
             let (me, bot, id, p) = (self.clone(), bot.to_string(), id.clone(), p.clone());
             tokio::spawn(async move {
                 let line: Value = serde_json::from_str(&me.br.ask(&bot, &cmd, &toolbar_args(&cmd, &p)).await).unwrap_or(Value::Null);
@@ -125,8 +137,15 @@ impl Driver {
         match op {
             // the native client's embedded Chromium: the helper attaches over CDP to its loopback endpoint and drives the tabs the person sees (docs/browser-cef.md)
             "attach" | "detach" | "open" => { // open: the Browser tab asks for the owner's page when it has none yet (an empty tab otherwise says "no browser frame yet" forever)
+                if op == "attach" && (far_call || (self.hub.is_attached(client) && !crate::settings::signin_remote::is_local(client))) {
+                    return Some(Err("embedded browser attach is only available on the hub's own machine".into()));
+                }
                 let ep = s(p, "endpoint"); if op == "attach" && !(ep.starts_with("http://127.0.0.1:") || ep.starts_with("http://localhost:")) { return Some(Err("attach needs a loopback endpoint".into())) }
                 drop(g);
+                if far_call {
+                    let line: Value = serde_json::from_str(&self.br.ask(bot, op, p).await).unwrap_or(Value::Null);
+                    return Some(if line.get("ok").and_then(Value::as_bool).unwrap_or(false) { Ok(()) } else { Err(s(&line, "error").to_string()) });
+                }
                 let (me, bot, id, p, op) = (self.clone(), bot.to_string(), id.clone(), p.clone(), op.to_string());
                 tokio::spawn(async move {
                     let line: Value = serde_json::from_str(&me.br.ask(&bot, &op, &p).await).unwrap_or(Value::Null);
@@ -169,9 +188,10 @@ impl Driver {
         let (vw, vh) = if matches!(op, "click" | "mouse") { self.viewport(bot).await } else { (1280, 800) };
         let (x, y) = task::scale(p.get("x").and_then(Value::as_u64).unwrap_or(0), p.get("y").and_then(Value::as_u64).unwrap_or(0), 1000, 1000, vw, vh);
         let num = |k: &str| p.get(k).filter(|v| v.is_number()).cloned();
+        let button = match s(p, "button") { b @ ("right" | "middle") => Some(b), _ => None };
         let args = match op {
-            "click" => json!({"x":x,"y":y}),
-            "mouse" => { let t = s(p, "type"); json!({"type": if t == "down" || t == "up" { t } else { "move" }, "x":x, "y":y}) }
+            "click" => { let mut o = json!({"x":x,"y":y}); if let Some(b) = button { o["button"] = json!(b); } o }
+            "mouse" => { let t = s(p, "type"); let mut o = json!({"type": if t == "down" || t == "up" { t } else { "move" }, "x":x, "y":y}); if let Some(b) = button { o["button"] = json!(b); } o }
             "type" => json!({"text": s(p, "text")}), "press" => json!({"key": s(p, "key")}), "navigate" => json!({"url": s(p, "url")}),
             "scroll" => { let mut o = serde_json::Map::new(); if let Some(v) = num("dx") { o.insert("dx".into(), v); } if let Some(v) = num("dy") { o.insert("dy".into(), v); } Value::Object(o) }
             _ => json!({}),
@@ -405,16 +425,63 @@ pub async fn tasks_http(hub: &Arc<Hub>, req: &Req) -> Option<HttpReply> {
         Some(b) => Some(HttpReply { status: "200 OK", ctype: (if file.ends_with(".png") { "image/png" } else { "image/jpeg" }).into(), extra: format!("Cache-Control: private, no-cache\r\n{}", crate::files::serve::MEDIA_SECURITY_HEADERS), body: b }), None => nf(),
     }
 }
-/// GET /bots/<id>/screen.jpg: the page's newest browser frame as the helper wrote it (`<home>/shots/<owner>.jpg`; an owner's file name keeps [A-Za-z0-9_-], the
-/// rest becomes '_'), never cached. The Browser tab of every client shows it, a new one announced by `{"t":"shot","bot":<owner>,"n":N}`. 404 "no screen yet".
-async fn screen(hub: &Arc<Hub>, owner: &str) -> HttpReply {
-    if !teach::part_ok(owner, false) { return media_err("404 Not Found", "no such bot") }
+/// Decode `%7E`/`%7e` in a browser owner path segment so far owners (`<link>~<id>`) work whether raw or percent-encoded.
+pub(crate) fn decode_owner(raw: &str) -> String { raw.replace("%7E", "~").replace("%7e", "~") }
+
+async fn screen_bytes(hub: &Arc<Hub>, owner: &str) -> Option<Vec<u8>> {
     let file: String = owner.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let path = hub.cfg.home.join("shots").join(format!("{file}.jpg"));
     // this request is the viewer's lease (no request, no frames); the first one waits briefly for the frame the lease makes
     if let Some(b) = super::browser::get(hub) { b.watch(owner).await; }
     for _ in 0..20 { if path.exists() { break } tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
-    match tokio::task::spawn_blocking(move || { let m = std::fs::metadata(&path).ok()?; if m.len() > 8 << 20 { return None } std::fs::read(&path).ok() }).await.ok().flatten() {
+    tokio::task::spawn_blocking(move || { let m = std::fs::metadata(&path).ok()?; if m.len() > 8 << 20 { return None } std::fs::read(&path).ok() }).await.ok().flatten()
+}
+
+/// `/far/rpc` `browser.screen {bot}` on the owning hub: leases the screencast, records the remote watcher for 0-RTT `browser_shot` pushes,
+/// and returns the newest JPEG frame (base64) alongside the page's latest `tabs` metadata.
+pub async fn far_screen(hub: &Arc<Hub>, link: &str, bot: &str) -> Value {
+    use base64::Engine;
+    if !teach::part_ok(bot, false) || !hub.model().await.threads.contains_key(bot) {
+        return json!({"t":"reply","ok":false,"error":"unknown browser owner"});
+    }
+    let tabs = if let Some(b) = super::browser::get(hub) {
+        b.note_far_watcher(bot, link).await;
+        b.tabs_of(bot).await.unwrap_or_default()
+    } else { String::new() };
+    match screen_bytes(hub, bot).await {
+        Some(bytes) => {
+            let tabs = if tabs.is_empty() { match super::browser::get(hub) { Some(b) => b.tabs_of(bot).await.unwrap_or_default(), None => String::new() } } else { tabs };
+            json!({"t":"reply","ok":true,"result":{"jpeg": base64::engine::general_purpose::STANDARD.encode(bytes), "tabs": tabs}})
+        }
+        None => json!({"t":"reply","ok":false,"error":"no screen yet","result":{"tabs": tabs}}),
+    }
+}
+
+/// GET /bots/<id>/screen.jpg: the page's newest browser frame as the helper wrote it (`<home>/shots/<owner>.jpg`; an owner's file name keeps [A-Za-z0-9_-], the
+/// rest becomes '_'), never cached. For a far owner (`<link>~<id>`), proxies `browser.screen` from the owning machine.
+/// The Browser tab of every client shows it, a new one announced by `{"t":"shot","bot":<owner>,"n":N}`. 404 "no screen yet".
+async fn screen(hub: &Arc<Hub>, owner: &str) -> HttpReply {
+    use base64::Engine;
+    let owner = decode_owner(owner);
+    if crate::net::far::is(&owner) {
+        let link = crate::net::far::link(&owner);
+        let local = crate::net::far::local(&owner);
+        if link.is_empty() || !teach::part_ok(&local, false) { return media_err("404 Not Found", "no such bot") }
+        let (code, body) = hub.far_raw(&link, "browser.screen", &json!({"bot": local})).await;
+        if code != 200 { return media_err("404 Not Found", "no screen yet") }
+        let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        if let Some(tabs) = v["result"]["tabs"].as_str().filter(|t| !t.is_empty()) {
+            let _ = hub.set_info(&format!("browser.tabs.{owner}"), tabs).await;
+        }
+        if v["ok"] == true {
+            if let Some(b) = v["result"]["jpeg"].as_str().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()) {
+                return HttpReply { status: "200 OK", ctype: "image/jpeg".into(), extra: format!("Cache-Control: private, no-store\r\n{}", crate::files::serve::MEDIA_SECURITY_HEADERS), body: b };
+            }
+        }
+        return media_err("404 Not Found", "no screen yet");
+    }
+    if !teach::part_ok(&owner, false) { return media_err("404 Not Found", "no such bot") }
+    match screen_bytes(hub, &owner).await {
         Some(b) => HttpReply { status: "200 OK", ctype: "image/jpeg".into(), extra: format!("Cache-Control: private, no-store\r\n{}", crate::files::serve::MEDIA_SECURITY_HEADERS), body: b },
         None => media_err("404 Not Found", "no screen yet"),
     }
@@ -432,7 +499,7 @@ impl RpcHandler for Rpc {
     fn call<'a>(&'a self, _hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             match method {
-                "bots.browser" => match self.0.browser(p, who.client, id).await { Some(Ok(())) => ok(id), Some(Err(e)) => err(id, &e), None => vec![] },
+                "bots.browser" => match self.0.browser(p, who.client, &who.gen, id).await { Some(Ok(())) => ok(id), Some(Err(e)) => err(id, &e), None => vec![] },
                 "bots.teach" => match self.0.teach(p).await { Ok(_) => ok(id), Err(e) => err(id, &e) },
                 _ => match self.0.task_rpc(p).await { Ok(_) => ok(id), Err(e) => err(id, &e) },
             }

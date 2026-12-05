@@ -7,7 +7,28 @@ use crate::{art, i18n::trs, theme};
 use std::{sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
 
 pub const POLL_MS: u64 = 700;
+pub const MIN_SHOT_GAP_MS: u64 = 66;
 pub const MAX_JPEG: u64 = 8 << 20;
+
+/// Whether this Browser tab drives a browser on another machine rather than a local hub beside this window:
+/// either connected directly to a non-loopback hub (Tailscale, LAN, Cloud Hub), or viewing a far thread (`<link>~<id>`) on a paired hub.
+/// Local embedded CEF only exposes CDP on this machine's loopback, so remote hubs must use the hub's browser directly so agent and user share the same tabs.
+pub(crate) fn is_remote_browser(base: &str, owner: &str) -> bool {
+    !crate::hubs::is_loopback(base) || owner.contains('~')
+}
+
+/// Whether a `bots.browser` `attach` error means the hub could not reach this machine's loopback CEF (e.g. over an SSH port-forward or remote socket).
+#[cfg_attr(not(feature = "cef"), allow(dead_code))]
+pub(crate) fn is_remote_attach_error(why: &str) -> bool {
+    let l = why.to_ascii_lowercase();
+    l.contains("only available on the hub's own machine")
+        || l.contains("econnrefused")
+        || l.contains("connection refused")
+        || l.contains("connectionrefused")
+        || l.contains("unable to connect")
+        || l.contains("connectovercdp")
+        || l.contains("fetch failed")
+}
 
 /// BGRA RenderImage from JPEG bytes; None when they are not a decodable JPEG.
 pub fn decode_jpeg(bytes: &[u8]) -> Option<Arc<RenderImage>> {
@@ -39,12 +60,14 @@ fn starting_script_reply(op: &str, status: &str, banner: &str) -> serde_json::Va
     })
 }
 
-fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::sync::mpsc::Sender<crate::hub::Command>, flag: Arc<AtomicBool>, vis: Arc<AtomicBool>, tx: async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>) {
+fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::sync::mpsc::Sender<crate::hub::Command>, flag: Arc<AtomicBool>, vis: Arc<AtomicBool>, wake_rx: std::sync::mpsc::Receiver<()>, tx: async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>) {
     std::thread::Builder::new().name("browser-frames".into()).spawn(move || {
-        let url = format!("{}/bots/{}/screen.jpg", base.trim_end_matches('/'), owner);
+        let url = format!("{}/bots/{}/screen.jpg", base.trim_end_matches('/'), crate::screens::attach::enc(&owner));
         let (mut last, mut failing) = (0u64, false); let mut opened: Option<std::time::Instant> = None;
+        let min_gap = Duration::from_millis(MIN_SHOT_GAP_MS);
         while !flag.load(Ordering::Relaxed) {
-            if !vis.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(POLL_MS)); continue } // another tab is shown: no requests
+            if !vis.load(Ordering::Relaxed) { let _ = wake_rx.recv_timeout(Duration::from_millis(POLL_MS)); continue } // another tab is shown: no requests
+            let fetch_at = Instant::now();
             let out = match get_bytes(&url, &token, Duration::from_secs(3), MAX_JPEG) {
                 Ok((200, body)) => {
                     if fnv(&body) == last { if failing { failing = false; Some(Ok(None)) } else { None } } // the same frame: nothing to draw (but a recovery clears the status)
@@ -61,12 +84,16 @@ fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::syn
             };
             if matches!(out, Some(Err(_))) { failing = true; }
             if let Some(msg) = out { if tx.try_send(msg).is_err() && tx.is_closed() { return } }
-            std::thread::sleep(Duration::from_millis(POLL_MS));
+            if wake_rx.recv_timeout(Duration::from_millis(POLL_MS)).is_ok() {
+                while wake_rx.try_recv().is_ok() {}
+                if flag.load(Ordering::Relaxed) { break }
+                if let Some(rem) = min_gap.checked_sub(fetch_at.elapsed()) { std::thread::sleep(rem); }
+            }
         }
     }).ok();
 }
 
-pub struct BrowserPage { pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>>, bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, hub_at: (String, String) }
+pub struct BrowserPage { pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String) }
 /// The hub's copy of a person's download (`/browser-download?id=`) written to `dir` under a name not taken there: what the page says after.
 pub fn save_download(base: &str, token: &str, id: &str, name: &str, dir: &std::path::Path) -> String {
     let url = format!("{}/browser-download?id={id}", base.trim_end_matches('/'));
@@ -111,12 +138,16 @@ impl BrowserPage {
     /// `set_visible(true)`; mount the page with the tab and call `set_visible(false)` when another tab is shown.
     pub fn new(cx: &mut Context<Self>, base: String, owner: String, token: String, hub: tokio::sync::mpsc::Sender<crate::hub::Command>) -> Self {
         let hub_tx = hub.clone(); let owner_bar = owner.clone(); let hub_at = (base.clone(), token.clone());
-        let https = base.starts_with("https://");
+        let remote = is_remote_browser(&base, &owner);
         let stop = Arc::new(AtomicBool::new(false)); let visible = Arc::new(AtomicBool::new(false)); let vis = visible.clone(); // fetches only after set_visible(true)
+        let (wake, wake_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let (tx, rx) = async_channel::bounded::<Result<Option<Arc<RenderImage>>, String>>(2); // Ok(None): a good fetch of the frame already shown
-        // with the `cef` feature and a usable runtime the page is embedded Chromium (cef_page.rs); otherwise the hub's JPEG frames below
+        // with the `cef` feature and a usable runtime on a local hub, the page is embedded Chromium (cef_page.rs);
+        // for a remote hub or far thread, drive the hub's own browser directly so agent and user share the same tabs and session
         #[cfg(feature = "cef")]
-        let (cef, cef_starting, cef_why, cef_note, use_poller) = match super::cef_page::engine_port_ready() {
+        let (cef, cef_starting, cef_why, cef_note, use_poller) = if remote {
+            (None, false, String::new(), String::new(), true)
+        } else { match super::cef_page::engine_port_ready() {
             Some(Ok(port)) => {
                 let o = owner.clone(); let h = hub.clone();
                 (Some(cx.new(move |cx| super::cef_page::CefPage::new(cx, o, h, port))), false, String::new(), String::new(), false)
@@ -153,7 +184,6 @@ impl BrowserPage {
                                 });
                                 this.banner.clear();
                                 this.status.clear();
-                                this.cef_tx = None;
                                 this.cef = Some(page);
                             }
                             Err(e) => {
@@ -162,8 +192,8 @@ impl BrowserPage {
                                 this.banner = why;
                                 this.status = note;
                                 this.opening_since = Instant::now();
-                                if let Some(tx) = this.cef_tx.take() {
-                                    spawn_poller(this.hub_at.0.clone(), this.cef_owner.clone(), this.hub_at.1.clone(), this.cef_hub.clone(), this.stop.clone(), this.visible.clone(), tx);
+                                if let (Some(tx), Some(wrx)) = (this.cef_tx.take(), this.poller_rx.take()) {
+                                    spawn_poller(this.hub_at.0.clone(), this.cef_owner.clone(), this.hub_at.1.clone(), this.cef_hub.clone(), this.stop.clone(), this.visible.clone(), wrx, tx);
                                 }
                             }
                         }
@@ -183,14 +213,19 @@ impl BrowserPage {
                     (None, false, why, note, true)
                 }
             }
-        };
+        } };
         #[cfg(not(feature = "cef"))]
         let (cef_starting, use_poller) = (false, true);
-        let _ = https;
+        let _ = remote;
         #[cfg(feature = "cef")]
-        let cef_tx = if cef_starting { Some(tx) } else { if use_poller { spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, tx); } None };
+        let (cef_tx, poller_rx) = if use_poller {
+            spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, tx);
+            (None, None)
+        } else {
+            (Some(tx), Some(wake_rx))
+        };
         #[cfg(not(feature = "cef"))]
-        if use_poller { spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, tx); }
+        if use_poller { spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, tx); }
         cx.spawn(async move |weak, cx| {
             while let Ok(msg) = rx.recv().await {
                 if weak.update(cx, |this, cx| { match msg { Ok(Some(i)) => { if let Some(old) = this.image.replace(i) { this.retired.push(old); } this.status.clear(); } Ok(None) => this.status.clear(), Err(e) => this.status = e } cx.notify(); }).is_err() { break }
@@ -206,8 +241,8 @@ impl BrowserPage {
         // a build without CEF draws the hub's frames by design (0.15: macOS and Windows), not a fallback to warn about; Settings > About says which
         #[cfg(not(feature = "cef"))]
         let banner = String::new();
-        /* i18n-ok: the status is drawn through trs */ let status = if !cef_note2.is_empty() { cef_note2 } else if https { "https hubs are not supported by this page yet (the client has no TLS)".to_string() } else { "Waiting for the first frame".to_string() };
-        BrowserPage { header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, bar: Bar::new(cx, hub_tx, owner_bar), banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, hub_at }
+        /* i18n-ok: the status is drawn through trs */ let status = if !cef_note2.is_empty() { cef_note2 } else { "Waiting for the first frame".to_string() };
+        BrowserPage { header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone()), banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, wake, hub_at }
     }
     /// A download the person started on this page (the hub's `browser.download`): fetched from the hub and saved in Downloads under a name not taken
     /// (as the embedded browser saves its own); the note line says where, or why not.
@@ -244,8 +279,35 @@ impl BrowserPage {
     }
     /// The hub refused to open or drive the page (a toolbar or open request answered an error): said in the tab with what to do, until a frame arrives.
     pub fn open_failed(&mut self, why: &str, cx: &mut Context<Self>) { if self.image.is_none() { self.open_error = Some(why.to_string()); cx.notify(); } }
+    /// The hub refused a local CEF `attach` because it cannot reach this machine's loopback (e.g. SSH tunnel to a remote hub):
+    /// drop the disconnected local CEF and switch cleanly to the hub's live interactive frames.
+    pub fn cef_attach_failed(&mut self, why: &str, cx: &mut Context<Self>) {
+        #[cfg(feature = "cef")]
+        if self.cef.is_some() && is_remote_attach_error(why) {
+            eprintln!("GPUI_LOG {{\"cef_remote_fallback\":{}}}", serde_json::Value::String(why.to_string()));
+            self.cef = None;
+            self.banner.clear();
+            self.open_error = None;
+            self.opening_since = Instant::now();
+            /* i18n-ok: drawn through trs */ self.status = "Waiting for the first frame".to_string();
+            if let (Some(tx), Some(wrx)) = (self.cef_tx.take(), self.poller_rx.take()) {
+                spawn_poller(self.hub_at.0.clone(), self.cef_owner.clone(), self.hub_at.1.clone(), self.cef_hub.clone(), self.stop.clone(), self.visible.clone(), wrx, tx);
+                let _ = self.wake.try_send(());
+            }
+            cx.notify();
+            return;
+        }
+        let _ = (why, cx);
+    }
+    /// Wake the frame fetcher immediately when the hub pushes `{"t":"shot","bot":...}`.
+    pub fn shot_arrived(&self) { if self.visible.load(Ordering::Relaxed) { let _ = self.wake.try_send(()); } }
     fn retry(&mut self, cx: &mut Context<Self>) { self.open_error = None; self.opening_since = Instant::now(); self.bar.rpc(serde_json::json!({"bot": self.bar.owner, "op": "open"})); cx.notify(); }
     pub fn set_tabs(&mut self, text: &str, cx: &mut Context<Self>) { self.bar.set_tabs(text); cx.notify(); }
+    pub fn set_taken(&mut self, taken: bool, cx: &mut Context<Self>) {
+        if self.bar.taken != taken { self.bar.taken = taken; cx.notify(); }
+        #[cfg(feature = "cef")]
+        if let Some(c) = &self.cef { c.update(cx, |p, cx| { if p.taken != taken { p.taken = taken; cx.notify(); } }); }
+    }
     pub(crate) fn settled(&self, _cx: &App) -> Option<&'static str> {
         #[cfg(feature = "cef")]
         if let Some(page) = &self.cef { return page.read(_cx).settled(); }
@@ -255,7 +317,10 @@ impl BrowserPage {
     }
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         #[cfg(feature = "cef")]
-        if let Some(c) = &self.cef { let v = visible; c.update(cx, |p, _| p.set_visible(v)); } self.visible.store(visible, Ordering::Relaxed); }
+        if let Some(c) = &self.cef { let v = visible; c.update(cx, |p, _| p.set_visible(v)); }
+        let was = self.visible.swap(visible, Ordering::Relaxed);
+        if visible && !was { let _ = self.wake.try_send(()); }
+    }
     /// Scripted input for the e2e (`{"browser":{"op":...}}` steps), the same for both pages: what the toolbar, the page's mouse, wheel and keys send.
     /// ops: report, goto {url}, back, forward, reload, type {text}, press {key}, scroll {dy}, click {x,y} (thousandths of the page), new_tab, close_tab {index}.
     pub fn script(&mut self, v: &serde_json::Value, cx: &mut Context<Self>) -> serde_json::Value {
@@ -287,7 +352,7 @@ impl BrowserPage {
     /// Give the images back to the atlas (call before dropping the page, with the window).
     pub fn release(&mut self, window: &mut Window) { for i in self.retired.drain(..).chain(self.image.take()) { let _ = window.drop_image(i); } }
 }
-impl Drop for BrowserPage { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); } }
+impl Drop for BrowserPage { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); let _ = self.wake.try_send(()); } }
 /// What the empty tab says: what is wrong and what to do about it, never an endless "Opening…".
 fn open_message(error: &Option<String>, waited: Duration) -> Option<(String, String)> {
     if let Some(e) = error {
@@ -348,16 +413,22 @@ pub fn page_input(key: &str, key_char: Option<&str>) -> Option<serde_json::Value
         }
     }
 }
+/// Editing shortcuts (Cmd/Ctrl + A/C/X/Z/Y) translated to Playwright's platform-neutral `ControlOrMeta+...` key press.
+pub fn page_shortcut(key: &str, shift: bool) -> Option<serde_json::Value> {
+    /* i18n-ok: Playwright key chords */ let k = match key { "a" => "ControlOrMeta+a", "c" => "ControlOrMeta+c", "x" => "ControlOrMeta+x", "z" if shift => "Shift+ControlOrMeta+z", "z" => "ControlOrMeta+z", "y" => "ControlOrMeta+y", _ => "" };
+    (!k.is_empty()).then(|| serde_json::json!({"op": "press", "key": k}))
+}
 /// The normal browser chrome over the hub's frames: back, forward, reload, an address field, tabs (select, close, new) and the person's mouse, wheel and keys on the page.
 /// Everything goes to the hub as `bots.browser` (the toolbar commands and the person's input; the first one takes the page over from the agent, and "Hand back"
 /// returns it), the tabs come back as the helper's `tabs` event (info `browser.tabs.<owner>`).
-pub struct Bar { hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, tabs: Vec<(String, String, String, bool)>, url: String, text: String, edit: bool, taken: bool, fresh: bool,
+pub struct Bar { hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>, tabs: Vec<(String, String, String, bool)>, url: String, text: String, edit: bool, taken: bool, fresh: bool,
+    dragging: bool, last_drag: (u32, u32), last_drag_at: Option<Instant>,
     focus: FocusHandle, bar_focus: FocusHandle, bounds: Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>, image: (f32, f32), sent_view: (u32, u32), sent_at: Option<Instant> }
 impl Bar {
-    fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String) -> Self {
-        Bar { hub, owner, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, fresh: false, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0), sent_at: None }
+    fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>) -> Self {
+        Bar { hub, owner, wake, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0), sent_at: None }
     }
-    fn rpc(&self, p: serde_json::Value) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), "browser")); }
+    fn rpc(&self, p: serde_json::Value) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), "browser")); let _ = self.wake.try_send(()); }
     fn toolbar(&mut self, command: &str, extra: serde_json::Value) {
         let mut p = serde_json::json!({"bot": self.owner, "op": "toolbar", "command": command}); if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) { for (k, v) in e { o.insert(k.clone(), v.clone()); } }
         self.taken = true; self.rpc(p);
@@ -406,7 +477,20 @@ impl Bar {
             cx.stop_propagation(); return;
         }
         if (m.control || m.platform) && k.key == "l" { window.focus(&self.bar_focus); self.edit = true; cx.stop_propagation(); return }
-        if (m.control || m.platform) && !m.alt { return }
+        if (m.control || m.platform) && !m.alt {
+            if k.key == "v" {
+                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| !t.is_empty()) {
+                    self.input(serde_json::json!({"op": "type", "text": t}));
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(v) = page_shortcut(&k.key, m.shift) {
+                self.input(v);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if let Some(v) = page_input(&k.key, k.key_char.as_deref()) { self.input(v); }
         cx.stop_propagation();
     }
@@ -429,7 +513,43 @@ impl Bar {
         let view = div().id("browser-frame").flex_1().relative().overflow_hidden().track_focus(&self.focus).key_context("BrowserView")
             .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, |_, _, _, _| {}).absolute().size_full())
             .child(content)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, w, cx| { w.focus(&this.bar.focus); this.bar.edit = false; if let Some((x, y)) = this.bar.thousandths(e.position) { this.bar.input(serde_json::json!({"op": "click", "x": x, "y": y})); } cx.notify(); }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                w.focus(&this.bar.focus); this.bar.edit = false;
+                if let Some((x, y)) = this.bar.thousandths(e.position) {
+                    this.bar.dragging = true; this.bar.last_drag = (x, y); this.bar.last_drag_at = Some(Instant::now());
+                    this.bar.input(serde_json::json!({"op": "mouse", "type": "down", "x": x, "y": y}));
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                w.focus(&this.bar.focus); this.bar.edit = false;
+                if let Some((x, y)) = this.bar.thousandths(e.position) {
+                    this.bar.input(serde_json::json!({"op": "click", "x": x, "y": y, "button": "right"}));
+                }
+                cx.notify();
+            }))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, _| {
+                if !this.bar.dragging { return }
+                if let Some((x, y)) = this.bar.thousandths(e.position) {
+                    let moved = (x as i64 - this.bar.last_drag.0 as i64).abs() >= 3 || (y as i64 - this.bar.last_drag.1 as i64).abs() >= 3;
+                    if moved && this.bar.last_drag_at.map_or(true, |t| t.elapsed() >= Duration::from_millis(30)) {
+                        this.bar.last_drag = (x, y); this.bar.last_drag_at = Some(Instant::now());
+                        this.bar.input(serde_json::json!({"op": "mouse", "type": "move", "x": x, "y": y}));
+                    }
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, _| {
+                if !this.bar.dragging { return }
+                this.bar.dragging = false;
+                let (x, y) = this.bar.thousandths(e.position).unwrap_or(this.bar.last_drag);
+                this.bar.input(serde_json::json!({"op": "mouse", "type": "up", "x": x, "y": y}));
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, _| {
+                if !this.bar.dragging { return }
+                this.bar.dragging = false;
+                let (x, y) = this.bar.thousandths(e.position).unwrap_or(this.bar.last_drag);
+                this.bar.input(serde_json::json!({"op": "mouse", "type": "up", "x": x, "y": y}));
+            }))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| { let dy = match e.delta { ScrollDelta::Pixels(p) => -f32::from(p.y), ScrollDelta::Lines(l) => -l.y * 40.0 }; let dx = match e.delta { ScrollDelta::Pixels(p) => -f32::from(p.x), ScrollDelta::Lines(l) => -l.x * 40.0 }; this.bar.input(serde_json::json!({"op": "scroll", "dx": dx, "dy": dy})); }))
             .key_context("Viewer").on_key_down(cx.listener(|this, e, w, cx| this.bar.key(e, w, cx)));
         div().size_full().flex().flex_col().bg(c("bg")).child(strip).child(chrome).child(crate::screens::viewer::main_body(view)).into_any_element()
@@ -527,5 +647,40 @@ mod tests {
         let nav = super::starting_script_reply("goto", "Opening the browser…", "");
         assert_eq!(nav["ok"], false);
         assert_eq!(nav["starting"], true);
+    }
+    #[test] fn remote_hub_and_far_threads_use_hub_frames_instead_of_local_cef() {
+        assert!(!super::is_remote_browser("http://127.0.0.1:3797", "t1"));
+        assert!(!super::is_remote_browser("http://localhost:3797", "t1"));
+        assert!(!super::is_remote_browser("http://[::1]:3797", "t1"));
+        assert!(super::is_remote_browser("https://linux-box.tail9e0cf2.ts.net", "t1"), "remote HTTPS hub must not spawn disconnected local CEF");
+        assert!(super::is_remote_browser("http://192.168.1.50:3797", "t1"), "remote LAN hub must not spawn disconnected local CEF");
+        assert!(super::is_remote_browser("http://127.0.0.1:3797", "pf4b0f8e~t1"), "paired far thread must drive remote hub browser");
+    }
+    #[test] fn remote_attach_errors_trigger_fallback_but_missing_helper_does_not() {
+        for err in [
+            "embedded browser attach is only available on the hub's own machine",
+            "connectOverCDP: ECONNREFUSED 127.0.0.1:9222",
+            "Unable to connect to CDP endpoint",
+            "fetch failed",
+        ] {
+            assert!(super::is_remote_attach_error(err), "{err}");
+        }
+        for err in [
+            "",
+            "the Backplane browser could not start: no backplane-browser helper",
+            "unknown browser owner",
+        ] {
+            assert!(!super::is_remote_attach_error(err), "{err}");
+        }
+    }
+    #[test] fn page_shortcuts_map_editing_chords_to_platform_neutral_playwright_keys() {
+        use serde_json::json;
+        assert_eq!(super::page_shortcut("a", false), Some(json!({"op":"press","key":"ControlOrMeta+a"})));
+        assert_eq!(super::page_shortcut("c", false), Some(json!({"op":"press","key":"ControlOrMeta+c"})));
+        assert_eq!(super::page_shortcut("x", false), Some(json!({"op":"press","key":"ControlOrMeta+x"})));
+        assert_eq!(super::page_shortcut("z", false), Some(json!({"op":"press","key":"ControlOrMeta+z"})));
+        assert_eq!(super::page_shortcut("z", true), Some(json!({"op":"press","key":"Shift+ControlOrMeta+z"})));
+        assert_eq!(super::page_shortcut("y", false), Some(json!({"op":"press","key":"ControlOrMeta+y"})));
+        assert_eq!(super::page_shortcut("q", false), None);
     }
 }
