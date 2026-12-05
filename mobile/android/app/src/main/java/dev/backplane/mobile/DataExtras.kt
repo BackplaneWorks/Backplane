@@ -298,8 +298,8 @@ fun MentionPopup(draft: String, thread: String = "", pick: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("mentions")) {
         items.take(6).forEach { it ->
             Row(Modifier.fillMaxWidth().clickable {
-                // a picked skill is a pill at once: the hub offered it, so it is one the agent has
-                if (it.sigil == "$" && it.word.length > 1) DataClient.skillLearn(thread, mapOf(it.word to DSkillRef(it.word, it.word.drop(1), "ok", it.detail)))
+                // a picked word is a pill at once: the hub offered it, so it names something (a skill: one the agent has)
+                DataClient.pillPicked(thread, it)
                 pick(draft.dropLast(m.value.trimStart().length) + it.word.ifEmpty { it.sigil + (if (it.sigil == "@" || it.sigil == "#" || it.sigil == "&") it.label else it.id) } + " ")
             }.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 // a skill's row: its name whole, then as much of its description as fits

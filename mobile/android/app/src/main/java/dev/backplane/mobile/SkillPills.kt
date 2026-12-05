@@ -1,11 +1,12 @@
 package dev.backplane.mobile
 
-// `$skill` words drawn as pills, in a sent message and in the draft (docs/PHONE-DATA.md, Skill pills). The text keeps its characters
-// (`$name`), so what is copied, sent and undone is the text as written; these functions only say which words are pills and how the caret
-// treats one. The same rules are in web/src/skill-pills.ts, the desktop client, the hub (agents/skills.rs `mention_tokens`) and the iOS
-// app; test/fixtures/skill_pills.json holds the cases all of them pass (SkillPillsTest). Offsets are UTF-16 units, as String's are.
+// Reference words drawn as pills, in a sent message and in the draft (docs/PHONE-DATA.md, Pills): `@bot`, `>thread`, `%project`, `#room`,
+// `&model`, `~machine` and `$skill`. The text keeps its characters, so what is copied, sent and undone is the text as written; these
+// functions only say which words are pills and how the caret treats one. The same rules are in web/src/skill-pills.ts, the desktop client,
+// the hub (agents/skills.rs `mention_tokens`, session/mention.rs `sigil_words`) and the iOS app; test/fixtures/skill_pills.json holds the
+// cases all of them pass (SkillPillsTest). Offsets are UTF-16 units, as String's are.
 
-/** A `$name` word: `[start, end)` and the word as written, with its `$`. */
+/** A reference word: `[start, end)` and the word as written, with its sigil. */
 data class PillToken(val start: Int, val end: Int, val word: String)
 /** A pill's place in the text: `[start, end)`. */
 data class PillRange(val start: Int, val end: Int)
@@ -43,13 +44,55 @@ object SkillPills {
         return out
     }
 
+    private fun isRefSigil(c: Char) = c == '@' || c == '>' || c == '%' || c == '#' || c == '&' || c == '~'
+    private fun isRefTail(c: Char) = c == '.' || c == ',' || c == ':' || c == ';' || c == '!' || c == '?' || c == ')' || c == '"' || c == '\'' || c == '`'
+
+    /**
+     * The other reference words of `text` (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`), as the hub cuts them
+     * (session/mention.rs `sigil_words`): a run with no white space, its opening brackets and quotes off the front, its punctuation (and a
+     * `]` no `[` opens) off the end, that starts with a sigil and has something after it.
+     */
+    fun refTokens(text: String): List<PillToken> {
+        val out = ArrayList<PillToken>()
+        var i = 0
+        while (i < text.length) {
+            if (isSpace(text[i])) { i += 1; continue }
+            var stop = i
+            while (stop < text.length && !isSpace(text[stop])) stop += 1
+            var start = i
+            while (start < stop && isOpen(text[start])) start += 1
+            var end = stop
+            while (end > start) {
+                if (isRefTail(text[end - 1])) { end -= 1; continue }
+                if (text[end - 1] == ']') {
+                    var open = 0; var shut = 0
+                    for (k in start until end) { if (text[k] == '[') open += 1 else if (text[k] == ']') shut += 1 }
+                    if (shut > open) { end -= 1; continue }
+                }
+                break
+            }
+            if (end - start > 1 && isRefSigil(text[start])) out.add(PillToken(start, end, text.substring(start, end)))
+            i = stop
+        }
+        return out
+    }
+
+    /** Every reference word of `text`, in order: its `$skill` words and the words of the other sigils. */
+    fun pillTokens(text: String): List<PillToken> {
+        val refs = refTokens(text)
+        val skills = skillTokens(text)
+        if (skills.isEmpty()) return refs
+        if (refs.isEmpty()) return skills
+        return (skills + refs).sortedBy { it.start }
+    }
+
     /**
      * The word being typed (its start), which stays plain text until the caret leaves it: `prev` is the one before this change. A change
      * that types inside a word (no white space, not the whole word at once) makes that word live; a deletion keeps the live word live;
      * anything else (a paste of a whole word, a pick, the caret going elsewhere) ends it.
      */
     fun nextLive(prev: Int?, oldText: String, newText: String, caret: Int): Int? {
-        val tokens = skillTokens(newText)
+        val tokens = pillTokens(newText)
         fun holds(t: PillToken?) = t != null && caret > t.start && caret <= t.end
         fun kept(): Int? = (if (prev == null) null else tokens.firstOrNull { it.start == prev })?.takeIf(::holds)?.start
         if (oldText == newText) return kept()
@@ -68,7 +111,7 @@ object SkillPills {
 
     /** The words drawn as pills: those the hub has a word about (`known`), but for the one being typed. */
     fun pillRanges(text: String, known: (String) -> Boolean, live: Int?): List<PillRange> =
-        skillTokens(text).filter { it.start != live && known(it.word) }.map { PillRange(it.start, it.end) }
+        pillTokens(text).filter { it.start != live && known(it.word) }.map { PillRange(it.start, it.end) }
 
     private fun inside(pills: List<PillRange>, at: Int): PillRange? = pills.firstOrNull { at > it.start && at < it.end }
 
@@ -101,6 +144,15 @@ object SkillPills {
     /** Left (`dir` -1) or Right (1) from `caret`: across a pill in one step, else null (the key does what it does). */
     fun stepOver(pills: List<PillRange>, caret: Int, dir: Int): Int? =
         if (dir < 0) pills.firstOrNull { it.end == caret }?.start else pills.firstOrNull { it.start == caret }?.end
+
+    /**
+     * How far a pill's box reaches past its word on one side: `space` is the width of the white space next to it there (null at a line's
+     * edge, where nothing is beside it). `clear` of the space stays empty, so the box never sits against the neighbouring word in a
+     * proportional font; `shared`: the neighbour is a pill too, whose box reaches into the same space, so each takes half of what is left.
+     * The reach is at most `wide` (a wide space, a line's edge) and at least `tight`.
+     */
+    fun reach(space: Float?, clear: Float, tight: Float, wide: Float, shared: Boolean = false): Float =
+        if (space == null) wide else ((space - clear) / (if (shared) 2 else 1)).coerceIn(tight, wide)
 
     /** A composer value as these rules see it: the text, the selection (`start` is its anchor, so it may be after `end`) and whether the keyboard is composing a word. */
     data class Value(val text: String, val start: Int, val end: Int, val composing: Boolean = false)
