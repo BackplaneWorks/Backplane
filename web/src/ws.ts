@@ -21,7 +21,8 @@ export interface HomeInfo {
   moving?: HomeMoving;
   /** The Machines page's checklist and list, read-only, when the hub sends them (settings-model.ts machinesView). */
   steps?: Array<{ label: string; note?: string; step?: string; tone?: string; intro?: boolean }>;
-  machines?: Array<{ name: string; kind?: string; note?: string; tone?: string }>;
+  /** `tools`: whether the bot may run builds and tools there, the sentence alone (machines-tools.ts). */
+  machines?: Array<{ name: string; kind?: string; note?: string; tone?: string; tools?: string }>;
 }
 
 /** A value of a presence line: `as: "time"` is unix ms, written as this browser's clock does. */
