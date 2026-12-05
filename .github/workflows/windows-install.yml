@@ -39,8 +39,23 @@ jobs:
       - name: enable lld-link
         shell: bash
         run: |
+          lld=""
           if command -v lld-link >/dev/null 2>&1; then
+            lld=$(command -v lld-link)
+          else
+            for d in "/c/Program Files/LLVM/bin" /c/Program\ Files/Microsoft\ Visual\ Studio/*/*/VC/Tools/Llvm/x64/bin; do
+              if [ -x "$d/lld-link.exe" ]; then
+                echo "$d" >> "$GITHUB_PATH"
+                lld="$d/lld-link.exe"
+                break
+              fi
+            done
+          fi
+          if [ -n "$lld" ]; then
             echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+            echo "Windows linker: lld-link ($lld)"
+          else
+            echo "Windows linker: lld-link not found; falling back to MSVC link.exe"
           fi
       - name: onboarding presenter tests
         working-directory: native/host
