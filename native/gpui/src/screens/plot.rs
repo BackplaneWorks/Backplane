@@ -5,7 +5,7 @@
 //! opacity come from the hub. Pure; decoded chunks are capsules (strokes) and fan triangles (fills), in micrometres.
 use std::{collections::{BTreeMap, HashMap, VecDeque}, sync::{Arc, Mutex, OnceLock}};
 
-pub(crate) const MAX_CHUNK_CACHE: usize = 512;
+pub(crate) const MAX_CHUNK_CACHE: usize = 4096;
 
 #[derive(Default)]
 struct ChunkCache {
@@ -228,6 +228,7 @@ impl Store {
         let held: Vec<Arc<Chunk>> = self.held.get(&from).cloned().unwrap_or_default();
         let stale_base = !base.is_empty() && !self.held.contains_key(base);
         let mut cs: Vec<Arc<Chunk>> = Vec::with_capacity(refs.len());
+        let mut to_cache: Vec<(String, Arc<Chunk>)> = Vec::new();
         for r in refs {
             match r {
                 C::U(k) if !stale_base && *k >= 0 && (*k as usize) < held.len() => cs.push(held[*k as usize].clone()),
@@ -237,12 +238,15 @@ impl Store {
                 },
                 C::Map(_) => {
                     let ch = Arc::new(Chunk::decode(r));
-                    if let Some(h) = r.get("h").and_then(C::text) { cache_chunk(h, &ch); }
+                    if let Some(h) = r.get("h").and_then(C::text) { to_cache.push((h.to_string(), ch.clone())); }
                     cs.push(ch);
                 }
                 /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ _ => { self.fail(key, fam, "Invalid geometry reference. Retry to reload this view.", Some(true)); return Err("invalid geometry reference"); }
             }
         }
+        // Insert newly decoded chunks AFTER resolving all `C::Text(h)` references in this frame so FIFO eviction
+        // can never evict a chunk that appears later in the same frame's `cs` array.
+        for (h, ch) in to_cache { cache_chunk(&h, &ch); }
         let four = |k: &str| -> [f32; 4] { match o.get(k) { Some(C::Arr(a)) if a.len() >= 4 => [0, 1, 2, 3].map(|i| a[i].int().unwrap_or(0) as f32), _ => [0.; 4] } };
         if self.held.len() >= MAX_SOURCES && !self.held.contains_key(&key) { self.held.clear(); self.frames.clear(); }
         self.held.insert(key.clone(), cs.clone()); self.held_key = key.clone();
@@ -581,5 +585,47 @@ mod tests {
         let mut same = Vec::new(); head(&mut same, 5, 3); text(&mut same, "t"); text(&mut same, "plot"); text(&mut same, "key"); text(&mut same, &k_hist); text(&mut same, "none"); text(&mut same, "still failed");
         s.receive(&same).unwrap();
         assert!(!s.retrying.contains_key(&k_hist), "matching key clears retrying");
+    }
+
+    #[test]
+    fn cached_chunk_refs_are_not_self_evicted_mid_frame() {
+        // Fill cache to capacity with an oldest target chunk at the head of FIFO order, then receive a single frame
+        // that contains >1 new full chunk BEFORE referencing the oldest cached hash: deferred insertion must keep
+        // the oldest hash resolvable during the frame instead of failing with "Invalid geometry reference".
+        let target_hash = "0000000000000001";
+        cache_chunk(target_hash, &Arc::new(Chunk { layer: 1, ..Default::default() }));
+        for i in 2..=(MAX_CHUNK_CACHE + 2) {
+            let h = format!("{i:016x}");
+            cache_chunk(&h, &Arc::new(Chunk { layer: 1, ..Default::default() }));
+        }
+        // Re-insert target_hash so it sits at the tail, then fill MAX_CHUNK_CACHE - 1 more so it sits at the head of eviction.
+        let head_hash = "fedcba9876543210";
+        cache_chunk(head_hash, &Arc::new(Chunk { layer: 2, ..Default::default() }));
+        for i in 1..MAX_CHUNK_CACHE {
+            let h = format!("a{:015x}", i);
+            cache_chunk(&h, &Arc::new(Chunk { layer: 1, ..Default::default() }));
+        }
+        assert!(get_cached_chunk(head_hash).is_some(), "head_hash must be at front of FIFO");
+        // Build a frame with 4 new hashed chunks BEFORE a `C::Text(head_hash)` reference
+        let mut o = Vec::new();
+        head(&mut o, 5, 4);
+        o.extend([1]); text(&mut o, "plot");
+        o.extend([0x18, 31]); text(&mut o, "0|/p|");
+        text(&mut o, "box"); head(&mut o, 4, 4); for v in [0usize, 0, 10, 10] { head(&mut o, 0, v); }
+        text(&mut o, "cs"); head(&mut o, 4, 5);
+        for i in 0..4u64 {
+            head(&mut o, 5, 7);
+            text(&mut o, "l"); head(&mut o, 0, 1);
+            text(&mut o, "c"); head(&mut o, 0, 1);
+            text(&mut o, "a"); head(&mut o, 0, 255);
+            text(&mut o, "m"); head(&mut o, 0, 1);
+            text(&mut o, "w"); head(&mut o, 0, 10);
+            text(&mut o, "d"); head(&mut o, 2, 0);
+            text(&mut o, "h"); text(&mut o, &format!("b{:015x}", i));
+        }
+        text(&mut o, head_hash);
+        let mut s = Store::default();
+        assert!(s.receive(&o).is_ok(), "deferred cache insertion must not self-evict head_hash mid-frame");
+        assert_eq!(s.frame.as_ref().unwrap().chunks.len(), 5);
     }
 }
