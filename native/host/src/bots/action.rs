@@ -53,6 +53,65 @@ impl ActionState {
     }
 }
 
+/// Closed set of structured action reason codes (namespaced `action.reason.*`).
+/// Clients localize every code from their own en/es/ja catalogs — never raw free-text tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionReason {
+    Timeout,
+    ProviderRestart,
+    LeaseChanged,
+    PreExecutionDenied,
+    CancelledByUser,
+    CancelledBySystem,
+    ReconciledSucceeded,
+    ReconciledNotApplied,
+}
+
+impl ActionReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ActionReason::Timeout => "action.reason.timeout",
+            ActionReason::ProviderRestart => "action.reason.provider_restart",
+            ActionReason::LeaseChanged => "action.reason.lease_changed",
+            ActionReason::PreExecutionDenied => "action.reason.pre_execution_denied",
+            ActionReason::CancelledByUser => "action.reason.cancelled_by_user",
+            ActionReason::CancelledBySystem => "action.reason.cancelled_by_system",
+            ActionReason::ReconciledSucceeded => "action.reason.reconciled_succeeded",
+            ActionReason::ReconciledNotApplied => "action.reason.reconciled_not_applied",
+        }
+    }
+}
+
+/// Complete list of action reason catalog keys so i18n tests can assert en/es/ja parity.
+pub const ALL_REASON_CODES: &[&str] = &[
+    "action.reason.timeout",
+    "action.reason.provider_restart",
+    "action.reason.lease_changed",
+    "action.reason.pre_execution_denied",
+    "action.reason.cancelled_by_user",
+    "action.reason.cancelled_by_system",
+    "action.reason.reconciled_succeeded",
+    "action.reason.reconciled_not_applied",
+];
+
+/// Machine identity carried on client-facing receipts so task rows can render machine chips.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionMachineRef {
+    pub mid: String,
+    pub name: String,
+}
+
+/// Client-facing allowed actions on a receipt row.
+/// `Retry` is NEVER included when `state == ActionState::OutcomeUnknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptAction {
+    CheckResult,
+    Cancel,
+    Retry,
+}
+
 /// Durable record for one action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionRecord {
@@ -61,8 +120,12 @@ pub struct ActionRecord {
     pub input_digest: String,
     pub state: ActionState,
     pub side_effecting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<ActionMachineRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_ref: Option<String>,
     pub result_summary: Option<String>,
-    pub reason_code: Option<String>,
+    pub reason: Option<ActionReason>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -76,19 +139,42 @@ pub struct Receipt {
     pub state: ActionState,
     pub label_key: String,
     pub reason_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<ActionMachineRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_ref: Option<String>,
     pub result_summary: Option<String>,
+    pub allowed_actions: Vec<ReceiptAction>,
 }
 
 impl From<&ActionRecord> for Receipt {
     fn from(r: &ActionRecord) -> Self {
+        let allowed_actions = match r.state {
+            ActionState::Reserved => vec![ReceiptAction::Cancel],
+            ActionState::Running => vec![ReceiptAction::Cancel],
+            ActionState::Succeeded => {
+                if r.result_ref.is_some() {
+                    vec![ReceiptAction::CheckResult]
+                } else {
+                    vec![]
+                }
+            }
+            ActionState::Failed => vec![ReceiptAction::Retry],
+            ActionState::Cancelled => vec![ReceiptAction::Retry],
+            // Uncertain external side effect: NEVER offer blind retry; offer CheckResult only.
+            ActionState::OutcomeUnknown => vec![ReceiptAction::CheckResult],
+        };
         Self {
             key: r.key.clone(),
             term: r.term,
             input_digest: r.input_digest.clone(),
             state: r.state,
             label_key: r.state.label_key().to_string(),
-            reason_code: r.reason_code.clone(),
+            reason_code: r.reason.map(|rc| rc.as_str().to_string()),
+            machine: r.machine.clone(),
+            result_ref: r.result_ref.clone(),
             result_summary: r.result_summary.clone(),
+            allowed_actions,
         }
     }
 }
@@ -143,7 +229,7 @@ impl ActionStore {
 
     /// Open or create a durable fsynced action journal at `path`.
     /// Any side-effecting action left `Running` before a crash is recovered as `OutcomeUnknown`
-    /// (`reason_code = "provider_restart"`), never blindly retried.
+    /// (`ActionReason::ProviderRestart`), never blindly retried.
     pub fn open(path: impl AsRef<Path>, now_ms: u64) -> Result<Self, ActionError> {
         let p = path.as_ref().to_path_buf();
         if let Some(parent) = p.parent() {
@@ -197,7 +283,7 @@ impl ActionStore {
             .map(|r| r.key.clone())
             .collect();
         for key in keys {
-            self.mark_uncertain(&key, "provider_restart", now_ms)?;
+            self.mark_uncertain(&key, ActionReason::ProviderRestart, now_ms)?;
         }
         Ok(())
     }
@@ -219,6 +305,7 @@ impl ActionStore {
         term: u64,
         input_digest: impl Into<String>,
         side_effecting: bool,
+        machine: Option<ActionMachineRef>,
         now_ms: u64,
     ) -> Result<(Receipt, bool /*newly_reserved*/), ActionError> {
         let input_digest = input_digest.into();
@@ -249,8 +336,10 @@ impl ActionStore {
             input_digest,
             state: ActionState::Reserved,
             side_effecting,
+            machine,
+            result_ref: None,
             result_summary: None,
-            reason_code: None,
+            reason: None,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
         };
@@ -288,6 +377,7 @@ impl ActionStore {
     pub fn mark_succeeded(
         &mut self,
         key: &ActionKey,
+        result_ref: Option<String>,
         summary: Option<String>,
         now_ms: u64,
     ) -> Result<Receipt, ActionError> {
@@ -300,8 +390,9 @@ impl ActionStore {
         }
         let mut next = rec.clone();
         next.state = ActionState::Succeeded;
+        next.result_ref = result_ref;
         next.result_summary = summary;
-        next.reason_code = None;
+        next.reason = None;
         next.updated_at_ms = now_ms;
         self.persist(&next)?;
         let receipt = Receipt::from(&next);
@@ -309,11 +400,11 @@ impl ActionStore {
         Ok(receipt)
     }
 
-    /// Transition `Reserved | Running -> Failed` ONLY when the failure is provably before external effect.
+    /// Transition `Reserved | Running -> Failed` ONLY when failure is provably before external effect.
     pub fn mark_failed(
         &mut self,
         key: &ActionKey,
-        reason_code: impl Into<String>,
+        reason: ActionReason,
         now_ms: u64,
     ) -> Result<Receipt, ActionError> {
         let rec = self.records.get(key).ok_or(ActionError::NotFound)?;
@@ -325,7 +416,7 @@ impl ActionStore {
         }
         let mut next = rec.clone();
         next.state = ActionState::Failed;
-        next.reason_code = Some(reason_code.into());
+        next.reason = Some(reason);
         next.updated_at_ms = now_ms;
         self.persist(&next)?;
         let receipt = Receipt::from(&next);
@@ -334,7 +425,7 @@ impl ActionStore {
     }
 
     /// Transition `Reserved -> Cancelled` (before execution starts).
-    pub fn cancel(&mut self, key: &ActionKey, reason_code: impl Into<String>, now_ms: u64) -> Result<Receipt, ActionError> {
+    pub fn cancel(&mut self, key: &ActionKey, reason: ActionReason, now_ms: u64) -> Result<Receipt, ActionError> {
         let rec = self.records.get(key).ok_or(ActionError::NotFound)?;
         if rec.state != ActionState::Reserved {
             return Err(ActionError::InvalidTransition {
@@ -344,7 +435,7 @@ impl ActionStore {
         }
         let mut next = rec.clone();
         next.state = ActionState::Cancelled;
-        next.reason_code = Some(reason_code.into());
+        next.reason = Some(reason);
         next.updated_at_ms = now_ms;
         self.persist(&next)?;
         let receipt = Receipt::from(&next);
@@ -356,7 +447,7 @@ impl ActionStore {
     pub fn mark_uncertain(
         &mut self,
         key: &ActionKey,
-        reason_code: impl Into<String>,
+        reason: ActionReason,
         now_ms: u64,
     ) -> Result<Receipt, ActionError> {
         let rec = self.records.get(key).ok_or(ActionError::NotFound)?;
@@ -368,7 +459,7 @@ impl ActionStore {
         }
         let mut next = rec.clone();
         next.state = ActionState::OutcomeUnknown;
-        next.reason_code = Some(reason_code.into());
+        next.reason = Some(reason);
         next.updated_at_ms = now_ms;
         self.persist(&next)?;
         let receipt = Receipt::from(&next);
@@ -381,6 +472,7 @@ impl ActionStore {
         &mut self,
         key: &ActionKey,
         verdict: ReconcileVerdict,
+        result_ref: Option<String>,
         summary: Option<String>,
         now_ms: u64,
     ) -> Result<Receipt, ActionError> {
@@ -396,10 +488,11 @@ impl ActionStore {
             ReconcileVerdict::ConfirmedSucceeded => ActionState::Succeeded,
             ReconcileVerdict::ConfirmedNotApplied => ActionState::Failed,
         };
+        next.result_ref = result_ref;
         next.result_summary = summary;
-        next.reason_code = Some(match verdict {
-            ReconcileVerdict::ConfirmedSucceeded => "reconciled.succeeded".into(),
-            ReconcileVerdict::ConfirmedNotApplied => "reconciled.not_applied".into(),
+        next.reason = Some(match verdict {
+            ReconcileVerdict::ConfirmedSucceeded => ActionReason::ReconciledSucceeded,
+            ReconcileVerdict::ConfirmedNotApplied => ActionReason::ReconciledNotApplied,
         });
         next.updated_at_ms = now_ms;
         self.persist(&next)?;
@@ -421,23 +514,34 @@ mod tests {
         }
     }
 
+    fn lab_mac() -> Option<ActionMachineRef> {
+        Some(ActionMachineRef {
+            mid: "mid-lab-mac".into(),
+            name: "Lab Mac".into(),
+        })
+    }
+
     #[test]
     fn outcome_unknown_forbids_blind_retry_until_reconciled() {
         let mut store = ActionStore::in_memory();
         let k = key("act-order-1");
         let dig = digest_input(b"{\"order\":\"board-rev3\"}");
 
-        let (r, fresh) = store.reserve(k.clone(), 4, dig.clone(), true, 1_000).unwrap();
+        let (r, fresh) = store.reserve(k.clone(), 4, dig.clone(), true, lab_mac(), 1_000).unwrap();
         assert!(fresh);
         assert_eq!(r.state, ActionState::Reserved);
+        assert_eq!(r.machine.as_ref().unwrap().name, "Lab Mac");
 
         store.mark_running(&k, 4, 1_100).unwrap();
-        let unc = store.mark_uncertain(&k, "timeout", 5_000).unwrap();
+        let unc = store.mark_uncertain(&k, ActionReason::Timeout, 5_000).unwrap();
         assert_eq!(unc.state, ActionState::OutcomeUnknown);
         assert_eq!(unc.label_key, "action.state.outcome_unknown");
+        assert_eq!(unc.reason_code.as_deref(), Some("action.reason.timeout"));
+        assert_eq!(unc.allowed_actions, vec![ReceiptAction::CheckResult]);
+        assert!(!unc.allowed_actions.contains(&ReceiptAction::Retry));
 
         // Blind retry with same key & digest MUST be blocked.
-        let retry = store.reserve(k.clone(), 5, dig.clone(), true, 6_000);
+        let retry = store.reserve(k.clone(), 5, dig.clone(), true, lab_mac(), 6_000);
         assert!(matches!(
             retry,
             Err(ActionError::OutcomeUnknownNoAutoRetry { .. })
@@ -448,14 +552,20 @@ mod tests {
             .reconcile_outcome_unknown(
                 &k,
                 ReconcileVerdict::ConfirmedSucceeded,
+                Some("order:42".into()),
                 Some("order #42 confirmed".into()),
                 7_000,
             )
             .unwrap();
         assert_eq!(resolved.state, ActionState::Succeeded);
+        assert_eq!(
+            resolved.reason_code.as_deref(),
+            Some("action.reason.reconciled_succeeded")
+        );
+        assert_eq!(resolved.result_ref.as_deref(), Some("order:42"));
 
         // Now idempotent replay returns the confirmed receipt without re-executing.
-        let (replayed, fresh2) = store.reserve(k, 5, dig, true, 8_000).unwrap();
+        let (replayed, fresh2) = store.reserve(k, 5, dig, true, lab_mac(), 8_000).unwrap();
         assert!(!fresh2);
         assert_eq!(replayed.state, ActionState::Succeeded);
     }
@@ -464,9 +574,9 @@ mod tests {
     fn digest_mismatch_is_rejected() {
         let mut store = ActionStore::in_memory();
         let k = key("act-2");
-        store.reserve(k.clone(), 1, digest_input(b"a"), true, 100).unwrap();
+        store.reserve(k.clone(), 1, digest_input(b"a"), true, None, 100).unwrap();
         assert!(matches!(
-            store.reserve(k, 1, digest_input(b"b"), true, 200),
+            store.reserve(k, 1, digest_input(b"b"), true, None, 200),
             Err(ActionError::DigestMismatch { .. })
         ));
     }
@@ -481,7 +591,7 @@ mod tests {
 
         {
             let mut store = ActionStore::open(&path, 1_000).unwrap();
-            store.reserve(k.clone(), 2, dig.clone(), true, 1_000).unwrap();
+            store.reserve(k.clone(), 2, dig.clone(), true, lab_mac(), 1_000).unwrap();
             store.mark_running(&k, 2, 1_050).unwrap();
             // Simulate crash while Running (no completion record written).
         }
@@ -490,11 +600,22 @@ mod tests {
         let mut recovered = ActionStore::open(&path, 2_000).unwrap();
         let rec = recovered.get(&k).unwrap();
         assert_eq!(rec.state, ActionState::OutcomeUnknown);
-        assert_eq!(rec.reason_code.as_deref(), Some("provider_restart"));
+        assert_eq!(
+            rec.reason_code.as_deref(),
+            Some("action.reason.provider_restart")
+        );
         assert!(matches!(
-            recovered.reserve(k, 3, dig, true, 2_100),
+            recovered.reserve(k, 3, dig, true, lab_mac(), 2_100),
             Err(ActionError::OutcomeUnknownNoAutoRetry { .. })
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn all_reason_codes_are_namespaced() {
+        for code in ALL_REASON_CODES {
+            assert!(code.starts_with("action.reason."), "bad namespace: {code}");
+        }
+        assert_eq!(ALL_REASON_CODES.len(), 8);
     }
 }

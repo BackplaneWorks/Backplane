@@ -37,6 +37,8 @@ pub enum StandbyError {
     },
     /// Sequence number is unknown or ahead of local fsynced state.
     AheadOfLocal { local: u64, acked: u64 },
+    /// No recorded local chain hash exists for this sequence number (fail closed).
+    UnknownSeq { seq: u64 },
 }
 
 /// Tracks local and warm-standby fsync watermarks for one bot journal.
@@ -90,14 +92,17 @@ impl StandbyWatermark {
                 acked: ack.fsynced_seq,
             });
         }
-        if let Some(expected) = self.local_hashes.get(&ack.fsynced_seq) {
-            if expected != &ack.chain_hash {
-                return Err(StandbyError::HashMismatch {
-                    seq: ack.fsynced_seq,
-                    expected: expected.clone(),
-                    got: ack.chain_hash,
-                });
-            }
+        let Some(expected) = self.local_hashes.get(&ack.fsynced_seq) else {
+            return Err(StandbyError::UnknownSeq {
+                seq: ack.fsynced_seq,
+            });
+        };
+        if expected != &ack.chain_hash {
+            return Err(StandbyError::HashMismatch {
+                seq: ack.fsynced_seq,
+                expected: expected.clone(),
+                got: ack.chain_hash,
+            });
         }
         let entry = self.standby_acks.entry(ack.standby_mid).or_insert(0);
         if ack.fsynced_seq > *entry {
@@ -208,5 +213,21 @@ mod tests {
         assert_eq!(wm.protected_seq(), 20);
         assert!(wm.is_protected(20));
         assert!(!wm.is_protected(25));
+    }
+
+    #[test]
+    fn unknown_seq_fails_closed() {
+        let mut wm = StandbyWatermark::new(StandbyDurabilityPolicy::SyncAll {
+            required_standbys: vec!["s1".into()],
+        });
+        wm.record_local_fsync(10, "h10");
+        // Sequence 5 was never recorded locally -> MUST fail closed with UnknownSeq.
+        let err = wm.record_standby_ack(StandbyAck {
+            standby_mid: "s1".into(),
+            fsynced_seq: 5,
+            chain_hash: "h5".into(),
+        });
+        assert_eq!(err, Err(StandbyError::UnknownSeq { seq: 5 }));
+        assert_eq!(wm.protected_seq(), 0);
     }
 }
