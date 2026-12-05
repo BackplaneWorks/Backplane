@@ -493,10 +493,17 @@ internal fun ModelChip(text: String, tag: String, modifier: Modifier = Modifier,
             if (pv.isNotEmpty()) ProviderMark(pv, 14.dp)
             val parts = text.split(" / ", limit = 3)
             if (parts.size == 3 && pv.isNotEmpty()) {
-                Column {
-                    DMono(if (parts[1] == "default") Msg.common_default else parts[1], dcs.onSurface, 12)
-                    DMono(if (parts[2] == "auto") Msg.model_level_auto else Tr.t(parts[2]), dcs.onSurfaceVariant, 10)
-                }
+                val model = if (parts[1] == "default") Msg.common_default else parts[1]
+                val effort = if (parts[2] == "auto") Msg.model_level_auto else Tr.t(parts[2])
+                Text(
+                    "$model\n$effort",
+                    color = dcs.onSurface,
+                    fontFamily = BpMono,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             } else DMono(Tr.t(text), dcs.onSurface, 12)
         }
     }
