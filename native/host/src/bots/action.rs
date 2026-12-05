@@ -115,13 +115,21 @@ pub enum ReceiptAction {
     RunAgain,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Durable record for one action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionRecord {
     pub key: ActionKey,
     pub term: u64,
     #[serde(default)]
-    pub title: String,
+    pub title_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub title_args: Vec<(String, String)>,
+    #[serde(default = "default_true")]
+    pub visible: bool,
     pub input_digest: String,
     pub state: ActionState,
     pub side_effecting: bool,
@@ -141,7 +149,11 @@ pub struct Receipt {
     pub key: ActionKey,
     pub term: u64,
     #[serde(default)]
-    pub title: String,
+    pub title_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub title_args: Vec<(String, String)>,
+    #[serde(default = "default_true")]
+    pub visible: bool,
     pub input_digest: String,
     pub state: ActionState,
     pub label_key: String,
@@ -174,7 +186,9 @@ impl From<&ActionRecord> for Receipt {
         Self {
             key: r.key.clone(),
             term: r.term,
-            title: r.title.clone(),
+            title_key: r.title_key.clone(),
+            title_args: r.title_args.clone(),
+            visible: r.visible,
             input_digest: r.input_digest.clone(),
             state: r.state,
             label_key: r.state.label_key().to_string(),
@@ -337,27 +351,41 @@ impl ActionStore {
         machine: Option<ActionMachineRef>,
         now_ms: u64,
     ) -> Result<(Receipt, bool /*newly_reserved*/), ActionError> {
-        let fallback_title = key.action_id.clone();
-        self.reserve_titled(key, term, fallback_title, input_digest, side_effecting, machine, now_ms)
+        let fallback_arg = vec![("tool".to_string(), key.action_id.clone())];
+        self.reserve_keyed(
+            key,
+            term,
+            "task.title.other",
+            fallback_arg,
+            side_effecting,
+            side_effecting,
+            input_digest,
+            machine,
+            now_ms,
+        )
     }
 
-    /// Reserve an action with an explicit human title shown on remote task rows.
-    pub fn reserve_titled(
+    /// Reserve an action with a dot-spelled `title_key` + typed `title_args` (zero hub prose)
+    /// and an explicit `visible` flag (`false` for read-only lookups so they never clutter task rows).
+    #[allow(clippy::too_many_arguments)]
+    pub fn reserve_keyed(
         &mut self,
         key: ActionKey,
         term: u64,
-        title: impl Into<String>,
-        input_digest: impl Into<String>,
+        title_key: impl Into<String>,
+        title_args: Vec<(String, String)>,
+        visible: bool,
         side_effecting: bool,
+        input_digest: impl Into<String>,
         machine: Option<ActionMachineRef>,
         now_ms: u64,
     ) -> Result<(Receipt, bool /*newly_reserved*/), ActionError> {
         let input_digest = input_digest.into();
-        let raw_title = title.into();
-        let title = if raw_title.trim().is_empty() {
-            key.action_id.clone()
+        let raw_key = title_key.into();
+        let title_key = if raw_key.trim().is_empty() {
+            "task.title.other".to_string()
         } else {
-            raw_title.trim().to_string()
+            raw_key.trim().replace('_', ".")
         };
         if let Some(existing) = self.records.get(&key) {
             if existing.input_digest != input_digest {
@@ -383,7 +411,9 @@ impl ActionStore {
         let rec = ActionRecord {
             key: key.clone(),
             term,
-            title,
+            title_key,
+            title_args,
+            visible,
             input_digest,
             state: ActionState::Reserved,
             side_effecting,

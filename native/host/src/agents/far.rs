@@ -11,19 +11,21 @@ use std::sync::{Arc, Weak};
 fn sv<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 
-fn remote_task_title(tool: &str, args: &Value) -> String {
+fn remote_task_title_key(tool: &str, args: &Value) -> (&'static str, Vec<(String, String)>) {
     match tool {
         "thread_launch" => {
             let proj = sv(args, "project").trim();
-            if proj.is_empty() { "Launch thread".to_string() } else { format!("Launch thread in {proj}") }
+            if proj.is_empty() {
+                ("task.title.thread.launch.generic", Vec::new())
+            } else {
+                ("task.title.thread.launch", vec![("project".to_string(), proj.to_string())])
+            }
         }
-        "thread_send" => "Send message".to_string(),
-        "thread_read" => "Read thread".to_string(),
-        "thread_list" => "List threads".to_string(),
-        "thread_interrupt" => "Interrupt thread".to_string(),
-        "thread_update" => "Update thread".to_string(),
-        "thread_settle" => "Settle thread".to_string(),
-        other => other.replace('_', " "),
+        "thread_send" => ("task.title.thread.send", Vec::new()),
+        "thread_interrupt" => ("task.title.thread.interrupt", Vec::new()),
+        "thread_update" => ("task.title.thread.update", Vec::new()),
+        "thread_settle" => ("task.title.thread.settle", Vec::new()),
+        other => ("task.title.other", vec![("tool".to_string(), other.to_string())]),
     }
 }
 
@@ -104,7 +106,7 @@ impl Agents {
             .map(|(_, n, _)| n)
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| link.clone());
-        let task_title = remote_task_title(tool, &args);
+        let (title_key, title_args) = remote_task_title_key(tool, &args);
         let action_key = crate::bots::action::ActionKey {
             realm: "personal".to_string(),
             bot_id: crate::bots::ident::BotId::new(thread),
@@ -116,13 +118,17 @@ impl Agents {
         let mut recorded = false;
         if let Ok(mut store) = crate::bots::action::ActionStore::load_snapshot(&action_path) {
             let digest = crate::bots::action::digest_input(&serde_json::to_vec(&args).unwrap_or_default());
+            // Read-only lookups (`thread_read`, `thread_list`) are kept out of visible task rows
+            // (`visible = side_effecting`) so jobs are never buried by lookups.
             if store
-                .reserve_titled(
+                .reserve_keyed(
                     action_key.clone(),
                     1,
-                    task_title,
-                    digest,
+                    title_key,
+                    title_args,
                     side_effecting,
+                    side_effecting,
+                    digest,
                     Some(crate::bots::action::ActionMachineRef {
                         mid: link.clone(),
                         name: machine_name,
