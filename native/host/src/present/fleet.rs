@@ -18,6 +18,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+#[path = "delivery.rs"]
+pub mod delivery;
+#[path = "mem_conflict.rs"]
+pub mod mem_conflict;
+#[path = "prompts.rs"]
+pub mod prompts;
+
 /// Canonical dot-spelled catalog key conversion (`_` -> `.`).
 pub fn catalog_key(code: &str) -> String {
     code.replace('_', ".")
