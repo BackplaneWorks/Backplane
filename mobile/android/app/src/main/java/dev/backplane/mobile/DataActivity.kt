@@ -13,14 +13,23 @@ class DataActivity : ComponentActivity() {
         AppSettings.init(this)
         // the system's language (a change of it makes the activity anew): Automatic follows it (Tr.kt)
         Tr.system = resources.configuration.locales[0].language
-        EnterpriseAuth.init(this)
         // a check without hands (debug builds): --es thread <id> --es vtab 3D opens that thread's viewer on that tab
         if (BuildConfig.DEBUG) DataClient.openViewerTab = intent?.getStringExtra("vtab")
         DataClient.openFromIntent = intent?.getStringExtra("thread")?.ifEmpty { null }
         DataClient.init(this)
-        DataClient.channels()
         intent?.data?.let { route(it) }
         handleShare(intent)
+        // Defer non-rendering Binder IPC (notification channels) and EnterpriseAuth KeyStore init until after first frame when already paired.
+        val appCtx = applicationContext
+        if (DataClient.link != null && intent?.data?.let { EnterpriseLogic.isCallbackUri(it.toString()) } != true) {
+            window.decorView.post {
+                EnterpriseAuth.init(appCtx)
+                Thread { DataClient.channels() }.start()
+            }
+        } else {
+            EnterpriseAuth.init(this)
+            Thread { DataClient.channels() }.start()
+        }
         // alerts are not asked for at start: AlertsBanner says why first, and its Allow alerts shows the system's question (Android 13+); after its Not now, a week later
         DataClient.alertsAsk = android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && alertsDue(System.currentTimeMillis(), AppSettings.alertsLaterAt())
         linked(intent)

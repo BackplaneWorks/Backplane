@@ -298,4 +298,39 @@ class SnapshotCacheTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun unknownThreadErrorClassifierIgnoresTransientAndAuthRefusals() {
+        assertTrue(SnapshotCache.isUnknownThreadError("unknown thread"))
+        assertTrue(SnapshotCache.isUnknownThreadError("notFound"))
+        assertTrue(SnapshotCache.isUnknownThreadError("Thread deleted"))
+        assertFalse(SnapshotCache.isUnknownThreadError("rate limited"))
+        assertFalse(SnapshotCache.isUnknownThreadError("unauthorized"))
+        assertFalse(SnapshotCache.isUnknownThreadError(""))
+        assertFalse(SnapshotCache.isUnknownThreadError(null))
+    }
+
+    @Test
+    fun concurrentAtomicWritesNeverCorruptOrLeaveTempFiles() {
+        val dir = tempDir()
+        try {
+            val cache = SnapshotCache(dir)
+            val hub = "hub-a.ts.net:3787"
+            val threads = (1..8).map { idx ->
+                Thread {
+                    for (round in 1..15) {
+                        assertTrue(cache.saveShell(ShellSnapshot(hub = hub, epoch = "ep-1", seq = (idx * 100 + round).toLong())))
+                    }
+                }
+            }
+            threads.forEach { it.start() }
+            threads.forEach { it.join() }
+            val loaded = cache.loadShell(hub)
+            assertNotNull(loaded)
+            val leftovers = File(dir, "snap-v2/hub-a.ts.net_3787").listFiles()?.filter { it.name.endsWith(".tmp") } ?: emptyList()
+            assertTrue("no .tmp leftovers allowed: $leftovers", leftovers.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
