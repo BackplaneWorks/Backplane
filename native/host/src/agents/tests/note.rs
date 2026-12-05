@@ -170,8 +170,8 @@ async fn agy_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Temp
 
     // Once the running turn ends, codex_next runs the deferred peer post automatically.
     std::fs::write(sd.join("release"), "ok").unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
-    while ag.stats.procs_spawned.load(Relaxed) < 2 && Instant::now() < end { tokio::time::sleep(Duration::from_millis(50)).await }
+    let done = until(&hub, from, 20, |ev| ev.iter().filter(|e| turn_is(e, "completed") || turn_is(e, "failed")).count() >= 2).await;
+    assert_eq!(done.iter().filter(|e| turn_is(e, "completed")).count(), 2, "initial and deferred turns both complete: {done:?}");
     assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2, "deferred wake started after turn end");
     let prompts = std::fs::read_to_string(sd.join("prompts.log")).unwrap_or_default();
     assert!(prompts.contains("peer posted an update"), "deferred note delivered in follow-up turn: {prompts}");
