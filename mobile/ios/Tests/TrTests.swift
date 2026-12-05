@@ -102,5 +102,59 @@ Tr.lang = "en"
 check(Tr.f("fleet.rolling", fleetArgs) == "2 of 3 machines on 0.18.2 \u{b7} Laptop is on an older version", "fleet.rolling in English", Tr.f("fleet.rolling", fleetArgs))
 check(Tr.f("fleet.away.behind", ["machine": "Laptop"]).contains("{"), "a fleet line with a missing value keeps its brace (the app then draws nothing)", Tr.f("fleet.away.behind", ["machine": "Laptop"]))
 
+// the second-machine prompt (docs/PHONE-DATA.md): its sentence, with the break between its two sentences, its buttons and its hint
+let promptArgs = ["bot": "Bub", "home": "hub-a", "machine": "hub-b"]
+check(Tr.said("prompt.second.machine", promptArgs) == "Bub already lives on hub-a.\nAllow Bub to run builds and tools on hub-b?", "the prompt in English", Tr.said("prompt.second.machine", promptArgs) ?? "nil")
+check(Tr.said("prompt.second.machine.allow") == "Allow" && Tr.said("prompt.second.machine.skip") == "Not now", "the prompt's buttons", "")
+check(Tr.said("prompt.second.machine.settings.hint") == "You can change this later in Settings, Machines.", "the prompt's hint", Tr.said("prompt.second.machine.settings.hint") ?? "nil")
+check(Tr.said("prompt.second.machine", ["bot": "Bub", "home": "hub-a"]) == nil && Tr.f("prompt.second.machine", ["bot": "Bub", "home": "hub-a"]).contains("{machine}"), "a prompt with a missing value keeps its brace: nothing is drawn", Tr.f("prompt.second.machine", ["bot": "Bub", "home": "hub-a"]))
+check(Tr.said("prompt.no.such.key", promptArgs) == nil && Tr.said("") == nil, "a key with no words draws nothing", "")
+for tag in ["en", "es", "ja"] {
+    Tr.lang = tag
+    let line = Tr.said("prompt.second.machine", promptArgs) ?? ""
+    check(line.components(separatedBy: "\n").count == 2 && line.contains("Bub") && line.contains("hub-a") && line.contains("hub-b"), "the prompt \(tag): two sentences, every name", line)
+    for k in ["prompt.second.machine.allow", "prompt.second.machine.skip", "prompt.second.machine.settings.hint"] { check(Tr.said(k) != nil, "prompt words \(tag) \(k)", "") }
+}
+Tr.lang = "ja"
+check(Tr.said("prompt.second.machine.allow") == "許可" && Tr.said("prompt.second.machine.skip") == "今はしない", "the prompt's buttons in Japanese", "")
+Tr.lang = "en"
+
+// money the hub sends as minor units (maybe a fraction of one): the phone writes it, and never rounds $0.018 to $0.02
+let us = Locale(identifier: "en_US"), jp = Locale(identifier: "ja_JP"), es = Locale(identifier: "es_ES"), mx = Locale(identifier: "es_MX")
+check(Tr.money(minor: 1.8, currency: "USD", locale: us) == "$0.018", "1.8 minor units of USD", Tr.money(minor: 1.8, currency: "USD", locale: us))
+check(Tr.money(minor: 1314, currency: "USD", locale: us) == "$13.14", "1314 minor units of USD", Tr.money(minor: 1314, currency: "USD", locale: us))
+check(Tr.money(minor: 1.85, currency: "USD", locale: us) == "$0.0185", "a finer fraction keeps its digits", Tr.money(minor: 1.85, currency: "USD", locale: us))
+check(Tr.money(minor: 1.0 / 3.0, currency: "USD", locale: us) == "$0.00333", "at most three digits more", Tr.money(minor: 1.0 / 3.0, currency: "USD", locale: us))
+check(Tr.money(minor: 2, currency: "USD", locale: us) == "$0.02" && Tr.money(minor: 0, currency: "USD", locale: us) == "$0.00", "whole cents keep two digits", Tr.money(minor: 2, currency: "USD", locale: us))
+check(Tr.money(minor: 123456, currency: "USD", locale: us) == "$1,234.56", "grouped", Tr.money(minor: 123456, currency: "USD", locale: us))
+check(Tr.money(minor: 1.8, currency: "USD", locale: jp) == "$0.018" && Tr.money(minor: 1314, currency: "USD", locale: jp) == "$13.14", "USD in Japanese", Tr.money(minor: 1.8, currency: "USD", locale: jp) + " " + Tr.money(minor: 1314, currency: "USD", locale: jp))
+check(Tr.money(minor: 1314, currency: "JPY", locale: jp).hasSuffix("1,314") && !Tr.money(minor: 1314, currency: "JPY", locale: jp).contains("."), "yen has no smaller unit", Tr.money(minor: 1314, currency: "JPY", locale: jp))
+let esHour = Tr.money(minor: 1.8, currency: "USD", locale: es), esMonth = Tr.money(minor: 1314, currency: "USD", locale: es)
+check(esHour.contains("0,018") && esHour.contains("$") && esMonth.contains("13,14"), "USD in Spanish (Spain): a decimal comma", esHour + " | " + esMonth)
+check(Tr.money(minor: 1.8, currency: "USD", locale: mx).contains("0.018"), "USD in Spanish (Mexico): a decimal point", Tr.money(minor: 1.8, currency: "USD", locale: mx))
+check(Tr.money(minor: 1314, currency: "EUR", locale: us) == "€13.14" && Tr.money(minor: 1314, currency: "", locale: us) == "$13.14", "another currency; none named is USD", Tr.money(minor: 1314, currency: "EUR", locale: us))
+
+// the Cloud VM's price line: specs and prices, then who bills, broken where the catalog breaks it
+func costLine(_ tag: String, _ loc: Locale, _ drop: String = "") -> String? {
+    Tr.lang = tag
+    var a = ["plan": "Small", "cpu": "2", "memory": "4 GB", "hourly": Tr.money(minor: 1.8, currency: "USD", locale: loc), "monthly": Tr.money(minor: 1314, currency: "USD", locale: loc)]
+    a[drop] = nil
+    return Tr.said("onboard.cloud.cost.summary", a)
+}
+check(costLine("en", us) == "Small \u{b7} 2 CPU \u{b7} 4 GB \u{b7} $0.018 an hour, about $13.14 a month\nBilled by your hosting provider, not Backplane", "the cost line in English", costLine("en", us) ?? "nil")
+check(costLine("ja", jp) == "Small \u{b7} 2 CPU \u{b7} 4 GB \u{b7} 1 時間 $0.018、月額約 $13.14\n請求は Backplane ではなくホスティング事業者から届きます", "the cost line in Japanese", costLine("ja", jp) ?? "nil")
+let esLine = costLine("es", es) ?? ""
+check(esLine.components(separatedBy: "\n").count == 2 && esLine.contains("0,018") && esLine.contains("13,14") && !esLine.contains("{"), "the cost line in Spanish", esLine)
+check(costLine("en", us, "hourly") == nil && costLine("ja", jp, "monthly") == nil, "a cost line with a missing value draws nothing", costLine("en", us, "hourly") ?? "nil")
+Tr.lang = "en"
+check(Tr.f("onboard.cloud.cost.summary", ["plan": "Small", "cpu": "2", "memory": "4 GB", "monthly": "$13.14"]).contains("{hourly}"), "a card line with a missing value keeps its brace (the app then draws nothing)", Tr.f("onboard.cloud.cost.summary", ["plan": "Small"]))
+
+// a moment that may be days away: the day and the time, in the phone's own form
+let moment = 1_796_655_840_000.0, utc = TimeZone(identifier: "UTC")!   // 2026-12-07 15:04 UTC
+let enWhen = Tr.dateTime(ms: moment, locale: us, timeZone: utc), jaWhen = Tr.dateTime(ms: moment, locale: jp, timeZone: utc), esWhen = Tr.dateTime(ms: moment, locale: es, timeZone: utc)
+check(enWhen.contains("Dec 7") && enWhen.contains("3:04") && enWhen.contains("PM"), "a day and a time in English", enWhen)
+check(jaWhen.contains("12月7日") && jaWhen.contains("15:04"), "a day and a time in Japanese", jaWhen)
+check(esWhen.contains("7 dic") && esWhen.contains("15:04"), "a day and a time in Spanish", esWhen)
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

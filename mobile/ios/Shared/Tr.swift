@@ -181,6 +181,37 @@ enum Tr {
         return (n < 0 ? "-" : "") + digits + out
     }
 
+    // MARK: values the hub hands over typed (docs/PHONE-DATA.md, "What the hub hands a client to say")
+
+    /// Money the hub sends as minor units of `currency` (cents for USD; maybe fractional: 1.8 is $0.018), as `locale` writes it. A whole
+    /// number of minor units keeps the currency's own digits ($13.14, ¥1,314); a fraction of one keeps the digits it needs, at most three more,
+    /// so $0.018 is never rounded to $0.02.
+    static func money(minor: Double, currency: String, locale: Locale = Tr.locale) -> String {
+        let f = NumberFormatter()
+        f.locale = locale; f.numberStyle = .currency; f.currencyCode = currency.isEmpty ? "USD" : currency
+        let digits = f.maximumFractionDigits   // the currency's own: 2 for USD, 0 for JPY
+        var extra = 0, scaled = minor
+        while extra < 3, abs(scaled - scaled.rounded()) > 1e-6 { scaled *= 10; extra += 1 }
+        f.minimumFractionDigits = digits + extra; f.maximumFractionDigits = digits + extra
+        let major = minor / pow(10, Double(digits))
+        return f.string(from: NSNumber(value: major)) ?? ""
+    }
+
+    /// A moment that may be days away (unix ms): the day and the time, as `locale` writes them ("Dec 7, 3:04 PM", "12月7日 15:04").
+    static func dateTime(ms: Double, locale: Locale = Tr.locale, timeZone: TimeZone = .current) -> String {
+        let f = DateFormatter()
+        f.locale = locale; f.timeZone = timeZone; f.setLocalizedDateFormatFromTemplate("MMMdjmm")
+        return f.string(from: Date(timeIntervalSince1970: ms / 1000.0))
+    }
+
+    /// A line the hub names by key, with its values: nil for a key this build has no words for and for a line left with an unfilled
+    /// `{name}`, so that neither a key nor a brace is ever drawn.
+    static func said(_ key: String, _ args: [String: String] = [:]) -> String? {
+        guard !key.isEmpty, table.byKey[key] != nil else { return nil }
+        let text = f(key, args)
+        return text.isEmpty || text.contains("{") ? nil : text
+    }
+
     // MARK: matching
 
     /// Does text[ti...] fit parts[pi...]? A hole takes the shortest text that lets the rest fit (a number hole only digits).

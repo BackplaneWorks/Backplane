@@ -16,6 +16,14 @@
 # `dismiss-<lang>` holds failed (the move hub-b refused): the same UI test presses the line's × on the main list, and hub A's say is kept
 # before and after: -> OUT/ios-failed-<lang>-{dismiss-before,dismissed}.png, ios-dismiss-<lang>-ui.txt, ios-dismiss-<lang>.hub.json.
 #
+# `allow-<lang>` and `skip-<lang>` hold prompt (Bub lives on hub-a, hub-b was just paired: the second-machine prompt is offered): the UI test
+# presses Allow or Not now on the main list's Needs-you item, and hub A's prompt (its hello and `prompt.second_machine.get`) and what its log
+# holds as decided are kept before and after: -> OUT/ios-prompt-<lang>-{allow,skip}-{1-before,2-after}.png, -ui.txt, ios-{allow,skip}-<lang>.hub.json.
+#
+# `machines-<state>-<lang>` holds <state> and pictures Settings > Machines & devices, nothing pressed: its top, the one button that moves the
+# bot's home back (awake2) and the Cloud VM's price card under "New always-on Cloud VM": -> OUT/ios-machines-<state>-<lang>-{1-top,2-move,
+# 3-cost}.png, -ui.txt, and ios-machines-<state>.page.json (`machines.page` as the phone is sent it, the rows with a `costCard` as the frame's text).
+#
 # The hubs run here on 127.0.0.1 with temp homes and stand-in agents; an ssh reverse tunnel gives the Mac mini's loopback hub A's port, so
 # the simulator reaches it as 127.0.0.1 too. The app is built on the Mac from this checkout (mobile/ios, the data/1 app, Debug); the Mac
 # side is ios-mac.sh, each call under the Mac's lockf. Start it with work_run {lock: "mac-heavy"}. Stops what it started, by pid.
@@ -55,8 +63,14 @@ sleep 3; kill -0 "$TUN" 2>/dev/null || { echo "the tunnel did not start"; exit 1
 failed=
 for state in $STATES; do
   rig=$state; press=
-  verb=movehere
-  case $state in movehere-*) rig=awake2; press=${state#movehere-} ;; dismiss-*) rig=failed; press=${state#dismiss-}; verb=dismiss ;; esac
+  verb=movehere; extra=; key=presence
+  case $state in
+    movehere-*) rig=awake2; press=${state#movehere-} ;;
+    dismiss-*) rig=failed; press=${state#dismiss-}; verb=dismiss ;;
+    allow-*) rig=prompt; press=${state#allow-}; verb=prompt; extra=allow; key=prompt ;;
+    skip-*) rig=prompt; press=${state#skip-}; verb=prompt; extra=skip; key=prompt ;;
+    machines-*-*) rig=${state#machines-}; rig=${rig%-*}; press=${state##*-}; verb=machines; extra=$rig; key=machines ;;
+  esac
   W=$(mktemp -d "$BP_TMP/bp-presence-ios.XXXXXX"); cp "$HUB" "$W/hub"; mkfifo "$W/in"
   env -u DISPLAY -u WAYLAND_DISPLAY -u BACKPLANE_AGENT_OWNER PRESENCE_PORT_A=$PA PRESENCE_PORT_B=$PB \
     python3 -I "$HERE/states.py" "$W/hub" "$W" hold "$rig" < "$W/in" > "$W/rig.out" 2>&1 & RIG=$!
@@ -75,11 +89,22 @@ for state in $STATES; do
   # and its fleet bar, asked now (null for one machine or while a version is unknown)
   grep '^{' "$W/rig.out" | python3 -I "$HERE/ios-hub-says.py" fleet > "$OUT/ios-$state.fleet.json"
   if [ -n "$press" ]; then
-    says() { grep '^{' "$W/rig.out" | python3 -I "$HERE/ios-hub-says.py"; }
+    says() { grep '^{' "$W/rig.out" | python3 -I "$HERE/ios-hub-says.py" $key; }
+    if [ "$verb" = machines ]; then
+      # nothing is pressed: the page as the phone is sent it, beside the pictures
+      says > "$OUT/ios-machines-$rig.page.json"
+      grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; print(json.loads(sys.stdin.readline())["token"])' | mac machines "$press" "$PA" "$rig" || { echo "NOT CAPTURED $state: the Mac side failed ($?)"; failed="$failed $state"; }
+      python3 -I -c 'import json,sys; j=json.load(open(sys.argv[1])); rows=j.get("rows") or []; print("hub A machines.page:", len(rows), "rows; machine-home presses:", sum(1 for r in rows for b in r.get("buttons", []) if b.get("action") == "machine-home"), "; rows with a costCard:", [r.get("label") for r in rows if r.get("costCard")])' "$OUT/ios-machines-$rig.page.json"
+      stop_rig; continue
+    fi
     H=$OUT/ios-$state.hub.json
     { echo '{"before": '; says; echo ', "after": '; } > "$H"
-    grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; print(json.loads(sys.stdin.readline())["token"])' | mac $verb "$press" "$PA" || { echo "NOT CAPTURED $state: the press failed ($?)"; failed="$failed $state"; }
+    grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; print(json.loads(sys.stdin.readline())["token"])' | mac $verb "$press" "$PA" $extra || { echo "NOT CAPTURED $state: the press failed ($?)"; failed="$failed $state"; }
     { says; echo '}'; } >> "$H"
+    if [ "$key" = prompt ]; then
+      python3 -I -c 'import json,sys; j=json.load(open(sys.argv[1])); says=lambda p: ("hello", (p.get("hello") or {}).get("label_key"), "get", (p.get("get") or {}).get("label_key"), "decided", json.dumps(p.get("decisions"))); print("hub A says, before:", *says(j["before"]), "| after:", *says(j["after"]))' "$H"
+      stop_rig; continue
+    fi
     python3 -I -c 'import json,sys; j=json.load(open(sys.argv[1])); says=lambda p: (json.dumps(p.get("home")), p.get("state"), p.get("label_key"), [a["id"] for a in p.get("allowed_actions", [])]); print("hub A says, before:", *says(j["before"]), "| after:", *says(j["after"]))' "$H"
     stop_rig; continue
   fi

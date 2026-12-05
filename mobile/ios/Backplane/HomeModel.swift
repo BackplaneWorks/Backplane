@@ -65,7 +65,10 @@ enum Home {
     /// The place of the chats that belong to no project (the hub's `sidebar::CHATS`): `thread.create` with it starts one, in a folder of its own.
     static let chats = "chats"
     /// Whether Focus says All clear: nothing waits and nothing runs. Recent completions, reminders/tasks, chats, waiting/snoozed and Idle stay listed under it.
-    static func allClear(_ sections: [String]) -> Bool { !sections.contains { $0 == "needs" || $0 == "running" } }
+    /// A prompt drawn in Needs you (the second-machine prompt, which is no row of the hub's sections) needs the person too.
+    static func allClear(_ sections: [String], prompt: Bool = false) -> Bool { !prompt && !sections.contains { $0 == "needs" || $0 == "running" } }
+    /// The Focus pane's count with such a prompt on show: the hub's count of what needs the person, and the prompt.
+    static func needsBadge(_ count: Int, prompt: Bool) -> Int { max(0, count) + (prompt ? 1 : 0) }
     static func tab(section id: String, kind: String, tab: String = "") -> HomeTab? {
         if let explicit = HomeTab.parse(tab) { return explicit }
         if kind == "bub" { return .crew }

@@ -231,7 +231,8 @@ struct DataSettingsPageView: View {
                             if let f = client.fleet?.line() { Text(f.text).dmono(11).foregroundStyle(f.attention ? BackplaneDesign.warn : BackplaneDesign.dim).accessibilityIdentifier("settings.home.fleet") }
                             if client.presenceStale { Text(Tr.k("presence.stale")).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("settings.home.stale") }
                             // what may be pressed is what the hub offers on the presence (an older hub: the home's own flag)
-                            if client.presence?.offers("move_here") ?? h.canMoveHere {
+                            // and only once: when the Machines rows under this are there and offer the same move (`machine-home`), theirs is the button
+                            if client.presence?.offers("move_here") ?? h.canMoveHere, !DataMachinesSection.movesHome(client) {
                                 Button(client.presence.map { Tr.presence_act_move_here(bot: $0.name) } ?? Tr.k("home.move.here")) { Task { await client.moveHomeHere() } }
                                     .buttonStyle(DButton(primary: true)).accessibilityIdentifier("settings.home.move")
                             }

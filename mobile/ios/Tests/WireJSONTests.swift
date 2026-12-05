@@ -99,5 +99,33 @@ check(WireJSON.decode(frame(#"{"refs":[{"word":">a","kind":"thread","id":"t1","l
 let rows = WireJSON.decode(frame(#"{"items":[{"sigil":">","id":"t9","label":"Fix the lag","detail":"rocket lab","word":">fix-the-lag"},{"sigil":"@","id":"b1","label":"Bub","detail":"bot"},{"sigil":"%","id":"p1","label":"Rocket lab","detail":""}]}"#), as: DMentions.self)?.items ?? []
 check(rows.map(\.written) == [">fix-the-lag", "@Bub", "%p1"], "the word a pick writes: the hub's, else as an older hub's rows were written", rows.map(\.written))
 
+// what the hub hands a client to say (docs/PHONE-DATA.md): typed values, the second-machine prompt, the Cloud VM's price
+Tr.lang = "en"
+let typed = WireJSON.decode(frame(#"{"a":[{"k":"plan","v":"Small"},{"k":"hourly","v":1.8,"as":"money","currency":"USD"},{"k":"monthly","v":1314,"as":"money","currency":"USD"},{"k":"cpu","v":2},{"k":"until","v":1796655840000,"as":"datetime"},{"k":"at","v":1796655840000,"as":"time"},{"k":"lost","as":"money","currency":"USD"}]}"#)["a"], as: [DPresenceArg].self) ?? []
+let typedVars = DPresenceArg.vars(typed)
+check(typedVars["plan"] == "Small" && typedVars["cpu"] == "2", "a name and a count as they are", typedVars)
+check(typedVars["hourly"] == Tr.money(minor: 1.8, currency: "USD") && typedVars["hourly"]?.contains("0.018") == true || typedVars["hourly"]?.contains("0,018") == true, "a fraction of a cent survives the wire and is not rounded", typedVars["hourly"] ?? "nil")
+check(typedVars["monthly"] == Tr.money(minor: 1314, currency: "USD"), "whole cents", typedVars["monthly"] ?? "nil")
+check(typedVars["until"] == Tr.dateTime(ms: 1_796_655_840_000) && typedVars["until"] != typedVars["at"] && typedVars["at"]?.count == 5, "a day and time is not a clock time", [typedVars["until"], typedVars["at"]])
+check(WireJSON.decode(frame(#"{"a":[{"k":"hourly","v":"1.8","as":"money","currency":"USD"}]}"#)["a"], as: [DPresenceArg].self).map(DPresenceArg.vars)?["hourly"] == typedVars["hourly"], "money sent as the number's text is that number", "")
+check(typedVars["lost"] == nil && typed.count == 7, "money with no amount is left out (its {name} stays, the line is not drawn)", typedVars)
+let ask = WireJSON.decode(frame(#"{"label_key":"prompt.second.machine","settings_hint_key":"prompt.second.machine.settings.hint","args":[{"k":"bot","v":"Bub"},{"k":"home","v":"hub-a"},{"k":"machine","v":"hub-b"}],"target_mid":"m-b","allowed_actions":[{"id":"allow_tools","label_key":"prompt.second.machine.allow"},{"id":"not_now","label_key":"prompt.second.machine.skip"}],"revision":"r1"}"#), as: DSecondPrompt.self)
+check(ask?.card?.lines == ["Bub already lives on hub-a.", "Allow Bub to run builds and tools on hub-b?"], "the prompt's two sentences, each its own line", String(describing: ask?.card?.lines))
+check(ask?.card?.buttons == [DSecondPrompt.Button(id: "allow_tools", label: "Allow", primary: true), DSecondPrompt.Button(id: "not_now", label: "Not now", primary: false)], "its buttons: Allow first and primary", String(describing: ask?.card?.buttons))
+check(ask?.card?.hint == "You can change this later in Settings, Machines." && ask?.targetMid == "m-b", "its hint, and the machine it is about (never drawn)", String(describing: ask?.card?.hint))
+Tr.lang = "ja"
+check(ask?.card?.lines.count == 2 && ask?.card?.buttons.map(\.label) == ["許可", "今はしない"] && ask?.card?.lines.joined().contains("{") == false, "the prompt in Japanese", String(describing: ask?.card))
+Tr.lang = "en"
+check(WireJSON.decode(frame(#"{"label_key":"prompt.second.machine","args":[{"k":"bot","v":"Bub"},{"k":"home","v":"hub-a"}],"target_mid":"m-b","allowed_actions":[{"id":"allow_tools","label_key":"prompt.second.machine.allow"}]}"#), as: DSecondPrompt.self)?.card == nil, "a prompt with a value missing draws nothing", "")
+check(WireJSON.decode(frame(#"{"label_key":"prompt.newer.kind","args":[],"target_mid":"m-b","allowed_actions":[{"id":"allow_tools","label_key":"prompt.second.machine.allow"}]}"#), as: DSecondPrompt.self)?.card == nil, "a prompt this build has no words for draws nothing", "")
+let oddAsk = WireJSON.decode(frame(#"{"label_key":"prompt.second.machine","settings_hint_key":"prompt.hint.newer","args":[{"k":"bot","v":"Bub"},{"k":"home","v":"hub-a"},{"k":"machine","v":"hub-b"}],"target_mid":"m-b","allowed_actions":[{"id":"allow_tools","label_key":"prompt.newer.allow"},{"id":"not_now","label_key":"prompt.second.machine.skip"},{"id":"explode","label_key":"prompt.second.machine.allow"}]}"#), as: DSecondPrompt.self)
+check(oddAsk?.card?.buttons.map(\.id) == ["not_now"] && oddAsk?.card?.hint == nil, "a button or hint with no words, and a press this build does not know, are not drawn", String(describing: oddAsk?.card))
+check(WireJSON.decode(frame(#"{"mid":"m-b","decision":"allow","prompt":null}"#), as: DSecondPromptReply.self).map { $0.prompt == nil && $0.decision == "allow" } == true, "the press's answer: decided, and no next prompt", "")
+let cost = WireJSON.decode(frame(#"{"plan_id":"small","label_key":"onboard.cloud.cost.summary","args":[{"k":"plan","v":"Small"},{"k":"hourly","v":1.8,"as":"money","currency":"USD"},{"k":"monthly","v":1314,"as":"money","currency":"USD"},{"k":"cpu","v":"2"},{"k":"memory","v":"4"}],"allowed_actions":[{"id":"confirm_create","label_key":"onboard.cloud.cost.confirm"}],"revision":"r"}"#), as: DCostCard.self)
+check(cost?.lines?.price == "Small \u{b7} 2 CPU \u{b7} 4 GB \u{b7} \(Tr.money(minor: 1.8, currency: "USD")) an hour, about \(Tr.money(minor: 1314, currency: "USD")) a month", "the cost card's first line: specs and prices", cost?.lines?.price ?? "nil")
+check(cost?.lines?.billing == "Billed by your hosting provider, not Backplane", "its second line: who bills", cost?.lines?.billing ?? "nil")
+check(WireJSON.decode(frame(#"{"label_key":"onboard.cloud.cost.summary","args":[{"k":"plan","v":"Small"},{"k":"monthly","v":1314,"as":"money","currency":"USD"},{"k":"cpu","v":"2"},{"k":"memory","v":"4"}]}"#), as: DCostCard.self).map { $0.lines == nil } == true, "a cost card without its hourly price draws nothing", "")
+check(WireJSON.decode(frame(#"{"label_key":"onboard.cloud.cost.newer","args":[]}"#), as: DCostCard.self).map { $0.lines == nil } == true, "a cost card this build has no words for draws nothing", "")
+
 print("wire-json: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

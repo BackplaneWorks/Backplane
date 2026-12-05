@@ -142,6 +142,8 @@ final class DataClient {
     private(set) var presence: DPresence?
     /// The fleet bar (feature `fleet`): nil for one machine or from a hub that sends none.
     private(set) var fleet: DFleet?
+    /// The second-machine prompt (feature `secondmachine`): a Needs-you item on the home list; nil when the hub asks nothing.
+    private(set) var secondPrompt: DSecondPrompt?
     // a 0.14 home coming across (hello `migrating`, then `migrating` frames): the hub's card, until one of its buttons answers it (Migration.swift)
     private(set) var migration = DMigration()
     /// the card is open over the screen (a tap on its banner)
@@ -377,7 +379,7 @@ final class DataClient {
         saveTask?.cancel()
         shellHashes = [:]; threadHashes = [:]; threadIds = [:]; subEntriesById = [:]; subEntryIds = []
         restarting = nil; hubBack = nil; restartStrip()
-        home = nil
+        home = nil; secondPrompt = nil
         notice = HubNotice(); star = nil; telemetryNotice = nil; noProvider = nil; migration = DMigration(); migrationOpen = false; migrationError = ""
         dueThreads = []; dueProjects = []
         projects = []; threads = []; entries = [:]; older = [:]; loadedThreads = []; listsLoaded = false; open = nil; queues = [:]; queueError = [:]
@@ -625,6 +627,7 @@ final class DataClient {
             home = WireJSON.decode(o["home"], as: DHome.self)
             presence = WireJSON.decode(o["presence"], as: DPresence.self)
             fleet = WireJSON.decode(o["fleet"], as: DFleet.self)
+            secondPrompt = WireJSON.decode(o["secondMachinePrompt"], as: DSecondPrompt.self)
             notice = HubRescue.notice(o["notice"] as? [String: Any])
             heardMigration(o["migrating"])
             commands = ((o["commands"] as? [[String: Any]]) ?? []).map { Word(word: $0["word"] as? String ?? "", label: $0["label"] as? String ?? "", desc: $0["desc"] as? String ?? "") }
@@ -870,6 +873,12 @@ final class DataClient {
         guard let p = presence, let r: DPresenceActReply = try? await call("presence.act", ["id": id, "revision": p.revision]) else { return }
         presenceStale = r.stale ?? false
         if let fresh = r.presence { presence = fresh }
+    }
+    /// A press on the second-machine prompt (`prompt.second_machine.act {mid, action}`): the answer carries the next prompt, or none.
+    func secondPromptAct(_ action: String) async throws {
+        guard let p = secondPrompt else { return }
+        let r: DSecondPromptReply = try await call("prompt.second_machine.act", ["mid": p.targetMid, "action": action])
+        secondPrompt = r.prompt
     }
     func moveHomeHere() async { if presence != nil { await presenceAct("move_here") } else { _ = try? await call("home.move", ["to": "back"], as: DEmpty.self) } }
     private func loadWork(_ id: String) async { guard has("work"), let r: DWorkReply = try? await call("thread.work", ["thread": id]) else { return }; work[id] = r.subs }
@@ -1126,6 +1135,8 @@ final class DataClient {
             home = decode("home", DHome.self)
         case "fleet":
             fleet = decode("fleet", DFleet.self)
+        case "secondMachinePrompt":
+            secondPrompt = decode("secondMachinePrompt", DSecondPrompt.self)
         case "presence":
             let was = presence?.revision
             presence = decode("presence", DPresence.self)

@@ -250,8 +250,9 @@ struct DataThreadsView: View {
         return t.isEmpty ? fallback : Tr.t(t)
     }
     private var focusBadge: Int {
-        if let t = sideTab("focus"), t.tone == "bad" { return t.count }
-        return needsCount
+        let prompt = client.secondPrompt?.card != nil
+        if let t = sideTab("focus"), t.tone == "bad" { return Home.needsBadge(t.count, prompt: prompt) }
+        return Home.needsBadge(needsCount, prompt: prompt)
     }
     private var crewBadge: Int {
         let local = client.bots.filter { b in
@@ -621,12 +622,21 @@ struct DataThreadsView: View {
     }
     /// Focus pane rows: Needs you, Running, Unread, Agenda, Waiting and Snoozed as the hub lists them.
     @ViewBuilder private var focusPaneRows: some View {
-        if Home.allClear(inboxSections.map(\.id)) { allClear }
+        // the second-machine prompt is a Needs-you item: under that section's head (with one more in its count), or under a head of its own
+        // when nothing else needs the person; All clear is not said while it is shown
+        let prompt = client.secondPrompt?.card
+        let hasNeeds = inboxSections.contains { $0.id == "needs" }
+        if Home.allClear(inboxSections.map(\.id), prompt: prompt != nil) { allClear }
+        if let prompt, !hasNeeds {
+            DataPromptHead(count: Home.needsBadge(0, prompt: true)).dataRow(BackplaneDesign.background)
+            DataSecondPromptCard(client: client, card: prompt).dataRow(BackplaneDesign.background)
+        }
         ForEach(inboxSections) { s in
             if s.kind == "note" {
                 DataNoteSection(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }).dataRow(BackplaneDesign.background)
             } else {
-                DataSectionHead(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
+                DataSectionHead(s: Home.counted(s, prompt: prompt != nil), onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
+                if s.id == "needs", let prompt { DataSecondPromptCard(client: client, card: prompt).dataRow(BackplaneDesign.background) }
                 ForEach(s.rows) { r in
                     if s.kind == "agenda" {
                         DataAgendaRow(r: r) { nav in
