@@ -52,6 +52,19 @@ pub const RECENT: usize = 256;        // message ids remembered per thread again
 pub struct Stats { pub hist_dropped: AtomicU64, pub jobs: AtomicU64, pub turns: AtomicU64, pub procs_spawned: AtomicU64, pub procs_exited: AtomicU64, pub spawn_failures: AtomicU64, pub lines: AtomicU64, pub deltas: AtomicU64,
     pub events: AtomicU64, pub commit_errors: AtomicU64, pub interrupts: AtomicU64, pub refused_full: AtomicU64, pub bad_lines: AtomicU64, pub max_batch_lines: AtomicU64 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RideMode {
+    /// Wake an idle thread, inject into a running Claude turn, and steer/restart a running non-Claude turn.
+    Steer,
+    /// Wake an idle thread and inject into a running Claude turn, but never interrupt/restart a running
+    /// non-Claude turn (wait in `ride.<thread>` for the next Backplane tool result or `codex_next` at turn end).
+    Defer,
+    /// Quiet context note (`told:`, review toggle, KiCad coedit notice, swarm end): inject into a running
+    /// Claude turn, never interrupt/restart a running non-Claude turn, never start an idle thread, and never
+    /// trigger `codex_next` at turn end — wait in `ride.<thread>` for the next tool result or real turn.
+    Note,
+}
+
 pub enum Cmd {
     User { person: bool, msg: String, text: String, role: String, origin: Option<(String, String, String)>, extra: Vec<Value>, reply: oneshot::Sender<Result<(), String>> },
     Interrupt { reply: oneshot::Sender<()> },
@@ -64,8 +77,8 @@ pub enum Cmd {
     /// Wt.start: queued text runs as one turn (the caller logged the queue events it owns).
     StartQueued { text: String, taken: bool, reply: oneshot::Sender<Result<(), String>> },
     /// Steer.go: a running non-Claude turn stops and starts again with the text; Claude takes it in place.
-    /// Wake.ride: add a message to the thread's ride (see `Agents::wake_ride`).
-    WakeRide { id: String, text: String, start: bool, reply: oneshot::Sender<Result<(), String>> },
+    /// Wake.ride: add a message to the thread's ride (see `Agents::wake_ride`, `Agents::ride_defer`, `Agents::ride_note`).
+    WakeRide { id: String, text: String, mode: RideMode, reply: oneshot::Sender<Result<(), String>> },
     /// A system message that starts a turn of its own only on an idle thread (`Agents::deliver_system_when_idle`): Ok(false), nothing posted, while a turn runs.
     SystemIdle { msg: String, text: String, reply: oneshot::Sender<Result<bool, String>> },
     Steer { text: String, reply: oneshot::Sender<Result<(), String>> },
@@ -333,16 +346,19 @@ impl Agents {
     /// Register a set of MCP tools (the bots'): listed to the threads its `list` names, called through the same gate as Backplane's own.
     pub fn add_tools(&self, s: Arc<dyn mcp::ToolSet>) { self.tool_sets.lock().unwrap().push(s) }
     pub fn tool_sets(&self) -> Vec<Arc<dyn mcp::ToolSet>> { self.tool_sets.lock().unwrap().clone() }
-    /// Wake.ride (Ride.note + Ride.start): add a note `{id, text}` to the thread's ride, once per id. A running Claude turn takes the ride on its input at once; another running turn keeps it for
-    /// its next Backplane tool result or its end; an idle thread starts a turn with the ride (ActivityLogged "ride:<id>" "Delivered with a new turn: N waiting message(s)", the ride cleared).
+    /// Wake.ride (Ride.note + Ride.start): add a note `{id, text}` to the thread's ride, once per id. A running Claude turn takes the ride on its input at once; another running turn steers at once;
+    /// an idle thread starts a turn with the ride (ActivityLogged "ride:<id>" "Delivered with a new turn: N waiting message(s)", the ride cleared).
     /// The caller owns Config.held. Logs no message of its own: the note is the agent's input, not a person's.
-    pub async fn wake_ride(self: &Arc<Self>, thread: &str, id: &str, text: &str) -> Result<(), String> { self.ride_k(thread, id, text, true).await }
-    /// Ride.note alone: a running Claude turn takes it on its input at once, any other keeps it in the ride for the next tool result or the
-    /// next turn; an idle thread is NOT started (the published text is already on screen, and a note must not run an agent turn in the person's conversation).
-    pub async fn ride_note(self: &Arc<Self>, thread: &str, id: &str, text: &str) -> Result<(), String> { self.ride_k(thread, id, text, false).await }
-    async fn ride_k(self: &Arc<Self>, thread: &str, id: &str, text: &str, start: bool) -> Result<(), String> {
+    pub async fn wake_ride(self: &Arc<Self>, thread: &str, id: &str, text: &str) -> Result<(), String> { self.ride_k(thread, id, text, RideMode::Steer).await }
+    /// Deferred wake: wakes an idle thread and injects into a running Claude turn, but never interrupts/restarts a running non-Claude turn
+    /// (keeps it in `ride.<thread>` for the next Backplane tool result or `codex_next` at turn end). Used for peer posts in a swarm.
+    pub async fn ride_defer(self: &Arc<Self>, thread: &str, id: &str, text: &str) -> Result<(), String> { self.ride_k(thread, id, text, RideMode::Defer).await }
+    /// Ride.note alone: a running Claude turn takes it on its input at once; any other running turn keeps it in the ride for the next tool result or
+    /// next real turn (never restarting the process or triggering `codex_next` at turn end); an idle thread is NOT started.
+    pub async fn ride_note(self: &Arc<Self>, thread: &str, id: &str, text: &str) -> Result<(), String> { self.ride_k(thread, id, text, RideMode::Note).await }
+    async fn ride_k(self: &Arc<Self>, thread: &str, id: &str, text: &str, mode: RideMode) -> Result<(), String> {
         let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
-        tx.try_send(Cmd::WakeRide { id: id.into(), text: text.into(), start, reply }).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.unwrap_or_else(|_| Err("the thread's agent stopped".into()))
+        tx.try_send(Cmd::WakeRide { id: id.into(), text: text.into(), mode, reply }).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.unwrap_or_else(|_| Err("the thread's agent stopped".into()))
     }
     /// Stop one task the agent left running (a subagent, a background shell): its process is told stop_task; how it ended comes back on its own lines.
     pub async fn stop_task(self: &Arc<Self>, thread: &str, id: &str) -> Result<(), String> {
@@ -983,7 +999,7 @@ impl Actor {
             }
             Cmd::Stop { reply } => { self.cx.running = false; if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); } self.stop().await; self.lines = None; self.exit = None; self.next_ride = false; self.asked.clear(); self.live_proc = None; let _ = reply.send(()); }
             Cmd::StartQueued { text, taken, reply } => { self.early = Some(reply); let r = self.start_queued(text, taken).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
-            Cmd::WakeRide { id, text, start, reply } => { self.early = Some(reply); let r = self.wake_ride(id, text, start).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
+            Cmd::WakeRide { id, text, mode, reply } => { self.early = Some(reply); let r = self.wake_ride(id, text, mode).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
             Cmd::Steer { text, reply } => { let r = self.steer(text).await; let _ = reply.send(r); }
             Cmd::SystemIdle { msg, text, reply } => {
                 // decided here, in the thread's own order: a message the person sent just before is already its turn, and this waits
@@ -1268,13 +1284,16 @@ impl Actor {
         Some(vec![json!({"$":"AskOpened","id":ask,"thread":th,"kind":info.kind,"tool":info.tool,"detail":info.detail,"options":info.options,"at":at}), pend])
     }
 
-    /// Ride.note + Ride.start for a note that is not a person's message (a wake, an escalation, a coordinator's report): the note joins the thread's ride (once per id). A running Claude turn takes
-    /// the ride on its input at once; any other running turn keeps it for its next Backplane tool result or its end; an idle thread starts a turn with the ride. (The caller decides Config.held.)
-    async fn wake_ride(&mut self, id: String, text: String, start: bool) -> Result<(), String> {
+    /// Ride.note + Ride.start for a note that is not a person's message (a wake, an escalation, a coordinator's report, or a quiet FYI):
+    /// the note joins the thread's ride (once per id). A running Claude turn takes the ride on its input at once; for any other provider, only
+    /// `RideMode::Steer` (and never a quiet `told:` / `RideMode::Note`) restarts a running turn, while `RideMode::Defer` and `RideMode::Note`
+    /// wait in `ride.<thread>` so running processes and their background tasks stay untouched. On an idle thread, only non-quiet modes start a turn.
+    async fn wake_ride(&mut self, id: String, text: String, mode: RideMode) -> Result<(), String> {
         let (t, cwd, cx, ride) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string()) };
         if t.archived || t.deleted { return Err("the thread is gone".into()) }
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", t.provider)) }
-        let (now, th) = (now_s(), self.th.clone()); let v = codex::ride_add(&ride, &id, &text);
+        let quiet = mode == RideMode::Note || id.starts_with("told:");
+        let (now, th) = (now_s(), self.th.clone()); let v = codex::ride_add_k(&ride, &id, &text, quiet);
         let running = self.cx.running || t.turn == "running";
         if crate::copy::person_only() { self.commit(vec![set(format!("ride.{th}"), v.clone(), now)]).await; return Ok(()) } // Copy.turns: on a copy the note waits in the ride for the person's next message
         if running && t.provider == "claude" && self.live_proc.is_some() { // Ride.note.k True: into the running turn at once, with whatever waited (a "running" turn with no process, after a restart, keeps the ride)
@@ -1284,14 +1303,14 @@ impl Actor {
             self.steer_now = true; // it cuts in, as every message does
             self.claude_send(&t, &cwd, &msg, &block, &block, now).await; return Ok(())
         }
-        if running && t.provider != "claude" { // any other provider's running turn: it starts again at once with the note (and whatever waited), what it had streamed kept
+        if running && t.provider != "claude" && mode == RideMode::Steer && !quiet { // an active wake into a non-Claude running turn: it starts again at once with the note (and whatever waited), what it had streamed kept
             let key = format!("ride:{id}"); if self.recent.contains(&key) { return Ok(()) } // once per id, as the ride had it
             self.recent.push_back(key); if self.recent.len() > RECENT { self.recent.pop_front(); }
             let mut ev = self.cut_in(&hub_id("w", now, self.ag.seq()), now).await; ev.extend(codex::ride_done(&th, &v, "with the steer", now)); self.commit(ev).await;
             return self.steer(codex::ride_input(&v)).await // (the ride is handed over here: what steer reads back may not have it yet)
         }
         self.commit(vec![set(format!("ride.{th}"), v.clone(), now)]).await;
-        if running || !start { return Ok(()) } // a "running" Claude turn with no live process (after a restart) keeps the ride for its next start; a note alone waits for the next turn
+        if running || quiet { return Ok(()) } // a running turn without steer (or a quiet note on an idle thread) keeps the ride for the next tool result, wake-worthy turn end, or next real turn
         if self.budget_pause_if_reached(now).await || self.quota_pause_if_reached(now).await { return Ok(()) } // optional per-task budget / unattended quota stop: ride stays saved, autonomous start paused
         // Ride.start: an idle thread starts a turn with the waiting rides
         self.cx = cx; self.cwd = cwd.clone(); self.codex = t.provider != "claude"; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
@@ -1304,13 +1323,14 @@ impl Actor {
         Ok(())
     }
 
-    /// Ride.after: a turn that ended with mail waiting starts the next at once with it (Ride.run).
+    /// Ride.after: a turn that ended with wake-worthy mail waiting starts the next at once with it (Ride.run).
+    /// Quiet notes (`ride_note`, `told:`) stay in `ride.<thread>` for the next real turn instead of waking an idle thread.
     async fn codex_next(&mut self) {
         if crate::copy::person_only() { return } // Copy.turns: the ride waits for the person's next message
-        if self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await { return } // optional per-task budget / unattended quota stop: pause autonomous continuation
         let th = self.th.clone();
         let (t, cwd, ride) = { let w = self.ag.world().await; (w.threads.get(&th).cloned(), w.cwd(&th), w.setting(&format!("ride.{th}")).to_string()) };
-        let Some(t) = t else { return }; if ride.is_empty() || t.archived || t.deleted || providers::driver(&t.provider).is_none() { return }
+        let Some(t) = t else { return }; if !codex::ride_wakes(&ride) || t.archived || t.deleted || providers::driver(&t.provider).is_none() { return }
+        if self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await { return } // optional per-task budget / unattended quota stop: pause autonomous continuation
         let now = now_s(); let mut ev = codex::ride_done(&th, &ride, "with a new turn", now);
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cwd = cwd.clone(); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)

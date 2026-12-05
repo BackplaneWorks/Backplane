@@ -1102,3 +1102,23 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     let r_ask = bots.mail_tool(&lane, "tell_person", &json!({"text":"Approve deleting dist/? Your call.","key":"k-real-ask","kind":"needs_you","ref":"ask:q-real"})).await;
     assert!(r_ask.0 && r_ask.1["told"] == "now", "needs_you ask escalation still delivers immediately: {}", r_ask.1);
 }
+
+#[tokio::test] async fn instant_done_tells_antigravity_uberbot_via_quiet_note_never_wake_or_deliver() {
+    let (hub, bots, rec, _bub, chat) = uber("instant-done-agy-note").await;
+    hub.commit_many(&[
+        json!({"$":"ProviderSet","id":chat,"provider":"antigravity","model":"gemini-4-argon","at":2}),
+        json!({"$":"ProjectCreated","id":"p_agy","title":"Demo","root":"/w/demo","at":2}),
+        json!({"$":"ThreadCreated","id":"t-work","project":"p_agy","title":"Build firmware","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":3}),
+        json!({"$":"MessagePosted","thread":"t-work","msg":"m-w1","role":"assistant","text":"Built firmware image cleanly; all checks passed.","at":4}),
+        json!({"$":"TurnChanged","thread":"t-work","state":"completed","at":4}),
+    ]).await.unwrap();
+    settle(&bots).await;
+
+    assert!(shown_lines(&hub, &chat).iter().any(|t| t.contains("Built firmware image")), "instant:done card posted in chat: {:?}", shown_lines(&hub, &chat));
+    let notes = rec.notes.lock().unwrap().clone();
+    assert!(notes.iter().any(|n| n.0 == chat && n.1.starts_with("told:") && n.2.contains("instant:done")), "instant:done delivers to owner via quiet note: {notes:?}");
+    let rides = rec.rides.lock().unwrap().clone();
+    assert!(!rides.iter().any(|r| r.0 == chat), "instant:done must never wake or steer the owner thread via ride: {rides:?}");
+    let got = rec.got.lock().unwrap().clone();
+    assert!(!got.iter().any(|g| g.0 == chat), "instant:done must never deliver directly to the owner thread: {got:?}");
+}

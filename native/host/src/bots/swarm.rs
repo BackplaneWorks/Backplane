@@ -287,7 +287,7 @@ impl Bots {
         let Some(info) = self.inbox.info(th).await else { back(self); return }; if info.gone { return }
         let id = format!("room:{room}:{last}");
         // a running non-Claude turn takes it with its next Backplane tool result or at its end (never restarted by a peer's post); the person's post steers
-        let _ = if !person && info.turn == "running" && info.provider != "claude" { self.inbox_note(th, &id, &note).await } else { self.inbox_ride(th, &id, &note).await };
+        let _ = if !person && info.turn == "running" && info.provider != "claude" { self.inbox_defer(th, &id, &note).await } else { self.inbox_ride(th, &id, &note).await };
     }
     /// The minute tick: a member that has posts it never heard (a restart cut its timer) is given them; a member whose turn failed has its cause read (a sign-in is
     /// the person's: its row says so, and the member goes on by itself once the sign-in works again); an active swarm whose members are all idle for

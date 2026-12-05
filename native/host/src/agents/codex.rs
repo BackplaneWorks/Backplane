@@ -177,20 +177,37 @@ pub fn step_for(o: &Value) -> Option<String> {
 }
 
 // ---- Riding mail: a message for a running Codex turn waits as the setting `ride.<thread>` ----
-pub fn ride_read(v: &str) -> Vec<(String, String)> {
-    serde_json::from_str::<Value>(v).ok().and_then(|j| j.as_array().map(|a| a.iter().map(|x| (s(x, "id").to_string(), s(x, "text").to_string())).collect())).unwrap_or_default()
+fn ride_entries(v: &str) -> Vec<(String, String, bool)> {
+    serde_json::from_str::<Value>(v).ok().and_then(|j| j.as_array().map(|a| a.iter().map(|x| {
+        let id = s(x, "id").to_string();
+        let quiet = x.get("quiet").and_then(Value::as_bool).unwrap_or(false) || id.starts_with("told:");
+        (id, s(x, "text").to_string(), quiet)
+    }).collect())).unwrap_or_default()
 }
-pub fn ride_show(xs: &[(String, String)]) -> String { if xs.is_empty() { String::new() } else { Value::Array(xs.iter().map(|(i, t)| json!({"id":i,"text":t})).collect()).to_string() } }
+fn ride_show_entries(xs: &[(String, String, bool)]) -> String {
+    if xs.is_empty() { return String::new() }
+    Value::Array(xs.iter().map(|(i, t, q)| if *q { json!({"id":i,"text":t,"quiet":true}) } else { json!({"id":i,"text":t}) }).collect()).to_string()
+}
+pub fn ride_read(v: &str) -> Vec<(String, String)> {
+    ride_entries(v).into_iter().map(|(i, t, _)| (i, t)).collect()
+}
+pub fn ride_show(xs: &[(String, String)]) -> String {
+    if xs.is_empty() { String::new() } else { Value::Array(xs.iter().map(|(i, t)| json!({"id":i,"text":t})).collect()).to_string() }
+}
+/// Whether the waiting ride carries at least one wake-worthy entry (not solely quiet context notes like `told:` or `ride_note`).
+pub fn ride_wakes(v: &str) -> bool { ride_entries(v).iter().any(|(_, _, quiet)| !*quiet) }
 /// Ride.add: once (a message already there is not added again). The mailroom's `told:` notes (bots/mail/escalate.rs `private_tell`: "your private mailroom just told
 /// the person this") fold into ONE waiting entry, the newest's id: they start no turn, so before Nov 20 they waited until the person wrote and arrived 110 and 41 at a time.
-pub fn ride_add(v: &str, id: &str, text: &str) -> String {
-    let mut xs = ride_read(v); if xs.iter().any(|(i, _)| i == id) { return ride_show(&xs) }
-    if !id.starts_with("told:") { xs.push((id.into(), text.into())); return ride_show(&xs) }
+pub fn ride_add(v: &str, id: &str, text: &str) -> String { ride_add_k(v, id, text, id.starts_with("told:")) }
+/// Ride.add with explicit quietness: `quiet` entries wait for the next Backplane tool result or the next real turn and never start a turn on their own.
+pub fn ride_add_k(v: &str, id: &str, text: &str, quiet: bool) -> String {
+    let mut xs = ride_entries(v); if xs.iter().any(|(i, _, _)| i == id) { return ride_show_entries(&xs) }
+    if !id.starts_with("told:") { xs.push((id.into(), text.into(), quiet)); return ride_show_entries(&xs) }
     let (mut earlier, mut told) = (0, vec![]);
-    for t in xs.iter().filter(|(i, _)| i.starts_with("told:")).map(|(_, t)| t.as_str()).chain([text]) { let (n, mut ys) = told_items(t); earlier += n; told.append(&mut ys) }
-    xs.retain(|(i, _)| !i.starts_with("told:"));
+    for t in xs.iter().filter(|(i, _, _)| i.starts_with("told:")).map(|(_, t, _)| t.as_str()).chain([text]) { let (n, mut ys) = told_items(t); earlier += n; told.append(&mut ys) }
+    xs.retain(|(i, _, _)| !i.starts_with("told:"));
     let text = if told.len() == 1 && earlier == 0 { text.to_string() } else { told_fold(earlier, &told) };
-    xs.push((id.into(), text)); ride_show(&xs)
+    xs.push((id.into(), text, true)); ride_show_entries(&xs)
 }
 const TOLD_HEAD: &str = "[Backplane] Your private mailroom told the person these in your conversation since your last turn. They are on screen there, and no phone alert went out: only your notify_person reaches their phone, so call it if they must know now. Do not repeat them otherwise, take them into account. If you have nothing to add, end with an empty reply.";
 const TOLD_KEEP: usize = 8;
@@ -315,6 +332,21 @@ mod laws {
         assert!(xs[1].1.contains("(and 33 earlier, in your conversation)"), "{}", xs[1].1);
         let one = ride_add("", "told:tell:x", &note(7)); assert_eq!(ride_read(&one)[0].1, note(7), "a single note is kept as it came");
         assert_eq!(ride_add(&v, "told:tell:40", "again"), v, "once per id");
+        assert!(!ride_wakes(&one), "a lone told note never wakes a thread");
+        assert!(ride_wakes(&v), "a ride with a non-quiet entry still wakes");
+    }
+    #[test] fn quiet_ride_notes_never_wake_including_legacy_told_entries() {
+        assert!(!ride_wakes(""));
+        assert!(ride_wakes("[{}]"), "legacy unflagged entry wakes");
+        let legacy_told = r#"[{"id":"told:tell:1","text":"[Backplane] told"}]"#;
+        assert!(!ride_wakes(legacy_told), "persisted told: entries without quiet flag still do not wake");
+        let q = ride_add_k("", "kicad-notice-1", "board changed", true);
+        assert!(!ride_wakes(&q), "explicit quiet ride_note does not wake");
+        let q2 = ride_add_k(&q, "told:tell:2", "[Backplane] mailroom\n\nFinished: X", true);
+        assert!(!ride_wakes(&q2), "multiple quiet entries do not wake");
+        let mixed = ride_add_k(&q2, "room:r1:p1", "peer post", false);
+        assert!(ride_wakes(&mixed), "adding a wake-worthy entry flips ride_wakes to true");
+        assert_eq!(ride_read(&mixed).len(), 3);
     }
     #[test] fn ride_taken_empties() { let d = ride_done("t1", &ride_add("", "m1", "hi"), "into the running turn", 6); assert_eq!(d[0]["key"], "ride.t1"); assert_eq!(d[0]["value"], "") }
     #[test] fn ride_carries_block() { assert!(ride_block(&ride_add("", "m1", "hi")).contains("hi")) }

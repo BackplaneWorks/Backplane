@@ -23,6 +23,8 @@ pub trait Inbox: Send + Sync {
     fn ride<'a>(&'a self, thread: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>>;
     /// Ride.note alone: the note joins the ride (a running Claude turn hears it at once) and starts no turn
     fn note<'a>(&'a self, thread: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>>;
+    /// Deferred wake: never interrupts a running non-Claude turn, waits in the ride for its next tool result or turn end (and wakes if idle)
+    fn defer<'a>(&'a self, thread: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { self.note(thread, id, text) }
     /// a thread as a swarm sees it: None when there is no such thread
     fn info<'a>(&'a self, _thread: &'a str) -> Fut<'a, Option<super::swarm::ThreadInfo>> { Box::pin(async { None }) }
     /// thread_launch as `by` ("" for the person): the new thread's id
@@ -52,6 +54,7 @@ impl Inbox for Arc<Agents> {
     fn deliver_system_idle<'a>(&'a self, thread: &'a str, msg: &'a str, text: &'a str) -> Fut<'a, Result<bool, String>> { Box::pin(async move { Agents::deliver_system_when_idle(self, thread, msg, text).await }) }
     fn ride<'a>(&'a self, thread: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { Agents::wake_ride(self, thread, id, text).await }) }
     fn note<'a>(&'a self, thread: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { Agents::ride_note(self, thread, id, text).await }) }
+    fn defer<'a>(&'a self, thread: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { Agents::ride_defer(self, thread, id, text).await }) }
     fn info<'a>(&'a self, thread: &'a str) -> Fut<'a, Option<super::swarm::ThreadInfo>> { Box::pin(async move {
         let w = self.world().await; let t = w.threads.get(thread)?;
         let asks = w.asks.values().any(|a| a.thread == thread);
@@ -202,6 +205,7 @@ impl Bots {
     pub(super) async fn inbox_deliver_raw(&self, th: &str, msg: &str, text: &str, o: Option<(String, String, String)>) -> Result<(), String> { self.inbox.deliver(th, msg, text, o).await }
     pub(super) async fn inbox_deliver_role(&self, system: bool, th: &str, msg: &str, text: &str, o: Option<(String, String, String)>) -> Result<(), String> { if system { self.inbox.deliver_system(th, msg, text, o).await } else { self.inbox.deliver(th, msg, text, o).await } }
     pub(super) async fn inbox_note(&self, th: &str, id: &str, text: &str) -> Result<(), String> { self.inbox.note(th, id, text).await }
+    pub(super) async fn inbox_defer(&self, th: &str, id: &str, text: &str) -> Result<(), String> { self.inbox.defer(th, id, text).await }
     pub(super) async fn inbox_ride(&self, th: &str, id: &str, text: &str) -> Result<(), String> { self.inbox.ride(th, id, text).await }
     pub(super) async fn inbox_deliver(&self, k: &super::routines::Wake) -> Result<(), String> { self.inbox.deliver(&k.thread, &k.msg, &k.text, k.origin.clone()).await }
     /// B.Hub.id(prefix, now, seq) with seq the log's length. A Step is atomic, so two ids of one second never share a length; here a request decides

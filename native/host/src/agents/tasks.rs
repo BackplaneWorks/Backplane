@@ -126,8 +126,8 @@ pub struct Finish { pub id: String, pub parent: String, pub child: String, pub w
 pub fn finish_plan(w: &super::world::World, child: &str, ended: &str) -> Option<Finish> {
     let (id, k) = w.tasks.iter().find(|(_, k)| k.child == child)?;
     if k.state == "cancelled" { return None } // the parent's own cancel is not an end to report (Mcp.cancel runs no Task.finish)
-    // decides inside the step; here the child must still be at the end it was read at, with no ride that starts its next turn
-    if w.threads.get(child).map_or(true, |c| c.turn != ended) || !w.setting(&format!("ride.{child}")).is_empty() { return None }
+    // decides inside the step; here the child must still be at the end it was read at, with no wake-worthy ride that starts its next turn
+    if w.threads.get(child).map_or(true, |c| c.turn != ended) || super::codex::ride_wakes(w.setting(&format!("ride.{child}"))) { return None }
     if ended == "completed" && !w.ready(child) { return None } // task_waits_for_child_work
     let (want, word) = if ended == "completed" { ("done", "finished") } else { ("failed", "failed") }; // task_failed_ends_even_busy
     let last = w.threads.get(child).map(|t| t.last_assistant.as_str()).unwrap_or("");
@@ -241,6 +241,9 @@ mod laws {
     #[test] fn the_end_is_judged_against_the_child_as_it_is_now() {
         assert!(finish_plan(&world(&[&tc("t1", "running")]), "t1", "completed").is_none(), "the child goes on");
         assert!(finish_plan(&world(&[&tc("t1", "completed"), "{\"$\":\"SettingSet\",\"key\":\"ride.t1\",\"value\":\"[{}]\",\"at\":9}"]), "t1", "completed").is_none(), "a ride starts its next turn");
+        let quiet_ride = super::super::codex::ride_add_k("", "told:tell:1", "[Backplane] told", true);
+        let quiet_ev = json!({"$":"SettingSet","key":"ride.t1","value":quiet_ride,"at":9}).to_string();
+        assert!(finish_plan(&world(&[&tc("t1", "completed"), &quiet_ev]), "t1", "completed").is_some(), "a quiet note in ride does not start a turn or block task finish");
         assert!(finish_plan(&world(&[&tc("t1", "completed")]), "t1", "completed").is_some()) }
     #[test] fn a_queued_message_holds_the_child_and_the_parent() {
         let q = "{\"$\":\"TurnQueued\",\"thread\":\"t1\",\"msg\":\"m1\",\"text\":\"x\",\"at\":9}";
