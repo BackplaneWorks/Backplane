@@ -6,6 +6,7 @@ import SwiftUI
 
 /// A page under Settings (DPage name); Accounts & Usage and Improvements are pages of their own ("accounts", "improvements").
 enum DSettingsPage: String, CaseIterable {
+    case permissions = "settings.permissions"
     case hubs = "settings.hubs", agents = "settings.agents", ring = "settings.ring", machines = "settings.machines", notifications = "settings.notifications",
          appearance = "settings.appearance", updates = "settings.updates", browser = "settings.browser"
 }
@@ -33,6 +34,9 @@ struct DataSettingsView: View {
         top.append(DSettingsGroup(id: "settings.hubs", icon: "server.rack", title: Tr.t("Hubs"), page: DPage(name: DSettingsPage.hubs.rawValue)))
         var work: [DSettingsGroup] = []
         if client.has("mcpsettings") || client.has("voice") || client.has("cats") || client.bots.contains(where: { $0.delete }) { work.append(DSettingsGroup(id: "settings.agents", icon: "cpu", title: Tr.t("Agents"), page: DPage(name: DSettingsPage.agents.rawValue))) }
+        if client.has("approvalcards") {
+            work.append(DSettingsGroup(id: "settings.permissions", icon: "lock.shield", title: Tr.k("approval.grants.head"), page: DPage(name: DSettingsPage.permissions.rawValue)))
+        }
         if client.has("ring") { work.append(DSettingsGroup(id: "settings.ring", icon: "waveform.circle", title: Tr.t("Ring"), page: DPage(name: DSettingsPage.ring.rawValue))) }
         if client.has("browserstart") { work.append(DSettingsGroup(id: "settings.browser", icon: "globe", title: Tr.t("Browser"), page: DPage(name: DSettingsPage.browser.rawValue))) }
         if client.has("machines") || client.has("devices") { work.append(DSettingsGroup(id: "settings.machines", icon: "desktopcomputer", title: Tr.t("Machines & devices"), page: DPage(name: DSettingsPage.machines.rawValue))) }
@@ -50,6 +54,7 @@ struct DataSettingsView: View {
                                                                DSettingsPage.notifications.rawValue, DSettingsPage.appearance.rawValue, DSettingsPage.updates.rawValue)
         var all: [DSettingsEntry?] = [
             e(Tr.t("Accounts"), "accounts"), e(Tr.t("Usage"), "accounts"),
+            e(Tr.k("approval.grants.head"), DSettingsPage.permissions.rawValue),
             e(Tr.t("Hubs"), hubs), e(Tr.t("Hub"), hubs), e(Tr.t("Add a hub"), hubs), e(Tr.t("Reconnect"), hubs), e(Tr.k("mobile.enterprise.title"), hubs), e(Tr.k("mobile.enterprise.hubs"), hubs),
             e(Tr.t("Alerts on this phone"), notify), e(Tr.t("Alert sound"), notify), e(Tr.t("Haptics"), notify), e(Tr.t("Quiet hours"), notify),
             e(Tr.k("settings.lang"), look), e(Tr.t("Appearance"), look), e(Tr.t("Text size"), look), e(Tr.k("ios.viewerbg"), look),
@@ -195,6 +200,7 @@ struct DataSettingsPageView: View {
     }
     private var title: String {
         switch page {
+        case .permissions: Tr.k("approval.grants.head")
         case .hubs: Tr.t("Hubs")
         case .agents: Tr.t("Agents")
         case .ring: Tr.t("Ring")
@@ -211,6 +217,7 @@ struct DataSettingsPageView: View {
                 switch page {
                 case .appearance: appearance
                 case .notifications: notifications
+                case .permissions: DataPermissionsSection(client: client)
                 case .hubs: hubs
                 case .agents:
                     if client.has("cats") { DataUberSection(client: client); if client.has("mcpsettings") || client.has("voice") { DLine() } }
@@ -346,6 +353,122 @@ struct DUsageBar: View {
                 HStack { Text(bar.name).dmono(11, bold: true).foregroundStyle(BackplaneDesign.dim); Spacer(); Text(Tr.t(bar.text)).dmono(11).foregroundStyle(bar.tone == "ok" ? BackplaneDesign.faint : tone).lineLimit(1) }
                 fill
             }.accessibilityElement(children: .combine)
+        }
+    }
+}
+
+
+private struct DataPermissionsSection: View {
+    struct Grant: Decodable, Identifiable {
+        let id: String
+        let tool: String
+        let scope: String
+        let status: String
+        let thread_title: String?
+        let project_name: String?
+        let expires_at_ms: Double?
+        let until_revoked: Bool
+
+        var context: String {
+            switch scope {
+            case "this_project": project_name ?? ""
+            case "session": thread_title ?? Tr.k("approval.scope.session")
+            default: thread_title ?? ""
+            }
+        }
+
+        var statusLabel: String? {
+            switch status {
+            case "active": Tr.k("approval.grants.active")
+            case "expired": Tr.k("approval.grants.expired")
+            case "revoked": Tr.k("approval.grants.revoked")
+            default: nil
+            }
+        }
+
+        var duration: String? {
+            if let expires_at_ms, expires_at_ms > 0 {
+                return Tr.approval_scope_until(until: Tr.dateTime(ms: expires_at_ms))
+            }
+            return until_revoked ? Tr.k("approval.grants.until.revoked") : nil
+        }
+    }
+
+    struct Reply: Decodable { let grants: [Grant] }
+
+    let client: DataClient
+    @State private var grants: [Grant]?
+    @State private var confirming: String?
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(Tr.k("approval.grants.note")).dui(14).foregroundStyle(BackplaneDesign.dim)
+            if let error {
+                Text(error).dui(14).foregroundStyle(BackplaneDesign.bad)
+                if grants == nil {
+                    Button(Tr.k("gpui.c.kicad.try.again")) { Task { await update() } }
+                        .buttonStyle(DButton(compact: true)).disabled(busy || client.conn != .online)
+                }
+            }
+            if let grants {
+                if grants.isEmpty {
+                    Text(Tr.k("approval.grants.empty")).dui(14)
+                }
+                ForEach(grants) { grant in
+                    DLine()
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(grant.tool).dui(15, weight: .semibold)
+                        if !grant.context.isEmpty { Text(grant.context).dui(14) }
+                        if let status = grant.statusLabel { Text(status).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                        if let duration = grant.duration { Text(duration).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                        if grant.status == "active" {
+                            HStack {
+                                Button(Tr.k(confirming == grant.id ? "approval.grants.confirm" : "approval.grants.revoke")) {
+                                    if confirming == grant.id { Task { await update(revoke: grant.id) } }
+                                    else { confirming = grant.id }
+                                }.buttonStyle(DButton(compact: true)).disabled(busy || client.conn != .online)
+                                if confirming == grant.id {
+                                    Button(Tr.k("common.cancel")) { confirming = nil }
+                                        .buttonStyle(DButton(compact: true)).disabled(busy)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if error == nil {
+                ProgressView()
+            }
+        }
+        .id(client.usingKey)
+        .task(id: "\(client.usingKey):\(client.conn.rawValue)") {
+            grants = nil
+            confirming = nil
+            error = nil
+            guard client.conn == .online else {
+                error = Tr.k("approval.grants.load.failed")
+                return
+            }
+            await update()
+        }
+    }
+
+    private func update(revoke id: String? = nil) async {
+        let hub = client.usingKey
+        busy = true
+        error = nil
+        defer { if client.usingKey == hub { busy = false } }
+        do {
+            let reply: Reply
+            if let id { reply = try await client.call("approval.grants.revoke", ["id": id]) }
+            else { reply = try await client.call("approval.grants.get") }
+            guard !Task.isCancelled, client.usingKey == hub else { return }
+            grants = reply.grants
+            confirming = nil
+        } catch {
+            guard !Task.isCancelled, client.usingKey == hub else { return }
+            error = Tr.k(id == nil ? "approval.grants.load.failed" : "approval.grants.revoke.failed")
         }
     }
 }

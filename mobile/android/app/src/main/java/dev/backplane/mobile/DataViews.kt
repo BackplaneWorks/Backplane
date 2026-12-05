@@ -2127,6 +2127,11 @@ private fun SettingsScreen(back: () -> Unit, hub: () -> Unit, accounts: () -> Un
             DLine()
             DBtn(Msg.android_improve, false, modifier = Modifier.testTag("settings.improve"), onClick = improve)
             DLine()
+            if (DataClient.has("approvalcards")) {
+                SettingsSection("permissions", Msg.approval_grants_head)
+                key(DataClient.usingKey, DataClient.conn) { PermissionsSettings() }
+                DLine()
+            }
             if (DataVoice.available) VoiceSettings()
             if (DataDevices.available) { DevicesSettings(); DLine() }
             DataClient.home?.let { h ->
@@ -2197,6 +2202,104 @@ private fun SettingsScreen(back: () -> Unit, hub: () -> Unit, accounts: () -> Un
 }
 
 // the 3D viewers' background (docs/VIEWER-BACKGROUND.md): Auto, Light, Dark or Custom, a swatch or a typed #rrggbb; kept on this device, live
+private data class PermissionGrant(
+    val id: String,
+    val tool: String,
+    val scope: String,
+    val status: String,
+    val threadTitle: String,
+    val projectName: String,
+    val expiresAt: Long,
+    val untilRevoked: Boolean,
+) {
+    companion object {
+        fun read(reply: org.json.JSONObject): List<PermissionGrant> {
+            val rows = reply.getJSONArray("grants")
+            return List(rows.length()) { i ->
+                val row = rows.getJSONObject(i)
+                PermissionGrant(
+                    row.getString("id"), row.getString("tool"), row.getString("scope"), row.getString("status"),
+                    (row.opt("thread_title") as? String).orEmpty(), (row.opt("project_name") as? String).orEmpty(),
+                    row.optLong("expires_at_ms"), row.optBoolean("until_revoked"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionsSettings() {
+    val scope = rememberCoroutineScope()
+    val online = DataClient.conn == DataClient.Conn.ONLINE
+    var grants by remember { mutableStateOf<List<PermissionGrant>?>(null) }
+    var confirming by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+
+    suspend fun load(revoke: String? = null) {
+        busy = true
+        failure = null
+        try {
+            val reply = if (revoke == null) DataClient.call("approval.grants.get")
+                else DataClient.call("approval.grants.revoke", org.json.JSONObject().put("id", revoke))
+            grants = PermissionGrant.read(reply)
+            confirming = null
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failure = if (revoke == null) Msg.approval_grants_load_failed else Msg.approval_grants_revoke_failed
+        } finally {
+            busy = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (online) load() else failure = Msg.approval_grants_load_failed
+    }
+    DText(Msg.approval_grants_note, dcs.onSurfaceVariant, 14, lines = 5)
+    failure?.let {
+        DText(it, dcs.error, 14, lines = 3)
+        if (grants == null) DBtn(Msg.gpui_c_kicad_try_again, false, online && !busy) { scope.launch { load() } }
+    }
+    if (grants == null && failure == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (grants?.isEmpty() == true) DText(Msg.approval_grants_empty, dcs.onSurface, 14)
+    grants.orEmpty().forEach { grant ->
+        DLine()
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            DText(grant.tool, dcs.onSurface, 15, bold = true, lines = 3)
+            val context = when (grant.scope) {
+                "this_project" -> grant.projectName
+                "session" -> grant.threadTitle.ifBlank { Msg.approval_scope_session }
+                else -> grant.threadTitle
+            }
+            if (context.isNotEmpty()) DText(context, dcs.onSurface, 14, lines = 3)
+            val status = when (grant.status) {
+                "active" -> Msg.approval_grants_active
+                "expired" -> Msg.approval_grants_expired
+                "revoked" -> Msg.approval_grants_revoked
+                else -> null
+            }
+            status?.let { DText(it, dcs.onSurfaceVariant, 13) }
+            val duration = when {
+                grant.expiresAt > 0 -> Msg.approval_scope_until(HubSays.dateTime(grant.expiresAt))
+                grant.untilRevoked -> Msg.approval_grants_until_revoked
+                else -> null
+            }
+            duration?.let { DText(it, dcs.onSurfaceVariant, 13, lines = 2) }
+            if (grant.status == "active") {
+                val confirm = confirming == grant.id
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DBtn(if (confirm) Msg.approval_grants_confirm else Msg.approval_grants_revoke,
+                        false, online && !busy, Modifier.weight(1f), danger = true) {
+                        if (confirm) scope.launch { load(grant.id) } else confirming = grant.id
+                    }
+                    if (confirm) DBtn(Msg.common_cancel, false, !busy) { confirming = null }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ViewerBgSettings() {
     SettingsSection("viewerbg", Msg.android_viewerbg, upper = true)
