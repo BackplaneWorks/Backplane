@@ -121,7 +121,13 @@ impl Backplane {
     }
     /// The rows on screen are another thread's: the list starts over, at the end or at the place this thread was left.
     pub(crate) fn timeline_show(&mut self, raw: &str) {
-        
+        let tid = crate::string(&self.data["thread"], "id");
+        let thread_key = if tid.is_empty() { raw } else { tid.as_str() };
+        if self.data["thread"]["loading"] != true {
+            if let Value::Array(rows) = self.data["thread"]["entries"].take() {
+                self.data["thread"]["entries"] = Value::Array(self.screens.unsent.merge_into_entries(rows, thread_key));
+            }
+        }
         self.timeline.reset(self.data["thread"]["entries"].as_array().map_or(0, |r| r.len()));
         self.screens.born.clear(); self.screens.shown_at = std::time::Instant::now();
         self.screens.pages_read.clear(); // the rows start over: no page of them is held yet
@@ -201,6 +207,37 @@ impl Backplane {
     pub(crate) fn timeline_to_end(&self) { self.timeline.scroll_to(ListOffset { item_ix: self.timeline.item_count(), offset_in_item: px(0.) }); LATEST_FAR.store(false, std::sync::atomic::Ordering::Relaxed); }
     /// Keep optimistic room/swarm post echoes across intermediate pictures until the hub's real post arrives.
     pub(crate) fn room_picture(&mut self, prev_bot: &Value) { keep_room_echoes(prev_bot, &mut self.data["bot"]); }
+    /// Drop any un-ACKed room/swarm optimistic echoes on disconnect so they never linger as delivered.
+    pub(crate) fn clear_room_echoes(&mut self) {
+        const ECHO: &str = "local-echo-";
+        for key in ["posts"] {
+            if let Some(arr) = self.data["bot"][key].as_array_mut() {
+                arr.retain(|r| !r["id"].as_str().is_some_and(|id| id.starts_with(ECHO)));
+            }
+        }
+        if let Some(arr) = self.data["bot"]["swarm"]["posts"].as_array_mut() {
+            arr.retain(|r| !r["id"].as_str().is_some_and(|id| id.starts_with(ECHO)));
+        }
+    }
+    /// Reconcile the current thread's optimistic outbox bubbles (`local-unsent-*`) in-place at the tail of the timeline.
+    pub(crate) fn sync_unsent_bubbles(&mut self) {
+        let id = crate::string(&self.data["thread"], "id");
+        if id.is_empty() || self.data["thread"]["loading"] == true { return; }
+        let old = match self.data["thread"]["entries"].take() {
+            Value::Array(a) => a,
+            other => { self.data["thread"]["entries"] = other; return; }
+        };
+        let first_unsent = old.iter()
+            .position(|e| e["id"].as_str().is_some_and(|s| s.starts_with(super::unsent::LOCAL_PREFIX)))
+            .unwrap_or(old.len());
+        let old_len = old.len();
+        let merged = self.screens.unsent.merge_into_entries(old, &id);
+        let new_tail = merged.len().saturating_sub(first_unsent);
+        self.data["thread"]["entries"] = Value::Array(merged);
+        if first_unsent != old_len || new_tail > 0 {
+            splice_keeping(&self.timeline, first_unsent..old_len, new_tail);
+        }
+    }
     /// A picture was applied. `prev` is the thread that was on screen: this picture of the same thread is laid over the rows it held, so what was
     /// read of its history stays, and the list keeps the reader where they are (or at the end, if that is where they are).
     pub(crate) fn timeline_picture(&mut self, mut prev: Value, window: &Value) {
@@ -209,6 +246,8 @@ impl Backplane {
         if raw.is_empty() { self.timeline.reset(0); return; }
         let older = history::next_older("", window["older"].as_str().unwrap_or(""), window["hasMore"] == true, 0, &self.screens.pages_read);
         let fresh = match self.data["thread"]["entries"].take() { Value::Array(a) => a, _ => vec![] };
+        // Reconcile outbox items whose `msg` id has already landed in the hub's picture (e.g. committed just before a restart).
+        self.screens.unsent.ack_seen(&id, &fresh);
         let prev_id = crate::string(&prev, "id");
         let held = if attach::raw_id(&prev_id) == raw && prev["loading"] != true { match prev["entries"].take() { Value::Array(a) => a, _ => vec![] } } else { vec![] };
         // the window's own echo of a message just sent: kept at the end until a picture has the hub's row for it (a picture made before
@@ -225,6 +264,8 @@ impl Backplane {
         } else {
             fresh
         };
+        // Append active outbox bubbles (`sending` / `queued` / `failed`) for this thread, deduplicated against real hub entries.
+        let fresh = self.screens.unsent.merge_into_entries(fresh, &id);
         let reader = self.reader(&held);
         let (rows, top) = if !held.is_empty() {
             match history::merge_changed(held, fresh) {
@@ -596,8 +637,21 @@ mod splice_tests {
 /// one echo, oldest first; the others stay in the order they were sent.
 pub(crate) fn keep_echoes(mut fresh: Vec<Value>, echoes: &[Value], held_ids: &std::collections::HashSet<String>) -> Vec<Value> {
     if echoes.is_empty() { return fresh }
+    let fresh_ids: std::collections::HashSet<&str> = fresh.iter().filter_map(|r| r["id"].as_str()).collect();
+    let mut remaining = Vec::with_capacity(echoes.len());
+    let mut matched_by_id = 0usize;
+    for e in echoes {
+        if let Some(m) = e["localMsg"].as_str().filter(|m| !m.is_empty()) {
+            if fresh_ids.contains(m) {
+                matched_by_id += 1;
+                continue;
+            }
+        }
+        remaining.push(e);
+    }
     let new_users = fresh.iter().filter(|r| r["kind"] == "user" && r["id"].as_str().map_or(false, |id| !held_ids.contains(id))).count();
-    fresh.extend(echoes.iter().skip(new_users).cloned());
+    let extra_new = new_users.saturating_sub(matched_by_id);
+    fresh.extend(remaining.into_iter().skip(extra_new).cloned());
     fresh
 }
 
@@ -654,5 +708,12 @@ mod echo_tests {
         let mut stale_sw = json!({"kind":"room","id":"r2","swarm":{"posts":[]}});
         keep_room_echoes(&prev_sw, &mut stale_sw);
         assert_eq!(ids(stale_sw["swarm"]["posts"].as_array().unwrap()), ["local-echo-2"]);
+    }
+    #[test]
+    fn keep_echoes_deduplicates_exact_local_msg_id() {
+        let held_ids = ["a", "local-echo-1"].iter().map(|s| s.to_string()).collect();
+        let echo = json!({"id":"local-echo-1","kind":"user","text":"hi","localMsg":"u100-1","localState":"sending"});
+        let arrived = vec![json!({"id":"a","kind":"user","text":"old"}), json!({"id":"u100-1","kind":"user","text":"hi","stamp":"14:33"})];
+        assert_eq!(ids(&keep_echoes(arrived, &[echo], &held_ids)), ["a", "u100-1"]);
     }
 }

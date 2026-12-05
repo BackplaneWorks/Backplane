@@ -32,10 +32,14 @@ pub fn strip(cx: &mut Context<Backplane>, light: bool, thread: &Value, unsent: &
                     div().id(SharedString::from(format!("q-{i}-{action}"))).flex_shrink_0().px_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer()
                         .hover(|s| s.bg(c("raise")).text_color(c("text"))).child(crate::i18n::trs(&label))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            // the window's own (unsent.rs): Edit puts the text back after the draft, Remove drops it; nothing goes to the hub
+                            // the window's own (unsent.rs): Retry resends with the same id; Edit puts the text back after the draft; Remove drops it
+                            if action == "u-retry" {
+                                this.retry_unsent(&value, cx);
+                                return;
+                            }
                             if action == "u-edit" || action == "u-remove" {
-                                if let Some(text) = this.screens.unsent.remove(&value) { if action == "u-edit" { this.unsent_to_draft(&text, cx) } }
-                                cx.notify(); return;
+                                if action == "u-edit" { this.edit_unsent(&value, cx); } else { this.dismiss_unsent(&value, cx); }
+                                return;
                             }
                             // Edit: the hub's reply carries the draft with the message in it; take it once, and the keyboard goes there
                             if action == "q-edit" { this.await_completion(cx); this.want_focus = true; }

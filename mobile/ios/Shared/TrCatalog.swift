@@ -5779,6 +5779,9 @@ approval.grants.thread.named	All calls in {thread}	{thread} でのすべての�
 approval.grants.thread.scope	All calls in this thread	このスレッドでのすべての呼び出し	Todas las llamadas en este hilo
 approval.grants.project.named	All calls in {project}	{project} でのすべての呼び出し	Todas las llamadas en {project}
 approval.grants.project.scope	All calls in this project	このプロジェクトでのすべての呼び出し	Todas las llamadas en este proyecto
+send.queued.retrying	Queued — retrying	待機中 — 再試行します	En cola — reintentando
+send.failed	Not sent	未送信	No enviado
+send.failed.why	Not sent: {why}	未送信: {why}	No enviado: {why}
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9458,4 +9461,7 @@ approval.grants.project.scope	All calls in this project	このプロジェクト
 
     /// approval.grants.project.named = All calls in {project}
     static func approval_grants_project_named(project: String) -> String { f("approval.grants.project.named", ["project": project]) }
+
+    /// send.failed.why = Not sent: {why}
+    static func send_failed_why(why: String) -> String { f("send.failed.why", ["why": why]) }
 }

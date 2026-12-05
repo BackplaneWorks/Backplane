@@ -188,10 +188,11 @@ pub fn send_post(this: &mut Backplane, field: &str, action: &str, cx: &mut Conte
     if action == "room-post" && this.data["bot"]["kind"] == "room" {
         this.echo_seq += 1;
         let eid = format!("local-echo-{}", this.echo_seq);
+        let sending = trs("Sending…");
         if let Some(posts) = this.data["bot"]["swarm"]["posts"].as_array_mut() {
-            posts.push(serde_json::json!({"id": eid, "from": "you", "text": trimmed, "ago": "", "mine": true, "guard": false, "blocks": []}));
+            posts.push(serde_json::json!({"id": eid, "from": "you", "text": trimmed, "ago": sending, "mine": true, "guard": false, "blocks": []}));
         } else if let Some(posts) = this.data["bot"]["posts"].as_array_mut() {
-            posts.push(serde_json::json!({"id": eid, "from": "you", "text": trimmed, "ago": "", "mine": true, "blocks": []}));
+            posts.push(serde_json::json!({"id": eid, "from": "you", "text": trimmed, "ago": sending, "mine": true, "blocks": []}));
         }
         this.ui_epoch += 1;
     }

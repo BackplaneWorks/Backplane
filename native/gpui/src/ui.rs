@@ -638,32 +638,82 @@ impl Backplane {
                 let (body, has_pills) = crate::screens::timeline::user_text_with_pills_cached(&mut self.screens.parsed, &id, &reg, light, &text, &pills, allow_rel);
                 let wide = crate::screens::timeline::bubble_full_width_with_chips(&text, &e["attachments"], has_pills);
                 let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, self.screens.attacher.target.as_ref(), &self.screens.images);
+                // Local delivery state for un-ACKed optimistic/outbox bubbles ("sending" | "queued" | "failed").
+                // Any `local-echo-*` without a hub stamp also falls back to "sending" so an un-ACKed bubble never looks silently delivered.
+                let local_state = {
+                    let s = string(e, "localState");
+                    if !s.is_empty() { s } else if id.starts_with("local-echo-") && stamp.is_empty() { "sending".to_string() } else { String::new() }
+                };
+                let is_local = !local_state.is_empty();
+                let is_failed = local_state == "failed";
+                let is_queued = local_state == "queued";
+                let local_msg = string(e, "localMsg");
+                let local_why = string(e, "localWhy");
                 // r05: a follow-up the agent has not read yet: its text a step dimmer, its time ("not read yet · 06:13") in the queued colour
                 let unread = e["unread"] == true;
-                let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, false, unread).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("um-{id}"))));
-                let tools = msg_tools(cx, light, &id, &text, del);
-                let spoken = crate::screens::voice::bubble_mark(cx, light, &self.screens.voice, &id, &e["voice"]);
+                let del = (!is_local && crate::screens::msgdel::deletable(&self.selected, kind, &id, false, unread)).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("um-{id}"))));
+                let tools: AnyElement = if is_local {
+                    let cid = SharedString::from(format!("msg-{id}"));
+                    let done = crate::screens::copyable::just_copied(&cid);
+                    let copy = text.clone();
+                    let copy_btn = div().id(SharedString::from(format!("copy-{id}"))).px_1().cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c(if done { "ok" } else { "faint" })).hover(|s| s.text_color(c("text")))
+                        .flex().items_center().gap_1().child(crate::art::icon(if done { "check" } else { "copy" }, 11., c(if done { "ok" } else { "faint" })))
+                        /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
+                        .on_click(move |_, window, cx| { cx.stop_propagation(); crate::screens::copyable::copy(&cid, &copy, window, cx) });
+                    let mut row = div().flex().items_center().gap_2().child(copy_btn);
+                    if !local_msg.is_empty() && (is_failed || is_queued) {
+                        if is_failed {
+                            let m = local_msg.clone();
+                            row = row.child(div().id(SharedString::from(format!("retry-{id}"))).px_2().border_1().border_color(c("bad")).text_size(crate::scale::tpx(11.)).text_color(c("bad")).cursor_pointer().hover(|s| s.bg(c("panel")))
+                                /* i18n-ok: drawn through trs */ .child(trs("Retry"))
+                                .on_click(cx.listener(move |this, _, _, cx| { this.retry_unsent(&m, cx); })));
+                        }
+                        let m_edit = local_msg.clone();
+                        row = row.child(div().id(SharedString::from(format!("edit-{id}"))).px_1().cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")))
+                            /* i18n-ok: drawn through trs */ .child(trs("Edit"))
+                            .on_click(cx.listener(move |this, _, _, cx| { this.edit_unsent(&m_edit, cx); })));
+                        let m_dismiss = local_msg.clone();
+                        row = row.child(div().id(SharedString::from(format!("dismiss-{id}"))).px_1().cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("bad")))
+                            /* i18n-ok: drawn through trs */ .child(trs("Dismiss"))
+                            .on_click(cx.listener(move |this, _, _, cx| { this.dismiss_unsent(&m_dismiss, cx); })));
+                    }
+                    row.into_any_element()
+                } else {
+                    msg_tools(cx, light, &id, &text, del).into_any_element()
+                };
+                let spoken = (!is_local).then(|| crate::screens::voice::bubble_mark(cx, light, &self.screens.voice, &id, &e["voice"])).flatten();
                 // Restore to before this (the hub's `restore`: the snapshot before the turn this message started): on hover; its confirm shows the snapshot
                 let group = SharedString::from(format!("um-{id}"));
-                let asking = e["restore"].is_object() && self.screens.restore_ask == id;
-                let restore = (e["restore"].is_object() && !asking).then(|| { let rid = id.clone();
+                let asking = !is_local && e["restore"].is_object() && self.screens.restore_ask == id;
+                let restore = (!is_local && e["restore"].is_object() && !asking).then(|| { let rid = id.clone();
                     div().id(SharedString::from(format!("restore-{id}"))).px_1().cursor_pointer().invisible().group_hover(group.clone(), |s| s.visible()).hover(|s| s.text_color(c("text")))
                         /* i18n-ok: drawn through trs */ .child(trs("Restore to before this")).on_click(cx.listener(move |this, _, _, cx| { this.screens.restore_ask = rid.clone(); cx.notify(); })) });
                 let confirm = asking.then(|| restore_confirm(cx, light, &self.selected, &id, &e["restore"]));
-                let stamp_row = div().flex().justify_end().items_center().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).children(restore).children(spoken).child(tools).child(div().when(unread, |d| d.text_color(c("queued"))).child(crate::i18n::trs(&stamp)));
-                let body = div().when(unread, |d| d.opacity(0.7)).child(body);
+                let status_el: AnyElement = if is_failed {
+                    let msg = if local_why.is_empty() { crate::i18n::t("send.failed") } else { tf("send.failed.why", &[("why", trs(&local_why).into())]) };
+                    div().text_color(c("bad")).child(msg).into_any_element()
+                } else if is_queued {
+                    div().text_color(c("queued")).child(crate::i18n::t("send.queued.retrying")).into_any_element()
+                } else if local_state == "sending" {
+                    /* i18n-ok: drawn through trs */ div().text_color(c("faint")).child(trs("Sending…")).into_any_element()
+                } else {
+                    div().when(unread, |d| d.text_color(c("queued"))).child(crate::i18n::trs(&stamp)).into_any_element()
+                };
+                let stamp_row = div().flex().flex_wrap().justify_end().items_center().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).children(restore).children(spoken).child(tools).child(status_el);
+                let body = div().when(unread || is_queued, |d| d.opacity(0.75)).child(body);
                 let reply_to = e["replyTo"].is_object().then(|| {
                     let (target, quote) = (string(&e["replyTo"], "id"), string(&e["replyTo"], "quote"));
                     div().id(SharedString::from(format!("rt-{id}"))).mb_1().max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
                         .child(tf("gpui.b.in.reply.to", &[("quote", quote.into())])).on_click(cx.listener(move |this, _, _, cx| { this.timeline_goto(&target); cx.notify(); }))
                 });
+                let border_col = if is_failed { c("bad") } else { c("line") };
                 let row = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().group(group);
                 // A text that may wrap sits in block layout like a reply's (a shrink-to-fit flex bubble measured it at one width and painted it at another);
                 // a message of short lines keeps the snug flex bubble.
                 if wide {
-                    row.child(div().w_full().max_w(px(640.)).ml_auto().px_3().py_2().bg(c("raise")).border_1().border_color(c("line")).children(reply_to).child(body).children(atts.into_iter().map(|a| div().mt_1().child(a))).child(div().mt_1().child(stamp_row))).children(confirm.map(|k| div().w_full().max_w(px(640.)).ml_auto().mt_1().child(k))).into_any_element()
+                    row.child(div().w_full().max_w(px(640.)).ml_auto().px_3().py_2().bg(c("raise")).border_1().border_color(border_col).children(reply_to).child(body).children(atts.into_iter().map(|a| div().mt_1().child(a))).child(div().mt_1().child(stamp_row))).children(confirm.map(|k| div().w_full().max_w(px(640.)).ml_auto().mt_1().child(k))).into_any_element()
                 } else {
-                    row.flex().flex_col().items_end().child(div().max_w(px(640.)).px_3().py_2().bg(c("raise")).border_1().border_color(c("line")).flex().flex_col().gap_1().children(reply_to).child(body).children(atts).child(stamp_row)).children(confirm.map(|k| div().max_w(px(640.)).mt_1().child(k))).into_any_element()
+                    row.flex().flex_col().items_end().child(div().max_w(px(640.)).px_3().py_2().bg(c("raise")).border_1().border_color(border_col).flex().flex_col().gap_1().children(reply_to).child(body).children(atts).child(stamp_row)).children(confirm.map(|k| div().max_w(px(640.)).mt_1().child(k))).into_any_element()
                 }
             }
             "fold" => {

@@ -632,6 +632,19 @@ impl Model {
             (&*v.t == "MessagePosted" && v.msg.as_deref() == Some(msg)).then(|| (e.seq, v.role.as_deref().unwrap_or("").to_string()))
         }).collect()
     }
+    /// Whether `thread` already has a persisted `MessagePosted` with id `msg` among its recent entries.
+    /// Guarantees idempotent client retries (`turn.start` / `message.send`) even across a hub restart.
+    pub fn has_recent_message(&self, store: &Store, thread: &str, msg: &str) -> bool {
+        if msg.is_empty() { return false; }
+        if self.threads.get(thread).is_some_and(|t| t.last_user_msg == msg) { return true; }
+        let needle = serde_json::to_string(msg).unwrap_or_default();
+        let own = self.read_own(thread);
+        own.iter().rev().take(128).any(|e| {
+            let Ok(l) = store.get(e.seq as usize - 1) else { return false };
+            if !l.contains(&needle) { return false; }
+            serde_json::from_str::<Ev>(&l).ok().is_some_and(|v| &*v.t == "MessagePosted" && v.msg.as_deref() == Some(msg))
+        })
+    }
 
     /// The full row of an entry (text not cut).
     pub fn row(&self, store: &Store, ent: Ent, _thread: &str, cut: bool) -> Result<Row> {
@@ -920,5 +933,27 @@ mod tests {
         assert_eq!(loaded.setting_seq("k.9999"), Some(s.len() as u32));
         assert_eq!(loaded.settings_count(), 200);
         assert_eq!(loaded.digest(), Model::build(&s).unwrap().digest());
+    }
+    #[test] fn has_recent_message_deduplicates_persisted_ids_across_restart() {
+        let d = crate::plat::tmp::dir("model-dedup");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, concat!(
+            "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"p1\",\"root\":\"/p1\",\"at\":1}\n",
+            "{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"t1\",\"at\":2}\n",
+            "{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"u100-1\",\"role\":\"user\",\"text\":\"first\",\"at\":3}\n",
+            "{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"a100-1\",\"role\":\"assistant\",\"text\":\"reply\",\"at\":4}\n",
+            "{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"u100-2\",\"role\":\"user\",\"text\":\"second\",\"at\":5}\n"
+        )).unwrap();
+        // Simulate reopening the hub after a restart from both the persisted log and disk-backed checkpoint
+        let s = Store::open(&p).unwrap();
+        let m = Model::open(&s).unwrap();
+        assert!(m.save(&s).unwrap());
+        let disk_m = Model::load(&s).expect("loads fmt-2 disk-backed model");
+        for model in [&m, &disk_m] {
+            assert!(model.has_recent_message(&s, "t1", "u100-2"), "latest user msg matched in O(1)");
+            assert!(model.has_recent_message(&s, "t1", "u100-1"), "earlier recent msg matched from tail");
+            assert!(!model.has_recent_message(&s, "t1", "u100-999"), "unseen msg is not a duplicate");
+            assert!(!model.has_recent_message(&s, "t2", "u100-1"), "other thread does not collide");
+        }
     }
 }

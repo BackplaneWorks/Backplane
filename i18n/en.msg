@@ -5931,3 +5931,6 @@ approval.grants.thread.named = All calls in {thread}
 approval.grants.thread.scope = All calls in this thread
 approval.grants.project.named = All calls in {project}
 approval.grants.project.scope = All calls in this project
+send.queued.retrying = Queued — retrying
+send.failed = Not sent
+send.failed.why = Not sent: {why}

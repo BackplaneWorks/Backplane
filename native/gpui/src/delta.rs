@@ -3,11 +3,12 @@
 //! (`viewDelta {base:"", token}` plus the fields) or ops from that body. Bodies are `{shown, session, window, overlay}`.
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const MAX_OPS: usize = 20000;
 const MAX_DEPTH: usize = 96;
 pub const BASES: usize = 4;
+pub const MAX_PINNED_BASES: usize = 16;
 const FIELDS: [&str; 4] = ["shown", "session", "window", "overlay"];
 
 /// The last bodies received, by token, bounded, plus the newest token per view target so
@@ -20,18 +21,35 @@ impl Bases {
         format!("{}:{}", target["kind"].as_str().unwrap_or(""), target["id"].as_str().unwrap_or(""))
     }
     pub fn keep(&mut self, token: String, body: Value) {
+        self.keep_pinned(token, body, &HashSet::new());
+    }
+    /// Store `body` under `token` while refusing to evict tokens still pinned by in-flight requests
+    /// (up to `MAX_PINNED_BASES`), preventing pipelined draft/send replies from failing with "unknown base".
+    pub fn keep_pinned(&mut self, token: String, body: Value, pinned: &HashSet<&str>) {
         if self.map.insert(token.clone(), body).is_none() { self.order.push_back(token.clone()); }
         self.newest = token;
         while self.order.len() > BASES {
-            if let Some(old) = self.order.pop_front() {
-                self.map.remove(&old);
-                self.by_target.retain(|_, v| v != &old);
+            if let Some(pos) = self.order.iter().position(|t| !pinned.contains(t.as_str())) {
+                if let Some(old) = self.order.remove(pos) {
+                    self.map.remove(&old);
+                    self.by_target.retain(|_, v| v != &old);
+                }
+            } else if self.order.len() > MAX_PINNED_BASES {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                    self.by_target.retain(|_, v| v != &old);
+                }
+            } else {
+                break;
             }
         }
     }
     pub fn keep_for(&mut self, target: &Value, token: String, body: Value) {
+        self.keep_for_pinned(target, token, body, &HashSet::new());
+    }
+    pub fn keep_for_pinned(&mut self, target: &Value, token: String, body: Value, pinned: &HashSet<&str>) {
         let key = Self::target_key(target);
-        self.keep(token.clone(), body);
+        self.keep_pinned(token.clone(), body, pinned);
         if !key.is_empty() { self.by_target.insert(key, token); }
     }
     /// Best base token to offer for `target`: the newest cached body for that same target if still
@@ -234,5 +252,20 @@ mod tests {
         }
         assert!(bases.get("1").is_none());
         assert_eq!(bases.offer_for(&t0), (BASES as u64 + 3).to_string(), "evicted target falls back to newest");
+    }
+    #[test] fn keep_for_pinned_preserves_in_flight_offered_base_across_pipelined_burst() {
+        let mut bases = Bases::default();
+        let t0 = json!({"kind":"bot","id":"b1"});
+        bases.keep_for(&t0, "1".into(), json!({"shown":0}));
+        let mut pinned = HashSet::new();
+        pinned.insert("1");
+        // Simulate 10 pipelined draft replies arriving while a Send request still references base "1"
+        for i in 2..=11u64 {
+            bases.keep_for_pinned(&t0, i.to_string(), json!({"shown": i}), &pinned);
+        }
+        assert!(bases.get("1").is_some(), "pinned in-flight base must survive past BASES={BASES}");
+        // Once unpinned, normal eviction removes it cleanly
+        bases.keep_for(&t0, "12".into(), json!({"shown": 12}));
+        assert!(bases.get("1").is_none(), "unpinned oldest base is evicted once no request references it");
     }
 }

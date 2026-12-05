@@ -12,6 +12,7 @@ import { renderMemoryConflicts, type MemoryConflictCard } from "./memory-conflic
 import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./second-machine";
 import { onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
+import { isTransientSendError, WebOutbox } from "./outbox";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
 import { SubViewPane } from "./sub-view";
 import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueStrip } from "./queue-strip";
@@ -813,6 +814,26 @@ function mountApp(): void {
       }
       if (!entry.text || !entry.text.trim() || entry.live || entry.id.startsWith("local-")) return;
       startReply({ id: entry.id, text: entry.text, role: entry.kind === "user" ? "user" : "assistant" });
+    },
+    onRetryLocal: (cid) => {
+      if (outbox.retry(cid)) {
+        syncOutboxBubbles(selectedThreadId);
+        void flushOutbox();
+      }
+    },
+    onEditLocal: (cid) => {
+      const removed = outbox.remove(cid);
+      if (removed && removed.thread === selectedThreadId) {
+        composer.setDraft(draftWithEdit(composer.getDraft(), removed.text));
+        if (removed.replyTo && !replying) {
+          startReply({ id: removed.replyTo.id, text: removed.replyTo.text, role: "assistant" });
+        }
+      }
+      syncOutboxBubbles(selectedThreadId);
+    },
+    onDismissLocal: (cid) => {
+      outbox.remove(cid);
+      syncOutboxBubbles(selectedThreadId);
     },
     onLoadImage: async (entryId, path) => {
       try {
@@ -2370,7 +2391,9 @@ function mountApp(): void {
     queueStrip.set(threadId, null);
     void refreshQueue(threadId);
     if (cached) {
-      chat.setThread(th, cached.entries, Boolean(cached.olderCursor), cached.review, cached.unanswered);
+      outbox.ackSeen(threadId, cached.entries);
+      const merged = [...cached.entries, ...outbox.bubbleEntries(threadId, isOutboxOnline(), cached.entries)];
+      chat.setThread(th, merged, Boolean(cached.olderCursor), cached.review, cached.unanswered);
       railItems = cached.rail;
       rail.setItems(cached.rail);
     } else {
@@ -2460,8 +2483,9 @@ function mountApp(): void {
       const hashes = res.h ?? cached?.hashes ?? {};
       // sent only when it differs from what this tab holds (its hash is among `hashes`)
       const work = "work" in res ? parseWork(res.work) : (cached?.work ?? null);
+      outbox.ackSeen(threadId, entries);
       putThreadCache(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
-      chat.setThread(th, entries, Boolean(olderCursor), review, unanswered);
+      chat.setThread(th, [...entries, ...outbox.bubbleEntries(threadId, isOutboxOnline(), entries)], Boolean(olderCursor), review, unanswered);
       workStrip.set(threadId, work);
 
       if (hub.hasFeature("reviewmode")) {
@@ -2515,6 +2539,7 @@ function mountApp(): void {
 
     const review: ReviewBar | null = cached?.review ?? null;
     const entries = res.entries ?? [];
+    outbox.ackSeen(threadId, entries);
     const unanswered = res.unanswered ?? null;
     putThreadCache(threadId, {
       entries,
@@ -2525,7 +2550,7 @@ function mountApp(): void {
       rail: cached?.rail ?? [],
       hashes: cached?.hashes ?? {},
     });
-    chat.setThread(th, entries, Boolean(olderCursor), review, unanswered);
+    chat.setThread(th, [...entries, ...outbox.bubbleEntries(threadId, isOutboxOnline(), entries)], Boolean(olderCursor), review, unanswered);
 
     if (hub.hasFeature("reviewmode")) {
       void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }).then((r) => {
@@ -2656,6 +2681,58 @@ function mountApp(): void {
     return { name, path: j.attached };
   }
 
+  const outbox = new WebOutbox(typeof window !== "undefined" ? window.localStorage : null);
+  let outboxFlushing = false;
+
+  function isOutboxOnline(): boolean {
+    return hub.getState() === "connected" && !hub.restarting;
+  }
+
+  function syncOutboxBubbles(threadId: string | null, scrollToBottom = false): void {
+    if (!threadId || threadId !== selectedThreadId) return;
+    const cached = threadCache.get(threadId)?.entries ?? [];
+    chat.syncLocalEntries(outbox.bubbleEntries(threadId, isOutboxOnline(), cached), scrollToBottom);
+  }
+
+  async function flushOutbox(): Promise<void> {
+    if (outboxFlushing) return;
+    outboxFlushing = true;
+    try {
+      while (isOutboxOnline()) {
+        const it = outbox.next();
+        if (!it) break;
+        outbox.markInFlight(it.clientId);
+        syncOutboxBubbles(it.thread);
+        try {
+          const params: Record<string, unknown> = {
+            thread: it.thread,
+            text: it.text,
+            clientId: it.clientId,
+          };
+          if (it.replyTo) params.replyTo = { id: it.replyTo.id, text: it.replyTo.text };
+          const res = await hub.rpc<{ entry?: EntryItem }>("message.send", params);
+          outbox.ack(it.clientId);
+          void refreshQueue(it.thread);
+          if (selectedThreadId === it.thread) {
+            if (res.entry) chat.upsertEntry(res.entry);
+            syncOutboxBubbles(it.thread);
+          }
+        } catch (e) {
+          if (isTransientSendError(e)) {
+            outbox.clearInFlight(it.clientId);
+            syncOutboxBubbles(it.thread);
+            break;
+          }
+          const why = e instanceof Error && e.message ? e.message : "Failed to send message";
+          outbox.fail(it.clientId, why);
+          syncOutboxBubbles(it.thread);
+        }
+      }
+    } finally {
+      outboxFlushing = false;
+    }
+  }
+
   async function sendMessage(
     text: string,
     attachments: Array<{ name: string; mime: string; data: string }> = [],
@@ -2668,12 +2745,29 @@ function mountApp(): void {
     const localId = `local-${clientId}`;
     const reply = replying && text.trim() && hub.hasFeature("reply") ? replying : null;
     if (reply) startReply(null);
+
+    // Plain text messages (with or without reply-to) go through the durable localStorage outbox
+    // so a hub restart, disconnect, or thread switch never silently drops them.
+    if (attachments.length === 0 && videos.length === 0) {
+      outbox.push({
+        thread: threadId,
+        text,
+        clientId,
+        at: Date.now(),
+        replyTo: reply ? { id: reply.id, text: reply.text } : null,
+      });
+      syncOutboxBubbles(threadId, true);
+      void flushOutbox();
+      return;
+    }
+
     chat.upsertEntry({
       id: localId,
       kind: "user",
       text,
       at: Date.now(),
       clientId,
+      localState: "sending",
       ...(reply ? { replyTo: { id: reply.id, quote: replyLine(reply.text) } } : {}),
       attachments: [
         ...attachments.map((a) => ({
@@ -2844,8 +2938,11 @@ function mountApp(): void {
       void loadLists().then(() => refreshM7Live());
       // a clone's pushes may have been missed while the socket was down
       addProject.reconcile();
+      void flushOutbox();
     } else {
       lastDeskLookKey = "";
+      outbox.clearInFlight();
+      syncOutboxBubbles(selectedThreadId);
       if (state === "revoked") {
         try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
       }
@@ -2855,6 +2952,11 @@ function mountApp(): void {
   });
 
   hub.onFrame((frame) => {
+    if (frame.t === "hub.restarting") {
+      outbox.clearInFlight();
+      syncOutboxBubbles(selectedThreadId);
+      return;
+    }
     if (frame.t === "notify") {
       notifySound.onNotifyFrame(frame);
       return;
@@ -2922,10 +3024,14 @@ function mountApp(): void {
         break;
       }
       case "entry": {
-        if (p.thread === selectedThreadId && p.entry) {
-          chat.upsertEntry(p.entry as EntryItem);
-          // a message of the person's (from here or another client) joins or leaves the queue
-          if ((p.entry as EntryItem).kind === "user") void refreshQueue(selectedThreadId);
+        if (p.entry && typeof p.thread === "string") {
+          const entry = p.entry as EntryItem;
+          outbox.ackSeen(p.thread, [entry]);
+          if (p.thread === selectedThreadId) {
+            chat.upsertEntry(entry);
+            // a message of the person's (from here or another client) joins or leaves the queue
+            if (entry.kind === "user") void refreshQueue(selectedThreadId);
+          }
         }
         break;
       }

@@ -1009,6 +1009,13 @@ button.bp-proj-quick:hover { color: var(--accent); }
   background: var(--panel);
   border: 1px solid var(--line);
 }
+.bp-entry-user.is-failed { border-color: var(--bad); }
+.bp-entry-user.is-queued .bp-entry-body { opacity: 0.75; }
+.bp-entry-time.is-failed { color: var(--bad); }
+.bp-entry-time.is-queued { color: var(--warn, var(--dim)); }
+.bp-entry-retry { color: var(--bad); border: 1px solid var(--bad); padding: 0 6px; }
+.bp-entry-retry:hover { background: var(--raise); color: var(--bad); }
+.bp-entry-dismiss:hover { color: var(--bad); }
 .bp-entry-assistant {
   align-self: flex-start;
   max-width: 100%;
