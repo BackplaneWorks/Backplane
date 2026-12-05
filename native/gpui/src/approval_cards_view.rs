@@ -15,6 +15,40 @@ use std::cell::RefCell;
 thread_local! {
     static LIVE_GRANTS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     static ARMED_REVOKE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LIVE_CARDS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    static STALE_BANNER: RefCell<bool> = const { RefCell::new(false) };
+}
+
+pub fn fetch_cards_cmd() -> Command {
+    Command::Rpc("approval.cards.get".into(), Secret(json!({})), "approval-cards")
+}
+
+pub fn set_cards_data(v: &Value) {
+    let list = v
+        .get("cards")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    LIVE_CARDS.with(|c| *c.borrow_mut() = list);
+}
+
+pub fn apply_decide_reply(v: &Value) {
+    if v.get("stale").and_then(Value::as_bool) == Some(true) {
+        STALE_BANNER.with(|s| *s.borrow_mut() = true);
+        if let Some(cards) = v.get("cards").and_then(Value::as_array) {
+            LIVE_CARDS.with(|c| *c.borrow_mut() = cards.clone());
+        }
+    } else {
+        STALE_BANNER.with(|s| *s.borrow_mut() = false);
+    }
+}
+
+pub fn take_stale_banner() -> bool {
+    STALE_BANNER.with(|s| *s.borrow())
+}
+
+pub fn clear_stale_banner() {
+    STALE_BANNER.with(|s| *s.borrow_mut() = false);
 }
 
 /// Update the live Settings › Permissions grants cache from `approval.grants.get` / `approval.grants.revoke`.

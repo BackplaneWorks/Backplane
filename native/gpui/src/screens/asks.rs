@@ -15,6 +15,7 @@ thread_local! {
     /// `(thread_id, notice_text, user_msg_count_at_grant)` — clears on dismiss, thread switch, or subsequent turn.
     static GRANT_NOTICE: RefCell<Option<(String, String, usize)>> = const { RefCell::new(None) };
     static ACTIVE_CTX: RefCell<(String, Option<String>, usize)> = const { RefCell::new((String::new(), None, 0)) };
+    static LAST_BOT_ID: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -456,6 +457,29 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
 
 /// The typed answer of an ask: its box's text, sent as `pre + text`; the box is cleared once sent.
 pub fn submit(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
+    // Fetch live remote bot task rows whenever a bot thread is active.
+    let bot_id = if this.data["bot"]["kind"] == "bot" {
+        string(&this.data["bot"], "id")
+    } else {
+        String::new()
+    };
+    let bot_changed = LAST_BOT_ID.with(|lb| {
+        let mut cur = lb.borrow_mut();
+        if *cur != bot_id {
+            *cur = bot_id.clone();
+            true
+        } else {
+            false
+        }
+    });
+    if bot_changed {
+        if bot_id.is_empty() {
+            crate::bot_tasks_view::clear_live_tasks();
+        } else {
+            let _ = this.tx.try_send(crate::bot_tasks_view::fetch_tasks_cmd(&bot_id));
+            let _ = this.tx.try_send(crate::approval_cards_view::fetch_cards_cmd());
+        }
+    }
     let asks = parse(&this.data["thread"]["asks"]);
     let (Some(ask), Some(input)) = (asks.iter().find(|a| a.id == id), this.screens.ask_inputs.get(id).cloned()) else { return };
     let text = input.read(cx).content.to_string();
@@ -490,6 +514,29 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
             }
         }
     });
+    // Fetch live remote bot task rows whenever a bot thread is active.
+    let bot_id = if this.data["bot"]["kind"] == "bot" {
+        string(&this.data["bot"], "id")
+    } else {
+        String::new()
+    };
+    let bot_changed = LAST_BOT_ID.with(|lb| {
+        let mut cur = lb.borrow_mut();
+        if *cur != bot_id {
+            *cur = bot_id.clone();
+            true
+        } else {
+            false
+        }
+    });
+    if bot_changed {
+        if bot_id.is_empty() {
+            crate::bot_tasks_view::clear_live_tasks();
+        } else {
+            let _ = this.tx.try_send(crate::bot_tasks_view::fetch_tasks_cmd(&bot_id));
+            let _ = this.tx.try_send(crate::approval_cards_view::fetch_cards_cmd());
+        }
+    }
     let asks = parse(&this.data["thread"]["asks"]);
     let open_ids: HashSet<String> = asks.iter().map(|a| a.id.clone()).collect();
     this.screens.proposal_modal.prune(&open_ids);
@@ -523,8 +570,47 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
             .filter(|(th, _, _)| th == &active_thread)
             .map(|(_, msg, _)| msg.clone())
     });
-    if asks.is_empty() && notice.is_none() { return None; }
-    let mut cards: Vec<AnyElement> = asks.iter().enumerate().map(|(i, a)| card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()))).collect();
+    let live_tasks = crate::bot_tasks_view::live_tasks_snapshot();
+    let show_stale = crate::approval_cards_view::take_stale_banner();
+    if asks.is_empty() && notice.is_none() && live_tasks.is_empty() && !show_stale { return None; }
+    let mut cards: Vec<AnyElement> = Vec::new();
+    if !live_tasks.is_empty() {
+        cards.push(crate::bot_tasks_view::render_task_rows(cx, light, &live_tasks, None).into_any_element());
+    }
+    if show_stale {
+        if let Some(stale_msg) = crate::bot_tasks_view::keyed_line("approval.stale", None, true) {
+            let c = |n: &str| theme::color(light, n);
+            cards.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .bg(c("panel"))
+                    .border_1()
+                    .border_color(c("line"))
+                    .child(div().flex_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(stale_msg))
+                    .child(
+                        div()
+                            .id("ask-stale-dismiss")
+                            .text_size(crate::scale::tpx(12.))
+                            .text_color(c("dim"))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(c("text")))
+                            .child("×")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                crate::approval_cards_view::clear_stale_banner();
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+    }
+    cards.extend(asks.iter().enumerate().map(|(i, a)| card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()))));
     if let Some(msg) = notice {
         let c = |n: &str| theme::color(light, n);
         let banner = div()
