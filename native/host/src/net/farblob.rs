@@ -31,6 +31,10 @@ pub const PIECE: usize = 128 << 10;
 pub const RAW_PIECE: usize = 1 << 20;
 /// The largest single raw binary chunk accepted over `/far/ws` v2 `TAG_BLOB`.
 pub const MAX_RAW_PIECE: usize = 4 << 20;
+/// Blobs at or below this size skip the `stage.has` preflight RTT when `peerwsV2` is active.
+const SMALL_DIRECT_UPLOAD: usize = 32 << 10;
+/// Maximum concurrent chunk requests in flight during a multi-piece `download_with`.
+const DOWNLOAD_PIPELINE: usize = 4;
 /// The largest file moved this way.
 pub const MAX_BLOB: u64 = 256 << 20;
 /// How long a staged file (or a part of one) is kept for the request that names it.
@@ -96,6 +100,62 @@ fn put_with_max(dir: &Path, sha: &str, at: u64, total: u64, data: &[u8], max_pie
     Ok((total, true))
 }
 
+/// Dispatch an authenticated binary `TAG_BLOB_RPC` request from `/far/ws`.
+/// Enforces copy-guard, owner-only link check, and `Feed::allowed` before serving raw bytes (zero base64).
+pub async fn dispatch_blob_rpc(
+    sync: &Arc<super::farsync::FarSync>,
+    hub: &Arc<Hub>,
+    link: &str,
+    meta: &Value,
+    _payload: Vec<u8>,
+) -> (Value, Vec<u8>) {
+    let fail = |e: &str| (json!({"ok": false, "error": e}), Vec::new());
+    if crate::copy::on() {
+        return fail("a hub on a copied log does not take /far/rpc");
+    }
+    if !sync.own(link) {
+        return fail("threads are shared with the owner's own machines");
+    }
+    let m = meta["m"].as_str().unwrap_or("");
+    let p = meta.get("p").cloned().unwrap_or(Value::Null);
+    let Some(feed) = sync.feed.get() else {
+        return fail("not ready");
+    };
+    if !feed.allowed(m, &p) {
+        return fail("not something this machine shares");
+    }
+    match m {
+        "file.piece" => crate::files::share::serve_blob_piece(hub, &p).await,
+        "files.get" => super::farfiles::serve_blob_get(hub, &p).await,
+        "git.diff" => serve_blob_git_diff(hub, &p).await,
+        _ => fail("unknown blob rpc method"),
+    }
+}
+
+async fn serve_blob_git_diff(hub: &Arc<Hub>, p: &Value) -> (Value, Vec<u8>) {
+    let fail = |e: &str| (json!({"ok": false, "error": e}), Vec::new());
+    let thread = p.get("thread").and_then(Value::as_str).unwrap_or("").to_string();
+    let raw = |k: &str, d: &str| match p.get(k) {
+        Some(Value::String(x)) => x.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => d.to_string(),
+    };
+    let Some(cwd_p) = crate::files::root_of(hub, &thread).await else {
+        return fail("This thread has no project folder.");
+    };
+    let cwd = cwd_p.to_string_lossy().into_owned();
+    if !crate::files::git::is_repo(&cwd).await {
+        return (json!({"ok": true, "thread": thread, "nogit": cwd}), Vec::new());
+    }
+    let from = raw("from", "0");
+    let to = raw("to", "-1");
+    let diff = crate::files::git::diff(&cwd, &thread, &from, &to).await;
+    if crate::files::git::failed(&diff) {
+        return (json!({"ok": false, "error": diff, "thread": thread}), Vec::new());
+    }
+    (json!({"ok": true, "thread": thread}), diff.into_bytes())
+}
+
 /// The owning side of `stage.has` and `stage.put` (`rpc.rs`: only from one of the owner's own machines, `link` the signed sender).
 pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
     let err = |e: &str| json!({"t":"reply","ok":false,"error":e});
@@ -146,9 +206,14 @@ pub async fn upload(hub: &Arc<Hub>, link: &str, bytes: &[u8]) -> Result<String, 
     if bytes.len() as u64 > MAX_BLOB { return Err("file is too large".into()) }
     let digest: [u8; 32] = Sha256::digest(bytes).into();
     let sha = hex::encode(digest);
-    if ask(hub, link, "stage.has", &json!({"sha256": sha})).await?["have"] == true { return Ok(sha) }
+    // Warm our own content-addressed cache so any subsequent read/download of this SHA is a 0-RTT hit.
+    super::farblob_cache::put_sha_bg(&hub.cfg.home, &sha, Arc::new(bytes.to_vec()));
+    let v2 = super::peerws::supports_v2(&hub.cfg.home, link);
+    // Small blobs over v2 skip the extra `stage.has` RTT and send directly in 1 binary frame.
+    let skip_has = v2 && bytes.len() <= SMALL_DIRECT_UPLOAD;
+    if !skip_has && ask(hub, link, "stage.has", &json!({"sha256": sha})).await?["have"] == true { return Ok(sha) }
     let total = bytes.len() as u64;
-    if super::peerws::supports_v2(&hub.cfg.home, link) {
+    if v2 {
         let mut at = 0usize;
         let mut fell_back = false;
         loop {
@@ -180,30 +245,64 @@ pub async fn upload(hub: &Arc<Hub>, link: &str, bytes: &[u8]) -> Result<String, 
 }
 
 /// `download` over any asker (`ask(params) -> result`): the pieces of a file of `size` bytes whose whole hashes to `sha`.
+/// Pipelines up to [`DOWNLOAD_PIPELINE`] concurrent piece fetches once chunk 0 confirms chunked transfer.
 pub async fn download_with<F, Fut>(p: &Value, sha: &str, size: u64, ask: F) -> Result<Vec<u8>, String>
 where F: Fn(Value) -> Fut, Fut: Future<Output = Result<Value, String>> {
     if size > MAX_BLOB { return Err("file is too large".into()) }
     let mut out: Vec<u8> = Vec::with_capacity(size.min(4 << 20) as usize); // (what a manifest says is not yet what is there)
-    loop {
-        let mut q = p.clone();
-        if !q.is_object() { q = json!({}) }
-        q["at"] = json!(out.len()); q["len"] = json!(PIECE);
-        let r = ask(q).await?;
-        let got = b64().decode(r["data"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
-        // an owner that knows no pieces answers the whole file: taken as it is, checked below
-        if r["size"].as_u64().is_some_and(|s| s != size) || out.len() + got.len() > size as usize { return Err("file changed during sync".into()) }
-        let none = got.is_empty();
-        out.extend_from_slice(&got);
-        if out.len() as u64 >= size { break }
-        if none { return Err("file changed during sync".into()) }
+    // Chunk 0: confirms whether an older owner returns the whole file at once or supports chunked reads.
+    let mut q0 = p.clone();
+    if !q0.is_object() { q0 = json!({}) }
+    q0["at"] = json!(0);
+    q0["len"] = json!(PIECE);
+    let r0 = ask(q0).await?;
+    let got0 = b64().decode(r0["data"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
+    if r0["size"].as_u64().is_some_and(|s| s != size) || got0.len() as u64 > size {
+        return Err("file changed during sync".into());
     }
-    if sha256_hex(&out) != sha { return Err("file changed during sync".into()) }
+    out.extend_from_slice(&got0);
+    if (out.len() as u64) < size {
+        if got0.is_empty() {
+            return Err("file changed during sync".into());
+        }
+        let step = got0.len();
+        let mut offsets: Vec<usize> = Vec::new();
+        let mut cursor = out.len();
+        while (cursor as u64) < size {
+            offsets.push(cursor);
+            cursor += step;
+        }
+        for batch in offsets.chunks(DOWNLOAD_PIPELINE) {
+            let futs = batch.iter().map(|&at| {
+                let mut q = p.clone();
+                if !q.is_object() { q = json!({}) }
+                q["at"] = json!(at);
+                q["len"] = json!(step);
+                ask(q)
+            });
+            let replies = futures_util::future::try_join_all(futs).await?;
+            for r in replies {
+                let got = b64().decode(r["data"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
+                if r["size"].as_u64().is_some_and(|s| s != size) || out.len() + got.len() > size as usize || got.is_empty() {
+                    return Err("file changed during sync".into());
+                }
+                out.extend_from_slice(&got);
+            }
+        }
+    }
+    if out.len() as u64 != size || sha256_hex(&out) != sha { return Err("file changed during sync".into()) }
     Ok(out)
 }
 
 /// Fetch from `link` the file its blob method `m` gives for `p` (`at`/`len` are added): `size` bytes hashing to `sha`, as the manifest said.
+/// Checks the local content-addressed cache first for a 0-RTT hit before touching the network.
 pub async fn download(hub: &Arc<Hub>, link: &str, m: &str, p: &Value, sha: &str, size: u64) -> Result<Vec<u8>, String> {
-    download_with(p, sha, size, |q| async move { ask(hub, link, m, &q).await }).await
+    if let Some(hit) = super::farblob_cache::get_sha(&hub.cfg.home, sha, Some(size)).await {
+        return Ok((*hit).clone());
+    }
+    let out = download_with(p, sha, size, |q| async move { ask(hub, link, m, &q).await }).await?;
+    super::farblob_cache::put_sha_bg(&hub.cfg.home, sha, Arc::new(out.clone()));
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -267,5 +366,237 @@ mod tests {
         let small = b"(kicad_sch)".to_vec();
         let whole = json!({"data": b64().encode(&small)});
         assert_eq!(download_with(&json!({}), &sha256_hex(&small), small.len() as u64, |_| { let w = whole.clone(); async move { Ok(w) } }).await.unwrap(), small);
+    }
+
+    fn pct(sorted: &[f64], p: f64) -> f64 {
+        if sorted.is_empty() { return 0.0 }
+        let idx = ((sorted.len() as f64 - 1.0) * p).round() as usize;
+        sorted[idx.min(sorted.len() - 1)]
+    }
+
+    /// Real two-hub end-to-end test & benchmark over persistent `/far/ws`:
+    /// verifies binary `TAG_BLOB_RPC` (`files.get`, `file.piece`), content-addressed warm cache (<50ms),
+    /// edit invalidation, backward-compatible fallback without `"binBlob"`, and real loopback + 30ms WAN RTT p50/p95.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_hub_binary_blob_rpc_cache_invalidation_and_latency_bench() {
+        use crate::net::{
+            farblob_cache, farfiles, farstore::FarStore, farsync::FarSync, feed::Feed,
+            peering::tests::{know, link_by_code, node_extra},
+            peerver, peerws, rpc::Router,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let a = node_extra("art-a", false, false, None).await;
+        let b = node_extra("art-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link = link_by_code(&a, &b).await;
+
+        // Create a real project + shared thread on Hub A with a 1 MiB high-entropy PNG-like image and a 1 MiB compressible KiCad text file.
+        let proj = a.home.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut png_bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut rng: u64 = 0x9e37_79b9_7f4a_7c15;
+        png_bytes.reserve(1 << 20);
+        for _ in 0..(1 << 20) {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            png_bytes.push((rng & 0xff) as u8);
+        }
+        let kicad_bytes: Vec<u8> = "(segment (start 10.5 20.25) (end 30.5 40.25) (width 0.25) (layer \"F.Cu\") (net 1))\n"
+            .repeat(12_000)
+            .into_bytes();
+        std::fs::write(proj.join("render.png"), &png_bytes).unwrap();
+        std::fs::write(proj.join("board.kicad_pcb"), &kicad_bytes).unwrap();
+
+        a.hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":proj.to_string_lossy(),"at":1})).await.unwrap();
+        a.hub.commit(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2})).await.unwrap();
+
+        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+        let feed_a = Feed::new();
+        feed_a.start(&a.hub).await;
+        let _ = sa.feed.set(feed_a);
+        farfiles::bind(&a.hub, sa.clone());
+        b.hub.set_far_router(Arc::new(Router::with_copy(sb.clone(), false)));
+        peerws::start(&a.hub, sa.clone());
+        peerws::start(&b.hub, sb.clone());
+
+        // Start Hub A's wire server
+        let la = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_a = la.local_addr().unwrap().port();
+        let ha = a.hub.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = la.accept().await else { break };
+                let h = ha.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+
+        // True propagation-delay WAN proxy (15ms each way = 30ms RTT) using a timestamped pipe
+        // so streaming packets pipeline accurately over the link instead of stalling per read.
+        let delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let lp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://127.0.0.1:{}", lp.local_addr().unwrap().port());
+        let d_srv = delay_ms.clone();
+        let proxy = tokio::spawn(async move {
+            async fn pipe<R, W>(mut r: R, mut w: W, d: Arc<std::sync::atomic::AtomicU64>)
+            where
+                R: tokio::io::AsyncRead + Unpin,
+                W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+            {
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<(tokio::time::Instant, Vec<u8>)>(256);
+                let writer = tokio::spawn(async move {
+                    while let Some((due, chunk)) = rx.recv().await {
+                        let now = tokio::time::Instant::now();
+                        if due > now {
+                            tokio::time::sleep_until(due).await;
+                        }
+                        if w.write_all(&chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let mut buf = vec![0u8; 64 << 10];
+                while let Ok(n) = r.read(&mut buf).await {
+                    if n == 0 { break }
+                    let ms = d.load(std::sync::atomic::Ordering::Relaxed);
+                    let due = tokio::time::Instant::now() + Duration::from_millis(ms);
+                    if tx.send((due, buf[..n].to_vec())).await.is_err() { break }
+                }
+                drop(tx);
+                let _ = writer.await;
+            }
+            loop {
+                let Ok((client, _)) = lp.accept().await else { break };
+                let d1 = d_srv.clone();
+                tokio::spawn(async move {
+                    let Ok(upstream) = tokio::net::TcpStream::connect(("127.0.0.1", port_a)).await else { return };
+                    let _ = client.set_nodelay(true);
+                    let _ = upstream.set_nodelay(true);
+                    let (cr, cw) = client.into_split();
+                    let (ur, uw) = upstream.into_split();
+                    tokio::join!(pipe(cr, uw, d1.clone()), pipe(ur, cw, d1));
+                });
+            }
+        });
+
+        // Connect Hub B -> Hub A through the proxy
+        let (hb, sb2, l2, u2) = (b.hub.clone(), sb.clone(), link.clone(), proxy_url.clone());
+        let conn = tokio::spawn(async move { let _ = peerws::connect_outbound(hb, sb2, l2, u2).await; });
+        for _ in 0..100 {
+            if peerws::supports_blob_rpc(&b.home, &link) && peerws::supports_blob_rpc(&a.home, &link) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(peerws::supports_blob_rpc(&b.home, &link), "Hub B negotiated binBlob over /far/ws");
+
+        // 1. Measure Loopback: Legacy base64 JSON `files.get` vs Binary `TAG_BLOB_RPC` cold vs Warm cache hit
+        let mut legacy_ms = Vec::new();
+        let mut bin_cold_ms = Vec::new();
+        let mut warm_ms = Vec::new();
+        for _ in 0..6 {
+            let t0 = std::time::Instant::now();
+            let (code, body) = peerws::call(
+                &b.home,
+                &link,
+                "/far/rpc",
+                &json!({"id": 0, "m": "files.get", "p": {"thread": "t1", "path": "board.kicad_pcb"}}).to_string(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(code, 200);
+            let v: Value = serde_json::from_str(&body).unwrap();
+            let dec = b64().decode(v["result"]["b64"].as_str().unwrap()).unwrap();
+            assert_eq!(dec, kicad_bytes);
+            legacy_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+            farblob_cache::invalidate_thread(&b.home, &link, "t1");
+            let t1 = std::time::Instant::now();
+            let (got, _etag) = farfiles::fetch_file_bytes(&b.hub, &sb, &link, "t1", "board.kicad_pcb").await.unwrap();
+            assert_eq!(&*got, &kicad_bytes);
+            bin_cold_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+
+            let t2 = std::time::Instant::now();
+            let (hit, _) = farfiles::fetch_file_bytes(&b.hub, &sb, &link, "t1", "board.kicad_pcb").await.unwrap();
+            assert_eq!(&*hit, &kicad_bytes);
+            warm_ms.push(t2.elapsed().as_secs_f64() * 1000.0);
+        }
+        legacy_ms.sort_by(|x, y| x.total_cmp(y));
+        bin_cold_ms.sort_by(|x, y| x.total_cmp(y));
+        warm_ms.sort_by(|x, y| x.total_cmp(y));
+        eprintln!(
+            "BENCH(loopback, 1MiB kicad_pcb): legacy_json p50={:.2}ms p95={:.2}ms | bin_cold p50={:.2}ms p95={:.2}ms | warm_cache p50={:.3}ms p95={:.3}ms",
+            pct(&legacy_ms, 0.5), pct(&legacy_ms, 0.95),
+            pct(&bin_cold_ms, 0.5), pct(&bin_cold_ms, 0.95),
+            pct(&warm_ms, 0.5), pct(&warm_ms, 0.95),
+        );
+        assert!(pct(&warm_ms, 0.95) < 5.0, "warm cache p95 must be <5ms, got {:.2}ms", pct(&warm_ms, 0.95));
+
+        // 2. Measure with 30ms simulated WAN RTT (15ms each way): PNG cold vs warm + invalidation on edit
+        delay_ms.store(15, std::sync::atomic::Ordering::Relaxed);
+        let mut wan_legacy_ms = Vec::new();
+        let mut wan_bin_ms = Vec::new();
+        let mut wan_warm_ms = Vec::new();
+        for _ in 0..4 {
+            let t0 = std::time::Instant::now();
+            let (code, body) = peerws::call(
+                &b.home,
+                &link,
+                "/far/rpc",
+                &json!({"id": 0, "m": "files.get", "p": {"thread": "t1", "path": "render.png"}}).to_string(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(code, 200);
+            let v: Value = serde_json::from_str(&body).unwrap();
+            let dec = b64().decode(v["result"]["b64"].as_str().unwrap()).unwrap();
+            assert_eq!(dec, png_bytes);
+            wan_legacy_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+            farblob_cache::invalidate_thread(&b.home, &link, "t1");
+            let t1 = std::time::Instant::now();
+            let (got, _) = farfiles::fetch_file_bytes(&b.hub, &sb, &link, "t1", "render.png").await.unwrap();
+            assert_eq!(&*got, &png_bytes);
+            wan_bin_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+
+            let t2 = std::time::Instant::now();
+            let (hit, _) = farfiles::fetch_file_bytes(&b.hub, &sb, &link, "t1", "render.png").await.unwrap();
+            assert_eq!(&*hit, &png_bytes);
+            wan_warm_ms.push(t2.elapsed().as_secs_f64() * 1000.0);
+        }
+        wan_legacy_ms.sort_by(|x, y| x.total_cmp(y));
+        wan_bin_ms.sort_by(|x, y| x.total_cmp(y));
+        wan_warm_ms.sort_by(|x, y| x.total_cmp(y));
+        eprintln!(
+            "BENCH(30ms WAN RTT, 1MiB PNG): legacy_json p50={:.2}ms p95={:.2}ms | bin_cold p50={:.2}ms p95={:.2}ms | warm_cache p50={:.3}ms p95={:.3}ms",
+            pct(&wan_legacy_ms, 0.5), pct(&wan_legacy_ms, 0.95),
+            pct(&wan_bin_ms, 0.5), pct(&wan_bin_ms, 0.95),
+            pct(&wan_warm_ms, 0.5), pct(&wan_warm_ms, 0.95),
+        );
+        assert!(pct(&wan_warm_ms, 0.95) < 5.0, "WAN warm cache p95 must be <5ms");
+        delay_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+
+        // 3. Edit invalidation: edit render.png on Hub A, invalidate thread, verify Hub B gets exact new bytes
+        let mut png_v2 = b"\x89PNG\r\n\x1a\n".to_vec();
+        png_v2.extend_from_slice(b"updated-render-v2");
+        std::fs::write(proj.join("render.png"), &png_v2).unwrap();
+        farblob_cache::invalidate_thread(&b.home, &link, "t1");
+        let (got_v2, _) = farfiles::fetch_file_bytes(&b.hub, &sb, &link, "t1", "render.png").await.unwrap();
+        assert_eq!(&*got_v2, &png_v2, "invalidated cache returns updated remote file");
+
+        // 4. Backward-compatibility: strip `binBlob` from Hub B's recorded peer features -> falls back cleanly to legacy JSON
+        peerver::record(&b.home, &link, "0.16.0", "oldpeer", vec!["peerws".into()]);
+        assert!(!peerws::supports_blob_rpc(&b.home, &link));
+        farblob_cache::invalidate_thread(&b.home, &link, "t1");
+        let (got_fallback, _) = farfiles::fetch_file_bytes(&b.hub, &sb, &link, "t1", "render.png").await.unwrap();
+        assert_eq!(&*got_fallback, &png_v2, "older peer without binBlob falls back transparently");
+
+        conn.abort();
+        proxy.abort();
+        srv.abort();
     }
 }
