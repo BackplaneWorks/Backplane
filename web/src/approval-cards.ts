@@ -291,7 +291,7 @@ export function renderApprovalCardList(
 
 /** Short calendar date ("Dec 12", "12 dic", "12月12日") so durations read naturally without date arithmetic. */
 export function formatShortDateMs(ms: number): string {
-  const lang = currentLang();
+  const lang = getLocale();
   const d = new Date(ms);
   const m = d.getUTCMonth();
   const day = d.getUTCDate();
@@ -307,7 +307,10 @@ export function formatShortDateMs(ms: number): string {
 export function toolNameFromHead(head: string): string {
   const h = (head || "").trim();
   const m = /^(?:Allow|Run)\s+(.+?)\??$/.exec(h);
-  return m && m[1].trim() ? m[1].trim() : "tool";
+  if (m && m[1].trim()) return m[1].trim();
+  const colon = /^([A-Za-z0-9_.-]+):/.exec(h);
+  if (colon && colon[1].trim()) return colon[1].trim();
+  return "tool";
 }
 
 function durationPhrase(hours: number, lang: string): string {
@@ -320,7 +323,7 @@ function durationPhrase(hours: number, lang: string): string {
 }
 
 export function sessionButtonLabel(tool: string): string {
-  const lang = currentLang();
+  const lang = getLocale();
   if (lang === "es") return `Permitir todo ${tool} en esta sesión`;
   if (lang === "ja") return `セッション中は ${tool} をすべて許可`;
   return `Allow all ${tool} for session`;
@@ -328,14 +331,14 @@ export function sessionButtonLabel(tool: string): string {
 
 export function longerButtonLabel(open: boolean): string {
   const caret = open ? "▴" : "▾";
-  const lang = currentLang();
+  const lang = getLocale();
   if (lang === "es") return `Permitir más tiempo ${caret}`;
   if (lang === "ja") return `期間指定で許可 ${caret}`;
   return `Allow longer ${caret}`;
 }
 
 export function longerPresetLabel(tool: string, hours: number, untilMs: number): string {
-  const lang = currentLang();
+  const lang = getLocale();
   const dur = durationPhrase(hours, lang);
   const date = formatShortDateMs(untilMs);
   if (lang === "es") return `Permitir todo ${tool} en este hilo durante ${dur} (hasta ${date})`;
@@ -344,7 +347,7 @@ export function longerPresetLabel(tool: string, hours: number, untilMs: number):
 }
 
 export function longerProjectLabel(tool: string, project: string): string {
-  const lang = currentLang();
+  const lang = getLocale();
   if (lang === "es") return `Permitir todo ${tool} en ${project} hasta que lo revoque`;
   if (lang === "ja") return `${project} で取り消すまで ${tool} をすべて許可`;
   return `Allow all ${tool} in ${project} until I revoke`;
@@ -357,7 +360,7 @@ export function resolvedGrantNotice(
   untilMs?: number,
   project?: string,
 ): string {
-  const lang = currentLang();
+  const lang = getLocale();
   if (scope === "this_project") {
     const proj = project || "this project";
     if (lang === "es") return `Permitido todo ${tool} en ${proj} hasta que lo revoques`;
@@ -372,7 +375,7 @@ export function resolvedGrantNotice(
 }
 
 export function changeLinkLabel(): string {
-  const lang = currentLang();
+  const lang = getLocale();
   if (lang === "es") return "Cambiar";
   if (lang === "ja") return "変更";
   return "Change";

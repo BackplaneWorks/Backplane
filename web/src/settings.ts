@@ -46,6 +46,7 @@ import {
 import type { HomeInfo } from "./ws";
 import { AccountsPanel } from "./accounts";
 import type { ActParams } from "./accounts-model";
+import { renderPermissionsGrants, type ApprovalGrantRow } from "./permissions-grants";
 
 export interface SettingsRowButton {
   label: string;
@@ -182,6 +183,9 @@ export interface SettingsCallbacks {
   onSkillsAct?: (action: string, value: string, ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
   /** Backplane Cloud / Enterprise connection status & settings sync (never returns raw tokens). */
   onLoadEnterprise?: () => Promise<EnterpriseStatus>;
+  /** Live approval grants list (`approval.grants.get` / `approval.grants.revoke`) shown under Settings › Permissions. */
+  onGetApprovalGrants?: () => Promise<ApprovalGrantRow[]>;
+  onRevokeApprovalGrant?: (id: string) => Promise<ApprovalGrantRow[]>;
   /** Accounts on the connected hub (data/1 `accounts.page`, `account.view`, `account.act`): all three, or the page says they are managed in the apps. */
   onAccountsPage?: () => Promise<unknown>;
   onAccountView?: (profile: string) => Promise<unknown>;
@@ -302,6 +306,7 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
 export class SettingsModal {
   private enterpriseStatus: EnterpriseStatus | null = null;
   private accountsPanel: AccountsPanel | null = null;
+  private approvalGrants: ApprovalGrantRow[] = [];
   private enterpriseBusy = false;
   private enterpriseMsg: { text: string; bad: boolean } | null = null;
   private backdrop: HTMLElement;
@@ -536,7 +541,7 @@ export class SettingsModal {
     void this.loadDevices();
     if (this.activePage === "ring") void this.loadRing();
     if (this.activePage === "skills") void this.loadSkills();
-    if (this.activePage === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
+    if (this.activePage === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); void this.loadApprovalGrants(); }
     if (this.activePage === "appearance" || this.activePage === "limits") void this.loadLimits();
     window.setTimeout(() => {
       if (this.openState) this.searchInput.focus();
@@ -972,7 +977,7 @@ export class SettingsModal {
         this.render();
         if (p.id === "ring") void this.loadRing();
         if (p.id === "skills") void this.loadSkills();
-        if (p.id === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
+        if (p.id === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); void this.loadApprovalGrants(); }
         if (p.id === "limits" || p.id === "appearance") void this.loadLimits();
       });
       frag.appendChild(btn);
@@ -998,7 +1003,7 @@ export class SettingsModal {
     this.render();
     if (item.pageId === "ring") void this.loadRing();
     if (item.pageId === "skills") void this.loadSkills();
-    if (item.pageId === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
+    if (item.pageId === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); void this.loadApprovalGrants(); }
     if (item.pageId === "limits" || item.pageId === "appearance") void this.loadLimits();
     if (this.litRowId) {
       const litId = this.litRowId;
@@ -1669,6 +1674,16 @@ export class SettingsModal {
     return row;
   }
 
+  private async loadApprovalGrants(): Promise<void> {
+    if (!this.cb.onGetApprovalGrants) return;
+    try {
+      this.approvalGrants = await this.cb.onGetApprovalGrants();
+      if (this.openState && this.activePage === "providers") this.renderPane();
+    } catch {
+      // keep existing grants on transient error
+    }
+  }
+
   /** The accounts panel, made once (its element is kept across redraws, so a code being pasted is never wiped) and read when first shown. */
   private accountsPanelFor(): AccountsPanel | null {
     const { onAccountsPage: page, onAccountView: view, onAccountAct: act } = this.cb;
@@ -1938,6 +1953,26 @@ export class SettingsModal {
       btns.appendChild(link);
       row.append(info, btns);
       sec.appendChild(row);
+    }
+
+    if (this.cb.onGetApprovalGrants) {
+      const permHead = document.createElement("div");
+      permHead.className = "bp-settings-subhead";
+      permHead.style.marginTop = "16px";
+      permHead.textContent = trs("Permissions");
+      sec.appendChild(permHead);
+      const permWrap = document.createElement("div");
+      permWrap.setAttribute("data-testid", "settings-permissions-grants");
+      permWrap.appendChild(
+        renderPermissionsGrants(this.approvalGrants, {
+          onRevoke: async (id) => {
+            if (!this.cb.onRevokeApprovalGrant) return;
+            this.approvalGrants = await this.cb.onRevokeApprovalGrant(id);
+            if (this.openState && this.activePage === "providers") this.renderPane();
+          },
+        }),
+      );
+      sec.appendChild(permWrap);
     }
 
     frag.appendChild(sec);

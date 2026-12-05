@@ -347,6 +347,10 @@ function buildCss(): string {
   if (existsSync(respCss)) {
     parts.push(readFileSync(respCss, "utf8"));
   }
+  const botTasksCss = join(SRC_DIR, "bot-tasks.css");
+  if (existsSync(botTasksCss)) {
+    parts.push(readFileSync(botTasksCss, "utf8"));
+  }
   return parts
     .join("\n")
     .replace(/\/\*[\s\S]*?\*\//g, "")

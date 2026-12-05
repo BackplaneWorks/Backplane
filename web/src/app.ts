@@ -741,6 +741,34 @@ function mountApp(): void {
         if (!chat.showProposalError(askId, msg)) composer.showError(msg);
       });
     },
+    onDecideApproval: async (params) => {
+      try {
+        await hub.rpc("approval.cards.act", params as unknown as Record<string, unknown>);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "Could not save approval";
+        composer.showError(msg);
+      }
+    },
+    onOpenPermissions: () => {
+      void settings.open("providers");
+    },
+    onBotTaskAction: async (row, actionId) => {
+      try {
+        const updated = await hub.rpc<import("./bot-tasks").TaskRowView>("bot.tasks.act", {
+          realm: row.realm || "personal",
+          bot_id: row.bot_id,
+          action_id: row.action_id,
+          action: actionId,
+        });
+        const list = await hub.rpc<{ tasks?: import("./bot-tasks").TaskRowView[] }>("bot.tasks.get", {
+          bot_id: row.bot_id,
+        });
+        chat.setBotTasks(list.tasks ?? (updated ? [updated] : []));
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "Could not update task";
+        composer.showError(msg);
+      }
+    },
     onToggleReview: (nextOn) => {
       if (!selectedThreadId) return;
       const gen = threadGen;
@@ -1305,6 +1333,14 @@ function mountApp(): void {
   let presenceInfo: PresenceInfo | null = null;
   let noProvider: NoProviderNotice | null = null;
   const settings = new SettingsModal(root, {
+    onGetApprovalGrants: async () => {
+      const res = await hub.rpc<{ grants?: import("./permissions-grants").ApprovalGrantRow[] }>("approval.grants.get", {});
+      return res.grants ?? [];
+    },
+    onRevokeApprovalGrant: async (id) => {
+      const res = await hub.rpc<{ grants?: import("./permissions-grants").ApprovalGrantRow[] }>("approval.grants.revoke", { id });
+      return res.grants ?? [];
+    },
     onLoadDevices: async () => {
       const res = await hub.rpc<{ rows?: SettingsRow[] }>("devices.page", {});
       return res.rows ?? [];
@@ -2242,6 +2278,17 @@ function mountApp(): void {
   async function openThread(threadId: string, keepHome = false): Promise<void> {
     if (!keepHome) closeProjectHome();
     closeSwarm();
+    const matchedBot = bots.find((b) => b.thread === threadId);
+    if (matchedBot) {
+      void hub
+        .rpc<{ tasks?: import("./bot-tasks").TaskRowView[] }>("bot.tasks.get", { bot_id: matchedBot.id })
+        .then((res) => {
+          if (selectedThreadId === threadId) chat.setBotTasks(res.tasks ?? []);
+        })
+        .catch(() => {});
+    } else {
+      chat.setBotTasks([]);
+    }
     if (selectedThreadId && selectedThreadId !== threadId) {
       voice.cancel();
       const held = chat.getEntries();
