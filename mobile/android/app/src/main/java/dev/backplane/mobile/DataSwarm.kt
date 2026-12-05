@@ -103,6 +103,10 @@ object SwarmUi {
     /** a claim post's mark: "waiting" while a peer holds a file it names, "held" while it is open, "" once a done answered it */
     fun claim(p: DSwarmPost, claims: List<DSwarmClaim>) = if ("claim" !in p.tags) "" else claims.firstOrNull { it.post == p.id }?.state ?: ""
     fun synthesis(p: DSwarmPost) = "synthesis" in p.tags
+    /** whether a swarm post renders as the person's right-aligned user bubble (matching regular thread user messages) */
+    fun isUserBubble(p: DSwarmPost) = !p.guard && !synthesis(p) && (p.from.isEmpty() || (p.from == "you" && p.thread.isEmpty()))
+    /** whether a plain room post is from the person (`from` is "you" or empty) */
+    fun isRoomPostMine(from: String) = from.isEmpty() || from == "you"
     /** a held post is dimmed, with why; a guard's own post is held by nature (it wakes nobody) and stays plain grey */
     fun dimmed(p: DSwarmPost) = p.held.isNotEmpty() && !p.guard
     /** the tags drawn as labels: synthesis is drawn as the box it sits in, not as a label */
@@ -293,6 +297,41 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
 @Composable
 private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePaths: Boolean = false) {
     val syn = SwarmUi.synthesis(p)
+    if (SwarmUi.isUserBubble(p)) {
+        Column(
+            Modifier.fillMaxWidth().padding(start = 32.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
+                .alpha(if (SwarmUi.dimmed(p)) .5f else 1f)
+                .testTag("swarm.post.${p.id}"),
+            horizontalAlignment = Alignment.End
+        ) {
+            Column(
+                Modifier.clip(dShapeCard).background(dcs.surfaceContainerHigh)
+                    .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                MdText(p.text, thread = null, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = allowRelativePaths, fillWidth = false)
+                p.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(p.id, it, 240) }
+                if (p.files.isNotEmpty()) {
+                    val mark = SwarmUi.claim(p, claims)
+                    Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        p.files.forEach { f ->
+                            Row(Modifier.border(BorderStroke(1.dp, if (mark == "waiting") dwarn else dcs.outlineVariant), dShape).padding(horizontal = 6.dp, vertical = 2.dp).testTag("swarm.file"), verticalAlignment = Alignment.CenterVertically) {
+                                DMono(f, if (mark.isEmpty()) dfaint else dcs.onSurface, 11)
+                                if (mark == "waiting") { Spacer(Modifier.width(6.dp)); DMono(Msg.android_swarm_waiting, dwarn, 10, Modifier.testTag("swarm.waiting"), bold = true) }
+                            }
+                        }
+                    }
+                }
+            }
+            Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SwarmUi.labels(p).forEach { t -> DMono(swarmTag(t).uppercase(), dcs.onSurfaceVariant, 9, Modifier.border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 6.dp, vertical = 1.dp)) }
+                if (SwarmUi.dimmed(p)) DMono(Msg.android_swarm_held(Tr.t(p.held)), dfaint, 10)
+                if (p.text.isNotBlank()) CopyButton(p.text, word = true, tag = "swarm.post.copy", size = 12)
+                DMono(dAgo(p.at), dfaint, 10)
+            }
+        }
+        return
+    }
     val bar = if (p.guard) Color.Transparent else hex(p.color, dcs.primary)
     val outer = if (syn) Modifier.padding(horizontal = 10.dp, vertical = 10.dp).clip(dShapeCard).border(BorderStroke(1.dp, dcs.primary), dShapeCard).background(dcs.surfaceContainerHigh).padding(10.dp) else Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
     Column(Modifier.fillMaxWidth().then(outer).alpha(if (SwarmUi.dimmed(p)) .5f else 1f).testTag(if (syn) "swarm.synthesis" else if (p.guard) "swarm.guard" else "swarm.post.${p.id}")) {

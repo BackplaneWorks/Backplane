@@ -290,6 +290,8 @@ struct DataMarkdown: View {
     var mono = false
     /// whether bare relative file paths (`src/main.rs`) auto-linkify; false in bots and unbound chats (mirrors web/GPUI)
     var allowRelativePaths = true
+    /// whether blocks expand to fill the available width; false for snug right-aligned user bubbles
+    var fillWidth = true
     @State private var viewer: DReplyOpen?
     @Environment(\.runInTerminal) private var runInTerminal
     var body: some View {
@@ -298,7 +300,7 @@ struct DataMarkdown: View {
         let (entry, all) = (entry, images)
         let show: (String) -> Void = { viewer = DReplyOpen(entry: entry, all: all, start: ReplyImages.start($0, in: all)) }
         let pics = images.isEmpty ? nil : DMdPicPlan(blocks: blocks, entry: entry, layout: layout, open: show)
-        DMdBlocks(blocks: blocks, pics: pics, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono, allowRelativePaths: allowRelativePaths)
+        DMdBlocks(blocks: blocks, pics: pics, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono, allowRelativePaths: allowRelativePaths, fillWidth: fillWidth)
             .environment(\.openURL, OpenURLAction { url in
                 if let copyText = Copyable.copyFrom(url) {
                     UIPasteboard.general.string = Copyable.exact(copyText)
@@ -373,6 +375,7 @@ private struct DMdBlocks: View {
     var baseSize: CGFloat = 13
     var mono = false
     var allowRelativePaths = true
+    var fillWidth = true
     @ScaledMetric(relativeTo: .footnote) private var body13: CGFloat = 13
     private var fontSize: CGFloat { body13 * baseSize / 13 }
     /// prose a size up in the system face
@@ -386,13 +389,13 @@ private struct DMdBlocks: View {
                 if let pics, let loose = pics.at[i] { DReplySlot(entry: pics.entry, paths: loose, open: pics.open) }
             }
             if let pics { DReplySlot(entry: pics.entry, paths: pics.rest, open: pics.open) }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
     }
     @ViewBuilder private func block(_ b: DMdBlock) -> some View {
         switch b {
         case .p(let s):
-            Text(dMdInline(s, size: fontSize + up, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(textColor).lineSpacing(3).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-        case .h(let n, let s): Text(dMdInline(s, size: head(n) * fontSize / 13 + up, bold: true, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(textColor).padding(.top, 4).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Text(dMdInline(s, size: fontSize + up, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(textColor).lineSpacing(3).textSelection(.enabled).frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
+        case .h(let n, let s): Text(dMdInline(s, size: head(n) * fontSize / 13 + up, bold: true, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(textColor).padding(.top, 4).textSelection(.enabled).frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
         case .li(let depth, let marker, let task, let s):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if task >= 0 {
@@ -401,7 +404,7 @@ private struct DMdBlocks: View {
                         .frame(width: 13, height: 13).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                 } else { Text(marker).dmono(baseSize).foregroundStyle(BackplaneDesign.dim).frame(minWidth: 16, alignment: .leading) }
                 Text(dMdInline(s, size: fontSize + up, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(task == 1 ? BackplaneDesign.dim : textColor).strikethrough(task == 1).lineSpacing(3).textSelection(.enabled)
-            }.padding(.leading, CGFloat(depth) * 14).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(.leading, CGFloat(depth) * 14).frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
         case .code(let lang, let s): DMdCode(lang: lang, text: s, cmd: Copyable.blockCmd(s, lang: lang, hub: copy))
         case .quote(let inner): HStack(alignment: .top, spacing: 10) { Rectangle().fill(BackplaneDesign.dim).frame(width: 2); DMdBlocks(blocks: inner, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono, allowRelativePaths: allowRelativePaths) }.fixedSize(horizontal: false, vertical: true)
         case .table(let head, let aligns, let rows): DMdTable(head: head, aligns: aligns, rows: rows, size: body13 - 1 + up, ui: !mono, allowRelativePaths: allowRelativePaths)

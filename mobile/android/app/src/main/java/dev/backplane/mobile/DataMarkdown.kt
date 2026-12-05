@@ -326,7 +326,7 @@ private fun heading(level: Int) = when (level) { 1 -> 18; 2 -> 16; 3 -> 14 else 
 /** A message's Markdown. `thread` lets a picture at a path on the hub's machine load. Everything in it can be selected. */
 @Composable
 /** [mono]: the whole message in the mono face at [fontSize] (a tool's or the hub's note); else prose is the system face a size up, code staying mono. */
-fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, copy: CopyLookup = CopyLookup(null), color: Color = MaterialTheme.colorScheme.onSurface, fontSize: Int = 13, mono: Boolean = false, soft: Boolean = false, allowRelativePaths: Boolean = true) {
+fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, copy: CopyLookup = CopyLookup(null), color: Color = MaterialTheme.colorScheme.onSurface, fontSize: Int = 13, mono: Boolean = false, soft: Boolean = false, allowRelativePaths: Boolean = true, fillWidth: Boolean = true) {
     val dcs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
     SideEffect { MdLinks.ctx = ctx.applicationContext; MdLinks.thread = thread ?: "" }
@@ -334,18 +334,18 @@ fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, c
     val pal = remember(dcs, dark, color) { MdPalette(color, color, dcs.surfaceContainerHigh, dcs.primary, dark) }
     val blocks = remember(src, soft) { mdBlocks(src, soft) }
     val chat = LocalChatTerm.current?.takeIf { DataClient.has("termChat") }
-    SelectionContainer { MdBlocks(blocks, pal, thread, modifier, copy, chat, fontSize, mono, allowRelativePaths) }
+    SelectionContainer { MdBlocks(blocks, pal, thread, modifier, copy, chat, fontSize, mono, allowRelativePaths, fillWidth) }
 }
 
 @Composable
-private fun MdBlocks(blocks: List<MdBlock>, pal: MdPalette, tid: String?, modifier: Modifier = Modifier, copy: CopyLookup = CopyLookup(null), chat: ChatTerm? = null, fontSize0: Int = 13, mono: Boolean = false, allowRelativePaths: Boolean = true) {
+private fun MdBlocks(blocks: List<MdBlock>, pal: MdPalette, tid: String?, modifier: Modifier = Modifier, copy: CopyLookup = CopyLookup(null), chat: ChatTerm? = null, fontSize0: Int = 13, mono: Boolean = false, allowRelativePaths: Boolean = true, fillWidth: Boolean = true) {
     val dcs = MaterialTheme.colorScheme
     // prose in the system face a size up, its line height scaled the same; code spans and blocks keep the mono face
     val face = if (mono) BpMono else BpUi
     val up = if (mono) 0 else 1
     val fontSize = fontSize0 + up
     val lh = ((fontSize0 + 6) * fontSize / fontSize0.toFloat()).sp
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(if (fillWidth) modifier.fillMaxWidth() else modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEachIndexed { idx, b ->
             key(idx) {
                 when (b) {

@@ -3003,6 +3003,7 @@ body.bp-resizing iframe {
   .bp-timeline-scroll { padding: 12px 12px 16px; }
   .bp-composer { padding: 8px 12px 10px; }
   .bp-entry-user { max-width: 88%; }
+  .bp-swarm-post.mine { max-width: 88%; }
   .bp-palette-backdrop { padding: 48px 10px 16px; }
   .bp-palette-place { max-width: 110px; }
 
@@ -4161,6 +4162,11 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-swarm-latest { position: absolute; right: 20px; bottom: 12px; padding: 4px 10px; border: 1px solid var(--accent); background: var(--panel); color: var(--text); font-size: 11px; cursor: pointer; z-index: 5; }
 .bp-swarm-guard { padding: 2px 10px; font-family: var(--mono); font-size: 11px; color: var(--faint); user-select: text; }
 .bp-swarm-post { display: flex; align-items: stretch; gap: 10px; padding: 4px 8px; }
+.bp-swarm-post.mine { align-self: flex-end; max-width: min(640px, 72%); flex-direction: column; gap: 6px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); }
+.bp-swarm-post.mine .bp-swarm-post-body > :first-child { margin-top: 0; }
+.bp-swarm-post.mine .bp-swarm-post-body > :last-child { margin-bottom: 0; }
+.bp-swarm-post-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--faint); }
+.bp-swarm-post.mine .bp-swarm-copy { opacity: 1; }
 .bp-swarm-post.held { opacity: 0.5; }
 .bp-swarm-post.synthesis { border: 1px solid var(--line); background: var(--raise); padding: 10px 12px 10px 0; }
 .bp-swarm-post-bar { width: 3px; background: var(--rule); flex-shrink: 0; }

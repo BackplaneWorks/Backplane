@@ -82,4 +82,19 @@ class SwarmUiTest {
         val ms = listOf("codex" to listOf(DModel("gpt", "gpt", false, "no CLI")), "claude" to listOf(DModel("opus", "Opus", true, "")))
         assertEquals("claude", SwarmUi.firstPick(ms).provider)
     }
+    @Test fun personPostsUseRightAlignedUserBubblesExceptGuardsAndSynthesis() {
+        val b = SwarmParse.board(got)
+        val mine = DSwarmPost("u1", "you", "", "", "hey guys", emptyList(), "", emptyList(), emptyList(), false, "", 100L)
+        val mineEmpty = mine.copy(id = "u2", from = "")
+        val mineSynth = mine.copy(id = "u3", tags = listOf("synthesis"))
+        val mineGuard = mine.copy(id = "u4", guard = true)
+        assertTrue(SwarmUi.isUserBubble(mine))
+        assertTrue(SwarmUi.isUserBubble(mineEmpty))
+        assertFalse(SwarmUi.isUserBubble(b.posts[0]))
+        assertFalse(SwarmUi.isUserBubble(mineSynth))
+        assertFalse(SwarmUi.isUserBubble(mineGuard))
+        assertTrue(SwarmUi.isRoomPostMine("you"))
+        assertTrue(SwarmUi.isRoomPostMine(""))
+        assertFalse(SwarmUi.isRoomPostMine("Mochi"))
+    }
 }

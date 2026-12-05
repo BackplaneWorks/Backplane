@@ -178,30 +178,53 @@ struct DataSwarmPost: View {
     var allowRelativePaths = false
     var body: some View {
         let look = Swarm.look(post)
+        let mine = Swarm.isUserBubble(post)
         Group {
-            switch look {
-            case .hub:
-                Text(post.text).dmono(11).foregroundStyle(BackplaneDesign.faint).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
-            case .synthesis:
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) { DHeading(text: Tr.t("synthesis")); Text(who).dmono(11, bold: true).foregroundStyle(dSwarmColor(post.color)) }
-                    DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths)
-                }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(BackplaneDesign.accent, fill: BackplaneDesign.panel, radius: DRadius.card).padding(.vertical, 8)
-            default:
-                HStack(alignment: .top, spacing: 8) {
-                    Rectangle().fill(post.from == "you" && post.thread.isEmpty ? BackplaneDesign.accent : dSwarmColor(post.color)).frame(width: 3)
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(who).dmono(11, bold: true).foregroundStyle(post.thread.isEmpty ? BackplaneDesign.accent : dSwarmColor(post.color)).lineLimit(1)
-                            ForEach(Swarm.labels(post), id: \.self) { t in Text(Tr.t(t)).dmono(10).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 4).frame(height: 16).dbox(fill: BackplaneDesign.raised) }
-                            Spacer(minLength: 0)
-                            Text(dAgo(Swarm.ms(post.at))).dmono(10).foregroundStyle(BackplaneDesign.faint)
+            if mine {
+                HStack {
+                    Spacer(minLength: 32)
+                    VStack(alignment: .trailing, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, fillWidth: false)
+                            if !post.files.isEmpty { files }
                         }
-                        DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths)
-                        if !post.files.isEmpty { files }
-                        if look == .held { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
+                        .padding(.horizontal, 10).padding(.vertical, 8)
+                        .dbox(fill: BackplaneDesign.raised, radius: DRadius.card)
+                        .contextMenu {
+                            if !post.text.isEmpty { Button(Tr.t("Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = post.text } }
+                        }
+                        HStack(spacing: 6) {
+                            ForEach(Swarm.labels(post), id: \.self) { t in Text(Tr.t(t)).dmono(10).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 4).frame(height: 16).dbox(fill: BackplaneDesign.raised) }
+                            if look == .held { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
+                            Text(dAgo(Swarm.ms(post.at))).dmono(10).foregroundStyle(BackplaneDesign.faint)
+                        }.dChromeCap()
                     }
-                }.fixedSize(horizontal: false, vertical: true).opacity(look == .held ? 0.5 : 1)
+                }.padding(.vertical, 2).opacity(look == .held ? 0.5 : 1)
+            } else {
+                switch look {
+                case .hub:
+                    Text(post.text).dmono(11).foregroundStyle(BackplaneDesign.faint).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
+                case .synthesis:
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) { DHeading(text: Tr.t("synthesis")); Text(who).dmono(11, bold: true).foregroundStyle(dSwarmColor(post.color)) }
+                        DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths)
+                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(BackplaneDesign.accent, fill: BackplaneDesign.panel, radius: DRadius.card).padding(.vertical, 8)
+                default:
+                    HStack(alignment: .top, spacing: 8) {
+                        Rectangle().fill(dSwarmColor(post.color)).frame(width: 3)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(who).dmono(11, bold: true).foregroundStyle(dSwarmColor(post.color)).lineLimit(1)
+                                ForEach(Swarm.labels(post), id: \.self) { t in Text(Tr.t(t)).dmono(10).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 4).frame(height: 16).dbox(fill: BackplaneDesign.raised) }
+                                Spacer(minLength: 0)
+                                Text(dAgo(Swarm.ms(post.at))).dmono(10).foregroundStyle(BackplaneDesign.faint)
+                            }
+                            DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths)
+                            if !post.files.isEmpty { files }
+                            if look == .held { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
+                        }
+                    }.fixedSize(horizontal: false, vertical: true).opacity(look == .held ? 0.5 : 1)
+                }
             }
         }.accessibilityIdentifier("data.swarm.post." + post.id)
     }

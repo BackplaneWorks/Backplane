@@ -97,5 +97,13 @@ check(Swarm.opensBoard(swarm: true, room: "r7", known: []), "link: the hub says 
 check(Swarm.opensBoard(swarm: false, room: "r1", known: rows), "link: a swarm the list knows")
 check(!Swarm.opensBoard(swarm: false, room: "r8", known: rows), "link: a plain room opens its page")
 
+// right-aligned user bubbles for person posts in swarms and plain rooms (never guards, members, or synthesis)
+check(Swarm.isUserBubble(DSwarmPost(id: "u1", from: "you", text: "hi")), "user bubble: person post")
+check(Swarm.isUserBubble(DSwarmPost(id: "u2", from: "", text: "hi")), "user bubble: empty from")
+check(!Swarm.isUserBubble(b.posts[0]), "user bubble: member post stays left")
+check(!Swarm.isUserBubble(b.posts[2]), "user bubble: guard post stays hub notice")
+check(!Swarm.isUserBubble(b.posts[4]), "user bubble: synthesis stays synthesis card")
+check(Swarm.isRoomPostMine("you") && Swarm.isRoomPostMine("") && !Swarm.isRoomPostMine("Mochi"), "room post mine")
+
 print("swarm-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -348,8 +348,29 @@ private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm
     Column(Modifier.fillMaxSize()) {
         DBar("#${room.name}", back) { ChatTermButton(chatTerm) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("room.list"), contentPadding = PaddingValues(vertical = 8.dp)) {
-            items(posts.size) { i -> val p = posts[i]; val press = if (canDel && MessageDelete.post(room.id, p.id, p.from)) Modifier.combinedClickable(onClick = {}, onLongClick = { deleting = p }) else Modifier
-                Column(Modifier.fillMaxWidth().then(press).padding(horizontal = 12.dp, vertical = 5.dp).testTag("room.post.row")) { DMono(p.from.ifEmpty { Msg.android_you }, dcs.primary, 11, bold = true); MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false) } }
+            items(posts.size) { i ->
+                val p = posts[i]
+                val press = if (canDel && MessageDelete.post(room.id, p.id, p.from)) Modifier.combinedClickable(onClick = {}, onLongClick = { deleting = p }) else Modifier
+                if (SwarmUi.isRoomPostMine(p.from)) {
+                    Column(Modifier.fillMaxWidth().padding(start = 32.dp, end = 12.dp, top = 6.dp, bottom = 6.dp).testTag("room.post.row"), horizontalAlignment = Alignment.End) {
+                        Box(Modifier.clip(dShapeCard).then(press).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false, fillWidth = false)
+                        }
+                        Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (p.text.isNotBlank()) CopyButton(p.text, word = true, tag = "room.post.copy", size = 12)
+                            if (p.at > 0L) DMono(dAgo(swarmMs(p.at)), dfaint, 10)
+                        }
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth().then(press).padding(horizontal = 12.dp, vertical = 5.dp).testTag("room.post.row")) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            DMono(p.from, dcs.primary, 11, bold = true)
+                            if (p.at > 0L) { Spacer(Modifier.weight(1f)); DMono(dAgo(swarmMs(p.at)), dfaint, 10) }
+                        }
+                        MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false)
+                    }
+                }
+            }
         }
         DLine()
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
