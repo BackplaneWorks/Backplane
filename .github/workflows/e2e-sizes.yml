@@ -11,6 +11,7 @@ on:
   schedule:
     - cron: "17 4 * * *"
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths:
       - "native/gpui/**"
       - "test/e2e/layout/**"
@@ -25,8 +26,43 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  # Scope PR runs to the platforms actually affected (desktop-only native/gpui/** PRs skip the 32-min Android emulator & 10-min iOS build).
+  # Scheduled nightlies and manual dispatches run all platforms.
+  changes:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.f.outputs.desktop }}
+      android: ${{ steps.f.outputs.android }}
+      ios: ${{ steps.f.outputs.ios }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: f
+        with:
+          filters: |
+            desktop:
+              - 'native/gpui/**'
+              - 'native/host/**'
+              - 'test/e2e/layout/**'
+              - 'scripts/e2e-sizes.sh'
+              - '.github/workflows/e2e-sizes.yml'
+            android:
+              - 'mobile/android/**'
+              - 'native/host/**'
+              - 'test/e2e/layout/**'
+              - '.github/workflows/e2e-sizes.yml'
+            ios:
+              - 'mobile/ios/**'
+              - 'native/host/**'
+              - 'test/e2e/layout/**'
+              - 'test/e2e/ios/**'
+              - '.github/workflows/e2e-sizes.yml'
+
   # Build hub and GPUI client once per desktop OS (in parallel), then fan out per-OS size shards immediately (no cross-OS matrix barrier).
   desktop-build-linux:
+    needs: changes
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.desktop == 'true')
     name: sizes build ubuntu-22.04
     runs-on: ubuntu-22.04
     timeout-minutes: 40
@@ -114,6 +150,8 @@ jobs:
           retention-days: 7
 
   desktop-build-windows:
+    needs: changes
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.desktop == 'true')
     name: sizes build windows-latest
     runs-on: windows-latest
     timeout-minutes: 40
@@ -133,6 +171,11 @@ jobs:
             native/gpui
           shared-key: sizes-windows-latest
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: enable lld-link
+        run: |
+          if command -v lld-link >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
       - name: build
         run: |
           (cd native/host && cargo build --locked --bin backplane-hub) & a=$!
@@ -196,6 +239,8 @@ jobs:
           retention-days: 7
 
   desktop-build-macos:
+    needs: changes
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.desktop == 'true')
     name: sizes build macos-latest
     runs-on: macos-latest
     timeout-minutes: 40
@@ -278,6 +323,8 @@ jobs:
 
   # The phone halves (docs/e2e/SIZES.md). Hub and debug APK are built once; each emulator shard is one size and one orientation (three font scales inside), kept short.
   android-build:
+    needs: changes
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.android == 'true')
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
@@ -297,7 +344,7 @@ jobs:
       - name: build hub and apk
         run: |
           (cd native/host && cargo build --locked --bin backplane-hub) & a=$!
-          (cd mobile/android && ./gradlew --no-daemon assembleDebug) & b=$!
+          (cd mobile/android && ./gradlew --no-daemon --build-cache --parallel assembleDebug) & b=$!
           wait $a; ra=$?; wait $b; rb=$?; [ $((ra | rb)) -eq 0 ] || exit 1
           mkdir sizes-build
           cp native/host/target/debug/backplane-hub mobile/android/app/build/outputs/apk/debug/app-debug.apk sizes-build/
@@ -356,6 +403,8 @@ jobs:
 
   # Build hub and iOS simulator app once (in parallel), then fan out across simulator shards.
   ios-build:
+    needs: changes
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.ios == 'true')
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -368,17 +417,30 @@ jobs:
           workspaces: native/host
           shared-key: sizes-hub-mac
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: ios-dd-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: mobile/ios/build/dd
+          key: ios-dd-sizes-${{ hashFiles('mobile/ios/Backplane.xcodeproj/project.pbxproj', 'mobile/ios/**/*.swift') }}
+          restore-keys: |
+            ios-dd-sizes-
       - name: build hub and app
         run: |
           (cd native/host && cargo build --locked --bin backplane-hub) & a=$!
           (cd mobile/ios && xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build) & b=$!
           wait $a; ra=$?; wait $b; rb=$?; [ $((ra | rb)) -eq 0 ] || exit 1
           mkdir -p sizes-ios-build
           cp native/host/target/debug/backplane-hub sizes-ios-build/
           tar -cf sizes-ios-build/Backplane.app.tar -C mobile/ios/build/dd/Build/Products/Debug-iphonesimulator Backplane.app
+      - if: github.ref == 'refs/heads/main' && steps.ios-dd-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: mobile/ios/build/dd
+          key: ${{ steps.ios-dd-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: sizes-ios-build, path: sizes-ios-build, retention-days: 1 }
 

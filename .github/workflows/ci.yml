@@ -72,7 +72,6 @@ jobs:
               - '.github/workflows/ci.yml'
             ios:
               - 'mobile/ios/**'
-              - '.github/workflows/ci.yml'
               - 'scripts/mobile/ios-unit-tests.sh'
               - 'i18n/**'
               - 'scripts/i18n-check.py'
@@ -97,6 +96,8 @@ jobs:
       # F-012/F-015: every external action in .github/ is pinned to a 40-character commit SHA (this job has no paths filter: every PR and push)
       - name: GitHub Actions pinned to commit SHAs
         run: sh test/ci/check_action_pins_test.sh && sh scripts/check-action-pins.sh
+      - name: Workflow hygiene and CI security guardrails
+        run: bash test/ci/check_workflows_test.sh
       - name: Every commit has an approved author and committer
         env:
           BEFORE: ${{ github.event.before }}
@@ -184,7 +185,7 @@ jobs:
         working-directory: native/host
         shell: bash
         run: |
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/4
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition hash:${{ matrix.partition }}/4
 
   hub-build-windows:
     needs: changes
@@ -205,6 +206,12 @@ jobs:
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: nextest
+      - name: enable lld-link
+        shell: bash
+        run: |
+          if command -v lld-link >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
       - name: build test archive
         working-directory: native/host
         shell: bash
@@ -227,8 +234,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2, 3, 4]
-    name: hub windows-latest ${{ matrix.partition }}/4
+        partition: [1, 2, 3, 4, 5, 6]
+    name: hub windows-latest ${{ matrix.partition }}/6
     runs-on: windows-latest
     steps:
       - run: git config --global core.autocrlf false
@@ -246,7 +253,7 @@ jobs:
         run: |
           mkdir -p target/debug
           cp "$RUNNER_TEMP/hub-archive/bp-sh.exe" target/debug/bp-sh.exe
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --retries 1 --partition count:${{ matrix.partition }}/4 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)"
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --retries 1 --partition hash:${{ matrix.partition }}/6 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)"
 
   hub-build-macos:
     needs: changes
@@ -285,8 +292,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2]
-    name: hub macos-latest ${{ matrix.partition }}/2
+        partition: [1, 2, 3, 4]
+    name: hub macos-latest ${{ matrix.partition }}/4
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -301,7 +308,7 @@ jobs:
         working-directory: native/host
         shell: bash
         run: |
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition count:${{ matrix.partition }}/2
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition hash:${{ matrix.partition }}/4
 
   window:
     needs: changes
@@ -333,6 +340,13 @@ jobs:
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: nextest
+      - name: enable lld-link
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if command -v lld-link >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
       - name: tests
         working-directory: native/gpui
         shell: bash
@@ -369,25 +383,26 @@ jobs:
           workspaces: |
             native/host
             native/gpui
-          shared-key: browser-linux
+          shared-key: browser-linux-debug
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: build
         run: |
-          (cd native/host && cargo build --locked --profile fast --bin backplane-hub) & a=$!
-          (cd native/gpui && cargo build --locked --profile fast --features cef) & b=$!
+          # debug profile with CARGO_PROFILE_DEV_DEBUG=0 (~100s vs ~316s for --profile fast which compiles deps at opt-level=3/"s")
+          (cd native/host && cargo build --locked --bin backplane-hub) & a=$!
+          (cd native/gpui && cargo build --locked --features cef) & b=$!
           wait $a; ra=$?; wait $b; rb=$?; exit $((ra | rb))
       - name: lifecycle
         run: |
           # the CEF runtime beside the client, as a dev build and the archive carry it. The cef crate's build script copies it there only when it
           # runs: with rust-cache restoring the build, it does not, and the cache keeps only build/ (every run since the job began failed here).
           # So it comes from the cef-dll-sys build dir, as release.yml takes it (scripts/cef-runtime-files.sh fails naming any file missing).
-          G=native/gpui/target/fast; R=$(dirname "$(find $G/build -path '*cef-dll-sys*' -name libcef.so | head -1)")
+          G=native/gpui/target/debug; R=$(dirname "$(find $G/build -path '*cef-dll-sys*' -name libcef.so | head -1)")
           [ -f "$G/libcef.so" ] || { [ -f "$R/libcef.so" ] || { echo "::error::libcef.so is neither beside the client nor in the cef-dll-sys build dir"; exit 1; }; sh scripts/cef-runtime-files.sh "$R" "$G" linux; }
           for f in libcef.so icudtl.dat resources.pak v8_context_snapshot.bin locales/en-US.pak; do [ -e $G/$f ] || { echo "::error::$f missing beside the client"; exit 1; }; done
           export BACKPLANE_CEF=$PWD/$G E2E_ASSETS=$PWD/assets OUT=$RUNNER_TEMP/cef-life
-          sh test/cef/lifecycle_e2e.sh $G/backplane-gpui native/host/target/fast/backplane-hub 2>&1 | grep -v '^GPUI_METRIC' | tee lifecycle.txt; test ${PIPESTATUS[0]} = 0
+          sh test/cef/lifecycle_e2e.sh $G/backplane-gpui native/host/target/debug/backplane-hub 2>&1 | grep -v '^GPUI_METRIC' | tee lifecycle.txt; test ${PIPESTATUS[0]} = 0
       - name: link only
-        run: BACKPLANE_CEF=$PWD/native/gpui/target/fast sh test/cef/link_only_e2e.sh native/gpui/target/fast/backplane-gpui native/host/target/fast/backplane-hub
+        run: BACKPLANE_CEF=$PWD/native/gpui/target/debug sh test/cef/link_only_e2e.sh native/gpui/target/debug/backplane-gpui native/host/target/debug/backplane-hub
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -418,6 +433,12 @@ jobs:
             native/gpui
           shared-key: windows-smoke
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: enable lld-link
+        shell: bash
+        run: |
+          if command -v lld-link >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
       - name: build
         shell: bash
         run: |
@@ -441,7 +462,7 @@ jobs:
         run: python3 scripts/i18n-check.py && python3 scripts/i18n-android.py --check && python3 scripts/check-android-i18n.py
       - name: unit tests and debug build
         working-directory: mobile/android
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+        run: ./gradlew --no-daemon --build-cache --parallel testDebugUnitTest assembleDebug
 
   # The phone app: Xcode builds it for the simulator (no signing), then the Swift unit tests (swiftc, no app) run.
   # On the Xcode 27 image (iOS 27 SDK), the SDK TestFlight uploads are built with on hs-mac-mini; macos-latest still carries Xcode 26.
@@ -452,12 +473,25 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: ios-dd-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: mobile/ios/build/dd
+          key: ios-dd-xcode27-${{ hashFiles('mobile/ios/Backplane.xcodeproj/project.pbxproj', 'mobile/ios/**/*.swift') }}
+          restore-keys: |
+            ios-dd-xcode27-
       - name: simulator build
         working-directory: mobile/ios
         run: |
           xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build
+      - if: github.ref == 'refs/heads/main' && steps.ios-dd-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: mobile/ios/build/dd
+          key: ${{ steps.ios-dd-cache.outputs.cache-primary-key }}
       - name: unit tests
         run: scripts/mobile/ios-unit-tests.sh
