@@ -292,6 +292,8 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
       return t("web.settings.limits", fallback);
     case "providers":
       return t("web.settings.providers", fallback);
+    case "permissions":
+      return trs("Permissions");
     case "skills":
       return t("settings.skills", fallback);
     case "ring":
@@ -541,7 +543,8 @@ export class SettingsModal {
     void this.loadDevices();
     if (this.activePage === "ring") void this.loadRing();
     if (this.activePage === "skills") void this.loadSkills();
-    if (this.activePage === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); void this.loadApprovalGrants(); }
+    if (this.activePage === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
+    if (this.activePage === "permissions") { void this.loadApprovalGrants(); }
     if (this.activePage === "appearance" || this.activePage === "limits") void this.loadLimits();
     window.setTimeout(() => {
       if (this.openState) this.searchInput.focus();
@@ -977,7 +980,8 @@ export class SettingsModal {
         this.render();
         if (p.id === "ring") void this.loadRing();
         if (p.id === "skills") void this.loadSkills();
-        if (p.id === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); void this.loadApprovalGrants(); }
+        if (p.id === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
+        if (p.id === "permissions") { void this.loadApprovalGrants(); }
         if (p.id === "limits" || p.id === "appearance") void this.loadLimits();
       });
       frag.appendChild(btn);
@@ -1003,7 +1007,8 @@ export class SettingsModal {
     this.render();
     if (item.pageId === "ring") void this.loadRing();
     if (item.pageId === "skills") void this.loadSkills();
-    if (item.pageId === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); void this.loadApprovalGrants(); }
+    if (item.pageId === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
+    if (item.pageId === "permissions") { void this.loadApprovalGrants(); }
     if (item.pageId === "limits" || item.pageId === "appearance") void this.loadLimits();
     if (this.litRowId) {
       const litId = this.litRowId;
@@ -1052,6 +1057,9 @@ export class SettingsModal {
         break;
       case "providers":
         this.renderProvidersPage(frag);
+        break;
+      case "permissions":
+        this.renderPermissionsPage(frag);
         break;
       case "skills":
         this.renderSkillsPage(frag);
@@ -1678,7 +1686,7 @@ export class SettingsModal {
     if (!this.cb.onGetApprovalGrants) return;
     try {
       this.approvalGrants = await this.cb.onGetApprovalGrants();
-      if (this.openState && this.activePage === "providers") this.renderPane();
+      if (this.openState && this.activePage === "permissions") this.renderPane();
     } catch {
       // keep existing grants on transient error
     }
@@ -1955,26 +1963,22 @@ export class SettingsModal {
       sec.appendChild(row);
     }
 
-    if (this.cb.onGetApprovalGrants) {
-      const permHead = document.createElement("div");
-      permHead.className = "bp-settings-subhead";
-      permHead.style.marginTop = "16px";
-      permHead.textContent = trs("Permissions");
-      sec.appendChild(permHead);
-      const permWrap = document.createElement("div");
-      permWrap.setAttribute("data-testid", "settings-permissions-grants");
-      permWrap.appendChild(
-        renderPermissionsGrants(this.approvalGrants, {
-          onRevoke: async (id) => {
-            if (!this.cb.onRevokeApprovalGrant) return;
-            this.approvalGrants = await this.cb.onRevokeApprovalGrant(id);
-            if (this.openState && this.activePage === "providers") this.renderPane();
-          },
-        }),
-      );
-      sec.appendChild(permWrap);
-    }
+    frag.appendChild(sec);
+  }
 
+  private renderPermissionsPage(frag: DocumentFragment): void {
+    const sec = document.createElement("div");
+    sec.className = "bp-settings-section";
+    sec.setAttribute("data-testid", "settings-permissions-grants");
+    sec.appendChild(
+      renderPermissionsGrants(this.approvalGrants, {
+        onRevoke: async (id) => {
+          if (!this.cb.onRevokeApprovalGrant) return;
+          this.approvalGrants = await this.cb.onRevokeApprovalGrant(id);
+          if (this.openState && this.activePage === "permissions") this.renderPane();
+        },
+      }),
+    );
     frag.appendChild(sec);
   }
 

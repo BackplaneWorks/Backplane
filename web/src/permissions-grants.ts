@@ -9,6 +9,7 @@ export interface PersonalApprovalGrantView {
   tool: string;
   scope: "once" | "session" | "until_time" | "this_project" | string;
   thread: string;
+  thread_title?: string | null;
   project_id?: string | null;
   project_name?: string | null;
   status: "active" | "expired" | "revoked";
@@ -128,15 +129,47 @@ export function renderPermissionsGrants(
 
       const toolEl = document.createElement("span");
       toolEl.className = "bp-grant-tool";
-      toolEl.textContent = grant.tool;
-      main.appendChild(toolEl);
-
-      if (grant.project_name) {
-        const projEl = document.createElement("span");
-        projEl.className = "bp-grant-project";
-        projEl.textContent = str.onProject(grant.project_name);
-        main.appendChild(projEl);
+      const loc = getLocale();
+      const th = (grant.thread_title || "").trim();
+      const proj = (grant.project_name || "").trim();
+      if (grant.scope === "this_project") {
+        const p = proj || (loc === "ja" ? "このプロジェクト" : loc === "es" ? "este proyecto" : "this project");
+        toolEl.textContent =
+          loc === "ja"
+            ? `${p} の ${grant.tool} をすべて許可`
+            : loc === "es"
+              ? `Todo ${grant.tool} en ${p}`
+              : `All ${grant.tool} in ${p}`;
+      } else if (th && proj) {
+        toolEl.textContent =
+          loc === "ja"
+            ? `スレッド「${th}」(${proj}) の ${grant.tool} をすべて許可`
+            : loc === "es"
+              ? `Todo ${grant.tool} en el hilo ${th} (${proj})`
+              : `All ${grant.tool} in thread ${th} (${proj})`;
+      } else if (th) {
+        toolEl.textContent =
+          loc === "ja"
+            ? `スレッド「${th}」の ${grant.tool} をすべて許可`
+            : loc === "es"
+              ? `Todo ${grant.tool} en el hilo ${th}`
+              : `All ${grant.tool} in thread ${th}`;
+      } else if (proj) {
+        toolEl.textContent =
+          loc === "ja"
+            ? `このスレッド (${proj}) の ${grant.tool} をすべて許可`
+            : loc === "es"
+              ? `Todo ${grant.tool} en este hilo (${proj})`
+              : `All ${grant.tool} in this thread (${proj})`;
+      } else {
+        toolEl.textContent =
+          loc === "ja"
+            ? `このスレッドの ${grant.tool} をすべて許可`
+            : loc === "es"
+              ? `Todo ${grant.tool} en este hilo`
+              : `All ${grant.tool} in this thread`;
       }
+      main.appendChild(toolEl);
 
       const tag = document.createElement("span");
       tag.className = `bp-tag bp-tag-${grant.status}`;

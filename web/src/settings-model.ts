@@ -3,7 +3,7 @@
 
 export type WebThemePref = "auto" | "dark" | "light";
 export type WebLocalePref = "auto" | "en" | "es" | "ja";
-export type SettingsPageId = "appearance" | "limits" | "providers" | "skills" | "ring" | "devices" | "home";
+export type SettingsPageId = "appearance" | "limits" | "providers" | "permissions" | "skills" | "ring" | "devices" | "home";
 export type SettingsGroupId = "general" | "ai" | "connect";
 
 export interface SettingsGroupMeta {
@@ -164,6 +164,14 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
       "claude", "codex", "antigravity", "grok", "openai", "anthropic",
       "signin", "login", "model", "fallback", "failover", "usage limit",
     ],
+  },
+  {
+    id: "permissions",
+    group: "ai",
+    title: "Permissions",
+    subtitle: "Review and revoke time-boxed or project approval grants.",
+    icon: "sliders",
+    keywords: ["permissions", "grants", "approval", "approvals", "revoke", "allow", "tool"],
   },
   {
     id: "skills",

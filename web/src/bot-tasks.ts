@@ -145,7 +145,7 @@ export function renderTaskRow(row: TaskRowView, cb: TaskRowCallbacks): HTMLEleme
   if (titleText) {
     const titleEl = document.createElement("span");
     titleEl.className = "bp-task-title";
-    titleEl.textContent = titleText;
+    titleEl.textContent = friendlyToolTitle(titleText);
     main.appendChild(titleEl);
   }
 
@@ -211,7 +211,25 @@ export function renderTaskRow(row: TaskRowView, cb: TaskRowCallbacks): HTMLEleme
   return card;
 }
 
-/** Render a list of remote task rows (optionally preceded by a pre-dispatch sentence). */
+function friendlyToolTitle(s: string): string {
+  return s
+    .replace(/\bkicad_drc\b/g, "DRC")
+    .replace(/\bkicad_erc\b/g, "ERC")
+    .replace(/\bkicad_export\b/g, "Gerber export");
+}
+
+function recentTasksLabel(count: number, open: boolean): string {
+  const caret = open ? "▾" : "▸";
+  const loc = getLocale();
+  if (loc === "ja") return `最近のタスク ${count} 件 ${caret}`;
+  if (loc === "es") return count === 1 ? `1 tarea reciente ${caret}` : `${count} tareas recientes ${caret}`;
+  return count === 1 ? `1 recent task ${caret}` : `${count} recent tasks ${caret}`;
+}
+
+/** Render a list of remote task rows (optionally preceded by a pre-dispatch sentence).
+ *  Active / needs-a-look rows stay pinned; finished (`succeeded`, `cancelled`) rows collapse
+ *  behind a quiet toggle so they never crowd narrow viewports.
+ */
 export function renderTaskList(
   rows: TaskRowView[],
   cb: TaskRowCallbacks,
@@ -221,9 +239,44 @@ export function renderTaskList(
   wrap.className = "bp-task-list";
   const pdEl = renderPreDispatch(preDispatch);
   if (pdEl) wrap.appendChild(pdEl);
-  for (const row of rows) {
+
+  const active = rows.filter((r) => r.state !== "succeeded" && r.state !== "cancelled");
+  const finished = rows.filter((r) => r.state === "succeeded" || r.state === "cancelled");
+
+  for (const row of active) {
     const el = renderTaskRow(row, cb);
     if (el) wrap.appendChild(el);
+  }
+  if (finished.length > 0) {
+    let open = false;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "bp-task-recent-toggle";
+    toggle.setAttribute("data-testid", "task-recent-toggle");
+    toggle.style.background = "transparent";
+    toggle.style.border = "0";
+    toggle.style.padding = "4px 2px";
+    toggle.style.color = "var(--dim, #8d97a6)";
+    toggle.style.fontSize = "12px";
+    toggle.style.cursor = "pointer";
+    toggle.style.textAlign = "left";
+    toggle.textContent = recentTasksLabel(finished.length, false);
+
+    const recentBox = document.createElement("div");
+    recentBox.className = "bp-task-recent-box";
+    recentBox.style.display = "none";
+    recentBox.style.flexDirection = "column";
+    recentBox.style.gap = "8px";
+    for (const row of finished) {
+      const el = renderTaskRow(row, cb);
+      if (el) recentBox.appendChild(el);
+    }
+    toggle.addEventListener("click", () => {
+      open = !open;
+      recentBox.style.display = open ? "flex" : "none";
+      toggle.textContent = recentTasksLabel(finished.length, open);
+    });
+    wrap.append(toggle, recentBox);
   }
   return wrap;
 }
