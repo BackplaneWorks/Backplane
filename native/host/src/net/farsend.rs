@@ -8,7 +8,7 @@
 //! The decisions (`rows`, `outcome`, `due`) are pure and tested; `Outbox` only keeps them.
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// A message on its way shows in the strip once it has waited this long (a quick link shows nothing).
 pub const SHOW_AFTER_MS: u64 = 1000;
@@ -69,10 +69,69 @@ pub fn due(items: &[Held], now: u64, busy: &[String]) -> Vec<Held> {
     out
 }
 
+/// Classify a refusal reason string from a remote machine into a closed `DeliveryFailCode`.
+pub fn classify_refusal(why: &str) -> crate::present::fleet::delivery::DeliveryFailCode {
+    use crate::present::fleet::delivery::DeliveryFailCode;
+    let w = why.to_ascii_lowercase();
+    if w.contains("too large") || w.contains("payload") || w.contains("size limit") {
+        DeliveryFailCode::TooLarge
+    } else if w.contains("not allowed")
+        || w.contains("forbidden")
+        || w.contains("denied")
+        || w.contains("permission")
+        || w.contains("unauthorized")
+        || w.contains("not something")
+        || w.contains("shared with")
+    {
+        DeliveryFailCode::NotAllowed
+    } else if w.contains("removed")
+        || w.contains("deleted")
+        || w.contains("unknown bot")
+        || w.contains("no such bot")
+    {
+        DeliveryFailCode::BotRemoved
+    } else {
+        DeliveryFailCode::Rejected
+    }
+}
+
+/// Project a held outgoing message into a keyed `DeliveryView` (same `[{k, v, as?}]` contract as
+/// `present::fleet::delivery`).
+pub fn delivery_for_held(h: &Held, home_name: &str) -> crate::present::fleet::delivery::DeliveryView {
+    use crate::present::fleet::delivery::{delivery_of, DeliveryFacts, DeliveryStage};
+    let stage = match h.state.as_str() {
+        "away" => DeliveryStage::HomeAsleep {
+            home_name: home_name.to_string(),
+        },
+        "refused" => DeliveryStage::FailedToSend {
+            reason: classify_refusal(&h.why),
+        },
+        _ => DeliveryStage::QueuedOnDevice {
+            device: "computer".to_string(),
+        },
+    };
+    let bot_name = h.p["bot"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(home_name)
+        .to_string();
+    delivery_of(&DeliveryFacts {
+        message_id: h.msg.clone(),
+        bot_name,
+        stage,
+    })
+}
+
 /// The thread's queue-strip rows for what has not reached its machine (the shape of session/composer.rs `queue_json`): oldest first, a message on its way
 /// only once it has waited `SHOW_AFTER_MS`. Tags: Sending (on its way), Unsent (its machine is away; it goes when it is back), Refused (with why).
 /// Buttons: Edit (`o-edit`, `<msg>\u{1f}<text>`: out of here and back into the draft) and Remove (`o-remove`, `<msg>`).
+/// Each row also carries a keyed `delivery` (`DeliveryView`) for localized client rendering.
 pub fn rows(items: &[Held], thread: &str, now: u64) -> Vec<Value> {
+    rows_with_names(items, thread, now, &|link| link.to_string())
+}
+
+/// Like `rows`, resolving each held message's `link` to its friendly machine name for `delivery`.
+pub fn rows_with_names(items: &[Held], thread: &str, now: u64, name_of: &dyn Fn(&str) -> String) -> Vec<Value> {
     let first_line = |t: &str| t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect::<String>();
     let b = |label: &str, action: &str, value: String| json!({"label": label, "action": action, "value": value});
     visible(items, now).into_iter().filter(|h| h.thread == thread).map(|h| {
@@ -81,7 +140,18 @@ pub fn rows(items: &[Held], thread: &str, now: u64) -> Vec<Value> {
             "refused" => ("Refused", format!("{} ({})", first_line(h.text()), h.why)),
             _ => ("Sending", first_line(h.text())),
         };
-        json!({"msg": h.msg, "tag": tag, "text": text, "buttons": [b("Edit", "o-edit", format!("{}\u{1f}{}", h.msg, h.text())), b("Remove", "o-remove", h.msg.clone())]})
+        let home_name = name_of(&h.link);
+        let delivery = delivery_for_held(h, &home_name);
+        json!({
+            "msg": h.msg,
+            "tag": tag,
+            "text": text,
+            "delivery": delivery,
+            "buttons": [
+                b("Edit", "o-edit", format!("{}\u{1f}{}", h.msg, h.text())),
+                b("Remove", "o-remove", h.msg.clone()),
+            ]
+        })
     }).collect()
 }
 
@@ -139,10 +209,34 @@ impl Outbox {
 
 /// The hub's outbox (one hub per process; the presenter and the phones' data read it from here).
 static GLOBAL: OnceLock<Arc<Outbox>> = OnceLock::new();
+static HUB: OnceLock<Mutex<Weak<crate::hub::Hub>>> = OnceLock::new();
 pub fn global() -> Option<&'static Arc<Outbox>> { GLOBAL.get() }
 pub fn set_global(o: Arc<Outbox>) -> Arc<Outbox> { GLOBAL.get_or_init(|| o).clone() }
+/// Bind the live hub so `rows_now` resolves friendly machine names into `delivery.args`.
+pub fn bind_hub(hub: &Arc<crate::hub::Hub>) {
+    let slot = HUB.get_or_init(|| Mutex::new(Weak::new()));
+    *slot.lock().unwrap() = Arc::downgrade(hub);
+}
 /// The rows for a thread from the hub's outbox (none when no machine is linked).
-pub fn rows_now(thread: &str) -> Vec<Value> { if !super::far::is(thread) { return vec![] } global().map(|o| o.rows(thread, now_ms())).unwrap_or_default() }
+pub fn rows_now(thread: &str) -> Vec<Value> {
+    if !super::far::is(thread) { return vec![] }
+    let names: Vec<(String, String)> = HUB
+        .get()
+        .and_then(|m| m.lock().ok()?.upgrade())
+        .map(|h| h.mirrors().names())
+        .unwrap_or_default();
+    global()
+        .map(|o| {
+            rows_with_names(&o.items(), thread, now_ms(), &|link| {
+                names
+                    .iter()
+                    .find(|(l, _)| l == link)
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_else(|| link.to_string())
+            })
+        })
+        .unwrap_or_default()
+}
 pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 /// `outbox.remove {of, msg}` → `{text}`: Edit and Remove on a row of the strip. Hub-local: `of` (the thread) is not a key the far router renames, so this never
@@ -208,5 +302,29 @@ mod tests {
         assert_eq!(items.iter().map(|h| (h.msg.as_str(), h.state.as_str())).collect::<Vec<_>>(), vec![("m1", "away"), ("m2", "")]);
         assert_eq!(again.remove("L~t", "m2").as_deref(), Some("two")); assert_eq!(again.remove("L~t", "m2"), None, "gone already");
         again.answered("m1", 200, r#"{"ok":true}"#, 9); assert!(Outbox::open(Some(f)).items().is_empty());
+    }
+
+    #[test]
+    fn rows_attach_keyed_delivery_view_for_queued_away_and_refused_messages() {
+        let a = h("m1", "L~t", 1000);
+        let r_queued = rows_with_names(&[a.clone()], "L~t", 2500, &|_| "Desktop".into());
+        assert_eq!(r_queued[0]["delivery"]["state"], "queued_on_device");
+        assert_eq!(r_queued[0]["delivery"]["label_key"], "delivery.queued.device");
+
+        let away = outcome(&a, 0, "", 1100).unwrap();
+        let r_away = rows_with_names(&[away], "L~t", 1100, &|_| "Desktop".into());
+        assert_eq!(r_away[0]["delivery"]["state"], "home_asleep");
+        assert_eq!(r_away[0]["delivery"]["label_key"], "delivery.home.asleep");
+        assert_eq!(r_away[0]["delivery"]["args"][1]["v"], "Desktop");
+
+        let refused = outcome(&a, 403, "not allowed on this machine", 1100).unwrap();
+        let r_refused = rows_with_names(&[refused], "L~t", 1100, &|_| "Desktop".into());
+        assert_eq!(r_refused[0]["delivery"]["state"], "failed_to_send");
+        assert_eq!(r_refused[0]["delivery"]["label_key"], "delivery.failed.not.allowed");
+        assert_eq!(r_refused[0]["delivery"]["reason_code"], "delivery.failed.not_allowed");
+
+        let too_big = outcome(&a, 413, "payload too large", 1100).unwrap();
+        let r_big = rows_with_names(&[too_big], "L~t", 1100, &|_| "Desktop".into());
+        assert_eq!(r_big[0]["delivery"]["label_key"], "delivery.failed.too.large");
     }
 }

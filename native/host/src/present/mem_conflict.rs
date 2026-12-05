@@ -219,6 +219,71 @@ pub async fn apply_resolve_op(
     Ok(ev)
 }
 
+/// Hub RPC handler for live memory-conflict inspection and resolution:
+/// - `bot.memory.conflicts {uid}` (read-only) -> `{uid, conflicts: [MemoryConflictCard]}`
+/// - `bot.memory.resolve {uid, key, keep?, value?, ctx_rn?, origin?}` (mutating) ->
+///   commits `UberOp` (`resolve: true`) via `apply_resolve_op` and returns remaining conflicts.
+pub struct Rpc;
+impl crate::api::RpcHandler for Rpc {
+    fn methods(&self) -> &'static [&'static str] {
+        &["bot.memory.conflicts", "bot.memory.resolve"]
+    }
+
+    fn call<'a>(
+        &'a self,
+        hub: &'a Arc<Hub>,
+        _who: &'a crate::api::Caller,
+        id: &'a Value,
+        method: &'a str,
+        p: &'a Value,
+    ) -> crate::api::Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            match method {
+                "bot.memory.conflicts" => {
+                    let uid = p["uid"].as_str().unwrap_or("");
+                    if uid.is_empty() {
+                        return vec![json!({"t":"reply","id":id,"ok":false,"error":"uid is required"})];
+                    }
+                    let conflicts = conflict_cards_now(hub, uid).await;
+                    vec![json!({"t":"reply","id":id,"ok":true,"result":{"uid":uid,"conflicts":conflicts}})]
+                }
+                "bot.memory.resolve" => {
+                    let uid = p["uid"].as_str().unwrap_or("");
+                    let key = p["key"].as_str().unwrap_or("");
+                    let origin = p["origin"].as_str().filter(|s| !s.is_empty()).unwrap_or("local");
+                    if uid.is_empty() || key.is_empty() {
+                        return vec![json!({"t":"reply","id":id,"ok":false,"error":"uid and key are required"})];
+                    }
+                    let (chosen_value, ctx_rn) = if let Some(keep_rn) = p["keep"].as_str().filter(|s| !s.is_empty()) {
+                        let cards = conflict_cards_now(hub, uid).await;
+                        let Some(ver) = cards
+                            .into_iter()
+                            .find(|c| c.key == key)
+                            .and_then(|c| c.versions.into_iter().find(|v| v.rn == keep_rn))
+                        else {
+                            return vec![json!({"t":"reply","id":id,"ok":false,"error":"conflict version not found"})];
+                        };
+                        (ver.value, ver.rn)
+                    } else if !p["value"].is_null() {
+                        let ctx = p["ctx_rn"].as_str().unwrap_or("").to_string();
+                        (p["value"].clone(), ctx)
+                    } else {
+                        return vec![json!({"t":"reply","id":id,"ok":false,"error":"keep or value is required"})];
+                    };
+                    match apply_resolve_op(hub, uid, key, chosen_value, &ctx_rn, origin).await {
+                        Ok(ev) => {
+                            let conflicts = conflict_cards_now(hub, uid).await;
+                            vec![json!({"t":"reply","id":id,"ok":true,"result":{"uid":uid,"key":key,"event":ev,"conflicts":conflicts}})]
+                        }
+                        Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
+                    }
+                }
+                _ => vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})],
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +367,56 @@ mod tests {
         assert!(conflict_cards_now(&hub, "bot-live").await.is_empty());
         let st = fold_hub_state(&hub);
         assert!(st.settings["uber.r.bot-live.mem:bom"].contains("v2-laptop"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rpc_bot_memory_conflicts_and_resolve_by_keep_rn_on_live_hub() {
+        use crate::api::RpcHandler;
+        let home = crate::plat::tmp::dir("mem-conflict-rpc");
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: home.to_path_buf(),
+                version: "0.18.0".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+        super::super::install_rpcs(&hub);
+        assert!(hub.rpc_for("bot.memory.conflicts").is_some());
+        assert!(hub.rpc_for("bot.memory.resolve").is_some());
+
+        hub.commit(&json!({"$":"UberOp","uid":"bot-rpc","origin":"m1","n":1,"stamp":"0000000001.000000.m1","op":r#"{"k":"mem","key":"pinout","value":"rev1"}"#,"at":10})).await.unwrap();
+        hub.commit(&json!({"$":"UberOp","uid":"bot-rpc","origin":"m1","n":2,"stamp":"0000000005.000000.m1","op":r#"{"k":"mem","key":"pinout","value":"rev2-desk","ctx":"m1.1"}"#,"at":20})).await.unwrap();
+        hub.commit(&json!({"$":"UberOp","uid":"bot-rpc","origin":"m2","n":1,"stamp":"0000000003.000000.m2","op":r#"{"k":"mem","key":"pinout","value":"rev2-lap","ctx":"m1.1"}"#,"at":25})).await.unwrap();
+
+        let who = crate::api::Caller { gen: "1".into(), client: 1 };
+        let h = Rpc;
+        let r1 = h.call(&hub, &who, &json!(1), "bot.memory.conflicts", &json!({"uid":"bot-rpc"})).await;
+        assert_eq!(r1[0]["ok"], true);
+        let conflicts = r1[0]["result"]["conflicts"].as_array().unwrap();
+        assert_eq!(conflicts.len(), 1);
+        let keep_rn = conflicts[0]["versions"][1]["rn"].as_str().unwrap().to_string();
+
+        let r2 = h
+            .call(
+                &hub,
+                &who,
+                &json!(2),
+                "bot.memory.resolve",
+                &json!({"uid":"bot-rpc","key":"pinout","keep":keep_rn}),
+            )
+            .await;
+        assert_eq!(r2[0]["ok"], true, "resolve failed: {}", r2[0]);
+        assert!(r2[0]["result"]["conflicts"].as_array().unwrap().is_empty());
+
+        let r3 = h.call(&hub, &who, &json!(3), "bot.memory.conflicts", &json!({"uid":"bot-rpc"})).await;
+        assert!(r3[0]["result"]["conflicts"].as_array().unwrap().is_empty());
+        let st = fold_hub_state(&hub);
+        assert!(st.settings["uber.r.bot-rpc.mem:pinout"].contains("rev2-lap"));
     }
 }

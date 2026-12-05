@@ -188,6 +188,7 @@ async fn run(a: Args) -> Result<()> {
     recent.bind(&hub);
     guard::start(&hub);
     session::start(&hub);
+    present::fleet::install_rpcs(&hub);
     startup::mark("session started");
     // pairing and the /auth routes, before the listener accepts (net lane)
     let _routes = net::start::start_full(&hub, &a.host, a.port, a.tailscale, a.https);

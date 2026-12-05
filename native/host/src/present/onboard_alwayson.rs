@@ -36,16 +36,53 @@ fn linked_of(f: &Facts) -> Value {
 pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
     use crate::net::alwayson::rows as ar;
     let on = picked(f, session);
+    let view = ar::view_of(f.info);
+    let picked_size = view["sizes"]
+        .as_array()
+        .and_then(|zs| zs.iter().find(|z| z["picked"] == true))
+        .and_then(|z| z["id"].as_str())
+        .unwrap_or("small");
+    let rate = view["rate"].as_f64().unwrap_or(0.0);
+    let region = view["region"].as_str().filter(|s| !s.is_empty()).unwrap_or("us-east");
+    let cost_card = super::fleet::prompts::cloud_vm_cost_card_from_size(
+        picked_size,
+        rate,
+        "USD",
+        region,
+        "your hosting provider",
+    )
+    .or_else(|| {
+        super::fleet::prompts::cloud_vm_cost_card_from_size(
+            "small",
+            rate,
+            "USD",
+            region,
+            "your hosting provider",
+        )
+    });
     let mut v = vec![];
     for (id, label, note) in OPTIONS {
         // the option in effect says so in its own words, with no button: a filled Chosen beside Next was a second thing to press (one accent per screen)
         let mut r = if *id == on { row(label, &format!("Chosen\n{note}"), vec![]) } else { row(label, note, vec![btn("Choose", "ob-aon-pick", id, false)]) };
         // what it is and costs, from the provider itself: a quiet link under its row, never a second button beside Choose
-        if *id == "boat" { r["sublink"] = json!({"label": "Pricing and details", "action": "open-url", "value": BOAT_PAGE}); }
+        if *id == "boat" {
+            r["sublink"] = json!({"label": "Pricing and details", "action": "open-url", "value": BOAT_PAGE});
+            if let Some(card) = &cost_card {
+                r["costCard"] = json!(card);
+            }
+        }
         v.push(r);
         if *id != on { continue }
         match *id {
-            "boat" => v.extend(ar::boat_rows(&ar::view_of(f.info))),
+            "boat" => {
+                let mut br = ar::boat_rows(&view);
+                if let Some(card) = &cost_card {
+                    if let Some(make_row) = br.iter_mut().find(|x| x["label"] == "Make it") {
+                        make_row["costCard"] = json!(card);
+                    }
+                }
+                v.extend(br);
+            }
             "machine" => v.extend(ar::other_rows(&other_of(f), &linked_of(f), &|k| format!("obaon{k}"), &|k| draft(session, &format!("@f.obaon{k}")).to_string())),
             _ => {}
         }
@@ -107,5 +144,34 @@ mod tests {
         assert!(!r.iter().filter(|x| x["buttons"][0]["action"] == "ob-aon-pick" || x["note"].as_str().is_some_and(|n| n.starts_with("Chosen"))).any(|x| format!("{}{}{}", x["label"], x["note"], x["sublink"]["label"]).to_lowercase().contains("boat")), "the three choices say Cloud VM");
         let r = rows(&f, &json!({}), &c); assert!(r[0]["buttons"].as_array().unwrap().is_empty() && r[0]["note"].as_str().unwrap().starts_with("Chosen\n"), "the option in effect says Chosen, with no button: {}", r[0]);
         assert!(r.iter().skip(1).filter(|x| x["buttons"][0]["action"] == "ob-aon-pick").all(|x| x["buttons"][0]["label"] == "Choose" && x["buttons"][0]["on"] == false), "the others are quiet Choose buttons");
+    }
+
+    #[test]
+    fn cloud_vm_onboarding_attaches_typed_cost_card_before_creation() {
+        let st = crate::state::State::default();
+        let alwayson = json!({
+            "sizes": [
+                {"id": "small", "picked": false, "fits": true, "line": "Small: 2 vCPU"},
+                {"id": "default", "picked": true, "fits": true, "line": "Medium: 4 vCPU"}
+            ],
+            "rate": 0.036,
+            "region": "eu-west",
+            "account": {"email": "person@example.com", "can_start": true}
+        });
+        let info = json!({"alwayson": alwayson.to_string()});
+        let f = Facts::of(&st, &info);
+        let c = Client { phone: false, os: "linux".into(), launcher: false };
+        let r = rows(&f, &json!({"drafts": {"@ob.aon": "boat"}}), &c);
+
+        let choice = r.iter().find(|x| x["label"] == "An always-on Cloud VM").unwrap();
+        assert_eq!(choice["costCard"]["plan_id"], "default");
+        assert_eq!(choice["costCard"]["plan_name"], "Medium");
+        assert_eq!(choice["costCard"]["label_key"], "onboard.cloud.cost.summary");
+        assert_eq!(choice["costCard"]["requires_confirm"], true);
+        let make = r.iter().find(|x| x["label"] == "Make it").unwrap();
+        assert_eq!(make["costCard"]["plan_id"], "default");
+        let serialized = make["costCard"].to_string();
+        assert!(!serialized.contains('$'), "costCard must never pre-format currency symbols");
+        assert!(!serialized.to_ascii_lowercase().contains("boat"));
     }
 }

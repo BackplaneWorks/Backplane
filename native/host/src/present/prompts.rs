@@ -10,7 +10,7 @@ use super::{arg_money, arg_str, FleetArg};
 use crate::hub::Hub;
 use crate::net::alwayson::sizes;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -108,6 +108,92 @@ pub async fn second_machine_prompt_now(
         }
     }
     None
+}
+
+/// Format a `SecondMachinePromptView` into a Needs-you section row (keyed `label_key` + `args`,
+/// no hub-written English prose, wired to `prompt.second_machine.act`).
+pub fn second_machine_needs_row(prompt: &SecondMachinePromptView) -> Value {
+    json!({
+        "kind": "second_machine_prompt",
+        "id": format!("second-machine-{}", prompt.target_mid),
+        "target_mid": prompt.target_mid,
+        "label_key": prompt.label_key,
+        "args": prompt.args,
+        "allowed_actions": prompt.allowed_actions,
+        "revision": prompt.revision,
+    })
+}
+
+/// Apply the person's decision (`"allow_tools"` or `"not_now"`) for a newly paired machine
+/// by committing `SettingSet` `bot.tools.<mid>` = `"allow"|"skip"`.
+pub async fn apply_second_machine_action(
+    hub: &Arc<Hub>,
+    mid: &str,
+    action: &str,
+) -> Result<String, String> {
+    if mid.is_empty() {
+        return Err("mid is required".into());
+    }
+    let decision = match action {
+        "allow_tools" => "allow",
+        "not_now" => "skip",
+        _ => return Err(format!("unsupported action: {action}")),
+    };
+    let at = crate::hub::now_ms() / 1000;
+    hub.commit(&json!({
+        "$": "SettingSet",
+        "key": format!("bot.tools.{mid}"),
+        "value": decision,
+        "at": at,
+    }))
+    .await
+    .map_err(|e| format!("commit second-machine decision: {e}"))?;
+    Ok(decision.to_string())
+}
+
+/// Hub RPC handler for the second-machine Needs-you prompt:
+/// - `prompt.second_machine.get {bot?, home?}` (read-only) -> `{prompt, needs_row}`
+/// - `prompt.second_machine.act {mid, action, bot?, home?}` (mutating) -> `{mid, decision, prompt, needs_row}`
+pub struct PromptRpc;
+impl crate::api::RpcHandler for PromptRpc {
+    fn methods(&self) -> &'static [&'static str] {
+        &["prompt.second_machine.get", "prompt.second_machine.act"]
+    }
+
+    fn call<'a>(
+        &'a self,
+        hub: &'a Arc<Hub>,
+        _who: &'a crate::api::Caller,
+        id: &'a Value,
+        method: &'a str,
+        p: &'a Value,
+    ) -> crate::api::Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let bot = p["bot"].as_str().filter(|s| !s.is_empty()).unwrap_or("Bub");
+            let here = crate::plat::hub::hostname();
+            let home = p["home"].as_str().filter(|s| !s.is_empty()).unwrap_or(&here);
+            match method {
+                "prompt.second_machine.get" => {
+                    let prompt = second_machine_prompt_now(hub, bot, home).await;
+                    let needs_row = prompt.as_ref().map(second_machine_needs_row);
+                    vec![json!({"t":"reply","id":id,"ok":true,"result":{"prompt":prompt,"needs_row":needs_row}})]
+                }
+                "prompt.second_machine.act" => {
+                    let mid = p["mid"].as_str().unwrap_or("");
+                    let action = p["action"].as_str().unwrap_or("");
+                    match apply_second_machine_action(hub, mid, action).await {
+                        Ok(decision) => {
+                            let prompt = second_machine_prompt_now(hub, bot, home).await;
+                            let needs_row = prompt.as_ref().map(second_machine_needs_row);
+                            vec![json!({"t":"reply","id":id,"ok":true,"result":{"mid":mid,"decision":decision,"prompt":prompt,"needs_row":needs_row}})]
+                        }
+                        Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
+                    }
+                }
+                _ => vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})],
+            }
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,5 +380,53 @@ mod tests {
         // Once the person answers (sets bot.tools.link-mac), the prompt no longer fires.
         hub.commit(&json!({"$":"SettingSet","key":"bot.tools.link-mac","value":"allow","at":1})).await.unwrap();
         assert!(second_machine_prompt_now(&hub, "Bub", "Cloud VM").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rpc_second_machine_get_and_act_roundtrip_on_live_hub() {
+        use crate::api::RpcHandler;
+        let home = crate::plat::tmp::dir("second-machine-rpc");
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: home.to_path_buf(),
+                version: "0.18.0".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+        super::super::install_rpcs(&hub);
+        assert!(hub.rpc_for("prompt.second_machine.get").is_some());
+        assert!(hub.rpc_for("prompt.second_machine.act").is_some());
+        hub.mirrors().set_names(Arc::new(|| vec![("link-bench".into(), "Lab Bench".into())]));
+
+        let who = crate::api::Caller { gen: "1".into(), client: 1 };
+        let h = PromptRpc;
+        let r1 = h
+            .call(&hub, &who, &json!(1), "prompt.second_machine.get", &json!({"bot":"Bub","home":"Cloud VM"}))
+            .await;
+        assert_eq!(r1[0]["ok"], true);
+        assert_eq!(r1[0]["result"]["prompt"]["target_mid"], "link-bench");
+        assert_eq!(r1[0]["result"]["needs_row"]["kind"], "second_machine_prompt");
+        assert_eq!(r1[0]["result"]["needs_row"]["label_key"], "prompt.second.machine");
+
+        let r2 = h
+            .call(
+                &hub,
+                &who,
+                &json!(2),
+                "prompt.second_machine.act",
+                &json!({"mid":"link-bench","action":"allow_tools","bot":"Bub","home":"Cloud VM"}),
+            )
+            .await;
+        assert_eq!(r2[0]["ok"], true, "act failed: {}", r2[0]);
+        assert_eq!(r2[0]["result"]["decision"], "allow");
+        assert!(r2[0]["result"]["prompt"].is_null());
+        assert!(r2[0]["result"]["needs_row"].is_null());
+        assert_eq!(hub.setting("bot.tools.link-bench").await.as_deref(), Some("allow"));
     }
 }
