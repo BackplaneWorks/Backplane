@@ -27,6 +27,7 @@ cleanup() {
     rm -rf "$W"
 }
 trap cleanup EXIT
+trap "exit 143" INT TERM HUP
 "$M" hs-mac-mini "mkdir -p $MAC_DIR/mobile"
 RSYNC_RSH=$M rsync -a --delete --exclude build --exclude Backplane/SolidCraftWeb.bundle "$ROOT/mobile/ios/" "hs-mac-mini:$MAC_DIR/mobile/ios/"
 RSYNC_RSH=$M rsync -a "$HERE/ios-mac.sh" "hs-mac-mini:$MAC_DIR/ios-mac.sh"
@@ -58,6 +59,19 @@ hold() { sed -n '/^{"hold":/p' "$dir/transcript" | head -1; }
 field() { hold | jq -r ".$1"; }
 
 failed=0
+if start ios-memory-discovery "$HERE/ios-m3b-rig.py" conflict; then
+    hold | jq 'del(.token, .base, .home)' > "$OUT/ios-memory-discovery.hub.json"
+else
+    failed=1
+fi
+stop
+
+start ios-needs-ja "$HERE/states.py" hold prompt
+hold | python3 -I "$HERE/ios-hub-says.py" prompt > "$OUT/ios-needs-ja-before.hub.json"
+field token | mac prompt ja "$PRESENCE_PORT_A" allow || failed=1
+hold | python3 -I "$HERE/ios-hub-says.py" prompt > "$OUT/ios-needs-ja-after.hub.json"
+stop
+
 for lang in en ja; do
     start "ios-delivery-$lang" "$HERE/ios-m3b-rig.py" delivery
     printf 'sleep\n' >&9
@@ -78,13 +92,4 @@ for lang in en ja; do
     stop
 done
 
-start ios-memory-discovery "$HERE/ios-m3b-rig.py" conflict
-hold | jq 'del(.token, .base, .home)' > "$OUT/ios-memory-discovery.hub.json"
-stop
-
-start ios-needs-ja "$HERE/states.py" hold prompt
-hold | python3 -I "$HERE/ios-hub-says.py" prompt > "$OUT/ios-needs-ja-before.hub.json"
-field token | mac prompt ja "$PRESENCE_PORT_A" allow || failed=1
-hold | python3 -I "$HERE/ios-hub-says.py" prompt > "$OUT/ios-needs-ja-after.hub.json"
-stop
 exit "$failed"

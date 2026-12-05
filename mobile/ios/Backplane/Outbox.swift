@@ -53,7 +53,7 @@ struct DDelivery: Decodable, Equatable {
         // Thread sends may put the destination machine in the bot slot.
         if let bot, values["bot"] != nil { values["bot"] = bot }
         if let machine, values["machine"] != nil { values["machine"] = machine }
-        return Tr.said(label_key, values.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        return DPresenceArg.line(label_key, values: values)
     }
 }
 
