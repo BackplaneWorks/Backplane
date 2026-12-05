@@ -306,6 +306,10 @@ pub fn render_task_rows(
                         .border_color(c("line"))
                         .text_color(c("text"))
                 };
+                if crate::art::rects_on() {
+                    let rn = format!("task-act:{action_id}:{act_id}");
+                    btn = btn.relative().child(crate::art::probe_rect(rn));
+                }
                 btns = btns.child(btn.child(act_label.clone()).on_click(cx.listener(
                     move |this, _, _, _| {
                         let _ = this.tx.try_send(task_action_cmd(&bot_id, &action_id, &act_id_cl));
