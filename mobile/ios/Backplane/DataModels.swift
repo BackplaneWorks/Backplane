@@ -345,6 +345,15 @@ struct DProject: Codable, Equatable, Identifiable {
 }
 
 struct DThread: Codable, Equatable, Identifiable, NestedThread {
+    /// Translate the hub's model chip settings while retaining provider and model names.
+    static func modelChip(_ chip: String) -> String {
+        let fields = chip.components(separatedBy: " / ")
+        guard fields.count == 3 else { return chip }
+        let model = fields[1] == "default" ? Tr.k("ios.model.default") : fields[1]
+        let level = fields[2] == "auto" ? Tr.k("model.level.auto") : fields[2]
+        return [fields[0], model, level].joined(separator: " / ")
+    }
+
     var id: String
     var project: String
     var title: String
