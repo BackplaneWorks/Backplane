@@ -242,8 +242,75 @@ done
     println!("BENCH {:<44} cold={cold_ms:7.2}ms  spawns={}", "e2e agy Turn 1 (cold, 200ms CLI boot)", ag2.stats.procs_spawned.load(Relaxed));
     report("e2e agy Turns 2..11 (warm)", warm_ms);
 
+    // 10. End-to-end claude warm turns & codex pre-flight turns (cross-provider parity)
+    make_exec(&bin_dir.join("claude"), r#"#!/bin/sh
+printf '{"type":"system","subtype":"init","session_id":"cl-bench-1"}\n'
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}}\n'
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}\n'
+  printf '{"type":"result","subtype":"success","is_error":false,"session_id":"cl-bench-1","result":"ok"}\n'
+done
+"#);
+    make_exec(&bin_dir.join("codex"), r#"#!/bin/sh
+printf '{"type":"thread.started","thread_id":"cx-bench-1"}\n'
+printf '{"type":"item.delta","text":"ok"}\n'
+printf '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"ok"}}\n'
+printf '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}\n'
+"#);
+    let home3 = tmp.join("hub-home-cc");
+    std::fs::create_dir_all(&home3).unwrap();
+    let log3 = format!(
+        "{{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"W\",\"root\":{},\"at\":1700000000}}\n\
+         {{\"$\":\"ThreadCreated\",\"id\":\"t-cl\",\"project\":\"p1\",\"title\":\"Claude\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000001}}\n\
+         {{\"$\":\"ThreadCreated\",\"id\":\"t-cx\",\"project\":\"p1\",\"title\":\"Codex\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"codex\",\"model\":\"\",\"at\":1700000002}}\n",
+        serde_json::to_string(&work_s).unwrap()
+    );
+    std::fs::write(home3.join("events.jsonl"), log3).unwrap();
+    let hub3 = Hub::start(
+        Cfg { home: home3.clone(), version: "0.1.0-bench".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+        Arc::new(Canned { reply: json!({}) }),
+    ).await.unwrap();
+    let ag3 = Agents::start_host(hub3.clone(), Cli::standin(&bin_dir), host::HostInfo { home: home3.clone(), ..Default::default() }).await.unwrap();
+
+    let mut cl_warm = Vec::new();
+    let mut cl_cold = 0.0;
+    for i in 0..11 {
+        let from = hub3.store.len();
+        let t0 = Instant::now();
+        ag3.deliver_person("t-cl", &format!("cm-{i}"), &format!("hi {i}"), vec![]).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let evs: Vec<Value> = hub3.store.range(from, usize::MAX).unwrap().iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            if evs.iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "completed") { break }
+            assert!(Instant::now() < deadline, "claude turn {i} timed out; evs={evs:?}");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let dt = t0.elapsed().as_secs_f64() * 1000.0;
+        if i == 0 { cl_cold = dt; } else { cl_warm.push(dt); }
+    }
+    println!("BENCH {:<44} cold={cl_cold:7.2}ms  spawns={}", "e2e claude Turn 1 (cold)", ag3.stats.procs_spawned.load(Relaxed));
+    report("e2e claude Turns 2..11 (warm)", cl_warm);
+
+    let mut cx_ms = Vec::new();
+    for i in 0..10 {
+        let from = hub3.store.len();
+        let t0 = Instant::now();
+        ag3.deliver_person("t-cx", &format!("xm-{i}"), &format!("hi {i}"), vec![]).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let evs: Vec<Value> = hub3.store.range(from, usize::MAX).unwrap().iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            if evs.iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "completed") { break }
+            assert!(Instant::now() < deadline, "codex turn {i} timed out; evs={evs:?}");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        cx_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    report("e2e codex Turns 1..10 (pre-flight+spawn)", cx_ms);
+
     ag.shutdown();
     ag2.shutdown();
+    ag3.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -317,13 +384,58 @@ done
     run_turn(&hub, &ag, "m4", "mode change", vec![json!({"$":"ModesSet","id":"t1","runtime":"auto","interaction":"","model":"","at":1700000010})], "completed").await;
     assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2, "mode change must respawn persistent agy");
 
-    // Turn 5: turn.failed runs on the warm process (still 2 spawns), then kills it so Turn 6 starts fresh (3 spawns)
+    // Turn 5: speed tier change invalidates key -> respawns
+    run_turn(&hub, &ag, "m5s", "speed change", vec![json!({"$":"SettingSet","key":"speed.t1","value":"fast","at":1700000011})], "completed").await;
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 3, "speed change must respawn persistent agy");
+
+    // Turn 6: turn.failed runs on the warm process (still 3 spawns), then kills it so Turn 7 starts fresh (4 spawns)
     run_turn(&hub, &ag, "m5", "FAIL_NOW", vec![], "failed").await;
-    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2, "failed turn should have reused warm process before terminating it");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 3, "failed turn should have reused warm process before terminating it");
     run_turn(&hub, &ag, "m6", "recover", vec![], "completed").await;
-    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 3, "failed persistent turn must respawn on next turn");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 4, "failed persistent turn must respawn on next turn");
 
     ag.shutdown();
+}
+
+#[test]
+fn mcp_keep_alive_does_not_retry_mid_response_failure() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let hp = l.local_addr().unwrap().to_string();
+    let hits2 = hits.clone();
+    std::thread::spawn(move || {
+        // First request succeeds with keep-alive so the socket enters the pool.
+        let (mut s, _) = l.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = s.read(&mut buf);
+        hits2.fetch_add(1, Ordering::SeqCst);
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+        let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}", body.len());
+        let _ = s.write_all(resp.as_bytes());
+        // Second request on the SAME pooled socket: send partial headers+body, then drop mid-response!
+        let _ = s.read(&mut buf);
+        hits2.fetch_add(1, Ordering::SeqCst);
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{\"jsonrpc\":");
+        drop(s);
+        // Listen briefly in case buggy retry logic tries to open a second connection.
+        let _ = l.set_nonblocking(true);
+        for _ in 0..20 {
+            if let Ok((mut s2, _)) = l.accept() {
+                let _ = s2.read(&mut buf);
+                hits2.fetch_add(1, Ordering::SeqCst);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let r1 = mcp_stdio::post(&hp, "/mcp/t?k=1", r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).unwrap();
+    assert_eq!(r1.0, 200);
+    let r2 = mcp_stdio::post(&hp, "/mcp/t?k=1", r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"thread_send"}}"#);
+    assert!(r2.is_err(), "mid-response truncation must return Err, not succeed: {r2:?}");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "must NOT double-POST a request that failed mid-response");
 }
 
 #[tokio::test(flavor = "multi_thread")]

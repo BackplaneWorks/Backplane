@@ -3,9 +3,10 @@
 //! loopback, one JSON reply or 202 for a notification), and the reply is written to stdout as one line. Requests run side by side (a
 //! thread_wait may hold its reply a long time), their replies written whole, one at a time.
 use std::collections::HashMap;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The loopback endpoint of an `http://127.0.0.1:PORT/path?query` URL: (host:port, path?query). None for anything else.
 pub fn endpoint(url: &str) -> Option<(String, String)> {
@@ -15,31 +16,55 @@ pub fn endpoint(url: &str) -> Option<(String, String)> {
     Some((hp.to_string(), path.to_string()))
 }
 
-static POOL: OnceLock<Mutex<HashMap<String, Vec<TcpStream>>>> = OnceLock::new();
+static POOL: OnceLock<Mutex<HashMap<String, Vec<(TcpStream, Instant)>>>> = OnceLock::new();
 const MAX_IDLE_PER_HOST: usize = 8;
+/// Discard pooled sockets idle past 45s (well under the hub's 60s keep-alive idle timeout).
+const POOL_MAX_IDLE: Duration = Duration::from_secs(45);
 
 fn pool_take(hp: &str) -> Option<TcpStream> {
-    POOL.get_or_init(Default::default).lock().unwrap().get_mut(hp).and_then(Vec::pop)
+    let now = Instant::now();
+    let mut g = POOL.get_or_init(Default::default).lock().unwrap();
+    let v = g.get_mut(hp)?;
+    while let Some((s, at)) = v.pop() {
+        if now.saturating_duration_since(at) < POOL_MAX_IDLE { return Some(s) }
+    }
+    None
 }
 fn pool_put(hp: &str, s: TcpStream) {
     let mut g = POOL.get_or_init(Default::default).lock().unwrap();
     if g.len() > 32 { g.clear(); }
     let v = g.entry(hp.to_string()).or_default();
-    if v.len() < MAX_IDLE_PER_HOST { v.push(s); }
+    if v.len() < MAX_IDLE_PER_HOST { v.push((s, Instant::now())); }
 }
 
-fn post_on(s: &mut TcpStream, hp: &str, path: &str, body: &str) -> std::io::Result<(u16, String, bool)> {
+enum PostErr {
+    /// Safe to retry on a fresh connection: write failed or server closed the idle socket before sending any response bytes.
+    StaleBeforeResponse(std::io::Error),
+    /// Do NOT retry: error occurred after response bytes started arriving (avoids double-executing mutating `tools/call`).
+    Fatal(std::io::Error),
+}
+impl PostErr {
+    fn into_io(self) -> std::io::Error { match self { Self::StaleBeforeResponse(e) | Self::Fatal(e) => e } }
+}
+
+fn post_on(s: &mut TcpStream, hp: &str, path: &str, body: &str) -> Result<(u16, String, bool), PostErr> {
     let req = format!("POST {path} HTTP/1.1\r\nHost: {hp}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}", body.len());
-    s.write_all(req.as_bytes())?;
+    s.write_all(req.as_bytes()).map_err(PostErr::StaleBeforeResponse)?;
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 8192];
     let head_end = loop {
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break pos + 4 }
-        let n = s.read(&mut tmp)?;
-        if n == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "EOF reading HTTP response headers"));
+        match s.read(&mut tmp) {
+            Ok(0) => {
+                let err = std::io::Error::new(ErrorKind::UnexpectedEof, "EOF reading HTTP response headers");
+                return Err(if buf.is_empty() { PostErr::StaleBeforeResponse(err) } else { PostErr::Fatal(err) });
+            }
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(e) => {
+                let stale = buf.is_empty() && matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe);
+                return Err(if stale { PostErr::StaleBeforeResponse(e) } else { PostErr::Fatal(e) });
+            }
         }
-        buf.extend_from_slice(&tmp[..n]);
     };
     let head = String::from_utf8_lossy(&buf[..head_end - 4]);
     let status = head.split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok()).unwrap_or(0);
@@ -59,33 +84,38 @@ fn post_on(s: &mut TcpStream, hp: &str, path: &str, body: &str) -> std::io::Resu
         if buf.len() < total {
             buf.reserve(total - buf.len());
             while buf.len() < total {
-                let n = s.read(&mut tmp)?;
-                if n == 0 { break }
+                let n = s.read(&mut tmp).map_err(PostErr::Fatal)?;
+                if n == 0 {
+                    return Err(PostErr::Fatal(std::io::Error::new(ErrorKind::UnexpectedEof, "truncated HTTP response body")));
+                }
                 buf.extend_from_slice(&tmp[..n]);
             }
         }
-        let end = total.min(buf.len());
-        let ok_keep = keep_alive && buf.len() == total;
-        let body_str = String::from_utf8_lossy(&buf[head_end..end]).into_owned();
-        Ok((status, body_str, ok_keep))
+        let body_str = String::from_utf8_lossy(&buf[head_end..total]).into_owned();
+        Ok((status, body_str, keep_alive && buf.len() == total))
     } else {
-        s.read_to_end(&mut buf)?;
+        s.read_to_end(&mut buf).map_err(PostErr::Fatal)?;
         let body_str = String::from_utf8_lossy(&buf[head_end..]).into_owned();
         Ok((status, body_str, false))
     }
 }
 
-/// One POST: the reply's status and body. Reuses a pooled HTTP/1.1 keep-alive connection when available.
+/// One POST: the reply's status and body. Reuses a pooled HTTP/1.1 keep-alive connection when available,
+/// retrying on a fresh socket ONLY if the pooled socket failed before any response bytes arrived.
 pub fn post(hp: &str, path: &str, body: &str) -> std::io::Result<(u16, String)> {
     if let Some(mut s) = pool_take(hp) {
-        if let Ok((status, resp, keep)) = post_on(&mut s, hp, path, body) {
-            if keep { pool_put(hp, s); }
-            return Ok((status, resp));
+        match post_on(&mut s, hp, path, body) {
+            Ok((status, resp, keep)) => {
+                if keep { pool_put(hp, s); }
+                return Ok((status, resp));
+            }
+            Err(PostErr::StaleBeforeResponse(_)) => {}
+            Err(PostErr::Fatal(e)) => return Err(e),
         }
     }
     let mut s = TcpStream::connect(hp)?;
     let _ = s.set_nodelay(true);
-    let (status, resp, keep) = post_on(&mut s, hp, path, body)?;
+    let (status, resp, keep) = post_on(&mut s, hp, path, body).map_err(PostErr::into_io)?;
     if keep { pool_put(hp, s); }
     Ok((status, resp))
 }
