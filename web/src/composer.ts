@@ -3,6 +3,7 @@
 // slash-command popup (hello.commands), mentions popup, and bottom toolbar row
 // with model chip on the left and accent-blue Send / red Stop on the right.
 import { parsePauseNotice, renderPauseNotice } from "./budget-notice";
+import { renderDeliveryLadder, type DeliveryView } from "./delivery-ladder";
 import { applyTriggerChoice, findTriggerAtCaret } from "./composer-triggers";
 import { ComposerPills } from "./composer-pills";
 import type { MessageRef } from "./user-refs";
@@ -187,6 +188,7 @@ export class ComposerView {
   private usagePopoverOpen = false;
   private usageReqSeq = 0;
   private noticesEl: HTMLElement;
+  private deliveryEl: HTMLElement;
   private onDocMouseDown: (e: MouseEvent) => void;
   private onDocKeyDown: (e: KeyboardEvent) => void;
   private planChipBtn: HTMLButtonElement;
@@ -411,6 +413,10 @@ export class ComposerView {
     this.noticesEl.className = "bp-composer-notices";
     this.noticesEl.setAttribute("data-testid", "composer-notices");
 
+    this.deliveryEl = document.createElement("div");
+    this.deliveryEl.className = "bp-composer-delivery";
+    this.deliveryEl.setAttribute("data-testid", "composer-delivery");
+
     this.usageBtn = document.createElement("button");
     this.usageBtn.type = "button";
     this.usageBtn.className = "bp-composer-usage bp-hidden";
@@ -427,7 +433,7 @@ export class ComposerView {
 
     btns.append(this.usageBtn, this.attachBtn, this.voiceBtn, this.stopBtn, this.sendBtn);
     bar.append(modelWrap, this.planChipBtn, this.memoryEl, btns);
-    inner.append(this.noticesEl, this.usagePopoverEl, this.modelPickerEl, this.popupEl, this.errorEl, this.replyEl, this.attachStripEl, this.planBarEl, this.fileInput, this.pills.field, bar);
+    inner.append(this.noticesEl, this.deliveryEl, this.usagePopoverEl, this.modelPickerEl, this.popupEl, this.errorEl, this.replyEl, this.attachStripEl, this.planBarEl, this.fileInput, this.pills.field, bar);
     wrap.appendChild(inner);
     container.appendChild(wrap);
 
@@ -583,6 +589,18 @@ export class ComposerView {
       this.noticesEl.appendChild(
         renderPauseNotice(qn, "quota", (action) => this.cb.onQuotaAction?.(action)),
       );
+    }
+  }
+
+  public setDeliveryRows(
+    rows: Array<{ msg?: string; delivery?: DeliveryView | null }> | null | undefined,
+    onAction?: (actionId: string, messageId: string) => void,
+  ): void {
+    this.deliveryEl.replaceChildren();
+    for (const r of rows || []) {
+      if (!r?.delivery) continue;
+      const el = renderDeliveryLadder(r.delivery, onAction);
+      if (el) this.deliveryEl.appendChild(el);
     }
   }
 

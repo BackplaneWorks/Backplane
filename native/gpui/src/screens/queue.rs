@@ -6,10 +6,11 @@ use gpui::{prelude::*, *};
 use serde_json::{json, Value};
 
 #[derive(Debug, PartialEq)]
-pub struct Row { pub msg: String, pub tag: String, pub text: String, pub buttons: Vec<(String, String, String)> }
+pub struct Row { pub msg: String, pub tag: String, pub text: String, pub buttons: Vec<(String, String, String)>, pub delivery: Option<Value> }
 pub fn rows(thread: &Value) -> Vec<Row> {
     thread["queue"].as_array().into_iter().flatten().filter(|r| r["msg"].is_string()).map(|r| Row { msg: string(r, "msg"), tag: string(r, "tag"), text: string(r, "text"),
-        buttons: r["buttons"].as_array().into_iter().flatten().map(|b| (string(b, "label"), string(b, "action"), string(b, "value"))).filter(|b| !b.1.is_empty()).collect() }).collect()
+        buttons: r["buttons"].as_array().into_iter().flatten().map(|b| (string(b, "label"), string(b, "action"), string(b, "value"))).filter(|b| !b.1.is_empty()).collect(),
+        delivery: r.get("delivery").filter(|v| v.is_object()).cloned() }).collect()
 }
 
 pub fn strip(cx: &mut Context<Backplane>, light: bool, thread: &Value, unsent: &[Value]) -> Option<AnyElement> {
@@ -20,7 +21,10 @@ pub fn strip(cx: &mut Context<Backplane>, light: bool, thread: &Value, unsent: &
     let more = string(thread, "queued");
     Some(div().id("queue-strip").border_1().border_color(c("line")).bg(c("panel")).flex().flex_col().text_size(crate::scale::tpx(12.))
         .children(rs.into_iter().enumerate().map(|(i, r)| {
-            div().id(("queue-row", i)).flex().items_center().gap_2().px_2().py(px(3.)).when(i > 0, |d| d.border_t_1().border_color(c("line")))
+            let edit_val = r.buttons.iter().find(|b| b.1 == "o-edit").map(|b| b.2.clone()).unwrap_or_else(|| format!("{}\u{1f}{}", r.msg, r.text));
+            let remove_val = r.msg.clone();
+            let delivery_el = r.delivery.as_ref().and_then(|d| super::delivery_ladder::row_el(cx, light, i, d, edit_val, remove_val));
+            let line = div().id(("queue-row", i)).flex().items_center().gap_2().px_2().py(px(3.)).when(i > 0, |d| d.border_t_1().border_color(c("line")))
                 .child(div().flex_shrink_0().w(crate::scale::tpx(56.)).text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(crate::i18n::trs(&r.tag).to_uppercase()))
                 // w_0: a long line must not size the composer's column by its unwrapped width (the draft box then stopped growing and its text ran under the chips)
                 .child(div().flex_1().w_0().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(r.text))
@@ -37,7 +41,8 @@ pub fn strip(cx: &mut Context<Backplane>, light: bool, thread: &Value, unsent: &
                             if action == "q-edit" { this.await_completion(cx); this.want_focus = true; }
                             let _ = this.tx.try_send(Command::Action(action.clone(), value.clone())); cx.notify();
                         }))
-                })).into_any_element()
+                }));
+            div().flex().flex_col().child(line).children(delivery_el).into_any_element()
         }).collect::<Vec<_>>())
         .when(!more.is_empty(), |d| d.child(div().px_2().py(px(2.)).border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(more)))
         .into_any_element())
@@ -50,7 +55,7 @@ mod tests {
     use serde_json::json;
     #[test] fn the_hubs_queue_rows_are_read_and_a_thread_without_one_has_none() {
         let t = json!({"queue": [{"msg": "m1", "tag": "Held", "text": "first", "buttons": [{"label": "Send", "action": "q-steer", "value": "m1"}, {"label": "x", "action": "", "value": ""}]}], "queued": "2 more"});
-        assert_eq!(rows(&t), vec![Row { msg: "m1".into(), tag: "Held".into(), text: "first".into(), buttons: vec![("Send".into(), "q-steer".into(), "m1".into())] }]);
+        assert_eq!(rows(&t), vec![Row { msg: "m1".into(), tag: "Held".into(), text: "first".into(), buttons: vec![("Send".into(), "q-steer".into(), "m1".into())], delivery: None }]);
         assert!(rows(&json!({"queue": []})).is_empty() && rows(&Value::Null).is_empty());
     }
 }

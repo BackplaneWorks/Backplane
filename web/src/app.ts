@@ -7,6 +7,9 @@ import { AddProjectDialog } from "./addproject";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
 import { ComposerView, type MentionItem, type SlashCommand } from "./composer";
+import type { DeliveryView } from "./delivery-ladder";
+import { renderMemoryConflicts, type MemoryConflictCard } from "./memory-conflicts";
+import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./second-machine";
 import { onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
@@ -826,11 +829,57 @@ function mountApp(): void {
     (a) => hub.rpc("work.act", a).then(() => undefined));
 
   // what waits for the agent, over the composer (queue-strip.ts): read again whenever it may have moved
+  const m7LiveEl = document.createElement("div");
+  m7LiveEl.className = "bp-m7-live";
+  m7LiveEl.setAttribute("data-testid", "m7-live-cards");
+  m7LiveEl.style.display = "none";
+  m7LiveEl.style.flexDirection = "column";
+  m7LiveEl.style.gap = "8px";
+  m7LiveEl.style.padding = "6px 8px";
+
+  function mountM7IntoFocus(hasCards: boolean): void {
+    const emptyEl = sidebarEl.querySelector(".bp-focus-clear") as HTMLElement | null;
+    const focusHost = emptyEl?.parentElement ?? (sidebarEl.querySelector('[data-testid="sidebar-list"]') as HTMLElement | null);
+    if (focusHost && m7LiveEl.parentElement !== focusHost) {
+      if (emptyEl) focusHost.insertBefore(m7LiveEl, emptyEl);
+      else focusHost.prepend(m7LiveEl);
+    }
+    if (emptyEl) emptyEl.style.display = hasCards ? "none" : "";
+    m7LiveEl.style.display = hasCards ? "flex" : "none";
+  }
+
+  async function refreshM7Live(): Promise<void> {
+    try {
+      const [smRes, mcRes] = await Promise.all([
+        hub.rpc("prompt.second_machine.get", {}).catch(() => null) as Promise<{ prompt?: SecondMachinePromptView | null } | null>,
+        hub.rpc("bot.memory.conflicts", { uid: "uber" }).catch(() => null) as Promise<{ conflicts?: MemoryConflictCard[] } | null>,
+      ]);
+      m7LiveEl.replaceChildren();
+      if (smRes?.prompt) {
+        const el = renderSecondMachinePrompt(smRes.prompt, { readOnly: true });
+        if (el) m7LiveEl.appendChild(el);
+      }
+      if (mcRes?.conflicts?.length) {
+        const el = renderMemoryConflicts(mcRes.conflicts, { readOnly: true });
+        if (el) m7LiveEl.appendChild(el);
+      }
+      mountM7IntoFocus(m7LiveEl.childElementCount > 0);
+    } catch { /* keep current cards */ }
+  }
+
   async function refreshQueue(thread: string): Promise<void> {
     if (!thread || !hub.hasFeature("queue")) return;
     try {
-      const q = parseQueue(await hub.rpc("thread.queue", { thread }));
-      if (thread === selectedThreadId) queueStrip.set(thread, q);
+      const raw = await hub.rpc("thread.queue", { thread }) as { rows?: Array<{ msg?: string; delivery?: DeliveryView | null }> };
+      const q = parseQueue(raw);
+      if (thread === selectedThreadId) {
+        queueStrip.set(thread, q);
+        composer.setDeliveryRows(raw?.rows, (actionId, msgId) => {
+          if (actionId === "remove" || actionId === "cancel") {
+            void hub.rpc("outbox.remove", { of: thread, msg: msgId }).finally(() => { void refreshQueue(thread); });
+          }
+        });
+      }
     } catch { /* the strip keeps what it shows */ }
   }
   const queueStrip = new QueueStrip(centerEl, async (thread, b) => {
@@ -2699,6 +2748,7 @@ function mountApp(): void {
       presenceInfo = hello.presence ?? null;
       sidebar.setHome(homeInfo, presenceInfo);
       sidebar.setFleet(hello.fleet ?? null);
+      void refreshM7Live();
       applyNoProvider(parseNoProvider(hello.noProvider));
       if (settings.isOpen()) void settings.refresh();
       renderConnStatus(state);
@@ -2713,7 +2763,7 @@ function mountApp(): void {
       } else {
         helloCommands = [];
       }
-      void loadLists();
+      void loadLists().then(() => refreshM7Live());
       // a clone's pushes may have been missed while the socket was down
       addProject.reconcile();
     } else {
@@ -2863,6 +2913,7 @@ function mountApp(): void {
       }
       case "fleet": {
         sidebar.setFleet((p.fleet as FleetInfo | null | undefined) ?? null);
+        void refreshM7Live();
         break;
       }
       case "presence": {

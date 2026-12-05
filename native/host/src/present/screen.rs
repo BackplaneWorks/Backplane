@@ -1068,6 +1068,15 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
         if let Some(rows)=shown["bots"].as_array_mut() { if let Some(row)=rows.iter_mut().find(|r|r["id"]==json!(key)) {
             row["sel"]=json!(true); b["mood"]=row["mood"].clone(); b["note"]=row["note"].clone(); b["cat"]=row["cat"].clone();
         } }
+        let conflict_uid = st.settings.get("uber.uid").filter(|u| !u.is_empty()).map(String::as_str).unwrap_or(&id);
+        let cards = super::fleet::mem_conflict::conflict_cards_of(st, conflict_uid, |mid| {
+            if mid == "local" { return crate::plat::hub::hostname(); }
+            mid.to_string()
+        });
+        if !cards.is_empty() {
+            b["memoryConflicts"] = json!(cards);
+            b["memoryConflictUid"] = json!(conflict_uid);
+        }
         shown["bot"]=b;
     }
     if room_page.is_object() { shown["bot"]=room_page.clone();

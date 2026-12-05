@@ -2,6 +2,7 @@
 // General (Appearance: Theme & Language), Agents and tools (AI providers),
 // Connect (Devices & browser, Machines).
 import { getLocale, t, trs } from "./i18n";
+import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
 import type { NoProviderNotice } from "./provider-notice";
 import {
   BUDGET_PRESETS,
@@ -58,6 +59,7 @@ export interface SettingsRow {
   head?: string;
   text?: string;
   detail?: string;
+  costCard?: CloudVmCostCardView;
   buttons?: SettingsRowButton[];
 }
 
@@ -2044,6 +2046,10 @@ export class SettingsModal {
           titleWrap.appendChild(pill);
         }
         info.appendChild(titleWrap);
+        if (r.costCard) {
+          const cc = renderCloudCostCard(r.costCard, { showButtons: false });
+          if (cc) info.appendChild(cc);
+        }
         rowEl.appendChild(info);
 
         if (r.buttons?.length) {

@@ -417,6 +417,11 @@ impl Backplane {
                 }
             }
         }
+        if tab == "focus" {
+            if let Some(sm) = super::second_machine::prompt_el(cx, light, &self.data["secondMachinePrompt"]) {
+                rows.push(div().px_2().py_1().child(sm).into_any_element());
+            }
+        }
         // Focus with nothing in it: a calm line, so an empty tab does not read as a broken one
         if rows.len() == from && tab == "focus" && !searching {
             rows.push(div().pl(px(super::sidetabs::GUTTER)).pr_3().pt(px(14.)).text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs("Nothing needs you. Nothing is running.")).into_any_element());

@@ -146,19 +146,13 @@ pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
             None,
             vec![arg_str("bot", &facts.bot_name), arg_str("machine", home_name)],
             "neutral",
-            vec![
-                act("wait", "delivery.action.wait"),
-                act("cancel", "delivery.action.cancel"),
-            ],
+            vec![act("cancel", "delivery.action.cancel")],
         ),
         DeliveryStage::TargetAsleep {
             target_name,
             has_alternates,
         } => {
-            let mut actions = vec![
-                act("wait", "delivery.action.wait"),
-                act("cancel", "delivery.action.cancel"),
-            ];
+            let mut actions = vec![act("cancel", "delivery.action.cancel")];
             if *has_alternates {
                 actions.push(act("choose_machine", "delivery.action.choose.machine"));
             }
@@ -308,7 +302,7 @@ mod tests {
         });
         assert_eq!(ha.label_key, "delivery.home.asleep");
         let ha_ids: Vec<&str> = ha.allowed_actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ha_ids, vec!["wait", "cancel"]);
+        assert_eq!(ha_ids, vec!["cancel"]);
         assert!(!ha_ids.contains(&"takeover") && !ha_ids.contains(&"choose_machine"));
 
         // Target asleep with alternates offers choose_machine; without alternates omits dead button.
@@ -318,7 +312,7 @@ mod tests {
             stage: DeliveryStage::TargetAsleep { target_name: "Lab Mac".into(), has_alternates: true },
         });
         let ta_alt_ids: Vec<&str> = ta_alt.allowed_actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ta_alt_ids, vec!["wait", "cancel", "choose_machine"]);
+        assert_eq!(ta_alt_ids, vec!["cancel", "choose_machine"]);
 
         let ta_no_alt = delivery_of(&DeliveryFacts {
             message_id: "m4".into(),
@@ -326,7 +320,7 @@ mod tests {
             stage: DeliveryStage::TargetAsleep { target_name: "Lab Mac".into(), has_alternates: false },
         });
         let ta_no_ids: Vec<&str> = ta_no_alt.allowed_actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ta_no_ids, vec!["wait", "cancel"]);
+        assert_eq!(ta_no_ids, vec!["cancel"]);
 
         // Failed to send rung offers Edit/Remove with attention tone and closed DeliveryFailCode.
         let failed = delivery_of(&DeliveryFacts {
