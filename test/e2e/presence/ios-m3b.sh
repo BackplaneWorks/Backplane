@@ -82,11 +82,14 @@ if [ "$MODE" = all ] || [ "$MODE" = memory ]; then
 fi
 if [ "$MODE" = memory ]; then exit "$failed"; fi
 
-start ios-needs-ja "$HERE/states.py" hold prompt
-hold | python3 -I "$HERE/ios-hub-says.py" prompt > "$OUT/ios-needs-ja-before.hub.json"
-field token | mac prompt ja "$PRESENCE_PORT_A" allow || failed=1
-hold | python3 -I "$HERE/ios-hub-says.py" prompt > "$OUT/ios-needs-ja-after.hub.json"
-stop
+if [ "$MODE" = all ] || [ "$MODE" = needs ]; then
+    start ios-needs-ja "$HERE/states.py" hold prompt
+    hold | python3 -I "$HERE/ios-hub-says.py" prompt > "$OUT/ios-needs-ja-before.hub.json"
+    field token | mac prompt ja "$PRESENCE_PORT_A" allow || failed=1
+    hold | python3 -I "$HERE/ios-hub-says.py" prompt > "$OUT/ios-needs-ja-after.hub.json"
+    stop
+fi
+if [ "$MODE" = needs ]; then exit "$failed"; fi
 
 for lang in en ja; do
     start "ios-delivery-$lang" "$HERE/ios-m3b-rig.py" delivery

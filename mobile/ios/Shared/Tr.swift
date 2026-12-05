@@ -16,6 +16,15 @@ enum Tr {
         set { if newValue != TrLang.shared.tag { cache.clear(); TrLang.shared.tag = newValue } }
     }
 
+    /// Translate the hub's model chip settings while retaining provider and model names.
+    static func modelChip(_ chip: String) -> String {
+        let fields = chip.components(separatedBy: " / ")
+        guard fields.count == 3 else { return chip }
+        let model = fields[1] == "default" ? k("ios.model.default") : fields[1]
+        let level = fields[2] == "auto" ? k("model.level.auto") : fields[2]
+        return [fields[0], model, level].joined(separator: " / ")
+    }
+
     /// The app's language from the setting: "auto" follows the system.
     static func resolve(_ setting: String, preferred: [String] = Locale.preferredLanguages) -> String {
         if ["en", "ja", "es"].contains(setting) { return setting }

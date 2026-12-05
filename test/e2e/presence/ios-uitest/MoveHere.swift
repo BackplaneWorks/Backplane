@@ -104,6 +104,11 @@ final class MoveHere: XCTestCase {
         shot(base + "before-wake")
         XCTAssertTrue(waitForRemoval())
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", second)).firstMatch.waitForExistence(timeout: 30))
+        // Reopen from the recipient's mirrored history after verifying the live queue cleared.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", second)).firstMatch.waitForExistence(timeout: 30))
+        XCTAssertFalse(status.exists)
         shot(base + "delivered")
     }
 
