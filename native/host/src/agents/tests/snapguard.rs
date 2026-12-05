@@ -293,7 +293,7 @@ done
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"review the board, hold"})).await["ok"], true);
     let ev = until(&hub, from, 30, |ev| ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with(sg::REVIEW_WHY)))).await;
     assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == sg::review_key(T1) && e["value"] == "1"), "review mode on: {ev:?}");
-    assert_eq!(crate::agents::review_mode::bar(ag.world().await.setting(&sg::review_key(T1)))["button"], "Allow edits", "the bar the thread shows");
+    assert_eq!(crate::agents::review_mode::bar(&ag.world().await.setting(&sg::review_key(T1)))["button"], "Allow edits", "the bar the thread shows");
     wait_file(&work.join("seen.log")).await;
     let b = work.join("board.kicad_pcb").to_string_lossy().into_owned();
     let del = json!({"item_ids":[1]});
@@ -309,7 +309,7 @@ done
     let ev = log_from(&hub, from).await;
     assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == sg::review_key(T1) && e["value"] == "0"), "{ev:?}");
     assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("You switched review mode off"))), "logged: {ev:?}");
-    assert_eq!(crate::agents::review_mode::bar(ag.world().await.setting(&sg::review_key(T1)))["button"], "Read-only again");
+    assert_eq!(crate::agents::review_mode::bar(&ag.world().await.setting(&sg::review_key(T1)))["button"], "Read-only again");
     // and back on, at once
     assert_eq!(rpc(&hub, "thread.review", json!({"thread":T1,"on":true})).await["ok"], true);
     assert!(ag.write_guard(T1, &b).await.is_err(), "read-only again");

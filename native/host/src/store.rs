@@ -58,11 +58,67 @@ fn note_bad(log: &Path, at: u64, body: &[u8]) {
 /// the bytes; they never wait for a writer's fsync.
 #[derive(Clone)]
 pub struct Store { inner: std::sync::Arc<Inner>, pub torn_bytes: usize, pub bad: usize }
+/// Disk-backed prefix of the line-offset index (`ckpt/index.bin`), queried via `pread` so millions of
+/// line offsets do not occupy ~60+ MB of anonymous heap RAM.
+struct DiskIdx {
+    file: File,
+    lines: usize,
+    offs_off: u64,
+    lens_off: u64,
+}
+impl DiskIdx {
+    fn get(&self, i: usize) -> std::io::Result<(u64, u32)> {
+        let mut ob = [0u8; 8];
+        let mut lb = [0u8; 4];
+        self.file.read_exact_at(&mut ob, self.offs_off + (i as u64) * 8)?;
+        self.file.read_exact_at(&mut lb, self.lens_off + (i as u64) * 4)?;
+        Ok((u64::from_le_bytes(ob), u32::from_le_bytes(lb)))
+    }
+    fn get_range(&self, a: usize, b: usize, out: &mut Vec<(u64, u32)>) -> std::io::Result<()> {
+        let n = b.saturating_sub(a);
+        if n == 0 { return Ok(()) }
+        let mut ob = vec![0u8; n * 8];
+        let mut lb = vec![0u8; n * 4];
+        self.file.read_exact_at(&mut ob, self.offs_off + (a as u64) * 8)?;
+        self.file.read_exact_at(&mut lb, self.lens_off + (a as u64) * 4)?;
+        for i in 0..n {
+            out.push((crate::ckpt::le64(&ob, i * 8), crate::ckpt::le32(&lb, i * 4)));
+        }
+        Ok(())
+    }
+}
+#[derive(Default)]
+struct IdxStore {
+    disk: Option<DiskIdx>,
+    tail: Vec<(u64, u32)>,
+}
+impl IdxStore {
+    fn len(&self) -> usize { self.disk.as_ref().map_or(0, |d| d.lines) + self.tail.len() }
+    fn get(&self, i: usize) -> Option<(u64, u32)> {
+        let dlines = self.disk.as_ref().map_or(0, |d| d.lines);
+        if i < dlines { self.disk.as_ref()?.get(i).ok() } else { self.tail.get(i - dlines).copied() }
+    }
+    fn range(&self, a: usize, b: usize) -> Option<Vec<(u64, u32)>> {
+        let total = self.len();
+        let b = b.min(total);
+        if a >= b { return Some(vec![]) }
+        let mut out = Vec::with_capacity(b - a);
+        let dlines = self.disk.as_ref().map_or(0, |d| d.lines);
+        if a < dlines {
+            self.disk.as_ref()?.get_range(a, b.min(dlines), &mut out).ok()?;
+        }
+        if b > dlines {
+            out.extend_from_slice(&self.tail[a.saturating_sub(dlines)..b - dlines]);
+        }
+        Some(out)
+    }
+}
+
 struct Inner {
     path: PathBuf,
     read: File,
     w: std::sync::Mutex<W>,
-    idx: std::sync::RwLock<Vec<(u64, u32)>>,
+    idx: std::sync::RwLock<IdxStore>,
     held: std::sync::RwLock<std::collections::HashSet<usize>>,
     rows: std::sync::Mutex<RowCache>,
     att: std::sync::Mutex<AttachCache>,
@@ -135,10 +191,11 @@ struct W { file: File, size: u64, torn: bool }
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         // the saved index (ckpt/index.bin) covers the first part of the log; only the bytes past it are scanned
-        let (mut idx, mut size, mut bad) = match Self::load_index(path) {
-            Some(v) => { crate::ckpt::saved("index", v.0.len()); v }
-            None => Default::default(),
+        let (disk, mut size, mut bad) = match Self::load_index(path) {
+            Some((d, sc, b)) => { crate::ckpt::saved("index", d.lines); (Some(d), sc, b) }
+            None => (None, 0u64, 0usize),
         };
+        let mut tail: Vec<(u64, u32)> = Vec::new();
         let mut torn_bytes = 0usize;
         if path.exists() {
             let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
@@ -153,7 +210,7 @@ impl Store {
                 let body = &buf[..n - 1];
                 PROGRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if !body.is_empty() {
-                    if body.len() > u32::MAX as usize || serde_json::from_str::<IgnoredAny>(&clean(&String::from_utf8_lossy(body))).is_err() { bad += 1; note_bad(path, size, body); } else { idx.push((size, body.len() as u32)) }
+                    if body.len() > u32::MAX as usize || serde_json::from_str::<IgnoredAny>(&clean(&String::from_utf8_lossy(body))).is_err() { bad += 1; note_bad(path, size, body); } else { tail.push((size, body.len() as u32)) }
                 }
                 size += n as u64;
             }
@@ -162,7 +219,7 @@ impl Store {
         let read = File::open(path)?;
         let held = held_lines(path);
         if !held.is_empty() { eprintln!("store: {} log line(s) are quarantined (see quarantine/ in the home)", held.len()); }
-        Ok(Store { inner: std::sync::Arc::new(Inner { path: path.to_path_buf(), read, w: std::sync::Mutex::new(W { file, size, torn: torn_bytes > 0 }), idx: std::sync::RwLock::new(idx), held: std::sync::RwLock::new(held), rows: Default::default(), att: Default::default() }), torn_bytes, bad })
+        Ok(Store { inner: std::sync::Arc::new(Inner { path: path.to_path_buf(), read, w: std::sync::Mutex::new(W { file, size, torn: torn_bytes > 0 }), idx: std::sync::RwLock::new(IdxStore { disk, tail }), held: std::sync::RwLock::new(held), rows: Default::default(), att: Default::default() }), torn_bytes, bad })
     }
     /// Run a fold over line `at` (0-based). A line that panics its fold is quarantined and the fold goes on: one bad record must not stop every start from here on, and this holds for
     /// every fold of the log, whichever thread it is on.
@@ -187,49 +244,144 @@ impl Store {
     fn index_path(log: &Path) -> PathBuf { crate::ckpt::dir(log).join("index.bin") }
     /// The saved index, when it is the index of this log's first bytes: its head and the bytes it ended on hash as they did, and the log is not shorter.
     /// File: one JSON header line, then the offsets (u64 LE) and the lengths (u32 LE) of every line.
-    fn load_index(log: &Path) -> Option<(Vec<(u64, u32)>, u64, usize)> {
-        let raw = std::fs::read(Self::index_path(log)).ok()?;
-        let nl = raw.iter().position(|b| *b == b'\n')?;
-        let h: serde_json::Value = serde_json::from_slice(&raw[..nl]).ok()?;
+    /// Streamed and kept on disk via `pread` so millions of entries occupy ~0 MB of heap RAM.
+    fn load_index(log: &Path) -> Option<(DiskIdx, u64, usize)> {
+        let idx_file = File::open(Self::index_path(log)).ok()?;
+        let flen = idx_file.metadata().ok()?.len();
+        let head_n = flen.min(4096) as usize;
+        let mut hbuf = vec![0u8; head_n];
+        idx_file.read_exact_at(&mut hbuf, 0).ok()?;
+        let nl = hbuf.iter().position(|b| *b == b'\n')?;
+        let h: serde_json::Value = serde_json::from_slice(&hbuf[..nl]).ok()?;
         let (lines, scanned, bad) = (h["lines"].as_u64()? as usize, h["scanned"].as_u64()?, h["bad"].as_u64()? as usize);
         if h["v"].as_u64()? != crate::ckpt::VERSION { return None }
-        let body = &raw[nl + 1..];
-        if Some(body.len()) != lines.checked_mul(12) { return None }
-        // a bit flipped in the middle of the file would point every read at the wrong bytes; files from before the sum still have to pass the walk below
-        if let Some(sum) = h["sum"].as_u64() { if crate::ckpt::fnv(body) != sum { return None } }
+        let offs_off = (nl + 1) as u64;
+        let body_len = (lines as u64).checked_mul(12)?;
+        if flen != offs_off.checked_add(body_len)? { return None }
+        let lens_off = offs_off + (lines as u64) * 8;
+        // Streaming FNV-1a verification without loading the entire 45+ MB file into RAM.
+        if let Some(sum) = h["sum"].as_u64() {
+            let mut hash = 0xcbf29ce484222325u64;
+            let mut pos = offs_off;
+            let end = offs_off + body_len;
+            let mut chunk = vec![0u8; 256 * 1024];
+            while pos < end {
+                let want = ((end - pos) as usize).min(chunk.len());
+                idx_file.read_exact_at(&mut chunk[..want], pos).ok()?;
+                for &b in &chunk[..want] { hash ^= b as u64; hash = hash.wrapping_mul(0x100000001b3); }
+                pos += want as u64;
+            }
+            if hash != sum { return None }
+        }
         let f = File::open(log).ok()?;
         if f.metadata().ok()?.len() < scanned { return None }
         let take = |at: u64, n: usize| -> Option<Vec<u8>> { let mut b = vec![0u8; n]; f.read_exact_at(&mut b, at).ok()?; Some(b) };
         let k = scanned.min(4096) as usize;
         if crate::ckpt::fnv(&take(0, k)?) != h["head"].as_u64()? || crate::ckpt::fnv(&take(scanned - k as u64, k)?) != h["tail"].as_u64()? { return None }
-        let (offs, lens) = body.split_at(lines * 8);
-        let idx: Vec<(u64, u32)> = (0..lines).map(|i| (crate::ckpt::le64(offs, i * 8), crate::ckpt::le32(lens, i * 4))).collect();
+        // Streaming monotonic bounds check in 32k-line chunks.
         let mut end = 0u64;
-        for (o, l) in &idx { if *o < end || o.checked_add(*l as u64 + 1).map_or(true, |e| e > scanned) { return None } end = o + *l as u64 + 1; }
-        Some((idx, scanned, bad))
+        let mut ob = vec![0u8; 32768 * 8];
+        let mut lb = vec![0u8; 32768 * 4];
+        let mut i = 0usize;
+        while i < lines {
+            let n = (lines - i).min(32768);
+            idx_file.read_exact_at(&mut ob[..n * 8], offs_off + (i as u64) * 8).ok()?;
+            idx_file.read_exact_at(&mut lb[..n * 4], lens_off + (i as u64) * 4).ok()?;
+            for j in 0..n {
+                let o = crate::ckpt::le64(&ob, j * 8);
+                let l = crate::ckpt::le32(&lb, j * 4);
+                if o < end || o.checked_add(l as u64 + 1).map_or(true, |e| e > scanned) { return None }
+                end = o + l as u64 + 1;
+            }
+            i += n;
+        }
+        Some((DiskIdx { file: idx_file, lines, offs_off, lens_off }, scanned, bad))
     }
-    /// Save the index of the log as it is now (nothing when a torn tail waits for the next write). Appends wait only while the index is copied.
+    /// Save the index of the log as it is now (nothing when a torn tail waits for the next write). Appends wait only while the snapshot metadata is captured.
     pub fn save_index(&self) -> Result<usize> {
-        let (idx, size) = {
+        let (disk_lines, tail_snap, size) = {
             let w = self.inner.w.lock().unwrap();
             if w.torn { return Ok(0) }
-            (self.inner.idx.read().unwrap().clone(), w.size)
+            let idx = self.inner.idx.read().unwrap();
+            (idx.disk.as_ref().map_or(0, |d| d.lines), idx.tail.clone(), w.size)
         };
+        let total = disk_lines + tail_snap.len();
         let k = size.min(4096) as usize;
         let take = |at: u64| -> Result<Vec<u8>> { let mut b = vec![0u8; k]; self.inner.read.read_exact_at(&mut b, at)?; Ok(b) };
-        let (head, tail) = (crate::ckpt::fnv(&take(0)?), crate::ckpt::fnv(&take(size - k as u64)?));
+        let (head, tail_fp) = (crate::ckpt::fnv(&take(0)?), crate::ckpt::fnv(&take(size - k as u64)?));
         let bad = self.bad;
-        let (mut offs, mut lens) = (Vec::with_capacity(idx.len() * 8), Vec::with_capacity(idx.len() * 4));
-        for (o, l) in &idx { offs.extend(o.to_le_bytes()); lens.extend(l.to_le_bytes()); }
-        let sum = crate::ckpt::fnv_parts(&[&offs[..], &lens[..]]);
-        let header = format!("{{\"v\":{},\"lines\":{},\"scanned\":{},\"bad\":{},\"head\":{},\"tail\":{},\"sum\":{}}}\n", crate::ckpt::VERSION, idx.len(), size, bad, head, tail, sum);
-        crate::ckpt::write_atomic(&Self::index_path(&self.inner.path), &[header.as_bytes(), &offs, &lens])?;
-        Ok(idx.len())
+
+        // Compute streaming FNV over [disk_offs, tail_offs, disk_lens, tail_lens] and stream directly to temp file.
+        let mut sum = 0xcbf29ce484222325u64;
+        let mut fnv_feed = |bytes: &[u8]| {
+            for &b in bytes { sum ^= b as u64; sum = sum.wrapping_mul(0x100000001b3); }
+        };
+        let path = Self::index_path(&self.inner.path);
+        if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
+        let old_disk = if disk_lines > 0 { Some(File::open(&path)?) } else { None };
+        let (old_offs_off, old_lens_off) = {
+            let idx = self.inner.idx.read().unwrap();
+            idx.disk.as_ref().map_or((0, 0), |d| (d.offs_off, d.lens_off))
+        };
+        let mut buf = vec![0u8; 256 * 1024];
+        // Pass 1: checksum
+        if let Some(ref f) = old_disk {
+            let mut rem = (disk_lines as u64) * 8;
+            let mut pos = old_offs_off;
+            while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; fnv_feed(&buf[..n]); pos += n as u64; rem -= n as u64; }
+        }
+        for (o, _) in &tail_snap { fnv_feed(&o.to_le_bytes()); }
+        if let Some(ref f) = old_disk {
+            let mut rem = (disk_lines as u64) * 4;
+            let mut pos = old_lens_off;
+            while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; fnv_feed(&buf[..n]); pos += n as u64; rem -= n as u64; }
+        }
+        for (_, l) in &tail_snap { fnv_feed(&l.to_le_bytes()); }
+
+        let header = format!("{{\"v\":{},\"lines\":{},\"scanned\":{},\"bad\":{},\"head\":{},\"tail\":{},\"sum\":{}}}\n", crate::ckpt::VERSION, total, size, bad, head, tail_fp, sum);
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut out = std::io::BufWriter::with_capacity(256 * 1024, File::create(&tmp)?);
+            out.write_all(header.as_bytes())?;
+            if let Some(ref f) = old_disk {
+                let mut rem = (disk_lines as u64) * 8;
+                let mut pos = old_offs_off;
+                while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; out.write_all(&buf[..n])?; pos += n as u64; rem -= n as u64; }
+            }
+            for (o, _) in &tail_snap { out.write_all(&o.to_le_bytes())?; }
+            if let Some(ref f) = old_disk {
+                let mut rem = (disk_lines as u64) * 4;
+                let mut pos = old_lens_off;
+                while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; out.write_all(&buf[..n])?; pos += n as u64; rem -= n as u64; }
+            }
+            for (_, l) in &tail_snap { out.write_all(&l.to_le_bytes())?; }
+            out.flush()
+        })();
+        drop(old_disk);
+        if let Err(e) = write_res { let _ = std::fs::remove_file(&tmp); return Err(e.into()) }
+
+        // Atomically swap index.bin and switch IdxStore to the new disk prefix (preserving any lines appended concurrently).
+        {
+            let mut idx = self.inner.idx.write().unwrap();
+            idx.disk = None; // close old handle before rename (Windows safety)
+            if let Err(e) = crate::plat::fs::rename(&tmp, &path) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+            let new_file = File::open(&path)?;
+            let offs_off = header.len() as u64;
+            let lens_off = offs_off + (total as u64) * 8;
+            idx.disk = Some(DiskIdx { file: new_file, lines: total, offs_off, lens_off });
+            let consumed = tail_snap.len().min(idx.tail.len());
+            idx.tail.drain(..consumed);
+            idx.tail.shrink_to_fit();
+        }
+        Ok(total)
     }
     pub fn len(&self) -> usize { self.inner.idx.read().unwrap().len() }
     pub fn path(&self) -> &Path { &self.inner.path }
     pub fn get(&self, i: usize) -> Result<String> {
-        let (off, len) = *self.inner.idx.read().unwrap().get(i).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+        let (off, len) = self.inner.idx.read().unwrap().get(i).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
         if self.is_held(i) { return Ok(QUARANTINED.to_string()) }
         let mut b = vec![0u8; len as usize]; self.inner.read.read_exact_at(&mut b, off)?;
         Ok(clean(&String::from_utf8_lossy(&b)).into_owned())
@@ -244,7 +396,7 @@ impl Store {
             let idx = self.inner.idx.read().unwrap();
             let held = self.inner.held.read().unwrap_or_else(|e| e.into_inner());
             for (pos, &i) in lines.iter().enumerate() {
-                let &(off, len) = idx.get(i).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                let (off, len) = idx.get(i).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
                 if !held.is_empty() && held.contains(&i) {
                     out[pos] = QUARANTINED.to_string();
                 } else {
@@ -297,7 +449,12 @@ impl Store {
     }
     /// Lines a..b (clamped), read in one pass over their byte range.
     pub fn range(&self, a: usize, b: usize) -> Result<Vec<String>> {
-        let spans: Vec<(u64, u32)> = { let idx = self.inner.idx.read().unwrap(); let b = b.min(idx.len()); if a >= b { return Ok(vec![]) } idx[a..b].to_vec() };
+        let spans: Vec<(u64, u32)> = {
+            let idx = self.inner.idx.read().unwrap();
+            let s = idx.range(a, b).ok_or_else(|| anyhow::anyhow!("index read failed for {a}..{b}"))?;
+            if s.is_empty() { return Ok(vec![]) }
+            s
+        };
         let (start, last) = (spans[0].0, *spans.last().unwrap());
         let mut buf = vec![0u8; (last.0 + last.1 as u64 - start) as usize]; self.inner.read.read_exact_at(&mut buf, start)?;
         Ok(spans.iter().enumerate().map(|(k, (off, len))| if self.is_held(a + k) { QUARANTINED.to_string() } else { clean(&String::from_utf8_lossy(&buf[(off - start) as usize..(off - start) as usize + *len as usize])).into_owned() }).collect())
@@ -321,7 +478,7 @@ impl Store {
             return Err(e.into());
         }
         w.size += buf.len() as u64; w.torn = false;
-        let mut idx = self.inner.idx.write().unwrap(); let first = idx.len(); idx.extend(spans);
+        let mut idx = self.inner.idx.write().unwrap(); let first = idx.len(); idx.tail.extend(spans);
         Ok(first)
     }
     pub fn append(&self, line: &str) -> Result<()> { self.append_many(&[line]).map(|_| ()) }

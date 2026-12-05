@@ -121,7 +121,7 @@ impl Agents {
     /// The uberbot's own thread or one of its mailroom lanes: carried on first after a restart, and given the most tries to start.
     pub fn priority(w: &World, th: &str) -> bool {
         let bub = w.setting("uber.bot"); if bub.is_empty() { return false }
-        w.bots.get(bub).map_or(false, |b| !b.2 && b.1 == th) || th.starts_with(&format!("mailcoord-{bub}-")) || th.starts_with(&format!("run-{bub}-"))
+        w.bots.get(bub.as_ref()).map_or(false, |b| !b.2 && b.1 == th) || th.starts_with(&format!("mailcoord-{bub}-")) || th.starts_with(&format!("run-{bub}-"))
     }
     /// #1287: the home whose `secrets/run` holds this hub's agents' run files (their `--mcp-config` and `--settings`), and which `clear_run_files` empties at
     /// the start: the host's home, or the hub's own when the host has none (`start_with`). Never a folder another hub shares: with an empty home every hub of a
@@ -215,7 +215,7 @@ impl Agents {
     async fn prompt_base(&self, th: &str, cwd: &str) -> String {
         let (ipc, orders, lang, buy, code, plan) = { let w = self.world().await;
             let code = w.threads.get(th).filter(|_| w.setting(&format!("kicad.main.{th}")) == "on").map(|t| (t.worktree.clone(), t.branch.clone()));
-            (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(w.setting(crate::plan::SETTING))) };
+            (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING))) };
         let (root, home, mut host) = (cwd.to_string(), self.host.home.clone(), self.host.clone());
         // the KiCad the hub has selected, resolved for this turn: the prompt names it, and the turn runs with its env and shims (kicadsel.rs)
         if host.live_kicad {
@@ -378,7 +378,7 @@ impl Agents {
     /// Optional per-task budget actions (`thread.budget`): raise, set, unlimited, default, or stop.
     pub async fn budget_act(self: &Arc<Self>, thread: &str, action: &str, value: &str) -> Result<(), String> {
         let now = now_s();
-        let (spent, limit) = { let w = self.world().await; (w.spent_nano(thread), budget::effective_limit_nano(w.setting(budget::DEFAULT_KEY), w.setting(&budget::thread_key(thread)))) };
+        let (spent, limit) = { let w = self.world().await; (w.spent_nano(thread), budget::effective_limit_nano(&w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(thread)))) };
         let mut ev = vec![];
         match action {
             "raise" | "set" => {
@@ -470,7 +470,7 @@ impl Agents {
                 ev.push(json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":now})); cut_threads.push(th.clone());
                 if !t.last_user.is_empty() { ev.push(set(format!("stopped.{}", t.last_user), "1".into(), now)) }
                 ev.push(set(format!("sidebar.cut.{th}"), now.to_string(), now)); // the sidebar says "Cut by a restart" until a turn starts (present/sections.rs)
-                let will = world::carry_will(t, w.setting("restart.continue")) && !th.starts_with("run") && !th.starts_with("mailcoord-"); // Ephemeral.is: nothing carries a mail run on
+                let will = world::carry_will(t, &w.setting("restart.continue")) && !th.starts_with("run") && !th.starts_with("mailcoord-"); // Ephemeral.is: nothing carries a mail run on
                 if will && !crate::copy::on() && !crate::guard::safe() { carry.push((t.running_at, th.clone())) } // a hub on a copy of a log resumes no turn, whatever restart.continue says
             }
             // a thread at rest that waited on background work of its agent (a shell, a subagent): the restart stopped it, and the agent, which ended its turn to
@@ -478,16 +478,16 @@ impl Agents {
             for th in w.bg_waiting() {
                 let t = &w.threads[&th];
                 if w.setting(&wait_key(&th)) == "1" { continue } // in line already: the loop below keeps it
-                ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"error","kind":"restart","summary":rules::restart_bg(&zone, now, &world::bg_live(w.setting(&format!("bg.{th}")))),"at":now}));
-                if !crate::copy::on() && !crate::guard::safe() && world::carry_may(t, w.setting("restart.continue")) && !th.starts_with("run") && !th.starts_with("mailcoord-") { carry.push((t.running_at, th.clone())) }
+                ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"error","kind":"restart","summary":rules::restart_bg(&zone, now, &world::bg_live(&w.setting(&format!("bg.{th}")))),"at":now}));
+                if !crate::copy::on() && !crate::guard::safe() && world::carry_may(t, &w.setting("restart.continue")) && !th.starts_with("run") && !th.starts_with("mailcoord-") { carry.push((t.running_at, th.clone())) }
             }
             // those the last restart left waiting: stopped already, nothing to mark, still owed their turn
             for (th, t) in w.threads.iter().filter(|(th, t)| t.turn != "running" && w.setting(&wait_key(th)) == "1") {
-                let bg = !world::bg_live(w.setting(&format!("bg.{th}"))).is_empty();
-                if bg { if !crate::guard::safe() && !crate::copy::on() && world::carry_may(t, w.setting("restart.continue")) { carry.push((t.running_at, th.clone())) } continue } // background work lost: still owed
+                let bg = !world::bg_live(&w.setting(&format!("bg.{th}"))).is_empty();
+                if bg { if !crate::guard::safe() && !crate::copy::on() && world::carry_may(t, &w.setting("restart.continue")) { carry.push((t.running_at, th.clone())) } continue } // background work lost: still owed
                 if t.turn != "interrupted" { ev.push(set(wait_key(th), String::new(), now)); continue } // the person's own turn came and went: nothing is owed
                 if crate::guard::safe() { continue } // safe mode starts nothing, and keeps the place in line for the normal start that follows
-                if !crate::copy::on() && world::carry_may(t, w.setting("restart.continue")) && !th.starts_with("run") && !th.starts_with("mailcoord-") { carry.push((t.running_at, th.clone())) }
+                if !crate::copy::on() && world::carry_may(t, &w.setting("restart.continue")) && !th.starts_with("run") && !th.starts_with("mailcoord-") { carry.push((t.running_at, th.clone())) }
                 else { ev.push(set(wait_key(th), String::new(), now)); cut_threads.push(th.clone()) }
             }
             // the uberbot and its mailroom lanes first, so the person can always reach it; then the longest running
@@ -529,7 +529,7 @@ impl Agents {
     /// One thread's turn of the queue, judged as it is now, not as it was at the restart. The person may have written to it (their turn stands), or archived it or turned restart.continue off
     /// meanwhile (it ends as a cut turn that does not carry on does).
     async fn carry_next(self: &Arc<Self>, th: &str) {
-        let (waits, may) = { let w = self.world().await; let t = w.threads.get(th); (t.map_or(false, |t| t.turn == "interrupted" || (t.turn != "running" && !world::bg_live(w.setting(&format!("bg.{th}"))).is_empty())), t.map_or(false, |t| world::carry_may(t, w.setting("restart.continue")))) };
+        let (waits, may) = { let w = self.world().await; let t = w.threads.get(th); (t.map_or(false, |t| t.turn == "interrupted" || (t.turn != "running" && !world::bg_live(&w.setting(&format!("bg.{th}"))).is_empty())), t.map_or(false, |t| world::carry_may(t, &w.setting("restart.continue")))) };
         if waits && may { return self.carry_on(th).await }
         let _ = self.hub.commit_many(&[set(wait_key(th), String::new(), now_s())]).await;
         if waits { self.task_end(th, "interrupted").await; self.launch_tell(th, &[json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":now_s()})], "").await }
@@ -542,7 +542,7 @@ impl Agents {
         if self.carry_gone.load(SeqCst) { return }
         let now = now_s(); let id = hub_id("c", now, self.seq());
         let note = json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"info","kind":"restart","summary":"Continuing after the restart","at":now});
-        let (waited, lost) = { let w = self.world().await; (w.setting(&wait_key(th)) == "1", w.threads.get(th).filter(|t| t.turn != "running" && t.turn != "interrupted").map(|_| world::bg_live(w.setting(&format!("bg.{th}")))).unwrap_or_default()) };
+        let (waited, lost) = { let w = self.world().await; (w.setting(&wait_key(th)) == "1", w.threads.get(th).filter(|t| t.turn != "running" && t.turn != "interrupted").map(|_| world::bg_live(&w.setting(&format!("bg.{th}")))).unwrap_or_default()) };
         let extra = if waited { vec![note, set(wait_key(th), String::new(), now)] } else { vec![note] };
         // a turn the restart cut goes on where it was; a thread at rest is told which background work it was waiting for is gone
         let text = if lost.is_empty() { format!("{} {}", world::CARRY_TEXT, rules::CARRY_CUT) } else { world::bg_lost_text(&lost) };
@@ -939,7 +939,7 @@ impl Actor {
         // Optional per-task budget (agents/budget.rs; off by default): if TurnUsage pushes spend to/past the cap, record pause state now.
         let batch_cost: u64 = ev.iter().filter(|e| e["$"] == "TurnUsage" && e["thread"].as_str() == Some(self.th.as_str())).filter_map(|e| e["cost"].as_u64()).sum();
         if batch_cost > 0 {
-            let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano(w.setting(budget::DEFAULT_KEY), w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
+            let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano(&w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
             let total = spent.saturating_add(batch_cost);
             if let Some(lim) = limit {
                 if budget::reached(total, Some(lim)) && !budget::paused_at_limit(&paused, lim) {
@@ -953,7 +953,7 @@ impl Actor {
     }
     /// Optional per-task budget check before starting an autonomous turn: returns true (and records pause state) when capped.
     async fn budget_pause_if_reached(&mut self, now: u64) -> bool {
-        let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano(w.setting(budget::DEFAULT_KEY), w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
+        let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano(&w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
         let Some(lim) = limit else { return false };
         if !budget::reached(spent, Some(lim)) { return false }
         if !budget::paused_at_limit(&paused, lim) {
@@ -1117,7 +1117,7 @@ impl Actor {
         let agent_text = if takes_ride && !codex { format!("{}\n\n{}", codex::ride_input(&ride), agent_text) } else { agent_text }; // what waited for the person goes with their next message
         let agent_text = match self.ag.mailroom() { Some(m) => { let b = m.turn_block(&th, &agent_text).await; if b.is_empty() { agent_text } else { format!("{b}\n\n{agent_text}") } } None => agent_text }; // Bots.turn: a bot's memory
         let agent_text = if handed.is_empty() { agent_text } else { format!("{handed}\n\n{agent_text}") };
-        let agent_text = { let w = self.ag.world().await; rules::rules_agent(&rules::rules_block(&w.st, w.bot(&th), &t.project), &agent_text) }; // Rules.agent: the standing rules come first
+        let agent_text = { let w = self.ag.world().await; let rm: HashMap<String, String> = w.st.entries_with_prefix("rule.").into_iter().collect(); rules::rules_agent(&rules::rules_block(&rm, w.bot(&th), &t.project), &agent_text) }; // Rules.agent: the standing rules come first
         if codex { let run = if ride.is_empty() { agent_text.clone() } else { format!("{}\n\n{}", codex::ride_input(&ride), agent_text) }; self.codex_run(&t, &cwd, &run).await; return Ok(()) }
         self.claude_send(&t, &cwd, &msg, &text, &agent_text, now).await;
         Ok(())

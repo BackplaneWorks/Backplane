@@ -244,7 +244,7 @@ mod tests {
 pub fn plan_once_next(flag: &str) -> Option<&'static str> { match flag { "2" => Some("1"), "1" => Some(""), _ => None } }
 /// A turn of a thread ended: "plan this turn only" set for it puts the thread back to its own mode (plan mode off), once.
 pub async fn plan_once_end(ag: &Arc<super::Agents>, th: &str) {
-    let (next, t) = { let w = ag.world().await; (plan_once_next(w.setting(&format!("plan.once.{th}"))), w.threads.get(th).cloned()) };
+    let (next, t) = { let w = ag.world().await; (plan_once_next(&w.setting(&format!("plan.once.{th}"))), w.threads.get(th).cloned()) };
     let (Some(next), Some(t)) = (next, t) else { return };
     let now = now_s();
     let mut ev = vec![json!({"$":"SettingSet","key":format!("plan.once.{th}"),"value":next,"at":now})];

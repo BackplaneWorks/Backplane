@@ -239,7 +239,7 @@ impl Agents {
     /// Rules.refusal for a tool call by this thread: the rules that apply, the person's newest message in the thread. "" lets it through.
     pub async fn rule_refusal(self: &Arc<Self>, thread: &str, tool: &str) -> String {
         if tool.is_empty() { return String::new() }
-        let rules = { let w = self.world().await; let project = w.threads.get(thread).map(|t| t.project.clone()).unwrap_or_default(); super::rules::rules_for(&w.st, w.bot(thread), &project) };
+        let rules = { let w = self.world().await; let project = w.threads.get(thread).map(|t| t.project.clone()).unwrap_or_default(); let rm: std::collections::HashMap<String, String> = w.st.entries_with_prefix("rule.").into_iter().collect(); super::rules::rules_for(&rm, w.bot(thread), &project) };
         if !rules.iter().any(|o| o.get("enforce").and_then(Value::as_bool).unwrap_or(false)) { return String::new() }
         let page = { let m = self.hub.model().await; m.page(&self.hub.store, thread, 0, 64).ok() };
         let last = page.and_then(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user" && r.thread == thread).max_by_key(|r| r.seq)).map(|r| r.text).unwrap_or_default();

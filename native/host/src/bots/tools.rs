@@ -468,7 +468,7 @@ impl Bots {
             return (true, json!({"zone":z.person(),"source":zone_source(&z),"offset":TzRule::offset_text(&o),"abbreviation":TzRule::abbr(&o),"localTime":rule.show(now),"iso":rule.iso(now)}))
         }
         if zone == "auto" {
-            let now_zone = ["person.tz.device", "tz.machine"].iter().filter_map(|k| w.settings.get(*k)).find(|s| !s.is_empty()).cloned().unwrap_or_else(|| "UTC".into());
+            let now_zone = ["person.tz.device", "tz.machine"].iter().filter_map(|k| w.settings.get(*k)).find(|s| !s.is_empty()).map(|s| s.into_owned()).unwrap_or_else(|| "UTC".into());
             return self.t_commit(w, now, vec![json!({"$":"SettingSet","key":"person.tz","value":"","at":now})]).await
                 .map_or_else(|e| fail(&e), |_| said(&format!("the person's time zone follows their phone again (now {now_zone})")))
         }

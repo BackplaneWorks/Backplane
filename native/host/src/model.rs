@@ -3,6 +3,7 @@
 //! entry. `seq` is the 1-based line of the event, `ord` the entry ordinal (core/thin Index.post
 //! numbers every message, activity and reminder in log order), exactly the store.db hub
 //! keeps; a page is thinq's Q.sql.page over those indexes (law: same log, same pages).
+use crate::plat::fs::FileExt;
 use crate::store::Store;
 #[path = "voice/mark.rs"]
 pub mod voice_mark;
@@ -10,7 +11,8 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
 
 pub const TOP: u64 = 140737488355328; // Q.top: no bound
 pub const LOOKAHEAD: usize = 17;      // Ts.page: 17 more rows than the 32 shown
@@ -137,19 +139,140 @@ pub struct ThreadMeta { pub project: String, pub title: String, pub env: String,
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ProjectMeta { pub title: String, pub root: String, pub removed: bool }
 
+/// Disk-backed slice of `Ent`s inside `ckpt/model.bin`, queried via `pread`.
+#[derive(Clone, Copy, Debug)]
+struct DiskSlice { off: u64, len: u32, last_seq: u32 }
+
+/// Disk-backed read-only prefix of `Model` (`ckpt/model.bin`, fmt 2).
+/// Keeps `settings` (160k+ keys), `all`, `own`, and `sent` on disk via `pread`
+/// with a tiny 1-in-64 sparse index (~150 KB) for O(log N) setting lookups.
+struct DiskModel {
+    file: File,
+    settings_off: u64,
+    settings_end: u64,
+    settings_count: usize,
+    /// Every 64th setting key -> byte offset in `file` (relative to `0`).
+    settings_idx: Vec<(Box<str>, u64)>,
+    all_off: u64,
+    all_len: usize,
+    own: HashMap<Box<str>, DiskSlice>,
+    sent: HashMap<Box<str>, DiskSlice>,
+}
+
+const SETTINGS_STRIDE: usize = 64;
+
+impl DiskModel {
+    fn all_at(&self, i: usize) -> Option<u32> {
+        if i >= self.all_len { return None }
+        let mut b = [0u8; 4];
+        self.file.read_exact_at(&mut b, self.all_off + (i as u64) * 4).ok()?;
+        Some(u32::from_le_bytes(b))
+    }
+    fn all_vec(&self) -> Vec<u32> {
+        if self.all_len == 0 { return Vec::new() }
+        let mut raw = vec![0u8; self.all_len * 4];
+        if self.file.read_exact_at(&mut raw, self.all_off).is_err() { return Vec::new() }
+        (0..self.all_len).map(|i| crate::ckpt::le32(&raw, i * 4)).collect()
+    }
+    fn read_slice(&self, s: DiskSlice) -> Vec<Ent> {
+        if s.len == 0 { return Vec::new() }
+        let mut raw = vec![0u8; (s.len as usize) * 8];
+        if self.file.read_exact_at(&mut raw, s.off).is_err() { return Vec::new() }
+        (0..s.len as usize).map(|i| Ent { seq: crate::ckpt::le32(&raw, i * 8), ord: crate::ckpt::le32(&raw, i * 8 + 4) }).collect()
+    }
+    fn setting_seq(&self, key: &str) -> Option<u32> {
+        if self.settings_idx.is_empty() { return None }
+        let bi = match self.settings_idx.binary_search_by(|(k, _)| k.as_ref().cmp(key)) {
+            Ok(i) => i,
+            Err(0) => return None,
+            Err(i) => i - 1,
+        };
+        let start = self.settings_idx[bi].1;
+        let end = if bi + 1 < self.settings_idx.len() { self.settings_idx[bi + 1].1 } else { self.settings_end };
+        let mut buf = vec![0u8; (end - start) as usize];
+        self.file.read_exact_at(&mut buf, start).ok()?;
+        let mut p = 0usize;
+        while p + 6 <= buf.len() {
+            let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
+            p += 2;
+            if p + klen + 4 > buf.len() { break }
+            let k = std::str::from_utf8(&buf[p..p + klen]).ok()?;
+            let seq = crate::ckpt::le32(&buf, p + klen);
+            p += klen + 4;
+            match k.cmp(key) {
+                std::cmp::Ordering::Equal => return Some(seq),
+                std::cmp::Ordering::Greater => return None,
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        None
+    }
+    fn settings_with_prefix(&self, prefix: &str, out: &mut BTreeMap<String, u32>) {
+        if self.settings_idx.is_empty() { return }
+        let mut bi = match self.settings_idx.binary_search_by(|(k, _)| k.as_ref().cmp(prefix)) {
+            Ok(i) => i,
+            Err(0) => 0,
+            Err(i) => i - 1,
+        };
+        let mut buf = Vec::new();
+        while bi < self.settings_idx.len() {
+            let start = self.settings_idx[bi].1;
+            let end = if bi + 1 < self.settings_idx.len() { self.settings_idx[bi + 1].1 } else { self.settings_end };
+            buf.resize((end - start) as usize, 0);
+            if self.file.read_exact_at(&mut buf, start).is_err() { break }
+            let mut p = 0usize;
+            while p + 6 <= buf.len() {
+                let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
+                p += 2;
+                if p + klen + 4 > buf.len() { break }
+                if let Ok(k) = std::str::from_utf8(&buf[p..p + klen]) {
+                    let seq = crate::ckpt::le32(&buf, p + klen);
+                    if k.starts_with(prefix) {
+                        out.insert(k.to_string(), seq);
+                    } else if k > prefix {
+                        return;
+                    }
+                }
+                p += klen + 4;
+            }
+            bi += 1;
+        }
+    }
+    fn all_settings(&self) -> BTreeMap<String, u32> {
+        let mut out = BTreeMap::new();
+        let len = (self.settings_end - self.settings_off) as usize;
+        if len == 0 { return out }
+        let mut buf = vec![0u8; len];
+        if self.file.read_exact_at(&mut buf, self.settings_off).is_err() { return out }
+        let mut p = 0usize;
+        while p + 6 <= buf.len() {
+            let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
+            p += 2;
+            if p + klen + 4 > buf.len() { break }
+            if let Ok(k) = std::str::from_utf8(&buf[p..p + klen]) {
+                out.insert(k.to_string(), crate::ckpt::le32(&buf, p + klen));
+            }
+            p += klen + 4;
+        }
+        out
+    }
+}
+
 #[derive(Default)]
 pub struct Model {
     pub next_ord: u32,
     /// the log lines folded so far (every line counts, entries or not): where a checkpoint resumes
     pub lines: u32,
-    all: Vec<u32>,                          // all[ord-1] = seq
-    own: HashMap<String, Vec<Ent>>,         // thread -> its entries (seq ascending)
-    sent: HashMap<String, Vec<Ent>>,        // thread -> messages it sent into other threads
+    disk: Option<DiskModel>,
+    all: Vec<u32>,                          // tail of all[ord-1] = seq after disk.all_len
+    own: HashMap<String, Vec<Ent>>,         // thread -> tail (or materialized full) entries (seq ascending)
+    sent: HashMap<String, Vec<Ent>>,        // thread -> tail (or materialized full) sent entries
+    own_mat: HashSet<String>,               // threads whose `own` was materialized into RAM (after MessageDeleted)
+    sent_mat: HashSet<String>,              // threads whose `sent` was materialized into RAM (after MessageDeleted)
     pub threads: HashMap<String, ThreadMeta>,
     pub projects: HashMap<String, ProjectMeta>,
-    /// setting key -> the 1-based log line of its latest value (an empty value removes the key). Bounded by the
-    /// number of distinct keys, not by events; the value is read from the log on demand (Hub::setting).
-    settings: std::collections::BTreeMap<String, u32>,
+    /// Live setting deltas over `disk` (`Some(seq)` = set, `None` = removed). When `disk` is None, holds all settings.
+    settings: BTreeMap<String, Option<u32>>,
     /// `MessageDeleted` lines not yet taken out of the indexes: (thread, message id, the delete's own log line). The index holds no ids, so the
     /// message's lines are found in the log (`settle`, right after the lines are applied: every caller that applies lines has the store). Never saved:
     /// a model with one waiting is not checkpointed.
@@ -161,7 +284,9 @@ pub struct ModelSave {
     pub lines: u32,
     next_ord: u32,
     all_len: usize,
+    settings_count: usize,
     meta: Vec<u8>,
+    settings_bin: Vec<u8>,
     bin: Vec<u8>,
     own_counts: Vec<(String, usize)>,
     sent_counts: Vec<(String, usize)>,
@@ -169,20 +294,23 @@ pub struct ModelSave {
 impl ModelSave {
     /// Fingerprint, checksum (zero-copy streaming FNV) and atomically write `ckpt/model.bin`.
     pub fn write(self, store: &Store) -> Result<bool> {
-        let sum = crate::ckpt::fnv_parts(&[&self.meta[..], &self.bin[..]]);
+        let sum = crate::ckpt::fnv_parts(&[&self.meta[..], &self.settings_bin[..], &self.bin[..]]);
         let header = serde_json::to_vec(&json!({
             "v": crate::ckpt::VERSION,
+            "fmt": 2,
             "stamp": crate::ckpt::stamps::MODEL,
             "lines": self.lines,
             "fp": crate::ckpt::fingerprint(store, self.lines as usize),
             "next_ord": self.next_ord,
             "meta": self.meta.len(),
+            "settings_len": self.settings_bin.len(),
+            "settings_count": self.settings_count,
             "all": self.all_len,
             "own": self.own_counts.iter().map(|(k, n)| json!([k, n])).collect::<Vec<_>>(),
             "sent": self.sent_counts.iter().map(|(k, n)| json!([k, n])).collect::<Vec<_>>(),
             "sum": sum,
         }))?;
-        crate::ckpt::write_atomic(&Model::path(store), &[&header, b"\n", &self.meta, &self.bin])?;
+        crate::ckpt::write_atomic(&Model::path(store), &[&header, b"\n", &self.meta, &self.settings_bin, &self.bin])?;
         Ok(true)
     }
 }
@@ -197,16 +325,74 @@ impl Model {
         let from = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::load(store))).unwrap_or_else(|_| { eprintln!("model: the checkpoint broke its reader: folding the log"); None });
         if let Some(m) = from.as_ref() { crate::ckpt::saved("model", m.lines as usize); crate::startup::mark(&format!("model checkpoint loaded ({} lines)", m.lines)); }
         let loaded = from.is_some();
-        let m = Self::fold_from(from.unwrap_or_default(), store)?;
+        let mut m = Self::fold_from(from.unwrap_or_default(), store)?;
+        // When folded cold on a large log (e.g. first start or format upgrade), persist fmt-2 `model.bin`
+        // and reopen disk-backed so settings/all/own/sent leave anonymous heap immediately.
+        if !loaded && store.len() > 20_000 && m.save(store).unwrap_or(false) {
+            crate::ckpt::saved("model", m.lines as usize);
+            if let Some(dm) = Self::load(store) {
+                m = dm;
+                crate::ckpt::trim_heap();
+            }
+        }
         if loaded && crate::ckpt::check_on() { let s = store.clone(); let a = m.digest(); std::thread::spawn(move || { if let Ok(b) = Self::build(&s) { crate::ckpt::check("model", a, b.digest()) } }); }
         Ok(m)
+    }
+    fn merged_settings(&self) -> BTreeMap<String, u32> {
+        let mut m = self.disk.as_ref().map_or_else(BTreeMap::new, DiskModel::all_settings);
+        for (k, v) in &self.settings {
+            match v {
+                Some(seq) => { m.insert(k.clone(), *seq); }
+                None => { m.remove(k); }
+            }
+        }
+        m
+    }
+    fn merged_all(&self) -> Vec<u32> {
+        let mut v = self.disk.as_ref().map_or_else(Vec::new, DiskModel::all_vec);
+        v.extend_from_slice(&self.all);
+        v
+    }
+    fn read_own(&self, thread: &str) -> Vec<Ent> {
+        let mut out = if !self.own_mat.contains(thread) {
+            self.disk.as_ref().and_then(|d| d.own.get(thread).copied().map(|s| d.read_slice(s))).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some(t) = self.own.get(thread) { out.extend_from_slice(t); }
+        out
+    }
+    fn read_sent(&self, thread: &str) -> Vec<Ent> {
+        let mut out = if !self.sent_mat.contains(thread) {
+            self.disk.as_ref().and_then(|d| d.sent.get(thread).copied().map(|s| d.read_slice(s))).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some(t) = self.sent.get(thread) { out.extend_from_slice(t); }
+        out
+    }
+    fn own_keys_sorted(&self) -> Vec<String> {
+        let mut ks: HashSet<String> = self.own.keys().cloned().collect();
+        if let Some(d) = &self.disk { for k in d.own.keys() { ks.insert(k.to_string()); } }
+        let mut v: Vec<String> = ks.into_iter().collect(); v.sort(); v
+    }
+    fn sent_keys_sorted(&self) -> Vec<String> {
+        let mut ks: HashSet<String> = self.sent.keys().cloned().collect();
+        if let Some(d) = &self.disk { for k in d.sent.keys() { ks.insert(k.to_string()); } }
+        let mut v: Vec<String> = ks.into_iter().collect(); v.sort(); v
+    }
+    fn all_at(&self, i: usize) -> Option<u32> {
+        let dlen = self.disk.as_ref().map_or(0, |d| d.all_len);
+        if i < dlen { self.disk.as_ref()?.all_at(i) } else { self.all.get(i - dlen).copied() }
     }
     /// Everything the model holds, as JSON (the long lists as their lengths and a hash): for `ckpt::check`.
     pub fn digest(&self) -> Value {
         let h = |v: &[Ent]| { let mut b = Vec::with_capacity(v.len() * 8); for e in v { b.extend(e.seq.to_le_bytes()); b.extend(e.ord.to_le_bytes()); } crate::ckpt::fnv(&b) };
-        let hm = |m: &HashMap<String, Vec<Ent>>| -> Value { m.iter().map(|(k, v)| (k.clone(), json!([v.len(), h(v)]))).collect::<serde_json::Map<_, _>>().into() };
-        let all: Vec<u8> = self.all.iter().flat_map(|s| s.to_le_bytes()).collect();
-        json!({"next_ord": self.next_ord, "lines": self.lines, "all": [self.all.len(), crate::ckpt::fnv(&all)], "own": hm(&self.own), "sent": hm(&self.sent), "threads": self.threads, "projects": self.projects, "settings": self.settings})
+        let own_map: serde_json::Map<String, Value> = self.own_keys_sorted().into_iter().filter_map(|k| { let v = self.read_own(&k); (!v.is_empty()).then(|| (k, json!([v.len(), h(&v)]))) }).collect();
+        let sent_map: serde_json::Map<String, Value> = self.sent_keys_sorted().into_iter().filter_map(|k| { let v = self.read_sent(&k); (!v.is_empty()).then(|| (k, json!([v.len(), h(&v)]))) }).collect();
+        let all_v = self.merged_all();
+        let all: Vec<u8> = all_v.iter().flat_map(|s| s.to_le_bytes()).collect();
+        json!({"next_ord": self.next_ord, "lines": self.lines, "all": [all_v.len(), crate::ckpt::fnv(&all)], "own": Value::Object(own_map), "sent": Value::Object(sent_map), "threads": self.threads, "projects": self.projects, "settings": self.merged_settings()})
     }
     fn fold_from(mut m: Model, store: &Store) -> Result<Model> {
         let from = m.lines as usize;
@@ -220,49 +406,135 @@ impl Model {
     /// Snapshot the model's bytes in memory so the lock can be dropped before fingerprinting, hashing and disk I/O (`ModelSave::write`).
     pub fn prepare_save(&self, store_len: usize) -> Result<Option<ModelSave>> {
         if self.lines as usize != store_len || !self.dead.is_empty() { return Ok(None) } // a write is between the log and the model: the next round
-        let meta = serde_json::to_vec(&json!({"threads": self.threads, "projects": self.projects, "settings": self.settings}))?;
-        let mut own: Vec<(&String, &Vec<Ent>)> = self.own.iter().collect(); own.sort_by(|a, b| a.0.cmp(b.0));
-        let mut sent: Vec<(&String, &Vec<Ent>)> = self.sent.iter().collect(); sent.sort_by(|a, b| a.0.cmp(b.0));
-        let mut bin = Vec::with_capacity(self.all.len() * 4 + (self.own.values().chain(self.sent.values()).map(Vec::len).sum::<usize>()) * 8);
-        for s in &self.all { bin.extend(s.to_le_bytes()); }
-        for (_, v) in own.iter().chain(sent.iter()) { for e in v.iter() { bin.extend(e.seq.to_le_bytes()); bin.extend(e.ord.to_le_bytes()); } }
-        let own_counts = own.into_iter().map(|(k, v)| (k.clone(), v.len())).collect();
-        let sent_counts = sent.into_iter().map(|(k, v)| (k.clone(), v.len())).collect();
-        Ok(Some(ModelSave { lines: self.lines, next_ord: self.next_ord, all_len: self.all.len(), meta, bin, own_counts, sent_counts }))
+        let meta = serde_json::to_vec(&json!({"threads": self.threads, "projects": self.projects}))?;
+        let merged_s = self.merged_settings();
+        let settings_count = merged_s.len();
+        let mut settings_bin = Vec::with_capacity(settings_count * 40);
+        for (k, seq) in &merged_s {
+            let kb = k.as_bytes();
+            let klen = kb.len().min(u16::MAX as usize) as u16;
+            settings_bin.extend_from_slice(&klen.to_le_bytes());
+            settings_bin.extend_from_slice(&kb[..klen as usize]);
+            settings_bin.extend_from_slice(&seq.to_le_bytes());
+        }
+        let all_v = self.merged_all();
+        let own_keys = self.own_keys_sorted();
+        let sent_keys = self.sent_keys_sorted();
+        let mut bin = Vec::with_capacity(all_v.len() * 4);
+        for s in &all_v { bin.extend(s.to_le_bytes()); }
+        let mut own_counts = Vec::with_capacity(own_keys.len());
+        for k in own_keys {
+            let v = self.read_own(&k);
+            if !v.is_empty() {
+                for e in &v { bin.extend(e.seq.to_le_bytes()); bin.extend(e.ord.to_le_bytes()); }
+                own_counts.push((k, v.len()));
+            }
+        }
+        let mut sent_counts = Vec::with_capacity(sent_keys.len());
+        for k in sent_keys {
+            let v = self.read_sent(&k);
+            if !v.is_empty() {
+                for e in &v { bin.extend(e.seq.to_le_bytes()); bin.extend(e.ord.to_le_bytes()); }
+                sent_counts.push((k, v.len()));
+            }
+        }
+        Ok(Some(ModelSave { lines: self.lines, next_ord: self.next_ord, all_len: all_v.len(), settings_count, meta, settings_bin, bin, own_counts, sent_counts }))
     }
-    /// File: a JSON header line {v, lines, fp, next_ord, meta, all, own:[[thread, n]...], sent:[...]}, `meta` bytes of JSON (threads, projects, settings),
-    /// then `all` as u32 LE, then every own and sent entry as (seq, ord) u32 LE pairs, in the header's order.
+    /// File (fmt 2): a JSON header line, `meta` bytes of JSON (threads, projects), binary sorted `settings`,
+    /// `all` as u32 LE, then every own and sent entry as (seq, ord) u32 LE pairs, in the header's order.
     pub fn save(&self, store: &Store) -> Result<bool> {
         match self.prepare_save(store.len())? { Some(snap) => snap.write(store), None => Ok(false) }
     }
     fn load(store: &Store) -> Option<Model> {
-        let raw = std::fs::read(Self::path(store)).ok()?;
-        let nl = raw.iter().position(|b| *b == b'\n')?;
-        let h: Value = serde_json::from_slice(&raw[..nl]).ok()?;
-        if h["v"].as_u64()? != crate::ckpt::VERSION || h["stamp"].as_u64() != Some(crate::ckpt::stamps::MODEL) { return None }
+        let file = File::open(Self::path(store)).ok()?;
+        let flen = file.metadata().ok()?.len();
+        // Header can list thousands of threads (`own`/`sent` counts), so read up to 2 MB to find the first '\n'.
+        let hprobe = flen.min(2 * 1024 * 1024) as usize;
+        let mut hbuf = vec![0u8; hprobe];
+        file.read_exact_at(&mut hbuf, 0).ok()?;
+        let nl = hbuf.iter().position(|b| *b == b'\n')?;
+        let h: Value = serde_json::from_slice(&hbuf[..nl]).ok()?;
+        if h["v"].as_u64()? != crate::ckpt::VERSION || h["fmt"].as_u64() != Some(2) || h["stamp"].as_u64() != Some(crate::ckpt::stamps::MODEL) { return None }
         let lines = h["lines"].as_u64()? as usize;
         if lines > store.len() || h["fp"].as_u64()? != crate::ckpt::fingerprint(store, lines) { return None }
-        let (meta_len, all_len) = (h["meta"].as_u64()? as usize, h["all"].as_u64()? as usize);
-        if let Some(sum) = h["sum"].as_u64() { if crate::ckpt::fnv(raw.get(nl + 1..)?) != sum { return None } } // files from before the sum have only the checks below
-        #[derive(Deserialize)] struct Meta { threads: HashMap<String, ThreadMeta>, projects: HashMap<String, ProjectMeta>, settings: std::collections::BTreeMap<String, u32> }
-        let meta: Meta = serde_json::from_slice(raw.get(nl + 1..(nl + 1).checked_add(meta_len)?)?).ok()?;
-        let mut at = nl + 1 + meta_len;
-        let bin = &raw[at..]; at = 0;
-        if bin.len() < all_len.checked_mul(4)? { return None }
-        let all: Vec<u32> = (0..all_len).map(|i| crate::ckpt::le32(bin, i * 4)).collect(); at += all_len * 4;
-        let mut read = |list: &Value| -> Option<HashMap<String, Vec<Ent>>> {
-            let mut out = HashMap::new();
-            for pair in list.as_array()? {
-                let (name, n) = (pair[0].as_str()?.to_string(), pair[1].as_u64()? as usize);
-                if bin.len() < at.checked_add(n.checked_mul(8)?)? { return None }
-                out.insert(name, (0..n).map(|i| Ent { seq: crate::ckpt::le32(bin, at + i * 8), ord: crate::ckpt::le32(bin, at + i * 8 + 4) }).collect()); at += n * 8;
+        let (meta_len, settings_len, settings_count, all_len) = (
+            h["meta"].as_u64()? as usize,
+            h["settings_len"].as_u64()? as usize,
+            h["settings_count"].as_u64()? as usize,
+            h["all"].as_u64()? as usize,
+        );
+        let meta_off = (nl + 1) as u64;
+        // Streaming FNV-1a verification without loading the entire checkpoint into RAM.
+        if let Some(sum) = h["sum"].as_u64() {
+            let mut hash = 0xcbf29ce484222325u64;
+            let mut pos = meta_off;
+            let mut chunk = vec![0u8; 256 * 1024];
+            while pos < flen {
+                let want = ((flen - pos) as usize).min(chunk.len());
+                file.read_exact_at(&mut chunk[..want], pos).ok()?;
+                for &b in &chunk[..want] { hash ^= b as u64; hash = hash.wrapping_mul(0x100000001b3); }
+                pos += want as u64;
             }
+            if hash != sum { return None }
+        }
+        let mut mbuf = vec![0u8; meta_len];
+        file.read_exact_at(&mut mbuf, meta_off).ok()?;
+        #[derive(Deserialize)] struct Meta { threads: HashMap<String, ThreadMeta>, projects: HashMap<String, ProjectMeta> }
+        let mut meta: Meta = serde_json::from_slice(&mbuf).ok()?;
+        meta.threads.shrink_to_fit();
+        meta.projects.shrink_to_fit();
+        drop(mbuf);
+
+        // Build 1-in-64 sparse index over sorted binary settings section (~150 KB in RAM for 160k keys).
+        let settings_off = meta_off + meta_len as u64;
+        let settings_end = settings_off + settings_len as u64;
+        let mut settings_idx: Vec<(Box<str>, u64)> = Vec::with_capacity(settings_count / SETTINGS_STRIDE + 1);
+        if settings_len > 0 {
+            let mut sbuf = vec![0u8; settings_len];
+            file.read_exact_at(&mut sbuf, settings_off).ok()?;
+            let mut p = 0usize;
+            let mut i = 0usize;
+            while p + 6 <= sbuf.len() {
+                let rec_off = settings_off + p as u64;
+                let klen = u16::from_le_bytes([sbuf[p], sbuf[p + 1]]) as usize;
+                p += 2;
+                if p + klen + 4 > sbuf.len() { return None }
+                if i % SETTINGS_STRIDE == 0 {
+                    let k = std::str::from_utf8(&sbuf[p..p + klen]).ok()?;
+                    settings_idx.push((k.into(), rec_off));
+                }
+                p += klen + 4;
+                i += 1;
+            }
+            if p != sbuf.len() || i != settings_count { return None }
+            settings_idx.shrink_to_fit();
+        }
+
+        let all_off = settings_end;
+        let mut at = all_off.checked_add((all_len as u64).checked_mul(4)?)?;
+        let mut read_index = |list: &Value| -> Option<HashMap<Box<str>, DiskSlice>> {
+            let arr = list.as_array()?;
+            let mut out = HashMap::with_capacity(arr.len());
+            let mut last_b = [0u8; 4];
+            for pair in arr {
+                let (name, n) = (pair[0].as_str()?, pair[1].as_u64()? as usize);
+                let bytes = (n as u64).checked_mul(8)?;
+                if at.checked_add(bytes)? > flen { return None }
+                let last_seq = if n > 0 {
+                    file.read_exact_at(&mut last_b, at + ((n - 1) as u64) * 8).ok()?;
+                    u32::from_le_bytes(last_b)
+                } else { 0 };
+                out.insert(name.into(), DiskSlice { off: at, len: n as u32, last_seq });
+                at += bytes;
+            }
+            out.shrink_to_fit();
             Some(out)
         };
-        let (own, sent) = (read(&h["own"])?, read(&h["sent"])?);
-        if at != bin.len() { return None }
-        Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, all, own, sent,
-            threads: meta.threads, projects: meta.projects, settings: meta.settings, dead: vec![] })
+        let (own, sent) = (read_index(&h["own"])?, read_index(&h["sent"])?);
+        if at != flen { return None }
+        let disk = DiskModel { file, settings_off, settings_end, settings_count, settings_idx, all_off, all_len, own, sent };
+        Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, disk: Some(disk), all: vec![], own: HashMap::new(), sent: HashMap::new(), own_mat: HashSet::new(), sent_mat: HashSet::new(),
+            threads: meta.threads, projects: meta.projects, settings: BTreeMap::new(), dead: vec![] })
     }
     pub fn apply_line(&mut self, seq: u32, line: &str) { self.lines = self.lines.max(seq); if let Ok(e) = serde_json::from_str::<Ev>(line) { self.apply(seq, &e) } }
 
@@ -272,7 +544,15 @@ impl Model {
             "MessagePosted" => (t(&e.thread), t(&e.msg)),
             "ActivityLogged" => (t(&e.thread), t(&e.act)),
             "Reminded" => (t(&e.thread), format!("remind:{}:{}", t(&e.id), e.at.unwrap_or(0))),
-            "SettingSet" => { let k = t(&e.key); if e.value.as_deref().unwrap_or("").is_empty() { self.settings.remove(&k); } else { self.settings.insert(k, seq); } return }
+            "SettingSet" => {
+                let k = t(&e.key);
+                if e.value.as_deref().unwrap_or("").is_empty() {
+                    if self.disk.is_some() { self.settings.insert(k, None); } else { self.settings.remove(&k); }
+                } else {
+                    self.settings.insert(k, Some(seq));
+                }
+                return;
+            }
             "ProjectCreated" => { self.projects.insert(t(&e.id), ProjectMeta { title: t(&e.title), root: t(&e.root), removed: false }); return }
             "ProjectRemoved" => { if let Some(p) = self.projects.get_mut(&t(&e.id)) { p.removed = true } return }
             "ThreadCreated" => { self.threads.insert(t(&e.id), ThreadMeta { project: t(&e.project), title: t(&e.title), env: t(&e.env), branch: t(&e.branch), worktree: t(&e.worktree),
@@ -316,11 +596,20 @@ impl Model {
                 if !l.contains(&needle) { return false }
                 serde_json::from_str::<Ev>(&l).map_or(false, |v| &*v.t == "MessagePosted" && v.msg.as_deref() == Some(msg.as_str()))
             };
-            let gone: Vec<u32> = self.own.get(&thread).map_or(vec![], |own| own.iter().take_while(|e| e.seq < at).filter(|e| is(e.seq)).map(|e| e.seq).collect());
+            let own_all = self.read_own(&thread);
+            let gone: Vec<u32> = own_all.iter().take_while(|e| e.seq < at).filter(|e| is(e.seq)).map(|e| e.seq).collect();
             if gone.is_empty() { continue }
-            if let Some(own) = self.own.get_mut(&thread) { own.retain(|e| !gone.contains(&e.seq)) }
+            let mut own_kept = own_all;
+            own_kept.retain(|e| !gone.contains(&e.seq));
+            self.own_mat.insert(thread.clone());
+            self.own.insert(thread.clone(), own_kept);
             let from = link_from(&msg);
-            if !from.is_empty() && from != thread { if let Some(sent) = self.sent.get_mut(from) { sent.retain(|e| !gone.contains(&e.seq)) } }
+            if !from.is_empty() && from != thread {
+                let mut sent_kept = self.read_sent(from);
+                sent_kept.retain(|e| !gone.contains(&e.seq));
+                self.sent_mat.insert(from.to_string());
+                self.sent.insert(from.to_string(), sent_kept);
+            }
             // the thread's newest entry and the person's newest message, when the deleted one was either
             let (was_last, was_user) = self.threads.get(&thread).map_or((false, false), |th| (th.last_entry == msg, th.last_user_msg == msg));
             if was_last || was_user {
@@ -337,11 +626,11 @@ impl Model {
     /// The log lines (1-based, oldest first) and role of a thread's message by its id: what `message.delete` checks before it writes the delete.
     pub fn message_lines(&self, store: &Store, thread: &str, msg: &str) -> Vec<(u32, String)> {
         let needle = serde_json::to_string(msg).unwrap_or_default();
-        self.own.get(thread).map_or(vec![], |own| own.iter().filter_map(|e| {
+        self.read_own(thread).into_iter().filter_map(|e| {
             let l = store.get(e.seq as usize - 1).ok()?; if !l.contains(&needle) { return None }
             let v = serde_json::from_str::<Ev>(&l).ok()?;
             (&*v.t == "MessagePosted" && v.msg.as_deref() == Some(msg)).then(|| (e.seq, v.role.as_deref().unwrap_or("").to_string()))
-        }).collect())
+        }).collect()
     }
 
     /// The full row of an entry (text not cut).
@@ -363,12 +652,12 @@ impl Model {
         let cap = limit.min(32);
         let lim = cap + LOOKAHEAD;
         let bound = if before == 0 { TOP } else { before };
-        let seq_at = if bound > self.next_ord as u64 { TOP } else { self.all[bound as usize - 1] as u64 }; // first entry with ord >= bound
-        let (own, sent) = (self.own.get(thread).map(Vec::as_slice).unwrap_or(&[]), self.sent.get(thread).map(Vec::as_slice).unwrap_or(&[]));
-        let (a, b) = (before_seq(own, seq_at), before_seq(sent, seq_at));
+        let seq_at = if bound > self.next_ord as u64 { TOP } else { self.all_at(bound as usize - 1).map_or(TOP, |s| s as u64) }; // first entry with ord >= bound
+        let (own, sent) = (self.read_own(thread), self.read_sent(thread));
+        let (a, b) = (before_seq(&own, seq_at), before_seq(&sent, seq_at));
         let mut picks: Vec<Ent> = own[a.saturating_sub(lim)..a].iter().chain(sent[b.saturating_sub(lim)..b].iter()).copied().collect();
         picks.sort_by(|x, y| y.seq.cmp(&x.seq)); picks.truncate(lim);
-        let below = if picks.len() == lim { let l = picks.last().unwrap().seq as u64; (before_seq(own, l) + before_seq(sent, l)) as u64 } else { 0 };
+        let below = if picks.len() == lim { let l = picks.last().unwrap().seq as u64; (before_seq(&own, l) + before_seq(&sent, l)) as u64 } else { 0 };
         let above = if before != 0 { ((own.len() - a) + (sent.len() - b)) as u64 } else { 0 };
         let mut ords: Vec<u64> = picks.iter().map(|e| e.ord as u64).collect(); ords.sort_unstable_by(|x, y| y.cmp(x)); ords.dedup();
         let ids = ords.into_iter().filter(|n| before == 0 || *n < before).take(cap).map(|n| n.to_string()).collect();
@@ -387,22 +676,31 @@ impl Model {
         Self::hydrate_page(store, self.page_picks(thread, before, limit))
     }
     /// How many entries a thread (or a log such as `@sub:<thread>`) holds.
-    pub fn count(&self, thread: &str) -> usize { self.own.get(thread).map_or(0, Vec::len) }
+    pub fn count(&self, thread: &str) -> usize {
+        let d = if self.own_mat.contains(thread) { 0 } else { self.disk.as_ref().and_then(|d| d.own.get(thread)).map_or(0, |s| s.len as usize) };
+        d + self.own.get(thread).map_or(0, Vec::len)
+    }
     /// What a thread's newest page is made of, in brief: its own entries and those it sent elsewhere (how many, the newest's log line). The log only grows,
     /// so a page read at one tip is the same page at that tip (data/mod.rs keeps its previews by it).
     pub fn tip(&self, thread: &str) -> (usize, u32, usize, u32) {
-        let t = |v: Option<&Vec<Ent>>| v.map_or((0, 0), |v| (v.len(), v.last().map_or(0, |e| e.seq)));
-        let (a, b) = t(self.own.get(thread)); let (c, d) = t(self.sent.get(thread)); (a, b, c, d)
+        let side = |mat: &HashSet<String>, disk_map: Option<&HashMap<Box<str>, DiskSlice>>, tail: &HashMap<String, Vec<Ent>>| -> (usize, u32) {
+            let (dl, ds) = if mat.contains(thread) { (0, 0) } else { disk_map.and_then(|m| m.get(thread)).map_or((0, 0), |s| (s.len as usize, s.last_seq)) };
+            let (tl, ts) = tail.get(thread).map_or((0, 0), |v| (v.len(), v.last().map_or(0, |e| e.seq)));
+            (dl + tl, if tl > 0 { ts } else { ds })
+        };
+        let (a, b) = side(&self.own_mat, self.disk.as_ref().map(|d| &d.own), &self.own);
+        let (c, d) = side(&self.sent_mat, self.disk.as_ref().map(|d| &d.sent), &self.sent);
+        (a, b, c, d)
     }
     /// A thread's (or a log's) newest `n` entries, newest first, their text whole.
     pub fn tail(&self, store: &Store, thread: &str, n: usize) -> Vec<Row> {
-        let own = self.own.get(thread).map(Vec::as_slice).unwrap_or(&[]);
+        let own = self.read_own(thread);
         let ents: Vec<Ent> = own.iter().rev().take(n).copied().collect();
         hydrate_rows(store, &ents, false).unwrap_or_default()
     }
     /// Snapshot the thread's `own` and `sent` tails (newest-first merged up to `max_ents`) for lock-free context hydration.
     pub fn latest_context_ents(&self, thread: &str, max_ents: usize) -> Vec<Ent> {
-        let (own, sent) = (self.own.get(thread).map(Vec::as_slice).unwrap_or(&[]), self.sent.get(thread).map(Vec::as_slice).unwrap_or(&[]));
+        let (own, sent) = (self.read_own(thread), self.read_sent(thread));
         let (mut i, mut j) = (own.len(), sent.len());
         let mut out = Vec::with_capacity(max_ents.min(own.len() + sent.len()));
         while out.len() < max_ents && (i > 0 || j > 0) {
@@ -434,7 +732,7 @@ impl Model {
     /// The thread's newest entries, newest first, up to the latest human prompt and the latest assistant text.
     /// O(k) two-pointer reverse merge over `own` and `sent` instead of cloning and sorting all entries.
     pub fn latest_context(&self, store: &Store, thread: &str) -> Result<Vec<Row>> {
-        let (own, sent) = (self.own.get(thread).map(Vec::as_slice).unwrap_or(&[]), self.sent.get(thread).map(Vec::as_slice).unwrap_or(&[]));
+        let (own, sent) = (self.read_own(thread), self.read_sent(thread));
         let (mut i, mut j) = (own.len(), sent.len());
         let (mut human, mut agent, mut out) = (false, false, Vec::new());
         let mut batch: Vec<Ent> = Vec::with_capacity(16);
@@ -460,15 +758,37 @@ impl Model {
     }
     pub fn entries(&self) -> u32 { self.next_ord }
     /// A thread's own entries (log line and ordinal), oldest first: for a caller that reads them off the model's lock (kicad/histsteps.rs).
-    pub fn own_ents(&self, thread: &str) -> Vec<Ent> { self.own.get(thread).cloned().unwrap_or_default() }
+    pub fn own_ents(&self, thread: &str) -> Vec<Ent> { self.read_own(thread) }
     /// The log line (1-based) of a setting's latest value, if it has one.
-    pub fn setting_seq(&self, key: &str) -> Option<u32> { self.settings.get(key).copied() }
-    /// Keys starting with `prefix`, in order, with the log line of their latest value.
-    pub fn settings_with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, u32)> + 'a {
-        self.settings.range(prefix.to_string()..).take_while(move |(k, _)| k.starts_with(prefix)).map(|(k, s)| (k.as_str(), *s))
+    pub fn setting_seq(&self, key: &str) -> Option<u32> {
+        if let Some(v) = self.settings.get(key) { return *v }
+        self.disk.as_ref().and_then(|d| d.setting_seq(key))
     }
-    pub fn settings_count(&self) -> usize { self.settings.len() }
-    pub fn all_ents(&self) -> impl Iterator<Item = Ent> + '_ { self.all.iter().enumerate().map(|(i, s)| Ent { seq: *s, ord: i as u32 + 1 }) }
+    /// Keys starting with `prefix`, in order, with the log line of their latest value.
+    pub fn settings_with_prefix(&self, prefix: &str) -> impl Iterator<Item = (String, u32)> {
+        let mut out = BTreeMap::new();
+        if let Some(d) = &self.disk { d.settings_with_prefix(prefix, &mut out); }
+        for (k, v) in self.settings.range(prefix.to_string()..).take_while(|(k, _)| k.starts_with(prefix)) {
+            match v { Some(s) => { out.insert(k.clone(), *s); } None => { out.remove(k); } }
+        }
+        out.into_iter()
+    }
+    pub fn settings_count(&self) -> usize {
+        let Some(d) = &self.disk else { return self.settings.values().filter(|v| v.is_some()).count() };
+        let mut n = d.settings_count as isize;
+        for (k, v) in &self.settings {
+            let had = d.setting_seq(k).is_some();
+            match (had, v.is_some()) {
+                (false, true) => n += 1,
+                (true, false) => n -= 1,
+                _ => {}
+            }
+        }
+        n.max(0) as usize
+    }
+    pub fn all_ents(&self) -> impl Iterator<Item = Ent> {
+        self.merged_all().into_iter().enumerate().map(|(i, s)| Ent { seq: s, ord: i as u32 + 1 })
+    }
 }
 
 #[cfg(test)]
@@ -567,5 +887,38 @@ mod tests {
         let t = crate::plat::tmp::file("model-torn", "events.jsonl");
         let mut b = std::fs::read(fixtures().join("pages.jsonl")).unwrap(); b.extend(b"{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"ms"); std::fs::write(&t, b).unwrap();
         let s = Store::open(&t).unwrap(); let m = Model::build(&s).unwrap(); assert_eq!(m.entries(), 895);
+    }
+    #[test] fn disk_backed_model_serves_settings_prefix_removal_and_pages() {
+        let d = crate::plat::tmp::dir("model-disk-v2");
+        let p = d.join("events.jsonl");
+        let mut lines = Vec::new();
+        lines.push(r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T","at":1}"#.to_string());
+        for i in 0..200 {
+            lines.push(format!(r#"{{"$":"SettingSet","key":"k.{i:04}","value":"v{i}","at":{}}}"#, i + 2));
+        }
+        lines.push(r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"hello","at":300}"#.to_string());
+        lines.push(r#"{"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"world","at":301}"#.to_string());
+        std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let s = Store::open(&p).unwrap();
+        let m = Model::build(&s).unwrap();
+        assert!(m.save(&s).unwrap());
+        let mut loaded = Model::load(&s).expect("loads fmt-2 disk-backed model");
+        assert!(loaded.disk.is_some());
+        assert_eq!(loaded.settings_count(), 200);
+        assert_eq!(loaded.setting_seq("k.0000"), Some(2));
+        assert_eq!(loaded.setting_seq("k.0199"), Some(201));
+        assert_eq!(loaded.settings_with_prefix("k.01").count(), 100);
+        assert_eq!(loaded.count("t1"), 2);
+        let pg = loaded.page(&s, "t1", 0, 10).unwrap();
+        assert_eq!(pg.rows.len(), 2);
+        // Apply live delta: remove one key, add one key, append one message
+        s.append(r#"{"$":"SettingSet","key":"k.0050","value":"","at":400}"#).unwrap();
+        s.append(r#"{"$":"SettingSet","key":"k.9999","value":"live","at":401}"#).unwrap();
+        loaded.apply_line((s.len() - 1) as u32, &s.get(s.len() - 2).unwrap());
+        loaded.apply_line(s.len() as u32, &s.get(s.len() - 1).unwrap());
+        assert_eq!(loaded.setting_seq("k.0050"), None);
+        assert_eq!(loaded.setting_seq("k.9999"), Some(s.len() as u32));
+        assert_eq!(loaded.settings_count(), 200);
+        assert_eq!(loaded.digest(), Model::build(&s).unwrap().digest());
     }
 }

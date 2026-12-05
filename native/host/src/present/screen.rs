@@ -496,7 +496,8 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
     } }
     // The shared pure dispatcher owns composer/commands/select; this root owns private sidebar paging.
     let mut adopted=p.clone(); adopted["session"]=session.clone();
-    let dispatched=crate::session::dispatch::dispatch(&crate::session::dispatch::StateFacts(st),&adopted);
+    let store_opt=SECTION_HUB.with(|h|h.borrow().upgrade().map(|hub|hub.store.clone()));
+    let dispatched=crate::session::dispatch::dispatch(&crate::session::dispatch::StoreStateFacts(st,store_opt.as_ref()),&adopted);
     if let Some(out)=dispatched {
         session=out.session; cmds=[read_cmds.clone(),out.cmds].concat();
         if action=="select" && session["drafts"].is_object() { session["drafts"]["@ppage"]=json!(""); } // a thread opened: the project page it came from shuts

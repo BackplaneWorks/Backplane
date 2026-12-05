@@ -615,7 +615,7 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     let w = (now_s() / 60).to_string(); let tripped = setting_of(&hub, &format!("mail.capped.{bub}"));
     assert!(tripped == w || tripped == (now_s() / 60 - 1).to_string(), "the trip is recorded once, for its minute: {tripped}");
     assert_eq!(log(&hub).iter().filter(|e| e["$"] == "SettingSet" && e["key"] == format!("mail.capped.{bub}")).count(), 1, "once a minute");
-    let queued: usize = bots.world().await.settings.iter().filter(|(k, _)| k.starts_with("triage.queue.")).map(|(_, v)| serde_json::from_str::<Vec<String>>(v).map_or(0, |q| q.len())).sum();
+    let queued: usize = bots.world().await.settings.entries_with_prefix("triage.queue.").into_iter().map(|(_, v)| serde_json::from_str::<Vec<String>>(&v).map_or(0, |q| q.len())).sum();
     assert_eq!(queued, n - cap, "the mail over the cap waits in the owner's queues, none lost");
     bots.queues_due().await; settle(&bots).await;
     if now_s() / 60 == w.parse::<u64>().unwrap() { assert_eq!(runs(&hub).len(), cap, "within the same minute the tick starts nothing more") }

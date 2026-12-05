@@ -477,7 +477,7 @@ impl Agents {
     pub(crate) async fn design_record_note_within(self: &Arc<Self>, th: &str, why: &str, note: &str, limit: std::time::Duration) {
         if crate::copy::on() { return }
         let root = self.main_root(th).await; if root.is_empty() || !kc::hardware(&root) { return }
-        let (title, mine, push, off) = { let w = self.world().await; (w.threads.get(th).map(|t| t.title.clone()).unwrap_or_default(), w.setting(&main_key(th)) == "on", crate::settings::autopush::on(w.setting(crate::settings::autopush::KEY)), crate::settings::offbranch::on(w.setting(crate::settings::offbranch::KEY))) };
+        let (title, mine, push, off) = { let w = self.world().await; (w.threads.get(th).map(|t| t.title.clone()).unwrap_or_default(), w.setting(&main_key(th)) == "on", crate::settings::autopush::on(&w.setting(crate::settings::autopush::KEY)), crate::settings::offbranch::on(&w.setting(crate::settings::offbranch::KEY))) };
         if !mine && why == "turn" { return } // a thread still in an older worktree edits its own copies (bring_back moves them)
         let mut held: Vec<String> = vec![];
         for n in self.lock_names().await.into_iter().filter(|n| kc::is_doc_lock(n)) {
@@ -576,7 +576,7 @@ impl Agents {
         let now = now_s();
         self.commit_events(vec![json!({"$":"SettingSet","key":main_key(&target),"value":"on","at":now}), json!({"$":"SettingSet","key":format!("kicad.offer.{target}"),"value":"done","at":now})]).await;
         let body = design_body(&target, &title, "bring-back", &format!("From the worktree {wt}."));
-        let (push, off) = { let w = self.world().await; (crate::settings::autopush::on(w.setting(crate::settings::autopush::KEY)), crate::settings::offbranch::on(w.setting(crate::settings::offbranch::KEY))) };
+        let (push, off) = { let w = self.world().await; (crate::settings::autopush::on(&w.setting(crate::settings::autopush::KEY)), crate::settings::offbranch::on(&w.setting(crate::settings::offbranch::KEY))) };
         let rec = kc::commit_design(&main, &body, &[], push, off).await;
         let line = match &rec { Ok(r) if !r.commit.is_empty() => format!("Brought {} design file{} back to main {} {} (backup {backup}); this thread now works in the main checkout for design files", moved.len(), if moved.len() == 1 { "" } else { "s" }, if r.reference.is_empty() { "as".to_string() } else { format!("(recorded on {}, your branch untouched) as", r.reference) }, r.commit), Ok(_) => format!("No design changes to bring back; this thread now works in the main checkout for design files"), Err(e) => format!("Brought {} design files back to main (backup {backup}) but did not commit: {e}", moved.len()) };
         self.say(&target, "info", "git", line.clone()).await;

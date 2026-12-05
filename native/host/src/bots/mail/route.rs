@@ -269,7 +269,7 @@ impl<'a> Ctx<'a> {
 
     /// Run.queue.recover.keys: the owner's queues with nothing live or held that hold an input
     pub fn queues(&self) -> Vec<(String, String)> {
-        let mut ks: Vec<&String> = self.w.settings.keys().filter(|k| k.starts_with("triage.queue.")).collect(); ks.sort(); ks.reverse();
+        let mut ks = self.w.settings.keys_with_prefix("triage.queue."); ks.sort(); ks.reverse();
         ks.iter().filter_map(|k| { let v: Vec<String> = serde_json::from_str(&k[13..]).ok()?; let [bot, conv] = <[String; 2]>::try_from(v).ok()?;
             (!self.held(&bot, &conv) && self.triage_owner(&bot) && self.live(&bot, &conv).is_empty() && !self.queue(&bot, &conv).is_empty()).then_some((bot, conv)) }).collect()
     }
@@ -361,8 +361,8 @@ impl<'a> Ctx<'a> {
     /// Pref.block of a bot
     pub fn prefs(&self, bot: &str) -> String { let ms: Vec<_> = self.w.mems.values().filter(|m| m.bot == bot).collect(); pref_block(&ms) }
     fn board(&self, bot: &str) -> String {
-        let mut ks: Vec<&String> = self.w.settings.keys().filter(|k| k.starts_with("board.")).collect(); ks.sort(); ks.reverse();
-        ks.iter().filter_map(|k| { let j: Value = serde_json::from_str(self.w.settings.get(*k)?).ok()?; if j["owner"].as_str() == Some(bot) { Some(format!("[{}] {}\n", j["status"].as_str().unwrap_or(""), j["title"].as_str().unwrap_or(""))) } else { None } }).collect()
+        let mut ks = self.w.settings.entries_with_prefix("board."); ks.sort_by(|a, b| b.0.cmp(&a.0));
+        ks.iter().filter_map(|(_, v)| { let j: Value = serde_json::from_str(v).ok()?; if j["owner"].as_str() == Some(bot) { Some(format!("[{}] {}\n", j["status"].as_str().unwrap_or(""), j["title"].as_str().unwrap_or(""))) } else { None } }).collect()
     }
     /// Run.asks + Run.state: open asks, then the running and failed threads
     fn live_state(&self) -> String {
@@ -395,8 +395,8 @@ impl<'a> Ctx<'a> {
     }
     /// Triage.audit: the newest assessments of a bot, newest first
     pub fn triage_audit(&self, bot: &str) -> String {
-        let mut ks: Vec<&String> = self.w.settings.keys().filter(|k| k.starts_with(&format!("triage.audit.{bot}."))).collect(); ks.sort(); ks.reverse();
-        ks.iter().take(8).map(|k| format!("{}\n", take(&self.w.settings[*k], 1600))).collect()
+        let mut ks = self.w.settings.entries_with_prefix(&format!("triage.audit.{bot}.")); ks.sort_by(|a, b| b.0.cmp(&a.0));
+        ks.iter().take(8).map(|(_, v)| format!("{}\n", take(v, 1600))).collect()
     }
     /// Triage.context
     pub fn triage_context(&self, bot: &str) -> String {

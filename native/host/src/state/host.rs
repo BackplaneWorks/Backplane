@@ -106,6 +106,33 @@ fn read_log(hub: &Hub) -> (Core, u64) {
     }
     // a long fold is not repeated at the next start
     if len - from > 20_000 { save_state(&hub.store, &core.st, len); }
+    // Trim cold (>7d idle) thread summary text/recent_msgs and finished ephemeral mail-run (`run-*`/`mailcoord-*`)
+    // per-thread telemetry/autosettle settings in lean mode (`mail.private.owner.*` is kept so `run_hidden` is exact).
+    let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if core.st.lean && now_s > 7 * 86_400 {
+        let cutoff = now_s - 7 * 86_400;
+        for sum in core.st.ext.sum.values_mut() {
+            if sum.quiet > 0 && sum.quiet < cutoff {
+                sum.last_user = String::new();
+                sum.last_reply = String::new();
+                sum.recent_msgs = Default::default();
+            }
+        }
+        let run_cutoff = now_s - 86_400;
+        let cold_runs: std::collections::HashSet<String> = core.st.threads.iter()
+            .filter(|(id, t)| (id.starts_with("run-") || id.starts_with("mailcoord-")) && t.turn != crate::state::Turn::Running && t.activity < run_cutoff)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !cold_runs.is_empty() {
+            core.st.settings.retain(|k, _| {
+                if k.starts_with("mail.private.owner.") { return true }
+                !k.split('.').any(|part| (part.starts_with("run-") || part.starts_with("mailcoord-")) && cold_runs.contains(part))
+            });
+        }
+    }
+    core.st.settings.shrink_to_fit();
+    core.st.threads.shrink_to_fit();
+    core.st.ext.sum.shrink_to_fit();
     (core, len as u64)
 }
 
@@ -150,6 +177,7 @@ async fn boot_task(policy: Arc<Policy>, hub: Arc<Hub>, _folding: crate::guard::F
     let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     crate::startup::mark("policy state folded");
     let derived = policy.finish_boot(core, len, now_s);
+    crate::ckpt::trim_heap();
     crate::startup::mark("policy state booted");
     if !derived.is_empty() && !policy.passive() { let _ = hub.commit_many(&derived).await; }
 }

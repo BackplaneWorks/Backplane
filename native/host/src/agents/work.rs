@@ -44,12 +44,12 @@ pub fn ident_of(pid: u32) -> String { start_time(pid).map_or_else(|| "-".into(),
 pub fn ident_alive(ident: &str) -> bool { let Some((p, st)) = ident.split_once(':') else { return false }; match (p.parse::<u32>(), st.parse::<u64>()) { (Ok(p), Ok(st)) => start_time(p) == Some(st), _ => false } }
 
 impl Agents {
-    async fn watch_rows(&self, th: &str) -> Vec<String> { let w = self.world().await; bg::lines(w.setting(&format!("watch.{th}"))) }
+    async fn watch_rows(&self, th: &str) -> Vec<String> { let w = self.world().await; bg::lines(&w.setting(&format!("watch.{th}"))) }
     async fn put_watch(&self, th: &str, rows: &[String]) { self.commit_events(vec![self.rows_event(th, rows)]).await }
     pub(super) fn rows_event(&self, th: &str, rows: &[String]) -> Value { json!({"$":"WorkSet","thread":th,"kind":"watch","rows":bg::show(rows),"at":now_s()}) }
     pub(super) async fn rows_of(&self, th: &str) -> Vec<String> { self.watch_rows(th).await }
     pub(super) async fn put_rows(&self, th: &str, rows: &[String]) { self.put_watch(th, rows).await }
-    fn secs(&self, w: &super::world::World, a: &Value) -> u64 { let raw = match a.get("timeoutSec") { Some(Value::Number(n)) => n.to_string(), Some(Value::String(x)) => x.clone(), _ => String::new() }; let ok = |x: &str| !x.is_empty() && x.len() <= 10 && x.chars().all(|c| c.is_ascii_digit()); if ok(&raw) { raw.parse().unwrap_or(1200) } else { let d = w.setting("work.timeout.seconds"); if ok(d) { d.parse().unwrap_or(1200) } else { 1200 } } }
+    fn secs(&self, w: &super::world::World, a: &Value) -> u64 { let raw = match a.get("timeoutSec") { Some(Value::Number(n)) => n.to_string(), Some(Value::String(x)) => x.clone(), _ => String::new() }; let ok = |x: &str| !x.is_empty() && x.len() <= 10 && x.chars().all(|c| c.is_ascii_digit()); if ok(&raw) { raw.parse().unwrap_or(1200) } else { let d = w.setting("work.timeout.seconds"); if ok(&d) { d.parse().unwrap_or(1200) } else { 1200 } } }
 
     pub async fn tool_work_run(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         if crate::copy::on() { return fail(COPY_LINE) }
@@ -210,7 +210,7 @@ impl Agents {
     /// gone, or another process now, it ends with the outcome unknown. Nothing happens on a copy of a log (the rows stay as they are, nothing is polled or delivered).
     pub async fn work_rearm(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let all: Vec<(String, Vec<String>)> = { let w = self.world().await; w.st.iter().filter_map(|(k, v)| k.strip_prefix("watch.").map(|t| (t.to_string(), bg::lines(v)))).collect() };
+        let all: Vec<(String, Vec<String>)> = { let w = self.world().await; w.st.entries_with_prefix("watch.").into_iter().filter_map(|(k, v)| k.strip_prefix("watch.").map(|t| (t.to_string(), bg::lines(&v)))).collect() };
         for (th, rows) in all { for l in rows.iter().filter(|l| !bg::ended(l)) {
             if locks::queued_row(&bg::doing(l)) { continue } // it never started: it waits for its grant
             let id = bg::field(l, 0); let (k, ident) = (kind(l), bg::field(l, 7));

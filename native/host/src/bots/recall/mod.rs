@@ -55,7 +55,7 @@ pub fn enabled(w: &World) -> bool { w.setting("recall.bots", "off") == "on" }
 pub fn on_threads(w: &World) -> HashSet<String> {
     if !enabled(w) { return HashSet::new() }
     let mut s: HashSet<String> = w.bots.values().filter(|b| !b.deleted && !b.thread.is_empty() && !b.id.contains('~') && w.setting(&format!("recall.bot.{}", b.id), "on") != "off").map(|b| b.thread.clone()).collect();
-    s.extend(w.settings.iter().filter(|(k, v)| k.starts_with("recall.thread.") && v.as_str() == "on").map(|(k, _)| k["recall.thread.".len()..].to_string()));
+    s.extend(w.settings.entries_with_prefix("recall.thread.").into_iter().filter(|(_, v)| v == "on").map(|(k, _)| k["recall.thread.".len()..].to_string()));
     s
 }
 /// A bot's switch as its Settings show it (only shown with the flag on).

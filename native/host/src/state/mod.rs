@@ -248,6 +248,7 @@ impl State {
             "ThreadSettled" => {
                 let id = s(e, "id")?; let manual = fam::json::gbool(e, "manual", false); let at = n(e, "at")?;
                 let t = self.thread_mut(id); if manual { t.override_ = Override::ForcedSettled } t.settled_at = at; t.pinned = false;
+                if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = String::new(); sum.last_reply = String::new(); sum.recent_msgs = Default::default(); } }
             }
             "ThreadUnsettled" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
@@ -260,9 +261,9 @@ impl State {
             }
             // Archive is Settle now (the person, 2026-11-15: "just have it settle, it's a thread"): an archive in the log, old or new, is read as a
             // manual settle, so an archived thread is in its project's Done list and no thread is out of sight; an unarchive changes nothing
-            "ThreadArchived" => { let id = s(e, "id")?; if fam::json::gbool(e, "archived", false) { let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = t.settled_at.max(at); t.pinned = false; } }
+            "ThreadArchived" => { let id = s(e, "id")?; if fam::json::gbool(e, "archived", false) { let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = t.settled_at.max(at); t.pinned = false; if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = String::new(); sum.last_reply = String::new(); sum.recent_msgs = Default::default(); } } } }
             "ThreadPinned" => { let id = s(e, "id")?; let b = fam::json::gbool(e, "pinned", false); let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); if b && !t.pinned { t.pinned_at = at; } t.pinned = b; }
-            "ThreadDeleted" => { let id = s(e, "id")?; self.thread_mut(id).deleted = true; }
+            "ThreadDeleted" => { let id = s(e, "id")?; self.thread_mut(id).deleted = true; if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = String::new(); sum.last_reply = String::new(); sum.recent_msgs = Default::default(); sum.reply_line = String::new(); } } }
             "WorktreeSet" => { let id = s(e, "id")?; let (b, w) = (s(e, "branch")?.to_string(), s(e, "worktree")?.to_string()); let t = self.thread_mut(id); t.worktree_mode = true; t.branch = b; t.worktree = w; }
             "WorktreeSkipped" => { let id = s(e, "id")?; let t = self.thread_mut(id); t.worktree_mode = false; t.branch.clear(); t.worktree.clear(); }
             "WorktreeRemoved" => { let id = s(e, "id")?; self.thread_mut(id).worktree.clear(); }

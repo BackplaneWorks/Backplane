@@ -127,7 +127,7 @@ pub fn finish_plan(w: &super::world::World, child: &str, ended: &str) -> Option<
     let (id, k) = w.tasks.iter().find(|(_, k)| k.child == child)?;
     if k.state == "cancelled" { return None } // the parent's own cancel is not an end to report (Mcp.cancel runs no Task.finish)
     // decides inside the step; here the child must still be at the end it was read at, with no wake-worthy ride that starts its next turn
-    if w.threads.get(child).map_or(true, |c| c.turn != ended) || super::codex::ride_wakes(w.setting(&format!("ride.{child}"))) { return None }
+    if w.threads.get(child).map_or(true, |c| c.turn != ended) || super::codex::ride_wakes(&w.setting(&format!("ride.{child}"))) { return None }
     if ended == "completed" && !w.ready(child) { return None } // task_waits_for_child_work
     let (want, word) = if ended == "completed" { ("done", "finished") } else { ("failed", "failed") }; // task_failed_ends_even_busy
     let last = w.threads.get(child).map(|t| t.last_assistant.as_str()).unwrap_or("");

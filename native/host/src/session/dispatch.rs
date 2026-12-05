@@ -105,6 +105,43 @@ pub fn dispatch<F: Facts>(f: &F, params: &Value) -> Option<Dispatched> {
 /// The facts over the presenter's `state::State`. The lean state keeps only the settings the policies read (state/policy.rs `lean_keeps`): `order.enabled`, `order.estimates` and
 /// `account.thread.<t>.<provider>` are not among them, so over a lean state they read as unset (Ordering on, estimates on, no account binding): state is asked to keep those prefixes.
 pub struct StateFacts<'a>(pub &'a crate::state::State);
+/// `StateFacts` backed by `Store` so lean `State` hydrates rare `last_person_text` (Retry) from `events.jsonl` by `last_person_seq`.
+pub struct StoreStateFacts<'a>(pub &'a crate::state::State, pub Option<&'a crate::store::Store>);
+impl composer::Facts for StoreStateFacts<'_> {
+    fn provider_of(&self, thread: &str) -> String { StateFacts(self.0).provider_of(thread) }
+    fn last_person_text(&self, thread: &str) -> Option<String> {
+        let sum = self.0.ext.sum.get(thread)?;
+        if !sum.last_person.is_empty() { return Some(sum.last_person.clone()) }
+        if sum.last_person_seq > 0 {
+            if let Some(store) = self.1 {
+                if let Ok(line) = store.get(sum.last_person_seq as usize - 1) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        if let Some(t) = v["text"].as_str().filter(|t| !t.is_empty()) { return Some(t.to_string()) }
+                    }
+                }
+            }
+        }
+        None
+    }
+    fn bot_thread(&self, thread: &str) -> bool { StateFacts(self.0).bot_thread(thread) }
+    fn bot_of(&self, thread: &str) -> Option<String> { StateFacts(self.0).bot_of(thread) }
+    fn account_params(&self, thread: &str) -> bool { StateFacts(self.0).account_params(thread) }
+    fn account_binding(&self, thread: &str) -> Option<String> { StateFacts(self.0).account_binding(thread) }
+}
+impl select::Facts for StoreStateFacts<'_> {
+    fn thread_exists(&self, id: &str) -> bool { StateFacts(self.0).thread_exists(id) }
+    fn turn_name(&self, id: &str) -> String { StateFacts(self.0).turn_name(id) }
+    fn order_enabled(&self) -> bool { StateFacts(self.0).order_enabled() }
+    fn estimates_on(&self) -> bool { StateFacts(self.0).estimates_on() }
+}
+impl Facts for StoreStateFacts<'_> {
+    fn project_of(&self, id: &str) -> String { StateFacts(self.0).project_of(id) }
+    fn title_of(&self, id: &str) -> String { StateFacts(self.0).title_of(id) }
+    fn fork_source(&self, id: &str) -> String { StateFacts(self.0).fork_source(id) }
+    fn order_of(&self, kind: &str, id: &str) -> Option<(String, Vec<String>)> { StateFacts(self.0).order_of(kind, id) }
+    fn attach_cap(&self) -> u64 { StateFacts(self.0).attach_cap() }
+    fn root_of(&self, id: &str) -> String { StateFacts(self.0).root_of(id) }
+}
 impl composer::Facts for StateFacts<'_> {
     fn provider_of(&self, thread: &str) -> String { self.0.threads.get(thread).map_or("claude".into(), |t| t.provider.clone()) }
     fn last_person_text(&self, thread: &str) -> Option<String> { self.0.ext.sum.get(thread).map(|x| x.last_person.clone()).filter(|t| !t.is_empty()) }
@@ -270,5 +307,22 @@ mod tests {
         let o = dispatch(&f, &p).expect("back is ported"); assert_eq!(o.next_target.unwrap()["id"], "t1");
         let mut p1 = p.clone(); p1["target"]["id"] = json!("t1"); p1["session"]["sel"] = json!("t1");
         assert!(dispatch(&f, &p1).is_none(), "a thread that is no fork has nowhere to go back to");
+    }
+    #[test] fn lean_state_hydrates_last_person_from_store_without_retaining_text() {
+        let d = crate::plat::tmp::dir("dispatch-lean-retry");
+        let p = d.join("events.jsonl");
+        let l1 = r#"{"$":"ThreadCreated","id":"t1","project":"p","title":"One","at":1}"#;
+        let l2 = r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"rebuild the LDO layout","at":2}"#;
+        std::fs::write(&p, format!("{l1}\n{l2}\n")).unwrap();
+        let store = crate::store::Store::open(&p).unwrap();
+        let mut st = crate::state::State::new();
+        st.lean = true;
+        assert!(st.apply_line(l1));
+        assert!(st.apply_line(l2));
+        let sum = &st.ext.sum["t1"];
+        assert!(sum.last_person.is_empty(), "lean mode must not retain full prompt text in RAM");
+        assert_eq!(sum.last_person_seq, 2);
+        let facts = StoreStateFacts(&st, Some(&store));
+        assert_eq!(composer::Facts::last_person_text(&facts, "t1").as_deref(), Some("rebuild the LDO layout"));
     }
 }

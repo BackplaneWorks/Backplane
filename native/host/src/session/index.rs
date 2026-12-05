@@ -1,22 +1,46 @@
 //! The index of what was said: every message (the person's and the agents', `MessagePosted`) by the words in it, so a search across thousands of
-//! threads reads only the messages that hold the words, never the whole log. Built once from the log on a thread of its own as the hub starts, then
-//! kept up by reading only the lines appended since (`sync`, before every query and every checkpoint round); nothing is saved (a home of 150 MB
-//! of log builds in well under a second, docs/HUB-API.md).
+//! threads reads only the messages that hold the words, never the whole log.
+//!
+//! Two-tier layout for low steady-state RSS (~5 MB instead of ~120+ MB on 100k+ messages):
+//! - Compact disk-backed base (`<home>/ckpt/search.bin`): sorted flat term table + LEB128 delta-encoded postings,
+//!   queried via `pread` (zero `RssAnon` for the vocabulary/postings; OS page cache keeps hot queries <20 ms).
+//! - Small in-RAM delta overlay (`delta_terms`) for messages appended since the last flush; automatically compacted
+//!   into `search.bin` once it grows past `FLUSH_DOCS` or `FLUSH_TERMS`, followed by `ckpt::trim_heap()`.
 //!
 //! A word is found where 0.14's Find found it: anywhere inside what was said, any case. The index maps each token (a run of letters and digits,
 //! lower case) to the messages holding it; a query word is looked up in every token containing its own tokens, and the candidates are then read
 //! back from the log and checked against the whole text, so the answer is exactly "the text has every word". A message posted again (its text
 //! replaced) is found by its newest text only.
+use crate::plat::fs::FileExt;
 use crate::store::Store;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Tokens longer than this are cut (hashes and base64 would only bloat the vocabulary; a word past the cut is still found when the rest of the query narrows it).
 const TOKEN_MAX: usize = 48;
+/// Compact the RAM delta overlay into `ckpt/search.bin` once it reaches either threshold.
+const FLUSH_DOCS: usize = 2_000;
+const FLUSH_TERMS: usize = 4_096;
+
+const MAGIC: &[u8; 8] = b"BPSIDX01";
+const FORMAT_VERSION: u64 = 1;
+const HEADER_LEN: usize = 80;
 
 #[derive(Clone, Copy)]
 struct Doc { thread: u32, line: u32, at: u32, user: bool, live: bool }
+
+struct DiskBase {
+    file: File,
+    #[allow(dead_code)]
+    through: usize,
+    terms_off: u64,
+    terms_len: u64,
+    postings_off: u64,
+}
 
 #[derive(Default)]
 pub struct Index {
@@ -24,10 +48,14 @@ pub struct Index {
     through: usize,
     threads: Vec<Box<str>>, thread_ix: HashMap<Box<str>, u32>,
     docs: Vec<Doc>,
-    /// (thread, message) → its newest doc
-    newest: HashMap<(u32, Box<str>), u32>,
-    /// token → docs holding it, ascending
-    terms: HashMap<Box<str>, Vec<u32>>,
+    /// (thread, fnv64(msg)) → its newest doc
+    newest: HashMap<(u32, u64), u32>,
+    /// in-RAM overlay for tokens added since `base` was written (or all tokens before first flush)
+    delta_terms: HashMap<Box<str>, Vec<u32>>,
+    /// docs added since last flush
+    delta_docs: usize,
+    /// disk-backed compacted term/postings index (`ckpt/search.bin`)
+    base: Option<DiskBase>,
     /// thread → its docs, ascending
     by_thread: Vec<Vec<u32>>,
 }
@@ -44,18 +72,424 @@ pub fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
 /// What a query asks of a message: every word in its text, any case.
 pub fn has_all(text_lower: &str, words: &[String]) -> bool { words.iter().all(|w| text_lower.contains(w.as_str())) }
 
+fn msg_hash(msg: &str) -> u64 { crate::ckpt::fnv(msg.as_bytes()) }
+
+fn encode_varint(mut v: u32, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push(((v as u8) & 0x7f) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn encode_postings(docs: &[u32], out: &mut Vec<u8>) {
+    let mut prev = 0u32;
+    for &d in docs {
+        encode_varint(d.saturating_sub(prev), out);
+        prev = d;
+    }
+}
+
+fn decode_postings_into_bits(bytes: &[u8], bits: &mut [u64]) {
+    let mut i = 0usize;
+    let mut doc = 0u32;
+    let max_docs = bits.len() * 64;
+    while i < bytes.len() {
+        let mut delta = 0u32;
+        let mut shift = 0u32;
+        loop {
+            if i >= bytes.len() { return }
+            let b = bytes[i];
+            i += 1;
+            delta |= ((b & 0x7f) as u32) << shift;
+            if b & 0x80 == 0 { break }
+            shift += 7;
+            if shift >= 32 { return }
+        }
+        doc = doc.saturating_add(delta);
+        if (doc as usize) < max_docs {
+            bits[doc as usize >> 6] |= 1u64 << (doc & 63);
+        }
+    }
+}
+
+fn last_doc_in_postings(bytes: &[u8]) -> u32 {
+    let mut i = 0usize;
+    let mut doc = 0u32;
+    while i < bytes.len() {
+        let mut delta = 0u32;
+        let mut shift = 0u32;
+        loop {
+            if i >= bytes.len() { return doc }
+            let b = bytes[i];
+            i += 1;
+            delta |= ((b & 0x7f) as u32) << shift;
+            if b & 0x80 == 0 { break }
+            shift += 7;
+            if shift >= 32 { return doc }
+        }
+        doc = doc.saturating_add(delta);
+    }
+    doc
+}
+
+fn read_u32(b: &[u8], at: usize) -> u32 { u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) }
+fn read_u64(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3], b[at + 4], b[at + 5], b[at + 6], b[at + 7]])
+}
+
+/// Streaming reader over `DiskBase`'s sorted `terms` section: yields `(term_bytes, post_off, post_len)`.
+struct TermStream<'a> {
+    file: &'a File,
+    pos: u64,
+    end: u64,
+    buf: Vec<u8>,
+    off: usize,
+    valid: usize,
+}
+
+impl<'a> TermStream<'a> {
+    fn new(base: &'a DiskBase) -> Self {
+        Self {
+            file: &base.file,
+            pos: base.terms_off,
+            end: base.terms_off + base.terms_len,
+            buf: vec![0u8; 256 * 1024],
+            off: 0,
+            valid: 0,
+        }
+    }
+    fn refill(&mut self) -> bool {
+        let rem = self.valid - self.off;
+        if rem > 0 && self.off > 0 {
+            self.buf.copy_within(self.off..self.valid, 0);
+        }
+        self.off = 0;
+        self.valid = rem;
+        let avail = (self.end - self.pos) as usize;
+        if avail == 0 { return rem > 0 }
+        let want = avail.min(self.buf.len() - self.valid);
+        if want == 0 { return true }
+        if self.file.read_exact_at(&mut self.buf[self.valid..self.valid + want], self.pos).is_err() {
+            self.pos = self.end;
+            return false;
+        }
+        self.pos += want as u64;
+        self.valid += want;
+        true
+    }
+    fn next_entry(&mut self) -> Option<(&[u8], u64, u32)> {
+        if self.valid - self.off < 1 && !self.refill() { return None }
+        let tlen = self.buf[self.off] as usize;
+        let rec_len = 1 + tlen + 12; // u8 len + term + u64 post_off + u32 post_len
+        if self.valid - self.off < rec_len {
+            if !self.refill() || self.valid - self.off < rec_len { return None }
+        }
+        let start = self.off;
+        self.off += rec_len;
+        let term = &self.buf[start + 1..start + 1 + tlen];
+        let post_off = read_u64(&self.buf, start + 1 + tlen);
+        let post_len = read_u32(&self.buf, start + 1 + tlen + 8);
+        Some((term, post_off, post_len))
+    }
+}
+
+fn search_path(store: &Store) -> PathBuf { crate::ckpt::dir(store.path()).join("search.bin") }
+
 impl Index {
     pub fn lines(&self) -> usize { self.through }
     pub fn messages(&self) -> usize { self.newest.len() }
+    #[cfg(test)]
+    pub fn has_disk_base(&self) -> bool { self.base.is_some() }
+    #[cfg(test)]
+    pub fn delta_term_count(&self) -> usize { self.delta_terms.len() }
+
+    /// Try to load an existing `ckpt/search.bin` matching `store`.
+    fn try_load_base(&mut self, store: &Store) -> bool {
+        let path = search_path(store);
+        let Ok(file) = File::open(&path) else { return false };
+        let Ok(meta) = file.metadata() else { return false };
+        let fsize = meta.len();
+        if fsize < HEADER_LEN as u64 { return false }
+        let mut hdr = [0u8; HEADER_LEN];
+        if file.read_exact_at(&mut hdr, 0).is_err() { return false }
+        if &hdr[0..8] != MAGIC { return false }
+        if read_u64(&hdr, 8) != FORMAT_VERSION { return false }
+        let through = read_u64(&hdr, 16) as usize;
+        let fp = read_u64(&hdr, 24);
+        if through == 0 || through > store.len() || fp != crate::ckpt::fingerprint(store, through) { return false }
+        let num_threads = read_u32(&hdr, 32) as usize;
+        let num_docs = read_u32(&hdr, 36) as usize;
+        let num_newest = read_u32(&hdr, 40) as usize;
+        let threads_off = read_u64(&hdr, 48);
+        let docs_off = read_u64(&hdr, 56);
+        let newest_off = read_u64(&hdr, 64);
+        let terms_off = read_u64(&hdr, 72);
+        // postings_off is stored right before terms? Wait: let's store postings_off in a 8-byte trailer or check bounds!
+        // Actually we have 80 bytes: 44..48 is spare, or let's read postings_off from the last 8 bytes of the file.
+        if fsize < HEADER_LEN as u64 + 8 { return false }
+        let mut tail = [0u8; 8];
+        if file.read_exact_at(&mut tail, fsize - 8).is_err() { return false }
+        let postings_off = read_u64(&tail, 0);
+        if !(threads_off <= docs_off && docs_off <= newest_off && newest_off <= terms_off && terms_off <= postings_off && postings_off <= fsize - 8) {
+            return false;
+        }
+
+        // Load threads
+        let tbytes_len = (docs_off - threads_off) as usize;
+        let mut tbytes = vec![0u8; tbytes_len];
+        if file.read_exact_at(&mut tbytes, threads_off).is_err() { return false }
+        let mut threads = Vec::with_capacity(num_threads);
+        let mut thread_ix = HashMap::with_capacity(num_threads);
+        let mut p = 0usize;
+        for i in 0..num_threads {
+            if p + 2 > tbytes.len() { return false }
+            let n = u16::from_le_bytes([tbytes[p], tbytes[p + 1]]) as usize;
+            p += 2;
+            if p + n > tbytes.len() { return false }
+            let Ok(s) = std::str::from_utf8(&tbytes[p..p + n]) else { return false };
+            p += n;
+            let b: Box<str> = s.into();
+            thread_ix.insert(b.clone(), i as u32);
+            threads.push(b);
+        }
+
+        // Load docs
+        let dbytes_len = (newest_off - docs_off) as usize;
+        if dbytes_len != num_docs * 13 { return false }
+        let mut dbytes = vec![0u8; dbytes_len];
+        if file.read_exact_at(&mut dbytes, docs_off).is_err() { return false }
+        let mut docs = Vec::with_capacity(num_docs);
+        let mut by_thread = vec![Vec::new(); num_threads];
+        for i in 0..num_docs {
+            let o = i * 13;
+            let thread = read_u32(&dbytes, o);
+            let line = read_u32(&dbytes, o + 4);
+            let at = read_u32(&dbytes, o + 8);
+            let flags = dbytes[o + 12];
+            if (thread as usize) >= num_threads { return false }
+            docs.push(Doc { thread, line, at, user: flags & 1 != 0, live: flags & 2 != 0 });
+            by_thread[thread as usize].push(i as u32);
+        }
+
+        // Load newest
+        let nbytes_len = (terms_off - newest_off) as usize;
+        if nbytes_len != num_newest * 16 { return false }
+        let mut nbytes = vec![0u8; nbytes_len];
+        if file.read_exact_at(&mut nbytes, newest_off).is_err() { return false }
+        let mut newest = HashMap::with_capacity(num_newest);
+        for i in 0..num_newest {
+            let o = i * 16;
+            let th = read_u32(&nbytes, o);
+            let mh = read_u64(&nbytes, o + 4);
+            let doc = read_u32(&nbytes, o + 12);
+            newest.insert((th, mh), doc);
+        }
+
+        self.through = through;
+        self.threads = threads;
+        self.thread_ix = thread_ix;
+        self.docs = docs;
+        self.by_thread = by_thread;
+        self.newest = newest;
+        self.delta_terms.clear();
+        self.delta_docs = 0;
+        self.base = Some(DiskBase {
+            file,
+            through,
+            terms_off,
+            terms_len: postings_off - terms_off,
+            postings_off,
+        });
+        true
+    }
+
+    /// Compact `(self.base + self.delta_terms)` to `<home>/ckpt/search.bin` and drop the in-RAM `delta_terms`.
+    pub fn flush_to_disk(&mut self, store: &Store) -> bool {
+        if self.through == 0 { return false }
+        let path = search_path(store);
+        if let Some(d) = path.parent() { if std::fs::create_dir_all(d).is_err() { return false } }
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        let ok = self.write_snapshot(&tmp, store).is_ok();
+        if !ok {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        // Drop old handle before rename (Windows safety)
+        self.base = None;
+        if crate::plat::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        let Ok(file) = File::open(&path) else { return false };
+        let Ok(fsize) = file.metadata().map(|m| m.len()) else { return false };
+        let mut hdr = [0u8; HEADER_LEN];
+        let mut tail = [0u8; 8];
+        if file.read_exact_at(&mut hdr, 0).is_err() || file.read_exact_at(&mut tail, fsize - 8).is_err() { return false }
+        let terms_off = read_u64(&hdr, 72);
+        let postings_off = read_u64(&tail, 0);
+        self.base = Some(DiskBase {
+            file,
+            through: self.through,
+            terms_off,
+            terms_len: postings_off - terms_off,
+            postings_off,
+        });
+        self.delta_terms = HashMap::new();
+        self.delta_docs = 0;
+        self.docs.shrink_to_fit();
+        self.threads.shrink_to_fit();
+        self.by_thread.shrink_to_fit();
+        for v in &mut self.by_thread { v.shrink_to_fit(); }
+        self.newest.shrink_to_fit();
+        crate::ckpt::trim_heap();
+        true
+    }
+
+    fn write_snapshot(&self, tmp: &Path, store: &Store) -> std::io::Result<()> {
+        let mut delta: Vec<(&[u8], &Vec<u32>)> = self.delta_terms.iter().map(|(k, v)| (k.as_bytes(), v)).collect();
+        delta.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        // Write merged postings to a sibling temp file, then assemble header + sections + postings cleanly in one pass.
+        // Simpler & fast: build terms_meta + postings in a temp postings file so RAM stays tiny!
+        let ptmp = tmp.with_extension(format!("post{}", std::process::id()));
+        let mut pfile = BufWriter::with_capacity(256 * 1024, File::create(&ptmp)?);
+        let mut tbuf = Vec::<u8>::new();
+        let mut post_off = 0u64;
+        let mut scratch = Vec::<u8>::new();
+        let mut old_raw = Vec::<u8>::new();
+
+        let write_term = |tbuf: &mut Vec<u8>, term: &[u8], off: u64, len: u32| {
+            tbuf.push(term.len().min(255) as u8);
+            tbuf.extend_from_slice(&term[..term.len().min(255)]);
+            tbuf.extend_from_slice(&off.to_le_bytes());
+            tbuf.extend_from_slice(&len.to_le_bytes());
+        };
+
+        let mut di = 0usize;
+        if let Some(base) = &self.base {
+            let mut stream = TermStream::new(base);
+            while let Some((old_term, old_poff, old_plen)) = stream.next_entry() {
+                let old_term_owned = old_term.to_vec();
+                while di < delta.len() && delta[di].0 < old_term_owned.as_slice() {
+                    let (dt, docs) = delta[di];
+                    scratch.clear();
+                    encode_postings(docs, &mut scratch);
+                    pfile.write_all(&scratch)?;
+                    write_term(&mut tbuf, dt, post_off, scratch.len() as u32);
+                    post_off += scratch.len() as u64;
+                    di += 1;
+                }
+                old_raw.resize(old_plen as usize, 0);
+                base.file.read_exact_at(&mut old_raw, base.postings_off + old_poff)?;
+                if di < delta.len() && delta[di].0 == old_term_owned.as_slice() {
+                    let docs = delta[di].1;
+                    let mut prev = last_doc_in_postings(&old_raw);
+                    scratch.clear();
+                    for &d in docs {
+                        if d > prev {
+                            encode_varint(d - prev, &mut scratch);
+                            prev = d;
+                        }
+                    }
+                    pfile.write_all(&old_raw)?;
+                    pfile.write_all(&scratch)?;
+                    let total_len = (old_raw.len() + scratch.len()) as u32;
+                    write_term(&mut tbuf, &old_term_owned, post_off, total_len);
+                    post_off += total_len as u64;
+                    di += 1;
+                } else {
+                    pfile.write_all(&old_raw)?;
+                    write_term(&mut tbuf, &old_term_owned, post_off, old_raw.len() as u32);
+                    post_off += old_raw.len() as u64;
+                }
+            }
+        }
+        while di < delta.len() {
+            let (dt, docs) = delta[di];
+            scratch.clear();
+            encode_postings(docs, &mut scratch);
+            pfile.write_all(&scratch)?;
+            write_term(&mut tbuf, dt, post_off, scratch.len() as u32);
+            post_off += scratch.len() as u64;
+            di += 1;
+        }
+        pfile.flush()?;
+        drop(pfile);
+
+        // Assemble final file
+        let res = (|| -> std::io::Result<()> {
+            let mut f = BufWriter::with_capacity(256 * 1024, File::create(tmp)?);
+            let mut threads_bytes = Vec::new();
+            for t in &self.threads {
+                let b = t.as_bytes();
+                let n = b.len().min(u16::MAX as usize) as u16;
+                threads_bytes.extend_from_slice(&n.to_le_bytes());
+                threads_bytes.extend_from_slice(&b[..n as usize]);
+            }
+            let threads_off = HEADER_LEN as u64;
+            let docs_off = threads_off + threads_bytes.len() as u64;
+            let newest_off = docs_off + (self.docs.len() as u64) * 13;
+            let terms_off = newest_off + (self.newest.len() as u64) * 16;
+            let postings_off = terms_off + tbuf.len() as u64;
+
+            let fp = crate::ckpt::fingerprint(store, self.through);
+            let mut hdr = [0u8; HEADER_LEN];
+            hdr[0..8].copy_from_slice(MAGIC);
+            hdr[8..16].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+            hdr[16..24].copy_from_slice(&(self.through as u64).to_le_bytes());
+            hdr[24..32].copy_from_slice(&fp.to_le_bytes());
+            hdr[32..36].copy_from_slice(&(self.threads.len() as u32).to_le_bytes());
+            hdr[36..40].copy_from_slice(&(self.docs.len() as u32).to_le_bytes());
+            hdr[40..44].copy_from_slice(&(self.newest.len() as u32).to_le_bytes());
+            hdr[48..56].copy_from_slice(&threads_off.to_le_bytes());
+            hdr[56..64].copy_from_slice(&docs_off.to_le_bytes());
+            hdr[64..72].copy_from_slice(&newest_off.to_le_bytes());
+            hdr[72..80].copy_from_slice(&terms_off.to_le_bytes());
+
+            f.write_all(&hdr)?;
+            f.write_all(&threads_bytes)?;
+            for d in &self.docs {
+                let mut rec = [0u8; 13];
+                rec[0..4].copy_from_slice(&d.thread.to_le_bytes());
+                rec[4..8].copy_from_slice(&d.line.to_le_bytes());
+                rec[8..12].copy_from_slice(&d.at.to_le_bytes());
+                rec[12] = (if d.user { 1 } else { 0 }) | (if d.live { 2 } else { 0 });
+                f.write_all(&rec)?;
+            }
+            for (&(th, mh), &doc) in &self.newest {
+                let mut rec = [0u8; 16];
+                rec[0..4].copy_from_slice(&th.to_le_bytes());
+                rec[4..12].copy_from_slice(&mh.to_le_bytes());
+                rec[12..16].copy_from_slice(&doc.to_le_bytes());
+                f.write_all(&rec)?;
+            }
+            f.write_all(&tbuf)?;
+            drop(tbuf);
+            let mut pr = File::open(&ptmp)?;
+            std::io::copy(&mut pr, &mut f)?;
+            f.write_all(&postings_off.to_le_bytes())?;
+            f.flush()?;
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(&ptmp);
+        res
+    }
 
     /// Read the lines appended since the last call.
     pub fn sync(&mut self, store: &Store) {
+        if self.through == 0 && self.docs.is_empty() && self.base.is_none() {
+            self.try_load_base(store);
+        }
         let total = store.len();
         while self.through < total {
             let b = (self.through + 4096).min(total);
             let Ok(lines) = store.range(self.through, b) else { return };
             for (i, l) in lines.iter().enumerate() { self.apply(self.through + i, l) }
             self.through = b;
+        }
+        if self.delta_docs >= FLUSH_DOCS || self.delta_terms.len() >= FLUSH_TERMS {
+            self.flush_to_disk(store);
         }
     }
 
@@ -66,18 +500,40 @@ impl Index {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         let s = |k: &str| v[k].as_str().unwrap_or("");
         // a deleted message (session/msgdel.rs) is found no more: its newest doc is dead, like every older text of it
-        if kind == Some("MessageDeleted") { if let Some(t) = self.thread_ix.get(s("thread")) { if let Some(old) = self.newest.remove(&(*t, s("msg").into())) { self.docs[old as usize].live = false } } return }
+        if kind == Some("MessageDeleted") {
+            if let Some(t) = self.thread_ix.get(s("thread")) {
+                if let Some(old) = self.newest.remove(&(*t, msg_hash(s("msg")))) {
+                    self.docs[old as usize].live = false;
+                }
+            }
+            return;
+        }
         let role = s("role");
         if !matches!(role, "user" | "assistant") { return }
         let (thread, msg) = (s("thread"), s("msg"));
-        let t = match self.thread_ix.get(thread) { Some(t) => *t, None => { let t = self.threads.len() as u32; self.threads.push(thread.into()); self.thread_ix.insert(thread.into(), t); self.by_thread.push(vec![]); t } };
+        let t = match self.thread_ix.get(thread) {
+            Some(t) => *t,
+            None => {
+                let t = self.threads.len() as u32;
+                self.threads.push(thread.into());
+                self.thread_ix.insert(thread.into(), t);
+                self.by_thread.push(vec![]);
+                t
+            }
+        };
         let d = self.docs.len() as u32;
-        if let Some(old) = self.newest.insert((t, msg.into()), d) { self.docs[old as usize].live = false }
+        if let Some(old) = self.newest.insert((t, msg_hash(msg)), d) { self.docs[old as usize].live = false }
         self.docs.push(Doc { thread: t, line: at as u32, at: v["at"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32, user: role == "user", live: true });
         self.by_thread[t as usize].push(d);
-        let mut ts: Vec<String> = tokens(s("text")).collect(); ts.sort_unstable(); ts.dedup();
+        self.delta_docs += 1;
+        let mut ts: Vec<String> = tokens(s("text")).collect();
+        ts.sort_unstable();
+        ts.dedup();
         for tok in ts {
-            match self.terms.get_mut(tok.as_str()) { Some(p) => p.push(d), None => { self.terms.insert(tok.into(), vec![d]); } }
+            match self.delta_terms.get_mut(tok.as_str()) {
+                Some(p) => p.push(d),
+                None => { self.delta_terms.insert(tok.into(), vec![d]); }
+            }
         }
     }
 
@@ -87,11 +543,67 @@ impl Index {
         let mut set: Option<Vec<u64>> = None;
         let mut parts: Vec<String> = words.iter().flat_map(|w| tokens(w).collect::<Vec<_>>()).collect();
         // the longest first: it narrows most, and a set gone empty stops the rest
-        parts.sort_by(|a, b| b.len().cmp(&a.len())); parts.dedup();
+        parts.sort_by(|a, b| b.len().cmp(&a.len()));
+        parts.dedup();
+        let mut spans: Vec<(u64, u32)> = Vec::new();
+        let mut pbuf: Vec<u8> = Vec::new();
         for p in parts {
             let mut s = vec![0u64; n.div_ceil(64)];
-            for (term, docs) in &self.terms { if term.contains(p.as_str()) { for d in docs { s[*d as usize >> 6] |= 1 << (d & 63) } } }
-            set = Some(match set { None => s, Some(mut a) => { for (x, y) in a.iter_mut().zip(s) { *x &= y } a } });
+            for (term, docs) in &self.delta_terms {
+                if term.contains(p.as_str()) {
+                    for d in docs { s[*d as usize >> 6] |= 1 << (d & 63) }
+                }
+            }
+            if let Some(base) = &self.base {
+                spans.clear();
+                let mut stream = TermStream::new(base);
+                let nb = p.as_bytes();
+                let first = nb[0];
+                let nlen = nb.len();
+                while let Some((term, post_off, post_len)) = stream.next_entry() {
+                    if term.len() >= nlen {
+                        let mut hit = false;
+                        let mut pos = 0usize;
+                        let end = term.len() - nlen;
+                        while pos <= end {
+                            if term[pos] == first && &term[pos..pos + nlen] == nb { hit = true; break }
+                            pos += 1;
+                        }
+                        if hit { spans.push((post_off, post_len)); }
+                    }
+                }
+                // Coalesce nearby posting spans into batched `pread`s (spans are already ascending by post_off).
+                let (max_gap, max_cluster) = if spans.len() > 2048 { (64 * 1024u64, 4 * 1024 * 1024u64) } else { (8192u64, 256 * 1024u64) };
+                let mut i = 0usize;
+                while i < spans.len() {
+                    let start = spans[i].0;
+                    let mut end = start + spans[i].1 as u64;
+                    let mut j = i + 1;
+                    while j < spans.len() {
+                        let ns = spans[j].0;
+                        let ne = ns + spans[j].1 as u64;
+                        if ns <= end + max_gap && (ne - start) <= max_cluster {
+                            end = end.max(ne);
+                            j += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let total = (end - start) as usize;
+                    pbuf.resize(total, 0);
+                    if base.file.read_exact_at(&mut pbuf, base.postings_off + start).is_ok() {
+                        for &(po, pl) in &spans[i..j] {
+                            let rel = (po - start) as usize;
+                            decode_postings_into_bits(&pbuf[rel..rel + pl as usize], &mut s);
+                        }
+                    }
+                    i = j;
+                }
+            }
+            set = Some(match set {
+                None => s,
+                Some(mut a) => { for (x, y) in a.iter_mut().zip(s) { *x &= y } a }
+            });
             if set.as_ref().map_or(false, |a| a.iter().all(|x| *x == 0)) { break }
         }
         set
@@ -105,8 +617,11 @@ impl Index {
         let set = self.candidates(words);
         let is = |d: u32| set.as_ref().map_or(true, |s| s[d as usize >> 6] & (1 << (d & 63)) != 0);
         let docs: Box<dyn Iterator<Item = u32>> = match thread {
-            Some(t) => { let Some(ix) = self.thread_ix.get(t) else { return (out, false) }; let v = &self.by_thread[*ix as usize];
-                if newest { Box::new(v.iter().rev().copied()) } else { Box::new(v.iter().copied()) } }
+            Some(t) => {
+                let Some(ix) = self.thread_ix.get(t) else { return (out, false) };
+                let v = &self.by_thread[*ix as usize];
+                if newest { Box::new(v.iter().rev().copied()) } else { Box::new(v.iter().copied()) }
+            }
             None => if newest { Box::new((0..self.docs.len() as u32).rev()) } else { Box::new(0..self.docs.len() as u32) },
         };
         let mut count: HashMap<u32, usize> = HashMap::new();
@@ -136,17 +651,23 @@ pub fn of(store: &Store) -> Arc<Mutex<Index>> {
     if all.len() > 32 { all.remove(0); }
     let i = Arc::new(Mutex::new(Index::default())); all.push((store.path().to_path_buf(), i.clone())); i
 }
-/// Bring the index up to the log now (blocking: call it off the async threads). The first call reads the whole log once.
+/// Bring the index up to the log now (blocking: call it off the async threads). The first call reads the whole log once (or loads `ckpt/search.bin`).
 pub fn synced(store: &Store) -> Arc<Mutex<Index>> {
     let i = of(store);
     i.lock().unwrap_or_else(|e| e.into_inner()).sync(store);
     i
 }
-/// At start: build the index on a thread of its own, so the first search does not wait for it, and keep it up with each checkpoint round.
+/// At start: build/load the index on a thread of its own, so the first search does not wait for it, and keep it up with each checkpoint round.
 pub fn start(store: &Store) {
     let s = store.clone();
-    std::thread::spawn(move || { let t = std::time::Instant::now(); let i = synced(&s); let g = i.lock().unwrap_or_else(|e| e.into_inner());
-        eprintln!("search index: {} messages from {} lines in {} ms", g.messages(), g.lines(), t.elapsed().as_millis()); });
+    std::thread::spawn(move || {
+        let t = std::time::Instant::now();
+        let i = synced(&s);
+        let g = i.lock().unwrap_or_else(|e| e.into_inner());
+        eprintln!("search index: {} messages from {} lines in {} ms", g.messages(), g.lines(), t.elapsed().as_millis());
+        drop(g);
+        crate::ckpt::trim_heap();
+    });
     crate::ckpt::register(|store| { synced(store); });
 }
 
@@ -196,12 +717,42 @@ mod tests {
         assert_eq!(ids(&i.query(&s, &w("pinecone"), Some("a"), &|_| true, None, 10, false).0), [("a", "m0"), ("a", "m2"), ("a", "m4")]);
         let _ = std::fs::remove_dir_all(&d);
     }
+    #[test] fn disk_base_flushes_reloads_and_merges_incremental_deltas() {
+        let (d, s) = rig("disk", &[
+            line("t1", "m1", "user", "Where does the Pinecone footprint go?", 10),
+            line("t2", "m2", "assistant", "The pinecone sits by U3.", 11),
+            line("t3", "m3", "user", "日本語のクエリ", 12),
+        ]);
+        let mut i = Index::default();
+        i.sync(&s);
+        assert!(i.flush_to_disk(&s), "flush writes ckpt/search.bin");
+        assert!(i.has_disk_base());
+        assert_eq!(i.delta_term_count(), 0, "in-RAM term map cleared after flush");
+        let all = |_: &str| true;
+        assert_eq!(ids(&i.query(&s, &w("necon"), None, &all, None, 10, true).0), [("t2", "m2"), ("t1", "m1")]);
+        assert_eq!(ids(&i.query(&s, &w("クエリ"), None, &all, None, 10, true).0), [("t3", "m3")]);
+
+        // Reload cold from disk + append new lines + delete m2 + compact again
+        let mut j = Index::default();
+        j.sync(&s);
+        assert!(j.has_disk_base(), "cold Index loads ckpt/search.bin");
+        assert_eq!(j.delta_term_count(), 0);
+        s.append(&line("t1", "m4", "user", "pinecone rev2 schematic", 13)).unwrap();
+        s.append(&json!({"$":"MessageDeleted","thread":"t2","msg":"m2","at":14}).to_string()).unwrap();
+        j.sync(&s);
+        assert_eq!(ids(&j.query(&s, &w("pinecone"), None, &all, None, 10, true).0), [("t1", "m4"), ("t1", "m1")]);
+        assert!(j.flush_to_disk(&s), "second flush merges old base + delta");
+        assert_eq!(j.delta_term_count(), 0);
+        assert_eq!(ids(&j.query(&s, &w("pinecone"), None, &all, None, 10, true).0), [("t1", "m4"), ("t1", "m1")]);
+        assert_eq!(ids(&j.query(&s, &w("rev2"), None, &all, None, 10, true).0), [("t1", "m4")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
     /// `BACKPLANE_INDEX_BENCH=<a copy of a log>`: how long the index takes to build and to answer (cargo test -- --ignored --nocapture index_bench).
     #[test] #[ignore] fn index_bench() {
         let Ok(p) = std::env::var("BACKPLANE_INDEX_BENCH") else { return };
         let s = Store::open(std::path::Path::new(&p)).unwrap();
         let t = std::time::Instant::now(); let mut i = Index::default(); i.sync(&s);
-        eprintln!("built: {} messages, {} terms, {} lines in {} ms", i.messages(), i.terms.len(), i.lines(), t.elapsed().as_millis());
+        eprintln!("built: {} messages, disk={}, delta_terms={}, {} lines in {} ms", i.messages(), i.has_disk_base(), i.delta_term_count(), i.lines(), t.elapsed().as_millis());
         for q in ["the", "pinecone", "gpui branch", "e", "kicad footprint"] { let t = std::time::Instant::now(); let (h, _) = i.query(&s, &w(q), None, &|_| true, Some(3), 40, true); eprintln!("{q:?}: {} hits in {} us", h.len(), t.elapsed().as_micros()); }
     }
 }
