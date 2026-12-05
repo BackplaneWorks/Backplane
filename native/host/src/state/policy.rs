@@ -33,6 +33,9 @@ pub fn lean_keeps(k: &str) -> bool {
     // The GPUI recent root and existing sidebar read only bounded navigation settings.
     // a home move (net/homemove.rs): the uberbot's row says where it is going, and a moved chat is drawn from its new home
     if ["home.moving", "home.at"].contains(&k) { return true }
+    // Settings, Machines says whether the bot may run builds and tools on each paired machine (net/machinespage.rs `tools_allowed`): the
+    // person's answers and the gate. Without them the desktop said "allowed" whatever the answer, and offered no Allow.
+    if k.starts_with("bot.tools.") { return true }
     if ["ui.theme", "sidebar.view", "sidebar.groups", "sidebar.attention", "sidebar.tabs", "sidebar.pane.shut", "sidebar.pane.size", "mail.on", "uber.bot", "order.enabled", "order.estimates", "import.v014.ack"].contains(&k)
         || ["thread.tree.", "project.icon.", "project.color.", "project.pick.", "project.link.", "buy.", "order.quote.", "order.pick.", "plan.once.", "review.ro.", "mail.private.owner.", "mail.push.", "account.thread."].iter().any(|p| k.starts_with(p)) { return true }
     // the Context panel's readings (present/tokstats.rs): one short string a thread, and the epoch that names the thread totals' key; a provider's day (`.dv.`, Settings › Accounts)
@@ -282,6 +285,7 @@ mod tests {
         for k in ["rule.r1", "board.b1"] { assert!(lean_keeps(k), "{k}: Settings, Rules and task board lists it"); }
         for k in ["room.need.r1", "room.member.r1.thread:t1", "sidebar.swarm.settled.r1"] { assert!(lean_keeps(k), "{k}: a swarm's Needs you row and settle mark (present/swarm_need.rs, sidebar.rs)"); }
         assert!(lean_keeps("models.favorites"), "the thread view and data/1 picker read favorite models from it");
+        for k in ["bot.tools.p1", "bot.tools.gate.v1"] { assert!(lean_keeps(k), "{k}: Settings, Machines draws the bot's tools row from it"); }
         assert!(lean_keeps("plan.routing"), "Settings › CAD draws the Plan before routing switch from it");
         assert!(lean_keeps("halt.t1.oom5-1"), "the thread view draws a halt card from it");
         assert!(lean_keeps("review.ro.t1"), "the thread view draws the review bar from it (#1305)");

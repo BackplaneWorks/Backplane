@@ -45,6 +45,8 @@ fn tools_row(l: &Value, f: &Facts) -> Option<Value> {
         row(&format!("{bot} cannot run builds and tools on {name}"), &format!("Not allowed: what {bot} tries to run on {name} is refused."), vec![btn("Allow", "machine-tools-allow", id, false)])
     };
     x["sub"] = json!(true);
+    // (which machine it speaks of: the browser's mirror says the sentence under that machine, without the button)
+    x["tools"] = json!(id);
     Some(x)
 }
 /// The setting that puts a machine's set-up list away.
@@ -316,7 +318,10 @@ pub fn mirror(rows: &[Value], d: &Value, info: &Value) -> (Value, Value) {
     }).collect();
     let machines: Vec<Value> = d["linked"].as_array().into_iter().flatten().map(|l| {
         let note = rows.iter().find(|r| s(r, "machine") == s(l, "id")).map(|r| s(r, "note").lines().next().unwrap_or("").to_string()).unwrap_or_default();
-        json!({"name": s(l, "name"), "kind": if is_cloud(l, info) { "Cloud VM" } else { "Computer" }, "note": note})
+        let mut o = json!({"name": s(l, "name"), "kind": if is_cloud(l, info) { "Cloud VM" } else { "Computer" }, "note": note});
+        // whether the bot may run builds and tools there, as the sentence alone: the answer is changed on the computer or the phone
+        if let Some(t) = rows.iter().find(|r| s(r, "tools") == s(l, "id") && !s(l, "id").is_empty()) { o["tools"] = json!(s(t, "label")) }
+        o
     }).collect();
     (json!(steps), json!(machines))
 }
@@ -594,5 +599,10 @@ mod tests {
         assert_eq!(steps[1], json!({"label": "1. Paired with cloud-vm", "note": "Its threads and projects show in your sidebar, and you can start threads there.", "step": "done", "tone": "ok"}));
         assert_eq!(machines, json!([{"name": "cloud-vm", "kind": "Cloud VM", "note": "Cloud VM · Connected"}]));
         let all = format!("{steps}{machines}"); assert!(!all.contains("buttons") && !all.contains("http") && !all.contains("action"), "{all}");
+        // with a bot here: whether it may run builds and tools on the machine, as the sentence alone (nothing to press, no id)
+        let rs = page(&Facts { bot: "Bub", ..facts(&d, &info, "") }, &|_| String::new());
+        let (_, machines) = mirror(&rs, &d, &info);
+        assert_eq!(machines, json!([{"name": "cloud-vm", "kind": "Cloud VM", "note": "Cloud VM · Connected", "tools": "Bub cannot run builds and tools on cloud-vm"}]));
+        assert!(!machines.to_string().contains("p1"), "{machines}");
     }
 }
