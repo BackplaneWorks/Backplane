@@ -71,6 +71,8 @@ mod skillx { pub use crate::skillx_model_ as model; }
 #[path="../agents/review_mode.rs"] pub mod review_mode_;
 #[path="../agents/unanswered.rs"] pub mod unanswered_;
 #[path="../agents/budget.rs"] pub mod budget_;
+// (agents/quota.rs names its sibling `super::budget`; its parent here is this file)
+pub use budget_ as budget;
 #[path="../agents/quota.rs"] pub mod quota_;
 #[path="../agents/speed.rs"] pub mod speed_;
 #[path="../agents/ask.rs"] pub mod ask_;
