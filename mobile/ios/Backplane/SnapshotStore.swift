@@ -287,8 +287,9 @@ enum SnapshotReconcile {
         return (nextEpoch, nextSeq, false)
     }
 
-    /// Returns true if `activeThreadId` was removed by a `shell.sync` update (either its project was removed
-    /// or its project was refreshed and no longer contains the thread).
+    /// Returns true only when `threadId`'s parent project was explicitly removed by `shell.sync`.
+    /// Individual thread deletion is authoritative via `thread.open` ("unknown thread") or `thread.removed`,
+    /// because `shell.sync` caps settled threads at 25 per project and omits bot/Mailroom threads.
     static func isThreadRemovedByShell(
         threadId: String,
         removedProjectIds: Set<String>,
@@ -296,12 +297,8 @@ enum SnapshotReconcile {
         updatedThreads: [DThread],
         knownThreads: [DThread]
     ) -> Bool {
-        guard !threadId.isEmpty else { return false }
+        guard !threadId.isEmpty, !removedProjectIds.isEmpty else { return false }
         guard let existing = knownThreads.first(where: { $0.id == threadId }) else { return false }
-        if removedProjectIds.contains(existing.project) { return true }
-        if updatedProjectIds.contains(existing.project) {
-            return !updatedThreads.contains(where: { $0.id == threadId })
-        }
-        return false
+        return removedProjectIds.contains(existing.project)
     }
 }

@@ -182,9 +182,9 @@ let relaunchedThread = store.loadThread(hubKey: hubA, threadId: "t-active")
 expect(relaunchedShell?.seq == 500, "shell cursor persisted at 500")
 expect(relaunchedThread?.seq == 420, "thread cursor remains at 420 (never paired with newer shell cursor)")
 
-// 9. isThreadRemovedByShell: detects deleted thread when project removed or updated without it
+// 9. isThreadRemovedByShell: only removes when parent project is removed (never falsely closes settled/bot threads omitted from top-25)
 expect(SnapshotReconcile.isThreadRemovedByShell(threadId: "t-active", removedProjectIds: ["p1"], updatedProjectIds: [], updatedThreads: [], knownThreads: [threadA]), "removed project marks thread deleted")
-expect(SnapshotReconcile.isThreadRemovedByShell(threadId: "t-active", removedProjectIds: [], updatedProjectIds: ["p1"], updatedThreads: [], knownThreads: [threadA]), "updated project without thread marks thread deleted")
+expect(!SnapshotReconcile.isThreadRemovedByShell(threadId: "t-active", removedProjectIds: [], updatedProjectIds: ["p1"], updatedThreads: [], knownThreads: [threadA]), "updated project omitting settled/bot thread must NOT falsely delete active thread")
 expect(!SnapshotReconcile.isThreadRemovedByShell(threadId: "t-active", removedProjectIds: [], updatedProjectIds: ["p1"], updatedThreads: [threadA], knownThreads: [threadA]), "present thread not deleted")
 
 // 9. Cold load latency check (shell + 1 active thread)
