@@ -128,7 +128,9 @@ pub struct SkillChip { pub word: String, pub name: String, pub state: String, pu
 impl SkillChip {
     pub fn of(r: &serde_json::Value) -> Option<SkillChip> {
         let g = |k: &str| r[k].as_str().unwrap_or("").to_string();
-        (r["kind"].as_str() == Some("skill") && g("word").starts_with('$')).then(|| SkillChip { word: g("word"), name: if g("name").is_empty() { g("word")[1..].to_string() } else { g("name") }, state: g("state"), desc: g("desc"), path: g("path") })
+        // a hub from before `state` (a thread on another machine) says it in its note only
+        /* i18n-ok: the hub's notes, compared */ let state = match (g("state"), g("note").as_str()) { (s, _) if !s.is_empty() => s, (_, "no such skill here") => "missing".into(), (_, "read from file") => "file".into(), _ => "ok".into() };
+        (r["kind"].as_str() == Some("skill") && g("word").starts_with('$')).then(|| SkillChip { word: g("word"), name: if g("name").is_empty() { g("word")[1..].to_string() } else { g("name") }, state, desc: g("desc"), path: g("path") })
     }
     pub fn missing(&self) -> bool { self.state == "missing" }
     /// What pointing at the pill says: the skill's name over its description, or that there is no such skill; a skill read from its file says so.
@@ -621,6 +623,8 @@ mod link_tests {
         let ok = SkillChip::of(&serde_json::json!({"word": "$review", "kind": "skill", "name": "pk:review", "state": "ok", "desc": "Reviews a board.", "path": "/s/review/SKILL.md"})).unwrap();
         let gone = SkillChip::of(&serde_json::json!({"word": "$skill-creator", "kind": "skill", "name": "skill-creator", "state": "missing", "note": "no such skill here"})).unwrap();
         assert!(SkillChip::of(&serde_json::json!({"word": "&claude/opus", "kind": "model", "label": "Opus"})).is_none());
+        let older = SkillChip::of(&serde_json::json!({"word": "$nope-x", "kind": "skill", "label": "nope-x · no such skill here", "note": "no such skill here"})).unwrap();
+        assert!(older.missing() && older.name == "nope-x", "an older hub's chip says it in its note");
         let model = ModelChip { word: "&claude/opus".into(), label: "Opus".into() };
         let txt = "Do we have a $skill-creator skill? Run $review, then ($review) with &claude/opus; not $review/x or a$review or $review.md";
         let segs = user_segments_with(txt, &[], &[model], &[ok.clone(), gone.clone()], true);
