@@ -758,6 +758,7 @@ impl Backplane {
                     let t0 = Instant::now();
                     cx.spawn(async move |this, cx| {
                         let mut first = true;
+                        let mut mac_ready: Option<Instant> = None; // macOS: since when KiCad has been ready with its window shown
                         loop {
                             let elapsed = t0.elapsed().as_millis() as u64;
                             let step_ms = if elapsed < 500 { 25 } else { 120 };
@@ -774,7 +775,10 @@ impl Backplane {
                                 }));
                                 let ready = r["state"].as_str() == Some("ready"); // i18n-ok: wire state enum
                                 let failed = matches!(r["state"].as_str(), Some("failed" | "stopped")); // i18n-ok: wire state enum
-                                if (ready && c_lit >= min_lit && f_ok) || failed || t0.elapsed().as_millis() as u64 >= ms {
+                                // macOS has no paint counts (the report lists no frames there), so this waited out its whole time on every run:
+                                // there, KiCad ready with its window shown, and still so four seconds on, is what painted means
+                                let mac_ok = if cfg!(target_os = "macos") && ready && shown != 0 { mac_ready.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(4) } else { mac_ready = None; false };
+                                if (ready && c_lit >= min_lit && f_ok) || mac_ok || failed || t0.elapsed().as_millis() as u64 >= ms {
                                     r["wait_ms"] = json!(t0.elapsed().as_millis() as u64);
                                     if let Some(tg) = &tag { r["tag"] = json!(tg); }
                                     t.m("kicad", r);
