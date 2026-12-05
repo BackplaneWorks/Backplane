@@ -466,6 +466,27 @@ Presence = {bid, name, home, state, reason_code, label_key, args, tone, attentio
   A browser has no `presence.act` (it dismisses with `home.move.dismiss` and cannot move the home, as before).
 - No takeover while the home is away (docs/remote-architecture.md 9.7): `allowed_actions` is empty then, and messages queue.
 
+## What the hub hands a client to say (features `fleet`, `tasks`, `approvalcards`, `memconflicts`, `secondmachine`)
+One contract for every such object (the presence above, and these): `{label_key, args, tone, allowed_actions?, revision?}`. A client says
+`label_key` from its own catalog with `args` and decides nothing. An arg is `{k, v, as?, currency?}`:
+```
+as absent     v as it is (a name, a count, a version)
+as "time"     v unix ms, a clock time today: HH:MM as the client's clock writes it
+as "datetime" v unix ms, a moment that may be days away (a grant's end): the day and the time, in the client's own form
+as "money"    v minor units of `currency` (may be fractional: 1.8 is $0.018), written by the client in its locale; the hub never formats money
+```
+A key the client has no words for, or a line left with an unfilled `{name}`, draws nothing: never a key or a brace on screen. Ids ride beside
+`args`, never inside them. A press sends the object's `revision`; a stale one is answered with the fresh object and a `*.stale` key.
+- **Fleet** (present/fleet.rs): `hello.fleet`, `k:"fleet"` `{fleet}` on a `lists` subscription, `shown.fleet`. Null for one machine, and while
+  a machine's version is not known yet. `{label_key, reason_code?, args, tone: "neutral"|"attention", machines:[{mid, name, version, state, label_key}], revision}`.
+  One quiet line under the presence line; `attention` (a refused downgrade) in the warning colour.
+- **Remote jobs** `bot.tasks.get {bot_id}` → `{tasks}`, `bot.tasks.act {bot_id, action_id, action}`; **approval cards** `approval.cards.get` →
+  `{cards}`, `approval.cards.act {id, scope?, until_ms?, deny?}`; **grants** `approval.grants.get` → `{grants}`, `approval.grants.revoke {id}`;
+  **a memory edited on two machines** `bot.memory.conflicts {uid}` → `{conflicts}`, `bot.memory.resolve {uid, key, keep}`; **the second-machine
+  prompt** `prompt.second_machine.get`, `prompt.second_machine.act`. A browser reads all of them; it may answer an approval, stop a job and
+  take a grant back (as it answers `ask.answer` and `turn.interrupt` today); it is refused `bot.memory.resolve` and `prompt.second_machine.act`
+  (as it is `machines.page.act`) and shows those read-only, saying where to decide.
+
 ## Pills
 
 A reference word (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`, `$skill`) is drawn as a pill in the word's place, in a sent message and in the composer's text, the same on every client; nothing is drawn under the message for it. The text keeps its characters: what is sent, copied and undone is the text as written. (`$skill` words need the hub's feature `skillrefs`; a hub from before the other kinds sends no ref for them and they stay text.)

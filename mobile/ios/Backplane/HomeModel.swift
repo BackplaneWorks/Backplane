@@ -151,7 +151,8 @@ enum Home {
         if threadState == "working" || threadStatus == "active" { return ("Working", "run") }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return (trimmed, "dim") }
-        return (uber ? "uberbot" : "bot", "dim")
+        // calm, and the hub sent no word: the mood the other clients show for a bot at rest (not its role, which says nothing of how it is)
+        return ("resting", "dim")
     }
 
     /// Resolve a thread or swarm's project id to the project page route `(key, title)`, or `nil` when the hub lacks `sections`,

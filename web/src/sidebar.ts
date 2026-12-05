@@ -7,7 +7,7 @@
 // - Foot Crew dock: 1-row Bub cat + name + status word + named/worded crew summary above Connected footer
 import { t } from "./i18n";
 import { needPress, parseNeed, type NeedAction } from "./swarm-need";
-import type { HomeInfo, PresenceInfo } from "./ws";
+import type { FleetInfo, HomeInfo, PresenceArg, PresenceInfo } from "./ws";
 
 /** The place of the chats that belong to no project (the hub's `sidebar::CHATS`): `thread.create {project: CHATS}` starts one. */
 export const CHATS = "chats";
@@ -603,7 +603,7 @@ export interface HomeBannerState {
 }
 
 /** The values of a presence line as the catalog takes them: a time as this browser's clock writes it (HH:MM). */
-export function presenceVars(p: PresenceInfo): Record<string, string | number> {
+export function presenceVars(p: { args?: PresenceArg[] }): Record<string, string | number> {
   const vars: Record<string, string | number> = {};
   for (const a of p.args || []) {
     if (a.as === "time" && typeof a.v === "number") {
@@ -621,6 +621,15 @@ export function presenceBannerState(p: PresenceInfo | null | undefined): HomeBan
   const text = t(p.label_key, "", presenceVars(p));
   if (!text || text === p.label_key) return null;
   return { text, isError: p.tone === "bad", dismissible: (p.allowed_actions || []).some((a) => a.id === "dismiss") };
+}
+
+/** The fleet bar from the hub's `fleet`: its key said from this client's catalog. Null for one machine (the hub sends none), a key this
+ *  build has no words for, or a line left with a hole. */
+export function fleetBannerState(f: FleetInfo | null | undefined): { text: string; attention: boolean } | null {
+  if (!f || !f.label_key) return null;
+  const text = t(f.label_key, "", presenceVars(f));
+  if (!text || text === f.label_key || /\{[a-zA-Z0-9_.-]+\}/.test(text)) return null;
+  return { text, attention: f.tone === "attention" };
 }
 
 /** Pure presentation state for the sidebar home status banner. */
@@ -1064,6 +1073,7 @@ export class SidebarView {
   private hostLabel: HTMLElement;
   private tabsEl: HTMLElement;
   private homeBanner: HTMLElement;
+  private fleetBanner: HTMLElement;
   private crewEl: HTMLElement;
   private filterInput: HTMLInputElement;
   private listEl: HTMLElement;
@@ -1176,6 +1186,9 @@ export class SidebarView {
     this.homeBanner = document.createElement("div");
     this.homeBanner.className = "bp-side-home bp-hidden";
     this.homeBanner.setAttribute("data-testid", "home-away-banner");
+    this.fleetBanner = document.createElement("div");
+    this.fleetBanner.className = "bp-side-fleet bp-hidden";
+    this.fleetBanner.setAttribute("data-testid", "fleet-bar");
 
     this.listEl = document.createElement("div");
     this.listEl.className = "bp-side-list bp-side-panes";
@@ -1202,7 +1215,16 @@ export class SidebarView {
     footer.appendChild(this.connEl);
 
     // No horizontal tab bar: Crew, Focus, and Projects stack vertically as independently scrollable panes inside listEl.
-    this.el.append(hostRow, head, this.homeBanner, this.listEl, footer);
+    this.el.append(hostRow, head, this.homeBanner, this.fleetBanner, this.listEl, footer);
+  }
+
+  /** The fleet bar under the presence banner: one quiet line on the machines' versions; hidden for one machine. */
+  public setFleet(fleet: FleetInfo | null): void {
+    const st = fleetBannerState(fleet);
+    if (!st) { this.fleetBanner.className = "bp-side-fleet bp-hidden"; this.fleetBanner.replaceChildren(); return; }
+    this.fleetBanner.className = st.attention ? "bp-side-fleet bp-warn" : "bp-side-fleet bp-dim";
+    this.fleetBanner.textContent = st.text;
+    this.fleetBanner.setAttribute("role", "status");
   }
 
   /** The banner under the sidebar's head: the bot's presence line when the hub sends one, else (a hub from before it) the home's. */

@@ -816,6 +816,13 @@ impl Backplane {
             }
             rows.push(row.into_any_element());
         }
+        // the fleet's versions, one quiet line under it (nothing for one machine): which version the machines are on, who is next, who restarts
+        if let Some((line, attention)) = fleet_line(&self.data["fleet"]) {
+            rows.push(/* i18n-ok: a ui: id the drivers read */ with_rect(div().id("fleet-bar-row"), || "ui:Fleet versions".to_string())
+                .px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
+                .text_size(crate::scale::tpx(11.)).text_color(if attention { c("warn") } else { c("dim") })
+                .child(div().min_w_0().child(line)).into_any_element());
+        }
         let new_here = crate::keys::new_target(&self.data, &self.selected, self.project_page.as_deref());
         // the hub's sections (Needs you, Pinned, Active, groups, Quiet: screens/sections.rs); an older hub sends projects and the Active view
         let sectioned = crate::screens::sections::on(&self.data);
@@ -2303,17 +2310,43 @@ pub(crate) fn home_away_line(home: &Value) -> Option<(String, bool)> {
 /// (a newer hub's state: say nothing rather than a key).
 pub(crate) fn presence_line(p: &Value) -> Option<(String, bool)> {
     if p["attention"].as_bool() != Some(true) { return None; }
-    let key = p["label_key"].as_str().filter(|k| !k.is_empty())?;
-    let args: Vec<(String, crate::i18n::Arg)> = p["args"].as_array().into_iter().flatten().filter_map(|a| {
+    Some((keyed_text(p)?, p["tone"] == "bad"))
+}
+/// What the hub hands a client to say by key (`{label_key, args: [{k, v, as?}]}`: a bot's presence, the fleet bar): the catalog's line with
+/// its values, a time written as this machine's clock does. None for a key this build has no words for (never a key on screen).
+pub(crate) fn keyed_text(o: &Value) -> Option<String> {
+    let key = o["label_key"].as_str().filter(|k| !k.is_empty())?;
+    let args: Vec<(String, crate::i18n::Arg)> = o["args"].as_array().into_iter().flatten().filter_map(|a| {
         let k = a["k"].as_str()?.to_string();
         let v = if a["as"] == "time" { let (h, m) = crate::plat::local_hm(a["v"].as_i64()?); format!("{h:02}:{m:02}").into() }
             else if let Some(n) = a["v"].as_u64() { n.into() } else { a["v"].as_str()?.into() };
         Some((k, v))
     }).collect();
+    // every value the line takes must have come (the catalog writes a missing one as nothing: "still on " with no version)
+    if line_values(key)?.iter().any(|name| !args.iter().any(|(k, _)| k == name)) { return None; }
     let refs: Vec<(&str, crate::i18n::Arg)> = args.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     let s = crate::i18n::tf(key, &refs);
     if s == key { return None; }
-    Some((s, p["tone"] == "bad"))
+    Some(s)
+}
+/// The names of the values a catalog line takes (`{name}` in its English), None when the catalog has no such key.
+fn line_values(key: &str) -> Option<Vec<String>> {
+    let head = format!("{key} = ");
+    let line = crate::i18n::EN_MSG.lines().find(|l| l.starts_with(&head))?;
+    let mut names = vec![]; let mut rest = &line[head.len()..];
+    while let Some(i) = rest.find('{') {
+        let Some(j) = rest[i..].find('}') else { break };
+        let name = rest[i + 1..i + j].split(',').next().unwrap_or("").trim();
+        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !names.iter().any(|n: &String| n == name) { names.push(name.to_string()) }
+        rest = &rest[i + j + 1..];
+    }
+    Some(names)
+}
+/// The fleet bar (the hub's `fleet`, present/fleet.rs): one line on which version the person's machines are, and whether it asks for a look
+/// (a refused downgrade). None for one machine (the hub sends none) or a key this build cannot say.
+pub(crate) fn fleet_line(f: &Value) -> Option<(String, bool)> {
+    if !f.is_object() { return None; }
+    Some((keyed_text(f)?, f["tone"] == "attention"))
 }
 /// Whether the hub offers this action on the presence now (`allowed_actions`): the client draws what is offered and decides nothing.
 pub(crate) fn presence_offers(p: &Value, id: &str) -> bool { p["allowed_actions"].as_array().into_iter().flatten().any(|a| a["id"] == id) }
@@ -2399,6 +2432,16 @@ mod home_tests {
         /* i18n-ok: test */ assert_eq!(presence_line(&p), Some(("Bub did not move: Mac mini is short of disk space. Free some space there, then try again. Bub still lives on Desktop.".into(), true)));
         assert!(presence_offers(&p, "dismiss") && !presence_offers(&p, "move_here"));
         assert_eq!(presence_line(&json!({"attention":true,"label_key":"presence.some.later.state","args":[]})), None, "a key this build has no words for is not drawn as a key");
+    }
+    #[test]
+    fn fleet_line_says_the_hubs_key_and_nothing_for_one_machine_or_a_line_with_a_hole() {
+        use super::fleet_line;
+        assert_eq!(fleet_line(&Value::Null), None, "one machine: the hub sends none, and no bar is drawn");
+        let f = json!({"label_key":"fleet.rolling","tone":"neutral","args":[{"k":"current","v":2},{"k":"total","v":3},{"k":"version","v":"0.18.2"},{"k":"next","v":"Laptop"}]});
+        /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("Updating: 2 of 3 machines on 0.18.2 \u{b7} Laptop is next".into(), false)));
+        let f = json!({"label_key":"fleet.refused.log.too.new.generic","tone":"attention","args":[{"k":"this","v":"0.18.1"}]});
+        /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("This computer cannot go back to 0.18.1: its data was already upgraded.".into(), true)));
+        assert_eq!(fleet_line(&json!({"label_key":"fleet.away.behind","args":[{"k":"machine","v":"Laptop"}]})), None, "a value the line needs is missing: nothing, never a brace on screen");
     }
     #[test]
     fn home_away_line_formats_offline_queued_and_moving_states() {

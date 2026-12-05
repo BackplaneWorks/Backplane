@@ -330,6 +330,20 @@ data class DPresence(
         return if (Tr.has(kindKey)) Tr.keyed("presence.home.kind", mapOf("home" to h.name, "kind" to Tr.key(kindKey))) else h.name
     }
 }
+/** The fleet bar (feature `fleet`, docs/PHONE-DATA.md): which version the person's machines are on, as a catalog key and values. Null from
+ *  the hub for one machine. Drawn as one quiet line; nothing for a key this build cannot say or a line left with a hole. */
+data class DFleet(val labelKey: String, val args: Map<String, Any>, val tone: String) {
+    fun line(): Pair<String, Boolean>? {
+        if (labelKey.isEmpty()) return null
+        val text = Tr.keyed(labelKey, args)
+        return if (text == labelKey || text.contains("{")) null else text to (tone == "attention")
+    }
+}
+fun parseFleet(o: JSONObject?): DFleet? = o?.takeIf { it.optString("label_key").isNotEmpty() }?.let {
+    val args = LinkedHashMap<String, Any>()
+    it.optJSONArray("args")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { x -> args[x.optString("k")] = presenceArg(x) } }
+    DFleet(it.str("label_key"), args, it.str("tone"))
+}
 /** A presence value as the catalog takes it: `as: "time"` is unix ms, written as this phone's clock does. */
 fun presenceArg(a: JSONObject): Any =
     if (a.optString("as") == "time") java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(a.optLong("v")))

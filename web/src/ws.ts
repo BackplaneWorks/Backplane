@@ -46,6 +46,16 @@ export interface PresenceInfo {
   revision: string;
 }
 
+/** The fleet bar (feature `fleet`, present/fleet.rs): which version the person's machines are on, as a catalog key and values. Null for one machine. */
+export interface FleetInfo {
+  label_key: string;
+  reason_code?: string | null;
+  args: PresenceArg[];
+  tone: string;
+  machines?: Array<{ mid: string; name: string; version: string; state: string; label_key?: string }>;
+  revision?: string;
+}
+
 export interface HelloFrame {
   t: "hello";
   proto: string;
@@ -57,6 +67,7 @@ export interface HelloFrame {
   z?: string;
   home?: HomeInfo;
   presence?: PresenceInfo | null;
+  fleet?: FleetInfo | null;
   features?: string[];
   commands?: Array<{ word: string; label: string; desc: string }>;
   theme?: string;

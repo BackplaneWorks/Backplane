@@ -14,7 +14,7 @@ function catalog(lang: string): Record<string, string> {
 }
 const CATALOGS = { en: catalog("en"), es: catalog("es"), ja: catalog("ja") };
 mock.module("virtual:i18n", () => ({ CATALOGS }));
-const { presenceBannerState, presenceVars, botMoodWord } = await import("../src/sidebar");
+const { presenceBannerState, presenceVars, botMoodWord, fleetBannerState } = await import("../src/sidebar");
 const { setLocale } = await import("../src/i18n");
 import type { PresenceInfo } from "../src/ws";
 
@@ -65,6 +65,18 @@ describe("presence banner", () => {
     expect(botMoodWord("idle", "Reviewing the BOM").word).toBe("Reviewing the BOM");
     setLocale("en");
     expect(botMoodWord("error", "failed").word).toBe("failed");
+  });
+
+  test("the fleet bar says the hub's key in the page's language, and nothing for one machine or a line with a hole", () => {
+    setLocale("en");
+    expect(fleetBannerState(null)).toBeNull();
+    const rolling = { label_key: "fleet.rolling", tone: "neutral", args: [{ k: "current", v: 2 }, { k: "total", v: 3 }, { k: "version", v: "0.18.2" }, { k: "next", v: "Laptop" }] };
+    expect(fleetBannerState(rolling)).toEqual({ text: "Updating: 2 of 3 machines on 0.18.2 · Laptop is next", attention: false });
+    setLocale("ja");
+    expect(fleetBannerState(rolling)?.text).toBe("更新中：3 台中 2 台が 0.18.2 · 次は Laptop");
+    setLocale("en");
+    expect(fleetBannerState({ label_key: "fleet.away.behind", tone: "neutral", args: [{ k: "machine", v: "Laptop" }] })).toBeNull();
+    expect(fleetBannerState({ label_key: "fleet.refused.log.too.new.generic", tone: "attention", args: [{ k: "this", v: "0.18.1" }] })?.attention).toBe(true);
   });
 
   test("every presence key has words in en, es and ja, and no line is left with a hole", () => {

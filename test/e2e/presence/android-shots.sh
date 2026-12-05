@@ -5,11 +5,15 @@
 # lives, and its line).
 #
 #   android-shots.sh HUB_BIN APK OUT [states...]   -> OUT/android-<state>-<lang>-<screen>.png   lang: en ja   screen: home settings
+#                                                     (asleep, unreachable: also `machines`, Settings > Machines at the machine that does not answer)
 #
 # The states `movehere`, `stale` and `dismiss` (not in the default list) press something instead: see movehere(), stale() and dismiss() below.
 #
 # Beside each picture: <same name>.txt, the texts the screen holds (the whole strings, also where the picture cuts one), and per state
 # android-<state>.presence.json, what hub A says its clients draw. A raw `presence.` key or the word "Boat" in a screen's texts fails the run.
+# The fleet bar (the line under the presence line: which version the machines are on; none for one machine) is written under each screen's
+# texts: `# fleet bar:` what the screen holds, `# hub fleet:` what hub A's hello makes it in that language (android-fleet.py). A raw `fleet.`
+# key, a `{` in the bar, or a list whose bar is not the hub's fails the run.
 # The hubs run on 127.0.0.1 with temp homes and stand-in agents (the rig); the emulator is this script's own unit (scripts/android-emu.sh,
 # EMU_PORT/EMU_AVD) and is stopped at the end only if this run started it. Everything else is stopped by pid.
 # env: EMU_PORT (5596), EMU_AVD (bp-presence-android), PRESENCE_PORT_A (3951), PRESENCE_PORT_B (3952).
@@ -56,11 +60,49 @@ for n in t.iter("node"):
         if v: print(v.replace("\n", " / "))'
 }
 bad=
+fleet() { python3 -I "$HERE/android-fleet.py" "$@"; }
+hub_fleet() { grep '^{' "$W/rig.out" | fleet hub 2>/dev/null; }
+# pic F: the picture F.png and the screen's texts F.txt, taken together
+pic() { $E adb exec-out screencap -p > "$1.png"; texts > "$1.txt"; }
+# under a screen's texts F.txt (language LANG): the fleet bar it holds and what the hub says it is; 1 on a raw key or a brace in it, and
+# (WHERE = list: the screen that draws the bar) when it is not the hub's line
+fleet_note() {   # fleet_note F LANG [list]
+  local f=$1 bar want r=0
+  bar=$(fleet bar "$2" "$f.txt" | head -1); want=$(hub_fleet | fleet words "$2")
+  if grep -n -E 'fleet\.[a-z]' "$f.txt"; then echo "FAIL $f.txt: a raw fleet key"; r=1; fi
+  case "$bar" in *"{"*) echo "FAIL $f.txt: a brace in the fleet bar: $bar"; r=1 ;; esac
+  if [ "${3:-}" = list ] && [ "$bar" != "$want" ]; then echo "FAIL $f.txt: the fleet bar is \"$bar\", the hub says \"$want\""; r=1; fi
+  printf '# fleet bar: %s\n# hub fleet: %s\n' "${bar:-(none)}" "${want:-(none)}" >> "$f.txt"
+  echo "fleet $(basename "$f"): ${bar:-(none)} | hub: ${want:-(none)}"
+  return $r
+}
 shot() {   # shot STATE LANG SCREEN
-  local f="$OUT/android-$1-$2-$3"
-  sleep 1.5; $E adb exec-out screencap -p > "$f.png"; texts > "$f.txt"
+  local f="$OUT/android-$1-$2-$3" where=
+  sleep 1.5; pic "$f"
   if grep -n -E 'presence\.[a-z]|Boat' "$f.txt"; then echo "FAIL $f.txt: a raw key or a word that must not be drawn"; bad="$bad $1-$2-$3"; fi
+  [ "$3" = home ] && where=list
+  if ! fleet_note "$f" "$2" $where; then
+    # the bar follows a push: one more look before it counts
+    sleep 4; pic "$f"; fleet_note "$f" "$2" $where || bad="$bad $1-$2-$3-fleet"
+  fi
   echo "shot $f.png"
+}
+# Settings > Machines at the machine that does not answer (asleep, unreachable), which is the section under Home machine: its row says its
+# agents cannot be checked or signed in, with no Sign in agents under it, and the bot's row has no button to move it back.
+# CHIP: the Home machine section's title in the app's language.
+#   android-<state>-<lang>-machines.png
+machines() {   # machines STATE LANG CHIP
+  local f="$OUT/android-$1-$2-machines" w
+  settings "$3" || { echo "FAIL $1 $2: Settings has no Home machine section to find Machines under"; bad="$bad $1-$2-machines"; return 1; }
+  $A input swipe 540 1500 540 1150 600; sleep 2
+  pic "$f"; fleet_note "$f" "$2" || bad="$bad $1-$2-machines-fleet"; echo "shot $f.png"
+  fleet has "$2" android.hub.setup.notanswering.agents "$f.txt" || { echo "FAIL $1 $2: Machines does not say the agents cannot be checked or signed in"; bad="$bad $1-$2-machines"; }
+  # no Sign in agents under that machine's words (a machine that answers keeps its own), and no button to move the bot back anywhere
+  w=$(words "$2" android.hub.setup.signin.agents)
+  if fleet under "$2" android.hub.setup.notanswering.agents "$f.txt" | grep -q -x -F "$w"; then echo "FAIL $1 $2: Machines offers \"$w\" on the machine that does not answer"; bad="$bad $1-$2-machines-button"; fi
+  w=$(words "$2" android.hub.setup.uber.back)
+  if grep -n -x -F "$w" "$f.txt"; then echo "FAIL $1 $2: Machines offers \"$w\" while the machine does not answer"; bad="$bad $1-$2-machines-button"; fi
+  if grep -n -E 'presence\.[a-z]|Boat' "$f.txt"; then echo "FAIL $1 $2 machines: a raw key or a word that must not be drawn"; bad="$bad $1-$2-machines"; fi
 }
 # the app's home list (MARK: a text only it shows; the rig's hubs have no project) from wherever it is: a thread a pairing opened is left with Back, the app started again if Back left it
 home() {
@@ -97,8 +139,12 @@ up=; for _ in $(seq 15); do "$E" status 2>/dev/null | grep -q '^booted' && { up=
 $E adb uninstall $PKG >/dev/null 2>&1; $E adb install "$APK" | tail -1
 $A pm grant $PKG android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
 $A cmd uimode night no >/dev/null
-$A settings put global sysui_demo_allowed 1; $A am broadcast -a com.android.systemui.demo -e command enter >/dev/null
-$A am broadcast -a com.android.systemui.demo -e command clock -e hhmm 1200 >/dev/null; $A am broadcast -a com.android.systemui.demo -e command notifications -e visible false >/dev/null
+# the status bar the same in every picture (12:00, no notification); again before each state: the system drops it now and then
+demo() {
+  $A settings put global sysui_demo_allowed 1; $A am broadcast -a com.android.systemui.demo -e command enter >/dev/null
+  $A am broadcast -a com.android.systemui.demo -e command clock -e hhmm 1200 >/dev/null; $A am broadcast -a com.android.systemui.demo -e command notifications -e visible false >/dev/null
+}
+demo
 $A input keyevent KEYCODE_HOME; sleep 1
 
 failed=
@@ -121,6 +167,7 @@ rig() {
   # what hub A says its clients draw, beside the pictures (the token is not kept)
   grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; j=json.loads(sys.stdin.readline()); print(json.dumps(j.get("presence"), ensure_ascii=False, indent=1))' > "$OUT/android-$state.presence.json"
   ENC=$(grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys,urllib.parse; j=json.loads(sys.stdin.readline()); print(urllib.parse.quote("http://10.0.2.2:%d/#token=%s" % (j["port"], j["token"]), safe=""))')
+  demo
   $A "am start -n $ACT -d 'bpgpui://pair?url=$ENC'" >/dev/null 2>&1; sleep 5
   if ! home "No projects yet"; then miss "the app did not reach its list after pairing"; unpair; stop_rig; return 1; fi
   sleep 3   # the hello's presence and the list's rows
@@ -160,7 +207,7 @@ movehere() {
     shot movehere "$L" 1-before
     p=$(ui find "$btn" exact) && tap $p
     for _ in $(seq 15); do ui has "$btn" exact || break; done   # the press took: the button is gone (each look takes a second or two)
-    $E adb exec-out screencap -p > "$OUT/android-movehere-$L-2-after.png"; texts > "$OUT/android-movehere-$L-2-after.txt"; echo "shot $OUT/android-movehere-$L-2-after.png"
+    pic "$OUT/android-movehere-$L-2-after"; fleet_note "$OUT/android-movehere-$L-2-after" "$L" || bad="$bad movehere-$L-2-after-fleet"; echo "shot $OUT/android-movehere-$L-2-after.png"
     for _ in $(seq 90); do hub_says | grep -q 'here=True state=awake' && { ok=1; break; }; sleep 2; done
     echo "after: $(hub_says)" | tee -a "$OUT/android-movehere-$L.hub.txt"
     [ -n "$ok" ] || { echo "FAIL movehere $L: hub A does not say the home is here"; failed="$failed movehere-$L"; }
@@ -195,7 +242,7 @@ stale() {
       $A run-as $PKG kill -CONT "$pid"; wait $! 2>/dev/null
       for _ in 1 2 3 4; do ui has "$line" exact && { got=1; break; }; sleep 1; done
     fi
-    if [ -n "$got" ]; then $E adb exec-out screencap -p > "$OUT/android-stale-$L.png"; texts > "$OUT/android-stale-$L.txt"; echo "shot $OUT/android-stale-$L.png"
+    if [ -n "$got" ]; then pic "$OUT/android-stale-$L"; fleet_note "$OUT/android-stale-$L" "$L" || bad="$bad stale-$L-fleet"; echo "shot $OUT/android-stale-$L.png"
     else echo "NOT CAPTURED stale $L: the app had the fresh state before the press left"; $E adb exec-out screencap -p > "$OUT/android-stale-$L.not-captured.png"; fi
   else
     miss "Settings > Home machine does not offer \"$btn\" ($L)"
@@ -220,7 +267,7 @@ dismiss() {
     for _ in $(seq 15); do ui has "$line" || { gone=1; break; }; done
     echo "after: $(hub_says)" | tee -a "$OUT/android-failed-$L-dismissed.hub.txt"
     [ -n "$gone" ] || { echo "FAIL dismiss $L: the line is still drawn"; failed="$failed dismiss-$L"; }
-    $E adb exec-out screencap -p > "$OUT/android-failed-$L-dismissed.png"; texts > "$OUT/android-failed-$L-dismissed.txt"; echo "shot $OUT/android-failed-$L-dismissed.png"
+    pic "$OUT/android-failed-$L-dismissed"; fleet_note "$OUT/android-failed-$L-dismissed" "$L" list || bad="$bad dismiss-$L-fleet"; echo "shot $OUT/android-failed-$L-dismissed.png"
   else
     miss "the list has no failed line with a \"$x\" to press ($L)"
   fi
@@ -237,8 +284,10 @@ for state in $STATES; do
   rig "$state" || continue
   shot "$state" en home
   if settings "Home machine"; then shot "$state" en settings; else miss "Settings has no Home machine section (en)"; fi
+  case $state in asleep|unreachable) machines "$state" en "Home machine" ;; esac
   if lang "Language" "日本語"; then
     if settings "ホームマシン"; then shot "$state" ja settings; else miss "Settings has no Home machine section (ja)"; fi
+    case $state in asleep|unreachable) machines "$state" ja "ホームマシン" ;; esac
     if home "プロジェクトはまだありません"; then shot "$state" ja home; else miss "the list did not come back (ja)"; fi
     lang "言語" "English" || echo "warn: the language did not go back to English"
   else

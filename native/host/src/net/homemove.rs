@@ -1074,7 +1074,7 @@ pub async fn start(hub: &Arc<Hub>, to: &str) -> Result<Value, String> {
         far(hub, &l, "home.pull", &json!({})).await?;
         tell(hub, "moving", "back", gs(&at, "name")).await;
         // this hub's own row of the uberbot (a far row until the move is done) says it is coming here, until it is here or the other machine says the move failed
-        let me = crate::net::botnet::name().await; set_moving(hub, json!({"to": me, "state": "moving", "at": now_s()})).await;
+        let me = crate::net::botnet::name().await; set_moving(hub, json!({"to": me, "state": "moving", "step": "back", "at": now_s()})).await;
         let (h, l2) = (hub.clone(), l.clone()); tokio::spawn(async move {
             for _ in 0..900 {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -1123,7 +1123,7 @@ pub fn rows(uber: bool, at: &str, mv: &str, offer: &Value) -> Vec<Value> {
     } else { return r }
     // (a move that is done says nothing more: the row above says where the uberbot runs now)
     if !matches!(gs(&mv, "state"), "" | "idle" | "done") {
-        let note = match gs(&mv, "state") { "moving" => format!("Moving now: {} {}", gs(&mv, "step"), gs(&mv, "note")), _ => format!("The move did not finish: {}", gs(&mv, "note")) };
+        let note = match gs(&mv, "state") { "moving" if gs(&mv, "step") == "back" => "Moving back to this computer now.".to_string(), "moving" => format!("Moving now: {} {}", gs(&mv, "step"), gs(&mv, "note")), _ => format!("The move did not finish: {}", gs(&mv, "note")) };
         let mut x = row("Uberbot move", note.trim(), vec![]); if gs(&mv, "state") == "failed" { x["tone"] = json!("bad") } r.push(x);
         if let Some(w) = warn_note(&mv) { let mut x = row("Not signed in there yet", &w, vec![]); x["tone"] = json!("warn"); r.push(x); }
     }

@@ -441,6 +441,7 @@ struct DataThreadsView: View {
             noProjects
             bubRows
             awayRow
+            fleetRow
             // an older hub, with no sections: every project with its threads
             ForEach(client.projects) { p in
                 projectHeader(p)
@@ -575,6 +576,7 @@ struct DataThreadsView: View {
                     DataStarBanner(client: client).dataRow(BackplaneDesign.background)
                 }
                 awayRow
+                fleetRow
                 ForEach(orderedTabIds, id: \.self) { id in
                     paneHeader(id)
                     if isPaneOpen(id) {
@@ -772,6 +774,17 @@ struct DataThreadsView: View {
             .overlay(Rectangle().frame(height: 1).foregroundStyle(BackplaneDesign.line), alignment: .bottom)
             // a container for accessibility: the row keeps its id and the × keeps its own (an id on a plain stack replaces its children's)
             .dataRow().accessibilityElement(children: .contain).accessibilityIdentifier("data.home.away")
+        }
+    }
+    /// The fleet's versions, one quiet line under the presence row (nothing for one machine).
+    @ViewBuilder private var fleetRow: some View {
+        if let f = client.fleet?.line() {
+            Text(f.text).dmono(11).foregroundStyle(f.attention ? BackplaneDesign.warn : BackplaneDesign.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+                .background(BackplaneDesign.panel)
+                .overlay(Rectangle().frame(height: 1).foregroundStyle(BackplaneDesign.line), alignment: .bottom)
+                .dataRow().accessibilityIdentifier("data.fleet.bar")
         }
     }
     /// Conversation history: the old Scratch chats. Its row opens or shuts the list; a chat that wants attention always has its row; nothing starts here

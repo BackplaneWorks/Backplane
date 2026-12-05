@@ -105,11 +105,12 @@ fn arg_num(k: &str, v: u64) -> FleetArg {
     }
 }
 
+/// A moment that may be days away (a grant's or a request's end): `as: "datetime"`, so a client writes the day and not a bare clock time.
 fn arg_time(k: &str, ms: u64) -> FleetArg {
     FleetArg {
         k: k.to_string(),
         v: json!(ms),
-        as_kind: Some("time".to_string()),
+        as_kind: Some("datetime".to_string()),
         currency: None,
     }
 }
@@ -1595,7 +1596,7 @@ mod tests {
         assert_eq!(card.label_key, "approval.bot.action");
         assert_eq!(card.tone, "attention");
         assert_eq!(card.expiry_label_key.as_deref(), Some("approval.request.expires"));
-        assert_eq!(card.expiry_args[0].as_kind.as_deref(), Some("time"));
+        assert_eq!(card.expiry_args[0].as_kind.as_deref(), Some("datetime"));
         assert_eq!(card.scopes.len(), 4);
 
         let until_scope = card
@@ -1605,7 +1606,7 @@ mod tests {
             .unwrap();
         assert_eq!(until_scope.presets.len(), 3);
         assert_eq!(until_scope.presets[2].hours, MAX_GRANT_HOURS);
-        assert_eq!(until_scope.presets[2].args[1].as_kind.as_deref(), Some("time"));
+        assert_eq!(until_scope.presets[2].args[1].as_kind.as_deref(), Some("datetime"));
 
         let proj_scope = card
             .scopes
@@ -1658,7 +1659,7 @@ mod tests {
         assert!(card
             .outcome_args
             .iter()
-            .any(|a| a.k == "until" && a.as_kind.as_deref() == Some("time")));
+            .any(|a| a.k == "until" && a.as_kind.as_deref() == Some("datetime")));
     }
 
     #[tokio::test(flavor = "multi_thread")]

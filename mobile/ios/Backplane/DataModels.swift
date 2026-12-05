@@ -742,6 +742,21 @@ struct DPresence: Decodable, Equatable {
         return kind == kindKey ? h.name : Tr.f("presence.home.kind", ["home": h.name, "kind": kind])
     }
 }
+/// The fleet bar (feature `fleet`, docs/PHONE-DATA.md): which version the person's machines are on, as a catalog key and values.
+/// Nil from the hub for one machine. Drawn as one quiet line; nothing for a key this build cannot say or a line left with a hole.
+struct DFleet: Decodable, Equatable {
+    let labelKey: String; let args: [DPresenceArg]; let tone: String
+    enum CodingKeys: String, CodingKey { case label_key, args, tone }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        labelKey = c.str(.label_key); tone = c.str(.tone); args = (try? c.decode([DPresenceArg].self, forKey: .args)) ?? []
+    }
+    func line() -> (text: String, attention: Bool)? {
+        guard !labelKey.isEmpty else { return nil }
+        let text = Tr.f(labelKey, Dictionary(args.map { ($0.k, $0.value) }, uniquingKeysWith: { a, _ in a }))
+        return (text == labelKey || text.contains("{")) ? nil : (text, tone == "attention")
+    }
+}
 /// `presence.act`'s answer: the presence after it, and `stale` when the press was on a state that had changed (nothing was done).
 struct DPresenceActReply: Decodable { let stale: Bool?; let presence: DPresence? }
 struct DThreadOpenReply: Decodable {

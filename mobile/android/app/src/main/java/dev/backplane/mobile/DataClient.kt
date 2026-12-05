@@ -42,6 +42,8 @@ object DataClient {
     var home by mutableStateOf<DHome?>(null); private set
     /** The bot's presence (feature `presence`): null from a hub that sends none, and the home's own line is drawn as before. */
     var presence by mutableStateOf<DPresence?>(null); private set
+    /** The fleet bar (feature `fleet`): null for one machine or from a hub that sends none. */
+    var fleet by mutableStateOf<DFleet?>(null); private set
     var star by mutableStateOf<DStarOffer?>(null); private set
     // the hub's restart in the connection strip (feature "restarting", RestartStrip.kt): what it said as it went, its crash note as we join
     var restarting by mutableStateOf<RestartNote?>(null); private set
@@ -326,6 +328,7 @@ object DataClient {
                 features = o.optJSONArray("features")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
                 home = parseHome(o.optJSONObject("home"))
                 presence = parsePresence(o.optJSONObject("presence"))
+                fleet = parseFleet(o.optJSONObject("fleet"))
                 notice = HubRescue.notice(o.optJSONObject("notice"))
                 heardMigrating(o.optJSONObject("migrating"))
                 commands = o.optJSONArray("commands")?.let { a -> (0 until a.length()).map { val w = a.getJSONObject(it); Word(w.optString("word"), w.optString("label"), w.optString("desc")) } } ?: emptyList()
@@ -875,6 +878,7 @@ object DataClient {
             "clone", "clone.repos", "clone.signin" -> Clones.pushed(o) // Clone from git (DataClone.kt): a job moved, the repository list was read again, GitHub's sign-in moved
             "locks" -> locks = parseLocks(o.optJSONArray("locks"))
             "home" -> home = parseHome(o.optJSONObject("home"))
+            "fleet" -> fleet = parseFleet(o.optJSONObject("fleet"))
             "presence" -> { val was = presence?.revision; presence = parsePresence(o.optJSONObject("presence")); if (presence?.revision != was) presenceStale = false }
             "swarm" -> Swarms.pushed(o.optString("room")) // a swarm's board, state or member turns moved: its list again, and an open board reads what is newer
             "text" -> {

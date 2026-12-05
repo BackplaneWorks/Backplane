@@ -62,7 +62,7 @@ import {
 } from "./sidebar";
 import { VoiceController } from "./voice";
 import { CHANGE_EVENT as STREAMER_EVENT, Masker, StreamerDom, emptyIds, idsFromHub, isStreamerOn, mergeIds, setStreamer, type Ids } from "./streamer";
-import { HubClient, HubRpcError, type DataPush, type HelloFrame, type HomeInfo, type PresenceInfo } from "./ws";
+import { HubClient, HubRpcError, type DataPush, type HelloFrame, type FleetInfo, type HomeInfo, type PresenceInfo } from "./ws";
 import { swarmOfRoomLink } from "./linkroom";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore resolved by web/build.ts to ./viewers/viewer-pane.ts when present
@@ -2698,6 +2698,7 @@ function mountApp(): void {
       homeInfo = hello.home ?? null;
       presenceInfo = hello.presence ?? null;
       sidebar.setHome(homeInfo, presenceInfo);
+      sidebar.setFleet(hello.fleet ?? null);
       applyNoProvider(parseNoProvider(hello.noProvider));
       if (settings.isOpen()) void settings.refresh();
       renderConnStatus(state);
@@ -2858,6 +2859,10 @@ function mountApp(): void {
         homeInfo = (p.home as HomeInfo | null | undefined) ?? null;
         sidebar.setHome(homeInfo, presenceInfo);
         if (settings.isOpen()) void settings.refresh();
+        break;
+      }
+      case "fleet": {
+        sidebar.setFleet((p.fleet as FleetInfo | null | undefined) ?? null);
         break;
       }
       case "presence": {

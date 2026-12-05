@@ -15,3 +15,6 @@ native/voice/target
 native/guard/target
 .lowmem/
 .bp-keep
+
+# a hub test that writes its vault beside the crate (never commit one)
+native/host/secrets/

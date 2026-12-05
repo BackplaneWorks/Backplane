@@ -82,6 +82,11 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "clone.retry"
         | "clone.signin"
         | "home.move.dismiss"
+        // presses a browser already makes in another form: an approval answered (`ask.answer`), a job stopped (`turn.interrupt`); taking a grant
+        // back only narrows what a bot may do
+        | "approval.cards.act"
+        | "bot.tasks.act"
+        | "approval.grants.revoke"
         | "limits.set"
         | "solidcraft.web.install" => Activity,
         "attachment.get"
@@ -90,6 +95,11 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "bot.delete"
         | "bots.list"
         | "presence.get"
+        | "bot.tasks.get"
+        | "approval.cards.get"
+        | "approval.grants.get"
+        | "bot.memory.conflicts"
+        | "prompt.second_machine.get"
         | "cat.rig"
         | "desk.look"
         | "dirs.list"
@@ -237,6 +247,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         "voice.page.act" => Denied,
         // Where the bots live is the person's to move from a paired machine or phone: a browser reads the presence and dismisses a notice, no more.
         "presence.act" | "home.move" => Denied,
+        // What a machine may run for a bot, and which of two edits of a bot's memory is kept: the Machines page and the bots' memory are not a
+        // browser's to change today (`machines.page.act`), so neither are these; the page shows them read-only and says where to decide.
+        "prompt.second_machine.act" | "bot.memory.resolve" => Denied,
         _ => return None,
     })
 }
@@ -289,6 +302,9 @@ mod tests {
         assert_eq!(policy("project.home", &json!({"project":"p1"})), Policy::Passive);
         assert_eq!(policy("home.move.dismiss", &Value::Null), Policy::Activity);
         assert_eq!(policy("presence.get", &Value::Null), Policy::Passive);
+        for m in ["bot.tasks.get", "approval.cards.get", "approval.grants.get", "bot.memory.conflicts", "prompt.second_machine.get"] { assert_eq!(policy(m, &Value::Null), Policy::Passive, "{m}"); }
+        for m in ["approval.cards.act", "bot.tasks.act", "approval.grants.revoke"] { assert_eq!(policy(m, &Value::Null), Policy::Activity, "{m}: as a browser answers an approval and stops a turn today"); }
+        for m in ["prompt.second_machine.act", "bot.memory.resolve"] { assert_eq!(policy(m, &Value::Null), Policy::Denied, "{m}"); }
         for m in ["presence.act", "home.move"] { assert_eq!(policy(m, &Value::Null), Policy::Denied, "{m}: a browser reads the presence and moves nothing"); }
         assert_eq!(policy("devices.page", &Value::Null), Policy::Devices);
         assert_eq!(policy("devices.page.act", &Value::Null), Policy::Denied);
