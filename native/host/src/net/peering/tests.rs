@@ -121,7 +121,9 @@ pub(crate) async fn settle() { for _ in 0..50 { tokio::time::sleep(std::time::Du
 }
 #[tokio::test] async fn pair_a_loopback_hub_refuses_to_join_a_network_invite() {
     let b = node("b10", false).await;
-    let i = sign::Inv { url: "http://100.64.0.2:3787".into(), id: "p0123456789abcdef".into(), secret: "ab".repeat(32) };
+    // 0.0.0.0:<closed> is non-loopback and fails /far/tunnel probe immediately instead of hanging 10s on an unroutable CGNAT IP
+    let dead_port = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap().port() };
+    let i = sign::Inv { url: format!("http://0.0.0.0:{dead_port}"), id: "p0123456789abcdef".into(), secret: "ab".repeat(32) };
     let e = b.p.join(&b.hub, &i, "").await.unwrap_err();
     assert!(e.contains("loopback"), "{e}");
     assert!(botnet::peer_secret(&b.home, &i.id).is_empty(), "nothing kept");

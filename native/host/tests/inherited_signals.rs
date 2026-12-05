@@ -39,7 +39,7 @@ fn wait_for<T>(secs: u64, what: &str, log: &Path, mut f: impl FnMut() -> Option<
     loop {
         if let Some(v) = f() { return v }
         if Instant::now() > end { panic!("{what} within {secs} s; hub.log:\n{}", std::fs::read_to_string(log).unwrap_or_default()) }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -102,8 +102,14 @@ fn a_project_turn_reaches_its_agent(start: Start) {
     let hz = http_get("/healthz".into());
     assert!(hz.starts_with("HTTP/1.1 200 OK\r\n"), "GET /healthz: {hz}");
     // a child that exits is reaped at once, or by the hub's reaping watch within its 2 s look: none stays a zombie across 5 s
-    let first = zombies(pid); std::thread::sleep(Duration::from_secs(5));
-    let left: Vec<u32> = zombies(pid).into_iter().filter(|z| first.contains(z)).collect();
+    let first = zombies(pid);
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut left = first;
+    while !left.is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = zombies(pid);
+        left.retain(|z| now.contains(z));
+    }
     assert!(left.is_empty(), "children of the hub left unreaped for 5 s: {left:?}; hub.log:\n{}", std::fs::read_to_string(&log).unwrap_or_default());
     let said = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(said.contains("backplane-hub: started with "), "the hub says what it was started with: {said}");

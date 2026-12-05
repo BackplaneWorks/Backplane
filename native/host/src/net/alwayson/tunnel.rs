@@ -175,6 +175,7 @@ pub fn start(hub: &Arc<Hub>, links: Links, here: Arc<dyn Fn() -> Fut<'static, St
     tokio::spawn(async move {
         let Some(port) = local_door(&hub).await else { eprintln!("backplane-hub: the reverse link has no local door"); return };
         let running: Arc<Mutex<std::collections::HashSet<String>>> = Default::default();
+        let mut changed = hub.changed.subscribe();
         loop {
             for (id, url, secret) in links() {
                 if !running.lock().unwrap().insert(id.clone()) { continue }
@@ -215,7 +216,8 @@ pub fn start(hub: &Arc<Hub>, links: Links, here: Arc<dyn Fn() -> Fut<'static, St
                 });
                 let _ = (url, secret);
             }
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            // wake at once when hub state changes (e.g., a new PeerSet link is committed) instead of waiting 10 s
+            let _ = tokio::time::timeout(Duration::from_secs(10), changed.recv()).await;
         }
     });
 }

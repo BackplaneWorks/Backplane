@@ -56,12 +56,14 @@ if [ "${1:-}" = --build ]; then
   echo "windows-check: $out holds $(cd "$out" && ls | tr '\n' ' ')"
   exit 0
 fi
-# its own target dir: a Windows check must not evict the Linux build's artifacts
+# its own target dir: a Windows check must not evict the Linux build's artifacts or contend on Linux's .cargo-lock
+. "$HERE/scripts/lib-bptmp.sh"
 rc=0
 for c in ${1:-all}; do case $c in all) set -- host gpui;; *) set -- "$c";; esac
   for k in "$@"; do
     echo "== $k"
-    (cd "$HERE/native/$k" && CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HERE/native/$k/target} "$HERE/scripts/cargo-q" check --locked --offline --target x86_64-pc-windows-gnu --all-targets) || rc=1
+    [ -n "${CARGO_TARGET_DIR:-}" ] || bp_target_link "$HERE/native/$k" target-wincheck
+    (cd "$HERE/native/$k" && CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HERE/native/$k/target-wincheck} "$HERE/scripts/cargo-q" check --locked --offline --target x86_64-pc-windows-gnu --all-targets) || rc=1
   done
 done
 exit $rc

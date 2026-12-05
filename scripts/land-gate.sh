@@ -3,8 +3,9 @@
 # A crate is touched when the PR (origin/main...HEAD) changes a file under it, or a file outside it that its build or tests read
 # (scripts/hub-outside-files.py --crate: #[path], include_*!, CARGO_MANIFEST_DIR joins, build.rs inputs, path dependencies).
 # For each touched crate of native/{host,gpui,guard,voice}, through scripts/cargo-q on a Boat box (BUILD_SLOTS=0, BQ_OFFLOAD_AFTER=0):
-#   1. cargo test --all-targets --locked --offline: compiles & checks every target (lib, bins, integration tests, examples, benches) and runs its unit/integration tests,
-#      skipping every test whose name contains "e2e" (and, for the hub, scripts/gate-skip.txt) — one cargo invocation and one Boat sync instead of separate check + test runs.
+#   1. cargo test --locked --offline: compiles & checks every lib, bin, unit test, and integration test in one pass while respecting `test = false`
+#      on helper binaries (e.g. native/host's 7 helper bins, avoiding 7 duplicate `--test` compiles & 1,273 duplicate tests; `voice` adds `--all-targets`
+#      for its `examples/`), skipping every test whose name contains "e2e" (and, for the hub, scripts/gate-skip.txt).
 #   2. host, gpui and guard: the Windows cross-compile check (scripts/windows-check.sh: cargo check --target x86_64-pc-windows-gnu --all-targets, with
 #      llvm-mingw; on a Boat box, which fetches it once): runs in parallel with the Linux tests on Boat (and across touched crates + i18n).
 # Not here (the release-candidate pass, docs/release-playbook.md): Windows and macOS runs, the e2e suites, the screenshot and size matrix,
@@ -21,9 +22,7 @@ cargo=${LAND_GATE_CARGO:-$ROOT/scripts/cargo-q}
 # boat-pool.sh reap). BP_NO_BOAT=1 (a lead's stopgap: build here) or LAND_GATE_LOCAL=1: the local slots, as for any build. The gate holds no lock
 # (land.sh gates outside it), so a gate that finds no slot and no box waits its turn in a fair queue (BQ_FAIR: first come, first served, its place
 # said) for up to LAND_GATE_WAIT_MAX (2700 s, 45 min), then says so.
-on_boat=1
-if [ -n "${LAND_GATE_LOCAL:-}${BP_NO_BOAT:-}" ]; then on_boat=0
-else export BUILD_SLOTS=0 BQ_OFFLOAD_AFTER=0 BP_BOAT_POOL=${LAND_GATE_BOATS:-8}; fi
+[ -n "${LAND_GATE_LOCAL:-}${BP_NO_BOAT:-}" ] || export BUILD_SLOTS=0 BQ_OFFLOAD_AFTER=0 BP_BOAT_POOL=${LAND_GATE_BOATS:-8}
 export BQ_WAIT_MAX=${LAND_GATE_WAIT_MAX:-2700} BQ_FAIR=1
 base=$(git merge-base "${LAND_GATE_BASE:-origin/main}" HEAD) || { echo "gate: no merge base with ${LAND_GATE_BASE:-origin/main}" >&2; exit 1; }
 changed=$(git diff --no-renames --name-only "$base" HEAD)   # a rename: both names (one out of a watched path still counts)
@@ -54,9 +53,9 @@ run_task() { # run_task ID LABEL CMD...
 }
 run_crate_test() {
   local c=$1 d=$2
-  if [ "$c" = host ]; then (cd "$d" && "$cargo" test --all-targets --locked --offline -- --skip e2e "${skips[@]}")
+  if [ "$c" = host ]; then (cd "$d" && "$cargo" test --locked --offline -- --skip e2e "${skips[@]}")
   elif [ "$c" = voice ]; then (cd "$d" && RUSTC_WRAPPER= "$cargo" test --all-targets --locked --offline -- --skip e2e)
-  else (cd "$d" && "$cargo" test --all-targets --locked --offline -- --skip e2e); fi
+  else (cd "$d" && "$cargo" test --locked --offline -- --skip e2e); fi
 }
 run_wincheck() {
   local c=$1
@@ -80,23 +79,9 @@ for c in host gpui guard voice; do
     else say "$c: web/dist only: every file it names is there; no build"; ran="${ran:+$ran, }$c embeds ok"; fi
     continue
   fi
-  if [ "$on_boat" = 1 ] || [ "$c" = voice ]; then
-    run_task "${c}_test" "$c: unit tests" run_crate_test "$c" "$d"
-    case "$c" in host|gpui|guard) run_task "${c}_win" "$c: Windows cross-compile check" run_wincheck "$c";; esac
-  else
-    # local mode: run crates in parallel, but keep a crate's Windows check after its Linux tests so two local slots do not contend on the same target/.cargo-lock
-    id="${c}_local"; tasks+=("$id"); labels+=("$c")
-    ( s=$(date +%s); r1=0; echo "gate: $c: unit tests ..."
-      if run_crate_test "$c" "$d"; then dt1=$(( $(date +%s) - s )); echo "gate: $c: unit tests: ok (${dt1}s)"; tok="$c: unit tests ${dt1}s"
-      else dt1=$(( $(date +%s) - s )); echo "gate: $c: unit tests: FAILED (${dt1}s)"; tok="$c: unit tests FAILED"; r1=1; fi
-      s2=$(date +%s); r2=0; echo "gate: $c: Windows cross-compile check ..."
-      if run_wincheck "$c"; then dt2=$(( $(date +%s) - s2 )); echo "gate: $c: Windows cross-compile check: ok (${dt2}s)"; tok="$tok, $c: Windows check ${dt2}s"
-      else dt2=$(( $(date +%s) - s2 )); echo "gate: $c: Windows cross-compile check: FAILED (${dt2}s)"; tok="$tok, $c: Windows check FAILED"; r2=1; fi
-      printf '%s\n' "$tok" > "$GTMP/$id.ran"
-      [ "$r1" = 0 ] && [ "$r2" = 0 ] && echo 0 > "$GTMP/$id.rc" || echo 1 > "$GTMP/$id.rc"
-    ) > "$GTMP/$id.log" 2>&1 &
-    pids+=($!)
-  fi
+  # windows-check.sh uses its own target-wincheck dir, so Linux tests and Windows cross-check never contend on .cargo-lock locally or on Boat
+  run_task "${c}_test" "$c: unit tests" run_crate_test "$c" "$d"
+  case "$c" in host|gpui|guard) run_task "${c}_win" "$c: Windows cross-compile check" run_wincheck "$c";; esac
 done
 # the catalogs generated from i18n/*.msg (scripts/i18n-gate.sh: made again from the PR's tree and compared), for a PR touching the .msg files, a
 # generator or a generated catalog. No build, ~1 s. land.sh runs it again in the land lock when its last rebase moved the branch.

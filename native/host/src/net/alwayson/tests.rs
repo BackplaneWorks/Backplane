@@ -122,7 +122,19 @@ async fn the_public_door_refuses_every_unauthenticated_request_but_pairing_healt
     async fn ask(port: u16, req: String) -> u16 {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         s.write_all(req.as_bytes()).await.unwrap();
-        let mut out = vec![]; let _ = tokio::time::timeout(std::time::Duration::from_secs(10), s.read_to_end(&mut out)).await;
+        let mut out = Vec::with_capacity(256);
+        let mut buf = [0u8; 256];
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match s.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        out.extend_from_slice(&buf[..n]);
+                        if out.windows(2).any(|w| w == b"\r\n") { break }
+                    }
+                }
+            }
+        }).await;
         String::from_utf8_lossy(&out).split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
     }
     let get = |p: &str, extra: &str| format!("GET {p} HTTP/1.1\r\nHost: abc-3798.on.boat.dev\r\n{extra}Connection: close\r\n\r\n");

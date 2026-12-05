@@ -13,6 +13,7 @@ native/host/target-guard
 native/gpui/target
 native/voice/target
 native/guard/target
+native/*/target-wincheck
 .lowmem/
 .bp-keep
 

@@ -121,9 +121,11 @@ fn clocked(n: &Node, host: &str, t: Arc<AtomicU64>) -> Peering {
     assert!(pending(&a).is_empty());
     let r = p.request(&a.hub, &req(json!({"code": code, "name": "m", "url": "http://100.64.0.3:3787", "check": "123456"}))).await;
     assert_eq!(r.status, "200 OK", "the refusal did not spend the code");
-    // and B, with only a loopback address, will not ask a network hub at all
+    // and B, with only a loopback address, will not ask a network hub that has no reverse-link route at all
+    // (0.0.0.0:<closed> is non-loopback and refuses immediately instead of timing out 10s on an unroutable CGNAT IP)
+    let dead_port = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap().port() };
     let b = Arc::new(clocked(&a, "127.0.0.1", Arc::new(AtomicU64::new(5))));
-    let e = b.pair_with(&a.hub, "http://100.64.0.2:3787", "ABCDEFGH").await.unwrap_err();
+    let e = b.pair_with(&a.hub, &format!("http://0.0.0.0:{dead_port}"), "ABCDEFGH").await.unwrap_err();
     assert!(e.contains("loopback"), "{e}");
 }
 
