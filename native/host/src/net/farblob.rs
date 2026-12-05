@@ -25,8 +25,12 @@ use std::{
     time::Duration,
 };
 
-/// The most one piece carries (raw bytes; base64 in JSON it is ~171 KiB, under the 256 KB request cap with room for the rest).
+/// The most one JSON/base64 piece carries (raw bytes; base64 in JSON it is ~171 KiB, under the 256 KB request cap with room for the rest).
 pub const PIECE: usize = 128 << 10;
+/// The default raw binary chunk size over `/far/ws` v2 `TAG_BLOB` (zero base64, no 256 KB RPC cap).
+pub const RAW_PIECE: usize = 1 << 20;
+/// The largest single raw binary chunk accepted over `/far/ws` v2 `TAG_BLOB`.
+pub const MAX_RAW_PIECE: usize = 4 << 20;
 /// The largest file moved this way.
 pub const MAX_BLOB: u64 = 256 << 20;
 /// How long a staged file (or a part of one) is kept for the request that names it.
@@ -59,9 +63,20 @@ fn sweep(dir: &Path) {
 /// One `stage.put`, the file work: Ok(bytes held so far, whole). `at` must be where the part ends (0 starts it again), so a piece that comes
 /// twice or out of order is refused and told where the part stands.
 fn put(dir: &Path, sha: &str, at: u64, total: u64, data: &[u8]) -> Result<(u64, bool), (String, u64)> {
+    put_with_max(dir, sha, at, total, data, PIECE)
+}
+
+/// Raw binary chunk staging (used by `/far/ws` v2 `TAG_BLOB`, accepting chunks up to [`MAX_RAW_PIECE`]).
+pub fn put_raw(home: &Path, link: &str, sha: &str, at: u64, total: u64, data: &[u8]) -> Result<(u64, bool), (String, u64)> {
+    if !is_sha(sha) { return Err(("sha256 is required".into(), 0)) }
+    let Some(dir) = stage_dir(home, link) else { return Err(("invalid link".into(), 0)) };
+    put_with_max(&dir, sha, at, total, data, MAX_RAW_PIECE)
+}
+
+fn put_with_max(dir: &Path, sha: &str, at: u64, total: u64, data: &[u8], max_piece: usize) -> Result<(u64, bool), (String, u64)> {
     let no = |e: &str| (e.to_string(), 0u64);
     if total > MAX_BLOB { return Err(no("file is too large")) }
-    if data.len() > PIECE || at.checked_add(data.len() as u64).is_none_or(|end| end > total) { return Err(no("piece does not fit")) }
+    if data.len() > max_piece || at.checked_add(data.len() as u64).is_none_or(|end| end > total) { return Err(no("piece does not fit")) }
     std::fs::create_dir_all(dir).map_err(|e| no(&e.to_string()))?;
     let whole = dir.join(sha);
     if std::fs::metadata(&whole).is_ok_and(|m| m.len() == total) { return Ok((total, true)) }
@@ -125,11 +140,35 @@ pub async fn ask(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Value
 }
 
 /// Stage `bytes` on `link`: Ok(their SHA-256), which the push request then names. Bytes the owner holds already are not sent.
+/// Uses raw binary `/far/ws` v2 `TAG_BLOB` frames (zero base64, 1 MiB chunks) when the peer supports `peerwsV2`,
+/// falling back transparently to JSON/base64 `stage.put` over `/far/rpc` for v1 peers or HTTP fallback.
 pub async fn upload(hub: &Arc<Hub>, link: &str, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() as u64 > MAX_BLOB { return Err("file is too large".into()) }
-    let sha = sha256_hex(bytes);
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    let sha = hex::encode(digest);
     if ask(hub, link, "stage.has", &json!({"sha256": sha})).await?["have"] == true { return Ok(sha) }
     let total = bytes.len() as u64;
+    if super::peerws::supports_v2(&hub.cfg.home, link) {
+        let mut at = 0usize;
+        let mut fell_back = false;
+        loop {
+            let end = (at + RAW_PIECE).min(bytes.len());
+            match super::peerws::send_blob_chunk(&hub.cfg.home, link, digest, at as u64, total, &bytes[at..end]).await {
+                Some(Ok((_have, true))) => return Ok(sha),
+                Some(Ok((_have, false))) => {
+                    if end >= bytes.len() { return Err("the other machine did not take the whole file".into()) }
+                    at = end;
+                }
+                Some(Err(e)) => return Err(e),
+                None => {
+                    // Socket dropped mid-upload: fall back cleanly to HTTP/JSON stage.put from offset 0.
+                    fell_back = true;
+                    break;
+                }
+            }
+        }
+        if !fell_back { return Ok(sha) }
+    }
     let mut at = 0usize;
     loop {
         let end = (at + PIECE).min(bytes.len());
