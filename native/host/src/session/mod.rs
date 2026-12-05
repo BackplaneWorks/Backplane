@@ -222,7 +222,23 @@ impl Hub {
         // a view.open keeps the bodies held: the next thread's picture is ops from the last one (the sidebar and chrome are the same), not the whole of it again
         let mut result = self.assemble(&p, &view_id, rev, &pol);
         // the home (docs/PHONE-DATA.md, The home): where the uberbot lives, for the away row under Bub; a field of the picture, so the keyed delta carries it
-        if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) { o.insert("home".into(), crate::net::home::now(&self.arc()).await); o.insert("presence".into(), crate::net::presence::now(&self.arc()).await); o.insert("fleet".into(), crate::present::fleet::fleet_now(&self.arc()).await); }
+        if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) {
+            o.insert("home".into(), crate::net::home::now(&self.arc()).await);
+            o.insert("presence".into(), crate::net::presence::now(&self.arc()).await);
+            o.insert("fleet".into(), crate::present::fleet::fleet_now(&self.arc()).await);
+            let bot_name = o.get("bots")
+                .and_then(Value::as_array)
+                .and_then(|bs| bs.first())
+                .and_then(|b| b["name"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(bot_name) = bot_name {
+                let here_name = crate::net::botnet::name().await;
+                if let Some(sm) = crate::present::fleet::prompts::second_machine_prompt_now(&self.arc(), &bot_name, &here_name).await {
+                    o.insert("secondMachinePrompt".into(), json!(sm));
+                }
+            }
+        }
         if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), w); } }
         let result = Self::delta_reply(c, &p, result);
         let answer = json!({"t":"reply","id":id,"ok":true,"result":result});

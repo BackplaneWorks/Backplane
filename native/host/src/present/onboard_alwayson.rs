@@ -15,7 +15,7 @@ pub const CHOICE: &str = "alwayson.choice";
 /// The three options, in order: id, label, what it means.
 pub const OPTIONS: &[(&str, &str, &str)] = &[
     ("here", "Stay on this computer", "Your uberbot runs here, while this computer is on. You can move it later in Settings, Machines."),
-    ("boat", "An always-on Cloud VM", "A small cloud server that stays on, set up and managed by Backplane. It runs on your own account with the hosting provider, which bills you, not Backplane; plans start at $20 a month, and you can move back later."),
+    ("boat", "An always-on Cloud VM", "A small cloud server that stays on, set up and managed by Backplane. It runs on your own account with the hosting provider, which bills you, not Backplane, and you can move back later."),
     ("machine", "Another machine of yours", "A home server or a desktop that stays on runs your uberbot."),
 ];
 

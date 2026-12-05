@@ -216,6 +216,27 @@ pub async fn apply_second_machine_action(
     Ok(decision.to_string())
 }
 
+/// Find the hub's primary bot name (uberbot first, else first bot in `bots_nav`).
+/// Returns `None` when the hub has no bots (never offer a second-machine prompt for a nonexistent bot).
+pub fn primary_bot_name(hub: &Hub) -> Option<String> {
+    let mut st = crate::state::State::new();
+    let len = hub.store.len();
+    for at in (0..len).step_by(2000) {
+        if let Ok(lines) = hub.store.range(at, (at + 2000).min(len)) {
+            for line in lines {
+                st.apply_line(&line);
+            }
+        }
+    }
+    if let Some(u) = st.bots_nav.get("uber").filter(|b| !b.name.is_empty()) {
+        return Some(u.name.clone());
+    }
+    st.bots_nav
+        .values()
+        .find(|b| !b.name.is_empty())
+        .map(|b| b.name.clone())
+}
+
 /// Hub RPC handler for the second-machine Needs-you prompt:
 /// - `prompt.second_machine.get {bot?, home?}` (read-only) -> `{prompt, needs_row}`
 /// - `prompt.second_machine.act {mid, action, bot?, home?}` (mutating) -> `{mid, decision, prompt, needs_row}`
@@ -234,12 +255,16 @@ impl crate::api::RpcHandler for PromptRpc {
         p: &'a Value,
     ) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
-            let bot = p["bot"].as_str().filter(|s| !s.is_empty()).unwrap_or("Bub");
-            let here = crate::plat::hub::hostname();
+            let explicit_bot = p["bot"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+            let bot = explicit_bot.or_else(|| primary_bot_name(hub));
+            let here = crate::net::botnet::name().await;
             let home = p["home"].as_str().filter(|s| !s.is_empty()).unwrap_or(&here);
             match method {
                 "prompt.second_machine.get" => {
-                    let prompt = second_machine_prompt_now(hub, bot, home).await;
+                    let prompt = match bot.as_deref() {
+                        Some(b) => second_machine_prompt_now(hub, b, home).await,
+                        None => None,
+                    };
                     let needs_row = prompt.as_ref().map(second_machine_needs_row);
                     vec![json!({"t":"reply","id":id,"ok":true,"result":{"prompt":prompt,"needs_row":needs_row}})]
                 }
@@ -248,7 +273,10 @@ impl crate::api::RpcHandler for PromptRpc {
                     let action = p["action"].as_str().unwrap_or("");
                     match apply_second_machine_action(hub, mid, action).await {
                         Ok(decision) => {
-                            let prompt = second_machine_prompt_now(hub, bot, home).await;
+                            let prompt = match bot.as_deref() {
+                                Some(b) => second_machine_prompt_now(hub, b, home).await,
+                                None => None,
+                            };
                             let needs_row = prompt.as_ref().map(second_machine_needs_row);
                             vec![json!({"t":"reply","id":id,"ok":true,"result":{"mid":mid,"decision":decision,"prompt":prompt,"needs_row":needs_row}})]
                         }

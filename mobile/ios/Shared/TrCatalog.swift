@@ -2210,8 +2210,8 @@ delivery.queued.browser	Queued in this browser · not sent to {bot} yet	この�
 delivery.home.asleep	Waiting for {machine} · {bot} gets this when it answers	{machine} を待機中 · 応答があり次第 {bot} に届きます	Esperando a {machine} · {bot} lo recibirá cuando responda
 delivery.target.asleep	Waiting for {machine} · only this task waits	{machine} を待機中 · 待っているのはこのタスクだけです	Esperando a {machine} · solo esta tarea espera
 delivery.failed.send	Not sent to {bot}. Edit it or remove it.	{bot} に送信できませんでした。編集するか削除してください。	No se envió a {bot}. Edítalo o quítalo.
-delivery.failed.too.large	Not sent to {bot}: it is too large. Shorten it or remove an attachment.	{bot} に送信できませんでした：大きすぎます。短くするか添付を外してください。	No se envió a {bot}: es demasiado grande. Acórtalo o quita un adjunto.
-delivery.failed.not.allowed	Not sent to {bot}: that machine does not accept it from this one.	{bot} に送信できませんでした：相手のマシンがこのマシンからの送信を受け付けません。	No se envió a {bot}: esa máquina no lo acepta desde esta.
+delivery.failed.too.large	Not sent to {bot}: it is over the 256 KB limit. Shorten it or remove an attachment.	{bot} に送信できませんでした：256 KB の上限を超えています。短くするか添付を外してください。	No se envió a {bot}: supera el límite de 256 KB. Acórtalo o quita un adjunto.
+delivery.failed.not.allowed	Not sent to {bot}: that machine does not allow messages from this computer. Check its pairing in Settings, Machines.	{bot} に送信できませんでした：相手のマシンがこのコンピューターからの送信を許可していません。設定のマシンでペアリングを確認してください。	No se envió a {bot}: esa máquina no permite mensajes desde esta computadora. Comprueba su emparejamiento en Configuración, Máquinas.
 delivery.failed.bot.removed	Not sent: {bot} no longer exists.	送信できませんでした：{bot} はもう存在しません。	No se envió: {bot} ya no existe.
 delivery.received	Received by {bot} at {at}	{at} に {bot} が受信	Recibido por {bot} a las {at}
 delivery.seen	Seen by {bot} at {at}	{at} に {bot} が確認	Visto por {bot} a las {at}
@@ -2220,7 +2220,7 @@ delivery.action.remove	Remove	削除	Quitar
 delivery.action.wait	Wait	待つ	Esperar
 delivery.action.cancel	Cancel	キャンセル	Cancelar
 delivery.action.choose.machine	Choose another machine	別のマシンを選ぶ	Elegir otra máquina
-prompt.second.machine	{bot} already lives on {home}. Allow {bot} to run builds and tools on {machine}?	{bot} はすでに {home} にいます。{machine} で {bot} がビルドやツールを実行することを許可しますか？	{bot} ya vive en {home}. ¿Permitir que {bot} ejecute compilaciones y herramientas en {machine}?
+prompt.second.machine	{bot} already lives on {home}.\nAllow {bot} to run builds and tools on {machine}?	{bot} はすでに {home} にいます。\n{machine} で {bot} がビルドやツールを実行することを許可しますか？	{bot} ya vive en {home}.\n¿Permitir que {bot} ejecute compilaciones y herramientas en {machine}?
 prompt.second.machine.allow	Allow	許可	Permitir
 prompt.second.machine.skip	Not now	今はしない	Ahora no
 prompt.second.machine.settings.hint	You can change this later in Settings, Machines.	あとで設定のマシンから変更できます。	Puedes cambiarlo más tarde en Ajustes, Máquinas.
@@ -6828,10 +6828,10 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
     /// delivery.failed.send = Not sent to {bot}. Edit it or remove it.
     static func delivery_failed_send(bot: String) -> String { f("delivery.failed.send", ["bot": bot]) }
 
-    /// delivery.failed.too.large = Not sent to {bot}: it is too large. Shorten it or remove an attachment.
+    /// delivery.failed.too.large = Not sent to {bot}: it is over the 256 KB limit. Shorten it or remove an attachment.
     static func delivery_failed_too_large(bot: String) -> String { f("delivery.failed.too.large", ["bot": bot]) }
 
-    /// delivery.failed.not.allowed = Not sent to {bot}: that machine does not accept it from this one.
+    /// delivery.failed.not.allowed = Not sent to {bot}: that machine does not allow messages from this computer. Check its pairing in Settings, Machines.
     static func delivery_failed_not_allowed(bot: String) -> String { f("delivery.failed.not.allowed", ["bot": bot]) }
 
     /// delivery.failed.bot.removed = Not sent: {bot} no longer exists.
@@ -6843,7 +6843,7 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
     /// delivery.seen = Seen by {bot} at {at}
     static func delivery_seen(bot: String, at: String) -> String { f("delivery.seen", ["bot": bot, "at": at]) }
 
-    /// prompt.second.machine = {bot} already lives on {home}. Allow {bot} to run builds and tools on {machine}?
+    /// prompt.second.machine = {bot} already lives on {home}.\nAllow {bot} to run builds and tools on {machine}?
     static func prompt_second_machine(bot: String, home: String, machine: String) -> String { f("prompt.second.machine", ["bot": bot, "home": home, "machine": machine]) }
 
     /// bot.tools.not.allowed.on.machine = Not run: this bot may not use tools on {machine} yet. Allow it in Settings, Machines.

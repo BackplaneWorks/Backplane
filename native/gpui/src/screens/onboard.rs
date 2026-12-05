@@ -125,7 +125,26 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         head = head.child(settings::words(cx, light, div().flex_shrink_0().w(px(avail)).max_w_full().text_size(crate::scale::tpx(14.)).text_color(c("dim")).line_height(crate::scale::tpx(21.)), trs(&body_text))); // measured at the width the rows use, so body lines and rows share one right edge
     }
     body = body.child(head);
-    for (i, r) in rows.iter().enumerate() { body = body.child(settings::row_el(cx, light, fields, None, r, 1000 + i, avail)); }
+    let raw_rows = tour["rows"].as_array();
+    let has_make_row = rows.iter().any(|r| r.label == "Make it");
+    for (i, r) in rows.iter().enumerate() {
+        let cost_card = raw_rows.and_then(|arr| arr.get(i)).and_then(|raw| raw.get("costCard")).filter(|v| v.is_object());
+        if let Some(cc) = cost_card {
+            if has_make_row && r.label == "Make it" {
+                if let Some(card) = super::cloud_cost_card::card_el(cx, light, cc, i, false) {
+                    body = body.child(card);
+                }
+            }
+        }
+        body = body.child(settings::row_el(cx, light, fields, None, r, 1000 + i, avail));
+        if let Some(cc) = cost_card {
+            if !has_make_row && r.note.starts_with("Chosen") {
+                if let Some(card) = super::cloud_cost_card::card_el(cx, light, cc, i, false) {
+                    body = body.child(card);
+                }
+            }
+        }
+    }
     let panel = string(tour, "panel");
     if !panel.is_empty() { body = body.child(div().pt_3().flex().flex_col().gap_2().children(super::accounts::panel(cx, light, acct, &panel))); }
     for (i, ch) in tour["choices"].as_array().into_iter().flatten().enumerate() {

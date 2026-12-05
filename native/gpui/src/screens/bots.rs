@@ -258,10 +258,24 @@ pub fn bar(cx: &mut Context<Backplane>, light: bool, bot: &Value) -> Option<AnyE
 
 fn memory_page(cx: &mut Context<Backplane>, light: bool, bot: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
+    let conflicts: Vec<&Value> = arr(bot, "memoryConflicts").collect();
+    let conflict_uid = {
+        let u = string(bot, "memoryConflictUid");
+        if u.is_empty() { string(bot, "id") } else { u }
+    };
+    let conflict_els: Vec<AnyElement> = conflicts
+        .iter()
+        .enumerate()
+        .filter_map(|(ci, card)| super::memory_conflicts::card_el(cx, light, conflict_uid.clone(), card, ci))
+        .collect();
     let items: Vec<&Value> = arr(bot, "memory").collect();
-    if items.is_empty() { return div().p_3().text_color(c("dim")).child(trs("Nothing remembered yet.")).into_any_element(); }
+    if items.is_empty() && conflict_els.is_empty() {
+        return div().p_3().text_color(c("dim")).child(trs("Nothing remembered yet.")).into_any_element();
+    }
     let more = bot["memoryMore"].as_u64().unwrap_or(0); let items_len = items.len();
-    div().id(SharedString::from(format!("memory-list-{}", bot["memoryFrom"].as_u64().unwrap_or(0)))).size_full().overflow_y_scroll().flex().flex_col().children(items.into_iter().enumerate().map(|(i, m)| {
+    div().id(SharedString::from(format!("memory-list-{}", bot["memoryFrom"].as_u64().unwrap_or(0)))).size_full().overflow_y_scroll().flex().flex_col()
+        .when(!conflict_els.is_empty(), |d| d.child(div().flex().flex_col().gap_2().p_3().border_b_1().border_color(c("line")).children(conflict_els)))
+        .children(items.into_iter().enumerate().map(|(i, m)| {
         div().flex().flex_col().gap_1().px_3().py_2().border_b_1().border_color(c("line"))
             .child(div().flex().gap_2().child(div().font_weight(FontWeight::BOLD).child(string(m, "key"))).child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(string(m, "kind")))
                 .child(div().flex_1()).child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(string(m, "updated"))).child(btn(cx, light, format!("forget-{i}"), trs("Forget"), false, forget_cmd, string(m, "key"))))
