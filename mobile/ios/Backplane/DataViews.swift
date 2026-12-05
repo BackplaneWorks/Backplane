@@ -1504,6 +1504,10 @@ struct DataThreadView: View {
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
             if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w) }
+            if client.has("tasks"), let bot = client.bots.first(where: { $0.thread == id }) {
+                DataBotTasks(client: client, bot: bot.id, threadState: thread?.state ?? "")
+                    .id("\(client.usingKey):\(bot.id)")
+            }
             DataPushBar(client: client, thread: id, entries: list)
             ScrollViewReader { proxy in
                 ScrollView {
@@ -2117,6 +2121,96 @@ struct DataQueueStrip: View {
         .padding(.horizontal, 14).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.panel)
         .overlay(alignment: .top) { DLine() }
         .accessibilityElement(children: .contain).accessibilityIdentifier("thread.queue")
+    }
+}
+
+private struct DataBotTasks: View {
+    struct Row: Decodable, Identifiable {
+        let action_id: String
+        let bot_id: String
+        let state: String
+        let label_key: String
+        let title_key: String
+        let title_args: [DPresenceArg]?
+        let args: [DPresenceArg]
+        let tone: String
+        let reason_code: String?
+        let allowed_actions: [DPresenceAction]
+
+        var id: String { action_id }
+        var finished: Bool { state == "succeeded" || state == "cancelled" }
+        var title: String? { DPresenceArg.line(title_key, values: DPresenceArg.vars(title_args ?? [])) }
+        var status: String? {
+            let statusArgs = DPresenceArg.vars(args)
+            if state == "reserved", let machine = statusArgs["machine"],
+               let project = DPresenceArg.vars(title_args ?? [])["project"], !project.isEmpty {
+                return Tr.f("task.predispatch.statement", ["machine": machine, "project": project])
+            }
+            return DPresenceArg.line(label_key, values: statusArgs)
+        }
+    }
+
+    struct Reply: Decodable { let tasks: [Row] }
+    let client: DataClient
+    let bot: String
+    let threadState: String
+    @State private var rows: [Row] = []
+    @State private var busy: String?
+    @State private var failed = false
+    @State private var recent = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(rows.filter { !$0.finished }) { row in taskRow(row) }
+            if rows.contains(where: { $0.finished }) {
+                DisclosureGroup(Tr.k("task.history"), isExpanded: $recent) {
+                    ForEach(rows.filter { $0.finished }) { row in taskRow(row) }
+                }
+            }
+            if failed { Text(Tr.k("gpui.c.kicad.try.again")).dui(13).foregroundStyle(BackplaneDesign.bad) }
+        }
+        .padding(rows.isEmpty && !failed ? 0 : 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: "\(client.conn.rawValue):\(threadState)") { await load() }
+    }
+
+    private func load() async {
+        guard client.conn == .online else { return }
+        let reply: Reply? = try? await client.call("bot.tasks.get", ["bot_id": bot])
+        guard !Task.isCancelled, let reply else { return }
+        rows = reply.tasks
+    }
+
+    @ViewBuilder
+    private func taskRow(_ row: Row) -> some View {
+        if let status = row.status {
+            VStack(alignment: .leading, spacing: 4) {
+                if let title = row.title { Text(title).dui(14, weight: .semibold) }
+                Text(status).dui(13).foregroundStyle(row.tone == "danger" ? BackplaneDesign.bad : BackplaneDesign.dim)
+                if let key = row.reason_code, let reason = DPresenceArg.line(key, values: [:]) {
+                    Text(reason).dui(13).foregroundStyle(BackplaneDesign.dim)
+                }
+                ForEach(row.allowed_actions) { action in
+                    if let label = DPresenceArg.line(action.label_key, values: [:]), row.state != "outcome_unknown" || action.id != "run_again" {
+                        Button(label) {
+                            guard busy == nil, client.conn == .online else { return }
+                            busy = row.id
+                            failed = false
+                            Task {
+                                defer { busy = nil }
+                                do {
+                                    let updated: Row = try await client.call("bot.tasks.act", [
+                                        "bot_id": row.bot_id, "action_id": row.action_id, "action": action.id
+                                    ])
+                                    if let index = rows.firstIndex(where: { $0.id == updated.id }) { rows[index] = updated }
+                                } catch { failed = true }
+                                await load()
+                            }
+                        }.buttonStyle(DButton(compact: true)).disabled(busy != nil || client.conn != .online)
+                    }
+                }
+            }.fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

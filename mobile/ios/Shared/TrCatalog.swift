@@ -5770,6 +5770,8 @@ approval.grants.confirm	Confirm revoke	取り消しを確定	Confirmar revocaci�
 approval.grants.load.failed	Could not load permissions.	権限を読み込めませんでした。	No se pudieron cargar los permisos.
 approval.grants.revoke.failed	Could not revoke this permission.	この権限を取り消せませんでした。	No se pudo revocar este permiso.
 approval.action.allow.longer	Allow longer	長めに許可	Permitir por más tiempo
+task.history	Recent tasks	最近のタスク	Tareas recientes
+task.predispatch.statement	Will run on {machine} using {project}.	{machine} で {project} を使って実行されます。	Se ejecutará en {machine} usando {project}.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9431,4 +9433,7 @@ approval.action.allow.longer	Allow longer	長めに許可	Permitir por más tiem
 
     /// pill.label.machine = Machine {name}
     static func pill_label_machine(name: String) -> String { f("pill.label.machine", ["name": name]) }
+
+    /// task.predispatch.statement = Will run on {machine} using {project}.
+    static func task_predispatch_statement(machine: String, project: String) -> String { f("task.predispatch.statement", ["machine": machine, "project": project]) }
 }

@@ -5922,3 +5922,5 @@ approval.grants.confirm = Confirmar revocación
 approval.grants.load.failed = No se pudieron cargar los permisos.
 approval.grants.revoke.failed = No se pudo revocar este permiso.
 approval.action.allow.longer = Permitir por más tiempo
+task.history = Tareas recientes
+task.predispatch.statement = Se ejecutará en {machine} usando {project}.
