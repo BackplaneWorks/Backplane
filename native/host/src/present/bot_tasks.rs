@@ -796,6 +796,116 @@ pub struct PersonalApprovalGrant {
     pub expires_at_ms: Option<u64>,
     #[serde(default)]
     pub revoked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at_ms: Option<u64>,
+}
+
+/// Client-facing view of one personal approval grant (Settings › Permissions), matching the
+/// Enterprise portal's grants list shape.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalApprovalGrantView {
+    pub id: String,
+    pub tool: String,
+    pub scope: ApprovalScopeKind,
+    pub thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    /// `"active"` | `"expired"` | `"revoked"`
+    pub status: String,
+    pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    pub until_revoked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at_ms: Option<u64>,
+}
+
+fn load_latest_grants(home: &Path) -> Vec<PersonalApprovalGrant> {
+    use std::io::{BufRead, BufReader};
+    let path = approval_grants_path(home);
+    let Ok(f) = std::fs::File::open(&path) else {
+        return Vec::new();
+    };
+    let mut latest_by_id: std::collections::HashMap<String, PersonalApprovalGrant> =
+        std::collections::HashMap::new();
+    for line in BufReader::new(f).lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(g) = serde_json::from_str::<PersonalApprovalGrant>(trimmed) {
+            latest_by_id.insert(g.id.clone(), g);
+        }
+    }
+    let mut out: Vec<PersonalApprovalGrant> = latest_by_id.into_values().collect();
+    out.sort_by(|a, b| {
+        b.created_at_ms
+            .cmp(&a.created_at_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
+
+/// Live hub gatherer: list personal time-boxed/project approval grants (Settings › Permissions).
+pub async fn approval_grants_now(hub: &Arc<Hub>, now_ms: u64) -> Vec<PersonalApprovalGrantView> {
+    let grants = load_latest_grants(&hub.cfg.home);
+    if grants.is_empty() {
+        return Vec::new();
+    }
+    let model = hub.model().await;
+    grants
+        .into_iter()
+        .map(|g| {
+            let status = if g.revoked {
+                "revoked"
+            } else if g.expires_at_ms.is_some_and(|exp| now_ms >= exp) {
+                "expired"
+            } else {
+                "active"
+            }
+            .to_string();
+            let project_name = g
+                .project
+                .as_deref()
+                .and_then(|pid| model.projects.get(pid))
+                .map(|p| p.title.clone())
+                .filter(|s| !s.trim().is_empty());
+            let until_revoked = g.scope == ApprovalScopeKind::ThisProject && g.expires_at_ms.is_none();
+            PersonalApprovalGrantView {
+                id: g.id,
+                tool: g.tool,
+                scope: g.scope,
+                thread: g.thread,
+                project_id: g.project,
+                project_name,
+                status,
+                created_at_ms: g.created_at_ms,
+                expires_at_ms: g.expires_at_ms,
+                until_revoked,
+                revoked_at_ms: g.revoked_at_ms,
+            }
+        })
+        .collect()
+}
+
+/// Revoke a persisted personal approval grant by id so subsequent requests prompt again.
+pub fn revoke_timebox_grant(
+    home: &Path,
+    grant_id: &str,
+    now_ms: u64,
+) -> Result<PersonalApprovalGrant, String> {
+    let Some(mut grant) = load_latest_grants(home)
+        .into_iter()
+        .find(|g| g.id == grant_id)
+    else {
+        return Err("not_found".to_string());
+    };
+    grant.revoked = true;
+    grant.revoked_at_ms = Some(now_ms);
+    save_timebox_grant(home, &grant).map_err(|e| e.to_string())?;
+    Ok(grant)
 }
 
 /// Canonical path for personal time-boxed approval grants (`<home>/bots/approval_grants.jsonl`).
@@ -1080,6 +1190,7 @@ pub async fn apply_approval(
             created_at_ms: now_ms,
             expires_at_ms: clamped_until,
             revoked: false,
+            revoked_at_ms: None,
         };
         save_timebox_grant(&hub.cfg.home, &grant).map_err(|e| e.to_string())?;
     }
@@ -1134,16 +1245,20 @@ pub async fn apply_approval(
 // 4. Hub RPC Registration (`bot.tasks.*` & `approval.cards.*`)
 // ---------------------------------------------------------------------------
 
-/// RPC methods registered by `install_rpcs`:
+/// RPC methods registered by `install_rpcs` (called automatically at startup by `Agents::start_host`):
 /// - `bot.tasks.get` (read-only): `{bot_id}` -> `{tasks: TaskRowView[]}`
 /// - `bot.tasks.act` (mutating): `{realm?, bot_id, action_id, action}` -> `TaskRowView`
 /// - `approval.cards.get` (read-only): `{}` -> `{cards: ApprovalCardView[]}`
 /// - `approval.cards.act` (mutating): `{id, scope?, until_ms?, deny?, approver?}` -> `ApplyApprovalOutcome`
+/// - `approval.grants.get` (read-only): `{}` -> `{grants: PersonalApprovalGrantView[]}`
+/// - `approval.grants.revoke` (mutating): `{id}` -> `{revoked: true, id, grants}`
 pub const BOT_TASK_RPC_METHODS: &[&str] = &[
     "bot.tasks.get",
     "bot.tasks.act",
     "approval.cards.get",
     "approval.cards.act",
+    "approval.grants.get",
+    "approval.grants.revoke",
 ];
 
 struct BotTasksRpc;
@@ -1237,6 +1352,24 @@ impl crate::api::RpcHandler for BotTasksRpc {
                     {
                         Ok(out) => reply(true, serde_json::to_value(out).unwrap_or(Value::Null)),
                         Err(_) => reply(false, json!({"code": "internal"})),
+                    }
+                }
+                "approval.grants.get" => {
+                    let grants = approval_grants_now(hub, crate::hub::now_ms()).await;
+                    reply(true, json!({"grants": grants}))
+                }
+                "approval.grants.revoke" => {
+                    let grant_id = params.get("id").and_then(Value::as_str).unwrap_or("");
+                    if grant_id.is_empty() {
+                        return reply(false, json!({"code": "bad_request"}));
+                    }
+                    let now_ms = crate::hub::now_ms();
+                    match revoke_timebox_grant(&hub.cfg.home, grant_id, now_ms) {
+                        Ok(_) => {
+                            let grants = approval_grants_now(hub, now_ms).await;
+                            reply(true, json!({"revoked": true, "id": grant_id, "grants": grants}))
+                        }
+                        Err(_) => reply(false, json!({"code": "not_found"})),
                     }
                 }
                 _ => reply(false, json!({"code": "unknown_method"})),
@@ -1889,5 +2022,118 @@ mod tests {
         assert!(rows2[0].machine.as_ref().map(|m| m.mid.as_str()) == Some(link_id.as_str()));
         assert_eq!(rows2[0].allowed_actions.len(), 1);
         assert_eq!(rows2[0].allowed_actions[0].id, "check_result");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rpc_dispatch_registers_all_six_methods_and_grants_revoke_roundtrip() {
+        use crate::agents::Agents;
+        use crate::api::Caller;
+        use crate::net::peering::tests::node_extra;
+
+        let n = node_extra("rpc-bot-tasks", false, false, None).await;
+        let hub = n.hub.clone();
+        // Agents::start registers all 6 RPCs automatically at hub startup (no manual install_rpcs call).
+        let _ag = Agents::start(hub.clone()).await.unwrap();
+
+        let call_rpc = |method: &'static str, params: Value| {
+            let hub = hub.clone();
+            async move {
+                let h = hub
+                    .rpc_for(method)
+                    .unwrap_or_else(|| panic!("RPC {method} not registered on startup"));
+                let out = h
+                    .call(&hub, &Caller { gen: String::new(), client: 1 }, &json!(1), method, &params)
+                    .await;
+                out.into_iter().next().unwrap()
+            }
+        };
+
+        // All 6 methods are registered on hub startup.
+        for m in BOT_TASK_RPC_METHODS {
+            assert!(hub.rpc_for(m).is_some(), "missing startup RPC {m}");
+        }
+
+        let now_s = crate::hub::now_ms() / 1000;
+        hub.commit(&json!({
+            "$": "ProjectCreated",
+            "id": "proj-rpc",
+            "title": "acme/psu",
+            "root": "/tmp/acme-psu",
+            "at": now_s,
+        }))
+        .await
+        .unwrap();
+        hub.commit(&json!({
+            "$": "ThreadCreated",
+            "id": "t-rpc-1",
+            "project": "proj-rpc",
+            "title": "Fix DRC",
+            "at": now_s,
+        }))
+        .await
+        .unwrap();
+        hub.commit(&json!({
+            "$": "AskOpened",
+            "id": "q-rpc-1",
+            "thread": "t-rpc-1",
+            "kind": "approval",
+            "tool": "Bash",
+            "detail": "kicad-cli",
+            "options": "",
+            "at": now_s,
+        }))
+        .await
+        .unwrap();
+
+        // 1. approval.cards.get -> finds the pending ask
+        let r_cards = call_rpc("approval.cards.get", json!({})).await;
+        assert_eq!(r_cards["ok"], true);
+        assert_eq!(r_cards["r"]["cards"].as_array().unwrap().len(), 1);
+
+        // 2. approval.cards.act (this_project) -> grants and persists
+        let r_act = call_rpc(
+            "approval.cards.act",
+            json!({"id": "q-rpc-1", "scope": "this_project", "approver": "Maya Chen"}),
+        )
+        .await;
+        assert_eq!(r_act["ok"], true);
+        assert_eq!(r_act["r"]["stale"], false);
+
+        // 3. approval.grants.get -> lists the active grant
+        let r_grants = call_rpc("approval.grants.get", json!({})).await;
+        assert_eq!(r_grants["ok"], true);
+        let grants = r_grants["r"]["grants"].as_array().unwrap();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0]["status"], "active");
+        assert_eq!(grants[0]["tool"], "Bash");
+        assert_eq!(grants[0]["project_name"], "acme/psu");
+        let grant_id = grants[0]["id"].as_str().unwrap().to_string();
+
+        // Active grant skips re-prompting on another thread in the same project
+        assert!(has_active_timebox_grant(
+            &hub.cfg.home,
+            "t-rpc-2",
+            Some("proj-rpc"),
+            "Bash",
+            crate::hub::now_ms()
+        ));
+
+        // 4. approval.grants.revoke -> revokes the grant; next identical request asks again!
+        let r_rev = call_rpc("approval.grants.revoke", json!({"id": grant_id})).await;
+        assert_eq!(r_rev["ok"], true);
+        assert_eq!(r_rev["r"]["revoked"], true);
+        assert_eq!(r_rev["r"]["grants"][0]["status"], "revoked");
+        assert!(!has_active_timebox_grant(
+            &hub.cfg.home,
+            "t-rpc-2",
+            Some("proj-rpc"),
+            "Bash",
+            crate::hub::now_ms()
+        ));
+
+        // 5. bot.tasks.get via RPC dispatch returns empty list cleanly
+        let r_tasks = call_rpc("bot.tasks.get", json!({"bot_id": "t-rpc-1"})).await;
+        assert_eq!(r_tasks["ok"], true);
+        assert!(r_tasks["r"]["tasks"].as_array().unwrap().is_empty());
     }
 }
