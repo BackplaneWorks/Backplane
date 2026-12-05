@@ -160,11 +160,12 @@ mod unix {
     use super::*;
     use crate::out::emit;
     use serde_json::json;
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::path::PathBuf;
-    use std::time::{Duration, Instant};
+    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::sync::Mutex;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
+    use std::time::{Duration, Instant};
 
     pub struct Remote {
         s: UnixStream,
@@ -175,8 +176,19 @@ mod unix {
 
     impl Remote {
         pub fn connect(api: &Arc<Api>, dir: &Path, model: &str, path: &str) -> Result<Remote, String> {
-            let mut s = UnixStream::connect(path).map_err(|e| e.to_string())?;
-            s.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
+            // A server spawned on demand binds its socket within a few ms; brief retries avoid racing bind().
+            let deadline = Instant::now() + Duration::from_millis(300);
+            let mut s = loop {
+                match UnixStream::connect(path) {
+                    Ok(s) => break s,
+                    Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) && Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            };
+            // On a cold wake, the server binds first and replies `ok` once the model finishes loading (~1–2 s).
+            s.set_read_timeout(Some(Duration::from_secs(15))).map_err(|e| e.to_string())?;
             s.write_all(format!("{HELLO} {model}\n").as_bytes()).map_err(|e| e.to_string())?;
             let mut line = String::new();
             BufReader::new(&mut s).read_line(&mut line).map_err(|e| e.to_string())?;
@@ -207,7 +219,51 @@ mod unix {
         }
     }
 
-    fn client(mut s: UnixStream, rec: &Mutex<Recognizer>, turn: Option<&Mutex<crate::turn::Turn>>, spk: (&Mutex<Option<Option<crate::sherpa::Speaker>>>, &Arc<Api>, &Path), model: &str) {
+    enum LoadState {
+        Loading,
+        Ready(Arc<Mutex<Recognizer>>, Arc<Api>),
+        Failed(String),
+    }
+
+    struct Shared {
+        started: Instant,
+        load: (Mutex<LoadState>, Condvar),
+        turn: Mutex<Option<Option<crate::turn::Turn>>>,
+        spk: Mutex<Option<Option<crate::sherpa::Speaker>>>,
+        dir: PathBuf,
+        model: String,
+        active: AtomicUsize,
+        last_ms: AtomicU64,
+    }
+
+    impl Shared {
+        fn touch(&self) {
+            self.last_ms.store(self.started.elapsed().as_millis() as u64, Ordering::SeqCst);
+        }
+        fn wait_ready(&self) -> Result<(Arc<Mutex<Recognizer>>, Arc<Api>), String> {
+            let mut g = self.load.0.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                match &*g {
+                    LoadState::Loading => g = self.load.1.wait(g).unwrap_or_else(|e| e.into_inner()),
+                    LoadState::Ready(rec, api) => return Ok((rec.clone(), api.clone())),
+                    LoadState::Failed(e) => return Err(e.clone()),
+                }
+            }
+        }
+    }
+
+    struct ActiveGuard(&'static Shared);
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            self.0.touch();
+            self.0.active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn client(mut s: UnixStream, st: &'static Shared) {
+        st.active.fetch_add(1, Ordering::SeqCst);
+        st.touch();
+        let _guard = ActiveGuard(st);
         let mut r = BufReader::new(match s.try_clone() {
             Ok(c) => c,
             Err(_) => return,
@@ -217,10 +273,17 @@ mod unix {
             return;
         }
         let want = hello.trim().strip_prefix(HELLO).map(str::trim);
-        if want != Some(model) {
-            let _ = s.write_all(format!("no this server has {model}\n").as_bytes());
+        if want != Some(st.model.as_str()) {
+            let _ = s.write_all(format!("no this server has {}\n", st.model).as_bytes());
             return;
         }
+        let (rec, api) = match st.wait_ready() {
+            Ok(pair) => pair,
+            Err(e) => {
+                let _ = s.write_all(format!("no {e}\n").as_bytes());
+                return;
+            }
+        };
         if s.write_all(b"ok\n").is_err() {
             return;
         }
@@ -229,7 +292,11 @@ mod unix {
             if r.read_exact(&mut n).is_err() {
                 return;
             }
-            let n = u32::from_le_bytes(n); let is_turn = n & TURN_BIT != 0; let is_voice = n & VOICE_BIT != 0; let n = n & !(TURN_BIT | VOICE_BIT);
+            st.touch();
+            let n = u32::from_le_bytes(n);
+            let is_turn = n & TURN_BIT != 0;
+            let is_voice = n & VOICE_BIT != 0;
+            let n = n & !(TURN_BIT | VOICE_BIT);
             if n > MAX_SAMPLES {
                 return;
             }
@@ -240,16 +307,35 @@ mod unix {
             let samples: Vec<f32> = raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
             drop(raw);
             let j = if is_voice {
-                let mut g = spk.0.lock().unwrap_or_else(|e| e.into_inner()); if g.is_none() { *g = Some(load_speaker(spk.1, spk.2)) }
-                match g.as_ref().and_then(|s| s.as_ref()).and_then(|s| s.embed(&samples)) { Some(e) => json!({"emb": e}).to_string(), None => "{}".into() }
+                let mut g = st.spk.lock().unwrap_or_else(|e| e.into_inner());
+                if g.is_none() {
+                    *g = Some(load_speaker(&api, &st.dir));
+                }
+                match g.as_ref().and_then(|s| s.as_ref()).and_then(|s| s.embed(&samples)) {
+                    Some(e) => json!({"emb": e}).to_string(),
+                    None => "{}".into(),
+                }
             } else if is_turn {
-                match turn.map(|t| t.lock().unwrap_or_else(|e| e.into_inner()).predict(&samples)) { Some(Ok(p)) => json!({"p": p}).to_string(), Some(Err(e)) => { log(&format!("end-of-turn model failed: {e}")); "{}".into() } None => "{}".into() }
+                // Lazy-loaded on first end-of-turn question (~20 MB saved when EOT is unused).
+                let mut g = st.turn.lock().unwrap_or_else(|e| e.into_inner());
+                if g.is_none() {
+                    *g = Some(load_turn(&st.dir));
+                }
+                match g.as_ref().and_then(|t| t.as_ref()).map(|t| t.predict(&samples)) {
+                    Some(Ok(p)) => json!({"p": p}).to_string(),
+                    Some(Err(e)) => {
+                        log(&format!("end-of-turn model failed: {e}"));
+                        "{}".into()
+                    }
+                    None => "{}".into(),
+                }
             } else {
                 rec.lock().unwrap_or_else(|e| e.into_inner()).decode_json(&samples).unwrap_or_else(|e| {
                     log(&format!("decode failed: {e}"));
                     "{}".to_string()
                 })
             };
+            st.touch();
             let mut out = (j.len() as u32).to_le_bytes().to_vec();
             out.extend_from_slice(j.as_bytes());
             if s.write_all(&out).is_err() {
@@ -258,27 +344,21 @@ mod unix {
         }
     }
 
-    /// `serve`: loads the model, says `loaded`, then answers on the socket until stdin ends.
+    /// `serve`: binds the socket at once (so an on-demand client can connect while
+    /// the model loads), loads the model, says `loaded`, and answers on the socket
+    /// until stdin ends or `--idle-secs` passes with no clients.
     pub fn serve(a: Args) -> ! {
         let dir = PathBuf::from(&a.local_dir);
         if let Some(why) = local::ready(&dir, &a.model) {
             fail(&why);
         }
-        let t0 = Instant::now();
-        let api = Api::load(&dir).unwrap_or_else(|e| fail(&e));
-        let rec = Recognizer::create(&api, &dir, &a.model, THREADS).unwrap_or_else(|e| fail(&format!("could not load the local model ({e})")));
-        // the first decode pays for its buffers; a second of silence pays it now
-        let _ = rec.decode_json(&vec![0.0; 16000]);
-        trim();
-        let ms = t0.elapsed().as_millis() as u64;
         let _ = std::fs::remove_file(&a.socket);
         let l = UnixListener::bind(&a.socket).unwrap_or_else(|e| fail(&format!("cannot listen on {} ({e})", a.socket)));
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&a.socket, std::fs::Permissions::from_mode(0o600));
         }
-        let has_turn = local::turn_ok(&dir);
-        emit(json!({"event": "loaded", "ms": ms, "rss_kb": rss_kb(), "model": a.model, "turn": has_turn}));
+        emit(json!({"event": "listening", "model": a.model}));
         let sock = a.socket.clone();
         std::thread::spawn(move || {
             let mut line = String::new();
@@ -289,15 +369,74 @@ mod unix {
             let _ = std::fs::remove_file(&sock);
             crate::out::end()
         });
-        let rec: &'static Mutex<Recognizer> = Box::leak(Box::new(Mutex::new(rec)));
-        let turn: Option<&'static Mutex<crate::turn::Turn>> = load_turn(&dir).map(|t| &*Box::leak(Box::new(Mutex::new(t))));
-        // the speaker model loads at its first question (the speaker check is off unless turned on; then nothing of it is loaded)
-        let spk: &'static Mutex<Option<Option<crate::sherpa::Speaker>>> = Box::leak(Box::new(Mutex::new(None)));
-        let (spk_api, spk_dir): (&'static Arc<Api>, &'static Path) = (Box::leak(Box::new(api.clone())), Box::leak(dir.clone().into_boxed_path()));
-        let model: &'static str = Box::leak(a.model.clone().into_boxed_str());
+        let st: &'static Shared = Box::leak(Box::new(Shared {
+            started: Instant::now(),
+            load: (Mutex::new(LoadState::Loading), Condvar::new()),
+            turn: Mutex::new(None),
+            spk: Mutex::new(None),
+            dir: dir.clone(),
+            model: a.model.clone(),
+            active: AtomicUsize::new(0),
+            last_ms: AtomicU64::new(0),
+        }));
+        let sock_fail = a.socket.clone();
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            let loaded = Api::load(&st.dir).and_then(|api| {
+                let rec = Recognizer::create(&api, &st.dir, &st.model, THREADS)
+                    .map_err(|e| format!("could not load the local model ({e})"))?;
+                // the first decode pays for its buffers; a second of silence pays it now
+                let _ = rec.decode_json(&vec![0.0; 16000]);
+                trim();
+                Ok((Arc::new(Mutex::new(rec)), api))
+            });
+            match loaded {
+                Ok((rec, api)) => {
+                    let ms = t0.elapsed().as_millis() as u64;
+                    let has_turn = local::turn_ok(&st.dir);
+                    {
+                        let mut g = st.load.0.lock().unwrap_or_else(|e| e.into_inner());
+                        *g = LoadState::Ready(rec, api);
+                        st.touch();
+                        st.load.1.notify_all();
+                    }
+                    emit(json!({"event": "loaded", "ms": ms, "rss_kb": rss_kb(), "model": st.model, "turn": has_turn}));
+                }
+                Err(e) => {
+                    {
+                        let mut g = st.load.0.lock().unwrap_or_else(|e| e.into_inner());
+                        *g = LoadState::Failed(e.clone());
+                        st.load.1.notify_all();
+                    }
+                    // Give waiting clients a moment to receive the error reply before exiting.
+                    std::thread::sleep(Duration::from_millis(50));
+                    let _ = std::fs::remove_file(&sock_fail);
+                    fail(&e);
+                }
+            }
+        });
+        if a.idle_secs > 0 {
+            let sock_idle = a.socket.clone();
+            let idle_secs = a.idle_secs;
+            let poll = Duration::from_secs(idle_secs / 2).clamp(Duration::from_millis(100), Duration::from_secs(5));
+            std::thread::spawn(move || loop {
+                std::thread::sleep(poll);
+                let ready = matches!(&*st.load.0.lock().unwrap_or_else(|e| e.into_inner()), LoadState::Ready(..));
+                if !ready || st.active.load(Ordering::SeqCst) > 0 {
+                    continue;
+                }
+                let now = st.started.elapsed().as_millis() as u64;
+                let last = st.last_ms.load(Ordering::SeqCst);
+                if now.saturating_sub(last) >= idle_secs * 1000 {
+                    let _ = std::fs::remove_file(&sock_idle);
+                    emit(json!({"event": "idle_exit", "idle_secs": idle_secs, "rss_kb": rss_kb()}));
+                    crate::out::end();
+                }
+            });
+        }
         for s in l.incoming().flatten() {
             std::thread::spawn(move || {
-                client(s, rec, turn, (spk, spk_api, spk_dir), model);
+                client(s, st);
                 trim();
             });
         }

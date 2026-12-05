@@ -184,16 +184,22 @@ fn replay(fs: &[Value], draft: &str) -> String {
 #[test] fn the_engine_a_setting_picks() { assert_eq!([engine_of("auto", true), engine_of("auto", false), engine_of("local", false), engine_of("cloud", true), engine_of("cloud", false)], ["local", "openai", "local", "openai", "openai"]); }
 // the resident recognizer serves over a Unix socket, which Windows has none of (resident.rs `sock`): there each helper loads its own
 #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn the_local_engine_keeps_one_recognizer_loaded_for_every_session_and_lets_it_go_with_the_cloud() {
-    let _g = ONE.lock().await; let mut r = rig("resident").await; let _ = std::fs::remove_file(r.bin.join("serve-stopped"));
+    let _g = ONE.lock().await;
+    std::env::remove_var("BACKPLANE_VOICE_IDLE_SECS");
+    let mut r = rig("resident").await; let _ = std::fs::remove_file(r.bin.join("serve-stopped"));
     let res = resident::of(&r.home).unwrap();
     let up = |r: &Rig| r.hub.info_now()["voice.resident"].as_str().map_or(false, |s| s.contains("\"loaded\""));
     tokio::time::sleep(Duration::from_millis(200)).await; assert!(!up(&r), "no model: nothing loads");
+    // Model ready on disk, but idle at boot: stays unloaded (0 MB RSS) until first dictation or recording.
     std::fs::create_dir_all(local_dir(&r.home)).unwrap(); std::fs::write(local_dir(&r.home).join("ready-parakeet-v2"), "ok").unwrap(); res.kick();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!up(&r), "idle at startup must stay unloaded (0 MB): {}", r.hub.info_now());
+    assert!(!r.bin.join("serve-args").exists(), "serve must not spawn eagerly while idle");
+    // First dictation wakes the resident server on demand; a subsequent ring recording reuses it warm.
+    r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await; r.until(|v| v["ev"] == "edit").await; r.rpc(json!({"op":"stop"})).await; r.until(off).await;
     for _ in 0..100 { if up(&r) { break } tokio::time::sleep(Duration::from_millis(50)).await }
     assert!(up(&r), "{}", r.hub.info_now()); assert!(r.hub.info_now()["voice.resident"].as_str().unwrap().contains("\"rss_mb\":700"));
     assert!(std::fs::read_to_string(r.bin.join("serve-args")).unwrap().contains(&format!("--socket {}", r.home.join("voice/engine.sock").display())));
-    // a dictation and a ring's recording both decode through it
-    r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await; r.until(|v| v["ev"] == "edit").await; r.rpc(json!({"op":"stop"})).await; r.until(off).await;
     assert!(std::fs::read_to_string(r.bin.join("args")).unwrap().contains("--engine local") && std::fs::read_to_string(r.bin.join("args")).unwrap().contains("--server "), "live goes to the server");
     let p = r.home.join("note.m4a"); std::fs::write(&p, b"a").unwrap(); let _ = hear_file(&r.hub, &p, "audio/mp4", "").await;
     assert!(std::fs::read_to_string(r.bin.join("file-args")).unwrap().contains("--server "), "and the ring's file too");
@@ -203,6 +209,36 @@ fn replay(fs: &[Value], draft: &str) -> String {
     assert!(r.bin.join("serve-stopped").exists(), "the server's stdin closed"); 
     for _ in 0..100 { if r.hub.info_now().get("voice.resident").is_none() { break } tokio::time::sleep(Duration::from_millis(50)).await }
     assert_eq!(r.hub.info_now().get("voice.resident"), None);
+}
+
+#[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn the_resident_recognizer_unloads_when_idle_and_wakes_on_next_dictation() {
+    let _g = ONE.lock().await;
+    std::env::set_var("BACKPLANE_VOICE_IDLE_SECS", "1");
+    let mut r = rig("resident-idle").await;
+    let _ = std::fs::remove_file(r.bin.join("serve-stopped"));
+    std::fs::create_dir_all(local_dir(&r.home)).unwrap();
+    std::fs::write(local_dir(&r.home).join("ready-parakeet-v2"), "ok").unwrap();
+    let up = |r: &Rig| r.hub.info_now()["voice.resident"].as_str().map_or(false, |s| s.contains("\"loaded\""));
+    // Cold wake on first dictation.
+    r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await;
+    r.until(|v| v["ev"] == "edit").await;
+    r.rpc(json!({"op":"stop"})).await;
+    r.until(off).await;
+    for _ in 0..100 { if up(&r) { break } tokio::time::sleep(Duration::from_millis(50)).await }
+    assert!(up(&r), "loaded after dictation: {}", r.hub.info_now());
+    // Wait past the 1s idle TTL: server must exit cleanly and release 100% of its memory.
+    for _ in 0..100 { if r.bin.join("serve-stopped").exists() && !up(&r) { break } tokio::time::sleep(Duration::from_millis(50)).await }
+    assert!(r.bin.join("serve-stopped").exists(), "server stopped after idle TTL");
+    assert!(!up(&r), "resident state cleared after idle unload: {}", r.hub.info_now());
+    // Next dictation wakes it cleanly again.
+    let _ = std::fs::remove_file(r.bin.join("serve-stopped"));
+    r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await;
+    r.until(|v| v["ev"] == "edit").await;
+    r.rpc(json!({"op":"stop"})).await;
+    r.until(off).await;
+    for _ in 0..100 { if up(&r) { break } tokio::time::sleep(Duration::from_millis(50)).await }
+    assert!(up(&r), "re-woke on next dictation: {}", r.hub.info_now());
+    std::env::remove_var("BACKPLANE_VOICE_IDLE_SECS");
 }
 
 /// Jev's stand-in: answers every request with `p`, and keeps what it was sent.
