@@ -344,6 +344,41 @@ fn index_stamp(p: &Path) -> Option<IndexStamp> {
     let ino = 0;
     Some(IndexStamp { mtime_ns, len: m.len(), ino })
 }
+fn status_stamps() -> &'static std::sync::Mutex<std::collections::HashMap<String, IndexStamp>> {
+    static STAMPS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, IndexStamp>>> = std::sync::OnceLock::new();
+    STAMPS.get_or_init(Default::default)
+}
+/// Invalidate the cached status index entry and file (e.g. after `on_branch` `git reset -q`, which on Windows
+/// can preserve `(mtime_ns, len, 0)` within a 15ms timer tick).
+fn invalidate_status_index(status_idx: Option<&str>) {
+    if let Some(si) = status_idx {
+        status_stamps().lock().unwrap_or_else(|e| e.into_inner()).remove(si);
+        let _ = std::fs::remove_file(si);
+    }
+}
+/// Stamp for the persistent `backplane-snap-turn.index`: re-seed when `HEAD` or `.git/info/exclude` changes
+/// so committed `.gitignore` rules or exclude edits drop newly-ignored untracked files from `turn.index`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TurnIndexStamp {
+    head: String,
+    exclude: Option<IndexStamp>,
+    common_exclude: Option<IndexStamp>,
+}
+fn exclude_stamps(gd: &str) -> (Option<IndexStamp>, Option<IndexStamp>) {
+    let gd_p = Path::new(gd);
+    let local = index_stamp(&gd_p.join("info/exclude"));
+    let common = std::fs::read_to_string(gd_p.join("commondir")).ok().and_then(|c| {
+        let c = c.trim();
+        if c.is_empty() { return None }
+        let base = if Path::new(c).is_absolute() { std::path::PathBuf::from(c) } else { gd_p.join(c) };
+        index_stamp(&base.join("info/exclude"))
+    });
+    (local, common)
+}
+fn turn_stamps() -> &'static std::sync::Mutex<std::collections::HashMap<String, TurnIndexStamp>> {
+    static STAMPS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, TurnIndexStamp>>> = std::sync::OnceLock::new();
+    STAMPS.get_or_init(Default::default)
+}
 /// Prepare a private copy of `.git/index` (`{gd}/backplane-snap-status.index`) for `git status` so git can
 /// refresh its stat cache (avoiding repeated racy-git re-hashing) without ever locking or modifying the user's real `.git/index`.
 fn prepare_status_index(gd: &str, split_index: bool) -> Option<String> {
@@ -351,8 +386,7 @@ fn prepare_status_index(gd: &str, split_index: bool) -> Option<String> {
     let real_idx = Path::new(gd).join("index");
     let stamp = index_stamp(&real_idx)?;
     let status_idx = format!("{gd}/backplane-snap-status.index");
-    static STAMPS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, IndexStamp>>> = std::sync::OnceLock::new();
-    let map = STAMPS.get_or_init(Default::default);
+    let map = status_stamps();
     let fresh = Path::new(&status_idx).is_file()
         && map.lock().unwrap_or_else(|e| e.into_inner()).get(&status_idx).copied() == Some(stamp);
     if !fresh {
@@ -408,7 +442,15 @@ async fn work_tree_with_status(
 ) -> Result<(String, &'static str), String> {
     let keep = tag != "first";
     let idx = format!("{gd}/backplane-snap-{}.index", if keep { "turn" } else { tag });
-    let fail = |e: String| { if keep { let _ = std::fs::remove_file(&idx); } e };
+    let fail = |e: String| {
+        if keep {
+            let _ = std::fs::remove_file(&idx);
+            turn_stamps().lock().unwrap_or_else(|x| x.into_inner()).remove(&idx);
+        }
+        e
+    };
+    let (exclude, common_exclude) = exclude_stamps(gd);
+    let want_turn_stamp = TurnIndexStamp { head: st.head.clone(), exclude, common_exclude };
     let real_idx_exists = !split_index && Path::new(gd).join("index").is_file();
     // Targeted path: for small dirty sets (<=32 paths, <=4 MiB) with a non-split real index, copying the
     // refreshed status index (0.2ms) + adding only the dirty paths avoids both full-repo `git add -A -- .` walks and stale persistent index entries.
@@ -434,12 +476,16 @@ async fn work_tree_with_status(
             mode = "full";
         }
     } else {
-        if !keep || !Path::new(&idx).exists() || st.gitignore_dirty {
+        let turn_stale = turn_stamps().lock().unwrap_or_else(|x| x.into_inner()).get(&idx) != Some(&want_turn_stamp);
+        if !keep || !Path::new(&idx).exists() || st.gitignore_dirty || turn_stale {
             let _ = std::fs::remove_file(&idx);
             let _ = seed_private_index(top, gd, &idx, split_index, status_idx).await?;
         }
         run_full_add(top, &idx, big).await.map_err(fail)?;
         mode = "full";
+    }
+    if keep {
+        turn_stamps().lock().unwrap_or_else(|x| x.into_inner()).insert(idx.clone(), want_turn_stamp);
     }
     if !big.is_empty() {
         let has_head = !st.head.is_empty();
@@ -613,6 +659,7 @@ async fn snapshot_held(
                 if !st.head.is_empty() { u.push(st.head.as_str()) }
                 ok(g_fast(top, &u).await, "update-ref")?;
                 let _ = g(top, None, &["reset", "-q"]).await;
+                invalidate_status_index(status_idx.as_deref());
             }
             (c, true, m)
         }
@@ -1036,5 +1083,56 @@ mod tests {
         let cached = git::probe_git_cached(std::time::Duration::from_secs(5)).await;
         assert!(matches!(cached, git::GitProbe::Ok { .. }), "{cached:?}");
         assert!(t0.elapsed() < std::time::Duration::from_millis(50), "cached probe took {:?}", t0.elapsed());
+    }
+    #[tokio::test] async fn committed_gitignore_and_info_exclude_drop_newly_ignored_files_in_full_add_mode() {
+        let d = crate::plat::tmp::dir("snap-full-ignore");
+        let top = d.to_string_lossy().into_owned();
+        std::fs::write(d.join("base.txt"), "base\n").unwrap();
+        ok(g(&top, None, &["init", "-q"]).await, "init").unwrap();
+        ok(g(&top, None, &["add", "-A"]).await, "add").unwrap();
+        ok(g(&top, None, &["commit", "-qm", "init"]).await, "commit").unwrap();
+        // >32 untracked files forces the persistent `backplane-snap-turn.index` full-add branch
+        for i in 0..36 {
+            std::fs::write(d.join(format!("u{i:02}.txt")), format!("u{i}\n")).unwrap();
+        }
+        std::fs::write(d.join("temp.log"), "noise\n").unwrap();
+        std::fs::write(d.join("excl.tmp"), "tmp\n").unwrap();
+        let s1 = snapshot(&top, "t1", &snap_ref("t1", 1), "turn 1", false).await.unwrap();
+        assert!(s1.made);
+        let f1 = files_of(&top, &snap_ref("t1", 1)).await.unwrap();
+        assert!(f1.contains("temp.log") && f1.contains("excl.tmp") && f1.contains("u35.txt"));
+        // 1. User commits `.gitignore` (`st.gitignore_dirty == false`, `HEAD` moved) -> `temp.log` must drop
+        std::fs::write(d.join(".gitignore"), "*.log\n").unwrap();
+        ok(g(&top, None, &["add", ".gitignore"]).await, "add gi").unwrap();
+        ok(g(&top, None, &["commit", "-qm", "ignore logs"]).await, "commit gi").unwrap();
+        let s2 = snapshot(&top, "t1", &snap_ref("t1", 2), "turn 2", false).await.unwrap();
+        assert!(s2.made);
+        let f2 = files_of(&top, &snap_ref("t1", 2)).await.unwrap();
+        assert!(!f2.contains("temp.log"), "committed .gitignore must drop temp.log from persistent turn.index: {f2:?}");
+        assert!(f2.contains("excl.tmp") && f2.contains("u35.txt"));
+        // 2. User edits `.git/info/exclude` (`HEAD` unchanged, `st.gitignore_dirty == false`) -> `excl.tmp` must drop
+        let excl = d.join(".git/info/exclude");
+        let mut cur = std::fs::read_to_string(&excl).unwrap_or_default();
+        cur.push_str("\n*.tmp\n");
+        std::fs::write(&excl, cur).unwrap();
+        let s3 = snapshot(&top, "t1", &snap_ref("t1", 3), "turn 3", false).await.unwrap();
+        assert!(s3.made);
+        let f3 = files_of(&top, &snap_ref("t1", 3)).await.unwrap();
+        assert!(!f3.contains("excl.tmp"), "updated .git/info/exclude must drop excl.tmp from persistent turn.index: {f3:?}");
+        assert!(f3.contains("u35.txt"));
+    }
+    #[tokio::test] async fn on_branch_commit_invalidates_status_index_for_immediate_next_turn() {
+        let d = crate::plat::tmp::dir("snap-onbranch-inv");
+        let root = d.to_string_lossy().into_owned();
+        std::fs::write(d.join("b.kicad_pcb"), "(kicad_pcb v1)\n").unwrap();
+        let e = ensure_repo(&root, None, false).await.unwrap();
+        assert!(e.made);
+        std::fs::write(d.join("b.kicad_pcb"), "(kicad_pcb v2)\n").unwrap();
+        let s1 = snapshot(&e.top, "t1", &snap_ref("t1", 1), "turn 1", false).await.unwrap();
+        assert!(s1.on_branch && s1.made);
+        let status_idx = Path::new(&e.top).join(".git/backplane-snap-status.index");
+        assert!(!status_idx.exists(), "on_branch commit must invalidate backplane-snap-status.index");
+        let s2 = snapshot(&e.top, "t1", &snap_ref("t1", 2), "turn 2", false).await.unwrap();
+        assert!(s2.on_branch && !s2.made, "immediate next turn on clean on_branch repo must see clean HEAD: {s2:?}");
     }
 }
