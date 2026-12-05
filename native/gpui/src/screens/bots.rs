@@ -327,70 +327,63 @@ fn mail_kind_badge(kind: &str) -> (&'static str, &'static str) {
 }
 /// Active filter for the Mailroom tab ("all" | "unread" | "act").
 static MAIL_FILTER: std::sync::Mutex<&'static str> = std::sync::Mutex::new("all");
+/// Whether a mailroom row is shown under a filter: all of them, the unread ones, or the ones that ask the person to act and are not done.
+fn mail_shown(m: &Value, filter: &str) -> bool {
+    match filter { "unread" => m["unread"] == true, "act" => m["want"] == "act" && m["status"] != "done", _ => true }
+}
+/// The Mailroom tab: its filters as words with their counts (the one in force underlined), then a row per conversation: an unread square, what
+/// kind it is, its subject on one line, how many messages and when, Open and Done as words, and under it who wrote last and their first words.
 fn mail_page(cx: &mut Context<Backplane>, light: bool, bot: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let items: Vec<&Value> = arr(bot, "mail").collect();
     if items.is_empty() { return note(light, &trs("No mail.")); }
     let total = bot["mailTotal"].as_u64().unwrap_or(0);
-    let unread_n = items.iter().filter(|m| m["unread"] == true).count();
-    let act_n = items.iter().filter(|m| m["want"] == "act" && m["status"] != "done").count();
     let cur = *MAIL_FILTER.lock().unwrap();
-    let filtered: Vec<&Value> = items.iter().copied().filter(|m| match cur {
-        "unread" => m["unread"] == true,
-        "act" => m["want"] == "act" && m["status"] != "done",
-        _ => true,
-    }).collect();
-
+    let mono = crate::art::mono_font;
     let chip = |cx: &mut Context<Backplane>, id: &'static str, label: String| {
-        let on = cur == id;
-        div().id(SharedString::from(format!("mail-flt-{id}"))).px_2().py(px(2.)).border_1()
-            .font(crate::art::mono_font()).text_size(crate::scale::tpx(11.)).cursor_pointer()
-            .border_color(if on { c("accent") } else { c("line") })
-            .bg(if on { c("accent") } else { c("panel") })
-            .text_color(if on { c("on-accent") } else { c("dim") })
-            .child(label)
+        let on = cur == id; let n = items.iter().filter(|m| mail_shown(m, id)).count();
+        let under: Hsla = if on { c("accent").into() } else { transparent_black() };
+        div().id(SharedString::from(format!("mail-flt-{id}"))).flex().items_center().gap(px(6.)).pt(px(8.)).pb(px(6.)).border_b_2().border_color(under)
+            .font(mono()).text_size(crate::scale::tpx(11.)).cursor_pointer().text_color(c(if on { "text" } else { "dim" })).hover(|s| s.text_color(c("text")))
+            .child(label).child(div().text_color(c("faint")).child(n.to_string()))
             .on_click(cx.listener(move |_, _, _, cx| { *MAIL_FILTER.lock().unwrap() = id; cx.notify(); }))
     };
-
-    let bar = div().flex().items_center().gap_2().px_3().py_2().border_b_1().border_color(c("line")).bg(c("panel"))
-        .child(chip(cx, "all", format!("All ({})", items.len()))) /* i18n-ok: mailroom filter */
-        .child(chip(cx, "unread", format!("Unread ({unread_n})"))) /* i18n-ok: mailroom filter */
-        .child(chip(cx, "act", format!("Needs action ({act_n})"))); /* i18n-ok: mailroom filter */
+    let bar = div().flex().items_center().gap_4().px_3().border_b_1().border_color(c("line"))
+        .child(chip(cx, "all", crate::i18n::t("push.mail.all"))).child(chip(cx, "unread", crate::i18n::t("push.mail.unread"))).child(chip(cx, "act", crate::i18n::t("push.mail.act")));
+    let word = |id: String, label: String, hot: &'static str| div().id(SharedString::from(id)).flex_shrink_0().font(mono()).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(move |s| s.text_color(c(hot))).child(label);
+    let kind_w = px(58. * crate::scale::s());
 
     let mut list_el = div().flex().flex_col();
-    if filtered.is_empty() {
-        list_el = list_el.child(note(light, "No matching mail.")); /* i18n-ok: mailroom filter */
-    } else {
-        for (idx, m) in filtered.iter().enumerate() {
-            let unread = m["unread"] == true;
-            let (klabel, ktone) = mail_kind_badge(&string(m, "kind"));
-            let status = string(m, "status");
-            let conv_id = string(m, "id");
-            let thread = string(m, "thread");
-            let is_act = m["want"] == "act" && status != "done";
-            let mut row_top = div().flex().items_center().gap_2()
-                .child(div().px(px(4.)).py(px(1.)).border_1().border_color(c(ktone)).font(crate::art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c(ktone)).child(klabel))
-                .children(is_act.then(|| div().px(px(4.)).py(px(1.)).border_1().border_color(c("warn")).font(crate::art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c("warn")).child("ACTION"))) /* i18n-ok: mailroom badge */
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(unread, |d| d.font_weight(FontWeight::BOLD)).child(string(m, "subject")))
-                .children((status == "snoozed").then(|| div().font(crate::art::mono_font()).text_size(crate::scale::tpx(10.)).text_color(c("warn")).child("SNOOZED"))) /* i18n-ok: mailroom badge */
-                .child(div().flex_1())
-                .child(div().font(crate::art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(format!("{} · {}", m["n"], string(m, "ago"))));
-            if !thread.is_empty() {
-                let u = format!("backplane://thread/{thread}");
-                row_top = row_top.child(div().id(SharedString::from(format!("mail-open-{idx}"))).px(px(6.)).py(px(1.)).border_1().border_color(c("accent")).bg(c("panel")).font(crate::art::mono_font()).text_size(crate::scale::tpx(10.5)).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("accent")).text_color(c("on-accent"))).child("Open ↗").on_click(cx.listener(move |this, _, _, cx| { this.go("link-open", u.clone(), cx); }))); /* i18n-ok: mailroom action */
-            }
-            if status != "done" && !conv_id.is_empty() {
-                let cid = conv_id.clone();
-                row_top = row_top.child(div().id(SharedString::from(format!("mail-done-{idx}"))).px(px(6.)).py(px(1.)).border_1().border_color(c("line")).bg(c("panel")).font(crate::art::mono_font()).text_size(crate::scale::tpx(10.5)).text_color(c("dim")).cursor_pointer().hover(|s| s.border_color(c("ok")).text_color(c("ok"))).child("Done ✓").on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(act("mail-done", &cid)); cx.notify(); }))); /* i18n-ok: mailroom action */
-            }
-            list_el = list_el.child(
-                div().flex().gap_2().px_3().py_2().border_b_1().border_color(c("line")).when(unread, |d| d.bg(c("raise")))
-                    .child(div().pt(px(5.)).child(div().size(px(6.)).bg(if unread { c("accent") } else { c("line") })))
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                        .child(row_top)
-                        .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(mail_line(&string(m, "from"), &string(m, "head")))))
-            );
+    let filtered: Vec<&Value> = items.iter().copied().filter(|m| mail_shown(m, cur)).collect();
+    if filtered.is_empty() { list_el = list_el.child(note(light, &crate::i18n::t("push.mail.none"))); }
+    for (idx, m) in filtered.iter().enumerate() {
+        let unread = m["unread"] == true;
+        let (klabel, ktone) = mail_kind_badge(&string(m, "kind"));
+        let status = string(m, "status");
+        let (conv_id, thread) = (string(m, "id"), string(m, "thread"));
+        let is_act = m["want"] == "act" && status != "done";
+        let mut top = div().w_full().min_w_0().flex().items_center().gap(px(8.))
+            .child(div().w(kind_w).flex_shrink_0().font(mono()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c(ktone)).child(klabel))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.5)).text_color(c(if status == "done" { "dim" } else { "text" })).when(unread, |d| d.font_weight(FontWeight::SEMIBOLD)).child(string(m, "subject")))
+            .children(is_act.then(|| div().flex_shrink_0().font(mono()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c("warn")).child(crate::i18n::t("push.mail.act.caps"))))
+            .children((status == "snoozed").then(|| div().flex_shrink_0().font(mono()).text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(crate::i18n::t("push.mail.snoozed"))))
+            .child(div().flex_shrink_0().font(mono()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(format!("{} · {}", m["n"], string(m, "ago"))));
+        if !thread.is_empty() {
+            let u = format!("backplane://thread/{thread}");
+            top = top.child(word(format!("mail-open-{idx}"), crate::i18n::t("push.mail.open"), "accent").on_click(cx.listener(move |this, _, _, cx| { this.go("link-open", u.clone(), cx); })));
         }
+        if status != "done" && !conv_id.is_empty() {
+            let cid = conv_id.clone();
+            top = top.child(word(format!("mail-done-{idx}"), crate::i18n::t("push.mail.done"), "ok").on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(act("mail-done", &cid)); cx.notify(); })));
+        }
+        // the first words under the subject, unless they are the subject again (a conversation of one message): then who sent it
+        let head = string(m, "head"); let line = if head == string(m, "subject") { string(m, "from") } else { mail_line(&string(m, "from"), &head) };
+        list_el = list_el.child(
+            div().id(SharedString::from(format!("mail-row-{idx}"))).w_full().min_w_0().flex().items_start().gap(px(8.)).px_3().py(px(7.)).border_b_1().border_color(c("line")).hover(|s| s.bg(c("panel")))
+                .child(div().pt(px(5.)).flex_shrink_0().child(div().size(px(6.)).when(unread, |d| d.bg(c("accent")))))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(top)
+                    .children((!line.is_empty()).then(|| div().w_full().min_w_0().pl(kind_w + px(8.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(line))))
+        );
     }
     div().flex().flex_col().child(bar).child(list_el)
         .children((total as usize > items.len()).then(|| div().p_3().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.bots.mail.older", &[("n", (total as usize - items.len()).into())])))).into_any_element()
@@ -760,6 +753,11 @@ mod tests {
         let d = j(r#"{"newRoom":{"name":"x","picks":[]},"bot":{"kind":"remote"}}"#);
         assert_eq!(form_fields(&d).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["rname", "rtext"]); assert!(form_fields(&Value::Null).is_empty());
         assert!(form_fields(&d).iter().all(|f| !f.vault && !f.secret));
+    }
+    #[test] fn the_mailroom_filters_show_unread_and_what_needs_action() {
+        let rows = [json!({"unread": true, "want": "", "status": "open"}), json!({"unread": false, "want": "act", "status": "open"}), json!({"unread": false, "want": "act", "status": "done"})];
+        let n = |f: &str| rows.iter().filter(|m| mail_shown(m, f)).count();
+        assert_eq!((n("all"), n("unread"), n("act")), (3, 1, 1));
     }
     #[test] fn tabs_posts_picks_and_providers_parse_from_the_hubs_rows() {
         let b = j(r#"{"kind":"bot","tabs":[{"id":"chat","label":"Chat"},{"id":"memory","label":"Memory"}],"subtabs":[{"id":"routines","label":"Routines"}],"posts":[{"id":"p1","from":"Kit","text":"hi","ago":"1m","mine":false},{"id":"p2","from":"","text":"yo","ago":"now","mine":true}]}"#);

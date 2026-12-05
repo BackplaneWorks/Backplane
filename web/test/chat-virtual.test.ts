@@ -7,6 +7,8 @@ mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 const {
   ChatView,
   computeVirtualWindow,
+  pushLinks,
+  pushLinkTarget,
   VIRTUAL_FALLBACK_WINDOW,
 } = await import("../src/chat");
 
@@ -84,7 +86,8 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
       onReplyEntry: () => {},
       onLoadImage: onLoadImage ?? (async () => null),
     });
-    const scrollEl = container.childNodes[1] as any;
+    // (by its class: banners stand before it in the container)
+    const scrollEl = (container.childNodes as any[]).find((c) => c.className === "bp-timeline-scroll") as any;
     const listEl = scrollEl.childNodes[1] as any;
     // Patch missing DOM methods on FakeEl if needed
     const ensureDomHelpers = (el: any) => {
@@ -197,5 +200,78 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     chat.setThread(thread as any, entries, false, null, null);
     expect(requested).toContain("e-499:/tmp/visible.png");
     expect(requested).not.toContain("e-0:/tmp/offscreen.png");
+  });
+
+  test("a mailroom push card draws the hub's Markdown, never a raw mark, and a read card is one line", () => {
+    const { chat, container } = mountChat();
+    const thread = { id: "t1", project: "p1", title: "Bub", state: "idle", updatedAt: 1 };
+    const item = {
+      kind: "completed", badge: "DONE", tone: "accent", source: "Auto TestFlight build",
+      title: "iOS build Backplane 0.16.5 (202612041559) is uploaded (d9fd9fb8c9, #2014).",
+      titleMd: "iOS build **Backplane 0.16.5 (`202612041559`)** is uploaded (`d9fd9fb8c9`, [#2014](https://github.com/o/r/pull/2014)).",
+      body: "Fixed two errors in DataViews.swift.", bodyMd: "Fixed two errors in [DataViews.swift](file:///home/user/p/DataViews.swift).",
+      next: "Install build 202612041559.", nextMd: "Install build `202612041559`.",
+      refLabel: "Open thread", refUrl: "backplane://thread/t9",
+      links: [{ label: "Open thread", url: "backplane://thread/t9" }, { label: "PR #2014", url: "https://github.com/o/r/pull/2014" }],
+    };
+    const unread: EntryItem = { id: "tell:1", kind: "assistant", text: "raw **text**", at: 1700000000000, push: { urgent: false, acked: false, items: [item] } };
+    const read: EntryItem = { id: "tell:2", kind: "assistant", text: "raw", at: 1700000001000, push: { urgent: false, acked: true, items: [item, { ...item, kind: "landed", badge: "LANDED" }] } };
+    chat.setThread(thread as any, [unread, read], false, null, null);
+    const all = (n: any, out: any[] = []): any[] => { out.push(n); for (const c of n.childNodes ?? []) all(c, out); return out; };
+    const byClass = (cls: string) => all(container).filter((n) => typeof n.className === "string" && n.className.split(" ").includes(cls));
+    const card = byClass("bp-push")[0];
+    expect(card).toBeDefined();
+    const words = card.textContent as string;
+    expect(words).toContain("Backplane 0.16.5 (202612041559)");
+    expect(words).toContain("DataViews.swift");
+    expect(words).toContain("PR #2014");
+    for (const mark of ["**", "`", "](", "file://", "https://"]) expect([mark, words.includes(mark) ? words : ""]).toEqual([mark, ""]);
+    expect(byClass("bp-push-pill").length).toBe(2);
+    // the read one: a single line with the plain headline, and the banner counts only the unread
+    const rcpt = byClass("bp-push-receipt");
+    expect(rcpt.length).toBe(1);
+    expect(byClass("bp-push-receipt-title")[0].textContent).toBe(item.title);
+    expect(byClass("bp-push-summary-lbl")[0].textContent).toBe("1 unread");
+  });
+
+  test("a card's button to a web address is a real link; a backplane:// or file one goes to the hub", () => {
+    expect(pushLinkTarget("https://github.com/BackplaneWorks/Backplane/pull/2019")).toBe("web");
+    expect(pushLinkTarget(" http://example.com/a ")).toBe("web");
+    expect(pushLinkTarget("backplane://thread/t9")).toBe("hub");
+    expect(pushLinkTarget("backplane://room/r1")).toBe("hub");
+    expect(pushLinkTarget("file:///home/user/p/a.md")).toBe("hub");
+    expect(pushLinkTarget("/home/user/p/a.md")).toBe("hub");
+
+    const opened: string[] = [];
+    // (the fake DOM drops listeners: keep each element's, so a press can be made)
+    const make = document.createElement.bind(document);
+    (document as any).createElement = (tag: string) => { const n: any = make(tag); n.addEventListener = (type: string, fn: unknown) => { (n.heard ??= {})[type] = fn; }; return n; };
+    const { chat, container } = mountChat();
+    (chat as any).cb.onOpenLink = (href: string) => { opened.push(href); };
+    const thread = { id: "t1", project: "p1", title: "Bub", state: "idle", updatedAt: 1 };
+    const item = { kind: "landed", badge: "LANDED", tone: "ok", title: "Fixed on main", links: [
+      { label: "PR #2019", url: "https://github.com/BackplaneWorks/Backplane/pull/2019" },
+      { label: "Open thread", url: "backplane://thread/t9" },
+    ] };
+    chat.setThread(thread as any, [{ id: "tell:1", kind: "assistant", text: "x", at: 1700000000000, push: { urgent: false, acked: false, items: [item] } }], false, null, null);
+    const all = (n: any, out: any[] = []): any[] => { out.push(n); for (const c of n.childNodes ?? []) all(c, out); return out; };
+    const pills = all(container).filter((n) => typeof n.className === "string" && n.className.split(" ").includes("bp-push-pill"));
+    expect(pills.length).toBe(2);
+    // the pull request: an <a> to GitHub in a new tab, which never asks the hub
+    expect(String(pills[0].tagName).toLowerCase()).toBe("a");
+    expect(pills[0].href).toBe("https://github.com/BackplaneWorks/Backplane/pull/2019");
+    expect(pills[0].target).toBe("_blank");
+    // the thread: a button the hub resolves
+    expect(String(pills[1].tagName).toLowerCase()).toBe("button");
+    pills[1].heard.click({ stopPropagation() {} });
+    pills[0].heard.click({ stopPropagation() {} });
+    (document as any).createElement = make;
+    expect(opened).toEqual(["backplane://thread/t9"]);
+  });
+
+  test("a card's buttons are the hub's links, or an older hub's one ref", () => {
+    expect(pushLinks({ kind: "landed", badge: "LANDED", tone: "ok", title: "x", refLabel: "PR #7", refUrl: "https://github.com/o/r/pull/7" })).toEqual([{ label: "PR #7", url: "https://github.com/o/r/pull/7" }]);
+    expect(pushLinks({ kind: "landed", badge: "LANDED", tone: "ok", title: "x", refLabel: "PR #7" })).toEqual([]);
+    expect(pushLinks({ kind: "landed", badge: "LANDED", tone: "ok", title: "x", refLabel: "a", refUrl: "b", links: [{ label: "c", url: "d" }] })).toEqual([{ label: "c", url: "d" }]);
   });
 });

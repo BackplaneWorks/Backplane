@@ -5563,6 +5563,29 @@ web.accounts.copylink	Copy link	リンクをコピー	Copiar el enlace
 web.accounts.pasteaddress	The address the browser ended on	ブラウザーが最後に表示したアドレス	La dirección en la que terminó el navegador
 web.accounts.pastecode	The code the page shows	ページに表示されたコード	El código que muestra la página
 web.accounts.send	Send	送信	Enviar
+push.card.unread	{n} unread	未読{n}件	{n} sin leer
+push.card.needyou	{n} need you	要対応{n}件	{n} te necesitan
+push.card.needyou.caps	{n} NEED YOU	要対応{n}件	{n} TE NECESITAN
+push.card.updates	{n} UPDATES	更新{n}件	{n} NOVEDADES
+push.card.markallread	Mark all read	すべて既読にする	Marcar todo como leído
+push.card.markread	Mark read	既読にする	Marcar como leído
+push.card.markunread	Mark unread	未読に戻す	Marcar como no leído
+push.card.jump	Jump to latest	最新へ移動	Ir a lo último
+push.card.more	Show more	もっと見る	Mostrar más
+push.card.less	Show less	閉じる	Mostrar menos
+push.card.expand	Expand all	すべて展開	Expandir todo
+push.card.collapse	Collapse all	すべて折りたたむ	Contraer todo
+push.card.next	NEXT	次	SIGUIENTE
+push.card.checks.passed	checks passed	チェック合格	comprobaciones superadas
+push.card.checks.failed	checks failed	チェック失敗	comprobaciones fallidas
+push.mail.all	All	すべて	Todo
+push.mail.unread	Unread	未読	Sin leer
+push.mail.act	Needs action	要対応	Requiere acción
+push.mail.act.caps	NEEDS ACTION	要対応	REQUIERE ACCIÓN
+push.mail.snoozed	SNOOZED	スヌーズ中	POSPUESTO
+push.mail.none	No matching mail.	該当するメールはありません。	Ningún correo coincide.
+push.mail.open	Open	開く	Abrir
+push.mail.done	Done	完了	Hecho
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -8888,4 +8911,16 @@ web.accounts.send	Send	送信	Enviar
 
     /// web.machines.hint.move.stays = Stays on {here}: your projects, KiCad, repos and hardware.
     static func web_machines_hint_move_stays(here: String) -> String { f("web.machines.hint.move.stays", ["here": here]) }
+
+    /// push.card.unread = {n} unread
+    static func push_card_unread(n: String) -> String { f("push.card.unread", ["n": n]) }
+
+    /// push.card.needyou = {n} need you
+    static func push_card_needyou(n: String) -> String { f("push.card.needyou", ["n": n]) }
+
+    /// push.card.needyou.caps = {n} NEED YOU
+    static func push_card_needyou_caps(n: String) -> String { f("push.card.needyou.caps", ["n": n]) }
+
+    /// push.card.updates = {n} UPDATES
+    static func push_card_updates(n: String) -> String { f("push.card.updates", ["n": n]) }
 }

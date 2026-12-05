@@ -712,13 +712,15 @@ impl Backplane {
                 if pulse.read(cx).light != light { pulse.update(cx, |p, _| p.light = light); }
                 div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(pulse).into_any_element()
             }
+            // a mailroom push card (screens/mailpush.rs): a row of the conversation's column like any other, so it is as wide as the replies around it
+            "assistant" if e["push"].is_object() => {
+                let streaming = e["streaming"] == true;
+                let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, streaming, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
+                let tools = if streaming { div().into_any_element() } else { msg_tools(cx, light, &id, &text, del).into_any_element() };
+                let mut rich = crate::screens::mailpush::Rich { reg: &reg, parsed: &mut self.screens.parsed, images: &self.screens.images, target: self.screens.attacher.target.as_ref() };
+                crate::screens::mailpush::card(cx, light, &mut rich, e, &id, &stamp, tools)
+            }
             "assistant" => {
-                if e["push"].is_object() {
-                    let streaming = e["streaming"] == true;
-                    let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, streaming, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
-                    let tools = if streaming { div().into_any_element() } else { msg_tools(cx, light, &id, &text, del).into_any_element() };
-                    return crate::screens::mailpush::card(cx, light, e, &id, &text, &stamp, tools);
-                }
                 let mut col = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().flex_col().gap_2();
                 match e["blocks"].as_array() {
                     Some(blocks) if !blocks.is_empty() => { let parsed = self.screens.parsed.get(&id, &text, blocks); for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { col = col.child(el); } }

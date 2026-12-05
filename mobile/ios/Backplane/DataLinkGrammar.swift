@@ -265,3 +265,11 @@ func dWebLink(_ s: [Character], _ i: Int) -> (end: Int, url: URL)? {
     guard let u = URL(string: raw) else { return nil }
     return (e, u)
 }
+
+/// Where a mailroom push card's button goes: true for an address outside Backplane (a pull request, a release: the system opens it), false for what
+/// the hub resolves (`backplane://thread/…`, `backplane://room/…`, a path, `file://…`: its link.resolve). The hub knows only its own addresses, so a
+/// pull request sent there answered "That link does not open here." The Android app's DataLinkGrammar.kt `pushLinkIsWeb` is the same rule.
+func dPushLinkIsWeb(_ url: String) -> Bool {
+    let u = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return u.hasPrefix("https://") || u.hasPrefix("http://") || u.hasPrefix("mailto:")
+}

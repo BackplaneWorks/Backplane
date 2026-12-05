@@ -1253,6 +1253,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         thread?.mark?.let { m -> DMono(Msg.android_machine_on(m.name) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).testTag("thread.machine")) }
         if (finding && DataClient.has("find")) FindBar(id, { finding = false; jumping?.cancel(); found = "" }) { if (it.isEmpty()) { jumping?.cancel(); found = "" } else jump(it, false) }
         DataClient.work[id]?.takeIf { it.rows.isNotEmpty() }?.let { WorkPanel(id, it) }
+        PushBar(id, all)
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("thread.list"), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
             if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
             items(rows, key = { it.id }) { r ->
@@ -1632,114 +1633,168 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
     }
 }
 
-/** Mailroom push notification card: crisp single update or grouped burst stack with semantic accent bar and one-tap links. */
+/** A line of a push card's Markdown (its headline, its folded body, its next step): bold, code and links drawn, a link opening what it names. */
+@Composable
+private fun PushInline(md: String, tid: String, size: Int, modifier: Modifier = Modifier, bold: Boolean = false, color: Color = dcs.onSurface, lines: Int = Int.MAX_VALUE) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    SideEffect { MdLinks.ctx = ctx.applicationContext; MdLinks.thread = tid }
+    val scheme = dcs; val dark = !dlight
+    val pal = remember(scheme, dark, color) { MdPalette(color, color, scheme.surfaceContainerHigh, scheme.primary, dark) }
+    Text(mdInline(md, pal, allowRelativePaths = false), modifier, color = color, fontSize = size.sp, lineHeight = (size + 6).sp, fontFamily = BpUi,
+        fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis)
+}
+
+/** The thread's unread push cards, over its timeline: how many, how many need the person, and Mark all read. */
+@Composable
+private fun PushBar(tid: String, list: List<DEntry>) {
+    val unread = list.filter { it.push != null && !DataClient.pushAcked(it) }
+    val count = unread.sumOf { it.push?.items?.size ?: 0 }
+    if (count == 0) return
+    val needs = unread.sumOf { e -> e.push?.items?.count { it.kind == "needs_you" } ?: 0 }
+    Column(Modifier.fillMaxWidth().testTag("push.bar")) {
+        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(6.dp).clip(RoundedCornerShape(1.5.dp)).background(if (needs > 0) dwarn else dcs.primary))
+            DMono(Msg.push_card_unread(count), dcs.onSurface, 11)
+            if (needs > 0) DMono("· " + Msg.push_card_needyou(needs), dwarn, 11)
+            Spacer(Modifier.weight(1f))
+            DMono(Msg.push_card_markallread, dcs.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { DataClient.pushAckAll(tid, list) }.padding(horizontal = 8.dp, vertical = 9.dp).testTag("push.ackall"))
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(dcs.outlineVariant))
+    }
+}
+
+/**
+ * A mailroom push card: one update, or a burst of them in one card. A hairline card on the panel colour, a small square and a word for what it is,
+ * the hub's Markdown drawn as a reply's is (never a raw mark), its links as pills that wrap, and one line once it was read.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply: (DReplyRef) -> Unit) {
     var expanded by remember(e.id) { mutableStateOf(false) }
-    var localAck by remember(e.id, push.acked) { mutableStateOf(push.acked) }
+    var openRows by remember(e.id) { mutableStateOf(emptySet<Int>()) }
     var openAcked by remember(e.id) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    fun toggleAck() {
-        val next = !localAck
-        localAck = next
-        if (next) openAcked = false
-        scope.launch { runCatching { DataClient.rpc("push.ack", JSONObject().put("id", e.id).put("acked", next)) } }
-    }
-    if (localAck && !openAcked && push.items.isNotEmpty()) {
+    val acked = DataClient.pushAcked(e)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    fun toggleAck() { val next = !acked; if (next) openAcked = false; DataClient.pushAck(e, next) }
+    if (push.items.isEmpty()) return
+    val ok = dok; val warn = dwarn; val faint = dfaint; val scheme = dcs
+    fun toneColor(t: String) = when (t) { "warn" -> warn; "ok" -> ok; "accent" -> scheme.primary; "bad" -> scheme.error; else -> scheme.onSurfaceVariant }
+
+    // a card that was read: one line, opened again by a tap
+    if (acked && !openAcked) {
         val first = push.items.first()
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp)
-                .clip(dShapeCard).background(dcs.surfaceContainer).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
-                .clickable { openAcked = true }.padding(horizontal = 10.dp, vertical = 6.dp).testTag("push.receipt"),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).clip(dShape).border(BorderStroke(1.dp, scheme.outlineVariant), dShape)
+                .clickable { openAcked = true }.padding(horizontal = 11.dp, vertical = 8.dp).testTag("push.receipt"),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            DMono("✓", dcs.secondary, 11, bold = true)
-            DMono(if (push.items.size == 1) first.badge else "${push.items.size} UPDATES", dfaint, 10, bold = true)
-            Text(first.title, color = dcs.onSurfaceVariant, fontSize = 12.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            DMono(dStamp(e.at), dfaint, 10)
+            Icon(Icons.Default.Check, null, tint = faint, modifier = Modifier.size(12.dp))
+            DMono(if (push.items.size == 1) first.badge else Msg.push_card_updates(push.items.size), faint, 10, bold = true)
+            Text(first.title, color = scheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            DMono(dStamp(e.at), faint, 10)
         }
         return
     }
-    fun toneColor(t: String) = when (t) {
-        "warn" -> dcs.tertiary
-        "ok" -> dcs.secondary
-        "accent" -> dcs.primary
-        "bad" -> dcs.error
-        else -> dcs.onSurfaceVariant
+
+    /** What an update is: a small square in its colour and its word (an outline once read). */
+    @Composable fun Kind(tone: String, label: String) {
+        val c = if (acked) faint else toneColor(tone)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Box(Modifier.size(6.dp).clip(RoundedCornerShape(1.5.dp)).then(if (acked) Modifier.border(BorderStroke(1.dp, c), RoundedCornerShape(1.5.dp)) else Modifier.background(c)))
+            DMono(label, c, 10, bold = true)
+        }
     }
-    val accent = if (push.urgent) dcs.tertiary else toneColor(push.items.first().tone)
-    val border = if (push.urgent) dcs.tertiary else dcs.outlineVariant
-    Row(
-        Modifier.fillMaxWidth().replySwipe(rr, reply).padding(horizontal = 12.dp, vertical = 6.dp)
-            .clip(dShapeCard).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, border), dShapeCard)
+    @Composable fun Ack() {
+        Box(Modifier.clip(dShape).clickable { toggleAck() }.defaultMinSize(minWidth = 36.dp, minHeight = 32.dp).testTag("push.ack"), contentAlignment = Alignment.Center) {
+            if (acked) DMono(Msg.push_card_markunread, scheme.onSurfaceVariant, 11, Modifier.padding(horizontal = 6.dp))
+            else Icon(Icons.Default.Check, Msg.push_card_markread, tint = scheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+        }
+    }
+    @Composable fun Pill(l: DPushLink, primary: Boolean) {
+        val c = if (primary) scheme.primary else scheme.onSurface
+        Row(
+            Modifier.clip(CircleShape).border(BorderStroke(1.dp, if (primary) scheme.primary else scheme.outlineVariant), CircleShape)
+                .clickable {
+                    // outside Backplane (a pull request, a release): the system's browser; a thread, a room or a file: the hub resolves it
+                    val u = l.url.trim()
+                    if (pushLinkIsWeb(u)) { MdLinks.ctx = ctx.applicationContext; MdLinks.thread = tid; MdLinks.open(u) } else DataClient.openLink(u, tid)
+                }.padding(horizontal = 10.dp, vertical = 5.dp).testTag("push.link"),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            DMono(l.label, c, 11)
+            DMono("↗", c.copy(alpha = .7f), 10)
+        }
+    }
+    /** The body (its preview while folded), the next step, the links and the checks of one item. */
+    @Composable fun Detail(item: DPushItem, folds: Boolean, open: Boolean, toggle: () -> Unit) {
+        if (item.bodyText.isNotEmpty()) {
+            if (folds && !open && item.previewMd.isNotEmpty()) PushInline(item.previewMd, tid, 13, lines = 4)
+            else MdText(item.bodyText, thread = tid, fontSize = 12, allowRelativePaths = false)
+            if (folds && item.previewMd.isNotEmpty()) DMono(if (open) Msg.push_card_less else Msg.push_card_more, scheme.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { toggle() }.padding(vertical = 4.dp).testTag("push.more"))
+        }
+        if (item.nextText.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                DMono(Msg.push_card_next, scheme.primary, 10, Modifier.alignByBaseline(), bold = true)
+                PushInline(item.nextText, tid, 13, Modifier.weight(1f).alignByBaseline())
+            }
+        }
+        val links = item.shownLinks
+        if (links.isNotEmpty() || item.checks == "passed" || item.checks == "failed") {
+            FlowRow(Modifier.fillMaxWidth().padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                links.forEachIndexed { i, l -> Pill(l, item.kind == "needs_you" && i == 0) }
+                if (item.checks == "passed") DMono("✓ " + Msg.push_card_checks_passed, ok, 11, Modifier.align(Alignment.CenterVertically).padding(start = 2.dp))
+                else if (item.checks == "failed") DMono("✕ " + Msg.push_card_checks_failed, scheme.error, 11, Modifier.align(Alignment.CenterVertically).padding(start = 2.dp))
+            }
+        }
+    }
+
+    val urgent = push.urgent && !acked
+    Column(
+        Modifier.fillMaxWidth().replySwipe(rr, reply).padding(horizontal = 12.dp, vertical = 5.dp)
+            .clip(dShapeCard).background(scheme.surfaceContainer).border(BorderStroke(1.dp, if (urgent) warn else scheme.outlineVariant), dShapeCard)
             .testTag("push.card"),
     ) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(accent))
-        Column(Modifier.weight(1f).padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            if (push.items.size == 1) {
-                val item = push.items.first()
-                val tc = toneColor(item.tone)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (!localAck) Box(Modifier.size(6.dp).clip(dShape).background(tc))
-                    Box(Modifier.clip(dShape).border(BorderStroke(1.dp, tc), dShape).padding(horizontal = 5.dp, vertical = 1.dp)) {
-                        DMono(item.badge, tc, 10, bold = true)
+        if (push.items.size == 1) {
+            val item = push.items.first()
+            Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth().offset(x = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Kind(item.tone, item.badge)
+                    DMono(item.source, scheme.onSurfaceVariant, 11, Modifier.weight(1f))
+                    DMono(dStamp(e.at), faint, 11)
+                    Ack()
+                }
+                PushInline(item.titleText, tid, 15, bold = true)
+                Detail(item, folds = true, open = expanded) { expanded = !expanded }
+            }
+        } else {
+            val needs = push.items.count { it.kind == "needs_you" }
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Kind(if (push.urgent) "warn" else push.items.first().tone, Msg.push_card_updates(push.items.size))
+                if (needs > 0) DMono("· " + Msg.push_card_needyou_caps(needs), warn, 10, bold = true)
+                Spacer(Modifier.weight(1f))
+                DMono(if (expanded) Msg.push_card_collapse else Msg.push_card_expand, scheme.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { expanded = !expanded }.padding(horizontal = 4.dp, vertical = 9.dp).testTag("push.expand"))
+                DMono(dStamp(e.at), faint, 11)
+                Ack()
+            }
+            push.items.forEachIndexed { idx, item ->
+                val must = item.kind == "needs_you"
+                val hasDetail = item.bodyText.isNotEmpty() || item.nextText.isNotEmpty() || item.checks.isNotEmpty() || item.shownLinks.isNotEmpty() || item.title.length > 44
+                val open = expanded || must || idx in openRows
+                val opens = hasDetail && !must && !expanded
+                Box(Modifier.fillMaxWidth().height(1.dp).background(scheme.outlineVariant))
+                Column(
+                    Modifier.fillMaxWidth().then(if (opens) Modifier.clickable { openRows = if (idx in openRows) openRows - idx else openRows + idx } else Modifier)
+                        .padding(horizontal = 12.dp, vertical = 10.dp).testTag("push.row"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.alignByBaseline()) { Kind(item.tone, item.badge) }
+                        if (open) PushInline(item.titleText, tid, 14, Modifier.weight(1f).alignByBaseline(), bold = true)
+                        else Text(item.title, color = scheme.onSurface, fontSize = 14.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).alignByBaseline())
+                        if (opens) DMono(if (open) "⌄" else "›", faint, 13, Modifier.alignByBaseline())
                     }
-                    if (item.source.isNotEmpty()) DMono(item.source, dcs.onSurfaceVariant, 11, Modifier.weight(1f), lines = 1)
-                    else Spacer(Modifier.weight(1f))
-                    DMono(dStamp(e.at), dfaint, 11)
-                    Box(Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { toggleAck() }.padding(horizontal = 5.dp, vertical = 1.dp)) {
-                        DMono(if (localAck) "Unread" else "✓", dcs.onSurfaceVariant, 10, bold = true)
-                    }
+                    if (open) Detail(item, folds = false, open = true) {}
                 }
-                Text(item.title, color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = BpUi)
-                if (item.body.isNotEmpty()) {
-                    Text(
-                        item.body, color = dcs.onSurfaceVariant, fontSize = 13.sp, fontFamily = BpUi,
-                        maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { expanded = !expanded },
-                    )
-                }
-                if (item.checks.isNotEmpty() || item.next.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (item.checks == "passed") DMono("✓ checks passed", dcs.secondary, 11)
-                        else if (item.checks == "failed") DMono("✕ checks failed", dcs.error, 11)
-                        if (item.next.isNotEmpty()) Text("Next: ${item.next}", color = dcs.primary, fontSize = 12.sp, fontFamily = BpUi)
-                    }
-                }
-                if (item.refLabel.isNotEmpty() && item.refUrl.isNotEmpty()) {
-                    Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.primary), dShape).clickable { DataClient.openLink(item.refUrl, tid) }.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                            DMono("${item.refLabel} ↗", dcs.primary, 11, bold = true)
-                        }
-                        Spacer(Modifier.weight(1f))
-                        if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "push.copy", size = 12)
-                    }
-                }
-            } else {
-                val needs = push.items.count { it.kind == "needs_you" }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DMono("${push.items.size} UPDATES", accent, 10, bold = true)
-                    if (needs > 0) DMono("$needs NEEDS YOU", dcs.tertiary, 10, bold = true)
-                    Spacer(Modifier.weight(1f))
-                    DMono(dStamp(e.at), dfaint, 11)
-                }
-                push.items.forEach { item ->
-                    val tc = toneColor(item.tone)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(Modifier.size(6.dp).clip(dShape).background(tc))
-                            DMono(item.badge, tc, 10, bold = true)
-                            Text(item.title, color = dcs.onSurface, fontSize = 13.sp, fontWeight = if (item.kind == "needs_you") FontWeight.SemiBold else FontWeight.Medium, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            if (item.refLabel.isNotEmpty() && item.refUrl.isNotEmpty()) {
-                                DMono("${item.refLabel} ↗", dcs.primary, 10, Modifier.clickable { DataClient.openLink(item.refUrl, tid) })
-                            }
-                        }
-                        if ((expanded || item.kind == "needs_you") && item.body.isNotEmpty()) {
-                            Text(item.body, color = dcs.onSurfaceVariant, fontSize = 12.sp, fontFamily = BpUi, modifier = Modifier.padding(start = 12.dp))
-                        }
-                    }
-                }
-                DMono(if (expanded) "Collapse all" else "Expand all", dcs.primary, 11, Modifier.clickable { expanded = !expanded }.padding(top = 2.dp))
             }
         }
     }

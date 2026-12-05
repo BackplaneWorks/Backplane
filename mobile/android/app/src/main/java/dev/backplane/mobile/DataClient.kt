@@ -29,6 +29,11 @@ object DataClient {
     var projects by mutableStateOf<List<DProject>>(emptyList()); private set
     var threads by mutableStateOf<List<DThread>>(emptyList()); private set
     var entries by mutableStateOf<Map<String, List<DEntry>>>(emptyMap()); private set
+    /** Mailroom push cards marked read or unread on this phone (by entry id), shown at once; the hub keeps it (`push.ack`, `push.ack_all`) and says the same in the entries it sends next. */
+    val pushAcks = mutableStateMapOf<String, Boolean>()
+    fun pushAcked(e: DEntry): Boolean = pushAcks[e.id] ?: (e.push?.acked ?: false)
+    fun pushAck(e: DEntry, acked: Boolean) { pushAcks[e.id] = acked; scope.launch { runCatching { call("push.ack", JSONObject().put("id", e.id).put("acked", acked)) } } }
+    fun pushAckAll(thread: String, list: List<DEntry>) { list.forEach { if (it.push != null) pushAcks[it.id] = true }; scope.launch { runCatching { call("push.ack_all", JSONObject().put("thread", thread)) } } }
     var older by mutableStateOf<Map<String, String>>(emptyMap()); private set
     var listsLoaded by mutableStateOf(false); private set
     var features by mutableStateOf<Set<String>>(emptySet()); private set

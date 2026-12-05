@@ -186,6 +186,18 @@ final class DataClient {
 
     // a tapped notification: the thread to open and the approval to land on. The views follow these
     var pushThread = ""
+    /// Mailroom push cards marked read or unread on this phone (by entry id), shown at once; the hub keeps it (`push.ack`, `push.ack_all`) and
+    /// says the same in the entries it sends next.
+    var pushAcks: [String: Bool] = [:]
+    func pushAcked(_ e: DEntry) -> Bool { pushAcks[e.id] ?? (e.push?.acked ?? false) }
+    func pushAck(_ e: DEntry, _ acked: Bool) {
+        pushAcks[e.id] = acked
+        Task { _ = try? await call("push.ack", ["id": e.id, "acked": acked], as: DEmpty.self) }
+    }
+    func pushAckAll(_ thread: String, _ entries: [DEntry]) {
+        for e in entries where e.push != nil { pushAcks[e.id] = true }
+        Task { _ = try? await call("push.ack_all", ["thread": thread], as: DEmpty.self) }
+    }
     var pushAccount = ""
     var pendingAsk = ""
     // the hub's quiet hours, as push.state says them

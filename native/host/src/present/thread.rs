@@ -425,7 +425,7 @@ pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &
             let mut row = json!({"id": e.id, "kind": "assistant", "text": text, "blocks": blocks, "images": imgs, "stamp": if mid { String::new() } else { s.clone() }});
             // the files it names that every client may open or download (files/share.rs)
             if !e.id.starts_with("@live:") { let f = crate::files::share::linkable(&e.text); if !f.is_empty() { row["files"] = json!(f) } }
-            if let Some(p) = push_card { row["push"] = p }
+            if let Some(mut p) = push_card { super::mailpush::with_blocks(&mut p, &|md| md_blocks(md)); row["push"] = p }
             if mid && !s.is_empty() { row["hover"] = json!(s) }
             out.push(row);
         }
@@ -817,6 +817,10 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
             if let Some(Value::Array(b)) = e.get_mut("blocks") {
                 if has_hash { md::issues::link_nodes(b, &repo); }
                 filter_blocks(b);
+            }
+            // a push card's own blocks (mailpush.rs `with_blocks`), as the reply's
+            if let Some(items) = e.get_mut("push").and_then(|p| p.get_mut("items")).and_then(Value::as_array_mut) {
+                for it in items { for (_, key) in super::mailpush::BLOCK_KEYS { if let Some(Value::Array(b)) = it.get_mut(key) { if has_hash { md::issues::link_nodes(b, &repo); } filter_blocks(b); } } }
             }
         }
     }

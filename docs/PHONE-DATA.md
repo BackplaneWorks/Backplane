@@ -32,6 +32,16 @@ Entry   = {id, kind, text, at, clientId?, live?, agentOnly?, tool?, ask?, replyT
           prompts, other threads' messages, `[Backplane]` notes and system notes (`present::thread::bot_private`). A launched thread that
           waits on the person stays.
           live: true on the assistant entry still streaming (its text so far; later `k:"text"` pushes append to it)
+          push: on an assistant entry that is a mailroom push card (`present/mailpush.rs`): `{v, urgent, acked, summary, items:[{kind ∈ needs_you|landed|release|
+          completed|delivery|notice, badge, tone ∈ warn|ok|accent|bad|dim, at, source?, ref?, refLabel?, refUrl?, checks? ∈ passed|failed,
+          title, body, next?, titleMd, bodyMd, previewMd?, nextMd?, links?:[{label, url}]}]}`. One item is a card, several a burst in one card.
+          The hub says every word: `title`, `body` and `next` are plain text (a folded row, a read card's one line; never a raw `**`,
+          backtick or `[label](address)`); `titleMd`, `bodyMd`, `previewMd` and `nextMd` are the same words as Markdown with every mark
+          closed, a link to a file labelled with the file's name, drawn with the client's own Markdown. `previewMd` (one paragraph, cut
+          between words) is there only when the body folds: draw it with Show more, else draw `bodyMd` whole. `next` is the tell's "Next:"
+          line, out of the body. `links` are the card's buttons (what it is about, then the pull requests, commits, releases and threads
+          its words link; `refLabel`/`refUrl` is the first of them, for an older client). `acked`: the person marked it read (`push.ack
+          {id, acked}` → `{}`; `push.ack_all {thread}` → `{}` marks every card of the thread up to now): draw a read card as one line.
           tool = {name, summary, state ∈ "running" | "done" | "failed"}
           ask  = {id, state ∈ "open" | "answered", question, options:[{id,label}], answered?:<option id or text>}
           restore = {turn, commit, info} on a user entry: Restore to before this (the snapshot before the turn it started; docs/snapshots.md). A long-press offers

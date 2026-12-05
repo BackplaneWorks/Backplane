@@ -239,3 +239,10 @@ fun linkRuns(text: String, allowRelativePaths: Boolean = true): List<Pair<String
     }
     flush(); return out
 }
+
+/**
+ * Where a mailroom push card's button goes: true for an address outside Backplane (a pull request, a release: the system opens it), false for what the
+ * hub resolves (`backplane://thread/…`, `backplane://room/…`, a path, `file://…`: its link.resolve). The hub knows only its own addresses, so a pull
+ * request sent there answered "That link does not open here." The iOS app's DataLinkGrammar.swift `dPushLinkIsWeb` is the same rule.
+ */
+fun pushLinkIsWeb(url: String): Boolean = url.trim().lowercase().let { it.startsWith("https://") || it.startsWith("http://") || it.startsWith("mailto:") }
