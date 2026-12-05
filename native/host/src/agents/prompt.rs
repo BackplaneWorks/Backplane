@@ -160,12 +160,25 @@ impl CadProjects {
     }
 }
 
-static CAD_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, (u128, u128), CadProjects)>>> = std::sync::OnceLock::new();
+static CAD_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, (u128, u128, u64), CadProjects)>>> = std::sync::OnceLock::new();
 const CAD_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
-fn cad_stamp(root: &str) -> (u128, u128) {
+fn dir_entries_hash(p: &std::path::Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let Ok(rd) = std::fs::read_dir(p) else { return 0 };
+    let (mut acc, mut n) = (0u64, 0u64);
+    for e in rd.flatten() {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        e.file_name().hash(&mut h);
+        acc ^= h.finish();
+        n += 1;
+    }
+    acc ^ n.rotate_left(32)
+}
+
+fn cad_stamp(root: &str) -> (u128, u128, u64) {
     let p = std::path::Path::new(root);
-    (crate::plat::fs::change_stamp(p), crate::plat::fs::change_stamp(&p.join(".backplane.json")))
+    (crate::plat::fs::change_stamp(p), crate::plat::fs::change_stamp(&p.join(".backplane.json")), dir_entries_hash(p))
 }
 
 /// Fast-path lookup for cached CAD project discovery without spawning a blocking task.
