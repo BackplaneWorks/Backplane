@@ -234,7 +234,10 @@ struct UIKitField: UIViewRepresentable {
         private func plain(_ v: UITextView) -> [NSAttributedString.Key: Any] {
             var a = (v as? ComposerUITextView)?.plain ?? [:]
             // a text style's font at the size of now (the text size setting may have changed since the view was made)
-            if let f = a[.font] as? UIFont, let style = f.fontDescriptor.object(forKey: .textStyle) as? String { a[.font] = UIFont.preferredFont(forTextStyle: UIFont.TextStyle(rawValue: style)) }
+            // (the view's own, which the app's text size setting decides, as the text view's own scaling of its font reads it)
+            if let f = a[.font] as? UIFont, let style = f.fontDescriptor.object(forKey: .textStyle) as? String {
+                a[.font] = UIFont.preferredFont(forTextStyle: UIFont.TextStyle(rawValue: style), compatibleWith: v.traitCollection)
+            }
             return a
         }
 
@@ -309,12 +312,14 @@ struct UIKitField: UIViewRepresentable {
             guard text.isEmpty, range.length == 1, sel.length == 0 else { return true }
             let gone = range.location + 1 == sel.location ? SkillPills.backspaceRange(pills, sel.location)
                 : range.location == sel.location ? SkillPills.deleteRange(pills, sel.location) : nil
-            guard let p = gone, p.end <= v.textStorage.length else { return true }
+            // (replaced, not selected and deleted: deleting a selected word takes the space before it too, the keyboard's smart delete)
+            guard let p = gone, p.end <= v.textStorage.length, let a = v.position(from: v.beginningOfDocument, offset: p.start),
+                  let b = v.position(from: v.beginningOfDocument, offset: p.end), let r = v.textRange(from: a, to: b) else { return true }
             removing = true; changed = false
-            v.selectedRange = NSRange(location: p.start, length: p.end - p.start)
-            v.deleteBackward()
+            v.replace(r, withText: "")
+            v.selectedRange = NSRange(location: p.start, length: 0)
             removing = false
-            if !changed { textViewDidChange(v) }
+            if changed { last = v.selectedRange } else { textViewDidChange(v) }
             return false
         }
 

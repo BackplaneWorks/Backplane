@@ -1505,7 +1505,7 @@ struct DataThreadView: View {
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order { DataOrderCard(order: order) }
             if let m = thread?.mark { Text(dAway(Tr.t(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
-            DataMentionBar(client: client, text: text) { new, at, m in
+            DataMentionBar(client: client, text: text, thread: id) { new, at, m in
                 text = new; client.setDraft(id, new)
                 // a picked skill is known at once (its word is a pill as it lands); the caret goes after the word (its own revs, far from dictation's)
                 if m.sigil == "$", let t = SkillPills.skillTokens(m.word).first, t.word == m.word {

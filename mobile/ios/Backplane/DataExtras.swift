@@ -235,6 +235,7 @@ struct DSpeedDial: View {
 struct DataMentionBar: View {
     let client: DataClient
     let text: String
+    var thread = ""   // the thread the draft is for: its `$skill` words are its project's and its agent's
     /// The draft with the picked word in it, the caret's place after that word (UTF-16), and the row picked.
     let pick: (String, Int, DMention) -> Void
     @State private var items: [DMention] = []
@@ -296,7 +297,7 @@ struct DataMentionBar: View {
         .accessibilityIdentifier("data.mentions")
         .task(id: "\(client.has("mentions"))|\(text)|\(tail?.sigil ?? "")|\(tail?.query ?? "")") {
             guard client.has("mentions"), let t = tail else { items = []; return }
-            items = await client.mentions(t.query, kind: t.sigil)
+            items = await client.mentions(t.query, kind: t.sigil, thread: thread)
         }
     }
 }

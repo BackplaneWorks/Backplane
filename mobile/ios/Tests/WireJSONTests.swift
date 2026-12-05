@@ -72,5 +72,17 @@ check(buy.leadDays == 5 && buy.estimateWarnings == "fragile", "DBuy decodes lead
 let pcard = try! JSONDecoder().decode(DProjectCard.self, from: Data(#"{"goal":"Desk lamp","boards":["main"],"lead_days":7,"estimate_warnings":"warn1"}"#.utf8))
 check(pcard.leadDays == 7 && pcard.estimateWarnings == "warn1", "DProjectCard decodes lead_days & estimate_warnings", pcard)
 
+// a person's message with resolved words (data/1 `refs`, feature skillrefs): the `$skill` ones by the word as written, a model's left out of them
+let said = WireJSON.decode(frame(#"{"e":{"id":"m1","kind":"user","text":"use $pdf, $made-up and &x","at":1,"refs":[{"word":"&x","kind":"model","id":"","label":"X"},{"word":"$pdf","kind":"skill","id":"","label":"pdf","name":"pk:pdf","note":"","state":"ok","desc":"Reads PDF files","path":"/home/user/.claude/skills/pdf/SKILL.md"},{"word":"$made-up","kind":"skill","id":"","label":"made-up","name":"made-up","note":"no such skill here","state":"missing","desc":"","path":""}]}}"#)["e"], as: DEntry.self)
+check(said?.refs.count == 3 && said?.skills.keys.sorted() == ["$made-up", "$pdf"], "an entry's refs decode, its skills by word", String(describing: said?.refs))
+check(said?.skills["$pdf"]?.shown == "pk:pdf" && said?.skills["$pdf"]?.desc == "Reads PDF files" && said?.skills["$pdf"]?.missing == false, "a skill ref's name, description and state", "")
+check(said?.skills["$made-up"]?.missing == true, "a missing skill", "")
+check(WireJSON.decode(frame(#"{"e":{"id":"m2","kind":"user","text":"plain","at":1}}"#)["e"], as: DEntry.self)?.skills.isEmpty == true, "no refs: no skills", "")
+check(WireJSON.decode(frame(#"{"e":{"id":"m3","kind":"user","text":"x","at":1,"refs":"no"}}"#)["e"], as: DEntry.self)?.refs.isEmpty == true, "refs that are no list: none", "")
+// the entry as the phone keeps it (its cache) carries the refs
+let kept = said.flatMap { try? JSONEncoder().encode($0) }.flatMap { try? JSONDecoder().decode(DEntry.self, from: $0) }
+check(kept?.refs == said?.refs && kept?.refs.isEmpty == false, "refs survive the cache", "")
+check(WireJSON.decode(frame(#"{"refs":[{"word":"$pdf","kind":"skill","state":"file"},{"word":"","kind":"skill"}]}"#), as: DWordRefs.self)?.refs.map(\.word) == ["$pdf"], "mentions.resolve's reply", "")
+
 print("wire-json: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
