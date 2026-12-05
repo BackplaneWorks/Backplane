@@ -39,8 +39,17 @@ pub fn tabs_of(data: &Value) -> Vec<Value> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pane { pub id: String, pub title: String, pub count: u64, pub tone: String, pub open: bool, pub size: f32 }
 pub fn panes_of(data: &Value) -> Vec<Pane> {
+    let sm_count = u64::from(data["secondMachinePrompt"].is_object());
+    let mc_count = data["memoryConflicts"].as_array().map_or(0, |a| a.len() as u64);
+    let extra_focus = sm_count.saturating_add(mc_count);
     tabs_of(data).iter().map(|t| { let id = string(t, "id");
-        Pane { title: string(t, "title"), count: t["count"].as_u64().unwrap_or(0), tone: string(t, "tone"), open: t["open"].as_bool().unwrap_or(true),
+        let mut count = t["count"].as_u64().unwrap_or(0);
+        let mut tone = string(t, "tone");
+        if id == "focus" && extra_focus > 0 {
+            count = count.saturating_add(extra_focus);
+            if tone.is_empty() { tone = "bad".to_string(); }
+        }
+        Pane { title: string(t, "title"), count, tone, open: t["open"].as_bool().unwrap_or(true),
             size: t["size"].as_f64().filter(|n| *n > 0.).unwrap_or(if id == "crew" { 20. } else { 40. }) as f32, id } }).collect()
 }
 /// The least an open pane's rows keep while a divider is dragged (about two rows).

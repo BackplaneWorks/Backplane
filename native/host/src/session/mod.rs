@@ -238,6 +238,12 @@ impl Hub {
                     o.insert("secondMachinePrompt".into(), json!(sm));
                 }
             }
+            let conflict_uid = self.setting("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
+            let conflicts = crate::present::fleet::mem_conflict::conflict_cards_now(&self.arc(), &conflict_uid).await;
+            if !conflicts.is_empty() {
+                o.insert("memoryConflicts".into(), json!(conflicts));
+                o.insert("memoryConflictUid".into(), json!(conflict_uid));
+            }
         }
         if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), w); } }
         let result = Self::delta_reply(c, &p, result);
