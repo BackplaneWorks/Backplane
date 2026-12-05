@@ -131,11 +131,32 @@ pub fn shims_dir(home: &Path) -> PathBuf { home.join("shims") }
 /// A turn's KiCad from the hub's selected runtime `env`: the prompt's facts and, when a KiCad is there, the shims written and the env to run with.
 /// A shim that cannot be written leaves the env with BACKPLANE_KICAD_CLI only (the prompt still names the full path).
 pub fn select(env: &Env, shims: &Path, version_of: impl FnOnce(&str) -> Option<String>) -> Selected {
+    static SHIM_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (String, u128)>>> = std::sync::OnceLock::new();
     drain_refusals(shims);
     let kicad = kicad_of(env, version_of);
-    if env.cli.is_empty() { sweep(shims, &[]); return Selected { kicad, env: vec![] } }
+    if env.cli.is_empty() {
+        if let Some(m) = SHIM_CACHE.get() { m.lock().unwrap().remove(shims); }
+        sweep(shims, &[]);
+        return Selected { kicad, env: vec![] }
+    }
     let mut e = vec![("BACKPLANE_KICAD_CLI".to_string(), env.cli.clone())];
-    match write_shims(shims, Path::new(&env.cli)) { Ok(()) => e.push((SHIMS_KEY.into(), shims.to_string_lossy().into_owned())), Err(x) => eprintln!("agents: the KiCad shims in {} could not be written: {x}", shims.display()) }
+    let stamp = crate::plat::fs::change_stamp(shims);
+    let cache = SHIM_CACHE.get_or_init(Default::default);
+    let hit = stamp != 0 && cache.lock().unwrap().get(shims).is_some_and(|(c, s)| *c == env.cli && *s == stamp);
+    if hit {
+        e.push((SHIMS_KEY.into(), shims.to_string_lossy().into_owned()));
+    } else {
+        match write_shims(shims, Path::new(&env.cli)) {
+            Ok(()) => {
+                let new_stamp = crate::plat::fs::change_stamp(shims);
+                let mut g = cache.lock().unwrap();
+                if g.len() > 16 { g.clear(); }
+                g.insert(shims.to_path_buf(), (env.cli.clone(), new_stamp));
+                e.push((SHIMS_KEY.into(), shims.to_string_lossy().into_owned()));
+            }
+            Err(x) => eprintln!("agents: the KiCad shims in {} could not be written: {x}", shims.display()),
+        }
+    }
     Selected { kicad, env: e }
 }
 

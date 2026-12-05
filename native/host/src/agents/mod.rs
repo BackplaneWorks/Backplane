@@ -212,17 +212,21 @@ impl Agents {
         let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
         self.prompt_context(th, cwd, &provider, &model, false).await.text()
     }
+    async fn refresh_kicad_env(&self) -> Option<prompt::Kicad> {
+        if !self.host.live_kicad { return None }
+        let env = crate::files::kicad::ipc::runtime(&self.hub).await;
+        let shims = kicadsel::shims_dir(&self.host.home);
+        let sel = tokio::task::spawn_blocking(move || kicadsel::select(&env, &shims, kicadsel::version_of)).await.unwrap_or_default();
+        *self.kicad_env.lock().unwrap() = sel.env;
+        Some(sel.kicad)
+    }
     async fn prompt_base(&self, th: &str, cwd: &str) -> String {
         let (ipc, orders, lang, buy, code, plan) = { let w = self.world().await;
             let code = w.threads.get(th).filter(|_| w.setting(&format!("kicad.main.{th}")) == "on").map(|t| (t.worktree.clone(), t.branch.clone()));
             (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING))) };
         let (root, home, mut host) = (cwd.to_string(), self.host.home.clone(), self.host.clone());
         // the KiCad the hub has selected, resolved for this turn: the prompt names it, and the turn runs with its env and shims (kicadsel.rs)
-        if host.live_kicad {
-            let env = crate::files::kicad::ipc::runtime(&self.hub).await; let shims = kicadsel::shims_dir(&home);
-            let sel = tokio::task::spawn_blocking(move || kicadsel::select(&env, &shims, kicadsel::version_of)).await.unwrap_or_default();
-            host.kicad = sel.kicad; *self.kicad_env.lock().unwrap() = sel.env;
-        }
+        if let Some(k) = self.refresh_kicad_env().await { host.kicad = k; }
         let machines = crate::bots::api::of(&self.hub).map(|b| b.machines_prompt()).unwrap_or_default(); // the paired machines, by name
         tokio::task::spawn_blocking(move || {
             // KiCad's files are the main checkout's, even when this thread's folder is a worktree:
@@ -1207,16 +1211,84 @@ impl Actor {
         Ok(())
     }
 
-    /// Codex.go: one process for this turn (`codex exec`, resumed on the session); its lines come back as Codex shapes.
+    /// Codex.go: one process for this turn (`codex exec`, resumed on the session); persistent drivers (`agy` CLI) reuse a warm process across turns when their launch key is unchanged.
     async fn codex_run(&mut self, t: &world::T, cwd: &str, text: &str) {
+        let t_start = Instant::now();
         let (now, th) = (now_s(), self.th.clone());
         if crate::copy::turn_gated(self.pressed) || self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return } // Copy.turns: only a person's turn starts an agent on a copy
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed);
-        let root = self.ag.world().await.roots.get(&t.project).cloned().unwrap_or_default();
+        let (root, effort, think, session_w, project2, bot2, want_speed) = {
+            let w = self.ag.world().await;
+            (
+                w.roots.get(&t.project).cloned().unwrap_or_default(),
+                w.setting(&format!("effort.{th}")).to_string(),
+                self.cx.think,
+                w.threads.get(&th).map(|x| x.session.clone()).unwrap_or_else(|| t.session.clone()),
+                t.project.clone(),
+                w.bot(&th).to_string(),
+                w.setting(&format!("speed.{th}")).to_string(),
+            )
+        };
         if let Err(e) = remake_folder(cwd, &root).await { let (why, kind) = start_failed("codex", &e); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(why, kind, &format!("spawn-{now}")).await; return }
+        let model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
+        self.model = model.clone();
+        // infinite context (agents/recall.rs): a new turn runs in a fresh session with the view ahead of its text; a steer keeps the running turn's session
+        let fresh = !self.person && !self.steering && self.ag.recall_on(&th);
+
+        // Persistent warm-process key (e.g. standalone `agy` CLI): reuse live process when model, effort, runtime, interaction, MCP, CLI, and account are unchanged.
+        let standalone_agy = t.provider == "antigravity" && !providers::agy::pinned(&self.ag.host.home.to_string_lossy());
+        let reuse_key = if standalone_agy {
+            let mcp_fp = crate::mcpx::svc::fingerprint(&th, &t.provider, cwd).await;
+            let agy_stamp = providers::agy_cli::find_for(&self.ag.host.home).map(|p| proc::path_stamp(&p)).unwrap_or_default();
+            format!("{}|{}|{}|{}|{}|mcp:{mcp_fp}|cli:{agy_stamp}", t.provider, model, effort, t.runtime, t.interaction)
+        } else {
+            String::new()
+        };
+
+        let can_reuse = !fresh
+            && !self.steering
+            && !reuse_key.is_empty()
+            && self.live_proc.as_ref().is_some_and(|p| p.person == self.person && p.key == reuse_key)
+            && self.driver.as_ref().is_some_and(|d| d.persistent());
+
+        if can_reuse {
+            let orig_text = text.to_string();
+            let (body, imgs) = if text.contains('$') {
+                let (host, cwd2, text2, prov2, model2, p2, b2) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone(), project2.clone(), bot2.clone());
+                tokio::task::spawn_blocking(move || {
+                    let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2);
+                    let body = skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &p2, &b2), &prov2, false);
+                    (body, inputs::att_paths(&text2).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>())
+                }).await.unwrap_or_default()
+            } else {
+                let imgs = inputs::att_paths(text).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>();
+                (text.to_string(), imgs)
+            };
+            let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session: session_w.clone(), runtime: t.runtime.clone(), interaction: t.interaction.clone(), effort: effort.clone(), think, text: body, images: imgs, ..Default::default() };
+            let next_lines = self.driver.as_mut().map(|d| d.next_turn(&a)).unwrap_or_default();
+            if !next_lines.is_empty() {
+                let mut sent_ok = true;
+                if let Some(p) = &self.live_proc {
+                    for l in next_lines {
+                        if p.input.try_send(l).is_err() { sent_ok = false; break }
+                    }
+                } else { sent_ok = false; }
+                if sent_ok {
+                    self.heard = Instant::now();
+                    self.cmds = cmds::Cmds::new();
+                    self.wait.clear();
+                    self.resumed = session_w;
+                    self.spawn_in = Some((String::new(), orig_text.clone(), orig_text));
+                    if turn_timing_on() { eprintln!("turn-timing: {th} {} warm_reuse={:.2}ms", t.provider, t_start.elapsed().as_secs_f64() * 1000.0); }
+                    return
+                }
+            }
+            // Live process exited or failed to take input: fall through to cold spawn.
+        }
+
         let Some(made) = providers::driver(&t.provider) else { self.fail(format!("{} threads are not run by the Rust hub yet", t.provider), "spawn", &format!("spawn-{now}")).await; return };
         let mut prog = match (if self.person { self.person_prog(made.cli) } else { self.ag.cli.resolve(made.cli) }) { Ok(p) => p, Err(e) => { let hint = made.driver.install_hint().map(|h| format!(". {h}")).unwrap_or_default(); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}{hint}", made.cli), "spawn", &format!("spawn-{now}")).await; return } };
-        self.stop().await; self.lines = None; self.exit = None; self.resumed.clear(); self.spawn_in = None;
+        self.stop().await; self.lines = None; self.exit = None; self.driver = None; self.resumed.clear(); self.spawn_in = None;
         // as for Claude (`spawn`): a thread bound to a named account runs under that profile's own home, after its identity is rechecked; one that cannot start goes on another login (`account_route`)
         let (mut acct_env, mut acct_args, mut busy, mut session_over) = (vec![], vec![], None, None::<String>);
         if !self.person && crate::settings::accounts::supported(&t.provider) {
@@ -1229,37 +1301,52 @@ impl Actor {
                 }
             }
         }
-        let model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
-        self.model = model.clone();
         let gen = format!("{now}-{}", self.ag.seq()); self.ag.set_gen(&th, &gen);
-        let prompt = self.ag.prompt_context(&th, cwd, &t.provider, &model, self.person || !acct_env.is_empty()).await.text();
-        let (effort, think, session) = { let w = self.ag.world().await; (w.setting(&format!("effort.{th}")).to_string(), self.cx.think, w.threads.get(&th).map(|x| x.session.clone()).unwrap_or_else(|| t.session.clone())) };
-        let session = if self.person { String::new() } else { session_over.unwrap_or(session) }; // a copied session is never resumed in side-by-side mode; another login's is not either (`account_route`)
-        // infinite context (agents/recall.rs): a new turn runs in a fresh session with the view ahead of its text; a steer keeps the running turn's session
-        let fresh = !self.person && !self.steering && self.ag.recall_on(&th);
+        let session = if self.person { String::new() } else { session_over.unwrap_or(session_w) }; // a copied session is never resumed in side-by-side mode; another login's is not either (`account_route`)
         let session = if fresh { String::new() } else { session };
         let resumed_session = session.clone();
         let orig_text = text.to_string();
         let text = if fresh { let v = self.ag.recall_view(&th).await; if v.is_empty() { text.to_string() } else { format!("{v}\n\n{text}") } } else { text.to_string() };
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
-        let (host, cwd2, text2, prov2, model2) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone());
-        let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) };
-        let (body, imgs) = tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &project2, &bot2), &prov2, false) } else { text2.clone() }; (body, inputs::att_paths(&text2).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>()) }).await.unwrap_or_default();
+        let t_ctx = Instant::now();
+        // Resumed standalone `agy` CLI turns do not send `a.prompt` (`agy_cli::input` only prepends instructions when session is empty).
+        let skip_prompt = standalone_agy && !session.is_empty();
+        let (prompt, mcp_launch) = tokio::join!(
+            async {
+                if skip_prompt {
+                    self.ag.refresh_kicad_env().await;
+                    String::new()
+                } else {
+                    self.ag.prompt_context(&th, cwd, &t.provider, &model, self.person || !acct_env.is_empty()).await.text()
+                }
+            },
+            crate::mcpx::svc::launch(&th, &t.provider, &url, cwd),
+        );
+        let ctx_ms = t_ctx.elapsed().as_secs_f64() * 1000.0;
+        let (body, imgs) = if text.contains('$') {
+            let (host, cwd2, text2, prov2, model2) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone());
+            tokio::task::spawn_blocking(move || { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); let body = skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &project2, &bot2), &prov2, false); (body, inputs::att_paths(&text2).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>()) }).await.unwrap_or_default()
+        } else {
+            (text.clone(), inputs::att_paths(&text).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>())
+        };
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return }
         let codex_home = if !cfg!(windows) { String::new() }
             else if let Some((_, dir)) = acct_env.iter().find(|(k, _)| k == "CODEX_HOME") { dir.clone() }
             else if self.ag.cli.test_mode() { String::new() }
             else if self.person { self.person_child().map(|pc| pc.home.join(".codex").to_string_lossy().into_owned()).unwrap_or_default() }
             else { std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| std::path::Path::new(&self.ag.host.user_home).join(".codex").to_string_lossy().into_owned()) };
-        let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session, runtime: t.runtime.clone(), interaction: t.interaction.clone(), effort, think, text: body, images: imgs, prompt, mcp_url: url.clone(), pcbparts_url: String::new(), gen: gen.clone(), settings: { let w = self.ag.world().await; providers::SETTINGS.iter().map(|k| (k.to_string(), w.setting(k).to_string())).collect() }, mcp: crate::mcpx::svc::launch(&th, &t.provider, &url, cwd).await, speed: String::new(), speed_args: vec![], codex_home };
+        let settings = { let w = self.ag.world().await; providers::SETTINGS.iter().map(|k| (k.to_string(), w.setting(k).to_string())).collect() };
+        let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session, runtime: t.runtime.clone(), interaction: t.interaction.clone(), effort, think, text: body, images: imgs, prompt, mcp_url: url.clone(), pcbparts_url: String::new(), gen: gen.clone(), settings, mcp: mcp_launch, speed: String::new(), speed_args: vec![], codex_home };
         let a = providers::TurnIn { pcbparts_url: if a.mcp.pcbparts { crate::mcpx::gen::PCBPARTS.into() } else { String::new() }, ..a };
         // the speed dial (agents/speed.rs): the mode the thread's model takes, passed the provider's way; recorded for the thread's usage (`turn.tier.<thread>`)
-        let a = { let info = speed::info_now(); let want = self.ag.world().await.setting(&format!("speed.{th}")).to_string();
-            let mode = speed::effective(&info, &t.provider, &model, &want); let how = speed::how(&info, &t.provider, &model, mode);
+        let a = { let info = speed::info_now();
+            let mode = speed::effective(&info, &t.provider, &model, &want_speed); let how = speed::how(&info, &t.provider, &model, mode);
             providers::TurnIn { model: how.model.unwrap_or(a.model.clone()), speed: mode.to_string(), speed_args: how.args, ..a } };
         self.tier_set(&th, &a.speed, now).await;
         let mut driver = made.driver;
+        let t_prep = Instant::now();
         if let Err(e) = driver.prepare(&a) { let hint = driver.install_hint().map(|h| format!(". {h}")).unwrap_or_default(); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}{hint}", made.cli), "spawn", &format!("spawn-{now}")).await; return }
+        let prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
         let (mut args, mut env, start) = (driver.argv(&a), driver.env(&a), driver.start(&a));
         if !acct_args.is_empty() { acct_args.extend(args); args = acct_args } env.extend(acct_env); env.extend(self.ag.kicad_env.lock().unwrap().clone());
         // the KiCad actor its own scripts (KiStack's layout tools) name themselves by, so their edits are this thread's in the open editor
@@ -1269,9 +1356,12 @@ impl Actor {
         match spawned {
             Ok(mut p) => { self.ag.memory_watch(&th, p.pid); self.ag.stats.procs_spawned.fetch_add(1, Relaxed); self.heard = Instant::now();
                 // a fresh ledger, as a Claude spawn starts with: one a Claude process left (lifecycle mode) would let beat's Stuck end this provider's turns after 120 s of quiet thinking
-                self.cmds = cmds::Cmds::new(); self.wait.clear(); self.resumed = resumed_session; self.spawn_in = Some((String::new(), orig_text.clone(), orig_text)); self.spawn_n += 1;
+                self.driver = None;
+        self.cmds = cmds::Cmds::new(); self.wait.clear(); self.resumed = resumed_session; self.spawn_in = Some((String::new(), orig_text.clone(), orig_text)); self.spawn_n += 1;
                 for l in start { let _ = p.input.try_send(l); }
-                if driver.closes_stdin() { p.input = mpsc::channel(1).0 } /* the writer ends once what was queued is written, and the process reads EOF */ self.driver = Some(driver); self.live_proc = Some(Live { input: p.input, pid: p.pid, key: String::new(), person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit) }
+                let live_key = if driver.persistent() { reuse_key } else { String::new() };
+                if driver.closes_stdin() { p.input = mpsc::channel(1).0 } /* the writer ends once what was queued is written, and the process reads EOF */ self.driver = Some(driver); self.live_proc = Some(Live { input: p.input, pid: p.pid, key: live_key, person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit);
+                if turn_timing_on() { eprintln!("turn-timing: {th} {} cold_spawn total={:.2}ms ctx+mcp={ctx_ms:.2}ms prepare={prep_ms:.2}ms skip_prompt={skip_prompt}", t.provider, t_start.elapsed().as_secs_f64() * 1000.0); } }
             Err(e) => { self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}", made.cli), "spawn", &format!("spawn-{now}")).await; }
         }
     }
@@ -1387,11 +1477,16 @@ impl Actor {
         }
         if dropped { clear = true; self.cx.running = false; if let Some(e) = self.partial(at) { events.push(e) } } // the process may exit before the switch stops it: that is no failed turn
         if clear { self.live_close().await }
+        let failed_turn = events.iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "failed");
         self.commit(events).await;
         if lost && self.session_lost().await { return }
         if let Some(a) = act { crate::settings::driver::spawn_act(self.ag.clone(), self.th.clone(), a) }
-        if ended && self.driver.as_ref().map_or(false, |d| d.ends_on_turn_end()) { self.stop().await; self.lines = None; self.exit = None; self.asked.clear(); self.live_proc = None; self.ag.stats.procs_exited.fetch_add(1, Relaxed); } // Grok.stop: SIGTERM after the turn's events
-        if ended { if self.live_proc.is_none() { self.codex_next().await } else { self.next_ride = true } }
+        let kill_now = ended && (self.driver.as_ref().map_or(false, |d| d.ends_on_turn_end()) || (failed_turn && self.driver.as_ref().map_or(false, |d| d.persistent())));
+        if kill_now { self.stop().await; self.lines = None; self.exit = None; self.asked.clear(); self.live_proc = None; self.driver = None; self.ag.stats.procs_exited.fetch_add(1, Relaxed); } // Grok.stop / failed persistent turn: SIGTERM after the turn's events
+        if ended {
+            if self.live_proc.is_none() || self.driver.as_ref().map_or(false, |d| d.persistent()) { self.codex_next().await }
+            else { self.next_ride = true }
+        }
     }
 
     /// Claude: the process (started if it is not the right one) takes the message on its input.
@@ -1604,7 +1699,12 @@ impl Actor {
         if std::mem::take(&mut self.recall_fresh) { session = String::new(); self.handover = false; } // a new turn with infinite context: a fresh session, the view goes with its message
         let gen = format!("{now}-{}", self.ag.seq()); // Hub.gen: the process's generation, which its MCP URL names
         let model = crate::settings::models::sanitize_model_now("claude", &t.model);
-        let prompt = self.ag.prompt_context(&th, cwd, &t.provider, &model, self.person || !acct_env.is_empty()).await.text();
+        let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
+        let isolated_ctx = self.person || !acct_env.is_empty();
+        let (prompt, mcp) = tokio::join!(
+            async { self.ag.prompt_context(&th, cwd, &t.provider, &model, isolated_ctx).await.text() },
+            crate::mcpx::svc::launch(&th, "claude", &url, cwd),
+        );
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
         let own: Vec<String> = self.ag.host.kistack.iter().chain(self.ag.host.bundled.iter()).map(|k| k.to_string_lossy().into_owned()).collect(); // KiStack's and Backplane's own skills
         let mut dirs = own.clone();
@@ -1621,8 +1721,6 @@ impl Actor {
         dirs.push(self.ag.host.home.join("attachments").to_string_lossy().into_owned());
         let plugins = own;
         let speed = speed::effective(&speed::info_now(), "claude", &model, &want);
-        let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
-        let mcp = crate::mcpx::svc::launch(&th, "claude", &url, cwd).await;
         let mut disallowed = mcp.disallowed.clone(); if self.ag.in_review(&th).await { disallowed.extend(snapguard::CLAUDE_DENY.iter().map(|x| x.to_string())) } // a review's design files are read-only to Claude's own tools too
         let mut args = rules::claude_args(&rules::ArgsIn { model: &model, session: &session, runtime: &t.runtime, interaction: &t.interaction, prompt: &prompt, dirs: &dirs, effort: &effort, think, plugins: &plugins, mcp_url: &url, mcp_json: &mcp.claude, disallowed: &disallowed, speed });
         let mut keep = vec![]; // the files Claude reads at its start, removed when it ends
@@ -1640,6 +1738,7 @@ impl Actor {
         self.ag.set_gen(&th, &gen);
         let p = if self.person { proc::spawn_person_holding(&self.person_child()?, &prog, &args, std::path::Path::new(cwd), &[], keep) } else { proc::spawn_holding(&prog, &args, std::path::Path::new(cwd), self.ag.cli.dir(), &[acct_env.clone(), self.ag.kicad_env.lock().unwrap().clone()].concat(), keep) }.map_err(|e| e.to_string())?;
         self.ag.memory_watch(&th, p.pid);
+        self.driver = None;
         self.cmds = cmds::Cmds::new(); self.wait.clear(); self.resumed = if self.person { String::new() } else { session.clone() }; self.spawn_n += 1;
         self.ag.stats.procs_spawned.fetch_add(1, Relaxed);
         self.live_proc = Some(Live { input: p.input, pid: p.pid, key, person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit);
@@ -1828,6 +1927,7 @@ impl Actor {
             let why = if rules::sign_in_locked(&e.stderr) && !rules::sign_in_locked(&why) { rules::exit_say(&why, code, &e.stderr) } else { why }; // said on stderr only
             self.fail_k(rules::sign_in_lock_say(why), "exit", &hub_id("x", now_s(), 0), true).await; // #1109: a stale refresh lock says so
         }
+        self.driver = None;
         self.cmds = cmds::Cmds::new(); self.wait.clear();
         let live = { let w = self.ag.world().await; w.threads.get(&self.th).map_or(false, |t| !t.archived && !t.deleted) };
         if live { self.lost("exit").await }
@@ -1904,3 +2004,9 @@ mod remake_tests {
         super::remake_folder(r, r).await.unwrap();
     }
 }
+fn turn_timing_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BP_TURN_TIMING").is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+#[cfg(test)] #[path = "tests/turn_start_bench.rs"] mod turn_start_bench;

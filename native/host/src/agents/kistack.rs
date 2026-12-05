@@ -42,15 +42,25 @@ pub fn resolve(home: &Path) -> Option<PathBuf> {
     std::env::var("BACKPLANE_KISTACK").ok().filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.join("skills").is_dir()).or_else(|| install(home))
 }
 
-/// Each skill of the copy at `d`, sorted by name, for the prompt.
+/// Each skill of the copy at `d`, sorted by name, for the prompt (cached by directory & REVISION mtime).
 pub fn describe(d: &Path) -> Copy {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, ((u128, u128), Copy)>>> = std::sync::OnceLock::new();
+    let stamp = (crate::plat::fs::change_stamp(&d.join("REVISION")), crate::plat::fs::change_stamp(&d.join("skills")));
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((prev, copy)) = cache.lock().unwrap().get(d) {
+        if *prev == stamp { return copy.clone() }
+    }
     let rev = std::fs::read_to_string(d.join("REVISION")).map(|s| s.trim().to_string()).unwrap_or_default();
     let mut skills: Vec<(String, String, String)> = std::fs::read_dir(d.join("skills")).into_iter().flatten().flatten().filter_map(|e| {
         let p = e.path().join("SKILL.md"); let t = std::fs::read_to_string(&p).ok()?;
         let s = crate::agents::skills::parse_skill(&t, &e.file_name().to_string_lossy(), &p.to_string_lossy()); Some((s.name, s.description, s.path))
     }).collect();
     skills.sort();
-    Copy { dir: d.to_string_lossy().into_owned(), pinned: rev == REV, rev, skills }
+    let copy = Copy { dir: d.to_string_lossy().into_owned(), pinned: rev == REV, rev, skills };
+    let mut g = cache.lock().unwrap();
+    if g.len() > 16 { g.clear(); }
+    g.insert(d.to_path_buf(), (stamp, copy.clone()));
+    copy
 }
 
 /// The lock's tree hash (scripts/kistack.py `tree`) of the files compiled in.

@@ -104,10 +104,25 @@ pub fn storage_unset_here(home: &Path) -> Vec<&'static str> {
     storage_unset(std::fs::read_to_string(token_file(home)).ok().as_deref(), |k| std::env::var(k).ok())
 }
 
-/// The person's agy, found where the hub finds provider CLIs (its PATH, the login shell's, ~/.local/bin, ...; `.exe`/`.cmd` on Windows). In tests only `BACKPLANE_TEST_AGY`.
+/// The person's agy, found where the hub finds provider CLIs (its PATH, the login shell's, ~/.local/bin, ...; `.exe`/`.cmd` on Windows). In tests only `BACKPLANE_TEST_AGY` or `<home>/test-agy`.
 pub fn find() -> Option<PathBuf> {
     if cfg!(test) { return std::env::var_os("BACKPLANE_TEST_AGY").map(PathBuf::from).filter(|p| p.is_file()) }
-    crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "agy", cfg!(windows))
+    static FOUND: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> = std::sync::OnceLock::new();
+    let cache = FOUND.get_or_init(Default::default);
+    if let Some(p) = cache.lock().unwrap().as_ref() {
+        if p.is_file() { return Some(p.clone()) }
+    }
+    let found = crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "agy", cfg!(windows));
+    if let Some(ref p) = found { *cache.lock().unwrap() = Some(p.clone()); }
+    found
+}
+/// Like [`find`], also checking `<home>/test-agy` under `cfg!(test)` so parallel tests never mutate process-global env vars.
+pub fn find_for(home: &Path) -> Option<PathBuf> {
+    if cfg!(test) {
+        let p = home.join("test-agy");
+        if p.is_file() { return Some(p) }
+    }
+    find()
 }
 /// Where agy reads its MCP servers: `$HOME/.gemini/config/mcp_config.json` (the HOME the agent runs with).
 pub fn mcp_config(home: &Path) -> PathBuf { home.join(".gemini/config/mcp_config.json") }

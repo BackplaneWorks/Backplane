@@ -146,6 +146,7 @@ pub fn design_words(main: &str, code: Option<(&str, &str)>, locks: &[(String, St
 /// Case-insensitive because Altium projects commonly use the .PrjPcb spelling.
 pub fn is_altium(pro: &str) -> bool { pro.to_ascii_lowercase().ends_with(".prjpcb") }
 
+#[derive(Clone)]
 pub struct CadProjects {
     pub canonical: crate::files::kicad::project::Files,
     pub kicad: Vec<String>,
@@ -159,12 +160,50 @@ impl CadProjects {
     }
 }
 
+static CAD_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, (u128, u128), CadProjects)>>> = std::sync::OnceLock::new();
+const CAD_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn cad_stamp(root: &str) -> (u128, u128) {
+    let p = std::path::Path::new(root);
+    (crate::plat::fs::change_stamp(p), crate::plat::fs::change_stamp(&p.join(".backplane.json")))
+}
+
+/// Fast-path lookup for cached CAD project discovery without spawning a blocking task.
+pub fn read_cad_cached(root: &str) -> Option<CadProjects> {
+    let stamp = cad_stamp(root);
+    let now = std::time::Instant::now();
+    let cache = CAD_CACHE.get()?.lock().unwrap();
+    let (at, prev, cad) = cache.get(root)?;
+    if now.saturating_duration_since(*at) < CAD_CACHE_TTL && *prev == stamp {
+        Some(cad.clone())
+    } else {
+        None
+    }
+}
+
 pub fn read_cad(root: &str) -> CadProjects {
+    let stamp = cad_stamp(root);
+    let now = std::time::Instant::now();
+    let cache = CAD_CACHE.get_or_init(Default::default);
+    if let Some((at, prev, cad)) = cache.lock().unwrap().get(root) {
+        if now.saturating_duration_since(*at) < CAD_CACHE_TTL && *prev == stamp {
+            return cad.clone();
+        }
+    }
     use crate::files::kicad::project;
     let canonical = project::read(root);
     let kicad = if project::is_altium(&canonical) { project::found(std::path::Path::new(root)) } else { canonical.all.clone() };
-    let altium = project::altium_found(std::path::Path::new(root));
-    CadProjects { canonical, kicad, altium }
+    // When project::read found neither a KiCad project nor an Altium project, it already ran altium_found and saw none.
+    let altium = if canonical.pro.is_empty() && canonical.all.is_empty() {
+        vec![]
+    } else {
+        project::altium_found(std::path::Path::new(root))
+    };
+    let cad = CadProjects { canonical, kicad, altium };
+    let mut g = cache.lock().unwrap();
+    if g.len() > 64 { g.clear(); }
+    g.insert(root.to_string(), (now, stamp, cad.clone()));
+    cad
 }
 
 pub fn altium(windows: bool) -> String {
