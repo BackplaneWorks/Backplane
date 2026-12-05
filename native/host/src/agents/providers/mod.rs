@@ -84,6 +84,11 @@ pub trait Driver: Send {
     /// Private per-turn files the process reads at startup (e.g. Codex's Windows profile TOML), handed to `proc::spawn_holding`
     /// so they are removed as soon as the process exits.
     fn take_files(&mut self) -> Vec<crate::agents::proc::RunFile> { vec![] }
+    /// Whether this driver keeps its process alive across turns (reading subsequent turns from stdin)
+    /// when the thread's launch key (model, effort, runtime, interaction, MCP, CLI, account) is unchanged.
+    fn persistent(&self) -> bool { false }
+    /// Reset per-turn state and return stdin line(s) for a follow-up turn on an already-live persistent process.
+    fn next_turn(&mut self, _a: &TurnIn) -> Vec<String> { vec![] }
 }
 
 /// A driver and the CLI it runs (resolved through `Cli`: in test mode only the stand-in folder).

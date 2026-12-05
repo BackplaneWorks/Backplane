@@ -400,6 +400,21 @@ pub fn bases_from(text: &str) -> Vec<Base> {
 }
 /// Where the probe keeps the folded list for the driver: `<home>/antigravity/cli-models.json`.
 pub fn bases_path(home: &str) -> String { format!("{}/cli-models.json", root(home)) }
+/// Cached `bases_from` keyed by `(path, change_stamp)` so repeated spawns do not re-read/parse `cli-models.json`.
+pub fn bases_cached(path: &str) -> Vec<Base> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (u128, Vec<Base>)>>> = std::sync::OnceLock::new();
+    let stamp = crate::plat::fs::change_stamp(std::path::Path::new(path));
+    if stamp == 0 { return vec![] }
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((prev, bs)) = cache.lock().unwrap().get(path) {
+        if *prev == stamp { return bs.clone() }
+    }
+    let bs = bases_from(&std::fs::read_to_string(path).unwrap_or_default());
+    let mut g = cache.lock().unwrap();
+    if g.len() > 16 { g.clear(); }
+    g.insert(path.to_string(), (stamp, bs.clone()));
+    bs
+}
 /// `agy models`: "id<TAB>name" lines (a "Fetching ..." line first).
 pub fn cli_models(out: &str) -> Vec<(String, String)> {
     out.lines().filter_map(|l| { let (i, n) = l.split_once('\t')?; let i = i.trim(); if i.is_empty() || i.contains(' ') { None } else { Some((i.to_string(), n.trim().to_string())) } }).collect()
@@ -501,10 +516,10 @@ impl Driver for AgyDriver {
         if let Some(path) = crate::mcpx::project::ambient_conflict(&a.cwd, "antigravity", standalone) {
             return Err(format!("Antigravity can start project MCP servers outside Backplane’s approval. This runtime cannot safely open {}", path.display()))
         }
-        if standalone { if let Some(p) = super::agy_cli::find() {
+        if standalone { if let Some(p) = super::agy_cli::find_for(std::path::Path::new(&a.home)) {
             let home = std::path::PathBuf::from(crate::plat::dirs::home_or_empty());
             if let super::agy_cli::Mcp::Skipped(why) = super::agy_cli::ensure_mcp(&super::agy_cli::mcp_config(&home), !a.pcbparts_url.is_empty(), &a.mcp.ids) { self.cs.note = format!("Backplane's tools are not available to Antigravity this turn: {why}.") }
-            self.bases = bases_from(&std::fs::read_to_string(bases_path(&a.home)).unwrap_or_default()); // the probe's folded list: model + effort -> agy's variant
+            self.bases = bases_cached(&bases_path(&a.home)); // the probe's folded list: model + effort -> agy's variant
             self.unset = super::agy_cli::storage_unset_here(&home); // the sign-in's store, as it is at this turn's start
             self.cli = Some(p); return Ok(())
         } }
@@ -542,7 +557,14 @@ impl Driver for AgyDriver {
         Some(AskInfo { kind: "approval".into(), tool: tool(p), detail: detail(p), options: String::new() })
     }
     fn answer(&mut self, request: &Value, answer: &str) -> Vec<String> { request.as_str().map(|r| vec![permit_answer(r, answer)]).unwrap_or_default() }
-    fn ends_on_turn_end(&self) -> bool { true }
+    fn ends_on_turn_end(&self) -> bool { self.cli.is_none() }
+    fn persistent(&self) -> bool { self.cli.is_some() }
+    fn next_turn(&mut self, a: &TurnIn) -> Vec<String> {
+        if self.cli.is_none() { return vec![] }
+        let session = if !self.cs.session.is_empty() { self.cs.session.clone() } else { a.session.clone() };
+        self.cs = super::agy_cli::St { session, step: -1, ..Default::default() };
+        vec![super::agy_cli::input(a)]
+    }
     /// Proto.install
     fn install_hint(&self) -> Option<String> { Some("Install Google's Antigravity CLI (agy) and sign in once by running it, or install it under Settings › Agents › Antigravity.".into()) }
     fn exit_why(&self, _code: i32) -> Option<String> {

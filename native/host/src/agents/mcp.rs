@@ -189,34 +189,63 @@ impl Mcp {
 
     async fn conn(self: Arc<Self>, mut s: TcpStream, cid: u64) -> anyhow::Result<()> {
         let port = self.port;
+        let _ = s.set_nodelay(true);
         let mut buf: Vec<u8> = Vec::new(); let mut tmp = [0u8; 8192];
-        let (head_len, method, target, clen, bearer) = loop {
-            let n = tokio::time::timeout(Duration::from_secs(30), s.read(&mut tmp)).await??; if n == 0 { trace(port, cid, &format!("EOF in head after {} bytes", buf.len())); return Ok(()) } buf.extend_from_slice(&tmp[..n]);
-            if buf.len() > 16384 && !buf.windows(4).any(|w| w == b"\r\n\r\n") { return Ok(()) }
-            let mut hs = [httparse::EMPTY_HEADER; 32]; let mut r = httparse::Request::new(&mut hs);
-            match r.parse(&buf) { Ok(httparse::Status::Complete(l)) => { let cl = r.headers.iter().find(|h| h.name.eq_ignore_ascii_case("content-length")).and_then(|h| std::str::from_utf8(h.value).ok()).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
-                let bearer = r.headers.iter().find(|h| h.name.eq_ignore_ascii_case("authorization")).and_then(|h| std::str::from_utf8(h.value).ok()).and_then(bearer_of).unwrap_or_default();
-                break (l, r.method.unwrap_or("").to_string(), r.path.unwrap_or("").to_string(), cl, bearer) } Ok(_) => continue, Err(e) => { trace(port, cid, &format!("BAD HEAD {e}")); return Ok(()) } }
-        };
-        let reply = |status: &str, body: &str| format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n{body}", body.len());
-        trace(port, cid, &format!("head {method} {} clen={clen} got={}", target.split('?').next().unwrap_or(""), buf.len() - head_len));
-        if clen > MAX_BODY { trace(port, cid, &format!("413 clen={clen}")); s.write_all(reply("413 Payload Too Large", &error(&Value::Null, -32600, "the request is too large").to_string()).as_bytes()).await?; return Ok(()) }
-        while buf.len() < head_len + clen { let n = tokio::time::timeout(Duration::from_secs(30), s.read(&mut tmp)).await??; if n == 0 { trace(port, cid, &format!("EOF in body at {}/{clen}", buf.len() - head_len)); return Ok(()) } buf.extend_from_slice(&tmp[..n]) }
-        let body = String::from_utf8_lossy(&buf[head_len..head_len + clen]).into_owned();
-        let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-        let seg = path.strip_prefix("/mcp/").unwrap_or("");
-        // the key rides in `Authorization: Bearer` (Codex: its argv never carries it, F-009) or, for a client that can only hold a URL, in `?k=`
-        let k = if bearer.is_empty() { query.split('&').find_map(|p| p.strip_prefix("k=")).unwrap_or("") } else { bearer.as_str() };
-        if method != "POST" || seg.is_empty() || !same(k, &mcp_key(&self.secret, seg)) { trace(port, cid, &format!("401 seg={seg} keylen={}", k.len())); s.write_all(reply("401 Unauthorized", &error(&Value::Null, -32001, "unauthorized: this MCP URL's key is not the thread's").to_string()).as_bytes()).await?; return Ok(()) }
-        let (thread, gen) = seg.split_once('.').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((seg.to_string(), String::new()));
-        if tracing() { let o: Value = serde_json::from_str(&body).unwrap_or(Value::Null); trace(port, cid, &format!("dispatch {seg} {} {}", sv(&o, "method"), o.pointer("/params/name").and_then(Value::as_str).unwrap_or(""))); }
-        let t0 = std::time::Instant::now();
-        let out = self.handle(&thread, &gen, &body, &mut s).await;
-        let txt = match &out { Some(v) => reply("200 OK", &v.to_string()), None => reply("202 Accepted", "") };
-        if tracing() { trace(port, cid, &format!("answer after {}ms: {}", t0.elapsed().as_millis(), match &out { Some(v) => format!("200 {}b {}", v.to_string().len(), v.to_string().chars().take(160).collect::<String>()), None => "202 (none)".into() })); }
-        if let Err(e) = s.write_all(txt.as_bytes()).await { trace(port, cid, &format!("WRITE FAILED {e}")); return Err(e.into()) }
-        trace(port, cid, "written");
-        s.shutdown().await.ok(); Ok(())
+        let mut req_n: u64 = 0;
+        loop {
+            let idle = if req_n == 0 { Duration::from_secs(30) } else { Duration::from_secs(60) };
+            let (head_len, method, target, clen, bearer, close) = loop {
+                if !buf.is_empty() {
+                    let mut hs = [httparse::EMPTY_HEADER; 32]; let mut r = httparse::Request::new(&mut hs);
+                    match r.parse(&buf) {
+                        Ok(httparse::Status::Complete(l)) => {
+                            let cl = r.headers.iter().find(|h| h.name.eq_ignore_ascii_case("content-length")).and_then(|h| std::str::from_utf8(h.value).ok()).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                            let bearer = r.headers.iter().find(|h| h.name.eq_ignore_ascii_case("authorization")).and_then(|h| std::str::from_utf8(h.value).ok()).and_then(bearer_of).unwrap_or_default();
+                            let conn_hdr = r.headers.iter().find(|h| h.name.eq_ignore_ascii_case("connection")).and_then(|h| std::str::from_utf8(h.value).ok()).unwrap_or("");
+                            let keep_alive = conn_hdr.split(',').any(|t| t.trim().eq_ignore_ascii_case("keep-alive"));
+                            let close = !keep_alive;
+                            break (l, r.method.unwrap_or("").to_string(), r.path.unwrap_or("").to_string(), cl, bearer, close)
+                        }
+                        Ok(_) => {}
+                        Err(e) => { trace(port, cid, &format!("BAD HEAD {e}")); return Ok(()) }
+                    }
+                    if buf.len() > 16384 && !buf.windows(4).any(|w| w == b"\r\n\r\n") { return Ok(()) }
+                }
+                let n = match tokio::time::timeout(idle, s.read(&mut tmp)).await {
+                    Ok(Ok(n)) => n,
+                    Ok(Err(e)) => return Err(e.into()),
+                    Err(_) if req_n > 0 && buf.is_empty() => return Ok(()),
+                    Err(e) => return Err(e.into()),
+                };
+                if n == 0 {
+                    if req_n == 0 || !buf.is_empty() { trace(port, cid, &format!("EOF in head after {} bytes", buf.len())); }
+                    return Ok(())
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            };
+            req_n += 1;
+            let conn_val = if close { "close" } else { "keep-alive" };
+            let reply = |status: &str, body: &str, cv: &str| format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: {cv}\r\n\r\n{body}", body.len());
+            trace(port, cid, &format!("head {method} {} clen={clen} got={}", target.split('?').next().unwrap_or(""), buf.len() - head_len));
+            if clen > MAX_BODY { trace(port, cid, &format!("413 clen={clen}")); s.write_all(reply("413 Payload Too Large", &error(&Value::Null, -32600, "the request is too large").to_string(), "close").as_bytes()).await?; return Ok(()) }
+            while buf.len() < head_len + clen { let n = tokio::time::timeout(Duration::from_secs(30), s.read(&mut tmp)).await??; if n == 0 { trace(port, cid, &format!("EOF in body at {}/{clen}", buf.len() - head_len)); return Ok(()) } buf.extend_from_slice(&tmp[..n]) }
+            let body = String::from_utf8_lossy(&buf[head_len..head_len + clen]).into_owned();
+            buf.drain(..head_len + clen);
+            let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+            let seg = path.strip_prefix("/mcp/").unwrap_or("");
+            // the key rides in `Authorization: Bearer` (Codex: its argv never carries it, F-009) or, for a client that can only hold a URL, in `?k=`
+            let k = if bearer.is_empty() { query.split('&').find_map(|p| p.strip_prefix("k=")).unwrap_or("") } else { bearer.as_str() };
+            if method != "POST" || seg.is_empty() || !same(k, &mcp_key(&self.secret, seg)) { trace(port, cid, &format!("401 seg={seg} keylen={}", k.len())); s.write_all(reply("401 Unauthorized", &error(&Value::Null, -32001, "unauthorized: this MCP URL's key is not the thread's").to_string(), "close").as_bytes()).await?; return Ok(()) }
+            let (thread, gen) = seg.split_once('.').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((seg.to_string(), String::new()));
+            if tracing() { let o: Value = serde_json::from_str(&body).unwrap_or(Value::Null); trace(port, cid, &format!("dispatch {seg} {} {}", sv(&o, "method"), o.pointer("/params/name").and_then(Value::as_str).unwrap_or(""))); }
+            let t0 = std::time::Instant::now();
+            let out = self.handle(&thread, &gen, &body, &mut s).await;
+            let txt = match &out { Some(v) => reply("200 OK", &v.to_string(), conn_val), None => reply("202 Accepted", "", conn_val) };
+            if tracing() { trace(port, cid, &format!("answer after {}ms: {}", t0.elapsed().as_millis(), match &out { Some(v) => format!("200 {}b {}", v.to_string().len(), v.to_string().chars().take(160).collect::<String>()), None => "202 (none)".into() })); }
+            if let Err(e) = s.write_all(txt.as_bytes()).await { trace(port, cid, &format!("WRITE FAILED {e}")); return Err(e.into()) }
+            trace(port, cid, "written");
+            if close { s.shutdown().await.ok(); return Ok(()) }
+        }
     }
 
     /// Mcp.text: one JSON-RPC message from an agent of `thread`; None: a notification (no reply).
@@ -228,16 +257,33 @@ impl Mcp {
             "initialize" => { let pv = if sv(&p, "protocolVersion").is_empty() { "2025-06-18" } else { sv(&p, "protocolVersion") }; Some(result(&id, json!({"protocolVersion":pv,"capabilities":{"tools":{}},"serverInfo":{"name":"backplane","version":ag.hub.cfg.version}}))) }
             "tools/list" => { let mut tools = self.tools.clone(); tools.extend(crate::settings::order::listed(&ag, thread).await); for s in ag.tool_sets() { tools.extend(s.list(thread)) }
                 let cwd = ag.world().await.cwd(thread);
-                let alt_tools = if cwd.is_empty() {
-                    AltiumTools::None
+                let (alt_tools, has_design) = if cwd.is_empty() {
+                    (AltiumTools::None, false)
                 } else {
                     let main = crate::files::kicad::canonical::main_of(&cwd);
                     let altium_override = ag.host.altium_installed;
-                    tokio::task::spawn_blocking(move || {
-                        let cad = super::prompt::read_cad(&main);
-                        let installed = altium_override.unwrap_or_else(crate::files::altium::live::installed);
-                        altium_tools_for(cad.has_altium(), cad.has_kicad(), installed)
-                    }).await.unwrap_or(AltiumTools::None)
+                    let cad = if let Some(c) = super::prompt::read_cad_cached(&main) {
+                        c
+                    } else {
+                        let m = main.clone();
+                        tokio::task::spawn_blocking(move || super::prompt::read_cad(&m)).await.unwrap_or_else(|_| super::prompt::CadProjects { canonical: Default::default(), kicad: vec![], altium: vec![] })
+                    };
+                    let has_alt = cad.has_altium();
+                    let has_ki = cad.has_kicad();
+                    let installed = if has_alt || has_ki { false } else {
+                        altium_override.unwrap_or_else(crate::files::altium::live::installed)
+                    };
+                    let at = altium_tools_for(has_alt, has_ki, installed);
+                    let hd = if !cad.canonical.pcb.is_empty() || !cad.canonical.sch.is_empty() {
+                        true
+                    } else if main != cwd {
+                        let c2 = if let Some(c) = super::prompt::read_cad_cached(&cwd) { c } else {
+                            let cw = cwd.clone();
+                            tokio::task::spawn_blocking(move || super::prompt::read_cad(&cw)).await.unwrap_or_else(|_| super::prompt::CadProjects { canonical: Default::default(), kicad: vec![], altium: vec![] })
+                        };
+                        !c2.canonical.pcb.is_empty() || !c2.canonical.sch.is_empty()
+                    } else { false };
+                    (at, hd)
                 };
                 match alt_tools {
                     AltiumTools::All => {}
@@ -246,7 +292,7 @@ impl Mcp {
                 }
                 // a thread of a project with a board or schematic has `kicad_edit` from its first request (Claude defers the other tools' definitions
                 // behind a tool search, a request of its own before the first edit)
-                if ag.has_design(thread).await { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render");
+                if has_design { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render");
                     // and `kicad_sim` (kicad/ksim.rs) where the KiCad runtime simulates
                     if crate::files::kicad::ksim_tool::available(&ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
                 // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools

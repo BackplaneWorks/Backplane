@@ -2,9 +2,10 @@
 //! Each JSON-RPC line on stdin is POSTed to `BACKPLANE_MCP_URL` (the thread's endpoint for this agent process, agents/mcp.rs: plain HTTP on
 //! loopback, one JSON reply or 202 for a notification), and the reply is written to stdout as one line. Requests run side by side (a
 //! thread_wait may hold its reply a long time), their replies written whole, one at a time.
+use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The loopback endpoint of an `http://127.0.0.1:PORT/path?query` URL: (host:port, path?query). None for anything else.
 pub fn endpoint(url: &str) -> Option<(String, String)> {
@@ -13,16 +14,80 @@ pub fn endpoint(url: &str) -> Option<(String, String)> {
     if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") { return None }
     Some((hp.to_string(), path.to_string()))
 }
-/// One POST: the reply's status and body.
+
+static POOL: OnceLock<Mutex<HashMap<String, Vec<TcpStream>>>> = OnceLock::new();
+const MAX_IDLE_PER_HOST: usize = 8;
+
+fn pool_take(hp: &str) -> Option<TcpStream> {
+    POOL.get_or_init(Default::default).lock().unwrap().get_mut(hp).and_then(Vec::pop)
+}
+fn pool_put(hp: &str, s: TcpStream) {
+    let mut g = POOL.get_or_init(Default::default).lock().unwrap();
+    if g.len() > 32 { g.clear(); }
+    let v = g.entry(hp.to_string()).or_default();
+    if v.len() < MAX_IDLE_PER_HOST { v.push(s); }
+}
+
+fn post_on(s: &mut TcpStream, hp: &str, path: &str, body: &str) -> std::io::Result<(u16, String, bool)> {
+    let req = format!("POST {path} HTTP/1.1\r\nHost: {hp}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}", body.len());
+    s.write_all(req.as_bytes())?;
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 8192];
+    let head_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break pos + 4 }
+        let n = s.read(&mut tmp)?;
+        if n == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "EOF reading HTTP response headers"));
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end - 4]);
+    let status = head.split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok()).unwrap_or(0);
+    let mut content_len: Option<usize> = None;
+    let mut keep_alive = true;
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse::<usize>().ok();
+            } else if k.trim().eq_ignore_ascii_case("connection") {
+                if v.split(',').any(|t| t.trim().eq_ignore_ascii_case("close")) { keep_alive = false; }
+            }
+        }
+    }
+    if let Some(cl) = content_len {
+        let total = head_end + cl;
+        if buf.len() < total {
+            buf.reserve(total - buf.len());
+            while buf.len() < total {
+                let n = s.read(&mut tmp)?;
+                if n == 0 { break }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+        }
+        let end = total.min(buf.len());
+        let ok_keep = keep_alive && buf.len() == total;
+        let body_str = String::from_utf8_lossy(&buf[head_end..end]).into_owned();
+        Ok((status, body_str, ok_keep))
+    } else {
+        s.read_to_end(&mut buf)?;
+        let body_str = String::from_utf8_lossy(&buf[head_end..]).into_owned();
+        Ok((status, body_str, false))
+    }
+}
+
+/// One POST: the reply's status and body. Reuses a pooled HTTP/1.1 keep-alive connection when available.
 pub fn post(hp: &str, path: &str, body: &str) -> std::io::Result<(u16, String)> {
+    if let Some(mut s) = pool_take(hp) {
+        if let Ok((status, resp, keep)) = post_on(&mut s, hp, path, body) {
+            if keep { pool_put(hp, s); }
+            return Ok((status, resp));
+        }
+    }
     let mut s = TcpStream::connect(hp)?;
-    let req = format!("POST {path} HTTP/1.1\r\nHost: {hp}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-    s.write_all(req.as_bytes())?; // one write: the hub reads the head and body it was promised
-    let mut buf = Vec::new(); s.read_to_end(&mut buf)?;
-    let text = String::from_utf8_lossy(&buf).into_owned();
-    let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-    let status = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    Ok((status, rest.to_string()))
+    let _ = s.set_nodelay(true);
+    let (status, resp, keep) = post_on(&mut s, hp, path, body)?;
+    if keep { pool_put(hp, s); }
+    Ok((status, resp))
 }
 /// A JSON-RPC error for request `id` (none for a notification).
 fn rpc_err_code(line: &str, code: i64, msg: &str) -> Option<String> {

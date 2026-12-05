@@ -18,7 +18,7 @@ pub fn found(root: &Path) -> Vec<String> {
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && !name.ends_with("-backups") && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
+            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && name != "target" && !name.ends_with("-backups") && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
             else if name.ends_with(".kicad_pro") { out.push(p) } // find -type f/other: a link to a file is not -type d, so it prints too
         }
     }
@@ -50,7 +50,7 @@ pub fn altium_found(root: &Path) -> Vec<String> {
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && !name.starts_with("__") && !copies(&name.to_lowercase()) && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
+            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && name != "target" && !name.starts_with("__") && !copies(&name.to_lowercase()) && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
             else if name.to_lowercase().ends_with(".prjpcb") { out.push(p) }
         }
     }
