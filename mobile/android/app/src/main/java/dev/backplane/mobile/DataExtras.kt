@@ -460,7 +460,14 @@ fun QueueStrip(tid: String, rows: List<QRow>, recipient: String?, edit: (String)
                 }
             }
             r.delivery?.line(recipient)?.let { line ->
-                DMono(line, if (r.delivery.failed) dcs.error else dcs.onSurfaceVariant, 12, Modifier.testTag("queue.delivery"))
+                Text(
+                    line,
+                    color = if (r.delivery.failed) dcs.error else dcs.onSurfaceVariant,
+                    fontFamily = BpUi,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.testTag("queue.delivery"),
+                )
                 r.delivery.extra().forEach { (_, label) -> DBtn(label, false, enabled = false) {} }
             }
         }
