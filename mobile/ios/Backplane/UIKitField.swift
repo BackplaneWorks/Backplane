@@ -230,6 +230,9 @@ struct UIKitField: UIViewRepresentable {
         private var pills: [PillRange] = []    // the pills of `seen`
         private var last = NSRange(location: 0, length: 0)   // the selection before this one
         private var snapping = false, removing = false, changed = false
+        // a pill was in the text since the typing attributes were last set plain: the text view takes them from the characters at the caret
+        // and from what was just deleted, so the next thing typed would come out in a pill's colour, weight and spacing
+        private var tainted = false
 
         private func plain(_ v: UITextView) -> [NSAttributedString.Key: Any] {
             var a = (v as? ComposerUITextView)?.plain ?? [:]
@@ -262,6 +265,7 @@ struct UIKitField: UIViewRepresentable {
                 return (r, skills[text.substring(with: r)]?.missing ?? false)
             }
             pills = want.map { PillRange($0.0.location, NSMaxRange($0.0)) }
+            if !pills.isEmpty { tainted = true }
             (v as? ComposerUITextView)?.pillStarts = Set(pills.map(\.start))
             let base = plain(v)
             guard let font = base[.font] as? UIFont else { return }
@@ -305,8 +309,9 @@ struct UIKitField: UIViewRepresentable {
         }
 
         func textView(_ v: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            if applying || removing || pills.isEmpty || v.markedTextRange != nil { return true }
-            v.typingAttributes = plain(v)
+            if applying || removing || v.markedTextRange != nil { return true }
+            if tainted { v.typingAttributes = plain(v); tainted = !pills.isEmpty }
+            if pills.isEmpty { return true }
             // Backspace with the caret after a pill, Delete with it before one: the whole pill goes, as one edit (one undo)
             let sel = v.selectedRange
             guard text.isEmpty, range.length == 1, sel.length == 0 else { return true }

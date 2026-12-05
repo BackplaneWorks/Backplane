@@ -107,6 +107,19 @@ final class SkillPillRows: XCTestCase {
         d.step("a pasted word is a pill at once: Backspace takes it whole", timeout: 5, act: { back() }, expect: { draft().isEmpty || draft() == "Message" })
         clear()
 
+        // what is typed right after a pill, and after a pill was deleted, is plain text (not in the pill's colour or spacing): a picture
+        d.type(composer, "$made-up-skill ")
+        sleep(2)
+        back(2)                       // the space, then the pill: the box is empty, the last thing in it was a pill
+        d.type(composer, "plain $made-up-skill ")
+        sleep(2)
+        back()                        // the caret right after the pill
+        d.type(composer, "!then")
+        sleep(1)
+        d.step("typed after a pill and after a deleted pill", timeout: 5, act: {}, expect: { draft() == "plain $made-up-skill!then" })
+        d.shot("typed-after")
+        clear()
+
         // a selection takes a pill whole: a double tap in it selects all of it, and what is typed replaces all of it
         d.type(composer, "ab $pdf-tools cd")
         sleep(2)
