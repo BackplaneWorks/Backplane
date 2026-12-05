@@ -421,7 +421,7 @@ held thread (`thread.open` with `have`, or `?view=1` with a held base) ≤ 500 B
 Where the person's uberbot and bots live, as the hub a client is connected to sees it. Clients draw it and decide nothing.
 ```
 Home = {kind, id, name, online, awaySince?, queuedCount, canMoveHere, moving?}
-       kind        "local" (this hub is the home) | "peer" (another machine of the person's) | "boat" (the person's always-on Boat, `alwayson.boat`)
+       kind        "local" (this hub is the home) | "peer" (another machine of the person's) | "boat" (the person's always-on Cloud VM, `alwayson.boat`; a wire word only, never drawn: `presence.home.kind` says "cloud")
        id          the home machine's id (bots/mesh.rs `mid`, 16 hex); name: its machine name
        online      the home answers over the owner link (always true for "local")
        awaySince?  unix ms since the home stopped answering; only when !online
@@ -436,6 +436,35 @@ Home = {kind, id, name, online, awaySince?, queuedCount, canMoveHere, moving?}
 - **Make this machine the home:** `home.move {to: "back"}` → `{state, …}` (the holder hands everything over: net/homemove.rs). Progress comes as
   `moving` on `k:"home"`; the move ends with `kind:"local"`, or `moving.state:"failed"` and the home where it was. Offered only when `canMoveHere`.
 - No takeover while the home is offline (the person's decision, 2026-11-20): other machines stay read-only and queue.
+
+## Presence (feature `presence`; net/presence.rs)
+One bot, one object, whichever hub the client is on: where it lives, where it can work, what is kept ready to become its home, its one status
+line and what may be pressed. It replaces reading `home` for the status line; `home` stays as it is for clients from before it.
+```
+Presence = {bid, name, home, state, reason_code, label_key, args, tone, attention, worksOn, standby, queued, move?, allowed_actions, revision}
+       home        {mid, name, kind, here, online, awaySince?}
+                   kind  "cloud" (the person's always-on Cloud VM) | "org" (a Cloud Hub their organization runs) |
+                         "selfhosted" (a machine of theirs set to stay on) | "desktop" (a computer). Never the old wire word of `home.kind`.
+                   here  this hub is the home
+       state       "awake" | "asleep" (the home does not answer) | "moving" | "move_failed"; more may come: draw from label_key, not from state
+       reason_code why, as a word a client may act on ("home.away", a move's phase, "move.failed"); "" when there is nothing to say
+       label_key   the status line's key in the client's own catalog (i18n/*.msg, `presence.*`)
+       args        [{k, v, as?}] the line's values, by name. `as: "time"`: v is unix ms, written as the client's clock does (HH:MM)
+       tone        "" | "bad"
+       attention   draw the line in the sidebar now (false while the bot is simply awake at its home)
+       worksOn     [{mid, link?, name, here, online, queued, awaySince?}] the person's other machines, this one first when the home is elsewhere
+       standby     [] machines kept ready to become the home (none yet)
+       allowed_actions [{id, label_key, requires_interactive}] what may be pressed now: "move_here", "dismiss"
+       revision    the name of this exact state (the same facts give the same name on every hub)
+```
+- The hub sends keys and values, never a sentence: a client says `label_key` from its catalog with `args`. A key the client has no words for
+  (a newer hub's state) draws nothing, never the key.
+- `hello.presence`: at connect (null when the hub has no uberbot). `subscribe {topic:"lists"}` pushes `k:"presence"` `{presence}` on any change.
+  `?view=1`: `shown.presence`. `presence.get` → `{presence}`.
+- `presence.act {id, revision}` → `{presence}` after doing it. When `revision` is not the state now, nothing is done and the reply is
+  `{stale: true, label_key: "presence.stale", presence}`: draw the fresh state and that line, quietly. An action not in `allowed_actions` is refused.
+  A browser has no `presence.act` (it dismisses with `home.move.dismiss` and cannot move the home, as before).
+- No takeover while the home is away (docs/remote-architecture.md 9.7): `allowed_actions` is empty then, and messages queue.
 
 ## Pills
 

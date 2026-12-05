@@ -111,7 +111,7 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
 
     expect(botMoodWord("wait")).toEqual({ word: "asks", tone: "bad" });
     expect(botMoodWord("work")).toEqual({ word: "working", tone: "run" });
-    expect(botMoodWord("sleep")).toEqual({ word: "asleep", tone: "dim" });
+    expect(botMoodWord("sleep")).toEqual({ word: "resting", tone: "dim" });
     expect(crewDockSummary([
       { id: "b0", name: "Bub", thread: "t0", uber: true, mood: "sleep" },
       { id: "b1", name: "ada", thread: "t1", mood: "wait" },

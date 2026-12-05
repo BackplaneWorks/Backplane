@@ -959,6 +959,20 @@
   font-weight: 600;
   font-size: 12.5px;
 }
+.bp-crew-row-machine {
+  flex-shrink: 0;
+  margin-left: 6px;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--dim);
+}
+.bp-crew-row-machine.bp-away {
+  color: var(--faint);
+}
 .bp-crew-row-status {
   flex-shrink: 0;
   font-size: 11px;

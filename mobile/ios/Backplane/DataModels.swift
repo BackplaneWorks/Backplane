@@ -683,6 +683,67 @@ struct DHome: Decodable, Equatable {
         }
     }
 }
+/// A bot's presence (feature `presence`, docs/PHONE-DATA.md): where it lives, where it works and its one line. The hub names the line by
+/// catalog key (`label_key`) with its values (`args`); this app says it in its own language. Nothing here is decided by the phone.
+struct DPresenceArg: Decodable, Equatable {
+    let k: String; let text: String?; let number: Int64?; let asTime: Bool
+    enum CodingKeys: String, CodingKey { case k, v, `as` }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        k = c.str(.k); number = try? c.decode(Int64.self, forKey: .v); text = try? c.decode(String.self, forKey: .v)
+        asTime = ((try? c.decode(String.self, forKey: .as)) ?? "") == "time"
+    }
+    /// The value as the catalog takes it: a time as this phone's clock writes it.
+    var value: String {
+        if asTime, let ms = number {
+            let fmt = DateFormatter(); fmt.timeZone = .current; fmt.dateFormat = "HH:mm"
+            return fmt.string(from: Date(timeIntervalSince1970: Double(ms) / 1000.0))
+        }
+        return text ?? number.map(String.init) ?? ""
+    }
+}
+struct DPresenceAction: Decodable, Equatable { let id: String; let label_key: String }
+struct DPresenceHome: Decodable, Equatable {
+    let mid: String; let name: String; let kind: String; let here: Bool; let online: Bool
+    enum CodingKeys: String, CodingKey { case mid, name, kind, here, online }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        mid = c.str(.mid); name = c.str(.name); kind = c.str(.kind)
+        here = (try? c.decode(Bool.self, forKey: .here)) ?? false; online = (try? c.decode(Bool.self, forKey: .online)) ?? true
+    }
+}
+struct DPresence: Decodable, Equatable {
+    let bid: String; let name: String; let home: DPresenceHome?
+    let state: String; let labelKey: String; let args: [DPresenceArg]; let tone: String; let attention: Bool
+    let actions: [DPresenceAction]; let revision: String
+    enum CodingKeys: String, CodingKey { case bid, name, home, state, label_key, args, tone, attention, allowed_actions, revision }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        bid = c.str(.bid); name = c.str(.name); home = try? c.decode(DPresenceHome.self, forKey: .home)
+        state = c.str(.state); labelKey = c.str(.label_key); tone = c.str(.tone); revision = c.str(.revision)
+        args = (try? c.decode([DPresenceArg].self, forKey: .args)) ?? []
+        attention = (try? c.decode(Bool.self, forKey: .attention)) ?? false
+        actions = (try? c.decode([DPresenceAction].self, forKey: .allowed_actions)) ?? []
+    }
+    /// The line to draw, nil while there is nothing to know or for a key this build has no words for (never a key on screen).
+    func line() -> (text: String, isError: Bool)? {
+        guard attention, !labelKey.isEmpty else { return nil }
+        let text = Tr.f(labelKey, Dictionary(args.map { ($0.k, $0.value) }, uniquingKeysWith: { a, _ in a }))
+        return text == labelKey ? nil : (text, tone == "bad")
+    }
+    func offers(_ id: String) -> Bool { actions.contains { $0.id == id } }
+    /// Where the bot lives, with what that machine is: "Desktop (this computer)", "cloud-vm (Cloud VM)".
+    var whereText: String {
+        guard let h = home else { return "" }
+        if h.here { return Tr.f("presence.home.here", ["home": h.name]) }
+        // the kind's word by a key made at run time (the hub names the kind); a kind this build has no word for draws the name alone
+        let kindKey = "presence.kind." + h.kind
+        let kind = Tr.k(kindKey)
+        return kind == kindKey ? h.name : Tr.f("presence.home.kind", ["home": h.name, "kind": kind])
+    }
+}
+/// `presence.act`'s answer: the presence after it, and `stale` when the press was on a state that had changed (nothing was done).
+struct DPresenceActReply: Decodable { let stale: Bool?; let presence: DPresence? }
 struct DThreadOpenReply: Decodable {
     let sub: Int
     let thread: DThread?

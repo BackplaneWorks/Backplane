@@ -138,6 +138,8 @@ final class DataClient {
     private(set) var notice = HubNotice()
     // the designated home machine for Bub and shared state (docs/PHONE-DATA.md, The home)
     private(set) var home: DHome?
+    /// The bot's presence (feature `presence`): nil from a hub that sends none, and the home's own line is drawn as before.
+    private(set) var presence: DPresence?
     // a 0.14 home coming across (hello `migrating`, then `migrating` frames): the hub's card, until one of its buttons answers it (Migration.swift)
     private(set) var migration = DMigration()
     /// the card is open over the screen (a tap on its banner)
@@ -619,6 +621,7 @@ final class DataClient {
             inflater = (o["z"] as? String) == "deflate" ? RawInflater() : nil
             features = Set((o["features"] as? [String]) ?? [])
             home = WireJSON.decode(o["home"], as: DHome.self)
+            presence = WireJSON.decode(o["presence"], as: DPresence.self)
             notice = HubRescue.notice(o["notice"] as? [String: Any])
             heardMigration(o["migrating"])
             commands = ((o["commands"] as? [[String: Any]]) ?? []).map { Word(word: $0["word"] as? String ?? "", label: $0["label"] as? String ?? "", desc: $0["desc"] as? String ?? "") }
@@ -857,7 +860,15 @@ final class DataClient {
     }
     func loadLocks() async { guard has("work"), let r: DLocks = try? await call("locks.list") else { return }; locks = r.locks }
     /// Move the designated home (Bub and shared state) onto this hub (`home.move {to:"back"}`).
-    func moveHomeHere() async { _ = try? await call("home.move", ["to": "back"], as: DEmpty.self) }
+    /// The last press on the presence found it changed (`presence.act` answered `stale`): the fresh state is drawn with a quiet line saying so.
+    private(set) var presenceStale = false
+    /// A press on the bot's presence (`presence.act {id, revision}`): done only on the state it was pressed on; a stale press brings the fresh state.
+    func presenceAct(_ id: String) async {
+        guard let p = presence, let r: DPresenceActReply = try? await call("presence.act", ["id": id, "revision": p.revision]) else { return }
+        presenceStale = r.stale ?? false
+        if let fresh = r.presence { presence = fresh }
+    }
+    func moveHomeHere() async { if presence != nil { await presenceAct("move_here") } else { _ = try? await call("home.move", ["to": "back"], as: DEmpty.self) } }
     private func loadWork(_ id: String) async { guard has("work"), let r: DWorkReply = try? await call("thread.work", ["thread": id]) else { return }; work[id] = r.subs }
     // a row's button; what it changes comes back as a push
     func workAct(_ id: String, _ row: DWorkRow) { Task { _ = try? await call("work.act", ["thread": id, "act": row.act ?? "", "value": row.value ?? ""], as: DEmpty.self) } }
@@ -1110,6 +1121,10 @@ final class DataClient {
             locks = decode("locks", [DLock].self) ?? []
         case "home":
             home = decode("home", DHome.self)
+        case "presence":
+            let was = presence?.revision
+            presence = decode("presence", DPresence.self)
+            if presence?.revision != was { presenceStale = false }
         case "text":
             if let tid = o["thread"] as? String, let eid = o["entry"] as? String, let add = o["append"] as? String, !add.isEmpty, entries[tid] != nil {
                 queueText(tid, eid, add)

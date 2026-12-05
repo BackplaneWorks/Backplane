@@ -35,6 +35,8 @@ pub enum PreflightReasonCode {
     RestartedDuringMove,
     TransferFailed,
     NotPaired,
+    /// too little memory free there for the bot's agents (a check older than the verdict makes, net/homemove.rs `reasons`)
+    LowMemory,
 }
 
 impl PreflightReasonCode {
@@ -51,6 +53,7 @@ impl PreflightReasonCode {
             PreflightReasonCode::RestartedDuringMove => "presence.move.failed.restarted_during_move",
             PreflightReasonCode::TransferFailed => "presence.move.failed.transfer_failed",
             PreflightReasonCode::NotPaired => "presence.move.failed.not_paired",
+            PreflightReasonCode::LowMemory => "presence.move.failed.low_memory",
         }
     }
 
@@ -67,6 +70,7 @@ impl PreflightReasonCode {
             PreflightReasonCode::RestartedDuringMove => "presence.move.fix.retry_move",
             PreflightReasonCode::TransferFailed => "presence.move.fix.retry_move",
             PreflightReasonCode::NotPaired => "presence.move.fix.pair_again",
+            PreflightReasonCode::LowMemory => "presence.move.fix.free_memory",
         }
     }
 }
@@ -84,6 +88,7 @@ pub const ALL_PREFLIGHT_REASON_CODES: &[&str] = &[
     "presence.move.failed.restarted_during_move",
     "presence.move.failed.transfer_failed",
     "presence.move.failed.not_paired",
+    "presence.move.failed.low_memory",
 ];
 
 /// Typed preflight argument matching `presence.args` (`{name, value, as?: "bytes"|"version"|"time"}`)

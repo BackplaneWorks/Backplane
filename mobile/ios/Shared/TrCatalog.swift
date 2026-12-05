@@ -830,7 +830,7 @@ bots.tab.routines	Routines	ルーティン	Rutinas
 bots.tab.hooks	Webhooks	Webhook	Webhooks
 bots.tab.status	Status	ステータス	Estado
 bots.tab.settings	Settings	設定	Ajustes
-bots.mood.sleep	asleep	休止中	dormido
+bots.mood.sleep	resting	休憩中	descansando
 bots.mood.idle	ready	待機中	listo
 bots.mood.work	working	作業中	trabajando
 bots.mood.think	thinking	考え中	pensando
@@ -838,6 +838,8 @@ bots.mood.wait	needs you	対応待ち	te necesita
 bots.mood.talk	talking	会話中	hablando
 bots.mood.error	failed	失敗	falló
 bots.mood.away	away	不在	ausente
+bots.mood.asleep	asleep	休止中	dormido
+bots.mood.unreachable	unreachable	接続不可	sin conexión
 history.step	Step {step}	変更{step}	Paso {step}
 history.turn	Turn {turn}	ターン{turn}	Turno {turn}
 history.branchpoint	Branch point · {branch}	分岐点 · {branch}	Punto de bifurcación · {branch}
@@ -2132,6 +2134,76 @@ home.move.failed	Uberbot did not move	Uberbot は移動しませんでした	Ube
 home.move.failed.note	Uberbot did not move: {note}	Uberbot は移動しませんでした: {note}	Uberbot no se movió: {note}
 home.machine	Home machine	ホームマシン	Máquina de inicio
 home.move.here	Make this machine the home	このマシンをホームにする	Hacer de esta máquina el inicio
+presence.awake	{bot} lives on {home}	{bot} は {home} にいます	{bot} vive en {home}
+presence.awake.here	{bot} lives on this computer	{bot} はこのコンピューターにいます	{bot} vive en este ordenador
+presence.asleep	{bot} is asleep · {home} does not answer	{bot} は休止中 · {home} が応答しません	{bot} duerme · {home} no responde
+presence.asleep.since	{bot} is asleep · {home} has not answered since {time}	{bot} は休止中 · {home} が {time} から応答していません	{bot} duerme · {home} no responde desde las {time}
+presence.asleep.queued	{bot} is asleep · {home} does not answer · {n} waiting to be sent	{bot} は休止中 · {home} が応答しません · 未送信 {n} 件	{bot} duerme · {home} no responde · {n} por enviar
+presence.asleep.since.queued	{bot} is asleep · {home} has not answered since {time} · {n} waiting to be sent	{bot} は休止中 · {home} が {time} から応答していません · 未送信 {n} 件	{bot} duerme · {home} no responde desde las {time} · {n} por enviar
+presence.unreachable	{bot} cannot be reached · {home} does not answer	{bot} に接続できません · {home} が応答しません	No se puede contactar con {bot} · {home} no responde
+presence.unreachable.since	{bot} cannot be reached · {home} has not answered since {time}	{bot} に接続できません · {home} が {time} から応答していません	No se puede contactar con {bot} · {home} no responde desde las {time}
+presence.unreachable.queued	{bot} cannot be reached · {home} does not answer · {n} waiting to be sent	{bot} に接続できません · {home} が応答しません · 未送信 {n} 件	No se puede contactar con {bot} · {home} no responde · {n} por enviar
+presence.unreachable.since.queued	{bot} cannot be reached · {home} has not answered since {time} · {n} waiting to be sent	{bot} に接続できません · {home} が {time} から応答していません · 未送信 {n} 件	No se puede contactar con {bot} · {home} no responde desde las {time} · {n} por enviar
+presence.restarting	{home} is restarting · {bot} will be back shortly	{home} を再起動中 · {bot} はまもなく戻ります	{home} se está reiniciando · {bot} volverá enseguida
+presence.moving	Moving {bot} to {to}…	{bot} を {to} に移動中…	Moviendo {bot} a {to}…
+presence.moving.out	Moving {bot} to another machine…	{bot} を別のマシンに移動中…	Moviendo {bot} a otra máquina…
+presence.moving.checking	Moving {bot} to {to} · checking that it is ready	{bot} を {to} に移動中 · 準備を確認しています	Moviendo {bot} a {to} · comprobando que está lista
+presence.moving.copying	Moving {bot} to {to} · copying	{bot} を {to} に移動中 · コピーしています	Moviendo {bot} a {to} · copiando
+presence.moving.switching	Moving {bot} to {to} · switching over	{bot} を {to} に移動中 · 切り替えています	Moviendo {bot} a {to} · cambiando
+presence.moving.back	Bringing {bot} back to {to}…	{bot} を {to} に戻しています…	Trayendo {bot} de vuelta a {to}…
+presence.moving.undoing	The move to {to} did not finish · putting {bot} back on {home}	{to} への移動は完了しませんでした · {bot} を {home} に戻しています	El traslado a {to} no terminó · devolviendo {bot} a {home}
+presence.move.failed	{bot} did not move to {to}. It still lives on {home}.	{bot} は {to} に移動しませんでした。引き続き {home} にいます。	{bot} no se movió a {to}. Sigue viviendo en {home}.
+presence.move.failed.out	{bot} did not move. It still lives on {home}.	{bot} は移動しませんでした。引き続き {home} にいます。	{bot} no se movió. Sigue viviendo en {home}.
+presence.move.failed.target.away	{bot} did not move: {to} does not answer. Check that it is on and connected, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} が応答しません。電源と接続を確認してからもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: {to} no responde. Comprueba que está encendida y conectada y vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.move.failed.target.probation	{bot} did not move: {to} has just been updated and is still being checked. Try again in a few minutes. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} は更新直後で、まだ確認中です。数分後にもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: {to} se acaba de actualizar y aún se está comprobando. Vuelve a intentarlo en unos minutos. {bot} sigue viviendo en {home}.
+presence.move.failed.log.too.old	{bot} did not move: {to} runs an older version of Backplane. Update it, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} の Backplane のバージョンが古いです。更新してからもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: {to} usa una versión anterior de Backplane. Actualízala y vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.move.failed.proto.incompatible	{bot} did not move: {to} needs a newer version of Backplane. Update it, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} には新しいバージョンの Backplane が必要です。更新してからもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: {to} necesita una versión más reciente de Backplane. Actualízala y vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.move.failed.disk.full	{bot} did not move: {to} is short of disk space. Free some space there, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} のディスク空き容量が足りません。空きを作ってからもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: a {to} le falta espacio en disco. Libera espacio allí y vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.move.failed.provider.missing	{bot} did not move: {provider} is not signed in on {to}. Sign in there, then move {bot}. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} で {provider} がサインインしていません。サインインしてから {bot} を移動してください。{bot} は引き続き {home} にいます。	{bot} no se movió: {provider} no ha iniciado sesión en {to}. Inicia sesión allí y luego mueve {bot}. {bot} sigue viviendo en {home}.
+presence.move.failed.already.moving	{bot} did not move: another move is still running. Wait for it to finish, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：別の移動がまだ実行中です。終わってからもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: hay otro traslado en curso. Espera a que termine y vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.move.failed.unsafe.path	{bot} did not move: one of its files could not be copied safely. Nothing was changed. {bot} still lives on {home}.	{bot} は移動しませんでした：ファイルの 1 つを安全にコピーできませんでした。何も変更されていません。{bot} は引き続き {home} にいます。	{bot} no se movió: uno de sus archivos no se pudo copiar de forma segura. No se cambió nada. {bot} sigue viviendo en {home}.
+presence.move.failed.restarted.during.move	{bot} did not move: this computer restarted during the move. Nothing was lost. {bot} still lives on {home}.	{bot} は移動しませんでした：移動中にこのコンピューターが再起動しました。失われたものはありません。{bot} は引き続き {home} にいます。	{bot} no se movió: este ordenador se reinició durante el traslado. No se perdió nada. {bot} sigue viviendo en {home}.
+presence.move.failed.transfer.failed	{bot} did not move: the copy to {to} did not finish. Nothing was lost. Try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} へのコピーが完了しませんでした。失われたものはありません。もう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: la copia a {to} no terminó. No se perdió nada. Vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.move.failed.not.paired	{bot} did not move: {to} is not securely linked to this computer. Pair them again in Settings, Machines, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} はこのコンピューターと安全にリンクされていません。設定のマシンでもう一度ペアリングしてからお試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: {to} no está vinculada de forma segura con este ordenador. Vuelve a emparejarlas en Ajustes, Máquinas, y vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.move.failed.low.memory	{bot} did not move: {to} is short of memory. Close something there, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} のメモリが足りません。何かを閉じてからもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: a {to} le falta memoria. Cierra algo allí y vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.stale	This changed while you were looking. Here is how it stands now.	表示中に状況が変わりました。現在の状態を表示しています。	Esto cambió mientras lo mirabas. Así está ahora.
+presence.act.move.here	Move {bot} to this computer	{bot} をこのコンピューターに移動	Mover {bot} a este ordenador
+presence.act.dismiss	Dismiss	閉じる	Descartar
+presence.kind.cloud	Cloud VM	クラウド VM	VM en la nube
+presence.kind.org	Cloud Hub	Cloud Hub	Cloud Hub
+presence.kind.selfhosted	Always-on computer	常時稼働のコンピューター	Ordenador siempre encendido
+presence.kind.desktop	Computer	コンピューター	Ordenador
+presence.home.here	{home} (this computer)	{home}（このコンピューター）	{home} (este ordenador)
+presence.home.kind	{home} ({kind})	{home}（{kind}）	{home} ({kind})
+action.state.reserved	Waiting to start	開始待ち	En espera de empezar
+action.state.running	Running	実行中	En curso
+action.state.succeeded	Done	完了	Hecho
+action.state.failed	Failed	失敗	Falló
+action.state.cancelled	Cancelled	キャンセル済み	Cancelado
+action.state.outcome.unknown	The service may have accepted this request. Check its result.	サービスがこのリクエストを受け付けた可能性があります。結果を確認してください。	Puede que el servicio haya aceptado esta solicitud. Comprueba su resultado.
+action.reason.timeout	It took too long and was stopped.	時間がかかりすぎたため停止しました。	Tardó demasiado y se detuvo.
+action.reason.provider.restart	The agent restarted before it finished.	完了前にエージェントが再起動しました。	El agente se reinició antes de terminar.
+action.reason.lease.changed	The bot moved to another machine before this finished.	完了前にボットが別のマシンに移動しました。	El bot se movió a otra máquina antes de que esto terminara.
+action.reason.pre.execution.denied	Needs approval before it can run.	実行前に承認が必要です。	Necesita aprobación antes de ejecutarse.
+action.reason.cancelled.by.user	You stopped it.	あなたが停止しました。	Lo detuviste.
+action.reason.cancelled.by.system	Backplane stopped it.	Backplane が停止しました。	Backplane lo detuvo.
+action.reason.reconciled.succeeded	Checked: it did happen.	確認済み：実行されていました。	Comprobado: sí se realizó.
+action.reason.reconciled.not.applied	Checked: it did not happen.	確認済み：実行されていませんでした。	Comprobado: no se realizó.
+fleet.current	{current} of {total} machines on {version}	{total} 台中 {current} 台が {version}	{current} de {total} máquinas en {version}
+fleet.rolling	Updating: {current} of {total} machines on {version} · {next} is next	更新中：{total} 台中 {current} 台が {version} · 次は {next}	Actualizando: {current} de {total} máquinas en {version} · sigue {next}
+fleet.draining	{machine} is restarting for an update · back shortly	{machine} は更新のため再起動中 · まもなく戻ります	{machine} se está reiniciando para actualizarse · vuelve enseguida
+fleet.away.behind	{machine} is off and still on {version}	{machine} はオフで、まだ {version} のままです	{machine} está apagada y sigue en {version}
+fleet.probation	This computer was just updated and is being checked until {until}	このコンピューターは更新直後で、{until} まで確認中です	Este ordenador se acaba de actualizar y se está comprobando hasta las {until}
+fleet.soak	The update is settling in · the next step starts after {until}	更新の安定を確認中 · 次の段階は {until} 以降に始まります	La actualización se está asentando · el siguiente paso empieza después de las {until}
+fleet.standby.lagging	Waiting for {machine} to catch up before the update finishes	更新の完了前に {machine} が追いつくのを待っています	Esperando a que {machine} se ponga al día para terminar la actualización
+fleet.refused.log.too.new	This computer cannot go back to {this}: its data was already upgraded. It needs {min} or newer.	このコンピューターは {this} に戻せません：データはすでに更新済みです。{min} 以降が必要です。	Este ordenador no puede volver a {this}: sus datos ya se actualizaron. Necesita {min} o posterior.
+fleet.refused.log.too.new.generic	This computer cannot go back to {this}: its data was already upgraded.	このコンピューターは {this} に戻せません：データはすでに更新済みです。	Este ordenador no puede volver a {this}: sus datos ya se actualizaron.
+fleet.machine.current	{machine} · {version}	{machine} · {version}	{machine} · {version}
+fleet.machine.older	{machine} · {version} · update waiting	{machine} · {version} · 更新待ち	{machine} · {version} · actualización pendiente
+fleet.machine.draining	{machine} · restarting	{machine} · 再起動中	{machine} · reiniciando
+fleet.machine.away	{machine} · {version} · off	{machine} · {version} · オフ	{machine} · {version} · apagada
+fleet.local.behind	This computer is still on {this} · {current} of {total} machines are on {version}	このコンピューターはまだ {this} です · {total} 台中 {current} 台が {version}	Este ordenador sigue en {this} · {current} de {total} máquinas están en {version}
+fleet.machine.unknown	{machine} · not seen since the update	{machine} · 更新以降、応答なし	{machine} · sin noticias desde la actualización
 gpui.settings.group.general	General	一般	General
 gpui.settings.group.agents	Agents	エージェント	Agentes
 gpui.settings.group.workspace	Workspace	ワークスペース	Espacio de trabajo
@@ -4509,6 +4581,7 @@ android.ctx.pct	ctx {pct}%	ctx {pct}%	ctx {pct}%
 android.project.gone	This folder is gone.	このフォルダーはもうありません。	Esta carpeta ya no existe.
 android.hub.setup.thiscomputer.named	This computer: {name}	このコンピューター: {name}	Este ordenador: {name}
 android.hub.setup.top.away	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which stays on when this computer sleeps.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動き、このコンピューターがスリープしても動き続けます。	Tus proyectos, KiCad y el hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono se ejecutan en {name}, que sigue encendido cuando este ordenador duerme.
+android.hub.setup.top.homeaway	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which is not answering right now.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動いていますが、現在応答がありません。	Tus proyectos, KiCad y hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono funcionan en {name}, que ahora mismo no responde.
 android.hub.setup.top.alone	Everything runs on this computer, while it is on. Add a Cloud VM or another computer of yours below to keep Uberbot, bots, reminders and phone alerts running while this one sleeps.	すべてこのコンピューターで、電源が入っている間だけ動きます。下でクラウド VM か別のコンピューターを追加すると、スリープ中も Uberbot、ボット、リマインダー、スマホへの通知が動き続けます。	Todo se ejecuta en este ordenador, mientras está encendido. Añade abajo una VM en la nube u otro ordenador tuyo para que Uberbot, los bots, los recordatorios y las alertas del teléfono sigan funcionando mientras este duerme.
 android.hub.setup.top.here	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run here too, so they stop when this computer sleeps.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知もここで動くため、このコンピューターがスリープすると止まります。	Tus proyectos, KiCad y el hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono también se ejecutan aquí, así que se detienen cuando este ordenador duerme.
 android.hub.setup.setup	Set up {name}	{name} をセットアップ	Configura {name}
@@ -4522,6 +4595,7 @@ android.hub.setup.signin.agents	Sign in agents	エージェントにサインイ
 android.hub.setup.signin.manage	Manage sign-ins	サインインを管理	Gestionar inicios de sesión
 android.hub.setup.step.move	3. Move Uberbot to {name}	3. Uberbot を {name} に移動	3. Mueve Uberbot a {name}
 android.hub.setup.step.move.moves	Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts. With no Uberbot yet, it is made first.	{name} に移動するもの: 常時稼働のアシスタント、ボット、ルーティン、リマインダー、スマホへの通知。Uberbot がまだない場合は先に作成されます。	Se mueve a {name}: tu asistente siempre activo, bots, rutinas, recordatorios y alertas del teléfono. Si aún no hay Uberbot, primero se crea.
+android.hub.setup.step.move.moves.plain	Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts.	{name} に移動するもの: 常時稼働のアシスタント、ボット、ルーティン、リマインダー、スマホへの通知。	Se mueve a {name}: tu asistente siempre activo, bots, rutinas, recordatorios y alertas del teléfono.
 android.hub.setup.step.move.stays	Stays on this computer: your projects, KiCad, repos and hardware.	このコンピューターに残るもの: プロジェクト、KiCad、リポジトリ、ハードウェア。	Se queda en este ordenador: tus proyectos, KiCad, repositorios y hardware.
 android.hub.setup.step.move.back	You can move it back at any time.	いつでも元に戻せます。	Puedes devolverlo en cualquier momento.
 android.hub.setup.step.move.first	Sign in at least one agent on {name} first (step 2).	まず {name} で少なくとも 1 つのエージェントにサインインしてください (手順 2)。	Primero inicia sesión en al menos un agente en {name} (paso 2).
@@ -4560,6 +4634,7 @@ android.hub.setup.rename.note	How this computer calls another: one word or a few
 android.hub.setup.uber.notlocal	Uberbot does not run on this computer	Uberbot はこのコンピューターで動いていません	Uberbot no se ejecuta en este ordenador
 android.hub.setup.uber.already	Uberbot already runs on this computer	Uberbot はすでにこのコンピューターで動いています	Uberbot ya se ejecuta en este ordenador
 android.hub.setup.uber.runs.on	Runs on {name}, which stays on when this computer sleeps. Bots, routines, reminders and phone alerts run there too.	{name} で動いており、このコンピューターがスリープしても動き続けます。ボット、ルーティン、リマインダー、スマホへの通知もそこで動きます。	Se ejecuta en {name}, que sigue encendido cuando este ordenador duerme. Los bots, las rutinas, los recordatorios y las alertas del teléfono también se ejecutan allí.
+android.hub.setup.uber.runs.on.away	Runs on {name}, which is not answering right now. What you send waits here and goes when it is back. It can be moved once {name} answers.	{name} で動いていますが、現在応答がありません。送信した内容はここで待機し、復帰後に送られます。{name} が応答すれば移動できます。	Funciona en {name}, que ahora mismo no responde. Lo que envíes espera aquí y sale cuando vuelva. Se podrá mover cuando {name} responda.
 android.hub.setup.uber.runs.here	Runs on this computer, so it stops when this computer sleeps. Bots, routines, reminders and phone alerts run here too.	このコンピューターで動いているため、スリープすると止まります。ボット、ルーティン、リマインダー、スマホへの通知もここで動きます。	Se ejecuta en este ordenador, así que se detiene cuando este ordenador duerme. Los bots, las rutinas, los recordatorios y las alertas del teléfono también se ejecutan aquí.
 android.hub.setup.uber.back	Move Uberbot back to this computer	Uberbot をこのコンピューターに戻す	Devolver Uberbot a este ordenador
 android.hub.setup.uber.move	Uberbot move	Uberbot の移動	Traslado de Uberbot
@@ -6513,6 +6588,156 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
     /// home.move.failed.note = Uberbot did not move: {note}
     static func home_move_failed_note(note: String) -> String { f("home.move.failed.note", ["note": note]) }
 
+    /// presence.awake = {bot} lives on {home}
+    static func presence_awake(bot: String, home: String) -> String { f("presence.awake", ["bot": bot, "home": home]) }
+
+    /// presence.awake.here = {bot} lives on this computer
+    static func presence_awake_here(bot: String) -> String { f("presence.awake.here", ["bot": bot]) }
+
+    /// presence.asleep = {bot} is asleep · {home} does not answer
+    static func presence_asleep(bot: String, home: String) -> String { f("presence.asleep", ["bot": bot, "home": home]) }
+
+    /// presence.asleep.since = {bot} is asleep · {home} has not answered since {time}
+    static func presence_asleep_since(bot: String, home: String, time: String) -> String { f("presence.asleep.since", ["bot": bot, "home": home, "time": time]) }
+
+    /// presence.asleep.queued = {bot} is asleep · {home} does not answer · {n} waiting to be sent
+    static func presence_asleep_queued(bot: String, home: String, n: String) -> String { f("presence.asleep.queued", ["bot": bot, "home": home, "n": n]) }
+
+    /// presence.asleep.since.queued = {bot} is asleep · {home} has not answered since {time} · {n} waiting to be sent
+    static func presence_asleep_since_queued(bot: String, home: String, time: String, n: String) -> String { f("presence.asleep.since.queued", ["bot": bot, "home": home, "time": time, "n": n]) }
+
+    /// presence.unreachable = {bot} cannot be reached · {home} does not answer
+    static func presence_unreachable(bot: String, home: String) -> String { f("presence.unreachable", ["bot": bot, "home": home]) }
+
+    /// presence.unreachable.since = {bot} cannot be reached · {home} has not answered since {time}
+    static func presence_unreachable_since(bot: String, home: String, time: String) -> String { f("presence.unreachable.since", ["bot": bot, "home": home, "time": time]) }
+
+    /// presence.unreachable.queued = {bot} cannot be reached · {home} does not answer · {n} waiting to be sent
+    static func presence_unreachable_queued(bot: String, home: String, n: String) -> String { f("presence.unreachable.queued", ["bot": bot, "home": home, "n": n]) }
+
+    /// presence.unreachable.since.queued = {bot} cannot be reached · {home} has not answered since {time} · {n} waiting to be sent
+    static func presence_unreachable_since_queued(bot: String, home: String, time: String, n: String) -> String { f("presence.unreachable.since.queued", ["bot": bot, "home": home, "time": time, "n": n]) }
+
+    /// presence.restarting = {home} is restarting · {bot} will be back shortly
+    static func presence_restarting(home: String, bot: String) -> String { f("presence.restarting", ["home": home, "bot": bot]) }
+
+    /// presence.moving = Moving {bot} to {to}…
+    static func presence_moving(bot: String, to: String) -> String { f("presence.moving", ["bot": bot, "to": to]) }
+
+    /// presence.moving.out = Moving {bot} to another machine…
+    static func presence_moving_out(bot: String) -> String { f("presence.moving.out", ["bot": bot]) }
+
+    /// presence.moving.checking = Moving {bot} to {to} · checking that it is ready
+    static func presence_moving_checking(bot: String, to: String) -> String { f("presence.moving.checking", ["bot": bot, "to": to]) }
+
+    /// presence.moving.copying = Moving {bot} to {to} · copying
+    static func presence_moving_copying(bot: String, to: String) -> String { f("presence.moving.copying", ["bot": bot, "to": to]) }
+
+    /// presence.moving.switching = Moving {bot} to {to} · switching over
+    static func presence_moving_switching(bot: String, to: String) -> String { f("presence.moving.switching", ["bot": bot, "to": to]) }
+
+    /// presence.moving.back = Bringing {bot} back to {to}…
+    static func presence_moving_back(bot: String, to: String) -> String { f("presence.moving.back", ["bot": bot, "to": to]) }
+
+    /// presence.moving.undoing = The move to {to} did not finish · putting {bot} back on {home}
+    static func presence_moving_undoing(to: String, bot: String, home: String) -> String { f("presence.moving.undoing", ["to": to, "bot": bot, "home": home]) }
+
+    /// presence.move.failed = {bot} did not move to {to}. It still lives on {home}.
+    static func presence_move_failed(bot: String, to: String, home: String) -> String { f("presence.move.failed", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.out = {bot} did not move. It still lives on {home}.
+    static func presence_move_failed_out(bot: String, home: String) -> String { f("presence.move.failed.out", ["bot": bot, "home": home]) }
+
+    /// presence.move.failed.target.away = {bot} did not move: {to} does not answer. Check that it is on and connected, then try again. {bot} still lives on {home}.
+    static func presence_move_failed_target_away(bot: String, to: String, home: String) -> String { f("presence.move.failed.target.away", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.target.probation = {bot} did not move: {to} has just been updated and is still being checked. Try again in a few minutes. {bot} still lives on {home}.
+    static func presence_move_failed_target_probation(bot: String, to: String, home: String) -> String { f("presence.move.failed.target.probation", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.log.too.old = {bot} did not move: {to} runs an older version of Backplane. Update it, then try again. {bot} still lives on {home}.
+    static func presence_move_failed_log_too_old(bot: String, to: String, home: String) -> String { f("presence.move.failed.log.too.old", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.proto.incompatible = {bot} did not move: {to} needs a newer version of Backplane. Update it, then try again. {bot} still lives on {home}.
+    static func presence_move_failed_proto_incompatible(bot: String, to: String, home: String) -> String { f("presence.move.failed.proto.incompatible", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.disk.full = {bot} did not move: {to} is short of disk space. Free some space there, then try again. {bot} still lives on {home}.
+    static func presence_move_failed_disk_full(bot: String, to: String, home: String) -> String { f("presence.move.failed.disk.full", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.provider.missing = {bot} did not move: {provider} is not signed in on {to}. Sign in there, then move {bot}. {bot} still lives on {home}.
+    static func presence_move_failed_provider_missing(bot: String, provider: String, to: String, home: String) -> String { f("presence.move.failed.provider.missing", ["bot": bot, "provider": provider, "to": to, "home": home]) }
+
+    /// presence.move.failed.already.moving = {bot} did not move: another move is still running. Wait for it to finish, then try again. {bot} still lives on {home}.
+    static func presence_move_failed_already_moving(bot: String, home: String) -> String { f("presence.move.failed.already.moving", ["bot": bot, "home": home]) }
+
+    /// presence.move.failed.unsafe.path = {bot} did not move: one of its files could not be copied safely. Nothing was changed. {bot} still lives on {home}.
+    static func presence_move_failed_unsafe_path(bot: String, home: String) -> String { f("presence.move.failed.unsafe.path", ["bot": bot, "home": home]) }
+
+    /// presence.move.failed.restarted.during.move = {bot} did not move: this computer restarted during the move. Nothing was lost. {bot} still lives on {home}.
+    static func presence_move_failed_restarted_during_move(bot: String, home: String) -> String { f("presence.move.failed.restarted.during.move", ["bot": bot, "home": home]) }
+
+    /// presence.move.failed.transfer.failed = {bot} did not move: the copy to {to} did not finish. Nothing was lost. Try again. {bot} still lives on {home}.
+    static func presence_move_failed_transfer_failed(bot: String, to: String, home: String) -> String { f("presence.move.failed.transfer.failed", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.not.paired = {bot} did not move: {to} is not securely linked to this computer. Pair them again in Settings, Machines, then try again. {bot} still lives on {home}.
+    static func presence_move_failed_not_paired(bot: String, to: String, home: String) -> String { f("presence.move.failed.not.paired", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.low.memory = {bot} did not move: {to} is short of memory. Close something there, then try again. {bot} still lives on {home}.
+    static func presence_move_failed_low_memory(bot: String, to: String, home: String) -> String { f("presence.move.failed.low.memory", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.act.move.here = Move {bot} to this computer
+    static func presence_act_move_here(bot: String) -> String { f("presence.act.move.here", ["bot": bot]) }
+
+    /// presence.home.here = {home} (this computer)
+    static func presence_home_here(home: String) -> String { f("presence.home.here", ["home": home]) }
+
+    /// presence.home.kind = {home} ({kind})
+    static func presence_home_kind(home: String, kind: String) -> String { f("presence.home.kind", ["home": home, "kind": kind]) }
+
+    /// fleet.current = {current} of {total} machines on {version}
+    static func fleet_current(current: String, total: String, version: String) -> String { f("fleet.current", ["current": current, "total": total, "version": version]) }
+
+    /// fleet.rolling = Updating: {current} of {total} machines on {version} · {next} is next
+    static func fleet_rolling(current: String, total: String, version: String, next: String) -> String { f("fleet.rolling", ["current": current, "total": total, "version": version, "next": next]) }
+
+    /// fleet.draining = {machine} is restarting for an update · back shortly
+    static func fleet_draining(machine: String) -> String { f("fleet.draining", ["machine": machine]) }
+
+    /// fleet.away.behind = {machine} is off and still on {version}
+    static func fleet_away_behind(machine: String, version: String) -> String { f("fleet.away.behind", ["machine": machine, "version": version]) }
+
+    /// fleet.probation = This computer was just updated and is being checked until {until}
+    static func fleet_probation(until: String) -> String { f("fleet.probation", ["until": until]) }
+
+    /// fleet.soak = The update is settling in · the next step starts after {until}
+    static func fleet_soak(until: String) -> String { f("fleet.soak", ["until": until]) }
+
+    /// fleet.standby.lagging = Waiting for {machine} to catch up before the update finishes
+    static func fleet_standby_lagging(machine: String) -> String { f("fleet.standby.lagging", ["machine": machine]) }
+
+    /// fleet.refused.log.too.new = This computer cannot go back to {this}: its data was already upgraded. It needs {min} or newer.
+    static func fleet_refused_log_too_new(this: String, min: String) -> String { f("fleet.refused.log.too.new", ["this": this, "min": min]) }
+
+    /// fleet.refused.log.too.new.generic = This computer cannot go back to {this}: its data was already upgraded.
+    static func fleet_refused_log_too_new_generic(this: String) -> String { f("fleet.refused.log.too.new.generic", ["this": this]) }
+
+    /// fleet.machine.current = {machine} · {version}
+    static func fleet_machine_current(machine: String, version: String) -> String { f("fleet.machine.current", ["machine": machine, "version": version]) }
+
+    /// fleet.machine.older = {machine} · {version} · update waiting
+    static func fleet_machine_older(machine: String, version: String) -> String { f("fleet.machine.older", ["machine": machine, "version": version]) }
+
+    /// fleet.machine.draining = {machine} · restarting
+    static func fleet_machine_draining(machine: String) -> String { f("fleet.machine.draining", ["machine": machine]) }
+
+    /// fleet.machine.away = {machine} · {version} · off
+    static func fleet_machine_away(machine: String, version: String) -> String { f("fleet.machine.away", ["machine": machine, "version": version]) }
+
+    /// fleet.local.behind = This computer is still on {this} · {current} of {total} machines are on {version}
+    static func fleet_local_behind(this: String, current: String, total: String, version: String) -> String { f("fleet.local.behind", ["this": this, "current": current, "total": total, "version": version]) }
+
+    /// fleet.machine.unknown = {machine} · not seen since the update
+    static func fleet_machine_unknown(machine: String) -> String { f("fleet.machine.unknown", ["machine": machine]) }
+
     /// gpui.imp.why.choose.image = {why} Choose an image instead.
     static func gpui_imp_why_choose_image(why: String) -> String { f("gpui.imp.why.choose.image", ["why": why]) }
 
@@ -8154,6 +8379,9 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
     /// android.hub.setup.top.away = Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which stays on when this computer sleeps.
     static func android_hub_setup_top_away(name: String) -> String { f("android.hub.setup.top.away", ["name": name]) }
 
+    /// android.hub.setup.top.homeaway = Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which is not answering right now.
+    static func android_hub_setup_top_homeaway(name: String) -> String { f("android.hub.setup.top.homeaway", ["name": name]) }
+
     /// android.hub.setup.setup = Set up {name}
     static func android_hub_setup_setup(name: String) -> String { f("android.hub.setup.setup", ["name": name]) }
 
@@ -8171,6 +8399,9 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
 
     /// android.hub.setup.step.move.moves = Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts. With no Uberbot yet, it is made first.
     static func android_hub_setup_step_move_moves(name: String) -> String { f("android.hub.setup.step.move.moves", ["name": name]) }
+
+    /// android.hub.setup.step.move.moves.plain = Moves to {name}: your always-on assistant, bots, routines, reminders and phone alerts.
+    static func android_hub_setup_step_move_moves_plain(name: String) -> String { f("android.hub.setup.step.move.moves.plain", ["name": name]) }
 
     /// android.hub.setup.step.move.first = Sign in at least one agent on {name} first (step 2).
     static func android_hub_setup_step_move_first(name: String) -> String { f("android.hub.setup.step.move.first", ["name": name]) }
@@ -8222,6 +8453,9 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
 
     /// android.hub.setup.uber.runs.on = Runs on {name}, which stays on when this computer sleeps. Bots, routines, reminders and phone alerts run there too.
     static func android_hub_setup_uber_runs_on(name: String) -> String { f("android.hub.setup.uber.runs.on", ["name": name]) }
+
+    /// android.hub.setup.uber.runs.on.away = Runs on {name}, which is not answering right now. What you send waits here and goes when it is back. It can be moved once {name} answers.
+    static func android_hub_setup_uber_runs_on_away(name: String) -> String { f("android.hub.setup.uber.runs.on.away", ["name": name]) }
 
     /// android.hub.setup.uber.stayed = {error}; Uberbot stayed on this computer
     static func android_hub_setup_uber_stayed(error: String) -> String { f("android.hub.setup.uber.stayed", ["error": error]) }

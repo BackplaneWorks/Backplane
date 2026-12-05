@@ -24,6 +24,28 @@ export interface HomeInfo {
   machines?: Array<{ name: string; kind?: string; note?: string; tone?: string }>;
 }
 
+/** A value of a presence line: `as: "time"` is unix ms, written as this browser's clock does. */
+export interface PresenceArg { k: string; v: string | number; as?: string }
+export interface PresenceAction { id: string; label_key: string; requires_interactive?: boolean }
+export interface PresenceMachine { mid: string; link?: string; name: string; here: boolean; online: boolean; queued: number; awaySince?: number }
+/** A bot's presence (feature `presence`, docs/PHONE-DATA.md): where it lives, where it works, its one line as a catalog key and values. */
+export interface PresenceInfo {
+  bid: string;
+  name: string;
+  home: { mid: string; name: string; kind: "cloud" | "org" | "selfhosted" | "desktop"; here: boolean; online: boolean; awaySince?: number };
+  state: string;
+  reason_code: string;
+  label_key: string;
+  args: PresenceArg[];
+  tone: string;
+  attention: boolean;
+  worksOn: PresenceMachine[];
+  standby: PresenceMachine[];
+  queued: number;
+  allowed_actions: PresenceAction[];
+  revision: string;
+}
+
 export interface HelloFrame {
   t: "hello";
   proto: string;
@@ -34,6 +56,7 @@ export interface HelloFrame {
   now: number;
   z?: string;
   home?: HomeInfo;
+  presence?: PresenceInfo | null;
   features?: string[];
   commands?: Array<{ word: string; label: string; desc: string }>;
   theme?: string;

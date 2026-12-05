@@ -7,7 +7,7 @@
 // - Foot Crew dock: 1-row Bub cat + name + status word + named/worded crew summary above Connected footer
 import { t } from "./i18n";
 import { needPress, parseNeed, type NeedAction } from "./swarm-need";
-import type { HomeInfo } from "./ws";
+import type { HomeInfo, PresenceInfo } from "./ws";
 
 /** The place of the chats that belong to no project (the hub's `sidebar::CHATS`): `thread.create {project: CHATS}` starts one. */
 export const CHATS = "chats";
@@ -136,6 +136,8 @@ export interface BotItem {
   about?: string;
   delete?: boolean;
   ask?: string;
+  /** The machine a bot lives on when it is not this one (the hub's mark: its short name for a chip, its full name, whether it answers). */
+  mark?: { short?: string; name?: string; away?: boolean } | null;
 }
 
 export interface RoomItem {
@@ -508,16 +510,22 @@ export function botNeedsAttention(
 }
 
 /** Plain, unmistakable status word and tone for a bot's mood (prefers hub `note` verbatim, never a cryptic dot alone). */
+/** The bots' mood words as the hub writes them, to their catalog keys. */
+const MOOD_WORD_KEYS: Record<string, string> = {
+  "resting": "bots.mood.sleep", "asleep": "bots.mood.asleep", "ready": "bots.mood.idle", "working": "bots.mood.work", "thinking": "bots.mood.think",
+  "needs you": "bots.mood.wait", "talking": "bots.mood.talk", "failed": "bots.mood.error", "away": "bots.mood.away", "unreachable": "bots.mood.unreachable", "unreachable": "bots.mood.unreachable",
+};
 export function botMoodWord(mood?: string, note?: string): { word: string; tone: "bad" | "run" | "dim" } {
   const tone: "bad" | "run" | "dim" =
     mood === "wait" || mood === "error" ? "bad" :
     mood === "work" || mood === "talk" ? "run" : "dim";
   const cleanNote = (note ?? "").trim();
-  if (cleanNote) return { word: cleanNote, tone };
+  // the hub's note is one of the bots' mood words in English: said from this client's catalog, as the desktop and the phones say it
+  if (cleanNote) return { word: MOOD_WORD_KEYS[cleanNote] ? t(MOOD_WORD_KEYS[cleanNote], cleanNote) : cleanNote, tone };
   if (mood === "wait" || mood === "error") return { word: t("sidebar.crew.asks", "asks"), tone: "bad" };
   if (mood === "work" || mood === "talk") return { word: t("sidebar.crew.working", "working"), tone: "run" };
-  if (mood === "sleep") return { word: "asleep", tone: "dim" };
-  return { word: "asleep", tone: "dim" };
+  if (mood === "idle") return { word: t("bots.mood.idle", "ready"), tone: "dim" };
+  return { word: t("bots.mood.sleep", "resting"), tone: "dim" };
 }
 
 /** Worded summary for the non-uber bots on the 1-row foot Crew dock (no cryptic unnamed icons). */
@@ -592,6 +600,27 @@ export interface HomeBannerState {
   text: string;
   isError: boolean;
   dismissible: boolean;
+}
+
+/** The values of a presence line as the catalog takes them: a time as this browser's clock writes it (HH:MM). */
+export function presenceVars(p: PresenceInfo): Record<string, string | number> {
+  const vars: Record<string, string | number> = {};
+  for (const a of p.args || []) {
+    if (a.as === "time" && typeof a.v === "number") {
+      const d = new Date(a.v);
+      vars[a.k] = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    } else vars[a.k] = a.v;
+  }
+  return vars;
+}
+
+/** The sidebar banner from the hub's presence: its key said from this client's catalog. Null while there is nothing to know, or for a key
+ *  this build has no words for (a newer hub's state is not drawn as a key). */
+export function presenceBannerState(p: PresenceInfo | null | undefined): HomeBannerState | null {
+  if (!p || !p.attention || !p.label_key) return null;
+  const text = t(p.label_key, "", presenceVars(p));
+  if (!text || text === p.label_key) return null;
+  return { text, isError: p.tone === "bad", dismissible: (p.allowed_actions || []).some((a) => a.id === "dismiss") };
 }
 
 /** Pure presentation state for the sidebar home status banner. */
@@ -1176,8 +1205,9 @@ export class SidebarView {
     this.el.append(hostRow, head, this.homeBanner, this.listEl, footer);
   }
 
-  public setHome(home: HomeInfo | null): void {
-    const st = homeBannerState(home);
+  /** The banner under the sidebar's head: the bot's presence line when the hub sends one, else (a hub from before it) the home's. */
+  public setHome(home: HomeInfo | null, presence?: PresenceInfo | null): void {
+    const st = presence ? presenceBannerState(presence) : homeBannerState(home);
     if (!st) {
       this.homeBanner.className = "bp-side-home bp-hidden";
       this.homeBanner.replaceChildren();
@@ -1540,6 +1570,17 @@ export class SidebarView {
       meta.append(name, st);
 
       row.append(cat, meta);
+      // where it lives, when that is another machine: the chip the desktop's row has, said in full to a screen reader
+      if (uber.mark?.short) {
+        const chip = document.createElement("span");
+        chip.className = "bp-crew-row-machine" + (uber.mark.away ? " bp-away" : "");
+        chip.textContent = uber.mark.short;
+        const where = t("presence.awake", "{bot} lives on {home}", { bot: uber.name, home: uber.mark.name || uber.mark.short });
+        chip.title = where;
+        chip.setAttribute("aria-label", where);
+        chip.setAttribute("data-testid", "crew-uber-machine");
+        row.appendChild(chip);
+      }
       row.addEventListener("click", () => this.cb.onSelectBot(uber));
       sec.appendChild(row);
       frag.appendChild(sec);

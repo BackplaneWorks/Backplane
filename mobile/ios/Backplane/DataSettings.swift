@@ -223,12 +223,14 @@ struct DataSettingsPageView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             DHeading(text: Tr.k("home.machine"))
                             let whereText = h.kind == "local" ? "\(h.name.isEmpty ? "This machine" : h.name) (this machine)" : (h.kind == "boat" ? "\(h.name.isEmpty ? "Cloud VM" : h.name) (Cloud VM)" : (h.name.isEmpty ? "Linked machine" : h.name))
-                            Text(whereText).dmono(13)
-                            if let away = h.awayLine() {
+                            Text(client.presence?.whereText ?? whereText).dmono(13)
+                            if let away = client.presence != nil ? client.presence?.line() : h.awayLine() {
                                 Text(away.text).dmono(11).foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)
                             }
-                            if h.canMoveHere {
-                                Button(Tr.k("home.move.here")) { Task { await client.moveHomeHere() } }
+                            if client.presenceStale { Text(Tr.k("presence.stale")).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("settings.home.stale") }
+                            // what may be pressed is what the hub offers on the presence (an older hub: the home's own flag)
+                            if client.presence?.offers("move_here") ?? h.canMoveHere {
+                                Button(client.presence.map { Tr.presence_act_move_here(bot: $0.name) } ?? Tr.k("home.move.here")) { Task { await client.moveHomeHere() } }
                                     .buttonStyle(DButton(primary: true)).accessibilityIdentifier("settings.home.move")
                             }
                         }

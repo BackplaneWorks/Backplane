@@ -31,7 +31,8 @@ struct DataMachinesSection: View {
         DPageRows(title: Tr.t("Machines"), idPrefix: "machines", rows: client.machines.rows, empty: Tr.t("Not connected")) { _, b, fields in
             await client.machines.act(action: b.action, value: b.value, fields: fields)
         }
-        .task(id: client.conn) { if client.conn == .online { await client.machines.load() } }
+        // read again when the bot's presence changed (its home moved): the rows name where it runs, and no push carries them
+        .task(id: "\(client.conn)-\(client.presence?.revision ?? "")") { if client.conn == .online { await client.machines.load() } }
         // while a sign-in there runs, its link, code and screen change without a press: the page is read again every 2 s, as the desktop redraws
         .task(id: "\(client.conn)-\(client.machines.busy)") {
             while client.conn == .online, client.machines.busy, !Task.isCancelled {

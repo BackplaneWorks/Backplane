@@ -207,6 +207,16 @@ async fn far_uber(hub: &Arc<Hub>) -> String {
     uber_shown("", &far)
 }
 
+/// The one uberbot as this hub shows it, `(id, name)`: its own, else the one a linked machine holds (the home is there), read from that
+/// machine's mirror; empty when there is none anywhere. One bot whichever machine is asked (net/presence.rs).
+pub async fn uber_named(hub: &Arc<Hub>) -> (String, String) {
+    if let Some(b) = of(hub) { let w = b.world().await; let u = w.uber_bot(); if !u.is_empty() { let n = w.bot(&u).map(|x| x.name.clone()).unwrap_or_default(); return (u, n) } }
+    let u = far_uber(hub).await;
+    if u.is_empty() { return Default::default() }
+    let mut name = String::new(); each_far(hub, |_, _, w| if name.is_empty() { if let Some(b) = w.bot(&u) { name = b.name.clone() } });
+    (u, name)
+}
+
 /// Delete bot's confirm, the same on every client (each shows it as it is, translated): the bot by name and exactly what `bots.delete`
 /// removes with it (rpc.rs `delete`: its threads, its routines, its home folder)
 pub fn delete_ask(name: &str) -> Value { json!({"title":format!("Delete {name}?"),"body":format!("This removes {name}'s threads, its routines and its home folder."),"yes":"Delete bot"}) }
@@ -219,7 +229,12 @@ pub async fn directory(hub: &Arc<Hub>) -> serde_json::Value {
     let uber = uber_shown(&uber, &far);
     each_far(hub, |_, mark, w| { let (bs, rs) = rows_of(w, &uber, mark); bots.extend(bs); rooms.extend(far_rooms(rs, &here_rooms)); });
     // a home move: the uberbot's row says where it is going (net/homemove.rs `moving_note`), as the desktop's sidebar does
-    if let Some((_, note)) = crate::net::homemove::moving_note(&hub.setting("home.moving").await.unwrap_or_default(), crate::hub::now_ms() / 1000) { if let Some(b) = bots.iter_mut().find(|b| b["uber"] == true && b["mark"].is_null()) { b["note"] = serde_json::json!(note) } }
+    if let Some(("work", _)) = crate::net::homemove::moving_note(&hub.setting("home.moving").await.unwrap_or_default(), crate::hub::now_ms() / 1000) { if let Some(b) = bots.iter_mut().find(|b| b["uber"] == true && b["mark"].is_null()) { b["note"] = serde_json::json!("working") } }
+    // (and asleep, or away on a cloud machine, while its home does not answer: the desktop row's words, present/screen.rs)
+    if let Some(b) = bots.iter_mut().find(|b| b["uber"] == true && b["mark"]["away"] == true) {
+        let (mood, note) = crate::present::screen::away_word(crate::present::screen::home_is_cloud(&hub.setting("home.at").await.unwrap_or_default(), &hub.setting(crate::net::alwayson::SETTING).await.unwrap_or_default()));
+        b["mood"] = serde_json::json!(mood); b["note"] = serde_json::json!(note);
+    }
     serde_json::json!({"bots":bots,"rooms":rooms})
 }
 /// A linked machine's rooms as listed here: a room shared across machines is kept on each under the same id, and this machine's copy is the one listed

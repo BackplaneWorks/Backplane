@@ -307,6 +307,45 @@ fun parseHome(o: JSONObject?): DHome? = o?.takeIf { it.optString("kind").isNotEm
     )
 }
 
+/** A bot's presence (feature `presence`, docs/PHONE-DATA.md): where it lives and its one line. The hub names the line by catalog key
+ *  (`label_key`) with its values (`args`); this app says it in its own language. Nothing here is decided by the phone. */
+data class DPresenceHome(val mid: String, val name: String, val kind: String, val here: Boolean, val online: Boolean)
+data class DPresence(
+    val bid: String, val name: String, val home: DPresenceHome?, val state: String, val labelKey: String,
+    val args: Map<String, Any>, val tone: String, val attention: Boolean, val actions: List<String>, val revision: String,
+) {
+    /** The line to draw; null while there is nothing to know or for a key this build has no words for (never a key on screen). */
+    fun line(): Pair<String, Boolean>? {
+        if (!attention || labelKey.isEmpty()) return null
+        val text = Tr.keyed(labelKey, args)
+        return if (text == labelKey) null else text to (tone == "bad")
+    }
+    fun offers(id: String) = id in actions
+    /** Where the bot lives, with what that machine is: "Desktop (this computer)", "cloud-vm (Cloud VM)". */
+    val whereText: String get() {
+        val h = home ?: return ""
+        if (h.here) return Tr.keyed("presence.home.here", mapOf("home" to h.name))
+        // the kind's word is picked at run time; a kind this build has no word for leaves the name alone (never a key on screen)
+        val kindKey = "presence.kind." + h.kind
+        return if (Tr.has(kindKey)) Tr.keyed("presence.home.kind", mapOf("home" to h.name, "kind" to Tr.key(kindKey))) else h.name
+    }
+}
+/** A presence value as the catalog takes it: `as: "time"` is unix ms, written as this phone's clock does. */
+fun presenceArg(a: JSONObject): Any =
+    if (a.optString("as") == "time") java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(a.optLong("v")))
+    else a.opt("v")?.takeIf { it != JSONObject.NULL } ?: ""
+fun parsePresence(o: JSONObject?): DPresence? = o?.takeIf { it.optString("bid").isNotEmpty() }?.let {
+    val args = LinkedHashMap<String, Any>()
+    it.optJSONArray("args")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { x -> args[x.optString("k")] = presenceArg(x) } }
+    val acts = it.optJSONArray("allowed_actions")?.let { a -> (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.optString("id") } } ?: emptyList()
+    DPresence(
+        bid = it.str("bid"), name = it.str("name"),
+        home = it.optJSONObject("home")?.let { h -> DPresenceHome(h.str("mid"), h.str("name"), h.str("kind"), h.optBoolean("here"), h.optBoolean("online", true)) },
+        state = it.str("state"), labelKey = it.str("label_key"), args = args, tone = it.str("tone"),
+        attention = it.optBoolean("attention"), actions = acts, revision = it.str("revision"),
+    )
+}
+
 /** A file sent with a message (the composer's Choose a file): uploaded to the hub first (`POST /attach`), then told to the agent as an
  *  `[attachment: <path>]` line under the words, the desktop's way; the hub lists them back on the entry as `attached` (data/1). */
 data class DAttachedFile(val name: String, val path: String) {
