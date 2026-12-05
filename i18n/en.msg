@@ -5735,3 +5735,11 @@ push.mail.snoozed = SNOOZED
 push.mail.none = No matching mail.
 push.mail.open = Open
 push.mail.done = Done
+
+# ---- skill pills: a $skill word drawn as a pill, in a message and in the draft ----
+skill.pill.kind = skill
+skill.pill.missing = No such skill here
+skill.pill.file = The agent reads this skill from its file
+skill.pill.ok = The agent loads this skill itself
+skill.pill.open = Open SKILL.md
+skill.pill.label = Skill {name}

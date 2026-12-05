@@ -86,6 +86,22 @@ pub fn thread_skill_scope(st: &State, thread: &str) -> (String, String, String, 
     (cwd, t.provider.clone(), t.project.clone(), bot, bound)
 }
 
+/// A thread's skills as its agent has them, for the `$skill` words of its messages and its draft: looked up once and kept for the messages of one answer.
+pub struct SkillScope { pub skills: Vec<crate::agents::skills::Found>, pub provider: String, pub isolated: bool }
+pub fn skill_scope(st: &State, thread: &str) -> SkillScope { skill_scope_of(skill_facts(st, thread)) }
+/// What `skill_scope_of` needs of the state: `(cwd, provider, project, bot, isolated, model)`. The folders are read after, outside the state's lock.
+pub fn skill_facts(st: &State, thread: &str) -> (String, String, String, String, bool, String) {
+    let (cwd, provider, project, bot, isolated) = thread_skill_scope(st, thread);
+    (cwd, provider, project, bot, isolated, st.threads.get(thread).map(|t| t.model.clone()).unwrap_or_default())
+}
+pub fn skill_scope_of((cwd, provider, project, bot, isolated, model): (String, String, String, String, bool, String)) -> SkillScope {
+    SkillScope { skills: crate::agents::skills::for_thread(&crate::agents::skills::popup_index(&cwd), &provider, &model, &project, &bot), provider, isolated }
+}
+/// The `$skill` words of `text` (a sent message, the draft) as references: agents/skills.rs `chips`.
+pub fn skill_refs(scope: &SkillScope, text: &str) -> Vec<Value> { crate::agents::skills::chips(&scope.skills, text, &scope.provider, scope.isolated) }
+/// Whether `text` has a `$name` word at all: the skills are looked up (folders are read) only then.
+pub fn has_skill_word(text: &str) -> bool { text.contains('$') && !crate::agents::skills::mention_tokens(text).is_empty() }
+
 /// What a popup row says about a thread, project or bot's thread: the one-sentence summary the writing model made of it (`summary.<id>`; 0.14's Sum.of), else `plain`.
 pub fn about(st: &State, id: &str, plain: String) -> String { st.settings.get(&format!("summary.{id}")).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or(plain, str::to_string) }
 

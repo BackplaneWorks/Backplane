@@ -1,0 +1,93 @@
+{
+  "about": "Cases every client passes for `$skill` pills (web/src/skill-pills.ts, native/gpui/src/screens/pills.rs, the hub's agents/skills.rs, mobile/ios and mobile/android). All text is ASCII, so an offset is the same in bytes and in UTF-16 units. Ranges are [start, end).",
+  "tokens": [
+    {"text": "", "want": []},
+    {"text": "$", "want": []},
+    {"text": "$ x", "want": []},
+    {"text": "$skill-creator", "want": [[0, 14, "$skill-creator"]]},
+    {"text": "Do we have a $skill-creator skill?", "want": [[13, 27, "$skill-creator"]]},
+    {"text": "use $pdf, then $kistack:kicad-pcb.", "want": [[4, 8, "$pdf"], [15, 33, "$kistack:kicad-pcb"]]},
+    {"text": "($a-b) [$c_d] \"$e\" '$f' `$g`", "want": [[1, 5, "$a-b"], [8, 12, "$c_d"], [15, 17, "$e"], [20, 22, "$f"], [25, 27, "$g"]]},
+    {"text": "a$b cost$5 x=$y", "want": []},
+    {"text": "$$a $a$b", "want": []},
+    {"text": "$HOME/bin $a.md $a/b $a=b", "want": []},
+    {"text": "$a. $b! $c? $d; $e} $f)", "want": [[0, 2, "$a"], [4, 6, "$b"], [8, 10, "$c"], [12, 14, "$d"], [16, 18, "$e"], [20, 22, "$f"]]},
+    {"text": "line\n$one\n\t$two", "want": [[5, 9, "$one"], [11, 15, "$two"]]},
+    {"text": "$5 $HOME $pdf:", "want": [[0, 2, "$5"], [3, 8, "$HOME"], [9, 14, "$pdf:"]]},
+    {"text": "{$a-b}", "want": []}
+  ],
+  "live": [
+    {"why": "typing the first letter after $", "prev": null, "old": "$", "new": "$s", "caret": 2, "want": 0},
+    {"why": "typing on", "prev": 0, "old": "$s", "new": "$sk", "caret": 3, "want": 0},
+    {"why": "a letter typed at a pill's end makes it text again", "prev": null, "old": "use $pdf", "new": "use $pdfx", "caret": 9, "want": 4},
+    {"why": "a space ends the word", "prev": 4, "old": "use $pdf", "new": "use $pdf ", "caret": 9, "want": null},
+    {"why": "punctuation typed after the word ends it", "prev": 4, "old": "use $pdf", "new": "use $pdf,", "caret": 9, "want": null},
+    {"why": "deleting the space after a pill leaves it a pill", "prev": null, "old": "use $pdf ", "new": "use $pdf", "caret": 8, "want": null},
+    {"why": "backspace in the word being typed keeps it text", "prev": 4, "old": "use $pdfx", "new": "use $pdf", "caret": 8, "want": 4},
+    {"why": "deleting down to the bare $ ends it", "prev": 0, "old": "$s", "new": "$", "caret": 1, "want": null},
+    {"why": "a whole word pasted is a pill at once", "prev": null, "old": "use ", "new": "use $pdf", "caret": 8, "want": null},
+    {"why": "a pick replaces the word and adds a space", "prev": 4, "old": "use $pd", "new": "use $pdf-tools ", "caret": 15, "want": null},
+    {"why": "pasted text with a space in it is no typing", "prev": null, "old": "", "new": "$a-b and", "caret": 8, "want": null},
+    {"why": "the caret leaving the word ends it", "prev": 4, "old": "use $pdf", "new": "use $pdf", "caret": 2, "want": null},
+    {"why": "the caret at the word's start is out of it", "prev": 4, "old": "use $pdf", "new": "use $pdf", "caret": 4, "want": null},
+    {"why": "the caret still in the word keeps it", "prev": 4, "old": "use $pdf", "new": "use $pdf", "caret": 6, "want": 4},
+    {"why": "the caret at the word's end keeps it", "prev": 4, "old": "use $pdf", "new": "use $pdf", "caret": 8, "want": 4},
+    {"why": "nothing was live", "prev": null, "old": "use $pdf", "new": "use $pdf", "caret": 8, "want": null},
+    {"why": "a $ typed before a word", "prev": null, "old": "a-b", "new": "$a-b", "caret": 1, "want": 0},
+    {"why": "typing elsewhere", "prev": null, "old": "use $pdf now", "new": "use $pdf nowx", "caret": 13, "want": null},
+    {"why": "typing in the middle of a word", "prev": null, "old": "$a-b", "new": "$ax-b", "caret": 3, "want": 0},
+    {"why": "a letter typed twice", "prev": 0, "old": "$aa", "new": "$aaa", "caret": 4, "want": 0}
+  ],
+  "pills": [
+    {"text": "use $pdf and $made-up and $HOME", "known": ["$pdf", "$made-up"], "live": null, "want": [[4, 8], [13, 21]]},
+    {"text": "use $pdf and $made-up", "known": ["$pdf", "$made-up"], "live": 13, "want": [[4, 8]]},
+    {"text": "use $pdf and $pdf", "known": ["$pdf"], "live": 4, "want": [[13, 17]]},
+    {"text": "nothing here", "known": ["$pdf"], "live": null, "want": []},
+    {"text": "$pdf", "known": [], "live": null, "want": []}
+  ],
+  "nearest": [
+    {"pills": [[4, 8]], "at": 3, "want": 3},
+    {"pills": [[4, 8]], "at": 4, "want": 4},
+    {"pills": [[4, 8]], "at": 5, "want": 4},
+    {"pills": [[4, 8]], "at": 6, "want": 8},
+    {"pills": [[4, 8]], "at": 7, "want": 8},
+    {"pills": [[4, 8]], "at": 8, "want": 8},
+    {"pills": [[4, 8], [13, 21]], "at": 15, "want": 13}
+  ],
+  "caret": [
+    {"why": "Left from a pill's end", "pills": [[4, 8]], "prev": 8, "next": 7, "want": 4},
+    {"why": "Right from a pill's start", "pills": [[4, 8]], "prev": 4, "next": 5, "want": 8},
+    {"why": "a tap in its first half", "pills": [[4, 8]], "prev": 20, "next": 5, "want": 4},
+    {"why": "a tap in its second half", "pills": [[4, 8]], "prev": 0, "next": 7, "want": 8},
+    {"why": "outside a pill", "pills": [[4, 8]], "prev": 0, "next": 9, "want": 9},
+    {"why": "onto an edge", "pills": [[4, 8]], "prev": 0, "next": 4, "want": 4},
+    {"why": "no pills", "pills": [], "prev": 3, "next": 2, "want": 2}
+  ],
+  "selection": [
+    {"pills": [[4, 8]], "start": 2, "end": 6, "want": [2, 8]},
+    {"pills": [[4, 8]], "start": 6, "end": 10, "want": [4, 10]},
+    {"pills": [[4, 8]], "start": 5, "end": 7, "want": [4, 8]},
+    {"pills": [[4, 8], [13, 21]], "start": 6, "end": 15, "want": [4, 21]},
+    {"pills": [[4, 8]], "start": 0, "end": 4, "want": [0, 4]},
+    {"pills": [[4, 8]], "start": 6, "end": 6, "want": [8, 8]},
+    {"pills": [[4, 8]], "start": 5, "end": 5, "want": [4, 4]}
+  ],
+  "backspace": [
+    {"pills": [[4, 8]], "caret": 8, "want": [4, 8]},
+    {"pills": [[4, 8]], "caret": 9, "want": null},
+    {"pills": [[4, 8]], "caret": 4, "want": null},
+    {"pills": [], "caret": 8, "want": null}
+  ],
+  "delete": [
+    {"pills": [[4, 8]], "caret": 4, "want": [4, 8]},
+    {"pills": [[4, 8]], "caret": 8, "want": null},
+    {"pills": [[4, 8]], "caret": 3, "want": null}
+  ],
+  "step": [
+    {"pills": [[4, 8]], "caret": 8, "dir": -1, "want": 4},
+    {"pills": [[4, 8]], "caret": 4, "dir": 1, "want": 8},
+    {"pills": [[4, 8]], "caret": 4, "dir": -1, "want": null},
+    {"pills": [[4, 8]], "caret": 8, "dir": 1, "want": null},
+    {"pills": [[4, 8]], "caret": 9, "dir": -1, "want": null}
+  ]
+}

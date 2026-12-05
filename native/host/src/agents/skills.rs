@@ -405,18 +405,43 @@ pub fn status(ss: &[Found], word: &str, provider: &str, isolated: bool) -> Optio
     let f = lookup(ss, word).filter(|f| f.user)?; Some((f.clone(), if native(f, provider, isolated) { "" } else { "read from file" }))
 }
 
-/// Chips for the `$skill` words of a sent message: `{word, kind:"skill", id:"", label, note}`. A lower-case word with a dash or colon that names nothing says so (`$HOME`, `$5` are left alone).
+/// The `$name` words of `text` as byte ranges (the `$` to the name's end), in order: a `$` at the start, after white space or after an opening bracket or
+/// quote, then the name (`namec`), ended by the end, white space or closing punctuation, so `$HOME/x`, `$a.md` and `a$b` are no words. The clients cut a
+/// message and a draft with the same rule (test/fixtures/skill_pills.json holds the cases they all pass).
+pub fn mention_tokens(text: &str) -> Vec<(usize, usize)> {
+    let b = text.as_bytes(); let mut out = vec![]; let mut i = 0;
+    let closes = |at: usize| match text[at..].chars().next() {
+        None => true,
+        Some('.') => !b.get(at + 1).is_some_and(u8::is_ascii_alphanumeric),
+        Some(c) => c.is_whitespace() || matches!(c, ',' | ';' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '`'),
+    };
+    while i < b.len() {
+        if b[i] != b'$' || !text[..i].chars().next_back().map_or(true, |c| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '`')) { i += 1; continue }
+        let mut e = i + 1; while e < b.len() && namec(b[e] as char) { e += 1 }
+        if e > i + 1 && closes(e) { out.push((i, e)) }
+        i = e.max(i + 1);
+    }
+    out
+}
+
+/// What a client says of a mentioned skill when the pointer is over its pill: the description, kept to a few lines.
+fn pill_desc(d: &str) -> String { let d = d.split_whitespace().collect::<Vec<_>>().join(" "); if d.chars().count() > 280 { format!("{}…", d.chars().take(279).collect::<String>().trim_end()) } else { d } }
+
+/// The `$skill` words of a sent message or a draft, once each: `{word, kind:"skill", id:"", label, name, note, state, desc, path}`. `word` is the word as
+/// written (the clients draw a pill in its place), `name` the skill's full name, and `state` how it stands for the thread's provider: `ok` (the provider
+/// loads it), `file` (the agent is told to read its SKILL.md; `note` says so) or `missing`: a lower-case word with a dash or colon that names nothing
+/// (`$HOME` and `$5` are left alone).
 pub fn chips(ss: &[Found], text: &str, provider: &str, isolated: bool) -> Vec<Value> {
-    let mut out: Vec<Value> = vec![]; let mut seen: Vec<String> = vec![];
-    for w in text.split(|c: char| c.is_whitespace()) {
-        let w = w.trim_start_matches(|c| matches!(c, '(' | '[' | '"' | '\'' | '`')); let n = mention_name(w);
-        if n.is_empty() || seen.contains(&n) { continue } seen.push(n.clone());
-        let (label, note) = match status(ss, &n, provider, isolated) {
-            Some((f, note)) => (f.name, note.to_string()),
-            None if n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == ':') && (n.contains('-') || n.contains(':')) => (n.clone(), "no such skill here".to_string()),
-            None => continue,
-        };
-        out.push(json!({"word": format!("${n}"), "kind": "skill", "id": "", "label": if note.is_empty() { label } else { format!("{label} · {note}") }, "note": note}));
+    let mut out: Vec<Value> = vec![]; let mut seen: Vec<&str> = vec![];
+    for (a, e) in mention_tokens(text) {
+        let (word, n) = (&text[a..e], &text[a + 1..e]);
+        if seen.contains(&word) { continue } seen.push(word);
+        match status(ss, n, provider, isolated) {
+            Some((f, note)) => out.push(json!({"word": word, "kind": "skill", "id": "", "label": f.name, "name": f.name, "note": note, "state": if note.is_empty() { "ok" } else { "file" }, "desc": pill_desc(&f.description), "path": f.path})),
+            None if n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == ':') && (n.contains('-') || n.contains(':')) =>
+                out.push(json!({"word": word, "kind": "skill", "id": "", "label": n, "name": n, "note": "no such skill here", "state": "missing", "desc": "", "path": ""})),
+            None => {}
+        }
     }
     out
 }
@@ -527,10 +552,24 @@ mod tests {
         assert_eq!(prepare("cost $5", &ss, "claude", false), "cost $5");
     }
     #[test] fn chips_say_how_the_provider_gets_each_skill() {
-        let ss = vec![f("unslop", Kind::ClaudeUser, "g"), f("cdx", Kind::Codex, "g")];
-        let c = chips(&ss, "a $unslop b $cdx c $made-up d $HOME e $5 f $unslop", "claude", false);
-        assert_eq!(c.len(), 3); assert_eq!((c[0]["label"].as_str(), c[0]["note"].as_str()), (Some("unslop"), Some("")));
-        assert_eq!(c[1]["note"], "read from file"); assert_eq!(c[2]["note"], "no such skill here"); assert!(c[2]["label"].as_str().unwrap().contains("made-up"));
+        let ss = vec![f("unslop", Kind::ClaudeUser, "g"), f("cdx", Kind::Codex, "g"), f("pk:review", Kind::ClaudePlugin, "p")];
+        let c = chips(&ss, "a $unslop b $cdx c $made-up, d $HOME e $5 f $unslop ($review) $a.md $HOME/made-up", "claude", false);
+        assert_eq!(c.len(), 4, "{c:?}"); assert_eq!((c[0]["word"].as_str(), c[0]["label"].as_str(), c[0]["note"].as_str(), c[0]["state"].as_str()), (Some("$unslop"), Some("unslop"), Some(""), Some("ok")));
+        assert_eq!((c[0]["desc"].as_str(), c[0]["path"].as_str()), (Some("unslop does things"), Some("/s/unslop/SKILL.md")));
+        assert_eq!((c[1]["note"].as_str(), c[1]["state"].as_str()), (Some("read from file"), Some("file")));
+        assert_eq!((c[2]["word"].as_str(), c[2]["note"].as_str(), c[2]["state"].as_str(), c[2]["label"].as_str()), (Some("$made-up"), Some("no such skill here"), Some("missing"), Some("made-up")));
+        assert_eq!((c[3]["word"].as_str(), c[3]["name"].as_str()), (Some("$review"), Some("pk:review")), "the word as written, the skill's full name");
+        let long = Found { description: "word ".repeat(100), ..f("long-one", Kind::ClaudeUser, "g") };
+        let d = chips(&[long], "$long-one", "claude", false)[0]["desc"].as_str().unwrap().to_string(); assert!(d.chars().count() <= 280 && d.ends_with('…'), "{d}");
+    }
+    #[test] fn the_words_of_a_text_are_cut_as_every_client_cuts_them() {
+        let cases: Value = serde_json::from_str(include_str!("../../../../test/fixtures/skill_pills.json")).unwrap();
+        for c in cases["tokens"].as_array().unwrap() {
+            let text = c["text"].as_str().unwrap();
+            let got: Vec<Value> = mention_tokens(text).into_iter().map(|(a, e)| json!([a, e, &text[a..e]])).collect();
+            assert_eq!(Value::Array(got), c["want"], "{text:?}");
+        }
+        assert_eq!(mention_tokens("日本語 $pdf と"), vec![(10, 14)]);
     }
     #[test] fn the_popup_searches_groups_and_offers_an_install_row() {
         let ss = vec![f("unslop", Kind::ClaudeUser, "Claude · yours"), f("zeta", Kind::Codex, "Codex · yours"), f("pk:slopless", Kind::ClaudePlugin, "Claude · plugin pk"), f("own", Kind::Hub, "Backplane")];

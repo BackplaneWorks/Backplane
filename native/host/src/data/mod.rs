@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs"];
 const PREVIEW: usize = 140;
 const ASK_SCAN: usize = 4000;
 
@@ -515,7 +515,7 @@ fn row_entry_hid_with(r: &crate::model::Row, bot: bool, backend: &HashSet<String
             if let Some((to, quote, body)) = crate::bots::reply::of(&r.text) {
                 en["text"] = json!(shown_text(&body)); en["replyTo"] = json!({"id": to, "quote": quote.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")});
             }
-            with_refs_catalog(&mut en, catalog);
+            with_refs_catalog(&mut en, catalog); with_skill_refs(&mut en, &r.thread);
             with_attached(&mut en, &r.text);
         }
         if crate::present::thread::hidden(bot, &r.id, &r.role, &r.text) || (bot && backend.contains(&r.id)) { en["agentOnly"] = json!(true) }
@@ -578,6 +578,28 @@ fn with_refs_catalog(en: &mut Value, catalog: &std::cell::OnceCell<Value>) {
 }
 
 fn with_refs(en: &mut Value) { with_refs_with(en, None); }
+
+/// A thread's skills for the `$skill` words of its messages and its draft (session/mention.rs `skill_scope`), kept two seconds: a page of messages asks once.
+/// The state is read under its lock; the skill folders after it.
+pub(crate) fn skill_scope_of(thread: &str) -> Option<std::sync::Arc<crate::session::composer::mention::SkillScope>> {
+    use crate::session::composer::mention as m; use std::sync::{Arc, Mutex, OnceLock}; use std::time::{Duration, Instant};
+    static MEMO: OnceLock<Mutex<HashMap<String, (Instant, Arc<m::SkillScope>)>>> = OnceLock::new();
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some((at, s)) = memo.lock().unwrap().get(thread) { if at.elapsed() < Duration::from_secs(2) { return Some(s.clone()) } }
+    let facts = crate::statehost::policies()?.with_state(|st| m::skill_facts(st, thread))?;
+    let scope = Arc::new(m::skill_scope_of(facts));
+    let mut g = memo.lock().unwrap(); if g.len() > 64 { g.clear() } g.insert(thread.to_string(), (Instant::now(), scope.clone()));
+    Some(scope)
+}
+/// The `$skill` words of a user entry's shown text, after its model references (feature `skillrefs`; docs/PHONE-DATA.md, Skill pills).
+fn with_skill_refs(en: &mut Value, thread: &str) {
+    let text = en["text"].as_str().unwrap_or("");
+    if !crate::session::composer::mention::has_skill_word(text) { return }
+    let Some(scope) = skill_scope_of(thread) else { return };
+    let refs = crate::session::composer::mention::skill_refs(&scope, text);
+    if refs.is_empty() { return }
+    match en.get_mut("refs").and_then(Value::as_array_mut) { Some(a) => a.extend(refs), None => en["refs"] = Value::Array(refs) }
+}
 
 /// What of a message there is to copy (feature `copy`, md/copy.rs `spans`): `copy: [{text, cmd}]`, each fenced block and each inline code span with a
 /// kind, in order; left out when there is none. A phone that draws the Markdown itself gives a span a copy button when its text is listed.
@@ -835,7 +857,7 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     if voice.is_object() { p["voice"] = voice.clone() } // dictated (voice/mark.rs): the agent is told
     rpc(hub, c, "turn.start", p).await?;
     let mut e = json!({"id":msg,"kind":"user","text":shown_text(body),"at":now_ms()});
-    with_refs(&mut e); with_attached(&mut e, body);
+    with_refs(&mut e); if !far { with_skill_refs(&mut e, thread) } with_attached(&mut e, body);
     if let Some((_, r)) = &rto { e["replyTo"] = r.clone() }
     if voice.is_object() { e["voice"] = voice.clone() }
     if !meta.is_empty() { e["attachments"] = json!(meta) }
@@ -1146,12 +1168,12 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
                     let push_raw = e.get("push").filter(|v| v.is_object()).map(|v| format!("push{v}")).unwrap_or_default();
                     if let Some(p) = crate::present::mailpush::card(id, &push_raw, s(&e, "text"), e["at"].as_u64().unwrap_or(0)) { en["push"] = p }
                 }
-                if kind == "user" { with_refs(&mut en); if let Some(x) = recalled(id) { if let Some(c) = x.get("clientId") { en["clientId"] = c.clone() } } }
+                if kind == "user" { with_refs(&mut en); with_skill_refs(&mut en, &th); if let Some(x) = recalled(id) { if let Some(c) = x.get("clientId") { en["clientId"] = c.clone() } } }
                 let replaced = if kind == "assistant" { subs.live.get_mut(&th).and_then(|l| l.finished()) } else { None };
                 if let Some(n) = replaced { en["replaces"] = json!(Streams::id(&th, n)) }
                 if replaced.is_some() || kind != "assistant" || !s(&e, "text").trim().is_empty() { entry = Some(en) }
             }
-            "MessageAttached" => { let id = s(&e, "msg"); let mut en = json!({"id":id,"kind":"user","text":"","at":ms(e["at"].as_u64().unwrap_or(0)),"attachments":e["attachments"]}); if let Some(x) = recalled(id) { en["text"] = x["text"].clone(); if let Some(c) = x.get("clientId") { en["clientId"] = c.clone() } } with_refs(&mut en); entry = Some(en) }
+            "MessageAttached" => { let id = s(&e, "msg"); let mut en = json!({"id":id,"kind":"user","text":"","at":ms(e["at"].as_u64().unwrap_or(0)),"attachments":e["attachments"]}); if let Some(x) = recalled(id) { en["text"] = x["text"].clone(); if let Some(c) = x.get("clientId") { en["clientId"] = c.clone() } } with_refs(&mut en); with_skill_refs(&mut en, &th); entry = Some(en) }
             "ActivityLogged" => entry = {
                 let (tone, kind, sum) = (s(&e, "tone"), s(&e, "kind"), s(&e, "summary"));
                 if crate::present::thread::snap_line(sum).is_some() { restore_push(hub, &th, s(&e, "act")).await } // the turn's snapshot: no row; its message gains Restore to before this
