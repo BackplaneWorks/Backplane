@@ -253,12 +253,14 @@ static CJK_FACES: [&[u8]; 0] = [];
 /// Registers the bundled faces; logs GPUI_LOG {"font":...,"loaded":bool} for each family (loudly false when the family did not appear).
 pub fn load_fonts(cx: &mut App) {
     let mut sets: Vec<(&str, Vec<&'static [u8]>)> = vec![(MONO, vec![MONO_REGULAR, MONO_BOLD])];
-    if !CJK_FACES.is_empty() { sets.push((CJK, CJK_FACES.to_vec())); }
+    let have_cjk = !CJK_FACES.is_empty() && cx.text_system().all_font_names().iter().any(|n| n == CJK);
+    if !CJK_FACES.is_empty() && !have_cjk { sets.push((CJK, CJK_FACES.to_vec())); }
     for (family, faces) in sets {
         let added = cx.text_system().add_fonts(faces.into_iter().map(std::borrow::Cow::Borrowed).collect());
         let loaded = added.is_ok() && cx.text_system().all_font_names().iter().any(|n| n == family);
         match added { Ok(()) => eprintln!("GPUI_LOG {{\"font\":\"{family}\",\"loaded\":{loaded}}}"), Err(e) => eprintln!("GPUI_LOG {{\"font\":\"{family}\",\"loaded\":false,\"error\":{}}}", Value::String(format!("{e:#}"))) }
     }
+    if have_cjk { eprintln!("GPUI_LOG {{\"font\":\"{CJK}\",\"loaded\":true}}"); }
 }
 /// JetBrains Mono with ligatures (calt) off; CJK and anything it lacks falls back (on Linux to the bundled Noto Sans CJK JP when nothing installed has it).
 pub fn mono_font() -> Font {

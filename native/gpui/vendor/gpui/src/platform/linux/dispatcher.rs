@@ -27,9 +27,12 @@ pub(crate) struct LinuxDispatcher {
 impl LinuxDispatcher {
     pub fn new(main_sender: Sender<Runnable>) -> Self {
         let (background_sender, background_receiver) = flume::unbounded::<Runnable>();
+        // Cap background workers to 4 (a UI client does not benefit from 32+ threads, and each
+        // thread creates a multi-MB glibc malloc arena + stack).
         let thread_count = std::thread::available_parallelism()
             .map(|i| i.get())
-            .unwrap_or(1);
+            .unwrap_or(1)
+            .clamp(2, 4);
 
         let mut background_threads = (0..thread_count)
             .map(|i| {

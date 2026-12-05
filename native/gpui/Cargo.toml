@@ -67,6 +67,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
+# blade-graphics 0.7.1 with one change in src/vulkan/init.rs: skip ray-tracing extensions (saves libnvidia-rtcore + libcuda RSS)
+blade-graphics = { path = "vendor/blade-graphics" }
 # gpui 0.2.2 with one change in build.rs: a Windows client cross-built on Linux embeds the shader bytes fxc made on Windows (vendor/gpui/PATCH.md)
 gpui = { path = "vendor/gpui" }
 # zed-xim 0.4.0-zed and xim-ctext 0.3.0, gpui's XIM client: COMPOUND_TEXT decoded by its sets (Latin-1 by default, not UTF-8), and an undecodable

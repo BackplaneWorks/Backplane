@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 
 const MAX_OPS: usize = 20000;
 const MAX_DEPTH: usize = 96;
-pub const BASES: usize = 16;
+pub const BASES: usize = 4;
 const FIELDS: [&str; 4] = ["shown", "session", "window", "overlay"];
 
 /// The last bodies received, by token, bounded, plus the newest token per view target so

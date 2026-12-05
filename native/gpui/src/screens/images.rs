@@ -8,7 +8,7 @@ use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, net::TcpStream, s
 pub const MAX_BYTES: usize = 24 << 20;
 /// What the cache may hold, counted as drawn (width x height x 4: GPUI keeps each image decoded, and again in its texture atlas), and how
 /// many fetches run at once.
-pub const CACHE_BYTES: usize = 256 << 20;
+pub const CACHE_BYTES: usize = 32 << 20;
 pub const WORKERS: usize = 4;
 
 #[derive(Clone)]
