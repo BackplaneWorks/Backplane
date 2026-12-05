@@ -22,6 +22,7 @@ pub const PEER_FEATURES: &[&str] = &[
     "designWatch",
     "sharedSettings",
     "binBlob",
+    "farDelta",
 ];
 
 /// Supported `/far/ws` wire protocol version range.

@@ -12,19 +12,139 @@
 use super::{far::{self, Got, Item}, origin};
 use crate::{api::FarView, model::{Model, Page, Row}, store::Store};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex, RwLock}};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, RwLock,
+    },
+};
+
+/// Maximum cached `(thread, cap)` newest-page entries per linked machine.
+const HOT_CACHE_CAP: usize = 256;
+type Tip = (usize, u32, usize, u32);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub invalidations: u64,
+    pub prefetches: u64,
+}
+
+#[derive(Default)]
+struct CacheCounters {
+    hits: AtomicU64,
+    misses: AtomicU64,
+    invalidations: AtomicU64,
+    prefetches: AtomicU64,
+}
+impl CacheCounters {
+    fn snapshot(&self) -> CacheStats {
+        CacheStats {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+            invalidations: self.invalidations.load(Ordering::Relaxed),
+            prefetches: self.prefetches.load(Ordering::Relaxed),
+        }
+    }
+}
+
+struct CachedPage {
+    tip: Tip,
+    page: Page,
+    used: u64,
+}
+
+#[derive(Default)]
+struct HotPageCache {
+    tick: u64,
+    entries: HashMap<(String, usize), CachedPage>,
+}
+impl HotPageCache {
+    fn get(&mut self, thread: &str, cap: usize, tip: Tip) -> Option<Page> {
+        let key = (thread.to_string(), cap);
+        let entry = self.entries.get_mut(&key)?;
+        if entry.tip != tip {
+            self.entries.remove(&key);
+            return None;
+        }
+        self.tick += 1;
+        entry.used = self.tick;
+        Some(entry.page.clone())
+    }
+    fn has_fresh(&self, thread: &str, cap: usize, tip: Tip) -> bool {
+        self.entries
+            .get(&(thread.to_string(), cap))
+            .is_some_and(|e| e.tip == tip)
+    }
+    fn put(&mut self, thread: &str, cap: usize, tip: Tip, page: Page) {
+        let key = (thread.to_string(), cap);
+        if self.entries.len() >= HOT_CACHE_CAP && !self.entries.contains_key(&key) {
+            if let Some(victim) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| v.used)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&victim);
+            }
+        }
+        self.tick += 1;
+        let used = self.tick;
+        self.entries.insert(key, CachedPage { tip, page, used });
+    }
+    fn invalidate_thread(&mut self, thread: &str) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|(t, _), _| t != thread);
+        before.saturating_sub(self.entries.len())
+    }
+    fn clear(&mut self) -> usize {
+        let n = self.entries.len();
+        self.entries.clear();
+        n
+    }
+}
+
+/// Extract the mirrored thread id touched by a renamed event, if any.
+fn touched_thread(e: &Value) -> Option<&str> {
+    let kind = e["$"].as_str()?;
+    let key = match kind {
+        "ThreadCreated" | "ThreadRenamed" | "ThreadProjectSet" | "ThreadSettled"
+        | "ThreadUnsettled" | "ThreadWoke" | "ThreadArchived" | "ThreadPinned"
+        | "ThreadForked" | "ThreadDeleted" | "ModesSet" | "ProviderSet"
+        | "ThreadParentSet" | "ThreadLaunched" => "id",
+        "MessagePosted" | "MessageFrom" | "TurnChanged" | "PendingChanged"
+        | "ActivityLogged" | "TurnQueued" | "QueueTaken" | "QueueEdited"
+        | "QueueRemoved" | "QueueMoved" | "QueueTakenOne" | "TodosChanged"
+        | "TodosSet" | "WorkSet" | "AskOpened" => "thread",
+        _ => return None,
+    };
+    e[key].as_str().filter(|s| !s.is_empty())
+}
 
 /// One mirror. The writer (epoch, head, the items file) is behind its own lock, held through the fsyncs of `take` and
 /// nothing else; the derived events store is read without any lock (`Store` readers never wait for a writer); the
 /// `Model` has a read-write lock held only to apply or to read an index. So a view of a mirrored thread never waits for a
 /// disk write, and one link never waits for another.
-struct Mirror { w: Mutex<Writer>, events: Store, model: RwLock<Model>, bots: RwLock<crate::bots::world::World> }
+struct Mirror {
+    w: Mutex<Writer>,
+    events: Store,
+    model: RwLock<Model>,
+    bots: RwLock<crate::bots::world::World>,
+    pages: Mutex<HotPageCache>,
+}
 struct Writer { epoch: String, head: u64, items: Store }
-pub struct FarStore { dir: PathBuf, m: RwLock<HashMap<String, Arc<Mirror>>> }
+pub struct FarStore {
+    dir: PathBuf,
+    m: RwLock<HashMap<String, Arc<Mirror>>>,
+    stats: CacheCounters,
+}
 
-/// What a batch did: the new head, whether a gap came first, and the renamed events for the presenter. `reset`: the
-/// epoch changed and the mirror started over: the presenter must forget the link's old rows first (`Fr.forget`).
-pub struct Taken { pub got: Got, pub events: Vec<Value>, pub reset: bool }
+/// What a batch did: the new head, whether a gap came first, the renamed events for the presenter, and the thread ids touched.
+/// `reset`: the epoch changed and the mirror started over: the presenter must forget the link's old rows first (`Fr.forget`).
+pub struct Taken { pub got: Got, pub events: Vec<Value>, pub reset: bool, pub touched: Vec<String> }
 
 fn safe(link: &str) -> bool { super::botnet::safe(link) }
 fn path(dir: &Path, link: &str, ext: &str) -> PathBuf { dir.join(format!("{link}.{ext}")) }
@@ -37,7 +157,13 @@ impl Mirror {
         for e in ["jsonl", "events"] { let _ = std::fs::remove_file(path(dir, link, e)); }
         let items = Store::open(&path(dir, link, "jsonl"))?;
         items.append(&json!({"epoch": epoch, "tail": 0}).to_string())?;
-        Ok(Mirror { w: Mutex::new(Writer { epoch: epoch.into(), head: 0, items }), events: Store::open(&path(dir, link, "events"))?, model: RwLock::new(Model::default()), bots: Default::default() })
+        Ok(Mirror {
+            w: Mutex::new(Writer { epoch: epoch.into(), head: 0, items }),
+            events: Store::open(&path(dir, link, "events"))?,
+            model: RwLock::new(Model::default()),
+            bots: Default::default(),
+            pages: Default::default(),
+        })
     }
     /// Read a mirror back: the items file, then the derived events rebuilt from it.
     fn load(dir: &Path, link: &str) -> anyhow::Result<Mirror> {
@@ -57,7 +183,13 @@ impl Mirror {
         let model = Model::build(&events)?;
         let mut bots = crate::bots::world::World::default();
         for a in (0..events.len()).step_by(4096) { for (i, l) in events.range(a, a + 4096)?.iter().enumerate() { bots.apply_numbered(a + i + 1, l) } }
-        Ok(Mirror { w: Mutex::new(Writer { epoch, head, items }), events, model: RwLock::new(model), bots: RwLock::new(bots) })
+        Ok(Mirror {
+            w: Mutex::new(Writer { epoch, head, items }),
+            events,
+            model: RwLock::new(model),
+            bots: RwLock::new(bots),
+            pages: Default::default(),
+        })
     }
 }
 
@@ -72,7 +204,7 @@ impl FarStore {
             let Some(link) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
             if safe(&link) { m.insert(link.clone(), Arc::new(Mirror::load(&dir, &link)?)); }
         }
-        Ok(Arc::new(FarStore { dir, m: RwLock::new(m) }))
+        Ok(Arc::new(FarStore { dir, m: RwLock::new(m), stats: CacheCounters::default() }))
     }
     fn get(&self, link: &str) -> Option<Arc<Mirror>> { self.m.read().unwrap().get(link).cloned() }
     pub fn head(&self, link: &str) -> u64 { self.get(link).map_or(0, |m| m.w.lock().unwrap().head) }
@@ -97,21 +229,42 @@ impl FarStore {
         };
         let mut w = mirror.w.lock().unwrap();
         let got = far::take(w.head, since, to, items);
-        if got.gap { return Ok(Taken { got, events: vec![], reset }) }
+        if got.gap { return Ok(Taken { got, events: vec![], reset, touched: vec![] }) }
         let mut lines: Vec<String> = got.items.iter().map(|i| i.json().to_string()).collect();
         lines.push(json!({"head": got.head}).to_string());
         w.items.append_many(&lines.iter().map(String::as_str).collect::<Vec<_>>())?;
         let events: Vec<Value> = got.items.iter().filter_map(|i| rename(link, &i.c)).collect();
+        let mut touched_set: HashSet<String> = HashSet::new();
+        let mut touched: Vec<String> = Vec::new();
         if !events.is_empty() {
             let texts: Vec<String> = events.iter().map(Value::to_string).collect();
             let first = mirror.events.append_many(&texts.iter().map(String::as_str).collect::<Vec<_>>())?;
             let mut model = mirror.model.write().unwrap();
             for (i, t) in texts.iter().enumerate() { model.apply_line((first + i + 1) as u32, t) }
+            drop(model);
             let mut bots = mirror.bots.write().unwrap();
             for (i, t) in texts.iter().enumerate() { bots.apply_numbered(first + i + 1, t) }
+            drop(bots);
+            for e in &events {
+                if let Some(th) = touched_thread(e) {
+                    if touched_set.insert(th.to_string()) {
+                        touched.push(th.to_string());
+                    }
+                }
+            }
+            if !touched.is_empty() {
+                let mut pc = mirror.pages.lock().unwrap();
+                let mut inv = 0u64;
+                for th in &touched {
+                    inv += pc.invalidate_thread(th) as u64;
+                }
+                if inv > 0 {
+                    self.stats.invalidations.fetch_add(inv, Ordering::Relaxed);
+                }
+            }
         }
         w.head = got.head;
-        Ok(Taken { got, events, reset })
+        Ok(Taken { got, events, reset, touched })
     }
     /// What the presenter needs to show a mirror after a restart: every event except the history of messages and
     /// activity, plus the last message of each thread (sidebar rows and previews), not the whole mirror. Reads the
@@ -137,6 +290,63 @@ impl FarStore {
         }
         all.into_iter().flatten().collect()
     }
+    /// Read-through cache statistics across all mirrored links.
+    pub fn cache_stats(&self) -> CacheStats { self.stats.snapshot() }
+    /// Instantly invalidate cached pages for one mirrored thread (`<link>~<id>`).
+    pub fn invalidate_thread(&self, thread: &str) {
+        let Some(m) = self.get(&far::link(thread)) else { return };
+        let n = m.pages.lock().unwrap().invalidate_thread(thread) as u64;
+        if n > 0 { self.stats.invalidations.fetch_add(n, Ordering::Relaxed); }
+    }
+    /// Instantly invalidate all cached pages for one linked machine.
+    pub fn invalidate_link(&self, link: &str) {
+        let Some(m) = self.get(link) else { return };
+        let n = m.pages.lock().unwrap().clear() as u64;
+        if n > 0 { self.stats.invalidations.fetch_add(n, Ordering::Relaxed); }
+    }
+    /// Pre-warm a single mirrored thread's newest pages (`cap = 32` for open/switch and `cap = 8` for sidebar previews)
+    /// into the in-memory read-through cache without holding the `Model` lock across disk I/O.
+    pub fn prefetch_thread(&self, thread: &str) -> bool {
+        let Some(m) = self.get(&far::link(thread)) else { return false };
+        let mut warmed = false;
+        for cap in [32usize, 8usize] {
+            let (tip, picks) = {
+                let model = m.model.read().unwrap();
+                if !model.threads.contains_key(thread) { return false }
+                let tip = model.tip(thread);
+                if m.pages.lock().unwrap().has_fresh(thread, cap, tip) { continue }
+                (tip, model.page_picks(thread, 0, cap))
+            };
+            if let Ok(page) = Model::hydrate_page(&m.events, picks) {
+                m.pages.lock().unwrap().put(thread, cap, tip, page);
+                warmed = true;
+            }
+        }
+        if warmed { self.stats.prefetches.fetch_add(1, Ordering::Relaxed); }
+        warmed
+    }
+    /// Return the top `max_threads` hottest (most recently active, non-deleted, non-archived) threads for `link`.
+    pub fn hot_threads(&self, link: &str, max_threads: usize) -> Vec<String> {
+        let Some(m) = self.get(link) else { return vec![] };
+        let model = m.model.read().unwrap();
+        let mut rows: Vec<(u64, String)> = model
+            .threads
+            .iter()
+            .filter(|(_, t)| !t.deleted && !t.archived)
+            .map(|(id, t)| (t.activity.max(t.created), id.clone()))
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        rows.truncate(max_threads);
+        rows.into_iter().map(|(_, id)| id).collect()
+    }
+    /// Pre-warm the hottest `max_threads` threads for `link` into the read-through page cache.
+    pub fn prefetch_hot(&self, link: &str, max_threads: usize) -> usize {
+        let mut n = 0;
+        for th in self.hot_threads(link, max_threads) {
+            if self.prefetch_thread(&th) { n += 1; }
+        }
+        n
+    }
 }
 
 impl FarView for FarStore {
@@ -146,11 +356,37 @@ impl FarView for FarStore {
     }
     fn page(&self, thread: &str, before: u64, limit: usize) -> Option<Page> {
         let m = self.get(&far::link(thread))?;
-        let model = m.model.read().unwrap();
-        model.threads.contains_key(thread).then(|| model.page(&m.events, thread, before, limit).ok()).flatten()
+        if before == 0 {
+            let cap = limit.clamp(1, 32);
+            let (tip, picks) = {
+                let model = m.model.read().unwrap();
+                if !model.threads.contains_key(thread) { return None }
+                let tip = model.tip(thread);
+                if let Some(hit) = m.pages.lock().unwrap().get(thread, cap, tip) {
+                    self.stats.hits.fetch_add(1, Ordering::Relaxed);
+                    return Some(hit);
+                }
+                (tip, model.page_picks(thread, 0, cap))
+            };
+            let page = Model::hydrate_page(&m.events, picks).ok()?;
+            m.pages.lock().unwrap().put(thread, cap, tip, page.clone());
+            self.stats.misses.fetch_add(1, Ordering::Relaxed);
+            return Some(page);
+        }
+        let picks = {
+            let model = m.model.read().unwrap();
+            if !model.threads.contains_key(thread) { return None }
+            model.page_picks(thread, before, limit)
+        };
+        Model::hydrate_page(&m.events, picks).ok()
     }
     fn latest_context(&self, thread: &str) -> Vec<Row> {
-        self.get(&far::link(thread)).and_then(|m| m.model.read().unwrap().latest_context(&m.events, thread).ok()).unwrap_or_default()
+        let Some(m) = self.get(&far::link(thread)) else { return vec![] };
+        let ents = {
+            let model = m.model.read().unwrap();
+            model.latest_context_ents(thread, 128)
+        };
+        Model::hydrate_latest_context(&m.events, &ents).unwrap_or_default()
     }
     fn bots(&self, link: &str, f: &mut dyn FnMut(&crate::bots::world::World)) -> bool {
         let Some(m) = self.get(link) else { return false };
@@ -161,10 +397,15 @@ impl FarView for FarStore {
         if !safe(link) { return false }
         let had = self.m.write().unwrap().remove(link);
         // (a writer mid-`take` holds its own Arc; its file is unlinked under it and goes when it lets go)
-        if let Some(m) = &had { let _w = m.w.lock().unwrap(); }
+        if let Some(m) = &had {
+            let _w = m.w.lock().unwrap();
+            let n = m.pages.lock().unwrap().clear() as u64;
+            if n > 0 { self.stats.invalidations.fetch_add(n, Ordering::Relaxed); }
+        }
         for e in ["jsonl", "events"] { let _ = std::fs::remove_file(path(&self.dir, link, e)); }
         had.is_some()
     }
+    fn prefetch(&self, thread: &str) { let _ = self.prefetch_thread(thread); }
 }
 
 #[cfg(test)]
@@ -285,6 +526,49 @@ mod tests {
         let r = fs.replay_events("L");
         assert_eq!(r.len(), 3, "the thread, its last message, its turn: {r:?}");
         assert_eq!(r.iter().filter(|e| e["$"] == "MessagePosted").count(), 1); assert_eq!(r[1]["text"], "m59");
+        let _ = std::fs::remove_dir_all(h);
+    }
+    #[test] fn far_read_through_cache_prefetch_and_instant_push_invalidation() {
+        let h = home("cache"); let fs = FarStore::open(&h).unwrap();
+        fs.take("L", "e1", 0, 4, &[
+            thread(1, "ta"), msg(2, "ta", "user", "a1"),
+            thread(3, "tb"), msg(4, "tb", "user", "b1"),
+        ]).unwrap();
+
+        // Prefetch hot threads: both ta and tb are warmed before any read
+        assert_eq!(fs.prefetch_hot("L", 4), 2);
+        let s0 = fs.cache_stats();
+        assert_eq!((s0.prefetches, s0.hits, s0.misses), (2, 0, 0));
+
+        // First read of ta and tb are instant cache hits (0 misses)
+        let pa = fs.page("L~ta", 0, 32).unwrap();
+        let pb = fs.page("L~tb", 0, 32).unwrap();
+        let pa8 = fs.page("L~ta", 0, 8).unwrap();
+        assert_eq!(pa.rows[0].text, "a1");
+        assert_eq!(pb.rows[0].text, "b1");
+        assert_eq!(pa8.rows[0].text, "a1");
+        let s1 = fs.cache_stats();
+        assert_eq!((s1.hits, s1.misses), (3, 0), "all prefetched reads hit RAM");
+
+        // Push a new message to ta: ta is instantly invalidated, tb stays cached!
+        let taken = fs.take("L", "e1", 4, 5, &[msg(5, "ta", "assistant", "a2-fresh")]).unwrap();
+        assert_eq!(taken.touched, vec!["L~ta".to_string()]);
+        let s2 = fs.cache_stats();
+        assert!(s2.invalidations >= 2, "both cap=32 and cap=8 for L~ta invalidated");
+
+        // tb is still a cache hit; ta misses once and returns the fresh message
+        let pb2 = fs.page("L~tb", 0, 32).unwrap();
+        assert_eq!(pb2.rows[0].text, "b1");
+        let pa2 = fs.page("L~ta", 0, 32).unwrap();
+        assert_eq!(pa2.rows[0].text, "a2-fresh");
+        let s3 = fs.cache_stats();
+        assert_eq!(s3.hits, s1.hits + 1, "untouched thread stayed warm");
+        assert_eq!(s3.misses, 1, "touched thread re-hydrated once");
+
+        // Second read of ta is a warm cache hit again
+        let pa3 = fs.page("L~ta", 0, 32).unwrap();
+        assert_eq!(pa3.rows[0].text, "a2-fresh");
+        assert_eq!(fs.cache_stats().hits, s3.hits + 1);
         let _ = std::fs::remove_dir_all(h);
     }
     /// Start time and memory of a big mirror (ignored: run by test/net/boat-scale-job.sh; prints one number each).

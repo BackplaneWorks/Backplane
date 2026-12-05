@@ -64,8 +64,8 @@ impl FarSync {
     pub(super) fn own(&self, link: &str) -> bool { let j = self.peering.routes.machines_value(); self.peering.table.with(|p| own_link(p, &j, link)) }
     pub fn catalog(&self, link: &str) -> Value { self.catalogs.lock().unwrap().get(link).cloned().unwrap_or(json!([])) }
 
-    /// Take a batch (blocking fsyncs off the workers) and hand the events to the presenter. Ok(gap).
-    async fn take(&self, hub: &Arc<Hub>, link: &str, epoch: &str, since: u64, to: u64, items: Vec<Item>) -> anyhow::Result<bool> {
+    /// Take a batch (blocking fsyncs off the workers) and hand the events to the presenter. Ok((gap, touched_threads)).
+    pub(crate) async fn take_delta(&self, hub: &Arc<Hub>, link: &str, epoch: &str, since: u64, to: u64, items: Vec<Item>) -> anyhow::Result<(bool, Vec<String>)> {
         let (store, l, e) = (self.store.clone(), link.to_string(), epoch.to_string());
         // store and fold under the hub's mirror gate: a replay (after a presenter rebuild) snapshots either before this batch is stored
         // (and this batch is folded after it) or after it is folded, never in between
@@ -86,7 +86,16 @@ impl FarSync {
         // a window showing a thread of that machine draws its new entries now (a mirror's lines grow no local log, which is what wakes the views otherwise;
         // Nov 11: a window that followed Bub to boat-hub kept the four messages it opened with)
         if !t.events.is_empty() { hub.bump_views(); }
-        Ok(t.got.gap)
+        Ok((t.got.gap, t.touched))
+    }
+
+    /// Take a batch (blocking fsyncs off the workers) and hand the events to the presenter. Ok(gap).
+    async fn take(&self, hub: &Arc<Hub>, link: &str, epoch: &str, since: u64, to: u64, items: Vec<Item>) -> anyhow::Result<bool> {
+        let (gap, touched) = self.take_delta(hub, link, epoch, since, to, items).await?;
+        if !gap && !touched.is_empty() {
+            super::farprefetch::on_peer_push(&self.store, &touched);
+        }
+        Ok(gap)
     }
 
     /// POST /far/log: a page of what this hub shares after `since`.
@@ -136,6 +145,10 @@ impl FarSync {
     async fn pull_pages(&self, hub: &Arc<Hub>, link: &str) -> bool {
         let url = self.peering.table.with(|p| p.url(link));
         if url.is_empty() || !self.own(link) { return false }
+        // Fast path: 1-RTT pipelined binary `TAG_FAR_DELTA` stream over `/far/ws` v2 when peer advertises `farDelta`.
+        if super::farprefetch::pull_delta(&self.peering.home, &self.store, link, std::time::Duration::from_secs(15)).await {
+            return true;
+        }
         for _ in 0..200 {
             let (since, epoch) = (self.store.head(link), self.store.epoch(link));
             let body = json!({"since": since, "epoch": epoch}).to_string();

@@ -195,6 +195,41 @@ impl Feed {
         let head = if more { last } else { top };
         Some(json!({"since": from, "catalog": catalog, "epoch": own, "head": head, "items": items, "more": more}))
     }
+    /// Fast binary delta page for `/far/ws` `TAG_FAR_DELTA` streaming: skips per-page `catalog()` scans and
+    /// returns typed `Item`s directly (`(epoch, from, head, items, more)`).
+    pub async fn stream_page(&self, hub: &Hub, top: u64, since: u64, asked_epoch: &str, max_chars: usize) -> Option<(String, u64, u64, Vec<super::far::Item>, bool)> {
+        let own = epoch(hub);
+        let from = if super::farstore::epoch_changed(asked_epoch, &own) { 0 } else { since };
+        if !self.ready() { return None }
+        let store = hub.store.clone();
+        let (mut items, mut room, mut more, mut last, mut cursor) = (vec![], max_chars as i64, false, from, from);
+        'pages: loop {
+            let nums: Vec<u32> = { let g = self.st.lock().unwrap(); g.0.shared_after(cursor).iter().take(SLICE).copied().take_while(|n| (*n as u64) <= top).collect() };
+            if nums.is_empty() { break }
+            let (s, r, page_empty) = (store.clone(), room, items.is_empty());
+            let (got, left, stop) = tokio::task::spawn_blocking(move || {
+                let (mut out, mut room, mut stop) = (vec![], r, false);
+                for n in nums.iter().copied() {
+                    let Ok(line) = s.get(n as usize - 1) else { continue };
+                    let len = line.len() as i64;
+                    if !(page_empty && out.is_empty()) && len > room { stop = true; break }
+                    room -= len; out.push((n, line));
+                }
+                (out, room, stop)
+            }).await.ok()?;
+            let full = nums_last(&got);
+            room = left;
+            for (n, line) in got {
+                last = n as u64;
+                let Some(c) = Hub::wire_item(&line) else { continue };
+                items.push(super::far::Item { n: n as u64, c });
+            }
+            if stop { more = true; break 'pages }
+            match full { Some(n) => cursor = n as u64, None => break }
+        }
+        let head = if more { last } else { top };
+        Some((own, from, head, items, more))
+    }
     /// Fr.catalog: every project this hub shares, so a mirror can list them all at once before their threads arrive.
     pub async fn catalog(&self, hub: &Arc<Hub>) -> Value {
         let m = hub.model().await;
