@@ -690,8 +690,7 @@ mod tests {
 
     #[test]
     fn crash_recovery_marks_running_side_effect_as_outcome_unknown() {
-        let dir = std::env::temp_dir().join(format!("bp-action-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::plat::tmp::dir("action-crash");
         let path = dir.join("actions.jsonl");
         let k = key("act-crash-1");
         let dig = digest_input(b"{\"tool\":\"order_submit\"}");

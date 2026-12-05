@@ -26,7 +26,6 @@ import {
   toolNameFromHead,
   type ApprovalDecideParams,
 } from "./approval-cards";
-import "./bot-tasks.css";
 
 export interface EntryTool { name: string; summary?: string; state?: string; }
 export interface EntryAsk {
