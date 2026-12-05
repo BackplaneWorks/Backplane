@@ -4758,7 +4758,7 @@ android.hub.tools.cannot.run.builds.and.tools	{bot} cannot run builds and tools 
 android.hub.tools.allowed.you.can.stop.this	Allowed. You can stop this at any time.	許可されています。いつでもやめられます。	Permitido. Puedes dejar de permitirlo cuando quieras.
 android.hub.tools.not.allowed.what.tries.to	Not allowed: what {bot} tries to run on {name} is refused.	許可されていません：{bot} が {name} で実行しようとするものは拒否されます。	No permitido: lo que {bot} intente ejecutar en {name} se rechaza.
 android.hub.tools.stop.allowing	Stop allowing	許可をやめる	Dejar de permitir
-sidebar.sections.needs	Needs you	対応が必要	Te necesita
+sidebar.sections.needs	Needs you	要対応	Te necesita
 sidebar.sections.pinned	Pinned	ピン留め	Fijados
 sidebar.sections.active	Active	進行中	Activos
 sidebar.sections.quiet	Quiet	静か	Tranquilos
