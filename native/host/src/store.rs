@@ -403,6 +403,11 @@ impl Store {
             idx.disk = None; // close old handle before rename (Windows safety)
             if let Err(e) = crate::plat::fs::rename(&tmp, &path) {
                 let _ = std::fs::remove_file(&tmp);
+                if disk_lines > 0 {
+                    if let Ok(old_f) = File::open(&path) {
+                        idx.disk = Some(DiskIdx { file: old_f, lines: disk_lines, offs_off: old_offs_off, lens_off: old_lens_off });
+                    }
+                }
                 return Err(e.into());
             }
             let new_file = File::open(&path)?;
@@ -732,6 +737,8 @@ impl Store {
                 "compaction line count mismatch: archived {lines_archived} != cut_hot_line {cut_hot_line}"
             ));
         }
+        // Pre-open & verify only the newly written segments lock-free in Phase 1 so Phase 2 is O(1).
+        let new_readers = archive::Archive::open_segments(&arch_dir, &new_metas)?;
 
         #[cfg(test)]
         if crash == Some(archive::CrashPoint::AfterSegmentsBeforePending) {
@@ -781,6 +788,10 @@ impl Store {
             let pending_path = arch_dir.join(archive::COMMIT_PENDING);
 
             archive::write_synced_file(&manifest_next, &manifest_bytes)?;
+            // Persist directory entries for hot_tmp and manifest.next before writing commit.pending.
+            archive::sync_dir_best_effort(home);
+            archive::sync_dir_best_effort(&arch_dir);
+
             let pending = archive::CommitPending {
                 v: archive::MANIFEST_VERSION,
                 hot_tmp: hot_tmp_name,
@@ -800,7 +811,7 @@ impl Store {
                 return Err(anyhow::anyhow!("injected crash: AfterPendingBeforeHotSwap"));
             }
 
-            // Capture shifted remaining hot spans before closing DiskIdx / renaming events.jsonl.
+            // Capture shifted remaining hot spans before swapping events.jsonl.
             let mut idx = self.inner.idx.write().unwrap();
             let old_hot_len = idx.hot_len();
             let mut shifted_tail = idx
@@ -810,16 +821,36 @@ impl Store {
                 *o -= cut_byte_offset;
             }
 
-            // Close open handles on events.jsonl and index.bin before rename (Windows safety).
+            // Close open handles on events.jsonl before rename (Windows safety); keep idx.disk
+            // open until Step A succeeds so a failed rename leaves the Store completely intact.
             w.file = None;
-            idx.disk = None;
             #[cfg(windows)]
             {
                 idx.hot_read = None;
             }
 
-            // Step A: atomic hot-tail swap.
-            crate::plat::fs::rename(&hot_tmp_path, &self.inner.path)?;
+            // Step A: atomic hot-tail swap (with full rollback if rename fails).
+            #[cfg(test)]
+            let step_a: std::io::Result<()> = if crash == Some(archive::CrashPoint::FailStepARename) {
+                Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected Step A rename failure"))
+            } else {
+                crate::plat::fs::rename(&hot_tmp_path, &self.inner.path)
+            };
+            #[cfg(not(test))]
+            let step_a: std::io::Result<()> = crate::plat::fs::rename(&hot_tmp_path, &self.inner.path);
+
+            if let Err(e) = step_a {
+                let _ = std::fs::remove_file(&pending_path);
+                let _ = std::fs::remove_file(&manifest_next);
+                let _ = std::fs::remove_file(&hot_tmp_path);
+                archive::sync_dir_best_effort(&arch_dir);
+                archive::sync_dir_best_effort(home);
+                w.file = OpenOptions::new().create(true).read(true).append(true).open(&self.inner.path).ok();
+                if idx.hot_read.is_none() {
+                    idx.hot_read = File::open(&self.inner.path).ok().map(Arc::new);
+                }
+                return Err(e.into());
+            }
             archive::sync_dir_best_effort(home);
 
             #[cfg(test)]
@@ -840,20 +871,21 @@ impl Store {
             let _ = std::fs::remove_file(&pending_path);
             archive::sync_dir_best_effort(&arch_dir);
 
-            // Reopen handles and atomically switch in-memory state.
+            // Reopen handles and atomically switch in-memory state in O(1) (preserving warm FrameCache).
             let new_w_file = OpenOptions::new()
                 .create(true)
                 .read(true)
                 .append(true)
                 .open(&self.inner.path)?;
             let new_hot_read = Arc::new(File::open(&self.inner.path)?);
-            let new_archive = Arc::new(archive::Archive::recover_and_open(&self.inner.path)?);
+            let new_archive = idx.archive.with_appended(new_manifest, new_readers);
 
             w.file = Some(new_w_file);
             w.size = new_hot_size;
             w.hot_bad = w.hot_bad.saturating_sub(bad_archived);
 
             idx.gen = idx.gen.wrapping_add(1);
+            idx.disk = None;
             idx.archive = new_archive;
             idx.hot_read = Some(new_hot_read);
             idx.tail = shifted_tail;
@@ -1341,5 +1373,30 @@ mod tests {
         assert!(Store::load_index(&p, rep.lines_archived).is_none(), "mismatched archived_lines must be rejected");
         let reopened = Store::open(&p).unwrap();
         assert_eq!(reopened.all(), expected);
+    }
+
+    #[test]
+    fn compact_step_a_rename_error_leaves_store_healthy() {
+        let d = tmp_dir("compact-step-a-err");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, synth_log_bytes(160)).unwrap();
+        let s = Store::open(&p).unwrap();
+        let before = s.all();
+        assert!(s.compact_with_fault(&small_cfg(), Some(archive::CrashPoint::FailStepARename)).is_err());
+
+        // Store must remain 100% readable AND writable after a failed Step A rename!
+        assert_eq!(s.all(), before);
+        let extra = "{\"$\":\"MessagePosted\",\"thread\":\"t0\",\"msg\":\"after-err\",\"text\":\"still-writable\",\"at\":999}";
+        s.append(extra).unwrap();
+        assert_eq!(s.len(), before.len() + 1);
+        assert_eq!(s.get(before.len()).unwrap(), extra);
+        assert!(!archive::archive_dir(&p).join(archive::COMMIT_PENDING).exists());
+
+        // Subsequent compaction succeeds cleanly.
+        let rep = s.compact(&small_cfg()).unwrap();
+        assert!(rep.compacted);
+        let reopened = Store::open(&p).unwrap();
+        assert_eq!(reopened.len(), before.len() + 1);
+        assert_eq!(reopened.get(before.len()).unwrap(), extra);
     }
 }

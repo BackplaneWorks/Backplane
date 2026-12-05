@@ -173,6 +173,7 @@ pub struct CommitPending {
 pub enum CrashPoint {
     AfterSegmentsBeforePending,
     AfterPendingBeforeHotSwap,
+    FailStepARename,
     AfterHotSwapBeforeManifestSwap,
     AfterManifestSwapBeforePendingRemove,
 }
@@ -249,7 +250,7 @@ const IDX_HEADER_BYTES: u64 = 32;
 const FRAME_ENTRY_BYTES: u64 = 20;
 const LINE_ENTRY_BYTES: u64 = 8;
 
-struct SegmentReader {
+pub struct SegmentReader {
     meta: SegmentMeta,
     zst_file: File,
     idx_file: File,
@@ -431,8 +432,8 @@ impl FrameCache {
 
 pub struct Archive {
     manifest: Manifest,
-    segments: Vec<SegmentReader>,
-    cache: Mutex<FrameCache>,
+    segments: Vec<Arc<SegmentReader>>,
+    cache: Arc<Mutex<FrameCache>>,
 }
 
 impl Archive {
@@ -440,8 +441,34 @@ impl Archive {
         Self {
             manifest: Manifest::default(),
             segments: Vec::new(),
-            cache: Mutex::new(FrameCache::default()),
+            cache: Arc::new(Mutex::new(FrameCache::default())),
         }
+    }
+
+    /// Open and verify a batch of newly written segments (called lock-free in Phase 1).
+    pub fn open_segments(dir: &Path, metas: &[SegmentMeta]) -> Result<Vec<Arc<SegmentReader>>> {
+        let mut readers = Vec::with_capacity(metas.len());
+        for meta in metas {
+            readers.push(Arc::new(SegmentReader::open(dir, meta.clone())?));
+        }
+        Ok(readers)
+    }
+
+    /// Construct the next `Archive` in O(1) under the Phase 2 write lock by reusing existing
+    /// `Arc<SegmentReader>` handles and the warm `FrameCache`.
+    pub fn with_appended(
+        &self,
+        new_manifest: Manifest,
+        new_readers: Vec<Arc<SegmentReader>>,
+    ) -> Arc<Self> {
+        let mut segments = Vec::with_capacity(self.segments.len() + new_readers.len());
+        segments.extend(self.segments.iter().cloned());
+        segments.extend(new_readers);
+        Arc::new(Self {
+            manifest: new_manifest,
+            segments,
+            cache: self.cache.clone(),
+        })
     }
 
     pub fn archived_lines(&self) -> usize {
@@ -504,7 +531,7 @@ impl Archive {
                 ));
             }
             expected_line += meta.lines;
-            segments.push(SegmentReader::open(&dir, meta.clone())?);
+            segments.push(Arc::new(SegmentReader::open(&dir, meta.clone())?));
         }
         if expected_line != manifest.archived_lines {
             return Err(anyhow!(
@@ -515,7 +542,7 @@ impl Archive {
         Ok(Self {
             manifest,
             segments,
-            cache: Mutex::new(FrameCache::default()),
+            cache: Arc::new(Mutex::new(FrameCache::default())),
         })
     }
 
@@ -755,7 +782,9 @@ fn recover_pending(log_path: &Path, dir: &Path) -> Result<()> {
             sync_dir_best_effort(dir);
         }
         (true, false) => {
-            // Manifest already swapped; drop leftover temp file and pending marker.
+            // `manifest.next` is absent (already moved or cleaned up while `hot_tmp` remained
+            // from an interrupted rollback/crash); original or committed log is intact, so
+            // discard the stale temp file and pending marker.
             let _ = std::fs::remove_file(&hot_tmp);
             let _ = std::fs::remove_file(&pending_path);
             sync_dir_best_effort(home);
