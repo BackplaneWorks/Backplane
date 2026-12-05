@@ -78,7 +78,14 @@ fn cad_to_cached_glb(path: &str) -> Option<String> {
     let rev = revision(path);
     let hash = if !rev.is_empty() {
         let key = (path.to_string(), rev);
-        if let Some(hit) = CAD_KEYS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).cloned()) {
+        let hit = {
+            CAD_KEYS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|m| m.get(&key).cloned())
+        };
+        if let Some(hit) = hit {
             hit
         } else {
             let bytes = std::fs::read(path).ok()?;

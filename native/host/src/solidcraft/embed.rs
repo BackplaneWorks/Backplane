@@ -477,26 +477,33 @@ struct LiveTab {
     dirty: bool,
 }
 
-async fn find_live_tab(root: &str, file: &str) -> Option<LiveTab> {
-    let list = command(root, "document.list", json!({}), Duration::from_secs(5)).await.ok()?;
-    let docs = list.get("documents").and_then(Value::as_array)?;
-    let doc = docs.iter().rev().find(|d| {
+async fn find_live_tab(root: &str, file: &str) -> Result<Option<LiveTab>, String> {
+    let list = command(root, "document.list", json!({}), Duration::from_secs(5))
+        .await
+        .map_err(|why| format!("could not verify open tabs in SolidCraft before reload: {why}"))?;
+    let docs = list
+        .get("documents")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "SolidCraft document.list reply did not contain a documents array".to_string())?;
+    let Some(doc) = docs.iter().rev().find(|d| {
         d.get("path").and_then(Value::as_str).is_some_and(|p| !p.is_empty() && same_path(p, file))
-    })?;
+    }) else {
+        return Ok(None);
+    };
     let doc_id = doc.get("document_id").and_then(Value::as_str).unwrap_or("").to_string();
     let active = doc.get("active").and_then(Value::as_bool).unwrap_or(false);
     let dirty = doc.get("dirty").and_then(Value::as_bool).unwrap_or(false)
         || doc.get("modified").and_then(Value::as_bool).unwrap_or(false);
-    Some(LiveTab { doc_id, active, dirty })
+    Ok(Some(LiveTab { doc_id, active, dirty }))
 }
 
 /// Ask the live window to show `file` (a tab of its own, made active). The session's `file` follows on success.
 /// - When `force_reload` is false and `file` is already open in a tab with an identical on-disk `(len, mtime, ctime)`,
 ///   activates that tab directly (`document.activate`) without re-parsing/re-tessellating from disk.
 /// - When `force_reload` is true or the file's on-disk stamp changed while already open in a tab, verifies the
-///   actual live tab via `document.list`, refuses to overwrite unsaved edits (`dirty == true`), activates the
-///   verified `document_id`, and reloads via `file.revert_saved` (propagating any revert error rather than
-///   silently falling through to `doc.open` with stale geometry).
+///   actual live tab via `document.list` (failing closed on lookup/malformed errors), refuses to overwrite unsaved
+///   edits (`dirty == true`), requires a non-empty `document_id` to activate an inactive tab, and reloads via
+///   `file.revert_saved` (propagating any revert error rather than silently falling through to stale `doc.open`).
 async fn open_in_mode(hub: &Arc<Hub>, root: &str, file: &str, force_reload: bool) -> Result<(), String> {
     let stamp = file_stamp(file);
     let key = path_key(file);
@@ -519,33 +526,40 @@ async fn open_in_mode(hub: &Arc<Hub>, root: &str, file: &str, force_reload: bool
     }
     let already_open = tracked.0 || tracked.1.is_some();
     if already_open {
-        if let Some(tab) = find_live_tab(root, file).await {
-            if tab.dirty {
-                return Err(format!("unsaved local edits in {file} prevent automatic reload"));
-            }
-            if !tab.active && !tab.doc_id.is_empty() {
-                command(root, "document.activate", json!({"document_id": tab.doc_id}), Duration::from_secs(5)).await?;
-            }
-            let rev_res = command(root, "file.revert_saved", json!({}), Duration::from_secs(120))
-                .await
-                .map_err(|why| format!("SolidCraft could not reload {file}: {why}"))?;
-            let doc_id = ensure_active_doc(root, &rev_res, file).await;
-            let new_stamp = file_stamp(file).or(stamp);
-            with(root, |s| {
-                s.file = file.to_string();
-                if let (Some(st), Some(id)) = (new_stamp, doc_id) {
-                    if s.open_tabs.len() >= 32 { s.open_tabs.clear(); }
-                    s.open_tabs.insert(key, (st, id));
-                } else {
-                    s.open_tabs.remove(&key);
+        match find_live_tab(root, file).await? {
+            Some(tab) => {
+                if tab.dirty {
+                    return Err(format!("unsaved local edits in {file} prevent automatic reload"));
                 }
-            });
-            publish(hub, root).await;
-            return Ok(());
+                if !tab.active {
+                    if tab.doc_id.is_empty() {
+                        return Err(format!("SolidCraft did not report a document_id for inactive tab {file}"));
+                    }
+                    command(root, "document.activate", json!({"document_id": tab.doc_id}), Duration::from_secs(5)).await?;
+                }
+                let rev_res = command(root, "file.revert_saved", json!({}), Duration::from_secs(120))
+                    .await
+                    .map_err(|why| format!("SolidCraft could not reload {file}: {why}"))?;
+                let doc_id = ensure_active_doc(root, &rev_res, file).await;
+                let new_stamp = file_stamp(file).or(stamp);
+                with(root, |s| {
+                    s.file = file.to_string();
+                    if let (Some(st), Some(id)) = (new_stamp, doc_id) {
+                        if s.open_tabs.len() >= 32 { s.open_tabs.clear(); }
+                        s.open_tabs.insert(key, (st, id));
+                    } else {
+                        s.open_tabs.remove(&key);
+                    }
+                });
+                publish(hub, root).await;
+                return Ok(());
+            }
+            None => {
+                // Verified absent from SolidCraft's open documents (e.g. user closed the tab):
+                // drop stale tab entry and open fresh via `doc.open`.
+                with(root, |s| { s.open_tabs.remove(&key); });
+            }
         }
-        // Tab no longer open in SolidCraft (e.g. closed by user) or minimal stand-in without `document.list`:
-        // drop stale tab entry and open fresh via `doc.open`.
-        with(root, |s| { s.open_tabs.remove(&key); });
     }
     let res = command(root, "doc.open", json!({"path": file}), Duration::from_secs(120)).await?;
     let doc_id = ensure_active_doc(root, &res, file).await;
@@ -1317,8 +1331,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(Vec::<String>::new()));
-        // (a_active, a_dirty, fail_revert)
-        let state = Arc::new(Mutex::new((true, false, false)));
+        // (a_active, a_dirty, fail_revert, fail_list, empty_doc_id)
+        let state = Arc::new(Mutex::new((true, false, false, false, false)));
         let (log_srv, state_srv, fa_srv, fb_srv) = (log.clone(), state.clone(), fa_s.clone(), fb_s.clone());
         let srv = tokio::spawn(async move {
             while let Ok((mut s, _)) = listener.accept().await {
@@ -1330,17 +1344,22 @@ mod tests {
                     let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
                     let cmd = v["params"]["command"].as_str().unwrap_or("").to_string();
                     log_c.lock().unwrap().push(cmd.clone());
-                    let (a_active, a_dirty, fail_revert) = *state_c.lock().unwrap();
+                    let (a_active, a_dirty, fail_revert, fail_list, empty_doc_id) = *state_c.lock().unwrap();
                     let res = match cmd.as_str() {
                         "doc.open" => {
                             let p = v["params"]["params"]["path"].as_str().unwrap_or("");
                             let id = if p.ends_with("a.step") { "doc-a" } else { "doc-b" };
                             json!({"ok": true, "id": v["id"], "result": {"document_id": id, "active": true}})
                         }
-                        "document.list" => json!({"ok": true, "id": v["id"], "result": {"documents": [
-                            {"document_id": "doc-a", "path": fa_c, "active": a_active, "dirty": a_dirty},
-                            {"document_id": "doc-b", "path": fb_c, "active": !a_active, "dirty": false}
-                        ]}}),
+                        "document.list" => if fail_list {
+                            json!({"ok": false, "id": v["id"], "error": "list unavailable"})
+                        } else {
+                            let a_id = if empty_doc_id { "" } else { "doc-a" };
+                            json!({"ok": true, "id": v["id"], "result": {"documents": [
+                                {"document_id": a_id, "path": fa_c, "active": a_active, "dirty": a_dirty},
+                                {"document_id": "doc-b", "path": fb_c, "active": !a_active, "dirty": false}
+                            ]}})
+                        },
                         "document.activate" => json!({"ok": true, "id": v["id"], "result": {"ok": true}}),
                         "file.revert_saved" => if fail_revert {
                             json!({"ok": false, "id": v["id"], "error": "disk read failed"})
@@ -1368,17 +1387,25 @@ mod tests {
         // 3. Switch back to A unchanged -> fast-path document.activate (zero doc.open!)
         open_in(&hub, &root_str, &fa_s).await.unwrap();
         // 4. Edit A on disk while user manually clicked B (a_active=false): verifies live tab via document.list, activates doc-a, then file.revert_saved!
-        *state.lock().unwrap() = (false, false, false);
+        *state.lock().unwrap() = (false, false, false, false, false);
         std::fs::write(&fa, b"STEP-A-v2-edited").unwrap();
         open_in(&hub, &root_str, &fa_s).await.unwrap();
         // 5. Dirty A tab: reload_file MUST refuse and preserve unsaved edits (no file.revert_saved, no doc.open!)
-        *state.lock().unwrap() = (true, true, false);
+        *state.lock().unwrap() = (true, true, false, false, false);
         let err_dirty = reload_file(&hub, &root_str, &fa_s).await.unwrap_err();
         assert!(err_dirty.contains("unsaved local edits"), "{err_dirty}");
         // 6. Clean A tab, failed revert: reload_file MUST propagate Err and NEVER fall through to stale doc.open!
-        *state.lock().unwrap() = (true, false, true);
+        *state.lock().unwrap() = (true, false, true, false, false);
         let err_rev = reload_file(&hub, &root_str, &fa_s).await.unwrap_err();
         assert!(err_rev.contains("disk read failed"), "{err_rev}");
+        // 7. document.list lookup error: MUST fail closed (never treat as absent / never fall through to stale doc.open!)
+        *state.lock().unwrap() = (true, false, false, true, false);
+        let err_list = reload_file(&hub, &root_str, &fa_s).await.unwrap_err();
+        assert!(err_list.contains("list unavailable"), "{err_list}");
+        // 8. Inactive tab with empty document_id: MUST refuse untargeted file.revert_saved!
+        *state.lock().unwrap() = (false, false, false, false, true);
+        let err_id = reload_file(&hub, &root_str, &fa_s).await.unwrap_err();
+        assert!(err_id.contains("document_id"), "{err_id}");
 
         let cmds = log.lock().unwrap().clone();
         assert_eq!(cmds, vec![
@@ -1388,6 +1415,8 @@ mod tests {
             "document.list", "document.activate", "file.revert_saved",
             "document.list",
             "document.list", "file.revert_saved",
+            "document.list",
+            "document.list",
         ]);
 
         with(&root_str, |s| { s.state = "stopped".into(); s.pid = 0; s.open_tabs.clear(); });
