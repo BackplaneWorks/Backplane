@@ -4,6 +4,7 @@ import XCTest
 // project has the skill `pdf-tools` (skill-hub.mjs, run by skill-pills.sh). Thread t5 holds a message naming `$pdf-tools` (the agent loads it),
 // `$house-notes` (read from its file), `$made-up-skill` (no skill) and `$HOME` (no word of the hub's). What a pill is cannot be read from the text
 // view's value, which stays the text as written; it is read from what the keyboard does to it: one Backspace after a pill takes the whole word.
+// The pictures (sent-light, card-*, composer-light, selected, dark, composer-dark, landscape) are for a person's eye.
 final class SkillPillRows: XCTestCase {
     var d: Driver!
     override func setUp() { continueAfterFailure = true }
@@ -96,6 +97,26 @@ final class SkillPillRows: XCTestCase {
         clear()
         d.step("the box is empty again", timeout: 5, act: {}, expect: { draft().isEmpty || draft() == "Message" })
 
+        // a pasted word is a pill at once (the word is known from before): one Backspace takes it
+        UIPasteboard.general.string = "$pdf-tools"
+        composer.press(forDuration: 1.2)
+        let paste = d.app.menuItems["Paste"].exists ? d.app.menuItems["Paste"] : d.app.buttons["Paste"]
+        if !paste.waitForExistence(timeout: 4) { composer.tap(); sleep(1); composer.tap() }
+        d.step("Paste puts the word in the box", timeout: 10, act: { d.tap(paste) }, expect: { draft() == "$pdf-tools" })
+        sleep(1)
+        d.step("a pasted word is a pill at once: Backspace takes it whole", timeout: 5, act: { back() }, expect: { draft().isEmpty || draft() == "Message" })
+        clear()
+
+        // a selection takes a pill whole: a double tap in it selects all of it, and what is typed replaces all of it
+        d.type(composer, "ab $pdf-tools cd")
+        sleep(2)
+        d.step("a double tap in a pill selects the whole pill", timeout: 8, act: {
+            composer.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 70, dy: 12)).doubleTap(); sleep(1); d.shot("selected"); composer.typeText("X")
+        }, expect: { draft() == "ab X cd" })
+        if draft() != "ab X cd" { d.note("after the double tap and X: \(draft())") }
+        composer.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0)).withOffset(CGVector(dx: -8, dy: 12)).tap(); sleep(1)
+        clear()
+
         // sent: the message shows its pills at once (the composer hands what it knows to the message it sends), then as the hub has them
         d.type(composer, "use $pdf-tools and $made-up-skill then $pdf-to")
         sleep(2)
@@ -116,7 +137,7 @@ final class SkillPillRows: XCTestCase {
         d.type(composer, "next $house-notes, $made-up-skill and $pdf-to")
         sleep(2)
         d.app.terminate()
-        d.app.launchArguments = ["-app.alerts", "<false/>", "-app.appearance", "dark"]
+        d.app.launchArguments = ["-app.alerts", "<false/>", "-app.appearance", "dark", "-app.textSize", "xxl"]   // and the app's larger text
         d.app.launch()
         _ = composer.waitForExistence(timeout: 40)
         d.step("the draft with skill words is back", timeout: 20, act: {}, expect: { draft() == "next $house-notes, $made-up-skill and $pdf-to" })
@@ -130,5 +151,12 @@ final class SkillPillRows: XCTestCase {
                           "next $house-notes, $made-up-skill andQ $pdf-to", "nextQ $house-notes, $made-up-skill and $pdf-to"]
         d.step("a letter typed after a tap in the box never lands inside a pill", timeout: 5, act: { composer.typeText("Q") }, expect: { pillDrafts.contains(draft()) })
         d.note("the draft with pills after a relaunch, a tap in the box and Q: \(draft())")
+        // turned: the pills wrap with the wider lines
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+        d.shot("landscape")
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+        d.shot("portrait-again")
     }
 }
