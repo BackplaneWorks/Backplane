@@ -107,6 +107,31 @@ final class MoveHere: XCTestCase {
         shot(base + "delivered")
     }
 
+    func testMemoryConflict() throws {
+        let app = XCUIApplication(bundleIdentifier: env["BP_APP"] ?? "dev.backplane.gpui")
+        app.launchEnvironment = ["BACKPLANE_LINK": try XCTUnwrap(env["BP_LINK"]), "BACKPLANE_TAB": "focus"]
+        app.launchArguments = ["-AppleLanguages", "(\(lang))", "-AppleLocale", lang, "-app.lang", lang]
+        app.launch()
+        let base = out + "/ios-memory-\(lang)-"
+        let card = app.descendants(matching: .any)["data.memory.conflict"]
+        let local = app.buttons["data.memory.conflict.keep.0"]
+        let remote = app.buttons["data.memory.conflict.keep.1"]
+        XCTAssertTrue(local.waitForExistence(timeout: 40), "no memory conflict in Needs you")
+        XCTAssertTrue(remote.exists)
+        XCTAssertTrue(local.label.contains("hub-a"))
+        XCTAssertTrue(remote.label.contains("hub-b"))
+        let head = app.descendants(matching: .any)["data.section.needs"]
+        XCTAssertTrue(head.label.contains(lang == "ja" ? "要対応" : "NEEDS YOU"))
+        shot(base + "before")
+        let keep = lang == "ja" ? remote : local
+        XCTAssertTrue(keep.isHittable)
+        keep.tap()
+        let gone = NSPredicate(format: "exists == false")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: card)], timeout: 30), .completed)
+        XCTAssertFalse(head.exists)
+        shot(base + "after")
+    }
+
     func testPrompt() throws {
         continueAfterFailure = true
         let act = env["BP_ACT"] ?? "allow"

@@ -630,14 +630,7 @@ final class DataClient {
             presence = WireJSON.decode(o["presence"], as: DPresence.self)
             fleet = WireJSON.decode(o["fleet"], as: DFleet.self)
             secondPrompt = WireJSON.decode(o["secondMachinePrompt"], as: DSecondPrompt.self)
-            // The hub session projection uses these fields. A data/1 hub without them cannot identify the memory to query.
-            memoryConflicts = nil
-            if let uid = o["memoryConflictUid"] as? String, !uid.isEmpty {
-                if let cards = WireJSON.decode(o["memoryConflicts"], as: [DMemoryConflict].self) {
-                    memoryConflicts = DMemoryConflicts(uid: uid, conflicts: cards)
-                }
-                Task { await self.loadMemoryConflicts(uid, generation: g) }
-            }
+            heardMemoryConflicts(o)
             notice = HubRescue.notice(o["notice"] as? [String: Any])
             heardMigration(o["migrating"])
             commands = ((o["commands"] as? [[String: Any]]) ?? []).map { Word(word: $0["word"] as? String ?? "", label: $0["label"] as? String ?? "", desc: $0["desc"] as? String ?? "") }
@@ -885,10 +878,13 @@ final class DataClient {
         if let fresh = r.presence { presence = fresh }
     }
     /// A press on the second-machine prompt (`prompt.second_machine.act {mid, action}`): the answer carries the next prompt, or none.
-    private func loadMemoryConflicts(_ uid: String, generation: Int) async {
-        guard generation == gen, let reply: DMemoryConflicts = try? await call("bot.memory.conflicts", ["uid": uid]),
-              generation == gen, reply.uid == uid else { return }
-        memoryConflicts = reply
+    private func heardMemoryConflicts(_ frame: [String: Any]) {
+        guard let uid = frame["memoryConflictUid"] as? String, !uid.isEmpty,
+              let cards = WireJSON.decode(frame["memoryConflicts"], as: [DMemoryConflict].self) else {
+            memoryConflicts = nil
+            return
+        }
+        memoryConflicts = DMemoryConflicts(uid: uid, conflicts: cards)
     }
 
     func keepMemoryVersion(key: String, rn: String) async throws {
@@ -1159,6 +1155,8 @@ final class DataClient {
             home = decode("home", DHome.self)
         case "fleet":
             fleet = decode("fleet", DFleet.self)
+        case "memoryConflicts":
+            heardMemoryConflicts(o)
         case "secondMachinePrompt":
             secondPrompt = decode("secondMachinePrompt", DSecondPrompt.self)
         case "presence":
