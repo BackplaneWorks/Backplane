@@ -50,6 +50,27 @@ fn round(hub: &crate::hub::Hub) -> bool {
     }
     if crate::statehost::refresh_state(&hub.store, 5_000) { wrote = true; }
     run_savers(&hub.store);
+    let compact_allowed = !crate::store::CompactConfig::disabled_by_env()
+        && (!crate::copy::on() || std::env::var("BACKPLANE_COMPACT_ON_COPY").as_deref() == Ok("1"));
+    if compact_allowed {
+        match hub.store.compact_default() {
+            Ok(rep) if rep.compacted => {
+                saved("index", hub.store.len());
+                wrote = true;
+                eprintln!(
+                    "compact: archived {} lines ({:.1} MiB -> {:.1} MiB zstd, {} segs); hot {:.1} -> {:.1} MiB",
+                    rep.lines_archived,
+                    rep.raw_bytes_archived as f64 / (1024.0 * 1024.0),
+                    rep.zst_bytes_written as f64 / (1024.0 * 1024.0),
+                    rep.segments_written,
+                    rep.hot_bytes_before as f64 / (1024.0 * 1024.0),
+                    rep.hot_bytes_after as f64 / (1024.0 * 1024.0),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("compact: failed: {e:#}"),
+        }
+    }
     if wrote { eprintln!("checkpoint: saved through {n} lines in {} ms", t.elapsed().as_millis()); }
     wrote
 }
