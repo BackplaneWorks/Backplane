@@ -8,18 +8,20 @@
 #                                                     (asleep, unreachable: also `machines`, Settings > Machines at the machine that does not answer)
 #
 # The states `movehere`, `stale` and `dismiss` (not in the default list) press something instead: see movehere(), stale() and dismiss() below.
+# `draining` (not in the default list either) lasts about 30 seconds from the rig's line: see draining() below.
 #
 # Beside each picture: <same name>.txt, the texts the screen holds (the whole strings, also where the picture cuts one), and per state
 # android-<state>.presence.json, what hub A says its clients draw. A raw `presence.` key or the word "Boat" in a screen's texts fails the run.
 # The fleet bar (the line under the presence line: which version the machines are on; none for one machine) is written under each screen's
-# texts: `# fleet bar:` what the screen holds, `# hub fleet:` what hub A's hello makes it in that language (android-fleet.py). A raw `fleet.`
-# key, a `{` in the bar, or a list whose bar is not the hub's fails the run.
+# texts: `# fleet bar:` what the screen holds, `# hub fleet:` what hub A's hello makes it in that language (android-fleet.py), with
+# `(calm)` after a line the hub marks calm. The list draws the hub's line unless it is calm (then no bar); Settings > Home machine draws it
+# always. A raw `fleet.` key, a `{` in the bar, or one of those two screens not holding what the hub's line asks for fails the run.
 # The hubs run on 127.0.0.1 with temp homes and stand-in agents (the rig); the emulator is this script's own unit (scripts/android-emu.sh,
 # EMU_PORT/EMU_AVD) and is stopped at the end only if this run started it. Everything else is stopped by pid.
 # env: EMU_PORT (5596), EMU_AVD (bp-presence-android), PRESENCE_PORT_A (3951), PRESENCE_PORT_B (3952).
 set -u
 HUB=$(realpath "${1:?hub binary}"); APK=$(realpath "${2:?debug apk}"); OUT=$(mkdir -p "${3:?out dir}" && cd "$3" && pwd); shift 3
-STATES=${*:-awake1 awake2 awake3 cloud moving failed asleep unreachable}
+STATES=${*:-awake1 awake2 awake3 cloud moving failed behind asleep unreachable}
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../../.." && pwd)
 . "$ROOT/scripts/lib-bptmp.sh"
 export EMU_PORT=${EMU_PORT:-5596} EMU_AVD=${EMU_AVD:-bp-presence-android}
@@ -65,22 +67,28 @@ hub_fleet() { grep '^{' "$W/rig.out" | fleet hub 2>/dev/null; }
 # pic F: the picture F.png and the screen's texts F.txt, taken together
 pic() { $E adb exec-out screencap -p > "$1.png"; texts > "$1.txt"; }
 # under a screen's texts F.txt (language LANG): the fleet bar it holds and what the hub says it is; 1 on a raw key or a brace in it, and
-# (WHERE = list: the screen that draws the bar) when it is not the hub's line
-fleet_note() {   # fleet_note F LANG [list]
-  local f=$1 bar want r=0
-  bar=$(fleet bar "$2" "$f.txt" | head -1); want=$(hub_fleet | fleet words "$2")
+# when the screen does not hold what the hub's line asks of it: WHERE = list (the bar under the presence line): the hub's line, none while
+# it is calm; WHERE = settings (Settings > Home machine): the hub's line, calm or not
+fleet_note() {   # fleet_note F LANG [list|settings]
+  local f=$1 bar want calm= r=0 j
+  j=$(hub_fleet)
+  bar=$(fleet bar "$2" "$f.txt" | head -1); want=$(printf '%s\n' "$j" | fleet words "$2")
+  [ -n "$(printf '%s\n' "$j" | fleet words "$2" list)" ] || { [ -z "$want" ] || calm=1; }
   if grep -n -E 'fleet\.[a-z]' "$f.txt"; then echo "FAIL $f.txt: a raw fleet key"; r=1; fi
   case "$bar" in *"{"*) echo "FAIL $f.txt: a brace in the fleet bar: $bar"; r=1 ;; esac
-  if [ "${3:-}" = list ] && [ "$bar" != "$want" ]; then echo "FAIL $f.txt: the fleet bar is \"$bar\", the hub says \"$want\""; r=1; fi
-  printf '# fleet bar: %s\n# hub fleet: %s\n' "${bar:-(none)}" "${want:-(none)}" >> "$f.txt"
-  echo "fleet $(basename "$f"): ${bar:-(none)} | hub: ${want:-(none)}"
+  if [ "${3:-}" = list ]; then
+    if [ -n "$calm" ]; then [ -z "$bar" ] || { echo "FAIL $f.txt: the list draws the calm line \"$bar\" (it belongs in Settings alone)"; r=1; }
+    elif [ "$bar" != "$want" ]; then echo "FAIL $f.txt: the fleet bar is \"$bar\", the hub says \"$want\""; r=1; fi
+  elif [ "${3:-}" = settings ] && [ "$bar" != "$want" ]; then echo "FAIL $f.txt: Settings > Home machine holds \"$bar\", the hub says \"$want\""; r=1; fi
+  printf '# fleet bar: %s\n# hub fleet: %s%s\n' "${bar:-(none)}" "${want:-(none)}" "${calm:+ (calm)}" >> "$f.txt"
+  echo "fleet $(basename "$f"): ${bar:-(none)} | hub: ${want:-(none)}${calm:+ (calm)}"
   return $r
 }
 shot() {   # shot STATE LANG SCREEN
   local f="$OUT/android-$1-$2-$3" where=
   sleep 1.5; pic "$f"
   if grep -n -E 'presence\.[a-z]|Boat' "$f.txt"; then echo "FAIL $f.txt: a raw key or a word that must not be drawn"; bad="$bad $1-$2-$3"; fi
-  [ "$3" = home ] && where=list
+  case $3 in home) where=list ;; settings) where=settings ;; esac
   if ! fleet_note "$f" "$2" $where; then
     # the bar follows a push: one more look before it counts
     sleep 4; pic "$f"; fleet_note "$f" "$2" $where || bad="$bad $1-$2-$3-fleet"
@@ -149,16 +157,19 @@ $A input keyevent KEYCODE_HOME; sleep 1
 
 failed=
 miss() { echo "NOT CAPTURED $state: $1"; $E adb exec-out screencap -p > "$OUT/android-$state.not-captured.png"; failed="$failed $state"; }
-# the two-hub rig holding HOLD (states.py), then the app paired with hub A and on its list; 1 (and the rig stopped) when either did not happen
-rig() {
-  local hold=$1 held= ENC
+# the two-hub rig (states.py) on its way to HOLD: started, not waited for
+rig_start() {
   W=$(mktemp -d "$BP_TMP/bp-presence-android.XXXXXX"); cp "$HUB" "$W/hub"; mkfifo "$W/in"
-  env -u DISPLAY -u WAYLAND_DISPLAY -u BACKPLANE_AGENT_OWNER PRESENCE_PORT_A=$PA PRESENCE_PORT_B=$PB \
-    python3 -I "$HERE/states.py" "$W/hub" "$W" hold "$hold" < "$W/in" > "$W/rig.out" 2>&1 & RIG=$!
+  env -u DISPLAY -u WAYLAND_DISPLAY -u BACKPLANE_AGENT_OWNER PRESENCE_PORT_A=$PA PRESENCE_PORT_B=$PB PRESENCE_DRAIN_GATE="$W/go" \
+    python3 -I "$HERE/states.py" "$W/hub" "$W" hold "$1" < "$W/in" > "$W/rig.out" 2>&1 & RIG=$!
   exec 9> "$W/in"
-  for _ in $(seq 240); do
+}
+# until the rig holds HOLD (its JSON line; looked for every 0.2 s: `draining` is short); 1 (and the rig stopped) when it never did
+rig_held() {
+  local hold=$1 held=
+  for _ in $(seq 1200); do
     grep -q '^{' "$W/rig.out" 2>/dev/null && { held=1; break; }
-    kill -0 "$RIG" 2>/dev/null || break; sleep 1
+    kill -0 "$RIG" 2>/dev/null || break; sleep 0.2
   done
   grep '^fail' "$W/rig.out" | cut -c1-300
   if [ -z "$held" ]; then
@@ -166,10 +177,19 @@ rig() {
   fi
   # what hub A says its clients draw, beside the pictures (the token is not kept)
   grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; j=json.loads(sys.stdin.readline()); print(json.dumps(j.get("presence"), ensure_ascii=False, indent=1))' > "$OUT/android-$state.presence.json"
-  ENC=$(grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys,urllib.parse; j=json.loads(sys.stdin.readline()); print(urllib.parse.quote("http://10.0.2.2:%d/#token=%s" % (j["port"], j["token"]), safe=""))')
+}
+# the app paired with hub A by A's own token (the file in its home: the same one the rig's line carries) and on its list; 1 when it did not get there
+pair() {
+  local ENC
+  ENC=$(python3 -I -c 'import sys,urllib.parse; print(urllib.parse.quote("http://10.0.2.2:%s/#token=%s" % (sys.argv[1], open(sys.argv[2]).read().strip()), safe=""))' "$PA" "$W/A/token")
   demo
   $A "am start -n $ACT -d 'bpgpui://pair?url=$ENC'" >/dev/null 2>&1; sleep 5
-  if ! home "No projects yet"; then miss "the app did not reach its list after pairing"; unpair; stop_rig; return 1; fi
+  home "No projects yet"
+}
+# the two-hub rig holding HOLD (states.py), then the app paired with hub A and on its list; 1 (and the rig stopped) when either did not happen
+rig() {
+  rig_start "$1"; rig_held "$1" || return 1
+  if ! pair; then miss "the app did not reach its list after pairing"; unpair; stop_rig; return 1; fi
   sleep 3   # the hello's presence and the list's rows
 }
 unpair() { $A "am start -n $ACT -d bpgpui://unpair" >/dev/null 2>&1; sleep 2; }   # forgets hub A in the app's own process (no pm clear)
@@ -276,11 +296,73 @@ dismiss() {
   stop_rig
 }
 
+# A machine restarting for an update (state `draining`): hub-b, which is not the home, is ended with its planned-restart announcement, and for
+# about 30 seconds hub A's fleet bar says it is restarting (`fleet.draining`); Bub lives on hub A and stays awake. The rig's line comes when
+# that window has begun, so the app is paired BEFORE it (with hub A's token from its home, while the rig sets hub-b up), put in its language
+# and left on its list; the rig ends hub-b only once this script makes the file it waits for (PRESENCE_DRAIN_GATE). At the rig's line the list
+# is photographed at once, then Settings > Home machine if the hub still says the same after that picture. Per language a rig of its own. A picture counts only when hub A said `fleet.draining` before AND after
+# it was taken; else `NOT CAPTURED` with what the hub said (never a made-up picture).
+#   android-draining-<lang>-home.png, android-draining-<lang>-settings.png
+#   android-draining-<lang>.hub.txt    hub A's fleet and presence at the rig's line and after each picture, with the seconds since the line
+draining() {
+  local L=$1 mark="No projects yet" chip="Home machine" t0 f h="$OUT/android-draining-$1.hub.txt" ok=
+  now() { date +%s.%N; }
+  said() {   # one line of what hub A says now; 0 while its fleet is fleet.draining
+    local j; j=$(hub_fleet)
+    printf '%s (+%.1f s): fleet=%s | %s\n' "$1" "$(echo "$(now) - $t0" | bc)" "$j" "$(hub_says)" >> "$h"
+    case "$j" in *'"fleet.draining"'*) return 0 ;; esac; return 1
+  }
+  rm -f "$h"; rig_start draining
+  for _ in $(seq 240); do   # hub A's token, and the hub answering (setup is over for it: the app opens on its list, as the rig says later too)
+    [ -s "$W/A/token" ] && python3 "$HERE/rpc.py" "http://127.0.0.1:$PA" "$(cat "$W/A/token")" setting.set '{"key":"onboard.done","value":"1"}' >/dev/null 2>&1 && { ok=1; break; }
+    kill -0 "$RIG" 2>/dev/null || break; sleep 0.5
+  done
+  if [ -z "$ok" ] || ! pair; then miss "the app did not reach hub A's list before the state began ($L)"; unpair; stop_rig; return 1; fi
+  if [ "$L" = ja ]; then
+    mark="プロジェクトはまだありません"; chip="ホームマシン"
+    lang "Language" "日本語" && home "$mark" || { miss "the language did not switch"; lang "言語" "English"; home "No projects yet" >/dev/null; unpair; stop_rig; return 1; }
+  fi
+  : > "$W/go"   # the app is ready: the rig may end hub-b now
+  rig_held draining || { [ "$L" = ja ] && lang "言語" "English"; home "No projects yet" >/dev/null; unpair; return 1; }
+  t0=$(now); said "at the rig's line"
+  # the list: the push has to arrive, so a few looks while the hub still says so
+  f="$OUT/android-draining-$L-home"; ok=
+  for _ in 1 2 3 4; do
+    # the bar comes with a push: the picture counts once the screen held the bar before it was taken (the texts of the look before) and after
+    texts > "$f.txt"
+    if fleet has "$L" fleet.draining "$f.txt"; then pic "$f"; fleet has "$L" fleet.draining "$f.txt" && { ok=1; break; }; fi
+    said "the list does not draw it yet" || break
+  done
+  [ -f "$f.png" ] || pic "$f"
+  if [ -n "$ok" ] && said "after the list's picture"; then
+    if grep -n -E 'presence\.[a-z]|Boat' "$f.txt"; then echo "FAIL $f.txt: a raw key or a word that must not be drawn"; bad="$bad draining-$L-home"; fi
+    fleet_note "$f" "$L" list || bad="$bad draining-$L-home-fleet"; echo "shot $f.png"
+  else
+    mv "$f.png" "$OUT/android-draining-$L-home.not-captured.png"; mv "$f.txt" "$OUT/android-draining-$L-home.not-captured.txt"
+    echo "NOT CAPTURED draining $L home: $(tail -1 "$h")"; failed="$failed draining-$L-home"
+  fi
+  # Settings > Home machine, when the window is still open after getting there
+  f="$OUT/android-draining-$L-settings"
+  if settings "$chip" && pic "$f" && said "after the Settings picture"; then
+    if grep -n -E 'presence\.[a-z]|Boat' "$f.txt"; then echo "FAIL $f.txt: a raw key or a word that must not be drawn"; bad="$bad draining-$L-settings"; fi
+    fleet_note "$f" "$L" settings || bad="$bad draining-$L-settings-fleet"; echo "shot $f.png"
+  else
+    [ -f "$f.png" ] && { mv "$f.png" "$OUT/android-draining-$L-settings.not-captured.png"; mv "$f.txt" "$OUT/android-draining-$L-settings.not-captured.txt"; }
+    echo "NOT CAPTURED draining $L settings: the window was over: $(tail -1 "$h")"; failed="$failed draining-$L-settings"
+  fi
+  cat "$h"
+  [ "$L" = ja ] && { lang "言語" "English" || echo "warn: the language did not go back to English"; }
+  home "No projects yet" >/dev/null; unpair
+  cp "$W/A.log" "$OUT/android-draining-$L.hub-a.log" 2>/dev/null
+  stop_rig
+}
+
 for state in $STATES; do
   if [ "$state" = dismiss ]; then dismiss en; dismiss ja; continue; fi
   rm -f "$OUT"/android-$state-*.png "$OUT"/android-$state-*.txt "$OUT/android-$state.not-captured.png"
   if [ "$state" = movehere ]; then movehere en; movehere ja; continue; fi
   if [ "$state" = stale ]; then stale en; stale ja; continue; fi
+  if [ "$state" = draining ]; then rm -f "$OUT"/android-draining*; draining en; draining ja; continue; fi
   rig "$state" || continue
   shot "$state" en home
   if settings "Home machine"; then shot "$state" en settings; else miss "Settings has no Home machine section (en)"; fi

@@ -746,10 +746,13 @@ struct DPresence: Decodable, Equatable {
 /// Nil from the hub for one machine. Drawn as one quiet line; nothing for a key this build cannot say or a line left with a hole.
 struct DFleet: Decodable, Equatable {
     let labelKey: String; let args: [DPresenceArg]; let tone: String
-    enum CodingKeys: String, CodingKey { case label_key, args, tone }
+    /// The line only says every machine is on one version: the home screen leaves it to Settings and draws every other line.
+    let calm: Bool
+    enum CodingKeys: String, CodingKey { case label_key, args, tone, calm }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         labelKey = c.str(.label_key); tone = c.str(.tone); args = (try? c.decode([DPresenceArg].self, forKey: .args)) ?? []
+        calm = (try? c.decode(Bool.self, forKey: .calm)) ?? false
     }
     func line() -> (text: String, attention: Bool)? {
         guard !labelKey.isEmpty else { return nil }

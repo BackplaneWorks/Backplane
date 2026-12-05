@@ -778,7 +778,8 @@ struct DataThreadsView: View {
     }
     /// The fleet's versions, one quiet line under the presence row (nothing for one machine).
     @ViewBuilder private var fleetRow: some View {
-        if let f = client.fleet?.line() {
+        // (the calm count, every machine on one version, is in Settings, Home machine, and takes no row here)
+        if let fleet = client.fleet, !fleet.calm, let f = fleet.line() {
             Text(f.text).dmono(11).foregroundStyle(f.attention ? BackplaneDesign.warn : BackplaneDesign.dim)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)

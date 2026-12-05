@@ -332,7 +332,8 @@ data class DPresence(
 }
 /** The fleet bar (feature `fleet`, docs/PHONE-DATA.md): which version the person's machines are on, as a catalog key and values. Null from
  *  the hub for one machine. Drawn as one quiet line; nothing for a key this build cannot say or a line left with a hole. */
-data class DFleet(val labelKey: String, val args: Map<String, Any>, val tone: String) {
+/** `calm`: the line only says every machine is on one version; the home screen leaves it to Settings and draws every other line. */
+data class DFleet(val labelKey: String, val args: Map<String, Any>, val tone: String, val calm: Boolean = false) {
     fun line(): Pair<String, Boolean>? {
         if (labelKey.isEmpty()) return null
         val text = Tr.keyed(labelKey, args)
@@ -342,7 +343,7 @@ data class DFleet(val labelKey: String, val args: Map<String, Any>, val tone: St
 fun parseFleet(o: JSONObject?): DFleet? = o?.takeIf { it.optString("label_key").isNotEmpty() }?.let {
     val args = LinkedHashMap<String, Any>()
     it.optJSONArray("args")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { x -> args[x.optString("k")] = presenceArg(x) } }
-    DFleet(it.str("label_key"), args, it.str("tone"))
+    DFleet(it.str("label_key"), args, it.str("tone"), it.optBoolean("calm"))
 }
 /** A presence value as the catalog takes it: `as: "time"` is unix ms, written as this phone's clock does. */
 fun presenceArg(a: JSONObject): Any =

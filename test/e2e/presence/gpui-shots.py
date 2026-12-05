@@ -9,7 +9,7 @@ env: XVFB (default: Xvfb on PATH, else ~/.cache/nab-xvfb/root/usr/bin/Xvfb with 
 """
 import glob, json, os, shutil, subprocess, sys, tempfile, time
 CLIENT, HUB, ASSETS, OUT = [os.path.abspath(a) for a in sys.argv[1:5]]
-STATES = sys.argv[5:] or ["awake1", "awake2", "awake3", "cloud", "moving", "failed", "asleep", "unreachable"]
+STATES = sys.argv[5:] or ["awake1", "awake2", "awake3", "cloud", "moving", "failed", "behind", "draining", "asleep", "unreachable"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 N = int(os.environ.get("DISPLAY_N", "87")); DISP = ":%d" % N
 ROOT = os.path.expanduser("~/.cache/nab-xvfb/root")
@@ -17,6 +17,8 @@ XV = os.environ.get("XVFB") or shutil.which("Xvfb") or ROOT + "/usr/bin/Xvfb"
 XLIB = ROOT + "/usr/lib/x86_64-linux-gnu" if XV.startswith(ROOT) else ""
 SIZES = [(1440, 900), (800, 600)]
 LANGS = [("en", "C.UTF-8"), ("ja", "ja_JP.UTF-8")]
+# a state that lasts only a moment (a machine restarting: its grace window): one picture a language, wide in English and narrow in Japanese
+PAIRS = {"draining": [((1440, 900), LANGS[0]), ((800, 600), LANGS[1])]}
 os.makedirs(OUT, exist_ok=True)
 base_env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "I3SOCK", "DBUS_SESSION_BUS_ADDRESS", "BACKPLANE_AGENT_OWNER", "LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG")}
 made = []
@@ -32,8 +34,8 @@ def stop(procs):
 
 
 def shoot(state, held):
-    for (w, h) in SIZES:
-        for lang, locale in LANGS:
+    for ((w, h), (lang, locale)) in PAIRS.get(state, [(sz, lg) for sz in SIZES for lg in LANGS]):
+        if True:
             run = tempfile.mkdtemp(prefix="pg."); os.chmod(run, 0o700)
             fake = os.path.join(run, "home"); os.makedirs(fake + "/.cache")
             procs = []
@@ -50,7 +52,7 @@ def shoot(state, held):
                 cenv = dict(denv, VK_ICD_FILENAMES=icd, LP_NUM_THREADS="2", BACKPLANE_GPUI_ASSETS=ASSETS, LANG=locale, LC_ALL=locale)
                 log = open(os.path.join(OUT, "gpui-%s-%s-%d.log" % (state, lang, w)), "w")
                 procs.append(subprocess.Popen([CLIENT, "--url", held["base"], "--token-file", held["token_file"]], env=cenv, stdout=log, stderr=subprocess.STDOUT))
-                time.sleep(9)
+                time.sleep(6 if state in PAIRS else 9)
                 f = os.path.join(OUT, "gpui-%s-%s-%d.png" % (state, lang, w))
                 subprocess.run(["import", "-window", "root", f], env=denv, check=False)
                 made.append({"state": state, "lang": lang, "width": w, "file": f, "label_key": (held.get("presence") or {}).get("label_key")})

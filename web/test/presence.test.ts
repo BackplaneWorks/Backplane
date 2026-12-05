@@ -71,12 +71,27 @@ describe("presence banner", () => {
     setLocale("en");
     expect(fleetBannerState(null)).toBeNull();
     const rolling = { label_key: "fleet.rolling", tone: "neutral", args: [{ k: "current", v: 2 }, { k: "total", v: 3 }, { k: "version", v: "0.18.2" }, { k: "next", v: "Laptop" }] };
-    expect(fleetBannerState(rolling)).toEqual({ text: "Updating: 2 of 3 machines on 0.18.2 · Laptop is next", attention: false });
+    expect(fleetBannerState(rolling)).toEqual({ text: "2 of 3 machines on 0.18.2 · Laptop is on an older version", attention: false });
     setLocale("ja");
-    expect(fleetBannerState(rolling)?.text).toBe("更新中：3 台中 2 台が 0.18.2 · 次は Laptop");
+    expect(fleetBannerState(rolling)?.text).toBe("3 台中 2 台が 0.18.2 · Laptop は古いバージョンです");
     setLocale("en");
     expect(fleetBannerState({ label_key: "fleet.away.behind", tone: "neutral", args: [{ k: "machine", v: "Laptop" }] })).toBeNull();
     expect(fleetBannerState({ label_key: "fleet.refused.log.too.new.generic", tone: "attention", args: [{ k: "this", v: "0.18.1" }] })?.attention).toBe(true);
+  });
+
+  test("every fleet key is said whole in each language", () => {
+    const args = [{ k: "current", v: "2" }, { k: "total", v: "3" }, { k: "version", v: "0.18.2" }, { k: "next", v: "Laptop" }, { k: "machine", v: "Laptop" }, { k: "until", v: "14:02" }, { k: "this", v: "0.18.1" }, { k: "min", v: "0.18.3" }];
+    const keys = Object.keys(CATALOGS.en).filter((k) => k.startsWith("fleet."));
+    expect(keys.length).toBe(15);
+    for (const lang of ["en", "es", "ja"]) {
+      setLocale(lang);
+      for (const k of keys) {
+        const st = fleetBannerState({ label_key: k, tone: "neutral", args });
+        expect(st, `${lang} ${k}`).not.toBeNull();
+        expect(st!.text.includes("{") || st!.text.includes("fleet."), `${lang} ${k}: ${st!.text}`).toBe(false);
+      }
+    }
+    setLocale("en");
   });
 
   test("every presence key has words in en, es and ja, and no line is left with a hole", () => {

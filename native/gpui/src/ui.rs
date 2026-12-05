@@ -2438,10 +2438,21 @@ mod home_tests {
         use super::fleet_line;
         assert_eq!(fleet_line(&Value::Null), None, "one machine: the hub sends none, and no bar is drawn");
         let f = json!({"label_key":"fleet.rolling","tone":"neutral","args":[{"k":"current","v":2},{"k":"total","v":3},{"k":"version","v":"0.18.2"},{"k":"next","v":"Laptop"}]});
-        /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("Updating: 2 of 3 machines on 0.18.2 \u{b7} Laptop is next".into(), false)));
+        /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("2 of 3 machines on 0.18.2 \u{b7} Laptop is on an older version".into(), false)));
         let f = json!({"label_key":"fleet.refused.log.too.new.generic","tone":"attention","args":[{"k":"this","v":"0.18.1"}]});
         /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("This computer cannot go back to 0.18.1: its data was already upgraded.".into(), true)));
         assert_eq!(fleet_line(&json!({"label_key":"fleet.away.behind","args":[{"k":"machine","v":"Laptop"}]})), None, "a value the line needs is missing: nothing, never a brace on screen");
+    }
+    #[test]
+    fn every_fleet_key_is_said_whole_in_each_language() {
+        use super::fleet_line;
+        let args = json!([{"k":"current","v":"2"}, {"k":"total","v":"3"}, {"k":"version","v":"0.18.2"}, {"k":"next","v":"Laptop"}, {"k":"machine","v":"Laptop"}, {"k":"until","v":"14:02"}, {"k":"this","v":"0.18.1"}, {"k":"min","v":"0.18.3"}]);
+        for lang in ["en", "es", "ja"] { crate::i18n::with_lang(lang, || {
+            for key in ["fleet.current", "fleet.rolling", "fleet.draining", "fleet.away.behind", "fleet.probation", "fleet.soak", "fleet.standby.lagging", "fleet.refused.log.too.new", "fleet.refused.log.too.new.generic", "fleet.machine.current", "fleet.machine.older", "fleet.machine.draining", "fleet.machine.away", "fleet.local.behind", "fleet.machine.unknown"] {
+                let line = fleet_line(&json!({"label_key": key, "tone": "neutral", "args": args}));
+                assert!(line.as_ref().is_some_and(|(t, _)| !t.contains('{') && !t.contains("fleet.")), "{lang} {key}: {line:?}");
+            }
+        }); }
     }
     #[test]
     fn home_away_line_formats_offline_queued_and_moving_states() {

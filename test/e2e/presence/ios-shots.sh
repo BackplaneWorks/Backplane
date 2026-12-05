@@ -10,6 +10,9 @@
 # a UI test (ios-uitest/, XCUITest) presses "Move Bub to this computer" for real, and hub A is asked where Bub lives before and after:
 #   -> OUT/ios-movehere-<lang>-{1-before,2-pressed,2-after}.png, -ui.txt (the labels the app drew), ios-movehere-<lang>.hub.json (hub A's say).
 #
+# `behind` (hub-b on an older version) is the fleet bar's state: the main list draws the bar only while the line is not calm (there: "Updating:
+# 1 of 2 machines on … · hub-b is next"); every machine on one version (awake2) is said in Settings alone (`settings.home.fleet`).
+#
 # `dismiss-<lang>` holds failed (the move hub-b refused): the same UI test presses the line's × on the main list, and hub A's say is kept
 # before and after: -> OUT/ios-failed-<lang>-{dismiss-before,dismissed}.png, ios-dismiss-<lang>-ui.txt, ios-dismiss-<lang>.hub.json.
 #
@@ -20,7 +23,7 @@
 #      SIM (bp-presence), WAIT (seconds from launch to the picture, 10).
 set -u
 HUB=$(realpath "${1:?hub binary}"); OUT=$(mkdir -p "${2:?out dir}" && cd "$2" && pwd); shift 2
-STATES=${*:-awake1 awake2 awake3 cloud moving failed asleep unreachable movehere-en movehere-ja dismiss-en dismiss-ja}
+STATES=${*:-awake1 awake2 awake3 cloud moving failed behind asleep unreachable movehere-en movehere-ja dismiss-en dismiss-ja}
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../../.." && pwd)
 M=${MAC_SSH:-$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/build/gpui/mac-ssh}
 MAC_DIR=${MAC_DIR:-bp-presence-ios}; SIM=${SIM:-bp-presence}; PA=${PRESENCE_PORT_A:-3961}; PB=${PRESENCE_PORT_B:-3962}

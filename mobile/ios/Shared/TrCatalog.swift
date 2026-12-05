@@ -2190,8 +2190,8 @@ action.reason.cancelled.by.system	Backplane stopped it.	Backplane が停止し�
 action.reason.reconciled.succeeded	Checked: it did happen.	確認済み：実行されていました。	Comprobado: sí se realizó.
 action.reason.reconciled.not.applied	Checked: it did not happen.	確認済み：実行されていませんでした。	Comprobado: no se realizó.
 fleet.current	{current} of {total} machines on {version}	{total} 台中 {current} 台が {version}	{current} de {total} máquinas en {version}
-fleet.rolling	Updating: {current} of {total} machines on {version} · {next} is next	更新中：{total} 台中 {current} 台が {version} · 次は {next}	Actualizando: {current} de {total} máquinas en {version} · sigue {next}
-fleet.draining	{machine} is restarting for an update · back shortly	{machine} は更新のため再起動中 · まもなく戻ります	{machine} se está reiniciando para actualizarse · vuelve enseguida
+fleet.rolling	{current} of {total} machines on {version} · {next} is on an older version	{total} 台中 {current} 台が {version} · {next} は古いバージョンです	{current} de {total} máquinas en {version} · {next} está en una versión anterior
+fleet.draining	{machine} is restarting · back shortly	{machine} を再起動中 · まもなく戻ります	{machine} se está reiniciando · vuelve enseguida
 fleet.away.behind	{machine} is off and still on {version}	{machine} はオフで、まだ {version} のままです	{machine} está apagada y sigue en {version}
 fleet.probation	This computer was just updated and is being checked until {until}	このコンピューターは更新直後で、{until} まで確認中です	Este ordenador se acaba de actualizar y se está comprobando hasta las {until}
 fleet.soak	The update is settling in · the next step starts after {until}	更新の安定を確認中 · 次の段階は {until} 以降に始まります	La actualización se está asentando · el siguiente paso empieza después de las {until}
@@ -5210,7 +5210,7 @@ gpui.rail.split.needs.both	Split needs a board and a schematic	分割表示に�
 gpui.rail.no.mech	No mechanical parts in this project	このプロジェクトには機械部品がありません	Este proyecto no tiene piezas mecánicas
 gpui.rail.no.thread	Open a thread to use this	スレッドを開くと使えます	Abre un hilo para usar esto
 gpui.rail.no.review	Nothing to review without a board or a schematic	基板か回路図がないとレビューするものがありません	No hay nada que revisar sin una placa o un esquema
-gpui.rail.badge.diff	{n} files changed	{n} 件のファイルを変更	{n} archivos modificados
+gpui.rail.badge.diff	{n, number} files changed	{n, number} 件のファイルを変更	{n, number} archivos modificados
 gpui.rail.badge.review	{n} checks failing	{n} 件のチェックが失敗	{n} comprobaciones fallidas
 gpui.rail.badge.terminal	A terminal is running	ターミナルが実行中です	Hay un terminal en ejecución
 gpui.rail.badge.browser	A page is open	ページを開いています	Hay una página abierta
@@ -6768,10 +6768,10 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
     /// fleet.current = {current} of {total} machines on {version}
     static func fleet_current(current: String, total: String, version: String) -> String { f("fleet.current", ["current": current, "total": total, "version": version]) }
 
-    /// fleet.rolling = Updating: {current} of {total} machines on {version} · {next} is next
+    /// fleet.rolling = {current} of {total} machines on {version} · {next} is on an older version
     static func fleet_rolling(current: String, total: String, version: String, next: String) -> String { f("fleet.rolling", ["current": current, "total": total, "version": version, "next": next]) }
 
-    /// fleet.draining = {machine} is restarting for an update · back shortly
+    /// fleet.draining = {machine} is restarting · back shortly
     static func fleet_draining(machine: String) -> String { f("fleet.draining", ["machine": machine]) }
 
     /// fleet.away.behind = {machine} is off and still on {version}
@@ -9150,8 +9150,8 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
     /// history.snap = Before turn {turn}
     static func history_snap(turn: String) -> String { f("history.snap", ["turn": turn]) }
 
-    /// gpui.rail.badge.diff = {n} files changed
-    static func gpui_rail_badge_diff(n: String) -> String { f("gpui.rail.badge.diff", ["n": n]) }
+    /// gpui.rail.badge.diff = {n, number} files changed
+    static func gpui_rail_badge_diff(n: Int) -> String { f("gpui.rail.badge.diff", ["n": String(n)]) }
 
     /// gpui.rail.badge.review = {n} checks failing
     static func gpui_rail_badge_review(n: String) -> String { f("gpui.rail.badge.review", ["n": n]) }

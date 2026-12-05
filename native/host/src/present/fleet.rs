@@ -469,13 +469,27 @@ pub async fn fleet_now(hub: &Arc<Hub>) -> Value {
         raise_blocked,
     };
 
+    let home_link = serde_json::from_str::<Value>(&hub.setting("home.at").await.unwrap_or_default()).ok().and_then(|v| v["link"].as_str().map(str::to_string)).unwrap_or_default();
     match fleet_of(&facts) {
         // "N of N machines on V" is said only when every machine's version is known: while one has not said its version yet (just paired, just
         // started), a count that leaves it out would read "1 of 1" beside two machines. Nothing is drawn until it is known.
         Some(view) if view.label_key == "fleet.current" && view.machines.iter().any(|m| m.state == "unknown") => Value::Null,
-        Some(view) => serde_json::to_value(view).unwrap_or(Value::Null),
+        // nor while one of them does not answer: "2 of 2 machines on V" under "hub-b has not answered since 05:05" reads as all is well beside
+        // what is not. The presence line says who does not answer; the calm count comes back when it does.
+        Some(view) if view.label_key == "fleet.current" && view.machines.iter().any(|m| m.state == "away") => Value::Null,
+        // the machine restarting is the one the bots live on: the presence line says exactly that ("hub-b is restarting · Bub will be back
+        // shortly"), and a second line under it saying it again is noise
+        Some(view) if view.label_key == "fleet.draining" && !home_link.is_empty() && view.machines.iter().any(|m| m.state == "draining" && m.mid == home_link) => Value::Null,
+        Some(view) => with_calm(serde_json::to_value(view).unwrap_or(Value::Null)),
         None => Value::Null,
     }
+}
+
+/// The view with `calm`: true for the line that only says every machine is on one version. A client with little room (a phone's home screen)
+/// draws a calm line in Settings alone; any other line (an update rolling, a machine restarting or behind, a refusal) is drawn where the person looks.
+pub fn with_calm(mut v: Value) -> Value {
+    if v.is_object() { let calm = v["label_key"] == "fleet.current"; v["calm"] = json!(calm); }
+    v
 }
 
 #[cfg(test)]
