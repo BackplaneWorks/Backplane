@@ -232,7 +232,9 @@ impl ActionStore {
     /// Open or create a durable fsynced action journal at `path`.
     /// Any side-effecting action left `Running` before a crash is recovered as `OutcomeUnknown`
     /// (`ActionReason::ProviderRestart`), never blindly retried.
-    pub fn open(path: impl AsRef<Path>, now_ms: u64) -> Result<Self, ActionError> {
+    /// Load the durable journal without running crash recovery (safe for live queries and
+    /// in-process action mutations while the hub is running).
+    pub fn load_snapshot(path: impl AsRef<Path>) -> Result<Self, ActionError> {
         let p = path.as_ref().to_path_buf();
         if let Some(parent) = p.parent() {
             std::fs::create_dir_all(parent).map_err(|e| ActionError::Io(e.to_string()))?;
@@ -251,10 +253,14 @@ impl ActionStore {
                 }
             }
         }
-        let mut store = Self {
+        Ok(Self {
             journal_path: Some(p),
             records,
-        };
+        })
+    }
+
+    pub fn open(path: impl AsRef<Path>, now_ms: u64) -> Result<Self, ActionError> {
+        let mut store = Self::load_snapshot(path)?;
         store.recover_running_on_startup(now_ms)?;
         Ok(store)
     }
@@ -292,6 +298,21 @@ impl ActionStore {
 
     pub fn get(&self, key: &ActionKey) -> Option<Receipt> {
         self.records.get(key).map(Receipt::from)
+    }
+
+    /// Return all receipts for a bot, ordered newest-first (`updated_at_ms` desc, then `action_id`).
+    pub fn list_for_bot(&self, bot_id: &BotId) -> Vec<Receipt> {
+        let mut recs: Vec<&ActionRecord> = self
+            .records
+            .values()
+            .filter(|r| &r.key.bot_id == bot_id)
+            .collect();
+        recs.sort_by(|a, b| {
+            b.updated_at_ms
+                .cmp(&a.updated_at_ms)
+                .then_with(|| a.key.action_id.cmp(&b.key.action_id))
+        });
+        recs.into_iter().map(Receipt::from).collect()
     }
 
     /// Reserve an action idempotently.
