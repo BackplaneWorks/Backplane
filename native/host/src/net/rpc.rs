@@ -124,8 +124,31 @@ impl Parts {
         let (sync, waiting, watching, pulling) = (self.sync.clone(), self.waiting.clone(), self.watching.clone(), self.pulling.clone());
         let viewer = super::farview::is_viewer(m);
         let mut local = far::params_local(p, l); if let Some(o) = local.as_object_mut() { o.remove("on"); }
+        // Fast path for remote `git.diff`: short-TTL cache + binary `TAG_BLOB_RPC` (adaptive DEFLATE, zero double-escaping).
+        if m == "git.diff" {
+            let th = local["thread"].as_str().unwrap_or("");
+            let raw = |k: &str, d: &str| match local.get(k) {
+                Some(Value::String(x)) => x.clone(),
+                Some(Value::Number(n)) => n.to_string(),
+                _ => d.to_string(),
+            };
+            if let Some(res) = super::farfiles::fetch_git_diff(hub, l, th, &raw("from", "0"), &raw("to", "-1")).await {
+                let frame = match res {
+                    Ok(v) => far::reply_on(json!({"t":"reply","id":0,"ok":true,"result":v}), id, l),
+                    Err(e) => err(id, &e).remove(0),
+                };
+                { let mut w = waiting.lock().unwrap(); if let Some(n) = w.get_mut(&client) { *n -= 1; if *n == 0 { w.remove(&client); } } }
+                return frame;
+            }
+        }
         let body = if viewer { json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": local}}).to_string() } else { json!({"id": 0, "m": m, "p": local}).to_string() };
         let (mut code, mut text) = post(&sync, hub, l, &body).await;
+        if code == 200 && (m == "git.act" || m == "git.revert") {
+            let th = local["thread"].as_str().unwrap_or("");
+            if !th.is_empty() {
+                super::farblob_cache::invalidate_thread(&hub.cfg.home, l, th);
+            }
+        }
         // a new thread there whose request got no answer is asked once more (a link that dropped a request is not a machine that is away)
         if code == 0 && m == "thread.create" { tokio::time::sleep(std::time::Duration::from_millis(800)).await; (code, text) = post(&sync, hub, l, &body).await; }
         if viewer && code == 200 && (m == "kicad.watch" || m == "kicad.watch.set" || m == "term.open") {
