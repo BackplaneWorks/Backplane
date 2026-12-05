@@ -635,7 +635,7 @@ pub fn reasons(name: &str, me: (&str, &str), st: &Value, uber: &str, need_mb: u6
             match issue.reason_code.as_str() {
                 "presence.move.failed.target_probation" => r.push(format!("{name} is finishing an update: wait a moment and try again")),
                 "presence.move.failed.log_too_old" => r.push(format!("{name} needs a newer version of Backplane to read this data: update it first")),
-                "presence.move.failed.proto_incompatible" => r.push(format!("{name} uses an incompatible sync protocol: update it first")),
+                "presence.move.failed.proto_incompatible" => r.push(format!("{name} needs a newer version of Backplane: update it first")),
                 "presence.move.failed.already_moving" => r.push(format!("another move is already in progress on {name}")),
                 "presence.move.failed.target_away" => r.push(format!("{name} is away: wake it up and try again")),
                 "presence.move.failed.disk_full" => {} // emitted below as a sentence while verdict.reasons keeps typed bytes
