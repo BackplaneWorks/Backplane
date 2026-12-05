@@ -35,6 +35,12 @@ pub fn unended(ls: &[String]) -> Vec<String> { ls.iter().filter(|l| !ended(l)).c
 pub fn sync(ls: &[String], open: &[String]) -> Vec<String> {
     ls.iter().map(|l| if !ended(l) && !open.iter().any(|x| clean(x) == clean(&field(l, 0))) { format!("{}{}", line(&field(l, 0), &format!("{ENDED}done")), rest(l)) } else { l.clone() }).collect()
 }
+/// What a row at work says once it was told to stop alone (the panel's Stop, Claude's stop_task) and did not end in time: the panel's next press on it
+/// stops the agent's whole process tree (agents/mod.rs `task_force`). A later progress line of the task's own replaces it: it is alive and saying so.
+pub const STOP_IGNORED: &str = "did not stop \u{2014} Stop again ends the agent and all its tasks";
+pub fn stop_ignored(ls: &[String], id: &str) -> bool { ls.iter().any(|l| is(l, &clean(id)) && !ended(l) && doing(l) == STOP_IGNORED) }
+/// Bg.stops_due: of the tasks told to stop whose wait is over (`asked`), the ones still at work.
+pub fn stops_due(ls: &[String], asked: &[String]) -> Vec<String> { asked.iter().filter(|id| ls.iter().any(|l| is(l, id) && !ended(l))).cloned().collect() }
 /// Bg.running: rows at work.
 pub fn running(ls: &[String]) -> usize { ls.iter().filter(|l| !ended(l)).count() }
 
@@ -90,6 +96,14 @@ mod tests {
     #[test] fn a_row_ends_once_and_keeps_its_fields() { let r = end(&rows(), "a", "completed"); assert_eq!(r[0], format!("a\t{ENDED}completed\tc1\tSurvey\tsubagent")); assert_eq!(end(&r, "a", "failed")[0], r[0]); assert!(ended(&r[0]) && !ended(&r[1])); assert_eq!(running(&r), 1); assert_eq!(unended(&r), [r[1].clone()]); }
     #[test] fn progress_and_tokens_touch_only_rows_at_work() { let r = end(&rows(), "a", "completed"); assert_eq!(progress(&r, "a", "x"), r); let p = progress(&r, "b", "reading"); assert_eq!(p[1], "b\treading\t\twatch\tshell"); assert_eq!(used(&p, "b", "900")[1], "b\treading\t\twatch\tshell\t900"); }
     #[test] fn claudes_open_list_ends_what_is_not_on_it() { let r = sync(&rows(), &["b".to_string()]); assert!(ended(&r[0]) && !ended(&r[1])); assert_eq!(doing(&r[0]), format!("{ENDED}done")); assert_eq!(sync(&r, &["b".to_string()]), r); }
+    #[test] fn a_stop_a_task_ignored_is_marked_until_it_ends_or_reports() {
+        let r = end(&rows(), "a", "completed"); let ids = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(stops_due(&r, &ids(&["a", "b", "gone"])), ["b"], "only a task still at work is due: an ended or unlisted one took its stop");
+        let m = progress(&r, "b", STOP_IGNORED); assert!(stop_ignored(&m, "b") && !stop_ignored(&m, "a") && !stop_ignored(&r, "b"));
+        assert_eq!(progress(&r, "a", STOP_IGNORED), r, "an ended row is never marked");
+        assert!(!stop_ignored(&progress(&m, "b", "exporting layer 3"), "b"), "its own progress line replaces the mark: it is alive");
+        assert!(!stop_ignored(&end(&m, "b", "stopped"), "b")); assert_eq!(running(&m), 1);
+    }
     #[test] fn task_kinds_have_words() { assert_eq!((kind("local_agent"), kind("local_bash"), kind("local_workflow"), kind("monitor_ws"), kind("zzz")), ("subagent", "shell", "workflow", "monitor", "task")); }
     #[test] fn only_tasks_the_agent_left_running_are_listed() {
         assert!(listed(&json!({"task_type":"local_agent"}))); assert!(!listed(&json!({"task_type":"local_agent","owned_by_subagent":true}))); assert!(!listed(&json!({"task_type":"local_bash","is_backgrounded":false}))); assert!(!listed(&json!({"task_type":"other"})));
