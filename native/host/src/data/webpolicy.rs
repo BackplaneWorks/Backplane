@@ -108,6 +108,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "locks.list"
         | "mech.list"
         | "mentions.list"
+        | "mentions.resolve"
         | "message.image"
         | "mgmt.bom.alts"
         | "mgmt.life.part"

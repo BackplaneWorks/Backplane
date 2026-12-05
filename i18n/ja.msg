@@ -5758,3 +5758,11 @@ push.mail.snoozed = スヌーズ中
 push.mail.none = 該当するメールはありません。
 push.mail.open = 開く
 push.mail.done = 完了
+
+# ---- skill pills: a $skill word drawn as a pill, in a message and in the draft ----
+skill.pill.kind = スキル
+skill.pill.missing = ここにそのスキルはありません
+skill.pill.file = エージェントはこのスキルをファイルから読みます
+skill.pill.ok = エージェントがこのスキルを直接読み込みます
+skill.pill.open = SKILL.md を開く
+skill.pill.label = スキル {name}

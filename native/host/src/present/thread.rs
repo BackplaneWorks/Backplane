@@ -828,10 +828,12 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     for e in entries.iter_mut() { if e["kind"] == "act" { let id = e["id"].as_str().unwrap_or("").to_string();
         if let Some(c) = st.settings.get(&crate::agents::halt::key(thread, &id)).and_then(|c| serde_json::from_str::<Value>(c).ok()) { *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c) } } }
     crate::agents::halt::drop_echoes(&mut entries);
+    // the thread's skills, looked up once and only when a message or the draft names one (`$skill`)
+    let mut skill_scope: Option<crate::session::composer::mention::SkillScope> = None;
     for e in entries.iter_mut() {
         if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
         if e["kind"] == "user" { let text = e["text"].as_str().unwrap_or("").to_string(); let mut refs = crate::session::composer::mention::refs_in(st, hub, &text);
-            if text.contains('$') { let (cwd, prov, project, bot, iso) = crate::session::composer::mention::thread_skill_scope(st, thread); let model = st.threads.get(thread).map(|t| t.model.as_str()).unwrap_or(""); let skills = crate::agents::skills::for_thread(&crate::agents::skills::popup_index(&cwd), &prov, model, &project, &bot); refs.extend(crate::agents::skills::chips(&skills, &text, &prov, iso)); }
+            if crate::session::composer::mention::has_skill_word(&text) { refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), &text)); }
             if !refs.is_empty() { e["refs"] = Value::Array(refs); } }
     }
     o.insert("entries".into(), Value::Array(entries));
@@ -902,6 +904,8 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     // Buy it heads the thread's tools: in the window's header, and the first of the phones' overflow menu, which lists them
     if !is_chat { if let Some(b) = super::ready::header(st, thread, &params["session"]) { if let Some(t) = o.get_mut("tools").and_then(Value::as_array_mut) { t.insert(0, b) } } }
     for k in ["draft", "skills", "send", "sendAct"] { o.insert(k.into(), c[k].clone()); }
+    // the draft's `$skill` words, as a sent message's `refs`: the composer draws each as a pill in the word's place (known, read from its file, or no such skill)
+    o.insert("draftRefs".into(), if crate::session::composer::mention::has_skill_word(draft) { Value::Array(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), draft)) } else { json!([]) });
     Ok(Value::Object(o))
 }
 
