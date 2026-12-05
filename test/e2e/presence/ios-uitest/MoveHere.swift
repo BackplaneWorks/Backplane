@@ -55,6 +55,56 @@ final class MoveHere: XCTestCase {
         return all.isEmpty ? "(none)" : all.joined(separator: " | ")
     }
 
+    func testDelivery() throws {
+        let app = XCUIApplication(bundleIdentifier: env["BP_APP"] ?? "dev.backplane.gpui")
+        app.launchEnvironment = ["BACKPLANE_LINK": try XCTUnwrap(env["BP_LINK"]), "BACKPLANE_SELECT": try XCTUnwrap(env["BP_ACT"])]
+        app.launchArguments = ["-AppleLanguages", "(\(lang))", "-AppleLocale", lang, "-app.lang", lang]
+        app.launch()
+        let status = app.staticTexts["queue.delivery"]
+        let edit = app.buttons.matching(identifier: "queue.o-edit")
+        let remove = app.buttons.matching(identifier: "queue.o-remove")
+        let base = out + "/ios-delivery-\(lang)-"
+        let composer = app.textViews["thread.composer"]
+        let send = app.buttons["thread.send"]
+        func sendMessage(_ message: String) {
+            XCTAssertTrue(composer.waitForExistence(timeout: 40))
+            composer.tap()
+            composer.typeText(message)
+            send.tap()
+        }
+        func waitForStatus(_ part: String) -> Bool {
+            let match = NSPredicate(format: "exists == true AND label CONTAINS %@", part)
+            return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: match, object: status)], timeout: 50) == .completed
+        }
+        func waitForRemoval() -> Bool {
+            let gone = NSPredicate(format: "exists == false")
+            return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: status)], timeout: 60) == .completed
+        }
+        let marker = env["BP_STATE"] == "big" ? "big" : "waiting"
+        if marker == "big" {
+            XCTAssertTrue(waitForStatus("256"))
+            shot(base + "too-large")
+            return
+        }
+        let first = lang == "ja" ? "削除するメッセージ" : "Remove this message"
+        let second = lang == "ja" ? "応答後に届くメッセージ" : "Deliver this when back"
+        sendMessage(first)
+        XCTAssertTrue(waitForStatus("hub-b"))
+        XCTAssertTrue(status.label.contains("Bub"))
+        XCTAssertEqual(edit.count, 1)
+        XCTAssertEqual(remove.count, 1)
+        shot(base + "waiting")
+        remove.firstMatch.tap()
+        XCTAssertTrue(waitForRemoval())
+        shot(base + "removed")
+        sendMessage(second)
+        XCTAssertTrue(waitForStatus("hub-b"))
+        shot(base + "before-wake")
+        XCTAssertTrue(waitForRemoval())
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", second)).firstMatch.waitForExistence(timeout: 30))
+        shot(base + "delivered")
+    }
+
     func testPrompt() throws {
         continueAfterFailure = true
         let act = env["BP_ACT"] ?? "allow"

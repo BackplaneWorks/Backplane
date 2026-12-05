@@ -56,14 +56,16 @@ shoot)
     done
   done
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1 ;;
-movehere|dismiss|prompt|machines|tools)
+movehere|dismiss|prompt|machines|tools|delivery|delivery-big)
   T=testMoveHere; [ "$1" = dismiss ] && T=testDismiss; [ "$1" = prompt ] && T=testPrompt; [ "$1" = machines ] && T=testMachines; [ "$1" = tools ] && T=testTools
+  case "$1" in delivery|delivery-big) T=testDelivery ;; esac
   K=$1; L=$2; PORT=$3; X=${4:-}; IFS= read -r TOK; U=$(udid); [ -n "$U" ] || exit 3
   UI=$O/ios-$K-$L-ui.txt; [ "$K" = prompt ] && UI=$O/ios-prompt-$L-$X-ui.txt; [ "$K" = machines ] && UI=$O/ios-machines-$X-$L-ui.txt
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1; xcrun simctl uninstall "$U" "$APP_ID" 2>/dev/null; xcrun simctl install "$U" "$APP" || exit 3
   cd "$D/ios-uitest" || exit 1
   # TEST_RUNNER_<name> reaches the test as <name>: the token stays in the environment
-  TEST_RUNNER_BP_LINK="http://127.0.0.1:$PORT/#token=$TOK" TEST_RUNNER_BP_LANG="$L" TEST_RUNNER_BP_OUT="$O" TEST_RUNNER_BP_APP="$APP_ID" TEST_RUNNER_BP_ACT="$X" TEST_RUNNER_BP_STATE="$X" \
+  state=$X; [ "$K" = delivery-big ] && state=big
+  TEST_RUNNER_BP_LINK="http://127.0.0.1:$PORT/#token=$TOK" TEST_RUNNER_BP_LANG="$L" TEST_RUNNER_BP_OUT="$O" TEST_RUNNER_BP_APP="$APP_ID" TEST_RUNNER_BP_ACT="$X" TEST_RUNNER_BP_STATE="$state" \
     xcodebuild -project PresenceUITests.xcodeproj -scheme PresenceUITests -destination "id=$U" -derivedDataPath build/dd -only-testing:PresenceUITests/MoveHere/$T test-without-building > "$O/$K-$L$X.log" 2>&1
   rc=$?
   grep -E "error:|Test Case .*(passed|failed)|XCTAssert" "$O/$K-$L$X.log" | sed "s/token=[A-Za-z0-9_-]*/token=…/g" | head -12

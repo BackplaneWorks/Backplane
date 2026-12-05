@@ -144,6 +144,8 @@ final class DataClient {
     private(set) var fleet: DFleet?
     /// The second-machine prompt (feature `secondmachine`): a Needs-you item on the home list; nil when the hub asks nothing.
     private(set) var secondPrompt: DSecondPrompt?
+    private(set) var memoryConflicts: DMemoryConflicts?
+    var memoryCards: [DMemoryConflict] { memoryConflicts?.conflicts.filter(\.visible) ?? [] }
     // a 0.14 home coming across (hello `migrating`, then `migrating` frames): the hub's card, until one of its buttons answers it (Migration.swift)
     private(set) var migration = DMigration()
     /// the card is open over the screen (a tap on its banner)
@@ -379,7 +381,7 @@ final class DataClient {
         saveTask?.cancel()
         shellHashes = [:]; threadHashes = [:]; threadIds = [:]; subEntriesById = [:]; subEntryIds = []
         restarting = nil; hubBack = nil; restartStrip()
-        home = nil; secondPrompt = nil
+        home = nil; secondPrompt = nil; memoryConflicts = nil
         notice = HubNotice(); star = nil; telemetryNotice = nil; noProvider = nil; migration = DMigration(); migrationOpen = false; migrationError = ""
         dueThreads = []; dueProjects = []
         projects = []; threads = []; entries = [:]; older = [:]; loadedThreads = []; listsLoaded = false; open = nil; queues = [:]; queueError = [:]
@@ -628,6 +630,14 @@ final class DataClient {
             presence = WireJSON.decode(o["presence"], as: DPresence.self)
             fleet = WireJSON.decode(o["fleet"], as: DFleet.self)
             secondPrompt = WireJSON.decode(o["secondMachinePrompt"], as: DSecondPrompt.self)
+            // The hub session projection uses these fields. A data/1 hub without them cannot identify the memory to query.
+            memoryConflicts = nil
+            if let uid = o["memoryConflictUid"] as? String, !uid.isEmpty {
+                if let cards = WireJSON.decode(o["memoryConflicts"], as: [DMemoryConflict].self) {
+                    memoryConflicts = DMemoryConflicts(uid: uid, conflicts: cards)
+                }
+                Task { await self.loadMemoryConflicts(uid, generation: g) }
+            }
             notice = HubRescue.notice(o["notice"] as? [String: Any])
             heardMigration(o["migrating"])
             commands = ((o["commands"] as? [[String: Any]]) ?? []).map { Word(word: $0["word"] as? String ?? "", label: $0["label"] as? String ?? "", desc: $0["desc"] as? String ?? "") }
@@ -875,6 +885,20 @@ final class DataClient {
         if let fresh = r.presence { presence = fresh }
     }
     /// A press on the second-machine prompt (`prompt.second_machine.act {mid, action}`): the answer carries the next prompt, or none.
+    private func loadMemoryConflicts(_ uid: String, generation: Int) async {
+        guard generation == gen, let reply: DMemoryConflicts = try? await call("bot.memory.conflicts", ["uid": uid]),
+              generation == gen, reply.uid == uid else { return }
+        memoryConflicts = reply
+    }
+
+    func keepMemoryVersion(key: String, rn: String) async throws {
+        guard let uid = memoryConflicts?.uid else { return }
+        let generation = gen
+        let reply: DMemoryConflicts = try await call("bot.memory.resolve", ["uid": uid, "key": key, "keep": rn])
+        guard generation == gen, reply.uid == uid else { return }
+        memoryConflicts = reply
+    }
+
     func secondPromptAct(_ action: String) async throws {
         guard let p = secondPrompt else { return }
         let r: DSecondPromptReply = try await call("prompt.second_machine.act", ["mid": p.targetMid, "action": action])

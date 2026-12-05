@@ -410,3 +410,42 @@ enum TrParse {
         return out
     }
 }
+
+/// A typed argument in a keyed line from the hub.
+struct DPresenceArg: Decodable, Equatable {
+    let k: String; let text: String?; let number: Int64?
+    /// The value as a number, whole or not (money in minor units may be a fraction of one: 1.8).
+    let amount: Double?
+    /// How the value is written: "" as it is, "time", "datetime", "money" (docs/PHONE-DATA.md).
+    let kind: String; let currency: String
+    var asTime: Bool { kind == "time" }
+    enum CodingKeys: String, CodingKey { case k, v, `as`, currency }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        k = try c.decode(String.self, forKey: .k); number = try? c.decode(Int64.self, forKey: .v); text = try? c.decode(String.self, forKey: .v)
+        kind = (try? c.decode(String.self, forKey: .as)) ?? ""; currency = (try? c.decode(String.self, forKey: .currency)) ?? ""
+        // (a typed value that came as the number's text, "1.8", is that number)
+        amount = (try? c.decode(Double.self, forKey: .v)) ?? (kind.isEmpty ? nil : text.flatMap { Double($0) })
+    }
+    /// The value as the catalog takes it: a time as this phone's clock writes it, a day and time and money as its locale does. Nil when the
+    /// hub sent none this build can write (the line then keeps its `{name}` and is not drawn).
+    var written: String? {
+        switch kind {
+        case "time":
+            guard let ms = amount else { return nil }
+            let fmt = DateFormatter(); fmt.timeZone = .current; fmt.dateFormat = "HH:mm"
+            return fmt.string(from: Date(timeIntervalSince1970: ms / 1000.0))
+        case "datetime": return amount.map { Tr.dateTime(ms: $0) }
+        case "money": return amount.map { Tr.money(minor: $0, currency: currency) }
+        default:
+            if let text { return text }
+            if let number { return String(number) }
+            return amount.map { String($0) }
+        }
+    }
+    var value: String { written ?? "" }
+    /// The values of a line by name; a value that cannot be written is left out, so its `{name}` stays and the line is not drawn.
+    static func vars(_ args: [DPresenceArg]) -> [String: String] {
+        Dictionary(args.compactMap { a in a.written.map { (a.k, $0) } }, uniquingKeysWith: { a, _ in a })
+    }
+}

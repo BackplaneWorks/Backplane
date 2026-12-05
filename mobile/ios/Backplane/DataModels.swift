@@ -683,45 +683,56 @@ struct DHome: Decodable, Equatable {
         }
     }
 }
-/// A bot's presence (feature `presence`, docs/PHONE-DATA.md): where it lives, where it works and its one line. The hub names the line by
-/// catalog key (`label_key`) with its values (`args`); this app says it in its own language. Nothing here is decided by the phone.
-struct DPresenceArg: Decodable, Equatable {
-    let k: String; let text: String?; let number: Int64?
-    /// The value as a number, whole or not (money in minor units may be a fraction of one: 1.8).
-    let amount: Double?
-    /// How the value is written: "" as it is, "time", "datetime", "money" (docs/PHONE-DATA.md).
-    let kind: String; let currency: String
-    var asTime: Bool { kind == "time" }
-    enum CodingKeys: String, CodingKey { case k, v, `as`, currency }
-    init(from d: Decoder) throws {
-        let c = try d.container(keyedBy: CodingKeys.self)
-        k = c.str(.k); number = try? c.decode(Int64.self, forKey: .v); text = try? c.decode(String.self, forKey: .v)
-        kind = (try? c.decode(String.self, forKey: .as)) ?? ""; currency = (try? c.decode(String.self, forKey: .currency)) ?? ""
-        // (a typed value that came as the number's text, "1.8", is that number)
-        amount = (try? c.decode(Double.self, forKey: .v)) ?? (kind.isEmpty ? nil : text.flatMap { Double($0) })
-    }
-    /// The value as the catalog takes it: a time as this phone's clock writes it, a day and time and money as its locale does. Nil when the
-    /// hub sent none this build can write (the line then keeps its `{name}` and is not drawn).
-    var written: String? {
-        switch kind {
-        case "time":
-            guard let ms = amount else { return nil }
-            let fmt = DateFormatter(); fmt.timeZone = .current; fmt.dateFormat = "HH:mm"
-            return fmt.string(from: Date(timeIntervalSince1970: ms / 1000.0))
-        case "datetime": return amount.map { Tr.dateTime(ms: $0) }
-        case "money": return amount.map { Tr.money(minor: $0, currency: currency) }
-        default:
-            if let text { return text }
-            if let number { return String(number) }
-            return amount.map { String($0) }
+struct DMemoryConflicts: Decodable, Equatable {
+    let uid: String
+    let conflicts: [DMemoryConflict]
+}
+
+struct DMemoryConflict: Decodable, Equatable, Identifiable {
+    struct Version: Decodable, Equatable {
+        let rn: String
+        let preview: String
+
+        private enum CodingKeys: String, CodingKey { case rn, value }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            rn = try c.decode(String.self, forKey: .rn)
+            let value = try c.decodeIfPresent(DJSON.self, forKey: .value)?.value
+            if let text = value as? String { preview = text }
+            else if let value, let data = WireJSON.data(value) { preview = String(decoding: data, as: UTF8.self) }
+            else { preview = "" }
         }
     }
-    var value: String { written ?? "" }
-    /// The values of a line by name; a value that cannot be written is left out, so its `{name}` stays and the line is not drawn.
-    static func vars(_ args: [DPresenceArg]) -> [String: String] {
-        Dictionary(args.compactMap { a in a.written.map { (a.k, $0) } }, uniquingKeysWith: { a, _ in a })
+
+    struct Choice: Decodable, Equatable, Identifiable {
+        let id: String
+        let rn: String
+        let label_key: String
+        let args: [DPresenceArg]
+
+        var label: String? { Tr.said(label_key, DPresenceArg.vars(args)) }
     }
+
+    let key: String
+    let label_key: String
+    let args: [DPresenceArg]
+    let versions: [Version]
+    let allowed_actions: [Choice]
+    var id: String { key }
+
+    var prompt: String? { Tr.said(label_key, DPresenceArg.vars(args)) }
+    var choices: [Choice] {
+        allowed_actions.filter { choice in
+            choice.id == "keep_version" && choice.label != nil && versions.contains { $0.rn == choice.rn }
+        }
+    }
+
+    var visible: Bool { prompt != nil && choices.count >= 2 }
 }
+
+/// A bot's presence (feature `presence`, docs/PHONE-DATA.md): where it lives, where it works and its one line. The hub names the line by
+/// catalog key (`label_key`) with its values (`args`); this app says it in its own language. Nothing here is decided by the phone.
 struct DPresenceAction: Decodable, Equatable { let id: String; let label_key: String }
 struct DPresenceHome: Decodable, Equatable {
     let mid: String; let name: String; let kind: String; let here: Bool; let online: Bool

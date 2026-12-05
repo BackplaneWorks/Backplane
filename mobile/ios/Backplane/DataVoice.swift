@@ -364,21 +364,6 @@ struct DVoicePage: Decodable {
     enum K: String, CodingKey { case rows }
 }
 /// Any JSON value, for the hub's views (their shape is the hub's).
-struct DJSON: Decodable {
-    var value: Any
-    init(from d: Decoder) throws {
-        let c = try d.singleValueContainer()
-        if c.decodeNil() { value = NSNull() }
-        else if let b = try? c.decode(Bool.self) { value = b }
-        else if let i = try? c.decode(Int.self) { value = i }
-        else if let x = try? c.decode(Double.self) { value = x }
-        else if let s = try? c.decode(String.self) { value = s }
-        else if let a = try? c.decode([DJSON].self) { value = a.map(\.value) }
-        else if let o = try? c.decode([String: DJSON].self) { value = o.mapValues(\.value) }
-        else { value = NSNull() }
-    }
-}
-
 // MARK: drawing
 
 /// What shows above the composer: the strip while on (status and level, never the words), a note, the fixes as chips, the word to clarify.

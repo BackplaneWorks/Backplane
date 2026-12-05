@@ -127,5 +127,28 @@ check(cost?.lines?.billing == "Billed by your hosting provider, not Backplane", 
 check(WireJSON.decode(frame(#"{"label_key":"onboard.cloud.cost.summary","args":[{"k":"plan","v":"Small"},{"k":"monthly","v":1314,"as":"money","currency":"USD"},{"k":"cpu","v":"2"},{"k":"memory","v":"4"}]}"#), as: DCostCard.self).map { $0.lines == nil } == true, "a cost card without its hourly price draws nothing", "")
 check(WireJSON.decode(frame(#"{"label_key":"onboard.cloud.cost.newer","args":[]}"#), as: DCostCard.self).map { $0.lines == nil } == true, "a cost card this build has no words for draws nothing", "")
 
+let delivery = WireJSON.decode(frame(#"{"state":"home_asleep","label_key":"delivery.home.asleep","args":[{"k":"machine","v":"hub-b"},{"k":"bot","v":"hub-b"}]}"#), as: DDelivery.self)
+let conflict = WireJSON.decode(frame(#"{"key":"Stencil","label_key":"memory.conflict.prompt","args":[{"k":"key","v":"Stencil"},{"k":"first","v":"hub-a"},{"k":"second","v":"hub-b"}],"versions":[{"rn":"1","value":"0.12 mm"},{"rn":"2","value":{"size":2}}],"allowed_actions":[{"id":"keep_version","rn":"1","label_key":"memory.conflict.keep","args":[{"k":"machine","v":"hub-a"}]},{"id":"keep_version","rn":"2","label_key":"memory.conflict.keep","args":[{"k":"machine","v":"hub-b"}]}]}"#), as: DMemoryConflict.self)
+for (lang, waiting, keep) in [
+    ("en", "Waiting for hub-b", "Keep the one from hub-a"),
+    ("ja", "hub-b を待機中", "hub-a の内容を残す"),
+    ("es", "Esperando a hub-b", "Conservar la de hub-a")
+] {
+    Tr.lang = lang
+    let line = delivery?.line(bot: "Bub")
+    check(line?.hasPrefix(waiting) == true && line?.contains("Bub") == true, "delivery in \(lang)", line ?? "")
+    check(conflict?.visible == true && conflict?.prompt?.contains("Stencil") == true && conflict?.choices.first?.label == keep,
+          "memory conflict in \(lang)", conflict?.prompt ?? "")
+}
+Tr.lang = "en"
+check(conflict?.versions.map(\.preview) == ["0.12 mm", #"{"size":2}"#], "version previews pair with keep choices", "")
+let unfilled = WireJSON.decode(frame(#"{"state":"home_asleep","label_key":"delivery.home.asleep","args":[{"k":"machine","v":""}]}"#), as: DDelivery.self)
+check(unfilled?.line() == nil, "unfilled delivery is hidden", "")
+let timed = WireJSON.decode(frame(#"{"state":"seen","label_key":"delivery.seen","args":[{"k":"bot","v":"Bub"},{"k":"at","v":1796655840000,"as":"time"}]}"#), as: DDelivery.self)
+check(timed?.line() == DPresenceArg.vars(timed?.args ?? [])["at"].map { "Seen by Bub at \($0)" }, "delivery uses the typed clock", "")
+let brokenConflict = WireJSON.decode(frame(#"{"key":"Stencil","label_key":"memory.conflict.prompt","args":[],"versions":[],"allowed_actions":[]}"#), as: DMemoryConflict.self)
+check(brokenConflict?.visible == false, "incomplete conflict is hidden", "")
+check(WireJSON.decode(frame(#"{"uid":"u","conflicts":[]}"#), as: DMemoryConflicts.self)?.conflicts.isEmpty == true, "resolve reply clears card", "")
+
 print("wire-json: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

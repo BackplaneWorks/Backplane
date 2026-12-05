@@ -17,18 +17,43 @@ struct DQueueButton: Codable, Equatable, Hashable {
         label = (try? c.decode(String.self, forKey: .label)) ?? ""; action = (try? c.decode(String.self, forKey: .action)) ?? ""; value = (try? c.decode(String.self, forKey: .value)) ?? ""
     }
 }
-struct DQueueRow: Codable, Equatable, Hashable, Identifiable {
+struct DQueueRow: Decodable, Equatable, Identifiable {
     var msg: String
     var tag: String
     var text: String
     var buttons: [DQueueButton]
+    var delivery: DDelivery? = nil
     var id: String { msg }
-    enum CodingKeys: String, CodingKey { case msg, tag, text, buttons }
+    var preview: String {
+        guard delivery?.failed == true,
+              let edit = buttons.first(where: { $0.action == "o-edit" }),
+              let separator = edit.value.firstIndex(of: "\u{1f}") else { return text }
+        return Outbox.firstLine(String(edit.value[edit.value.index(after: separator)...]))
+    }
+    enum CodingKeys: String, CodingKey { case msg, tag, text, buttons, delivery }
     init(msg: String, tag: String, text: String, buttons: [DQueueButton]) { self.msg = msg; self.tag = tag; self.text = text; self.buttons = buttons }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         msg = (try? c.decode(String.self, forKey: .msg)) ?? ""; tag = (try? c.decode(String.self, forKey: .tag)) ?? ""; text = (try? c.decode(String.self, forKey: .text)) ?? ""
         buttons = (try? c.decode([DQueueButton].self, forKey: .buttons)) ?? []
+        delivery = try? c.decode(DDelivery.self, forKey: .delivery)
+    }
+}
+
+/// The keyed status embedded in a held queue row.
+struct DDelivery: Decodable, Equatable {
+    let state: String
+    let label_key: String
+    let args: [DPresenceArg]
+
+    var failed: Bool { state == "failed_to_send" }
+
+    func line(bot: String? = nil, machine: String? = nil) -> String? {
+        var values = DPresenceArg.vars(args)
+        // Thread sends may put the destination machine in the bot slot.
+        if let bot, values["bot"] != nil { values["bot"] = bot }
+        if let machine, values["machine"] != nil { values["machine"] = machine }
+        return Tr.said(label_key, values.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
     }
 }
 
