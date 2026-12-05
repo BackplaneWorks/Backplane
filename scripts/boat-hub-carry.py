@@ -18,12 +18,40 @@ Reads a COPY of the desktop's events.jsonl; writes, in OUT:
 
 usage: boat-hub-carry.py LOG OUT [--bots-root DIR]
 """
-import json, os, sys
+import glob, json, os, subprocess, sys
 
 SKIP_T = {"UberOp", "LockChanged", "DeviceRegistered", "DevicePrefs", "DeviceDropped", "PushCleared", "SessionSet", "WorktreeSet",
           "PeerSet", "ProjectCreated", "ProjectRemoved", "TaskDelegated", "TaskDelivered", "TaskStateSet"}
 SKIP_K = ("machine.", "peer.", "uber.", "projects.", "probe:", "lock.", "locks.", "accounts.", "account.", "allowance.", "limit.", "session.",
           "tz.checked", "restart.", "liveness.", "hub.", "update.", "sandbox.", "far.")
+
+def iter_log_lines(log_path):
+    """Yield lines across any committed archived zstd segments beside `log_path` followed by the hot tail."""
+    arch_dir = os.path.join(os.path.dirname(os.path.abspath(log_path)), "events-archive")
+    manifest = os.path.join(arch_dir, "manifest.json")
+    segs = []
+    if os.path.isfile(manifest):
+        m = json.load(open(manifest, encoding="utf-8"))
+        for s in m.get("segments", []):
+            name = s.get("file") or s.get("name")
+            if not name and "id" in s:
+                name = f"seg-{int(s['id']):06d}.jsonl.zst"
+            if name:
+                segs.append(os.path.join(arch_dir, name))
+    elif os.path.isdir(arch_dir):
+        segs = sorted(glob.glob(os.path.join(arch_dir, "seg-*.jsonl.zst")))
+    for seg in segs:
+        proc = subprocess.Popen(["zstd", "-dc", seg], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            yield raw.decode("utf-8", errors="replace")
+        rc = proc.wait()
+        if rc != 0:
+            err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+            raise RuntimeError(f"zstd -dc {seg} failed ({rc}): {err}")
+    with open(log_path, encoding="utf-8", errors="replace") as f:
+        for l in f:
+            yield l
 
 def main():
     a = sys.argv[1:]
@@ -31,7 +59,7 @@ def main():
     log, out = a[0], a[1]
     bots_root = a[a.index("--bots-root") + 1] if "--bots-root" in a else os.path.expanduser("~/.backplane/bots")
     ev = []
-    for l in open(log, encoding="utf-8", errors="replace"):
+    for l in iter_log_lines(log):
         try: ev.append(json.loads(l))
         except Exception: pass
     proj_threads, projects = set(), set()

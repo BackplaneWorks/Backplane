@@ -108,6 +108,153 @@ pub fn carry(lines: &[String], now: u64) -> Carry {
     c.uber = ub;
     c
 }
+/// Streaming version of `carry` + `uber_lines` over `store[from..to)` in bounded 4096-line chunks,
+/// avoiding loading multi-GB logs (and archived zstd segments) whole into RAM.
+pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid: &str, now: u64) -> Result<(Carry, Vec<String>), String> {
+    const STEP: usize = 4096;
+    let to = to.min(store.len());
+    let (mut desk, mut bots, mut rooms, mut hooks): (HashSet<String>, HashMap<String, Value>, HashMap<String, Value>, HashMap<String, Value>) = Default::default();
+    let mut thread_of: HashMap<String, String> = HashMap::new();
+    let mut uber: Option<Value> = None;
+    let (mut bot_order, mut room_order, mut hook_order) = (vec![], vec![], vec![]);
+
+    // Pass 1: collect metadata (desk threads/projects, bots, rooms, hooks, uber).
+    // Fast-path skips JSON parsing on >99% of lines via `event_type`.
+    for a in (from..to).step_by(STEP) {
+        let b = (a + STEP).min(to);
+        let chunk = store.range(a, b).map_err(|e| format!("{e:#}"))?;
+        for l in &chunk {
+            let need_parse = match crate::session::event_type(l) {
+                Some("ThreadCreated" | "ThreadForked" | "ProjectCreated" | "BotSet" | "BotDeleted" | "RoomSet" | "RoomDeleted" | "HookSet" | "UberSet") => true,
+                Some(_) => false,
+                None => true,
+            };
+            if !need_parse { continue }
+            let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
+            let id = gs(&e, "id").to_string();
+            match gs(&e, "$") {
+                "ThreadCreated" | "ThreadForked" if !gs(&e, "project").is_empty() => { desk.insert(id); }
+                "ProjectCreated" => { desk.insert(id); }
+                "BotSet" => { if !gs(&e, "thread").is_empty() { thread_of.insert(id.clone(), gs(&e, "thread").into()); } if !bots.contains_key(&id) { bot_order.push(id.clone()) } bots.insert(id, e); }
+                "BotDeleted" => { bots.remove(&id); }
+                "RoomSet" => { if !rooms.contains_key(&id) { room_order.push(id.clone()) } rooms.insert(id, e); }
+                "RoomDeleted" => { rooms.remove(&id); }
+                "HookSet" => { if e["revoked"] == true { hooks.remove(&id); } else { if !hooks.contains_key(&id) { hook_order.push(id.clone()) } hooks.insert(id, e); } }
+                "UberSet" => { uber = if gs(&e, "bot").is_empty() { None } else { Some(e) }; }
+                _ => {}
+            }
+        }
+    }
+
+    // Pass 2: filter carried lines and collect active uberbot's UberOps in original log order.
+    let mut c = Carry::default();
+    let mut ops = Vec::new();
+    for a in (from..to).step_by(STEP) {
+        let b = (a + STEP).min(to);
+        let chunk = store.range(a, b).map_err(|e| format!("{e:#}"))?;
+        for l in chunk {
+            if let Some(t) = crate::session::event_type(&l) {
+                if t == "UberOp" {
+                    if !uid.is_empty() && l.contains(uid) {
+                        if let Ok(e) = serde_json::from_str::<Value>(&l) {
+                            if e["$"] == "UberOp" && e["uid"] == uid { ops.push(l); }
+                        }
+                    }
+                    continue;
+                }
+                if t == "UberSet" || SKIP_T.contains(&t) { continue }
+            }
+            let Ok(e) = serde_json::from_str::<Value>(&l) else { continue };
+            let t = gs(&e, "$");
+            if t == "UberOp" {
+                if !uid.is_empty() && e["uid"] == uid { ops.push(l); }
+                continue;
+            }
+            if t == "UberSet" || SKIP_T.contains(&t) { continue }
+            if t == "SettingSet" {
+                let k = gs(&e, "key");
+                if SKIP_K.iter().any(|p| k.starts_with(p)) || k.replace(':', ".").split('.').any(|p| desk.contains(p)) { continue }
+            } else if !DEVICE_T.contains(&t) {
+                let s = subject(&e);
+                if s.is_empty() || desk.contains(s) { continue }
+                if ["parent", "by", "source"].iter().any(|f| desk.contains(gs(&e, f))) { continue }
+            }
+            hex64(&l, &mut c.hashes);
+            c.lines.push(l);
+        }
+    }
+
+    let ub = uber.as_ref().map(|u| gs(u, "bot").to_string()).unwrap_or_default();
+    for id in bot_order.iter().filter(|b| bots.contains_key(*b)) {
+        let mut b = bots[id].clone(); if gs(&b, "thread").is_empty() { b["thread"] = json!(thread_of.get(id).cloned().unwrap_or_default()) } b["at"] = json!(now);
+        c.revive.push(b); c.retire.push(json!({"$":"BotDeleted","id":id,"at":now})); c.bots.push(id.clone());
+    }
+    for id in room_order.iter().filter(|r| rooms.contains_key(*r)) { let mut r = rooms[id].clone(); r["at"] = json!(now); c.revive.push(r); c.retire.push(json!({"$":"RoomDeleted","id":id,"at":now})); c.rooms.push(id.clone()); }
+    for id in hook_order.iter().filter(|h| hooks.contains_key(*h)) { let mut h = hooks[id].clone(); h["at"] = json!(now); c.revive.push(h); c.retire.push(json!({"$":"HookSet","id":id,"bot":"","name":"","revoked":true,"at":now})); c.hooks.push(id.clone()); }
+    if let Some(mut u) = uber { u["at"] = json!(now); c.revive.push(u); c.retire.insert(0, json!({"$":"UberSet","bot":"","uid":"","at":now})); }
+    c.uber = ub;
+    Ok((c, ops))
+}
+/// Streaming collection of active hook ids without loading the entire log into RAM.
+pub fn hooks_from_store(store: &crate::store::Store) -> Vec<String> {
+    const STEP: usize = 4096;
+    let total = store.len();
+    let mut hooks: HashSet<String> = HashSet::new();
+    let mut hook_order: Vec<String> = Vec::new();
+    for a in (0..total).step_by(STEP) {
+        let Ok(chunk) = store.range(a, (a + STEP).min(total)) else { break };
+        for l in &chunk {
+            if matches!(crate::session::event_type(l), Some(t) if t != "HookSet") { continue }
+            let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
+            if gs(&e, "$") != "HookSet" { continue }
+            let id = gs(&e, "id").to_string();
+            if e["revoked"] == true { hooks.remove(&id); }
+            else if hooks.insert(id.clone()) { hook_order.push(id); }
+        }
+    }
+    hook_order.into_iter().filter(|h| hooks.contains(h)).collect()
+}
+/// Streaming hash set of all lines in `store` (bounded RAM: only 32-byte SHA-256 digests, never raw log text).
+fn seen_hashes_from_store(store: &crate::store::Store) -> HashSet<[u8; 32]> {
+    const STEP: usize = 4096;
+    let total = store.len();
+    let mut seen = HashSet::with_capacity(total.min(65_536));
+    for a in (0..total).step_by(STEP) {
+        let Ok(chunk) = store.range(a, (a + STEP).min(total)) else { break };
+        for l in &chunk { seen.insert(line_hash(l)); }
+    }
+    seen
+}
+/// Streaming provider discovery + total logical byte size over `store`.
+pub fn providers_and_bytes_from_store(store: &crate::store::Store) -> (u64, Vec<String>) {
+    const STEP: usize = 4096;
+    let total = store.len();
+    let mut bytes = 0u64;
+    let mut by: HashMap<String, String> = HashMap::new();
+    let mut gone: HashSet<String> = HashSet::new();
+    for a in (0..total).step_by(STEP) {
+        let Ok(chunk) = store.range(a, (a + STEP).min(total)) else { break };
+        for l in &chunk {
+            bytes += l.len() as u64 + 1;
+            let need_parse = match crate::session::event_type(l) {
+                Some("ThreadCreated" | "ThreadForked" | "ProviderSet" | "ThreadDeleted") => true,
+                Some(_) => false,
+                None => true,
+            };
+            if !need_parse { continue }
+            let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
+            match gs(&e, "$") {
+                "ThreadCreated" | "ThreadForked" if gs(&e, "project").is_empty() => { by.insert(gs(&e, "id").into(), gs(&e, "provider").into()); }
+                "ProviderSet" => { if let Some(p) = by.get_mut(gs(&e, "id")) { *p = gs(&e, "provider").into() } }
+                "ThreadDeleted" => { gone.insert(gs(&e, "id").into()); }
+                _ => {}
+            }
+        }
+    }
+    let mut v: Vec<String> = by.into_iter().filter(|(t, _)| !gone.contains(t)).map(|(_, p)| if p.is_empty() { "claude".into() } else { p }).collect();
+    v.sort(); v.dedup();
+    (bytes, v)
+}
 /// A move carries the active uberbot's ops in their original log order.
 fn uber_lines(lines: &[String], uid: &str) -> Vec<String> {
     if uid.is_empty() { return vec![] }
@@ -243,10 +390,12 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             // the lines this hub holds already (a move back carries what came from here): taken once
             let fresh: Vec<String> = {
                 let store = hub.store.clone();
-                let mut g = SEEN.lock().unwrap();
-                if g.is_none() { *g = Some(store.all().iter().map(|l| line_hash(l)).collect()); }
-                let seen = g.as_mut().unwrap();
-                lines.into_iter().filter(|l| seen.insert(line_hash(l))).collect()
+                tokio::task::spawn_blocking(move || {
+                    let mut g = SEEN.lock().unwrap();
+                    if g.is_none() { *g = Some(seen_hashes_from_store(&store)); }
+                    let seen = g.as_mut().unwrap();
+                    lines.into_iter().filter(|l| seen.insert(line_hash(l))).collect()
+                }).await.unwrap_or_default()
             };
             if fresh.is_empty() { return ok(json!({"took": 0})) }
             let parsed: Vec<Value> = fresh.iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
@@ -686,9 +835,8 @@ const MIN_MEM_MB: u64 = 600;
 /// The readiness check: `{ready, reasons, checks}`; Err only when the machine is not linked or does not answer (the link is down).
 pub async fn check(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
     let Some((_, name, _)) = hub.far_machines().into_iter().find(|(id, _, _)| id == link) else { return Err("no such machine is linked".into()) };
-    let lines = hub.store.all();
-    let bytes: u64 = lines.iter().map(|l| l.len() as u64 + 1).sum();
-    let mut need = providers_of(&lines); drop(lines);
+    let store = hub.store.clone();
+    let (bytes, mut need) = tokio::task::spawn_blocking(move || providers_and_bytes_from_store(&store)).await.map_err(|_| "check scan".to_string())?;
     let uber = uber_provider(hub).await; if !need.contains(&uber) { need.push(uber.clone()); need.sort(); }
     let st = ask(hub, link, &name, "the move check", "home.ready", &json!({"providers": need})).await?;
     let need_mb = (bytes >> 20) * 3 + 512; // the log and its fold, twice over, and room to run
@@ -863,10 +1011,11 @@ pub async fn move_to(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
     let home = hub.cfg.home.clone();
     // the log as it is now
     let n0 = hub.store.len();
-    let lines = hub.store.range(0, n0).map_err(|e| format!("{e:#}"))?;
-    let c = { let l = lines.clone(); tokio::task::spawn_blocking(move || carry(&l, now_s())).await.map_err(|_| "carry".to_string())? };
-    let ops = uber_lines(&lines, &uid);
-    drop(lines);
+    let (c, ops) = {
+        let store = hub.store.clone();
+        let uid_s = uid.clone();
+        tokio::task::spawn_blocking(move || carry_from_store(&store, 0, n0, &uid_s, now_s())).await.map_err(|_| "carry".to_string())??
+    };
     let step = |s: &'static str| s;
     let r: Result<(), String> = async {
         tell(hub, "moving", step("devices"), "").await;
@@ -1150,7 +1299,7 @@ impl RpcHandler for HomeRpc {
                 // the ring's front door (bots/front.rs): `link` (the always-on machine) takes every delivery for this hub's hooks and passes them here while they are here
                 "ring.front.use" => {
                     let Some(l) = hub.far_machines().into_iter().find(|(lid, n, _)| lid == gs(p, "to") || n.eq_ignore_ascii_case(gs(p, "to"))).map(|(lid, _, _)| lid) else { return fail("no machine of yours by that name is linked") };
-                    let hooks: Vec<String> = { let w = hub.store.all(); carry(&w, now_s()).hooks };
+                    let hooks: Vec<String> = { let s = hub.store.clone(); tokio::task::spawn_blocking(move || hooks_from_store(&s)).await.unwrap_or_default() };
                     let mut base = String::new();
                     for h in &hooks { match far(hub, &l, "ring.front", &json!({"hook": h, "on": true})).await { Ok(v) => base = gs(&v, "base").to_string(), Err(e) => return fail(&e) } }
                     if base.is_empty() { return fail("no webhook here to front") }
@@ -1611,5 +1760,58 @@ mod tests {
 
         conn.abort();
         srv.abort();
+    }
+
+    #[test]
+    fn streaming_store_helpers_match_full_log_carry_and_providers() {
+        let d = crate::plat::tmp::dir("homemove-stream-parity");
+        let p = d.join("events.jsonl");
+        let img = "cd".repeat(32);
+        let mut raw = Vec::new();
+        raw.push(l(json!({"$":"ProjectCreated","id":"p1","title":"Board","at":1})));
+        raw.push(l(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"layout","provider":"grok","at":1})));
+        raw.push(l(json!({"$":"ThreadCreated","id":"tb","project":"","title":"Bub","provider":"claude","at":1})));
+        raw.push(l(json!({"$":"ThreadCreated","id":"tc","project":"","title":"Bot2","provider":"claude","at":1})));
+        // non-first-key "$" JSON to exercise fallback path when event_type() returns None
+        raw.push(r#"{"id":"tc","$":"ProviderSet","provider":"codex","model":"","at":2}"#.to_string());
+        raw.push(l(json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tb","at":1})));
+        raw.push(l(json!({"$":"UberSet","bot":"b1","uid":"u1","at":1})));
+        raw.push(l(json!({"$":"HookSet","id":"h1","bot":"b1","name":"Hook1","revoked":false,"at":2})));
+        raw.push(l(json!({"$":"HookSet","id":"h2","bot":"b1","name":"Hook2","revoked":false,"at":2})));
+        raw.push(l(json!({"$":"HookSet","id":"h2","bot":"b1","name":"","revoked":true,"at":3})));
+        raw.push(l(json!({"$":"UberOp","uid":"u1","op":"{\"a\":1}","at":4})));
+        // >4096 lines to cross chunk boundaries
+        for i in 0..4200 {
+            if i % 2 == 0 {
+                raw.push(l(json!({"$":"MessagePosted","thread":"t1","msg":format!("md{i}"),"text":"desk","at":10 + i})));
+            } else {
+                raw.push(l(json!({"$":"MessagePosted","thread":"tb","msg":format!("mb{i}"),"text":"bot","images":[img.clone()],"at":10 + i})));
+            }
+        }
+        raw.push(l(json!({"$":"UberOp","uid":"u1","op":"{\"a\":2}","at":5000})));
+        std::fs::write(&p, raw.iter().map(|s| format!("{s}\n")).collect::<String>()).unwrap();
+
+        let store = crate::store::Store::open(&p).unwrap();
+        let all = store.all();
+        let expected_c = carry(&all, 999);
+        let expected_ops = uber_lines(&all, "u1");
+        let (got_c, got_ops) = carry_from_store(&store, 0, store.len(), "u1", 999).unwrap();
+
+        assert_eq!(got_c.lines, expected_c.lines);
+        assert_eq!(got_c.bots, expected_c.bots);
+        assert_eq!(got_c.rooms, expected_c.rooms);
+        assert_eq!(got_c.hooks, expected_c.hooks);
+        assert_eq!(got_c.uber, expected_c.uber);
+        assert_eq!(got_c.revive, expected_c.revive);
+        assert_eq!(got_c.retire, expected_c.retire);
+        assert_eq!(got_c.hashes, expected_c.hashes);
+        assert_eq!(got_ops, expected_ops);
+
+        assert_eq!(hooks_from_store(&store), expected_c.hooks);
+        let (got_bytes, got_provs) = providers_and_bytes_from_store(&store);
+        let expected_bytes: u64 = all.iter().map(|s| s.len() as u64 + 1).sum();
+        assert_eq!(got_bytes, expected_bytes);
+        assert_eq!(got_provs, providers_of(&all));
+        assert_eq!(seen_hashes_from_store(&store).len(), all.len());
     }
 }
