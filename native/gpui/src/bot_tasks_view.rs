@@ -6,6 +6,48 @@
 use crate::{hub::Command, i18n, scale, screens::settings::Secret, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
+use std::cell::RefCell;
+
+thread_local! {
+    static LIVE_TASKS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn fetch_tasks_cmd(bot_id: &str) -> Command {
+    Command::Rpc("bot.tasks.get".into(), Secret(json!({"bot_id": bot_id})), "bot-tasks")
+}
+
+pub fn set_tasks_data(v: &Value) {
+    let list = v
+        .get("tasks")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    LIVE_TASKS.with(|t| *t.borrow_mut() = list);
+}
+
+pub fn apply_task_act_reply(v: &Value) {
+    let Some(aid) = v.get("action_id").and_then(Value::as_str) else {
+        return;
+    };
+    LIVE_TASKS.with(|t| {
+        let mut rows = t.borrow_mut();
+        for r in rows.iter_mut() {
+            if r.get("action_id").and_then(Value::as_str) == Some(aid) {
+                *r = v.clone();
+                return;
+            }
+        }
+        rows.insert(0, v.clone());
+    });
+}
+
+pub fn live_tasks_snapshot() -> Vec<Value> {
+    LIVE_TASKS.with(|t| t.borrow().clone())
+}
+
+pub fn clear_live_tasks() {
+    LIVE_TASKS.with(|t| t.borrow_mut().clear());
+}
 
 const MONTHS_EN: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
