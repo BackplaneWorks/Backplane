@@ -76,7 +76,17 @@ data class DEntry(
     val files: List<DFileLink> = emptyList(), // the files a reply names that the hub serves (feature `fileLinks`): a tap on one downloads it (FileFetch.kt)
     val images: List<String> = emptyList(), // the images a reply names (feature `replyImages`): drawn inline, fetched via `message.image`
     val replyParam: Map<String, String>? = null, // phone-only: the `replyTo {id, text}` a message this phone is sending carries (feature `reply`), for Retry
+    val refs: List<DSkillRef> = emptyList(), // the person's message: its `$skill` words as the hub resolved them (feature `skillrefs`, data/1 `refs`): each a pill in the word's place
 )
+/**
+ * A `$skill` word of a message or a draft (data/1 `refs`, `kind: "skill"`; docs/PHONE-DATA.md, Skill pills): the word as written with its `$`, the
+ * skill's full name, how it stands in the thread (`ok`: the agent loads it itself, `file`: it is told to read its SKILL.md, `missing`: no such
+ * skill) and its description ("" when none).
+ */
+data class DSkillRef(val word: String, val name: String, val state: String, val desc: String = "") { val missing get() = state == "missing" }
+/** The skill refs of a `refs` array: the other kinds (a `&provider/model` word) stay text. */
+fun parseSkillRefs(a: JSONArray?): List<DSkillRef> = a.list { it }.filter { it.str("kind") == "skill" && it.str("word").startsWith("$") }
+    .map { DSkillRef(it.str("word"), it.str("name").ifEmpty { it.str("label") }.ifEmpty { it.str("word").drop(1) }, it.str("state").ifEmpty { "ok" }, it.str("desc")) }
 /** Restore to before this (data/1 `restore`): the turn (0: a snapshot from before it was named), its short commit, the short info its confirm shows. */
 data class DRestore(val turn: Long, val commit: String, val info: String)
 /** A spoken message's mark: the engine, its mean confidence (0..1, null unknown), the words it was unsure of, typed in after. */
@@ -187,6 +197,7 @@ fun parseEntry(o: JSONObject) = DEntry(
     restore = o.optJSONObject("restore")?.let { DRestore(it.lng("turn"), it.str("commit"), it.str("info")) },
     h = o.str("h"),
     queued = o.optBoolean("queued", false),
+    refs = parseSkillRefs(o.optJSONArray("refs")),
     files = parseFileLinks(o.optJSONArray("files")),
     images = o.optJSONArray("images")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) } } ?: emptyList(),
 )

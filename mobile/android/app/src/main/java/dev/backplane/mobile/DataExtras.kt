@@ -284,20 +284,27 @@ fun SpeedDial(choices: List<DChoice>, pick: (DChoice) -> Unit) {
     }
 }
 
-private val mentionTail = Regex("(?:^|\\s)([@>%#&])(\\S*)$")
-/** The popup above the composer: the word being typed begins with @ > % # & and the hub offers matches. */
+private val mentionTail = Regex("(?:^|\\s)([@>%#&$])(\\S*)$")
+/** The popup above the composer: the word being typed begins with @ > % # & $ and the hub offers matches (`$`: the skills of `thread`'s agent). */
 @Composable
-fun MentionPopup(draft: String, pick: (String) -> Unit) {
+fun MentionPopup(draft: String, thread: String = "", pick: (String) -> Unit) {
     if (!DataClient.has("mentions")) return
     val m = mentionTail.find(draft) ?: return
     val sigil = m.groupValues[1]; val q = m.groupValues[2]
+    if (sigil == "$" && !DataClient.has("skillrefs")) return
     var items by remember { mutableStateOf<List<DataClient.Mention>>(emptyList()) }
-    LaunchedEffect(sigil, q) { items = runCatching { DataClient.mentions(q, sigil) }.getOrDefault(emptyList()) }
+    LaunchedEffect(sigil, q) { items = runCatching { DataClient.mentions(q, sigil, if (sigil == "$") thread else "") }.getOrDefault(emptyList()) }
     if (items.isEmpty()) return
     Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("mentions")) {
         items.take(6).forEach { it ->
-            Row(Modifier.fillMaxWidth().clickable { pick(draft.dropLast(m.value.trimStart().length) + it.word.ifEmpty { it.sigil + (if (it.sigil == "@" || it.sigil == "#" || it.sigil == "&") it.label else it.id) } + " ") }.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                DMono(it.sigil + it.label, dcs.onSurface, 12, Modifier.weight(1f)); DMono(Tr.t(it.detail))
+            Row(Modifier.fillMaxWidth().clickable {
+                // a picked skill is a pill at once: the hub offered it, so it is one the agent has
+                if (it.sigil == "$" && it.word.length > 1) DataClient.skillLearn(thread, mapOf(it.word to DSkillRef(it.word, it.word.drop(1), "ok", it.detail)))
+                pick(draft.dropLast(m.value.trimStart().length) + it.word.ifEmpty { it.sigil + (if (it.sigil == "@" || it.sigil == "#" || it.sigil == "&") it.label else it.id) } + " ")
+            }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                // a skill's row: its name whole, then as much of its description as fits
+                if (it.sigil == "$") { DMono(it.label, dcs.onSurface, 12); Spacer(Modifier.width(10.dp)); DMono(it.detail, modifier = Modifier.weight(1f)) }
+                else { DMono(it.sigil + it.label, dcs.onSurface, 12, Modifier.weight(1f)); DMono(Tr.t(it.detail)) }
             }
         }
     }

@@ -135,18 +135,26 @@ fun BoxScope.LinkNote() {
 }
 
 /** Plain text with its links tappable (a user's message, a room post, a note): not Markdown, so `*` and `_` stay as typed. Selectable. */
+/** `skills`: the message's `$skill` words as the hub resolved them (data/1 `refs`): each is drawn as a pill in the word's place (SkillPillViews.kt). */
 @Composable
-fun LinkText(text: String, thread: String, modifier: Modifier = Modifier, color: Color = dcs.onSurface, size: Int = 13, lineHeight: Int = 0, mono: Boolean = true) {
+fun LinkText(text: String, thread: String, modifier: Modifier = Modifier, color: Color = dcs.onSurface, size: Int = 13, lineHeight: Int = 0, mono: Boolean = true, skills: List<DSkillRef> = emptyList()) {
     val ctx = LocalContext.current
     SideEffect { MdLinks.ctx = ctx.applicationContext; if (thread.isNotEmpty()) MdLinks.thread = thread }
     val link = dcs.primary
-    val styled = remember(text, link) {
+    val pills = rememberMessagePills(text, skills)
+    val styled = remember(text, link, pills) {
         buildAnnotatedString {
             linkRuns(text).forEach { (t, u) ->
                 if (u == null) append(t)
                 else withLink(LinkAnnotation.Clickable(u, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline))) { MdLinks.open(u) }) { append(t) }
             }
+            pills?.style(this)
         }
     }
-    SelectionContainer { Text(styled, modifier, color = color, fontSize = size.sp, lineHeight = if (lineHeight > 0) lineHeight.sp else androidx.compose.ui.unit.TextUnit.Unspecified, fontFamily = if (mono) BpMono else BpUi) }
+    val height = if (lineHeight > 0) lineHeight.sp else androidx.compose.ui.unit.TextUnit.Unspecified; val face = if (mono) BpMono else BpUi
+    if (pills == null) SelectionContainer { Text(styled, modifier, color = color, fontSize = size.sp, lineHeight = height, fontFamily = face) }
+    else Box(modifier) {
+        SelectionContainer { Text(styled, pills.modifier, color = color, fontSize = size.sp, lineHeight = height, fontFamily = face, onTextLayout = { pills.layout = it }) }
+        MessagePillPopup(pills)
+    }
 }
