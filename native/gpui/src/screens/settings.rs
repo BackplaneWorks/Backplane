@@ -1003,9 +1003,12 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
 }
 /// A note through the catalog line by line when its lines are messages of their own (the hub puts a sentence on a line under a status: CAD's
 /// "Empty looks for it."; whole, a status template would take the sentence for part of its path), else whole.
+/// A line of facts the hub joins with " · " (under a machine: "Computer · Connected") is a message for each fact when the line whole is none:
+/// in Japanese the machine's kind and state stayed English.
 pub fn tr_lines(note: &str) -> String {
-    if !note.contains('\n') { return trs(note) }
-    let lines = note.split('\n').map(trs).collect::<Vec<_>>().join("\n");
+    let line = |l: &str| { let whole = trs(l); if whole != l || !l.contains(" · ") { whole } else { l.split(" · ").map(trs).collect::<Vec<_>>().join(" · ") } };
+    if !note.contains('\n') { return line(note) }
+    let lines = note.split('\n').map(line).collect::<Vec<_>>().join("\n");
     if lines != note { lines } else { trs(note) }
 }
 /// A row's button `j` of row `i`: lit or not, its press the row's action (a copy press is the copy button).
@@ -1014,8 +1017,9 @@ fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn
     let b2 = b.clone();
     let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer();
     let d = if b.on { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) };
-    // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only), named by what it does: `btn:<action>:<value>`
-    let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
+    // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only), named by what it does: `btn:<action>:<value>`; kept too as a place a
+    // scripted pointer press can aim at (`{"pointer":"btn:<action>:<value>"}`: a real press on the drawn button, not the action sent past it)
+    let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
     // a copy press is the copy button (screens/copyable.rs): its check, its keyboard, the exact text
     if b.action == "copy" { return super::copyable::chip(d, light, trs(&b.label), format!("set-copy-{i}-{j}"), b.value.clone(), cx).into_any_element() }
     d.child(trs(&b.label)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
@@ -1498,6 +1502,16 @@ mod tests {
         });
         assert_eq!(tr_lines("/x/freecadcmd\nEmpty looks for it."), "/x/freecadcmd\nEmpty looks for it.");
     }
+    #[test] fn a_machines_line_of_facts_is_translated_fact_by_fact() {
+        // net/machinespage.rs: the machine's kind and state joined by " · ", its version and address on the line under
+        let note = "Computer · Connected\nv0.16.4 · http://127.0.0.1:3952";
+        assert_eq!(tr_lines(note), note);
+        crate::i18n::with_lang("ja", || {
+            assert_eq!(tr_lines(note), "コンピューター · 接続済み\nv0.16.4 · http://127.0.0.1:3952");
+            let away = tr_lines("Cloud VM · Not answering right now · Uberbot runs here");
+            assert!(!away.contains("Not answering") && !away.contains("runs here") && away.matches(" · ").count() == 2, "{away}");
+        });
+    }
     #[test] fn a_result_lands_on_its_row_the_nth_of_a_label_and_the_child_the_scroll_is_given() {
         // a label a page has twice (Mouse and trackpad's "Left drag", once a kind) is found as each of its rows
         let fs = [f("Board and schematic: each input", ""), f("Left drag", "Pans the board."), f("3D and STEP: each input", ""), f("Left drag", "Orbits the model.")];
@@ -1620,6 +1634,33 @@ mod tests {
         // a copy press keeps the room of the wider word, and its icon
         let copy = Btn { label: "Copy".into(), action: "copy".into(), value: "x".into(), on: false };
         assert!(btn_w(&copy) >= chip_w(&trs("Copied")) + super::super::copyable::CHIP_ICON && btn_w(&copy) > chip_w("Copy"));
+    }
+    #[test] fn the_row_that_says_whether_the_bot_may_run_tools_on_a_machine_is_a_sub_row_with_one_button_in_each_language() {
+        // what the hub sends under a paired machine (net/machinespage.rs `tools_row`), in its two states
+        let r = parse(&j(r#"{"rows":[{"label":"hub-b","note":"Paired","buttons":[]},
+            {"label":"Bub can run builds and tools on hub-b","note":"Allowed. You can stop this at any time.","sub":true,"buttons":[{"label":"Stop allowing","action":"machine-tools-stop","value":"p1","on":false}]},
+            {"label":"Bub cannot run builds and tools on hub-b","note":"Not allowed: what Bub tries to run on hub-b is refused.","sub":true,"buttons":[{"label":"Allow","action":"machine-tools-allow","value":"p1","on":false}]}]}"#));
+        for (x, action) in [(&r[1], "machine-tools-stop"), (&r[2], "machine-tools-allow")] {
+            assert!(x.raw["sub"] == true && !is_heading(x), "drawn under the machine's row, as its body");
+            assert_eq!(x.buttons.iter().map(|b| (b.action.as_str(), b.value.as_str())).collect::<Vec<_>>(), [(action, "p1")], "one button: the other answer");
+        }
+        let said = |x: &Row| [trs(&x.label), tr_lines(&x.note), trs(&x.buttons[0].label)];
+        assert_eq!(said(&r[1]), ["Bub can run builds and tools on hub-b", "Allowed. You can stop this at any time.", "Stop allowing"]);
+        crate::i18n::with_lang("ja", || {
+            assert_eq!(said(&r[1]), ["Bub は hub-b でビルドやツールを実行できます", "許可されています。いつでもやめられます。", "許可をやめる"]);
+            assert_eq!(said(&r[2]), ["Bub は hub-b でビルドやツールを実行できません", "許可されていません：Bub が hub-b で実行しようとするものは拒否されます。", "許可"]);
+        });
+        crate::i18n::with_lang("es", || {
+            assert_eq!(said(&r[1]), ["Bub puede ejecutar compilaciones y herramientas en hub-b", "Permitido. Puedes dejar de permitirlo cuando quieras.", "Dejar de permitir"]);
+            assert_eq!(said(&r[2])[2], "Permitir");
+        });
+        // in no language: a key, a brace, the link's id, or (the names aside) a word left in English
+        for lang in ["ja", "es"] { crate::i18n::with_lang(lang, || for x in [&r[1], &r[2]] { for t in said(x) {
+            assert!(!t.contains('{') && !t.contains("android.") && !t.contains("p1"), "{lang}: {t}");
+            let rest = t.replace("Bub", "").replace("hub-b", "");
+            assert!(lang != "ja" || !rest.chars().any(|c| c.is_ascii_alphabetic()), "ja: {t}");
+            assert!(!rest.contains("builds") && !rest.contains("llow"), "{lang}: {t}");
+        } }); }
     }
     #[test] fn a_set_up_step_is_a_row_with_its_mark_and_a_head_is_a_heading() {
         let r = parse(&j(r#"{"rows":[{"label":"Your machines","note":"","buttons":[],"head":true},{"label":"1. Paired with vm","note":"","buttons":[],"step":"done","tone":"ok"},
