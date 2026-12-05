@@ -156,5 +156,25 @@ check(enWhen.contains("Dec 7") && enWhen.contains("3:04") && enWhen.contains("PM
 check(jaWhen.contains("12月7日") && jaWhen.contains("15:04"), "a day and a time in Japanese", jaWhen)
 check(esWhen.contains("7 dic") && esWhen.contains("15:04"), "a day and a time in Spanish", esWhen)
 
+// Settings, Machines: whether the bot may run builds and tools on a paired machine (the hub's English, the names filled in), and its buttons
+let toolsSaid: [(String, String, String)] = [
+    ("Bub can run builds and tools on hub-b", "Bub は hub-b でビルドやツールを実行できます", "Bub puede ejecutar compilaciones y herramientas en hub-b"),
+    ("Bub cannot run builds and tools on hub-b", "Bub は hub-b でビルドやツールを実行できません", "Bub no puede ejecutar compilaciones y herramientas en hub-b"),
+    ("Allowed. You can stop this at any time.", "許可されています。いつでもやめられます。", "Permitido. Puedes dejar de permitirlo cuando quieras."),
+    ("Not allowed: what Bub tries to run on hub-b is refused.", "許可されていません：Bub が hub-b で実行しようとするものは拒否されます。", "No permitido: lo que Bub intente ejecutar en hub-b se rechaza."),
+    ("Stop allowing", "許可をやめる", "Dejar de permitir"),
+    ("Allow", "許可", "Permitir"),
+]
+for (en, ja, es) in toolsSaid {
+    Tr.lang = "en"; check(Tr.t(en) == en, "tools row, English: \(en)", Tr.t(en))
+    Tr.lang = "ja"; check(Tr.t(en) == ja, "tools row, Japanese: \(en)", Tr.t(en))
+    Tr.lang = "es"; check(Tr.t(en) == es, "tools row, Spanish: \(en)", Tr.t(en))
+}
+// other names go in as they are (a bot and a machine the person named), and no brace is left
+Tr.lang = "ja"
+check(Tr.t("Ada Bot can run builds and tools on build box 2") == "Ada Bot は build box 2 でビルドやツールを実行できます", "tools row, names with spaces", Tr.t("Ada Bot can run builds and tools on build box 2"))
+check(Tr.t("Not allowed: what Ada Bot tries to run on build box 2 is refused.") == "許可されていません：Ada Bot が build box 2 で実行しようとするものは拒否されます。", "tools note, names with spaces", Tr.t("Not allowed: what Ada Bot tries to run on build box 2 is refused."))
+Tr.lang = "en"
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

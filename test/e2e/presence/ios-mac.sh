@@ -11,6 +11,9 @@
 #                                    (ACT: allow | skip): -> out/ios-prompt-LANG-ACT-{1-before,2-after}.png and -ui.txt
 #   ios-mac.sh machines LANG PORT STATE  the token on stdin; Settings > Machines & devices of the held STATE, nothing pressed:
 #                                    -> out/ios-machines-STATE-LANG-{1-top,2-move,3-cost}.png and -ui.txt
+#   ios-mac.sh tools LANG PORT       the token on stdin (hub A held in `prompt`, the prompt answered Allow); the UI test presses the row
+#                                    "<bot> can run builds and tools on <machine>" of Settings > Machines both ways (Stop allowing, then Allow):
+#                                    -> out/ios-tools-LANG-{1-allowed,2-stopped,3-allowed-again}.png and -ui.txt
 #   ios-mac.sh down                  stop the app, shut the simulator down
 # The simulator reaches hub A as 127.0.0.1:PORT through the driver's ssh -R. The token goes to the app in its environment only (BACKPLANE_LINK).
 set -u
@@ -53,8 +56,8 @@ shoot)
     done
   done
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1 ;;
-movehere|dismiss|prompt|machines)
-  T=testMoveHere; [ "$1" = dismiss ] && T=testDismiss; [ "$1" = prompt ] && T=testPrompt; [ "$1" = machines ] && T=testMachines
+movehere|dismiss|prompt|machines|tools)
+  T=testMoveHere; [ "$1" = dismiss ] && T=testDismiss; [ "$1" = prompt ] && T=testPrompt; [ "$1" = machines ] && T=testMachines; [ "$1" = tools ] && T=testTools
   K=$1; L=$2; PORT=$3; X=${4:-}; IFS= read -r TOK; U=$(udid); [ -n "$U" ] || exit 3
   UI=$O/ios-$K-$L-ui.txt; [ "$K" = prompt ] && UI=$O/ios-prompt-$L-$X-ui.txt; [ "$K" = machines ] && UI=$O/ios-machines-$X-$L-ui.txt
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1; xcrun simctl uninstall "$U" "$APP_ID" 2>/dev/null; xcrun simctl install "$U" "$APP" || exit 3
@@ -70,5 +73,5 @@ movehere|dismiss|prompt|machines)
 down)
   U=$(udid); [ -n "$U" ] || exit 0
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1; xcrun simctl uninstall "$U" "$APP_ID" 2>/dev/null; xcrun simctl shutdown "$U" 2>/dev/null; echo "simulator down" ;;
-*) echo "usage: ios-mac.sh build|up|shoot STATE PORT|movehere LANG PORT|dismiss LANG PORT|prompt LANG PORT ACT|machines LANG PORT STATE|down"; exit 64 ;;
+*) echo "usage: ios-mac.sh build|up|shoot STATE PORT|movehere LANG PORT|dismiss LANG PORT|prompt LANG PORT ACT|machines LANG PORT STATE|tools LANG PORT|down"; exit 64 ;;
 esac
