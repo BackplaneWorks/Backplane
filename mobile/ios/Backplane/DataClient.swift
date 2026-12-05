@@ -283,7 +283,6 @@ final class DataClient {
         if let l = ProcessInfo.processInfo.environment["BACKPLANE_LINK"] { links = l.split(separator: " ").map(String.init) }
         #endif
         loadCache()
-        loadOutbox()
         voice.client = self
         machines.client = self
         notify.client = self
@@ -292,8 +291,12 @@ final class DataClient {
         devices.client = self
         terms.client = self
         cats.client = self
-        // Start WebSocket handshake eagerly before first SwiftUI layout so catch-up overlaps UI mount.
-        if !links.isEmpty { connect() }
+        // Defer outbox disk read and WebSocket handshake by one runloop tick so frame-0 SwiftUI layout runs uncontended.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.loadOutbox()
+            if !self.links.isEmpty, self.conn == .offline { self.connect() }
+        }
         #if DEBUG
         // a simulator has no taps: what the form's Pair and the question's buttons call, from the environment
         let env = ProcessInfo.processInfo.environment
