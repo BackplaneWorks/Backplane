@@ -1049,7 +1049,7 @@ fn open_approval_asks(hub: &Arc<Hub>) -> Vec<OpenApprovalAsk> {
                     open.insert(id.clone(), OpenApprovalAsk { id, thread, tool, at_s });
                 }
             }
-            "AskAnswered" => {
+            "AskClosed" | "AskAnswered" => {
                 if let Some(id) = ev.get("id").and_then(Value::as_str) {
                     open.remove(id);
                 }
@@ -1249,7 +1249,7 @@ pub async fn apply_approval(
         .any(|v| v["t"] == "reply" && v["ok"] == true);
     if !answered_live {
         let ev = json!({
-            "$": "AskAnswered",
+            "$": "AskClosed",
             "id": ask.id,
             "thread": ask.thread,
             "answer": answer,

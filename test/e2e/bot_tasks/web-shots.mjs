@@ -135,6 +135,22 @@ async function main(binary, output) {
             updated_at_ms: nowMs - 500,
           },
           {
+            key: { realm: "personal", bot_id: botId, action_id: "act-reserved" },
+            term: 1,
+            title_key: "task.title.thread.launch",
+            title_args: [["project", "acme/psu"]],
+            visible: true,
+            input_digest: "d0",
+            state: "reserved",
+            side_effecting: true,
+            machine: { mid: "m-lab", name: "Lab Mac" },
+            result_ref: null,
+            result_summary: null,
+            reason: null,
+            created_at_ms: nowMs - 5_000,
+            updated_at_ms: nowMs - 500,
+          },
+          {
             key: { realm: "personal", bot_id: botId, action_id: "act-running" },
             term: 1,
             title_key: "task.title.thread.launch",
@@ -162,7 +178,7 @@ async function main(binary, output) {
             machine: { mid: "m-lab", name: "Lab Mac" },
             result_ref: null,
             result_summary: null,
-            reason: "machine_offline",
+            reason: "provider_restart",
             created_at_ms: nowMs - 25_000,
             updated_at_ms: nowMs - 2_000,
           },
@@ -394,6 +410,32 @@ async function main(binary, output) {
           await page.reload();
           await id("sidebar-list").waitFor({ timeout: 10000 });
           await page.waitForTimeout(400);
+
+          // 2b. Live stale approval press: answer on hub while card is open in browser -> calm approval.stale banner
+          await va("turn.start", { thread: threadId, text: "approve: kicad-cli pcb erc acme/psu.kicad_pcb" });
+          await page.waitForTimeout(800);
+          await openApprovalThread();
+          await page.locator(".bp-ask-card").first().waitFor({ timeout: 15000 });
+          await page.waitForTimeout(300);
+          await page.locator(".bp-ask-card button", { hasText: /Allow longer/i }).first().click();
+          await page.waitForTimeout(200);
+          const openCards = await rpc("approval.cards.get", {});
+          const staleAskId = (openCards?.cards || [])[0]?.approval_id;
+          assert.ok(staleAskId, "expected open approval card for stale test");
+          await page.evaluate(() => {
+            window.__staleBtn = document.querySelector(".bp-ask-longer-menu button");
+          });
+          await rpc("approval.cards.act", { id: staleAskId, scope: "once", deny: false });
+          await page.waitForTimeout(250);
+          await page.evaluate(() => {
+            if (window.__staleBtn) {
+              window.__staleBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+            }
+            delete window.__staleBtn;
+          });
+          await page.locator('[data-testid="grant-notice-banner"][data-stale="true"]').waitFor({ timeout: 8000 });
+          await page.waitForTimeout(300);
+          await shoot("web-approval-stale-en-1440.png", 1440, 900);
 
           // 3. Open Bub -> live remote bot task rows + live Request stop -> outcome_unknown
           const bubBtn = page.locator('[data-testid^="crew-bot-"]').first();
