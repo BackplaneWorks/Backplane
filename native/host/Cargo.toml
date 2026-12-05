@@ -72,7 +72,10 @@ aes-gcm = "0.10"
 base64 = "0.22"
 hex = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "signal", "net", "io-util", "sync", "time", "process", "macros", "fs"] }
-tokio-tungstenite = "0.24"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+rustls-native-certs = "0.8"
+webpki-roots = "0.26"
 prost = "0.14"
 prost-reflect = "0.16"
 rayon = "1"

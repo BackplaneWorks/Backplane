@@ -13,6 +13,8 @@ use std::{
 /// Peer-to-peer capabilities supported by this hub build.
 pub const PEER_FEATURES: &[&str] = &[
     "peerws",
+    "peerwsV2",
+    "peerDraining",
     "blobs",
     "keptChunks",
     "remoteKicad",
@@ -21,12 +23,24 @@ pub const PEER_FEATURES: &[&str] = &[
     "sharedSettings",
 ];
 
+/// Supported `/far/ws` wire protocol version range.
+pub const PROTO_MIN: u16 = 1;
+pub const PROTO_MAX: u16 = 2;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerInfo {
     pub version: String,
     pub commit: String,
     pub features: Vec<String>,
     pub seen_at: u64,
+    #[serde(default)]
+    pub proto_min: u16,
+    #[serde(default)]
+    pub proto_max: u16,
+    #[serde(default)]
+    pub log_read: u32,
+    #[serde(default)]
+    pub log_write: u32,
 }
 
 fn store() -> &'static Mutex<HashMap<(PathBuf, String), PeerInfo>> {
@@ -42,6 +56,22 @@ fn now_s() -> u64 {
 
 /// Record a peer's reported version, commit, and capability list.
 pub fn record(home: &Path, link: &str, version: &str, commit: &str, features: Vec<String>) {
+    record_full(home, link, version, commit, features, 0, 0, 0, 0);
+}
+
+/// Record a peer's reported version, commit, capability list, and wire/log protocol versions.
+#[allow(clippy::too_many_arguments)]
+pub fn record_full(
+    home: &Path,
+    link: &str,
+    version: &str,
+    commit: &str,
+    features: Vec<String>,
+    proto_min: u16,
+    proto_max: u16,
+    log_read: u32,
+    log_write: u32,
+) {
     if link.is_empty() || (version.is_empty() && commit.is_empty() && features.is_empty()) {
         return;
     }
@@ -53,11 +83,15 @@ pub fn record(home: &Path, link: &str, version: &str, commit: &str, features: Ve
             commit: short_commit,
             features,
             seen_at: now_s(),
+            proto_min,
+            proto_max,
+            log_read,
+            log_write,
         },
     );
 }
 
-/// Record from a JSON object carrying `version`, `commit`, and/or `features`.
+/// Record from a JSON object carrying `version`, `commit`, `features`, and optional `proto`/`log`.
 pub fn record_json(home: &Path, link: &str, v: &Value) {
     let ver = v["version"].as_str().unwrap_or("");
     let commit = v["commit"].as_str().unwrap_or("");
@@ -67,7 +101,16 @@ pub fn record_json(home: &Path, link: &str, v: &Value) {
         .flatten()
         .filter_map(|x| x.as_str().map(str::to_string))
         .collect();
-    record(home, link, ver, commit, feats);
+    let proto_min = v["proto"]["min"].as_u64().unwrap_or(0) as u16;
+    let proto_max = v["proto"]["max"].as_u64().unwrap_or(0) as u16;
+    let log_read = v["log"]["read"].as_u64().unwrap_or(0) as u32;
+    let log_write = v["log"]["write"].as_u64().unwrap_or(0) as u32;
+    record_full(home, link, ver, commit, feats, proto_min, proto_max, log_read, log_write);
+}
+
+/// Whether a recorded peer advertises a given capability feature.
+pub fn has_feature(home: &Path, link: &str, feat: &str) -> bool {
+    get(home, link).is_some_and(|p| p.features.iter().any(|f| f == feat))
 }
 
 pub fn get(home: &Path, link: &str) -> Option<PeerInfo> {
@@ -160,6 +203,7 @@ mod tests {
             commit: "d0ac5f66b3".into(),
             features: full.clone(),
             seen_at: 1,
+            ..Default::default()
         };
         assert!(!is_older("0.16.0", &current));
         let (lbl, older) = summary("0.16.0", &current);
@@ -171,6 +215,7 @@ mod tests {
             commit: "1234567".into(),
             features: full,
             seen_at: 1,
+            ..Default::default()
         };
         assert!(is_older("0.16.0", &older_ver));
 
@@ -179,6 +224,7 @@ mod tests {
             commit: "abcdef1".into(),
             features: vec!["peerws".into()],
             seen_at: 1,
+            ..Default::default()
         };
         assert!(is_older("0.16.0", &missing_feat));
     }

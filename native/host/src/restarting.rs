@@ -15,6 +15,8 @@ pub const NEXT: &str = "restart.next";
 pub const BACK_FOR: std::time::Duration = std::time::Duration::from_secs(120);
 /// How long the ending hub gives its sockets to send the frame.
 const FLUSH: std::time::Duration = std::time::Duration::from_millis(300);
+/// Default grace window peers give a draining hub before marking it away/triggering failover.
+pub const PEER_DRAIN_DEADLINE_MS: u64 = 30_000;
 
 static HUB: OnceLock<Weak<crate::hub::Hub>> = OnceLock::new();
 
@@ -51,15 +53,26 @@ pub async fn start(hub: &Arc<crate::hub::Hub>) {
     tokio::spawn(async move { tokio::time::sleep(BACK_FOR).await; if let Some(h) = h.upgrade() { h.set_info("hub.back", "").await; } });
 }
 
-/// From the signal that ends the hub, before anything else goes: every socket is told, and given a moment to send it.
+/// From the signal that ends the hub, before anything else goes: every UI socket and every `/far/ws` peer is told, and given a moment to send it.
 pub fn announce() {
     let Some(hub) = HUB.get().and_then(Weak::upgrade) else { return };
     let next = std::fs::read_to_string(hub.cfg.home.join(NEXT)).unwrap_or_default();
-    let f = frame(&next, crate::hub::now_ms());
-    eprintln!("backplane-hub: telling {} client(s): {}", hub.clients().len(), f["text"].as_str().unwrap_or(""));
+    let at_ms = crate::hub::now_ms();
+    let f = frame(&next, at_ms);
+    let reason = f["reason"].as_str().unwrap_or("restart").to_string();
+    let build = f["build"].as_str().unwrap_or("").to_string();
+    let text = f["text"].as_str().unwrap_or("").to_string();
+    let clients = hub.clients().len();
+    let home = hub.cfg.home.clone();
     // pushed from a thread of its own: a wake from this runtime worker would land in its own LIFO slot, which no other worker takes, and this worker
     // is about to sleep and exit (a probe hub sent nothing until it was)
-    let _ = std::thread::spawn(move || hub.push_all(&f)).join();
+    let peers = std::thread::spawn(move || {
+        hub.push_all(&f);
+        crate::net::peerws::announce_draining(&home, &reason, &build, at_ms, PEER_DRAIN_DEADLINE_MS)
+    })
+    .join()
+    .unwrap_or(0);
+    eprintln!("backplane-hub: telling {clients} client(s) and {peers} peer(s): {text}");
     std::thread::sleep(FLUSH);
 }
 
