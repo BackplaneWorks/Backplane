@@ -34,7 +34,9 @@ extension View {
     func dui(_ size: CGFloat = 15, weight: Font.Weight = .regular) -> some View { modifier(DUiFont(size: size, weight: weight)) }
 
     /// A screen's bar: the panel colour, its title in mono, a square back arrow (`back: false` for the first screen of a sheet).
-    func dataBar(_ title: String, back: Bool = true) -> some View { modifier(DBar(title: title, back: back)) }
+    func dataBar(_ title: String, back: Bool = true, subtitle: String? = nil, onSubtitleTap: (() -> Void)? = nil, subtitleId: String = "") -> some View {
+        modifier(DBar(title: title, back: back, subtitle: subtitle, onSubtitleTap: onSubtitleTap, subtitleId: subtitleId))
+    }
 
     /// A field: a 1 px box on the view colour, its corners rounded (`radius: DRadius.card` for a card); what is inside is clipped to them.
     func dbox(_ line: Color = BackplaneDesign.line, fill: Color = BackplaneDesign.view, radius: CGFloat = DRadius.control) -> some View {
@@ -54,6 +56,9 @@ extension View {
 private struct DBar: ViewModifier {
     let title: String
     let back: Bool
+    var subtitle: String? = nil
+    var onSubtitleTap: (() -> Void)? = nil
+    var subtitleId: String = ""
     @Environment(\.dismiss) private var dismiss
     func body(content: Content) -> some View {
         content.navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(back)
@@ -64,7 +69,28 @@ private struct DBar: ViewModifier {
                         Button { dismiss() } label: { Image(systemName: "chevron.left").foregroundStyle(BackplaneDesign.dim) }.accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
                     }.dflat()
                 }
-                ToolbarItem(placement: .principal) { Text(title).dui(16, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1) }.dflat()
+                ToolbarItem(placement: .principal) {
+                    if let sub = subtitle, !sub.isEmpty {
+                        VStack(spacing: 1) {
+                            Text(title).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+                            if let tap = onSubtitleTap {
+                                Button(action: tap) {
+                                    HStack(spacing: 2) {
+                                        Text(sub).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
+                                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.accent.opacity(0.75))
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(Tr.t("Open project home") + ": " + sub)
+                                .accessibilityIdentifier(subtitleId.isEmpty ? "data.bar.project" : subtitleId)
+                            } else {
+                                Text(sub).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail)
+                            }
+                        }
+                    } else {
+                        Text(title).dui(16, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                    }
+                }.dflat()
             }
     }
 }

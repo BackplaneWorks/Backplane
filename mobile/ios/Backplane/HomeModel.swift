@@ -53,6 +53,12 @@ struct DSnoozeOpt: Codable, Equatable, Identifiable {
 /// A row's status as a word with an icon: `label` is the hub's English word (the catalog translates it), `tone` one of bad, run, wait, ok.
 struct HomePill: Equatable { var label: String; var tone: String; var symbol: String }
 
+/// Minimal project descriptor for pure breadcrumb resolution (shared by threads and swarms without pulling SwiftUI models into HomeModel).
+struct ProjectBreadcrumbRef: Equatable { var id: String; var key: String; var title: String }
+
+/// Target for tapping the project breadcrumb in a thread or swarm header: the project's section `key` and display `title`.
+struct ProjectBreadcrumbTarget: Equatable { var key: String; var title: String }
+
 enum Home {
     /// The sections of the Focus (Inbox) tab, in the hub's order, when an older hub sends no `tab`.
     static let inbox: Set<String> = ["needs", "running", "recent", "agenda", "chats", "snoozed", "waiting", "stale"]
@@ -146,5 +152,27 @@ enum Home {
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return (trimmed, "dim") }
         return (uber ? "uberbot" : "bot", "dim")
+    }
+
+    /// Resolve a thread or swarm's project id to the project page route `(key, title)`, or `nil` when the hub lacks `sections`,
+    /// the thread is a quick chat / scratch / history / bot / unbound thread, or no project with a non-empty key matches.
+    /// Supports local (`p1`), remote (`desk~p2`), and hub-qualified (`h|p1`) project ids, with fallback lookup in section rows.
+    static func projectBreadcrumb(
+        projectId: String,
+        history: Bool = false,
+        projects: [ProjectBreadcrumbRef],
+        sectionProjects: [ProjectBreadcrumbRef] = [],
+        hasSections: Bool
+    ) -> ProjectBreadcrumbTarget? {
+        guard hasSections, !history else { return nil }
+        func rawOf(_ id: String) -> String { id.split(separator: "|", omittingEmptySubsequences: false).last.map(String.init) ?? id }
+        let raw = rawOf(projectId)
+        guard !raw.isEmpty, raw != chats, raw != "scratch" else { return nil }
+        let proj = projects.first { $0.id == projectId || rawOf($0.id) == raw }
+        let sec = sectionProjects.first { $0.id == projectId || rawOf($0.id) == raw || (proj != nil && !$0.key.isEmpty && $0.key == proj?.key) }
+        let key = !(proj?.key.isEmpty ?? true) ? proj!.key : (sec?.key ?? "")
+        let title = !(proj?.title.isEmpty ?? true) ? proj!.title : (sec?.title ?? "")
+        guard !key.isEmpty, !title.isEmpty else { return nil }
+        return ProjectBreadcrumbTarget(key: key, title: title)
     }
 }

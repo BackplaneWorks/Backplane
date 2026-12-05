@@ -142,7 +142,27 @@ button.primary.stop {
 .bp-logo { width: 18px; height: 18px; flex-shrink: 0; }
 .bp-brand-name { font-weight: 700; color: var(--text); white-space: nowrap; }
 .bp-crumb-sep { color: var(--faint); }
-.bp-crumb-proj { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+.bp-crumb-proj {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 2px 4px;
+  margin: 0 -4px;
+  font: inherit;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+  cursor: default;
+}
+.bp-crumb-proj.is-clickable { cursor: pointer; }
+.bp-crumb-proj.is-clickable:hover,
+.bp-crumb-proj.is-clickable:focus-visible {
+  color: var(--text);
+  background: var(--raise);
+  outline: none;
+}
 .bp-crumb-thread { font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
 
 .bp-top-state {

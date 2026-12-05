@@ -702,10 +702,29 @@ pub fn page_view(data: &Value, page: Option<&str>, selected: &str, kind: &str) -
 pub fn find<'a>(data: &'a Value, pid: &str) -> Option<&'a Value> {
     data["projects"].as_array().and_then(|ps| ps.iter().find(|p| string(p, "id").rsplit('|').next() == Some(pid))).or_else(|| super::sections::find(data, pid))
 }
-/// The project's section `nav` key, preferring the live sections row over a legacy `projects` entry that lacks `nav`.
+/// The jump list's section key for a project id (covers projects inside folded sections like Quiet, All projects, or Archived).
+fn jump_key(data: &Value, pid: &str) -> Option<String> {
+    data["jump"].as_array().into_iter().flatten()
+        .find(|j| j["kind"] == "project" && string(j, "pid") == pid)
+        .map(|j| string(j, "value")).filter(|k| !k.is_empty())
+}
+/// Resolve a raw or hub-qualified project id (including a remote copy's id in a merged project's `ids`) to the canonical project id
+/// that `open_project` opens; returns empty for non-projects (`chats`, `scratch`, empty, or removed projects).
+pub fn resolve_pid(data: &Value, raw: &str) -> String {
+    let pid = raw.rsplit('|').next().unwrap_or("");
+    if pid.is_empty() || pid == crate::keys::CHATS || pid == "scratch" { return String::new() }
+    if find(data, pid).is_some() || jump_key(data, pid).is_some() { return pid.to_string() }
+    super::sections::projects(data).into_iter()
+        .find(|p| p["ids"].as_array().into_iter().flatten().any(|c| string(c, "id") == pid))
+        .and_then(|p| string(p, "id").rsplit('|').next().map(str::to_string))
+        .unwrap_or_default()
+}
+/// The project's section `nav` key, preferring the live sections row over a legacy `projects` entry that lacks `nav` (falling back to `jump` for folded sections).
 pub fn nav_key(data: &Value, pid: &str) -> String {
     super::sections::find(data, pid).map(|p| string(p, "nav")).filter(|k| !k.is_empty())
-        .or_else(|| find(data, pid).map(|p| string(p, "nav"))).unwrap_or_default()
+        .or_else(|| find(data, pid).map(|p| string(p, "nav")).filter(|k| !k.is_empty()))
+        .or_else(|| jump_key(data, pid))
+        .unwrap_or_default()
 }
 /// The folder's mechanical parts, assembly first: (path, name, bytes) of the `mech` artifacts, the largest file (the assembly, the one with the most parts in it) at the top.
 pub fn mech_parts(snap: &Value) -> Vec<(String, String, u64)> {
@@ -1295,7 +1314,28 @@ mod home_tests {
         assert_eq!(nav_key(&legacy_only, "p1"), "proj-nav-p1");
         let page_only = json!({"sections": [], "projectPage": {"project": {"id": "http://h:1|p1", "nav": "page-nav-p1"}}});
         assert_eq!(nav_key(&page_only, "p1"), "page-nav-p1");
+        let folded_jump = json!({"sections": [], "jump": [{"kind": "project", "pid": "p3", "value": "jump-nav-p3"}]});
+        assert_eq!(nav_key(&folded_jump, "p3"), "jump-nav-p3");
         assert_eq!(nav_key(&json!({}), "p1"), "");
+    }
+    #[test] fn resolve_pid_handles_local_remote_merged_folded_and_non_projects() {
+        let data = json!({
+            "projects": [{"id": "http://h:1|p1"}, {"id": "http://h:1|desk~p8"}],
+            "sections": [{"kind": "projects", "rows": [
+                {"id": "http://h:1|p1", "nav": "k1", "ids": [{"machine": "", "id": "p1"}, {"machine": "desk", "id": "desk~p2"}]},
+                {"id": "http://h:1|desk~p8", "nav": "k8", "ids": [{"machine": "desk", "id": "desk~p8"}]}
+            ]}],
+            "jump": [{"kind": "project", "pid": "p3", "value": "k3"}]
+        });
+        assert_eq!(resolve_pid(&data, "p1"), "p1");
+        assert_eq!(resolve_pid(&data, "http://h:1|p1"), "p1");
+        assert_eq!(resolve_pid(&data, "desk~p8"), "desk~p8");
+        assert_eq!(resolve_pid(&data, "desk~p2"), "p1", "merged remote copy resolves to canonical owner");
+        assert_eq!(resolve_pid(&data, "p3"), "p3", "project in a folded section resolves via jump");
+        assert_eq!(resolve_pid(&data, "chats"), "");
+        assert_eq!(resolve_pid(&data, "scratch"), "");
+        assert_eq!(resolve_pid(&data, "removed-p9"), "");
+        assert_eq!(resolve_pid(&data, ""), "");
     }
 }
 

@@ -331,6 +331,36 @@ fun botStatusLine(
     return BotStatusLine(if (uber) "uberbot" else "bot", "dim")
 }
 
+/** Target project breadcrumb `(key, title)` for a thread or swarm header; null when sections are unavailable, the item is a chat/scratch/history/unbound thread, or no project with a key matches. */
+data class ProjectBreadcrumbTarget(val key: String, val title: String) {
+    fun toSecRow(): DSecRow = DSecRow(
+        id = "", title = title, word = "", say = "", want = "", ago = "", mark = null,
+        project = title, off = false, nav = key, pinned = false, key = key, running = 0,
+        threads = emptyList(), css = "", dots = emptyList(),
+    )
+}
+
+fun projectBreadcrumbTarget(
+    projectId: String,
+    history: Boolean = false,
+    projects: List<DProject>,
+    sections: List<DSection> = emptyList(),
+    hasSections: Boolean,
+): ProjectBreadcrumbTarget? {
+    if (!hasSections || history) return null
+    val raw = projectId.substringAfterLast('|')
+    if (raw.isEmpty() || raw == "chats" || raw == "scratch") return null
+    val proj = projects.firstOrNull { it.id == projectId || it.id.substringAfterLast('|') == raw }
+    val secRows = sections.filter { it.kind == "projects" }.flatMap { it.rows }
+    val sec = secRows.firstOrNull { r ->
+        r.id == projectId || r.id.substringAfterLast('|') == raw || (proj != null && proj.key.isNotEmpty() && (r.key == proj.key || r.nav == proj.key))
+    }
+    val key = proj?.key?.takeIf { it.isNotEmpty() } ?: sec?.key?.takeIf { it.isNotEmpty() } ?: sec?.nav?.takeIf { it.isNotEmpty() } ?: ""
+    val title = proj?.title?.takeIf { it.isNotEmpty() } ?: sec?.title?.takeIf { it.isNotEmpty() } ?: ""
+    if (key.isEmpty() || title.isEmpty()) return null
+    return ProjectBreadcrumbTarget(key, title)
+}
+
 /** One button of a swarm's need: `act` says what a press does (NeedUi.press), `room` and `thread` are the hub's ids (a far hub's with its prefix). */
 data class DNeedAct(val label: String, val act: String, val room: String, val thread: String)
 data class DNeed(val line: String, val why: String, val actions: List<DNeedAct>) {

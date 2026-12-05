@@ -174,15 +174,15 @@ fun SwarmRow(s: DSwarm, open: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SwarmScreen(room: String, back: () -> Unit, openThread: (String) -> Unit) {
+fun SwarmScreen(room: String, back: () -> Unit, openProject: (DSecRow) -> Unit = {}, openThread: (String) -> Unit) {
     // a swarm's room has a terminal of its own (`room:<id>`, in the swarm's project folder), for its Run in terminal too
     val ct = rememberChatTerm(RunInTerminal.roomKey(room))
-    CompositionLocalProvider(LocalChatTerm provides ct) { SwarmBody(room, back, openThread, ct) }
+    CompositionLocalProvider(LocalChatTerm provides ct) { SwarmBody(room, back, openProject, openThread, ct) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SwarmBody(room: String, back: () -> Unit, openThread: (String) -> Unit, chatTerm: ChatTerm?) {
+private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> Unit, openThread: (String) -> Unit, chatTerm: ChatTerm?) {
     val scope = rememberCoroutineScope()
     var board by remember(room) { mutableStateOf<DSwarmBoard?>(null) }
     var err by remember { mutableStateOf("") }
@@ -203,8 +203,22 @@ private fun SwarmBody(room: String, back: () -> Unit, openThread: (String) -> Un
     LaunchedEffect(room, tick) { if (tick > 0 && board != null) read(false) }
     val b = board
     val name = b?.room?.name ?: Swarms.all.firstOrNull { it.id == room }?.name ?: ""
+    val projTarget = b?.room?.project?.takeIf { it.isNotEmpty() }?.let { pid ->
+        projectBreadcrumbTarget(
+            projectId = pid,
+            projects = DataClient.projects,
+            sections = DataClient.sections,
+            hasSections = DataClient.has("sections"),
+        )
+    }
     Column(Modifier.fillMaxSize().testTag("swarm.screen")) {
-        DBar(name, back) {
+        DBar(
+            name,
+            back,
+            subtitle = projTarget?.title,
+            onSubtitleClick = projTarget?.let { target -> { openProject(target.toSecRow()) } },
+            subtitleTag = "swarm.project",
+        ) {
             ChatTermButton(chatTerm)
             if (b != null && !SwarmUi.ended(b.room.state) && b.members.count { it.state != "removed" } < SwarmUi.MAX)
                 IconButton(onClick = { adding = true }, modifier = Modifier.testTag("swarm.add")) { Icon(Icons.Default.PersonAdd, Msg.android_swarm_member_add, tint = dcs.onSurfaceVariant) }

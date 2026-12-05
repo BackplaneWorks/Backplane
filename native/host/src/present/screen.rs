@@ -880,7 +880,12 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
     };
     // a thread of another machine: its marker with the full name, for the header (this machine's threads have none)
     let mut shown_thread=shown_thread;
-    if shown_thread.is_object() { if let Some(m)=header_mark(far,tst,un) { shown_thread["mark"]=m; } }
+    if shown_thread.is_object() {
+        if let Some(m)=header_mark(far,tst,un) { shown_thread["mark"]=m; }
+        // a linked machine's thread in a project merged with another copy names that merged row's owner project id, matching `sections` and `projects`
+        let fid=text(&shown_thread["project"],"id").to_string();
+        if let Some(owner)=un.far.get(&fid) { shown_thread["project"]["id"]=json!(owner); }
+    }
     let local_mode=text(&session["drafts"],"@local.view");
     let mode: &'static str=if local_mode=="projects" { "projects" } else if local_mode=="active" || setting(st,"sidebar.view")=="active" { "active" } else { "projects" };
     let query=text(&session["drafts"],"@f.pq").trim().to_string();
@@ -1903,5 +1908,24 @@ mod selected_thread_tests {
         have["revision"]=json!(st.seq);
         let so=recent(&st,&have).unwrap()["shown"]["noProvider"].clone();
         assert_eq!(so["reason"],"signed_out");
+    }
+    #[test] fn far_thread_project_id_resolves_to_merged_owner_and_keeps_remote_only() {
+        let mut st=State::new(); st.lean=true;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Board","root":"/home/user/board","at":1}));
+        let mut far_st=State::new(); far_st.lean=true;
+        far_st.apply(&json!({"$":"ProjectCreated","id":"L~p2","title":"Board","root":"/home/user/board","at":1}));
+        far_st.apply(&json!({"$":"ThreadCreated","id":"L~t2","project":"L~p2","title":"Remote merged","provider":"claude","model":"","at":2}));
+        far_st.apply(&json!({"$":"ProjectCreated","id":"L~p8","title":"Remote Only","root":"/home/user/remote-only","at":1}));
+        far_st.apply(&json!({"$":"ThreadCreated","id":"L~t8","project":"L~p8","title":"Remote solo","provider":"claude","model":"","at":3}));
+        let far_map: HashMap<String,String>=[("L~p2".into(),"p1".into())].into();
+        let marks: HashMap<String,Value>=[("desk".into(),json!({"name":"desk","short":"desk","away":false}))].into();
+        let un=Unified{ far:&far_map, marks:&marks, here:"laptop", rows:&HashMap::new() };
+        let req=|tid: &str| json!({"target":{"kind":"thread","id":tid},"nativeSidebar":1,"nativeKey":"00112233445566778899aabbccddeeff",
+            "hub":"h","generation":"g","epoch":"e","viewId":"v","revision":st.seq,"now":1000000,"session":{"drafts":{},"open":{}},
+            "window":{"remaining":0},"page":{"thread":tid,"rows":[]}});
+        let merged=recent_unified(&st,&[("desk".into(),&far_st)],&un,&req("L~t2")).unwrap();
+        assert_eq!(merged["shown"]["thread"]["project"]["id"],"p1");
+        let solo=recent_unified(&st,&[("desk".into(),&far_st)],&un,&req("L~t8")).unwrap();
+        assert_eq!(solo["shown"]["thread"]["project"]["id"],"L~p8");
     }
 }

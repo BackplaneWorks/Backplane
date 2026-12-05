@@ -331,11 +331,11 @@ struct DataThreadsView: View {
                     .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
             }.dflat()
         }
-        .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
+        .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
         .navigationDestination(for: DSubRoute.self) { DataSubView(client: client, route: $0) }
-        .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
+        .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg, onOpenProject: { path.append($0) }).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
         .navigationDestination(for: DRoom.self) { DataRoomView(client: client, room: $0) }
-        .navigationDestination(for: DSwarmRoute.self) { DataSwarmView(client: client, route: $0) }
+        .navigationDestination(for: DSwarmRoute.self) { DataSwarmView(client: client, route: $0, onOpenProject: { path.append($0) }) }
         .navigationDestination(for: DViewerRoute.self) { r in
             if let t = client.threads.first(where: { $0.id == r.id }) { DataViewerView(client: client, thread: t, openFile: r.file, line: r.line, tab: r.tab) }
             // a project's own viewer (the project page's Board / Schematic / 3D / Files): no thread, the project's folder (`project-home-<id>`)
@@ -1398,6 +1398,7 @@ struct DataThreadView: View {
     @FocusState private var findFocus: Bool
     @State private var openViewer = false
     private let at: String?                // opened at this message (a search hit)
+    private let onOpenProject: ((DProjectRoute) -> Void)?
     @State private var caret: (at: Int, rev: Int)?
     @State private var prependAnchor: String?
     // the draft's `$skill` words (feature skillrefs): the refs the hub gave (mentions.resolve) or a pick made, by the word as written, and the words
@@ -1407,7 +1408,7 @@ struct DataThreadView: View {
     @State private var pickRev = 0
     @Environment(\.dismiss) private var dismiss
 
-    init(client: DataClient, id: String, at: String? = nil) { self.client = client; self.id = id; self.at = at; client.touch(id) }
+    init(client: DataClient, id: String, at: String? = nil, onOpenProject: ((DProjectRoute) -> Void)? = nil) { self.client = client; self.id = id; self.at = at; self.onOpenProject = onOpenProject; client.touch(id) }
     /// the find bar's current match: marked, and gone to
     private func findGoTo() { guard let i = findAt, let r = findRes, r.matches.indices.contains(i) else { return }; mark = r.matches[i].msg; findGo = r.matches[i].msg }
     private func findStep(_ by: Int) { findAt = ThreadFind.step(findAt, count: findRes?.matches.count ?? 0, by: by); findGoTo() }
@@ -1419,6 +1420,13 @@ struct DataThreadView: View {
     private func findClose() { findOpen = false; findFocus = false; findQ = ""; findRes = nil; findAt = nil; mark = nil }
 
     private var thread: DThread? { client.threads.first { $0.id == id } }
+    private var projectRoute: DProjectRoute? {
+        guard let t = thread else { return nil }
+        let projs = client.projects.map { ProjectBreadcrumbRef(id: $0.id, key: $0.key, title: $0.title) }
+        let secs = client.sections.filter { $0.kind == "projects" }.flatMap(\.rows).map { ProjectBreadcrumbRef(id: $0.id, key: $0.key.isEmpty ? $0.nav : $0.key, title: $0.title) }
+        guard let target = Home.projectBreadcrumb(projectId: t.project, history: t.history, projects: projs, sectionProjects: secs, hasSections: client.has("sections")) else { return nil }
+        return DProjectRoute(key: target.key, title: target.title)
+    }
     /// Buy it: the hub makes the buy thread, which opens (as a link to it would)
     private func startBuy() {
         guard !buying else { return }
@@ -1569,6 +1577,18 @@ struct DataThreadView: View {
                         .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
                     if let t = thread {
                         HStack(spacing: 5) {
+                            if let route = projectRoute, let openProj = onOpenProject {
+                                Button { openProj(route) } label: {
+                                    HStack(spacing: 2) {
+                                        Text(route.title).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
+                                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.accent.opacity(0.75))
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(Tr.t("Open project home") + ": " + route.title)
+                                .accessibilityIdentifier("data.thread.project")
+                                Text("·").dui(11).foregroundStyle(BackplaneDesign.faint)
+                            }
                             DStatusDot(thread: t, size: 6)
                             Text(Tr.t(dStatusWord(t))).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
                                 .accessibilityIdentifier("data.thread.state")
