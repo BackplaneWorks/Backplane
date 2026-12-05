@@ -1024,6 +1024,9 @@ struct Actor {
     thinking: ThinkingRun,
     /// In-process Claude scheduled jobs (`CronCreate`) / wakeups (`ScheduleWakeup`) owned by `live_proc`.
     sched: lines::Sched,
+    /// The tasks told to stop alone (the panel's Stop on one row: Claude's stop_task) and when each one's wait ends: one still at work then is
+    /// marked `bg::STOP_IGNORED` and the thread says so; the next Stop on it ends the agent's process tree (`task_force`).
+    task_stops: Vec<(String, Instant)>,
 }
 
 /// Default grace period after a soft Claude `interrupt` before escalating to a full process-tree kill.
@@ -1212,7 +1215,7 @@ fn thinking_warning_needs_continuous_output_and_rearms_after_progress() {
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default() } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -1292,6 +1295,7 @@ impl Actor {
             let esc = self.interrupt_deadline.map(|(_, t)| t);
             let idle = self.idle_since.and_then(|t| self.idle_timeout().map(|d| t + d));
             let sched_exp = if idle.is_none() && self.live_proc.is_some() { self.sched.next_expiry().filter(|&t| t > Instant::now()) } else { None };
+            let tsk = self.task_stops.iter().map(|(_, t)| *t).min();
             tokio::select! {
                 c = rx.recv() => match c { None => break, Some(c) => self.cmd(c).await },
                 b = recv_opt(&mut self.lines), if self.lines.is_some() && pace.map_or(true, |t| Instant::now() >= t) => match b {
@@ -1304,6 +1308,7 @@ impl Actor {
                 _ = tokio::time::sleep_until(esc.unwrap_or_else(Instant::now).into()), if esc.is_some() => { self.interrupt_escalate(false).await }
                 _ = tokio::time::sleep_until(idle.unwrap_or_else(Instant::now).into()), if idle.is_some() => { if self.reap_idle(&rx).await { break } }
                 _ = tokio::time::sleep_until(sched_exp.unwrap_or_else(Instant::now).into()), if sched_exp.is_some() => {}
+                _ = tokio::time::sleep_until(tsk.unwrap_or_else(Instant::now).into()), if tsk.is_some() => { self.task_stops_due().await }
                 _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() => { self.beat().await }
             }
         }
@@ -1315,6 +1320,7 @@ impl Actor {
     /// without blocking callers like Stop/Interrupt. Does not overwrite an existing `pending_stop` if no new process is live.
     fn queue_stop(&mut self) {
         self.interrupt_deadline = None;
+        self.task_stops.clear();
         self.mcp_disconnected = false;
         self.recent_tools.clear();
         self.sched.clear();
@@ -1336,6 +1342,7 @@ impl Actor {
     /// Non-blocking termination for Claude and idle/shutdown paths (SIGTERM now; SIGKILL fallback runs in the background).
     async fn stop(&mut self) {
         self.interrupt_deadline = None;
+        self.task_stops.clear();
         self.mcp_disconnected = false;
         self.recent_tools.clear();
         self.sched.clear();
@@ -1422,12 +1429,15 @@ impl Actor {
             Cmd::StopTask { id, reply } => {
                 // only a task this thread lists as at work, and only through the process that runs it
                 let listed = self.cx.bg.iter().any(|l| bg::field(l, 0) == bg::clean(&id) && !bg::ended(l));
+                // a task that already ignored its own stop: this press ends the agent's process tree, the one thing that reaches its children
+                if listed && self.live_proc.is_some() && bg::stop_ignored(&self.cx.bg, &id) { self.task_force().await; let _ = reply.send(Ok(())); return }
                 let r = match (&self.live_proc, listed) {
                     (_, false) => Err("that task is not running".to_string()),
                     (None, _) => Err("the agent's process is gone; its tasks went with it".to_string()),
                     (Some(p), true) => { self.rid += 1; let line = json!({"type":"control_request","request_id":format!("st-{}-{}", now_s(), self.rid),"request":{"subtype":"stop_task","task_id":id}}).to_string();
                         p.input.try_send(line).map_err(|_| "the agent's process is busy; try again".to_string()) }
                 };
+                if r.is_ok() { let id = bg::clean(&id); if !self.task_stops.iter().any(|(x, _)| *x == id) { self.task_stops.push((id, Instant::now() + interrupt_grace())) } }
                 let _ = reply.send(r);
             }
             Cmd::Stop { reply } => { self.cx.running = false; self.writer_lock_tries = 0; if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); } if self.codex { self.queue_stop() } else { self.stop().await } self.lines = None; self.exit = None; self.next_ride = false; self.asked.clear(); self.live_proc = None; let _ = reply.send(()); }
@@ -2322,6 +2332,26 @@ impl Actor {
         if let (Some(d), Some(p)) = (self.driver.as_mut(), self.live_proc.as_ref()) { for s in d.on_stop() { let _ = p.input.try_send(s); } }
         if self.codex { self.queue_stop(); self.lines = None; self.exit = None; self.next_ride = false; self.codex_next().await } // AgentStop ends the process (awaited before next codex_run without delaying Interrupt reply); mail waiting starts the next turn (ride_interrupted_starts)
         else if let Some(p) = &self.live_proc { self.interrupt_deadline = Some((p.pid, Instant::now() + interrupt_grace())); }
+    }
+
+    /// The wait of a task's own stop is over: one that ended (or left the list) is forgotten; one still at work is marked and the thread says so.
+    /// Nothing is killed here: the hub knows the agent's process, not its task's, so ending it takes the whole tree and is the person's press.
+    async fn task_stops_due(&mut self) {
+        let t = Instant::now();
+        let asked: Vec<String> = self.task_stops.iter().filter(|(_, at)| *at <= t).map(|(id, _)| id.clone()).collect();
+        self.task_stops.retain(|(_, at)| *at > t);
+        let now = now_s(); let mut ev = vec![];
+        for id in bg::stops_due(&self.cx.bg, &asked) {
+            let title = self.cx.bg.iter().find(|l| bg::field(l, 0) == id).map(|l| bg::work_title(l)).unwrap_or_else(|| id.clone());
+            ev.extend(self.cx.bg_doing(&id, bg::STOP_IGNORED, now));
+            ev.push(json!({"$":"ActivityLogged","thread":self.th,"act":hub_id("st", now, self.ag.seq()),"tone":"warn","kind":"stop","summary":format!("\u{201C}{}\u{201D} did not stop when asked and may still be running. Stop on it again ends the agent's process and every task it started.", title.chars().take(80).collect::<String>()),"at":now}));
+        }
+        if !ev.is_empty() { self.commit(ev).await }
+    }
+    /// The second Stop on a task that ignored the first: the turn, if one runs, is stopped as Stop does, and the process tree goes at once.
+    async fn task_force(&mut self) {
+        if self.cx.running { self.interrupt().await }
+        if self.live_proc.is_some() { self.interrupt_escalate(true).await }
     }
 
     /// Escalate an unacknowledged Claude Stop (or a second Stop / Stop during hung background shells) to a full process-tree termination.
