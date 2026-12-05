@@ -810,6 +810,8 @@ pub struct PersonalApprovalGrantView {
     pub scope: ApprovalScopeKind,
     pub thread: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
@@ -873,12 +875,18 @@ pub async fn approval_grants_now(hub: &Arc<Hub>, now_ms: u64) -> Vec<PersonalApp
                 .and_then(|pid| model.projects.get(pid))
                 .map(|p| p.title.clone())
                 .filter(|s| !s.trim().is_empty());
+            let thread_title = model
+                .threads
+                .get(&g.thread)
+                .map(|t| t.title.clone())
+                .filter(|s| !s.trim().is_empty());
             let until_revoked = g.scope == ApprovalScopeKind::ThisProject && g.expires_at_ms.is_none();
             PersonalApprovalGrantView {
                 id: g.id,
                 tool: g.tool,
                 scope: g.scope,
                 thread: g.thread,
+                thread_title,
                 project_id: g.project,
                 project_name,
                 status,

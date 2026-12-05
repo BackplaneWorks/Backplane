@@ -10,6 +10,35 @@ use std::cell::RefCell;
 
 thread_local! {
     static LIVE_TASKS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    static RECENT_OPEN: RefCell<bool> = const { RefCell::new(false) };
+}
+
+fn friendly_tool_title(title: String) -> String {
+    title
+        .replace("kicad_drc", "DRC")
+        .replace("kicad_erc", "ERC")
+        .replace("kicad_export", "Gerber export")
+}
+
+fn recent_tasks_label(count: usize, open: bool) -> String {
+    let caret = if open { "▾" } else { "▸" };
+    match i18n::tag() {
+        "ja" => format!("最近のタスク {count} 件 {caret}"),
+        "es" => {
+            if count == 1 {
+                format!("1 tarea reciente {caret}")
+            } else {
+                format!("{count} tareas recientes {caret}")
+            }
+        }
+        _ => {
+            if count == 1 {
+                format!("1 recent task {caret}")
+            } else {
+                format!("{count} recent tasks {caret}")
+            }
+        }
+    }
 }
 
 pub fn fetch_tasks_cmd(bot_id: &str) -> Command {
@@ -190,7 +219,7 @@ pub fn task_row_model(v: &Value) -> Option<TaskRowModel> {
         action_id: v["action_id"].as_str().unwrap_or("").to_string(),
         bot_id: v["bot_id"].as_str().unwrap_or("").to_string(),
         state,
-        title,
+        title: title.map(friendly_tool_title),
         status,
         reason,
         machine_name,
@@ -242,8 +271,22 @@ pub fn render_task_rows(
         );
     }
 
+    let mut active_rows: Vec<&Value> = Vec::new();
+    let mut finished_rows: Vec<&Value> = Vec::new();
     for row in rows {
-        let Some(m) = task_row_model(row) else { continue };
+        let st = row["state"].as_str().unwrap_or("");
+        if matches!(st, "succeeded" | "cancelled") {
+            finished_rows.push(row);
+        } else {
+            active_rows.push(row);
+        }
+    }
+    let recent_open = RECENT_OPEN.with(|r| *r.borrow());
+    let show_recent_toggle = !finished_rows.is_empty();
+    let recent_count = finished_rows.len();
+
+    let render_one = |row: &Value, cx: &mut Context<Backplane>| -> Option<AnyElement> {
+        let m = task_row_model(row)?;
         let accent_border = match m.tone.as_str() {
             "positive" => c("ok"),
             "attention" => c("warn"),
@@ -346,8 +389,42 @@ pub fn render_task_rows(
                     .child(reason),
             );
         }
+        Some(card.into_any_element())
+    };
 
-        list = list.child(card);
+    for row in active_rows {
+        if let Some(el) = render_one(row, cx) {
+            list = list.child(el);
+        }
+    }
+    if show_recent_toggle {
+        let mut toggle = div()
+            .id("task-recent-toggle")
+            .px_2()
+            .py_1()
+            .text_size(scale::tpx(12.))
+            .text_color(c("dim"))
+            .cursor_pointer()
+            .hover(|s| s.text_color(c("text")))
+            .child(recent_tasks_label(recent_count, recent_open))
+            .on_click(cx.listener(|_, _, _, cx| {
+                RECENT_OPEN.with(|r| {
+                    let mut v = r.borrow_mut();
+                    *v = !*v;
+                });
+                cx.notify();
+            }));
+        if crate::art::rects_on() {
+            toggle = toggle.relative().child(crate::art::probe_rect("task-recent-toggle".into()));
+        }
+        list = list.child(toggle);
+        if recent_open {
+            for row in finished_rows {
+                if let Some(el) = render_one(row, cx) {
+                    list = list.child(el);
+                }
+            }
+        }
     }
 
     list

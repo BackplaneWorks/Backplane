@@ -119,6 +119,22 @@ async function main(binary, output) {
         const nowMs = Date.now();
         const actionRecords = [
           {
+            key: { realm: "personal", bot_id: botId, action_id: "act-reserved" },
+            term: 1,
+            title_key: "task.title.thread.send",
+            title_args: [],
+            visible: true,
+            input_digest: "d0",
+            state: "reserved",
+            side_effecting: true,
+            machine: { mid: "m-lab", name: "Lab Mac" },
+            result_ref: null,
+            result_summary: null,
+            reason: null,
+            created_at_ms: nowMs - 5_000,
+            updated_at_ms: nowMs - 500,
+          },
+          {
             key: { realm: "personal", bot_id: botId, action_id: "act-running" },
             term: 1,
             title_key: "task.title.thread.launch",
@@ -135,6 +151,22 @@ async function main(binary, output) {
             updated_at_ms: nowMs - 1_000,
           },
           {
+            key: { realm: "personal", bot_id: botId, action_id: "act-failed" },
+            term: 1,
+            title_key: "task.title.other",
+            title_args: [["tool", "kicad_erc"]],
+            visible: true,
+            input_digest: "d4",
+            state: "failed",
+            side_effecting: true,
+            machine: { mid: "m-lab", name: "Lab Mac" },
+            result_ref: null,
+            result_summary: null,
+            reason: "machine_offline",
+            created_at_ms: nowMs - 25_000,
+            updated_at_ms: nowMs - 2_000,
+          },
+          {
             key: { realm: "personal", bot_id: botId, action_id: "act-succeeded" },
             term: 1,
             title_key: "task.title.other",
@@ -149,6 +181,22 @@ async function main(binary, output) {
             reason: null,
             created_at_ms: nowMs - 30_000,
             updated_at_ms: nowMs - 3_000,
+          },
+          {
+            key: { realm: "personal", bot_id: botId, action_id: "act-cancelled" },
+            term: 1,
+            title_key: "task.title.other",
+            title_args: [["tool", "kicad_export"]],
+            visible: true,
+            input_digest: "d5",
+            state: "cancelled",
+            side_effecting: true,
+            machine: { mid: "m-lab", name: "Lab Mac" },
+            result_ref: null,
+            result_summary: null,
+            reason: "cancelled_by_user",
+            created_at_ms: nowMs - 35_000,
+            updated_at_ms: nowMs - 4_000,
           },
           {
             key: { realm: "personal", bot_id: botId, action_id: "act-unknown" },
@@ -307,15 +355,32 @@ async function main(binary, output) {
           await page.waitForTimeout(700);
           await shoot("web-approval-after-en-1440.png", 1440, 900);
 
-          // 2. Click Change -> Settings > Accounts & Permissions -> live grant + two-press Revoke
+          // 2. Click Change -> dedicated Settings > Permissions page -> live grant + ja + 411 + two-press Revoke
           await page.locator('[data-testid="grant-notice-banner"] button', { hasText: /Change/i }).first().click();
           await page.locator('[data-testid="settings-permissions-grants"] .bp-grant-row').first().waitFor({ timeout: 10000 });
-          await page.locator('[data-testid="settings-permissions-grants"]').first().scrollIntoViewIfNeeded();
           await page.waitForTimeout(400);
           await shoot("web-permissions-en-1440.png", 1440, 900);
           await shoot("web-permissions-en-411.png", 411, 914);
 
-          // Two-press Revoke
+          // Japanese Settings > Permissions (1440 + 411)
+          await setLang("ja");
+          await page.locator('[data-testid="topbar-settings"], button[aria-label="Settings"], button[title="Settings"], button[aria-label="設定"]').first().click().catch(async () => {
+            await page.locator(".bp-topbar button").last().click();
+          });
+          await page.waitForTimeout(300);
+          await page.locator("button", { hasText: /権限|Permissions/i }).first().click();
+          await page.locator('[data-testid="settings-permissions-grants"] .bp-grant-row').first().waitFor({ timeout: 10000 });
+          await page.waitForTimeout(300);
+          await shoot("web-permissions-ja-1440.png", 1440, 900);
+          await shoot("web-permissions-ja-411.png", 411, 914);
+
+          // Back to EN, open Settings > Permissions, two-press Revoke
+          await setLang("en");
+          await page.locator(".bp-topbar button").last().click();
+          await page.waitForTimeout(300);
+          await page.locator("button", { hasText: /^Permissions$/i }).first().click();
+          await page.locator('[data-testid="settings-permissions-grants"] .bp-grant-row').first().waitFor({ timeout: 10000 });
+          await page.waitForTimeout(300);
           await page.setViewportSize({ width: 1440, height: 900 });
           const revBtn = page.locator('[data-testid="settings-permissions-grants"] button').first();
           await revBtn.click();
@@ -350,6 +415,10 @@ async function main(binary, output) {
           await shoot("web-tasks-en-411.png", 411, 914);
 
           await page.setViewportSize({ width: 1440, height: 900 });
+          await page.locator('[data-testid="task-recent-toggle"]').first().click();
+          await page.waitForTimeout(300);
+          await shoot("web-tasks-expanded-en-1440.png", 1440, 900);
+
           await page.locator(".bp-task-row button", { hasText: /Request stop/i }).first().click();
           await page.waitForTimeout(700);
           await shoot("web-tasks-after-stop-en-1440.png", 1440, 900);

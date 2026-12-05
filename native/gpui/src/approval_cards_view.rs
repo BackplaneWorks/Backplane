@@ -193,6 +193,7 @@ pub fn grant_revoke_cmd(grant_id: &str) -> Command {
 pub struct GrantRowModel {
     pub id: String,
     pub tool: String,
+    pub scope_title: String,
     pub project_name: Option<String>,
     pub status: String,
     pub meta_line: String,
@@ -202,11 +203,39 @@ pub struct GrantRowModel {
 pub fn grant_row_model(v: &Value) -> Option<GrantRowModel> {
     let id = v["id"].as_str()?.to_string();
     let tool = v["tool"].as_str()?.to_string();
+    let scope = v["scope"].as_str().unwrap_or("until_time");
     let status = v["status"].as_str().unwrap_or("active").to_string();
     let project_name = v["project_name"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .map(String::from);
+    let thread_title = v["thread_title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from);
+    let scope_title = if scope == "this_project" {
+        let proj = project_name.as_deref().unwrap_or("this project");
+        match i18n::active_lang() {
+            i18n::Lang::Ja => format!("{proj} の {tool} をすべて許可"),
+            i18n::Lang::Es => format!("Todo {tool} en {proj}"),
+            i18n::Lang::En => format!("All {tool} in {proj}"),
+        }
+    } else {
+        match (thread_title.as_deref(), project_name.as_deref(), i18n::active_lang()) {
+            (Some(th), Some(proj), i18n::Lang::Ja) => format!("スレッド「{th}」({proj}) の {tool} をすべて許可"),
+            (Some(th), None, i18n::Lang::Ja) => format!("スレッド「{th}」の {tool} をすべて許可"),
+            (None, Some(proj), i18n::Lang::Ja) => format!("このスレッド ({proj}) の {tool} をすべて許可"),
+            (None, None, i18n::Lang::Ja) => format!("このスレッドの {tool} をすべて許可"),
+            (Some(th), Some(proj), i18n::Lang::Es) => format!("Todo {tool} en el hilo {th} ({proj})"),
+            (Some(th), None, i18n::Lang::Es) => format!("Todo {tool} en el hilo {th}"),
+            (None, Some(proj), i18n::Lang::Es) => format!("Todo {tool} en este hilo ({proj})"),
+            (None, None, i18n::Lang::Es) => format!("Todo {tool} en este hilo"),
+            (Some(th), Some(proj), i18n::Lang::En) => format!("All {tool} in thread {th} ({proj})"),
+            (Some(th), None, i18n::Lang::En) => format!("All {tool} in thread {th}"),
+            (None, Some(proj), i18n::Lang::En) => format!("All {tool} in this thread ({proj})"),
+            (None, None, i18n::Lang::En) => format!("All {tool} in this thread"),
+        }
+    };
     let created = v["created_at_ms"]
         .as_i64()
         .map(format_datetime_ms)
@@ -239,6 +268,7 @@ pub fn grant_row_model(v: &Value) -> Option<GrantRowModel> {
     Some(GrantRowModel {
         id,
         tool,
+        scope_title,
         project_name,
         status: status.clone(),
         meta_line,
@@ -514,10 +544,7 @@ pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<
             continue;
         };
         let is_armed = armed.as_deref() == Some(m.id.as_str());
-        let title = match &m.project_name {
-            Some(p) => format!("{} · {}", m.tool, p),
-            None => m.tool.clone(),
-        };
+        let title = m.scope_title.clone();
         let mut row = div()
             .id(SharedString::from(format!("perm-grant-{idx}")))
             .w_full()

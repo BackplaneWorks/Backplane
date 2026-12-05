@@ -750,7 +750,11 @@ function mountApp(): void {
       }
     },
     onOpenPermissions: () => {
-      void settings.open("providers");
+      void settings.open("permissions");
+    },
+    onGetProjectName: (projectId) => {
+      const p = projects.find((x) => x.id === projectId) ?? projects.find((x) => rawProjectId(x.id) === projectId);
+      return p?.title ?? "";
     },
     onBotTaskAction: async (row, actionId) => {
       try {

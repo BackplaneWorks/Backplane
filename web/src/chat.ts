@@ -138,6 +138,8 @@ export interface ChatCallbacks {
   onDecideApproval?: (params: ApprovalDecideParams) => void | Promise<void>;
   /** Open Settings › Permissions from a resolved approval grant banner (`Change`). */
   onOpenPermissions?: () => void;
+  /** Resolve a project's display name from its id so raw project ids never appear in UI controls. */
+  onGetProjectName?: (projectId: string) => string;
   /** Remote bot task row button press (`bot.tasks.act`). */
   onBotTaskAction?: (row: TaskRowView, actionId: string) => void | Promise<void>;
   canDeleteEntries?: () => boolean;
@@ -1484,7 +1486,9 @@ export class ChatView {
 
         if (ask.kind === "approval" && hasOptions && ask.options) {
           const tool = toolNameFromHead(ask.head || ask.question || "");
-          const projectName = this.thread?.project || "";
+          const projectName = this.thread?.project
+            ? (this.cb.onGetProjectName?.(this.thread.project) || "").trim()
+            : "";
           const nonDeny = ask.options.filter((o) => o.id !== "decline");
           const denyOpts = ask.options.filter((o) => o.id === "decline");
           for (const opt of nonDeny) {
@@ -1574,7 +1578,7 @@ export class ChatView {
             btn.className = "bp-ask-opt-btn";
             const lbl = document.createElement("span");
             lbl.className = "bp-ask-opt-label";
-            lbl.textContent = trs(opt.label);
+            lbl.textContent = opt.id === "decline" ? trs("Deny") : trs(opt.label);
             btn.appendChild(lbl);
             btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
             opts.appendChild(btn);
