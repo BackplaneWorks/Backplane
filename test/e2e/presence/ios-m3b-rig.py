@@ -102,8 +102,7 @@ def delivery():
             ps = m.wait(lambda: (lambda q: q if q and q.get("state") in ("asleep", "unreachable") else None)(st.presence(A)[0]), 150) or {}
             say({"did": "sleep", "presence": ps})
         elif cmd == "watch":
-            first, second = (("削除するメッセージ", "応答後に届くメッセージ") if arg == "ja" else
-                             ("Remove this message", "Deliver this when back"))
+            first, second = "120", "240"
             def held(text):
                 return next((r for r in rows(A, thread) if r.get("text") == text and
                              (r.get("delivery") or {}).get("state") == "home_asleep"), None)
@@ -126,7 +125,7 @@ def delivery():
             say({"step": "delivered", "drained": bool(drained), "rows": rows(A, thread),
                  "recipient_event": delivered})
         elif cmd == "big":
-            sent = ask(A, "message.send", {"thread": thread, "text": "x" * 270000, "clientId": "ios-m3b-big"})
+            sent = ask(A, "message.send", {"thread": thread, "text": "256 KB\n" + "x" * 270000, "clientId": "ios-m3b-big"})
             row = m.wait(lambda: next((r for r in rows(A, thread) if (r.get("delivery") or {}).get("state") == "failed_to_send"), None), 60)
             if row:
                 row = dict(row, text=row.get("text", "")[:40] + "…", buttons=[dict(b, value=b.get("value", "")[:40] + "…") for b in row.get("buttons", [])])
