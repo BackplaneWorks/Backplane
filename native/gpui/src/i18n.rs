@@ -309,13 +309,18 @@ fn platform_language() -> String { String::new() }
 pub fn t(key: &str) -> String { tf(key, &[]) }
 pub fn tf(key: &str, args: &[(&str, Arg)]) -> String { catalog().message_in(key, active_lang(), args).unwrap_or_else(|| key.to_string()) }
 
+/// What a text is kept under in the cache: the text. In tests each thread may read its own language (`with_lang`) while they share the
+/// cache, so there the language is part of it: one test's Spanish was another's Japanese now and then.
+#[cfg(not(test))] fn cache_key(text: &str) -> Cow<'_, str> { Cow::Borrowed(text) }
+#[cfg(test)] fn cache_key(text: &str) -> Cow<'_, str> { Cow::Owned(format!("{}\u{1}{text}", current())) }
 /// English text, drawn in the language in force. Unknown text comes back unchanged.
 pub fn tr(text: &str) -> Cow<'_, str> {
     if text.is_empty() || active_lang() == Lang::En { return Cow::Borrowed(text) }
-    if let Some(hit) = cache().lock().ok().and_then(|c| c.get(text).cloned()) { return if hit.is_empty() { Cow::Borrowed(text) } else { Cow::Owned(hit) } }
+    let key = cache_key(text);
+    if let Some(hit) = cache().lock().ok().and_then(|c| c.get(&*key).cloned()) { return if hit.is_empty() { Cow::Borrowed(text) } else { Cow::Owned(hit) } }
     let out = translate(text);
     if out.is_none() { miss(text); }
-    if let Ok(mut c) = cache().lock() { if c.len() > 8000 { c.clear(); } c.insert(text.to_string(), out.clone().unwrap_or_default()); }
+    if let Ok(mut c) = cache().lock() { if c.len() > 8000 { c.clear(); } c.insert(key.into_owned(), out.clone().unwrap_or_default()); }
     match out { Some(s) => Cow::Owned(s), None => Cow::Borrowed(text) }
 }
 /// `tr` for places that want an owned String.
