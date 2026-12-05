@@ -108,11 +108,29 @@ fn render_cli() -> i32 {
 }
 
 
+/// Configure glibc malloc before spawning worker threads so large temporary buffers
+/// (checkpoints, search index builds) return pages to the OS on drop and multi-threaded
+/// workloads do not accumulate dozens of 64 MB per-thread arenas.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn tune_allocator() {
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+    }
+}
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn tune_allocator() {}
+
 /// The signals first, then the runtime: every thread takes the mask of the thread that makes it, and `#[tokio::main]` made tokio's workers
 /// before main's first line, so a SIGCHLD the launcher had blocked (macOS's GCD thread in the desktop app, #1456) stayed blocked in all of them.
 fn main() {
+    tune_allocator();
     let inherited = plat::hub::reset_inherited_signals();
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the hub's runtime").block_on(hub_main(inherited))
+    // Cap Tokio worker threads: the hub is I/O-bound, and spawning 32+ worker threads on high-core boxes
+    // wastes thread stacks and allocator caches with no throughput gain.
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
+    tokio::runtime::Builder::new_multi_thread().worker_threads(workers).enable_all().build().expect("the hub's runtime").block_on(hub_main(inherited))
 }
 
 async fn hub_main(inherited: Option<String>) {
@@ -244,7 +262,19 @@ async fn run(a: Args) -> Result<()> {
     #[cfg(all(test, unix))]
     net::listener::webingress::start_fixture_proxy(&hub)?;
     guard::ready();
+    ckpt::trim_heap();
     startup::mark("serving");
+    // Periodically return freed heap pages to the OS after post-startup background tasks (feed, probes, checkpoints).
+    tokio::spawn(async {
+        for delay in [2, 6, 15] {
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            ckpt::trim_heap();
+        }
+        let mut iv = tokio::time::interval(Duration::from_secs(60));
+        iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        iv.tick().await;
+        loop { iv.tick().await; ckpt::trim_heap(); }
+    });
     // a log that already had a life is a restart: the uberbot is told, once this start has held
     if events > 0 { if let Some(b) = &bots { b.restarted(guard::carry_wait().max(guard::WAKE_HOLD_S), guard::last_why(&hub.cfg.home)); } }
     std::future::pending::<()>().await;

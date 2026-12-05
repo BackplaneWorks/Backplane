@@ -2,8 +2,14 @@
 //! deterministic functions of the first N lines, so each is saved with N and a fingerprint of the log at N, in `<home>/ckpt/`. A start
 //! loads what is valid and folds only the lines past N; anything missing, torn, from another version or from a different log is
 //! ignored and the fold runs over the whole log as before. Files are written beside and renamed, never in place.
+use crate::plat::fs::FileExt;
 use crate::store::Store;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const VERSION: u64 = 1;
 /// One number per fold: a hash of the code it is made of (`fold_inputs.rs`, `build.rs`). `VERSION` says what a checkpoint's file looks like; this says which fold wrote what is in it.
@@ -97,7 +103,12 @@ pub fn check(name: &str, from_checkpoint: serde_json::Value, from_log: serde_jso
     };
     eprintln!("ckpt-check {name}: DIFFER in {diff}");
 }
-pub fn run_savers(store: &Store) { for f in SAVERS.lock().unwrap().iter() { f(store) } }
+/// Ask the OS allocator to release unused heap pages back to the kernel (Linux glibc).
+pub fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe { libc::malloc_trim(0); }
+}
+pub fn run_savers(store: &Store) { for f in SAVERS.lock().unwrap().iter() { f(store) } trim_heap(); }
 
 type Pre = std::thread::JoinHandle<Option<Box<dyn std::any::Any + Send>>>;
 static PRE: std::sync::Mutex<Vec<(String, Pre)>> = std::sync::Mutex::new(Vec::new());
@@ -110,6 +121,220 @@ pub fn take<T: 'static>(name: &str, store: &Store, f: impl FnOnce() -> Option<T>
     let key = format!("{name}:{}", store.path().display());
     let h = { let mut p = PRE.lock().unwrap(); p.iter().position(|(n, _)| *n == key).map(|i| p.remove(i).1) };
     match h { Some(h) => h.join().ok().flatten().and_then(|b| b.downcast::<T>().ok()).map(|b| *b), None => f() }
+}
+
+/// Disk-backed sorted string map with a 1-in-64 sparse index in RAM (~100 KB for 130k keys)
+/// and a tiny in-RAM delta overlay for live mutations. Serializes/deserializes as a normal JSON map.
+struct DiskMapBase {
+    file: File,
+    end: u64,
+    count: usize,
+    /// Every 64th key -> byte offset in `file`.
+    idx: Vec<(Box<str>, u64)>,
+}
+
+const DISK_MAP_STRIDE: usize = 64;
+
+impl DiskMapBase {
+    fn get(&self, key: &str) -> Option<String> {
+        if self.idx.is_empty() { return None }
+        let bi = match self.idx.binary_search_by(|(k, _)| k.as_ref().cmp(key)) {
+            Ok(i) => i,
+            Err(0) => return None,
+            Err(i) => i - 1,
+        };
+        let start = self.idx[bi].1;
+        let end = if bi + 1 < self.idx.len() { self.idx[bi + 1].1 } else { self.end };
+        let mut buf = vec![0u8; (end - start) as usize];
+        self.file.read_exact_at(&mut buf, start).ok()?;
+        let mut p = 0usize;
+        while p + 6 <= buf.len() {
+            let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
+            let vlen = le32(&buf, p + 2) as usize;
+            p += 6;
+            if p + klen + vlen > buf.len() { break }
+            let k = std::str::from_utf8(&buf[p..p + klen]).ok()?;
+            match k.cmp(key) {
+                std::cmp::Ordering::Equal => {
+                    return std::str::from_utf8(&buf[p + klen..p + klen + vlen]).ok().map(str::to_string);
+                }
+                std::cmp::Ordering::Greater => return None,
+                std::cmp::Ordering::Less => {}
+            }
+            p += klen + vlen;
+        }
+        None
+    }
+
+    fn scan_prefix(&self, prefix: &str, out: &mut BTreeMap<String, String>) {
+        if self.idx.is_empty() { return }
+        let mut bi = if prefix.is_empty() {
+            0
+        } else {
+            match self.idx.binary_search_by(|(k, _)| k.as_ref().cmp(prefix)) {
+                Ok(i) => i,
+                Err(0) => 0,
+                Err(i) => i - 1,
+            }
+        };
+        let mut buf = Vec::new();
+        while bi < self.idx.len() {
+            let start = self.idx[bi].1;
+            let end = if bi + 1 < self.idx.len() { self.idx[bi + 1].1 } else { self.end };
+            buf.resize((end - start) as usize, 0);
+            if self.file.read_exact_at(&mut buf, start).is_err() { break }
+            let mut p = 0usize;
+            while p + 6 <= buf.len() {
+                let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
+                let vlen = le32(&buf, p + 2) as usize;
+                p += 6;
+                if p + klen + vlen > buf.len() { break }
+                if let (Ok(k), Ok(v)) = (std::str::from_utf8(&buf[p..p + klen]), std::str::from_utf8(&buf[p + klen..p + klen + vlen])) {
+                    if prefix.is_empty() || k.starts_with(prefix) {
+                        out.insert(k.to_string(), v.to_string());
+                    } else if k > prefix {
+                        return;
+                    }
+                }
+                p += klen + vlen;
+            }
+            bi += 1;
+        }
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct DiskMap {
+    disk: Option<Arc<DiskMapBase>>,
+    delta: HashMap<String, Option<String>>,
+}
+
+impl std::fmt::Debug for DiskMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiskMap")
+            .field("disk_count", &self.disk.as_ref().map_or(0, |d| d.count))
+            .field("delta_len", &self.delta.len())
+            .finish()
+    }
+}
+
+impl DiskMap {
+    pub fn get(&self, key: &str) -> Option<Cow<'_, str>> {
+        if let Some(v) = self.delta.get(key) {
+            return v.as_deref().map(Cow::Borrowed);
+        }
+        self.disk.as_ref()?.get(key).map(Cow::Owned)
+    }
+    pub fn contains_key(&self, key: &str) -> bool {
+        if let Some(v) = self.delta.get(key) { return v.is_some() }
+        self.disk.as_ref().map_or(false, |d| d.get(key).is_some())
+    }
+    pub fn insert(&mut self, key: String, val: String) {
+        self.delta.insert(key, Some(val));
+    }
+    pub fn remove(&mut self, key: &str) {
+        if self.disk.is_some() {
+            self.delta.insert(key.to_string(), None);
+        } else {
+            self.delta.remove(key);
+        }
+    }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
+    pub fn len(&self) -> usize {
+        let Some(d) = &self.disk else { return self.delta.values().filter(|v| v.is_some()).count() };
+        let mut n = d.count as isize;
+        for (k, v) in &self.delta {
+            let had = d.get(k).is_some();
+            match (had, v.is_some()) {
+                (false, true) => n += 1,
+                (true, false) => n -= 1,
+                _ => {}
+            }
+        }
+        n.max(0) as usize
+    }
+    pub fn entries_with_prefix(&self, prefix: &str) -> Vec<(String, String)> {
+        let mut out = BTreeMap::new();
+        if let Some(d) = &self.disk { d.scan_prefix(prefix, &mut out); }
+        for (k, v) in &self.delta {
+            if prefix.is_empty() || k.starts_with(prefix) {
+                match v { Some(val) => { out.insert(k.clone(), val.clone()); } None => { out.remove(k); } }
+            }
+        }
+        out.into_iter().collect()
+    }
+    pub fn keys_with_prefix(&self, prefix: &str) -> Vec<String> {
+        self.entries_with_prefix(prefix).into_iter().map(|(k, _)| k).collect()
+    }
+    pub fn to_map(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        if let Some(d) = &self.disk { d.scan_prefix("", &mut out); }
+        for (k, v) in &self.delta {
+            match v { Some(val) => { out.insert(k.clone(), val.clone()); } None => { out.remove(k); } }
+        }
+        out
+    }
+    /// Compact all entries into a sorted binary file at `path`, keeping only a 1-in-64 sparse index in RAM.
+    pub fn compact_to(&mut self, path: &Path) -> std::io::Result<()> {
+        let merged = self.to_map();
+        if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        let mut idx: Vec<(Box<str>, u64)> = Vec::with_capacity(merged.len() / DISK_MAP_STRIDE + 1);
+        let mut pos = 0u64;
+        let count = merged.len();
+        let res = (|| -> std::io::Result<()> {
+            let mut w = BufWriter::with_capacity(256 * 1024, File::create(&tmp)?);
+            for (i, (k, v)) in merged.iter().enumerate() {
+                let kb = k.as_bytes();
+                let vb = v.as_bytes();
+                let klen = kb.len().min(u16::MAX as usize) as u16;
+                let vlen = vb.len().min(u32::MAX as usize) as u32;
+                if i % DISK_MAP_STRIDE == 0 {
+                    idx.push((k[..klen as usize].into(), pos));
+                }
+                w.write_all(&klen.to_le_bytes())?;
+                w.write_all(&vlen.to_le_bytes())?;
+                w.write_all(&kb[..klen as usize])?;
+                w.write_all(&vb[..vlen as usize])?;
+                pos += 6 + klen as u64 + vlen as u64;
+            }
+            w.flush()
+        })();
+        if let Err(e) = res { let _ = std::fs::remove_file(&tmp); return Err(e) }
+        // Drop old handle before rename (Windows safety)
+        self.disk = None;
+        if let Err(e) = crate::plat::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        idx.shrink_to_fit();
+        let file = File::open(path)?;
+        self.disk = Some(Arc::new(DiskMapBase { file, end: pos, count, idx }));
+        self.delta = HashMap::new();
+        drop(merged);
+        trim_heap();
+        Ok(())
+    }
+    #[cfg(test)]
+    pub fn is_compacted(&self) -> bool { self.disk.is_some() && self.delta.is_empty() }
+}
+
+impl serde::Serialize for DiskMap {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let m = self.to_map();
+        let mut map = s.serialize_map(Some(m.len()))?;
+        for (k, v) in &m { map.serialize_entry(k, v)?; }
+        map.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DiskMap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = HashMap::<String, String>::deserialize(d)?;
+        let delta = raw.into_iter().map(|(k, v)| (k, Some(v))).collect();
+        Ok(DiskMap { disk: None, delta })
+    }
 }
 
 #[cfg(test)]
@@ -139,5 +364,42 @@ mod tests {
         let joined = [&a[..], &b[..], &c[..]].concat();
         assert_eq!(fnv_parts(&[a, b, c]), fnv(&joined));
         assert_eq!(fnv_parts(&[]), fnv(&[]));
+    }
+    #[test] fn disk_map_compacts_serves_lookups_prefixes_and_deltas() {
+        let d = crate::plat::tmp::dir("ckpt-diskmap");
+        let p = d.join("m.bin");
+        let mut m = DiskMap::default();
+        for i in 0..300 {
+            m.insert(format!("alpha.{i:04}"), format!("val-{i}"));
+            m.insert(format!("beta.{i:04}"), format!("b-{i}"));
+        }
+        m.compact_to(&p).unwrap();
+        assert!(m.is_compacted());
+        assert_eq!(m.len(), 600);
+        assert_eq!(m.get("alpha.0000").as_deref(), Some("val-0"));
+        assert_eq!(m.get("alpha.0199").as_deref(), Some("val-199"));
+        assert_eq!(m.get("beta.0299").as_deref(), Some("b-299"));
+        assert_eq!(m.get("missing"), None);
+        assert_eq!(m.keys_with_prefix("beta.").len(), 300);
+
+        // Live delta: override, insert, remove
+        m.insert("alpha.0010".into(), "override".into());
+        m.insert("gamma.1".into(), "new".into());
+        m.remove("beta.0005");
+        assert_eq!(m.get("alpha.0010").as_deref(), Some("override"));
+        assert_eq!(m.get("gamma.1").as_deref(), Some("new"));
+        assert_eq!(m.get("beta.0005"), None);
+        assert_eq!(m.len(), 600);
+        assert_eq!(m.keys_with_prefix("beta.").len(), 299);
+
+        // Re-compact and serde round-trip
+        m.compact_to(&p).unwrap();
+        assert!(m.is_compacted());
+        assert_eq!(m.get("alpha.0010").as_deref(), Some("override"));
+        assert_eq!(m.get("beta.0005"), None);
+        let j = serde_json::to_string(&m).unwrap();
+        let m2: DiskMap = serde_json::from_str(&j).unwrap();
+        assert_eq!(m2.len(), 600);
+        assert_eq!(m2.get("gamma.1").as_deref(), Some("new"));
     }
 }

@@ -103,7 +103,7 @@ pub struct Who { pub member: String, pub meta: String, pub name: String, pub thr
 /// A claim as kept in `room.claim.<room>.<post>`.
 fn claim_key(room: &str, post: &str) -> String { format!("room.claim.{room}.{post}") }
 fn claims(w: &World, room: &str) -> Vec<(String, Value)> {
-    let p = format!("room.claim.{room}."); let mut v: Vec<(String, Value)> = w.settings.iter().filter(|(k, x)| k.starts_with(&p) && !x.is_empty()).filter_map(|(k, x)| { let mut c = serde_json::from_str::<Value>(x).ok()?; c["_key"] = json!(k); Some((k[p.len()..].to_string(), c)) }).collect();
+    let p = format!("room.claim.{room}."); let mut v: Vec<(String, Value)> = w.settings.entries_with_prefix(&p).into_iter().filter(|(_, x)| !x.is_empty()).filter_map(|(k, x)| { let mut c = serde_json::from_str::<Value>(&x).ok()?; c["_key"] = json!(k); Some((k[p.len()..].to_string(), c)) }).collect();
     v.sort_by(|a, b| a.0.cmp(&b.0)); v
 }
 

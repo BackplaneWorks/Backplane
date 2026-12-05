@@ -116,7 +116,7 @@ impl Agents {
     pub fn turn_guard(&self, th: &str) -> Option<TurnGuard> { self.turn_guards.lock().unwrap().get(th).cloned() }
     /// Settings > Threads and git > Git > Keep Backplane's commits off my branch (settings/offbranch.rs, #1188): snapshots go on Backplane's refs
     /// even in a repository it made.
-    async fn off_branch(&self) -> bool { crate::settings::offbranch::on(self.world().await.setting(crate::settings::offbranch::KEY)) }
+    async fn off_branch(&self) -> bool { crate::settings::offbranch::on(&self.world().await.setting(crate::settings::offbranch::KEY)) }
     /// `thread.review {thread, on}`: the person's press on the thread's review bar. Review mode switches on or off at once, the running turn's
     /// guard too (its next write is refused or allowed), it is logged in the thread, and the agent is told (a running Claude turn at once,
     /// another at its next Backplane tool result or its next turn).
@@ -213,7 +213,7 @@ impl Agents {
     async fn compute_guard(self: &Arc<Self>, th: &str, cwd: &str, text: Option<&str>, new_turn: bool, emit_say: bool) -> TurnGuard {
         let w = self.world().await;
         let cur = w.setting(&review_key(th)).to_string(); let prev = cur == "1";
-        let first = w.threads.get(th).map_or(true, |t| t.last_assistant.is_empty());
+        let first = w.threads.get(th).map_or(true, |t| !t.has_assistant && t.last_assistant.is_empty());
         drop(w);
         let review = text.map_or(prev, |t| review_next(prev, first, t));
         // a new message decides afresh; the person's "off" ("0") lasts until it, a late guard (no text) keeps what is set

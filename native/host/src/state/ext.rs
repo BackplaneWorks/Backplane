@@ -23,8 +23,12 @@ pub struct Sum {
     pub sent: HashMap<String, u64>,
     /// id of the newest message the person typed in it (Policy.person: a user message of its own that Policy.direct reads as theirs)
     pub person_id: String,
-    /// that message's whole text: what the thread's Retry sends again (Retry.last)
+    /// that message's whole text: what the thread's Retry sends again (Retry.last). Kept empty in lean mode (hydrated from Store via `last_person_seq`).
+    #[serde(default)]
     pub last_person: String,
+    /// 1-based log line of `person_id`, so lean mode hydrates Retry text from `Store` on demand instead of holding every thread's full prompt in RAM.
+    #[serde(default)]
+    pub last_person_seq: u32,
     /// the first line (at most 200 characters) of its newest assistant message: what a "told" record says it was told (Told.first of Told.last)
     pub reply_line: String,
     /// the ids of its newest messages (at most 64): `Shelve.input.seen` asks whether a message was already posted to the thread
@@ -89,6 +93,8 @@ pub fn direct(id: &str, text: &str) -> bool { classify_kind(link_from(id), id, t
 /// one entry filed under `th` (and under its sender when a link message): the summary the policies read
 pub fn on_post(st: &mut State, th: &str, id: &str, at: u64, msg: Option<(&str, &str)>) {
     let from = link_from(id).to_string();
+    let seq = st.seq as u32 + 1; // State::seq increments after fold(), so current 1-based line is seq + 1
+    let lean = st.lean;
     let own = st.ext.sum.entry(th.to_string()).or_default();
     own.quiet = own.quiet.max(at);
     if msg.is_some() { own.recent_msgs.push_back(id.to_string()); while own.recent_msgs.len() > 64 { own.recent_msgs.pop_front(); } }
@@ -98,7 +104,11 @@ pub fn on_post(st: &mut State, th: &str, id: &str, at: u64, msg: Option<(&str, &
             own.found = true;
             own.last_user = text.chars().take(2000).collect();
             if own.person.len() < 2 && !own.person.iter().any(|x| x == id) && direct(id, text) { own.person.push(id.to_string()); }
-            if super::turnend::policy_direct(id, text) { own.person_id = id.to_string(); own.last_person = text.to_string(); }
+            if super::turnend::policy_direct(id, text) {
+                own.person_id = id.to_string();
+                own.last_person_seq = seq;
+                if lean { own.last_person.clear(); } else { own.last_person = text.to_string(); }
+            }
         } else if role == "assistant" { own.output = id.to_string(); own.output_at = own.output_at.max(at); own.reply_line = super::turnend::told_first(text); own.last_reply = text.chars().take(2000).collect(); }
     }
     if !from.is_empty() && from != th {

@@ -329,13 +329,13 @@ pub fn when_independent(text: &str) -> bool { let s = take(text, 256).trim().to_
 
 // ---- zones and schedules ----
 /// Zone.*: the person's zone and the rules the hub resolved (settings `tz.rule.<name>`)
-pub struct Zones<'a> { pub settings: &'a HashMap<String, String> }
+pub struct Zones<'a> { pub settings: &'a crate::ckpt::DiskMap }
 impl Zones<'_> {
-    fn get(&self, k: &str) -> &str { self.settings.get(k).map(String::as_str).unwrap_or("") }
+    fn get(&self, k: &str) -> std::borrow::Cow<'_, str> { self.settings.get(k).unwrap_or(std::borrow::Cow::Borrowed("")) }
     /// Zone.person: the zone they or a bot set, else the phone's, else the hub machine's, else UTC
-    pub fn person(&self) -> String { [self.get("person.tz"), self.get("person.tz.device"), self.get("tz.machine")].into_iter().find(|s| !s.is_empty()).unwrap_or("UTC").to_string() }
+    pub fn person(&self) -> String { [self.get("person.tz"), self.get("person.tz.device"), self.get("tz.machine")].into_iter().find(|s| !s.is_empty()).map(|s| s.into_owned()).unwrap_or_else(|| "UTC".into()) }
     /// Zone.rule (UTC is built in)
-    pub fn rule(&self, name: &str) -> Option<TzRule> { if ["UTC", "Etc/UTC", "Etc/UCT", "UCT"].contains(&name) { Some(TzRule::utc0()) } else { TzRule::parse(self.get(&format!("tz.rule.{name}"))) } }
+    pub fn rule(&self, name: &str) -> Option<TzRule> { if ["UTC", "Etc/UTC", "Etc/UCT", "UCT"].contains(&name) { Some(TzRule::utc0()) } else { TzRule::parse(&self.get(&format!("tz.rule.{name}"))) } }
     /// Zone.rule.of: a routine's tz field ("person" is the person's zone)
     pub fn rule_of(&self, tz: &str) -> Option<TzRule> { self.rule(&if tz == "person" { self.person() } else { tz.to_string() }) }
     /// Zone.valid: a name made of letters, digits and _ + - / segments
@@ -369,7 +369,7 @@ impl Plan<'_> {
         if self.once > 0 { return self.once }
         let Some(c) = Cron::parse(self.cron) else { return 0 };
         let zoned = |rule: &TzRule| -> u64 { let w = c.next(base(rule, self.last, self.slot).max(rule.wall(now)), 0, true); if w == 0 { 0 } else { rule.at(w) } };
-        if self.tz.is_empty() { match z.rule(z.get("tz.machine")) { Some(rule) => zoned(&rule), None => c.next(self.last.max(now), mo, me) } }
+        if self.tz.is_empty() { match z.rule(&z.get("tz.machine")) { Some(rule) => zoned(&rule), None => c.next(self.last.max(now), mo, me) } }
         else { z.rule_of(self.tz).map_or(0, |r| zoned(&r)) }
     }
 }

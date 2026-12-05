@@ -244,7 +244,7 @@ pub async fn opts(hub: &Arc<Hub>, thread: &str) -> Opts {
     let ids: Vec<String> = {
         let m = hub.model().await;
         let project = m.threads.get(thread).map(|t| t.project.clone()).unwrap_or_default();
-        let mut v: Vec<String> = m.settings_with_prefix("buy.").filter_map(|(k, _)| k.strip_prefix("buy.")).filter(|id| m.threads.get(*id).map_or(false, |t| t.project == project)).map(str::to_string).collect();
+        let mut v: Vec<String> = m.settings_with_prefix("buy.").filter_map(|(k, _)| k.strip_prefix("buy.").map(str::to_string)).filter(|id| m.threads.get(id).map_or(false, |t| t.project == project)).collect();
         v.sort(); v
     };
     Opts { estimates: est, server, buy_threads: ids }

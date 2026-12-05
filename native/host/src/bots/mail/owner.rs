@@ -158,9 +158,9 @@ impl Bots {
     pub async fn owner_legacy(&self) {
         if crate::copy::on() { return }
         let w = self.world().await; let (now, seq) = (now_s(), self.hub.store.len());
-        let mut keys: Vec<&String> = w.settings.keys().filter(|k| k.starts_with("triage.queue.")).collect(); keys.sort(); keys.reverse();
+        let mut keys = w.settings.keys_with_prefix("triage.queue."); keys.sort(); keys.reverse();
         let mut evs = vec![];
-        for k in keys {
+        for k in &keys {
             let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) else { continue }; let [bot, conv] = parts.as_slice() else { continue };
             if !w.triage_owner(bot) { continue }
             let ids: Vec<String> = serde_json::from_str(&w.setting(k, "[]")).unwrap_or_default();

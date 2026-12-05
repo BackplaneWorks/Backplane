@@ -29,7 +29,7 @@ pub fn plan(z: &Zones, now: u64, tz_arg: &str, sch: &str, at: &str, ex: Option<&
             else { Pick::Bad("I can't read that schedule (try: every 15m, daily 09:30, weekdays 08:00, @hourly, or a cron line), or give a one-time time with at".into()) },
         (true, false) => {
             // Bots.plan.read: a legacy routine's wall time is read in the machine's zone
-            let read = if tz.is_empty() { z.settings.get("tz.machine").cloned().unwrap_or_default() } else { tz.clone() };
+            let read = if tz.is_empty() { z.settings.get("tz.machine").map(|v| v.into_owned()).unwrap_or_default() } else { tz.clone() };
             let rule = z.rule_of(&read).or_else(|| if when_independent(at) { Some(TzRule::utc0()) } else { None });
             match rule {
                 // the app's one "When" box sends what is no schedule as a time: words that ask for a repeat are told how a repeat is written, not how a date is
@@ -47,7 +47,8 @@ fn repeats(at: &str) -> bool { let l = at.trim().to_lowercase(); let w = l.split
 fn alert_text(t: &str, max: usize) -> String { t.trim().chars().take(max).map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect() }
 /// the machine's offset at `now` for legacy routines (Tz{off, east}): from the zone the hub logged, else UTC
 pub fn machine_off(z: &Zones, now: u64) -> (u64, bool) {
-    let o = z.rule(z.settings.get("tz.machine").map_or("UTC", String::as_str)).unwrap_or_else(TzRule::utc0).off(now).off; (o.unsigned_abs(), o >= 0)
+    let mz = z.settings.get("tz.machine");
+    let o = z.rule(mz.as_deref().unwrap_or("UTC")).unwrap_or_else(TzRule::utc0).off(now).off; (o.unsigned_abs(), o >= 0)
 }
 fn plan_of(r: &Routine) -> Plan<'_> { Plan { cron: &r.cron, on: r.on, deleted: r.deleted, done: r.done, last: r.last, once: r.once, tz: &r.tz, slot: r.slot } }
 

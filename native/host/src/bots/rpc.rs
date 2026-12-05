@@ -146,7 +146,14 @@ impl Bots {
     }
     pub async fn start_with(hub: Arc<Hub>, inbox: Arc<dyn Inbox>) -> Arc<Bots> {
         let store = hub.store.clone();
-        let w = tokio::task::spawn_blocking(move || { let mut w = crate::ckpt::take("bots", &store, || World::load(&store)).unwrap_or_default(); if let Err(e) = w.sync(&store) { eprintln!("bots: reading the log: {e:#}") } w }).await.unwrap_or_default();
+        let w = tokio::task::spawn_blocking(move || {
+            let mut w = crate::ckpt::take("bots", &store, || World::load(&store)).unwrap_or_default();
+            let from = w.seen();
+            if let Err(e) = w.sync(&store) { eprintln!("bots: reading the log: {e:#}") }
+            if w.seen().saturating_sub(from) > 20_000 { w.save(&store); }
+            if w.settings.len() > 2_000 { let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin")); }
+            w
+        }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); // what the start folded was answered when it happened
         let b = Arc::new(Bots { hub: hub.clone(), world: Mutex::new(w), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), #[cfg(test)] quiet: Default::default() });
         { let g = b.world.lock().await; b.refresh_threads(&g); }

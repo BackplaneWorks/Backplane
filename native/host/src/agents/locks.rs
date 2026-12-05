@@ -33,8 +33,8 @@ fn who_holds(path: &std::path::Path, now: u64) -> Option<Value> {
 pub type Guards = std::sync::Mutex<std::collections::HashMap<String, (String, std::fs::File)>>;
 
 impl Agents {
-    pub(super) async fn lock_get(&self, name: &str) -> Lock { let w = self.world().await; Lock::read(w.setting(&format!("lock.{name}"))) }
-    pub(super) async fn lock_names(&self) -> Vec<String> { let w = self.world().await; bg::lines(w.setting("locks.names")) }
+    pub(super) async fn lock_get(&self, name: &str) -> Lock { let w = self.world().await; Lock::read(&w.setting(&format!("lock.{name}"))) }
+    pub(super) async fn lock_names(&self) -> Vec<String> { let w = self.world().await; bg::lines(&w.setting("locks.names")) }
     async fn lease_at(&self, now: u64) -> u64 { let w = self.world().await; let m: u64 = w.setting("locks.lease.minutes").parse().unwrap_or(0); now + if m == 0 { 20 } else { m } * 60 }
     fn lock_file(&self, name: &str) -> PathBuf {
         if let Some(d) = std::env::var_os("BACKPLANE_LOCK_DIR").filter(|d| !d.is_empty()) { return PathBuf::from(d).join(format!("bp-{name}.lock")) }
@@ -58,7 +58,7 @@ impl Agents {
     /// The lock a job holds or waits for.
     pub async fn lock_of(&self, id: &str) -> Option<(String, Lock)> {
         let w = self.world().await;
-        bg::lines(w.setting("locks.names")).into_iter().find_map(|n| { let l = Lock::read(w.setting(&format!("lock.{n}"))); l.has(id).then_some((n, l)) })
+        bg::lines(&w.setting("locks.names")).into_iter().find_map(|n| { let l = Lock::read(&w.setting(&format!("lock.{n}"))); l.has(id).then_some((n, l)) })
     }
     /// A new party. Holder of an empty lock with the flock free: held at once. Otherwise queued, or the head waiting on a flock outside. Writes nothing of its own: the caller commits `l`.
     pub(super) async fn lock_enter(&self, name: &str, p: Party, now: u64) -> Lock {
@@ -95,7 +95,7 @@ impl Agents {
     }
     pub async fn tool_lock_list(&self) -> (bool, Value) {
         let w = self.world().await;
-        (true, json!({"locks":bg::lines(w.setting("locks.names")).iter().map(|n| { let l = Lock::read(w.setting(&format!("lock.{n}"))); let mut v = l.json(); v["name"] = json!(n); v }).collect::<Vec<_>>()}))
+        (true, json!({"locks":bg::lines(&w.setting("locks.names")).iter().map(|n| { let l = Lock::read(&w.setting(&format!("lock.{n}"))); let mut v = l.json(); v["name"] = json!(n); v }).collect::<Vec<_>>()}))
     }
     /// The shell helper's calls (scripts/bp-lock.sh): `acquire` and `renew` keep a lease of CLIENT_LEASE seconds, `status` reads; a client the record no longer holds is queued again and told so. `wait` long-polls on this connection only.
     pub async fn lock_http(self: &Arc<Self>, op: &str, a: &Value) -> Value {
@@ -175,10 +175,10 @@ impl Agents {
     async fn party_live(&self, p: &Party, now: u64) -> bool {
         if p.kind == "client" { return p.lease > now }
         let w = self.world().await; if !w.threads.get(&p.thread).is_some_and(|t| !t.archived && !t.deleted) { return false }
-        p.kind != "work" || bg::lines(w.setting(&format!("watch.{}", p.thread))).iter().any(|r| bg::field(r, 0) == bg::clean(&p.id) && !bg::ended(r))
+        p.kind != "work" || bg::lines(&w.setting(&format!("watch.{}", p.thread))).iter().any(|r| bg::field(r, 0) == bg::clean(&p.id) && !bg::ended(r))
     }
     /// Locks.lease.busy: a running turn, or work of its own at work.
-    pub(super) async fn party_busy(&self, p: &Party) -> bool { let w = self.world().await; w.running(&p.thread) || bg::lines(w.setting(&format!("watch.{}", p.thread))).iter().any(|r| !bg::ended(r)) || bg::running(&bg::lines(w.setting(&format!("bg.{}", p.thread)))) > 0 }
+    pub(super) async fn party_busy(&self, p: &Party) -> bool { let w = self.world().await; w.running(&p.thread) || bg::lines(&w.setting(&format!("watch.{}", p.thread))).iter().any(|r| !bg::ended(r)) || bg::running(&bg::lines(&w.setting(&format!("bg.{}", p.thread)))) > 0 }
 
     /// One pass over the locks: parties that are gone leave, leases are walked, a grant held back is tried again.
     pub async fn locks_tick(self: &Arc<Self>) {
@@ -202,7 +202,7 @@ impl Agents {
     async fn lock_lease(self: &Arc<Self>, name: &str, l: &Lock, h: &Party, now: u64) {
         if h.lease == 0 { let mut n = l.clone(); let at = self.lease_at(now).await; if let Some(x) = &mut n.holder { x.lease = at } self.commit_events(vec![change(name, &n, now)]).await; return }
         if !lease_expired(h.lease, now) { return }
-        let key = format!("lock.warning.{name}"); let warned: Value = { let w = self.world().await; serde_json::from_str(w.setting(&key)).unwrap_or(Value::Null) };
+        let key = format!("lock.warning.{name}"); let warned: Value = { let w = self.world().await; serde_json::from_str(&w.setting(&key)).unwrap_or(Value::Null) };
         if !(warned["owner"] == json!(h.id) && warned["lease"] == json!(h.lease)) {
             self.commit_events(vec![json!({"$":"SettingSet","key":key,"value":json!({"owner":h.id,"lease":h.lease,"at":now}).to_string(),"at":now})]).await;
             self.lock_tell(&h.thread, name, &format!("Lock {name} has no recent progress heartbeat. Report progress or release it. Busy work keeps its lock; an idle reservation is released after a 60-second warning grace period.")).await;

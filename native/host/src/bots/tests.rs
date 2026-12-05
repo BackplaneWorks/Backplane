@@ -470,8 +470,7 @@ const JS_ROUTINE_STEPS: &str = include_str!("../../../../test/bots/fixtures/js-r
 
 #[test] fn routines_plan_reads_like_bots_plan() {
     use super::clock::Zones; use super::routines::{plan, Pick};
-    use std::collections::HashMap;
-    let mut s: HashMap<String, String> = HashMap::new();
+    let mut s = crate::ckpt::DiskMap::default();
     s.insert("person.tz".into(), "Europe/Helsinki".into()); s.insert("tz.rule.Europe/Helsinki".into(), "EET-2EEST,M3.5.0/3,M10.5.0/4".into());
     let z = Zones { settings: &s };
     assert_eq!(plan(&z, 1791957600, "", " daily 09:30 ", "", None), Pick::Plan { cron: "30 9 * * *".into(), once: 0, tz: "person".into() });

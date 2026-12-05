@@ -34,6 +34,7 @@ pub const INFRA: &[(&str, &str)] = &[
 ];
 /// One input's reach that is not part of its fold: (input, reach, why). Each is a decision somebody made, so a new reach stops and asks.
 pub const NOT_INPUT: &[(&str, &str, &str)] = &[
+    ("model.rs", "crate::plat::fs", "FileExt::read_exact_at for disk-backed model.bin reads; no fold logic"),
     ("commands/fold.rs", "crate::settings::fallback::hold_key", "the key prefix a query (holds_of) reads by, when asked; the fold stores each logged key as it came"),
     ("state/host.rs", "crate::guard", "guard::Folding marks a fold in progress for /healthz; it reads nothing and decides nothing"),
     ("agents/wake.rs", "crate::guard::safe", "safe mode holds a wake back as it fires (Book::fire); Book::apply reads only the log line"),

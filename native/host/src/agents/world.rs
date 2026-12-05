@@ -13,6 +13,8 @@ pub struct T {
     pub runtime: String, pub interaction: String, pub turn: String, pub archived: bool, pub deleted: bool,
     pub title: String, pub last_user: String, pub newest: String, pub carry_text_last: bool,
     pub env: String, pub branch: String, pub last_assistant: String,
+    /// whether this thread has ever had an assistant message (survives clearing `last_assistant` on settle/archive/delete for snapguard)
+    #[serde(default)] pub has_assistant: bool,
     /// the plain words of the error the newest turn ended on (a halt card's: what ran out and why), "" once a turn runs again: a failed child's
     /// report to its parent or bot says it (Task.note, Lr.note)
     #[serde(default)] pub why: String,
@@ -35,7 +37,7 @@ impl Tk { pub fn terminal(&self) -> bool { matches!(self.state.as_str(), "done" 
 pub struct Ask { pub thread: String, pub kind: String, pub tool: String, pub detail: String, pub options: String }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: HashMap<String, String>, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, seen: usize }
+pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, seen: usize }
 
 const KEYS: &[&str] = &["halt.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") }
@@ -63,17 +65,22 @@ pub const CARRY_BG: &str = "[Backplane] Backplane restarted after your turn ende
 
 impl World {
     /// Threads at rest whose agent still has background work running (`bg_live`): what a restart would stop.
-    pub fn bg_waiting(&self) -> Vec<String> { let mut v: Vec<String> = self.threads.iter().filter(|(th, t)| t.turn != "running" && !bg_live(self.setting(&format!("bg.{th}"))).is_empty()).map(|(th, _)| th.clone()).collect(); v.sort(); v }
+    pub fn bg_waiting(&self) -> Vec<String> { let mut v: Vec<String> = self.threads.iter().filter(|(th, t)| t.turn != "running" && !bg_live(&self.setting(&format!("bg.{th}"))).is_empty()).map(|(th, _)| th.clone()).collect(); v.sort(); v }
     pub fn seen(&self) -> usize { self.seen }
     /// The bot a thread belongs to ("" for a thread that is no bot's).
     pub fn bot(&self, th: &str) -> &str { self.bot_of.get(th).map(String::as_str).unwrap_or("") }
-    pub fn setting(&self, k: &str) -> &str { self.st.get(k).map(String::as_str).unwrap_or("") }
+    pub fn setting(&self, k: &str) -> std::borrow::Cow<'_, str> { self.st.get(k).unwrap_or(std::borrow::Cow::Borrowed("")) }
 
     /// Catch up with the store (whole lines past what was seen). A cheap substring test skips lines no rule reads.
     fn ckpt_path(store: &Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("agents.json") }
     /// The saved world (ckpt/agents.json) when it is of this log; `sync` folds what is past it.
-    pub fn load(store: &Store) -> Option<World> { let w = crate::ckpt::load_json(&Self::ckpt_path(store), store, crate::ckpt::stamps::AGENTS, |w: &World| w.seen); if let Some(w) = &w { crate::ckpt::saved("agents", w.seen);
-        if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), w.seen, serde_json::to_value(w).unwrap_or_default()); std::thread::spawn(move || { let mut f = World::default(); let _ = f.sync_to(&s, n); crate::ckpt::check("agents world", a, serde_json::to_value(&f).unwrap_or_default()) }); } } w }
+    pub fn load(store: &Store) -> Option<World> {
+        let mut w: World = crate::ckpt::load_json(&Self::ckpt_path(store), store, crate::ckpt::stamps::AGENTS, |w: &World| w.seen)?;
+        crate::ckpt::saved("agents", w.seen);
+        if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), w.seen, serde_json::to_value(&w).unwrap_or_default()); std::thread::spawn(move || { let mut f = World::default(); let _ = f.sync_to(&s, n); crate::ckpt::check("agents world", a, serde_json::to_value(&f).unwrap_or_default()) }); }
+        if w.st.len() > 2_000 { let _ = w.st.compact_to(&crate::ckpt::dir(store.path()).join("agents_st.bin")); }
+        Some(w)
+    }
     /// Save what is folded (the log lines `seen` covers, which the caller's `sync` has just brought up to date).
     pub fn save(&self, store: &Store) { if crate::ckpt::due("agents", self.seen) { crate::ckpt::save_json(&Self::ckpt_path(store), store, self.seen, crate::ckpt::stamps::AGENTS, self); crate::ckpt::saved("agents", self.seen) } }
     pub fn sync(&mut self, store: &Store) -> Result<()> { self.sync_to(store, store.len()) }
@@ -116,7 +123,7 @@ impl World {
                 let th = g("id");
                 if let Some(x) = self.threads.get_mut(&th) {
                     self.st.insert(format!("session.{th}.{}", x.provider), x.session.clone());
-                    x.session = self.st.get(&format!("session.{th}.{}", g("provider"))).cloned().unwrap_or_default();
+                    x.session = self.st.get(&format!("session.{th}.{}", g("provider"))).map(|v| v.into_owned()).unwrap_or_default();
                     x.provider = g("provider"); x.model = g("model");
                 }
             }
@@ -127,9 +134,9 @@ impl World {
             "AskOpened" => { self.asks.insert(g("id"), Ask { thread: g("thread"), kind: g("kind"), tool: g("tool"), detail: g("detail"), options: g("options") }); }
             "AskClosed" => if let Some(a) = self.asks.remove(&g("id")) { if a.kind == "approval" && g("answer") == "session" { self.sessions.insert((a.thread, a.tool)); } },
             // an archive is read as a manual settle (state/mod.rs says why); what the thread held goes as before, until it is brought back
-            "ThreadArchived" => if let Some(x) = self.threads.get_mut(&g("id")) { x.archived = v.get("archived").and_then(Value::as_bool).unwrap_or(false); if x.archived { x.settled = true } },
-            "ThreadDeleted" => if let Some(x) = self.threads.get_mut(&g("id")) { x.deleted = true },
-            "ThreadSettled" => if let Some(x) = self.threads.get_mut(&g("id")) { x.settled = true },
+            "ThreadArchived" => if let Some(x) = self.threads.get_mut(&g("id")) { x.archived = v.get("archived").and_then(Value::as_bool).unwrap_or(false); if x.archived { x.settled = true; x.last_assistant = String::new(); } },
+            "ThreadDeleted" => if let Some(x) = self.threads.get_mut(&g("id")) { x.deleted = true; x.last_assistant = String::new(); },
+            "ThreadSettled" => if let Some(x) = self.threads.get_mut(&g("id")) { x.settled = true; x.last_assistant = String::new(); },
             "ThreadUnsettled" | "ThreadWoke" => if let Some(x) = self.threads.get_mut(&g("id")) { x.settled = false; x.archived = false },
             "TurnChanged" => if let Some(x) = self.threads.get_mut(&g("thread")) { let st = g("state"); if st == "running" && x.turn != "running" { x.running_at = v.get("at").and_then(Value::as_u64).unwrap_or(0); x.why.clear() } x.turn = st },
             "MessagePosted" => if let Some(x) = self.threads.get_mut(&g("thread")) {
@@ -140,7 +147,7 @@ impl World {
                     if !from.is_empty() && from != th && !g("msg").contains(":lr-") { self.said_to.entry(from).or_default().insert(th); }
                 }
                 if g("msg").contains(":td-") { self.td_msgs.insert(g("msg")); } // Task.holds: the task results a thread already holds
-                if v.get("role").and_then(Value::as_str) == Some("assistant") { x.last_assistant = g("text") } // Task.last
+                if v.get("role").and_then(Value::as_str) == Some("assistant") { x.has_assistant = true; x.last_assistant = g("text").chars().take(2000).collect(); } // Task.last
                 x.carry_text_last = v.get("role").and_then(Value::as_str) == Some("user") && g("text").starts_with(CARRY_TEXT);
                 if v.get("role").and_then(Value::as_str) == Some("user") { x.last_user = g("msg") }
             },
@@ -161,7 +168,7 @@ impl World {
                 // a turn's own usage (ACP's) says no basis and leaves the agent's as it was
                 if !g("basis").is_empty() { self.bases.insert(format!("{th}|{}", g("provider")), g("basis")); }
             }
-            "LockChanged" => { let n = g("name"); self.st.insert(format!("lock.{n}"), v.get("lock").map(Value::to_string).unwrap_or_default()); let names = self.setting("locks.names"); if !names.split('\n').any(|l| l == n) { let all = if names.is_empty() { n } else { format!("{names}\n{n}") }; self.st.insert("locks.names".into(), all); } }
+            "LockChanged" => { let n = g("name"); self.st.insert(format!("lock.{n}"), v.get("lock").map(Value::to_string).unwrap_or_default()); let names = self.setting("locks.names").into_owned(); if !names.split('\n').any(|l| l == n) { let all = if names.is_empty() { n } else { format!("{names}\n{n}") }; self.st.insert("locks.names".into(), all); } }
             "WorkSet" => if g("kind") == "bg" || g("kind") == "watch" { self.st.insert(format!("{}.{}", g("kind"), g("thread")), g("rows")); },
             "SettingSet" => { let k = g("key"); if tracked(&k) { self.st.insert(k.clone(), g("value")); }
                 // a new session's basis (lines.rs `init`, codex.rs thread.started) is the agent's that runs the thread now
@@ -181,7 +188,7 @@ impl World {
     /// Queue.waiting: a real message waits (handed-over context alone never starts a turn).
     pub fn queue_waiting(&self, th: &str) -> bool { self.queued.get(th).map_or(false, |q| q.iter().any(|m| !m.starts_with("handoff:"))) }
     /// Tree.raw: a thread's parent as saved (the setting thread.parent.<id> overrides; empty is detached).
-    pub fn tree_raw(&self, id: &str) -> String { let k = format!("thread.parent.{id}"); if self.st.contains_key(&k) { self.st[&k].clone() } else { self.parents.get(id).cloned().unwrap_or_default() } }
+    pub fn tree_raw(&self, id: &str) -> String { let k = format!("thread.parent.{id}"); if let Some(v) = self.st.get(&k) { v.into_owned() } else { self.parents.get(id).cloned().unwrap_or_default() } }
     /// Tree.chain(63, raw(parent), parent): the launcher's ancestry ends within 63 steps and never returns to it.
     pub fn tree_chain_ok(&self, launcher: &str) -> bool {
         let mut cur = self.tree_raw(launcher);
@@ -201,7 +208,7 @@ impl World {
     /// Work.busy (without delegated tasks, which this module does not run): the thread's background and watched rows, ended ones included
     /// (their outcome is still owed), and what they are called.
     pub fn work(&self, th: &str) -> (usize, Vec<String>) {
-        let rows: Vec<String> = super::bg::lines(self.setting(&format!("bg.{th}"))).into_iter().chain(super::bg::lines(self.setting(&format!("watch.{th}")))).collect();
+        let rows: Vec<String> = super::bg::lines(&self.setting(&format!("bg.{th}"))).into_iter().chain(super::bg::lines(&self.setting(&format!("watch.{th}")))).collect();
         (rows.len(), rows.iter().map(|l| super::bg::work_title(l)).collect())
     }
     pub fn running(&self, th: &str) -> bool { self.threads.get(th).map_or(false, |t| t.turn == "running") }
@@ -215,9 +222,9 @@ impl World {
             used: *ps.first().unwrap_or(&0), window: *ps.get(1).unwrap_or(&0),
             tok_basis: self.bases.get(&format!("{th}|{}", t.provider)).cloned().unwrap_or_default(), tok_key: self.setting(&format!("tok.key.{th}")).into(), speed: self.setting(&format!("turn.speed.{th}")).into(),
             models: self.setting(&format!("turn.models.{th}")).into(), tok_epoch_set: !self.setting("tok.epoch").is_empty(), tok_recount_set: !self.setting("tok.recount").is_empty(),
-            bg: super::bg::lines(self.setting(&format!("bg.{th}"))), bg_text: self.setting(&format!("bg.{th}")).to_string(),
+            bg: super::bg::lines(&self.setting(&format!("bg.{th}"))), bg_text: self.setting(&format!("bg.{th}")).to_string(),
             deadlines: self.deadlines.iter().filter(|k| k.starts_with(&format!("work.deadline.{th}."))).cloned().collect(), timeout_setting: self.setting("work.timeout.seconds").to_string(), allowance: self.setting("allowance.claude").to_string(), default_account: true,
-            limits: self.st.iter().filter(|(k, _)| k.starts_with("limit.claude.")).map(|(k, v)| (k.clone(), v.clone())).collect(), seq: 0, fg_subs: Default::default(), live: vec![], live_v: String::new(), tier: self.setting(&format!("turn.tier.{th}")).into(), tier_want: String::new(), tier_why: String::new() }
+            limits: self.st.entries_with_prefix("limit.claude.").into_iter().collect(), seq: 0, fg_subs: Default::default(), live: vec![], live_v: String::new(), tier: self.setting(&format!("turn.tier.{th}")).into(), tier_want: String::new(), tier_why: String::new() }
     }
 }
 

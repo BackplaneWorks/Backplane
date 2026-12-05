@@ -67,7 +67,7 @@ pub struct World {
     pub routines: HashMap<String, Routine>, pub hooks: HashMap<String, Hook>, pub peers: HashMap<String, Peer>,
     #[serde(default)] pub devices: HashMap<String, Device>,
     /// only the settings a bots request reads (SETTINGS): a log of a million lines holds hundreds of thousands of keys
-    pub settings: HashMap<String, String>,
+    pub settings: crate::ckpt::DiskMap,
     /// message id filed in a bot's thread -> its 1-based log line (Hub.has_msg; Rto.resolve reads the text from the log)
     #[serde(with = "crate::ckpt::pairs")] msgs: HashMap<(String, String), usize>, bot_threads: HashSet<String>,
     /// messages being delivered (decided, not yet filed by the agent): a request sent again meanwhile is the same request
@@ -122,8 +122,9 @@ pub enum StepEnd {
 /// the settings the bots lane reads: the new bot's provider and model, the mail switch, the uberbot
 pub const SETTINGS: [&str; 8] = ["agent.provider", "agent.model", "mail.on", "uber.bot", "uber.uid", "person.tz", "person.tz.device", "tz.machine"];
 /// whether a setting key is held: the list above and the zone rules the hub resolved (`tz.rule.<name>`)
-/// plus the families the mailroom's routing reads (run.*, triage.*, owner.mail.*, mail.private.*, the task board, told.*, the text model)
-fn kept(k: &str) -> bool { SETTINGS.contains(&k) || ["room.", "tz.rule.", "run.", "triage.", "owner.mail.", "mail.private.", "board.", "told.", "text.", "recall."].iter().any(|p| k.starts_with(p)) }
+/// plus the families the mailroom's routing reads (run.*, triage.*, owner.mail.id.*, mail.private.*, the task board, told.*, the text model).
+/// `owner.mail.local.*` and `owner.mail.pending.*` are read from `Hub::model()`/`Store` on demand and never held here.
+fn kept(k: &str) -> bool { SETTINGS.contains(&k) || ["room.", "tz.rule.", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall."].iter().any(|p| k.starts_with(p)) }
 
 fn s<'a>(e: &'a Value, k: &str) -> &'a str { e.get(k).and_then(Value::as_str).unwrap_or("") }
 fn n(e: &Value, k: &str) -> u64 { e.get(k).and_then(Value::as_u64).unwrap_or(0) }
@@ -143,6 +144,7 @@ pub fn post_meta(e: &Value) -> super::gate::PostMeta {
 pub fn mem_at(bot: &str, key: &str) -> String { format!("{bot}/{key}") }
 
 impl World {
+    pub fn seen(&self) -> usize { self.seen }
     pub fn bot(&self, id: &str) -> Option<&Bot> { self.bots.get(id) }
     /// Bots.live: made and not deleted
     pub fn live(&self, id: &str) -> bool { self.bots.get(id).map_or(false, |b| !b.deleted) }
@@ -154,11 +156,11 @@ impl World {
     /// the log line (1-based) of a message filed in a bot's thread
     pub fn msg_line(&self, thread: &str, msg: &str) -> Option<usize> { self.msgs.get(&(thread.to_string(), msg.to_string())).copied() }
     /// M.Setting.get: a stored "" stays "" (only the families Setting.blank_gone names are removed by an empty value, and none is read here)
-    pub fn setting(&self, k: &str, d: &str) -> String { self.settings.get(k).cloned().unwrap_or_else(|| d.to_string()) }
+    pub fn setting(&self, k: &str, d: &str) -> String { self.settings.get(k).map(|v| v.into_owned()).unwrap_or_else(|| d.to_string()) }
     /// Uber.is: the uberbot of this machine
-    pub fn uber_is(&self, bot: &str) -> bool { !bot.is_empty() && !bot.contains('~') && self.settings.get("uber.bot").map_or(false, |b| b == bot) && self.live(bot) }
+    pub fn uber_is(&self, bot: &str) -> bool { !bot.is_empty() && !bot.contains('~') && self.settings.get("uber.bot").map_or(false, |b| b.as_ref() == bot) && self.live(bot) }
     /// Uber.bot: the uberbot's bot id, "" when none or gone
-    pub fn uber_bot(&self) -> String { let b = self.settings.get("uber.bot").cloned().unwrap_or_default(); if self.uber_is(&b) { b } else { String::new() } }
+    pub fn uber_bot(&self) -> String { let b = self.settings.get("uber.bot").map(|v| v.into_owned()).unwrap_or_default(); if self.uber_is(&b) { b } else { String::new() } }
     /// Triage.owner: the uberbot, with a thread
     pub fn triage_owner(&self, bot: &str) -> bool { self.uber_is(bot) && self.bots.get(bot).map_or(false, |b| !b.thread.is_empty()) }
     pub fn lines_seen(&self) -> usize { self.seen }
@@ -269,8 +271,13 @@ impl World {
 
     fn ckpt_path(store: &Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("bots.json") }
     /// The saved world (ckpt/bots.json) when it is of this log; `sync` folds what is past it.
-    pub fn load(store: &Store) -> Option<World> { let w = crate::ckpt::load_json(&Self::ckpt_path(store), store, crate::ckpt::stamps::BOTS, |w: &World| w.seen); if let Some(w) = &w { crate::ckpt::saved("bots", w.seen);
-        if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), w.seen, serde_json::to_value(w).unwrap_or_default()); std::thread::spawn(move || { let mut f = World::default(); let _ = f.sync_to(&s, n); crate::ckpt::check("bots world", a, serde_json::to_value(&f).unwrap_or_default()) }); } } w }
+    pub fn load(store: &Store) -> Option<World> {
+        let mut w: World = crate::ckpt::load_json(&Self::ckpt_path(store), store, crate::ckpt::stamps::BOTS, |w: &World| w.seen)?;
+        crate::ckpt::saved("bots", w.seen);
+        if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), w.seen, serde_json::to_value(&w).unwrap_or_default()); std::thread::spawn(move || { let mut f = World::default(); let _ = f.sync_to(&s, n); crate::ckpt::check("bots world", a, serde_json::to_value(&f).unwrap_or_default()) }); }
+        if w.settings.len() > 2_000 { let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin")); }
+        Some(w)
+    }
     /// Save what is folded (the log lines `seen` covers, which the caller's `sync` has just brought up to date).
     pub fn save(&self, store: &Store) { if crate::ckpt::due("bots", self.seen) { crate::ckpt::save_json(&Self::ckpt_path(store), store, self.seen, crate::ckpt::stamps::BOTS, self); crate::ckpt::saved("bots", self.seen) } }
     pub fn sync(&mut self, store: &Store) -> anyhow::Result<()> { self.sync_to(store, store.len()) }
@@ -300,7 +307,7 @@ impl World {
             "MemorySaved", "MemoryForgot", "SpaceSet", "SpacePageSet", "PeerSet", "RoutinePlan", "RoutineSlot", "RoutineDone", "SettingSet", "MessagePosted", "ThreadCreated", "TaskSet", "UberSet", "UberOp", "ConvSet", "MailPosted", "MailMarked", "MailTagged", "TurnChanged", "AskOpened", "AskClosed", "QueueTaken", "BotWoke", "ProjectCreated", "ProjectRemoved", "MessageDeleted", "RoomPostDeleted"];
         if !READ.contains(&t) { return }
         // cheap tests before a parse: most lines of a big log are messages of other threads and settings nobody here reads
-        if t == "SettingSet" && !["room.", "agent.", "mail.on", "uber.", "person.tz", "tz.", "machine.id", "run.", "triage.", "owner.mail.", "mail.private.", "board.", "told.", "text.", "recall."].iter().any(|k| line.contains(k)) { return }
+        if t == "SettingSet" && !["room.", "agent.", "mail.on", "uber.", "person.tz", "tz.", "machine.id", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall."].iter().any(|k| line.contains(k)) { return }
         if t == "TurnChanged" || t == "QueueTaken" {
             let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
             // Triage.thread.end: any thread's end is the uberbot's news once there is one (rare lines); every other turn line only matters for bots and runs
@@ -395,7 +402,7 @@ impl World {
                 if let Some(r) = self.rooms.get_mut(s(e, "room")) { r.last = r.last.max(at) }
                 { let meta = post_meta(e); if !meta.person() && !meta.hub() { self.room_used.entry(s(e, "room").to_string()).or_default().posts += 1 }
                   let q = self.room_meta.entry(s(e, "room").to_string()).or_default(); q.push_back(meta); while q.len() > super::gate::KEEP { q.pop_front(); } }
-                self.room_lines.entry(s(e, "room").to_string()).or_default().push(self.line); if self.settings.get("mail.on").map_or(true, |v| v != "on") { self.mail.room_post(&id, s(e, "room"), s(e, "from"), s(e, "text"), at); } self.post_ids.insert(id); }
+                self.room_lines.entry(s(e, "room").to_string()).or_default().push(self.line); if self.settings.get("mail.on").map_or(true, |v| v.as_ref() != "on") { self.mail.room_post(&id, s(e, "room"), s(e, "from"), s(e, "text"), at); } self.post_ids.insert(id); }
             "ConvSet" => { self.mail.conv_set(&id, s(e, "subject"), s(e, "kind"), super::mail::mailbox::lines_of(s(e, "parts")), s(e, "project"), super::mail::mailbox::lines_of(s(e, "tags")), at); }
             "MailPosted" => { self.mail.mail(super::mail::Hdr { id, conv: s(e, "conv").into(), from: s(e, "from").into(), to: s(e, "to").into(), kind: s(e, "kind").into(), r#ref: s(e, "ref").into(), want: s(e, "want").into(), head: s(e, "head").into(), size: n(e, "size"), at }); }
             "MailMarked" => { self.mail.marked(s(e, "bot"), s(e, "conv"), s(e, "status"), n(e, "seen"), n(e, "until")); }
@@ -443,7 +450,25 @@ impl World {
             }
             "UberSet" => { self.settings.insert("uber.bot".into(), s(e, "bot").into()); self.settings.insert("uber.uid".into(), s(e, "uid").into()); self.ub.apply(e); }
             "UberOp" => { self.ub.apply(e); }
-            "SettingSet" => { let k = s(e, "key"); if k == "machine.id" || k == "uber.offer" || k.starts_with("uber.link.") { self.ub.apply(e); } if kept(k) { self.settings.insert(k.into(), s(e, "value").into()); } }
+            "SettingSet" => {
+                let k = s(e, "key");
+                if k == "machine.id" || k == "uber.offer" || k.starts_with("uber.link.") { self.ub.apply(e); }
+                if kept(k) {
+                    let v = s(e, "value");
+                    if !v.is_empty() {
+                        // Once a private mailroom lane has published (`said`) or been handed over (`handed`),
+                        // its escalation `mail.private.note.<lane>` is never read again (escalate.rs `private_lost`).
+                        if let Some(lane) = k.strip_prefix("mail.private.said.").or_else(|| k.strip_prefix("mail.private.handed.")) {
+                            self.settings.remove(&format!("mail.private.note.{lane}"));
+                        }
+                    }
+                    if v.is_empty() && (k.starts_with("owner.mail.id.") || k.starts_with("mail.private.") || k.starts_with("run.") || k.starts_with("triage.")) {
+                        self.settings.remove(k);
+                    } else {
+                        self.settings.insert(k.into(), v.into());
+                    }
+                }
+            }
             "MessagePosted" => { let th = s(e, "thread"); if self.bot_threads.contains(th) { self.msgs.insert((th.into(), s(e, "msg").into()), self.line);
                 // Room.answer: a new message is from no room until its MessageFrom says so; a reply is the running turn's newest
                 match s(e, "role") { "user" => { if let Some(rt) = self.room_turns.get_mut(th) { rt.0.clear() } } "assistant" => { if let Some(rt) = self.room_turns.get_mut(th) { if !rt.1.is_empty() && !s(e, "text").trim().is_empty() { rt.2 = self.line } } } _ => {} } } }

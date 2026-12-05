@@ -141,9 +141,13 @@ impl Feed {
                 }
                 at = to;
             }
-            ix.applied = len as u32; ix
+            ix.applied = len as u32;
+            ix.shared.shrink_to_fit();
+            ix.threads.shrink_to_fit();
+            ix
         }).await.unwrap_or_default();
         self.finish(local);
+        crate::ckpt::trim_heap();
     }
     /// The answer to a pull. `None`: not ready (the asker pulls again). `since`/`epoch` are the asker's. The index lock is
     /// held only to copy a few line numbers; the lines are read from the log off the async workers, so a pull never holds
