@@ -12,8 +12,9 @@ use std::collections::HashSet;
 
 thread_local! {
     static LONGER_OPEN: RefCell<Option<String>> = const { RefCell::new(None) };
-    static GRANT_NOTICE: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
-    static ACTIVE_CTX: RefCell<(String, Option<String>)> = const { RefCell::new((String::new(), None)) };
+    /// `(thread_id, notice_text, user_msg_count_at_grant)` — clears on dismiss, thread switch, or subsequent turn.
+    static GRANT_NOTICE: RefCell<Option<(String, String, usize)>> = const { RefCell::new(None) };
+    static ACTIVE_CTX: RefCell<(String, Option<String>, usize)> = const { RefCell::new((String::new(), None, 0)) };
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -269,7 +270,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     let mut longer_menu_el: Option<AnyElement> = None;
     if ask.kind == "approval" {
         let tool = crate::approval_cards_view::tool_name_from_head(&ask.head);
-        let (active_thread, project_title) = ACTIVE_CTX.with(|ctx| ctx.borrow().clone());
+        let (active_thread, project_title, user_msgs_now) = ACTIVE_CTX.with(|ctx| ctx.borrow().clone());
         let is_longer_open = LONGER_OPEN.with(|lo| lo.borrow().as_deref() == Some(ask.id.as_str()));
         let mut deny_btns: Vec<(usize, &Button)> = Vec::new();
         for (j, b) in ask.buttons.iter().enumerate() {
@@ -360,7 +361,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
                     .child(lbl)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         LONGER_OPEN.with(|lo| *lo.borrow_mut() = None);
-                        GRANT_NOTICE.with(|gn| *gn.borrow_mut() = Some((th_id.clone(), notice.clone())));
+                        GRANT_NOTICE.with(|gn| *gn.borrow_mut() = Some((th_id.clone(), notice.clone(), user_msgs_now)));
                         let _ = this.tx.try_send(crate::approval_cards_view::approval_decide_cmd(
                             &ask_id,
                             "until_time",
@@ -400,7 +401,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
                     .child(lbl)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         LONGER_OPEN.with(|lo| *lo.borrow_mut() = None);
-                        GRANT_NOTICE.with(|gn| *gn.borrow_mut() = Some((th_id.clone(), notice.clone())));
+                        GRANT_NOTICE.with(|gn| *gn.borrow_mut() = Some((th_id.clone(), notice.clone(), user_msgs_now)));
                         let _ = this.tx.try_send(crate::approval_cards_view::approval_decide_cmd(
                             &ask_id,
                             "this_project",
@@ -469,11 +470,25 @@ pub fn submit(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
 /// One box per open typed ask or plan-revise drawer (keyed by its id), made when the ask arrives and dropped when it goes.
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let proj_title = string(&this.data["thread"]["project"], "title");
+    let user_msgs = this.data["thread"]["entries"]
+        .as_array()
+        .map(|arr| arr.iter().filter(|e| e["kind"] == "user").count())
+        .unwrap_or(0);
     ACTIVE_CTX.with(|ctx| {
         *ctx.borrow_mut() = (
             this.selected.clone(),
             if proj_title.is_empty() { None } else { Some(proj_title) },
+            user_msgs,
         );
+    });
+    // Auto-clear the transient green grant banner when switching threads or after moving past the next turn.
+    GRANT_NOTICE.with(|gn| {
+        let mut cur = gn.borrow_mut();
+        if let Some((ref th, _, at_msgs)) = *cur {
+            if th != &this.selected || user_msgs > at_msgs + 1 {
+                *cur = None;
+            }
+        }
     });
     let asks = parse(&this.data["thread"]["asks"]);
     let open_ids: HashSet<String> = asks.iter().map(|a| a.id.clone()).collect();
@@ -505,8 +520,8 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
     let notice = GRANT_NOTICE.with(|gn| {
         gn.borrow()
             .as_ref()
-            .filter(|(th, _)| th == &active_thread)
-            .map(|(_, msg)| msg.clone())
+            .filter(|(th, _, _)| th == &active_thread)
+            .map(|(_, msg, _)| msg.clone())
     });
     if asks.is_empty() && notice.is_none() { return None; }
     let mut cards: Vec<AnyElement> = asks.iter().enumerate().map(|(i, a)| card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()))).collect();
@@ -531,16 +546,34 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
                     .child(msg),
             )
             .child(
-                with_rect(div().id("ask-grant-change"), || "ask:grant:change".to_string())
-                    .text_size(crate::scale::tpx(12.))
-                    .text_color(c("accent"))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.85))
-                    .child(crate::approval_cards_view::change_link_label())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_settings(cx);
-                        cx.notify();
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        with_rect(div().id("ask-grant-change"), || "ask:grant:change".to_string())
+                            .text_size(crate::scale::tpx(12.))
+                            .text_color(c("accent"))
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.85))
+                            .child(crate::approval_cards_view::change_link_label())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_settings(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        with_rect(div().id("ask-grant-dismiss"), || "ask:grant:dismiss".to_string())
+                            .text_size(crate::scale::tpx(12.))
+                            .text_color(c("dim"))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(c("text")))
+                            .child("×")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                GRANT_NOTICE.with(|gn| *gn.borrow_mut() = None);
+                                cx.notify();
+                            })),
+                    ),
             );
         cards.push(banner.into_any_element());
     }

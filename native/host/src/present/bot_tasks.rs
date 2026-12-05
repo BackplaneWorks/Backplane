@@ -1127,6 +1127,22 @@ pub async fn approval_cards_now(hub: &Arc<Hub>) -> Vec<ApprovalCardView> {
         .collect()
 }
 
+fn format_utc_short_date(ms: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let days = (ms / 1000 / 86_400) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as usize;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as usize;
+    format!("{} {d}", MONTHS.get(m.saturating_sub(1)).copied().unwrap_or(""))
+}
+
 /// Live hub applier for a cross-machine/personal approval card press:
 /// - When `ask_id` is no longer pending, returns `ApplyApprovalOutcome::Stale` with
 ///   `{stale: true, label_key: "approval.stale", cards: <fresh>}` (zero hub prose).
@@ -1232,6 +1248,38 @@ pub async fn apply_approval(
             "at": now_ms / 1000,
         });
         hub.commit(&ev).await.map_err(|e| e.to_string())?;
+    }
+    if !deny && matches!(scope, ApprovalScopeKind::UntilTime | ApprovalScopeKind::ThisProject) {
+        let summary = if scope == ApprovalScopeKind::ThisProject {
+            let proj = project_name.as_deref().unwrap_or("this project");
+            format!("Allowed all {} in {proj} until revoked", ask.tool)
+        } else {
+            let until_ms_val = clamped_until.unwrap_or(now_ms);
+            let hrs = until_ms_val.saturating_sub(now_ms) / 3_600_000;
+            let dur = if hrs <= 36 {
+                "24 hours".to_string()
+            } else if hrs % 24 == 0 {
+                format!("{} days", hrs / 24)
+            } else {
+                format!("{} days", (hrs + 12) / 24)
+            };
+            let date = format_utc_short_date(until_ms_val);
+            format!(
+                "Allowed all {} in this thread for {dur} (until {date})",
+                ask.tool
+            )
+        };
+        let _ = hub
+            .commit(&json!({
+                "$": "ActivityLogged",
+                "thread": ask.thread,
+                "act": format!("grant:{}", ask.id),
+                "tone": "info",
+                "kind": "answer",
+                "summary": summary,
+                "at": now_ms / 1000,
+            }))
+            .await;
     }
 
     let card = approval_card_of(&ApprovalCardFacts {

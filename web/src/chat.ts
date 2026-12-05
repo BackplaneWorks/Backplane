@@ -1481,12 +1481,24 @@ export class ChatView {
               msg.className = "bp-approval-outcome";
               msg.textContent = noticeText;
               resolvedRow.appendChild(msg);
+              const actions = document.createElement("div");
+              actions.style.display = "flex";
+              actions.style.alignItems = "center";
+              actions.style.gap = "8px";
               const changeBtn = document.createElement("button");
               changeBtn.type = "button";
               changeBtn.className = "bp-task-btn";
               changeBtn.textContent = changeLinkLabel();
               changeBtn.addEventListener("click", () => this.cb.onOpenPermissions?.());
-              resolvedRow.appendChild(changeBtn);
+              actions.appendChild(changeBtn);
+              const dismissBtn = document.createElement("button");
+              dismissBtn.type = "button";
+              dismissBtn.className = "bp-task-btn";
+              dismissBtn.setAttribute("aria-label", "Dismiss");
+              dismissBtn.textContent = "×";
+              dismissBtn.addEventListener("click", () => card.remove());
+              actions.appendChild(dismissBtn);
+              resolvedRow.appendChild(actions);
               card.appendChild(resolvedRow);
             };
 
