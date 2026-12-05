@@ -176,8 +176,9 @@ mod unix {
 
     impl Remote {
         pub fn connect(api: &Arc<Api>, dir: &Path, model: &str, path: &str) -> Result<Remote, String> {
-            // A server spawned on demand binds its socket within a few ms; brief retries avoid racing bind().
-            let deadline = Instant::now() + Duration::from_millis(300);
+            // A server spawned on demand binds its socket within a few ms; retrying up to 1.5 s
+            // costs 0 ms on the warm path and avoids spurious fallback under CPU load.
+            let deadline = Instant::now() + Duration::from_millis(1500);
             let mut s = loop {
                 match UnixStream::connect(path) {
                     Ok(s) => break s,

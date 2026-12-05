@@ -15,6 +15,7 @@ local-install)
   echo '{"event":"end"}';;
 serve)
   echo "$*" > "$here/serve-args"
+  echo "$$" >> "$here/serve-spawns"
   echo '{"event":"loaded","ms":5,"rss_kb":716800,"model":"parakeet-v2"}'
   cat > /dev/null
   echo stopped > "$here/serve-stopped";;
@@ -239,6 +240,53 @@ fn replay(fs: &[Value], draft: &str) -> String {
     for _ in 0..100 { if up(&r) { break } tokio::time::sleep(Duration::from_millis(50)).await }
     assert!(up(&r), "re-woke on next dictation: {}", r.hub.info_now());
     std::env::remove_var("BACKPLANE_VOICE_IDLE_SECS");
+}
+
+#[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn concurrent_cold_wakes_spawn_only_one_resident_server() {
+    let _g = ONE.lock().await;
+    std::env::remove_var("BACKPLANE_VOICE_IDLE_SECS");
+    let r = rig("resident-race").await;
+    std::fs::create_dir_all(local_dir(&r.home)).unwrap();
+    std::fs::write(local_dir(&r.home).join("ready-parakeet-v2"), "ok").unwrap();
+    std::fs::write(local_dir(&r.home).join("ready-parakeet-v3"), "ok").unwrap();
+    std::fs::write(local_dir(&r.home).join("smart-turn-v3.2-cpu.onnx"), "ok").unwrap();
+    let res = resident::of(&r.home).unwrap();
+    // Four concurrent callers wake the idle recognizer at the exact same instant.
+    let barrier = Arc::new(tokio::sync::Barrier::new(4));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let (res, home, b) = (res.clone(), r.home.to_path_buf(), barrier.clone());
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            res.server(&home, "parakeet-v2")
+        }));
+    }
+    let mut holds = Vec::new();
+    for h in handles {
+        let got = h.await.unwrap();
+        assert!(got.is_some(), "every concurrent cold-wake caller must receive the shared socket");
+        holds.push(got.unwrap());
+    }
+    let up = |r: &Rig| r.hub.info_now()["voice.resident"].as_str().map_or(false, |s| s.contains("\"loaded\""));
+    for _ in 0..100 { if up(&r) { break } tokio::time::sleep(Duration::from_millis(50)).await }
+    assert!(up(&r), "{}", r.hub.info_now());
+    let spawns = std::fs::read_to_string(r.bin.join("serve-spawns")).unwrap_or_default();
+    assert_eq!(spawns.lines().count(), 1, "concurrent cold wakes must spawn exactly one serve process, got: {spawns:?}");
+    drop(holds);
+    // Switching models while a stale socket exists unlinks it before spawning the new model.
+    commit(&r.hub, &[("voice.model".into(), "parakeet-v3".into())]).await.unwrap();
+    let sock = resident::sock_path(&r.home).unwrap();
+    std::fs::write(&sock, b"stale").unwrap();
+    let switched = res.server(&r.home, "parakeet-v3");
+    assert!(switched.is_some());
+    assert!(!sock.exists(), "stale socket from old model must be unlinked on model switch");
+    for _ in 0..100 {
+        if std::fs::read_to_string(r.bin.join("serve-spawns")).unwrap_or_default().lines().count() >= 2 { break }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let spawns = std::fs::read_to_string(r.bin.join("serve-spawns")).unwrap_or_default();
+    assert_eq!(spawns.lines().count(), 2, "model switch spawns the new model server");
+    assert!(std::fs::read_to_string(r.bin.join("serve-args")).unwrap().contains("--model parakeet-v3"));
 }
 
 /// Jev's stand-in: answers every request with `p`, and keeps what it was sent.
