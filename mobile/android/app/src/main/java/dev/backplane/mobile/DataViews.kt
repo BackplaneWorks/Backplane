@@ -345,18 +345,8 @@ internal fun DField(v: String, on: (String) -> Unit, hint: String, modifier: Mod
 
 /** A field's border: a caller's own colour (an error) wins; else the accent at 1.5 dp while focused, as the composer's box, and the quiet line otherwise. */
 @Composable
-private fun dFieldLine(line: Color, focused: Boolean): BorderStroke =
+internal fun dFieldLine(line: Color, focused: Boolean): BorderStroke =
     if (line != Color.Unspecified) BorderStroke(1.dp, line) else if (focused) BorderStroke(1.5.dp, dcs.primary) else BorderStroke(1.dp, dcs.outlineVariant)
-
-@Composable
-internal fun DField(v: TextFieldValue, on: (TextFieldValue) -> Unit, hint: String, modifier: Modifier = Modifier, lines: Int = 1, line: Color = Color.Unspecified, mono: Boolean = false) {
-    val face = if (mono) BpMono else BpUi; val size = if (mono) 13.sp else 15.sp
-    var focused by remember { mutableStateOf(false) }
-    Box(modifier.fillMaxWidth().clip(dShape).background(dview).border(dFieldLine(line, focused), dShape).padding(horizontal = 10.dp, vertical = 10.dp)) {
-        if (v.text.isEmpty()) Text(hint, color = dfaint, fontFamily = face, fontSize = size, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        BasicTextField(v, on, textStyle = TextStyle(color = dcs.onSurface, fontFamily = face, fontSize = size), cursorBrush = SolidColor(dcs.primary), maxLines = lines, modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused })
-    }
-}
 
 @Composable
 internal fun DBtn(label: String, primary: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, danger: Boolean = false, small: Boolean = false, onClick: () -> Unit) {
@@ -1179,6 +1169,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     // /project's folder that holds something: Add existing adds it as it is
     var existing by remember(id) { mutableStateOf<String?>(null) }
     LaunchedEffect(id) { DataClient.refreshSecretAsks(id) }
+    // what the hub said of the draft's `$skill` words goes with this screen (a skill installed since is found on the next visit)
+    DisposableEffect(id) { onDispose { DataClient.skillForget(id) } }
     val word = DataClient.commandOf(draft)
     fun put(t: String) = DataClient.setField(id, TextFieldValue(t, TextRange(t.length)), typed = false)
     var menu by remember { mutableStateOf(false) }; var models by remember { mutableStateOf(false) }; var finding by remember(id) { mutableStateOf(false) }
@@ -1272,7 +1264,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
         review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }
         order?.let { OrderCard(it) }
-        MentionPopup(draft) { put(it) }
+        MentionPopup(draft, id) { put(it) }
         DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
         if (queue.isNotEmpty()) QueueStrip(id, queue) { put(if (draft.isBlank()) it else draft.trimEnd() + "\n\n" + it) }
         val asked = DataClient.secretAsks[id]?.firstOrNull()
@@ -1333,7 +1325,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     }
                 }
             }
-            DField(field, { DataClient.setField(id, it) }, Msg.android_composer_hint, Modifier.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
+            ComposerField(id, field, { DataClient.setField(id, it) }, Msg.android_composer_hint, Modifier.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
             thread?.memory?.let { MemoryBar(it) }
             // the context meter, as the desktop composer's "ctx N%", once it is worth a look (from half full; amber from 80%), in the memory bar's form so
             // the tool row keeps its room: a tap shows Context & Prompt
@@ -1568,7 +1560,7 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
             var menu by remember { mutableStateOf(false) }; var asking by remember { mutableStateOf(false) }
             val press = if (e.restore != null || rr != null || canDel) Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true }) else Modifier
             if (e.text.isNotEmpty()) Box(Modifier.clip(dShapeCard).then(press).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 10.dp, vertical = 8.dp)) {
-                LinkText(e.text, tid, color = dcs.onSurface, size = 14, lineHeight = 20, mono = false)
+                LinkText(e.text, tid, color = dcs.onSurface, size = 14, lineHeight = 20, mono = false, skills = e.refs)
                 DropdownMenu(menu, { menu = false }) {
                     ReplyMenuItems(e, rr, { menu = false }, reply, del)
                     if (e.restore != null) DropdownMenuItem({ Text(Msg.thread_restore_action, fontFamily = BpUi) }, { menu = false; asking = true }, Modifier.testTag("thread.entry.restore"))

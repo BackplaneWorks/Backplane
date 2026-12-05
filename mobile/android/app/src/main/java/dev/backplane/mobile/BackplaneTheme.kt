@@ -65,6 +65,8 @@ val BpUi: FontFamily = FontFamily.Default
 /** Corner radius of controls (buttons, fields, chips) and of cards (bubbles, ASKS, tool-call boxes, code blocks). */
 val dR = 10.dp
 val dRCard = 12.dp
+/** A `$skill` pill in a line of text (the theme's extra-small corner). */
+val dRPill = 6.dp
 val dShape = RoundedCornerShape(dR)
 val dShapeCard = RoundedCornerShape(dRCard)
 /** Dialogs, and bottom sheets (top corners only). */
