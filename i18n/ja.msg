@@ -5944,3 +5944,4 @@ approval.grants.revoke = 取り消す
 approval.grants.confirm = 取り消しを確定
 approval.grants.load.failed = 権限を読み込めませんでした。
 approval.grants.revoke.failed = この権限を取り消せませんでした。
+approval.action.allow.longer = 長めに許可

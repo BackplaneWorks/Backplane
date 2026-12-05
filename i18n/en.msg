@@ -5921,3 +5921,4 @@ approval.grants.revoke = Revoke
 approval.grants.confirm = Confirm revoke
 approval.grants.load.failed = Could not load permissions.
 approval.grants.revoke.failed = Could not revoke this permission.
+approval.action.allow.longer = Allow longer

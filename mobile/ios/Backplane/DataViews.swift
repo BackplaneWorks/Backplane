@@ -2653,6 +2653,45 @@ struct DataHandoffCard: View {
     }
 }
 
+private struct DApprovalCard: Decodable {
+    struct Action: Decodable, Identifiable {
+        let id: String
+        let label_key: String
+        let args: [DPresenceArg]
+        var label: String? { DPresenceArg.line(label_key, values: DPresenceArg.vars(args)) }
+    }
+    struct Preset: Decodable, Identifiable {
+        let until_ms: UInt64
+        let args: [DPresenceArg]
+        var id: UInt64 { until_ms }
+    }
+    struct Scope: Decodable {
+        let scope: String
+        let presets: [Preset]?
+    }
+    struct ListReply: Decodable { let cards: [DApprovalCard] }
+    struct ActReply: Decodable { let stale: Bool; let card: DApprovalCard? }
+
+    let approval_id: String
+    let label_key: String
+    let args: [DPresenceArg]
+    let expiry_label_key: String?
+    let expiry_args: [DPresenceArg]?
+    let allowed_actions: [Action]
+    let scopes: [Scope]
+    let outcome_label_key: String?
+    let outcome_args: [DPresenceArg]?
+
+    var summary: String? { DPresenceArg.line(label_key, values: DPresenceArg.vars(args)) }
+    var expiry: String? {
+        expiry_label_key.flatMap { DPresenceArg.line($0, values: DPresenceArg.vars(expiry_args ?? [])) }
+    }
+    var outcome: String? {
+        outcome_label_key.flatMap { DPresenceArg.line($0, values: DPresenceArg.vars(outcome_args ?? [])) }
+    }
+    var presets: [Preset] { scopes.first { $0.scope == "until_time" }?.presets ?? [] }
+}
+
 struct DataAskCard: View {
     let client: DataClient
     let thread: String
@@ -2664,6 +2703,11 @@ struct DataAskCard: View {
     @State private var expanded = false
     @State private var copied = false
 
+    @State private var projectedApproval: DApprovalCard?
+    @State private var approvalBusy = false
+    @State private var approvalStale = false
+    @State private var approvalNotice: String?
+
     private var isPlan: Bool { entry.ask?.kind == "plan" }
     private var isInput: Bool { entry.ask?.kind == "input" }
 
@@ -2671,7 +2715,9 @@ struct DataAskCard: View {
         let ask = entry.ask
         let accent = ask?.isOpen == true ? ((isPlan || isInput) ? BackplaneDesign.accent : BackplaneDesign.bad) : BackplaneDesign.line
         VStack(alignment: .leading, spacing: 10) {
-            if isPlan {
+            if let card = projectedApproval, let summary = card.summary {
+                approvalBody(card, summary: summary, open: ask?.isOpen == true)
+            } else if isPlan {
                 planBody(ask: ask)
             } else {
                 standardBody(ask: ask)
@@ -2685,6 +2731,76 @@ struct DataAskCard: View {
             }
         }
         .accessibilityIdentifier("data.entry.ask")
+        .task(id: "\(client.usingKey):\(client.conn.rawValue):\(ask?.id ?? ""):\(ask?.state ?? "")") {
+            guard let ask, ask.kind == "approval", ask.isOpen, client.has("approvalcards"), client.conn == .online else { return }
+            projectedApproval = nil
+            approvalStale = false
+            approvalNotice = nil
+            let reply: DApprovalCard.ListReply? = try? await client.call("approval.cards.get")
+            guard !Task.isCancelled else { return }
+            projectedApproval = reply?.cards.first { $0.approval_id == ask.id }
+        }
+    }
+
+    private func answerApproval(_ card: DApprovalCard, scope: String = "once", until: UInt64? = nil, deny: Bool = false) {
+        guard !approvalBusy, client.conn == .online else { return }
+        approvalBusy = true
+        approvalNotice = nil
+        let hub = client.usingKey
+        Task {
+            defer { approvalBusy = false }
+            var params: [String: Any] = ["id": card.approval_id, "scope": scope, "deny": deny]
+            if let until { params["until_ms"] = until }
+            do {
+                let result: DApprovalCard.ActReply = try await client.call("approval.cards.act", params)
+                guard client.usingKey == hub else { return }
+                if let decided = result.card { projectedApproval = decided }
+                approvalStale = result.stale
+                if result.stale { approvalNotice = Tr.k("approval.stale") }
+            } catch {
+                guard client.usingKey == hub else { return }
+                approvalNotice = Tr.k("gpui.c.kicad.try.again")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func approvalBody(_ card: DApprovalCard, summary: String, open: Bool) -> some View {
+        Text(summary).dui(15, weight: .semibold).fixedSize(horizontal: false, vertical: true)
+        if let notice = approvalNotice { Text(notice).dui(13).foregroundStyle(BackplaneDesign.dim) }
+        if let outcome = card.outcome {
+            Text(outcome).dui(14).foregroundStyle(BackplaneDesign.dim)
+        } else if open && !approvalStale {
+            if let expiry = card.expiry { Text(expiry).dui(13).foregroundStyle(BackplaneDesign.dim) }
+            ForEach(card.allowed_actions) { action in
+                if let label = action.label {
+                    switch action.id {
+                    case "allow_once":
+                        Button(label) { answerApproval(card) }.buttonStyle(DButton(primary: true)).disabled(approvalBusy || client.conn != .online)
+                    case "allow_session":
+                        Button(label) { answerApproval(card, scope: "session") }.buttonStyle(DButton()).disabled(approvalBusy || client.conn != .online)
+                    case "allow_project":
+                        Button(label) { answerApproval(card, scope: "this_project") }.buttonStyle(DButton()).disabled(approvalBusy || client.conn != .online)
+                    case "allow_until":
+                        if !card.presets.isEmpty {
+                            Menu {
+                                ForEach(card.presets) { preset in
+                                    if let title = DPresenceArg.line(action.label_key, values: DPresenceArg.vars(preset.args)) {
+                                        Button(title) { answerApproval(card, scope: "until_time", until: preset.until_ms) }
+                                    }
+                                }
+                            } label: { Text(Tr.k("approval.action.allow.longer")) }
+                                .buttonStyle(DButton()).disabled(approvalBusy || client.conn != .online)
+                        }
+                    case "deny":
+                        Button(label) { answerApproval(card, deny: true) }.buttonStyle(DButton(danger: true)).disabled(approvalBusy || client.conn != .online)
+                    default: EmptyView()
+                    }
+                }
+            }
+        } else if approvalNotice == nil {
+            Text(Tr.k("approval.stale")).dui(13).foregroundStyle(BackplaneDesign.dim)
+        }
     }
 
     @ViewBuilder
