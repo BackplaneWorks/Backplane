@@ -24,6 +24,11 @@
 # bot's home back (awake2) and the Cloud VM's price card under "New always-on Cloud VM": -> OUT/ios-machines-<state>-<lang>-{1-top,2-move,
 # 3-cost}.png, -ui.txt, and ios-machines-<state>.page.json (`machines.page` as the phone is sent it, the rows with a `costCard` as the frame's text).
 #
+# `tools-<lang>` holds prompt, answers the prompt with Allow through hub A's socket (ios-hub-says.py answer: the call the phone's Allow sends),
+# and the UI test presses the row Settings > Machines then has under hub-b, "Bub can run builds and tools on hub-b", both ways: Stop allowing,
+# then Allow: -> OUT/ios-tools-<lang>-{1-allowed,2-stopped,3-allowed-again}.png, -ui.txt, and ios-tools-<lang>.hub.json: the row as
+# `machines.page` sends it and the prompt (hello and get) before, after, and `during`: each change hub A showed while the test pressed.
+#
 # The hubs run here on 127.0.0.1 with temp homes and stand-in agents; an ssh reverse tunnel gives the Mac mini's loopback hub A's port, so
 # the simulator reaches it as 127.0.0.1 too. The app is built on the Mac from this checkout (mobile/ios, the data/1 app, Debug); the Mac
 # side is ios-mac.sh, each call under the Mac's lockf. Start it with work_run {lock: "mac-heavy"}. Stops what it started, by pid.
@@ -69,6 +74,7 @@ for state in $STATES; do
     dismiss-*) rig=failed; press=${state#dismiss-}; verb=dismiss ;;
     allow-*) rig=prompt; press=${state#allow-}; verb=prompt; extra=allow; key=prompt ;;
     skip-*) rig=prompt; press=${state#skip-}; verb=prompt; extra=skip; key=prompt ;;
+    tools-*) rig=prompt; press=${state#tools-}; verb=tools; key=tools ;;
     machines-*-*) rig=${state#machines-}; rig=${rig%-*}; press=${state##*-}; verb=machines; extra=$rig; key=machines ;;
   esac
   W=$(mktemp -d "$BP_TMP/bp-presence-ios.XXXXXX"); cp "$HUB" "$W/hub"; mkfifo "$W/in"
@@ -98,6 +104,19 @@ for state in $STATES; do
       stop_rig; continue
     fi
     H=$OUT/ios-$state.hub.json
+    if [ "$verb" = tools ]; then
+      # the prompt is answered Allow, as the phone's own Allow does: from here Machines carries the row, and the prompt is over
+      { echo '{"answer": '; grep '^{' "$W/rig.out" | python3 -I "$HERE/ios-hub-says.py" answer; echo ', "before": '; says; echo ', "during": '; } > "$H"
+      grep '^{' "$W/rig.out" | python3 -I "$HERE/ios-hub-says.py" tools-watch "$W/watch.stop" > "$W/watch.json" & WATCH=$!
+      grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; print(json.loads(sys.stdin.readline())["token"])' | mac tools "$press" "$PA" || { echo "NOT CAPTURED $state: the press failed ($?)"; failed="$failed $state"; }
+      : > "$W/watch.stop"; wait "$WATCH"
+      { cat "$W/watch.json"; echo ', "after": '; says; echo '}'; } >> "$H"
+      python3 -I -c 'import json,sys; j=json.load(open(sys.argv[1])); says=lambda p: ((p.get("row") or {}).get("label"), [(b.get("label"), b.get("action")) for b in (p.get("row") or {}).get("buttons", [])], "sub", (p.get("row") or {}).get("sub"), "under", p.get("under"), "hello prompt", json.dumps(p.get("hello")), "get", json.dumps(p.get("get")), "decided", json.dumps(p.get("decisions")))
+print("hub A says, before:", *says(j["before"]))
+for p in j["during"]: print("  at", p.get("at"), "s:", *says(p))
+print("hub A says, after:", *says(j["after"]))' "$H"
+      stop_rig; continue
+    fi
     { echo '{"before": '; says; echo ', "after": '; } > "$H"
     grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; print(json.loads(sys.stdin.readline())["token"])' | mac $verb "$press" "$PA" $extra || { echo "NOT CAPTURED $state: the press failed ($?)"; failed="$failed $state"; }
     { says; echo '}'; } >> "$H"

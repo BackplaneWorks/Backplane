@@ -15,6 +15,10 @@
 // top pictured, then scrolled to the one button that moves the bot's home back (when there is one) and to the Cloud VM's price card
 // (`machines.cost`, when the hub sends one): ios-machines-<state>-<lang>-{1-top,2-move,3-cost}.png, -ui.txt (how many move buttons of each
 // kind the screen holds, and the card's words). Nothing is pressed.
+// `testTools` (ios-mac.sh tools, the driver's `tools-<lang>` on the held state `prompt` once the driver answered the prompt Allow): Settings >
+// Machines & devices has, under the paired machine's row, whether the bot may run builds and tools there with the one button that changes it
+// (`machines.page.machine-tools-stop` | `-allow`). It is scrolled to, pictured, and pressed both ways: ios-tools-<lang>-{1-allowed,2-stopped,
+// 3-allowed-again}.png, -ui.txt (the row's words, where they start from the left beside the machine's own row, and whether they are on screen).
 import XCTest
 
 final class MoveHere: XCTestCase {
@@ -109,6 +113,51 @@ final class MoveHere: XCTestCase {
             }
             usleep(600_000); tell("at the cost card"); shot(base + "-3-cost")
         } else { tell("no cost card on the page") }
+    }
+
+    func testTools() throws {
+        continueAfterFailure = true
+        let base = out + "/ios-tools-\(lang)"
+        ui = base + "-ui.txt"
+        let app = XCUIApplication(bundleIdentifier: env["BP_APP"] ?? "dev.backplane.gpui")
+        app.launchEnvironment = ["BACKPLANE_LINK": try XCTUnwrap(env["BP_LINK"]), "BACKPLANE_SELECT": "@settings.machines"]
+        app.launchArguments = ["-AppleLanguages", "(\(lang))", "-AppleLocale", lang, "-app.lang", lang]
+        app.launch()
+        let stop = app.buttons["machines.page.machine-tools-stop"], allow = app.buttons["machines.page.machine-tools-allow"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 40), "the row is not drawn, or does not offer Stop allowing")
+        sleep(3)
+        // the row whole on the screen with the machine's own row above it: its button no lower than three quarters down
+        func place(_ b: XCUIElement) {
+            for _ in 0..<40 where b.frame.maxY > app.frame.height * 0.75 || !b.isHittable {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
+                usleep(300_000)
+            }
+            usleep(600_000)
+        }
+        // every text and button on the screen between the machine's row and the row's button, with where it starts from the left and its top
+        func tell(_ step: String, _ b: XCUIElement) {
+            let screen = app.frame
+            func at(_ e: XCUIElement) -> String { let f = e.frame; return "x \(Int(f.minX)) y \(Int(f.minY))…\(Int(f.maxY))\(screen.contains(f) ? "" : " (not whole on screen)")" }
+            let texts = app.staticTexts.allElementsBoundByIndex.filter { !$0.label.isEmpty && $0.frame.maxY > 0 && $0.frame.minY < screen.height }
+            said += "\(step)\n  button: \(b.exists ? "\"\(b.label)\" \(at(b)) hittable \(b.isHittable)" : "(none)")\n"
+            said += "  stop buttons \(app.buttons.matching(identifier: "machines.page.machine-tools-stop").count), allow buttons \(app.buttons.matching(identifier: "machines.page.machine-tools-allow").count)\n"
+            for t in texts where t.frame.maxY <= b.frame.maxY + 4 && t.frame.minY >= b.frame.minY - 260 { said += "  text \(at(t)): \(t.label)\n" }
+            said += "  on screen: \(texts.map(\.label).joined(separator: " | "))\n"
+            try? said.write(toFile: ui, atomically: true, encoding: .utf8)
+        }
+        place(stop); tell("1 allowed (as the page opened)", stop); shot(base + "-1-allowed")
+        XCTAssertTrue(stop.isHittable, "Stop allowing cannot be touched")
+        stop.tap()
+        XCTAssertTrue(allow.waitForExistence(timeout: 30), "30 s after Stop allowing the row does not offer Allow")
+        sleep(4)   // the driver's watch on hub A looks twice a second: the state is held long enough to be seen there
+        XCTAssertFalse(stop.exists, "Stop allowing is still offered")
+        place(allow); tell("2 stopped (after a press on Stop allowing)", allow); shot(base + "-2-stopped")
+        XCTAssertTrue(allow.isHittable, "Allow cannot be touched")
+        allow.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 30), "30 s after Allow the row does not offer Stop allowing")
+        sleep(4)
+        XCTAssertFalse(allow.exists, "Allow is still offered")
+        place(stop); tell("3 allowed again (after a press on Allow)", stop); shot(base + "-3-allowed-again")
     }
 
     func testMoveHere() throws {
