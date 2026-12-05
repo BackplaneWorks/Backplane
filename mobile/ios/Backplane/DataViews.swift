@@ -1402,7 +1402,7 @@ struct DataThreadView: View {
     @State private var prependAnchor: String?
     // the draft's `$skill` words (feature skillrefs): the refs the hub gave (mentions.resolve) or a pick made, by the word as written, and the words
     // asked about since this thread opened or the hub came back (a word asked and not known has no ref: it stays text)
-    @State private var skillKnown: [String: DRef] = [:]
+    @State private var skillKnown: [String: DWordRef] = [:]
     @State private var skillAsked: Set<String> = []
     @State private var pickRev = 0
     @Environment(\.dismiss) private var dismiss
@@ -1509,7 +1509,7 @@ struct DataThreadView: View {
                 text = new; client.setDraft(id, new)
                 // a picked skill is known at once (its word is a pill as it lands); the caret goes after the word (its own revs, far from dictation's)
                 if m.sigil == "$", let t = SkillPills.skillTokens(m.word).first, t.word == m.word {
-                    skillKnown[m.word] = DRef(word: m.word, kind: "skill", label: m.label, name: m.label, state: "ok", desc: m.detail); skillAsked.insert(m.word)
+                    skillKnown[m.word] = DWordRef(word: m.word, kind: "skill", label: m.label, name: m.label, state: "ok", desc: m.detail); skillAsked.insert(m.word)
                 }
                 pickRev += 1; caret = (at, 1_000_000_000 + pickRev)
             }

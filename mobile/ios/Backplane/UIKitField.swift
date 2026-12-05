@@ -18,7 +18,7 @@ final class ComposerUITextView: UITextView {
     var onTraits: ((_ size: Bool) -> Void)?
     /// A finger is moving the caret (on the text, or on the keyboard's space bar): the caret goes to a pill's nearer edge then, never across it.
     private var floating = false
-    var tracking: Bool { floating || fingers.down > 0 }
+    var caretHeld: Bool { floating || fingers.down > 0 }
     /// The floating caret was let go: the caret's place is looked at once more.
     var onSettle: (() -> Void)?
 
@@ -96,7 +96,7 @@ struct UIKitField: UIViewRepresentable {
     let onPasteImages: ([UIImage]) -> Void
     var font: UIFont? = nil   // the data app's mono; else the system's body
     var caret: (at: Int, rev: Int)? = nil   // dictation puts the caret (UTF-16 offset); each rev once
-    var skills: [String: DRef] = [:]   // the draft's `$skill` words the hub has a ref for, by the word as written: drawn as pills (SkillPills.swift)
+    var skills: [String: DWordRef] = [:]   // the draft's `$skill` words the hub has a ref for, by the word as written: drawn as pills (SkillPills.swift)
 
     func makeUIView(context: Context) -> UITextView {
         let v = ComposerUITextView()
@@ -224,7 +224,7 @@ struct UIKitField: UIViewRepresentable {
 
         // MARK: `$skill` pills. The text keeps its characters; these only style the words that are pills and keep the caret out of them
         // (the rules: SkillPills.swift, the same on every client).
-        private var skills: [String: DRef] = [:]
+        private var skills: [String: DWordRef] = [:]
         private var live: Int?                 // the word being typed (its start): plain text until the caret leaves it
         private var seen = ""                  // the text the rules last looked at
         private var pills: [PillRange] = []    // the pills of `seen`
@@ -298,7 +298,7 @@ struct UIKitField: UIViewRepresentable {
             if applying || snapping || removing { return }
             // with a change of the text, textViewDidChange looks (it comes after this, with the caret where the change left it)
             guard (v.textStorage.string as NSString).isEqual(to: seen) else { return }
-            moved(v, step: !((v as? ComposerUITextView)?.tracking ?? false))
+            moved(v, step: !((v as? ComposerUITextView)?.caretHeld ?? false))
         }
 
         func textView(_ v: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -330,7 +330,7 @@ struct UIKitField: UIViewRepresentable {
         }
 
         /// The words the hub has a ref for changed (an answer of mentions.resolve, a pick): the draft's pills with them.
-        func know(_ now: [String: DRef], _ v: UITextView) {
+        func know(_ now: [String: DWordRef], _ v: UITextView) {
             guard now != skills else { return }
             skills = now
             guard v.markedTextRange == nil else { return }   // styled when the composition ends (textViewDidChange)

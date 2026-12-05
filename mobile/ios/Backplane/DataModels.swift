@@ -148,7 +148,7 @@ struct DEntry: Codable, Equatable, Identifiable {
     var h: String = ""        // content hash for thread.open / sub.d resume (docs/PHONE-DATA.md, Phase 1)
     var queued = false        // queued for an away home machine (docs/PHONE-DATA.md, The home)
     var files: [DFileLink] = []   // the files a reply names that the hub serves (feature fileLinks): a tap on one downloads it (FileFetch.swift, DataDownloads.swift)
-    var refs: [DRef] = []         // the person's message: its resolved words (data/1 `refs`); the `$skill` ones are drawn as pills in the words' place (feature skillrefs)
+    var refs: [DWordRef] = []         // the person's message: its resolved words (data/1 `refs`); the `$skill` ones are drawn as pills in the words' place (feature skillrefs)
     // phone-only, never on the wire: a message sent and not yet confirmed, or one the hub refused
     var sending = false
     var failed = false
@@ -181,16 +181,16 @@ struct DEntry: Codable, Equatable, Identifiable {
         h = c.str(.h)
         queued = c.bool(.queued)
         files = ((try? c.decode([DFileLink].self, forKey: .files)) ?? []).filter { !$0.path.isEmpty }
-        refs = ((try? c.decode([DRef].self, forKey: .refs)) ?? []).filter { !$0.word.isEmpty }
+        refs = ((try? c.decode([DWordRef].self, forKey: .refs)) ?? []).filter { !$0.word.isEmpty }
     }
     /// The message's `$skill` words by the word as written (docs/PHONE-DATA.md, Skill pills).
-    var skills: [String: DRef] { refs.isEmpty ? [:] : Dictionary(refs.filter(\.isSkill).map { ($0.word, $0) }, uniquingKeysWith: { a, _ in a }) }
+    var skills: [String: DWordRef] { refs.isEmpty ? [:] : Dictionary(refs.filter(\.isSkill).map { ($0.word, $0) }, uniquingKeysWith: { a, _ in a }) }
 }
 
 /// A resolved word of a message or a draft (data/1 `refs`, `mentions.resolve`). A skill's (`kind: "skill"`): `word` is the word as written with
 /// its `$`, `name` the skill's full name, `state` how the thread's agent has it (`ok` loads it itself, `file` reads its SKILL.md, `missing` no such
 /// skill), `desc` its description. A model's (`kind: "model"`) carries its `label` alone.
-struct DRef: Codable, Equatable {
+struct DWordRef: Codable, Equatable {
     var word: String; var kind: String; var label: String = ""; var name: String = ""; var note: String = ""; var state: String = ""; var desc: String = ""; var path: String = ""
     enum CodingKeys: String, CodingKey { case word, kind, label, name, note, state, desc, path }
     init(word: String, kind: String, label: String = "", name: String = "", state: String = "", desc: String = "") {
@@ -205,9 +205,9 @@ struct DRef: Codable, Equatable {
     /// The name a pill's card and VoiceOver say: the skill's full name, else the word without its `$`.
     var shown: String { !name.isEmpty ? name : !label.isEmpty ? label : String(word.dropFirst()) }
 }
-struct DRefs: Decodable { var refs: [DRef]
+struct DWordRefs: Decodable { var refs: [DWordRef]
     enum CodingKeys: String, CodingKey { case refs }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); refs = ((try? c.decode([DRef].self, forKey: .refs)) ?? []).filter { !$0.word.isEmpty } } }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); refs = ((try? c.decode([DWordRef].self, forKey: .refs)) ?? []).filter { !$0.word.isEmpty } } }
 
 /// Mailroom push notification card (data/1 `push`): one update, or a burst of them in one card. The hub says every word: `title`, `body` and
 /// `next` are plain (a folded row, a read card's line); `titleMd`, `previewMd`, `bodyMd` and `nextMd` are the same as Markdown with every mark

@@ -1191,7 +1191,7 @@ final class DataClient {
     /// `reply`: the message this one answers (the composer's strip, feature `reply`); the strip is dropped once it is sent.
     /// `files`: uploaded already (attachFile); each goes as an `[attachment: <path>]` line under the words (DAttachedFile.join).
     /// `refs`: what the composer knows of the text's `$skill` words, so the message shows its pills before the hub's entry (which carries its own) is here.
-    @discardableResult func send(_ tid: String, _ text: String, images: [Data] = [], voice: [String: Any]? = nil, reply: DReplyRef? = nil, files: [DAttachedFile] = [], refs: [DRef] = []) -> String {
+    @discardableResult func send(_ tid: String, _ text: String, images: [Data] = [], voice: [String: Any]? = nil, reply: DReplyRef? = nil, files: [DAttachedFile] = [], refs: [DWordRef] = []) -> String {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = DAttachedFile.join(words, files)
         guard !text.isEmpty || !images.isEmpty else { return "" }
@@ -1642,9 +1642,9 @@ final class DataClient {
         ((try? await call("mentions.list", ["q": q, "kind": kind, "limit": 8]) as DMentions)?.items) ?? []
     }
     /// The `$skill` words of a draft's `text` as refs (`mentions.resolve`, feature `skillrefs`): the composer draws each as a pill. nil when the hub did not answer.
-    func resolveSkills(_ thread: String, _ text: String) async -> [DRef]? {
+    func resolveSkills(_ thread: String, _ text: String) async -> [DWordRef]? {
         guard has("skillrefs") else { return nil }
-        return (try? await call("mentions.resolve", ["thread": thread, "text": text]) as DRefs)?.refs.filter(\.isSkill)
+        return (try? await call("mentions.resolve", ["thread": thread, "text": text]) as DWordRefs)?.refs.filter(\.isSkill)
     }
     func loadBots() async {
         guard has("bots"), let r: DDirectory = try? await call("bots.list") else { return }
