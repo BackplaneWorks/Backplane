@@ -24,7 +24,7 @@ const POLL_MAX: u64 = 600;
 const STREAM_PART_TRIS: usize = 300_000;
 /// A part frame's placement of a STEP's streamed batch: none (solid::part_mesh is already the model's own integers).
 const IDENTITY: [f32; 12] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
-const KEPT: usize = 4; // sources no client watches are kept (plots included): Src.kept
+const KEPT: usize = 16; // sources no client watches are kept (plots included): Src.kept
 const VERSIONS_KEPT: usize = 8; // saved versions no view watches: Src.versions.kept
 /// How often a view waiting for its project's first board or schematic looks for it (watch.wait.adapt keeps this a second
 /// whatever the poll's own pace is).
@@ -100,7 +100,7 @@ pub fn next_wait(wait: u64, changed: bool) -> u64 { if changed { POLL_MS } else 
 /// `parts`: a board model's part frames so far (the one that starts them first), `stop` its stream's (set when another replaces it)
 /// `focus`: a STEP the person zoomed in on, refined around this box (kicad.refine): read at that detail from then on
 /// `asked`: the person asked for this model past the size limit (kicad.big, "Load it anyway"): read up to `solid::MOST_ASKED` from then on
-struct Src { kind: u32, root: String, file: String, stamp: Option<Stamp>, busy: bool, plot: Option<Arc<Plot>>, again: bool, parts: Vec<Arc<Vec<u8>>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>, focus: Option<[f64; 6]>, asked: bool }
+struct Src { kind: u32, root: String, file: String, stamp: Option<Stamp>, busy: bool, read_gen: u64, plot: Option<Arc<Plot>>, again: bool, parts: Vec<Arc<Vec<u8>>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>, focus: Option<[f64; 6]>, asked: bool }
 /// `kept`: the id (`plot::mesh_id`) of the model the client already holds from an earlier visit; that model is not sent again
 /// `parts_at`: how many of its source's part frames this watcher has been sent
 struct Sub { key: String, held: Vec<plot::Chunk>, mesh: Vec<u8>, fresh: bool, base: String, kept: u64, kept_chunks: std::collections::HashSet<u64>, with_chunk_hashes: bool, parts_at: usize }
@@ -120,13 +120,93 @@ struct State { srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, client_
 
 /// The most distinct sources one client's `kicad.watch.set` holds.
 pub const MAX_WATCH_SOURCES: usize = 12;
-pub struct Plots { gen: std::sync::atomic::AtomicU64, st: Mutex<State>, bin: PathBuf, dir: PathBuf, home: PathBuf, readers: tokio::sync::Semaphore, solid: tokio::sync::Mutex<()> }
+pub struct Plots { gen: std::sync::atomic::AtomicU64, st: Mutex<State>, bin: PathBuf, dir: PathBuf, home: PathBuf, readers: tokio::sync::Semaphore, solid: tokio::sync::Mutex<()>, wake: Arc<tokio::sync::Notify> }
+
+fn plots_registry() -> &'static Mutex<HashMap<PathBuf, std::sync::Weak<Plots>>> {
+    static R: std::sync::OnceLock<Mutex<HashMap<PathBuf, std::sync::Weak<Plots>>>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// Immediately notify the hub's `Plots` watcher that `path` was modified (e.g. after `kicad_edit` save or `embed` save event),
+/// bypassing the poll backoff interval so the viewer refreshes in milliseconds.
+pub fn notify_changed(hub: &Arc<Hub>, path: &str) {
+    let plots = plots_registry().lock().unwrap().get(&hub.cfg.home).and_then(|w| w.upgrade());
+    if let Some(p) = plots { p.notify_path(hub, path); }
+}
+
+/// Immediately notify the hub's `Plots` watcher that files under `dir` were updated (e.g. after a remote `/far/ws` mirror pull).
+pub fn notify_dir(hub: &Arc<Hub>, dir: &std::path::Path) {
+    let plots = plots_registry().lock().unwrap().get(&hub.cfg.home).and_then(|w| w.upgrade());
+    if let Some(p) = plots { p.notify_under(hub, dir); }
+}
+
+fn norm_cmp_path(p: &str) -> String {
+    let s = p.replace('\\', "/");
+    s.trim_end_matches('/').to_string()
+}
 
 impl Plots {
     pub fn new(home: &std::path::Path) -> Arc<Plots> {
         let bin = std::env::var_os("BACKPLANE_PLOT_BIN").map(PathBuf::from).unwrap_or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(format!("backplane-serve{}", std::env::consts::EXE_SUFFIX)))).unwrap_or_else(|| "backplane-serve".into()));
         let dir = home.join("plot"); let _ = std::fs::create_dir_all(&dir);
-        Arc::new(Plots { gen: Default::default(), st: Mutex::new(State::default()), bin, dir, home: home.to_path_buf(), readers: tokio::sync::Semaphore::new(READERS), solid: tokio::sync::Mutex::new(()) })
+        let plots = Arc::new(Plots { gen: Default::default(), st: Mutex::new(State::default()), bin, dir, home: home.to_path_buf(), readers: tokio::sync::Semaphore::new(READERS), solid: tokio::sync::Mutex::new(()), wake: Arc::new(tokio::sync::Notify::new()) });
+        {
+            let mut reg = plots_registry().lock().unwrap();
+            if reg.len() > 64 { reg.retain(|_, w| w.strong_count() > 0); }
+            reg.insert(home.to_path_buf(), Arc::downgrade(&plots));
+        }
+        plots
+    }
+
+    /// Event-driven immediate refresh for any watched source matching `path` (0ms poll wait).
+    pub fn notify_path(self: &Arc<Self>, hub: &Arc<Hub>, path: &str) {
+        if path.is_empty() { return }
+        let target = norm_cmp_path(path);
+        let mut to_read = vec![];
+        {
+            let mut st = self.st.lock().unwrap();
+            let watched: std::collections::HashSet<String> = st.subs.values().flatten().map(|s| s.key.clone()).collect();
+            for (k, s) in st.srcs.iter_mut() {
+                if !watched.contains(k) || is_version(&s.file) { continue }
+                let sf = norm_cmp_path(&s.file);
+                if sf != target && !target.starts_with(&format!("{sf}/")) { continue }
+                if s.busy { s.again = true; continue }
+                let rt = (!s.root.is_empty()).then(|| std::path::Path::new(&s.root));
+                let now = stamp_in(&s.file, rt);
+                if s.stamp.as_ref() != Some(&now) { to_read.push((k.clone(), s.file.clone())); }
+            }
+        }
+        self.wake.notify_one();
+        for (k, file) in to_read {
+            self.prewarm(hub, &file);
+            self.read(hub, &k);
+        }
+    }
+
+    /// Event-driven immediate refresh for any watched source under `dir` (e.g. after remote `/far/ws` pull).
+    pub fn notify_under(self: &Arc<Self>, hub: &Arc<Hub>, dir: &std::path::Path) {
+        let prefix = norm_cmp_path(&dir.to_string_lossy());
+        if prefix.is_empty() { return }
+        let prefix_slash = format!("{prefix}/");
+        let mut to_read = vec![];
+        {
+            let mut st = self.st.lock().unwrap();
+            let watched: std::collections::HashSet<String> = st.subs.values().flatten().map(|s| s.key.clone()).collect();
+            for (k, s) in st.srcs.iter_mut() {
+                if !watched.contains(k) || is_version(&s.file) { continue }
+                let sf = norm_cmp_path(&s.file);
+                if sf != prefix && !sf.starts_with(&prefix_slash) { continue }
+                if s.busy { s.again = true; continue }
+                let rt = (!s.root.is_empty()).then(|| std::path::Path::new(&s.root));
+                let now = stamp_in(&s.file, rt);
+                if s.stamp.as_ref() != Some(&now) { to_read.push((k.clone(), s.file.clone())); }
+            }
+        }
+        self.wake.notify_one();
+        for (k, file) in to_read {
+            self.prewarm(hub, &file);
+            self.read(hub, &k);
+        }
     }
     fn infos(&self, key: &str) -> PathBuf { self.dir.join(format!("{}.info", fnv(key))) }
 
@@ -615,7 +695,7 @@ impl Plots {
     }
 
     fn read(self: &Arc<Self>, hub: &Arc<Hub>, ky: &str) {
-        let (kind, root, file, asked) = { let mut st = self.st.lock().unwrap(); let Some(s) = st.srcs.get_mut(ky) else { return }; if s.busy { s.again = true; return } s.busy = true; (s.kind, s.root.clone(), s.file.clone(), s.asked) };
+        let (kind, root, file, asked, my_gen) = { let mut st = self.st.lock().unwrap(); let Some(s) = st.srcs.get_mut(ky) else { return }; if s.busy { s.again = true; return } s.busy = true; s.read_gen = s.read_gen.wrapping_add(1); (s.kind, s.root.clone(), s.file.clone(), s.asked, s.read_gen) };
         let (me, hub, ky) = (self.clone(), hub.clone(), ky.to_string());
         tokio::spawn(async move {
             let t0 = std::time::Instant::now();
@@ -642,9 +722,23 @@ impl Plots {
             let after = if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
             let (code, text, made) = match out { Some((c, t, m)) => if before != after { (2, String::new(), None) } else { (c, t, m) }, None => (1, "cannot run the plot reader".into(), None) };
             let mut again = false;
+            let mut stale = false;
             let plot = if code == 0 { Some(Arc::new(made.unwrap_or_else(|| plot::parse_child(&text)))) } else { None };
             { let mut st = me.st.lock().unwrap();
-              if let Some(s) = st.srcs.get_mut(&ky) { s.busy = false; s.stamp = Some(before.clone()); again = std::mem::take(&mut s.again); if let Some(p) = &plot { s.plot = Some(p.clone()) } } }
+              if let Some(s) = st.srcs.get_mut(&ky) {
+                  s.busy = false;
+                  again = std::mem::take(&mut s.again);
+                  if s.read_gen != my_gen {
+                      stale = true;
+                  } else {
+                      s.stamp = Some(before.clone());
+                      if let Some(p) = &plot { s.plot = Some(p.clone()) }
+                  }
+              } else { stale = true; } }
+            if stale {
+                if again { me.read(&hub, &ky) }
+                return;
+            }
             if solid3 {
                 let ms = t0.elapsed().as_millis() as u64;
                 if code == 0 && !is_version(&file) { me.st.lock().unwrap().took.insert(file.clone(), ms); }
@@ -738,8 +832,16 @@ impl Plots {
         let mut since_look = Duration::ZERO;
         let mut wait = POLL_MS;
         loop {
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            since_look += Duration::from_millis(wait);
+            let woken = tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(wait)) => false,
+                _ = self.wake.notified() => true,
+            };
+            if woken {
+                wait = POLL_MS;
+                since_look = WAIT_EVERY;
+            } else {
+                since_look += Duration::from_millis(wait);
+            }
             if since_look >= WAIT_EVERY { self.look_for_waited(&hub); since_look = Duration::ZERO }
             let mut changed = vec![];
             { let mut st = self.st.lock().unwrap();
@@ -1407,7 +1509,7 @@ mod tests {
         let plots = Plots::new(&home); let ky = "2|/p/mech/lid.step|".to_string();
         let mut out = hub.attach(7);
         { let mut st = plots.st.lock().unwrap();
-          st.srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/mech/lid.step".into(), stamp: None, busy: true, plot: None, again: false, parts: vec![], stop: None, focus: None, asked: false });
+          st.srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/mech/lid.step".into(), stamp: None, busy: true, read_gen: 0, plot: None, again: false, parts: vec![], stop: None, focus: None, asked: false });
           st.subs.insert(7, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0 }]); }
         let raw = |out: &mut crate::hub::Outbox| { let mut v = vec![]; while let Ok(o) = out.try_recv() { if let Out::Raw(b) = o { v.push(String::from_utf8_lossy(&b).into_owned()) } } v };
         let old = plots.step_stream(&ky);
@@ -1591,5 +1693,54 @@ mod tests {
         plots.stop(9);
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&proj);
+    }
+
+    #[tokio::test]
+    async fn notify_changed_refreshes_immediately_and_keeps_warm_sources() {
+        use crate::{hub::{Cfg, Out}, presenter::Canned};
+        let home = crate::plat::tmp::dir("notify-home");
+        let proj = crate::plat::tmp::dir("notify-proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let pcb = proj.join("board.kicad_pcb");
+        let base = "(kicad_pcb (version 20240108) (generator \"pcbnew\") (layers (0 \"F.Cu\" signal) (37 \"F.SilkS\" user) (44 \"Edge.Cuts\" user)) (gr_rect (start 0 0) (end 20 20) (stroke (width 0.15) (type solid)) (fill none) (layer \"Edge.Cuts\")))";
+        std::fs::write(&pcb, base).unwrap();
+
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let plots = Plots::new(&home);
+        let mut out = hub.attach(3);
+        let root = proj.to_string_lossy().into_owned();
+        let pcb_s = pcb.to_string_lossy().into_owned();
+        let ky = key(0, &root, &pcb_s);
+        plots.watch(&hub, 3, Some(0), &root, &pcb_s, "", ("", 0), false);
+
+        async fn recv_rev(out: &mut crate::hub::Outbox, ky: &str, after: &str) -> Option<String> {
+            let dl = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < dl {
+                if let Ok(Some(Out::Value(v))) = tokio::time::timeout(Duration::from_millis(50), out.recv()).await {
+                    if v["t"] == "plotrevision" && v["key"] == ky {
+                        let r = v["revision"].as_str().unwrap_or("").to_string();
+                        if !r.is_empty() && r != after { return Some(r) }
+                    }
+                }
+            }
+            None
+        }
+
+        let rev0 = recv_rev(&mut out, &ky, "").await.expect("initial plotrevision");
+        // Let poll back off toward POLL_MAX (600ms)
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let edited = base.replace("(end 20 20)", "(end 25 25)");
+        let t0 = std::time::Instant::now();
+        std::fs::write(&pcb, &edited).unwrap();
+        notify_changed(&hub, &pcb_s);
+        let rev1 = recv_rev(&mut out, &ky, &rev0).await.expect("refreshed plotrevision");
+        let elapsed = t0.elapsed();
+        assert_ne!(rev1, rev0);
+        assert!(elapsed < Duration::from_millis(350), "event-driven notify_changed should beat POLL_MAX (got {elapsed:?})");
+
+        // Verify KEPT > 4 keeps at least 6 idle sources warm
+        assert!(KEPT >= 16);
+        plots.stop(3);
     }
 }

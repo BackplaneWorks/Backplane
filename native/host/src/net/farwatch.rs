@@ -19,7 +19,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 
 /// How long a watch lives without being asked for again.
 pub const TTL: Duration = Duration::from_secs(90);
@@ -88,6 +88,15 @@ type Key = (PathBuf, String, String, String); // home, link, project, kind
 struct Watch { until: Instant, root: PathBuf, told: String }
 fn watches() -> &'static Mutex<HashMap<Key, Watch>> { static W: OnceLock<Mutex<HashMap<Key, Watch>>> = OnceLock::new(); W.get_or_init(Default::default) }
 fn looking() -> &'static Mutex<HashSet<PathBuf>> { static L: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new(); L.get_or_init(Default::default) }
+fn wakers() -> &'static Mutex<HashMap<PathBuf, Arc<Notify>>> { static N: OnceLock<Mutex<HashMap<PathBuf, Arc<Notify>>>> = OnceLock::new(); N.get_or_init(Default::default) }
+
+/// Wake the owning hub's folder-watch task immediately (e.g. after `kicad_edit` or `kicad.push` saves a design file)
+/// so remote `/far/ws` mirrors receive the change notice without waiting for the [`LOOK`] poll interval.
+pub fn notify_changed(home: &Path) {
+    if let Some(n) = wakers().lock().unwrap().get(home).cloned() {
+        n.notify_one();
+    }
+}
 
 /// The links watching `project` here now (for a handler that wants to know whether anyone mirrors it).
 pub fn watchers(home: &Path, project: &str) -> Vec<String> {
@@ -112,8 +121,12 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
 
 /// The one looking task of a hub: runs while it has a live watch.
 async fn look(hub: std::sync::Weak<Hub>, home: PathBuf) {
+    let wake = wakers().lock().unwrap().entry(home.clone()).or_insert_with(|| Arc::new(Notify::new())).clone();
     loop {
-        tokio::time::sleep(LOOK).await;
+        tokio::select! {
+            _ = tokio::time::sleep(LOOK) => {}
+            _ = wake.notified() => {}
+        }
         let now = Instant::now();
         let live: Vec<(Key, PathBuf, String)> = {
             let mut w = watches().lock().unwrap();
@@ -123,7 +136,11 @@ async fn look(hub: std::sync::Weak<Hub>, home: PathBuf) {
         if live.is_empty() || hub.upgrade().is_none() {
             // (a watch registered between the look above and here starts a task of its own: `looking` is cleared under the watches' lock)
             let w = watches().lock().unwrap();
-            if hub.upgrade().is_none() || !w.keys().any(|k| k.0 == home) { looking().lock().unwrap().remove(&home); return }
+            if hub.upgrade().is_none() || !w.keys().any(|k| k.0 == home) {
+                looking().lock().unwrap().remove(&home);
+                wakers().lock().unwrap().remove(&home);
+                return
+            }
             continue;
         }
         let mut sigs: HashMap<(PathBuf, String), String> = HashMap::new(); // one look at a folder however many machines watch it
@@ -288,5 +305,41 @@ mod tests {
         std::fs::create_dir_all(d.join("Pictures/Photos Library.photoslibrary")).unwrap();
         std::fs::write(d.join("Pictures/Photos Library.photoslibrary/bad.sc"), b"x").unwrap();
         assert_eq!(signature(&d, "solidcraft"), before, "TCC-protected dirs must not be descended into");
+    }
+
+    #[tokio::test]
+    async fn notify_changed_wakes_look_before_poll_interval() {
+        use super::super::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router};
+        let (a, b) = (node_extra("fw-wake-a", false, false, None).await, node_extra("fw-wake-b", false, false, None).await);
+        know(&a, &b); know(&b, &a);
+        let link = link_by_code(&a, &b).await;
+        let proj = a.home.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("board.kicad_pcb"), b"(kicad_pcb (v 1))").unwrap();
+        a.hub.commit(&json!({"$":"ProjectCreated","id":"pw","title":"Wake","root":proj.to_string_lossy(),"at":1})).await.unwrap();
+        let (sa, sb) = (FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone()), FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone()));
+        b.hub.set_far_router(Arc::new(Router::with_copy(sb.clone(), false)));
+        peerws::start(&a.hub, sa.clone()); peerws::start(&b.hub, sb.clone());
+        let la = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url_a = format!("http://127.0.0.1:{}", la.local_addr().unwrap().port());
+        let ha = a.hub.clone();
+        let srv = tokio::spawn(async move { loop { let Ok((s, _)) = la.accept().await else { break }; let h = ha.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } });
+        let (hb, sb2, l2) = (b.hub.clone(), sb.clone(), link.clone());
+        let conn = tokio::spawn(async move { let _ = peerws::connect_outbound(hb, sb2, l2, url_a).await; });
+        for _ in 0..80 { if peerws::connected(&a.home, &link) && peerws::connected(&b.home, &link) { break } tokio::time::sleep(Duration::from_millis(40)).await; }
+        assert!(peerws::connected(&a.home, &link));
+
+        let s0 = changed(&b.hub, &link, "pw", "kicad", "").await.unwrap();
+        let (hb2, l3, s0c) = (b.hub.clone(), link.clone(), s0.clone());
+        let wait = tokio::spawn(async move { changed(&hb2, &l3, "pw", "kicad", &s0c).await });
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let t0 = Instant::now();
+        std::fs::write(proj.join("board.kicad_pcb"), b"(kicad_pcb (v 2 edited))").unwrap();
+        notify_changed(&a.home);
+        let s1 = tokio::time::timeout(Duration::from_secs(5), wait).await.expect("woke in time").unwrap().unwrap();
+        let dt = t0.elapsed();
+        assert_ne!(s1, s0);
+        assert!(dt < Duration::from_millis(400), "notify_changed should beat LOOK=700ms (got {dt:?})");
+        conn.abort(); srv.abort();
     }
 }

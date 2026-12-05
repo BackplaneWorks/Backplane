@@ -271,7 +271,11 @@ impl Agents {
             let r = kedit::run_with_timeouts(&via, path, a, kedit::Timeouts::default(), Some(&spill_dir)).await;
             (r, SERVED.with(|s| s.borrow().word()))
         }).await;
-        if kedit::writes(&a["ops"]) { crate::files::kicad::coedit::agent_wrote(&crate::files::kicad::ipc::pro_of(path)) }
+        if kedit::writes(&a["ops"]) {
+            crate::files::kicad::coedit::agent_wrote(&crate::files::kicad::ipc::pro_of(path));
+            crate::files::kicad::watch::notify_changed(&self.hub, path);
+            crate::net::farwatch::notify_changed(&self.hub.cfg.home);
+        }
         let filed = via.file.load(std::sync::atomic::Ordering::SeqCst);
         // the headless KiCad this edit started beside the editor's is retired: no second KiCad keeps the project's locks
         if filed && via.started.load(std::sync::atomic::Ordering::SeqCst) { crate::files::kicad::ipc::retire(&crate::files::kicad::ipc::pro_of(path)).await; }
