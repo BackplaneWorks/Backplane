@@ -591,12 +591,14 @@ pub(crate) fn skill_scope_of(thread: &str) -> Option<std::sync::Arc<crate::sessi
     let mut g = memo.lock().unwrap(); if g.len() > 64 { g.clear() } g.insert(thread.to_string(), (Instant::now(), scope.clone()));
     Some(scope)
 }
-/// The `$skill` words of a user entry's shown text, after its model references (feature `skillrefs`; docs/PHONE-DATA.md, Skill pills).
+/// The other reference words of a user entry's shown text, after its model references: its bots, threads, projects, rooms and machines (session/mention.rs
+/// `refs_plain`, with the ids the phones know) and its `$skill` words (feature `skillrefs`). The clients draw a pill in each word's place (docs/PHONE-DATA.md, Pills).
 fn with_skill_refs(en: &mut Value, thread: &str) {
+    use crate::session::composer::mention as m;
     let text = en["text"].as_str().unwrap_or("");
-    if !crate::session::composer::mention::has_skill_word(text) { return }
-    let Some(scope) = skill_scope_of(thread) else { return };
-    let refs = crate::session::composer::mention::skill_refs(&scope, text);
+    let mut refs: Vec<Value> = vec![];
+    if m::has_ref_word(text) { refs.extend(crate::statehost::policies().and_then(|p| p.with_state(|st| m::refs_plain(st, text))).unwrap_or_default().into_iter().filter(|r| r["kind"] != "model")); }
+    if m::has_skill_word(text) { if let Some(scope) = skill_scope_of(thread) { refs.extend(m::skill_refs(&scope, text)); } }
     if refs.is_empty() { return }
     match en.get_mut("refs").and_then(Value::as_array_mut) { Some(a) => a.extend(refs), None => en["refs"] = Value::Array(refs) }
 }

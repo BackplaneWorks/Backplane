@@ -262,6 +262,7 @@ pub fn give_hits(text: &str, threads: &[(String, String)], projects: &[(String, 
 
 /// Fast precomputed index for resolving `@bot >thread %project #room &model ~machine` references across all user messages in a picture render without rescanning threads or re-parsing `models.all` per message.
 pub struct RefIndex<'a> {
+    st: &'a State,
     all: std::sync::Arc<Value>,
     machines: Vec<MachineRow>,
     bots: std::collections::HashMap<String, (&'a str, &'a str)>,
@@ -289,26 +290,32 @@ impl<'a> RefIndex<'a> {
         for (id, r) in st.rooms_nav.iter().filter(|(_, r)| !r.ephemeral) {
             rooms.entry(slug(&r.name)).or_insert((id.as_str(), r.name.as_str()));
         }
-        Self { all: models_catalog_arc(), machines: machines(), bots, threads, projects, rooms }
+        Self { st, all: models_catalog_arc(), machines: machines(), bots, threads, projects, rooms }
     }
 
-    pub fn refs_in(&self, hub: &str, text: &str) -> Vec<Value> {
+    /// What a text's reference words point at, with hub-qualified ids (`<hub>|<id>`): the desktop's.
+    pub fn refs_in(&self, hub: &str, text: &str) -> Vec<Value> { self.refs_with(text, &|id| format!("{hub}|{id}")) }
+    /// The same with the ids as the phones and the web client know them (a thread's, a project's, a bot's own id).
+    pub fn refs_plain(&self, text: &str) -> Vec<Value> { self.refs_with(text, &|id| id.to_string()) }
+    fn refs_with(&self, text: &str, q: &dyn Fn(&str) -> String) -> Vec<Value> {
         let words = sigil_words(text);
         if words.is_empty() { return vec![] }
-        let q = |id: &str| format!("{hub}|{id}");
+        let st = self.st;
+        // what the popup says of it: the summary the writing model made, else a thread's project, a project's folder, a bot's line
+        let said = |id: &str, plain: &str| crate::agents::skills::pill_desc(&about(st, id, plain.to_string()));
         let mut out = vec![];
         let mut on: Option<&MachineRow> = None; // the machine a `~name` before this word names: %project and >thread then mean that machine's
         for w in words {
             let (sig, rest) = (w.chars().next().unwrap(), &w[1..]);
             if sig == '~' { on = machine_of(&self.machines, &w).or(on) }
             let there = if matches!(sig, '%' | '>') { on } else { None };
-            let hit: Option<(&str, String, String)> = if let Some(m) = there {
+            let hit: Option<(&str, String, String, String)> = if let Some(m) = there {
                 let l = if sig == '%' { &m.projects } else { &m.threads };
                 let lower = rest.to_ascii_lowercase();
-                l.iter().find(|(_, t)| slug(t) == lower).map(|(id, t)| (if sig == '%' { "project" } else { "thread" }, q(id), t.clone()))
+                l.iter().find(|(_, t)| slug(t) == lower).map(|(id, t)| (if sig == '%' { "project" } else { "thread" }, q(id), t.clone(), m.name.clone()))
             } else { match sig {
-                '~' => machine_of(&self.machines, &w).map(|m| ("machine", String::new(), m.name.clone())),
-                '@' => self.bots.get(&rest.to_ascii_lowercase()).map(|(id, name)| ("bot", q(id), (*name).to_string())),
+                '~' => machine_of(&self.machines, &w).map(|m| ("machine", String::new(), m.name.clone(), String::new())),
+                '@' => self.bots.get(&rest.to_ascii_lowercase()).map(|(id, name)| ("bot", q(id), (*name).to_string(), st.bots_nav.get(*id).map_or(String::new(), |b| said(&b.thread, &b.about)))),
                 '>' => self.threads.get(rest).and_then(|v| v.first()).copied()
                     .or_else(|| {
                         let (base, tail) = rest.rsplit_once('-')?;
@@ -316,12 +323,12 @@ impl<'a> RefIndex<'a> {
                         if v.len() <= 1 { return None }
                         v.iter().find(|(id, _)| id.rsplit('-').next().unwrap_or("") == tail).copied()
                     })
-                    .map(|(id, title)| ("thread", q(id), title.to_string())),
-                '%' => self.projects.get(&rest.to_ascii_lowercase()).map(|(id, title)| ("project", q(id), (*title).to_string())),
-                '#' => self.rooms.get(&rest.to_ascii_lowercase()).map(|(id, name)| ("room", q(id), (*name).to_string())),
-                _ => resolve_model(&self.all, rest).map(|label| ("model", String::new(), label)),
+                    .map(|(id, title)| ("thread", q(id), title.to_string(), said(id, st.threads.get(id).and_then(|t| st.projects.get(&t.project)).map_or("", |p| p.title.as_str())))),
+                '%' => self.projects.get(&rest.to_ascii_lowercase()).map(|(id, title)| ("project", q(id), (*title).to_string(), said(id, st.projects.get(*id).map_or("", |p| p.root.as_str())))),
+                '#' => self.rooms.get(&rest.to_ascii_lowercase()).map(|(id, name)| ("room", q(id), (*name).to_string(), String::new())),
+                _ => resolve_model(&self.all, rest).map(|label| ("model", String::new(), label, String::new())),
             } };
-            if let Some((kind, id, label)) = hit { out.push(json!({"word": w, "kind": kind, "id": id, "label": label})) }
+            if let Some((kind, id, label, desc)) = hit { out.push(json!({"word": w, "kind": kind, "id": id, "label": label, "desc": desc})) }
         }
         out
     }
@@ -332,12 +339,21 @@ pub fn has_ref_sigil(text: &str) -> bool {
     text.bytes().any(|b| matches!(b, b'@' | b'>' | b'%' | b'#' | b'&' | b'~'))
 }
 
-/// What a sent message's reference words point at, for the cards drawn under it: `{word, kind, id, label}` with `kind` bot, thread, project, room or model and `id` the hub-qualified id
-/// (`<hub>|<id>`; a model has none). A word that names nothing here is left out (it stays plain text); each word once, in order.
+/// What a sent message's (or a draft's) reference words point at: `{word, kind, id, label, desc}` with `kind` bot, thread, project, room, model or machine, `id` the
+/// hub-qualified id (`<hub>|<id>`; a model and a machine have none) and `desc` what the popup says of it (the summary the writing model made, else a thread's project
+/// or a project's folder). The clients draw a pill in each word's place (docs/PHONE-DATA.md, Pills). A word that names nothing here is left out (it stays
+/// plain text); each word once, in order.
 pub fn refs_in(st: &State, hub: &str, text: &str) -> Vec<Value> {
     if !has_ref_sigil(text) { return vec![] }
     RefIndex::new(st).refs_in(hub, text)
 }
+/// `refs_in` with the ids as the phones and the web client know them (a thread's, a project's, a bot's own id).
+pub fn refs_plain(st: &State, text: &str) -> Vec<Value> {
+    if !has_ref_word(text) { return vec![] }
+    RefIndex::new(st).refs_plain(text)
+}
+/// Whether `text` has a word `refs_in` reads at all (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`): the state is only looked through then.
+pub fn has_ref_word(text: &str) -> bool { has_ref_sigil(text) && !sigil_words(text).is_empty() }
 
 fn sep_end(c: char) -> bool {
     c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}' | '"' | '\'' | '`')
@@ -389,6 +405,19 @@ mod tests {
         let got: Vec<(String, String, String)> = r.iter().map(|x| (x["word"].as_str().unwrap().into(), x["kind"].as_str().unwrap().into(), x["id"].as_str().unwrap().into())).collect();
         assert_eq!(got, [(">fix-perf-lag".into(), "thread".into(), "h|t1-1".into()), ("%rocket-lab".into(), "project".into(), "h|p1".into())]);
         assert!(refs_in(&st, "h", "no references here").is_empty());
+        assert_eq!((r[0]["desc"].as_str(), r[1]["desc"].as_str()), (Some("Rocket Lab"), Some("/r")), "what the popup says of each: a thread's project, a project's folder");
+        st.apply_line(r#"{"$":"SettingSet","key":"summary.t1-1","value":"Profiling the render loop","at":13}"#);
+        let plain = refs_plain(&st, "(>fix-perf-lag)");
+        assert_eq!((plain[0]["id"].as_str(), plain[0]["desc"].as_str(), plain[0]["word"].as_str()), (Some("t1-1"), Some("Profiling the render loop"), Some(">fix-perf-lag")), "the phones' own ids, and the summary when there is one");
+        assert!(has_ref_word("see >x") && !has_ref_word("a > b") && !has_ref_word("cost $5"));
+    }
+    #[test] fn the_sigil_words_of_a_text_are_cut_as_every_client_cuts_them() {
+        let cases: Value = serde_json::from_str(include_str!("../../../../test/fixtures/skill_pills.json")).unwrap();
+        for c in cases["words"].as_array().unwrap() {
+            let text = c["text"].as_str().unwrap();
+            let mut want: Vec<String> = vec![]; for w in c["want"].as_array().unwrap() { let w = w[2].as_str().unwrap().to_string(); if !want.contains(&w) { want.push(w) } }
+            assert_eq!(sigil_words(text), want, "{text:?}");
+        }
     }
     #[test] fn a_row_says_what_the_writing_model_made_of_it_else_where_it_is() {
         let mut st = State::new();

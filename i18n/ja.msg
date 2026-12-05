@@ -5766,3 +5766,17 @@ skill.pill.file = エージェントはこのスキルをファイルから読�
 skill.pill.ok = エージェントがこのスキルを直接読み込みます
 skill.pill.open = SKILL.md を開く
 skill.pill.label = スキル {name}
+# the other reference words (@bot >thread %project #room &model ~machine) are pills too: what each is, and its card's Open
+pill.kind.bot = ボット
+pill.kind.thread = スレッド
+pill.kind.project = プロジェクト
+pill.kind.room = ルーム
+pill.kind.model = モデル
+pill.kind.machine = マシン
+pill.open = 開く
+pill.label.bot = ボット {name}
+pill.label.thread = スレッド {name}
+pill.label.project = プロジェクト {name}
+pill.label.room = ルーム {name}
+pill.label.model = モデル {name}
+pill.label.machine = マシン {name}

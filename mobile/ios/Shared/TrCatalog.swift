@@ -5592,6 +5592,19 @@ skill.pill.file	The agent reads this skill from its file	エージェントは�
 skill.pill.ok	The agent loads this skill itself	エージェントがこのスキルを直接読み込みます	El agente carga esta skill por sí mismo
 skill.pill.open	Open SKILL.md	SKILL.md を開く	Abrir SKILL.md
 skill.pill.label	Skill {name}	スキル {name}	Skill {name}
+pill.kind.bot	bot	ボット	bot
+pill.kind.thread	thread	スレッド	hilo
+pill.kind.project	project	プロジェクト	proyecto
+pill.kind.room	room	ルーム	sala
+pill.kind.model	model	モデル	modelo
+pill.kind.machine	machine	マシン	máquina
+pill.open	Open	開く	Abrir
+pill.label.bot	Bot {name}	ボット {name}	Bot {name}
+pill.label.thread	Thread {name}	スレッド {name}	Hilo {name}
+pill.label.project	Project {name}	プロジェクト {name}	Proyecto {name}
+pill.label.room	Room {name}	ルーム {name}	Sala {name}
+pill.label.model	Model {name}	モデル {name}	Modelo {name}
+pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -8932,4 +8945,22 @@ skill.pill.label	Skill {name}	スキル {name}	Skill {name}
 
     /// skill.pill.label = Skill {name}
     static func skill_pill_label(name: String) -> String { f("skill.pill.label", ["name": name]) }
+
+    /// pill.label.bot = Bot {name}
+    static func pill_label_bot(name: String) -> String { f("pill.label.bot", ["name": name]) }
+
+    /// pill.label.thread = Thread {name}
+    static func pill_label_thread(name: String) -> String { f("pill.label.thread", ["name": name]) }
+
+    /// pill.label.project = Project {name}
+    static func pill_label_project(name: String) -> String { f("pill.label.project", ["name": name]) }
+
+    /// pill.label.room = Room {name}
+    static func pill_label_room(name: String) -> String { f("pill.label.room", ["name": name]) }
+
+    /// pill.label.model = Model {name}
+    static func pill_label_model(name: String) -> String { f("pill.label.model", ["name": name]) }
+
+    /// pill.label.machine = Machine {name}
+    static func pill_label_machine(name: String) -> String { f("pill.label.machine", ["name": name]) }
 }

@@ -443,7 +443,7 @@ pub fn mention_tokens(text: &str) -> Vec<(usize, usize)> {
 }
 
 /// What a client says of a mentioned skill when the pointer is over its pill: the description, kept to a few lines.
-fn pill_desc(d: &str) -> String { let d = d.split_whitespace().collect::<Vec<_>>().join(" "); if d.chars().count() > 280 { format!("{}…", d.chars().take(279).collect::<String>().trim_end()) } else { d } }
+pub(crate) fn pill_desc(d: &str) -> String { let d = d.split_whitespace().collect::<Vec<_>>().join(" "); if d.chars().count() > 280 { format!("{}…", d.chars().take(279).collect::<String>().trim_end()) } else { d } }
 
 /// The `$skill` words of a sent message or a draft, once each: `{word, kind:"skill", id:"", label, name, note, state, desc, path}`. `word` is the word as
 /// written (the clients draw a pill in its place), `name` the skill's full name, and `state` how it stands for the thread's provider: `ok` (the provider
