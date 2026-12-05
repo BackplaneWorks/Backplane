@@ -114,24 +114,32 @@ export function deliveryLadderState(d: DeliveryView | null | undefined): Deliver
   };
 }
 
-/** Render a delivery ladder strip element matching Backplane's square-corner panel chrome. */
+/** Render a delivery ladder strip element matching Backplane's square-corner panel chrome.
+ *  When `opts.inline` is true (mounted as the status subtitle inside a queue row that already
+ *  provides Edit/Remove), omits the outer box and duplicate edit/remove/cancel buttons. */
 export function renderDeliveryLadder(
   d: DeliveryView | null | undefined,
   onAction?: (actionId: string, messageId: string) => void,
+  opts?: { inline?: boolean },
 ): HTMLElement | null {
   const st = deliveryLadderState(d);
   if (!st || !d) return null;
+  const inline = Boolean(opts?.inline);
   const el = document.createElement("div");
-  el.className = `bp-delivery-ladder${st.attention ? " is-attention" : ""}`;
+  el.className = `bp-delivery-ladder${st.attention ? " is-attention" : ""}${inline ? " is-inline" : ""}`;
   el.dataset.testid = "delivery-ladder";
   el.dataset.state = st.state;
   el.style.display = "flex";
   el.style.flexWrap = "wrap";
   el.style.alignItems = "center";
   el.style.gap = "6px 10px";
-  el.style.padding = "5px 8px";
-  el.style.border = `1px solid ${st.attention ? "var(--bad, #c94a4a)" : "var(--line, #2a2f36)"}`;
-  el.style.background = "var(--panel, #16191e)";
+  if (inline) {
+    el.style.padding = "0 10px 6px 10px";
+  } else {
+    el.style.padding = "5px 8px";
+    el.style.border = `1px solid ${st.attention ? "var(--bad, #c94a4a)" : "var(--line, #2a2f36)"}`;
+    el.style.background = "var(--panel, #16191e)";
+  }
   el.style.fontSize = "12px";
   el.style.lineHeight = "1.35";
 
@@ -145,13 +153,17 @@ export function renderDeliveryLadder(
   txt.textContent = st.text;
   el.appendChild(txt);
 
-  if (st.buttons.length > 0) {
+  const buttons = inline
+    ? st.buttons.filter((b) => b.id !== "edit" && b.id !== "remove" && b.id !== "cancel")
+    : st.buttons;
+
+  if (buttons.length > 0) {
     const actions = document.createElement("div");
     actions.className = "bp-delivery-actions";
     actions.style.display = "flex";
     actions.style.flexWrap = "wrap";
     actions.style.gap = "6px";
-    for (const b of st.buttons) {
+    for (const b of buttons) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "bp-delivery-btn";

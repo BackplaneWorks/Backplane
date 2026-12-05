@@ -4,9 +4,10 @@
 // `turn` pushes, a message of the person's, a send, a press); a button is `queue.act {thread, action, value}`, whose answer to Edit is the
 // message's text. The words are the hub's, shown through the catalog (trs). Model first (tested: test/queue-strip.test.ts), the view below.
 import { trs } from "./i18n";
+import { renderDeliveryLadder, type DeliveryView } from "./delivery-ladder";
 
 export interface QueueButton { label: string; action: string; value: string }
-export interface QueueRow { msg: string; tag: string; text: string; buttons: QueueButton[] }
+export interface QueueRow { msg: string; tag: string; text: string; buttons: QueueButton[]; delivery?: DeliveryView | null }
 export interface Queue { rows: QueueRow[]; more: string }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -20,6 +21,7 @@ export function parseQueue(v: unknown): Queue | null {
     msg: str(r.msg), tag: str(r.tag), text: str(r.text),
     buttons: (Array.isArray(r.buttons) ? r.buttons : []).filter((b): b is Record<string, unknown> => Boolean(b) && typeof b === "object")
       .map((b) => ({ label: str(b.label), action: str(b.action), value: str(b.value) })).filter((b) => b.label && b.action),
+    delivery: r.delivery && typeof r.delivery === "object" ? (r.delivery as DeliveryView) : null,
   }));
   if (!rows.length) return null;
   return { rows, more: str(o.more) };
@@ -93,6 +95,10 @@ export class QueueStrip {
         row.appendChild(btn);
       }
       this.el.appendChild(row);
+      if (r.delivery) {
+        const sub = renderDeliveryLadder(r.delivery, undefined, { inline: true });
+        if (sub) this.el.appendChild(sub);
+      }
     }
     if (q.more) {
       const m = document.createElement("div");

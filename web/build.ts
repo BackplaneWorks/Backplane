@@ -85,6 +85,8 @@ function collectI18nKeys(tsFiles: string[]): string[] {
     "gpui.acct.connected",
     "gpui.acct.not.connected",
     "gpui.acct.sign.in.expired",
+    "gpui.unsent",
+    "gpui.refused",
     "agy.signout",
     "gpui.filter.projects.and.threads",
     "android.load.earlier",
