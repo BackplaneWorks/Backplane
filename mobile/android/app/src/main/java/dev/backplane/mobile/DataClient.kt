@@ -53,6 +53,7 @@ object DataClient {
     var memConflictBusy by mutableStateOf(""); private set
     var memConflictError by mutableStateOf(""); private set
     private var memoryConflictUid = "uber"
+    private var memoryConflictPushes = false
     private var memoryConflictRead = 0
     var star by mutableStateOf<DStarOffer?>(null); private set
     // the hub's restart in the connection strip (feature "restarting", RestartStrip.kt): what it said as it went, its crash note as we join
@@ -349,8 +350,10 @@ object DataClient {
                 inflater = if (o.optString("z") == "deflate") java.util.zip.Inflater(true) else null
                 features = o.optJSONArray("features")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
                 keepHubNames(HubNames.heard(hubNames, hubKey(), o.opt("name") as? String))
-                memoryConflictUid = (o.opt("memoryConflictUid") as? String).orEmpty().ifBlank { "uber" }
+                memoryConflictUid = "uber"
+                memoryConflictPushes = false
                 memConflicts = emptyList()
+                acceptMemoryConflicts(o)
                 memConflictBusy = ""
                 memConflictError = ""
                 home = parseHome(o.optJSONObject("home"))
@@ -678,11 +681,18 @@ object DataClient {
             secondMachineBusy = false
         }
     }
-    // The session hello exposes memoryConflictUid. Until data/1 carries it too, only the legacy namespace is discoverable.
-    /** The memories edited on two machines, asked for: at connect, when the app comes back to the front, and with a press's answer. The hub
-     *  says nothing by itself when one appears (no hello field, no push on data/1), and this app does not ask on a timer. */
+    private fun acceptMemoryConflicts(o: JSONObject) {
+        if (!o.has("memoryConflicts")) return
+        memoryConflictPushes = true
+        memoryConflictRead++
+        memoryConflictUid = o.optString("memoryConflictUid", "")
+        memConflicts = DMemConflict.list(o.optJSONArray("memoryConflicts"))
+        if (memConflicts.none { it.key == memConflictError }) memConflictError = ""
+    }
+
+    /** Older hubs have no inbox updates. Read their legacy namespace on connect and foreground. */
     suspend fun loadMemConflicts() {
-        if (!has("memconflicts") || memConflictBusy.isNotEmpty()) return
+        if (memoryConflictPushes || !has("memconflicts") || memConflictBusy.isNotEmpty()) return
         val g = gen
         val read = ++memoryConflictRead
         runCatching { call("bot.memory.conflicts", JSONObject().put("uid", memoryConflictUid)) }.onSuccess { r ->
@@ -691,17 +701,18 @@ object DataClient {
     }
     /** Keep the one from a machine (`bot.memory.resolve {uid, key, keep}`): the answer carries what is still in conflict, so the item leaves with it. */
     fun memConflictKeep(key: String, rn: String) {
-        if (memConflictBusy.isNotEmpty()) return
+        if (memoryConflictUid.isEmpty() || memConflictBusy.isNotEmpty()) return
         memConflictBusy = key; memConflictError = ""
-        memoryConflictRead++
+        val read = ++memoryConflictRead
         val g = gen
         val uid = memoryConflictUid
         scope.launch {
             val result = runCatching { call("bot.memory.resolve", JSONObject().put("uid", uid).put("key", key).put("keep", rn)) }
             if (g != gen) return@launch
             memConflictBusy = ""
+            if (read != memoryConflictRead) return@launch
             result.onSuccess { r -> memConflicts = DMemConflict.list(r.optJSONArray("conflicts")) }
-                .onFailure { memConflictError = key; loadMemConflicts() }
+                .onFailure { if (memConflicts.any { it.key == key }) memConflictError = key; loadMemConflicts() }
         }
     }
     fun moveHomeHere() { if (presence != null) presenceAct("move_here") else scope.launch { runCatching { call("home.move", JSONObject().put("to", "back")) } } }
@@ -942,6 +953,7 @@ object DataClient {
             "home" -> home = parseHome(o.optJSONObject("home"))
             "fleet" -> fleet = parseFleet(o.optJSONObject("fleet"))
             "secondMachinePrompt" -> secondMachinePrompt = parseSecondMachinePrompt(o.optJSONObject("secondMachinePrompt"))
+            "memoryConflicts" -> acceptMemoryConflicts(o)
             "presence" -> { val was = presence?.revision; presence = parsePresence(o.optJSONObject("presence")); if (presence?.revision != was) presenceStale = false }
             "swarm" -> Swarms.pushed(o.optString("room")) // a swarm's board, state or member turns moved: its list again, and an open board reads what is newer
             "text" -> {
