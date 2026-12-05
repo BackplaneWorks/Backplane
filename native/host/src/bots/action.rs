@@ -109,7 +109,9 @@ pub struct ActionMachineRef {
 pub enum ReceiptAction {
     CheckResult,
     Cancel,
+    RequestStop,
     Retry,
+    RunAgain,
 }
 
 /// Durable record for one action.
@@ -151,7 +153,7 @@ impl From<&ActionRecord> for Receipt {
     fn from(r: &ActionRecord) -> Self {
         let allowed_actions = match r.state {
             ActionState::Reserved => vec![ReceiptAction::Cancel],
-            ActionState::Running => vec![ReceiptAction::Cancel],
+            ActionState::Running => vec![ReceiptAction::RequestStop],
             ActionState::Succeeded => {
                 if r.result_ref.is_some() {
                     vec![ReceiptAction::CheckResult]
@@ -160,7 +162,7 @@ impl From<&ActionRecord> for Receipt {
                 }
             }
             ActionState::Failed => vec![ReceiptAction::Retry],
-            ActionState::Cancelled => vec![ReceiptAction::Retry],
+            ActionState::Cancelled => vec![ReceiptAction::RunAgain],
             // Uncertain external side effect: NEVER offer blind retry; offer CheckResult only.
             ActionState::OutcomeUnknown => vec![ReceiptAction::CheckResult],
         };
@@ -443,6 +445,32 @@ impl ActionStore {
         Ok(receipt)
     }
 
+    /// Handle `ReceiptAction::RequestStop` while `Running`.
+    /// If the action has no external side effect, it transitions cleanly to `Cancelled`.
+    /// If it IS side-effecting, stopping mid-flight cannot prove the external service did not
+    /// already accept it, so it transitions honestly to `OutcomeUnknown` (`CancelledByUser`).
+    pub fn request_stop(&mut self, key: &ActionKey, now_ms: u64) -> Result<Receipt, ActionError> {
+        let rec = self.records.get(key).ok_or(ActionError::NotFound)?;
+        if rec.state != ActionState::Running {
+            return Err(ActionError::InvalidTransition {
+                from: rec.state,
+                to: ActionState::OutcomeUnknown,
+            });
+        }
+        let mut next = rec.clone();
+        next.state = if rec.side_effecting {
+            ActionState::OutcomeUnknown
+        } else {
+            ActionState::Cancelled
+        };
+        next.reason = Some(ActionReason::CancelledByUser);
+        next.updated_at_ms = now_ms;
+        self.persist(&next)?;
+        let receipt = Receipt::from(&next);
+        self.records.insert(key.clone(), next);
+        Ok(receipt)
+    }
+
     /// Transition `Running -> OutcomeUnknown` on timeout, provider restart, or lease change.
     pub fn mark_uncertain(
         &mut self,
@@ -617,5 +645,44 @@ mod tests {
             assert!(code.starts_with("action.reason."), "bad namespace: {code}");
         }
         assert_eq!(ALL_REASON_CODES.len(), 8);
+    }
+
+    #[test]
+    fn offered_actions_are_always_pressable() {
+        let mut store = ActionStore::in_memory();
+        let dig = digest_input(b"payload");
+
+        // Reserved -> offers [Cancel] -> cancel() succeeds -> Cancelled offers [RunAgain].
+        let k_res = key("act-press-res");
+        let (r_res, _) = store.reserve(k_res.clone(), 1, dig.clone(), true, lab_mac(), 100).unwrap();
+        assert_eq!(r_res.allowed_actions, vec![ReceiptAction::Cancel]);
+        let r_can = store.cancel(&k_res, ActionReason::CancelledByUser, 110).unwrap();
+        assert_eq!(r_can.state, ActionState::Cancelled);
+        assert_eq!(r_can.allowed_actions, vec![ReceiptAction::RunAgain]);
+
+        // Running (side-effecting) -> offers [RequestStop] -> request_stop() -> OutcomeUnknown (CancelledByUser) -> offers [CheckResult] only.
+        let k_run_se = key("act-press-run-se");
+        store.reserve(k_run_se.clone(), 1, dig.clone(), true, lab_mac(), 200).unwrap();
+        let r_run_se = store.mark_running(&k_run_se, 1, 210).unwrap();
+        assert_eq!(r_run_se.allowed_actions, vec![ReceiptAction::RequestStop]);
+        let r_stopped_se = store.request_stop(&k_run_se, 220).unwrap();
+        assert_eq!(r_stopped_se.state, ActionState::OutcomeUnknown);
+        assert_eq!(r_stopped_se.reason_code.as_deref(), Some("action.reason.cancelled_by_user"));
+        assert_eq!(r_stopped_se.allowed_actions, vec![ReceiptAction::CheckResult]);
+
+        // Running (non-side-effecting) -> offers [RequestStop] -> request_stop() -> Cancelled -> offers [RunAgain].
+        let k_run_ro = key("act-press-run-ro");
+        store.reserve(k_run_ro.clone(), 1, dig.clone(), false, lab_mac(), 300).unwrap();
+        let r_run_ro = store.mark_running(&k_run_ro, 1, 310).unwrap();
+        assert_eq!(r_run_ro.allowed_actions, vec![ReceiptAction::RequestStop]);
+        let r_stopped_ro = store.request_stop(&k_run_ro, 320).unwrap();
+        assert_eq!(r_stopped_ro.state, ActionState::Cancelled);
+        assert_eq!(r_stopped_ro.allowed_actions, vec![ReceiptAction::RunAgain]);
+
+        // Failed -> offers [Retry].
+        let k_fail = key("act-press-fail");
+        store.reserve(k_fail.clone(), 1, dig, true, lab_mac(), 400).unwrap();
+        let r_fail = store.mark_failed(&k_fail, ActionReason::PreExecutionDenied, 410).unwrap();
+        assert_eq!(r_fail.allowed_actions, vec![ReceiptAction::Retry]);
     }
 }
