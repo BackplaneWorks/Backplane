@@ -169,7 +169,7 @@ impl Backplane {
             Event::Picture(r,timing)=>{
                 let t_apply=Instant::now();self.ui_epoch+=1;
                 if let Some(w)=self.wake_at.take(){self.reconnected=true;self.m("net",serde_json::json!({"event":"reconnected","ms":(w.elapsed().as_secs_f64()*1e6).round()/1e3}));}
-                let mut r=r;let prev=self.data["thread"].take();self.data=r["shown"].take();screens::sound::on_data(&self.data);if self.screens.streamer.why.is_some(){self.streamer_apply(cx);}mousecfg::apply(&self.data["mouse"]);crate::viewers::kicad_pane::test_hold_key(&mut self.data);screens::picker::reconcile_fav_pending(&self.data["thread"],&mut self.screens.pick.fav_pending);self.picker_migrate_local_favs();self.picture_applied(cx);self.kicad_warm();screens::histbar::picture(self);
+                let mut r=r;let prev=self.data["thread"].take();let prev_bot=self.data["bot"].take();self.data=r["shown"].take();self.room_picture(&prev_bot);screens::sound::on_data(&self.data);if self.screens.streamer.why.is_some(){self.streamer_apply(cx);}mousecfg::apply(&self.data["mouse"]);crate::viewers::kicad_pane::test_hold_key(&mut self.data);screens::picker::reconcile_fav_pending(&self.data["thread"],&mut self.screens.pick.fav_pending);self.picker_migrate_local_favs();self.picture_applied(cx);self.kicad_warm();screens::histbar::picture(self);
                 self.timeline_picture(prev,&r["window"]);
                 if self.data["deleting"].is_object(){eprintln!("GPUI_LOG {{\"deleting\":{}}}",self.data["deleting"]["id"]);}let selected=string(&self.data["thread"],"id");
                 screens::accounts::thread_changed(self,&selected);if !selected.is_empty() {let selected=screens::attach::raw_id(&selected).to_string();self.picture_arrived(&selected,cx);self.selected=selected;}
@@ -487,8 +487,9 @@ impl Backplane {
         if !has_att&&!text.trim().is_empty()&&self.status=="Connected"&&!screens::sidebox::is_command(&self.data["thread"]["commands"],&text)&&self.voice_send_dictated(&text,cx) {self.input.update(cx,|i,cx|i.set(String::new(),cx));self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");let _=self.tx.try_send(Command::Draft(String::new()));cx.notify();return;}
         if (!text.trim().is_empty()||has_att)&&self.status=="Connected" {self.voice_cut(true);let command=screens::sidebox::is_command(&self.data["thread"]["commands"],&text);if !text.trim().is_empty()&&!command{self.echo_sent(&text);} if command&&screens::sidebox::makes_project(&text) {self.arm_new();}
             // a message leaves the box at the press (the hub can take a while to answer, and a box still holding it was sent again); a command keeps the
-            // hub's own handling (it may leave text in the box). The hub's yes then leaves the box alone: the person may be typing the next one
-            if !command&&!text.trim().is_empty() {self.sent_wait=Some((self.selected.clone(),text.clone()));self.input.update(cx,|i,cx|i.set(String::new(),cx));self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");}
+            // hub's own handling (it may leave text in the box). Clear the local draft state BEFORE emptying the input so the input observer does not fire
+            // a redundant `view.action("draft", "")` right after `Command::Send`. The hub's yes then leaves the box alone: the person may be typing the next one.
+            if !command&&!text.trim().is_empty() {self.sent_wait=Some((self.selected.clone(),text.clone()));self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.last_caret=0;self.input.update(cx,|i,cx|i.set(String::new(),cx));}
             let _=self.tx.try_send(Command::Send(text));self.error.clear();self.note.clear();}cx.notify();
     }
     /// The message is drawn at the end of the open thread the moment it is sent; the hub's picture, which has the real entry, replaces it (history::merge
@@ -508,6 +509,7 @@ impl Backplane {
         let n=rows.len();self.echo_seq+=1;
         rows.push(serde_json::json!({"id":format!("local-echo-{}",self.echo_seq),"kind":"user","text":text,"stamp":"","blocks":[],"attachments":[]}));
         self.timeline.splice(n..n,1);self.screens.born.insert(format!("local-echo-{}",self.echo_seq),Instant::now());
+        self.timeline_to_end();
     }
     /// A thread (or a project with its first thread) is being made on the person's say: the first new thread row to appear is opened.
     pub fn arm_new(&mut self){self.arm_new=Some((Instant::now(),self.thread_ids().into_iter().collect()));}

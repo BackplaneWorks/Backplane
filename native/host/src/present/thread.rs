@@ -828,13 +828,19 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     for e in entries.iter_mut() { if e["kind"] == "act" { let id = e["id"].as_str().unwrap_or("").to_string();
         if let Some(c) = st.settings.get(&crate::agents::halt::key(thread, &id)).and_then(|c| serde_json::from_str::<Value>(c).ok()) { *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c) } } }
     crate::agents::halt::drop_echoes(&mut entries);
-    // the thread's skills, looked up once and only when a message or the draft names one (`$skill`)
+    // the thread's skills and ref index, looked up once and only when a message names one
+    let mut ref_idx: Option<crate::session::composer::mention::RefIndex<'_>> = None;
     let mut skill_scope: Option<crate::session::composer::mention::SkillScope> = None;
     for e in entries.iter_mut() {
         if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
-        if e["kind"] == "user" { let text = e["text"].as_str().unwrap_or("").to_string(); let mut refs = crate::session::composer::mention::refs_in(st, hub, &text);
+        if e["kind"] == "user" {
+            let text = e["text"].as_str().unwrap_or("").to_string();
+            let mut refs = if crate::session::composer::mention::has_ref_sigil(&text) {
+                ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, &text)
+            } else { vec![] };
             if crate::session::composer::mention::has_skill_word(&text) { refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), &text)); }
-            if !refs.is_empty() { e["refs"] = Value::Array(refs); } }
+            if !refs.is_empty() { e["refs"] = Value::Array(refs); }
+        }
     }
     o.insert("entries".into(), Value::Array(entries));
     // the agent's to-do list and its background work (null while there is none; the client opens and shuts them)

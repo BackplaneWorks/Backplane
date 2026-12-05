@@ -187,7 +187,7 @@ pub async fn for_hub(hub: &Arc<Hub>) -> Option<Notice> {
         Some(v) => v,
         None => (
             super::models::probed_here(),
-            serde_json::from_str::<Value>(&super::models::info()).unwrap_or(Value::Null),
+            (*super::models::info_value()).clone(),
         ),
     };
     if !probed_here {

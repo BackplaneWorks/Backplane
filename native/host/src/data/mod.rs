@@ -1392,6 +1392,7 @@ async fn send_frame<T: futures_util::Sink<Message, Error = tokio_tungstenite::tu
 
 /// `z`: the codec the request asked for and this hub has (`wire::z::choose`), None for frames as they are.
 pub async fn socket(hub: Arc<Hub>, s: TcpStream, json_mode: bool, token: String, host: String, z: Option<&'static str>) -> Result<()> {
+    let _ = s.set_nodelay(true);
     socket_with_reg(hub, s, json_mode, Principal::Native(token), host, None, z).await
 }
 

@@ -137,7 +137,9 @@ impl Registry {
             use crate::plat::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         }
-        crate::plat::fs::rename(&tmp, &p)
+        let res = crate::plat::fs::rename(&tmp, &p);
+        if res.is_ok() { crate::agents::skills::invalidate_popup_cache(); }
+        res
     }
 
     pub fn get(&self, id: &str) -> Option<&CustomSkill> { self.skills.iter().find(|s| s.id == id) }

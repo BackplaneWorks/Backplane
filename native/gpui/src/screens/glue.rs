@@ -199,6 +199,8 @@ impl Backplane {
     }
     /// The end of the thread, and following it again. (Past the last row: the list takes it for its end.)
     pub(crate) fn timeline_to_end(&self) { self.timeline.scroll_to(ListOffset { item_ix: self.timeline.item_count(), offset_in_item: px(0.) }); LATEST_FAR.store(false, std::sync::atomic::Ordering::Relaxed); }
+    /// Keep optimistic room/swarm post echoes across intermediate pictures until the hub's real post arrives.
+    pub(crate) fn room_picture(&mut self, prev_bot: &Value) { keep_room_echoes(prev_bot, &mut self.data["bot"]); }
     /// A picture was applied. `prev` is the thread that was on screen: this picture of the same thread is laid over the rows it held, so what was
     /// read of its history stays, and the list keeps the reader where they are (or at the end, if that is where they are).
     pub(crate) fn timeline_picture(&mut self, mut prev: Value, window: &Value) {
@@ -592,9 +594,29 @@ pub(crate) fn keep_echoes(mut fresh: Vec<Value>, echoes: &[Value], held_ids: &st
     fresh
 }
 
+/// Keep optimistic `local-echo-*` room/swarm posts across intermediate pictures until the hub's own `mine` post arrives.
+pub(crate) fn keep_room_echoes(prev_bot: &Value, next_bot: &mut Value) {
+    const ECHO: &str = "local-echo-";
+    if prev_bot["kind"] != "room" || next_bot["kind"] != "room" || prev_bot["id"] != next_bot["id"] { return }
+    let merge_arr = |prev: &Value, next: &mut Value| {
+        let Some(held) = prev.as_array() else { return };
+        let echoes: Vec<Value> = held.iter().filter(|r| r["id"].as_str().is_some_and(|id| id.starts_with(ECHO))).cloned().collect();
+        if echoes.is_empty() { return }
+        let Some(fresh) = next.as_array_mut() else { return };
+        let held_ids: std::collections::HashSet<&str> = held.iter().filter_map(|r| r["id"].as_str()).collect();
+        let new_mine = fresh.iter().filter(|r| r["mine"] == true && r["id"].as_str().is_some_and(|id| !held_ids.contains(id))).count();
+        fresh.extend(echoes.into_iter().skip(new_mine));
+    };
+    if prev_bot["swarm"]["posts"].is_array() && next_bot["swarm"]["posts"].is_array() {
+        merge_arr(&prev_bot["swarm"]["posts"], &mut next_bot["swarm"]["posts"]);
+    } else if prev_bot["posts"].is_array() && next_bot["posts"].is_array() {
+        merge_arr(&prev_bot["posts"], &mut next_bot["posts"]);
+    }
+}
+
 #[cfg(test)]
 mod echo_tests {
-    use super::keep_echoes;
+    use super::{keep_echoes, keep_room_echoes};
     use serde_json::{json, Value};
     fn ids(rows: &[Value]) -> Vec<&str> { rows.iter().map(|r| r["id"].as_str().unwrap()).collect() }
     #[test]
@@ -611,5 +633,19 @@ mod echo_tests {
         let e2 = json!({"id":"local-echo-2","kind":"user","text":"more"});
         let mut one = old; one.push(json!({"id":"c","kind":"user","text":"hi"}));
         assert_eq!(ids(&keep_echoes(one, &[echo, e2], &held_ids)), ["a", "b", "c", "local-echo-2"]);
+    }
+    #[test]
+    fn a_sent_room_or_swarm_post_echo_stays_until_the_hubs_post_arrives() {
+        let prev = json!({"kind":"room","id":"r1","posts":[{"id":"p1","mine":true,"text":"old"},{"id":"local-echo-1","mine":true,"text":"new"}]});
+        let mut stale = json!({"kind":"room","id":"r1","posts":[{"id":"p1","mine":true,"text":"old"}]});
+        keep_room_echoes(&prev, &mut stale);
+        assert_eq!(ids(stale["posts"].as_array().unwrap()), ["p1", "local-echo-1"]);
+        let mut arrived = json!({"kind":"room","id":"r1","posts":[{"id":"p1","mine":true,"text":"old"},{"id":"p2","mine":true,"text":"new"}]});
+        keep_room_echoes(&prev, &mut arrived);
+        assert_eq!(ids(arrived["posts"].as_array().unwrap()), ["p1", "p2"]);
+        let prev_sw = json!({"kind":"room","id":"r2","swarm":{"posts":[{"id":"local-echo-2","mine":true,"text":"go"}]}});
+        let mut stale_sw = json!({"kind":"room","id":"r2","swarm":{"posts":[]}});
+        keep_room_echoes(&prev_sw, &mut stale_sw);
+        assert_eq!(ids(stale_sw["swarm"]["posts"].as_array().unwrap()), ["local-echo-2"]);
     }
 }
