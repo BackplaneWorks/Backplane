@@ -10,8 +10,8 @@
 #      main; git rebase origin/main, with no gate again (the PR's own changes passed it, and main is main); a conflict releases the lock and stops with
 #      a line (resolve, then land again: the gate runs again outside the lock). Then the branch goes to origin (--force-with-lease), its pull request is
 #      opened or reused (gh as i2cjak: GH_TOKEN from `gh auth token --user i2cjak`, never printed or stored), and the PR's state decides:
-#        mergeable        gh pr merge --rebase --match-head-commit <the rebased head> (the merged tree is that head), wait for MERGED, then fast-forward
-#                         local main and print the main hash;                                                                                         exit 0
+#        mergeable        gh pr merge --rebase [--admin when BLOCKED on review and i2cjak is repo admin] --match-head-commit <the rebased head> (the merged
+#                         tree is that head), wait for MERGED, then fast-forward local main and print the main hash;                                  exit 0
 #        GitHub refuses, or BEHIND/DIRTY (main moved in that instant): rebase and try again, still in the lock, up to LAND_TRIES (3)
 #        waiting for an approving review     "land: PR #N open, gate green on <sha>, waiting for an approving review"; then scripts/land.sh --resume   exit 3
 #      A land.sh already inside `scripts/bp-lock.sh land -- ...` (the old way) does not take the lock again (BP_LOCK_NAME=land): drop the wrapper.
@@ -179,22 +179,33 @@ while :; do
   [ "$pstate" = MERGED ] && { say "PR #$num is already merged"; break; }
   [ "$pstate" = OPEN ] || die "PR #$num is $pstate, not open; reopen it or land again from a new branch"
   [ "$head" = "$sha" ] || die "PR #$num's head is ${head:-unknown}, not the pushed $sha (GitHub has not taken the push); run scripts/land.sh --resume"
+  admin_flag=
+  if [ "$mergeable" = CONFLICTING ]; then
+    [ "$n" -lt "$tries" ] || die "PR #$num is still CONFLICTING after $n tries (main keeps moving, or it conflicts); nothing merged"
+    say "main moved (CONFLICTING): rebasing again, in the lock ($((n + 1))/$tries)"; continue
+  fi
   case "$merge_st" in
     BEHIND|DIRTY)
       [ "$n" -lt "$tries" ] || die "PR #$num is still $merge_st after $n tries (main keeps moving, or it conflicts); nothing merged"
       say "main moved ($merge_st): rebasing again, in the lock ($((n + 1))/$tries)"; continue;;
     CLEAN|UNSTABLE|HAS_HOOKS) ;;
-    *) # BLOCKED, DRAFT: what blocks it is said, and a lane stops here instead of retrying
-      case "$review" in
-        REVIEW_REQUIRED) say "PR #$num open, gate green on $(git rev-parse --short "$sha"), waiting for an approving review"; exit 3;;
-        NONE) say "PR #$num open, gate green on $(git rev-parse --short "$sha"), blocked by a rule with no review asked for ($merge_st): not merged (gh pr view $num names nothing more; see the ruleset)"; exit 3;;
-        CHANGES_REQUESTED) say "PR #$num open, gate green on $(git rev-parse --short "$sha"), changes requested by a reviewer (answer them, push, then land again)"; exit 3;;
-        *) say "PR #$num open, gate green on $(git rev-parse --short "$sha"), blocked ($merge_st, review $review): a required check or another rule has not passed"; exit 3;;
-      esac;;
+    *) # BLOCKED, DRAFT: admin bypass when BLOCKED on review (not CHANGES_REQUESTED) and MERGEABLE; otherwise stop
+      if [ "$merge_st" = BLOCKED ] && [ "$mergeable" = MERGEABLE ] && [ "$review" != CHANGES_REQUESTED ] \
+        && [ "$(ghi api "repos/$repo" --jq .permissions.admin 2>/dev/null || true)" = true ]; then
+        admin_flag=--admin
+        say "PR #$num is BLOCKED ($review) and mergeable; merging with --admin bypass"
+      else
+        case "$review" in
+          REVIEW_REQUIRED) say "PR #$num open, gate green on $(git rev-parse --short "$sha"), waiting for an approving review"; exit 3;;
+          NONE) say "PR #$num open, gate green on $(git rev-parse --short "$sha"), blocked by a rule with no review asked for ($merge_st): not merged (gh pr view $num names nothing more; see the ruleset)"; exit 3;;
+          CHANGES_REQUESTED) say "PR #$num open, gate green on $(git rev-parse --short "$sha"), changes requested by a reviewer (answer them, push, then land again)"; exit 3;;
+          *) say "PR #$num open, gate green on $(git rev-parse --short "$sha"), blocked ($merge_st, review $review): a required check or another rule has not passed"; exit 3;;
+        esac
+      fi;;
   esac
-  if [ "$dry" = 1 ]; then say "dry run: PR #$num is mergeable ($merge_st) at $(git rev-parse --short "$sha"); would run: gh pr merge $num --rebase --match-head-commit $sha, wait for MERGED, then fast-forward local main"; exit 0; fi
+  if [ "$dry" = 1 ]; then say "dry run: PR #$num is mergeable ($merge_st) at $(git rev-parse --short "$sha"); would run: gh pr merge $num --rebase${admin_flag:+ $admin_flag} --match-head-commit $sha, wait for MERGED, then fast-forward local main"; exit 0; fi
   # the merged tree is the rebased head pushed above: --match-head-commit; main moved in the instant between (GitHub refuses): rebase again, in the lock
-  if ! ghi pr merge "$num" -R "$repo" --rebase --match-head-commit "$sha"; then
+  if ! ghi pr merge "$num" -R "$repo" --rebase ${admin_flag:+"$admin_flag"} --match-head-commit "$sha"; then
     [ "$n" -lt "$tries" ] || die "GitHub refused the merge of PR #$num after $n tries (see above); left open"
     say "GitHub refused the merge of PR #$num (main moved?): rebasing again, in the lock ($((n + 1))/$tries)"; continue
   fi

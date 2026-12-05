@@ -200,4 +200,28 @@ LAND_TEST="echo \"\${GH_TOKEN:-none}\" >> $T/gatetok" lland p14 > "$T/o39"; rc=$
 ! grep -n -E '(^|[^a-z_])git (fetch|push)[^#]*origin' "$ROOT/scripts/land.sh" | grep -v -E '^[0-9]+:\s*#|gitr '; ok $? "every git fetch/push against origin goes through gitr (i2cjak's token)"
 grep -q 'not running git' "$ROOT/scripts/land.sh" && (export FAKE_NOLOGIN=1; gh_prog=$LAND_GH; eval "$(grep '^gitr()' "$ROOT/scripts/land.sh")"; ! gitr --version >/dev/null 2>&1); ok $? "gitr runs no git when i2cjak's token cannot be read"
 unset FAKE_LOCKFILE
+# 40-44. admin bypass when BLOCKED on review (CODEOWNERS) and MERGEABLE; never bypasses CONFLICTING/DIRTY/BEHIND/CHANGES_REQUESTED or non-admin
+echo BLOCKED > "$FAKE/mergestate"; echo REVIEW_REQUIRED > "$FAKE/review"; echo MERGEABLE > "$FAKE/mergeable"
+nl p15 docs/p15.md
+(cd "$T/l-p15" && FAKE_ADMIN=true LAND_TEST=true sh scripts/land.sh --dry-merge 2>&1) > "$T/o40a"; rc=$?
+[ $rc = 0 ] && grep -q "would run: gh pr merge [0-9]* --rebase --admin --match-head-commit" "$T/o40a" && ! git --git-dir="$ORIGIN" cat-file -e main:docs/p15.md 2>/dev/null; ok $? "admin BLOCKED dry-merge: says --admin, merges nothing (rc $rc)"
+: > "$FAKE/mergeargs"
+FAKE_ADMIN=true LAND_TEST=true lland p15 > "$T/o40b"; rc=$?
+[ $rc = 0 ] && grep -q "merging with --admin bypass" "$T/o40b" && grep -q "admin=1" "$FAKE/mergeargs" && git --git-dir="$ORIGIN" cat-file -e main:docs/p15.md; ok $? "admin BLOCKED (REVIEW_REQUIRED) + MERGEABLE: merges with --admin (rc $rc)"
+echo NONE > "$FAKE/review"; nl p16 docs/p16.md; : > "$FAKE/mergeargs"
+FAKE_ADMIN=true LAND_TEST=true lland p16 > "$T/o41"; rc=$?
+[ $rc = 0 ] && grep -q "admin=1" "$FAKE/mergeargs" && git --git-dir="$ORIGIN" cat-file -e main:docs/p16.md; ok $? "admin BLOCKED (NONE) + MERGEABLE: merges with --admin (rc $rc)"
+echo CHANGES_REQUESTED > "$FAKE/review"; nl p17 docs/p17.md; : > "$FAKE/mergeargs"
+FAKE_ADMIN=true LAND_TEST=true lland p17 > "$T/o42"; rc=$?
+[ $rc = 3 ] && grep -q "changes requested" "$T/o42" && [ ! -s "$FAKE/mergeargs" ]; ok $? "admin BLOCKED + CHANGES_REQUESTED: refuses to bypass (rc $rc)"
+echo REVIEW_REQUIRED > "$FAKE/review"; echo CONFLICTING > "$FAKE/mergeable"; nl p18 docs/p18.md; : > "$FAKE/mergeargs"
+FAKE_ADMIN=true LAND_TRIES=2 LAND_TEST=true lland p18 > "$T/o43"; rc=$?
+[ $rc = 1 ] && grep -q "still CONFLICTING after 2 tries" "$T/o43" && [ ! -s "$FAKE/mergeargs" ]; ok $? "admin BLOCKED + CONFLICTING: refuses to merge (rc $rc)"
+echo MERGEABLE > "$FAKE/mergeable"; echo DIRTY > "$FAKE/mergestate"; nl p19 docs/p19.md; : > "$FAKE/mergeargs"
+FAKE_ADMIN=true LAND_TRIES=2 LAND_TEST=true lland p19 > "$T/o44"; rc=$?
+[ $rc = 1 ] && grep -q "still DIRTY after 2 tries" "$T/o44" && [ ! -s "$FAKE/mergeargs" ]; ok $? "admin DIRTY: still refuses to merge (rc $rc)"
+echo BLOCKED > "$FAKE/mergestate"; echo REVIEW_REQUIRED > "$FAKE/review"; nl p20 docs/p20.md; : > "$FAKE/mergeargs"
+FAKE_ADMIN=false LAND_TEST=true lland p20 > "$T/o45"; rc=$?
+[ $rc = 3 ] && grep -q "waiting for an approving review" "$T/o45" && [ ! -s "$FAKE/mergeargs" ]; ok $? "non-admin BLOCKED + REVIEW_REQUIRED: exits 3, never bypasses (rc $rc)"
+rm -f "$FAKE/mergeable"
 [ $fails = 0 ] && echo "land_pr_test: all passed" || { echo "land_pr_test: $fails failed"; exit 1; }
