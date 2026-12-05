@@ -194,7 +194,7 @@ pair() {
   ENC=$(python3 -I -c 'import sys,urllib.parse; print(urllib.parse.quote("http://10.0.2.2:%s/#token=%s" % (sys.argv[1], open(sys.argv[2]).read().strip()), safe=""))' "$PA" "$W/A/token")
   demo
   $A "am start -n $ACT -d 'bpgpui://pair?url=$ENC'" >/dev/null 2>&1; sleep 5
-  home "No projects yet"
+  if [ "$state" = policy ]; then home "Add project"; else home "No projects yet"; fi
 }
 # the two-hub rig holding HOLD (states.py), then the app paired with hub A and on its list; 1 (and the rig stopped) when either did not happen
 rig() {
@@ -764,7 +764,7 @@ policy_looks() {
 import json, sys
 with open(sys.argv[1], encoding="utf8") as f:
     before, allowed, confirm, revoked = [json.loads(line)["reply"] for line in f]
-assert before["cards"][0]["approval_id"] == "q-phone"
+assert len(before["cards"]) == 1 and before["cards"][0]["status"] == "pending"
 assert before["tasks"][0]["state"] == "reserved"
 assert not allowed["cards"] and allowed["grants"][0]["scope"] == "until_time"
 assert allowed["grants"][0]["status"] == confirm["grants"][0]["status"] == "active"
@@ -778,6 +778,7 @@ m3b_looks() {
     rig "$state" || continue
     if [ "$l" = ja ]; then
       mark="プロジェクトはまだありません"
+      [ "$state" != policy ] || mark=$(words ja sidebar.add.project)
       lang "Language" "日本語" && home "$mark" || miss "language switch failed"
     fi
     if [ "$state" = delivery ]; then
