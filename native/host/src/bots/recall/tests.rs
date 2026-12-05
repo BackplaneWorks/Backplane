@@ -127,18 +127,32 @@ impl Rig {
     assert!(reader.line((2, 0)).unwrap().starts_with("0+2|S1/0"), "{:?}", reader.line((2, 0)));
 }
 
+/// Wider short message (~280 B, still < NODE=512) for 128 KB view-bound tests so crossing HIGH takes ~1000 messages instead of 5000.
+fn msg_wide(i: usize) -> String {
+    if i % 5 == 4 { return json!({"$":"ActivityLogged","thread":TH,"act":format!("a{i}"),"tone":"tool","kind":"tool","summary":format!("Bash: ls dir-{i} {}", "arg ".repeat(60)),"at":1700000000 + i}).to_string() }
+    let t = if i % 7 == 3 { format!("long{i} ").repeat(200) } else { format!("message {i} about item-{i} {}", "detail ".repeat(35)) };
+    json!({"$":"MessagePosted","thread":TH,"msg":format!("m{i}"),"role":if i % 2 == 0 { "user" } else { "assistant" },"text":t,"at":1700000000 + i}).to_string()
+}
+fn base_wide(n: usize) -> String {
+    let mut s = base(0);
+    s += &json!({"$":"SettingSet","key":"recall.jobs","value":"8","at":1700000000}).to_string(); s.push('\n');
+    for i in 0..n { s += &msg_wide(i); s.push('\n') }
+    s
+}
+
 #[tokio::test(flavor = "multi_thread")] async fn the_view_stays_under_128_kb_and_keeps_the_newest_messages_whole() {
-    let r = rig("big", 5000, StandIn::default()).await;
+    let home = crate::plat::tmp::dir("recall-big"); std::fs::write(home.join("events.jsonl"), base_wide(1600)).unwrap();
+    let r = rig_in(home, StandIn::default()).await;
     // before the compactor: the backlog is cut to the newest lines, said once
     let v0 = r.rc.view(TH).await;
     assert!(v0.len() <= HIGH + tree::DOC.len() + 200, "{}", v0.len());
-    assert!(v0.contains("older lines are left out") && v0.contains("4997+1|you: message 4997") && v0.contains("4999+1|tool: Bash: ls dir-4999"), "{}", &v0[v0.len() - 300..]);
+    assert!(v0.contains("older lines are left out") && v0.contains("1597+1|you: message 1597") && v0.contains("1599+1|tool: Bash: ls dir-1599"), "{}", &v0[v0.len() - 300..]);
     r.build().await;
     let v = r.rc.view(TH).await;
     assert!(v.len() <= HIGH + tree::DOC.len() + 200, "{}", v.len());
     assert!(!v.contains("left out"), "merged lines cover all of it");
     assert!(v.contains("\n0+") , "the view starts at the first message");
-    assert!(v.contains("4997+1|you: message 4997") && v.contains("4999+1|tool: Bash: ls dir-4999"), "the newest are their own lines");
+    assert!(v.contains("1597+1|you: message 1597") && v.contains("1599+1|tool: Bash: ls dir-1599"), "the newest are their own lines");
     // a batch merged it to about half and kept that
     assert!(r.log().iter().any(|e| e["$"] == "RecallView" && e["thread"] == TH));
     assert!(v.len() <= tree::DOC.len() + HIGH / 2 + 64, "merged to half: {}", v.len());
@@ -166,18 +180,20 @@ impl Rig {
 }
 
 #[tokio::test(flavor = "multi_thread")] async fn between_batches_each_view_starts_with_the_last_one_so_the_cache_holds() {
-    let r = rig("cache", 2500, StandIn::default()).await; r.build().await;
-    let (mut prev, mut broke, mut n) = (r.rc.view(TH).await, 0usize, 2500usize);
+    let home = crate::plat::tmp::dir("recall-cache"); std::fs::write(home.join("events.jsonl"), base_wide(520)).unwrap();
+    let r = rig_in(home, StandIn::default()).await; r.build().await;
+    let (mut prev, mut broke, mut n) = (r.rc.view(TH).await, 0usize, 520usize);
     let views0 = r.log().iter().filter(|e| e["$"] == "RecallView").count();
-    for _ in 0..150 {
-        r.add(n, n + 4).await; n += 4; r.build().await;
+    for _ in 0..25 {
+        let ev: Vec<Value> = (n..n + 12).map(|i| serde_json::from_str(&msg_wide(i)).unwrap()).collect();
+        r.hub.commit_many(&ev).await.unwrap(); n += 12; r.build().await;
         let v = r.rc.view(TH).await;
         let head = prev.strip_suffix("</chat>").unwrap();
         if !v.starts_with(head) { broke += 1 }
         prev = v;
     }
     let views = r.log().iter().filter(|e| e["$"] == "RecallView").count() - views0;
-    assert!(views >= 1, "600 messages more pass 128 KB again");
+    assert!(views >= 1, "320 wide messages more pass 128 KB again");
     assert_eq!(broke, views, "the view changes before its end only when a batch merges it");
     assert!(views <= 3, "{views} batches");
 }

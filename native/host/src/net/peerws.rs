@@ -464,6 +464,16 @@ pub fn connected(home: &Path, link: &str) -> bool {
         .contains_key(&(home.to_path_buf(), link.to_string()))
 }
 
+/// Test-only: remove a peer's WS handle immediately after aborting its task so callers observe disconnect without waiting REQ_TIMEOUT.
+#[cfg(test)]
+pub fn disconnect_for_test(home: &Path, link: &str) {
+    reg()
+        .lock()
+        .unwrap()
+        .peers
+        .remove(&(home.to_path_buf(), link.to_string()));
+}
+
 /// Send a signed-authenticated RPC (`/far/rpc`, `/far/push`, `/far/log`) over the persistent `/far/ws` socket if open.
 /// Returns `None` when no socket is open so the caller falls back cleanly to HTTP `botnet::signed`.
 pub async fn call(home: &Path, link: &str, path: &str, body: &str) -> Option<(u16, String)> {

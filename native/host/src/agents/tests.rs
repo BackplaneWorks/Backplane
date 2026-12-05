@@ -27,6 +27,13 @@ async fn wait_pids(files: &[PathBuf; 2], within: Duration, what: &str) -> (u32, 
 fn script(d: &Path, name: &str, body: &str) { use crate::plat::fs::PermissionsExt; let p = d.join(name); std::fs::write(&p, body).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
 /// The JS test fleet's stand-in (test/tools/perf_standin.ts) with the settings the recordings used.
 fn perf_standin(d: &Path, secs: u32) { script(d, "claude", &STANDIN.replacen("\n", &format!("\nexport FAKE_PER=2 FAKE_CYCLE=5 FAKE_SECS={secs} FAKE_LOG=/dev/null\n"), 1)); }
+/// Same stand-in script and event stream as `perf_standin`, without the 0.1 s/tick wall-clock sleeps (for tests that verify events/behavior, not streaming pace).
+fn fast_standin_body(secs: u32) -> String {
+    STANDIN
+        .replacen("\n", &format!("\nexport FAKE_PER=2 FAKE_CYCLE=5 FAKE_SECS={secs} FAKE_LOG=/dev/null\n"), 1)
+        .replace("[ -n \"${FAKE_SLEEP_BLOCK:-}\" ] || sleep 0.1", ":")
+}
+fn fast_standin(d: &Path, secs: u32) { script(d, "claude", &fast_standin_body(secs)); }
 
 fn base_log(work: &Path, n: usize, extra: &str) -> String {
     let mut s = format!("{{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"fixture\",\"root\":{},\"at\":1700000000}}\n", serde_json::to_string(&work.to_string_lossy()).unwrap());
@@ -98,7 +105,7 @@ fn shape(ev: &[Value]) -> Vec<String> { ev.iter().map(norm).collect() }
 
 // ---- parity ----
 #[tokio::test(flavor = "multi_thread")] async fn a_stand_in_turn_matches_the_js_hub_event_for_event() {
-    let sd = dir("par-bin"); perf_standin(&sd, 2);
+    let sd = dir("par-bin"); fast_standin(&sd, 2);
     let (hub, ag, _h, _w) = start("par", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
     let from = len(&hub).await;
     let r = rpc(&hub, "turn.start", json!({"thread":T1,"text":"zqshort hello"})).await; assert_eq!(r["ok"], true, "{r}");
@@ -396,7 +403,7 @@ fn cut_log(w: &Path, n: usize) -> String { let mut l = base_log(w, n, ""); for i
 fn carried(ev: &[Value]) -> Vec<(String, u64)> { ev.iter().filter(|e| is(e, "MessagePosted") && e["role"] == "user" && e["text"].as_str().unwrap_or("").starts_with(world::CARRY_TEXT)).map(|e| (e["thread"].as_str().unwrap().to_string(), e["at"].as_u64().unwrap())).collect() }
 fn waiting(ev: &[Value]) -> Vec<String> { let mut m = std::collections::BTreeMap::new(); for e in ev.iter().filter(|e| is(e, "SettingSet") && e["key"].as_str().unwrap_or("").starts_with("carry.wait.")) { m.insert(e["key"].as_str().unwrap().to_string(), e["value"] == "1"); } m.into_iter().filter(|x| x.1).map(|x| x.0).collect() }
 #[tokio::test(flavor = "multi_thread")] async fn a_restart_brings_back_every_cut_thread_oldest_first_and_a_few_at_a_time() {
-    let sd = dir("ca-bin"); perf_standin(&sd, 1);
+    let sd = dir("ca-bin"); fast_standin(&sd, 1);
     let (hub, ag, _h, _w) = start("ca", |w| cut_log(w, 10), |_| Cli::standin(&sd)).await;
     // each carried turn starts once its snapshot is taken (snapguard.rs, #1163): about 6 to 10 s a turn on the Windows runner under load (Nov 19), 10 of them in a
     // row. Each next one is waited for on its own, so a line that stops still fails within a turn's wait, not after a deadline sized for all ten
@@ -514,7 +521,7 @@ fn codex_exec_line_ok(inv: &str, rest: &str, prompt: &str, windows: bool) -> boo
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn twenty_agents_stream_at_once_with_every_event_written_once() {
     // the stand-ins sleep once per message, not per tick: on Windows each process Git's sh starts costs 0.2-0.6 s under load, and the last agents'
     // 80 ticks took up to 73 s of the 60 s this waits (the hub's part is what is measured: every event written once)
-    let sd = dir("l-bin"); script(&sd, "claude", &STANDIN.replacen("\n", "\nexport FAKE_PER=2 FAKE_CYCLE=5 FAKE_SECS=1 FAKE_SLEEP_BLOCK=1 FAKE_LOG=/dev/null\n", 1));
+    let sd = dir("l-bin"); fast_standin(&sd, 1);
     let (hub, ag, _h, _w) = start("l", |w| base_log(w, 20, ""), |_| Cli::standin(&sd)).await; let from = len(&hub).await;
     let ids: Vec<String> = (0..20).map(|i| if i == 0 { T1.to_string() } else { format!("t17000010{i:02}-{i}") }).collect();
     let t0 = Instant::now();
@@ -1380,7 +1387,7 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn agents_stop_ends_an_idle_process_and_writes_nothing() {
-    let sd = dir("as-bin"); perf_standin(&sd, 30);
+    let sd = dir("as-bin"); fast_standin(&sd, 30);
     let (hub, ag, _h, _w) = start("as", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
     rpc(&hub, "turn.start", json!({"thread":T1,"text":"zqshort hi"})).await;
     until(&hub, 0, 30, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await; tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1391,7 +1398,7 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
 }
 
 #[tokio::test(flavor = "multi_thread")] async fn steering_claude_logs_running_and_starts_without_a_live_process() { // Steer.go for Claude
-    let sd = dir("sc2-bin"); perf_standin(&sd, 2);
+    let sd = dir("sc2-bin"); fast_standin(&sd, 2);
     let (hub, ag, _h, _w) = start("sc2", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await; let from = len(&hub).await;
     assert!(ag.steer(T1, "zqshort steer").await.is_ok());
     let ev = until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
@@ -1606,7 +1613,7 @@ fn tree(d: &Path) -> Vec<(String, u64)> {
 #[tokio::test(flavor = "multi_thread")] async fn copy_child_probe() {
     if std::env::var("BP_COPY_PROBE").is_err() { return }
     assert!(crate::copy::on(), "the probe runs with BACKPLANE_COPY=1");
-    let sd = dir("cp-bin"); perf_standin(&sd, 2);
+    let sd = dir("cp-bin"); fast_standin(&sd, 2);
     let (hub, ag, _h, work) = start("cp", |w| {
         assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(w).status().unwrap().success());
         std::fs::write(w.join("b.kicad_pcb"), "(kicad_pcb (version 20240108))\n").unwrap();
@@ -1640,7 +1647,7 @@ fn tree(d: &Path) -> Vec<(String, u64)> {
     std::env::set_var("TZ", "Etc/UTC");
     // the agent on PATH (and as the stand-in): it writes a line to `calls` each time it is started, then runs the stand-in
     let sd = PathBuf::from(std::env::var("BP_COPY_TURNS_BIN").unwrap()); let calls = sd.join("calls"); let inner = sd.join("standin.sh");
-    std::fs::write(&inner, STANDIN.replacen("\n", "\nexport FAKE_PER=2 FAKE_CYCLE=5 FAKE_SECS=1 FAKE_LOG=/dev/null\n", 1)).unwrap();
+    std::fs::write(&inner, fast_standin_body(1)).unwrap();
     script(&sd, "claude", &format!("#!/bin/sh\necho started >> {}\nexec sh {}\n", crate::plat::fs::script_path(&calls), crate::plat::fs::script_path(&inner)));
     // the home: T1's turn was running when the hub stopped (restart.continue is on: a live hub carries it on), T2 at rest with a usage-limit resume record
     let (hub, ag, _h, _w) = start("ct", |w| { let s = running_log(w, ""); let t2 = base_log(w, 2, ""); let t2 = t2.lines().last().unwrap().to_string();
@@ -1692,7 +1699,7 @@ fn copy_turns_child(copy: bool) -> String {
 
 #[path = "core_e2e.rs"] mod core_e2e;
 #[tokio::test(flavor = "multi_thread")] async fn a_turn_starts_in_a_thread_from_a_hand_written_log_with_spaced_json() { // build/gpui/results/desktop/sendchk.events.jsonl: Python's json.dumps puts a space after every colon
-    let sd = dir("sp-bin"); perf_standin(&sd, 1); let work = dir("sp-work");
+    let sd = dir("sp-bin"); fast_standin(&sd, 1); let work = dir("sp-work");
     let log = format!("{{\"$\": \"ProjectCreated\", \"id\": \"p1\", \"title\": \"fixture\", \"root\": {}, \"at\": 1700000000}}\n{{\"$\": \"ThreadCreated\", \"id\": \"{T1}\", \"project\": \"p1\", \"title\": \"T\", \"env\": \"local\", \"branch\": \"\", \"worktree\": \"\", \"provider\": \"claude\", \"model\": \"\", \"at\": 1700000001}}\n", serde_json::to_string(&work.to_string_lossy()).unwrap());
     let (hub, ag, _h, _w) = start("sp", |_| log, |_| Cli::standin(&sd)).await; let from = len(&hub).await;
     let r = rpc(&hub, "turn.start", json!({"thread":T1,"text":"zqshort hi"})).await; assert_eq!(r["ok"], true, "a send into a spaced-JSON thread is accepted, not 'unknown thread': {r}");
@@ -1780,8 +1787,11 @@ async fn locks_up(name: &str, extra: impl FnOnce(&Path) -> String) -> (Arc<Hub>,
     let (hub, ag, mut h, w) = start(name, |w| { let x = extra(w); base_log(w, 3, &x).replace("\"provider\":\"claude\"", "\"provider\":\"codex\"") }, |_| Cli::standin(&sd)).await;
     // These tests drive the locks themselves (locks_tick where they need one): the hub's timer tick, which can land mid-test
     // on a loaded machine (a fresh holder read as one whose flock a restart lost), is let run once and then only counts.
-    let end = Instant::now() + Duration::from_secs(30);
-    while ag.lock_ticks.load(std::sync::atomic::Ordering::SeqCst) == 0 && Instant::now() < end { tokio::time::sleep(Duration::from_millis(5)).await }
+    // On a copy (BACKPLANE_COPY=1), the lock timer never starts, so do not spin 30s waiting for a tick that will never come.
+    if !crate::copy::on() {
+        let end = Instant::now() + Duration::from_secs(30);
+        while ag.lock_ticks.load(std::sync::atomic::Ordering::SeqCst) == 0 && Instant::now() < end { tokio::time::sleep(Duration::from_millis(5)).await }
+    }
     ag.lock_tick_manual.store(true, std::sync::atomic::Ordering::SeqCst);
     h.keep(sd); (hub, ag, h, w)
 }
@@ -2153,7 +2163,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
     } else {
         format!("env > \"{rec_s}/env\"; pwd > \"{rec_s}/cwd\"")
     };
-    let wrapped = STANDIN.replacen("\n", &format!("\nexport FAKE_PER=2 FAKE_CYCLE=5 FAKE_SECS=1 FAKE_LOG=\"{rec_s}/starts\"\nprintf '%s\\n' \"$@\" > \"{rec_s}/argv\"; {rec_paths}\n"), 1);
+    let wrapped = STANDIN.replacen("\n", &format!("\nexport FAKE_PER=2 FAKE_CYCLE=5 FAKE_SECS=1 FAKE_LOG=\"{rec_s}/starts\"\nprintf '%s\\n' \"$@\" > \"{rec_s}/argv\"; {rec_paths}\n"), 1).replace("[ -n \"${FAKE_SLEEP_BLOCK:-}\" ] || sleep 0.1", ":");
     script(&bin, "claude", &wrapped);
     // the person's claude is this stand-in, whatever the machine has installed: the parent puts its folder first on the hub's PATH, which `person_dirs`
     // searches before the person's login shell's (a Boat box's has a real, logged-out /usr/local/bin/claude). Checked with the hub's own lookup before any turn, so a real CLI never runs
@@ -2218,7 +2228,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
     assert_eq!(hits, ["crates/bp-plat/src/proc.rs", "src/agents/proc.rs"], "only the two proc.rs files (core and agents) name Kind::PersonTurn: {hits:?}");
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_thread_made_for_a_worktree_never_starts_in_the_project_folder() {
-    let sd = dir("wtw-bin"); perf_standin(&sd, 1);
+    let sd = dir("wtw-bin"); fast_standin(&sd, 1);
     let (hub, ag, _h, _w) = start("wtw", |w| base_log(w, 1, "").replace("\"branch\":\"\"", "\"branch\":\"imp-1\"").replace("\"env\":\"local\"", "\"env\":\"worktree\""), |_| Cli::standin(&sd)).await;
     let _ = ag; // a short wait would pass the 60 s: the thread gets its worktree first
     let from = len(&hub).await; let work2 = dir("wtw-wt");
@@ -2228,7 +2238,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
     let ev = until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await; assert!(ev.iter().any(|e| turn_is(e, "completed")), "{ev:?}"); let _ = t.await; ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_thread_whose_worktree_job_found_no_repository_starts_in_the_project_folder() {
-    let sd = dir("wts-bin"); perf_standin(&sd, 1);
+    let sd = dir("wts-bin"); fast_standin(&sd, 1);
     let (hub, ag, _h, _w) = start("wts", |w| base_log(w, 1, "").replace("\"branch\":\"\"", "\"branch\":\"imp-1\"").replace("\"env\":\"local\"", "\"env\":\"worktree\""), |_| Cli::standin(&sd)).await;
     let from = len(&hub).await;
     let h2 = hub.clone(); let t = tokio::spawn(async move { rpc(&h2, "turn.start", json!({"thread":T1,"text":"zqshort hi"})).await });
@@ -2240,7 +2250,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
     let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await; assert!(ev.iter().any(|e| turn_is(e, "completed")), "{ev:?}"); let _ = t.await; ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_model_mention_is_logged_as_refs_and_told_to_the_agent_without_changing_the_thread() {
-    let sd = dir("mn-bin"); perf_standin(&sd, 1);
+    let sd = dir("mn-bin"); fast_standin(&sd, 1);
     let (hub, ag, _h, _w) = start("mn", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await; let from = len(&hub).await;
     rpc(&hub, "turn.start", json!({"thread":T1,"text":"zqshort ask &claude/nonesuch-model about it"})).await;
     let ev = until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
@@ -2282,7 +2292,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
     assert!(String::from_utf8_lossy(&o.stdout).contains("sbs_routine_probe ... ok"), "the probe ran: {}", String::from_utf8_lossy(&o.stdout));
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_turns_text_starts_with_the_standing_rules_and_ends_with_what_it_references() {
-    let sd = dir("rl-bin"); let rec = sd.join("in.jsonl"); let inner = sd.join("standin.sh"); std::fs::write(&inner, STANDIN.replacen("\n", "\nexport FAKE_PER=2 FAKE_CYCLE=5 FAKE_SECS=1 FAKE_LOG=/dev/null\n", 1)).unwrap();
+    let sd = dir("rl-bin"); let rec = sd.join("in.jsonl"); let inner = sd.join("standin.sh"); std::fs::write(&inner, fast_standin_body(1)).unwrap();
     script(&sd, "claude", &format!("#!/bin/sh\ntee -a {} | sh {}\n", crate::plat::fs::script_path(&rec), crate::plat::fs::script_path(&inner)));
     let rule = r#"{"id":"r1","text":"Never push to main","tool":"Bash","enforce":true,"word":"ship it","at":5}"#;
     let (hub, ag, _h, _w) = start("rl", |w| base_log(w, 1, &format!("{}\n", json!({"$":"SettingSet","key":"rule.r1","value":rule,"at":1700000005}))), |_| Cli::standin(&sd)).await; let from = len(&hub).await;
@@ -2357,7 +2367,7 @@ async fn a_dollar_skill_of_the_persons_own_reaches_the_agent_as_a_slash_command_
     assert_eq!(slug_take("fix-it, now"), "fix-it"); assert_eq!(slug_take("a_b:c"), "a_b"); assert_eq!(slug_take(".x"), "");
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_references_in_a_message_are_named_to_the_agent_once_each() {
-    let sd = dir("rf-bin"); let rec = sd.join("in.jsonl"); let inner = sd.join("standin.sh"); std::fs::write(&inner, STANDIN.replacen("\n", "\nexport FAKE_PER=2 FAKE_CYCLE=5 FAKE_SECS=1 FAKE_LOG=/dev/null\n", 1)).unwrap();
+    let sd = dir("rf-bin"); let rec = sd.join("in.jsonl"); let inner = sd.join("standin.sh"); std::fs::write(&inner, fast_standin_body(1)).unwrap();
     script(&sd, "claude", &format!("#!/bin/sh\ntee -a {} | sh {}\n", crate::plat::fs::script_path(&rec), crate::plat::fs::script_path(&inner)));
     let extra = [json!({"$":"ProjectCreated","id":"p2","title":"Radio board","root":"/r/radio","at":1700000002}), json!({"$":"ThreadCreated","id":"t1700000009-7","project":"p2","title":"Fix the perf lag","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000003}),
         json!({"$":"SettingSet","key":"summary.t1700000009-7","value":"Profiling the render loop","at":1700000004}), json!({"$":"BotSet","id":"b1","name":"Ada","thread":"t1700000050-9","at":1700000005}), json!({"$":"RoomSet","id":"r1","name":"Ops Room","members":"b1","at":1700000006})];
@@ -2420,7 +2430,7 @@ fn desktop_with_response(
 
 #[tokio::test(flavor = "multi_thread")] async fn viewer_show_answers_with_what_the_viewer_then_shows() {
     let _shows = crate::present::viewer::shows_shared(); // the process's show table (present::viewer::SHOWS_TEST_LOCK)
-    let sd = dir("vs-bin"); perf_standin(&sd, 1);
+    let sd = dir("vs-bin"); fast_standin(&sd, 1);
     let (hub, ag, _h, _w) = start("vs", |w| base_log(w, 2, ""), |_| Cli::standin(&sd)).await;
     let cwd = ag.world().await.cwd(T1); std::fs::create_dir_all(std::path::Path::new(&cwd).join("mech")).unwrap(); std::fs::write(std::path::Path::new(&cwd).join("mech/a.step"), "ISO-10303-21;").unwrap();
     std::fs::write(std::path::Path::new(&cwd).join("a.kicad_pcb"), "(kicad_pcb)").unwrap();
@@ -2773,7 +2783,7 @@ impl mailroom::Mailroom for ChatRoom {
 #[tokio::test(flavor = "multi_thread")] async fn a_dictated_message_reaches_the_agent_marked_as_spoken_and_a_typed_one_does_not() {
     let sd = dir("vm-bin"); let log = sd.join("in.log");
     // the stand-in writes each line it is handed, as the agent got it
-    let body = STANDIN.replacen("\n", &format!("\nexport FAKE_PER=1 FAKE_CYCLE=1 FAKE_SECS=1 FAKE_LOG={}\n", log.display().to_string().replace('\\', "/")), 1) /* sh reads a "\\" as an escape: the path with "/" (Windows) */.replacen("    *'\"type\":\"user\"'*)\n", "    *'\"type\":\"user\"'*)\n      printf 'IN %s\\n' \"$line\" >> \"$FAKE_LOG\"\n", 1);
+    let body = STANDIN.replacen("\n", &format!("\nexport FAKE_PER=1 FAKE_CYCLE=1 FAKE_SECS=1 FAKE_LOG={}\n", log.display().to_string().replace('\\', "/")), 1) /* sh reads a "\\" as an escape: the path with "/" (Windows) */.replacen("    *'\"type\":\"user\"'*)\n", "    *'\"type\":\"user\"'*)\n      printf 'IN %s\\n' \"$line\" >> \"$FAKE_LOG\"\n", 1).replace("[ -n \"${FAKE_SLEEP_BLOCK:-}\" ] || sleep 0.1", ":");
     script(&sd, "claude", &body);
     let (hub, ag, _h, _w) = start("vm", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
     let t0 = std::time::Instant::now();

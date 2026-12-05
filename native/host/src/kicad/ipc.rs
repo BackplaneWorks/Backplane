@@ -1777,10 +1777,8 @@ mod tests {
         let gone = |pid: &str| { let r = std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap(); !r.success() };
         let ran = || -> Vec<String> { std::fs::read_to_string(&pids).unwrap_or_default().lines().map(String::from).collect() };
         // the limit the test gives the probe (the hub's own, PROBE_LIMIT, is not the test's): the hung run is killed at it, and the run that
-        // answers must start a shell and say the version within it. 1.5 s was too tight on a loaded box (a land gate at load 25-29); 5 s is
-        // not, and the test is 15 s at most. What is proven is unchanged: a run hung, was killed and reaped, the probe asked once more and
-        // that run answered; elapsed time is only bounded, generously
-        let limit = std::time::Duration::from_secs(5);
+        // answers must start a shell and say the version within it. 2 s is well above shell startup while keeping 3 hung runs under ~6.5 s.
+        let limit = std::time::Duration::from_secs(2);
         let at = std::time::Instant::now();
         let out = cli_version_within(&cli.to_string_lossy(), limit).expect("the second run answers");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "10.99.0");

@@ -2204,10 +2204,11 @@ mod tests {
         let url_b = format!("http://127.0.0.1:{port_b}");
         let hb_srv = b.hub.clone();
         let srv = tokio::spawn(async move {
+            let mut conns = tokio::task::JoinSet::new();
             loop {
                 let Ok((s, _)) = lb.accept().await else { break };
                 let h = hb_srv.clone();
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     let _ = crate::wire::serve(h, s).await;
                 });
             }
@@ -2244,11 +2245,13 @@ mod tests {
             "read-only thread_list calls must not clutter visible task rows"
         );
 
-        // 2. Drop B mid-run and issue a side-effecting far_route call -> 1 visible row in
-        // OutcomeUnknown with dot-spelled `title_key` and ONLY `check_result`.
+        // 2. Drop B mid-run cleanly (abort server + outbound WS and drop the test WS handle so
+        // far_route observes the peer drop immediately instead of waiting 20s in peerws REQ_TIMEOUT),
+        // then issue a side-effecting far_route call -> 1 visible row in OutcomeUnknown.
         srv.abort();
         conn.abort();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        peerws::disconnect_for_test(&a.home, &link_id);
+        peerws::disconnect_for_test(&b.home, &link_id);
         let res_drop = ag_a
             .far_route(
                 thread,
