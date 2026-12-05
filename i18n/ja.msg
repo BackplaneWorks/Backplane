@@ -4906,7 +4906,7 @@ mobile.enterprise.push.note = この電話の通知はこのアカウントに�
 mobile.enterprise.cloud = Cloud Hub
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
-sidebar.sections.needs = 対応が必要
+sidebar.sections.needs = 要対応
 sidebar.sections.pinned = ピン留め
 sidebar.sections.active = 進行中
 sidebar.sections.quiet = 静か
