@@ -1925,7 +1925,7 @@ struct DataThreadView: View {
                 HStack(spacing: 8) {
                     if client.has("picker") || thread?.chip.isEmpty == false {
                         let pv = (thread?.provider).flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
-                        let modelLabel = Tr.modelChip(chip)
+                        let modelLabel = DThread.modelChip(chip)
                         Button { modelSheet = true } label: {
                             HStack(spacing: 6) {
                                 if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
