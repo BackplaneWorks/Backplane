@@ -134,10 +134,19 @@ impl Session {
         inner.client.as_ref().unwrap().tools(PROBE).await.map_err(|e| client::say(&e))
     }
 
+    async fn probe_inspect(c: &Client) -> Option<Value> {
+        c.call("inspect_design", &json!({"measure":false,"sketches":false,"timeline":"summary","bodies":"names","joints":false}), PROBE)
+            .await.ok().filter(|r| !client::is_error(r)).and_then(|r| client::first_json(&r))
+    }
+
+    async fn probe_measure(c: &Client) -> Option<Value> {
+        c.call("measure", &json!({"summary":true}), PROBE)
+            .await.ok().filter(|r| !client::is_error(r)).and_then(|r| client::first_json(&r))
+    }
+
     async fn probe(c: &Client) -> (Option<Value>, Option<Value>) {
-        let i = c.call("inspect_design", &json!({"measure":false,"sketches":false,"timeline":"summary","bodies":"names","joints":false}), PROBE).await.ok().filter(|r| !client::is_error(r)).and_then(|r| client::first_json(&r));
-        let m = c.call("measure", &json!({"summary":true}), PROBE).await.ok().filter(|r| !client::is_error(r)).and_then(|r| client::first_json(&r));
-        (i, m)
+        // Pipeline inspect_design and measure concurrently over the multiplexed JSON-RPC Client.
+        tokio::join!(Self::probe_inspect(c), Self::probe_measure(c))
     }
 
     /// A stalled or dead child is replaced; what the agent is told of it.
@@ -217,22 +226,34 @@ impl Session {
             Class::Look => inner.edits_since_look = 0,
             Class::Edit | Class::Replace | Class::Write => {
                 let c = inner.client.as_ref().unwrap();
-                let (mut i, m) = Self::probe(c).await;
-                let path = i.as_ref().and_then(|i| i.get("path")).and_then(Value::as_str).map(str::to_string);
-                if class == Class::Replace { inner.source = args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).map(str::to_string); inner.design = None; inner.edits_since_look = 1 }
-                if path.is_some() { inner.design = path.clone() }
-                if class == Class::Edit {
-                    inner.edits_since_look += 1;
-                    // an edit is kept at once: the file is what a restart reopens and what the viewers follow
-                    let dirty = i.as_ref().and_then(|i| i.get("dirty")).and_then(Value::as_bool).unwrap_or(false);
-                    if let (Some(p), true, false) = (&path, dirty, crate::copy::on()) {
-                        match c.call("save", &json!({}), self.budget("save", Class::Write)).await {
-                            Ok(r) if !client::is_error(&r) => { bp.insert("saved".into(), json!(p)); if let Some(o) = i.as_mut().and_then(Value::as_object_mut) { o.insert("dirty".into(), json!(false)); } }
-                            Ok(r) => { bp.insert("not_saved".into(), json!(client::first_text(&r))); }
-                            Err(e) => { bp.insert("not_saved".into(), json!(client::say(&e))); }
+                // Pipeline `inspect_design` (+ immediate `save` on Class::Edit) concurrently with `measure`:
+                // cuts 3 serial MCP round-trips down to max(inspect + save, measure).
+                let save_budget = self.budget("save", Class::Write);
+                let is_edit = class == Class::Edit;
+                let inspect_and_save = async {
+                    let mut i = Self::probe_inspect(c).await;
+                    let path = i.as_ref().and_then(|i| i.get("path")).and_then(Value::as_str).map(str::to_string);
+                    let mut saved_note: Option<(&'static str, String)> = None;
+                    if is_edit {
+                        let dirty = i.as_ref().and_then(|i| i.get("dirty")).and_then(Value::as_bool).unwrap_or(false);
+                        if let (Some(p), true, false) = (&path, dirty, crate::copy::on()) {
+                            match c.call("save", &json!({}), save_budget).await {
+                                Ok(r) if !client::is_error(&r) => {
+                                    saved_note = Some(("saved", p.clone()));
+                                    if let Some(o) = i.as_mut().and_then(Value::as_object_mut) { o.insert("dirty".into(), json!(false)); }
+                                }
+                                Ok(r) => { saved_note = Some(("not_saved", client::first_text(&r))); }
+                                Err(e) => { saved_note = Some(("not_saved", client::say(&e))); }
+                            }
                         }
                     }
-                }
+                    (i, path, saved_note)
+                };
+                let ((i, path, saved_note), m) = tokio::join!(inspect_and_save, Self::probe_measure(c));
+                if class == Class::Replace { inner.source = args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).map(str::to_string); inner.design = None; inner.edits_since_look = 1 }
+                if path.is_some() { inner.design = path.clone() }
+                if is_edit { inner.edits_since_look += 1; }
+                if let Some((k, v)) = saved_note { bp.insert(k.into(), json!(v)); }
                 let d = h::digest(i.as_ref(), m.as_ref());
                 if class != Class::Write { let hint = h::next_hint(inner.edits_since_look, &d, inner.design.is_some()); if !hint.is_empty() { bp.insert("next".into(), json!(hint)); } }
                 bp.insert("design".into(), d);

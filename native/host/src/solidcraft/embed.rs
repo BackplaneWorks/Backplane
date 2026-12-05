@@ -57,6 +57,29 @@ pub struct Session {
     pub sync: Value,
     /// A file requested while `state == "starting"` to open as soon as the control channel is ready.
     pub pending_file: String,
+    /// Open document tabs tracked for instant A→B→A activation when on-disk `(len, mtime_ns, ctime_ns)` is unchanged.
+    /// Map: `path_key(file) -> (FileStamp, document_id)`. Always bypassed on `reload_file` or stamp change.
+    pub open_tabs: HashMap<String, ((u64, i64, i64, i64, i64), String)>,
+}
+
+fn file_stamp(path: &str) -> Option<(u64, i64, i64, i64, i64)> {
+    use crate::plat::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()))
+}
+
+fn ready_notifiers() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Notify>>> {
+    static N: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>> = OnceLock::new();
+    N.get_or_init(Default::default)
+}
+
+fn ready_notifier(root: &str) -> Arc<tokio::sync::Notify> {
+    ready_notifiers()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(path_key(root))
+        .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
+        .clone()
 }
 impl Session {
     pub fn is_live(&self) -> bool { self.pid != 0 && matches!(self.state.as_str(), "starting" | "ready" | "unresponsive") }
@@ -282,6 +305,7 @@ pub async fn call(port: u16, token: &str, method: &str, params: Value, limit: Du
     let line = request_line(1, method, &params, token);
     let io = async {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| format!("no SolidCraft is listening on port {port}: {e}"))?;
+        let _ = s.set_nodelay(true);
         s.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
         let mut r = BufReader::new(s); let mut reply = String::new();
         // event lines (no id) are not ours; the first line with an id, or a refusal, is
@@ -352,12 +376,14 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
         let tail = tail.clone();
         tokio::spawn(async move { let mut l = BufReader::new(e).lines(); while let Ok(Some(line)) = l.next_line().await { let mut t = tail.lock().unwrap(); if t.len() >= 20 { t.pop_front(); } t.push_back(line); } });
     }
-    // ready: the control channel answers
+    // ready: the control channel answers (fast exponential backoff: 15 -> 25 -> 40 -> 60 -> 100 ms)
     { let (hub, root, token) = (hub.clone(), root.to_string(), token.clone()); tokio::spawn(async move {
         let t0 = std::time::Instant::now();
+        let mut delay_ms = 15u64;
         loop {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            if with(&root, |s| s.gen != gen || s.state != "starting") { return }
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            delay_ms = match delay_ms { 15 => 25, 25 => 40, 40 => 60, _ => 100 };
+            if with(&root, |s| s.gen != gen || s.state != "starting") { ready_notifier(&root).notify_waiters(); return }
             match call(port, &token, "control.capabilities", json!({}), Duration::from_secs(5)).await {
                 Ok(_) => {
                     let pending = with(&root, |s| {
@@ -370,6 +396,7 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
                         }
                     });
                     if pending.0 {
+                        ready_notifier(&root).notify_waiters();
                         publish(&hub, &root).await;
                         if !pending.1.is_empty() && !same_path(&pending.1, &snapshot(&root).file) {
                             let fresh = super::is_design(&pending.1) && !Path::new(&pending.1).exists();
@@ -382,6 +409,7 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
                 Err(why) => {
                     // never answered: stopped, and the exit says failed with this reason
                     let hit = with(&root, |s| if s.gen == gen && s.state == "starting" { s.reason = format!("SolidCraft did not open its control channel within {} s ({why})", START_LIMIT.as_secs()); Some(s.pid) } else { None });
+                    ready_notifier(&root).notify_waiters();
                     if let Some(pid) = hit { crate::plat::proc::kill_group(pid, 15); }
                     return
                 }
@@ -411,14 +439,17 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
     Ok(())
 }
 /// Ensure the newly opened document tab is active and any Start page is dismissed.
-async fn ensure_active_doc(root: &str, open_reply: &Value, file: &str) {
+/// Returns the active `document_id` when known (so A→B→A switches can activate the open tab directly).
+async fn ensure_active_doc(root: &str, open_reply: &Value, file: &str) -> Option<String> {
     if let Some(doc_id) = open_reply.get("document_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        let _ = command(root, "document.activate", json!({"document_id": doc_id}), Duration::from_secs(10)).await;
-        return;
+        if open_reply.get("active").and_then(Value::as_bool) != Some(true) {
+            let _ = command(root, "document.activate", json!({"document_id": doc_id}), Duration::from_secs(10)).await;
+        }
+        return Some(doc_id.to_string());
     }
-    let Ok(list) = command(root, "document.list", json!({}), Duration::from_secs(5)).await else { return };
+    let Ok(list) = command(root, "document.list", json!({}), Duration::from_secs(5)).await else { return None };
     let start_page = list.get("start_page").and_then(Value::as_bool).unwrap_or(false);
-    let Some(docs) = list.get("documents").and_then(Value::as_array) else { return };
+    let Some(docs) = list.get("documents").and_then(Value::as_array) else { return None };
     let stem = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let target = docs.iter().rev().find(|d| {
         d.get("path").and_then(Value::as_str).is_some_and(|p| !p.is_empty() && same_path(p, file))
@@ -429,20 +460,55 @@ async fn ensure_active_doc(root: &str, open_reply: &Value, file: &str) {
     });
     if let Some(doc) = target {
         let active = doc.get("active").and_then(Value::as_bool).unwrap_or(false);
+        let id = doc.get("document_id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         if !active || start_page {
-            if let Some(id) = doc.get("document_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                let _ = command(root, "document.activate", json!({"document_id": id}), Duration::from_secs(10)).await;
+            if let Some(ref doc_id) = id {
+                let _ = command(root, "document.activate", json!({"document_id": doc_id}), Duration::from_secs(10)).await;
+            }
+        }
+        return id;
+    }
+    None
+}
+/// Ask the live window to show `file` (a tab of its own, made active). The session's `file` follows on success.
+/// When `force_reload` is false and `file` is already open in a tab with an identical on-disk `(len, mtime, ctime)`,
+/// activates that tab directly without re-parsing/re-tessellating from disk; any stamp change or activation error
+/// falls through to a full `doc.open`.
+async fn open_in_mode(hub: &Arc<Hub>, root: &str, file: &str, force_reload: bool) -> Result<(), String> {
+    let stamp = file_stamp(file);
+    let key = path_key(file);
+    if !force_reload {
+        if let Some(cur_stamp) = stamp {
+            let cached_doc = with(root, |s| {
+                s.open_tabs.get(&key).filter(|(st, id)| *st == cur_stamp && !id.is_empty()).map(|(_, id)| id.clone())
+            });
+            if let Some(doc_id) = cached_doc {
+                if command(root, "document.activate", json!({"document_id": doc_id}), Duration::from_secs(5)).await.is_ok() {
+                    with(root, |s| s.file = file.to_string());
+                    publish(hub, root).await;
+                    return Ok(());
+                }
+                with(root, |s| { s.open_tabs.remove(&key); });
             }
         }
     }
-}
-/// Ask the live window to show `file` (a tab of its own, made active). The session's `file` follows on success.
-async fn open_in(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
     let res = command(root, "doc.open", json!({"path": file}), Duration::from_secs(120)).await?;
-    ensure_active_doc(root, &res, file).await;
-    with(root, |s| s.file = file.to_string());
+    let doc_id = ensure_active_doc(root, &res, file).await;
+    let new_stamp = file_stamp(file).or(stamp);
+    with(root, |s| {
+        s.file = file.to_string();
+        if let (Some(st), Some(id)) = (new_stamp, doc_id) {
+            if s.open_tabs.len() >= 32 { s.open_tabs.clear(); }
+            s.open_tabs.insert(key, (st, id));
+        } else {
+            s.open_tabs.remove(&key);
+        }
+    });
     publish(hub, root).await;
     Ok(())
+}
+async fn open_in(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
+    open_in_mode(hub, root, file, false).await
 }
 /// A new design in the live window, in a tab of its own, saved at `file` at once so it has a path from its first second (the
 /// Files tab shows it, the agent's checkpoints and autosave have somewhere to write). The session's `file` follows.
@@ -529,7 +595,7 @@ pub async fn reload_file(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), S
     if !s.is_live() || s.state != "ready" {
         return Ok(());
     }
-    open_in(hub, root, file).await
+    open_in_mode(hub, root, file, true).await
 }
 
 /// Close the program of `root`: a design is saved first (its edits are the person's and the agent's work), then it is asked to end,
@@ -721,7 +787,15 @@ impl RpcHandler for EmbedRpc {
                     if let Some(path) = new {
                         let (hub, root) = (hub.clone(), root.clone());
                         tokio::spawn(async move {
-                            for _ in 0..600 { tokio::time::sleep(Duration::from_millis(150)).await; let st = snapshot(&root).state; if st == "ready" { break } if st != "starting" { return } }
+                            let notify = ready_notifier(&root);
+                            let deadline = tokio::time::Instant::now() + START_LIMIT;
+                            loop {
+                                let notified = notify.notified();
+                                let st = snapshot(&root).state;
+                                if st == "ready" { break }
+                                if st != "starting" { return }
+                                if tokio::time::timeout_at(deadline, notified).await.is_err() { return }
+                            }
                             if let Some(d) = Path::new(&path).parent() { let _ = std::fs::create_dir_all(d); }
                             match command(&root, "file.save_as", json!({"path": path}), Duration::from_secs(30)).await {
                                 Ok(_) => { with(&root, |x| x.file = path.clone()); }
@@ -1166,6 +1240,76 @@ mod tests {
         let _ = viewer.hub.request(&mut vconn, &json!({"id": 2, "m": "editor.solidcraft.close", "p": {"remote": rem_proj, "save": false}})).await;
         runtime::test_over().lock().unwrap().remove(&viewer.home);
         conn.abort();
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn open_in_reuses_open_tab_on_unchanged_and_reloads_on_edit_or_force() {
+        let dir = crate::plat::tmp::dir("sc-tab-reuse");
+        let home = dir.join("home");
+        let proj = dir.join("proj");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        let fa = proj.join("a.step");
+        let fb = proj.join("b.step");
+        std::fs::write(&fa, b"STEP-A-v1").unwrap();
+        std::fs::write(&fb, b"STEP-B-v1").unwrap();
+
+        let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log_srv = log.clone();
+        let srv = tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let log_c = log_srv.clone();
+                tokio::spawn(async move {
+                    let mut r = BufReader::new(&mut s);
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 { return }
+                    let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                    let cmd = v["params"]["command"].as_str().unwrap_or("").to_string();
+                    log_c.lock().unwrap().push(cmd.clone());
+                    let res = match cmd.as_str() {
+                        "doc.open" => {
+                            let p = v["params"]["params"]["path"].as_str().unwrap_or("");
+                            let id = if p.ends_with("a.step") { "doc-a" } else { "doc-b" };
+                            json!({"ok": true, "id": v["id"], "result": {"document_id": id, "active": true}})
+                        }
+                        "document.activate" => json!({"ok": true, "id": v["id"], "result": {"ok": true}}),
+                        _ => json!({"ok": true, "id": v["id"], "result": {}}),
+                    };
+                    let _ = s.write_all(format!("{res}\n").as_bytes()).await;
+                });
+            }
+        });
+        let root_str = proj.to_string_lossy().into_owned();
+        with(&root_str, |s| {
+            s.state = "ready".into();
+            s.pid = 4242;
+            s.port = port;
+            s.token = "tok".into();
+        });
+        let fa_s = fa.to_string_lossy().into_owned();
+        let fb_s = fb.to_string_lossy().into_owned();
+
+        // 1. Open A -> doc.open (active: true => no redundant document.activate!)
+        open_in(&hub, &root_str, &fa_s).await.unwrap();
+        // 2. Open B -> doc.open
+        open_in(&hub, &root_str, &fb_s).await.unwrap();
+        // 3. Switch back to A unchanged -> fast-path document.activate (zero doc.open!)
+        open_in(&hub, &root_str, &fa_s).await.unwrap();
+        // 4. Edit A on disk (size changes) -> MUST invalidate tab cache and call doc.open!
+        std::fs::write(&fa, b"STEP-A-v2-edited").unwrap();
+        open_in(&hub, &root_str, &fa_s).await.unwrap();
+        // 5. reload_file -> ALWAYS forces doc.open even when unchanged!
+        reload_file(&hub, &root_str, &fa_s).await.unwrap();
+
+        let cmds = log.lock().unwrap().clone();
+        assert_eq!(cmds, vec!["doc.open", "doc.open", "document.activate", "doc.open", "doc.open"]);
+
+        with(&root_str, |s| { s.state = "stopped".into(); s.pid = 0; s.open_tabs.clear(); });
         srv.abort();
     }
 }
