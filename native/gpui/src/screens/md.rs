@@ -118,70 +118,54 @@ pub fn word_ranges(s: &str, words: &[String]) -> Vec<(usize, usize)> {
     out
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct ModelChip { pub word: String, pub label: String }
-
-/// A `$skill` word of a message, drawn as a pill in the word's place: the word as written, the skill's full name, how it stands in the thread (`ok`: the
-/// agent loads it, `file`: the agent reads its SKILL.md, `missing`: no such skill), its description and its SKILL.md (the hub's `refs`, agents/skills.rs `chips`).
+/// A reference word of a message, drawn as a pill in the word's place: the word as written with its sigil (`@bot`, `>thread`, `%project`, `#room`,
+/// `&model`, `~machine`, `$skill`), what it is (`kind`), the hub's id of what it points at (a bot, thread, project or room opens from its pill), its name,
+/// its description, and for a skill how it stands in the thread (`ok`: the agent loads it, `file`: the agent reads its SKILL.md, `missing`: no such skill)
+/// and its SKILL.md (the hub's `refs`: session/mention.rs `refs_in`, agents/skills.rs `chips`).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct SkillChip { pub word: String, pub name: String, pub state: String, pub desc: String, pub path: String }
-impl SkillChip {
-    pub fn of(r: &serde_json::Value) -> Option<SkillChip> {
+pub struct RefChip { pub word: String, pub kind: String, pub id: String, pub name: String, pub state: String, pub desc: String, pub path: String }
+impl RefChip {
+    pub fn of(r: &serde_json::Value) -> Option<RefChip> {
         let g = |k: &str| r[k].as_str().unwrap_or("").to_string();
+        let (word, kind) = (g("word"), g("kind"));
+        if word.len() < 2 || !word.starts_with(['$', '@', '>', '%', '#', '&', '~']) || !matches!(kind.as_str(), "skill" | "bot" | "thread" | "project" | "room" | "model" | "machine") { return None }
+        if kind != "skill" { return Some(RefChip { name: if g("label").is_empty() { word[1..].to_string() } else { g("label") }, word, kind, id: g("id"), state: "ok".into(), desc: g("desc"), path: String::new() }) }
         // a hub from before `state` (a thread on another machine) says it in its note only
         /* i18n-ok: the hub's notes, compared */ let state = match (g("state"), g("note").as_str()) { (s, _) if !s.is_empty() => s, (_, "no such skill here") => "missing".into(), (_, "read from file") => "file".into(), _ => "ok".into() };
-        (r["kind"].as_str() == Some("skill") && g("word").starts_with('$')).then(|| SkillChip { word: g("word"), name: if g("name").is_empty() { g("word")[1..].to_string() } else { g("name") }, state, desc: g("desc"), path: g("path") })
+        Some(RefChip { name: if g("name").is_empty() { word[1..].to_string() } else { g("name") }, word, kind, id: String::new(), state, desc: g("desc"), path: g("path") })
     }
     pub fn missing(&self) -> bool { self.state == "missing" }
-    /// What pointing at the pill says: the skill's name over its description, or that there is no such skill; a skill read from its file says so.
+    /// What a click on the pill opens: a bot, a thread, a project or a room by its id (a skill opens its SKILL.md as a link does; a model and a machine open nothing).
+    pub fn opens(&self) -> Option<(String, String)> { (!self.id.is_empty() && matches!(self.kind.as_str(), "bot" | "thread" | "project" | "room")).then(|| (self.kind.clone(), self.id.clone())) }
+    /// What pointing at the pill says: its name over its description and what it is; a skill says how the agent gets it, or that there is no such skill.
     pub fn tip(&self) -> (String, String) {
-        /* i18n-ok: drawn through trs */ let state = match self.state.as_str() { "missing" => "No such skill here", "file" => "The agent reads this skill from its file", _ => "" };
-        let body = [self.desc.as_str(), state].into_iter().filter(|x| !x.is_empty()).map(|x| if x == state { crate::i18n::trs(x) } else { x.to_string() }).collect::<Vec<_>>().join("\n");
-        (format!("${}", self.name), body)
+        /* i18n-ok: drawn through trs */ let what = match (self.kind.as_str(), self.state.as_str()) { ("skill", "missing") => "No such skill here", ("skill", "file") => "The agent reads this skill from its file", ("skill", _) => "", (k, _) => k };
+        let body = [self.desc.as_str(), what].into_iter().filter(|x| !x.is_empty()).map(|x| if x == what { crate::i18n::trs(x) } else { x.to_string() }).collect::<Vec<_>>().join("\n");
+        (if self.kind == "skill" { format!("${}", self.name) } else { self.name.clone() }, body)
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum UserSeg { Span(Span), Model(ModelChip), Skill(SkillChip) }
+pub enum UserSeg { Span(Span), Pill(RefChip) }
 impl UserSeg { pub fn is_chip(&self) -> bool { !matches!(self, UserSeg::Span(_)) } }
 
-/// A person's message cut into styled text runs (`linkify` + `chips` for non-model references) and inline `ModelChip`s for resolved `&provider/model` mentions.
-/// Preserves every character of `text` in order (`Span.text` and `ModelChip.word` concatenate to `text`).
-pub fn user_segments(text: &str, other_refs: &[String], models: &[ModelChip]) -> Vec<UserSeg> {
-    user_segments_scoped(text, other_refs, models, true)
-}
-
-pub fn user_segments_scoped(text: &str, other_refs: &[String], models: &[ModelChip], allow_relative: bool) -> Vec<UserSeg> { user_segments_with(text, other_refs, models, &[], allow_relative) }
-
-/// [`user_segments_scoped`] with the message's `$skill` words as pills too (every occurrence of a word the hub gave a ref for; `screens::pills::tokens` cuts them).
-pub fn user_segments_with(text: &str, other_refs: &[String], models: &[ModelChip], skills: &[SkillChip], allow_relative: bool) -> Vec<UserSeg> {
+/// A person's message cut into styled text runs (`linkify`) and a pill for each of its reference words: every occurrence of a word the hub gave a ref
+/// for, of any sigil (`screens::pills::all_tokens` cuts them, as the hub does). Preserves every character of `text` in order (`Span.text` and
+/// `RefChip.word` concatenate to `text`).
+pub fn user_segments(text: &str, pills: &[RefChip], allow_relative: bool) -> Vec<UserSeg> {
     let linked = linkify_scoped(text, allow_relative);
-    if models.is_empty() && skills.is_empty() {
-        return chips(linked, other_refs).into_iter().map(UserSeg::Span).collect();
-    }
-    let model_words: Vec<String> = models.iter().map(|m| m.word.clone()).collect();
+    if pills.is_empty() { return linked.into_iter().map(UserSeg::Span).collect() }
     let mut out = Vec::new();
-    let plain = |t: &str, out: &mut Vec<UserSeg>| out.extend(chips(vec![Span { text: t.to_string(), style: Style::default() }], other_refs).into_iter().map(UserSeg::Span));
     for s in linked {
-        if s.style != Style::default() {
-            out.push(UserSeg::Span(s));
-            continue;
-        }
-        // the model words and the skill words of this run of plain text, in order (a skill word wins a place both claim)
-        let mut cuts: Vec<(usize, usize, UserSeg)> = if skills.is_empty() { vec![] } else {
-            super::pills::tokens(&s.text).into_iter().filter_map(|r| skills.iter().find(|k| k.word == s.text[r.clone()]).map(|k| (r.start, r.end, UserSeg::Skill(k.clone())))).collect() };
-        for (i, e) in word_ranges(&s.text, &model_words) {
-            if cuts.iter().any(|(a, b, _)| i < *b && *a < e) { continue }
-            if let Some(m) = models.iter().find(|m| m.word == s.text[i..e]) { cuts.push((i, e, UserSeg::Model(m.clone()))); }
-        }
-        cuts.sort_by_key(|c| c.0);
+        if s.style != Style::default() { out.push(UserSeg::Span(s)); continue }
         let mut at = 0;
-        for (i, e, seg) in cuts {
-            if i > at { plain(&s.text[at..i], &mut out); }
-            out.push(seg);
-            at = e;
+        for r in super::pills::all_tokens(&s.text) {
+            let Some(k) = pills.iter().find(|k| k.word == s.text[r.clone()]) else { continue };
+            if r.start > at { out.push(UserSeg::Span(Span { text: s.text[at..r.start].to_string(), style: Style::default() })); }
+            out.push(UserSeg::Pill(k.clone()));
+            at = r.end;
         }
-        if at < s.text.len() { plain(&s.text[at..], &mut out); }
+        if at < s.text.len() { out.push(UserSeg::Span(Span { text: s.text[at..].to_string(), style: Style::default() })); }
     }
     out
 }
@@ -603,39 +587,30 @@ mod link_tests {
         assert!(links("x.rs main.c version 1.2 .kicad_pcb").is_empty(), "{:?}", links("x.rs main.c version 1.2 .kicad_pcb"));
     }
     #[test] fn the_spans_keep_every_character() { let t = "a https://x.io/p, b /tmp/q é"; assert_eq!(linkify(t).iter().map(|s| s.text.as_str()).collect::<String>(), t); }
-    #[test] fn user_segments_embed_models_inline_and_keep_exact_text() {
-        let m1 = ModelChip { word: "&antigravity/gemini-4-neon".into(), label: "Gemini 4 Neon".into() };
-        let m2 = ModelChip { word: "&claude/claude-fable-5-2[1m]".into(), label: "Fable 5.2 (1M)".into() };
-        let m3 = ModelChip { word: "&claude/opus".into(), label: "Opus".into() };
-        let m4 = ModelChip { word: "&claude/opus[1m]".into(), label: "Opus (1M)".into() };
-        let txt = "swarm with &antigravity/gemini-4-neon, &claude/claude-fable-5-2[1m] and &antigravity/gemini-4-neon, plus @bot, &claude/opus[1m], Use &claude/opus: &provider/model, https://x.io?a=1&claude/opus";
-        let segs = user_segments(txt, &["@bot".into()], &[m1.clone(), m2.clone(), m3.clone(), m4.clone()]);
-        let reconstructed: String = segs.iter().map(|s| match s { UserSeg::Span(sp) => sp.text.as_str(), UserSeg::Model(m) => m.word.as_str(), UserSeg::Skill(k) => k.word.as_str() }).collect();
-        assert_eq!(reconstructed, txt);
-        let model_hits: Vec<&str> = segs.iter().filter_map(|s| match s { UserSeg::Model(m) => Some(m.label.as_str()), _ => None }).collect();
-        assert_eq!(model_hits, ["Gemini 4 Neon", "Fable 5.2 (1M)", "Gemini 4 Neon", "Opus (1M)", "Opus"]);
-        assert!(segs.iter().any(|s| matches!(s, UserSeg::Span(sp) if sp.text == "@bot" && sp.style.code)));
-        assert!(segs.iter().any(|s| matches!(s, UserSeg::Span(sp) if sp.text == "https://x.io?a=1&claude/opus" && sp.style.link.is_some())));
-        let tag_ref = ModelChip { word: "&opencode/llama3".into(), label: "Llama 3".into() };
-        assert!(!user_segments("try &opencode/llama3:8b", &[], &[tag_ref]).iter().any(|s| matches!(s, UserSeg::Model(_))));
-    }
-    #[test] fn user_segments_put_a_pill_in_the_place_of_each_skill_word() {
-        let ok = SkillChip::of(&serde_json::json!({"word": "$review", "kind": "skill", "name": "pk:review", "state": "ok", "desc": "Reviews a board.", "path": "/s/review/SKILL.md"})).unwrap();
-        let gone = SkillChip::of(&serde_json::json!({"word": "$skill-creator", "kind": "skill", "name": "skill-creator", "state": "missing", "note": "no such skill here"})).unwrap();
-        assert!(SkillChip::of(&serde_json::json!({"word": "&claude/opus", "kind": "model", "label": "Opus"})).is_none());
-        let older = SkillChip::of(&serde_json::json!({"word": "$nope-x", "kind": "skill", "label": "nope-x · no such skill here", "note": "no such skill here"})).unwrap();
+    #[test] fn user_segments_put_a_pill_in_the_place_of_each_reference_word() {
+        let j = |v: serde_json::Value| RefChip::of(&v).unwrap();
+        let ok = j(serde_json::json!({"word": "$review", "kind": "skill", "name": "pk:review", "state": "ok", "desc": "Reviews a board.", "path": "/s/review/SKILL.md"}));
+        let gone = j(serde_json::json!({"word": "$skill-creator", "kind": "skill", "name": "skill-creator", "state": "missing", "note": "no such skill here"}));
+        let older = j(serde_json::json!({"word": "$nope-x", "kind": "skill", "label": "nope-x · no such skill here", "note": "no such skill here"}));
         assert!(older.missing() && older.name == "nope-x", "an older hub's chip says it in its note");
-        let model = ModelChip { word: "&claude/opus".into(), label: "Opus".into() };
-        let txt = "Do we have a $skill-creator skill? Run $review, then ($review) with &claude/opus; not $review/x or a$review or $review.md";
-        let segs = user_segments_with(txt, &[], &[model], &[ok.clone(), gone.clone()], true);
-        let back: String = segs.iter().map(|s| match s { UserSeg::Span(sp) => sp.text.as_str(), UserSeg::Model(m) => m.word.as_str(), UserSeg::Skill(k) => k.word.as_str() }).collect();
+        let model = j(serde_json::json!({"word": "&claude/opus[1m]", "kind": "model", "id": "", "label": "Opus (1M)"}));
+        let bot = j(serde_json::json!({"word": "@bible-bot", "kind": "bot", "id": "h|b1", "label": "Bible Bot", "desc": "Reads the good book."}));
+        let thread = j(serde_json::json!({"word": ">fix-perf-lag", "kind": "thread", "id": "h|t1", "label": "Fix perf lag", "desc": "Rocket Lab"}));
+        let project = j(serde_json::json!({"word": "%rocket-lab", "kind": "project", "id": "h|p1", "label": "Rocket Lab"}));
+        let room = j(serde_json::json!({"word": "#lab", "kind": "room", "id": "h|r1", "label": "Lab"}));
+        assert!(RefChip::of(&serde_json::json!({"word": "@x", "kind": "odd"})).is_none() && RefChip::of(&serde_json::json!({"word": "", "kind": "bot"})).is_none());
+        let txt = "Ask @bible-bot about >fix-perf-lag in (%rocket-lab), post to #lab with [&claude/opus[1m]]. Do we have a $skill-creator skill? Run $review; not $review/x, a@bible-bot, @ghost or https://x.io/?a=1&claude/opus[1m]";
+        let all = [ok.clone(), gone.clone(), model, bot.clone(), thread.clone(), project, room];
+        let segs = user_segments(txt, &all, true);
+        let back: String = segs.iter().map(|s| match s { UserSeg::Span(sp) => sp.text.as_str(), UserSeg::Pill(k) => k.word.as_str() }).collect();
         assert_eq!(back, txt, "every character is kept, in order");
-        let pills: Vec<(&str, bool)> = segs.iter().filter_map(|s| match s { UserSeg::Skill(k) => Some((k.word.as_str(), k.missing())), _ => None }).collect();
-        assert_eq!(pills, [("$skill-creator", true), ("$review", false), ("$review", false)], "each occurrence, and only whole words");
-        assert!(segs.iter().any(|s| matches!(s, UserSeg::Model(m) if m.label == "Opus")));
-        assert_eq!(ok.tip().0, "$pk:review"); assert_eq!(ok.tip().1, "Reviews a board.");
-        assert_eq!(gone.tip().1, "No such skill here");
-        assert!(user_segments_with("plain $review", &[], &[], &[], true).iter().all(|s| !s.is_chip()), "no ref, no pill");
+        let pills: Vec<(&str, &str)> = segs.iter().filter_map(|s| match s { UserSeg::Pill(k) => Some((k.word.as_str(), k.kind.as_str())), _ => None }).collect();
+        assert_eq!(pills, [("@bible-bot", "bot"), (">fix-perf-lag", "thread"), ("%rocket-lab", "project"), ("#lab", "room"), ("&claude/opus[1m]", "model"), ("$skill-creator", "skill"), ("$review", "skill")], "each kind, whole words only, and not inside a link");
+        assert!(segs.iter().any(|s| matches!(s, UserSeg::Span(sp) if sp.style.link.is_some() && sp.text.contains("&claude/opus"))));
+        assert_eq!(ok.tip(), ("$pk:review".to_string(), "Reviews a board.".to_string())); assert_eq!(gone.tip().1, "No such skill here");
+        assert_eq!(bot.tip(), ("Bible Bot".to_string(), "Reads the good book.\nbot".to_string())); assert_eq!(thread.tip().1, "Rocket Lab\nthread");
+        assert_eq!((bot.opens(), thread.opens(), ok.opens()), (Some(("bot".into(), "h|b1".into())), Some(("thread".into(), "h|t1".into())), None), "a bot and a thread open from their pill");
+        assert!(user_segments("plain $review and @bible-bot", &[], true).iter().all(|s| !s.is_chip()), "no ref, no pill");
     }
     #[test] fn plain_fallback_parses_inline_code_file_links_and_fenced_blocks() {
         let bs = plain_fallback("See `EPC2306` and `/etc/hosts`:\n```bash\necho ok\n```\nDone.");

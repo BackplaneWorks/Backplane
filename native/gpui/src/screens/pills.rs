@@ -1,6 +1,6 @@
-//! `$skill` words drawn as pills, in a sent message and in the draft. The text keeps its characters (`$name`), so what is copied, sent and undone is the
-//! text as written; these functions only say which words are pills and how the caret treats one. The same rules are in the hub (agents/skills.rs
-//! `mention_tokens`), the web client (web/src/skill-pills.ts) and both phone apps; test/fixtures/skill_pills.json holds the cases all of them pass.
+//! Reference words drawn as pills, in a sent message and in the draft: `@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine` and `$skill`. The text
+//! keeps its characters, so what is copied, sent and undone is the text as written; these functions only say which words are pills and how the caret treats one. The same rules are in the hub (agents/skills.rs
+//! `mention_tokens`, session/mention.rs `sigil_words`), the web client (web/src/skill-pills.ts) and both phone apps; test/fixtures/skill_pills.json holds the cases all of them pass.
 //! Offsets are bytes here; a word is ASCII, so its length is the same in every client.
 use std::ops::Range;
 
@@ -25,11 +25,39 @@ pub fn tokens(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// Whether `text` may have a reference word at all (a sigil in it).
+pub fn has_sigil(text: &str) -> bool { text.contains(['$', '@', '>', '%', '#', '&', '~']) }
+/// The other reference words of `text` (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`), as the hub cuts them (session/mention.rs
+/// `sigil_words`): a run with no white space, its opening brackets and quotes off the front, its punctuation (and a `]` no `[` opens) off the end, that
+/// starts with a sigil and has something after it.
+pub fn ref_tokens(text: &str) -> Vec<Range<usize>> {
+    let mut out = vec![]; let mut at = 0;
+    for raw in text.split(|c: char| c.is_whitespace()) {
+        let base = at; at += raw.len() + text[at + raw.len()..].chars().next().map_or(0, char::len_utf8);
+        let w0 = raw.trim_start_matches(|c| matches!(c, '(' | '[' | '"' | '\'' | '`')); let start = base + raw.len() - w0.len();
+        let mut w = w0;
+        loop {
+            let t = w.trim_end_matches(|c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | ')' | '"' | '\'' | '`'));
+            if t.len() < w.len() { w = t; continue }
+            if w.ends_with(']') && w.bytes().filter(|&b| b == b']').count() > w.bytes().filter(|&b| b == b'[').count() { w = &w[..w.len() - 1]; continue }
+            break;
+        }
+        if w.len() > 1 && matches!(w.chars().next(), Some('@' | '>' | '%' | '#' | '&' | '~')) { out.push(start..start + w.len()); }
+    }
+    out
+}
+/// Every reference word of `text`, in order: its `$skill` words and the words of the other sigils.
+pub fn all_tokens(text: &str) -> Vec<Range<usize>> {
+    let mut out = ref_tokens(text);
+    if text.contains('$') { out.extend(tokens(text)); out.sort_by_key(|r| r.start); }
+    out
+}
+
 /// The word being typed (its start), which stays plain text until the caret leaves it: `prev` is the one before this change. A change that types
 /// inside a word (no white space, not the whole word at once) makes that word live; a deletion keeps the live word live; anything else (a paste of a
 /// whole word, a pick, the caret going elsewhere) ends it.
 pub fn next_live(prev: Option<usize>, old: &str, new: &str, caret: usize) -> Option<usize> {
-    let toks = tokens(new);
+    let toks = all_tokens(new);
     let holds = |t: &Range<usize>| caret > t.start && caret <= t.end;
     let kept = || prev.and_then(|p| toks.iter().find(|t| t.start == p)).filter(|t| holds(t)).map(|t| t.start);
     if old == new { return kept() }
@@ -47,7 +75,7 @@ pub fn next_live(prev: Option<usize>, old: &str, new: &str, caret: usize) -> Opt
 
 /// The words drawn as pills: those the hub has a word about (`known`), but for the one being typed.
 pub fn pill_ranges(text: &str, known: impl Fn(&str) -> bool, live: Option<usize>) -> Vec<Range<usize>> {
-    tokens(text).into_iter().filter(|t| Some(t.start) != live && known(&text[t.clone()])).collect()
+    all_tokens(text).into_iter().filter(|t| Some(t.start) != live && known(&text[t.clone()])).collect()
 }
 
 fn inside(pills: &[Range<usize>], at: usize) -> Option<&Range<usize>> { pills.iter().find(|p| at > p.start && at < p.end) }
@@ -74,21 +102,21 @@ pub fn step_over(pills: &[Range<usize>], caret: usize, dir: i32) -> Option<usize
     if dir < 0 { pills.iter().find(|p| p.end == caret).map(|p| p.start) } else { pills.iter().find(|p| p.start == caret).map(|p| p.end) }
 }
 
-/// A draft's pills as its box keeps them: the words the hub has a word about (each with whether it names no skill) and the word being typed. The box
+/// A draft's pills as its box keeps them: the reference words the hub has a word about (each with whether it is a `$word` that names no skill) and the word being typed. The box
 /// asks this before and after every key and click, so a pill is one thing to the caret and the word under the caret is text until it is left.
 #[derive(Clone, Debug, Default)]
 pub struct Draft { pub known: Vec<(String, bool)>, pub live: Option<usize> }
 impl Draft {
     /// The pills of `text` and whether each names no skill.
     pub fn marks(&self, text: &str) -> Vec<(Range<usize>, bool)> {
-        if self.known.is_empty() || !text.contains('$') { return vec![] }
-        tokens(text).into_iter().filter(|t| Some(t.start) != self.live).filter_map(|t| self.known.iter().find(|(w, _)| *w == text[t.clone()]).map(|(_, m)| (t, *m))).collect()
+        if self.known.is_empty() || !has_sigil(text) { return vec![] }
+        all_tokens(text).into_iter().filter(|t| Some(t.start) != self.live).filter_map(|t| self.known.iter().find(|(w, _)| *w == text[t.clone()]).map(|(_, m)| (t, *m))).collect()
     }
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> { self.marks(text).into_iter().map(|(r, _)| r).collect() }
     /// After a key or a click changed `ed` (its text was `old`, its caret at `old_head`): the word being typed is found again, and a caret or a
     /// selection's end left inside a pill goes to an edge: outward for a selection, the nearer edge for a click (`nearest`), else the way the caret went.
     pub fn settle(&mut self, ed: &mut super::edit::Editor, old: &str, old_head: usize, nearest: bool) {
-        if !old.contains('$') && !ed.text().contains('$') { self.live = None; return }
+        if !has_sigil(old) && !has_sigil(ed.text()) { self.live = None; return }
         self.live = next_live(self.live, old, ed.text(), ed.head());
         if old != ed.text() { return }
         let pills = self.ranges(ed.text()); if pills.is_empty() { return }
@@ -116,7 +144,7 @@ impl Draft {
 pub fn remember(known: &mut Vec<(String, bool)>, refs: &[(String, bool)], draft: &str, in_sync: bool) -> bool {
     let was = known.clone();
     for r in refs { match known.iter_mut().find(|k| k.0 == r.0) { Some(k) => k.1 = r.1, None => known.push(r.clone()) } }
-    if in_sync { let words: Vec<&str> = tokens(draft).into_iter().map(|t| &draft[t]).collect(); known.retain(|k| !words.contains(&k.0.as_str()) || refs.iter().any(|r| r.0 == k.0)); }
+    if in_sync { let words: Vec<&str> = all_tokens(draft).into_iter().map(|t| &draft[t]).collect(); known.retain(|k| !words.contains(&k.0.as_str()) || refs.iter().any(|r| r.0 == k.0)); }
     if known.len() > 200 { let n = known.len() - 200; known.drain(..n); }
     *known != was
 }
@@ -138,6 +166,20 @@ mod tests {
             assert_eq!(Value::Array(got), c["want"], "{text:?}");
         }
         assert_eq!(tokens("日本語 $pdf と"), vec![10..14], "bytes past text that is not ASCII");
+    }
+    #[test] fn the_words_of_the_other_sigils_and_all_of_them_together() {
+        let all = cases();
+        for c in all["words"].as_array().unwrap() {
+            let text = c["text"].as_str().unwrap();
+            let got: Vec<Value> = ref_tokens(text).into_iter().map(|r| json!([r.start, r.end, &text[r]])).collect();
+            assert_eq!(Value::Array(got), c["want"], "{text:?}");
+        }
+        for c in all["all"].as_array().unwrap() {
+            let text = c["text"].as_str().unwrap();
+            let got: Vec<Value> = all_tokens(text).into_iter().map(|r| json!([r.start, r.end, &text[r]])).collect();
+            assert_eq!(Value::Array(got), c["want"], "{text:?}");
+        }
+        assert_eq!(ref_tokens("日本 @bub\n\t>x-y。"), vec![7..11, 13..20], "bytes; a full stop of another script is part of the run, as the hub has it");
     }
     #[test] fn the_word_being_typed_stays_text() {
         for c in cases()["live"].as_array().unwrap() {
@@ -177,6 +219,13 @@ mod tests {
         assert_eq!((d.live, d.marks(ed.text())), (None, vec![(4..8, false)]), "a space ends it: a pill");
         typed(&mut d, &mut ed, "and $made-up, ok");
         assert_eq!(d.marks(ed.text()), vec![(4..8, false), (13..21, true)], "a word that names no skill is a pill too, marked so");
+        let mut d = draft(&[("@bub", false), (">fix-perf-lag", false)]); let mut ed = crate::screens::edit::Editor::new("");
+        typed(&mut d, &mut ed, "ask @bub");
+        assert_eq!((d.live, d.marks(ed.text())), (Some(4), vec![]), "any sigil's word is text while it is typed");
+        typed(&mut d, &mut ed, ", see >fix-perf-lag and @ghost ");
+        assert_eq!(d.marks(ed.text()), vec![(4..8, false), (14..27, false)], "a comma ends it; a word the hub has no word about stays text");
+        key(&mut d, &mut ed, |_, e| e.place(27, false));
+        key(&mut d, &mut ed, |d, e| if !d.remove(e, -1) { e.backspace(false) }); assert_eq!(ed.text(), "ask @bub, see  and @ghost ", "Backspace removes a thread's pill whole");
     }
     #[test] fn the_caret_crosses_a_pill_and_backspace_removes_it() {
         let mut d = draft(&[("$pdf", false)]); let mut ed = crate::screens::edit::Editor::new("use $pdf now"); ed.place(9, false);

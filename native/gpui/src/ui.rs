@@ -392,51 +392,13 @@ fn chip(light: bool, label: String) -> Div {
     div().px_3().py_1().flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).whitespace_nowrap().child(label)
 }
 
-/// References kept as cards under a message (`bot`, `thread`, `project`, `room`, `machine`, plus any model ref that was not rendered inline). A `$skill`
-/// word never is: its pill is drawn in the word's place in the message (`inline` holds the words drawn there).
-fn card_refs<'a>(refs: &'a Value, inline: &std::collections::HashSet<String>) -> Vec<&'a Value> {
-    refs.as_array().into_iter().flatten().filter(|r| {
-        r["kind"].as_str() != Some("skill") && !(r["kind"].as_str() == Some("model") && r["word"].as_str().is_some_and(|w| inline.contains(w)))
-    }).collect()
-}
-
-/// What a `$skill` pill of a message says while the pointer is on it: the skill's name over its description (or that there is no such skill), under the pill.
+/// What a pill of a message says while the pointer is on it: its name over its description and what it is (a skill: or that there is no such skill), under the pill.
 fn skill_tip(light: bool, at: Bounds<Pixels>, tip: &(String, String)) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let card = div().max_w(crate::scale::tpx(380.)).px_2().py_1().flex().flex_col().bg(c("panel")).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("text"))
         .child(div().font_weight(FontWeight::BOLD).child(tip.0.clone()))
         .children(tip.1.lines().map(|l| div().text_color(c("dim")).child(l.to_string())).collect::<Vec<_>>());
     deferred(anchored().position(point(at.left(), at.bottom() + px(4.))).snap_to_window_with_margin(px(8.)).child(card)).with_priority(2).into_any_element()
-}
-
-/// A message's references as little cards under it: a bot, thread, project or room goes there on a click; any non-inline model ref is named too.
-fn ref_cards(cx: &mut Context<Backplane>, light: bool, mid: &str, refs: &Value, inline_models: &std::collections::HashSet<String>) -> Option<Div> {
-    let list = card_refs(refs, inline_models);
-    if list.is_empty() { return None }
-    let c = |n: &str| theme::color(light, n);
-    let mut row = div().flex().flex_wrap().gap_2();
-    for (i, r) in list.iter().enumerate() {
-        let (kind, id, label, word) = (string(r, "kind"), string(r, "id"), string(r, "label"), string(r, "word"));
-        let mark = word.chars().next().map(String::from).unwrap_or_default();
-        let go = !id.is_empty();
-        let mut card = div().id(SharedString::from(format!("ref-{mid}-{i}"))).flex().items_center().gap_2().px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.))
-            .child(div().text_color(c(if kind == "bot" { "accent" } else { "ok" })).font_weight(FontWeight::BOLD).child(mark))
-            .child(div().max_w(px(220.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
-            .child(div().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(trs(&kind)));
-        if go {
-            card = card.cursor_pointer().hover(|s| s.bg(c("raise"))).on_click(cx.listener(move |this, _, window, cx| {
-                match kind.as_str() {
-                    "bot" => this.go("bot", id.clone(), cx),
-                    "room" => this.go("room", id.clone(), cx),
-                    "project" => { this.open_project(id.rsplit('|').next().unwrap_or(&id).to_string(), cx); }
-                    _ => { this.select(id.clone(), window, cx); }
-                }
-                cx.notify();
-            }));
-        }
-        row = row.child(card);
-    }
-    Some(row)
 }
 
 /// "Replying to ..." over the composer: its first line, a click goes to the message, × drops it.
@@ -671,29 +633,15 @@ impl Backplane {
         };
         let row: AnyElement = match kind {
             "user" => {
-                let mut model_chips = Vec::new();
-                let mut skill_chips = Vec::new();
-                let mut other_ref_words = Vec::new();
-                for r in e["refs"].as_array().into_iter().flatten() {
-                    let word = string(r, "word");
-                    if word.is_empty() { continue }
-                    if let Some(k) = crate::screens::md::SkillChip::of(r) {
-                        skill_chips.push(k);
-                    } else if r["kind"].as_str() == Some("model") {
-                        let label = string(r, "label");
-                        if !label.is_empty() { model_chips.push(crate::screens::md::ModelChip { word, label }); }
-                    } else {
-                        other_ref_words.push(word);
-                    }
-                }
-                let (body, inline_models) = crate::screens::timeline::user_text_with_models_cached(&mut self.screens.parsed, &id, &reg, light, &text, &other_ref_words, &model_chips, &skill_chips, allow_rel);
-                let wide = crate::screens::timeline::bubble_full_width_with_chips(&text, &e["attachments"], !inline_models.is_empty());
+                // the message's reference words (`@bot >thread %project #room &model ~machine $skill`): a pill in each one's place
+                let pills: Vec<crate::screens::md::RefChip> = e["refs"].as_array().into_iter().flatten().filter_map(crate::screens::md::RefChip::of).collect();
+                let (body, has_pills) = crate::screens::timeline::user_text_with_pills_cached(&mut self.screens.parsed, &id, &reg, light, &text, &pills, allow_rel);
+                let wide = crate::screens::timeline::bubble_full_width_with_chips(&text, &e["attachments"], has_pills);
                 let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, self.screens.attacher.target.as_ref(), &self.screens.images);
                 // r05: a follow-up the agent has not read yet: its text a step dimmer, its time ("not read yet · 06:13") in the queued colour
                 let unread = e["unread"] == true;
                 let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, false, unread).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("um-{id}"))));
                 let tools = msg_tools(cx, light, &id, &text, del);
-                let cards = ref_cards(cx, light, &id, &e["refs"], &inline_models);
                 let spoken = crate::screens::voice::bubble_mark(cx, light, &self.screens.voice, &id, &e["voice"]);
                 // Restore to before this (the hub's `restore`: the snapshot before the turn this message started): on hover; its confirm shows the snapshot
                 let group = SharedString::from(format!("um-{id}"));
@@ -713,9 +661,9 @@ impl Backplane {
                 // A text that may wrap sits in block layout like a reply's (a shrink-to-fit flex bubble measured it at one width and painted it at another);
                 // a message of short lines keeps the snug flex bubble.
                 if wide {
-                    row.child(div().w_full().max_w(px(640.)).ml_auto().px_3().py_2().bg(c("raise")).border_1().border_color(c("line")).children(reply_to).child(body).children(cards.map(|k| k.mt_1())).children(atts.into_iter().map(|a| div().mt_1().child(a))).child(div().mt_1().child(stamp_row))).children(confirm.map(|k| div().w_full().max_w(px(640.)).ml_auto().mt_1().child(k))).into_any_element()
+                    row.child(div().w_full().max_w(px(640.)).ml_auto().px_3().py_2().bg(c("raise")).border_1().border_color(c("line")).children(reply_to).child(body).children(atts.into_iter().map(|a| div().mt_1().child(a))).child(div().mt_1().child(stamp_row))).children(confirm.map(|k| div().w_full().max_w(px(640.)).ml_auto().mt_1().child(k))).into_any_element()
                 } else {
-                    row.flex().flex_col().items_end().child(div().max_w(px(640.)).px_3().py_2().bg(c("raise")).border_1().border_color(c("line")).flex().flex_col().gap_1().children(reply_to).child(body).children(cards).children(atts).child(stamp_row)).children(confirm.map(|k| div().max_w(px(640.)).mt_1().child(k))).into_any_element()
+                    row.flex().flex_col().items_end().child(div().max_w(px(640.)).px_3().py_2().bg(c("raise")).border_1().border_color(c("line")).flex().flex_col().gap_1().children(reply_to).child(body).children(atts).child(stamp_row)).children(confirm.map(|k| div().max_w(px(640.)).mt_1().child(k))).into_any_element()
                 }
             }
             "fold" => {
@@ -1319,15 +1267,11 @@ impl Render for Backplane {
                     this.input.focus_handle(cx).focus(window); cx.notify();
                 }))));
         }
-        // the reference words the hub has offered become chips in the draft (it knows them as models, bots, threads...)
-        { let fresh: Vec<String> = skills.into_iter().flatten().filter_map(|s| s.get("word").and_then(Value::as_str)).filter(|w| w.len() > 1 && w.starts_with(|c| matches!(c, '@' | '>' | '%' | '#' | '&' | '~'))).map(String::from).collect();
-          let mut changed = false;
-          for w in fresh { if !self.screens.known_refs.contains(&w) { self.screens.known_refs.push(w); changed = true; } }
-          if changed { self.screens.known_refs.sort_by_key(|w| std::cmp::Reverse(w.len())); self.screens.known_refs.truncate(300); let k = self.screens.known_refs.clone(); self.input.update(cx, |i, cx| { i.chips = k; cx.notify(); }); } }
-        // the draft's `$skill` words as the hub knows them (`draftRefs`): the box draws each as a pill in the word's place; a popup row's `$word` is a skill too
+        // the draft's reference words as the hub knows them (`draftRefs`: every sigil): the box draws each as a pill in the word's place; a word the
+        // popup offers is a reference too (a row just picked is a pill before the hub's next answer)
         { if self.screens.draft_skills.0 != self.selected { self.screens.draft_skills = (self.selected.clone(), vec![]); }
-          let mut refs: Vec<(String, bool)> = thread["draftRefs"].as_array().into_iter().flatten().filter_map(|r| crate::screens::md::SkillChip::of(r)).map(|k| { let m = k.missing(); (k.word, m) }).collect();
-          for w in skills.into_iter().flatten().filter_map(|s| s.get("word").and_then(Value::as_str)).filter(|w| w.len() > 1 && w.starts_with('$') && !w.contains(['!', '/', '?'])) { if !refs.iter().any(|r| r.0 == w) { refs.push((w.to_string(), false)); } }
+          let mut refs: Vec<(String, bool)> = thread["draftRefs"].as_array().into_iter().flatten().filter_map(crate::screens::md::RefChip::of).map(|k| { let m = k.missing(); (k.word, m) }).collect();
+          for w in skills.into_iter().flatten().filter_map(|s| s.get("word").and_then(Value::as_str)).filter(|w| w.len() > 1 && w.starts_with(['$', '@', '>', '%', '#', '&', '~']) && !w.starts_with("$install") && !w.starts_with("$replace") && !w.contains(char::is_whitespace)) { if !refs.iter().any(|r| r.0 == w) { refs.push((w.to_string(), false)); } }
           let in_sync = thread["draft"].as_str() == Some(self.input.read(cx).content.as_ref());
           if crate::screens::pills::remember(&mut self.screens.draft_skills.1, &refs, thread["draft"].as_str().unwrap_or(""), in_sync) || self.screens.draft_skills.1.is_empty() {
               let k = self.screens.draft_skills.1.clone(); self.input.update(cx, |i, cx| { i.set_skills(k, cx); }); } }
@@ -2446,23 +2390,6 @@ mod home_tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
-    }
-
-    #[test]
-    fn card_refs_excludes_inline_model_cards_and_keeps_others() {
-        let refs = json!([
-            {"word": "&antigravity/gemini-4-neon", "kind": "model", "id": "", "label": "Gemini 4 Neon"},
-            {"word": "&claude/unmatched", "kind": "model", "id": "", "label": "Unmatched"},
-            {"word": "@designer", "kind": "bot", "id": "h|b1", "label": "Designer"},
-            {"word": ">fix-bug", "kind": "thread", "id": "h|t1", "label": "Fix bug"}
-        ]);
-        let inline: std::collections::HashSet<String> = ["&antigravity/gemini-4-neon".to_string()].into_iter().collect();
-        let kept = super::card_refs(&refs, &inline);
-        assert_eq!(kept.len(), 3);
-        assert_eq!(kept[0]["word"], "&claude/unmatched");
-        assert_eq!(kept[1]["kind"], "bot");
-        assert_eq!(kept[2]["kind"], "thread");
-        assert!(super::card_refs(&json!([{"word":"&claude/opus","kind":"model","id":"","label":"Opus"}]), &["&claude/opus".to_string()].into_iter().collect()).is_empty());
     }
 
     #[test]
