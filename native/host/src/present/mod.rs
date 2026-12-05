@@ -40,6 +40,7 @@ pub mod merged;
 pub mod sections;
 pub mod home;
 pub mod fleet;
+pub mod bot_tasks;
 pub mod linkopen;
 pub mod filelink;
 mod native_sidebar;
