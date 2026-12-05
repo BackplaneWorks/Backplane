@@ -86,16 +86,18 @@ final class MoveHere: XCTestCase {
             shot(base + "too-large")
             return
         }
-        let first = lang == "ja" ? "削除するメッセージ" : "Remove this message"
-        let second = lang == "ja" ? "応答後に届くメッセージ" : "Deliver this when back"
+        let first = "120"
+        let second = "240"
         sendMessage(first)
         XCTAssertTrue(waitForStatus("hub-b"))
         XCTAssertTrue(status.label.contains("Bub"))
         XCTAssertEqual(edit.count, 1)
         XCTAssertEqual(remove.count, 1)
         shot(base + "waiting")
+        sleep(2)
         remove.firstMatch.tap()
         XCTAssertTrue(waitForRemoval())
+        XCTAssertFalse(app.staticTexts["120"].exists)
         shot(base + "removed")
         sendMessage(second)
         XCTAssertTrue(waitForStatus("hub-b"))

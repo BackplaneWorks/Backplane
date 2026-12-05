@@ -1369,6 +1369,11 @@ final class DataClient {
         default:
             do {
                 let r: DQueueActReply = try await call("queue.act", ["thread": tid, "action": b.action, "value": b.value])
+                // A far send's immediate reply can still be cached as a conversation entry.
+                if b.action == "o-remove" || b.action == "o-edit" {
+                    let msg = b.value.split(separator: "\u{1f}", maxSplits: 1).first.map(String.init) ?? b.value
+                    dropEntry(tid, msg)
+                }
                 if (b.action == "q-edit" || b.action == "o-edit"), let t = r.text, !t.isEmpty { backToDraft(tid, t) }
             } catch { queueError[tid] = (error as? DError)?.message ?? error.localizedDescription }
             await loadQueue(tid)
