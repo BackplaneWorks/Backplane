@@ -73,9 +73,26 @@ fn solidcraft_cli_and_env(stage: &std::path::Path) -> Option<(std::path::PathBuf
 
 /// Convert `.sc`/`.solidcraft` and non-STEP CAD/mesh files straight to a cached GLB via bounded `solidcraft-cli run` for Mobile/Web 3D viewing.
 fn cad_to_cached_glb(path: &str) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
     use sha2::{Digest, Sha256};
-    let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    static CAD_KEYS: std::sync::Mutex<Option<std::collections::HashMap<(String, String), String>>> = std::sync::Mutex::new(None);
+    let rev = revision(path);
+    let hash = if !rev.is_empty() {
+        let key = (path.to_string(), rev);
+        if let Some(hit) = CAD_KEYS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).cloned()) {
+            hit
+        } else {
+            let bytes = std::fs::read(path).ok()?;
+            let h: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+            let mut g = CAD_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+            let m = g.get_or_insert_with(Default::default);
+            if m.len() > 4096 { m.clear(); }
+            m.insert(key, h.clone());
+            h
+        }
+    } else {
+        let bytes = std::fs::read(path).ok()?;
+        Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect()
+    };
     let dir = stepglb::cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     let glb_path = in_dir(&dir, &format!("sc-{hash}.glb"));
@@ -234,6 +251,53 @@ pub fn warm(path: &str, tools: &[Mesher]) -> bool {
 }
 /// Pv.child.solid: what `--plot KIND FILE INFOS` does for a 3D model. The note (parts without a model) goes to `infos`, as the child left it.
 pub fn read(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos: &str) -> Got { read_streaming(kind, path, cli, tools, infos, None, false, None) }
+/// Bounded in-memory LRU cache of decoded `Plot`s keyed by `(glb_path, file_revision, step)`.
+/// Eliminates repeated GLB disk reads, glTF parsing, decimation, and zigzag encoding on warm reopens
+/// and A→B→A switches while invalidating automatically whenever the GLB's filesystem revision changes.
+const PLOT_CACHE_MAX_ENTRIES: usize = 16;
+const PLOT_CACHE_MAX_BYTES: usize = 64 << 20;
+
+struct CachedPlot {
+    key: (String, String, bool),
+    bytes: usize,
+    plot: Plot,
+}
+
+fn plot_cache() -> &'static std::sync::Mutex<Vec<CachedPlot>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<CachedPlot>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn plot_approx_bytes(p: &Plot) -> usize {
+    p.solid.as_ref().map_or(0, |s| s.d.len() + s.faces.len())
+        + p.cs.iter().map(|c| c.d.len()).sum::<usize>()
+        + 256
+}
+
+fn plot_cache_get(out: &str, rev: &str, step: bool) -> Option<Plot> {
+    if rev.is_empty() { return None }
+    let mut g = plot_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let idx = g.iter().position(|e| e.key.0 == out && e.key.1 == rev && e.key.2 == step)?;
+    let entry = g.remove(idx);
+    let cloned = entry.plot.clone();
+    g.push(entry); // MRU at tail
+    Some(cloned)
+}
+
+fn plot_cache_put(out: &str, rev: &str, step: bool, plot: Plot) {
+    if rev.is_empty() { return }
+    let bytes = plot_approx_bytes(&plot);
+    if bytes > PLOT_CACHE_MAX_BYTES { return }
+    let mut g = plot_cache().lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|e| !(e.key.0 == out && e.key.2 == step));
+    g.push(CachedPlot { key: (out.to_string(), rev.to_string(), step), bytes, plot });
+    let mut total: usize = g.iter().map(|e| e.bytes).sum();
+    while g.len() > PLOT_CACHE_MAX_ENTRIES || (total > PLOT_CACHE_MAX_BYTES && g.len() > 1) {
+        let old = g.remove(0);
+        total = total.saturating_sub(old.bytes);
+    }
+}
+
 /// `read`, a STEP not meshed yet streaming its parts to `on` while it is (a cached one, a board or a GLB says nothing there). `fine`: a
 /// STEP refined around that box (its solids there meshed finer: `stepglb::Detail::refined`), kept as a mesh of its own. `asked`: the
 /// person asked for this model past the size limit (`solid::fits_asked`).
@@ -257,7 +321,17 @@ pub fn read_streaming(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos:
     plotgen::write_infos(infos, &missing_note(&r.out));
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     if !solid::fits_asked(size, step, asked) { return fail(solid::big_for(size, step, asked)) }
-    match plot_of(&std::fs::read(&out).unwrap_or_default(), step) { Ok(p) => Got { code: 0, text: String::new(), plot: Some(p) }, Err(_) => fail(solid::big_for(size, step, asked)) }
+    let out_rev = revision(&out);
+    if let Some(cached_plot) = plot_cache_get(&out, &out_rev, step) {
+        return Got { code: 0, text: String::new(), plot: Some(cached_plot) };
+    }
+    match plot_of(&std::fs::read(&out).unwrap_or_default(), step) {
+        Ok(p) => {
+            plot_cache_put(&out, &out_rev, step, p.clone());
+            Got { code: 0, text: String::new(), plot: Some(p) }
+        }
+        Err(_) => fail(solid::big_for(size, step, asked)),
+    }
 }
 
 #[cfg(test)]

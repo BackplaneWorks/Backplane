@@ -32,8 +32,53 @@ use std::{
 
 pub const MAX_CAD_FILE: u64 = 64 << 20;
 const MAX_MANIFEST_FILES: usize = 1024;
+const MAX_CONCURRENT_BLOBS: usize = 6;
+const SHA_CACHE_CAP: usize = 8192;
 const META_FILE: &str = ".bp-sync.json";
 const INLINE_FALLBACK_MAX: usize = 180 << 10;
+
+/// Stat-keyed SHA-256 memo cache: avoids re-reading and re-hashing unchanged CAD files on every
+/// mirror tick and remote `solidcraft.manifest` RPC while invalidating immediately on any
+/// size, mtime, or ctime change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    mtime_s: i64,
+    mtime_ns: i64,
+    ctime_s: i64,
+    ctime_ns: i64,
+}
+
+fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
+    use crate::plat::fs::MetadataExt;
+    FileStamp {
+        len: meta.len(),
+        mtime_s: meta.mtime(),
+        mtime_ns: meta.mtime_nsec(),
+        ctime_s: meta.ctime(),
+        ctime_ns: meta.ctime_nsec(),
+    }
+}
+
+fn sha_cache() -> &'static Mutex<std::collections::HashMap<PathBuf, (FileStamp, String)>> {
+    static C: OnceLock<Mutex<std::collections::HashMap<PathBuf, (FileStamp, String)>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+fn sha256_cached(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    let stamp = file_stamp(meta);
+    if let Some(hit) = sha_cache().lock().unwrap_or_else(|e| e.into_inner()).get(path).filter(|(s, _)| *s == stamp).map(|(_, h)| h.clone()) {
+        return Some(hit);
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let sha = farblob::sha256_hex(&bytes);
+    let mut g = sha_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() >= SHA_CACHE_CAP {
+        g.clear();
+    }
+    g.insert(path.to_path_buf(), (stamp, sha.clone()));
+    Some(sha)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PullMode {
@@ -101,8 +146,8 @@ pub fn is_syncable(rel: &str) -> bool {
 }
 
 fn sha256_file(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(farblob::sha256_hex(&bytes))
+    let meta = std::fs::metadata(path).ok()?;
+    sha256_cached(path, &meta)
 }
 
 /// Walk `root` and build a deterministic manifest of all syncable SolidCraft design & sidecar files.
@@ -141,7 +186,7 @@ pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
                     stack.push((path, rel));
                 }
             } else if meta.is_file() && meta.len() <= MAX_CAD_FILE && is_syncable(&rel) {
-                if let Ok(bytes) = std::fs::read(&path) {
+                if let Some(sha256) = sha256_cached(&path, &meta) {
                     let mtime = meta
                         .modified()
                         .ok()
@@ -149,8 +194,8 @@ pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
                         .map_or(0, |d| d.as_secs());
                     out.push(ManifestEntry {
                         rel,
-                        sha256: farblob::sha256_hex(&bytes),
-                        bytes: bytes.len() as u64,
+                        sha256,
+                        bytes: meta.len(),
                         mtime,
                     });
                 }
@@ -468,7 +513,10 @@ pub async fn sync_pull_with_unsaved(
 
     let _fg = syncsafe::folder_guard(&dir).await;
     let mut meta = load_meta(&dir, link, project_id);
-    let local_entries = build_manifest(&dir);
+    let dir_scan = dir.clone();
+    let local_entries = tokio::task::spawn_blocking(move || build_manifest(&dir_scan))
+        .await
+        .unwrap_or_default();
 
     let remote_map: BTreeMap<String, ManifestEntry> =
         remote_entries.into_iter().map(|e| (e.rel.clone(), e)).collect();
@@ -486,6 +534,7 @@ pub async fn sync_pull_with_unsaved(
     let mut updated = Vec::<String>::new();
     let mut removed = Vec::<String>::new();
     let mut conflicts = Vec::<ConflictEntry>::new();
+    let mut to_download = Vec::<ManifestEntry>::new();
 
     for rel in all_rels {
         let base = meta.bases.get(&rel).map(String::as_str);
@@ -527,29 +576,7 @@ pub async fn sync_pull_with_unsaved(
                     continue;
                 }
                 if let Some(entry) = remote_ent {
-                    let bytes = match farblob::download(
-                        hub,
-                        link,
-                        "solidcraft.blob",
-                        &json!({"project": project_id, "rel": entry.rel, "sha256": entry.sha256}),
-                        &entry.sha256,
-                        entry.bytes,
-                    )
-                    .await
-                    {
-                        Ok(b) => b,
-                        Err(e) => {
-                            let _ = save_meta(&dir, &meta);
-                            return Err(format!("fetch {} failed: {e}", entry.rel));
-                        }
-                    };
-                    if let Err(e) = syncsafe::write_atomic(&dir.join(&entry.rel), &bytes) {
-                        let _ = save_meta(&dir, &meta);
-                        return Err(e.to_string());
-                    }
-                    meta.bases.insert(entry.rel.clone(), entry.sha256.clone());
-                    pulled += 1;
-                    updated.push(entry.rel.clone());
+                    to_download.push(entry.clone());
                 } else {
                     let _ = std::fs::remove_file(dir.join(&rel));
                     meta.bases.remove(&rel);
@@ -568,6 +595,57 @@ pub async fn sync_pull_with_unsaved(
                 });
             }
         }
+    }
+
+    if !to_download.is_empty() {
+        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOBS));
+        let mut set = tokio::task::JoinSet::new();
+        for entry in to_download {
+            let permit = sem.clone();
+            let hub_c = hub.clone();
+            let link_c = link.to_string();
+            let proj_c = project_id.to_string();
+            let dir_c = dir.clone();
+            set.spawn(async move {
+                let _p = permit.acquire_owned().await.map_err(|_| "download semaphore closed".to_string())?;
+                let bytes = farblob::download(
+                    &hub_c,
+                    &link_c,
+                    "solidcraft.blob",
+                    &json!({"project": proj_c, "rel": entry.rel, "sha256": entry.sha256}),
+                    &entry.sha256,
+                    entry.bytes,
+                )
+                .await
+                .map_err(|e| format!("fetch {} failed: {e}", entry.rel))?;
+                let dest = dir_c.join(&entry.rel);
+                tokio::task::spawn_blocking(move || syncsafe::write_atomic(&dest, &bytes))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                Ok::<(String, String), String>((entry.rel, entry.sha256))
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            match res {
+                Ok(Ok((rel, sha))) => {
+                    meta.bases.insert(rel.clone(), sha);
+                    pulled += 1;
+                    updated.push(rel);
+                }
+                Ok(Err(e)) => {
+                    set.abort_all();
+                    let _ = save_meta(&dir, &meta);
+                    return Err(e);
+                }
+                Err(e) => {
+                    set.abort_all();
+                    let _ = save_meta(&dir, &meta);
+                    return Err(format!("download task failed: {e}"));
+                }
+            }
+        }
+        updated.sort();
     }
 
     meta.conflicts = conflicts.clone();
@@ -600,7 +678,10 @@ pub async fn sync_push(
     }
     let _fg = syncsafe::folder_guard(&dir).await;
     let mut meta = load_meta(&dir, link, project_id);
-    let current = build_manifest(&dir);
+    let dir_scan = dir.clone();
+    let current = tokio::task::spawn_blocking(move || build_manifest(&dir_scan))
+        .await
+        .unwrap_or_default();
     let mut changed = Vec::new();
     for entry in current {
         let base = meta.bases.get(&entry.rel).cloned().unwrap_or_default();
@@ -616,26 +697,60 @@ pub async fn sync_push(
 
     let use_staged = peer_supports_staged(&hub.cfg.home, link);
     let mut payload = Vec::with_capacity(changed.len());
-    for (rel, base, sha, bytes) in changed {
-        if use_staged {
-            let uploaded = farblob::upload(hub, link, &bytes).await?;
-            if uploaded != sha {
-                return Err(format!("checksum mismatch staging {rel}"));
+    if use_staged && changed.len() > 1 {
+        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOBS));
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, (rel, base, sha, bytes)) in changed.into_iter().enumerate() {
+            let permit = sem.clone();
+            let hub_c = hub.clone();
+            let link_c = link.to_string();
+            set.spawn(async move {
+                let _p = permit.acquire_owned().await.map_err(|_| "upload semaphore closed".to_string())?;
+                let uploaded = farblob::upload(&hub_c, &link_c, &bytes).await?;
+                if uploaded != sha {
+                    return Err(format!("checksum mismatch staging {rel}"));
+                }
+                Ok::<(usize, Value), String>((
+                    idx,
+                    json!({
+                        "rel": rel,
+                        "baseSha256": base,
+                        "sha256": sha,
+                    }),
+                ))
+            });
+        }
+        let mut ordered = vec![Value::Null; set.len()];
+        while let Some(res) = set.join_next().await {
+            match res {
+                Ok(Ok((idx, item))) => ordered[idx] = item,
+                Ok(Err(e)) => { set.abort_all(); return Err(e); }
+                Err(e) => { set.abort_all(); return Err(format!("upload task failed: {e}")); }
             }
-            payload.push(json!({
-                "rel": rel,
-                "baseSha256": base,
-                "sha256": sha,
-            }));
-        } else if bytes.len() <= INLINE_FALLBACK_MAX {
-            payload.push(json!({
-                "rel": rel,
-                "baseSha256": base,
-                "sha256": sha,
-                "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-            }));
-        } else {
-            return Err("remote Backplane peer does not support stagedBlobs for files >180 KiB".into());
+        }
+        payload = ordered;
+    } else {
+        for (rel, base, sha, bytes) in changed {
+            if use_staged {
+                let uploaded = farblob::upload(hub, link, &bytes).await?;
+                if uploaded != sha {
+                    return Err(format!("checksum mismatch staging {rel}"));
+                }
+                payload.push(json!({
+                    "rel": rel,
+                    "baseSha256": base,
+                    "sha256": sha,
+                }));
+            } else if bytes.len() <= INLINE_FALLBACK_MAX {
+                payload.push(json!({
+                    "rel": rel,
+                    "baseSha256": base,
+                    "sha256": sha,
+                    "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                }));
+            } else {
+                return Err("remote Backplane peer does not support stagedBlobs for files >180 KiB".into());
+            }
         }
     }
 
@@ -722,7 +837,7 @@ pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root
         ));
 
         loop {
-            let local_tick = tokio::time::sleep(Duration::from_millis(400));
+            let local_tick = tokio::time::sleep(Duration::from_millis(120));
             tokio::select! {
                 _ = local_tick => {
                     let alive = super::embed::is_live(&mirror_root);
@@ -736,7 +851,7 @@ pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root
                         break;
                     } else {
                         startup_ticks += 1;
-                        if startup_ticks > 150 {
+                        if startup_ticks > 500 {
                             if dir.is_dir() {
                                 let _ = sync_push(&hub, &link, &project_id, "").await;
                             }
@@ -747,7 +862,10 @@ pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root
                     if !dir.is_dir() {
                         break;
                     }
-                    let entries = build_manifest(&dir);
+                    let dir_scan = dir.clone();
+                    let entries = tokio::task::spawn_blocking(move || build_manifest(&dir_scan))
+                        .await
+                        .unwrap_or_default();
                     let sig = manifest_sig(&entries);
                     if settle.observe(sig) {
                         let meta = load_meta(&dir, &link, &project_id);
@@ -1367,5 +1485,147 @@ done
 
         conn.abort();
         srv.abort();
+    }
+
+    #[test]
+    fn manifest_sha_cache_hits_on_unchanged_and_invalidates_on_edit() {
+        let dir = crate::plat::tmp::dir("sc-sha-cache");
+        let f = dir.join("part.step");
+        std::fs::write(&f, b"STEP-v1").unwrap();
+        let m1 = build_manifest(&dir);
+        let m2 = build_manifest(&dir);
+        assert_eq!(m1.len(), 1);
+        assert_eq!(m1[0].sha256, m2[0].sha256);
+        // Modify content (different size -> immediate stamp change)
+        std::fs::write(&f, b"STEP-v2-edited").unwrap();
+        let m3 = build_manifest(&dir);
+        assert_ne!(m1[0].sha256, m3[0].sha256, "edited file must invalidate SHA cache immediately");
+        assert_eq!(m3[0].sha256, farblob::sha256_hex(b"STEP-v2-edited"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_solidcraft_host_hillclimb() {
+        let tag = std::env::var("SC_BENCH_TAG").unwrap_or_else(|_| "before".into());
+        let p50_p95 = |mut v: Vec<f64>| -> (f64, f64) {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let p50 = v[v.len() / 2];
+            let p95 = v[(v.len() * 95 / 100).min(v.len() - 1)];
+            (p50, p95)
+        };
+
+        // 1. build_manifest on a disposable project with 20 CAD files (2 MB each = 40 MB)
+        let dir = crate::plat::tmp::dir("sc-bench-manifest");
+        let mech = dir.join("mech");
+        std::fs::create_dir_all(&mech).unwrap();
+        let payload = vec![0x5Au8; 2 << 20];
+        for i in 0..20 {
+            let mut buf = payload.clone();
+            buf[0] = i as u8;
+            std::fs::write(mech.join(format!("part-{i:02}.step")), &buf).unwrap();
+        }
+        // Cold manifest
+        let t0 = std::time::Instant::now();
+        let m0 = build_manifest(&dir);
+        let manifest_cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(m0.len(), 20);
+        // Warm manifest (10 runs)
+        let mut manifest_warm = Vec::new();
+        for _ in 0..10 {
+            let t = std::time::Instant::now();
+            let m = build_manifest(&dir);
+            assert_eq!(m.len(), 20);
+            manifest_warm.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let (mw50, mw95) = p50_p95(manifest_warm);
+
+        // 2. solidread warm reopen on real GLB fixture (test/files/fixtures/mesh/wrap.glb)
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+        let glb_fixture = repo_root.join("test/files/fixtures/mesh/wrap.glb");
+        let glb_str = glb_fixture.to_string_lossy().into_owned();
+        let mut solidread_warm = Vec::new();
+        let infos = dir.join("infos.txt");
+        let infos_str = infos.to_string_lossy().into_owned();
+        // Prime once
+        let g0 = crate::files::kicad::solidread::read(2, &glb_str, "", &[], &infos_str);
+        assert_eq!(g0.code, 0);
+        for _ in 0..15 {
+            let t = std::time::Instant::now();
+            let g = crate::files::kicad::solidread::read(2, &glb_str, "", &[], &infos_str);
+            assert_eq!(g.code, 0);
+            assert!(g.plot.is_some());
+            solidread_warm.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let (sr50, sr95) = p50_p95(solidread_warm);
+
+        // 3. Multi-file remote sync_pull over loopback /far/ws (12 x 256 KB STEP files = 3 MB)
+        use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router};
+        let owner = node_extra("sc-bench-owner", false, false, None).await;
+        let viewer = node_extra("sc-bench-viewer", false, false, None).await;
+        know(&owner, &viewer);
+        know(&viewer, &owner);
+        let link = link_by_code(&owner, &viewer).await;
+        let proj = owner.home.join("proj");
+        std::fs::create_dir_all(proj.join("mech")).unwrap();
+        for i in 0..12 {
+            let mut buf = vec![0x33u8; 256 << 10];
+            buf[0] = i as u8;
+            std::fs::write(proj.join(format!("mech/block-{i:02}.step")), &buf).unwrap();
+        }
+        owner.hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":proj.to_string_lossy(),"at":1})).await.unwrap();
+        let s_owner = FarSync::new(FarStore::open(&owner.home).unwrap(), owner.p.clone());
+        let s_viewer = FarSync::new(FarStore::open(&viewer.home).unwrap(), viewer.p.clone());
+        viewer.hub.set_far_router(Arc::new(Router::with_copy(s_viewer.clone(), false)));
+        peerws::start(&owner.hub, s_owner.clone());
+        peerws::start(&viewer.hub, s_viewer.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let owner_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let ho = owner.hub.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = listener.accept().await else { break };
+                let h = ho.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+        let (hv, sv2, l2) = (viewer.hub.clone(), s_viewer.clone(), link.clone());
+        let conn = tokio::spawn(async move { let _ = peerws::connect_outbound(hv, sv2, l2, owner_url).await; });
+        for _ in 0..100 {
+            if peerws::connected(&owner.home, &link) && peerws::connected(&viewer.home, &link) { break }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(peerws::connected(&owner.home, &link));
+
+        let mut pull_ms = Vec::new();
+        for _ in 0..5 {
+            let mirror = cache_dir(&viewer.home, &link, "p1");
+            let _ = std::fs::remove_dir_all(&mirror);
+            let t = std::time::Instant::now();
+            let res = sync_pull(&viewer.hub, &link, "p1", PullMode::Discard).await.unwrap();
+            assert_eq!(res["pulled"], 12);
+            pull_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let (p50, p95) = p50_p95(pull_ms);
+        conn.abort();
+        srv.abort();
+
+        // 4. solidcraft::render::views (4 views on bracket.step with real solidcraft-cli if installed)
+        let cli_path = PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join(".backplane-gpui-fresh/home/solidcraft/0.54.1/bin/solidcraft-cli");
+        let mut views_ms = 0.0;
+        if cli_path.is_file() {
+            let step_fixture = repo_root.join("test/files/fixtures/mesh/bracket.step");
+            let vdir = dir.join("views");
+            std::fs::create_dir_all(&vdir).unwrap();
+            let vs: Vec<String> = ["iso", "front", "top", "right"].iter().map(|s| s.to_string()).collect();
+            let t = std::time::Instant::now();
+            let got = super::super::render::views(&cli_path, &step_fixture, &vdir, "bracket", &vs, 640, 480).await.unwrap();
+            assert_eq!(got.len(), 4);
+            views_ms = t.elapsed().as_secs_f64() * 1000.0;
+        }
+
+        eprintln!(
+            "SOLIDCRAFT_HOST_BENCH[{tag}] manifest_cold={manifest_cold_ms:.2}ms manifest_warm_p50={mw50:.2}ms manifest_warm_p95={mw95:.2}ms | solidread_warm_p50={sr50:.3}ms solidread_warm_p95={sr95:.3}ms | far_pull_12x256k_p50={p50:.2}ms far_pull_p95={p95:.2}ms | render_4views={views_ms:.1}ms"
+        );
     }
 }

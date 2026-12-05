@@ -41,15 +41,44 @@ pub async fn snapshot(cli: &Path, src: &Path, out: &Path, view: &str, w: u32, h:
     if r.is_err() { let _ = std::fs::remove_file(&part); }
     r
 }
-/// Every view of `src` into `out_dir` as `<stem>.<view>.png`, in order. The first failure stops it (the caller falls back whole).
+/// Max concurrent `solidcraft-cli snapshot` subprocesses in `views()`.
+const MAX_CONCURRENT_VIEWS: usize = 4;
+
+/// Every view of `src` into `out_dir` as `<stem>.<view>.png`, in order. Runs up to
+/// `MAX_CONCURRENT_VIEWS` snapshots concurrently; the first failure aborts remaining work and returns Err.
 pub async fn views(cli: &Path, src: &Path, out_dir: &Path, stem: &str, views: &[String], w: u32, h: u32) -> Result<Vec<String>, String> {
-    let mut paths = Vec::with_capacity(views.len());
-    for v in views {
-        let out = out_dir.join(format!("{stem}.{v}.png"));
-        snapshot(cli, src, &out, v, w, h, LIMIT).await?;
-        paths.push(out.to_string_lossy().into_owned());
+    if views.len() <= 1 {
+        let mut paths = Vec::with_capacity(views.len());
+        for v in views {
+            let out = out_dir.join(format!("{stem}.{v}.png"));
+            snapshot(cli, src, &out, v, w, h, LIMIT).await?;
+            paths.push(out.to_string_lossy().into_owned());
+        }
+        return Ok(paths);
     }
-    Ok(paths)
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_VIEWS));
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, v) in views.iter().enumerate() {
+        let permit = sem.clone();
+        let cli = cli.to_path_buf();
+        let src = src.to_path_buf();
+        let out = out_dir.join(format!("{stem}.{v}.png"));
+        let v = v.clone();
+        set.spawn(async move {
+            let _p = permit.acquire_owned().await.map_err(|_| "snapshot semaphore closed".to_string())?;
+            snapshot(&cli, &src, &out, &v, w, h, LIMIT).await?;
+            Ok::<(usize, String), String>((idx, out.to_string_lossy().into_owned()))
+        });
+    }
+    let mut ordered = vec![String::new(); views.len()];
+    while let Some(res) = set.join_next().await {
+        match res {
+            Ok(Ok((idx, path))) => ordered[idx] = path,
+            Ok(Err(e)) => { set.abort_all(); return Err(e); }
+            Err(e) => { set.abort_all(); return Err(format!("snapshot task failed: {e}")); }
+        }
+    }
+    Ok(ordered)
 }
 
 #[cfg(test)]
