@@ -105,6 +105,11 @@ export function swarmPostLabels(p: SwarmPost): string[] {
   return p.guard ? [] : p.tags.filter((x) => x !== "synthesis");
 }
 
+/** Whether a swarm post renders as the person's right-aligned user bubble (matching regular thread user messages). */
+export function isSwarmUserPost(p: SwarmPost): boolean {
+  return !p.guard && !p.tags.includes("synthesis") && (p.from === "" || (p.from === "you" && p.thread === ""));
+}
+
 export function parseSwarmBoard(raw: unknown): SwarmBoardData {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const r = (o.room && typeof o.room === "object" ? o.room : {}) as Record<string, unknown>;
@@ -227,7 +232,7 @@ export function highlightSwarmMentions(root: HTMLElement, mentions: string[], me
 }
 
 function postSignature(p: SwarmPost, claimState: string): string {
-  return `${p.from}|${p.color}|${p.held}|${p.guard ? 1 : 0}|${p.tags.join(",")}|${p.files.join(",")}|${p.images.join(",")}|${claimState}|${p.text}`;
+  return `${p.from}|${p.thread}|${p.color}|${p.held}|${p.guard ? 1 : 0}|${p.tags.join(",")}|${p.files.join(",")}|${p.images.join(",")}|${claimState}|${p.text}`;
 }
 
 export class SwarmView {
@@ -300,7 +305,7 @@ export class SwarmView {
       const range = sel.getRangeAt(0);
       if (!this.feedEl.contains(range.commonAncestorContainer)) return;
       const frag = range.cloneContents();
-      for (const btn of frag.querySelectorAll(".bp-swarm-copy, [data-bp-no-copy]")) btn.remove();
+      for (const btn of frag.querySelectorAll(".bp-swarm-copy, .bp-swarm-del, [data-bp-no-copy]")) btn.remove();
       const posts = frag.querySelectorAll("[data-swarm-post-id]");
       for (let i = 1; i < posts.length; i++) {
         posts[i].before(document.createTextNode("\n"));
@@ -576,56 +581,36 @@ export class SwarmView {
     }
 
     const syn = p.tags.includes("synthesis");
+    const mine = isSwarmUserPost(p);
     const col = safeHex(p.color) || (p.thread ? "" : "var(--accent)");
-    const post = el("article", "bp-swarm-post" + (syn ? " synthesis" : "") + (p.held ? " held" : ""));
+    const post = el("article", "bp-swarm-post" + (mine ? " mine" : "") + (syn ? " synthesis" : "") + (p.held ? " held" : ""));
     post.setAttribute("data-swarm-post-id", p.id);
     post.setAttribute("data-testid", syn ? "swarm-synthesis" : `swarm-post-${p.id}`);
-
-    const bar = el("div", "bp-swarm-post-bar");
-    if (col) bar.style.backgroundColor = col;
-
-    const inner = el("div", "bp-swarm-post-inner");
-    const head = el("div", "bp-swarm-post-head");
-    const author = el("span", "bp-swarm-post-author", p.from || t("secret.you", "You"));
-    if (col) author.style.color = col;
-    head.appendChild(author);
-
-    if (syn) {
-      const sTag = el("span", "bp-swarm-tag synthesis", t("synthesis", "SYNTHESIS"));
-      if (col) { sTag.style.borderColor = col; sTag.style.color = col; }
-      head.appendChild(sTag);
-    }
-    for (const tag of swarmPostLabels(p)) {
-      head.appendChild(el("span", "bp-swarm-tag", tag));
-    }
-    if (p.at) {
-      head.appendChild(el("span", "bp-swarm-post-ago", formatAge(p.at)));
-    }
-    if (p.held) {
-      head.appendChild(el("span", "bp-swarm-post-held", `held: ${p.held}`));
-    }
-    head.appendChild(el("span", "bp-swarm-spacer"));
+    if (mine) post.setAttribute("data-mine", "true");
 
     const copyBtn = el("button", "bp-btn-ghost bp-swarm-copy", t("common.copy", "Copy"));
     copyBtn.type = "button";
+    copyBtn.setAttribute("data-bp-no-copy", "1");
     copyBtn.addEventListener("click", () => {
       navigator.clipboard?.writeText(p.text).then(() => {
         copyBtn.textContent = "✓";
         window.setTimeout(() => { copyBtn.textContent = t("common.copy", "Copy"); }, 1200);
       }).catch(() => {});
     });
-    head.appendChild(copyBtn);
 
     // Delete post (message-delete.ts): shown on the post's hover like Copy; one press asks in place (Delete, Cancel: as under a thread's
     // message and on the desktop, one post at a time), the second sends
     const room = this.board?.room?.id ?? "";
+    let delNodes: HTMLElement[] = [];
     if (this.cb.onDeletePost && this.cb.canDeletePosts?.() !== false && postDeletable(room, { id: p.id, from: p.from, guard: p.guard })) {
       const asking = this.deleteAsk.slot(p.id) === "confirm";
       const delBtn = el("button", "bp-btn-ghost bp-swarm-del", t("common.delete", "Delete"));
       delBtn.type = "button";
+      delBtn.setAttribute("data-bp-no-copy", "1");
       delBtn.setAttribute("data-testid", `swarm-post-delete-${p.id}`);
       const noBtn = el("button", "bp-btn-ghost bp-swarm-del asking", t("common.cancel", "Cancel"));
       noBtn.type = "button";
+      noBtn.setAttribute("data-bp-no-copy", "1");
       noBtn.style.color = "inherit";
       noBtn.setAttribute("data-testid", `swarm-post-delete-cancel-${p.id}`);
       const show = (ask: boolean): void => {
@@ -653,17 +638,16 @@ export class SwarmView {
         if (this.deleteAsk.slot(p.id) === "confirm") { this.deleteAsk.clear(); this.deleteAskReset = null; }
         show(false);
       });
-      head.append(delBtn, noBtn);
+      delNodes = [delBtn, noBtn];
     }
 
     const body = el("div", "bp-swarm-post-body bp-msg-md");
     body.appendChild(renderMarkdown(p.text, { allowRelativePaths: Boolean(this.board?.room?.project) }));
     highlightSwarmMentions(body, p.mentions, memberMap);
 
-    inner.append(head, body);
-
+    let imgsEl: HTMLElement | null = null;
     if (p.images.length > 0) {
-      const imgs = el("div", "bp-reply-images");
+      imgsEl = el("div", "bp-reply-images");
       for (const path of p.images) {
         const img = document.createElement("img");
         img.className = "bp-reply-img";
@@ -680,17 +664,68 @@ export class SwarmView {
             img.src = url;
           });
         }
-        imgs.appendChild(img);
+        imgsEl.appendChild(img);
       }
-      inner.appendChild(imgs);
     }
 
+    let filesEl: HTMLElement | null = null;
     if (p.files.length > 0) {
-      const files = el("div", "bp-swarm-files");
-      for (const f of p.files) files.appendChild(el("span", "bp-swarm-file", f));
-      if (claimState === "waiting") files.appendChild(el("span", "bp-swarm-wait", t("waiting", "waiting")));
-      inner.appendChild(files);
+      filesEl = el("div", "bp-swarm-files");
+      for (const f of p.files) filesEl.appendChild(el("span", "bp-swarm-file", f));
+      if (claimState === "waiting") filesEl.appendChild(el("span", "bp-swarm-wait", t("waiting", "waiting")));
     }
+
+    if (mine) {
+      post.appendChild(body);
+      if (imgsEl) post.appendChild(imgsEl);
+      if (filesEl) post.appendChild(filesEl);
+      const foot = el("div", "bp-swarm-post-foot");
+      foot.setAttribute("data-bp-no-copy", "1");
+      for (const tag of swarmPostLabels(p)) {
+        foot.appendChild(el("span", "bp-swarm-tag", tag));
+      }
+      if (p.held) {
+        foot.appendChild(el("span", "bp-swarm-post-held", `held: ${p.held}`));
+      }
+      if (delNodes.length > 0) foot.append(...delNodes);
+      foot.appendChild(copyBtn);
+      if (p.at) {
+        foot.appendChild(el("span", "bp-swarm-post-ago", formatAge(p.at)));
+      }
+      post.appendChild(foot);
+      return post;
+    }
+
+    const bar = el("div", "bp-swarm-post-bar");
+    if (col) bar.style.backgroundColor = col;
+
+    const inner = el("div", "bp-swarm-post-inner");
+    const head = el("div", "bp-swarm-post-head");
+    const author = el("span", "bp-swarm-post-author", p.from || t("secret.you", "You"));
+    if (col) author.style.color = col;
+    head.appendChild(author);
+
+    if (syn) {
+      const sTag = el("span", "bp-swarm-tag synthesis", t("synthesis", "SYNTHESIS"));
+      if (col) { sTag.style.borderColor = col; sTag.style.color = col; }
+      head.appendChild(sTag);
+    }
+    for (const tag of swarmPostLabels(p)) {
+      head.appendChild(el("span", "bp-swarm-tag", tag));
+    }
+    if (p.at) {
+      head.appendChild(el("span", "bp-swarm-post-ago", formatAge(p.at)));
+    }
+    if (p.held) {
+      head.appendChild(el("span", "bp-swarm-post-held", `held: ${p.held}`));
+    }
+    head.appendChild(el("span", "bp-swarm-spacer"));
+    head.appendChild(copyBtn);
+    if (delNodes.length > 0) head.append(...delNodes);
+
+    inner.append(head, body);
+    if (imgsEl) inner.appendChild(imgsEl);
+    if (filesEl) inner.appendChild(filesEl);
 
     post.append(bar, inner);
     return post;

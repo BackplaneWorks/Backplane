@@ -665,8 +665,43 @@ fn talk_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
         let body_els = super::timeline::chat_blocks(cx, reg, light, &blocks_rc, &pid, imgs, target);
         let post_id = raw_posts.get(i).map(|x| string(x, "id")).unwrap_or_default();
         let group = SharedString::from(format!("post-{i}"));
+        let cid = SharedString::from(format!("talk-msg-{i}-{post_id}"));
+        let done = super::copyable::just_copied(&cid);
+        let copy_txt = p.text.clone();
+        let copy_btn = div().id(SharedString::from(format!("talk-copy-{i}"))).px_1().cursor_pointer()
+            .text_size(crate::scale::tpx(11.)).text_color(c(if done { "ok" } else { "faint" })).hover(|s| s.text_color(c("text")))
+            .when(!done && !p.mine, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+            .flex().items_center().gap_1()
+            .child(crate::art::icon(if done { "check" } else { "copy" }, 11., c(if done { "ok" } else { "faint" })))
+            /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| { cx.stop_propagation(); super::copyable::copy(&cid, &copy_txt, window, cx); });
         let del = super::msgdel::post_deletable(&room, &post_id, &p.from).then(|| crate::ui::delete_tool(cx, light, ask, super::msgdel::Target::Post { room: room.clone(), id: post_id.clone() }, group.clone()));
-        list = list.child(div().group(group).flex().flex_col().gap_1().child(div().flex().items_center().gap_2().child(div().font_weight(FontWeight::BOLD).child(who)).child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(p.ago.clone())).children(del)).child(div().flex().flex_col().gap_1().children(body_els)));
+        if p.mine {
+            let mut foot = div().flex().justify_end().items_center().gap_2().flex_wrap()
+                .text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(copy_btn).children(del);
+            if !p.ago.is_empty() { foot = foot.child(p.ago.clone()); }
+            let wide = super::swarm::post_bubble_wide(&p.text, body_els.len(), false);
+            let row = if wide {
+                let mut bubble = div().w_full().max_w(px(640.)).ml_auto().px_3().py_2().bg(c("raise")).border_1().border_color(c("line"));
+                for (bi, el) in body_els.into_iter().enumerate() {
+                    bubble = bubble.child(if bi == 0 { el } else { div().mt_2().child(el).into_any_element() });
+                }
+                div().w_full().group(group).child(bubble.child(div().mt_1().child(foot)))
+            } else {
+                let mut bubble = div().max_w(px(640.)).px_3().py_2().bg(c("raise")).border_1().border_color(c("line")).flex().flex_col().gap_1();
+                for el in body_els { bubble = bubble.child(el); }
+                div().w_full().group(group).flex().flex_col().items_end().child(bubble.child(foot))
+            };
+            list = list.child(row);
+        } else {
+            list = list.child(div().group(group).flex().flex_col().gap_1()
+                .child(div().flex().items_center().gap_2()
+                    .child(div().font_weight(FontWeight::BOLD).child(who))
+                    .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(p.ago.clone()))
+                    .child(div().flex_1()).child(copy_btn).children(del))
+                .child(div().flex().flex_col().gap_1().children(body_els)));
+        }
     }
     let hover = reg.borrow().hover.clone();
     let feed = div().flex_1().min_h_0().relative().flex().flex_col().child(list)

@@ -212,6 +212,20 @@ fn picks(cx: &mut Context<Backplane>, light: bool, id: &str, row: &Value, pa: &'
 
 // ---- the swarm page ----
 
+/// Whether a swarm post renders as the person's right-aligned user bubble (matching regular thread user messages):
+/// the person's own non-guard, non-synthesis posts.
+pub fn is_user_bubble(p: &Value) -> bool {
+    if p["guard"] == true { return false; }
+    if arr(p, "tags").any(|t| t == "synthesis") { return false; }
+    p["mine"] == true || (string(p, "from") == "you" && string(p, "thread").is_empty())
+}
+
+/// Whether a user post bubble should use full-width block layout (640 px max) rather than a snug flex bubble,
+/// avoiding GPUI shrink-to-fit wrap clipping on long lines, multi-block markdown, images, or file chips.
+pub fn post_bubble_wide(text: &str, block_count: usize, has_media: bool) -> bool {
+    super::timeline::bubble_full_width(text, &Value::Null) || block_count > 1 || has_media
+}
+
 fn mentions_fingerprint(mentions: &[String], names: &HashMap<String, String>) -> u64 {
     if mentions.is_empty() { return 0; }
     use std::hash::{Hash, Hasher};
@@ -527,10 +541,10 @@ impl Backplane {
 
         let tags: Vec<String> = arr(&p, "tags").filter_map(|t| t.as_str().map(str::to_string)).collect();
         let synth = tags.iter().any(|t| t == "synthesis");
-        let mine = p["mine"] == true;
+        let mine = is_user_bubble(&p);
         let col = if mine { Some(c("accent")) } else { hex(&string(&p, "color")).or_else(|| meta.who.get(&string(&p, "thread")).and_then(|w| *w)) };
         let edge = col.unwrap_or(c("rule"));
-        let name = if mine { trs("You") } else { string(&p, "from") };
+        let name = if p["mine"] == true { trs("You") } else { string(&p, "from") };
         let mentions: Vec<String> = arr(&p, "mentions").filter_map(|m| m.as_str().map(str::to_string)).collect();
 
         let mhash = mentions_fingerprint(&mentions, &meta.names);
@@ -556,12 +570,61 @@ impl Backplane {
         let copy_txt = text.clone();
         let copy_btn = div().id(SharedString::from(format!("sp-copy-{id}"))).px_1().cursor_pointer()
             .text_size(crate::scale::tpx(11.)).text_color(c(if done { "ok" } else { "faint" })).hover(|s| s.text_color(c("text")))
-            .when(!done, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+            .when(!done && !mine, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
             .flex().items_center().gap_1()
             .child(art::icon(if done { "check" } else { "copy" }, 11., c(if done { "ok" } else { "faint" })))
             /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| { cx.stop_propagation(); super::copyable::copy(&cid, &copy_txt, window, cx); });
+
+        let held = string(&p, "held");
+        let ago = string(&p, "ago");
+        // Delete post (msgdel.rs): beside Copy, shown on the post's hover; one press asks, the second sends
+        let room_id = string(&self.data["bot"]["swarm"]["room"], "id");
+        let del = super::msgdel::post_deletable(&room_id, &id, &string(&p, "from")).then(|| crate::ui::delete_tool(cx, light, &self.screens.delete_ask, super::msgdel::Target::Post { room: room_id.clone(), id: id.clone() }, group.clone()));
+
+        let files: Vec<String> = arr(&p, "files").filter_map(|f| f.as_str().map(str::to_string)).collect();
+        let claim = meta.claims.get(&id);
+        let files_el = (!files.is_empty()).then(|| {
+            div().flex().flex_wrap().gap_1().pt_1()
+                .children(files.into_iter().map(|f| div().px_1().text_size(crate::scale::tpx(11.)).bg(c("raise")).border_1().border_color(c("line")).text_color(c("dim")).child(f)))
+                .children(claim.filter(|s| s.as_str() == "waiting").map(|_| div().px_1().text_size(crate::scale::tpx(11.)).text_color(c("waiting")).border_1().border_color(c("waiting")).child(trs("waiting"))))
+        });
+
+        // The person's own post: right-aligned bubble matching regular thread user messages (ui.rs `"user"`).
+        if mine {
+            let mut foot = div().flex().justify_end().items_center().gap_2().flex_wrap()
+                .text_size(crate::scale::tpx(11.)).text_color(c("faint"));
+            for t in &tags {
+                foot = foot.child(div().px_1().text_size(crate::scale::tpx(10.)).border_1().border_color(c("line")).text_color(c("dim")).child(trs(t)));
+            }
+            if !held.is_empty() {
+                foot = foot.child(div().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(tf("gpui.swarm.held", &[("why", held.clone().into())])));
+            }
+            foot = foot.child(copy_btn).children(del);
+            if !ago.is_empty() {
+                foot = foot.child(ago);
+            }
+            let wide = post_bubble_wide(&text, body_els.len(), imgs_el.is_some() || files_el.is_some());
+            let inner = if wide {
+                let mut bubble = div().w_full().max_w(px(640.)).ml_auto().px_3().py_2().bg(c("raise")).border_1().border_color(c("line"));
+                for (i, el) in body_els.into_iter().enumerate() {
+                    bubble = bubble.child(if i == 0 { el } else { div().mt_2().child(el).into_any_element() });
+                }
+                if let Some(im) = imgs_el { bubble = bubble.child(div().mt_2().child(im)); }
+                if let Some(fe) = files_el { bubble = bubble.child(div().mt_1().child(fe)); }
+                div().w_full().py_2().child(bubble.child(div().mt_1().child(foot)))
+            } else {
+                let mut bubble = div().max_w(px(640.)).px_3().py_2().bg(c("raise")).border_1().border_color(c("line")).flex().flex_col().gap_1();
+                for el in body_els { bubble = bubble.child(el); }
+                if let Some(im) = imgs_el { bubble = bubble.child(im); }
+                if let Some(fe) = files_el { bubble = bubble.child(fe); }
+                div().w_full().py_2().flex().flex_col().items_end().child(bubble.child(foot))
+            };
+            return div().id(SharedString::from(format!("spost-{id}"))).group(group).w_full().flex().justify_center()
+                .child(div().w_full().max_w(px(930.)).px_4().when(!held.is_empty(), |d| d.opacity(0.5)).child(inner))
+                .into_any_element();
+        }
 
         let mut head = div().flex().items_center().gap_2().flex_wrap()
             .child(div().font_weight(FontWeight::BOLD).text_color(edge).child(name));
@@ -572,23 +635,11 @@ impl Backplane {
                 head = head.child(div().px_1().text_size(crate::scale::tpx(10.)).border_1().border_color(c("line")).text_color(c("dim")).child(trs(t)));
             }
         }
-        head = head.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(string(&p, "ago")));
-        let held = string(&p, "held");
+        head = head.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(ago));
         if !held.is_empty() {
             head = head.child(div().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(tf("gpui.swarm.held", &[("why", held.clone().into())])));
         }
-        // Delete post (msgdel.rs): beside Copy, shown on the post's hover; one press asks, the second sends
-        let room_id = string(&self.data["bot"]["swarm"]["room"], "id");
-        let del = super::msgdel::post_deletable(&room_id, &id, &string(&p, "from")).then(|| crate::ui::delete_tool(cx, light, &self.screens.delete_ask, super::msgdel::Target::Post { room: room_id.clone(), id: id.clone() }, group.clone()));
         head = head.child(div().flex_1()).child(copy_btn).children(del);
-
-        let files: Vec<String> = arr(&p, "files").filter_map(|f| f.as_str().map(str::to_string)).collect();
-        let claim = meta.claims.get(&id);
-        let files_el = (!files.is_empty()).then(|| {
-            div().flex().flex_wrap().gap_1().pt_1()
-                .children(files.into_iter().map(|f| div().px_1().text_size(crate::scale::tpx(11.)).bg(c("raise")).border_1().border_color(c("line")).text_color(c("dim")).child(f)))
-                .children(claim.filter(|s| s.as_str() == "waiting").map(|_| div().px_1().text_size(crate::scale::tpx(11.)).text_color(c("waiting")).border_1().border_color(c("waiting")).child(trs("waiting"))))
-        });
 
         let mut content = div().flex_1().min_w_0().flex().flex_col().gap_2().child(head);
         for el in body_els { content = content.child(el); }
@@ -777,5 +828,16 @@ mod tests {
         assert_eq!(ps[5].text, "@opus"); assert!(ps[5].style.link.is_some() && !ps[5].style.bold, "link unchanged");
         let Block::List { items, .. } = &out[1] else { panic!() };
         assert_eq!(items[0].spans[1].text, "@neon"); assert!(items[0].spans[1].style.bold);
+    }
+    #[test] fn user_posts_use_right_aligned_bubble_except_guard_and_synthesis() {
+        assert!(is_user_bubble(&json!({"id": "p1", "from": "you", "mine": true, "guard": false, "tags": []})));
+        assert!(is_user_bubble(&json!({"id": "p2", "from": "you", "thread": "", "guard": false, "tags": []})));
+        assert!(!is_user_bubble(&json!({"id": "p3", "from": "builder-1", "thread": "t1", "mine": false, "tags": []})));
+        assert!(!is_user_bubble(&json!({"id": "p4", "from": "you", "mine": true, "guard": true, "tags": []})));
+        assert!(!is_user_bubble(&json!({"id": "p5", "from": "you", "mine": true, "guard": false, "tags": ["synthesis"]})));
+        assert!(!post_bubble_wide("hey guys just checking something out", 1, false));
+        assert!(post_bubble_wide(&"word ".repeat(20), 1, false));
+        assert!(post_bubble_wide("short", 2, false));
+        assert!(post_bubble_wide("short", 1, true));
     }
 }

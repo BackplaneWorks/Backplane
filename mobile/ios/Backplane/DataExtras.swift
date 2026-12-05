@@ -326,12 +326,33 @@ struct DataRoomView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(posts) { p in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(p.from.isEmpty ? Tr.t("you") : p.from).dmono(11, bold: true).foregroundStyle(BackplaneDesign.accent)
-                            DataMarkdown(text: p.text, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false)
-                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        // long-press: Delete, on the person's and the bots' posts of this hub's rooms
-                        .contextMenu { if client.has("delete"), MessageDelete.post(room: room.id, id: p.id, from: p.from) { Button(Tr.t("Delete"), systemImage: "trash", role: .destructive) { deleting = p }.accessibilityIdentifier("data.room.post.delete") } }
+                        Group {
+                            if Swarm.isRoomPostMine(p.from) {
+                                HStack {
+                                    Spacer(minLength: 32)
+                                    VStack(alignment: .trailing, spacing: 3) {
+                                        DataMarkdown(text: p.text, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false, fillWidth: false)
+                                            .padding(.horizontal, 10).padding(.vertical, 8)
+                                            .dbox(fill: BackplaneDesign.raised, radius: DRadius.card)
+                                        if p.at > 0 { Text(dAgo(Swarm.ms(p.at))).dmono(10).foregroundStyle(BackplaneDesign.faint).dChromeCap() }
+                                    }
+                                }
+                            } else {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(p.from).dmono(11, bold: true).foregroundStyle(BackplaneDesign.accent)
+                                        Spacer(minLength: 0)
+                                        if p.at > 0 { Text(dAgo(Swarm.ms(p.at))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
+                                    }
+                                    DataMarkdown(text: p.text, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false)
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }.contentShape(Rectangle())
+                        // long-press: Copy, and Delete on the person's and the bots' posts of this hub's rooms
+                        .contextMenu {
+                            if !p.text.isEmpty { Button(Tr.t("Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = p.text } }
+                            if client.has("delete"), MessageDelete.post(room: room.id, id: p.id, from: p.from) { Button(Tr.t("Delete"), systemImage: "trash", role: .destructive) { deleting = p }.accessibilityIdentifier("data.room.post.delete") }
+                        }
                         .accessibilityElement(children: .contain).accessibilityIdentifier("data.room.post")
                     }
                 }.padding()

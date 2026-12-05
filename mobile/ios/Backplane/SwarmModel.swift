@@ -137,6 +137,14 @@ enum Swarm {
         if !p.held.isEmpty { return .held }
         return .plain
     }
+    /// Whether a swarm post renders as the person's right-aligned user bubble (matching regular thread user messages).
+    static func isUserBubble(_ p: DSwarmPost) -> Bool {
+        !p.guardPost && !p.tags.contains("synthesis") && (p.from.isEmpty || (p.from == "you" && p.thread.isEmpty))
+    }
+    /// Whether a plain room post is from the person (`from` is "you" or empty).
+    static func isRoomPostMine(_ from: String) -> Bool {
+        from.isEmpty || from == "you"
+    }
     /// A post's time in ms (the hub's room posts are stamped in seconds).
     static func ms(_ at: Int) -> Int { at > 0 && at < 100_000_000_000 ? at * 1000 : at }
     /// The tags shown as labels (synthesis is drawn by its box instead).
