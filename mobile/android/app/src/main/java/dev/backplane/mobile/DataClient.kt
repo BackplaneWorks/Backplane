@@ -685,7 +685,7 @@ object DataClient {
         if (!o.has("memoryConflicts")) return
         memoryConflictPushes = true
         memoryConflictRead++
-        memoryConflictUid = o.optString("memoryConflictUid", "")
+        memoryConflictUid = (o.opt("memoryConflictUid") as? String).orEmpty()
         memConflicts = DMemConflict.list(o.optJSONArray("memoryConflicts"))
         if (memConflicts.none { it.key == memConflictError }) memConflictError = ""
     }
