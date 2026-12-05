@@ -34,6 +34,7 @@ pub enum PreflightReasonCode {
     ManifestUnsafePath,
     RestartedDuringMove,
     TransferFailed,
+    NotPaired,
 }
 
 impl PreflightReasonCode {
@@ -49,6 +50,7 @@ impl PreflightReasonCode {
             PreflightReasonCode::ManifestUnsafePath => "presence.move.failed.unsafe_path",
             PreflightReasonCode::RestartedDuringMove => "presence.move.failed.restarted_during_move",
             PreflightReasonCode::TransferFailed => "presence.move.failed.transfer_failed",
+            PreflightReasonCode::NotPaired => "presence.move.failed.not_paired",
         }
     }
 
@@ -64,6 +66,7 @@ impl PreflightReasonCode {
             PreflightReasonCode::ManifestUnsafePath => "presence.move.fix.check_files",
             PreflightReasonCode::RestartedDuringMove => "presence.move.fix.retry_move",
             PreflightReasonCode::TransferFailed => "presence.move.fix.retry_move",
+            PreflightReasonCode::NotPaired => "presence.move.fix.pair_again",
         }
     }
 }
@@ -80,6 +83,7 @@ pub const ALL_PREFLIGHT_REASON_CODES: &[&str] = &[
     "presence.move.failed.unsafe_path",
     "presence.move.failed.restarted_during_move",
     "presence.move.failed.transfer_failed",
+    "presence.move.failed.not_paired",
 ];
 
 /// Typed preflight argument matching `presence.args` (`{name, value, as?: "bytes"|"version"|"time"}`)

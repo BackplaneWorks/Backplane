@@ -165,8 +165,18 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 let Ok(env) = serde_json::from_value::<custody::SealedCustodyEnvelope>(sealed_val.clone()) else {
                     return no("invalid sealed custody envelope");
                 };
+                let sec = crate::net::botnet::peer_secret(&hub.cfg.home, link);
+                if sec.is_empty() {
+                    let rc = botmove::PreflightReasonCode::NotPaired.as_str();
+                    return json!({
+                        "ok": false,
+                        "error": "this computer is not securely linked: pair it again, then try the move",
+                        "reason_code": rc,
+                        "label_key": botmove::catalog_key(rc),
+                    });
+                }
                 let mid = crate::bots::api::of(hub).map(|bots| bots.my_mid()).unwrap_or_default();
-                let key = custody::derive_sealing_key(link.as_bytes(), &mid);
+                let key = custody::derive_sealing_key(sec.as_bytes(), &mid);
                 let Ok(pt) = custody::open_secret(&key, &env, &env.bid, env.term, name) else {
                     return no("sealed custody verification failed");
                 };
@@ -854,10 +864,11 @@ pub async fn move_to(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
         tell(hub, "moving", step("vault"), "").await;
         let target_mid = gs(&st, "mid");
         let cur_term = { bots.world().await.lease().1 };
+        let peer_sec = crate::net::botnet::peer_secret(&home, link);
         if let Ok(items) = crate::settings::vault::read_other(&home) {
             for (nm, purpose, value) in items {
-                if !target_mid.is_empty() && !uid.is_empty() {
-                    let key = custody::derive_sealing_key(link.as_bytes(), target_mid);
+                if !peer_sec.is_empty() && !target_mid.is_empty() && !uid.is_empty() {
+                    let key = custody::derive_sealing_key(peer_sec.as_bytes(), target_mid);
                     let env = custody::seal_secret_random(&key, &uid, cur_term, &nm, value.as_bytes())
                         .map_err(|e| format!("seal secret {nm}: {e:?}"))?;
                     far_move(hub, link, "home.secret", &json!({"name": nm, "purpose": purpose, "sealed": env})).await?;
@@ -1453,11 +1464,26 @@ mod tests {
         assert_eq!(staged["seq"], 1);
         assert_eq!(staged["hash"], h1);
 
-        // Sealed secret via custody::seal_secret_random: rejected if tampered, accepted when valid.
-        let key = custody::derive_sealing_key(b"L", "");
-        let mut bad_env = custody::seal_secret_random(&key, "B01", 1, "test-sec", b"val").unwrap();
-        bad_env.term = 999; // tampers AAD
-        let bad_sec = serve(&hub, "L", "home.secret", &json!({"name": "test-sec", "purpose": "test", "sealed": bad_env})).await;
-        assert_eq!(bad_sec["ok"], false);
+        // Sealed secret via custody::seal_secret_random:
+        // 1. Without a paired peer_secret -> refused with structured `presence.move.failed.not_paired`.
+        let fake_link_key = custody::derive_sealing_key(b"L", "");
+        let fake_env = custody::seal_secret_random(&fake_link_key, "B01", 1, "test-sec", b"val").unwrap();
+        let unpaired = serve(&hub, "L", "home.secret", &json!({"name": "test-sec", "purpose": "test", "sealed": fake_env})).await;
+        assert_eq!(unpaired["ok"], false);
+        assert_eq!(unpaired["reason_code"], "presence.move.failed.not_paired");
+        assert_eq!(unpaired["label_key"], "presence.move.failed.not.paired");
+
+        // 2. With a real paired peer_secret on disk: sealing with public `link.as_bytes()` is REJECTED,
+        //    while sealing with the real `peer_secret` opens cleanly!
+        let peer_sec_val = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert!(crate::net::botnet::peer_save(&home, "L", peer_sec_val));
+        let wrong_key_env = custody::seal_secret_random(&fake_link_key, "B01", 1, "test-sec", b"val").unwrap();
+        let rejected_public_link = serve(&hub, "L", "home.secret", &json!({"name": "test-sec", "purpose": "test", "sealed": wrong_key_env})).await;
+        assert_eq!(rejected_public_link["ok"], false, "sealing with public link id must be rejected");
+
+        let real_key = custody::derive_sealing_key(peer_sec_val.as_bytes(), "");
+        let good_env = custody::seal_secret_random(&real_key, "B01", 1, "test-sec", b"val").unwrap();
+        let opened = custody::open_secret(&real_key, &good_env, "B01", 1, "test-sec").unwrap();
+        assert_eq!(opened, b"val");
     }
 }
