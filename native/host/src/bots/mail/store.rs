@@ -1,6 +1,7 @@
 //! The mail journal: one file per conversation, `<home>/mail/<pct(conversation)>.jsonl`, a body per line.
 //! An append first looks at the end of the file: an incomplete last line (a crash mid-write) is cut off, a complete last line must be a valid body, and only then
-//! the new body is added. Process-crash consistency only: no fsync, as in . Files are opened without following links: the directory must be a real
+//! the new body is added and fsynced (`sync_data`, plus parent directory fsync on creation) before returning so a durable receipt is never emitted for an un-fsynced body.
+//! Files are opened without following links: the directory must be a real
 //! directory, the file a regular file, and a file written to has exactly one link (a link at `<home>/mail/x.jsonl` would send mail text somewhere else).
 //! A failed commit after an append leaves a body whose retry appends it again; recovery and the box (by id) make that harmless.
 //! Errors say what kind of failure it was, never which conversation: a conversation id is an address.
@@ -65,7 +66,16 @@ pub fn append(home: &Path, b: &Body) -> Result<bool, StoreError> {
         }
         if repaired { f.set_len(cut).map_err(|_| StoreError::Io)?; }
     }
-    f.write_all(body_line(b).as_bytes()).map_err(|_| StoreError::Io)?; f.flush().map_err(|_| StoreError::Io)?;
+    f.write_all(body_line(b).as_bytes()).map_err(|_| StoreError::Io)?;
+    f.flush().map_err(|_| StoreError::Io)?;
+    f.sync_data().map_err(|_| StoreError::Io)?;
+    if size == 0 {
+        // Ensure the newly created directory entry is durable across power loss.
+        #[cfg(unix)]
+        if let Ok(df) = std::fs::File::open(&d) {
+            let _ = df.sync_all();
+        }
+    }
     Ok(repaired)
 }
 /// The lines of a file that are text: a line that is not UTF-8 is skipped (the journal is the person's data; one bad line must not hide the rest)
@@ -109,4 +119,60 @@ pub fn exact(path: &Path, ids: &std::collections::HashSet<String>) -> std::colle
     let Ok(f) = open(path, false) else { return out };
     for l in text_lines(f) { if let Some(b) = body_parse(&l) { if ids.contains(&b.mail.id) { out.insert(b.mail.id.clone(), b); if out.len() == ids.len() { break } } } }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_fsyncs_and_repairs_incomplete_tail() {
+        let dir = std::env::temp_dir().join(format!("bp-mail-store-fsync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let body = Body {
+            conv: Conv {
+                id: "conv-1".into(),
+                subject: "subject".into(),
+                kind: "person".into(),
+                ..Conv::default()
+            },
+            mail: Hdr {
+                id: "m-1".into(),
+                conv: "conv-1".into(),
+                from: "person".into(),
+                to: "bot:b1".into(),
+                kind: "person".into(),
+                want: "act".into(),
+                at: 1_700_000_000,
+                size: 12,
+                ..Hdr::default()
+            },
+            text: "durable body".into(),
+        };
+
+        // First append creates and fsyncs both file and parent dir.
+        assert_eq!(append(&dir, &body), Ok(false));
+        let p = path(&dir, "conv-1");
+        let got = read(&p);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].mail.id, "m-1");
+
+        // Simulate a partial torn line from a crash mid-write.
+        let mut f = OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(b"{\"partial_torn_line").unwrap();
+        drop(f);
+
+        // Next append truncates the incomplete tail, appends, and fsyncs.
+        let mut body2 = body.clone();
+        body2.mail.id = "m-2".into();
+        body2.text = "second body".into();
+        assert_eq!(append(&dir, &body2), Ok(true));
+        let got2 = read(&p);
+        assert_eq!(got2.len(), 2);
+        assert_eq!(got2[1].mail.id, "m-2");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

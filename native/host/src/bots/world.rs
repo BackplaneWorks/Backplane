@@ -176,8 +176,55 @@ impl World {
     pub fn reg(&self, uid: &str, key: &str) -> String { self.ubs(&format!("uber.r.{uid}.{key}")) }
     /// Ub.lease: (holder, term)
     pub fn lease(&self) -> (String, u64) { let v: Value = serde_json::from_str(&self.reg(&self.uid(), "lease")).unwrap_or(Value::Null); (v["holder"].as_str().unwrap_or("").to_string(), v["term"].as_u64().unwrap_or(0)) }
-    /// Ub.holder.me: this machine holds the conversation (and with no lease yet, the only machine there is does)
-    pub fn holder_me(&self) -> bool { let h = self.lease().0; h.is_empty() || h == self.me() }
+    /// Build a `LeaseGuard` for `uid` from the replicated `uber.r.<uid>.lease` register,
+    /// honouring `Offered`, `revoked`, `update.probation` (law I12), and `CLOCK_BOOTTIME` expiry.
+    pub fn lease_guard_for(&self, uid: &str) -> super::lease::LeaseGuard {
+        let mut g = super::lease::LeaseGuard::new(self.me());
+        if self.setting("update.probation", "") == "on" {
+            g.set_probation(true);
+        }
+        let raw = self.reg(uid, "lease");
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            let holder = v["holder"].as_str().unwrap_or("").to_string();
+            if !holder.is_empty() {
+                let term = v["term"].as_u64().unwrap_or(0);
+                let state = match v["state"].as_str() {
+                    Some("offered") => super::ident::LeaseState::Offered,
+                    _ => super::ident::LeaseState::Held,
+                };
+                let arbiter = match v["arbiter"].as_str() {
+                    Some("control_plane") => super::lease::Arbiter::ControlPlane,
+                    _ => super::lease::Arbiter::Person,
+                };
+                let rec = super::lease::LeaseRecord {
+                    bid: super::ident::BotId::new(uid),
+                    holder,
+                    term,
+                    state,
+                    from: v["from"].as_str().unwrap_or("").to_string(),
+                    why: v["why"].as_str().unwrap_or("").to_string(),
+                    arbiter,
+                    granted_boot_ms: v["granted_boot_ms"].as_u64().unwrap_or(0),
+                    ttl_ms: v["ttl_ms"].as_u64().unwrap_or(super::lease::DEFAULT_LEASE_TTL_MS),
+                    margin_ms: v["margin_ms"].as_u64().unwrap_or(super::lease::DEFAULT_FENCE_MARGIN_MS),
+                    revoked: v["revoked"].as_bool().unwrap_or(false),
+                };
+                g.apply_replicated(rec);
+            }
+        }
+        g
+    }
+    /// Ub.holder.me: this machine holds the conversation (and with no lease yet, the only machine there is does).
+    /// Enforces `LeaseGuard` (law I3 `Offered`, law I12 `no_claim_on_probation`, `revoked`, and `CLOCK_BOOTTIME` fencing).
+    pub fn holder_me(&self) -> bool {
+        let uid = self.uid();
+        let h = self.lease().0;
+        if h.is_empty() {
+            return self.setting("update.probation", "") != "on";
+        }
+        let g = self.lease_guard_for(&uid);
+        g.may_act(&super::ident::BotId::new(uid), super::lease::boot_time_ms()).is_ok()
+    }
     /// Ub.pin: where a routine (global id) is pinned
     pub fn pin(&self, gid: &str) -> String { let v: Value = serde_json::from_str(&self.reg(&self.uid(), &format!("routine:{gid}"))).unwrap_or(Value::Null); v["pin"].as_str().unwrap_or("").to_string() }
 

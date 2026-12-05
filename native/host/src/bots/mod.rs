@@ -2,10 +2,17 @@
 //!. decider is a pure function from state and request to
 //! changes and outs; here a request commits the same events through `Hub::commit_many`, then performs the outs.
 //! A message into a bot's thread goes through `Inbox` (the agents module's `deliver`).
+pub mod action;
 pub mod api;
+pub mod authz;
 pub mod cat;
 pub mod catrig;
+pub mod ent_dispatch;
+pub mod ident;
+pub mod lease;
 pub mod mail;
+pub mod projection;
+pub mod standby;
 pub mod clock;
 pub mod hooks;
 pub mod life;
