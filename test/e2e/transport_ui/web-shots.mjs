@@ -44,6 +44,34 @@ async function main(binary, hubBin, output) {
 
   try {
     await withTestTls(path.join(home, 'browser.sock'), async tls => {
+      await fs.writeFile(path.join(agents, 'claude'), `#!/usr/bin/env python3
+import json, sys, urllib.request
+args = sys.argv[1:]
+cfg_path = None
+for i, a in enumerate(args):
+    if a == "--mcp-config" and i + 1 < len(args):
+        cfg_path = args[i + 1]
+if cfg_path:
+    try:
+        cfg = json.load(open(cfg_path))
+        bp = (cfg.get("mcpServers") or {}).get("backplane") or {}
+        url = bp.get("url")
+        hdrs = dict(bp.get("headers") or {})
+        hdrs["Content-Type"] = "application/json"
+        if url:
+            body = json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "thread_list", "arguments": {"machine": "Laptop"}}
+            }).encode()
+            req = urllib.request.Request(url, data=body, headers=hdrs, method="POST")
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+    except Exception as e:
+        sys.stderr.write("standin mcp err: %r\\n" % (e,))
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "s-m7c"}), flush=True)
+print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "I tried to check threads on Laptop, but tools are not allowed there yet."}]}}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "session_id": "s-m7c", "result": "I tried to check threads on Laptop, but tools are not allowed there yet."}), flush=True)
+`, { mode: 0o755 });
       const env = {
         BACKPLANE_VOICE_BIN: await installVoiceStandin(temp),
         PATH: process.env.PATH,
@@ -69,9 +97,14 @@ async function main(binary, hubBin, output) {
         JSON.stringify({ $: 'ThreadCreated', id: 't-laptop', project: 'p-laptop', title: 'Rev B Board Bringup', at: nowSec - 30 }),
         JSON.stringify({ $: 'MessagePosted', thread: 't-laptop', id: 'm-laptop-1', role: 'user', text: 'Check Rev B schematic', at: nowSec - 10 }),
       ].join('\n') + '\n');
-      const spawnHubB = () => spawn(hubBin, ['--home', otherHome, '--port', String(otherPort), '--no-tailscale', '--foreground'], {
-        env: { ...env, BACKPLANE_NAME: 'Laptop' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
-      });
+      const spawnedBs = [];
+      const spawnHubB = () => {
+        const p = spawn(hubBin, ['--home', otherHome, '--port', String(otherPort), '--no-tailscale', '--foreground'], {
+          env: { ...env, BACKPLANE_NAME: 'Laptop' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+        });
+        spawnedBs.push(p);
+        return p;
+      };
       let other = spawnHubB();
       const logs = [];
       for (const s of [child.stdout, child.stderr]) s.on('data', c => logs.push(c));
@@ -236,6 +269,40 @@ async function main(binary, hubBin, output) {
           await page.screenshot({ path: afterResolveFile });
           shots.push({ state: 'after-resolve', lang: 'en', width: 1440, file: afterResolveFile });
 
+          // 2c. REAL end-to-end tool-refusal line in Bub's conversation (bot.tools.<midB> == "skip"):
+          const botsA = await rpc('bots.list', {});
+          const bubTid = botsA?.bots?.[0]?.thread || '';
+          assert.ok(bubTid, 'Bub thread missing');
+          await rpc('message.send', { thread: bubTid, text: 'Check threads on Laptop' });
+          let sawRefusal = false;
+          for (let i = 0; i < 60; ++i) {
+            const ent = await rpc('thread.entries', { thread: bubTid });
+            if ((ent?.entries || []).some(e => (e.text || '').includes('may not use tools on Laptop'))) {
+              sawRefusal = true;
+              break;
+            }
+            await Bun.sleep(250);
+          }
+          assert.ok(sawRefusal, 'tool-refusal activity line never appeared in Bub conversation');
+          for (const [width, height] of SIZES) {
+            await va('setting.set', { key: 'ui.lang', value: 'en' });
+            await page.setViewportSize({ width, height });
+            await page.reload();
+            if (!await id('sidebar-list').isVisible().catch(() => false)) {
+              await page.locator('.bp-side-toggle').click({ timeout: 3000 }).catch(() => {});
+            }
+            await id('sidebar-list').waitFor();
+            await page.getByText('Bub').first().click({ timeout: 10000 });
+            if (width <= 500 && await id('sidebar-list').isVisible().catch(() => false)) {
+              await page.locator('.bp-side-toggle').click({ timeout: 3000 }).catch(() => {});
+            }
+            await page.getByText(/may not use tools on Laptop/).first().waitFor({ timeout: 15000 });
+            await page.waitForTimeout(300);
+            const file = path.join(output, `web-m7c-tool-refusal-en-${width}.png`);
+            await page.screenshot({ path: file });
+            shots.push({ state: 'tool-refusal', lang: 'en', width, file });
+          }
+
           // Helper to open the mirrored Hub B thread ("Rev B Board Bringup") in Web
           const farTid = `${smPrompt.target_mid}~${tidB}`;
           const openFarThread = async (lang, width, height) => {
@@ -360,9 +427,11 @@ async function main(binary, hubBin, output) {
         });
       } finally {
         ws?.close();
-        try { process.kill(-other.pid, 'SIGTERM'); } catch {}
+        for (const p of spawnedBs) { try { process.kill(-p.pid, 'SIGTERM'); } catch {} }
         try { process.kill(-child.pid, 'SIGTERM'); } catch {}
-        await Promise.race([exited, Bun.sleep(5000)]);
+        await Promise.race([exited, Bun.sleep(1500)]);
+        for (const p of spawnedBs) { try { process.kill(-p.pid, 'SIGKILL'); } catch {} }
+        try { process.kill(-child.pid, 'SIGKILL'); } catch {}
       }
     });
   } finally {
