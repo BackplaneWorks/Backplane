@@ -7,7 +7,8 @@ import { renderMarkdown, type MarkdownFileLink } from "./md";
 import { parseProposal, ProposalModalController } from "./proposal-modal";
 import type { NoProviderNotice } from "./provider-notice";
 import { CHATS, type ThreadItem } from "./sidebar";
-import { splitUserModelRefs, type MessageRef } from "./user-refs";
+import { splitUserRefs, type MessageRef } from "./user-refs";
+import { makeSkillPill } from "./skill-pill-view";
 import { DeleteAsk, entryDeletable } from "./message-delete";
 
 export interface EntryTool { name: string; summary?: string; state?: string; }
@@ -228,13 +229,18 @@ function formatDuration(deltaMs: number): string {
   return s > 0 ? `${m}m ${s}s` : `${m}m`;
 }
 
-function renderUserBody(text: string, refs?: MessageRef[]): DocumentFragment {
+function renderUserBody(text: string, refs?: MessageRef[], onOpenSkill?: (path: string) => void): DocumentFragment {
   const frag = document.createDocumentFragment();
-  const segs = splitUserModelRefs(text, refs);
+  const segs = splitUserRefs(text, refs);
   const modelLbl = t("native.thread.model", "Model").toLowerCase();
   for (const seg of segs) {
     if (seg.kind === "text") {
       frag.appendChild(document.createTextNode(seg.text));
+      continue;
+    }
+    if (seg.kind === "skill") {
+      // a `$skill` word: a pill in its place (its card says what the skill is and opens its SKILL.md)
+      frag.appendChild(makeSkillPill(seg.word, seg.ref, { onOpen: onOpenSkill }));
       continue;
     }
     const chip = document.createElement("span");
@@ -1538,7 +1544,7 @@ export class ChatView {
       const body = document.createElement("div");
       body.className = "bp-entry-body";
       if (entry.kind === "user") {
-        body.appendChild(renderUserBody(entry.text || "", entry.refs));
+        body.appendChild(renderUserBody(entry.text || "", entry.refs, this.cb.onOpenLink ? (path) => this.cb.onOpenLink?.(path) : undefined));
       } else {
         body.appendChild(renderMarkdown(entry.text || "", { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
       }

@@ -5,6 +5,7 @@
 // with PR #1367 `has` reconciliation + `railGen` staleness guard, and Settings › Devices modal.
 import { AddProjectDialog } from "./addproject";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
+import type { MessageRef } from "./user-refs";
 import { ComposerView, type MentionItem, type SlashCommand } from "./composer";
 import { onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
@@ -835,8 +836,17 @@ function mountApp(): void {
     },
     onQueryMentions: async (q, kind) => {
       try {
-        const res = await hub.rpc<{ items?: MentionItem[] }>("mentions.list", { q, kind, limit: 10 });
+        const res = await hub.rpc<{ items?: MentionItem[] }>("mentions.list", { q, kind, limit: 10, thread: selectedThreadId });
         return res.items ?? [];
+      } catch {
+        return [];
+      }
+    },
+    onResolveSkills: async (text) => {
+      if (!selectedThreadId || !hub.hasFeature("skillrefs")) return [];
+      try {
+        const res = await hub.rpc<{ refs?: MessageRef[] }>("mentions.resolve", { thread: selectedThreadId, text });
+        return res.refs ?? [];
       } catch {
         return [];
       }
@@ -2148,7 +2158,9 @@ function mountApp(): void {
       void hub.rpc("unsubscribe", { sub: prevSub }).catch(() => {});
     }
 
+    const otherThread = selectedThreadId !== threadId;
     selectedThreadId = threadId;
+    if (otherThread) composer.resetSkillPills();
     composer.closeModelPicker();
     const cached = threadCache.get(threadId);
     olderCursor = cached?.olderCursor ?? null;

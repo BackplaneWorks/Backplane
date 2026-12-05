@@ -4,6 +4,8 @@
 // with model chip on the left and accent-blue Send / red Stop on the right.
 import { parsePauseNotice, renderPauseNotice } from "./budget-notice";
 import { applyTriggerChoice, findTriggerAtCaret } from "./composer-triggers";
+import { ComposerPills } from "./composer-pills";
+import type { MessageRef } from "./user-refs";
 import { t, trs } from "./i18n";
 import {
   applyFavoriteKeysToSnapshot,
@@ -55,6 +57,8 @@ export interface ComposerCallbacks {
   onRunCommand: (text: string) => void;
   onInterrupt: () => void;
   onQueryMentions: (q: string, kind?: string) => Promise<MentionItem[]>;
+  /** The hub's word about the draft's `$skill` words (`mentions.resolve`): the box draws each as a pill. */
+  onResolveSkills?: (text: string) => Promise<MessageRef[]>;
   onToggleVoice?: () => void;
   onCyclePlanMode?: () => void;
   onSetPlanMode?: (mode: "once" | "always" | "off") => void;
@@ -158,6 +162,7 @@ export class ComposerView {
   private planBarEl: HTMLElement;
   private fileInput: HTMLInputElement;
   private textarea: HTMLTextAreaElement;
+  private pills: ComposerPills;
   private memoryEl: HTMLElement;
   private memoryFill: HTMLElement;
   private memoryText: HTMLElement;
@@ -248,6 +253,7 @@ export class ComposerView {
     this.textarea.rows = 2;
     this.textarea.placeholder = t("composer.placeholder", "Ask anything: @bot, >thread, %project, #room, $skill, /btw");
     this.textarea.setAttribute("data-testid", "composer-input");
+    this.pills = new ComposerPills(this.textarea, { resolve: cb.onResolveSkills });
 
     // Toolbar row under the input box (matches GPUI native-chat.png)
     const bar = document.createElement("div");
@@ -418,7 +424,7 @@ export class ComposerView {
 
     btns.append(this.usageBtn, this.attachBtn, this.voiceBtn, this.stopBtn, this.sendBtn);
     bar.append(modelWrap, this.planChipBtn, this.memoryEl, btns);
-    inner.append(this.noticesEl, this.usagePopoverEl, this.modelPickerEl, this.popupEl, this.errorEl, this.replyEl, this.attachStripEl, this.planBarEl, this.fileInput, this.textarea, bar);
+    inner.append(this.noticesEl, this.usagePopoverEl, this.modelPickerEl, this.popupEl, this.errorEl, this.replyEl, this.attachStripEl, this.planBarEl, this.fileInput, this.pills.field, bar);
     wrap.appendChild(inner);
     container.appendChild(wrap);
 
@@ -642,6 +648,11 @@ export class ComposerView {
 
   public getDraft(): string {
     return this.textarea.value;
+  }
+
+  /** Another thread is on show: its skills are its own, so the hub is asked again about the draft's `$skill` words. */
+  public resetSkillPills(): void {
+    this.pills.reset();
   }
 
   public getCaret(): number {
@@ -1261,6 +1272,7 @@ export class ComposerView {
       if (item) {
         const pos = this.textarea.selectionStart ?? this.textarea.value.length;
         const word = item.word || `${item.sigil}${item.label}`;
+        if (item.sigil === "$") this.pills.know(word, { word, kind: "skill", label: word.slice(1), name: word.slice(1), state: "ok", desc: item.detail || "" });
         const next = applyTriggerChoice(this.textarea.value, pos, word);
         this.textarea.value = next.text;
         this.textarea.selectionStart = this.textarea.selectionEnd = next.caret;

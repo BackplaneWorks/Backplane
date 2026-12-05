@@ -1004,6 +1004,38 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-ref-sigil { font-weight: 700; color: var(--ok); flex-shrink: 0; }
 .bp-ref-label { color: var(--text); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp-ref-kind { font-size: 10px; color: var(--faint); flex-shrink: 0; }
+/* a `$skill` word of a message: `$` and the name in the word's place, on the accent's tint; a word that names no skill is dim and dashed */
+.bp-ref-skill {
+  gap: 1px;
+  padding: 0 4px;
+  font-size: inherit;
+  line-height: 1.3;
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  cursor: pointer;
+}
+.bp-ref-skill .bp-ref-sigil { color: var(--accent); }
+.bp-ref-skill.is-missing { border: 1px dashed var(--faint); background: transparent; cursor: help; }
+.bp-ref-skill.is-missing .bp-ref-sigil { color: var(--faint); }
+.bp-ref-skill.is-missing .bp-ref-label { color: var(--dim); }
+.bp-ref-skill:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.bp-skill-card {
+  position: fixed;
+  z-index: 60;
+  max-width: min(380px, calc(100vw - 16px));
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.bp-skill-card-name { font-weight: 700; color: var(--text); }
+.bp-skill-card-desc { color: var(--dim); overflow-wrap: anywhere; }
+.bp-skill-card-state { color: var(--faint); font-size: 11px; }
+.bp-skill-card-open { align-self: flex-start; margin-top: 2px; padding: 1px 6px; font-size: 11px; }
 .bp-entry-foot {
   display: flex;
   align-items: center;
@@ -1351,6 +1383,40 @@ html.light .bp-code-block { background: var(--panel); }
   line-height: 1.45;
   outline: none;
 }
+/* the box and, behind it, the layer that draws the draft's `$skill` pills (composer-pills.ts): the same text, laid out the same, with a box around
+   each pill. While a pill is drawn the box's own text is transparent (its caret and its selection stay), so the layer's colours show. */
+.bp-composer-field { position: relative; display: flex; background: var(--bg); }
+.bp-composer-field .bp-composer-input { position: relative; z-index: 1; }
+.bp-composer-mirror {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  margin: 0;
+  border: 0 solid transparent;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: var(--text);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.bp-composer-field.has-pills .bp-composer-mirror { display: block; }
+.bp-composer-field.has-pills .bp-composer-input { background: transparent; color: transparent; caret-color: var(--text); }
+.bp-composer-field.has-pills .bp-composer-input::selection { color: transparent; background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.bp-composer-field.has-pills .bp-composer-input::placeholder { color: var(--faint); }
+/* a pill is its word's own characters: nothing here may change a width, so the box is an outline (no border, no padding) */
+.bp-pill {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.bp-pill-sigil { color: var(--accent); }
+.bp-pill.is-missing { background: transparent; box-shadow: none; outline: 1px dashed var(--faint); color: var(--dim); }
+.bp-pill.is-missing .bp-pill-sigil { color: var(--faint); }
 .bp-composer-input:focus { border-color: var(--accent); }
 .bp-composer-input:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .bp-composer-bar {
