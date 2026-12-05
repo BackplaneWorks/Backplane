@@ -412,7 +412,7 @@ enum TrParse {
 }
 
 /// A typed argument in a keyed line from the hub.
-struct DPresenceArg: Decodable, Equatable {
+struct DPresenceArg: Codable, Hashable {
     let k: String; let text: String?; let number: Int64?
     /// The value as a number, whole or not (money in minor units may be a fraction of one: 1.8).
     let amount: Double?
@@ -427,6 +427,16 @@ struct DPresenceArg: Decodable, Equatable {
         // (a typed value that came as the number's text, "1.8", is that number)
         amount = (try? c.decode(Double.self, forKey: .v)) ?? (kind.isEmpty ? nil : text.flatMap { Double($0) })
     }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(k, forKey: .k)
+        if let text { try c.encode(text, forKey: .v) }
+        else if let number { try c.encode(number, forKey: .v) }
+        else if let amount { try c.encode(amount, forKey: .v) }
+        if !kind.isEmpty { try c.encode(kind, forKey: .as) }
+        if !currency.isEmpty { try c.encode(currency, forKey: .currency) }
+    }
+
     /// The value as the catalog takes it: a time as this phone's clock writes it, a day and time and money as its locale does. Nil when the
     /// hub sent none this build can write (the line then keeps its `{name}` and is not drawn).
     var written: String? {

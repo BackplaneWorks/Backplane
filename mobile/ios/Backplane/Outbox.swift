@@ -17,7 +17,7 @@ struct DQueueButton: Codable, Equatable, Hashable {
         label = (try? c.decode(String.self, forKey: .label)) ?? ""; action = (try? c.decode(String.self, forKey: .action)) ?? ""; value = (try? c.decode(String.self, forKey: .value)) ?? ""
     }
 }
-struct DQueueRow: Decodable, Equatable, Identifiable {
+struct DQueueRow: Codable, Hashable, Identifiable {
     var msg: String
     var tag: String
     var text: String
@@ -41,7 +41,7 @@ struct DQueueRow: Decodable, Equatable, Identifiable {
 }
 
 /// The keyed status embedded in a held queue row.
-struct DDelivery: Decodable, Equatable {
+struct DDelivery: Codable, Hashable {
     let state: String
     let label_key: String
     let args: [DPresenceArg]
