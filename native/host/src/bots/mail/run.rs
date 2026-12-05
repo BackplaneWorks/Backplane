@@ -46,13 +46,56 @@ impl Bots {
         let roots = m.projects.iter().map(|(k, p)| (k.clone(), p.root.clone())).collect();
         let recent = if th.is_empty() { vec![] } else { m.page(&self.hub.store, &th, 0, 32).map(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.thread == th).map(|r| r.text).collect()).unwrap_or_default() };
         let mut last = std::collections::HashMap::new();
+        let mut status = std::collections::HashMap::new();
+        let mut need_local_state: Vec<String> = vec![];
         for t in report {
             let rows = m.page(&self.hub.store, t, 0, 32).map(|p| p.rows).unwrap_or_default();
             let reply = rows.iter().find(|r| r.kind == "msg" && r.role == "assistant").map(|r| r.text.clone()).unwrap_or_default();
             let error = rows.iter().find(|r| r.kind != "msg" && r.role == "error").map(|r| r.text.clone()).unwrap_or_default();
             last.insert(t.clone(), (reply, error));
+            if crate::net::far::is(t) {
+                if let Some(st) = self.hub.mirrors().with_thread(t, |st| crate::state::visible::status(st, t).to_string()) {
+                    status.insert(t.clone(), st);
+                }
+            } else if let Some(st) = crate::statehost::with_state_of(&self.hub, |st| crate::state::visible::status(st, t).to_string()) {
+                status.insert(t.clone(), st);
+            } else if m.threads.get(t).is_some_and(|x| !x.deleted) {
+                need_local_state.push(t.clone());
+            }
         }
-        Facts { names, threads, roots, recent, set, last }
+        drop(m);
+        if !need_local_state.is_empty() {
+            let n = self.hub.store.len();
+            if n <= 4096 {
+                if let Ok(lines) = self.hub.store.range(0, n) {
+                    let mut st = crate::state::State::new();
+                    st.lean = true;
+                    for l in lines { st.apply_line(&l); }
+                    for t in need_local_state {
+                        status.insert(t.clone(), crate::state::visible::status(&st, &t).to_string());
+                    }
+                }
+            } else {
+                for t in need_local_state {
+                    let has_val = |v: Option<String>| v.is_some_and(|s| !s.is_empty());
+                    let bg_active = |v: Option<String>| v.map_or(false, |s| crate::agents::bg::lines(&s).iter().any(|l| !crate::agents::bg::ended(l)));
+                    let st = if w.asks.values().any(|a| a.0 == t && a.2) || has_val(self.hub.setting(&format!("auth.wait.{t}")).await) {
+                        "needs"
+                    } else if has_val(self.hub.setting(&format!("provider.resume.{t}")).await) {
+                        "limit"
+                    } else if bg_active(self.hub.setting(&format!("bg.{t}")).await)
+                        || bg_active(self.hub.setting(&format!("watch.{t}")).await)
+                        || has_val(self.hub.setting(&format!("order.wait.{t}")).await)
+                    {
+                        "monitoring"
+                    } else {
+                        "done"
+                    };
+                    status.insert(t, st.into());
+                }
+            }
+        }
+        Facts { names, threads, roots, recent, set, last, status }
     }
     /// Decide on the world as it is, commit the step, let the world go
     pub(crate) async fn decide(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_with(report, |c| ((), f(c))).await.1 }
@@ -79,7 +122,15 @@ impl Bots {
     }
     /// Mail.route for a header just filed
     pub async fn route_body(self: &Arc<Self>, body: Body) {
-        let report: Vec<String> = super::done::triage_end_thread_of_hdr(&body.mail).into_iter().collect();
+        let report: Vec<String> = super::done::triage_end_thread_of_hdr(&body.mail)
+            .or_else(|| {
+                (body.mail.kind == "launch").then(|| {
+                    super::done::done_report(&body.text)
+                        .or_else(|| super::done::done_report(&body.mail.head))
+                        .map(|(th, _)| th)
+                }).flatten()
+            })
+            .into_iter().collect();
         let outs = self.decide(&report, |c| c.route(&body)).await; self.perform(outs).await;
         self.arm_done_timer().await;
     }

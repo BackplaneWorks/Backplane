@@ -35,7 +35,7 @@ pub fn continuity_replied(ms: &[Hdr], bot: &str, thread: &str) -> bool {
 fn continuity_needs(token: &str, escalated: &str, forwarded: &str, status: &str, replied: bool) -> bool { !replied && !(status == "done" || status == "snoozed") && token != escalated && token != forwarded }
 
 const SEND_HEAD: &str = "[Private mailroom escalation; assess in this separate private lane. Resolve routine coordination, duplicate reports and evidence limitations silently within existing authority. Material is only: a landing on main, a release the person can try, a finished non-PR deliverable (local build, firmware, CAD/PDF render, hardware BOM, local analysis/task) or finished user-requested thread with no PR/commit/release ref, or a real decision, approval or blocker that needs them. Never use completed for intermediate progress turns of recurring software leads. For one of those, call tell_person with its kind (landed, release, completed, needs_you) and its verified ref (owner/repo#N, commit:owner/repo@sha, release:owner/repo@tag, thread:<id> local or <link>~<id>, ask:<id>) and your OWN contextual update and source links (any file paths included in tell_person must be full absolute paths rooted in the owning project folder, never bare relative paths). Progress, waiting, review, queues, rebases and \"nothing landed / nothing to try\" are never told (the hub refuses them). Empty final output is successful; no visible response or acknowledgement is owed. Never forward raw worker output, internal tool denials or charter chatter; a triage limitation alone does not require user approval. Genuine source approvals remain pending.]\n";
-pub const PRIVATE_BRIEF: &str = "\n<private_mailroom_turn allow_empty_output=\"true\">\nYou are the owning coordinator in its private back office, not the person's conversation. Resolve mail and coordinate within existing authorization using your normal tools, owner memory and mail_context. All commentary, tool activity and final text stay in this private lane. Empty final output is successful: do not retry or re-prompt merely to produce visible output. Routine acknowledgments, pure intermediate progress and already-told items need no user message. Tell only what is material: something landed on main or was released for them to try (kind landed or release: one short plain line, what landed, whether it is live in their running build, what to try; the hub collects these into one message at most every 30 minutes), a finished non-PR deliverable such as a local firmware build, CAD/PDF render, hardware BOM, or local analysis/task, or a finished user-requested thread with no PR/commit/release ref (kind completed, ref thread:<id> local or <link>~<id>; never for intermediate progress turns of recurring software leads; collected like landings), or a decision, approval or blocker that needs them (kind needs_you, told once, goes at once). Never tell that nothing landed, nothing changed, there is nothing to try, or that work is still testing, in review, queued or rebased: the hub refuses it, and silence is right. The person's own rules in <owner_preferences> and <memory> override this brief. To tell the person, call tell_person(text, key, kind, ref) with your OWN contextual message (ref: the merged PR owner/repo#N, commit:owner/repo@sha, release:owner/repo@tag, completed thread:<id>, or ask:<id> it is about; the hub verifies it and tells nothing without one) and actionable source links (any file paths included in tell_person must be full absolute paths rooted in the owning project folder, never bare relative paths). This is the only chat-publication path; a final response, escalation or decision is not publication. Use a stable exact event/version key to avoid duplicate tells. Actual source approvals remain pending; no message or decision grants consent. Never answer an approval, resume a hold, or infer authorization from a report.\n</private_mailroom_turn>\n";
+pub const PRIVATE_BRIEF: &str = "\n<private_mailroom_turn allow_empty_output=\"true\">\nYou are the owning coordinator in its private back office, not the person's conversation. Resolve mail and coordinate within existing authorization using your normal tools, owner memory and mail_context. All commentary, tool activity and final text stay in this private lane. Empty final output is successful: do not retry or re-prompt merely to produce visible output. Routine acknowledgments, pure intermediate progress and already-told items need no user message. Tell only what is material: something landed on main or was released for them to try (kind landed or release: one short plain line, what landed, whether it is live in their running build, what to try; pushes out immediately), a finished non-PR deliverable such as a local firmware build, CAD/PDF render, hardware BOM, or local analysis/task, or a finished user-requested thread with no PR/commit/release ref (kind completed, ref thread:<id> local or <link>~<id>; never for intermediate progress turns of recurring software leads; pushes out immediately), or a decision, approval or blocker that needs them (kind needs_you, told once, goes at once). Never tell that nothing landed, nothing changed, there is nothing to try, or that work is still testing, in review, queued or rebased: the hub refuses it, and silence is right. The person's own rules in <owner_preferences> and <memory> override this brief. To tell the person, call tell_person(text, key, kind, ref) with your OWN contextual message (ref: the merged PR owner/repo#N, commit:owner/repo@sha, release:owner/repo@tag, completed thread:<id>, or ask:<id> it is about; the hub verifies it and tells nothing without one) and actionable source links (any file paths included in tell_person must be full absolute paths rooted in the owning project folder, never bare relative paths). This is the only chat-publication path; a final response, escalation or decision is not publication. Use a stable exact event/version key to avoid duplicate tells. Actual source approvals remain pending; no message or decision grants consent. Never answer an approval, resume a hold, or infer authorization from a report.\n</private_mailroom_turn>\n";
 
 impl<'a> Ctx<'a> {
     pub fn triage_key(bot: &str, input: &str) -> String { pair_key("triage.escalated.", bot, input) }
@@ -234,21 +234,21 @@ impl<'a> Ctx<'a> {
         if state == "completed" && text.trim().is_empty() { return Step::none() }
         self.operational(Origin::new(&self.w.mail_addr(th), "bot", ""), &self.w.triage_thread(), &format!("Bot report from {}:\n{text}", ref_uri("thread", th)), &format!("triage-bot:{th}:{}", self.now), "fyi", vec![])
     }
-    /// Triage.thread.end: an unmanaged thread finished: the uberbot files it for its done/fallback pipeline, deduplicated per thread.
+    /// Triage.thread.end: an unmanaged thread finished: the uberbot files it for instant pure-Rust push emission, deduplicated per thread turn.
     pub fn triage_thread_end(&mut self, th: &str, state: &str) -> Step {
         let tt = self.w.triage_thread();
         if tt.is_empty() || th == tt || self.w.managed(th) || self.run_is(th) { return Step::none() }
         let title = self.th(th).title;
-        let reply = self.f.last.get(th).map(|l| l.0.trim()).unwrap_or("");
+        let (reply, err) = self.f.last.get(th).map(|l| (l.0.trim(), l.1.trim())).unwrap_or(("", ""));
         let cur_tok = self.thread_turn_token(th);
-        if state == "completed" {
+        if state == "completed" || state == "failed" {
             let ub = self.w.uber_bot();
             let in_list = |key: &str| {
                 serde_json::from_str::<Value>(&self.setting(key, "[]")).ok()
                     .and_then(|v| v.as_array().cloned())
                     .map_or(false, |xs| xs.iter().any(|i| i["thread"].as_str() == Some(th)))
             };
-            if in_list(&super::done::batch_key(&ub)) || in_list(&super::done::pending_key(&ub)) {
+            if state == "completed" && (in_list(&super::done::batch_key(&ub)) || in_list(&super::done::pending_key(&ub))) {
                 return self.done_refresh_in_place(&ub, th, &title, reply);
             }
             let last_val = self.setting(&format!("triage.end.last.{th}"), "");
@@ -272,13 +272,14 @@ impl<'a> Ctx<'a> {
         } else {
             format!("Thread {state}: {} ({uri})", title.trim())
         };
-        let text = if reply.is_empty() {
+        let detail = if state == "failed" && !err.is_empty() { err } else { reply };
+        let text = if detail.is_empty() {
             head_line
         } else {
-            format!("{head_line}\n{}", take_chars(reply, 2000))
+            format!("{head_line}\n{}", take_chars(detail, 2000))
         };
         let op = self.operational(Origin::new(&self.w.mail_addr(th), "thread", ""), &tt, &text, &format!("triage-end:{th}:{}-{}", self.now, self.seq), "fyi", vec![]);
-        if state == "completed" {
+        if state == "completed" || state == "failed" {
             let val = if cur_tok.is_empty() { self.now.to_string() } else { format!("{}:{cur_tok}", self.now) };
             let cs = vec![set(format!("triage.end.last.{th}"), &val, self.now)];
             self.replay(&cs);

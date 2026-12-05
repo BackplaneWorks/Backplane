@@ -313,8 +313,13 @@ impl Bots {
 
     /// The text of a message filed in a bot's thread, read from the log
     fn quoted(&self, w: &World, thread: &str, msg: &str) -> Option<String> {
-        let line = self.hub.store.get(w.msg_line(thread, msg)? - 1).ok()?;
-        serde_json::from_str::<Value>(&line).ok()?.get("text")?.as_str().map(str::to_string)
+        let one = |id: &str| {
+            let line = self.hub.store.get(w.msg_line(thread, id)? - 1).ok()?;
+            serde_json::from_str::<Value>(&line).ok()?.get("text")?.as_str().map(str::to_string)
+        };
+        if !msg.contains(',') { return one(msg) }
+        let parts: Vec<String> = msg.split(',').filter(|s| !s.is_empty()).filter_map(one).collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n---\n\n"))
     }
 
     /// Bots.say.msg / Bots.space: a person talks to a bot, the conversation starts over at hop 0. `msg` names a retry (stored once).

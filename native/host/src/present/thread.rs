@@ -739,9 +739,11 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     let unread = unread.as_str();
     let mut entries = entries_w(&es, running, waiting, unread, &|id| super::window::fold_choice(params, id), now_ms, zone.as_ref(), &mark, end).ok_or("rows.unsupported")?;
     let ack_all_at: u64 = st.settings.get(&super::mailpush::ack_all_key(thread)).and_then(|v| v.parse().ok()).unwrap_or(0);
-    let push_summary = super::mailpush::apply_acks_and_summary(&mut entries, ack_all_at, |id| {
+    let is_id_acked = |id: &str| {
         st.settings.get(&super::mailpush::ack_key(id)).is_some_and(|v| !v.is_empty() && v != "0")
-    });
+    };
+    super::mailpush::fold_bursts(&mut entries, ack_all_at, &is_id_acked, super::mailpush::BURST_FOLD_SECS);
+    let push_summary = super::mailpush::apply_acks_and_summary(&mut entries, ack_all_at, &is_id_acked);
     // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
     if running {
         // the reply being streamed (the hub's live text), as it is written: a reply of its own above "Working", replaced by its message when that lands
