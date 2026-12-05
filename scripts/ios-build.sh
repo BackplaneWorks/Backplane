@@ -6,7 +6,7 @@
 # environment, BPPerf and Boot marks), in build/ddr; the Debug build stays in build/dd.
 cd "$(dirname "$0")/.." || exit 1
 M=build/gpui/mac-ssh
-RSYNC_RSH=$PWD/$M rsync -a --delete --exclude build --exclude Backplane/SolidCraftWeb.bundle mobile/ios/ hs-mac-mini:bp-gpui-ios/ios/ || exit 1
+RSYNC_RSH=$PWD/$M rsync -rlpgoD --checksum --delete --exclude build --exclude Backplane/SolidCraftWeb.bundle mobile/ios/ hs-mac-mini:bp-gpui-ios/ios/ || exit 1
 $M hs-mac-mini '
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 cd ~/bp-gpui-ios/ios || exit 1
@@ -19,12 +19,12 @@ CONDS=""; [ "'"$DATA"'" = 1 ] && CONDS="OTHER_SWIFT_FLAGS=-DDATA_APP"
 S=$(date +%s)
 if [ "'"$1"'" = release ]; then
 xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Release -sdk iphonesimulator \
-  -destination "generic/platform=iOS Simulator" -derivedDataPath build/ddr CODE_SIGNING_ALLOWED=NO $CONDS \
+  -destination "generic/platform=iOS Simulator" -derivedDataPath build/ddr CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO $CONDS \
   SWIFT_ACTIVE_COMPILATION_CONDITIONS="GPUI_NATIVE BP_MEASURE" build 2>&1 | tail -60
 du -sh build/ddr/Build/Products/Release-iphonesimulator/Backplane.app
 else
 xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug -sdk iphonesimulator \
-  -destination "generic/platform=iOS Simulator" -derivedDataPath build/dd $SIGNARGS $CONDS build 2>&1 | tail -60
+  -destination "generic/platform=iOS Simulator" -derivedDataPath build/dd COMPILER_INDEX_STORE_ENABLE=NO $SIGNARGS $CONDS build 2>&1 | tail -60
 du -sh build/dd/Build/Products/Debug-iphonesimulator/Backplane.app
 fi
 echo "build seconds: $(( $(date +%s) - S ))"

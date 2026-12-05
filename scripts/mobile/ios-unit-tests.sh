@@ -9,17 +9,73 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exit 2
 fi
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); S=$ROOT/mobile/ios/Backplane; T=$ROOT/mobile/ios/Tests
-python3 "$ROOT/scripts/i18n-check.py"
-python3 "$ROOT/scripts/i18n-ios.py" --check
-python3 "$ROOT/scripts/check-ios-i18n.py"
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+
+# Run the 3 independent i18n checks concurrently.
+python3 "$ROOT/scripts/i18n-check.py" >"$W/i18n-1.log" 2>&1 & p1=$!
+python3 "$ROOT/scripts/i18n-ios.py" --check >"$W/i18n-2.log" 2>&1 & p2=$!
+python3 "$ROOT/scripts/check-ios-i18n.py" >"$W/i18n-3.log" 2>&1 & p3=$!
+i18n_rc=0
+for pair in "1:$p1" "2:$p2" "3:$p3"; do
+  idx=${pair%%:*}; pid=${pair#*:}
+  if ! wait "$pid"; then i18n_rc=1; fi
+  cat "$W/i18n-$idx.log"
+done
+[ "$i18n_rc" -eq 0 ] || exit "$i18n_rc"
+
+JOBS=${IOS_TEST_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+SWIFT_OPT=${IOS_TEST_SWIFT_OPT:--Onone}
+NAMES=""
+ACTIVE=0
+
+wait_slot() {
+  while [ "$ACTIVE" -ge "$JOBS" ]; do
+    # Wait for any finished job marker, or brief sleep if none yet.
+    done_any=0
+    for n in $NAMES; do
+      if [ -f "$W/$n.done" ] && [ ! -f "$W/$n.reaped" ]; then
+        : > "$W/$n.reaped"
+        ACTIVE=$((ACTIVE - 1))
+        done_any=1
+      fi
+    done
+    [ "$done_any" -eq 1 ] || sleep 0.05
+  done
+}
+
 run() { # name, args for the test, then the app sources
   name=$1; test=$2; shift 2; args=$1; shift
-  mkdir "$W/$name"; cp "$T/$test" "$W/$name/main.swift"
-  for f in "$@"; do cp "$S/$f" "$W/$name/"; done
-  (cd "$W/$name" && xcrun swiftc -O -o t *.swift && ./t $args)
-  echo "ok $name"
+  src_dir=$S
+  wait_slot
+  NAMES="$NAMES $name"
+  ACTIVE=$((ACTIVE + 1))
+  mkdir "$W/$name"
+  cp "$T/$test" "$W/$name/main.swift"
+  for f in "$@"; do cp "$src_dir/$f" "$W/$name/"; done
+  (
+    rc=0
+    (cd "$W/$name" && xcrun swiftc $SWIFT_OPT -o t *.swift && ./t $args) >"$W/$name.log" 2>&1 || rc=$?
+    printf '%s\n' "$rc" >"$W/$name.rc"
+    : >"$W/$name.done"
+  ) &
 }
+
+run_outbox() {
+  name="outbox"
+  wait_slot
+  NAMES="$NAMES $name"
+  ACTIVE=$((ACTIVE + 1))
+  (
+    rc=0
+    sh "$ROOT/scripts/mobile/ios-outbox-test.sh" >"$W/$name.log" 2>&1 || rc=$?
+    printf '%s\n' "$rc" >"$W/$name.rc"
+    : >"$W/$name.done"
+  ) &
+}
+
+# Start outbox (swift test) early since it is the longest single test.
+run_outbox
+run wire-json WireJSONTests.swift "" WireJSON.swift DataModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run hub-list HubListTests.swift "$ROOT/test/mobile/hubs_cases.json" HubList.swift
 run enterprise EnterpriseLogicTests.swift "$ROOT/test/mobile/enterprise_cases.json" EnterpriseLogic.swift
 run thread-groups ThreadGroupsTests.swift "" ThreadGroups.swift
@@ -28,7 +84,6 @@ run provider-mark ProviderMarkTests.swift "" ProviderMark.swift
 run thread-find ThreadFindTests.swift "" ThreadFind.swift
 run voice-edit VoiceEditTests.swift "$ROOT/test/fixtures/voice-edits.json" VoiceEdit.swift
 run plot-parts PlotPartsTests.swift "" Plot.swift PlotParts.swift
-run wire-json WireJSONTests.swift "" WireJSON.swift DataModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run term-stream TermStreamTests.swift "" TermStream.swift
 run vt VtTests.swift "" Vt.swift
 run term-card TermCardTests.swift "" Vt.swift TermCard.swift
@@ -53,7 +108,22 @@ run hub-restart HubRestartTests.swift "" HubRestart.swift
 run link-grammar LinkGrammarTests.swift "" DataLinkGrammar.swift
 run file-fetch FileFetchTests.swift "" FileFetch.swift DataLinkGrammar.swift
 run plan-floorplanner PlanFloorplannerTests.swift "" PlanFloorplannerModel.swift
-sh "$ROOT/scripts/mobile/ios-outbox-test.sh" && echo "ok outbox"
 run home-model HomeModelTests.swift "" HomeModel.swift
 run diff-model DiffModelTests.swift "" DiffModel.swift
 run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.swift
+
+wait
+
+rc=0
+for n in $NAMES; do
+  job_rc=$(cat "$W/$n.rc" 2>/dev/null || echo 1)
+  if [ "$job_rc" -eq 0 ]; then
+    [ -s "$W/$n.log" ] && cat "$W/$n.log"
+    echo "ok $n"
+  else
+    echo "FAIL $n (exit $job_rc)" >&2
+    cat "$W/$n.log" >&2
+    rc=1
+  fi
+done
+exit "$rc"

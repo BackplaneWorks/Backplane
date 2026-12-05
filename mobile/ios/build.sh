@@ -127,7 +127,7 @@ case $MODE in
 sim)
   xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
     -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd \
-    MARKETING_VERSION="$ver" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $CONDS" build
+    COMPILER_INDEX_STORE_ENABLE=NO MARKETING_VERSION="$ver" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $CONDS" build
   app=build/dd/Build/Products/Debug-iphonesimulator/Backplane.app
   dev=$(xcrun simctl list devices booted | grep -o '[0-9A-F-]\{36\}' | head -1)
   if [ -z "$dev" ]; then
@@ -142,7 +142,7 @@ device)
   signing
   xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
     -destination 'generic/platform=iOS' -derivedDataPath build/dd -allowProvisioningUpdates \
-    DEVELOPMENT_TEAM="$TEAM_ID" BASE_BUNDLE_ID="$BUNDLE_ID" MARKETING_VERSION="$ver" build
+    COMPILER_INDEX_STORE_ENABLE=NO DEVELOPMENT_TEAM="$TEAM_ID" BASE_BUNDLE_ID="$BUNDLE_ID" MARKETING_VERSION="$ver" build
   app=build/dd/Build/Products/Debug-iphoneos/Backplane.app
   dev=${DEVICE:-$(xcrun devicectl list devices 2>/dev/null | grep -o '[0-9A-F]\{8\}-[0-9A-F-]\{27\}' | head -1)}
   [ -n "$dev" ] || { echo "no iPhone found: connect one (and trust this Mac), or set DEVICE"; exit 1; }
@@ -175,8 +175,8 @@ archive)
   fi
   rm -rf build/Backplane.xcarchive
   xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Release \
-    -destination 'generic/platform=iOS' -archivePath build/Backplane.xcarchive -derivedDataPath build/dd \
-    DEVELOPMENT_TEAM="$TEAM_ID" BASE_BUNDLE_ID="$BUNDLE_ID" MARKETING_VERSION="$ver" CURRENT_PROJECT_VERSION="$n" \
+    -destination 'generic/platform=iOS' -archivePath build/Backplane.xcarchive -derivedDataPath build/dd-archive \
+    COMPILER_INDEX_STORE_ENABLE=NO DEVELOPMENT_TEAM="$TEAM_ID" BASE_BUNDLE_ID="$BUNDLE_ID" MARKETING_VERSION="$ver" CURRENT_PROJECT_VERSION="$n" \
     SWIFT_ACTIVE_COMPILATION_CONDITIONS="$CONDS" \
     "$@" $auth archive
   for plist in \
