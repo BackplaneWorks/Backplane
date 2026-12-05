@@ -42,21 +42,25 @@ def percentile(values: list[int], pct: float) -> int:
 
 
 def collect_workflow(repo: str, wf: str, limit: int, include_jobs: bool) -> dict:
-    runs = gh_json([
-        "run", "list", "-R", repo, "-w", wf, "--status", "completed", "--limit", str(limit),
-        "--json", "databaseId,event,status,conclusion,createdAt,updatedAt,headBranch",
+    # Overfetch completed runs so cancelled/skipped PR runs do not starve the requested sample size.
+    per_page = min(100, max(limit * 5, 50))
+    payload = gh_json([
+        "api", f"repos/{repo}/actions/workflows/{wf}/runs?status=completed&per_page={per_page}",
     ])
+    runs = payload.get("workflow_runs", [])
     completed = [
         r for r in runs
-        if r.get("status") == "completed" and r.get("conclusion") in ("success", "failure")
-    ]
+        if r.get("conclusion") in ("success", "failure")
+        and r.get("run_started_at")
+        and r.get("updated_at")
+    ][:limit]
     durations = [
-        int((parse_ts(r["updatedAt"]) - parse_ts(r["createdAt"])).total_seconds())
+        max(0, int((parse_ts(r["updated_at"]) - parse_ts(r["run_started_at"])).total_seconds()))
         for r in completed
     ]
     latest_jobs = []
     if include_jobs and completed:
-        rid = completed[0]["databaseId"]
+        rid = completed[0]["id"]
         jobs = gh_json(["api", f"repos/{repo}/actions/runs/{rid}/jobs?per_page=100"]).get("jobs", [])
         for j in jobs:
             if j.get("conclusion") == "skipped" or not j.get("started_at") or not j.get("completed_at"):
@@ -83,7 +87,7 @@ def collect_workflow(repo: str, wf: str, limit: int, include_jobs: bool) -> dict
         "p95_sec": percentile(durations, 0.95),
         "min_sec": min(durations) if durations else 0,
         "max_sec": max(durations) if durations else 0,
-        "latest_run_id": completed[0]["databaseId"] if completed else None,
+        "latest_run_id": completed[0]["id"] if completed else None,
         "latest_jobs": latest_jobs,
     }
 

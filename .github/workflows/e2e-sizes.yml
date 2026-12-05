@@ -173,8 +173,23 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: enable lld-link
         run: |
+          lld=""
           if command -v lld-link >/dev/null 2>&1; then
+            lld=$(command -v lld-link)
+          else
+            for d in "/c/Program Files/LLVM/bin" /c/Program\ Files/Microsoft\ Visual\ Studio/*/*/VC/Tools/Llvm/x64/bin; do
+              if [ -x "$d/lld-link.exe" ]; then
+                echo "$d" >> "$GITHUB_PATH"
+                lld="$d/lld-link.exe"
+                break
+              fi
+            done
+          fi
+          if [ -n "$lld" ]; then
             echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+            echo "Windows linker: lld-link ($lld)"
+          else
+            echo "Windows linker: lld-link not found; falling back to MSVC link.exe"
           fi
       - name: build
         run: |
@@ -421,7 +436,8 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: mobile/ios/build/dd
-          key: ios-dd-sizes-${{ hashFiles('mobile/ios/Backplane.xcodeproj/project.pbxproj', 'mobile/ios/**/*.swift') }}
+          # Key on project.pbxproj only (not **/*.swift) so Swift edits don't churn the 10 GB repo cache budget (docs/release-retro-0.16.0.md).
+          key: ios-dd-sizes-${{ hashFiles('mobile/ios/Backplane.xcodeproj/project.pbxproj') }}
           restore-keys: |
             ios-dd-sizes-
       - name: build hub and app
@@ -436,6 +452,7 @@ jobs:
           mkdir -p sizes-ios-build
           cp native/host/target/debug/backplane-hub sizes-ios-build/
           tar -cf sizes-ios-build/Backplane.app.tar -C mobile/ios/build/dd/Build/Products/Debug-iphonesimulator Backplane.app
+          rm -rf mobile/ios/build/dd/Logs mobile/ios/build/dd/Index.noindex
       - if: github.ref == 'refs/heads/main' && steps.ios-dd-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
