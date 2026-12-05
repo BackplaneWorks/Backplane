@@ -10,19 +10,20 @@ pub use super::model_compat::{model_compatible, sanitize_model};
 /// Claude Code's aliases, for a CLI that cannot say its own list.
 pub const CLAUDE: &[&str] = &["fable", "opus", "sonnet", "haiku"];
 
-/// The detected info as detected, as served (with `accepts`), its `models.all`, and the served one parsed, once the hub has detected (or read its cache), or a gateway
+/// The detected info as detected, as served (with `accepts`), its `models.all`, the served info parsed, and `models.all` parsed, once the hub has detected (or read its cache), or a gateway
 /// account's models were accepted; None: the built-in value.
-static LIVE: RwLock<Option<(String, String, String, Arc<Value>)>> = RwLock::new(None);
+static LIVE: RwLock<Option<(String, String, String, Arc<Value>, Arc<Value>)>> = RwLock::new(None);
 /// The models Claude threads may run beyond the detected list: those of the hub's Claude gateway accounts (accounts_io.rs `GATEWAY`, `set_accepts`). The info in force carries
 /// them as `accepts: {claude: [...]}` only when there are some, so every sanitizer (`model_compatible`) keeps a gateway thread's model; the picker never lists them
 /// from there (a thread on the gateway gets its account's catalog, present/keys.rs `info_for_thread`).
 static ACCEPTS: RwLock<Vec<String>> = RwLock::new(Vec::new());
-fn served(raw: &str) -> (String, String, String, Arc<Value>) {
+fn served(raw: &str) -> (String, String, String, Arc<Value>, Arc<Value>) {
     let accepts = ACCEPTS.read().map(|a| a.clone()).unwrap_or_default();
     let mut parsed = serde_json::from_str::<Value>(raw).unwrap_or(Value::Null);
     let text = if accepts.is_empty() || !parsed.is_object() { raw.to_string() } else { parsed["accepts"] = json!({"claude": accepts}); parsed.to_string() };
-    let all = all_of(&parsed);
-    (raw.to_string(), text, all, Arc::new(parsed))
+    let all_val = all_value_of(&parsed);
+    let all = all_val.to_string();
+    (raw.to_string(), text, all, Arc::new(parsed), Arc::new(all_val))
 }
 /// The gateway accounts' models become the ones Claude threads may run beyond the detected list (`ACCEPTS`); answers whether that changed.
 pub fn set_accepts(mut ids: Vec<String>) -> bool {
@@ -33,6 +34,7 @@ pub fn set_accepts(mut ids: Vec<String>) -> bool {
     *g = Some(served(&raw)); true
 }
 static BUILTIN_VAL: OnceLock<Arc<Value>> = OnceLock::new();
+static BUILTIN_ALL_VAL: OnceLock<Arc<Value>> = OnceLock::new();
 /// Whether the hub detects its agents' models (the binary's start, models_probe::start): a test hub keeps the built-in value and asks no CLI.
 static DETECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Whether this hub process has completed at least one live CLI probe (separate from `models.cache`'s persisted `"probed": true`).
@@ -44,7 +46,7 @@ pub fn mark_probed() { PROBED_HERE.store(true, std::sync::atomic::Ordering::Rela
 /// The info in force becomes `info`; answers whether it changed.
 pub fn set_live(info: &str) -> bool {
     let mut g = LIVE.write().unwrap_or_else(|e| e.into_inner());
-    if g.as_ref().map_or(false, |(i, _, _, _)| i == info) { return false }
+    if g.as_ref().map_or(false, |(i, _, _, _, _)| i == info) { return false }
     *g = Some(served(info)); true
 }
 
@@ -65,13 +67,20 @@ pub fn about() -> Value {
 }
 
 /// The info value in force (a JSON text, as the JS hub sends it): what the hub detected, else the built-in one.
-pub fn info() -> String { LIVE.read().ok().and_then(|g| g.as_ref().map(|(_, i, _, _)| i.clone())).unwrap_or_else(builtin) }
+pub fn info() -> String { LIVE.read().ok().and_then(|g| g.as_ref().map(|(_, i, _, _, _)| i.clone())).unwrap_or_else(builtin) }
 /// Parsed `models` info value in force (cached).
 pub fn info_value() -> Arc<Value> {
     if let Ok(g) = LIVE.read() {
-        if let Some((_, _, _, v)) = g.as_ref() { return v.clone() }
+        if let Some((_, _, _, v, _)) = g.as_ref() { return v.clone() }
     }
     BUILTIN_VAL.get_or_init(|| Arc::new(serde_json::from_str::<Value>(&builtin()).unwrap_or(Value::Null))).clone()
+}
+/// Parsed `models.all` value in force (cached).
+pub fn all_value() -> Arc<Value> {
+    if let Ok(g) = LIVE.read() {
+        if let Some((_, _, _, _, a)) = g.as_ref() { return a.clone() }
+    }
+    BUILTIN_ALL_VAL.get_or_init(|| Arc::new(all_value_of(&info_value()))).clone()
 }
 /// Sanitize `model` against `provider` using the live (or built-in) models catalog.
 pub fn sanitize_model_now(provider: &str, model: &str) -> String {
@@ -85,10 +94,10 @@ pub fn builtin() -> String {
 
 /// The `models.all` info (new, not in the JS hub): every provider's models as rows the `&` mention offers, `{provider: [{value, label, ok, why}]}`. `value` is the id the
 /// `model` actions use; `ok` is false, with `why`, when the agent cannot be used now (its CLI is not installed). Claude's list is built in and always usable.
-pub fn all() -> String { LIVE.read().ok().and_then(|g| g.as_ref().map(|(_, _, a, _)| a.clone())).unwrap_or_else(|| all_of(&serde_json::from_str::<Value>(&builtin()).unwrap_or(Value::Null))) }
-pub fn all_of(models: &Value) -> String {
+pub fn all() -> String { LIVE.read().ok().and_then(|g| g.as_ref().map(|(_, _, a, _, _)| a.clone())).unwrap_or_else(|| all_value().to_string()) }
+pub fn all_value_of(models: &Value) -> Value {
     let mut out = serde_json::Map::new();
-    let Some(o) = models.as_object() else { return "{}".into() };
+    let Some(o) = models.as_object() else { return Value::Object(out) };
     for (agent, ids) in o {
         let Some(ids) = ids.as_array() else { continue };
         let about = &models["about"][agent];
@@ -99,8 +108,9 @@ pub fn all_of(models: &Value) -> String {
         }).collect();
         out.insert(agent.clone(), Value::Array(rows));
     }
-    Value::Object(out).to_string()
+    Value::Object(out)
 }
+pub fn all_of(models: &Value) -> String { all_value_of(models).to_string() }
 
 /// Whether `agent` can run here (present/keys.rs `is_installed`: the one answer the picker, `&` mentions, Settings and a new thread's agent all read).
 pub fn is_installed(models: &Value, agent: &str) -> bool { crate::present::keys::is_installed(models, agent) }

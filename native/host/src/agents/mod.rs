@@ -181,7 +181,7 @@ impl Agents {
         let use_versions = !self.cli.test_mode();
         tokio::task::spawn_blocking(move || {
             let claude = if provider == "claude" && use_versions {
-                let models: Value = serde_json::from_str(&crate::settings::models::info()).unwrap_or_default();
+                let models = crate::settings::models::info_value();
                 let version = models["about"]["claude"]["cli"].as_str().unwrap_or("");
                 let settings = if isolated { Value::Null } else {
                     let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from)
@@ -711,7 +711,27 @@ impl Agents {
                         let (mut extra, offer) = crate::statehost::policies().map(|p| p.star_prompt(&msg, now_s())).unwrap_or((vec![], None));
                         extra.extend(attached);
                         let r = self.deliver_person(th, &msg, text, extra).await; if r.is_ok() { if let Some(f) = offer { self.hub.push(who.client, f); } }
-                        if r.is_ok() { if let Some(m) = self.mailroom() { let bots: Vec<String> = { let w = self.world().await; refs::found(&w, th, text).into_iter().filter(|(h, _)| h.kind == "bot" && !h.id.contains('@')).map(|(h, _)| h.id).collect() }; if !bots.is_empty() { m.mentions(th, bots, text).await } let rooms: Vec<String> = { let w = self.world().await; refs::found(&w, th, text).into_iter().filter(|(h, _)| h.kind == "room").map(|(h, _)| h.id).collect() }; if !rooms.is_empty() { m.room_mentions(th, rooms, text).await } } } // Bots.mentions
+                        // Bots.mentions: fan out `@bot` and `#room` mentions asynchronously once the person's message is durable so `turn.start` (and the client's WebSocket) never blocks on waking bots, swarm members or filing mail.
+                        if r.is_ok() && (text.contains('@') || text.contains('#')) {
+                            if let Some(m) = self.mailroom() {
+                                let (bots, rooms): (Vec<String>, Vec<String>) = {
+                                    let w = self.world().await;
+                                    let mut bots = vec![]; let mut rooms = vec![];
+                                    for (h, _) in refs::found(&w, th, text) {
+                                        if h.kind == "bot" && !h.id.contains('@') { bots.push(h.id); }
+                                        else if h.kind == "room" { rooms.push(h.id); }
+                                    }
+                                    (bots, rooms)
+                                };
+                                if !bots.is_empty() || !rooms.is_empty() {
+                                    let (th, text) = (th.to_string(), text.to_string());
+                                    tokio::spawn(async move {
+                                        if !bots.is_empty() { m.mentions(&th, bots, &text).await }
+                                        if !rooms.is_empty() { m.room_mentions(&th, rooms, &text).await }
+                                    });
+                                }
+                            }
+                        }
                         r
                     } else { self.deliver(th, &msg, text, None, attached).await }
         }
@@ -1048,7 +1068,7 @@ impl Actor {
             let tail = rules::steer_tail(&self.live); self.ahead.push_str(&head); self.live_end().await;
             if !tail.is_empty() { self.live = tail.clone(); let _ = self.ag.hub.live_delta(&th, &tail).await; }
         }
-        let refs = if role == "user" && origin.is_none() { crate::settings::mentions::resolve(&text, &crate::settings::models::all()) } else { vec![] }; // `&model` mentions: shown to the agent, never change the thread's model
+        let refs = if role == "user" && origin.is_none() && text.contains('&') { crate::settings::mentions::resolve_value(&text, &crate::settings::models::all_value()) } else { vec![] }; // `&model` mentions: shown to the agent, never change the thread's model
         let mut posted = json!({"$":"MessagePosted","thread":th,"msg":msg,"role":role,"text":text,"at":now});
         if !refs.is_empty() { posted["refs"] = Value::Array(refs.iter().map(|r| r.json()).collect()); }
         ev.push(posted);
@@ -1065,6 +1085,8 @@ impl Actor {
         if let Some(ph) = first_title { let (ag, th2) = (self.ag.clone(), th.clone()); tokio::spawn(async move { if let Err(e) = ag.retitle(&th2, Some(&ph), false).await { eprintln!("titles: {th2}: kept the first line: {e}") } }); }
         self.recent.push_back(msg.clone()); if self.recent.len() > RECENT { self.recent.pop_front(); }
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed);
+        // The message and TurnChanged are durable: acknowledge the caller immediately before pre-turn git snapshot and agent spawn.
+        if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
         // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
         if !self.guard_turn_start(&cwd, Some(&text), self.pressed && origin.is_none()).await { return Ok(()) }
         self.jobs_start(&cwd, &msg); if !self.settle_ends().await { return Ok(()) } // a Stop while it waited for the checkpoint: no agent is started, the Stop ends the turn
@@ -1140,6 +1162,7 @@ impl Actor {
         let (now, th) = (now_s(), self.th.clone());
         if t.provider == "claude" { // Steer.go: TurnChanged running always (Steer.note is empty for Claude), and the run starts even with no live process
             self.cwd = cwd.clone(); self.commit(vec![json!({"$":"TurnChanged","thread":th,"state":"running","at":now})]).await; self.cx.running = true;
+            if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
             let msg = hub_id("s", now, self.ag.seq()); self.steer_now = true; self.claude_send(&t, &cwd, &msg, &text, &agent, now).await; return Ok(()) }
         if providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", t.provider)) }
         self.stop().await; self.lines = None; self.exit = None; self.next_ride = false; self.live_proc = None; self.asked.clear();
@@ -1147,6 +1170,8 @@ impl Actor {
         let run = if ride.is_empty() { agent.clone() } else { ev.extend(codex::ride_done(&th, &ride, "with the steer", now)); if text.trim().is_empty() { codex::ride_input(&ride) } else { format!("{}\n\n{}", codex::ride_input(&ride), agent) } };
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.live_close().await; self.commit(ev).await; self.cwd = cwd.clone(); self.cx.running = true; self.codex = true; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
+        // MessagePosted, steer activity, and TurnChanged are durable: answer the caller before the slow codex_run prompt/MCP/spawn path.
+        if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
         self.steering = true; self.codex_run(&t, &cwd, &run).await; self.steering = false; Ok(())
     }
 
@@ -1198,7 +1223,7 @@ impl Actor {
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let (host, cwd2, text2, prov2, model2) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone());
         let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) };
-        let (body, imgs) = tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::scan_all(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &project2, &bot2), &prov2, false) } else { text2.clone() }; (body, inputs::att_paths(&text2).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>()) }).await.unwrap_or_default();
+        let (body, imgs) = tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &project2, &bot2), &prov2, false) } else { text2.clone() }; (body, inputs::att_paths(&text2).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>()) }).await.unwrap_or_default();
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return }
         let codex_home = if !cfg!(windows) { String::new() }
             else if let Some((_, dir)) = acct_env.iter().find(|(k, _)| k == "CODEX_HOME") { dir.clone() }
@@ -1253,6 +1278,7 @@ impl Actor {
         if crate::copy::person_only() { self.commit(vec![set(format!("ride.{th}"), v.clone(), now)]).await; return Ok(()) } // Copy.turns: on a copy the note waits in the ride for the person's next message
         if running && t.provider == "claude" && self.live_proc.is_some() { // Ride.note.k True: into the running turn at once, with whatever waited (a "running" turn with no process, after a restart, keeps the ride)
             let mut ev = codex::ride_done(&th, &v, "into the running turn", now); ev.push(set(format!("ridden.{th}"), now.to_string(), now)); self.commit(ev).await;
+            if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
             self.cwd = cwd.clone(); let msg = hub_id("w", now, self.ag.seq()); let block = codex::ride_input(&v);
             self.steer_now = true; // it cuts in, as every message does
             self.claude_send(&t, &cwd, &msg, &block, &block, now).await; return Ok(())
@@ -1377,7 +1403,7 @@ impl Actor {
         let isolated = self.person || bound; // an account profile or the person mode runs Claude without the person's own skills and plugins
         let line = { let (text2, cwd2, host, uuid2) = (agent_text.clone(), cwd.clone(), self.ag.host.clone(), uuid.clone()); // Media.claude: images read, `$skill` mentions made real
             let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) };
-            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::scan_all(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, "claude", &model, &project2, &bot2), "claude", isolated) } else { text2.clone() }; let imgs = inputs::image_blocks(&text2); inputs::claude_line_blocks(&body, imgs, &uuid2, steer) }).await.unwrap_or_default() };
+            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, "claude", &model, &project2, &bot2), "claude", isolated) } else { text2.clone() }; let imgs = inputs::image_blocks(&text2); inputs::claude_line_blocks(&body, imgs, &uuid2, steer) }).await.unwrap_or_default() };
         let sent = self.live_proc.as_ref().map(|p| p.input.try_send(line));
         if matches!(sent, Some(Ok(()))) { self.cmds = self.cmds.sent(&uuid) } else { self.fail("the agent is not taking input".into(), "input", &hub_id("in", now, 0)).await }
     }

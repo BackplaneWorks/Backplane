@@ -324,7 +324,7 @@ async fn world_of(hub: &Arc<Hub>, thread: &str, provider: String, model: String)
         v.extend([accounts::binding_key(thread, &provider), format!("account.failover.pending.{thread}"), tried_key(thread), fb::preference_key(thread), format!("effort.{thread}")]); v };
     let mut settings = HashMap::new();
     for k in keys { if let Some(v) = hub.setting(&k).await { settings.insert(k, v); } }
-    let mut caps = serde_json::from_str::<Value>(&models::info()).unwrap_or(Value::Null);
+    let mut caps = (*models::info_value()).clone();
     if let Some(o) = caps.as_object_mut() { o.retain(|_, v| v.is_array()); }
     World { now: now_ms() / 1000, thread: thread.into(), provider, model, settings, caps }
 }

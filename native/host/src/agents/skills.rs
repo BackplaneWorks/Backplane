@@ -352,6 +352,8 @@ fn fingerprint(env: &Env, cwd: &str) -> u64 {
 }
 
 static CACHE: OnceLock<Mutex<HashMap<String, (u64, Arc<Vec<Found>>)>>> = OnceLock::new();
+static POPUP_CACHE: OnceLock<Mutex<HashMap<String, (std::time::Instant, Arc<Vec<Found>>)>>> = OnceLock::new();
+const POPUP_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 /// The skills for `cwd`, rescanned only when a folder changed.
 pub fn index(env: &Env, cwd: &str) -> Arc<Vec<Found>> {
     let fp = fingerprint(env, cwd); let key = format!("{}|{}|{cwd}", env.home, env.hub_home.display());
@@ -359,8 +361,24 @@ pub fn index(env: &Env, cwd: &str) -> Arc<Vec<Found>> {
     if let Some((f, v)) = m.lock().unwrap().get(&key) { if *f == fp { return v.clone() } }
     let v = Arc::new(scan_all(env, cwd)); let mut g = m.lock().unwrap(); if g.len() > 64 { g.clear() } g.insert(key, (fp, v.clone())); v
 }
-/// The popup's index, over the environment set at start.
-pub fn popup_index(cwd: &str) -> Arc<Vec<Found>> { match ENV.get() { Some(e) => index(e, cwd), None => Arc::new(vec![]) } }
+/// Clear the short-lived popup/render skill cache so newly added/edited skills appear immediately.
+pub fn invalidate_popup_cache() {
+    if let Some(m) = POPUP_CACHE.get() { m.lock().unwrap().clear(); }
+}
+/// The popup's index, over the environment set at start, cached briefly in memory so rapid keystrokes, sends and picture renders do not stat every skill folder on every frame.
+pub fn popup_index(cwd: &str) -> Arc<Vec<Found>> {
+    let Some(e) = ENV.get() else { return Arc::new(vec![]) };
+    let now = std::time::Instant::now();
+    let m = POPUP_CACHE.get_or_init(Default::default);
+    if let Some((at, v)) = m.lock().unwrap().get(cwd) {
+        if now.saturating_duration_since(*at) < POPUP_TTL { return v.clone() }
+    }
+    let v = index(e, cwd);
+    let mut g = m.lock().unwrap();
+    if g.len() > 64 { g.clear() }
+    g.insert(cwd.to_string(), (now, v.clone()));
+    v
+}
 
 /// Whether `provider` loads this skill itself. `isolated`: the turn runs under an account profile or the person mode, whose Claude reads neither the person's skills nor their plugins.
 pub fn native(f: &Found, provider: &str, isolated: bool) -> bool {

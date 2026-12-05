@@ -22,6 +22,7 @@ pub fn install(home: &str, url: &str, provider: &str, replace: bool) -> Result<(
     let dir = crate::agents::skills::install_dir(home, provider).join(&name);
     if !replace && dir.join("SKILL.md").exists() { return Err(format!("{name} is already installed")) }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?; std::fs::write(dir.join("SKILL.md"), body).map_err(|e| e.to_string())?;
+    crate::agents::skills::invalidate_popup_cache();
     Ok((name, dir.to_string_lossy().into_owned()))
 }
 

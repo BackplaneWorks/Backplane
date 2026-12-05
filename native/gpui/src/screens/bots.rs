@@ -180,8 +180,21 @@ pub fn close_form(data: &Value) -> Option<Command> {
 /// Send a post: the box's pending typing first, then the send action, then the box is emptied (nothing is sent for blank text).
 pub fn send_post(this: &mut Backplane, field: &str, action: &str, cx: &mut Context<Backplane>) {
     let Some(input) = this.screens.fields.get(field).map(|s| s.input.clone()) else { return };
-    if input.read(cx).content.trim().is_empty() { return; }
+    let text = input.read(cx).content.to_string();
+    let trimmed = text.trim().to_string();
+    if trimmed.is_empty() { return; }
     super::settings::flush_fields(this);
+    // Show the person's room/swarm post immediately while the hub commits and broadcasts it.
+    if action == "room-post" && this.data["bot"]["kind"] == "room" {
+        this.echo_seq += 1;
+        let eid = format!("local-echo-{}", this.echo_seq);
+        if let Some(posts) = this.data["bot"]["swarm"]["posts"].as_array_mut() {
+            posts.push(serde_json::json!({"id": eid, "from": "you", "text": trimmed, "ago": "", "mine": true, "guard": false, "blocks": []}));
+        } else if let Some(posts) = this.data["bot"]["posts"].as_array_mut() {
+            posts.push(serde_json::json!({"id": eid, "from": "you", "text": trimmed, "ago": "", "mine": true, "blocks": []}));
+        }
+        this.ui_epoch += 1;
+    }
     let _ = this.tx.try_send(act(action, ""));
     input.update(cx, |i, cx| i.set(String::new(), cx));
     cx.notify();

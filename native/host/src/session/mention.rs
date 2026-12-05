@@ -19,7 +19,9 @@ pub fn slug(s: &str) -> String {
 
 /// The hub's `models.all` rows as a JSON text (`{provider: [{value, label, ok, why}]}`), set once at start: the screen-audit bin has no settings, so it offers none.
 static MODELS: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
+static MODELS_VAL: std::sync::OnceLock<fn() -> std::sync::Arc<Value>> = std::sync::OnceLock::new();
 pub fn set_models(f: fn() -> String) { let _ = MODELS.set(f); }
+pub fn set_models_value(f: fn() -> std::sync::Arc<Value>) { let _ = MODELS_VAL.set(f); }
 
 /// A paired machine as the composer offers it: its name, whether it answered last, and what its mirror holds (ids are `<link>~<id>`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -151,7 +153,7 @@ pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> 
             }
         }
         '&' => {
-            let all: Value = MODELS.get().map(|f| f()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+            let all = models_catalog_arc();
             for (provider, rows) in all.as_object().into_iter().flatten() {
                 // equal matches keep the hub's own order of a provider's models (the picker's: the current ones first), and the model named exactly comes first:
                 // `&sonnet` offers claude/sonnet before claude/claude-sonnet-4-6, where the alphabet put the oldest on top, under Enter
@@ -209,10 +211,16 @@ fn resolve_model(all: &Value, rest: &str) -> Option<String> {
     Some(short.to_string())
 }
 
+/// Returns the hub's current models catalog (`MODELS_VAL` cached `Arc<Value>`, falling back to parsing `MODELS`).
+pub fn models_catalog_arc() -> std::sync::Arc<Value> {
+    if let Some(f) = MODELS_VAL.get() { return f() }
+    let raw = MODELS.get().map(|f| f()).unwrap_or_default();
+    std::sync::Arc::new(serde_json::from_str(&raw).unwrap_or(Value::Null))
+}
+
 /// Parses the hub's current models catalog (`MODELS`) once as a JSON `Value`.
 pub fn models_catalog() -> Value {
-    let raw = MODELS.get().map(|f| f()).unwrap_or_default();
-    serde_json::from_str(&raw).unwrap_or(Value::Null)
+    (*models_catalog_arc()).clone()
 }
 
 /// Resolved `&provider/model` references in `text`, in order, each once, against a pre-parsed `models` catalog.
@@ -234,7 +242,7 @@ pub fn model_refs_in_with(text: &str, models_json: &str) -> Vec<Value> {
 /// Resolved `&provider/model` references in `text`, in order, each once: `{word, kind: "model", id: "", label}`.
 pub fn model_refs_in(text: &str) -> Vec<Value> {
     if !text.contains('&') { return vec![] }
-    model_refs_in_catalog(text, &models_catalog())
+    model_refs_in_catalog(text, &models_catalog_arc())
 }
 
 /// What a `/give` names: `(sigil, id, name)` for each `>thread`, `%project` and `@bot` the text points at, each once, in order. Lists are `(id, title)`; a slug two threads share takes the id's tail, as the popup writes it.
@@ -252,37 +260,83 @@ pub fn give_hits(text: &str, threads: &[(String, String)], projects: &[(String, 
     out
 }
 
+/// Fast precomputed index for resolving `@bot >thread %project #room &model ~machine` references across all user messages in a picture render without rescanning threads or re-parsing `models.all` per message.
+pub struct RefIndex<'a> {
+    all: std::sync::Arc<Value>,
+    machines: Vec<MachineRow>,
+    bots: std::collections::HashMap<String, (&'a str, &'a str)>,
+    threads: std::collections::HashMap<String, Vec<(&'a str, &'a str)>>,
+    projects: std::collections::HashMap<String, (&'a str, &'a str)>,
+    rooms: std::collections::HashMap<String, (&'a str, &'a str)>,
+}
+
+impl<'a> RefIndex<'a> {
+    pub fn new(st: &'a State) -> Self {
+        let mut bots = std::collections::HashMap::with_capacity(st.bots_nav.len());
+        for (id, b) in &st.bots_nav {
+            bots.entry(slug(&b.name)).or_insert((id.as_str(), b.name.as_str()));
+        }
+        let mut threads: std::collections::HashMap<String, Vec<(&'a str, &'a str)>> = std::collections::HashMap::with_capacity(st.threads.len());
+        for (id, t) in st.threads.iter().filter(|(_, t)| !t.deleted) {
+            let s = slug(&t.title);
+            if !s.is_empty() { threads.entry(s).or_default().push((id.as_str(), t.title.as_str())); }
+        }
+        let mut projects = std::collections::HashMap::with_capacity(st.projects.len());
+        for (id, p) in st.projects.iter().filter(|(_, p)| !p.removed) {
+            projects.entry(slug(&p.title)).or_insert((id.as_str(), p.title.as_str()));
+        }
+        let mut rooms = std::collections::HashMap::with_capacity(st.rooms_nav.len());
+        for (id, r) in st.rooms_nav.iter().filter(|(_, r)| !r.ephemeral) {
+            rooms.entry(slug(&r.name)).or_insert((id.as_str(), r.name.as_str()));
+        }
+        Self { all: models_catalog_arc(), machines: machines(), bots, threads, projects, rooms }
+    }
+
+    pub fn refs_in(&self, hub: &str, text: &str) -> Vec<Value> {
+        let words = sigil_words(text);
+        if words.is_empty() { return vec![] }
+        let q = |id: &str| format!("{hub}|{id}");
+        let mut out = vec![];
+        let mut on: Option<&MachineRow> = None; // the machine a `~name` before this word names: %project and >thread then mean that machine's
+        for w in words {
+            let (sig, rest) = (w.chars().next().unwrap(), &w[1..]);
+            if sig == '~' { on = machine_of(&self.machines, &w).or(on) }
+            let there = if matches!(sig, '%' | '>') { on } else { None };
+            let hit: Option<(&str, String, String)> = if let Some(m) = there {
+                let l = if sig == '%' { &m.projects } else { &m.threads };
+                let lower = rest.to_ascii_lowercase();
+                l.iter().find(|(_, t)| slug(t) == lower).map(|(id, t)| (if sig == '%' { "project" } else { "thread" }, q(id), t.clone()))
+            } else { match sig {
+                '~' => machine_of(&self.machines, &w).map(|m| ("machine", String::new(), m.name.clone())),
+                '@' => self.bots.get(&rest.to_ascii_lowercase()).map(|(id, name)| ("bot", q(id), (*name).to_string())),
+                '>' => self.threads.get(rest).and_then(|v| v.first()).copied()
+                    .or_else(|| {
+                        let (base, tail) = rest.rsplit_once('-')?;
+                        let v = self.threads.get(base)?;
+                        if v.len() <= 1 { return None }
+                        v.iter().find(|(id, _)| id.rsplit('-').next().unwrap_or("") == tail).copied()
+                    })
+                    .map(|(id, title)| ("thread", q(id), title.to_string())),
+                '%' => self.projects.get(&rest.to_ascii_lowercase()).map(|(id, title)| ("project", q(id), (*title).to_string())),
+                '#' => self.rooms.get(&rest.to_ascii_lowercase()).map(|(id, name)| ("room", q(id), (*name).to_string())),
+                _ => resolve_model(&self.all, rest).map(|label| ("model", String::new(), label)),
+            } };
+            if let Some((kind, id, label)) = hit { out.push(json!({"word": w, "kind": kind, "id": id, "label": label})) }
+        }
+        out
+    }
+}
+
+/// Whether `text` contains any sigil character that `refs_in` can resolve.
+pub fn has_ref_sigil(text: &str) -> bool {
+    text.bytes().any(|b| matches!(b, b'@' | b'>' | b'%' | b'#' | b'&' | b'~'))
+}
+
 /// What a sent message's reference words point at, for the cards drawn under it: `{word, kind, id, label}` with `kind` bot, thread, project, room or model and `id` the hub-qualified id
 /// (`<hub>|<id>`; a model has none). A word that names nothing here is left out (it stays plain text); each word once, in order.
 pub fn refs_in(st: &State, hub: &str, text: &str) -> Vec<Value> {
-    let words = sigil_words(text);
-    if words.is_empty() { return vec![] }
-    let all: Value = MODELS.get().map(|f| f()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-    let mut slugs: std::collections::HashMap<String, usize> = Default::default();
-    for t in st.threads.values().filter(|t| !t.deleted) { *slugs.entry(slug(&t.title)).or_default() += 1 }
-    let q = |id: &str| format!("{hub}|{id}");
-    let ms = machines();
-    let mut out = vec![];
-    let mut on: Option<&MachineRow> = None; // the machine a `~name` before this word names: %project and >thread then mean that machine's
-    for w in words {
-        let (sig, rest) = (w.chars().next().unwrap(), &w[1..]);
-        if sig == '~' { on = machine_of(&ms, &w).or(on) }
-        let there = if matches!(sig, '%' | '>') { on } else { None };
-        let hit: Option<(&str, String, String)> = if let Some(m) = there {
-            let l = if sig == '%' { &m.projects } else { &m.threads };
-            l.iter().find(|(_, t)| slug(t) == rest.to_ascii_lowercase()).map(|(id, t)| (if sig == '%' { "project" } else { "thread" }, q(id), t.clone()))
-        } else { match sig {
-            '~' => machine_of(&ms, &w).map(|m| ("machine", String::new(), m.name.clone())),
-            '@' => st.bots_nav.iter().find(|(_, b)| slug(&b.name) == rest.to_ascii_lowercase()).map(|(id, b)| ("bot", q(id), b.name.clone())),
-            '>' => st.threads.iter().filter(|(_, t)| !t.deleted).find(|(id, t)| { let s = slug(&t.title); let n = slugs.get(&s).copied().unwrap_or(0);
-                    !s.is_empty() && (rest == s || (n > 1 && rest == format!("{s}-{}", id.rsplit('-').next().unwrap_or("")))) }).map(|(id, t)| ("thread", q(id), t.title.clone())),
-            '%' => st.projects.iter().filter(|(_, p)| !p.removed).find(|(_, p)| slug(&p.title) == rest.to_ascii_lowercase()).map(|(id, p)| ("project", q(id), p.title.clone())),
-            '#' => st.rooms_nav.iter().find(|(_, r)| !r.ephemeral && slug(&r.name) == rest.to_ascii_lowercase()).map(|(id, r)| ("room", q(id), r.name.clone())),
-            _ => resolve_model(&all, rest).map(|label| ("model", String::new(), label)),
-        } };
-        if let Some((kind, id, label)) = hit { out.push(json!({"word": w, "kind": kind, "id": id, "label": label})) }
-    }
-    out
+    if !has_ref_sigil(text) { return vec![] }
+    RefIndex::new(st).refs_in(hub, text)
 }
 
 fn sep_end(c: char) -> bool {
@@ -437,5 +491,27 @@ mod tests {
         assert_eq!(rows_at(&st, "t2-2", &s3_in, s3_in.len())[0]["word"], ">fix-perf-lag");
         let (s3, p3) = complete_at(&s3_in, s3_in.len(), ">fix-perf-lag");
         assert_eq!((s3.as_str(), p3), ("@bub %rocket-lab >fix-perf-lag ", 31));
+    }
+    #[test] fn ref_index_matches_refs_in_and_stays_fast_on_many_threads() {
+        let mut st = State::new();
+        st.apply_line(r#"{"$":"ProjectCreated","id":"p1","title":"Radio Lab","root":"/r/rl","at":10}"#);
+        st.apply_line(r#"{"$":"BotSet","id":"b1","name":"HelperBot","thread":"tb1","at":11}"#);
+        st.apply_line(r#"{"$":"RoomSet","id":"r1","name":"Fast Chat Room","members":"b1","at":12}"#);
+        st.apply_line(r#"{"$":"ThreadCreated","id":"t1-7","project":"p1","title":"Dup Thread","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":13}"#);
+        st.apply_line(r#"{"$":"ThreadCreated","id":"t2-9","project":"p1","title":"Dup Thread","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":14}"#);
+        for i in 0..500 {
+            st.apply_line(&format!(r#"{{"$":"ThreadCreated","id":"tbulk-{i}","project":"p1","title":"Background Thread {i}","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":{}}}"#, 100 + i));
+        }
+        let sample = "@helperbot >dup-thread-9 %radio-lab #fast-chat-room";
+        let idx = RefIndex::new(&st);
+        let fast = idx.refs_in("h", sample);
+        let direct = refs_in(&st, "h", sample);
+        assert_eq!(fast, direct);
+        assert_eq!(fast.len(), 4);
+        assert_eq!(fast[1]["id"], "h|t2-9", "duplicate slug disambiguates by id tail");
+        let t0 = std::time::Instant::now();
+        for _ in 0..40 { let _ = idx.refs_in("h", sample); }
+        let dt = t0.elapsed();
+        assert!(dt < std::time::Duration::from_millis(50), "40 indexed user-message ref resolutions took {dt:?}");
     }
 }

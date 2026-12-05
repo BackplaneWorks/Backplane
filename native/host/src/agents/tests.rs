@@ -3270,3 +3270,51 @@ async fn tool_read_respects_max_bytes_and_keeps_newest_entries() {
     assert_eq!(ag.world().await.setting(&quota::paused_key(T1)), "");
     ag.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")] async fn turn_start_does_not_block_on_bot_or_room_mention_fanout() {
+    struct SlowMentions { bots: StdMutex<Vec<String>>, rooms: StdMutex<Vec<String>> }
+    impl mailroom::Mailroom for SlowMentions {
+        fn funnel<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: &'a str, _: &'a mailroom::Origin, _: &'a str, _: &'a [Value]) -> crate::api::Fut<'a, mailroom::Funnel> { Box::pin(async { mailroom::Funnel::Deliver }) }
+        fn tee<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
+        fn dest<'a>(&'a self, by: &'a str) -> crate::api::Fut<'a, String> { Box::pin(async move { by.to_string() }) }
+        fn chat_is<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, bool> { Box::pin(async { false }) }
+        fn reach<'a>(&'a self, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Option<bool>> { Box::pin(async { None }) }
+        fn hidden<'a>(&'a self, _: &'a str, _: &'a str) -> crate::api::Fut<'a, bool> { Box::pin(async { false }) }
+        fn launcher<'a>(&'a self, th: &'a str) -> crate::api::Fut<'a, String> { Box::pin(async move { th.to_string() }) }
+        fn stopping<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
+        fn prompt<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, String> { Box::pin(async { String::new() }) }
+        fn turn_block<'a>(&'a self, _: &'a str, _: &'a str) -> crate::api::Fut<'a, String> { Box::pin(async { String::new() }) }
+        fn mentions<'a>(&'a self, _th: &'a str, bots: Vec<String>, _text: &'a str) -> crate::api::Fut<'a, ()> {
+            Box::pin(async move { tokio::time::sleep(Duration::from_millis(400)).await; self.bots.lock().unwrap().extend(bots); })
+        }
+        fn room_mentions<'a>(&'a self, _th: &'a str, rooms: Vec<String>, _text: &'a str) -> crate::api::Fut<'a, ()> {
+            Box::pin(async move { tokio::time::sleep(Duration::from_millis(400)).await; self.rooms.lock().unwrap().extend(rooms); })
+        }
+        fn permit<'a>(&'a self, _: &'a str, _: &'a str, _: &'a Value) -> crate::api::Fut<'a, Option<Value>> { Box::pin(async { None }) }
+        fn gate<'a>(&'a self, _: &'a str, _: &'a str, _: &'a Value) -> crate::api::Fut<'a, Option<(bool, Value)>> { Box::pin(async { None }) }
+    }
+    let sd = dir("mention-fast-bin");
+    perf_standin(&sd, 1);
+    let extra = concat!(
+        r#"{"$":"BotSet","id":"b1","name":"HelperBot","thread":"t-bot1","at":3}"#, "\n",
+        r#"{"$":"RoomSet","id":"r1","name":"Fast Room","members":"b1","at":4}"#, "\n",
+    );
+    let (hub, ag, _h, _w) = start("mention-fast", |w| format!("{}{extra}", base_log(w, 1, "")), |_| Cli::standin(&sd)).await;
+    let slow = Arc::new(SlowMentions { bots: StdMutex::new(vec![]), rooms: StdMutex::new(vec![]) });
+    ag.set_mailroom(slow.clone());
+
+    let t0 = std::time::Instant::now();
+    let r = rpc(&hub, "turn.start", json!({"thread": T1, "text": "ping @helperbot and #fast-room", "msg": "m-fast-1"})).await;
+    let elapsed = t0.elapsed();
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(elapsed < Duration::from_millis(250), "turn.start must not wait on slow @bot/#room mention fanout (took {elapsed:?})");
+
+    // Both background mention fanouts still complete asynchronously.
+    for _ in 0..80 {
+        if !slow.bots.lock().unwrap().is_empty() && !slow.rooms.lock().unwrap().is_empty() { break }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(slow.bots.lock().unwrap().as_slice(), ["b1"]);
+    assert_eq!(slow.rooms.lock().unwrap().as_slice(), ["r1"]);
+    ag.shutdown();
+}

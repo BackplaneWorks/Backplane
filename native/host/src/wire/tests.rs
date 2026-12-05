@@ -347,3 +347,38 @@ async fn solidcraft_web_bearer_bootstrap_cookie_works_through_tailscale_serve_pr
     assert!(subresource.starts_with("HTTP/1.1 200 OK\r\n"), "subresource failed: {subresource}");
     assert!(subresource.contains("solidcraft-web-abc123_bg.wasm"), "{subresource}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clients_own_turn_start_notifies_view_immediately_without_change_gap() {
+    let fixture = concat!(
+        r#"{"$":"ProjectCreated","id":"p1","title":"p","root":"/x","at":1700000000}"#, "\n",
+        r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"t","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000001}"#, "\n",
+    );
+    let (_hub, port) = test_hub("wire-fast-send", fixture).await;
+    let (ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok")).await.unwrap();
+    let (mut tx, mut rx) = ws.split();
+    let g = loop { if let Some(Ok(Message::Binary(b))) = rx.next().await { break cbor::decode(&b).unwrap() } };
+    let open = json!({"id":(1u64 << 47) + 1,"m":"view.open","p":{"version":1,"generation":g["generation"],"epoch":g["epoch"],"hub":"h","requestRevision":1,"target":{"kind":"thread","id":"t1"}}});
+    tx.send(Message::Binary(cbor::encode(&open).into())).await.unwrap();
+    // Wait for view.open reply
+    loop {
+        if let Some(Ok(Message::Binary(b))) = rx.next().await {
+            let f = cbor::decode(&b).unwrap();
+            if f["t"] == "reply" { break }
+        }
+    }
+    // Send turn.start and measure gap between its reply and view.changed (must skip the 50-500ms change_gap)
+    let send = json!({"id": 7, "m": "turn.start", "p": {"thread": "t1", "text": "hello fast", "msg": "m-wire-1"}});
+    tx.send(Message::Binary(cbor::encode(&send).into())).await.unwrap();
+    let (mut reply_at, mut changed_at) = (None, None);
+    while reply_at.is_none() || changed_at.is_none() {
+        let msg = tokio::time::timeout(Duration::from_millis(500), rx.next()).await.expect("timely reply and view.changed").unwrap().unwrap();
+        if let Message::Binary(b) = msg {
+            let f = cbor::decode(&b).unwrap();
+            if f["t"] == "reply" && f["id"] == 7 { assert_eq!(f["ok"], true); reply_at = Some(std::time::Instant::now()); }
+            if f["t"] == "view.changed" { changed_at = Some(std::time::Instant::now()); }
+        }
+    }
+    let gap = changed_at.unwrap().saturating_duration_since(reply_at.unwrap());
+    assert!(gap < Duration::from_millis(25), "expected immediate view.changed after client turn.start reply without 50ms change_gap, got {gap:?}");
+}

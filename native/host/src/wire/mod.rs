@@ -270,6 +270,7 @@ pub async fn socket(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool) -> Result<()
 /// `token` is the credential the /ws upgrade presented (`Auth::credential`).
 /// `z`: the frame codec the request asked for and this hub has (wire/z.rs), None for frames as they are.
 pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token: String, local_view_socket: bool, z: Option<&'static str>) -> Result<()> {
+    let _ = s.set_nodelay(true);
     let mut cfg = WebSocketConfig::default(); cfg.max_message_size = Some(524288); cfg.max_frame_size = Some(524288);
     let (tx, mut rx) = tokio_tungstenite::accept_async_with_config(s, Some(cfg)).await?.split();
     let mut tx = z::ZSink::new(tx, z);
@@ -306,6 +307,15 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                 let asked = std::time::Instant::now();
                 for f in hub.request(&mut conn, &v).await { tx.send(pack(&conn, &f)).await?; }
                 if lens.is_some() { cost = asked.elapsed(); notified_rev = conn.lastrev; due = None; }
+                else if !conn.view_id.is_empty() {
+                    // A client's own mutating RPC (turn.start, bots.say, bots.post...) already committed: tell its open view right away instead of waiting `change_gap(cost)`.
+                    let rev = hub.revision().await;
+                    if rev != conn.lastrev && notified_rev <= conn.lastrev {
+                        tx.send(pack(&conn, &hub.notice(&conn, rev))).await?;
+                        notified_rev = rev;
+                        due = None;
+                    }
+                }
                 if let Some(lens) = lens { let th = crate::session::shown_thread(conn.client, &conn.target); let n = lens.iter().find(|(t, _)| *t == th).map_or(0, |x| x.1); live = (th, n); }
             }
             n = changes.recv() => { match n { Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => if due.is_none() && !conn.view_id.is_empty() { due = Some(tokio::time::Instant::now() + change_gap(cost)) }, Err(_) => return Ok(()) } }
@@ -337,6 +347,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
 /// (honoured only for this log's `origin`), `live`, `info`, then every commit as `changes`, streamed text as
 /// `delta`/`delta_end`. One cursor (`sent`) over the log: no commit is skipped or repeated, whatever the timing.
 pub async fn wire(hub: Arc<Hub>, s: TcpStream, since: usize, origin_asked: String, token: String) -> Result<()> {
+    let _ = s.set_nodelay(true);
     let mut cfg = WebSocketConfig::default(); cfg.max_message_size = Some(524288); cfg.max_frame_size = Some(524288);
     let (mut tx, mut rx) = tokio_tungstenite::accept_async_with_config(s, Some(cfg)).await?.split();
     let (mut conn, _) = hub.connect(true);
