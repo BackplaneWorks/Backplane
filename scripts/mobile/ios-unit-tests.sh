@@ -45,6 +45,7 @@ run mcp-page McpPageTests.swift "" McpPage.swift
 run cat-pick CatPickTests.swift "" CatPick.swift
 run reply-images ReplyImagesTests.swift "" ReplyImages.swift
 run reply-draft ReplyDraftTests.swift "" ReplyDraft.swift
+run skill-pills SkillPillsTests.swift "$ROOT/test/fixtures/skill_pills.json" SkillPills.swift
 run message-delete MessageDeleteTests.swift "" MessageDelete.swift
 run mgmt-logic MgmtLogicTests.swift "" MgmtLogic.swift
 run viewer-rail ViewerRailTests.swift "" ViewerRail.swift

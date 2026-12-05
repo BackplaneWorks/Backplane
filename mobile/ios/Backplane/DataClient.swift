@@ -1190,7 +1190,8 @@ final class DataClient {
     /// `voice`: dictated (what the hub tells the agent of it, voice/mark.rs). The message's client id.
     /// `reply`: the message this one answers (the composer's strip, feature `reply`); the strip is dropped once it is sent.
     /// `files`: uploaded already (attachFile); each goes as an `[attachment: <path>]` line under the words (DAttachedFile.join).
-    @discardableResult func send(_ tid: String, _ text: String, images: [Data] = [], voice: [String: Any]? = nil, reply: DReplyRef? = nil, files: [DAttachedFile] = []) -> String {
+    /// `refs`: what the composer knows of the text's `$skill` words, so the message shows its pills before the hub's entry (which carries its own) is here.
+    @discardableResult func send(_ tid: String, _ text: String, images: [Data] = [], voice: [String: Any]? = nil, reply: DReplyRef? = nil, files: [DAttachedFile] = [], refs: [DRef] = []) -> String {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = DAttachedFile.join(words, files)
         guard !text.isEmpty || !images.isEmpty else { return "" }
@@ -1204,7 +1205,7 @@ final class DataClient {
             return cid
         }
         var local = DEntry(id: "local:" + cid, kind: "user", text: words, at: Int(Date().timeIntervalSince1970 * 1000), clientId: cid)
-        local.sending = true; local.localImages = images; local.attached = files; local.voice = voice.map(DVoiceMark.init); local.replyParam = rp
+        local.sending = true; local.localImages = images; local.attached = files; local.voice = voice.map(DVoiceMark.init); local.replyParam = rp; local.refs = refs
         if let r = reply, rp != nil { let c = ReplyDraft.chip(r); local.replyTo = DReplyTo(id: c.id, quote: c.quote) }
         entries[tid, default: []].append(local)
         setDraft(tid, "")
@@ -1639,6 +1640,11 @@ final class DataClient {
     func checksFocus(_ id: String) async { _ = try? await callRaw("kicad.checks.focus", ["project": mgmtProject, "id": id]) }
     func mentions(_ q: String, kind: String) async -> [DMention] {
         ((try? await call("mentions.list", ["q": q, "kind": kind, "limit": 8]) as DMentions)?.items) ?? []
+    }
+    /// The `$skill` words of a draft's `text` as refs (`mentions.resolve`, feature `skillrefs`): the composer draws each as a pill. nil when the hub did not answer.
+    func resolveSkills(_ thread: String, _ text: String) async -> [DRef]? {
+        guard has("skillrefs") else { return nil }
+        return (try? await call("mentions.resolve", ["thread": thread, "text": text]) as DRefs)?.refs.filter(\.isSkill)
     }
     func loadBots() async {
         guard has("bots"), let r: DDirectory = try? await call("bots.list") else { return }

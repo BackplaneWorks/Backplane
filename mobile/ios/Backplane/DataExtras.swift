@@ -235,7 +235,8 @@ struct DSpeedDial: View {
 struct DataMentionBar: View {
     let client: DataClient
     let text: String
-    let pick: (String) -> Void
+    /// The draft with the picked word in it, the caret's place after that word (UTF-16), and the row picked.
+    let pick: (String, Int, DMention) -> Void
     @State private var items: [DMention] = []
     private func wordAt(_ end: String.Index) -> (sigil: String, query: String, range: Range<String.Index>)? {
         let prefix = text[..<end]
@@ -274,7 +275,8 @@ struct DataMentionBar: View {
                     Button {
                         let name = (m.sigil == "@" || m.sigil == "#" || m.sigil == "&" || m.sigil == "$") ? m.label : m.mid
                         let inserted = (m.word.isEmpty ? m.sigil + name : m.word) + " "
-                        pick(String(text[..<t.range.lowerBound]) + inserted + String(text[t.range.upperBound...]))
+                        let before = String(text[..<t.range.lowerBound]) + inserted
+                        pick(before + String(text[t.range.upperBound...]), before.utf16.count, m)
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: sigilIcon(m.sigil)).font(.system(size: 14)).foregroundStyle(BackplaneDesign.accent).frame(width: 20)
