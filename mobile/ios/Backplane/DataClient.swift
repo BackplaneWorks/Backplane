@@ -230,6 +230,27 @@ final class DataClient {
         return hubName.isEmpty ? "Backplane" : hubName
     }
 
+    @ObservationIgnored private let snapshotStore = SnapshotStore()
+    @ObservationIgnored private var hubEpoch: String = ""
+    /// Per-scope cursor for the sidebar/shell: advanced ONLY by `shell.sync` replies and `lists` pushes (never by `hello.seq` or `thread.open`).
+    @ObservationIgnored private var shellSeq: UInt64 = 0
+    /// Per-thread cursor: advanced ONLY by `thread.open` replies and that thread's own pushes (never by `hello.seq` or `shell.sync`).
+    @ObservationIgnored private var threadSeqs: [String: UInt64] = [:]
+    @ObservationIgnored private var dirtyThreads: Set<String> = []
+    @ObservationIgnored private var deletedThreadsThisSync: Set<String> = []
+    @ObservationIgnored private var activeThreadId: String?
+    /// Last active thread restored from the hub's local shell snapshot so cold launch paints it on frame 1.
+    private(set) var restoredThreadId: String?
+    /// Set when the currently open thread is discovered deleted on reconnect so DataRoot pops it cleanly.
+    var deletedOpenThread: String = ""
+    /// Per-thread preserved scroll anchors (entry ID + atEnd), persisted in ShellSnapshot.
+    @ObservationIgnored private(set) var scrollAnchors: [String: ScrollAnchor] = [:]
+    #if DEBUG || BP_MEASURE
+    @ObservationIgnored let launchStartNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+    @ObservationIgnored private var wakeStartNs: UInt64 = 0
+    @ObservationIgnored private var firstPaintLogged = false
+    @ObservationIgnored private var firstActionLogged = false
+    #endif
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var inflater: RawInflater?
     @ObservationIgnored private var shellHashes: [String: String] = [:]
@@ -271,11 +292,45 @@ final class DataClient {
         devices.client = self
         terms.client = self
         cats.client = self
+        // Start WebSocket handshake eagerly before first SwiftUI layout so catch-up overlaps UI mount.
+        if !links.isEmpty { connect() }
         #if DEBUG
         // a simulator has no taps: what the form's Pair and the question's buttons call, from the environment
         let env = ProcessInfo.processInfo.environment
         if let t = env["BACKPLANE_PAIR_TEXT"], !t.isEmpty { Task { @MainActor in try? await Task.sleep(for: .seconds(1)); self.pair(t) } }
         #endif
+    }
+
+    func markFirstPaint(_ screen: String) {
+        #if DEBUG || BP_MEASURE
+        guard !firstPaintLogged else { return }
+        firstPaintLogged = true
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - launchStartNs) / 1e6
+        NSLog("BPWake first_paint screen=%@ cached=%@ ms=%.1f", screen, String(hasCachedSidebar), ms)
+        #endif
+    }
+
+    func markLocalAction(_ action: String) {
+        #if DEBUG || BP_MEASURE
+        guard !firstActionLogged else { return }
+        firstActionLogged = true
+        let base = wakeStartNs > 0 ? wakeStartNs : launchStartNs
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - base) / 1e6
+        NSLog("BPWake first_local_action action=%@ online=%@ ms=%.1f", action, String(conn == .online), ms)
+        #endif
+    }
+
+    func updateScrollAnchor(_ tid: String, entryId: String?, atEnd: Bool) {
+        let next = ScrollAnchor(entryId: entryId, atEnd: atEnd)
+        guard scrollAnchors[tid] != next else { return }
+        scrollAnchors[tid] = next
+        scheduleSave()
+    }
+
+    func consumeRestoredThread() -> String? {
+        let id = restoredThreadId
+        restoredThreadId = nil
+        return id
     }
 
     // MARK: pairing
@@ -360,6 +415,7 @@ final class DataClient {
         let current = Pairing.key(link ?? "") == key
         try? FileManager.default.removeItem(at: Self.outboxURL(key))
         try? FileManager.default.removeItem(at: Self.cacheURL(for: key))
+        snapshotStore.removeHub(key)
         links = HubList.forget(links, key, key: Pairing.key); PairingStore.save(links)
         if key == homeKey { setHome(""); if onHome { leaveHome(); close(); reset(); loadCache(); loadOutbox(); connect() } }
         guard current else { return }
@@ -372,6 +428,7 @@ final class DataClient {
             if let k = Pairing.key(l) {
                 try? FileManager.default.removeItem(at: Self.outboxURL(k))
                 try? FileManager.default.removeItem(at: Self.cacheURL(for: k))
+                snapshotStore.removeHub(k)
             }
         }
         try? FileManager.default.removeItem(at: Self.legacyCacheURL)
@@ -379,6 +436,8 @@ final class DataClient {
     }
     private func reset(clearDisk: Bool = false) {
         saveTask?.cancel()
+        hubEpoch = ""; shellSeq = 0; threadSeqs = [:]; dirtyThreads = []; deletedThreadsThisSync = []
+        activeThreadId = nil; restoredThreadId = nil; deletedOpenThread = ""; scrollAnchors = [:]
         shellHashes = [:]; threadHashes = [:]; threadIds = [:]; subEntriesById = [:]; subEntryIds = []
         restarting = nil; hubBack = nil; restartStrip()
         home = nil; secondPrompt = nil; memoryConflicts = nil
@@ -388,7 +447,10 @@ final class DataClient {
         features = []; sections = []; groupsTo = []; sideTabs = []; bots = []; rooms = []; swarms = []
         needsSoundTracker.reset()
         mgmt = [:]; mgmtDigest = ""; mgmtProject = ""; mgmtAsked = ""; mgmtRev += 1
-        if clearDisk, let k = link.flatMap({ Pairing.key($0) }) { try? FileManager.default.removeItem(at: Self.cacheURL(for: k)) }
+        if clearDisk, let k = link.flatMap({ Pairing.key($0) }) {
+            try? FileManager.default.removeItem(at: Self.cacheURL(for: k))
+            snapshotStore.removeHub(k)
+        }
     }
 
     // MARK: the Hub screen: plain HTTP from the pairing alone, whatever the socket is doing
@@ -470,10 +532,44 @@ final class DataClient {
         lastLookKey = key; lastLookAt = now
         Task { _ = try? await self.call("desk.look", ["thread": thread, "focused": focused], as: DEmpty.self) }
     }
-    // the app came back to the front: a socket that died while suspended is replaced at once
+    // the app came back to the front: a socket that died while suspended is replaced at once;
+    // when it still looks online, actively ping with a short timeout to catch half-open TCP sockets immediately.
     func foreground() {
+        #if DEBUG || BP_MEASURE
+        wakeStartNs = DispatchTime.now().uptimeNanoseconds
+        firstActionLogged = false
+        #endif
         guard link != nil else { return }
-        if conn != .online || Date().timeIntervalSince(heard) > 20 { connect() } else { sendDeskLook(force: false); Task { await syncPush() } }
+        if conn != .online || Date().timeIntervalSince(heard) > 20 {
+            connect()
+            return
+        }
+        guard let t = task else { connect(); return }
+        let g = gen
+        var settled = false
+        t.sendPing { [weak self] err in
+            Task { @MainActor [weak self] in
+                guard let self, !settled, g == self.gen else { return }
+                settled = true
+                if err != nil {
+                    self.connect()
+                } else {
+                    self.heard = Date()
+                    self.sendDeskLook(force: false)
+                    Task { await self.syncPush() }
+                }
+            }
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard let self, !settled, g == self.gen else { return }
+            settled = true
+            self.connect()
+        }
+    }
+
+    func backgroundFlush() {
+        flushCacheNow()
     }
     private func receive(_ t: URLSessionWebSocketTask, _ g: Int) {
         t.receive { [weak self] r in
@@ -626,6 +722,15 @@ final class DataClient {
             guard (o["proto"] as? String)?.hasPrefix("data/") == true else { failure = "This hub does not speak the phone data protocol (update it)."; lost(g, failure); return }
             inflater = (o["z"] as? String) == "deflate" ? RawInflater() : nil
             features = Set((o["features"] as? [String]) ?? [])
+            let incomingEpoch = o["epoch"] as? String
+            if let ep = incomingEpoch, !ep.isEmpty {
+                if !hubEpoch.isEmpty && hubEpoch != ep {
+                    shellSeq = 0
+                    threadSeqs = [:]
+                }
+                hubEpoch = ep
+            }
+            deletedThreadsThisSync = []
             home = WireJSON.decode(o["home"], as: DHome.self)
             presence = WireJSON.decode(o["presence"], as: DPresence.self)
             fleet = WireJSON.decode(o["fleet"], as: DFleet.self)
@@ -711,61 +816,131 @@ final class DataClient {
 
     // MARK: sync
     private func synchronise(_ g: Int) async {
+        #if DEBUG || BP_MEASURE
+        let syncStartNs = DispatchTime.now().uptimeNanoseconds
+        #endif
+        let targetOpen = open
+        let useOpen = has("open")
         do {
+            // Fire open-thread catch-up IN PARALLEL with shell.sync on hello (1 RTT instead of 3+ RTTs).
+            async let openTask: Void = { @MainActor in
+                guard let tid = targetOpen else { return }
+                if useOpen {
+                    await self.openThreadBundled(tid, g)
+                } else {
+                    _ = try? await self.subscribeThread(tid, g)
+                    await self.refreshThread(tid)
+                }
+            }()
+
             if has("shell") && machine.isEmpty {
                 var have = shellHashes
                 if sections.isEmpty { have.removeValue(forKey: "@sections") }
                 if projects.isEmpty { have = have.filter { !$0.key.hasPrefix("p:") } }
-                let r: DShellSyncReply = try await call("shell.sync", ["have": have, "settled": 25, "open": Array(sectionsOpen)])
+                var params: [String: Any] = ["have": have, "settled": 25, "open": Array(sectionsOpen)]
+                if has("seqDelta"), !hubEpoch.isEmpty, shellSeq > 0, have["@sections"] != nil, have["@open"] != nil {
+                    params["sinceSeq"] = shellSeq
+                    params["epoch"] = hubEpoch
+                }
+                let r: DShellSyncReply = try await call("shell.sync", params)
                 guard g == gen else { return }
                 listSub = r.sub
                 Task { await self.flushOutbox(g) }
                 flushLists()
-                let removed = Set(r.removed ?? [])
-                let changedPids = Set((r.projects ?? []).map(\.id))
-                if !removed.isEmpty || !changedPids.isEmpty {
-                    let nextProjects = (projects.filter { !removed.contains($0.id) && !changedPids.contains($0.id) } + (r.projects ?? [])).sorted { $0.updatedAt > $1.updatedAt }
-                    let nextThreads = (threads.filter { !removed.contains($0.project) && !changedPids.contains($0.project) } + (r.threads ?? [])).sorted { $0.updatedAt > $1.updatedAt }
-                    if nextProjects != projects { projects = nextProjects }
-                    if nextThreads != threads { threads = nextThreads }
-                } else if let gotThreads = r.threads, !gotThreads.isEmpty {
-                    var byId = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
-                    for t in gotThreads { byId[t.id] = t }
-                    let nextThreads = Array(byId.values).sorted { $0.updatedAt > $1.updatedAt }
-                    if nextThreads != threads { threads = nextThreads }
+                let cur = SnapshotReconcile.advanceCursor(currentEpoch: hubEpoch, currentSeq: shellSeq, incomingEpoch: r.epoch, incomingSeq: r.seq)
+                hubEpoch = cur.epoch; shellSeq = cur.seq
+                if !r.unchanged {
+                    let removed = Set(r.removed ?? [])
+                    let changedPids = Set((r.projects ?? []).map(\.id))
+                    let gotThreads = r.threads ?? []
+                    if let active = open, SnapshotReconcile.isThreadRemovedByShell(
+                        threadId: active,
+                        removedProjectIds: removed,
+                        updatedProjectIds: changedPids,
+                        updatedThreads: gotThreads,
+                        knownThreads: threads
+                    ) {
+                        markThreadDeleted(active)
+                    }
+                    if !removed.isEmpty || !changedPids.isEmpty {
+                        let nextProjects = (projects.filter { !removed.contains($0.id) && !changedPids.contains($0.id) } + (r.projects ?? [])).sorted { $0.updatedAt > $1.updatedAt }
+                        let nextThreads = (threads.filter { !removed.contains($0.project) && !changedPids.contains($0.project) } + gotThreads).sorted { $0.updatedAt > $1.updatedAt }
+                        if nextProjects != projects { projects = nextProjects }
+                        if nextThreads != threads { threads = nextThreads }
+                    } else if !gotThreads.isEmpty {
+                        var byId = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
+                        for t in gotThreads { byId[t.id] = t }
+                        let nextThreads = Array(byId.values).sorted { $0.updatedAt > $1.updatedAt }
+                        if nextThreads != threads { threads = nextThreads }
+                    }
+                    if let s = r.sections {
+                        if s.sections != sections { sections = s.sections; observeNeedsSound(s.sections) }
+                        if s.groupsTo != groupsTo { groupsTo = s.groupsTo }
+                        if s.tabs != sideTabs { sideTabs = s.tabs }
+                    }
+                    if let h = r.h { shellHashes = h }
+                    listsLoaded = true; scheduleSave()
+                } else {
+                    listsLoaded = true
                 }
-                if let s = r.sections {
-                    if s.sections != sections { sections = s.sections; observeNeedsSound(s.sections) }
-                    if s.groupsTo != groupsTo { groupsTo = s.groupsTo }
-                    if s.tabs != sideTabs { sideTabs = s.tabs }
-                }
-                if let h = r.h { shellHashes = h }
-                listsLoaded = true; scheduleSave()
+                #if DEBUG || BP_MEASURE
+                let shellMs = Double(DispatchTime.now().uptimeNanoseconds - syncStartNs) / 1e6
+                NSLog("BPWake shell_sync unchanged=%@ ms=%.1f", String(r.unchanged), shellMs)
+                #endif
             } else {
                 let s: DSubReply = try await call("subscribe", ["topic": "lists"]); guard g == gen else { return }; listSub = s.sub
                 Task { await self.flushOutbox(g) }
                 async let p = loadProjects(g), t = loadThreads(g), sec: Void = loadSections()
                 _ = try await (p, t, sec)
             }
-            async let hist: Void = loadHistory()
-            async let botsTask: Void = loadBots()
-            async let swarmsTask: Void = loadSwarms()
-            async let voiceTask: Void = voice.resync()
-            async let pushTask: Void = syncPushChain()
-            async let locksTask: Void = loadLocks()
-            async let starTask: Void = loadStar()
-            async let telTask: Void = loadTelemetryNotice()
-            _ = await (hist, botsTask, swarmsTask, voiceTask, pushTask, locksTask, starTask, telTask)
+
+            _ = await openTask
             guard g == gen else { return }
-            terms.resync()
-            if let open {
-                if has("open") { await openThreadBundled(open, g) }
-                else { try await subscribeThread(open, g); await refreshThread(open) }
-            }
+            #if DEBUG || BP_MEASURE
+            let base = wakeStartNs > 0 ? wakeStartNs : launchStartNs
+            let catchupMs = Double(DispatchTime.now().uptimeNanoseconds - base) / 1e6
+            let syncMs = Double(DispatchTime.now().uptimeNanoseconds - syncStartNs) / 1e6
+            NSLog("BPWake catchup_complete sync_ms=%.1f total_ms=%.1f", syncMs, catchupMs)
+            #endif
             sendDeskLook(force: true)
             if isForeground { startLookBeat() }
             if let r = subOpen { subSub = 0; await readSub(r, g) }
+            terms.resync()
+
+            // Defer non-critical background syncs so they never block first paint or active thread catch-up.
+            Task { [weak self] in
+                guard let self, g == self.gen else { return }
+                async let hist: Void = self.loadHistory()
+                async let botsTask: Void = self.loadBots()
+                async let swarmsTask: Void = self.loadSwarms()
+                async let voiceTask: Void = self.voice.resync()
+                async let pushTask: Void = self.syncPushChain()
+                async let locksTask: Void = self.loadLocks()
+                async let starTask: Void = self.loadStar()
+                async let telTask: Void = self.loadTelemetryNotice()
+                _ = await (hist, botsTask, swarmsTask, voiceTask, pushTask, locksTask, starTask, telTask)
+            }
         } catch { if g == gen { failure = error.localizedDescription } }
+    }
+
+    private func markThreadDeleted(_ id: String) {
+        deletedThreadsThisSync.insert(id)
+        threads.removeAll { $0.id == id }
+        entries[id] = nil
+        older[id] = nil
+        threadHashes[id] = nil
+        threadIds[id] = nil
+        threadSeqs[id] = nil
+        scrollAnchors[id] = nil
+        if activeThreadId == id { activeThreadId = nil }
+        if let hub = link.flatMap({ Pairing.key($0) }) {
+            snapshotStore.removeThreadAsync(hubKey: hub, threadId: id)
+        }
+        if open == id {
+            open = nil
+            deletedOpenThread = id
+        }
+        scheduleSave()
     }
     func refresh() async { guard conn == .online else { return }; let g = gen; _ = try? await loadProjects(g); _ = try? await loadThreads(g); await loadLocks(); await loadHistory(); await loadSwarms(); await loadSections() }
     // MARK: The sidebar's sections (feature sections, docs/ALWAYS-ON.md section 8): Needs you, Pinned, Active, the groups, Quiet, as the hub presents them
@@ -972,6 +1147,9 @@ final class DataClient {
     // opening a thread: what the cache has shows now; the hub's newest page replaces it
     func openThread(_ id: String) {
         open = id
+        activeThreadId = id
+        ensureThreadLoadedFromDisk(id)
+        scheduleSave()
         sendDeskLook(force: false)
         guard conn == .online else { return }
         let g = gen
@@ -987,29 +1165,73 @@ final class DataClient {
             }
         }
     }
+    /// Lazily loads a single thread's per-thread disk snapshot into memory if not yet loaded (zero 20-thread cold launch stall).
+    func ensureThreadLoadedFromDisk(_ id: String) {
+        guard entries[id] == nil, let hub = link.flatMap({ Pairing.key($0) }),
+              let snap = snapshotStore.loadThread(hubKey: hub, threadId: id) else { return }
+        entries[id] = snap.entries
+        older[id] = snap.older
+        if !snap.hashes.isEmpty { threadHashes[id] = snap.hashes }
+        if !snap.ids.isEmpty { threadIds[id] = snap.ids }
+        if snap.epoch == hubEpoch, snap.seq > 0 { threadSeqs[id] = snap.seq }
+        if !snap.entries.isEmpty { loadedThreads.insert(id) }
+    }
     private func openThreadBundled(_ id: String, _ g: Int) async {
+        #if DEBUG || BP_MEASURE
+        let openStartNs = DispatchTime.now().uptimeNanoseconds
+        #endif
         var have: [String: String] = threadHashes[id] ?? [:]
         for e in entries[id] ?? [] where !e.h.isEmpty { have[e.id] = e.h }
-        guard let r: DThreadOpenReply = try? await call("thread.open", ["thread": id, "limit": 40, "have": have]) else { return }
-        if g != gen || open != id {
+        var params: [String: Any] = ["thread": id, "limit": 40, "have": have]
+        if has("seqDelta"), !hubEpoch.isEmpty, let seq = threadSeqs[id], seq > 0, have["@thread"] != nil, have["@ids"] != nil {
+            params["sinceSeq"] = seq
+            params["epoch"] = hubEpoch
+        }
+        let r: DThreadOpenReply
+        do {
+            r = try await call("thread.open", params)
+        } catch {
+            if g == gen, let de = error as? DError, de.message.lowercased().contains("unknown thread") {
+                markThreadDeleted(id)
+            }
+            return
+        }
+        if g != gen || open != id || deletedThreadsThisSync.contains(id) {
             if r.sub != 0 { _ = try? await call("unsubscribe", ["sub": r.sub], as: DEmpty.self) }
             return
         }
         if r.sub != 0 { threadSub = r.sub }
-        var byId = Dictionary(uniqueKeysWithValues: (entries[id] ?? []).map { ($0.id, $0) })
-        for e in r.entries { byId[e.id] = e }
-        let ids = r.ids ?? threadIds[id] ?? r.entries.map(\.id)
-        threadIds[id] = ids
-        let fresh = ids.compactMap { byId[$0] }
-        let pending = (entries[id] ?? []).filter { $0.sending || $0.failed }
-        entries[id] = fresh + pending.filter { p in !fresh.contains { $0.clientId != nil && $0.clientId == p.clientId } }
-        if r.hasNext { older[id] = r.next }
-        loadedThreads.insert(id)
-        if let t = r.thread { upsert(t) }
-        if let w = r.work { work[id] = w.subs }
-        if let q = r.queue { queues[id] = q.rows.isEmpty ? nil : q.rows }
-        if let h = r.h { threadHashes[id] = h }
-        scheduleSave()
+        let cur = SnapshotReconcile.advanceCursor(currentEpoch: hubEpoch, currentSeq: threadSeqs[id] ?? 0, incomingEpoch: r.epoch, incomingSeq: r.seq)
+        if cur.epochChanged { hubEpoch = cur.epoch; shellSeq = 0; threadSeqs = [:] }
+        if cur.seq > 0 { threadSeqs[id] = cur.seq }
+        if !r.unchanged {
+            let merged = SnapshotReconcile.mergeThreadOpen(
+                existing: entries[id] ?? [],
+                existingOlder: older[id],
+                existingIds: threadIds[id],
+                replyEntries: r.entries,
+                replyIds: r.ids,
+                hasNext: r.hasNext,
+                replyNext: r.next,
+                unchanged: false
+            )
+            threadIds[id] = merged.ids
+            if entries[id] != merged.entries { entries[id] = merged.entries }
+            older[id] = merged.older
+            loadedThreads.insert(id)
+            if let t = r.thread { upsert(t) }
+            if let w = r.work { work[id] = w.subs }
+            if let q = r.queue { queues[id] = q.rows.isEmpty ? nil : q.rows }
+            if let h = r.h { threadHashes[id] = h }
+            dirtyThreads.insert(id)
+            scheduleSave()
+        } else {
+            loadedThreads.insert(id)
+        }
+        #if DEBUG || BP_MEASURE
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - openStartNs) / 1e6
+        NSLog("BPWake thread_open unchanged=%@ entries=%d ms=%.1f", String(r.unchanged), r.entries.count, ms)
+        #endif
     }
 
     // MARK: cache-first: what the list shows is read ahead, so opening it paints from memory
@@ -1033,6 +1255,8 @@ final class DataClient {
             entries[id] = r.entries + pending
             older[id] = r.next
             loadedThreads.insert(id)
+            dirtyThreads.insert(id)
+            scheduleSave()
         }
     }
     // the thread's screen is up: how long since the touch (or the open call), and whether it had a saved copy to show
@@ -1062,6 +1286,7 @@ final class DataClient {
     }
     func closeThread(_ id: String) {
         if open == id { open = nil }
+        if activeThreadId == id { activeThreadId = nil; scheduleSave() }
         sendDeskLook(force: false)
         let sub = threadSub; threadSub = 0
         if sub != 0, conn == .online { Task { _ = try? await call("unsubscribe", ["sub": sub], as: DEmpty.self) } }
@@ -1099,6 +1324,15 @@ final class DataClient {
 
     // MARK: pushes
     private func push(_ o: [String: Any]) {
+        let pushSeq = (o["seq"] as? UInt64) ?? (o["seq"] as? Int).map { UInt64(max(0, $0)) } ?? (o["seq"] as? Double).map { UInt64(max(0, $0)) }
+        let pushSub = (o["sub"] as? Int) ?? (o["sub"] as? Double).map(Int.init) ?? 0
+        if let seq = pushSeq, seq > 0 {
+            if pushSub != 0 && pushSub == listSub && seq > shellSeq {
+                shellSeq = seq
+            } else if pushSub != 0 && pushSub == threadSub, let tid = o["thread"] as? String, !tid.isEmpty, seq > (threadSeqs[tid] ?? 0) {
+                threadSeqs[tid] = seq
+            }
+        }
         guard let k = o["k"] as? String else { return }
         if k == "btw", let th = o["thread"] as? String, let q = o["q"] as? String, btw[th]?.q == q { btw[th] = Btw(q: q, a: o["a"] as? String ?? ""); return }
         if k == "term" { terms.push(o); return }
@@ -1117,7 +1351,7 @@ final class DataClient {
         switch k {
         case "thread.removed":
             flushText()
-            if let id = o["id"] as? String { threads.removeAll { $0.id == id }; entries[id] = nil; scheduleSave() }
+            if let id = o["id"] as? String { markThreadDeleted(id) }
         case "project.removed":
             if let id = o["id"] as? String { projects.removeAll { $0.id == id }; scheduleSave() }
         case "entry":
@@ -1218,7 +1452,7 @@ final class DataClient {
         for (tid, deltas) in batch {
             guard let cur = entries[tid] else { continue }
             let next = Self.applyTextDeltas(cur, deltas: deltas)
-            if next != cur { entries[tid] = next }
+            if next != cur { entries[tid] = next; dirtyThreads.insert(tid) }
         }
     }
     @ObservationIgnored private var dueThreads: [DThread] = []
@@ -1270,6 +1504,7 @@ final class DataClient {
         else if let i = l.firstIndex(where: { $0.id == e.id }) { l[i] = e }
         else { l.append(e) }
         entries[tid] = l
+        dirtyThreads.insert(tid)
         scheduleSave()
     }
 
@@ -1284,6 +1519,7 @@ final class DataClient {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = DAttachedFile.join(words, files)
         guard !text.isEmpty || !images.isEmpty else { return "" }
+        markLocalAction("send")
         let cid = UUID().uuidString
         let rp = reply.flatMap { has("reply") && !text.isEmpty ? ReplyDraft.param($0) : nil }
         queueError[tid] = nil; replying[tid] = nil
@@ -1487,7 +1723,7 @@ final class DataClient {
     /// The hub removed a message (`entry.removed`, or this phone's own delete answered): it leaves the thread's entries and the cache.
     private func dropEntry(_ tid: String, _ id: String) {
         guard let l = entries[tid], let n = MessageDelete.without(l, id: id, idOf: { $0.id }) else { return }
-        entries[tid] = n; scheduleSave()
+        entries[tid] = n; dirtyThreads.insert(tid); scheduleSave()
     }
     /// Delete message, confirmed (feature `delete`): the hub deletes it everywhere and says why when it does not: its sentence is the note over the
     /// screen (`say`). `failure` is drawn only while offline, so a refusal put there was never seen.
@@ -1904,8 +2140,8 @@ final class DataClient {
     }
     var viewing: String? { open }
 
-    // MARK: cache (per-hub disk cache: paints at launch and on hub switch, replaced as soon as the hub answers)
-    private struct Cache: Codable {
+    // MARK: cache (split per-hub disk snapshots: tiny shell.json + lazy per-thread files for <15 ms cold launch)
+    private struct LegacyCache: Codable {
         var hub: String; var projects: [DProject]; var threads: [DThread]; var entries: [String: [DEntry]]; var older: [String: String]
         var features: [String]?; var sections: [DSection]?; var groupsTo: [DGroupTo]?; var bots: [DBot]?; var rooms: [DRoom]?; var swarms: [DSwarmRow]?; var shellHashes: [String: String]?
     }
@@ -1921,29 +2157,118 @@ final class DataClient {
         return d.appendingPathComponent("data-cache-v1-\(safe).json")
     }
     private func loadCache() {
+        #if DEBUG || BP_MEASURE
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        #endif
         guard let hub = link.flatMap({ Pairing.key($0) }) else { return }
+        if let s = snapshotStore.loadShell(hubKey: hub, as: ShellSnapshot<DSection, DGroupTo, DSwarmRow>.self) {
+            hubEpoch = s.epoch; shellSeq = s.seq
+            projects = s.projects; threads = s.threads
+            features = Set(s.features); sections = s.sections; groupsTo = s.groupsTo; sideTabs = s.sideTabs
+            bots = s.bots; rooms = s.rooms; swarms = s.swarms; home = s.home; shellHashes = s.shellHashes
+            activeThreadId = s.activeThreadId
+            scrollAnchors = s.scrollAnchors
+            if let active = s.activeThreadId, !active.isEmpty {
+                restoredThreadId = active
+                open = active
+                ensureThreadLoadedFromDisk(active)
+            }
+            listsLoaded = !s.threads.isEmpty || !s.projects.isEmpty || !s.sections.isEmpty
+            #if DEBUG || BP_MEASURE
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+            NSLog("BPWake cache_load v2=true threads=%d sections=%d active=%@ ms=%.1f", threads.count, sections.count, activeThreadId ?? "none", ms)
+            #endif
+            return
+        }
+        // Seamless one-time fallback from legacy monolithic v1 cache.
         let d = (try? Data(contentsOf: Self.cacheURL(for: hub))) ?? (try? Data(contentsOf: Self.legacyCacheURL))
-        guard let d, let c = try? JSONDecoder().decode(Cache.self, from: d), c.hub == hub else { return }
+        guard let d, let c = try? JSONDecoder().decode(LegacyCache.self, from: d), c.hub == hub else { return }
         projects = c.projects; threads = c.threads; entries = c.entries; older = c.older
         features = Set(c.features ?? []); sections = c.sections ?? []; groupsTo = c.groupsTo ?? []
         bots = c.bots ?? []; rooms = c.rooms ?? []; swarms = c.swarms ?? []; shellHashes = c.shellHashes ?? [:]
+        dirtyThreads = Set(c.entries.keys)
         listsLoaded = !c.threads.isEmpty || !c.projects.isEmpty || !sections.isEmpty
+        #if DEBUG || BP_MEASURE
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+        NSLog("BPWake cache_load v2=false threads=%d sections=%d ms=%.1f", threads.count, sections.count, ms)
+        #endif
     }
     private func scheduleSave() {
         saveTask?.cancel()
         saveTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled, let self, let hub = self.link.flatMap({ Pairing.key($0) }) else { return }
-            // the twenty most recent threads' newest entries
-            let recent = Set(self.threads.prefix(20).map(\.id))
-            var e: [String: [DEntry]] = [:]
-            for (k, v) in self.entries where recent.contains(k) { e[k] = Array(v.filter { !$0.sending && !$0.failed }.suffix(40)) }
-            let c = Cache(
-                hub: hub, projects: self.projects, threads: self.threads, entries: e, older: self.older.filter { recent.contains($0.key) },
-                features: Array(self.features).sorted(), sections: self.sections, groupsTo: self.groupsTo, bots: self.bots, rooms: self.rooms, swarms: self.swarms, shellHashes: self.shellHashes
-            )
-            let url = Self.cacheURL(for: hub)
-            await Task.detached(priority: .utility) { if let d = try? JSONEncoder().encode(c) { try? d.write(to: url, options: .atomic) } }.value
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self else { return }
+            self.flushCacheNow()
+        }
+    }
+    /// Captures immutable snapshots on MainActor and writes them atomically on SnapshotStore's background queue.
+    func flushCacheNow() {
+        saveTask?.cancel(); saveTask = nil
+        guard let hub = link.flatMap({ Pairing.key($0) }) else { return }
+        let shell = ShellSnapshot(
+            hub: hub,
+            epoch: hubEpoch,
+            seq: shellSeq,
+            projects: projects,
+            threads: threads,
+            sections: sections,
+            groupsTo: groupsTo,
+            sideTabs: sideTabs,
+            bots: bots,
+            rooms: rooms,
+            swarms: swarms,
+            features: Array(features).sorted(),
+            home: home,
+            shellHashes: shellHashes,
+            activeThreadId: activeThreadId,
+            scrollAnchors: scrollAnchors
+        )
+        let keepIds = SnapshotReconcile.pinnedThreadIds(
+            activeThreadId: activeThreadId,
+            botThreadIds: bots.map(\.thread),
+            recentThreadIds: threads.map(\.id),
+            limit: 20
+        )
+        let toWriteIds = dirtyThreads.intersection(keepIds)
+        dirtyThreads.removeAll(keepingCapacity: true)
+        var threadSnaps: [ThreadSnapshot] = []
+        threadSnaps.reserveCapacity(toWriteIds.count)
+        for tid in toWriteIds {
+            guard let list = entries[tid] else { continue }
+            let committed = Array(list.filter { !$0.sending && !$0.failed }.suffix(40))
+            threadSnaps.append(ThreadSnapshot(
+                hub: hub,
+                threadId: tid,
+                epoch: hubEpoch,
+                seq: threadSeqs[tid] ?? 0,
+                entries: committed,
+                older: older[tid],
+                hashes: threadHashes[tid] ?? [:],
+                ids: threadIds[tid] ?? committed.map(\.id)
+            ))
+        }
+        let snapsToWrite = threadSnaps
+        var bgTaskId = UIBackgroundTaskIdentifier.invalid
+        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "BackplaneSnapshotSave") {
+            if bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskId)
+                bgTaskId = .invalid
+            }
+        }
+        let endBg: @Sendable () -> Void = {
+            DispatchQueue.main.async {
+                if bgTaskId != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTaskId)
+                    bgTaskId = .invalid
+                }
+            }
+        }
+        snapshotStore.saveShellAsync(shell) { [snapshotStore] in
+            if snapsToWrite.isEmpty {
+                endBg()
+            } else {
+                snapshotStore.saveThreadsAsync(hubKey: hub, snapshots: snapsToWrite, keepIds: keepIds, onComplete: endBg)
+            }
         }
     }
 }

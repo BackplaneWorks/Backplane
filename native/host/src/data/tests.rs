@@ -2172,3 +2172,99 @@ fn probed_models(installed: &[&str]) -> Value {
     let adds: Vec<&str> = page["providers"].as_array().unwrap().iter().map(|p| p["add"].as_str().unwrap()).collect();
     assert_eq!(adds, ["Add a Claude account", "", "Add a Codex account", "Add Google account"]); assert_eq!(page["web"], true);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn seq_delta_fast_path_and_reconcile_edge_cases() {
+    let (h, port) = up("seq-delta").await;
+    let hub = h.hub.clone();
+    let mut ws = open(port, "&enc=json").await;
+    let hello = next(&mut ws).await;
+    assert!(hello["features"].as_array().unwrap().iter().any(|f| f == "seqDelta"), "hello advertises seqDelta: {hello}");
+    let epoch = hello["epoch"].as_str().unwrap().to_string();
+    let hello_seq = hello["seq"].as_u64().unwrap();
+    assert!(hello_seq > 0, "hello carries non-zero store seq: {hello}");
+
+    // 1. Cold shell.sync returns full payload + seq + epoch + @open hash
+    let cold_shell = ask(&mut ws, 1, "shell.sync", json!({"open": []})).await;
+    assert_eq!(cold_shell["ok"], true, "{cold_shell}");
+    let cs = &cold_shell["result"];
+    let shell_seq = cs["seq"].as_u64().unwrap();
+    assert_eq!(cs["epoch"].as_str(), Some(epoch.as_str()));
+    assert!(cs["unchanged"].is_null());
+    let shell_h = cs["h"].clone();
+    assert!(shell_h["@open"].is_string(), "shell.sync includes @open hash: {shell_h}");
+
+    // 2. Warm shell.sync with matching epoch + sinceSeq + @open takes zero-work unchanged fast-path
+    let fast_shell = ask(&mut ws, 2, "shell.sync", json!({"have": shell_h, "open": [], "sinceSeq": shell_seq, "epoch": epoch})).await;
+    assert_eq!(fast_shell["ok"], true, "{fast_shell}");
+    let fs = &fast_shell["result"];
+    assert_eq!(fs["unchanged"], json!(true), "warm shell.sync takes fast-path: {fs}");
+    assert!(fs.get("projects").is_none() && fs.get("threads").is_none() && fs.get("sections").is_none(), "fast-path omits unchanged payloads: {fs}");
+    assert_eq!(fs["seq"].as_u64(), Some(shell_seq));
+
+    // 3. Changing `open` invalidates shell.sync fast-path even when seq is unchanged
+    let open_changed = ask(&mut ws, 3, "shell.sync", json!({"have": shell_h, "open": ["sec:quiet"], "sinceSeq": shell_seq, "epoch": epoch})).await;
+    assert_eq!(open_changed["ok"], true, "{open_changed}");
+    assert!(open_changed["result"]["unchanged"].is_null(), "changed open section bypasses fast-path: {open_changed}");
+
+    // 4. Epoch mismatch invalidates shell.sync fast-path
+    let bad_epoch = ask(&mut ws, 4, "shell.sync", json!({"have": shell_h, "open": [], "sinceSeq": shell_seq, "epoch": "wrong-epoch"})).await;
+    assert_eq!(bad_epoch["ok"], true, "{bad_epoch}");
+    assert!(bad_epoch["result"]["unchanged"].is_null(), "epoch mismatch bypasses fast-path: {bad_epoch}");
+
+    // 5. Cold thread.open returns entries + hashes + seq + epoch
+    let cold_open = ask(&mut ws, 5, "thread.open", json!({"thread": "t1"})).await;
+    assert_eq!(cold_open["ok"], true, "{cold_open}");
+    let co = &cold_open["result"];
+    let open_seq = co["seq"].as_u64().unwrap();
+    let mut held_t1 = co["h"].as_object().unwrap().clone();
+    for e in co["entries"].as_array().unwrap() {
+        held_t1.insert(e["id"].as_str().unwrap().into(), e["h"].clone());
+    }
+
+    // 6. Warm thread.open with matching epoch + sinceSeq takes fast-path
+    let fast_open = ask(&mut ws, 6, "thread.open", json!({"thread": "t1", "have": held_t1, "sinceSeq": open_seq, "epoch": epoch})).await;
+    assert_eq!(fast_open["ok"], true, "{fast_open}");
+    let fo = &fast_open["result"];
+    assert_eq!(fo["unchanged"], json!(true), "warm thread.open takes fast-path: {fo}");
+    assert_eq!(fo["entries"], json!([]));
+
+    // 7. An unrelated event on t2 still lets t1 take the unchanged fast-path!
+    let _ = hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"m_t2","role":"user","text":"on t2","at":1700000100})).await.unwrap();
+    let after_t2_seq = hub.store.len() as u64;
+    assert!(after_t2_seq > open_seq);
+    let fast_t1_after_t2 = ask(&mut ws, 7, "thread.open", json!({"thread": "t1", "have": held_t1, "sinceSeq": open_seq, "epoch": epoch})).await;
+    assert_eq!(fast_t1_after_t2["ok"], true, "{fast_t1_after_t2}");
+    assert_eq!(fast_t1_after_t2["result"]["unchanged"], json!(true), "unrelated event on t2 keeps t1 fast-path: {fast_t1_after_t2}");
+    assert_eq!(fast_t1_after_t2["result"]["seq"].as_u64(), Some(after_t2_seq));
+
+    // 8. An event on t1 bypasses fast-path and delivers ONLY the new entry delta
+    let _ = hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"m_new","role":"assistant","text":"fresh reply","at":1700000101})).await.unwrap();
+    let delta_t1 = ask(&mut ws, 8, "thread.open", json!({"thread": "t1", "have": held_t1, "sinceSeq": after_t2_seq, "epoch": epoch})).await;
+    assert_eq!(delta_t1["ok"], true, "{delta_t1}");
+    let dt1 = &delta_t1["result"];
+    assert!(dt1["unchanged"].is_null(), "t1 event bypasses fast-path: {dt1}");
+    let new_ids: Vec<&str> = dt1["entries"].as_array().unwrap().iter().filter_map(|e| e["id"].as_str()).collect();
+    assert_eq!(new_ids, vec!["m_new"], "only changed entry sent: {dt1}");
+
+    // 9. AskClosed carries only ask id (not thread id) — MUST bypass fast-path and return the answered ask
+    let _ = hub.commit(&json!({"$":"AskOpened","id":"ask-seq-1","thread":"t1","kind":"approval","tool":"Bash","detail":"Ship it?","options":"","at":1700000102})).await.unwrap();
+    let ask_open_res = ask(&mut ws, 9, "thread.open", json!({"thread": "t1", "have": held_t1})).await;
+    let ask_seq = ask_open_res["result"]["seq"].as_u64().unwrap();
+    let mut held_with_ask = ask_open_res["result"]["h"].as_object().unwrap().clone();
+    for e in ask_open_res["result"]["entries"].as_array().unwrap() {
+        held_with_ask.insert(e["id"].as_str().unwrap().into(), e["h"].clone());
+    }
+    let _ = hub.commit(&json!({"$":"AskClosed","id":"ask-seq-1","answer":"y","at":1700000103})).await.unwrap();
+    let after_ask_closed = ask(&mut ws, 10, "thread.open", json!({"thread": "t1", "have": held_with_ask, "sinceSeq": ask_seq, "epoch": epoch})).await;
+    assert_eq!(after_ask_closed["ok"], true, "{after_ask_closed}");
+    assert!(after_ask_closed["result"]["unchanged"].is_null(), "AskClosed must bypass fast-path even without thread id in JSON: {after_ask_closed}");
+    let closed_entry = after_ask_closed["result"]["entries"].as_array().unwrap().iter().find(|e| e["ask"]["id"] == "ask-seq-1").expect("answered ask entry returned");
+    assert_eq!(closed_entry["ask"]["state"], "answered", "ask state reconciled to answered: {closed_entry}");
+
+    // 10. Running turn on t1 NEVER takes unchanged fast-path (mid-stream safety)
+    let _ = hub.commit(&json!({"$":"TurnStarted","thread":"t1","turn":"turn1","at":1700000104})).await.unwrap();
+    let running_seq = hub.store.len() as u64;
+    let running_open = ask(&mut ws, 11, "thread.open", json!({"thread": "t1", "have": held_with_ask, "sinceSeq": running_seq, "epoch": epoch})).await;
+    assert_eq!(running_open["ok"], true, "{running_open}");
+    assert!(running_open["result"]["unchanged"].is_null(), "running turn bypasses fast-path: {running_open}");
+}

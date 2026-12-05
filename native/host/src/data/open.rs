@@ -25,20 +25,80 @@ fn put(out: &mut serde_json::Map<String, Value>, h: &mut serde_json::Map<String,
     h.insert(key.into(), json!(x)); send
 }
 
-/// `thread.open {thread, limit?, have?}` → `{sub, thread?, ids?, entries, next?, work?, queue?, buy?, rail?, h}`: subscribes (as `subscribe {topic:"thread"}`) and
-/// answers the newest page and the panels, each part only when the client's hash for it differs. `next` goes whenever the page is sent anew (with `ids`).
+/// Maximum log delta lines scanned to prove a thread was untouched since `sinceSeq`.
+const THREAD_FAST_SCAN_MAX: u64 = 512;
+
+/// `thread.open {thread, limit?, have?, sinceSeq?, epoch?}` → `{sub, thread?, ids?, entries, next?, work?, queue?, buy?, rail?, h?, seq, epoch, unchanged?}`:
+/// subscribes (as `subscribe {topic:"thread"}`) and answers the newest page and the panels, each part only when the client's hash for it differs.
+/// When `epoch` matches `hub.epoch`, `sinceSeq` is valid, the thread is local and idle, and no log line since `sinceSeq` touched `thread`, returns
+/// `{sub, seq, epoch, unchanged: true, entries: []}` immediately without re-reading entries or panels.
 pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p: &Value, is_browser: bool) -> Result<Value, Value> {
     let th = s(p, "thread").to_string();
-    let known = hub.model().await.threads.get(&th).map_or(false, |t| !t.deleted) || hub.far().map_or(false, |f| f.has(&th));
+    let is_far = hub.far().map_or(false, |f| f.has(&th));
+    let (known, is_running) = {
+        let m = hub.model().await;
+        match m.threads.get(&th).filter(|t| !t.deleted) {
+            Some(t) => (true, t.turn == "running"),
+            None => (is_far, false),
+        }
+    };
     if !known { return Err(err("unknown thread")) }
+    let before_seq = hub.store.len() as u64;
     // Opening a local thread marks its newest reply read (same as view.open), so Recently finished clears Unread across Web/iOS/Android.
-    if !hub.far().map_or(false, |f| f.has(&th)) {
+    let mut read_marked = false;
+    if !is_far {
         if let Some(pol) = crate::statehost::policies() {
             let evs = pol.read(&th, crate::hub::now_ms() / 1000).await;
-            if !evs.is_empty() { let _ = hub.commit_many(&evs).await; }
+            if !evs.is_empty() { let _ = hub.commit_many(&evs).await; read_marked = true; }
         }
     }
+    let after_seq = hub.store.len() as u64;
     let have = p.get("have").filter(|h| h.is_object()).cloned().unwrap_or(json!({}));
+    if !is_far && !is_running && !read_marked
+        && p["epoch"].as_str() == Some(hub.epoch.as_str())
+        && held(&have, "@thread").is_some()
+        && held(&have, "@ids").is_some()
+        && held(&have, "@work").is_some()
+        && held(&have, "@queue").is_some()
+    {
+        if let Some(since_seq) = p["sinceSeq"].as_u64() {
+            if since_seq <= before_seq && before_seq - since_seq <= THREAD_FAST_SCAN_MAX {
+                let untouched = if since_seq == before_seq {
+                    true
+                } else {
+                    match hub.store.range(since_seq as usize, before_seq as usize) {
+                        Ok(lines) => !lines.iter().any(|l| {
+                            l.contains(&th) || l.contains("\"AskClosed\"") || l.contains("secret.ask")
+                        }),
+                        Err(_) => false,
+                    }
+                };
+                if untouched {
+                    // Verify ephemeral in-memory work/queue state also matches the client's hashes.
+                    let w = call(hub, c, "thread.work", &json!({"thread": th}), is_browser).await.unwrap_or(Value::Null);
+                    let q = call(hub, c, "thread.queue", &json!({"thread": th}), is_browser).await.unwrap_or(Value::Null);
+                    if held(&have, "@work") == Some(part_hash(&w).as_str())
+                        && held(&have, "@queue") == Some(part_hash(&q).as_str())
+                        && hub.store.len() as u64 == after_seq
+                    {
+                        subs.next += 1;
+                        subs.subs.push((subs.next, Topic::Thread(th.clone())));
+                        if hub.store.len() as u64 == after_seq {
+                            return Ok(json!({
+                                "sub": subs.next,
+                                "seq": after_seq,
+                                "epoch": hub.epoch,
+                                "unchanged": true,
+                                "entries": []
+                            }));
+                        }
+                        // An event landed concurrently; drop the speculative sub and fall through to full hash-diff.
+                        subs.subs.pop();
+                    }
+                }
+            }
+        }
+    }
     let page = entries(hub, &json!({"thread": th, "limit": limit_of(p, 40, 32)})).await?;
     let mut panels = serde_json::Map::new();
     for (key, m) in [("work", "thread.work"), ("queue", "thread.queue"), ("buy", "thread.buy"), ("rail", "viewer.rail")] {
@@ -46,10 +106,13 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
         let v = call(hub, c, m, &json!({"thread": th}), is_browser).await.unwrap_or(Value::Null);
         panels.insert(key.into(), v);
     }
+    let final_seq = hub.store.len() as u64;
     // subscribed once the reads are done: the pushes after this are news to what was read
     subs.next += 1; subs.subs.push((subs.next, Topic::Thread(th.clone()))); far_seed(hub, subs, &th);
     let (mut out, mut h) = (serde_json::Map::new(), serde_json::Map::new());
     out.insert("sub".into(), json!(subs.next));
+    out.insert("seq".into(), json!(final_seq));
+    out.insert("epoch".into(), json!(hub.epoch));
     put(&mut out, &mut h, &have, "@thread", "thread", page["thread"].clone());
     let list = page["entries"].as_array().cloned().unwrap_or_default();
     let ids = json!(list.iter().map(|e| e["id"].clone()).collect::<Vec<_>>());
@@ -63,12 +126,40 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     Ok(Value::Object(out))
 }
 
-/// `shell.sync {have?, settled?=25, open?}` → `{projects?, threads?, sections?, removed?, h, sub}`: the sidebar in one reply, and a `lists` subscription. Per project its active and
-/// pinned threads and its newest `settled` settled ones; an idle child (a subagent, a subthread) only with its parent listed. A project goes again, with all of its listed
-/// threads, only when the hash of the two together differs from the client's (`have["p:<id>"]`); `removed` names the held projects that are gone.
+/// `shell.sync {have?, settled?=25, open?, sinceSeq?, epoch?}` → `{projects?, threads?, sections?, removed?, h?, sub, seq, epoch, unchanged?}`:
+/// the sidebar in one reply, and a `lists` subscription. Per project its active and pinned threads and its newest `settled` settled ones; an idle child
+/// (a subagent, a subthread) only with its parent listed. A project goes again, with all of its listed threads, only when the hash of the two together
+/// differs from the client's (`have["p:<id>"]`); `removed` names the held projects that are gone.
+/// When `epoch` matches `hub.epoch`, `sinceSeq == store.len()`, there are no linked far machines, and `@sections`/`@open` match, returns
+/// `{sub, seq, epoch, unchanged: true}` immediately without re-scanning projects, threads, or sidebar sections.
 pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p: &Value, is_browser: bool) -> Result<Value, Value> {
     let have = p.get("have").filter(|h| h.is_object()).cloned().unwrap_or(json!({}));
     let settled_n = p["settled"].as_u64().map_or(25, |n| (n as usize).clamp(1, 200));
+    let mut sec_q = json!({});
+    if p.get("open").is_some_and(Value::is_array) { sec_q["open"] = p["open"].clone(); }
+    let open_hash = part_hash(&json!([sec_q, settled_n]));
+    let cur_seq = hub.store.len() as u64;
+    if hub.far().is_none()
+        && p["epoch"].as_str() == Some(hub.epoch.as_str())
+        && p["sinceSeq"].as_u64() == Some(cur_seq)
+        && held(&have, "@sections").is_some()
+        && held(&have, "@open") == Some(open_hash.as_str())
+    {
+        let any_running = hub.model().await.threads.values().any(|t| !t.deleted && t.turn == "running");
+        if !any_running && hub.store.len() as u64 == cur_seq {
+            subs.next += 1;
+            subs.subs.push((subs.next, Topic::Lists));
+            if hub.store.len() as u64 == cur_seq {
+                return Ok(json!({
+                    "sub": subs.next,
+                    "seq": cur_seq,
+                    "epoch": hub.epoch,
+                    "unchanged": true
+                }));
+            }
+            subs.subs.pop();
+        }
+    }
     let mut projects: Vec<Value> = vec![]; let mut before = Value::Null;
     loop { // every project, a page at a time
         let mut q = json!({"limit": 200}); if !before.is_null() { q["before"] = before.clone(); }
@@ -76,8 +167,6 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
         projects.extend(r["projects"].as_array().cloned().unwrap_or_default());
         before = r["next"].clone(); if before.is_null() || projects.len() > 2000 { break }
     }
-    let mut sec_q = json!({});
-    if p.get("open").is_some_and(Value::is_array) { sec_q["open"] = p["open"].clone(); }
     let sections = call(hub, c, "sidebar.sections", &sec_q, is_browser).await.unwrap_or(Value::Null);
     subs.next += 1; subs.subs.push((subs.next, Topic::Lists));
 
@@ -152,7 +241,11 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
     let gone: Vec<Value> = have.as_object().into_iter().flatten().filter_map(|(k, _)| k.strip_prefix("p:").filter(|_| !seen.contains(k)).map(|i| json!(i))).collect();
     if !gone.is_empty() { out.insert("removed".into(), Value::Array(gone)); }
     put(&mut out, &mut h, &have, "@sections", "sections", sections);
-    out.insert("h".into(), Value::Object(h)); out.insert("sub".into(), json!(subs.next));
+    h.insert("@open".into(), json!(open_hash));
+    out.insert("h".into(), Value::Object(h));
+    out.insert("sub".into(), json!(subs.next));
+    out.insert("seq".into(), json!(hub.store.len() as u64));
+    out.insert("epoch".into(), json!(hub.epoch));
     Ok(Value::Object(out))
 }
 

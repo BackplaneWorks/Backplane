@@ -641,13 +641,13 @@ struct DSubView: Decodable, Equatable {
 struct DSubViewReply: Decodable { let view: DSubView? }
 struct DSubRoute: Hashable { let thread: String; let key: String }
 /// The designated home machine for Bub and shared state (docs/PHONE-DATA.md, The home).
-struct DHomeMoving: Decodable, Equatable {
+struct DHomeMoving: Codable, Equatable {
     let to: String
     let state: String
     let step: String?
     let note: String?
 }
-struct DHome: Decodable, Equatable {
+struct DHome: Codable, Equatable {
     let kind: String
     let id: String
     let name: String
@@ -865,7 +865,10 @@ struct DThreadOpenReply: Decodable {
     let work: DWorkReply?
     let queue: DQueueReply?
     let h: [String: String]?
-    enum CodingKeys: String, CodingKey { case sub, thread, ids, entries, next, work, queue, h }
+    let seq: UInt64?
+    let epoch: String?
+    let unchanged: Bool
+    enum CodingKeys: String, CodingKey { case sub, thread, ids, entries, next, work, queue, h, seq, epoch, unchanged }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         sub = (try? c.decode(Int.self, forKey: .sub)) ?? 0
@@ -877,6 +880,9 @@ struct DThreadOpenReply: Decodable {
         work = try? c.decode(DWorkReply.self, forKey: .work)
         queue = try? c.decode(DQueueReply.self, forKey: .queue)
         h = try? c.decode([String: String].self, forKey: .h)
+        seq = try? c.decode(UInt64.self, forKey: .seq)
+        epoch = try? c.decode(String.self, forKey: .epoch)
+        unchanged = (try? c.decode(Bool.self, forKey: .unchanged)) ?? false
     }
 }
 /// A long result shows three lines until tapped (the desktop's subview.rs `result_lines`).
