@@ -19,11 +19,63 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
+
+const PULL_CONCURRENCY: usize = 6;
+/// Max file size fetched in a single `/far/ws` `kicad.blob` reply (~5.3 MiB base64, well under the 16 MiB reply cap).
+/// Larger files automatically use chunked `farblob::download`.
+const SINGLE_SHOT_PULL_MAX: u64 = 4 << 20;
+const SHA_CACHE_MAX: usize = 8192;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
+    use crate::plat::fs::MetadataExt;
+    FileStamp {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        len: meta.len(),
+        mtime: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+        ctime: meta.ctime(),
+        ctime_nsec: meta.ctime_nsec(),
+    }
+}
+
+fn sha_cache() -> &'static Mutex<HashMap<PathBuf, (FileStamp, String)>> {
+    static C: OnceLock<Mutex<HashMap<PathBuf, (FileStamp, String)>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+fn sha256_file_with_meta(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    let st = file_stamp(meta);
+    if let Some((cached_st, sha)) = sha_cache().lock().unwrap().get(path) {
+        if *cached_st == st {
+            return Some(sha.clone());
+        }
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let sha = sha256_bytes(&bytes);
+    let mut cache = sha_cache().lock().unwrap();
+    if cache.len() >= SHA_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (st, sha.clone()));
+    Some(sha)
+}
 
 const MAX_DESIGN_FILE: u64 = 64 << 20; // 64 MiB per design file (moved in pieces: net/farblob.rs)
 /// The most a pushed file may carry inline (base64 under the 256 KB /far/rpc request cap, with room for the rest of the request).
@@ -90,11 +142,11 @@ fn sha256_bytes(bytes: &[u8]) -> String {
 }
 
 fn sha256_file(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(sha256_bytes(&bytes))
+    let meta = std::fs::metadata(path).ok()?;
+    sha256_file_with_meta(path, &meta)
 }
 
-/// Walk `root` and build a deterministic manifest of all syncable design files.
+/// Walk `root` and build a deterministic manifest of all syncable design files (using stat-keyed SHA-256 memoization).
 pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
     let mut out = Vec::new();
     let Ok(canon_root) = crate::plat::fs::canonicalize(root) else {
@@ -124,7 +176,7 @@ pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
                     stack.push((path, rel));
                 }
             } else if meta.is_file() && meta.len() <= MAX_DESIGN_FILE && is_syncable(&rel) {
-                if let Ok(bytes) = std::fs::read(&path) {
+                if let Some(sha256) = sha256_file_with_meta(&path, &meta) {
                     let mtime = meta
                         .modified()
                         .ok()
@@ -132,8 +184,8 @@ pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
                         .map_or(0, |d| d.as_secs());
                     out.push(ManifestEntry {
                         rel,
-                        sha256: sha256_bytes(&bytes),
-                        bytes: bytes.len() as u64,
+                        sha256,
+                        bytes: meta.len(),
                         mtime,
                     });
                 }
@@ -142,6 +194,48 @@ pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
     out
+}
+
+/// Fast filename-only walk for document locks (zero file reads, zero SHA-256 hashing).
+fn list_doc_lock_names(root: &Path) -> Vec<String> {
+    let mut v = Vec::new();
+    let Ok(canon_root) = crate::plat::fs::canonicalize(root) else {
+        return v;
+    };
+    let mut stack = vec![(canon_root, String::new())];
+    let mut seen = 0usize;
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for ent in rd.flatten() {
+            if seen >= MAX_MANIFEST_FILES {
+                break;
+            }
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if name == ".git" || name == "target" || name == "node_modules" || name.ends_with("-backups") || name == "copies" {
+                continue;
+            }
+            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            let path = ent.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if !name.starts_with('.') && !crate::plat::tcc_protected_dir(&path) {
+                    stack.push((path, rel));
+                }
+            } else if meta.is_file() && meta.len() <= MAX_DESIGN_FILE && is_syncable(&rel) {
+                seen += 1;
+                let full = root.join(&rel).to_string_lossy().into_owned();
+                if canonical::is_document(&full) {
+                    v.push(canonical::doc_lock(&full));
+                }
+            }
+        }
+    }
+    v.sort();
+    v.dedup();
+    v
 }
 
 async fn resolve_project_root(hub: &Arc<Hub>, project_id: &str) -> Option<PathBuf> {
@@ -172,9 +266,7 @@ fn push_bytes(home: &Path, link: &str, item: &Value) -> Option<Vec<u8>> {
 /// The document-lock names (`canonical::doc_lock`, what agents' kicad_edit gates on) of every board and schematic in `root`.
 async fn doc_locks(root: &Path) -> Vec<String> {
     let r = root.to_path_buf();
-    let files = tokio::task::spawn_blocking(move || build_manifest(&r)).await.unwrap_or_default();
-    let mut v: Vec<String> = files.iter().map(|e| root.join(&e.rel).to_string_lossy().into_owned()).filter(|d| canonical::is_document(d)).map(|d| canonical::doc_lock(&d)).collect();
-    v.sort(); v.dedup(); v
+    tokio::task::spawn_blocking(move || list_doc_lock_names(&r)).await.unwrap_or_default()
 }
 
 /// Take (or renew) every lock in `names` for `holder`: `{held: true}` only when all are held. When one is someone else's, the ones taken
@@ -321,6 +413,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 }
             }
             let (home, from) = (hub.cfg.home.clone(), link.to_string());
+            let notify_root = if copy_label.is_empty() { root.clone() } else { root.join("copies").join(&copy_label) };
             let res = tokio::task::spawn_blocking(move || -> Value {
                 // Optimistic concurrency: every file's base must still be what is on disk, or nothing is written.
                 if copy_label.is_empty() {
@@ -353,7 +446,12 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 json!({"t":"reply","ok":true,"result":{"written":written,"copyLabel":copy_label}})
             })
             .await;
-            res.unwrap_or_else(|_| json!({"t":"reply","ok":false,"error":"push failed"}))
+            let out = res.unwrap_or_else(|_| json!({"t":"reply","ok":false,"error":"push failed"}));
+            if out["ok"] == true {
+                super::watch::notify_dir(hub, &notify_root);
+                crate::net::farwatch::notify_changed(&hub.cfg.home);
+            }
+            out
         }
         _ => json!({"t":"reply","ok":false,"error":"unknown kicad remote method"}),
     }
@@ -391,13 +489,31 @@ pub enum Pull {
     Discard,
 }
 
-/// One remote file into the mirror (by hash, checked).
+/// One remote file into the mirror (by hash, checked). Files up to [`SINGLE_SHOT_PULL_MAX`] are fetched in a
+/// single `/far/ws` round-trip (eliminating 12+ serial 128 KiB piece hops for typical PCBs/schematics), falling
+/// back transparently to chunked `farblob::download` for larger files or errors.
 async fn fetch_into(hub: &Arc<Hub>, link: &str, project_id: &str, entry: &ManifestEntry, local_path: &Path) -> Result<(), String> {
-    // in pieces, the whole checked against the manifest's hash (an older owner answers the whole file at once: taken and checked the same)
     let p = json!({"project": project_id, "rel": entry.rel, "sha256": entry.sha256});
-    let bytes = crate::net::farblob::download(hub, link, "kicad.blob", &p, &entry.sha256, entry.bytes)
-        .await
-        .map_err(|e| format!("fetch {}: {e}", entry.rel))?;
+    let bytes = if entry.bytes <= SINGLE_SHOT_PULL_MAX {
+        match crate::net::farblob::ask(hub, link, "kicad.blob", &p).await {
+            Ok(r) => {
+                let raw = base64::engine::general_purpose::STANDARD
+                    .decode(r["data"].as_str().unwrap_or(""))
+                    .map_err(|e| format!("fetch {}: {e}", entry.rel))?;
+                if sha256_bytes(&raw) != entry.sha256 {
+                    return Err(format!("fetch {}: file changed during sync", entry.rel));
+                }
+                raw
+            }
+            Err(_) => crate::net::farblob::download(hub, link, "kicad.blob", &p, &entry.sha256, entry.bytes)
+                .await
+                .map_err(|e| format!("fetch {}: {e}", entry.rel))?,
+        }
+    } else {
+        crate::net::farblob::download(hub, link, "kicad.blob", &p, &entry.sha256, entry.bytes)
+            .await
+            .map_err(|e| format!("fetch {}: {e}", entry.rel))?
+    };
     write_atomic(local_path, &bytes).map_err(|e| e.to_string())
 }
 
@@ -505,6 +621,8 @@ pub async fn sync_pull_with_unsaved(
     let remote: BTreeMap<String, String> = manifest.iter().map(|e| (e.rel.clone(), e.sha256.clone())).collect();
     let (mut pulled, mut removed, mut unchanged, mut pending) = (0usize, 0usize, 0usize, 0usize);
     let mut conflicts = Vec::new();
+    let manifest_by_rel: HashMap<&str, &ManifestEntry> = manifest.iter().map(|e| (e.rel.as_str(), e)).collect();
+    let mut to_fetch: Vec<ManifestEntry> = Vec::new();
     for (rel, d) in plan_pull(&meta.bases, &local, &remote, mode) {
         match d {
             Decision::InSync => {
@@ -518,16 +636,8 @@ pub async fn sync_pull_with_unsaved(
                     remote_sha256: remote.get(&rel).cloned().unwrap_or_default(),
                 });
             }
-            Decision::TakeRemote => match manifest.iter().find(|e| e.rel == rel) {
-                Some(entry) => {
-                    if let Err(e) = fetch_into(hub, link, project_id, entry, &dir.join(&rel)).await {
-                        // what was fetched before this file is recorded, or the next pull would take those files for local edits
-                        let _ = save_meta(&dir, &meta);
-                        return Err(e);
-                    }
-                    meta.bases.insert(rel, entry.sha256.clone());
-                    pulled += 1;
-                }
+            Decision::TakeRemote => match manifest_by_rel.get(rel.as_str()) {
+                Some(entry) => to_fetch.push((*entry).clone()),
                 None => { let _ = std::fs::remove_file(dir.join(&rel)); meta.bases.remove(&rel); removed += 1; }
             },
             Decision::PushLocal => pending += 1,
@@ -538,8 +648,48 @@ pub async fn sync_pull_with_unsaved(
             }),
         }
     }
+    if !to_fetch.is_empty() {
+        let sem = Arc::new(tokio::sync::Semaphore::new(PULL_CONCURRENCY));
+        let mut js = tokio::task::JoinSet::new();
+        for entry in to_fetch {
+            let sem = sem.clone();
+            let hub = hub.clone();
+            let link = link.to_string();
+            let project_id = project_id.to_string();
+            let dst = dir.join(&entry.rel);
+            js.spawn(async move {
+                let _p = sem.acquire_owned().await.map_err(|e| e.to_string())?;
+                fetch_into(&hub, &link, &project_id, &entry, &dst).await?;
+                Ok::<(String, String), String>((entry.rel, entry.sha256))
+            });
+        }
+        let mut first_err: Option<String> = None;
+        while let Some(res) = js.join_next().await {
+            match res {
+                Ok(Ok((rel, sha))) => {
+                    meta.bases.insert(rel, sha);
+                    pulled += 1;
+                }
+                Ok(Err(e)) => {
+                    if first_err.is_none() { first_err = Some(e); }
+                }
+                Err(e) => {
+                    if first_err.is_none() { first_err = Some(e.to_string()); }
+                }
+            }
+        }
+        if let Some(e) = first_err {
+            // what was fetched before the failure is recorded, or the next pull would take those files for local edits
+            let _ = save_meta(&dir, &meta);
+            if pulled > 0 { super::watch::notify_dir(hub, &dir); }
+            return Err(e);
+        }
+    }
     meta.conflicts = conflicts.clone();
     save_meta(&dir, &meta).map_err(|e| e.to_string())?;
+    if pulled > 0 || removed > 0 {
+        super::watch::notify_dir(hub, &dir);
+    }
     Ok(json!({
         "dir": dir.to_string_lossy(),
         "pulled": pulled,
@@ -1067,5 +1217,29 @@ mod tests {
             async move { let v = serve(&hub, "link1", "kicad.blob", &q).await; if v["ok"] == true { Ok(v["result"].clone()) } else { Err(v["error"].to_string()) } }
         }).await.unwrap();
         assert_eq!(got, big);
+    }
+
+    #[test]
+    fn manifest_stat_cache_invalidates_on_edit_and_doc_locks_match() {
+        let dir = crate::plat::tmp::dir("remote-stat-cache");
+        let pcb = dir.join("b.kicad_pcb");
+        let sch = dir.join("b.kicad_sch");
+        std::fs::write(&pcb, b"(kicad_pcb (version 2024) (v 1))").unwrap();
+        std::fs::write(&sch, b"(kicad_sch (version 2024) (v 1))").unwrap();
+
+        let m1 = build_manifest(&dir);
+        let m2 = build_manifest(&dir);
+        assert_eq!(m1, m2, "cached manifest must match cold manifest");
+
+        // Same-size mutation must still invalidate the stat-keyed SHA-256 cache (via mtime/ctime/atomic write)
+        std::thread::sleep(Duration::from_millis(15));
+        write_atomic(&pcb, b"(kicad_pcb (version 2024) (v 2))").unwrap();
+        let m3 = build_manifest(&dir);
+        let h1 = m1.iter().find(|e| e.rel == "b.kicad_pcb").unwrap().sha256.clone();
+        let h3 = m3.iter().find(|e| e.rel == "b.kicad_pcb").unwrap().sha256.clone();
+        assert_ne!(h1, h3, "stat cache must invalidate on same-size atomic edit");
+
+        let locks = list_doc_lock_names(&dir);
+        assert_eq!(locks.len(), 2, "doc_locks must find both pcb and sch without hashing");
     }
 }

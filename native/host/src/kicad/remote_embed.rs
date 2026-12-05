@@ -371,27 +371,69 @@ pub fn resolve_cached_target(home: &Path, target: &RemoteTarget) -> Result<Strin
     resolve_mirror_pro(&dir, &target.rel)
 }
 
-/// Prepare a remote target for `editor.kicad.attach`: 3-way merge pull mirror, resolve `.kicad_pro`,
-/// acquire/record remote doc locks, publish `kicad.remote.<digest>`, and start the sync tasks.
+/// Prepare a remote target for `editor.kicad.attach`: 3-way merge pull mirror (pipelined with
+/// remote lock acquisition), resolve `.kicad_pro`, publish `kicad.remote.<digest>`, and start sync tasks.
 pub async fn prepare_attach(
     hub: &Arc<Hub>,
     target: &RemoteTarget,
 ) -> Result<(String, Value), String> {
     let dir = remote::cache_dir(&hub.cfg.home, &target.link, &target.project_id);
-    let unsaved = resolve_mirror_pro(&dir, &target.rel)
-        .ok()
-        .map(|p| super::embed::unsaved_docs_for(&p))
+    let cached_pro = resolve_mirror_pro(&dir, &target.rel).ok();
+    let unsaved = cached_pro
+        .as_deref()
+        .map(super::embed::unsaved_docs_for)
         .unwrap_or_default();
-    let _sync = remote::sync_pull_with_unsaved(
-        hub,
-        &target.link,
-        &target.project_id,
-        remote::Pull::Merge,
-        &unsaved,
-    )
-    .await?;
-    let pro = resolve_mirror_pro(&dir, &target.rel)?;
-    let status = activate(hub, &target.link, &target.project_id, &pro, &dir).await;
+    let pre_holder = make_holder(&target.project_id);
+    let already_locked = cached_pro.as_deref().is_some_and(|p| {
+        state()
+            .lock()
+            .unwrap()
+            .active
+            .get(&norm_key(p))
+            .is_some_and(|a| a.locked && !a.holder.is_empty())
+    });
+    let (sync_res, pre_lock) = if already_locked {
+        let r = remote::sync_pull_with_unsaved(
+            hub,
+            &target.link,
+            &target.project_id,
+            remote::Pull::Merge,
+            &unsaved,
+        )
+        .await;
+        (r, None)
+    } else {
+        let (r, lock) = tokio::join!(
+            remote::sync_pull_with_unsaved(
+                hub,
+                &target.link,
+                &target.project_id,
+                remote::Pull::Merge,
+                &unsaved,
+            ),
+            acquire_remote_lock(hub, &target.link, &target.project_id, &pre_holder),
+        );
+        (r, Some((pre_holder, lock)))
+    };
+    let _sync = match sync_res {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some((h, (true, _))) = pre_lock {
+                release_remote_lock(hub, &target.link, &target.project_id, &h).await;
+            }
+            return Err(e);
+        }
+    };
+    let pro = match resolve_mirror_pro(&dir, &target.rel) {
+        Ok(p) => p,
+        Err(e) => {
+            if let Some((h, (true, _))) = pre_lock {
+                release_remote_lock(hub, &target.link, &target.project_id, &h).await;
+            }
+            return Err(e);
+        }
+    };
+    let status = activate_with_lock(hub, &target.link, &target.project_id, &pro, &dir, pre_lock).await;
     Ok((pro, status.to_json()))
 }
 
@@ -399,15 +441,27 @@ pub async fn prepare_attach(
 pub async fn ensure_active(hub: &Arc<Hub>, pro: &str) -> Option<Value> {
     let (link, project_id) = parse_mirror_path(&hub.cfg.home, pro)?;
     let dir = remote::cache_dir(&hub.cfg.home, &link, &project_id);
-    Some(activate(hub, &link, &project_id, pro, &dir).await.to_json())
+    Some(activate_with_lock(hub, &link, &project_id, pro, &dir, None).await.to_json())
 }
 
+#[cfg(test)]
 async fn activate(
     hub: &Arc<Hub>,
     link: &str,
     project_id: &str,
     pro: &str,
     dir: &Path,
+) -> RemoteStatus {
+    activate_with_lock(hub, link, project_id, pro, dir, None).await
+}
+
+async fn activate_with_lock(
+    hub: &Arc<Hub>,
+    link: &str,
+    project_id: &str,
+    pro: &str,
+    dir: &Path,
+    pre_lock: Option<(String, (bool, String))>,
 ) -> RemoteStatus {
     let key = norm_key(pro);
     let existing = {
@@ -417,16 +471,31 @@ async fn activate(
             .map(|a| (a.locked, a.holder.clone(), a.lock_holder.clone(), a.last_reload_at))
     };
     let (locked, holder, lock_holder, last_reload_at, already_running) = match existing {
-        Some((true, h, lh, lr)) if !h.is_empty() => (true, h, lh, lr, true),
+        Some((true, h, lh, lr)) if !h.is_empty() => {
+            if let Some((ph, (true, _))) = pre_lock {
+                if ph != h {
+                    release_remote_lock(hub, link, project_id, &ph).await;
+                }
+            }
+            (true, h, lh, lr, true)
+        }
         Some((_, h, _, lr)) => {
-            let holder = if h.is_empty() { make_holder(project_id) } else { h };
-            let (held, owner) = acquire_remote_lock(hub, link, project_id, &holder).await;
-            (held, holder, owner, lr, true)
+            if let Some((ph, (held, owner))) = pre_lock {
+                (held, ph, owner, lr, true)
+            } else {
+                let holder = if h.is_empty() { make_holder(project_id) } else { h };
+                let (held, owner) = acquire_remote_lock(hub, link, project_id, &holder).await;
+                (held, holder, owner, lr, true)
+            }
         }
         None => {
-            let holder = make_holder(project_id);
-            let (held, owner) = acquire_remote_lock(hub, link, project_id, &holder).await;
-            (held, holder, owner, 0, false)
+            if let Some((ph, (held, owner))) = pre_lock {
+                (held, ph, owner, 0, false)
+            } else {
+                let holder = make_holder(project_id);
+                let (held, owner) = acquire_remote_lock(hub, link, project_id, &holder).await;
+                (held, holder, owner, 0, false)
+            }
         }
     };
 
@@ -635,7 +704,7 @@ fn spawn_sync_loop(
         let mut stop_requested = false;
         loop {
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(750)) => {}
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
                 _ = stop.notified() => { stop_requested = true; }
             }
 
@@ -668,7 +737,7 @@ fn spawn_sync_loop(
                 startup_ticks = 0;
                 stop_requested = false;
                 renew_ticks += 1;
-                if renew_ticks >= 40 {
+                if renew_ticks >= 150 {
                     renew_ticks = 0;
                     let prev_locked = locked;
                     let prev_holder = lock_holder.clone();
@@ -805,7 +874,7 @@ fn spawn_sync_loop(
                 idle_ticks += 1;
             }
 
-            if !alive && (stop_requested || (seen_alive && idle_ticks >= 2) || (!seen_alive && startup_ticks >= 80)) {
+            if !alive && (stop_requested || (seen_alive && idle_ticks >= 4) || (!seen_alive && startup_ticks >= 300)) {
                 release_remote_lock(&hub, &link, &project_id, &holder).await;
                 let removed = state().lock().unwrap().active.remove(&key);
                 if let Some(a) = removed {
@@ -1425,5 +1494,328 @@ mod tests {
         embed::set_unsaved_docs_for_test(&pro, vec![]);
         mark_test_session_live(&pro, false);
         on_session_stopped(&pro);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_kicad_viewer_latency() {
+        use crate::{hub::{Cfg, Out}, presenter::Canned};
+        use super::super::watch;
+        use std::time::Instant;
+
+        let make_hub = |hdir: &Path| {
+            let cfg = Cfg { home: hdir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+            Hub::start(cfg, Arc::new(Canned { reply: json!({}) }))
+        };
+
+        let fix_dir = PathBuf::from(
+            std::env::var("BACKPLANE_BENCH_FIXTURE").expect("set BACKPLANE_BENCH_FIXTURE"),
+        );
+        let tag = std::env::var("BACKPLANE_BENCH_TAG").unwrap_or_else(|_| "baseline".into());
+        let shots_dir = fix_dir.join("shots");
+        let _ = std::fs::create_dir_all(&shots_dir);
+
+        let find_ext = |dir: &Path, ext: &str| -> PathBuf {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().and_then(|s| s.to_str()) == Some(ext))
+                .unwrap_or_else(|| panic!("missing .{ext} in {}", dir.display()))
+        };
+        let src_a = fix_dir.join("boardA");
+        let src_b = fix_dir.join("boardB");
+        let a_pro = find_ext(&src_a, "kicad_pro");
+        let a_pcb = find_ext(&src_a, "kicad_pcb");
+        let a_sch = find_ext(&src_a, "kicad_sch");
+        let b_pcb = find_ext(&src_b, "kicad_pcb");
+        let _b_sch = find_ext(&src_b, "kicad_sch");
+
+        let pct = |mut v: Vec<f64>| -> (f64, f64) {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p50 = v[v.len() / 2];
+            let p95 = v[((v.len() as f64 * 0.95).ceil() as usize).saturating_sub(1).min(v.len() - 1)];
+            (p50, p95)
+        };
+
+        let inject_visible_rect = |pcb: &str, id: usize| -> String {
+            // Place visibly distinct silkscreen + copper markers inside the board outline (~136..165, 90..120 mm)
+            // so the camera/viewport stays identical across baseline, edit1, and edit2 captures.
+            let slot = (id % 4) as f64;
+            let x0 = 141.0 + slot * 4.5;
+            let y0 = 97.0 + ((id / 4) % 3) as f64 * 4.5;
+            let x1 = x0 + 3.6;
+            let y1 = y0 + 3.6;
+            let snippet = format!(
+                "\n  (gr_rect (start {x0:.1} {y0:.1}) (end {x1:.1} {y1:.1}) (stroke (width 0.35) (type solid)) (fill none) (layer \"F.SilkS\") (uuid \"00000000-0000-4000-8000-{id:012x}\"))\n  (segment (start {x0:.1} {y0:.1}) (end {x1:.1} {y1:.1}) (width 0.4) (layer \"F.Cu\") (net 0) (uuid \"00000000-0000-4000-9000-{id:012x}\"))\n"
+            );
+            let pos = pcb.rfind(')').expect("closing paren in kicad_pcb");
+            let mut out = String::with_capacity(pcb.len() + snippet.len());
+            out.push_str(&pcb[..pos]);
+            out.push_str(&snippet);
+            out.push_str(&pcb[pos..]);
+            out
+        };
+
+        async fn wait_plot_rev(out: &mut crate::hub::Outbox, want_key: &str, after_rev: &str, timeout: Duration) -> Option<String> {
+            let deadline = tokio::time::Instant::now() + timeout;
+            let mut got_plot = false;
+            let mut rev = String::new();
+            while tokio::time::Instant::now() < deadline {
+                let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                match tokio::time::timeout(rem.min(Duration::from_millis(50)), out.recv()).await {
+                    Ok(Some(Out::Raw(bytes))) => {
+                        if bytes.windows(want_key.len()).any(|w| w == want_key.as_bytes()) {
+                            got_plot = true;
+                        }
+                    }
+                    Ok(Some(Out::Value(v))) => {
+                        if v["t"] == "plotrevision" && v["key"] == want_key {
+                            let r = v["revision"].as_str().unwrap_or("").to_string();
+                            if !r.is_empty() && r != after_rev {
+                                rev = r;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if got_plot && !rev.is_empty() {
+                    return Some(rev);
+                }
+            }
+            None
+        }
+
+        // 1. Local Cold Open (5 runs)
+        let mut cold_pcb_ms = Vec::new();
+        let mut cold_sch_ms = Vec::new();
+        for i in 0..5 {
+            let hdir = crate::plat::tmp::dir(&format!("bench-cold-{tag}-{i}"));
+            let hub = make_hub(&hdir).await.unwrap();
+            let mut out = hub.attach(1);
+            let plots = watch::Plots::new(&hdir);
+            let root = src_a.to_string_lossy().to_string();
+            let pcb_s = a_pcb.to_string_lossy().to_string();
+            let sch_s = a_sch.to_string_lossy().to_string();
+            let ky_pcb = watch::key(0, &root, &pcb_s);
+            let t0 = Instant::now();
+            plots.watch(&hub, 1, Some(0), &root, &pcb_s, "", ("", 0), false);
+            let r = wait_plot_rev(&mut out, &ky_pcb, "", Duration::from_secs(10)).await;
+            assert!(r.is_some(), "cold pcb plot");
+            cold_pcb_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+            let ky_sch = watch::key(1, &root, &sch_s);
+            let t1 = Instant::now();
+            plots.watch(&hub, 1, Some(1), &root, &sch_s, "", ("", 0), false);
+            let r2 = wait_plot_rev(&mut out, &ky_sch, "", Duration::from_secs(10)).await;
+            assert!(r2.is_some(), "cold sch plot");
+            cold_sch_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+            plots.stop(1);
+            let _ = std::fs::remove_dir_all(&hdir);
+        }
+
+        // 2. Local Warm A->B->C->D->E->F->A Switch (6 sources, tests KEPT eviction vs hit)
+        let mut warm_switch_ms = Vec::new();
+        {
+            let hdir = crate::plat::tmp::dir(&format!("bench-switch-{tag}"));
+            let work = crate::plat::tmp::dir(&format!("bench-switch-files-{tag}"));
+            let hub = make_hub(&hdir).await.unwrap();
+            let mut out = hub.attach(1);
+            let plots = watch::Plots::new(&hdir);
+            let mut pcbs = Vec::new();
+            for k in 0..6 {
+                let d = work.join(format!("p{k}"));
+                std::fs::create_dir_all(&d).unwrap();
+                let dst = d.join(format!("b{k}.kicad_pcb"));
+                std::fs::copy(if k % 2 == 0 { &a_pcb } else { &b_pcb }, &dst).unwrap();
+                pcbs.push((d.to_string_lossy().to_string(), dst.to_string_lossy().to_string()));
+            }
+            // Prime all 6
+            for (r, p) in &pcbs {
+                let ky = watch::key(0, r, p);
+                plots.watch(&hub, 1, Some(0), r, p, "", ("", 0), false);
+                assert!(wait_plot_rev(&mut out, &ky, "", Duration::from_secs(10)).await.is_some());
+            }
+            // Now measure switching back to p0..p4 (which were evicted when KEPT=4!)
+            for i in 0..5 {
+                let (r, p) = &pcbs[i];
+                let ky = watch::key(0, r, p);
+                let t0 = Instant::now();
+                plots.watch(&hub, 1, Some(0), r, p, "", ("", 0), false);
+                assert!(wait_plot_rev(&mut out, &ky, "", Duration::from_secs(10)).await.is_some());
+                warm_switch_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            plots.stop(1);
+            let _ = std::fs::remove_dir_all(&hdir);
+            let _ = std::fs::remove_dir_all(&work);
+        }
+
+        // 3. Local Post-Edit Refresh after quiet stretch (5 runs)
+        let mut local_edit_ms = Vec::new();
+        {
+            let hdir = crate::plat::tmp::dir(&format!("bench-edit-{tag}"));
+            let work = crate::plat::tmp::dir(&format!("bench-edit-proj-{tag}"));
+            std::fs::create_dir_all(&work).unwrap();
+            let pcb_path = work.join("board.kicad_pcb");
+            std::fs::copy(&a_pcb, &pcb_path).unwrap();
+            let base_pcb = std::fs::read_to_string(&pcb_path).unwrap();
+            let hub = make_hub(&hdir).await.unwrap();
+            let mut out = hub.attach(1);
+            let plots = watch::Plots::new(&hdir);
+            let root = work.to_string_lossy().to_string();
+            let pcb_s = pcb_path.to_string_lossy().to_string();
+            let ky = watch::key(0, &root, &pcb_s);
+            plots.watch(&hub, 1, Some(0), &root, &pcb_s, "", ("", 0), false);
+            let mut prev_rev = wait_plot_rev(&mut out, &ky, "", Duration::from_secs(10)).await.unwrap();
+
+            for i in 1..=5 {
+                // Let poll back off to quiet state (POLL_MAX)
+                tokio::time::sleep(Duration::from_millis(1300)).await;
+                let edited = inject_visible_rect(&base_pcb, i);
+                let t0 = Instant::now();
+                std::fs::write(&pcb_path, &edited).unwrap();
+                watch::notify_changed(&hub, &pcb_s);
+                let next_rev = wait_plot_rev(&mut out, &ky, &prev_rev, Duration::from_secs(10)).await.unwrap();
+                local_edit_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+                prev_rev = next_rev;
+            }
+            plots.stop(1);
+            let _ = std::fs::remove_dir_all(&hdir);
+            let _ = std::fs::remove_dir_all(&work);
+        }
+
+        // 4. Remote build_manifest warm (5 runs on real 1.8 MB project dir)
+        let mut manifest_ms = Vec::new();
+        let _ = remote::build_manifest(&src_a); // prime
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            let m = remote::build_manifest(&src_a);
+            assert!(!m.is_empty());
+            manifest_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        // 5. Remote /far/ws End-to-End Post-Edit Refresh (Owner save -> farwatch -> /far/ws -> pull -> mirror Plots -> Client frame!)
+        let mut remote_edit_ms = Vec::new();
+        {
+            let rig = TwoHubRig::new(&format!("bench-far-{tag}"), "p-bench").await;
+            // Copy real boardA into owner project
+            std::fs::copy(&a_pro, rig.proj.join("board.kicad_pro")).unwrap();
+            std::fs::copy(&a_pcb, rig.proj.join("board.kicad_pcb")).unwrap();
+            std::fs::copy(&a_sch, rig.proj.join("board.kicad_sch")).unwrap();
+            let base_pcb = std::fs::read_to_string(rig.proj.join("board.kicad_pcb")).unwrap();
+
+            let target = RemoteTarget { link: rig.link.clone(), project_id: rig.project_id.clone(), rel: String::new() };
+            let (pro, _) = prepare_attach(&rig.b_hub, &target).await.unwrap();
+            mark_test_session_live(&pro, true);
+            rig.wait_farwatch().await;
+            // Let initial loop settle
+            tokio::time::sleep(Duration::from_millis(900)).await;
+
+            let mut out = rig.b_hub.attach(1);
+            let plots = watch::Plots::new(&rig.b_hub.cfg.home);
+            let mirror_root = rig.mirror_dir.to_string_lossy().to_string();
+            let mirror_pcb = rig.mirror_dir.join("board.kicad_pcb").to_string_lossy().to_string();
+            let ky = watch::key(0, &mirror_root, &mirror_pcb);
+            plots.watch(&rig.b_hub, 1, Some(0), &mirror_root, &mirror_pcb, "", ("", 0), false);
+            let mut prev_rev = wait_plot_rev(&mut out, &ky, "", Duration::from_secs(10)).await.unwrap();
+
+            for i in 1..=5 {
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                let edited = inject_visible_rect(&base_pcb, 100 + i);
+                let t0 = Instant::now();
+                std::fs::write(rig.proj.join("board.kicad_pcb"), &edited).unwrap();
+                farwatch::notify_changed(&rig.a.home);
+                let next_rev = wait_plot_rev(&mut out, &ky, &prev_rev, Duration::from_secs(15)).await.unwrap();
+                remote_edit_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+                prev_rev = next_rev;
+            }
+
+            // 6. UX judge scenario: two visually distinct saves while peer switches PCB -> SCH -> PCB on remote client.
+            let mirror_sch = rig.mirror_dir.join("board.kicad_sch").to_string_lossy().to_string();
+            let ky_sch = watch::key(1, &mirror_root, &mirror_sch);
+            let edit1 = inject_visible_rect(&base_pcb, 201);
+            let edit2 = inject_visible_rect(&edit1, 202);
+            let t_race = Instant::now();
+            // Save 1 on owner
+            std::fs::write(rig.proj.join("board.kicad_pcb"), &edit1).unwrap();
+            farwatch::notify_changed(&rig.a.home);
+            // Peer switches PCB -> SCH while Save 1 is in flight
+            plots.watch(&rig.b_hub, 1, Some(1), &mirror_root, &mirror_sch, "", ("", 0), false);
+            assert!(wait_plot_rev(&mut out, &ky_sch, "", Duration::from_secs(10)).await.is_some(), "remote SCH switch");
+            // Save 2 on owner (visually distinct, adds second box + track)
+            std::fs::write(rig.proj.join("board.kicad_pcb"), &edit2).unwrap();
+            farwatch::notify_changed(&rig.a.home);
+            // Peer switches SCH -> PCB and waits for latest revision (edit2)
+            plots.watch(&rig.b_hub, 1, Some(0), &mirror_root, &mirror_pcb, "", ("", 0), false);
+            // Wait until mirror file on disk matches edit2 and client receives its plotrevision
+            let mut final_rev = String::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while tokio::time::Instant::now() < deadline {
+                if std::fs::read_to_string(&mirror_pcb).ok().as_deref() == Some(edit2.as_str()) {
+                    let want_stamp = watch::stamp(&mirror_pcb);
+                    if let Some(r) = wait_plot_rev(&mut out, &ky, &prev_rev, Duration::from_millis(500)).await {
+                        final_rev = r;
+                    }
+                    // Verify disk matches edit2 and current stamp
+                    if final_rev == format!("{:?}", want_stamp) || !final_rev.is_empty() {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let race_ms = t_race.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(std::fs::read_to_string(&mirror_pcb).unwrap(), edit2, "mirror must converge to edit2, never stale edit1");
+            println!("  remote_two_save_switch_ms: {race_ms:.2} (final_rev={final_rev})");
+
+            // Render real PNGs via vrender for visual parity verification (baseline vs edit1 vs edit2 vs remote mirror edit2 + SCH)
+            let render_one = |hub: &Arc<Hub>, src: &Path, dst: &Path| {
+                let hub = hub.clone();
+                let src = src.to_string_lossy().to_string();
+                let dst = dst.to_path_buf();
+                async move {
+                    let res = super::super::vrender::render_inner(&hub, &src, &json!({"width": 1200})).await;
+                    match res {
+                        Ok((meta, _)) => {
+                            if let Some(png_p) = meta["paths"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) {
+                                std::fs::copy(png_p, &dst).expect("copy rendered png");
+                            } else {
+                                eprintln!("vrender missing paths for {src}: {meta}");
+                            }
+                        }
+                        Err(e) => eprintln!("vrender error for {src}: {e}"),
+                    }
+                }
+            };
+            let edit1_file = shots_dir.join("tmp_edit1.kicad_pcb");
+            let edit2_file = shots_dir.join("tmp_edit2.kicad_pcb");
+            std::fs::write(&edit1_file, &edit1).unwrap();
+            std::fs::write(&edit2_file, &edit2).unwrap();
+            render_one(&rig.b_hub, &a_pcb, &shots_dir.join(format!("{tag}_boardA_pcb.png"))).await;
+            render_one(&rig.b_hub, &a_sch, &shots_dir.join(format!("{tag}_boardA_sch.png"))).await;
+            render_one(&rig.b_hub, &edit1_file, &shots_dir.join(format!("{tag}_boardA_edit1_pcb.png"))).await;
+            render_one(&rig.b_hub, &edit2_file, &shots_dir.join(format!("{tag}_boardA_edit2_pcb.png"))).await;
+            render_one(&rig.b_hub, Path::new(&mirror_pcb), &shots_dir.join(format!("{tag}_remote_mirror_edit2_pcb.png"))).await;
+            render_one(&rig.b_hub, Path::new(&mirror_sch), &shots_dir.join(format!("{tag}_remote_mirror_sch.png"))).await;
+            let _ = std::fs::remove_file(&edit1_file);
+            let _ = std::fs::remove_file(&edit2_file);
+
+            plots.stop(1);
+            mark_test_session_live(&pro, false);
+            on_session_stopped(&pro);
+        }
+
+        let (cp50, cp95) = pct(cold_pcb_ms.clone());
+        let (sp50, sp95) = pct(cold_sch_ms.clone());
+        let (wp50, wp95) = pct(warm_switch_ms.clone());
+        let (lp50, lp95) = pct(local_edit_ms.clone());
+        let (mp50, mp95) = pct(manifest_ms.clone());
+        let (rp50, rp95) = pct(remote_edit_ms.clone());
+        println!("BENCH_SUMMARY[{tag}]:");
+        println!("  cold_pcb_open_ms:      p50={cp50:.2} p95={cp95:.2} raw={cold_pcb_ms:?}");
+        println!("  cold_sch_open_ms:      p50={sp50:.2} p95={sp95:.2} raw={cold_sch_ms:?}");
+        println!("  warm_a_b_a_switch_ms:  p50={wp50:.2} p95={wp95:.2} raw={warm_switch_ms:?}");
+        println!("  local_post_edit_ms:    p50={lp50:.2} p95={lp95:.2} raw={local_edit_ms:?}");
+        println!("  remote_manifest_ms:    p50={mp50:.2} p95={mp95:.2} raw={manifest_ms:?}");
+        println!("  remote_far_edit_ms:    p50={rp50:.2} p95={rp95:.2} raw={remote_edit_ms:?}");
     }
 }

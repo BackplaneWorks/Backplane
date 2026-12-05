@@ -4557,16 +4557,14 @@ async fn spawn_gui_session(
 
     phase("answering");
     // the embedded editor's own capabilities (bp.13's embed-frame-drawn, embed-gerbview, embed-editor-requested are said there, not in the
-    // headless manifest the runtime's caps come from)
+    // headless manifest the runtime's caps come from); pipeline GetCapabilities + GetFrames concurrently to cut a serial IPC round-trip.
     let mut caps = caps;
     if mode == "fork" {
-        let gc = raw_on(&me, &sock, &desc, "kiapi.backplane.GetCapabilities", json!({}), 3000).await;
+        let (gc, gf0) = tokio::join!(
+            raw_on(&me, &sock, &desc, "kiapi.backplane.GetCapabilities", json!({}), 3000),
+            raw_on(&me, &sock, &desc, "kiapi.backplane.embed.GetFrames", json!({}), 10000),
+        );
         for c in embed_caps(&gc["message"]) { if !caps.iter().any(|x| *x == c) { caps.push(c); } }
-    }
-    if mode == "fork" {
-        // Read holder + events_sock once before ShowFrame (while 0 frames exist and the UI thread is idle) so ShowFrameResponse.frames
-        // can skip the post-ShowFrame GetFrames round-trip on Linux local-map forks.
-        let gf0 = raw_on(&me, &sock, &desc, "kiapi.backplane.embed.GetFrames", json!({}), 10000).await;
         let (mut holder, mut events_sock, mut frames) = if gf0["ok"].as_bool().unwrap_or(false) {
             parse_get_frames(&gf0["message"])
         } else {
