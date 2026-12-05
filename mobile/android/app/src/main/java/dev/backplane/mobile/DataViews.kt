@@ -536,7 +536,9 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
     var flash by remember { mutableStateOf("") }
     val rowOf = remember { mutableMapOf<String, Int>() }   // a project's header row in the list
     val sectioned = DataClient.has("sections") && DataClient.sections.isNotEmpty()
-    val partition = remember(DataClient.sections) { partitionSections(DataClient.sections) }
+    // the second-machine prompt is a Needs-you item the hub hands beside its sections: counted there while this build can draw it
+    val askPrompt = DataClient.secondMachinePrompt?.takeIf { it.shown }
+    val partition = remember(DataClient.sections, askPrompt != null) { partitionSections(DataClient.sections, if (askPrompt != null) 1 else 0) }
     val uberBot = DataClient.bots.firstOrNull { it.uber && it.thread.isNotEmpty() }
     val needsRowIds = remember(DataClient.sections) { DataClient.sections.firstOrNull { it.id == "needs" }?.rows?.map { it.id }?.toSet() ?: emptySet() }
     fun botNeeds(b: DataClient.Bot): Boolean {
@@ -639,7 +641,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                 val focusTitle = sideTabOf("focus")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_focus
                 val projectsTitle = sideTabOf("projects")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_projects
                 val crewTitle = sideTabOf("crew")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_crew
-                val focusBadge = sideTabOf("focus")?.takeIf { it.tone == "bad" }?.count ?: partition.needsCount
+                val focusBadge = partition.focusBadge(sideTabOf("focus")?.takeIf { it.tone == "bad" }?.count)
                 val localCrewAsks = DataClient.bots.count { b -> b.thread.isNotEmpty() && (DataClient.threads.firstOrNull { it.id == b.thread }?.waiting ?: 0) > 0 }
                 val crewBadge = maxOf(sideTabOf("crew")?.count ?: 0, localCrewAsks)
                 val validTabs = listOf("crew", "focus", "projects")
@@ -675,7 +677,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                             }
                             val tone = when (tabId) {
                                 "crew" -> if (crewBadge > 0) (sideTabOf("crew")?.tone?.ifEmpty { "bad" } ?: "bad") else ""
-                                "focus" -> if (focusBadge > 0) (sideTabOf("focus")?.tone?.ifEmpty { "bad" } ?: "bad") else ""
+                                "focus" -> if (focusBadge > 0) (if (askPrompt != null) "bad" else sideTabOf("focus")?.tone?.ifEmpty { "bad" } ?: "bad") else ""
                                 else -> sideTabOf("projects")?.tone ?: ""
                             }
                             item("pane.head.$tabId") {
@@ -827,7 +829,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                         }
                                         inboxItems(quietInbox(partition.inbox), open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
                                     } else {
-                                        inboxItems(partition.inbox, open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
+                                        inboxItems(partition.inbox, open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it }, prompt = askPrompt)
                                     }
                                 }
                                 else -> {
@@ -2125,7 +2127,9 @@ private fun SettingsScreen(back: () -> Unit, hub: () -> Unit, accounts: () -> Un
                 // what may be pressed is what the hub offers on the presence (an older hub: the home's own flag)
                 val pr = DataClient.presence
                 if (DataClient.presenceStale) DMono(Msg.presence_stale, dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.stale"), lines = 4)
-                if (pr?.offers("move_here") ?: h.canMoveHere) {
+                // one button for one move: when the Machines rows under this section already offer it (`machine-home`), theirs is the one
+                val movedBelow = DataMachines.available && PageRow.offers(SettingsNav.split(DataMachines.rows, SettingsNav.debugAdv).first, "machine-home")
+                if ((pr?.offers("move_here") ?: h.canMoveHere) && !movedBelow) {
                     DBtn(if (pr != null) Msg.presence_act_move_here(pr.name) else Msg.home_move_here, true, modifier = Modifier.testTag("settings.home.move")) { DataClient.moveHomeHere() }
                 }
                 DLine()

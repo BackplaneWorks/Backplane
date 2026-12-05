@@ -227,8 +227,12 @@ data class MobilePartition(
     val needsCount: Int,
     val runningCount: Int,
     val snoozedCount: Int,
+    /** What the hub asks beside its sections (the second-machine prompt): drawn in Needs you and counted in [needsCount]. */
+    val asked: Int = 0,
 ) {
     val inboxEmpty: Boolean get() = needsCount == 0 && runningCount == 0
+    /** The Focus pane's count: the hub's own (its sections' rows) and what it asks beside them; with no count from the hub, what needs the person. */
+    fun focusBadge(hubCount: Int?): Int = hubCount?.plus(asked) ?: needsCount
     /** Top projects (Pinned first, then Recent/active) for the calm "All clear" quick-jump strip. */
     fun quickJumpProjects(limit: Int = 3): List<DSecRow> {
         val seen = HashSet<String>()
@@ -251,7 +255,8 @@ private val INBOX_IDS = setOf("needs", "running", "recent", "agenda", "chats", "
 /** What stays under Focus's All clear card: nothing waits or runs, but recent completions, reminders/tasks, chats, waiting/snoozed and Idle stay reachable. */
 fun quietInbox(inbox: List<DSection>): List<DSection> = inbox.filter { it.id == "recent" || it.id == "agenda" || it.id == "chats" || it.id == "snoozed" || it.id == "waiting" || it.id == "stale" || it.kind == "note" }
 
-fun partitionSections(sections: List<DSection>): MobilePartition {
+/** [asked]: items the hub asks beside its sections (the second-machine prompt, when it is drawn): Needs you holds them too. */
+fun partitionSections(sections: List<DSection>, asked: Int = 0): MobilePartition {
     val inbox = sections.filter {
         when (it.tab) {
             "focus" -> true
@@ -267,10 +272,10 @@ fun partitionSections(sections: List<DSection>): MobilePartition {
         }
         inProjects && !(it.id == "active" && it.rows.isEmpty())
     }
-    val needs = sections.firstOrNull { it.id == "needs" }?.let { maxOf(it.count, it.rows.size) } ?: 0
+    val needs = (sections.firstOrNull { it.id == "needs" }?.let { maxOf(it.count, it.rows.size) } ?: 0) + asked
     val running = sections.firstOrNull { it.id == "running" }?.let { maxOf(it.count, it.rows.size) } ?: 0
     val snoozed = sections.firstOrNull { it.id == "waiting" || it.id == "snoozed" }?.let { maxOf(it.count, it.rows.size) } ?: 0
-    return MobilePartition(inbox, bench, needs, running, snoozed)
+    return MobilePartition(inbox, bench, needs, running, snoozed, asked)
 }
 
 /** Gentle "needs you" cat hop: ~2.5 dp soft upward bounce over the first 45% of a calm 1.6 s cycle, resting quietly the rest of the cycle. */
@@ -420,6 +425,8 @@ data class DSection(val id: String, val kind: String, val title: String, val cou
     companion object {
         fun list(a: JSONArray?): List<DSection> = (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { o ->
             DSection(o.optString("id"), o.optString("kind"), o.optString("title"), o.optInt("count"), o.optBoolean("fold"), o.optBoolean("open"), o.optString("toggle"), o.optString("group"), o.optBoolean("rename"), DSecRow.list(o.optJSONArray("rows")), o.optString("hint"), o.optString("summary"), o.optString("summaryTone"), DSecAction.of(o.optJSONObject("headAction")), o.optInt("more"), o.optString("tab"), o.optString("glyph")) } }
+        /** The Needs-you head as the hub sends it (its id, kind and glyph), for an item the hub hands beside its sections while it has no row there. */
+        fun needsHead(title: String, count: Int): DSection = list(JSONArray().put(JSONObject().put("id", "needs").put("kind", "threads").put("title", title).put("count", count).put("open", true).put("glyph", "circle-alert"))).first()
         fun groups(a: JSONArray?): List<Pair<String, String>> = (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { it.optString("value") to it.optString("label") } }
     }
 }
@@ -1005,14 +1012,25 @@ fun LazyListScope.inboxItems(
     openSwarm: (String) -> Unit = {},
     openProject: (DSecRow) -> Unit = {},
     menu: (DSecRow) -> Unit = {},
+    prompt: DSecondMachinePrompt? = null,
 ) {
+    // what the hub asks beside its sections is a Needs-you item: under that section's head, first; the head is made here when the hub has
+    // no row of its own there (its count holds the item either way)
+    val ask = prompt?.takeIf { it.shown }
+    if (ask != null && inbox.none { it.id == "needs" && it.rows.isNotEmpty() }) {
+        item("sec:needs") { SectionHead(DSection.needsHead(Msg.sidebar_sections_needs, 1), null) }
+        item("ask:second-machine") { SecondMachinePromptCard(ask) }
+    }
     for (s in inbox) {
         if (s.kind == "note") {
             item("sec:${s.id}") { NoteSectionRow(s) }
             continue
         }
         if (s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
-        item("sec:${s.id}") { SectionHead(s, null) }
+        if (ask != null && s.id == "needs" && s.rows.isNotEmpty()) {
+            item("sec:${s.id}") { SectionHead(s.copy(count = maxOf(s.count, s.rows.size) + 1), null) }
+            item("ask:second-machine") { SecondMachinePromptCard(ask) }
+        } else item("sec:${s.id}") { SectionHead(s, null) }
         items(s.rows, key = { "sn:${s.id}:${it.id}" }) { r ->
             if (s.kind == "agenda") {
                 AgendaRow(r, open = open, openSwarm = openSwarm)
@@ -1036,6 +1054,29 @@ fun LazyListScope.inboxItems(
                 }
             }
         }
+    }
+}
+
+/** The second-machine prompt as a Needs-you item, in that section's row style: its sentence (two, the catalog's break kept), what may be
+ *  pressed (Allow filled, Not now quiet), and under them where to change it later, dim. A press goes to the hub; the item leaves with its answer. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SecondMachinePromptCard(p: DSecondMachinePrompt) {
+    val text = p.text() ?: return
+    val busy = DataClient.secondMachineBusy
+    Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant).testTag("home.ask.second_machine")) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 9.dp, bottom = 10.dp), verticalAlignment = Alignment.Top) {
+            Icon(glyphIcon("circle-alert"), null, tint = glyphColor("bad"), modifier = Modifier.padding(top = 2.dp).size(16.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(text, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.testTag("home.ask.second_machine.text"))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    p.buttons().forEach { (id, label, primary) -> DBtn(label, primary, enabled = !busy, modifier = Modifier.testTag("home.ask.second_machine.$id")) { DataClient.secondMachineAct(id) } }
+                }
+                p.hint()?.let { Text(it, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.testTag("home.ask.second_machine.hint")) }
+            }
+        }
+        DLine()
     }
 }
 

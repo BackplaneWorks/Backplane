@@ -44,6 +44,10 @@ object DataClient {
     var presence by mutableStateOf<DPresence?>(null); private set
     /** The fleet bar (feature `fleet`): null for one machine or from a hub that sends none. */
     var fleet by mutableStateOf<DFleet?>(null); private set
+    /** The second-machine prompt (feature `secondmachine`): a Needs-you item on the list; null when the hub has none to ask. */
+    var secondMachinePrompt by mutableStateOf<DSecondMachinePrompt?>(null); private set
+    /** A press on it is on its way: its buttons wait for the answer. */
+    var secondMachineBusy by mutableStateOf(false); private set
     var star by mutableStateOf<DStarOffer?>(null); private set
     // the hub's restart in the connection strip (feature "restarting", RestartStrip.kt): what it said as it went, its crash note as we join
     var restarting by mutableStateOf<RestartNote?>(null); private set
@@ -198,6 +202,7 @@ object DataClient {
     private fun reset(clearDisk: Boolean = false) {
         saveJob?.cancel()
         shellHashes.clear(); threadHashes.clear(); threadIds.clear(); subEntriesById.clear(); subEntryIds = emptyList()
+        secondMachinePrompt = null; secondMachineBusy = false
         Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; telemetryNotice = null; noProvider = null; migrating = null; migrateOpen = false
         projects = emptyList(); threads = emptyList(); entries = emptyMap(); older = emptyMap(); listsLoaded = false; open = null
         sections = emptyList(); groupsTo = emptyList(); sideTabs = emptyList(); sectionsJson = null; groupsToJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
@@ -329,6 +334,7 @@ object DataClient {
                 home = parseHome(o.optJSONObject("home"))
                 presence = parsePresence(o.optJSONObject("presence"))
                 fleet = parseFleet(o.optJSONObject("fleet"))
+                secondMachinePrompt = parseSecondMachinePrompt(o.optJSONObject("secondMachinePrompt")); secondMachineBusy = false
                 notice = HubRescue.notice(o.optJSONObject("notice"))
                 heardMigrating(o.optJSONObject("migrating"))
                 commands = o.optJSONArray("commands")?.let { a -> (0 until a.length()).map { val w = a.getJSONObject(it); Word(w.optString("word"), w.optString("label"), w.optString("desc")) } } ?: emptyList()
@@ -639,6 +645,16 @@ object DataClient {
         val r = call("presence.act", JSONObject().put("id", id).put("revision", p.revision))
         presenceStale = r.optBoolean("stale"); parsePresence(r.optJSONObject("presence"))?.let { presence = it }
     } } }
+    /** A press on the second-machine prompt (`prompt.second_machine.act {mid, action}`): the answer carries the next prompt, or none. */
+    fun secondMachineAct(action: String) {
+        val p = secondMachinePrompt ?: return; if (secondMachineBusy) return
+        secondMachineBusy = true
+        scope.launch {
+            runCatching { call("prompt.second_machine.act", JSONObject().put("mid", p.targetMid).put("action", action)) }
+                .onSuccess { r -> secondMachinePrompt = parseSecondMachinePrompt(r.optJSONObject("prompt")) }
+            secondMachineBusy = false
+        }
+    }
     fun moveHomeHere() { if (presence != null) presenceAct("move_here") else scope.launch { runCatching { call("home.move", JSONObject().put("to", "back")) } } }
     private suspend fun loadWork(id: String) { if (has("work")) setWork(id, call("thread.work", JSONObject().put("thread", id)).optJSONObject("subs")) }
     private fun setWork(id: String, o: JSONObject?) { work = if (o == null) work - id else work + (id to parseWork(o)) }
@@ -879,6 +895,7 @@ object DataClient {
             "locks" -> locks = parseLocks(o.optJSONArray("locks"))
             "home" -> home = parseHome(o.optJSONObject("home"))
             "fleet" -> fleet = parseFleet(o.optJSONObject("fleet"))
+            "secondMachinePrompt" -> secondMachinePrompt = parseSecondMachinePrompt(o.optJSONObject("secondMachinePrompt"))
             "presence" -> { val was = presence?.revision; presence = parsePresence(o.optJSONObject("presence")); if (presence?.revision != was) presenceStale = false }
             "swarm" -> Swarms.pushed(o.optString("room")) // a swarm's board, state or member turns moved: its list again, and an open board reads what is newer
             "text" -> {

@@ -345,10 +345,94 @@ fun parseFleet(o: JSONObject?): DFleet? = o?.takeIf { it.optString("label_key").
     it.optJSONArray("args")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { x -> args[x.optString("k")] = presenceArg(x) } }
     DFleet(it.str("label_key"), args, it.str("tone"), it.optBoolean("calm"))
 }
-/** A presence value as the catalog takes it: `as: "time"` is unix ms, written as this phone's clock does. */
-fun presenceArg(a: JSONObject): Any =
-    if (a.optString("as") == "time") java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(a.optLong("v")))
-    else a.opt("v")?.takeIf { it != JSONObject.NULL } ?: ""
+/** A presence value as the catalog takes it ([HubSays.arg]); a value that cannot be said fills its place with nothing, as before. */
+fun presenceArg(a: JSONObject): Any = HubSays.arg(a) ?: ""
+
+/** What the hub hands a client to say (docs/PHONE-DATA.md): `{label_key, args: [{k, v, as?, currency?}]}`. This app says the key from its
+ *  own catalog with the values written the phone's way; a key it has no words for, or a line left with an unfilled `{name}`, is null: the
+ *  caller draws nothing (never a key or a brace on screen). Pure: HubSaysTest. */
+object HubSays {
+    /** The locale numbers, money and dates are written in: the phone's own when the app speaks its language, else the app's language. */
+    val locale: java.util.Locale get() { val d = java.util.Locale.getDefault(); return if (d.language == Tr.lang) d else java.util.Locale(Tr.lang) }
+
+    /** `as: "money"`: [v] in minor units of [currency] (a number, or a number in a string; may be fractional: 1.8 is $0.018), as [locale]
+     *  writes that currency. A whole number of minor units keeps the currency's own digits (1314 is $13.14); a fraction keeps what it needs
+     *  (up to three more digits), so a rate under a cent is never rounded to a cent. Null for a value that is no number or a code that is no currency. */
+    fun money(v: Any?, currency: String, locale: java.util.Locale = this.locale): String? {
+        val minor = (v as? Number)?.toString()?.toBigDecimalOrNull() ?: (v as? String)?.trim()?.toBigDecimalOrNull() ?: return null
+        val cur = runCatching { java.util.Currency.getInstance(currency.trim().uppercase().ifEmpty { "USD" }) }.getOrNull() ?: return null
+        val own = cur.defaultFractionDigits.coerceAtLeast(0)
+        val major = minor.movePointLeft(own)
+        val digits = major.stripTrailingZeros().scale().coerceIn(own, own + 3)
+        val f = java.text.NumberFormat.getCurrencyInstance(locale)
+        f.currency = cur; f.minimumFractionDigits = digits; f.maximumFractionDigits = digits; f.roundingMode = java.math.RoundingMode.HALF_UP
+        return f.format(major)
+    }
+    /** `as: "time"`: a clock time today. */
+    fun time(ms: Long, locale: java.util.Locale = this.locale, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String =
+        java.text.SimpleDateFormat("HH:mm", locale).also { it.timeZone = zone }.format(java.util.Date(ms))
+    /** `as: "datetime"`: a moment that may be days away (a grant's end): the day and the time, as [locale] writes them. */
+    fun dateTime(ms: Long, locale: java.util.Locale = this.locale, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String =
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, locale).also { it.timeZone = zone }.format(java.util.Date(ms))
+
+    /** One value as the catalog takes it; null when it cannot be said (its place stays unfilled, so its line draws nothing). */
+    fun arg(a: JSONObject, locale: java.util.Locale = this.locale, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): Any? {
+        val v = a.opt("v")?.takeIf { it != JSONObject.NULL }
+        return when (a.optString("as")) {
+            "time" -> ((v as? Number)?.toLong() ?: (v as? String)?.trim()?.toLongOrNull())?.let { time(it, locale, zone) }
+            "datetime" -> ((v as? Number)?.toLong() ?: (v as? String)?.trim()?.toLongOrNull())?.let { dateTime(it, locale, zone) }
+            "money" -> money(v, a.optString("currency"), locale)
+            // the Cloud VM's memory comes as a bare count of gigabytes: with its unit, as the desktop and the web client write it
+            else -> if (a.optString("k") == "memory" && v is String && bareNumber.matches(v.trim())) v.trim() + " GB" else v
+        }
+    }
+    private val bareNumber = Regex("""\d+(\.\d+)?""")
+    fun args(a: JSONArray?, locale: java.util.Locale = this.locale, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): Map<String, Any> {
+        val out = LinkedHashMap<String, Any>()
+        if (a != null) for (i in 0 until a.length()) a.optJSONObject(i)?.let { x -> val k = x.optString("k"); if (k.isNotEmpty()) arg(x, locale, zone)?.let { out[k] = it } }
+        return out
+    }
+    private val hole = Regex("""\{[A-Za-z0-9_.-]+\}""")
+    /** The catalog's line for [key] with [args]; null for no key, a key this build has no words for, or a line left with a hole. */
+    fun line(key: String, args: Map<String, Any> = emptyMap()): String? {
+        if (key.isEmpty() || !Tr.has(key)) return null
+        val text = Tr.keyed(key, args)
+        return text.takeIf { it.isNotBlank() && it != key && !hole.containsMatchIn(it) }
+    }
+}
+
+/** A press the hub offers on what it hands over: its id (sent back) and the catalog key of its words. */
+data class DSaidAction(val id: String, val labelKey: String)
+private fun saidActions(a: JSONArray?): List<DSaidAction> =
+    if (a == null) emptyList() else (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { DSaidAction(it.optString("id"), it.optString("label_key")) }?.takeIf { it.id.isNotEmpty() } }
+
+/** The second-machine prompt (feature `secondmachine`, docs/PHONE-DATA.md): a machine was paired after the bot got its home, and the person
+ *  is asked once whether the bot may run tools there. A Needs-you item: its sentence (two, a line break between them), what may be pressed,
+ *  and a dim line saying where to change it later. [targetMid] goes back with the press and is never drawn. */
+data class DSecondMachinePrompt(val labelKey: String, val hintKey: String, val args: Map<String, Any>, val targetMid: String, val actions: List<DSaidAction>, val revision: String) {
+    /** The sentence; null when this build cannot say it whole: then nothing of the prompt is drawn. */
+    fun text(): String? = HubSays.line(labelKey, args)
+    fun hint(): String? = HubSays.line(hintKey)
+    /** The buttons that have words here: id, label, primary (Allow). */
+    fun buttons(): List<Triple<String, String, Boolean>> = actions.mapNotNull { a -> HubSays.line(a.labelKey)?.let { Triple(a.id, it, a.id == "allow_tools") } }
+    /** Drawn only with its sentence and something to press. */
+    val shown: Boolean get() = targetMid.isNotEmpty() && text() != null && buttons().isNotEmpty()
+}
+fun parseSecondMachinePrompt(o: JSONObject?): DSecondMachinePrompt? = o?.takeIf { it.optString("label_key").isNotEmpty() }?.let {
+    DSecondMachinePrompt(it.str("label_key"), it.str("settings_hint_key"), HubSays.args(it.optJSONArray("args")), it.str("target_mid"), saidActions(it.optJSONArray("allowed_actions")), it.str("revision"))
+}
+
+/** The Cloud VM's price before it is made (`costCard` on a Machines page row, docs/PHONE-DATA.md): one catalog line of two, broken where
+ *  its second starts (what it is and costs; who bills). It states the price; the row's own button is the press. */
+data class DCostCard(val labelKey: String, val args: Map<String, Any>) {
+    /** The two lines (the second null when the catalog's line has one); null when the line cannot be said whole: nothing is drawn. */
+    fun lines(): Pair<String, String?>? {
+        val text = HubSays.line(labelKey, args) ?: return null
+        val first = text.substringBefore('\n').trim(); val rest = text.substringAfter('\n', "").trim().replace('\n', ' ')
+        return if (first.isEmpty()) null else first to rest.ifEmpty { null }
+    }
+}
+fun parseCostCard(o: JSONObject?): DCostCard? = o?.takeIf { it.optString("label_key").isNotEmpty() }?.let { DCostCard(it.str("label_key"), HubSays.args(it.optJSONArray("args"))) }
 fun parsePresence(o: JSONObject?): DPresence? = o?.takeIf { it.optString("bid").isNotEmpty() }?.let {
     val args = LinkedHashMap<String, Any>()
     it.optJSONArray("args")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { x -> args[x.optString("k")] = presenceArg(x) } }
