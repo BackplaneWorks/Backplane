@@ -502,8 +502,14 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let id = s(p, "id");
             if id.is_empty() { return Some(Err(err("missing id"))) }
             let acked = p.get("acked").and_then(Value::as_bool).unwrap_or(true);
-            let k = crate::present::mailpush::ack_key(id);
-            rpc(hub, c, "setting.set", json!({"key": k, "value": if acked { "1" } else { "" }})).await.map(|_| json!({}))
+            let v = if acked { "1" } else { "" };
+            for part in id.split(',').filter(|s| !s.is_empty()) {
+                let k = crate::present::mailpush::ack_key(part);
+                if let Err(e) = rpc(hub, c, "setting.set", json!({"key": k, "value": v})).await {
+                    return Some(Err(e));
+                }
+            }
+            Ok(json!({}))
         }
         "push.ack_all" => {
             let th = s(p, "thread");

@@ -729,11 +729,14 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
             session["rid"]=json!(rid+1);
         },
         "push-ack" | "push-unack" if !value.is_empty() => {
-            let rid=session["rid"].as_u64().unwrap_or(0);
-            let k=super::mailpush::ack_key(value);
+            let mut rid=session["rid"].as_u64().unwrap_or(0);
             let v=if action=="push-ack" { "1" } else { "" };
-            cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"setting.set","p":{"key":k,"value":v}}).to_string()}));
-            session["rid"]=json!(rid+1);
+            for part in value.split(',').filter(|s| !s.is_empty()) {
+                let k=super::mailpush::ack_key(part);
+                cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"setting.set","p":{"key":k,"value":v}}).to_string()}));
+                rid+=1;
+            }
+            session["rid"]=json!(rid);
         },
         "push-ack-all" if !value.is_empty() => {
             let rid=session["rid"].as_u64().unwrap_or(0);

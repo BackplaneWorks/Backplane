@@ -11,14 +11,15 @@
 use super::{escalate::private_told_key, route::{jshow, Ctx, Step}};
 use serde_json::{json, Value};
 
-/// Gate.batch: seconds material tells are micro-coalesced before they push out, and the least time between two bursts
-pub const BATCH: u64 = 15;
+/// Gate.batch: seconds material tells wait before pushing out (`0` = immediate; rapid cards fold live on screen via `mailpush::fold_bursts`)
+pub const BATCH: u64 = 0;
 /// Gate.gap: burst guard in seconds between consecutive urgent `needs_you` pushes (first goes immediately)
 pub const GAP: u64 = 10;
 fn set(k: String, v: &str, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
 pub fn batch_key(bot: &str) -> String { format!("mail.private.tell.batch.{bot}") }
 pub fn due_key(bot: &str) -> String { format!("mail.private.tell.due.{bot}") }
 pub fn last_key(bot: &str) -> String { format!("mail.private.tell.last.{bot}") }
+pub fn last_urgent_key(bot: &str) -> String { format!("mail.private.tell.last_urgent.{bot}") }
 fn said_key(lane: &str) -> String { format!("mail.private.said.{lane}") }
 
 /// Words that say nothing happened the person can use. Lowercase, straight apostrophes. A second layer only: a tell first needs a verified `Ref` (below).
@@ -136,7 +137,16 @@ pub fn release_out(out: &str, now: u64) -> Result<(), String> {
     }
 }
 /// Gate.quiet: a launched thread's turn-end report whose first line says no change, and asks nothing of the person, is no finish to tell
-pub fn quiet_report(summary: &str) -> bool { let t = norm(summary); has(&t, NO_CHANGE).is_some() && has(&t, ASKS).is_none() }
+pub fn quiet_report(summary: &str) -> bool {
+    let t = norm(summary);
+    if has(&t, NO_CHANGE).is_none() { return false }
+    let stripped = t
+        .replace("nothing here needs your", "")
+        .replace("nothing here needs you", "")
+        .replace("nothing needs your", "")
+        .replace("nothing needs you", "");
+    has(&stripped, ASKS).is_none()
+}
 
 /// Gate.items: an owner's collected tells
 fn items(v: &str) -> Vec<Value> { serde_json::from_str::<Value>(v).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default() }
@@ -258,8 +268,21 @@ impl<'a> Ctx<'a> {
             cs.push(set(super::done::fallback_at_key(bot, &th), "", now));
         }
         let urgent = Kind::parse(kind).is_some_and(Kind::urgent);
-        let (last, open) = (num(self.setting(&last_key(bot), "")), num(self.setting(&due_key(bot), "")));
-        let due = if urgent { let at = now.max(last + GAP); if open > 0 { open.min(at) } else { at } } else if open > 0 { open } else { (now + BATCH).max(last + BATCH) };
+        let (last, last_u, open) = (
+            num(self.setting(&last_key(bot), "")),
+            num(self.setting(&last_urgent_key(bot), "")),
+            num(self.setting(&due_key(bot), "")),
+        );
+        let due = if urgent {
+            let at = now.max(last_u + GAP);
+            if open > 0 { open.min(at) } else { at }
+        } else if open > 0 {
+            open
+        } else if BATCH == 0 {
+            now
+        } else {
+            (now + BATCH).max(last + BATCH)
+        };
         let mut entry = json!({"key":key,"ref":rkey,"text":text,"lane":lane,"kind":kind,"at":now});
         if let Some(o) = entry.as_object_mut() {
             if matches!(ref_parsed, Some(Ref::Thread { .. })) && !cur_tok.is_empty() {
@@ -296,7 +319,11 @@ impl<'a> Ctx<'a> {
         let mut cs = vec![set(batch_key(bot), "[]", self.now), set(due_key(bot), "", self.now)];
         if xs.is_empty() { self.replay(&cs); return Step { cs, outs: vec![] } }
         let lane = xs.iter().rev().find_map(|i| i["lane"].as_str().filter(|l| !l.is_empty())).unwrap_or("").to_string();
-        cs.push(set(last_key(bot), &self.now.to_string(), self.now)); self.replay(&cs);
+        cs.push(set(last_key(bot), &self.now.to_string(), self.now));
+        if xs.iter().any(|i| i["kind"] == "needs_you") {
+            cs.push(set(last_urgent_key(bot), &self.now.to_string(), self.now));
+        }
+        self.replay(&cs);
         let t = |i: &Value| i["text"].as_str().unwrap_or("").trim().to_string();
         // the urgent ones first
         let mut xs = xs; xs.sort_by_key(|i| i["kind"] != "needs_you");

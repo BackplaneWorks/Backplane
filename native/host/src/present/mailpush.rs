@@ -8,6 +8,9 @@
 use super::pushtext::{self as pt, Seg};
 use serde_json::{json, Value};
 
+/// Window in seconds within which adjacent push cards with the same ack state fold into one burst card live on screen.
+pub const BURST_FOLD_SECS: u64 = 15;
+
 /// Setting key for acknowledging a single push notification message (`SettingSet` = `"1"`).
 pub fn ack_key(msg_id: &str) -> String { format!("mail.push.ack.{msg_id}") }
 
@@ -17,6 +20,121 @@ pub fn ack_all_key(thread: &str) -> String { format!("mail.push.ack_all.{thread}
 /// Whether a push notification at `at` (seconds) is acknowledged by either its own key or `ack_all`.
 pub fn is_acked(at: u64, ack_all_at: u64, has_ack: bool) -> bool {
     has_ack || (ack_all_at > 0 && at <= ack_all_at)
+}
+
+fn id_all_acked(id: &str, is_id_acked: &impl Fn(&str) -> bool) -> bool {
+    let mut any = false;
+    for part in id.split(',').filter(|s| !s.is_empty()) {
+        any = true;
+        if !is_id_acked(part) {
+            return false;
+        }
+    }
+    any
+}
+
+fn push_at_bounds(entry: &Value) -> (u64, u64) {
+    let mut min_at = u64::MAX;
+    let mut max_at = 0u64;
+    if let Some(items) = entry.get("push").and_then(|p| p.get("items")).and_then(Value::as_array) {
+        for it in items {
+            let at = it["at"].as_u64().unwrap_or(0);
+            if at > 0 {
+                min_at = min_at.min(at);
+                max_at = max_at.max(at);
+            }
+        }
+    }
+    if min_at == u64::MAX { (0, 0) } else { (min_at, max_at) }
+}
+
+/// Live burst folding: merge adjacent push-card entries that share the same ack state and arrived
+/// within `window_secs` of the previous item in the burst, with zero debounce wait on emission.
+/// Same-ref updates (e.g. two rapid turns on the same thread) replace the older item in place;
+/// urgent (`needs_you`) items float to the top of the burst.
+pub fn fold_bursts(
+    entries: &mut Vec<Value>,
+    ack_all_at: u64,
+    is_id_acked: impl Fn(&str) -> bool,
+    window_secs: u64,
+) {
+    if entries.len() < 2 || window_secs == 0 {
+        return;
+    }
+    let mut out: Vec<Value> = Vec::with_capacity(entries.len());
+    for entry in entries.drain(..) {
+        let cur_has_push = entry.get("push").and_then(Value::as_object).is_some();
+        let can_merge = if cur_has_push {
+            out.last().is_some_and(|prev| {
+                if prev.get("push").and_then(Value::as_object).is_none() {
+                    return false;
+                }
+                let (_, prev_max) = push_at_bounds(prev);
+                let (cur_min, cur_max) = push_at_bounds(&entry);
+                let prev_acked = is_acked(prev_max, ack_all_at, id_all_acked(prev["id"].as_str().unwrap_or(""), &is_id_acked));
+                let cur_acked = is_acked(cur_max, ack_all_at, id_all_acked(entry["id"].as_str().unwrap_or(""), &is_id_acked));
+                prev_acked == cur_acked && prev_max > 0 && cur_min > 0 && cur_min.abs_diff(prev_max) <= window_secs
+            })
+        } else {
+            false
+        };
+        if !can_merge {
+            out.push(entry);
+            continue;
+        }
+        let prev = out.last_mut().unwrap();
+        let prev_id = prev["id"].as_str().unwrap_or("").to_string();
+        let cur_id = entry["id"].as_str().unwrap_or("");
+        if !cur_id.is_empty() {
+            prev["id"] = json!(if prev_id.is_empty() { cur_id.to_string() } else { format!("{prev_id},{cur_id}") });
+        }
+        let prev_text = prev["text"].as_str().unwrap_or("").trim().to_string();
+        let cur_text = entry["text"].as_str().unwrap_or("").trim().to_string();
+        let parts: Vec<String> = [prev_text, cur_text].into_iter().filter(|s| !s.is_empty()).collect();
+        let joined_text = match parts.as_slice() {
+            [] => String::new(),
+            [one] => one.clone(),
+            many if many.iter().any(|s| s.contains('\n')) => many.join("\n\n---\n\n"),
+            many => many.iter().map(|s| if s.starts_with("- ") { s.clone() } else { format!("- {s}") }).collect::<Vec<_>>().join("\n"),
+        };
+        prev["text"] = json!(joined_text);
+        if let Some(st) = entry.get("stamp").filter(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
+            prev["stamp"] = st.clone();
+        }
+        if let Some(cur_files) = entry.get("files").and_then(Value::as_array) {
+            if !cur_files.is_empty() {
+                let files = prev.as_object_mut().unwrap().entry("files").or_insert_with(|| json!([]));
+                if let Some(arr) = files.as_array_mut() {
+                    for f in cur_files {
+                        if !arr.contains(f) {
+                            arr.push(f.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let cur_items = entry["push"]["items"].as_array().cloned().unwrap_or_default();
+        if let Some(prev_push) = prev.get_mut("push").and_then(Value::as_object_mut) {
+            let mut items = prev_push.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+            for it in cur_items {
+                let r = it["ref"].as_str().unwrap_or("");
+                if !r.is_empty() {
+                    if let Some(slot) = items.iter_mut().find(|x| x["ref"].as_str() == Some(r)) {
+                        *slot = it;
+                        continue;
+                    }
+                }
+                items.push(it);
+            }
+            items.sort_by_key(|i| i["kind"] != "needs_you");
+            let urgent = items.iter().any(|i| i["kind"] == "needs_you");
+            let summary = items.first().and_then(|i| i.get("title")).cloned().unwrap_or_else(|| json!(""));
+            prev_push.insert("urgent".into(), json!(urgent));
+            prev_push.insert("summary".into(), summary);
+            prev_push.insert("items".into(), Value::Array(items));
+        }
+    }
+    *entries = out;
 }
 
 /// Apply hub-persisted ack state onto a slice of presented timeline entries and compute the
@@ -31,14 +149,9 @@ pub fn apply_acks_and_summary(
     let mut latest_id = String::new();
     for entry in entries.iter_mut() {
         let id = entry["id"].as_str().unwrap_or("").to_string();
+        let (_, at) = push_at_bounds(entry);
         let Some(push) = entry.get_mut("push").and_then(Value::as_object_mut) else { continue };
-        let at = push
-            .get("items")
-            .and_then(Value::as_array)
-            .and_then(|a| a.first())
-            .and_then(|i| i["at"].as_u64())
-            .unwrap_or(0);
-        let acked = is_acked(at, ack_all_at, is_id_acked(&id));
+        let acked = is_acked(at, ack_all_at, id_all_acked(&id, &is_id_acked));
         push.insert("acked".into(), json!(acked));
         if !acked {
             let n = push.get("items").and_then(Value::as_array).map(|a| a.len() as u64).unwrap_or(1);
@@ -70,6 +183,7 @@ pub fn kind_meta(kind: &str) -> (&'static str, &'static str, &'static str) {
         "landed" | "merged" => ("landed", "LANDED", "ok"),
         "release" | "released" => ("release", "RELEASE", "accent"),
         "completed" | "done" => ("completed", "DONE", "accent"),
+        "failed" | "error" => ("failed", "FAILED", "bad"),
         "delivery" => ("delivery", "DELIVERY", "warn"),
         _ => ("notice", "UPDATE", "dim"),
     }
@@ -208,7 +322,15 @@ fn shown_item(meta: &Value, raw: &str, at: u64) -> Value {
     let checks = extract_checks(raw);
     if !checks.is_empty() { item["checks"] = json!(checks); }
     if !w.next.is_empty() { item["next"] = json!(pt::plain(&w.next)); item["nextMd"] = json!(pt::to_md(&w.next)); }
-    let ls = links(meta["refLabel"].as_str().unwrap_or(""), meta["refUrl"].as_str().unwrap_or(""), raw);
+    let mut ls = links(meta["refLabel"].as_str().unwrap_or(""), meta["refUrl"].as_str().unwrap_or(""), raw);
+    if ls.len() < 3 {
+        if let Some(th_id) = meta["thread"].as_str().filter(|s| !s.is_empty()) {
+            let th_url = format!("backplane://thread/{th_id}");
+            if !ls.iter().any(|l| l["url"].as_str() == Some(th_url.as_str()) || l["label"].as_str() == Some("Open thread")) {
+                ls.push(json!({"label": "Open thread", "url": th_url}));
+            }
+        }
+    }
     if !ls.is_empty() { item["links"] = json!(ls); }
     item
 }
@@ -337,6 +459,7 @@ pub fn from_batch(
         if !rkey.is_empty() { item["ref"] = json!(rkey); }
         if !ref_label.is_empty() { item["refLabel"] = json!(ref_label); }
         if !ref_url.is_empty() { item["refUrl"] = json!(ref_url); }
+        if !th_id.is_empty() && !rkey.starts_with("thread:") { item["thread"] = json!(th_id); }
         items.push(item);
     }
     let summary = items.first().and_then(|i| i["text"].as_str()).map(|t| pt::plain(&words(t).title)).unwrap_or_default();
@@ -655,5 +778,68 @@ mod tests {
         assert!(apply_acks_and_summary(&mut entries, 200, |_| false).is_none());
         assert_eq!(entries[0]["push"]["acked"], true);
         assert_eq!(entries[1]["push"]["acked"], true);
+    }
+
+    #[test]
+    fn failed_kind_has_red_badge_and_thread_field_adds_open_thread_pill() {
+        let p = from_batch(&[json!({
+            "kind": "failed",
+            "ref": "thread:t-fail",
+            "text": "**Nightly build** failed\nxcodebuild exited with code 65.",
+            "at": 100
+        })], |th| if th == "t-fail" { "Nightly build".into() } else { String::new() }, 100);
+        let c = card("tell:f1", &format!("push{p}"), "ignored", 100).unwrap();
+        let it = &c["items"][0];
+        assert_eq!((it["kind"].as_str(), it["badge"].as_str(), it["tone"].as_str()), (Some("failed"), Some("FAILED"), Some("bad")));
+        assert_eq!(it["links"], json!([{"label": "Open thread", "url": "backplane://thread/t-fail"}]));
+
+        // Landed PR with thread id attached gets both PR and Open thread pills without cluttering body text.
+        let p2 = from_batch(&[json!({
+            "kind": "landed",
+            "ref": "pr:BackplaneWorks/Backplane#2042",
+            "thread": "t-pr1",
+            "text": "Fixed scroll lag and merged PR #2042.\nAll checks passed.",
+            "at": 101
+        })], |_| String::new(), 101);
+        let c2 = card("tell:p2", &format!("push{p2}"), "ignored", 101).unwrap();
+        assert_eq!(c2["items"][0]["links"], json!([
+            {"label": "PR #2042", "url": "https://github.com/BackplaneWorks/Backplane/pull/2042"},
+            {"label": "Open thread", "url": "backplane://thread/t-pr1"}
+        ]));
+    }
+
+    #[test]
+    fn fold_bursts_merges_adjacent_rapid_cards_replaces_same_ref_and_respects_acks() {
+        let mk = |id: &str, kind: &str, rkey: &str, text: &str, at: u64| {
+            let p = from_batch(&[json!({"kind": kind, "ref": rkey, "text": text, "at": at})], |_| String::new(), at);
+            let c = card(id, &format!("push{p}"), text, at).unwrap();
+            json!({"id": id, "kind": "assistant", "text": text, "stamp": "12:00", "push": c})
+        };
+        let mut entries = vec![
+            mk("tell:1", "landed", "pr:o/r#1", "PR #1 merged.", 100),
+            mk("tell:2", "completed", "thread:t2", "Turn 1 done.", 103),
+            mk("tell:3", "completed", "thread:t2", "Turn 2 final done.", 106),
+            mk("tell:4", "needs_you", "ask:a1", "Approve deploy?", 108),
+            // Outside 15s window -> separate card
+            mk("tell:5", "completed", "thread:t5", "Later deliverable.", 200),
+        ];
+        fold_bursts(&mut entries, 0, |_| false, BURST_FOLD_SECS);
+        assert_eq!(entries.len(), 2, "first 4 fold into one burst; 5th stays separate: {entries:?}");
+        assert_eq!(entries[0]["id"], "tell:1,tell:2,tell:3,tell:4");
+        let items = entries[0]["push"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3, "same thread:t2 replaced in place: {items:?}");
+        assert_eq!(items[0]["kind"], "needs_you", "urgent item floats first");
+        assert_eq!(items[1]["ref"], "pr:o/r#1");
+        assert_eq!(items[2]["title"], "Turn 2 final done.", "newer turn replaced older turn");
+        assert_eq!(entries[0]["push"]["urgent"], true);
+
+        // Multi-id ack marks the whole folded burst read only when all member ids are acked.
+        let s1 = apply_acks_and_summary(&mut entries, 0, |id| id == "tell:1").unwrap();
+        assert_eq!(entries[0]["push"]["acked"], false);
+        assert_eq!(s1["unread"], 4);
+        let s2 = apply_acks_and_summary(&mut entries, 0, |id| ["tell:1", "tell:2", "tell:3", "tell:4"].contains(&id)).unwrap();
+        assert_eq!(entries[0]["push"]["acked"], true);
+        assert_eq!(entries[1]["push"]["acked"], false);
+        assert_eq!(s2["unread"], 1);
     }
 }

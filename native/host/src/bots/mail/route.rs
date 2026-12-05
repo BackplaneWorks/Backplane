@@ -45,6 +45,8 @@ pub struct Facts {
     pub set: HashMap<String, String>,
     /// the threads a step reports on: their last reply and their last error (Task.last, Run.unresolved.error)
     pub last: HashMap<String, (String, String)>,
+    /// visible thread status (`done`, `monitoring`, `needs`, `limit`, `failed`, `running`, `idle`) for threads in `report`
+    pub status: HashMap<String, String>,
 }
 
 /// Run.cap: the most runs a bot's mailroom starts in a minute.
