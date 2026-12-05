@@ -25,6 +25,8 @@ pub struct CloudCostCardState {
 /// Split the localized cost summary into two scannable lines (specs + price on line 1,
 /// billed-by sentence on line 2) so it never reads as one run-on sentence.
 fn split_cost_lines(summary: &str) -> (String, Option<String>) {
+    // the catalog line breaks where the second line starts, in every language: no words are looked for
+    if let Some((a, b)) = summary.split_once('\n') { if !b.trim().is_empty() { return (a.trim().to_string(), Some(b.trim().to_string())) } }
     if let Some((a, b)) = summary.split_once(", billed by ") {
         return (a.trim().to_string(), Some(/* i18n-ok: capitalizes the localized catalog clause */ format!("Billed by {}", b.trim())));
     }

@@ -33,10 +33,10 @@ fn linked_of(f: &Facts) -> Value {
     m["linked"].clone()
 }
 
-pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
-    use crate::net::alwayson::rows as ar;
-    let on = picked(f, session);
-    let view = ar::view_of(f.info);
+/// What the Cloud VM about to be made costs, as the card every client draws before the press that makes it (present/prompts.rs
+/// `cloud_vm_cost_card_from_size`: the size picked in the always-on view, its hourly rate and about-monthly as typed money, who bills).
+/// None when the view has no sizes to price.
+pub fn cost_card_of(view: &Value) -> Option<Value> {
     let picked_size = view["sizes"]
         .as_array()
         .and_then(|zs| zs.iter().find(|z| z["picked"] == true))
@@ -52,7 +52,7 @@ pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
         .as_str()
         .or_else(|| view["provider"].as_str())
         .filter(|s| !s.is_empty());
-    let cost_card = super::fleet::prompts::cloud_vm_cost_card_from_size(
+    super::fleet::prompts::cloud_vm_cost_card_from_size(
         picked_size,
         rate,
         currency,
@@ -67,7 +67,15 @@ pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
             region,
             billed_by,
         )
-    });
+    })
+    .map(|card| json!(card))
+}
+
+pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
+    use crate::net::alwayson::rows as ar;
+    let on = picked(f, session);
+    let view = ar::view_of(f.info);
+    let cost_card = cost_card_of(&view);
     let mut v = vec![];
     for (id, label, note) in OPTIONS {
         // the option in effect says so in its own words, with no button: a filled Chosen beside Next was a second thing to press (one accent per screen)
@@ -76,7 +84,7 @@ pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
         if *id == "boat" {
             r["sublink"] = json!({"label": "Pricing and details", "action": "open-url", "value": BOAT_PAGE});
             if let Some(card) = &cost_card {
-                r["costCard"] = json!(card);
+                r["costCard"] = card.clone();
             }
         }
         v.push(r);
@@ -86,7 +94,7 @@ pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
                 let mut br = ar::boat_rows(&view);
                 if let Some(card) = &cost_card {
                     if let Some(make_row) = br.iter_mut().find(|x| x["label"] == "Make it") {
-                        make_row["costCard"] = json!(card);
+                        make_row["costCard"] = card.clone();
                     }
                 }
                 v.extend(br);

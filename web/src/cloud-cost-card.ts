@@ -31,6 +31,9 @@ export interface CloudCostCardState {
 }
 
 function splitCostLines(summary: string): { priceLine: string; billingLine: string | null } {
+  // the catalog line breaks where the second line starts, in every language: no words are looked for
+  const nl = summary.indexOf("\n");
+  if (nl >= 0 && summary.slice(nl + 1).trim()) return { priceLine: summary.slice(0, nl).trim(), billingLine: summary.slice(nl + 1).trim() };
   const enIdx = summary.indexOf(", billed by ");
   if (enIdx >= 0) {
     return {
