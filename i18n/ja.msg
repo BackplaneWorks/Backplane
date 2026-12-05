@@ -4304,6 +4304,11 @@ android.hub.setup.ent.org = Backplane Enterprise: 組織のサインイン
 android.hub.setup.ent.teams = チーム向け: サインインすると、組織が運用するクラウド VM を Tailscale もポート開放もなしで利用できます。組織の SSO、別のサーバー、API トークンは「詳細」にあります。
 android.hub.setup.ent.adv = SSO 用の組織スラッグ、Backplane 以外のサーバーのアドレス、または API トークン。
 android.hub.setup.github = GitHub でサインイン
+android.hub.tools.can.run.builds.and.tools = {bot} は {name} でビルドやツールを実行できます
+android.hub.tools.cannot.run.builds.and.tools = {bot} は {name} でビルドやツールを実行できません
+android.hub.tools.allowed.you.can.stop.this = 許可されています。いつでもやめられます。
+android.hub.tools.not.allowed.what.tries.to = 許可されていません：{bot} が {name} で実行しようとするものは拒否されます。
+android.hub.tools.stop.allowing = 許可をやめる
 # ---- ios: new entries go here ----
 ios.sections.running = {n, number}件実行中
 ios.alerts.ask = スレッドがあなたを必要とするとき、Bub が通知できます。

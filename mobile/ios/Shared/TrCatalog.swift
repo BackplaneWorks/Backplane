@@ -4752,6 +4752,11 @@ android.hub.setup.ent.org	Backplane Enterprise: organization sign-in	Backplane E
 android.hub.setup.ent.teams	For teams: sign in to use the Cloud VMs your organization runs, with no Tailscale and no open ports. Organization SSO, another server and API tokens are under Advanced.	チーム向け: サインインすると、組織が運用するクラウド VM を Tailscale もポート開放もなしで利用できます。組織の SSO、別のサーバー、API トークンは「詳細」にあります。	Para equipos: inicia sesión para usar las VM en la nube de tu organización, sin Tailscale y sin puertos abiertos. El SSO de la organización, otro servidor y los tokens de API están en Avanzado.
 android.hub.setup.ent.adv	Your organization''s slug for SSO, the server''s address when it is not Backplane''s, or an API token.	SSO 用の組織スラッグ、Backplane 以外のサーバーのアドレス、または API トークン。	El identificador de tu organización para SSO, la dirección del servidor cuando no es el de Backplane, o un token de API.
 android.hub.setup.github	Sign in with GitHub	GitHub でサインイン	Iniciar sesión con GitHub
+android.hub.tools.can.run.builds.and.tools	{bot} can run builds and tools on {name}	{bot} は {name} でビルドやツールを実行できます	{bot} puede ejecutar compilaciones y herramientas en {name}
+android.hub.tools.cannot.run.builds.and.tools	{bot} cannot run builds and tools on {name}	{bot} は {name} でビルドやツールを実行できません	{bot} no puede ejecutar compilaciones y herramientas en {name}
+android.hub.tools.allowed.you.can.stop.this	Allowed. You can stop this at any time.	許可されています。いつでもやめられます。	Permitido. Puedes dejar de permitirlo cuando quieras.
+android.hub.tools.not.allowed.what.tries.to	Not allowed: what {bot} tries to run on {name} is refused.	許可されていません：{bot} が {name} で実行しようとするものは拒否されます。	No permitido: lo que {bot} intente ejecutar en {name} se rechaza.
+android.hub.tools.stop.allowing	Stop allowing	許可をやめる	Dejar de permitir
 sidebar.sections.needs	Needs you	対応が必要	Te necesita
 sidebar.sections.pinned	Pinned	ピン留め	Fijados
 sidebar.sections.active	Active	進行中	Activos
@@ -8693,6 +8698,15 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
 
     /// android.hub.setup.uber.provider.first = Uberbot runs on {agent}. Sign in {agent2} on {name} first (step 2).
     static func android_hub_setup_uber_provider_first(agent: String, agent2: String, name: String) -> String { f("android.hub.setup.uber.provider.first", ["agent": agent, "agent2": agent2, "name": name]) }
+
+    /// android.hub.tools.can.run.builds.and.tools = {bot} can run builds and tools on {name}
+    static func android_hub_tools_can_run_builds_and_tools(bot: String, name: String) -> String { f("android.hub.tools.can.run.builds.and.tools", ["bot": bot, "name": name]) }
+
+    /// android.hub.tools.cannot.run.builds.and.tools = {bot} cannot run builds and tools on {name}
+    static func android_hub_tools_cannot_run_builds_and_tools(bot: String, name: String) -> String { f("android.hub.tools.cannot.run.builds.and.tools", ["bot": bot, "name": name]) }
+
+    /// android.hub.tools.not.allowed.what.tries.to = Not allowed: what {bot} tries to run on {name} is refused.
+    static func android_hub_tools_not_allowed_what_tries_to(bot: String, name: String) -> String { f("android.hub.tools.not.allowed.what.tries.to", ["bot": bot, "name": name]) }
 
     /// ios.sections.running = {n, number} running
     static func ios_sections_running(n: Int) -> String { f("ios.sections.running", ["n": String(n)]) }

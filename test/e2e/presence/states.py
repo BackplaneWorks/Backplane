@@ -166,6 +166,24 @@ def main():
         return hold(A, HOLD)
     done = m.rpc(A, "prompt.second_machine.act", {"mid": pq.get("target_mid", ""), "action": "allow_tools"}) or {}
     check("allowed: the prompt is answered and gone", done.get("decision") == "allow" and prompt(A) is None, json.dumps(done)[:200])
+    # the place the prompt's hint names: Settings, Machines says the answer under the machine and offers the other one
+    def tools_row():
+        rows = (m.rpc(A, "machines.page") or {}).get("rows") or []
+        return next((r for r in rows if "builds and tools on hub-b" in r.get("label", "")), {})
+    def press(action):
+        r = tools_row()
+        b = next((x for x in r.get("buttons", []) if x.get("action") == action), None)
+        return m.rpc(A, "machines.page.act", {"action": action, "value": b["value"], "fields": {}}) if b else {"_error": "no such button: " + json.dumps(r)[:200]}
+    r = tools_row()
+    check("Machines says Bub may run builds and tools on hub-b, and offers to stop it", r.get("label") == "Bub can run builds and tools on hub-b" and [x.get("label") for x in r.get("buttons", [])] == ["Stop allowing"], json.dumps(r)[:300])
+    press("machine-tools-stop")
+    r = m.wait(lambda: (lambda x: x if x.get("label", "").startswith("Bub cannot") else None)(tools_row()), 10) or tools_row()
+    check("stopped on Machines: the row says not allowed and offers Allow, and the person is not asked again", r.get("label") == "Bub cannot run builds and tools on hub-b" and [x.get("label") for x in r.get("buttons", [])] == ["Allow"] and prompt(A) is None, json.dumps(r)[:300])
+    press("machine-tools-allow")
+    r = m.wait(lambda: (lambda x: x if x.get("label", "").startswith("Bub can ") else None)(tools_row()), 10) or tools_row()
+    check("allowed again on Machines", r.get("label") == "Bub can run builds and tools on hub-b" and prompt(A) is None, json.dumps(r)[:300])
+    cost = next((x.get("costCard") for x in (m.rpc(A, "machines.page") or {}).get("rows") or [] if x.get("costCard")), {})
+    check("the Cloud VM's price reaches the desktop's socket as numbers", all(isinstance(x.get("v"), (int, float)) for x in cost.get("args", []) if x.get("as") == "money") and bool(cost), json.dumps(cost)[:300])
     if HOLD in ("", "draining"):
         # a machine that is not the home ends with its planned-restart announcement: the fleet bar names it as restarting (never away), and Bub,
         # who lives here, is untouched

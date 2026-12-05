@@ -25,7 +25,28 @@ fn parsed(info: &Value, k: &str) -> Value { info[k].as_str().and_then(|t| serde_
 /// Everything the Machines page is drawn from. `d`: `Peering::page_data`; `info`: the hub's info (the sign-in panel and summaries, the move, the
 /// Cloud VM and Backplane Enterprise views); `uber`: this hub holds the uberbot; `home_at`: the setting `home.at`; `hidden`: the machines whose
 /// set-up list the person put away (`machine.steps.hide.<id>`).
-pub struct Facts<'a> { pub d: &'a Value, pub info: &'a Value, pub uber: bool, pub home_at: &'a str, pub stays_on: bool, pub hidden: Vec<String> }
+pub struct Facts<'a> { pub d: &'a Value, pub info: &'a Value, pub uber: bool, pub home_at: &'a str, pub stays_on: bool, pub hidden: Vec<String>,
+    /// the uberbot's name ("" when this hub cannot say), and the linked machines it may run builds and tools on (`tools_allowed`)
+    pub bot: &'a str, pub tools: Vec<String> }
+/// Whether the bot may run builds and tools on a linked machine, from the settings alone: the person's answer (`bot.tools.<id>`: "allow" or
+/// "skip", the two values present/prompts.rs writes and net/rpc.rs enforces), and with no answer what `bot_tools_allowed` says.
+pub fn tools_allowed(get: &dyn Fn(&str) -> String, id: &str) -> bool {
+    match get(&format!("bot.tools.{id}")).as_str() { "allow" => true, "skip" => false, _ => get(crate::present::fleet::prompts::BOT_TOOLS_GATE_KEY) != "1" }
+}
+/// Under a paired machine, on the hub the bot lives on: whether the bot may run builds and tools there, and the press that changes it. It is
+/// the place the second-machine prompt's hint and the refusal line name ("Settings, Machines").
+fn tools_row(l: &Value, f: &Facts) -> Option<Value> {
+    let (id, name, bot) = (s(l, "id"), s(l, "name"), f.bot);
+    let at: Value = serde_json::from_str(f.home_at).unwrap_or(Value::Null);
+    if !f.uber || bot.is_empty() || !s(&at, "link").is_empty() || s(l, "state") != "paired" { return None }
+    let mut x = if f.tools.iter().any(|t| t == id) {
+        row(&format!("{bot} can run builds and tools on {name}"), "Allowed. You can stop this at any time.", vec![btn("Stop allowing", "machine-tools-stop", id, false)])
+    } else {
+        row(&format!("{bot} cannot run builds and tools on {name}"), &format!("Not allowed: what {bot} tries to run on {name} is refused."), vec![btn("Allow", "machine-tools-allow", id, false)])
+    };
+    x["sub"] = json!(true);
+    Some(x)
+}
 /// The setting that puts a machine's set-up list away.
 pub fn hide_key(id: &str) -> String { format!("machine.steps.hide.{id}") }
 
@@ -165,6 +186,7 @@ pub fn linked_rows(f: &Facts) -> Vec<Value> {
         if s(l, "state") == "unpaired" || older || (l["away"] == true && s(l, "state") == "paired") { x["tone"] = json!("warn") }
         r.push(x);
         if panel == id && !setting_up { r.extend(panel_rows(id, f.info)) }
+        r.extend(tools_row(l, f));
     }
     r
 }
@@ -279,7 +301,10 @@ pub async fn page_now(hub: &Arc<Hub>, p: &Peering) -> Vec<Value> {
     for l in d["linked"].as_array().into_iter().flatten() { if hub.setting(&hide_key(s(l, "id"))).await.is_some_and(|v| !v.is_empty()) { hidden.push(s(l, "id").to_string()) } }
     let info = hub.info_now();
     let stays_on = hub.setting(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on");
-    page(&Facts { d: &d, info: &info, uber, home_at: &at, stays_on, hidden }, &|_| String::new())
+    let (_, bot) = crate::bots::api::uber_named(hub).await;
+    let mut tools = vec![];
+    for l in d["linked"].as_array().into_iter().flatten() { if crate::present::fleet::prompts::bot_tools_allowed(hub, s(l, "id")).await { tools.push(s(l, "id").to_string()) } }
+    page(&Facts { d: &d, info: &info, uber, home_at: &at, stays_on, hidden, bot: &bot, tools }, &|_| String::new())
 }
 /// What a browser may see of the page (it is refused `machines.page`: data/webpolicy.rs): the set-up steps as words alone, and each linked
 /// machine as a name, a kind and a line. No buttons, no fields, no address, no code.
@@ -297,7 +322,7 @@ pub fn mirror(rows: &[Value], d: &Value, info: &Value) -> (Value, Value) {
 }
 /// The page from `Peering::page_data` alone (tests, and callers with nothing else to say): no uberbot, no Cloud VM, nothing put away.
 pub fn rows(d: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
-    page(&Facts { d, info: &Value::Null, uber: false, home_at: "", stays_on: false, hidden: vec![] }, draft)
+    page(&Facts { d, info: &Value::Null, uber: false, home_at: "", stays_on: false, hidden: vec![], bot: "", tools: vec![] }, draft)
 }
 
 /// What a press does. `fields`: {maddr, mcode, fcode} as typed. Ok is the reply's extra (usually `{}`), Err the reason to show.
@@ -319,6 +344,12 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
         "machine-home" => super::homemove::start(hub, value).await,
         // the set-up list of a machine put away ("Not now"); the Machines page opened: the linked machines are asked about their agents
         "machine-steps-hide" => { hub.commit(&json!({"$":"SettingSet","key":hide_key(value),"value":"1","at":crate::hub::now_ms() / 1000})).await.map_err(|e| format!("{e:#}"))?; Ok(json!({})) }
+        // the bot may, or may no longer, run builds and tools on a linked machine: the two values the second-machine prompt writes
+        "machine-tools-allow" | "machine-tools-stop" => {
+            if !p.table.with(|t| t.peer(value).map_or(false, |r| !r.revoked)) { return Err("no such link".into()) }
+            let v = if action == "machine-tools-allow" { "allow" } else { "skip" };
+            hub.commit(&json!({"$":"SettingSet","key":format!("bot.tools.{value}"),"value":v,"at":crate::hub::now_ms() / 1000})).await.map_err(|e| format!("{e:#}"))?; Ok(json!({}))
+        }
         "machine-steps-refresh" => { crate::settings::accounts_there::summarize_soon(hub, false); Ok(json!({})) }
         "machine-steps-check" => { crate::settings::accounts_there::summarize_soon(hub, true); Ok(json!({})) }
         "machine-approve" => p.approve(hub, value).await.map(|_| json!({})),
@@ -400,7 +431,7 @@ mod tests {
     fn paired() -> Value { json!({"me": "desk", "linked": [{"id": "p1", "name": "cloud-vm", "url": "http://127.0.0.1:3796", "state": "paired"}]}) }
     /// (the info of a hub whose Backplane Enterprise bridge reaches the linked machine: a Cloud VM)
     fn inf(mut v: Value) -> Value { v["enterprise"] = json!(json!({"bridge": {"vmId": "vm-1", "peerListen": "http://127.0.0.1:3796", "status": "paired"}}).to_string()); v }
-    fn facts<'a>(d: &'a Value, info: &'a Value, home_at: &'a str) -> Facts<'a> { Facts { d, info, uber: true, home_at, stays_on: false, hidden: vec![] } }
+    fn facts<'a>(d: &'a Value, info: &'a Value, home_at: &'a str) -> Facts<'a> { Facts { d, info, uber: true, home_at, stays_on: false, hidden: vec![], bot: "", tools: vec![] } }
     #[test]
     fn with_nothing_linked_the_page_says_so_and_leads_to_adding_a_machine() {
         let rs = rows(&json!({"me": "desk"}), &|_| String::new());
@@ -503,6 +534,28 @@ mod tests {
         d["linked"][0]["away"] = json!(false);
         let rs = page(&facts(&d, &info, &at), &|_| String::new());
         assert!(rs.iter().any(|r| r["buttons"].as_array().into_iter().flatten().any(|b| s(b, "action") == "machine-home")));
+    }
+    #[test]
+    fn under_a_paired_machine_the_page_says_whether_the_bot_may_run_tools_there_and_offers_the_other_answer() {
+        let d = paired(); let info = inf(json!({}));
+        let find = |rs: &[Value]| rs.iter().find(|r| s(r, "label").contains("builds and tools")).cloned();
+        let no = find(&page(&Facts { bot: "Bub", hidden: vec!["p1".into()], ..facts(&d, &info, "") }, &|_| String::new())).unwrap();
+        assert_eq!((s(&no, "label"), s(&no, "note"), &no["sub"]), ("Bub cannot run builds and tools on cloud-vm", "Not allowed: what Bub tries to run on cloud-vm is refused.", &json!(true)));
+        assert_eq!(no["buttons"], json!([{"label": "Allow", "action": "machine-tools-allow", "value": "p1", "on": false}]));
+        let yes = find(&page(&Facts { bot: "Bub", tools: vec!["p1".into()], hidden: vec!["p1".into()], ..facts(&d, &info, "") }, &|_| String::new())).unwrap();
+        assert_eq!((s(&yes, "label"), s(&yes, "note")), ("Bub can run builds and tools on cloud-vm", "Allowed. You can stop this at any time."));
+        assert_eq!(yes["buttons"], json!([{"label": "Stop allowing", "action": "machine-tools-stop", "value": "p1", "on": false}]));
+        // no row where it would be untrue: the bot lives elsewhere (that machine decides), no bot, or a machine that is not the person's
+        let at = json!({"link": "p1", "name": "cloud-vm"}).to_string();
+        assert!(find(&page(&Facts { bot: "Bub", ..facts(&d, &info, &at) }, &|_| String::new())).is_none());
+        assert!(find(&page(&facts(&d, &info, ""), &|_| String::new())).is_none());
+        let other = json!({"me": "desk", "linked": [{"id": "p1", "name": "cloud-vm", "url": "http://127.0.0.1:3796", "state": "no"}]});
+        assert!(find(&page(&Facts { bot: "Bub", ..facts(&other, &info, "") }, &|_| String::new())).is_none());
+        // the answer is read as net/rpc.rs enforces it: "skip" refuses, "allow" allows, no answer follows the gate
+        let get = |m: &'static [(&'static str, &'static str)]| move |k: &str| m.iter().find(|x| x.0 == k).map_or(String::new(), |x| x.1.to_string());
+        assert!(tools_allowed(&get(&[("bot.tools.p1", "allow"), ("bot.tools.gate.v1", "1")]), "p1"));
+        assert!(!tools_allowed(&get(&[("bot.tools.p1", "skip")]), "p1"));
+        assert!(!tools_allowed(&get(&[("bot.tools.gate.v1", "1")]), "p1") && tools_allowed(&get(&[]), "p1"));
     }
     #[test]
     fn the_cloud_vm_rows_carry_the_price_before_anything_is_made() {

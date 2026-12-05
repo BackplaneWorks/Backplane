@@ -1177,7 +1177,10 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
         "browser" => browser(st, session), "keys" => keys(st, session, info), "ordering" => ordering(st), "devices" => devices_and_web(st, session, info), "machines" => {
             let d = &info["machines"];
             let hidden: Vec<String> = d["linked"].as_array().into_iter().flatten().filter_map(|l| l["id"].as_str()).filter(|id| !set(st, &crate::net::machinespage::hide_key(id), "").is_empty()).map(str::to_string).collect();
-            let r = crate::net::machinespage::page(&crate::net::machinespage::Facts { d, info, uber: !set(st, "uber.bot", "").is_empty(), home_at: set(st, "home.at", ""), stays_on: set(st, crate::net::alwayson::other::STAYS_ON, "") == "on", hidden },
+            let get = |k: &str| set(st, k, "").to_string();
+            let tools: Vec<String> = d["linked"].as_array().into_iter().flatten().filter_map(|l| l["id"].as_str()).filter(|id| crate::net::machinespage::tools_allowed(&get, id)).map(str::to_string).collect();
+            let bot = st.bots_nav.get(set(st, "uber.bot", "")).map_or("", |b| b.name.as_str());
+            let r = crate::net::machinespage::page(&crate::net::machinespage::Facts { d, info, uber: !set(st, "uber.bot", "").is_empty(), home_at: set(st, "home.at", ""), stays_on: set(st, crate::net::alwayson::other::STAYS_ON, "") == "on", hidden, bot, tools },
                 &|k| draft(session, &format!("@f.{k}")).to_string());
             r }, "rules" => rules(st, session), "privacy" => privacy(st, info),
         "voice" => { let mut r = voice(st, session, info); r.push(head("Ring")); r.extend(ring(st, session, info)); r }
@@ -2381,7 +2384,7 @@ mod tests {
         assert_eq!(d.iter().filter(|x| x["adv"] == true).map(|x| s(x, "label")).collect::<Vec<_>>(), ["iPhones that hear a push", "Webhook", "Address", "Secret file"]);
         // Machines: renaming, removing and this machine staying on fold; a machine the person called "Rename a machine" does not, nor does the uberbot's row
         let linked = json!([{"id": "m1", "name": "Rename a machine", "url": "http://h.example:3787", "state": "paired"}]);
-        let r = crate::net::machinespage::page(&crate::net::machinespage::Facts { d: &json!({"linked": linked}), info: &json!({"home.move": r#"{"state":"failed","note":"no room"}"#}), uber: true, home_at: "", stays_on: false, hidden: vec!["m1".into()] }, &|_| String::new());
+        let r = crate::net::machinespage::page(&crate::net::machinespage::Facts { d: &json!({"linked": linked}), info: &json!({"home.move": r#"{"state":"failed","note":"no room"}"#}), uber: true, home_at: "", stays_on: false, hidden: vec!["m1".into()], bot: "", tools: vec![] }, &|_| String::new());
         let m = mark_adv("machines", r.clone());
         let adv: Vec<&Value> = m.iter().filter(|x| x["adv"] == true).collect();
         assert_eq!(adv.iter().map(|x| s(x, "label")).collect::<Vec<_>>(), ["Backplane Enterprise: organization sign-in", "Rename a machine", "Remove Rename a machine", "This machine stays on"], "{m:?}");

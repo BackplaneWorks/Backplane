@@ -4281,6 +4281,11 @@ android.hub.setup.ent.org = Backplane Enterprise: organization sign-in
 android.hub.setup.ent.teams = For teams: sign in to use the Cloud VMs your organization runs, with no Tailscale and no open ports. Organization SSO, another server and API tokens are under Advanced.
 android.hub.setup.ent.adv = Your organization''s slug for SSO, the server''s address when it is not Backplane''s, or an API token.
 android.hub.setup.github = Sign in with GitHub
+android.hub.tools.can.run.builds.and.tools = {bot} can run builds and tools on {name}
+android.hub.tools.cannot.run.builds.and.tools = {bot} cannot run builds and tools on {name}
+android.hub.tools.allowed.you.can.stop.this = Allowed. You can stop this at any time.
+android.hub.tools.not.allowed.what.tries.to = Not allowed: what {bot} tries to run on {name} is refused.
+android.hub.tools.stop.allowing = Stop allowing
 # ---- ios: new entries go here ----
 ios.sections.running = {n, number} running
 ios.alerts.ask = Bub can alert you when a thread needs you.
