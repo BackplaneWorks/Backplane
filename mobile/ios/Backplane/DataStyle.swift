@@ -169,12 +169,13 @@ struct DButton: ButtonStyle {
     var danger = false
     /// smaller: a row drawn inside a card
     var compact = false
+    var lines = 1
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         let solid = primary && enabled
-        configuration.label.dui(compact ? 12 : 14, weight: .semibold).lineLimit(1)
+        configuration.label.dui(compact ? 12 : 14, weight: .semibold).lineLimit(lines)
             .foregroundStyle(solid ? BackplaneDesign.onAccent : !enabled ? BackplaneDesign.faint : danger ? BackplaneDesign.bad : BackplaneDesign.text)
-            .padding(.horizontal, compact ? 10 : 14).frame(minHeight: compact ? 30 : 44)
+            .padding(.horizontal, compact ? 10 : 14).padding(.vertical, lines > 1 ? 6 : 0).frame(minHeight: compact ? 30 : 44)
             .background(solid ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
             .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(solid ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.7 : 1).contentShape(RoundedRectangle(cornerRadius: DRadius.control))

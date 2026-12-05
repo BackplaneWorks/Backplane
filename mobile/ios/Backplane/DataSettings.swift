@@ -370,10 +370,15 @@ private struct DataPermissionsSection: View {
         let until_revoked: Bool
 
         var context: String {
+            let thread = thread_title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let project = project_name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             switch scope {
-            case "this_project": project_name ?? ""
-            case "session": thread_title ?? Tr.k("approval.scope.session")
-            default: thread_title ?? ""
+            case "this_project":
+                return project.isEmpty ? Tr.k("approval.grants.project.scope") : Tr.approval_grants_project_named(project: project)
+            case "session", "until_time":
+                return thread.isEmpty ? Tr.k("approval.grants.thread.scope") : Tr.approval_grants_thread_named(thread: thread)
+            default:
+                return thread
             }
         }
 

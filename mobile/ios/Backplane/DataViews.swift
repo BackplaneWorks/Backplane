@@ -2777,6 +2777,7 @@ private struct DApprovalCard: Decodable {
     let outcome_args: [DPresenceArg]?
 
     var summary: String? { DPresenceArg.line(label_key, values: DPresenceArg.vars(args)) }
+    var tool: String? { DPresenceArg.vars(args)["action"]?.trimmingCharacters(in: .whitespacesAndNewlines) }
     var expiry: String? {
         expiry_label_key.flatMap { DPresenceArg.line($0, values: DPresenceArg.vars(expiry_args ?? [])) }
     }
@@ -2872,11 +2873,19 @@ struct DataAskCard: View {
                     case "allow_once":
                         Button(label) { answerApproval(card) }.buttonStyle(DButton(primary: true)).disabled(approvalBusy || client.conn != .online)
                     case "allow_session":
-                        Button(label) { answerApproval(card, scope: "session") }.buttonStyle(DButton()).disabled(approvalBusy || client.conn != .online)
+                        if let tool = card.tool, !tool.isEmpty {
+                            Button(Tr.approval_action_session_tool(tool: tool)) { answerApproval(card, scope: "session") }
+                                .buttonStyle(DButton(lines: 3)).disabled(approvalBusy || client.conn != .online)
+                        }
                     case "allow_project":
-                        Button(label) { answerApproval(card, scope: "this_project") }.buttonStyle(DButton()).disabled(approvalBusy || client.conn != .online)
+                        if let tool = card.tool, !tool.isEmpty, let project = DPresenceArg.vars(action.args)["project"], !project.isEmpty {
+                            Button(Tr.approval_action_project_tool(tool: tool, project: project)) { answerApproval(card, scope: "this_project") }
+                                .buttonStyle(DButton(lines: 3)).disabled(approvalBusy || client.conn != .online)
+                        }
                     case "allow_until":
-                        if !card.presets.isEmpty {
+                        if let tool = card.tool, !tool.isEmpty, !card.presets.isEmpty {
+                            Text(Tr.approval_action_longer_tool(tool: tool)).dui(13)
+                                .foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
                             Menu {
                                 ForEach(card.presets) { preset in
                                     if let title = DPresenceArg.line(action.label_key, values: DPresenceArg.vars(preset.args)) {

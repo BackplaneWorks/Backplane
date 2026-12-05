@@ -122,6 +122,10 @@ final class MoveHere: XCTestCase {
         XCTAssertTrue(app.staticTexts[expectedTask].waitForExistence(timeout: 40))
         let longer = app.buttons[lang == "ja" ? "長めに許可" : "Allow longer"]
         XCTAssertTrue(longer.waitForExistence(timeout: 20))
+        let lead = lang == "ja" ? "選んだ日時まで、このスレッドでの Bash 呼び出しをすべて許可します。" : "Allow all Bash calls in this thread until the selected time."
+        let session = lang == "ja" ? "このセッション中の Bash 呼び出しをすべて許可" : "Allow all Bash calls for this session"
+        XCTAssertTrue(app.staticTexts[lead].exists)
+        XCTAssertTrue(app.buttons[session].exists)
         shot(base + "before")
         longer.tap()
         let predicate = lang == "ja"
@@ -142,6 +146,7 @@ final class MoveHere: XCTestCase {
         permissions.tap()
         let active = app.staticTexts[lang == "ja" ? "有効" : "Active"]
         XCTAssertTrue(active.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts[lang == "ja" ? "Bub でのすべての呼び出し" : "All calls in Bub"].exists)
         shot(base + "granted")
         app.buttons[lang == "ja" ? "取り消す" : "Revoke"].tap()
         let confirm = app.buttons[lang == "ja" ? "取り消しを確定" : "Confirm revoke"]
