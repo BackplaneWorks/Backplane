@@ -156,34 +156,86 @@ pub fn build_resolve_op(
     })
 }
 
+/// Incremental fallback fold of only `UberOp` / `UberSet` events when `Bots` is not
+/// attached to the hub (e.g. standalone unit-test hubs). Each log line is scanned at
+/// most once, pre-filtered before JSON parsing, and bounded to 32 stores.
+struct UberFallbackCache {
+    seen: usize,
+    st: State,
+}
+
+static UBER_FALLBACK: std::sync::LazyLock<
+    std::sync::Mutex<Vec<(std::path::PathBuf, UberFallbackCache)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+async fn with_uber_state<R>(hub: &Arc<Hub>, f: impl FnOnce(&State) -> R) -> R {
+    if let Some(bots) = crate::bots::api::of(hub) {
+        let world = bots.world().await;
+        return f(&world.ub);
+    }
+    let path = hub.store.path().to_path_buf();
+    let len = hub.store.len();
+    let mut cache = UBER_FALLBACK.lock().unwrap_or_else(|e| e.into_inner());
+    let idx = if let Some(i) = cache.iter().position(|(p, _)| *p == path) {
+        i
+    } else {
+        if cache.len() >= 32 {
+            cache.remove(0);
+        }
+        cache.push((path, UberFallbackCache { seen: 0, st: State::new() }));
+        cache.len() - 1
+    };
+    let entry = &mut cache[idx].1;
+    if entry.seen > len {
+        *entry = UberFallbackCache { seen: 0, st: State::new() };
+    }
+    while entry.seen < len {
+        let to = (entry.seen + 4096).min(len);
+        if let Ok(lines) = hub.store.range(entry.seen, to) {
+            for line in lines {
+                if line.contains("\"UberOp\"") || line.contains("\"UberSet\"") {
+                    entry.st.apply_line(&line);
+                }
+            }
+        }
+        entry.seen = to;
+    }
+    f(&entry.st)
+}
+
+#[cfg(test)]
 fn fold_hub_state(hub: &Hub) -> State {
     let mut st = State::new();
     let len = hub.store.len();
     for at in (0..len).step_by(2000) {
         if let Ok(lines) = hub.store.range(at, (at + 2000).min(len)) {
             for line in lines {
-                st.apply_line(&line);
+                if line.contains("\"UberOp\"") || line.contains("\"UberSet\"") {
+                    st.apply_line(&line);
+                }
             }
         }
     }
     st
 }
 
-/// Gather live memory-conflict cards for `uid` from `hub`'s folded state + machine names.
+/// Gather live memory-conflict cards for `uid` from `hub`'s incremental `UberOp` fold + machine names.
 pub async fn conflict_cards_now(hub: &Arc<Hub>, uid: &str) -> Vec<MemoryConflictCard> {
-    let st = fold_hub_state(hub);
     let names = hub.mirrors().names();
     let here_name = crate::net::botnet::name().await;
-    conflict_cards_of(&st, uid, |mid| {
-        if mid == "local" {
-            return here_name.clone();
-        }
-        names
-            .iter()
-            .find(|(l, _)| l == mid)
-            .map(|(_, n)| n.clone())
-            .unwrap_or_else(|| mid.to_string())
+    with_uber_state(hub, |st| {
+        conflict_cards_of(st, uid, |mid| {
+            if mid == "local" {
+                return here_name.clone();
+            }
+            names
+                .iter()
+                .find(|(l, _)| l == mid)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| mid.to_string())
+        })
     })
+    .await
 }
 
 /// Commit a conflict-resolution `UberOp` (`resolve: true`) directly to `hub`'s event store,
@@ -199,19 +251,22 @@ pub async fn apply_resolve_op(
     if uid.is_empty() || key.is_empty() || origin.is_empty() {
         return Err("uid, key, and origin are required".into());
     }
-    let st = fold_hub_state(hub);
-    let next_n = st.bot_vv(uid).get(origin).copied().unwrap_or(0).saturating_add(1);
+    let (next_n, prev_ts) = with_uber_state(hub, |st| {
+        let next_n = st.bot_vv(uid).get(origin).copied().unwrap_or(0).saturating_add(1);
+        let prev_hlc = st
+            .settings
+            .get(&format!("uber.hlc.{uid}"))
+            .map(String::as_str)
+            .unwrap_or("");
+        let prev_ts: u64 = prev_hlc
+            .split('.')
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        (next_n, prev_ts)
+    })
+    .await;
     let now_s = crate::hub::now_ms() / 1000;
-    let prev_hlc = st
-        .settings
-        .get(&format!("uber.hlc.{uid}"))
-        .map(String::as_str)
-        .unwrap_or("");
-    let prev_ts: u64 = prev_hlc
-        .split('.')
-        .next()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
     let stamp_ts = now_s.max(prev_ts.saturating_add(1));
     let stamp = format!("{stamp_ts:010}.000000.{origin}");
     let ev = build_resolve_op(uid, key, chosen_value, ctx_rn, origin, next_n, &stamp, now_s);
@@ -418,5 +473,57 @@ mod tests {
         assert!(r3[0]["result"]["conflicts"].as_array().unwrap().is_empty());
         let st = fold_hub_state(&hub);
         assert!(st.settings["uber.r.bot-rpc.mem:pinout"].contains("rev2-lap"));
+    }
+
+    /// Regression: repeated `conflict_cards_now` calls (as issued on every GPUI view render)
+    /// must stay O(1) and never re-scan the event log from line 0.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn conflict_cards_now_stays_bounded_without_rescanning_large_log() {
+        let home = crate::plat::tmp::dir("mem-conflict-bounded");
+        let mut seed = String::new();
+        for i in 0..8_000 {
+            seed.push_str(&format!(
+                "{{\"$\":\"SettingSet\",\"key\":\"k.{}\",\"value\":\"payload-padding-0123456789-{i}\",\"at\":1}}\n",
+                i % 64
+            ));
+        }
+        seed.push_str(r#"{"$":"UberOp","uid":"bot-big","origin":"m1","n":1,"stamp":"0000000001.000000.m1","op":"{\"k\":\"mem\",\"key\":\"rail\",\"value\":\"v1\"}","at":10}"#);
+        seed.push('\n');
+        seed.push_str(r#"{"$":"UberOp","uid":"bot-big","origin":"m1","n":2,"stamp":"0000000005.000000.m1","op":"{\"k\":\"mem\",\"key\":\"rail\",\"value\":\"v2-desk\",\"ctx\":\"m1.1\"}","at":20}"#);
+        seed.push('\n');
+        seed.push_str(r#"{"$":"UberOp","uid":"bot-big","origin":"m2","n":1,"stamp":"0000000003.000000.m2","op":"{\"k\":\"mem\",\"key\":\"rail\",\"value\":\"v2-lap\",\"ctx\":\"m1.1\"}","at":25}"#);
+        seed.push('\n');
+        std::fs::write(home.join("events.jsonl"), seed).unwrap();
+
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: home.to_path_buf(),
+                version: "0.18.0".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+
+        // Warm incremental cache once.
+        let first = conflict_cards_now(&hub, "bot-big").await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].key, "rail");
+
+        // 200 back-to-back calls must do zero log rescans and complete well under a second.
+        let t0 = std::time::Instant::now();
+        for _ in 0..200 {
+            let cards = conflict_cards_now(&hub, "bot-big").await;
+            assert_eq!(cards.len(), 1);
+        }
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "200 conflict_cards_now calls took {:?} (expected O(1) incremental lookup)",
+            t0.elapsed()
+        );
     }
 }
