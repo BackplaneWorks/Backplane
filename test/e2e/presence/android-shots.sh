@@ -165,8 +165,10 @@ miss() { echo "NOT CAPTURED $state: $1"; $E adb exec-out screencap -p > "$OUT/an
 # the two-hub rig (states.py) on its way to HOLD: started, not waited for
 rig_start() {
   W=$(mktemp -d "$BP_TMP/bp-presence-android.XXXXXX"); cp "$HUB" "$W/hub"; mkfifo "$W/in"
+  local driver="$HERE/states.py" args=(hold "$1")
+  case "$1" in delivery|conflict) driver="$HERE/android-m3b-rig.py"; args=("$1");; esac
   env -u DISPLAY -u WAYLAND_DISPLAY -u BACKPLANE_AGENT_OWNER PRESENCE_PORT_A=$PA PRESENCE_PORT_B=$PB PRESENCE_DRAIN_GATE="$W/go" \
-    python3 -I "$HERE/states.py" "$W/hub" "$W" hold "$1" < "$W/in" > "$W/rig.out" 2>&1 & RIG=$!
+    python3 -I "$driver" "$W/hub" "$W" "${args[@]}" < "$W/in" > "$W/rig.out" 2>&1 & RIG=$!
   exec 9> "$W/in"
 }
 # until the rig holds HOLD (its JSON line; looked for every 0.2 s: `draining` is short); 1 (and the rig stopped) when it never did
@@ -415,6 +417,7 @@ ask() {   # ask LANG allow|skip
     # Needs you holds it: the section's head is drawn with it, the list does not say all is clear, and a count is drawn (the pane's, the section's)
     w=$(words "$L" sidebar.sections.needs); grep -q -i -x -F "$w" "$f.txt" || { echo "FAIL $f.txt: no \"$w\" head over the item"; bad="$bad prompt-$L-$how-head"; }
     for w in "$(words "$L" mobile.inbox.clear)" "$(words "$L" mobile.inbox.clear.note)"; do grep -n -x -F "$w" "$f.txt" && { echo "FAIL $f.txt: the list says \"$w\" over the item"; bad="$bad prompt-$L-$how-clear"; }; done
+    grep -qx 'hub-a' "$f.txt" && ! grep -q '10\.0\.2\.2:' "$f.txt" || bad="$bad prompt-$L-header"
     n=$(grep -c -x 1 "$f.txt"); [ "$n" -ge 2 ] || { echo "FAIL $f.txt: the item is not counted (the Focus pane's 1 and the section's 1: $n found)"; bad="$bad prompt-$L-$how-count"; }
     clean "$f" "$mid" || bad="$bad prompt-$L-$how-before-raw"
     if [ "$how" = allow ]; then btn=$allow; else btn=$skip; fi
@@ -612,7 +615,131 @@ tools() {
   stop_rig
 }
 
+# Ask the data/1 rig for live evidence. The first JSON line contains pairing
+# credentials and stays in the temporary rig directory.
+m3b_query() {
+  local count line
+  count=$(grep -c '^{' "$W/rig.out")
+  printf '%s\n' "$*" >&9
+  for _ in $(seq 600); do
+    if [ "$(grep -c '^{' "$W/rig.out")" -gt "$count" ]; then
+      line=$(grep '^{' "$W/rig.out" | tail -1)
+      printf '%s\n' "$line"
+      ! printf '%s\n' "$line" | grep -q '"error":'
+      return
+    fi
+    kill -0 "$RIG" 2>/dev/null || return 1
+    sleep 0.3
+  done
+  return 1
+}
+
+m3b_capture() {
+  local f="$OUT/android-$state-$1-$2"
+  pic "$f"
+  clean "$f" && ! grep -n -E '(delivery|memory\.conflict)\.[a-z]' "$f.txt" || bad="$bad $state-$1-$2-text"
+  shift 2
+  for expected in "$@"; do
+    grep -qxF "$expected" "$f.txt" || { echo "FAIL $f.txt: missing $expected"; bad="$bad $f"; }
+  done
+}
+
+m3b_send() {
+  local p
+  p=$(ui edit) || return 1
+  tap $p
+  $A input text "${2// /%s}"
+  tapt "$(words "$1" composer.send)" || return 1
+  if $A dumpsys input_method | grep -q "mInputShown=true"; then $A input keyevent KEYCODE_BACK; fi
+}
+
+delivery_looks() {
+  local l=$1 thread before remove edit wait failed text delivered big log
+  log="$OUT/android-delivery-$l.hub.jsonl"
+  before="$OUT/android-delivery-$l-before.txt"
+  : > "$log"
+  thread=$(grep '^{' "$W/rig.out" | head -1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["thread"])')
+  [ -n "$thread" ] || return 1
+  remove=$(words "$l" delivery.action.remove); edit=$(words "$l" delivery.action.edit)
+  wait=$(words "$l" delivery.home.asleep | sed 's/{machine}/hub-b/g;s/{bot}/Bub/g')
+  failed=$(words "$l" delivery.failed.too.large | sed 's/{bot}/Bub/g')
+  text=PCB; delivered=DFM; big=BOM
+  $A "am start -n $ACT -d 'bpgpui://thread/$thread'" >/dev/null 2>&1
+  sleep 3
+  m3b_query sleep >> "$log" || return 1
+  m3b_query queue >> "$log" || return 1
+  m3b_send "$l" "$text" && want "$wait" exact || return 1
+  m3b_query queue >> "$log" || return 1
+  m3b_capture "$l" before "$wait" "$text" "$edit" "$remove"
+  for label in "$edit" "$remove" "$text"; do
+    [ "$(grep -cxF "$label" "$before")" = 1 ] || bad="$bad delivery-$l-duplicate"
+  done
+  tapt "$remove" || return 1
+  m3b_query queue >> "$log" || return 1
+  m3b_capture "$l" removed
+  grep -qxF -e "$wait" -e "$text" "$OUT/android-delivery-$l-removed.txt" && bad="$bad delivery-$l-remains"
+  m3b_query queue >> "$log" || return 1
+  m3b_send "$l" "$delivered" && want "$wait" exact || return 1
+  m3b_query queue >> "$log" || return 1
+  m3b_capture "$l" awaiting-home "$wait" "$delivered"
+  m3b_query wake "$delivered" >> "$log" || return 1
+  want "$delivered" exact || return 1
+  sleep 3
+  m3b_capture "$l" delivered "$delivered"
+  grep -qxF "$wait" "$OUT/android-delivery-$l-delivered.txt" && bad="$bad delivery-$l-still-waiting"
+  m3b_query big "$big" >> "$log" || return 1
+  want "$failed" exact || return 1
+  m3b_capture "$l" too-large "$failed" "$big" "$edit" "$remove"
+}
+
+conflict_looks() {
+  local l=$1 log="$OUT/android-conflict-$1.hub.jsonl" keep other head
+  keep=$(words "$l" memory.conflict.keep | sed 's/{machine}/hub-a/g')
+  other=$(words "$l" memory.conflict.keep | sed 's/{machine}/hub-b/g')
+  head=$(words "$l" sidebar.sections.needs)
+  [ "$l" != en ] || head=${head^^}
+  m3b_query before > "$log" || return 1
+  want "$keep" exact || return 1
+  m3b_capture "$l" before "$keep" "$other" "$head" "0.12 mm" "0.15 mm"
+  [ "$(grep -cx 1 "$OUT/android-conflict-$l-before.txt")" -ge 2 ] || bad="$bad conflict-$l-counts"
+  tapt "$keep" || return 1
+  m3b_query after >> "$log" || return 1
+  python3 - "$log" <<'CHECK' || return 1
+import json, sys
+with open(sys.argv[1], encoding="utf8") as f:
+    before, after = [json.loads(line)["reply"] for line in f]
+assert before["legacy"]["result"]["conflicts"]
+assert not after["legacy"]["result"]["conflicts"]
+assert before["promoted"]["result"]["conflicts"] == after["promoted"]["result"]["conflicts"]
+event = json.loads(after["legacyEvents"][-1]["op"])
+assert event["resolve"] is True and event["value"] == "0.12 mm"
+CHECK
+  m3b_capture "$l" resolved
+  grep -qxF "$keep" "$OUT/android-conflict-$l-resolved.txt" && bad="$bad conflict-$l-remains"
+}
+
+m3b_looks() {
+  local l mark
+  for l in en ja; do
+    rig "$state" || continue
+    if [ "$l" = ja ]; then
+      mark="プロジェクトはまだありません"
+      lang "Language" "日本語" && home "$mark" || miss "language switch failed"
+    fi
+    if [ "$state" = delivery ]; then
+      delivery_looks "$l" || miss "delivery proof stopped ($l)"
+    else
+      conflict_looks "$l" || miss "conflict proof stopped ($l)"
+    fi
+    if [ "$l" = ja ]; then lang "言語" "English"; fi
+    home "No projects yet" >/dev/null
+    unpair
+    stop_rig
+  done
+}
+
 for state in $STATES; do
+  if [ "$state" = delivery ] || [ "$state" = conflict ]; then m3b_looks; continue; fi
   if [ "$state" = prompt ]; then for how in ${PROMPT_HOW:-allow skip}; do for l in ${PROMPT_LANGS:-en ja}; do ask "$l" "$how"; done; done; continue; fi
   if [ "$state" = cost ]; then cost; continue; fi
   if [ "$state" = onemove ]; then onemove; continue; fi

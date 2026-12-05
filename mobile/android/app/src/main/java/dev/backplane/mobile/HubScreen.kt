@@ -78,7 +78,7 @@ internal fun HubScreen(back: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         DBar(Msg.android_hub, back)
         Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            DMono(DataClient.hubName, dcs.onSurfaceVariant, 12)
+            DMono(DataClient.hubAddr, dcs.onSurfaceVariant, 12)   // where the hub is reached: these requests go to its address
             Text(Tr.t(panel.text), Modifier.testTag("hub.text"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
             panel.actions.forEach { a -> DBtn(Tr.t(a.label), false, !busy, Modifier.fillMaxWidth().testTag("hub.action.${a.id}")) { asking = a } }
             if (answer.isNotEmpty()) Text(Tr.t(answer), Modifier.testTag("hub.answer"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp)

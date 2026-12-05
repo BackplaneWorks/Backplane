@@ -255,7 +255,49 @@ data class DHistory(val count: Int = 0, val live: List<DThread> = emptyList(), v
 
 /** A row of the queue strip over the composer (`thread.queue`, docs/PHONE-DATA.md), the hub's or this phone's own outbox's. */
 data class QButton(val label: String, val action: String, val value: String)
-data class QRow(val msg: String, val tag: String, val text: String, val buttons: List<QButton>)
+data class QRow(val msg: String, val tag: String, val text: String, val buttons: List<QButton>, val delivery: DDelivery? = null) {
+    /** What the row says of the message: with a status line under it, the message's own first line (the hub's `Refused` text ends in its own
+     *  English reason in brackets, which the status line says in the person's language); else the hub's text as it is. */
+    fun shownText(): String {
+        if (delivery == null) return text
+        val whole = buttons.firstOrNull { it.action == "o-edit" }?.value?.substringAfter('\u001f', "") ?: ""
+        return whole.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(200) ?: text
+    }
+    fun buttonLabel(button: QButton): String = when {
+        delivery != null && button.action == "o-edit" -> Tr.key("delivery.action.edit")
+        delivery != null && button.action == "o-remove" -> Tr.key("delivery.action.remove")
+        else -> Tr.t(button.label)
+    }
+
+    companion object {
+        fun parse(row: JSONObject): QRow {
+            val b = row.optJSONArray("buttons")
+            return QRow(row.optString("msg"), row.optString("tag"), row.optString("text"),
+                if (b == null) emptyList() else (0 until b.length()).mapNotNull { b.optJSONObject(it) }.map { QButton(it.optString("label"), it.optString("action"), it.optString("value")) },
+                parseDelivery(row.optJSONObject("delivery")))
+        }
+        fun list(a: JSONArray?): List<QRow> = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map(::parse)
+    }
+}
+
+/** Where a held message stands (the delivery ladder: present/delivery.rs, on a `thread.queue` row as `delivery`): the row's status line.
+ *  The hub sends a key and values; this app says them ([HubSays]). The row keeps its one Edit and Remove: the ladder's own `edit`,
+ *  `remove` and `cancel` are those two presses, and `wait` is no press at all, so none of them is drawn again. Pure: DeliveryLineTest. */
+data class DDelivery(val state: String, val labelKey: String, val args: Map<String, Any>, val tone: String, val actions: List<DSaidAction>) {
+    /** The status line; null when this build cannot say it whole (an unknown key, a value missing): then nothing is drawn under the row. */
+    fun line(recipient: String? = null): String? {
+        val values = if (!recipient.isNullOrBlank() && args["bot"] is String) args + ("bot" to recipient) else args
+        return HubSays.line(labelKey, values)
+    }
+    /** Not sent, and it will not go as it is: the line is drawn in the error colour. */
+    val failed: Boolean get() = tone == "attention"
+    /** What the ladder offers that the row's own buttons do not already do (Choose another machine), with words: id and label. */
+    fun extra(): List<Pair<String, String>> = actions.filter { it.id == "choose_machine" }.mapNotNull { a -> HubSays.line(a.labelKey)?.let { a.id to it } }
+
+}
+fun parseDelivery(o: JSONObject?): DDelivery? = o?.takeIf { it.optString("label_key").isNotEmpty() }?.let {
+    DDelivery(it.str("state"), it.str("label_key"), HubSays.args(it.optJSONArray("args")), it.str("tone"), saidActions(it.optJSONArray("allowed_actions")))
+}
 
 /** The designated home machine for Bub and shared state (docs/PHONE-DATA.md, The home). */
 data class DHomeMoving(val to: String, val state: String, val step: String = "", val note: String = "")
@@ -420,6 +462,40 @@ data class DSecondMachinePrompt(val labelKey: String, val hintKey: String, val a
 }
 fun parseSecondMachinePrompt(o: JSONObject?): DSecondMachinePrompt? = o?.takeIf { it.optString("label_key").isNotEmpty() }?.let {
     DSecondMachinePrompt(it.str("label_key"), it.str("settings_hint_key"), HubSays.args(it.optJSONArray("args")), it.str("target_mid"), saidActions(it.optJSONArray("allowed_actions")), it.str("revision"))
+}
+
+/** A memory edited on two machines (feature `memconflicts`, present/mem_conflict.rs; `bot.memory.conflicts {uid}`): a Needs-you item that
+ *  asks which version to keep. Its sentence, then one choice per machine: what that machine's version says (enough to choose by) and its
+ *  button, "Keep the one from <machine>". [key] and a choice's [Choice.rn] go back with the press (`bot.memory.resolve`); the revision
+ *  name is never drawn. Pure: MemConflictTest. */
+data class DMemConflict(val key: String, val labelKey: String, val args: Map<String, Any>, val choices: List<Choice>) {
+    /** One machine's version: [preview] its value as text, [at] when it was written (unix seconds or ms, 0 unknown), [keepKey]/[keepArgs] its button's words. */
+    data class Choice(val rn: String, val machine: String, val at: Long, val preview: String, val keepKey: String, val keepArgs: Map<String, Any>) {
+        fun keep(): String? = HubSays.line(keepKey, keepArgs)
+        /** When it was written, as the phone writes a day and a time; null when the hub did not say. */
+        fun time(locale: java.util.Locale = HubSays.locale, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String? =
+            at.takeIf { it > 0 }?.let { HubSays.dateTime(if (it < 100_000_000_000L) it * 1000 else it, locale, zone) }
+    }
+    fun text(): String? = HubSays.line(labelKey, args)
+    /** The choices that can be pressed: a revision to send and words for the button. */
+    fun shownChoices(): List<Choice> = choices.filter { it.rn.isNotEmpty() && it.keep() != null }
+    /** Drawn only with its sentence and at least two versions to choose between (one choice is no choice). */
+    val shown: Boolean get() = key.isNotEmpty() && text() != null && shownChoices().size >= 2
+    companion object {
+        /** A version's value as text: a string as it is, nothing for null, anything else as its JSON. */
+        fun preview(v: Any?): String = when (v) { null, JSONObject.NULL -> ""; is String -> v.trim(); else -> v.toString() }
+        fun parse(o: JSONObject?): DMemConflict? {
+            if (o == null || o.optString("key").isEmpty() || o.optString("label_key").isEmpty()) return null
+            val acts = o.optJSONArray("allowed_actions"); val vs = o.optJSONArray("versions")
+            val keeps = if (acts == null) emptyList() else (0 until acts.length()).mapNotNull { acts.optJSONObject(it) }
+            val choices = if (vs == null) emptyList() else (0 until vs.length()).mapNotNull { vs.optJSONObject(it) }.map { v ->
+                val rn = v.optString("rn"); val a = keeps.firstOrNull { it.optString("rn") == rn }
+                Choice(rn, v.optJSONObject("machine")?.optString("name") ?: "", v.optLong("at"), preview(v.opt("value")), a?.optString("label_key") ?: "", HubSays.args(a?.optJSONArray("args")))
+            }
+            return DMemConflict(o.str("key"), o.str("label_key"), HubSays.args(o.optJSONArray("args")), choices)
+        }
+        fun list(a: JSONArray?): List<DMemConflict> = if (a == null) emptyList() else (0 until a.length()).mapNotNull { parse(a.optJSONObject(it)) }
+    }
 }
 
 /** The Cloud VM's price before it is made (`costCard` on a Machines page row, docs/PHONE-DATA.md): one catalog line of two, broken where
