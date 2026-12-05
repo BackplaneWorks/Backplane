@@ -186,6 +186,67 @@ struct DataSectionHead: View {
         }.padding(.leading, 14).padding(.trailing, 12).padding(.top, 10).dChromeCap().accessibilityIdentifier("data.section." + s.id)
     }
 }
+extension Home {
+    /// The Needs-you section's head with a prompt drawn under it: one more in its count. Every other section as the hub sent it.
+    static func counted(_ s: DSection, prompt: Bool) -> DSection {
+        guard prompt, s.id == "needs" else { return s }
+        var out = s; out.count = needsBadge(s.count, prompt: true); return out
+    }
+}
+/// The Needs-you head for a prompt when the hub lists nothing else that needs the person: the section's own head (its glyph, title and count).
+struct DataPromptHead: View {
+    let count: Int
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: dGlyphSymbol("circle-alert")).font(.system(size: 11, weight: .medium)).foregroundStyle(dGlyphColor(dHeadTone("needs"))).frame(width: 16).accessibilityHidden(true)
+            Text(Tr.t("Needs you").uppercased()).dmono(11, bold: true).foregroundStyle(BackplaneDesign.bad).lineLimit(1)
+            Text(verbatim: "\(count)").dmono(11).foregroundStyle(BackplaneDesign.faint)
+            Spacer(minLength: 4)
+        }.frame(minHeight: 32).padding(.leading, 14).padding(.trailing, 12).padding(.top, 10).dChromeCap()
+            .accessibilityElement(children: .combine).accessibilityIdentifier("data.section.needs")
+    }
+}
+/// The second-machine prompt as a Needs-you item (docs/PHONE-DATA.md): its sentence on two lines, Allow and Not now, and where to change
+/// it later. A press answers the hub (`prompt.second_machine.act`); the item goes with the answer or the hub's push.
+struct DataSecondPromptCard: View {
+    let client: DataClient; let card: DSecondPrompt.Card
+    @State private var busy = false
+    @State private var error = ""
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "desktopcomputer").font(.system(size: 14, weight: .medium)).foregroundStyle(BackplaneDesign.bad)
+                .frame(width: 18, height: 20).padding(.leading, 14).padding(.top, 8).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(card.lines.enumerated()), id: \.offset) { i, line in
+                        Text(line).dui(15, weight: i == card.lines.count - 1 ? .semibold : .regular).foregroundStyle(BackplaneDesign.text)
+                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.accessibilityElement(children: .combine).accessibilityIdentifier("data.prompt.second.text")
+                HStack(spacing: 6) {
+                    ForEach(card.buttons) { b in
+                        Button(b.label) { press(b.id) }.buttonStyle(DButton(primary: b.primary, compact: true)).disabled(busy)
+                            .accessibilityIdentifier(b.primary ? "data.prompt.second.allow" : "data.prompt.second.skip")
+                    }
+                    Spacer(minLength: 0)
+                }.padding(.top, 8)
+                if let hint = card.hint {
+                    Text(hint).dui(12).foregroundStyle(BackplaneDesign.dim).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 8).accessibilityIdentifier("data.prompt.second.hint")
+                }
+                if !error.isEmpty { Text(error).dmono(11).foregroundStyle(BackplaneDesign.bad).lineLimit(2).padding(.top, 4).accessibilityIdentifier("data.prompt.second.error") }
+            }.padding(.trailing, 12).padding(.top, 7).padding(.bottom, 10).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .contain).accessibilityIdentifier("data.prompt.second")
+    }
+    private func press(_ action: String) {
+        busy = true; error = ""
+        Task {
+            do { try await client.secondPromptAct(action) } catch { self.error = (error as? DError)?.message ?? error.localizedDescription }
+            busy = false
+        }
+    }
+}
 /// Inline note section (e.g. `stale` / Idle): names idle projects + borderless 1-tap Settle button right in Focus.
 struct DataNoteSection: View {
     let s: DSection; var onHeadAct: ((DSecAction) -> Void)? = nil

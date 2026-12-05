@@ -7,6 +7,10 @@
 #                                    -> out/ios-movehere-LANG-{1-before,2-pressed,2-after}.png and -ui.txt (the labels the app drew)
 #   ios-mac.sh dismiss LANG PORT    the token on stdin (hub A held in `failed`); the same UI test presses the line's × on the main list:
 #                                    -> out/ios-failed-LANG-{dismiss-before,dismissed}.png and ios-dismiss-LANG-ui.txt
+#   ios-mac.sh prompt LANG PORT ACT  the token on stdin (hub A held in `prompt`); the UI test presses the second-machine prompt's button
+#                                    (ACT: allow | skip): -> out/ios-prompt-LANG-ACT-{1-before,2-after}.png and -ui.txt
+#   ios-mac.sh machines LANG PORT STATE  the token on stdin; Settings > Machines & devices of the held STATE, nothing pressed:
+#                                    -> out/ios-machines-STATE-LANG-{1-top,2-move,3-cost}.png and -ui.txt
 #   ios-mac.sh down                  stop the app, shut the simulator down
 # The simulator reaches hub A as 127.0.0.1:PORT through the driver's ssh -R. The token goes to the app in its environment only (BACKPLANE_LINK).
 set -u
@@ -49,21 +53,22 @@ shoot)
     done
   done
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1 ;;
-movehere|dismiss)
-  T=testMoveHere; [ "$1" = dismiss ] && T=testDismiss
-  K=$1; L=$2; PORT=$3; IFS= read -r TOK; U=$(udid); [ -n "$U" ] || exit 3
+movehere|dismiss|prompt|machines)
+  T=testMoveHere; [ "$1" = dismiss ] && T=testDismiss; [ "$1" = prompt ] && T=testPrompt; [ "$1" = machines ] && T=testMachines
+  K=$1; L=$2; PORT=$3; X=${4:-}; IFS= read -r TOK; U=$(udid); [ -n "$U" ] || exit 3
+  UI=$O/ios-$K-$L-ui.txt; [ "$K" = prompt ] && UI=$O/ios-prompt-$L-$X-ui.txt; [ "$K" = machines ] && UI=$O/ios-machines-$X-$L-ui.txt
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1; xcrun simctl uninstall "$U" "$APP_ID" 2>/dev/null; xcrun simctl install "$U" "$APP" || exit 3
   cd "$D/ios-uitest" || exit 1
   # TEST_RUNNER_<name> reaches the test as <name>: the token stays in the environment
-  TEST_RUNNER_BP_LINK="http://127.0.0.1:$PORT/#token=$TOK" TEST_RUNNER_BP_LANG="$L" TEST_RUNNER_BP_OUT="$O" TEST_RUNNER_BP_APP="$APP_ID" \
-    xcodebuild -project PresenceUITests.xcodeproj -scheme PresenceUITests -destination "id=$U" -derivedDataPath build/dd -only-testing:PresenceUITests/MoveHere/$T test-without-building > "$O/$K-$L.log" 2>&1
+  TEST_RUNNER_BP_LINK="http://127.0.0.1:$PORT/#token=$TOK" TEST_RUNNER_BP_LANG="$L" TEST_RUNNER_BP_OUT="$O" TEST_RUNNER_BP_APP="$APP_ID" TEST_RUNNER_BP_ACT="$X" TEST_RUNNER_BP_STATE="$X" \
+    xcodebuild -project PresenceUITests.xcodeproj -scheme PresenceUITests -destination "id=$U" -derivedDataPath build/dd -only-testing:PresenceUITests/MoveHere/$T test-without-building > "$O/$K-$L$X.log" 2>&1
   rc=$?
-  grep -E "error:|Test Case .*(passed|failed)|XCTAssert" "$O/$K-$L.log" | sed "s/token=[A-Za-z0-9_-]*/token=…/g" | head -12
-  cat "$O/ios-$K-$L-ui.txt" 2>/dev/null
+  grep -E "error:|Test Case .*(passed|failed)|XCTAssert" "$O/$K-$L$X.log" | sed "s/token=[A-Za-z0-9_-]*/token=…/g" | head -12
+  cat "$UI" 2>/dev/null
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1
   [ $rc = 0 ] || exit 6 ;;
 down)
   U=$(udid); [ -n "$U" ] || exit 0
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1; xcrun simctl uninstall "$U" "$APP_ID" 2>/dev/null; xcrun simctl shutdown "$U" 2>/dev/null; echo "simulator down" ;;
-*) echo "usage: ios-mac.sh build|up|shoot STATE PORT|movehere LANG PORT|dismiss LANG PORT|down"; exit 64 ;;
+*) echo "usage: ios-mac.sh build|up|shoot STATE PORT|movehere LANG PORT|dismiss LANG PORT|prompt LANG PORT ACT|machines LANG PORT STATE|down"; exit 64 ;;
 esac

@@ -686,20 +686,40 @@ struct DHome: Decodable, Equatable {
 /// A bot's presence (feature `presence`, docs/PHONE-DATA.md): where it lives, where it works and its one line. The hub names the line by
 /// catalog key (`label_key`) with its values (`args`); this app says it in its own language. Nothing here is decided by the phone.
 struct DPresenceArg: Decodable, Equatable {
-    let k: String; let text: String?; let number: Int64?; let asTime: Bool
-    enum CodingKeys: String, CodingKey { case k, v, `as` }
+    let k: String; let text: String?; let number: Int64?
+    /// The value as a number, whole or not (money in minor units may be a fraction of one: 1.8).
+    let amount: Double?
+    /// How the value is written: "" as it is, "time", "datetime", "money" (docs/PHONE-DATA.md).
+    let kind: String; let currency: String
+    var asTime: Bool { kind == "time" }
+    enum CodingKeys: String, CodingKey { case k, v, `as`, currency }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         k = c.str(.k); number = try? c.decode(Int64.self, forKey: .v); text = try? c.decode(String.self, forKey: .v)
-        asTime = ((try? c.decode(String.self, forKey: .as)) ?? "") == "time"
+        kind = (try? c.decode(String.self, forKey: .as)) ?? ""; currency = (try? c.decode(String.self, forKey: .currency)) ?? ""
+        // (a typed value that came as the number's text, "1.8", is that number)
+        amount = (try? c.decode(Double.self, forKey: .v)) ?? (kind.isEmpty ? nil : text.flatMap { Double($0) })
     }
-    /// The value as the catalog takes it: a time as this phone's clock writes it.
-    var value: String {
-        if asTime, let ms = number {
+    /// The value as the catalog takes it: a time as this phone's clock writes it, a day and time and money as its locale does. Nil when the
+    /// hub sent none this build can write (the line then keeps its `{name}` and is not drawn).
+    var written: String? {
+        switch kind {
+        case "time":
+            guard let ms = amount else { return nil }
             let fmt = DateFormatter(); fmt.timeZone = .current; fmt.dateFormat = "HH:mm"
-            return fmt.string(from: Date(timeIntervalSince1970: Double(ms) / 1000.0))
+            return fmt.string(from: Date(timeIntervalSince1970: ms / 1000.0))
+        case "datetime": return amount.map { Tr.dateTime(ms: $0) }
+        case "money": return amount.map { Tr.money(minor: $0, currency: currency) }
+        default:
+            if let text { return text }
+            if let number { return String(number) }
+            return amount.map { String($0) }
         }
-        return text ?? number.map(String.init) ?? ""
+    }
+    var value: String { written ?? "" }
+    /// The values of a line by name; a value that cannot be written is left out, so its `{name}` stays and the line is not drawn.
+    static func vars(_ args: [DPresenceArg]) -> [String: String] {
+        Dictionary(args.compactMap { a in a.written.map { (a.k, $0) } }, uniquingKeysWith: { a, _ in a })
     }
 }
 struct DPresenceAction: Decodable, Equatable { let id: String; let label_key: String }
@@ -728,8 +748,7 @@ struct DPresence: Decodable, Equatable {
     /// The line to draw, nil while there is nothing to know or for a key this build has no words for (never a key on screen).
     func line() -> (text: String, isError: Bool)? {
         guard attention, !labelKey.isEmpty else { return nil }
-        let text = Tr.f(labelKey, Dictionary(args.map { ($0.k, $0.value) }, uniquingKeysWith: { a, _ in a }))
-        return text == labelKey ? nil : (text, tone == "bad")
+        return Tr.said(labelKey, DPresenceArg.vars(args)).map { ($0, tone == "bad") }
     }
     func offers(_ id: String) -> Bool { actions.contains { $0.id == id } }
     /// Where the bot lives, with what that machine is: "Desktop (this computer)", "cloud-vm (Cloud VM)".
@@ -755,9 +774,56 @@ struct DFleet: Decodable, Equatable {
         calm = (try? c.decode(Bool.self, forKey: .calm)) ?? false
     }
     func line() -> (text: String, attention: Bool)? {
-        guard !labelKey.isEmpty else { return nil }
-        let text = Tr.f(labelKey, Dictionary(args.map { ($0.k, $0.value) }, uniquingKeysWith: { a, _ in a }))
-        return (text == labelKey || text.contains("{")) ? nil : (text, tone == "attention")
+        return Tr.said(labelKey, DPresenceArg.vars(args)).map { ($0, tone == "attention") }
+    }
+}
+/// The second-machine prompt (feature `secondmachine`, docs/PHONE-DATA.md): a machine paired after the bot got its home, and the question
+/// whether the bot may run builds and tools there. A Needs-you item; the hub names every word by key and the phone decides nothing.
+struct DSecondPrompt: Decodable, Equatable {
+    let labelKey: String; let hintKey: String; let args: [DPresenceArg]; let targetMid: String
+    let actions: [DPresenceAction]; let revision: String
+    enum CodingKeys: String, CodingKey { case label_key, settings_hint_key, args, target_mid, allowed_actions, revision }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        labelKey = c.str(.label_key); hintKey = c.str(.settings_hint_key); targetMid = c.str(.target_mid); revision = c.str(.revision)
+        args = (try? c.decode([DPresenceArg].self, forKey: .args)) ?? []
+        actions = (try? c.decode([DPresenceAction].self, forKey: .allowed_actions)) ?? []
+    }
+    struct Button: Equatable, Identifiable { let id: String; let label: String; let primary: Bool }
+    struct Card: Equatable { let lines: [String]; let buttons: [Button]; let hint: String? }
+    /// What is drawn: the sentence line by line (the catalog breaks it between its two sentences), the buttons the hub offers that this
+    /// build has words for (Allow is the primary one), and the hint. Nil, and nothing drawn, for a sentence this build cannot say whole or
+    /// with nothing to press.
+    var card: Card? {
+        guard !targetMid.isEmpty, let text = Tr.said(labelKey, DPresenceArg.vars(args)) else { return nil }
+        let buttons = actions.compactMap { a -> Button? in
+            guard a.id == "allow_tools" || a.id == "not_now", let label = Tr.said(a.label_key) else { return nil }
+            return Button(id: a.id, label: label, primary: a.id == "allow_tools")
+        }
+        guard !buttons.isEmpty else { return nil }
+        return Card(lines: text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }, buttons: buttons, hint: Tr.said(hintKey))
+    }
+}
+/// `prompt.second_machine.act`'s answer: what was decided for that machine, and the next prompt (none: null).
+struct DSecondPromptReply: Decodable { let mid: String?; let decision: String?; let prompt: DSecondPrompt? }
+/// The Cloud VM's price before it is made (`costCard` on a Machines row, docs/PHONE-DATA.md): one catalog line, its prices as money in
+/// minor units that this phone writes. Only stated: the row's own button is the press.
+struct DCostCard: Decodable, Equatable {
+    let labelKey: String; let args: [DPresenceArg]
+    enum CodingKeys: String, CodingKey { case label_key, args }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        labelKey = c.str(.label_key); args = (try? c.decode([DPresenceArg].self, forKey: .args)) ?? []
+    }
+    /// The two lines: the specs and prices, then who bills (the catalog line breaks there). Nil for a line this build cannot say whole.
+    var lines: (price: String, billing: String?)? {
+        var vars = DPresenceArg.vars(args)
+        // the memory is sent as a bare count of gigabytes: with its unit, as the desktop and the web client write it
+        if let m = vars["memory"], Double(m) != nil { vars["memory"] = m + " GB" }
+        guard let text = Tr.said(labelKey, vars) else { return nil }
+        let parts = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard let first = parts.first else { return nil }
+        return (first, parts.count > 1 ? parts.dropFirst().joined(separator: " ") : nil)
     }
 }
 /// `presence.act`'s answer: the presence after it, and `stale` when the press was on a state that had changed (nothing was done).

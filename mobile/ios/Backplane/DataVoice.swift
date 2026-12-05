@@ -62,6 +62,10 @@ struct DVoiceRow: Identifiable {
     var sub = false
     /// a checklist row (the hub's `step`): "done" or "todo"; "" for any other row
     var step = ""
+    /// the price of what this row's button makes (the hub's `costCard` on the Machines page's Cloud VM rows): stated, never pressed
+    var costCard: DCostCard? = nil
+    /// Whether any of these rows offers a press of `action` (the Machines rows' own Move back, so that the move is offered once).
+    static func offers(_ rows: [DVoiceRow], action: String) -> Bool { rows.contains { $0.buttons.contains { $0.action == action } } }
     /// The mark before a checklist row's label: a check when done, an open ring when to do.
     static func stepMark(_ step: String) -> String { step == "done" ? "\u{2713}" : step == "todo" ? "\u{25CB}" : "" }
     /// A note of several lines (each line is one sentence of the catalog): each line in the person's language.
@@ -75,7 +79,8 @@ struct DVoiceRow: Identifiable {
             DVoiceRow(id: i, label: r["label"] as? String ?? "", note: r["note"] as? String ?? "", tone: r["tone"] as? String ?? "",
                       buttons: (r["buttons"] as? [[String: Any]] ?? []).map { ($0["label"] as? String ?? "", $0["action"] as? String ?? "", $0["value"] as? String ?? "", $0["on"] as? Bool ?? false) },
                       fields: (r["fields"] as? [[String: Any]] ?? []).map(DVoiceField.init),
-                      qr: r["qr"] as? [String] ?? [], qrnote: r["qrnote"] as? String ?? "", copy: r["copy"] as? String ?? "", adv: r["adv"] as? Bool ?? false, head: r["head"] as? Bool ?? false, intro: r["intro"] as? Bool ?? false, sub: r["sub"] as? Bool ?? false, step: r["step"] as? String ?? "")
+                      qr: r["qr"] as? [String] ?? [], qrnote: r["qrnote"] as? String ?? "", copy: r["copy"] as? String ?? "", adv: r["adv"] as? Bool ?? false, head: r["head"] as? Bool ?? false, intro: r["intro"] as? Bool ?? false, sub: r["sub"] as? Bool ?? false, step: r["step"] as? String ?? "",
+                      costCard: WireJSON.decode(r["costCard"], as: DCostCard.self))
         }
     }
 }
@@ -598,6 +603,15 @@ struct DPageRowView: View {
             if !note.isEmpty, !r.copy.isEmpty, note == r.note { DCopyValue(shown: note, value: r.copy).accessibilityIdentifier(idPrefix + ".copy") }
             else if !note.isEmpty { Text(DVoiceRow.noteText(note)).dui(13).foregroundStyle(noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
             if let t = told { Text(t).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier(idPrefix + ".told") }
+            // the price of what the row's button makes, before the button: the specs and prices, then who bills (nothing for a line this build cannot say whole)
+            if let cost = r.costCard?.lines {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(cost.price).dui(13).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
+                    if let who = cost.billing { Text(who).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).dbox()
+                .accessibilityElement(children: .combine).accessibilityIdentifier(idPrefix + ".cost")
+            }
             if !r.qr.isEmpty { DQRCode(rows: r.qr).accessibilityIdentifier(idPrefix + ".qr") }
             if !r.qrnote.isEmpty { Text(Tr.t(r.qrnote)).dmono(12).foregroundStyle(BackplaneDesign.dim).textSelection(.enabled) }
             ForEach(r.fields, id: \.name) { f in

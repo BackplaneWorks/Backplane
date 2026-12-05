@@ -7,11 +7,17 @@ final class MachinesModel {
     private(set) var rows: [DVoiceRow] = []
     /// The hub says the page changes by itself now (a sign-in on another machine runs): read again every 2 s while it does.
     private(set) var busy = false
+    /// The rows were read from this hub at least once (until then nothing is known of what they offer).
+    private(set) var loaded = false
+    /// The rows offer to move the bot's home back to this computer (`machine-home`): the presence's own Move here is then not drawn beside it.
+    var offersMoveHome: Bool { DVoiceRow.offers(rows, action: "machine-home") }
     @ObservationIgnored weak var client: DataClient?
 
     func load() async {
-        guard let client, let r: DMachinesPage = try? await client.call("machines.page") else { return }
-        rows = DVoiceRow.parse(r.rows); busy = r.busy
+        guard let client else { return }
+        // (a read that failed is still an answer: what the rows offer is then what was last read, and nothing waits on it)
+        guard let r: DMachinesPage = try? await client.call("machines.page") else { loaded = true; return }
+        rows = DVoiceRow.parse(r.rows); busy = r.busy; loaded = true
     }
     /// A press on a row's button; returns the hub's error for the row, if any.
     func act(action: String, value: String, fields: [String: String]) async -> String {
@@ -27,6 +33,9 @@ final class MachinesModel {
 
 struct DataMachinesSection: View {
     @Bindable var client: DataClient
+    /// Whether the Machines rows on this screen are where the bot's home is moved back from: they are drawn (the hub has the page), and
+    /// they offer the press or have not been read yet (the presence's button is not drawn for a moment and then taken away).
+    static func movesHome(_ client: DataClient) -> Bool { client.has("machines") && (!client.machines.loaded || client.machines.offersMoveHome) }
     var body: some View {
         DPageRows(title: Tr.t("Machines"), idPrefix: "machines", rows: client.machines.rows, empty: Tr.t("Not connected")) { _, b, fields in
             await client.machines.act(action: b.action, value: b.value, fields: fields)
