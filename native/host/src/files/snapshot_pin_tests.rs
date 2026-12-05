@@ -187,3 +187,156 @@ refs/backplane/snapshots/dDM/1 dced247df3db542b4bcf011abbb58e68018c3d69
         eprintln!("SNAPTIME first turn {:?}; later turns {:?} (mean {:?})", first, later, avg);
     });
 }
+
+/// Reproducible p50/p95 pre-turn snapshot benchmark on the real Backplane repo (cloned `--shared` into `$BP_TMP`)
+/// and a hardware-style 60 MB repo. Run with:
+/// `scripts/cargo-q test --offline files::snapshot::pin_tests::bench_snapshot_latency -- --ignored --nocapture`
+#[test] #[ignore] fn bench_snapshot_latency() {
+    use std::time::{Duration, Instant};
+    fn stats(mut xs: Vec<Duration>) -> (f64, f64, f64) {
+        xs.sort();
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let p50 = ms(xs[xs.len() / 2]);
+        let p95 = ms(xs[((xs.len() * 95) / 100).min(xs.len() - 1)]);
+        let mean = xs.iter().map(|d| ms(*d)).sum::<f64>() / xs.len() as f64;
+        (p50, p95, mean)
+    }
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let d = crate::plat::tmp::dir("bench-snap");
+    let clone = d.join("backplane-clone");
+    let o = Command::new("git").args(["clone", "--shared", "--quiet", repo_root.to_str().unwrap(), clone.to_str().unwrap()]).output().unwrap();
+    assert!(o.status.success(), "git clone --shared failed: {}", String::from_utf8_lossy(&o.stderr));
+    let root = clone.to_str().unwrap().to_string();
+    let gd = git(&clone, &["rev-parse", "--absolute-git-dir"]);
+    let priv_idx = Path::new(&gd).join("backplane-snap-turn.index");
+    let status_idx = Path::new(&gd).join("backplane-snap-status.index");
+    // Let the cloned repo's .git/index settle past Git's 1-second racy-git window (like a real repo on disk).
+    std::thread::sleep(Duration::from_millis(1100));
+    let n_runs = 10usize;
+
+    rt().block_on(async {
+        let one_turn = |root: &str, th: &str| {
+            let root = root.to_string(); let th = th.to_string();
+            async move {
+                let t0 = Instant::now();
+                let _ = crate::agents::snapguard::git_probe().await;
+                let e = ensure_repo(&root, None, false).await.unwrap();
+                let top = if !e.top.is_empty() { e.top } else { top_of(&root).await.unwrap() };
+                let turn = next_turn(&top, &th).await;
+                let s = snapshot(&top, &th, &snap_ref(&th, turn), &snap_msg(&th, turn, "bench", ""), false).await.unwrap();
+                (t0.elapsed(), s)
+            }
+        };
+
+        // 1. Real Backplane repo: clean cold
+        let mut clean_cold = vec![];
+        for i in 0..n_runs {
+            let _ = std::fs::remove_file(&priv_idx);
+            let _ = std::fs::remove_file(&status_idx);
+            let (dt, s) = one_turn(&root, &format!("bc-cc-{i}")).await;
+            assert!(!s.made, "clean_cold should not commit");
+            clean_cold.push(dt);
+        }
+        // 2. Real Backplane repo: clean warm
+        let mut clean_warm = vec![];
+        for i in 0..n_runs {
+            let (dt, s) = one_turn(&root, &format!("bc-cw-{i}")).await;
+            assert!(!s.made, "clean_warm should not commit");
+            clean_warm.push(dt);
+        }
+        // 3. Real Backplane repo: 1 modified tracked file (cold)
+        let target_file = clone.join("README.md");
+        let orig = std::fs::read(&target_file).unwrap();
+        let mut dirty_cold = vec![];
+        for i in 0..n_runs {
+            let _ = std::fs::remove_file(&priv_idx);
+            let _ = std::fs::remove_file(&status_idx);
+            let mut body = orig.clone(); body.extend_from_slice(format!("\nbench dirty cold {i}\n").as_bytes());
+            std::fs::write(&target_file, &body).unwrap();
+            let (dt, s) = one_turn(&root, &format!("bc-dc-{i}")).await;
+            assert!(s.made, "dirty_cold should commit");
+            dirty_cold.push(dt);
+        }
+        // 4. Real Backplane repo: 1 modified tracked file (warm)
+        let mut dirty_warm = vec![];
+        for i in 0..n_runs {
+            let mut body = orig.clone(); body.extend_from_slice(format!("\nbench dirty warm {i}\n").as_bytes());
+            std::fs::write(&target_file, &body).unwrap();
+            let (dt, s) = one_turn(&root, &format!("bc-dw-{i}")).await;
+            assert!(s.made, "dirty_warm should commit");
+            dirty_warm.push(dt);
+        }
+        std::fs::write(&target_file, &orig).unwrap();
+        // 5. Real Backplane repo: 1 untracked file (warm)
+        let untracked = clone.join("bench_untracked_tmp.txt");
+        let mut untracked_warm = vec![];
+        for i in 0..n_runs {
+            std::fs::write(&untracked, format!("untracked {i}\n")).unwrap();
+            let (dt, s) = one_turn(&root, &format!("bc-uw-{i}")).await;
+            assert!(s.made, "untracked_warm should commit");
+            untracked_warm.push(dt);
+        }
+        let _ = std::fs::remove_file(&untracked);
+        // 6. Real Backplane repo: 1 untracked 52MB real-bytes file (> BIG)
+        let big_path = clone.join("bench_big_52mb.step");
+        {
+            let mut f = std::fs::File::create(&big_path).unwrap();
+            use std::io::Write;
+            let chunk = vec![0x42u8; 1024 * 1024];
+            for _ in 0..52 { f.write_all(&chunk).unwrap(); }
+        }
+        let mut big_warm = vec![];
+        for i in 0..n_runs {
+            let (dt, s) = one_turn(&root, &format!("bc-big-{i}")).await;
+            assert_eq!(s.skipped, ["bench_big_52mb.step"], "big file must be skipped");
+            big_warm.push(dt);
+        }
+        let _ = std::fs::remove_file(&big_path);
+
+        // 7. Hardware repo: 60 MB of tracked binary STEP/PCB files + 1 dirty board file
+        let hw = d.join("hw-repo");
+        std::fs::create_dir_all(hw.join("mech")).unwrap();
+        for i in 0..60 {
+            let mut b = vec![(i as u8).wrapping_mul(37); 1024 * 1024];
+            b[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            std::fs::write(hw.join("mech").join(format!("part{i:02}.step")), b).unwrap();
+        }
+        std::fs::write(hw.join("board.kicad_pcb"), "(kicad_pcb (version 1))\n").unwrap();
+        git(&hw, &["init", "-q"]); git(&hw, &["add", "-A"]); git(&hw, &["commit", "-qm", "init hw"]);
+        let hw_root = hw.to_str().unwrap().to_string();
+        let hw_gd = git(&hw, &["rev-parse", "--absolute-git-dir"]);
+        let hw_priv = Path::new(&hw_gd).join("backplane-snap-turn.index");
+        let hw_status = Path::new(&hw_gd).join("backplane-snap-status.index");
+        std::thread::sleep(Duration::from_millis(1100));
+        let mut hw_cold = vec![];
+        for i in 0..n_runs {
+            let _ = std::fs::remove_file(&hw_priv);
+            let _ = std::fs::remove_file(&hw_status);
+            std::fs::write(hw.join("board.kicad_pcb"), format!("(kicad_pcb (version cold-{i}))\n")).unwrap();
+            let (dt, s) = one_turn(&hw_root, &format!("hw-c-{i}")).await;
+            assert!(s.made);
+            hw_cold.push(dt);
+        }
+        let mut hw_warm = vec![];
+        for i in 0..n_runs {
+            std::fs::write(hw.join("board.kicad_pcb"), format!("(kicad_pcb (version warm-{i}))\n")).unwrap();
+            let (dt, s) = one_turn(&hw_root, &format!("hw-w-{i}")).await;
+            assert!(s.made);
+            hw_warm.push(dt);
+        }
+
+        for (name, xs) in [
+            ("backplane_clean_cold", clean_cold),
+            ("backplane_clean_warm", clean_warm),
+            ("backplane_dirty_1file_cold", dirty_cold),
+            ("backplane_dirty_1file_warm", dirty_warm),
+            ("backplane_untracked_1file_warm", untracked_warm),
+            ("backplane_big_52mb_warm", big_warm),
+            ("hw_60mb_dirty_cold", hw_cold),
+            ("hw_60mb_dirty_warm", hw_warm),
+        ] {
+            let (p50, p95, mean) = stats(xs);
+            eprintln!("SNAP_BENCH {name:32} p50={p50:8.2}ms  p95={p95:8.2}ms  mean={mean:8.2}ms  (N={n_runs})");
+        }
+    });
+}
