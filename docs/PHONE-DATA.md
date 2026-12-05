@@ -487,6 +487,10 @@ A key the client has no words for, or a line left with an unfilled `{name}`, dra
   `lists` subscription (the desktop view's `shown.secondMachinePrompt`); null when there is none. `{label_key, settings_hint_key, args,
   target_mid, allowed_actions:[{id: "allow_tools"|"not_now", label_key}], revision}`: a Needs-you item; a press sends `prompt.second_machine.act
   {mid: target_mid, action}` and the answer's `prompt` is the next one, or null.
+  The answer is the setting `bot.tools.<mid>` (`allow` | `skip`; no answer follows `bot.tools.gate.v1`), enforced by net/rpc.rs. It is
+  read and changed on the Machines page, the place the prompt's hint names: under each paired machine, on the hub the bot lives on, a `sub`
+  row says "<bot> can run builds and tools on <machine>" (button `machine-tools-stop`) or "<bot> cannot run …" (button `machine-tools-allow`);
+  `machines.page.act {action, value: the button's value}` writes the same setting.
 - **The Cloud VM's price before it is made**: `costCard` on the Machines page's "New always-on Cloud VM" and "Make it" rows (`machines.page`)
   and on the setup step's rows: `{label_key: "onboard.cloud.cost.summary", args (hourly and monthly as `money`), allowed_actions, revision}`.
   The line breaks (`\n`) where its second line starts.

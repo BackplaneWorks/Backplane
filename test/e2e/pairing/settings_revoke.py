@@ -23,7 +23,7 @@ KEYS, WORDS = dictionaries()
 
 
 def cbor(b, i=0):
-    """The hub's CBOR: an integer map key is KEYS[n], tag 6 is WORDS[n]. Returns (value, next offset)."""
+    """The hub's CBOR: an integer map key is KEYS[n], tag 6 is WORDS[n], tag 7 a number as text. Returns (value, next offset)."""
     major, info = b[i] >> 5, b[i] & 31
     i += 1
     if major == 7:
@@ -56,6 +56,12 @@ def cbor(b, i=0):
             out[KEYS[k] if isinstance(k, int) and k < len(KEYS) else k] = v
         return out, i
     v, i = cbor(b, i)
+    if n == 7 and isinstance(v, str):
+        # tag 7: a number the hub wrote as its text (a decimal, or an integer past 32 bits), as native/host/src/cbor.rs reads it back
+        try:
+            return (float(v) if any(c in v for c in ".eE") else int(v)), i
+        except ValueError:
+            return v, i
     return (WORDS[v] if n == 6 and isinstance(v, int) and v < len(WORDS) else v), i
 
 

@@ -4282,6 +4282,11 @@ android.hub.setup.ent.org = Backplane Enterprise: inicio de sesión de la organi
 android.hub.setup.ent.teams = Para equipos: inicia sesión para usar las VM en la nube de tu organización, sin Tailscale y sin puertos abiertos. El SSO de la organización, otro servidor y los tokens de API están en Avanzado.
 android.hub.setup.ent.adv = El identificador de tu organización para SSO, la dirección del servidor cuando no es el de Backplane, o un token de API.
 android.hub.setup.github = Iniciar sesión con GitHub
+android.hub.tools.can.run.builds.and.tools = {bot} puede ejecutar compilaciones y herramientas en {name}
+android.hub.tools.cannot.run.builds.and.tools = {bot} no puede ejecutar compilaciones y herramientas en {name}
+android.hub.tools.allowed.you.can.stop.this = Permitido. Puedes dejar de permitirlo cuando quieras.
+android.hub.tools.not.allowed.what.tries.to = No permitido: lo que {bot} intente ejecutar en {name} se rechaza.
+android.hub.tools.stop.allowing = Dejar de permitir
 
 # ---- ios: new entries go here ----
 ios.sections.running = {n, number} ejecutándose
