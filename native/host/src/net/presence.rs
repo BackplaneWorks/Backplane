@@ -325,6 +325,7 @@ mod tests {
         let mut codes: Vec<String> = act::ALL_REASON_CODES.iter().map(|c| c.to_string()).collect();
         codes.extend([act::ActionState::Reserved, act::ActionState::Running, act::ActionState::Succeeded, act::ActionState::Failed, act::ActionState::Cancelled, act::ActionState::OutcomeUnknown].map(|s| s.label_key().to_string()));
         codes.extend(super::super::homemove::botmove::ALL_PREFLIGHT_REASON_CODES.iter().map(|c| c.to_string()));
+        codes.extend(crate::present::fleet::ALL_FLEET_LABEL_KEYS.iter().map(|c| c.to_string()));
         for lang in ["en", "es", "ja"] {
             let text = std::fs::read_to_string(format!("{}/../../i18n/{lang}.msg", env!("CARGO_MANIFEST_DIR"))).unwrap();
             for c in &codes { let k = super::super::homemove::botmove::catalog_key(c); assert!(!k.contains('_') && text.lines().any(|l| l.starts_with(&format!("{k} = "))), "{lang}.msg has no {k} (code {c})"); }
