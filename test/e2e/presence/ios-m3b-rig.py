@@ -8,19 +8,12 @@ SCENE delivery: hub A (hub-a) and hub B (hub-b) are paired, Bub is A's uberbot a
   conversation is then, on hub A, the thread `<link>~<id>` on hub-b: a message to it crosses the link, and waits on hub A while hub-b does
   not answer (net/farsend.rs). The rig stops with both hubs up and prints one JSON line (`base`, `port`, `token`, `home`, `thread`: Bub's
   conversation as hub A names it, `home_b`). Commands on stdin, one a line, each answered with one JSON line:
-    sleep          hub-b is stopped; answered once hub A's presence says Bub's home does not answer
-    wake           hub-b is started again; answered once hub A's presence says awake
-    wake-on TEXT   as wake, but only once hub A holds a message whose first line is TEXT as waiting for hub-b (looked for twice a second,
-                   then left 10 s so a picture of it can be taken); answered once hub-b is up and hub A holds nothing for the thread
-    big            a message over hub-b's size limit (270 000 letters) is sent to the thread over hub A's data socket, as a phone sends
-                   (`message.send`); answered with hub A's row once hub-b has refused it
-  A message of the phone's is the phone's own press; nothing but `big` is sent from here.
-SCENE conflict: hub A alone first, with a memory of the uberbot's edited on two machines in its log: three `UberOp` lines (the form
-  state/uber.rs keeps a both-sides edit in: a first value, then two edits that each name the first as what they changed, one from this
-  machine and one from hub-b's link), written before hub A starts with hub-b's link as it will be. No request of the hub's makes that pair
-  today (a memory saved by a bot carries no `ctx`, so the hub never sees two such saves as a conflict): the lines are the only way to it,
-  as test/e2e/transport_ui does. hub-b is then paired under that link's name, so the card says hub-a and hub-b. Prints the same JSON line
-  with `uid` and `conflicts` (hub A's `bot.memory.conflicts`); no commands.
+    sleep   Stop hub-b and wait for hub A to report that Bub's home is away.
+    watch   Record the two phone sends and Remove, then start hub-b and record receipt of the second message.
+    big     Send 270,000 letters over data/1 and record hub A's refusal row.
+SCENE conflict: pair A and B, stop A and seed three UberOp lines in its temp log to emulate concurrent edits.
+  A reads back the conflict after restarting. Send "evidence" after the phone press to capture the real
+  resolution event and the current conflict RPC reply.
 Ends, stopping its hubs, when stdin closes. Python 3.9, standard library only.
 """
 import json, os, struct, sys, time
@@ -100,7 +93,7 @@ def delivery():
         if cmd == "sleep":
             m.stop("B")
             ps = m.wait(lambda: (lambda q: q if q and q.get("state") in ("asleep", "unreachable") else None)(st.presence(A)[0]), 150) or {}
-            say({"did": "sleep", "presence": ps})
+            say({"did": "sleep", "presence": ps, "rows": rows(A, thread)})
         elif cmd == "watch":
             first, second = "120", "240"
             def held(text):

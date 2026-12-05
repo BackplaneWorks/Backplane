@@ -68,7 +68,12 @@ if [ "$MODE" = all ] || [ "$MODE" = memory ]; then
             printf 'evidence\n' >&9
             await_line memory-after
             jq 'select(.step == "memory-after")' "$dir/transcript" > "$OUT/ios-memory-$lang-after.hub.json"
-            jq -e '.resolution != null and .data_reply.conflicts == []' "$OUT/ios-memory-$lang-after.hub.json" >/dev/null || failed=1
+            choice=0; [ "$lang" = ja ] && choice=1
+            jq -e --argjson choice "$choice" --slurpfile before "$OUT/ios-memory-$lang-before.hub.json" '
+                ($before[0].data_hello_conflicts[0].versions[$choice]) as $version |
+                .data_reply.conflicts == [] and .resolution.op.resolve == true and
+                .resolution.op.ctx == $version.rn and .resolution.op.value == $version.value
+            ' "$OUT/ios-memory-$lang-after.hub.json" >/dev/null || failed=1
         else
             failed=1
         fi
