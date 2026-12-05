@@ -2,6 +2,7 @@
 // General (Appearance: Theme & Language), Agents and tools (AI providers),
 // Connect (Devices & browser, Machines).
 import { getLocale, t, trs } from "./i18n";
+import { machineToolsLine, machineToolsLines } from "./machines-tools";
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
 import type { NoProviderNotice } from "./provider-notice";
 import {
@@ -2313,7 +2314,9 @@ export class SettingsModal {
 
     if (view.machines.length > 0) {
       sec.appendChild(subhead(t("web.machines.yours", "Your machines")));
-      for (const m of view.machines) {
+      // whether the bot may run builds and tools there: the hub's sentence, shown only (the answer is changed on the computer or the phone)
+      const tools = machineToolsLines(home?.machines);
+      for (const [at, m] of view.machines.entries()) {
         const r = el("div", "bp-settings-row");
         r.setAttribute("data-testid", "machines-machine");
         const i = el("div", "bp-settings-row-info");
@@ -2322,6 +2325,7 @@ export class SettingsModal {
         tw.appendChild(el("span", "bp-settings-row-title", m.name));
         i.appendChild(tw);
         if (m.note) i.appendChild(el("div", "bp-settings-row-detail bp-machines-note" + (m.tone === "bad" ? " bp-bad" : m.tone === "warn" ? " bp-warn" : ""), m.note.split("\n").map((l) => l.split(" · ").map((x) => trs(x)).join(" · ")).join("\n")));
+        if (tools[at]) i.appendChild(machineToolsLine(tools[at]));
         r.appendChild(i);
         sec.appendChild(r);
       }

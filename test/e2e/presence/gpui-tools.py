@@ -9,6 +9,8 @@ Allow. Before and after each press hub A is asked for the row (`machines.page`) 
 
 A picture whose row is not the answer hub A holds is named ...-WRONG.png, and its check fails.
 
+GPUI_TOOLS_W=800 draws the same in a window that wide (default 1440): the files are then named ...-800.png, gpui-tools-800.json.
+
 Nothing of the person's is touched; no window reaches their screen. env: XVFB, DISPLAY_N (default 93), PRESENCE_PORT_A/B (default 3951/3952).
 Exit 1 when a check failed.
 """
@@ -22,7 +24,8 @@ N = int(os.environ.get("DISPLAY_N", "93")); DISP = ":%d" % N
 ROOT = os.path.expanduser("~/.cache/nab-xvfb/root")
 XV = os.environ.get("XVFB") or shutil.which("Xvfb") or ROOT + "/usr/bin/Xvfb"
 XLIB = ROOT + "/usr/lib/x86_64-linux-gnu" if XV.startswith(ROOT) else ""
-W, H = 1440, 900
+W, H = int(os.environ.get("GPUI_TOOLS_W", "1440")), 900
+SUF = "" if W == 1440 else "-%d" % W
 LANGS = [("en", "C.UTF-8"), ("ja", "ja_JP.UTF-8")]
 SHOTS = [("1-allowed", "can", "Stop allowing", None), ("2-stopped", "cannot", "Allow", "machine-tools-stop"), ("3-allowed-again", "can", "Stop allowing", "machine-tools-allow")]
 # what the client must draw for each state, by language: label, note, button (the catalog's words with the names put in)
@@ -107,7 +110,7 @@ def run(lang, locale, hub, mid):
             steps += [{"pointer": "btn:%s:%s" % (press, mid)}, {"wait": 3000}]
         steps += [{"audit": name}, {"shot": name}]
     json.dump(steps, open(run_dir + "/script.json", "w"))
-    log_path = os.path.join(OUT, "gpui-tools-%s.log" % lang)
+    log_path = os.path.join(OUT, "gpui-tools-%s%s.log" % (lang, SUF))
     procs = []
     try:
         assert not os.path.exists("/tmp/.X11-unix/X%d" % N), "display %s is in use" % DISP
@@ -138,10 +141,10 @@ def run(lang, locale, hub, mid):
             row_drawn = [t for t, b in placed if at and at[1] - 6 <= b[1] <= at[1] + 70 and b[0] >= at[0] - 4]
             # a picture of the wrong answer says so in its name: what the client drew is not what hub A says
             right = WORDS[lang][state][0] in row_drawn and said["row"].get("label") == WORDS["en"][state][0]
-            f = os.path.join(OUT, "gpui-tools-%s-%s%s.png" % (lang, name, "" if right else "-WRONG"))
+            f = os.path.join(OUT, "gpui-tools-%s-%s%s%s.png" % (lang, name, SUF, "" if right else "-WRONG"))
             subprocess.run(["import", "-window", "root", f], env=denv, check=False)
             pressed = [x for x in metrics(log_path, "pointer") if x.get("dispatched") and x.get("hit_rect")]
-            entry = {"lang": lang, "shot": name, "file": f, "pressed": press, "hub": said, "drawn": row_drawn}
+            entry = {"lang": lang, "shot": name, "width": (audit.get("frame") or {}).get("win", [W])[0], "file": f, "pressed": press, "hub": said, "drawn": row_drawn}
             report.append(entry)
             label, note, btn = WORDS[lang][state]
             whole = "\n".join(drawn)
@@ -156,6 +159,10 @@ def run(lang, locale, hub, mid):
             cut = [r.get("s") for r in (audit.get("frame") or {}).get("recs", []) if r.get("k") == "t" and r.get("s") in entry["drawn"] and r.get("mask") and r.get("b")
                    and not (r["b"][0] >= r["mask"][0] - 1 and r["b"][1] >= r["mask"][1] - 1 and r["b"][0] + r["b"][2] <= r["mask"][0] + r["mask"][2] + 1 and r["b"][1] + r["b"][3] <= r["mask"][1] + r["mask"][3] + 1)]
             check(what + ": none of the row's words is cut", not cut, json.dumps(cut, ensure_ascii=False))
+            # the window is as wide as asked, and the row's words and button lie inside it
+            win = (audit.get("frame") or {}).get("win") or [0, 0]
+            out = [t for t, b in placed if t in row_drawn and not (b[0] >= 0 and b[0] + b[2] <= win[0])]
+            check(what + ": the window is %d wide and the row is inside it" % W, abs(win[0] - W) <= 2 and len(row_drawn) >= 3 and not out, json.dumps({"win": win, "outside": out}, ensure_ascii=False))
             other = WORDS[lang]["cannot" if state == "can" else "can"][0]
             check(what + ": the other answer's sentence is not drawn", other not in drawn)
             check(what + ": no key, brace or id is drawn", not re.search(r"android\.hub|machine-tools|\{[a-z]+\}", whole) and mid not in whole, mid)
@@ -209,6 +216,6 @@ finally:
     except Exception:
         rig.kill()
     shutil.rmtree(work, ignore_errors=True)
-json.dump(report, open(os.path.join(OUT, "gpui-tools.json"), "w"), indent=1, ensure_ascii=False)
+json.dump(report, open(os.path.join(OUT, "gpui-tools%s.json" % SUF), "w"), indent=1, ensure_ascii=False)
 print("%d pictures in %s, %d checks failed" % (len(report), OUT, len(fails)))
 sys.exit(1 if fails else 0)

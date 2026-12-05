@@ -2,13 +2,17 @@
 // words read back from the page: headless Chrome against the disposable browser hub of test/web/rig.mjs ("hub-a", where Bub lives), with a
 // second real hub ("hub-b") paired with it. A browser is refused `machines.page`, `machines.page.act` and `prompt.second_machine.act`
 // (native/host/src/data/webpolicy.rs); this driver changes nothing of that and presses nothing in the page but Settings and its Machines page.
+// What the browser does get is the read-only mirror in `home` (net/machinespage.rs `mirror`): under each machine, the sentence alone.
 //   BP_TMP=<scratch> bun test/e2e/presence/web-tools.mjs <hub test executable> <backplane-hub> <output directory>
 // The hub test executable: `scripts/cargo-q test --bin backplane-hub --no-run` in native/host (rig.mjs's fixture). Stand-in agents only.
-// In English and Japanese, 1440 wide:
+// In English and Japanese:
 //   web-tools-<lang>-hint.png            the second-machine prompt in the sidebar while it is open: its words, its hint, and no button
-//   web-tools-<lang>-machines.png        Settings > Machines meanwhile: the read-only mirror
-//   web-tools-<lang>-machines-allowed.png, -machines-stopped.png   the same page after the desktop's socket answered Allow, then Stop allowing
-// web-tools.json: every text read back, what hub A's own Machines page said each time, and whether the page had anything to press.
+//   web-tools-<lang>-machines.png        Settings > Machines meanwhile: not allowed, said under hub-b
+//   web-tools-<lang>-machines-allowed.png, -machines-stopped.png   the same page after the desktop's socket answered Allow, then Stop allowing,
+//                                        1440 wide and 411 wide (...-411.png)
+// The answer is also changed on hub A while the page stays open (Stop allowing under the Japanese page, Allow under the English one): the
+// line must follow with no reload.
+// web-tools.json: every text read back, what hub A's own Machines page said each time, the live changes, and whether the row had anything to press.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -34,7 +38,7 @@ async function main(binary, hubBin, output) {
     + 'export BP_STANDIN_MODE=stream BP_STREAM_N=1 BP_STREAM_MS=20 BP_STANDIN_SUMMARY=1\nexec bun ' + standin + ' "$@"\n', { mode: 0o700 });
   await fs.writeFile(path.join(temp, 'signed'), '');
   const nativePort = await freePort();
-  const shots = [], pageErrors = [], checks = [];
+  const shots = [], pageErrors = [], checks = [], liveRuns = [];
   const check = (name, ok, detail = '') => { checks.push({ name, ok: !!ok, detail: ok ? '' : detail }); console.log((ok ? 'pass  ' : 'FAIL  ') + name + (ok || !detail ? '' : '  ' + detail)); };
   try {
     await withTestTls(path.join(home, 'browser.sock'), async tls => {
@@ -122,7 +126,9 @@ async function main(binary, hubBin, output) {
           let q = null; for (let i = 0; !q && i < 150; ++i) { q = await prompt(); if (!q) await Bun.sleep(200); }
           check('hub A offers the second-machine prompt for hub-b, with the hint by key', q?.label_key === 'prompt.second.machine' && q?.settings_hint_key === 'prompt.second.machine.settings.hint', JSON.stringify(q).slice(0, 300));
 
-          const TOOLS = /builds and tools|ビルドやツール|compilaciones y herramientas|Stop allowing|許可をやめる/;
+          // the sentence the mirror carries under hub-b, as each language must draw it
+          const SAYS = { en: { can: 'Bub can run builds and tools on hub-b', cannot: 'Bub cannot run builds and tools on hub-b' },
+            ja: { can: 'Bub は hub-b でビルドやツールを実行できます', cannot: 'Bub は hub-b でビルドやツールを実行できません' } };
           const HINT = { en: 'You can change this later in Settings, Machines.', ja: '' };
           const open = async lang => {
             await setting('ui.lang', lang);
@@ -131,31 +137,78 @@ async function main(binary, hubBin, output) {
             await id('sidebar-list').waitFor();
             await page.waitForTimeout(1500);
           };
-          // Settings > Machines as the browser has it: its words, and everything in it a person could press or type in
-          const machinesPage = async (lang, name, hub) => {
+          const toSettings = async () => {
             await id('settings-btn').click();
             await id('settings-nav-home').click();
             await id('machines-where').waitFor({ timeout: 15000 });
             await page.waitForTimeout(600);
-            const sec = id('machines-where').locator('xpath=ancestor::*[contains(@class,"bp-settings-section") or contains(@class,"bp-settings-page") or contains(@class,"bp-settings-content")][1]');
-            const box = await sec.count() ? sec.first() : page.locator('.bp-settings-content, .bp-settings-main, .bp-settings').first();
-            const text = (await box.innerText()).replace(/[ \t]+/g, ' ').trim();
-            const controls = await box.evaluate(e => [...e.querySelectorAll('button, input, select, textarea, a[href], [role="button"]')].filter(x => x.offsetParent !== null).map(x => (x.innerText || x.getAttribute('aria-label') || x.tagName).trim().slice(0, 60)));
-            const machines = await page.getByTestId('machines-machine').allInnerTexts();
-            // the picture: the page's end, where a row about hub-b would be (the list of machines, under the set-up steps)
-            await page.getByTestId('machines-machine').last().scrollIntoViewIfNeeded().catch(() => {});
-            await box.evaluate(e => { for (let x = e; x; x = x.parentElement) if (x.scrollHeight > x.clientHeight + 1) x.scrollTop = x.scrollHeight; });
+          };
+          const hubBRow = () => id('machines-machine').filter({ hasText: 'hub-b' });
+          // Settings > Machines as the browser has it (open already): its words, everything in it a person could press or type in, and one
+          // picture at `width`. `state`: the answer hub A holds, "can" or "cannot".
+          const machinesShot = async (lang, name, state, hub, width = 1440) => {
+            await page.setViewportSize({ width, height: 900 });
+            await page.waitForTimeout(500);
+            if (!(await id('machines-where').isVisible().catch(() => false))) await toSettings();
+            const sec = id('settings-home');
+            const text = (await sec.innerText()).replace(/[ \t]+/g, ' ').trim();
+            const controls = await sec.evaluate(e => [...e.querySelectorAll('button, input, select, textarea, a[href], [role="button"]')].filter(x => x.offsetParent !== null).map(x => (x.innerText || x.getAttribute('aria-label') || x.tagName).trim().slice(0, 60)));
+            const machines = await id('machines-machine').allInnerTexts();
+            const line = hubBRow().getByTestId('machines-machine-tools');
+            const said = await line.count() === 1 ? (await line.innerText()).trim() : '';
+            // the picture: the page's end, where hub-b's row is (the list of machines, under the set-up steps)
+            await sec.evaluate(e => { for (let x = e; x; x = x.parentElement) if (x.scrollHeight > x.clientHeight + 1) x.scrollTop = x.scrollHeight; });
+            await hubBRow().scrollIntoViewIfNeeded().catch(() => {});
             await page.waitForTimeout(300);
-            const file = path.join(output, `web-tools-${lang}-${name}.png`);
+            // nothing cut: the line and its row lie whole inside the window, and no text of the row is wider than its box
+            const fit = await hubBRow().evaluate((r, w) => {
+              const box = x => { const b = x.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)]; };
+              const t = r.querySelector('[data-testid="machines-machine-tools"]');
+              const inside = x => { const b = x.getBoundingClientRect(); return b.left >= 0 && b.right <= w + 0.5 && b.top >= 0 && b.bottom <= window.innerHeight && b.width > 0 && b.height > 0; };
+              const wide = [r, ...r.querySelectorAll('*')].filter(x => x.scrollWidth > x.clientWidth + 1).map(x => x.className);
+              const note = r.querySelector('.bp-machines-note');
+              const style = x => { const c = getComputedStyle(x); return [c.color, c.fontSize, c.fontWeight].join(' '); };
+              return { row: box(r), line: t ? box(t) : null, inside: inside(r) && !!t && inside(t), wide, doc: document.documentElement.scrollWidth, sameStyle: !!t && !!note && note !== t && style(note) === style(t),
+                pressable: r.querySelectorAll('button, input, select, textarea, a[href], [role="button"], [tabindex]').length };
+            }, width);
+            const file = path.join(output, `web-tools-${lang}-${name}${width === 1440 ? '' : '-' + width}.png`);
             await page.screenshot({ path: file });
-            shots.push({ lang, shot: name, file, hub, page: { text, controls, machines } });
-            check(`${lang} ${name}: the web Machines page says nothing of builds and tools, in any language`, !TOOLS.test(text), text.slice(0, 400));
-            check(`${lang} ${name}: hub-b is listed, as words alone`, machines.some(m => m.includes('hub-b')), JSON.stringify(machines));
-            console.log('shot ' + file + '\n  controls in the page: ' + JSON.stringify(controls));
-            await page.keyboard.press('Escape');
+            shots.push({ lang, shot: name, width, file, hub, page: { text, controls, machines, said, fit } });
+            const what = `${lang} ${name}${width === 1440 ? '' : ' ' + width}`;
+            const other = SAYS[lang][state === 'can' ? 'cannot' : 'can'];
+            check(`${what}: under hub-b the page says '${SAYS[lang][state]}'`, said === SAYS[lang][state], JSON.stringify(machines));
+            check(`${what}: it is said once, and the other answer nowhere`, text.split(SAYS[lang][state]).length === 2 && !text.includes(other), text.slice(-400));
+            check(`${what}: the line is words alone in the machine note's style; hub-b's row has nothing to press`, fit.pressable === 0 && fit.sameStyle, JSON.stringify(fit));
+            check(`${what}: nothing of the row is cut and the page is no wider than the window`, fit.inside && fit.wide.length === 0 && fit.doc <= width, JSON.stringify(fit));
+            check(`${what}: no key, brace or id is drawn`, !/android\.hub|machine-tools|\{[a-z]+\}/.test(text) && !text.includes(q.target_mid), text.slice(-300));
+            if (lang === 'ja') check(`${what}: no English in the line but the names`, !/[A-Za-z]/.test(said.replace('Bub', '').replace('hub-b', '')), said);
+            console.log('shot ' + file + '\n  under hub-b: ' + JSON.stringify(said) + '\n  controls in the page: ' + JSON.stringify(controls));
+          };
+          const closeSettings = async () => { await page.setViewportSize({ width: 1440, height: 900 }); await page.keyboard.press('Escape'); await page.waitForTimeout(300); };
+          // the answer changes on hub A while this page stays open: the line must follow with no reload (hub A re-sends `home`, k:"home")
+          const live = async (lang, action, state) => {
+            await page.setViewportSize({ width: 1440, height: 900 });
+            if (!(await id('machines-where').isVisible().catch(() => false))) await toSettings();
+            const mark = 'kept-' + Date.now();
+            await page.evaluate(m => { window.__toolsMark = m; }, mark);
+            const before = (await hubBRow().getByTestId('machines-machine-tools').innerText()).trim();
+            const t0 = Date.now();
+            await va('machines.page.act', { action, value: q.target_mid, fields: {} });
+            for (let i = 0; i < 50 && !(trow = await toolsRow())?.label?.startsWith(state === 'can' ? 'Bub can ' : 'Bub cannot'); ++i) await Bun.sleep(200);
+            let after = before, ms = -1;
+            for (let i = 0; i < 150; ++i) {
+              after = (await hubBRow().getByTestId('machines-machine-tools').innerText().catch(() => '')).trim();
+              if (after === SAYS[lang][state]) { ms = Date.now() - t0; break; }
+              await page.waitForTimeout(200);
+            }
+            const kept = await page.evaluate(() => window.__toolsMark) === mark;
+            liveRuns.push({ lang, action, before, after, ms, sameDocument: kept, hub: trow });
+            check(`${lang} live: hub A now says '${SAYS.en[state]}'`, trow?.label === SAYS.en[state] && await prompt() === null, JSON.stringify(trow).slice(0, 300));
+            check(`${lang} live: the open page went from '${before}' to '${SAYS[lang][state]}' with no reload`, before !== after && after === SAYS[lang][state] && kept, JSON.stringify({ before, after, ms, kept }));
+            console.log(`live ${lang} ${action}: ${JSON.stringify(before)} -> ${JSON.stringify(after)} in ${ms} ms, same document: ${kept}`);
           };
 
-          // 1. the prompt open: what the browser draws of it
+          // 1. the prompt open: what the browser draws of it, and the Machines page meanwhile (not allowed until answered)
           for (const lang of LANGS) {
             await open(lang);
             const card = id('second-machine-prompt');
@@ -167,35 +220,42 @@ async function main(binary, hubBin, output) {
             const cut = await card.evaluate(e => e.scrollWidth > e.clientWidth + 1 || [...e.children].some(x => x.scrollWidth > x.clientWidth + 1));
             const file = path.join(output, `web-tools-${lang}-hint.png`);
             await page.screenshot({ path: file });
-            shots.push({ lang, shot: 'hint', file, hub: { prompt: await prompt(), row: await toolsRow() }, page: { text, hint, readonly, buttons, cut } });
+            shots.push({ lang, shot: 'hint', width: 1440, file, hub: { prompt: await prompt(), row: await toolsRow() }, page: { text, hint, readonly, buttons, cut } });
             console.log('shot ' + file + '\n  ' + JSON.stringify({ text, hint, readonly, buttons }));
             check(`${lang} hint: the prompt is drawn whole, with no key, brace or id`, !!text && !cut && !/prompt\.|\{[a-z]+\}/.test(text + hint + readonly) && !(text + hint + readonly).includes(q.target_mid), JSON.stringify({ text, cut }));
             check(`${lang} hint: the hint naming Settings, Machines is drawn`, lang === 'en' ? hint === HINT.en : !!hint && !/[A-Za-z]/.test(hint), hint);
             check(`${lang} hint: the browser has no button on the prompt`, buttons.length === 0, JSON.stringify(buttons));
             check(`${lang} hint: it says where to decide instead`, !!readonly, readonly);
-            await machinesPage(lang, 'machines', { prompt: await prompt(), row: await toolsRow() });
+            await toSettings();
+            await machinesShot(lang, 'machines', 'cannot', { prompt: await prompt(), row: await toolsRow() });
+            await closeSettings();
           }
 
-          // 2. answered Allow on the desktop's socket (a browser is refused this): the card goes, the web Machines page is as before
+          // 2. answered Allow on the desktop's socket (a browser is refused this): the card goes, the page says allowed under hub-b
           const done = await va('prompt.second_machine.act', { mid: q.target_mid, action: 'allow_tools' });
           check('answered Allow from the desktop: the prompt is gone on hub A', done?.decision === 'allow' && await prompt() === null, JSON.stringify(done).slice(0, 200));
           let trow = await toolsRow();
           check('hub A\'s own Machines page (the desktop\'s socket) has the row with Stop allowing', trow?.label === 'Bub can run builds and tools on hub-b' && trow?.buttons?.[0]?.action === 'machine-tools-stop', JSON.stringify(trow).slice(0, 300));
-          for (const lang of LANGS) {
-            await open(lang);
-            check(`${lang} allowed: the prompt card is gone from the browser`, !(await id('second-machine-prompt').isVisible().catch(() => false)));
-            await machinesPage(lang, 'machines-allowed', { prompt: await prompt(), row: trow });
-          }
+          const both = async (lang, name, state) => {
+            for (const width of [1440, 411]) await machinesShot(lang, name, state, { prompt: await prompt(), row: trow }, width);
+          };
+          await open('en');
+          check('en allowed: the prompt card is gone from the browser', !(await id('second-machine-prompt').isVisible().catch(() => false)));
+          await toSettings(); await both('en', 'machines-allowed', 'can'); await closeSettings();
+          await open('ja');
+          check('ja allowed: the prompt card is gone from the browser', !(await id('second-machine-prompt').isVisible().catch(() => false)));
+          await toSettings(); await both('ja', 'machines-allowed', 'can');
 
-          // 3. stopped on the desktop's socket: the browser shows no change and is not offered the prompt again
-          await va('machines.page.act', { action: 'machine-tools-stop', value: trow.buttons[0].value, fields: {} });
-          for (let i = 0; i < 50 && !(trow = await toolsRow())?.label?.startsWith('Bub cannot'); ++i) await Bun.sleep(200);
-          check('stopped from the desktop: hub A\'s row says not allowed and offers Allow; no prompt again', trow?.label === 'Bub cannot run builds and tools on hub-b' && trow?.buttons?.[0]?.action === 'machine-tools-allow' && await prompt() === null, JSON.stringify(trow).slice(0, 300));
-          for (const lang of LANGS) {
-            await open(lang);
-            check(`${lang} stopped: no prompt card in the browser`, !(await id('second-machine-prompt').isVisible().catch(() => false)));
-            await machinesPage(lang, 'machines-stopped', { prompt: await prompt(), row: trow });
-          }
+          // 3. stopped on the desktop's socket while the Japanese page is open: the line follows without a reload; not offered the prompt again
+          await live('ja', 'machine-tools-stop', 'cannot');
+          await both('ja', 'machines-stopped', 'cannot'); await closeSettings();
+          check('ja stopped: no prompt card in the browser', !(await id('second-machine-prompt').isVisible().catch(() => false)));
+          await open('en');
+          check('en stopped: no prompt card in the browser', !(await id('second-machine-prompt').isVisible().catch(() => false)));
+          await toSettings(); await both('en', 'machines-stopped', 'cannot');
+          // 4. and allowed again from the desktop while the English page is open: the other way, live too
+          await live('en', 'machine-tools-allow', 'can');
+          await closeSettings();
           await setting('ui.lang', 'en');
         });
       } finally {
@@ -206,7 +266,7 @@ async function main(binary, hubBin, output) {
       }
     });
   } finally {
-    await fs.writeFile(path.join(output, 'web-tools.json'), JSON.stringify({ shots, checks, pageErrors }, null, 1));
+    await fs.writeFile(path.join(output, 'web-tools.json'), JSON.stringify({ shots, live: liveRuns, checks, pageErrors }, null, 1));
     await fs.rm(temp, { recursive: true, force: true });
   }
   const bad = checks.filter(c => !c.ok);
