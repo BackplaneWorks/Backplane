@@ -50,23 +50,28 @@ publishes the download as info (`voice.job`, `voice.local`), so Settings
 follows it wherever it is open, and a failure stays on the page until the next
 try.
 
-### Kept loaded
+### Kept loaded (on-demand with idle unload)
 
-While the audio features run on the local model (voice.engine resolves to
-local and the model is downloaded: dictation from every client, the Pebble
-ring and webhook recordings), the hub keeps **one** recognizer loaded from its
-start: `backplane-voice serve` (`voice/resident.rs`), listening on
-`<home>/voice/engine.sock` (0600). Every `live` and `file` helper gets
-`--server <sock>` and decodes through it, so a session has its model in
-~15 ms instead of ~1 s, and a ring recording costs ~50 MB instead of ~1.2 GB.
-Each session is still its own helper process (recorder, VAD, its stdout), so a
-crash ends one session. With the cloud engine nothing loads. The hub looks
-again every 5 s and at once after a voice setting, an install or a remove; it
-lets the recognizer go when no feature uses the local model, or when
-MemAvailable drops under 1 GB (never mid-session), and loads it again with
-2.5 GB available. A server that dies is started again after 5 s, doubling to
-5 min. Settings shows it (`voice.resident` info) on the Local model row. When
-it is not up, a helper builds its own recognizer, as before.
+While an audio feature runs on the local model (dictation from every client, the
+Pebble ring and webhook recordings), the hub starts **one** recognizer on demand:
+`backplane-voice serve` (`voice/resident.rs`), listening on
+`<home>/voice/engine.sock` (0600). At startup and whenever idle past 3 min
+(`IDLE_TTL_SECS`, overridable via `BACKPLANE_VOICE_IDLE_SECS`), no server
+process runs (**0 MB** idle RSS). On the first dictation or recording, `serve`
+binds its socket immediately before loading the model so `live` starts recording
+the microphone at t=0 and decodes through the single shared model (~1.0 s cold
+wake, zero double-loading). Follow-up sessions within the 3-minute warm window
+connect in ~15 ms, and a ring recording costs ~50 MB in the helper instead of
+~1.2 GB. Each session is still its own helper process (recorder, VAD, its
+stdout), so a crash ends one session. With the cloud engine nothing loads. The
+hub looks again every 5 s and at once after a voice setting, an install or a
+remove; it lets the recognizer go after 3 min idle, when no feature uses the
+local model, or when MemAvailable drops under 1 GB (never mid-session), and
+loads it again on the next dictation once 2.5 GB is available. `serve` also
+lazy-loads the end-of-turn model on first use (~20 MB saved when EOT is unused).
+A server that dies unexpectedly is backed off from 5 s, doubling to 5 min.
+Settings shows it (`voice.resident` info) on the Local model row while loaded.
+When it is not up, a helper builds its own recognizer, as before.
 
 Measured on the desktop (32 cores, 2026-11-10, Parakeet v2 int8, 4 threads):
 

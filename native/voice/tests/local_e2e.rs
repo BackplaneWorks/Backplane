@@ -267,6 +267,31 @@ fn a_resident_server_decodes_for_live_and_file_and_a_session_without_it_loads_it
     assert!(!Path::new(sock).exists(), "the socket is removed");
 }
 
+#[test]
+fn a_resident_server_binds_before_loading_for_concurrent_cold_wake_and_exits_after_idle_secs() {
+    let Some((dir, w)) = rig() else { return };
+    let wav = &wavs(&w)[0];
+    let want = reference(&dir, wav);
+    let t = tempfile::tempdir().unwrap();
+    let sock = t.path().join("cold-wake.sock");
+    let sock = sock.to_str().unwrap();
+    // Spawn serve and live concurrently (cold wake): serve binds before loading, so live connects and waits for ok without double-loading.
+    let mut srv = Run::new(&["serve", "--local-dir", &dir, "--socket", sock, "--idle-secs", "2"], NONE, &[]);
+    let all = [pcm_of(wav), vec![0u8; 32000]].concat();
+    let r = live_run(&dir, wav, &["--server", sock], |r| {
+        r.write(&all);
+        r.close_stdin();
+    });
+    assert_eq!(r.next("loaded")["resident"], true, "cold wake used the on-demand server instead of double-loading");
+    let text = report("cold wake", &r);
+    assert!(overlap(&text, &want) >= 0.9, "{text:?} against {want:?}");
+    // With no more clients, serve exits cleanly after --idle-secs and removes its socket (0 MB idle RSS).
+    let idle = srv.wait_for("idle_exit", Duration::from_secs(10)).expect("idle_exit");
+    eprintln!("serve idle_exit: {idle}");
+    assert_eq!(srv.done(), 0);
+    assert!(!Path::new(sock).exists(), "the socket is removed on idle exit");
+}
+
 /// End of turn on recorded clips (tests/turn): each said live, its pause's `turn` event read. Needs the end-of-turn model in the local folder.
 #[test]
 fn the_end_of_turn_model_tells_a_finished_request_from_a_thinking_pause_and_a_mid_sentence_send_it() {
