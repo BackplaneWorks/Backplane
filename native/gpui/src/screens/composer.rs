@@ -503,6 +503,9 @@ impl gpui::Element for Element_ {
         for (r, missing) in &marks {
             let Some(row) = rows.iter().rev().find(|w| w.start <= r.start) else { continue };
             let (pa, pb) = (row.pos(r.start - row.start, lh), row.pos(r.end - row.start, lh));
+            // a pill a soft wrap put at a row's start: its first place is given as the end of the row above, so its box starts where its word does
+            let after = row.pos(r.start + 1 - row.start, lh);
+            let pa = if after.y != pa.y { point(px(0.), after.y) } else { pa };
             let (bg, border): (gpui::Hsla, gpui::Hsla) = if *missing { (gpui::transparent_black(), theme::color(light, "faint").into()) } else { let a: gpui::Hsla = accent.into(); (a.opacity(0.12), a.opacity(0.45)) };
             let mut boxed = |x0: Pixels, x1: Pixels, y: Pixels| pill_quads.push(gpui::quad(Bounds::from_corners(point(origin.x + x0 - out, origin.y + row.top + y + px(1.)), point(origin.x + x1 + out, origin.y + row.top + y + lh - px(1.))),
                 gpui::Corners::default(), bg, gpui::Edges::all(px(1.)), border, if *missing { gpui::BorderStyle::Dashed } else { gpui::BorderStyle::Solid }));
