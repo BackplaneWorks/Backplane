@@ -76,17 +76,32 @@ data class DEntry(
     val files: List<DFileLink> = emptyList(), // the files a reply names that the hub serves (feature `fileLinks`): a tap on one downloads it (FileFetch.kt)
     val images: List<String> = emptyList(), // the images a reply names (feature `replyImages`): drawn inline, fetched via `message.image`
     val replyParam: Map<String, String>? = null, // phone-only: the `replyTo {id, text}` a message this phone is sending carries (feature `reply`), for Retry
-    val refs: List<DSkillRef> = emptyList(), // the person's message: its `$skill` words as the hub resolved them (feature `skillrefs`, data/1 `refs`): each a pill in the word's place
+    val refs: List<DPillRef> = emptyList(), // the person's message: its reference words as the hub resolved them (data/1 `refs`): each a pill in the word's place
 )
 /**
- * A `$skill` word of a message or a draft (data/1 `refs`, `kind: "skill"`; docs/PHONE-DATA.md, Skill pills): the word as written with its `$`, the
- * skill's full name, how it stands in the thread (`ok`: the agent loads it itself, `file`: it is told to read its SKILL.md, `missing`: no such
- * skill) and its description ("" when none).
+ * A reference word of a message or a draft (data/1 `refs`; docs/PHONE-DATA.md, Pills): the word as written with its sigil, what kind of thing
+ * it names (`bot`, `thread`, `project`, `room`, `machine`, `model`, `skill`), the id the app opens ("" for a model, a machine and a skill), the
+ * name of what it points at and a line about it ("" when none). A skill's `label` is its full name and `state` how it stands in the thread
+ * (`ok`: the agent loads it itself, `file`: it is told to read its SKILL.md, `missing`: no such skill); "" for the other kinds.
  */
-data class DSkillRef(val word: String, val name: String, val state: String, val desc: String = "") { val missing get() = state == "missing" }
-/** The skill refs of a `refs` array: the other kinds (a `&provider/model` word) stay text. */
-fun parseSkillRefs(a: JSONArray?): List<DSkillRef> = a.list { it }.filter { it.str("kind") == "skill" && it.str("word").startsWith("$") }
-    .map { DSkillRef(it.str("word"), it.str("name").ifEmpty { it.str("label") }.ifEmpty { it.str("word").drop(1) }, it.str("state").ifEmpty { "ok" }, it.str("desc")) }
+data class DPillRef(val word: String, val kind: String, val id: String, val label: String, val desc: String = "", val state: String = "") {
+    val skill get() = kind == "skill"
+    val missing get() = state == "missing"
+    companion object {
+        /** A sigil's kind, "" for a character that is none. */
+        fun kindOf(sigil: Char): String = when (sigil) { '@' -> "bot"; '>' -> "thread"; '%' -> "project"; '#' -> "room"; '&' -> "model"; '~' -> "machine"; '$' -> "skill"; else -> "" }
+    }
+    /** What Open on its popup asks the hub to open (DataLinks.kt `openLink`, the hub's link.resolve): a thread, a project, a bot's chat or a room that has an id; null for the rest. */
+    val link: String? get() = if (id.isEmpty() || kind !in setOf("thread", "project", "bot", "room")) null
+        else "backplane://$kind/" + java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20").replace("%7E", "~")
+}
+/** The refs of a `refs` array: a kind this app knows, on a word written with that kind's sigil. Anything else stays text. */
+fun parsePillRefs(a: JSONArray?): List<DPillRef> = a.list { it }.mapNotNull { o ->
+    val word = o.str("word"); val kind = o.str("kind")
+    if (word.length < 2 || kind.isEmpty() || DPillRef.kindOf(word[0]) != kind) return@mapNotNull null
+    if (kind == "skill") DPillRef(word, kind, "", o.str("name").ifEmpty { o.str("label") }.ifEmpty { word.drop(1) }, o.str("desc"), o.str("state").ifEmpty { "ok" })
+    else DPillRef(word, kind, o.str("id"), o.str("label").ifEmpty { word.drop(1) }, o.str("desc"))
+}
 /** Restore to before this (data/1 `restore`): the turn (0: a snapshot from before it was named), its short commit, the short info its confirm shows. */
 data class DRestore(val turn: Long, val commit: String, val info: String)
 /** A spoken message's mark: the engine, its mean confidence (0..1, null unknown), the words it was unsure of, typed in after. */
@@ -197,7 +212,7 @@ fun parseEntry(o: JSONObject) = DEntry(
     restore = o.optJSONObject("restore")?.let { DRestore(it.lng("turn"), it.str("commit"), it.str("info")) },
     h = o.str("h"),
     queued = o.optBoolean("queued", false),
-    refs = parseSkillRefs(o.optJSONArray("refs")),
+    refs = parsePillRefs(o.optJSONArray("refs")),
     files = parseFileLinks(o.optJSONArray("files")),
     images = o.optJSONArray("images")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) } } ?: emptyList(),
 )

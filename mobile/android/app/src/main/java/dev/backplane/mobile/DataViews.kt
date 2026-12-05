@@ -134,7 +134,8 @@ fun DataRoot() {
         when (t.kind) {
             LinkTarget.Kind.THREAD -> page = Page.Thread(t.id)
             LinkTarget.Kind.FILE -> page = Page.Viewer(t.id, t.path, t.line, from = page)
-            LinkTarget.Kind.PROJECT -> { DataClient.focusProject = t.id; page = Page.Home }
+            // (a project's page left open over the list would stay in front of the project the link names: the list shows, that project lit)
+            LinkTarget.Kind.PROJECT -> { DataClient.focusProject = t.id; homeSecPage = null; page = Page.Home }
             LinkTarget.Kind.SETTINGS -> page = if (t.id == "accounts") Page.Accounts else Page.Settings
             LinkTarget.Kind.ROOM -> {
                 // a swarm's page is its room's: as the hub's link.resolve says (`swarm`), else as the swarm list knows it (loaded once if it does not yet)
@@ -1205,8 +1206,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     // /project's folder that holds something: Add existing adds it as it is
     var existing by remember(id) { mutableStateOf<String?>(null) }
     LaunchedEffect(id) { DataClient.refreshSecretAsks(id) }
-    // what the hub said of the draft's `$skill` words goes with this screen (a skill installed since is found on the next visit)
-    DisposableEffect(id) { onDispose { DataClient.skillForget(id) } }
+    // what the hub said of the draft's reference words goes with this screen (a skill installed, a thread named since is found on the next visit)
+    DisposableEffect(id) { onDispose { DataClient.pillForget(id) } }
     val word = DataClient.commandOf(draft)
     fun put(t: String) = DataClient.setField(id, TextFieldValue(t, TextRange(t.length)), typed = false)
     var menu by remember { mutableStateOf(false) }; var models by remember { mutableStateOf(false) }; var finding by remember(id) { mutableStateOf(false) }
@@ -1611,7 +1612,7 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
             var menu by remember { mutableStateOf(false) }; var asking by remember { mutableStateOf(false) }
             val press = if (e.restore != null || rr != null || canDel) Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true }) else Modifier
             if (e.text.isNotEmpty()) Box(Modifier.clip(dShapeCard).then(press).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 10.dp, vertical = 8.dp)) {
-                LinkText(e.text, tid, color = dcs.onSurface, size = 14, lineHeight = 20, mono = false, skills = e.refs)
+                LinkText(e.text, tid, color = dcs.onSurface, size = 14, lineHeight = 20, mono = false, refs = e.refs)
                 DropdownMenu(menu, { menu = false }) {
                     ReplyMenuItems(e, rr, { menu = false }, reply, del)
                     if (e.restore != null) DropdownMenuItem({ Text(Msg.thread_restore_action, fontFamily = BpUi) }, { menu = false; asking = true }, Modifier.testTag("thread.entry.restore"))

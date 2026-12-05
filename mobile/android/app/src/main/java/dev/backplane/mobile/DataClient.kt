@@ -209,7 +209,7 @@ object DataClient {
         close()
         val g = ++gen
         conn = Conn.CONNECTING
-        skillKnown.clear()
+        pillKnown.clear()
         heard = System.currentTimeMillis(); strip()
         val url = base + (if (base.contains("?")) "&" else "?") + "data=1&enc=json&z=deflate"
         val rb = Request.Builder().url(url)
@@ -874,7 +874,7 @@ object DataClient {
         }
         val local = DEntry("local:$cid", "user", words, System.currentTimeMillis(), clientId = cid, sending = true, localImages = images, attached = files, voice = voice?.let(::parseVoiceMark),
             replyTo = if (rp != null) reply?.let(ReplyDraft::chip) else null, replyParam = rp,
-            refs = skillRefs(tid).let { known -> SkillPills.skillTokens(words).mapNotNull { known[it.word] }.distinct() })
+            refs = pillRefs(tid).let { known -> SkillPills.pillTokens(words).mapNotNull { known[it.word] }.distinct() })
         entries = entries + (tid to (entries[tid] ?: emptyList()) + local)
         setDraft(tid, ""); fields[tid] = TextFieldValue("")
         scope.launch { deliver(tid, t, cid, images, voice, rp) }
@@ -1221,27 +1221,38 @@ object DataClient {
         val a = call("mentions.list", JSONObject().put("q", q).put("kind", kind).put("limit", 8).also { if (thread.isNotEmpty()) it.put("thread", thread) }).optJSONArray("items") ?: return emptyList()
         return (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Mention(it.optString("sigil"), it.optString("id"), it.optString("label"), it.optString("detail"), it.optString("word")) }
     }
-    // ---- `$skill` pills (feature skillrefs; docs/PHONE-DATA.md, Skill pills)
-    /** The `$skill` words of `text` as the hub resolves them in this thread (`mentions.resolve`): each once, in a sent message's `refs` shape. */
-    suspend fun mentionsResolve(tid: String, text: String): List<DSkillRef> =
-        parseSkillRefs(call("mentions.resolve", JSONObject().put("thread", tid).put("text", text)).optJSONArray("refs"))
-    // what the hub said of a draft's `$words`, per thread: the word's ref, or null when it gave none (the word stays text). Forgotten when the
-    // thread's screen closes and with the connection, so a skill installed since is found.
-    private val skillKnown = mutableStateMapOf<String, Map<String, DSkillRef?>>()
-    fun skillRefs(tid: String): Map<String, DSkillRef?> = skillKnown[tid] ?: emptyMap()
-    fun skillLearn(tid: String, refs: Map<String, DSkillRef?>) { if (refs.isNotEmpty()) skillKnown[tid] = skillRefs(tid) + refs }
-    fun skillForget(tid: String) { skillKnown.remove(tid) }
+    // ---- pills (feature skillrefs; docs/PHONE-DATA.md, Pills)
+    /** The reference words of `text` (every sigil) as the hub resolves them in this thread (`mentions.resolve`): each once, in a sent message's `refs` shape. */
+    suspend fun mentionsResolve(tid: String, text: String): List<DPillRef> =
+        parsePillRefs(call("mentions.resolve", JSONObject().put("thread", tid).put("text", text)).optJSONArray("refs"))
+    // what the hub said of a draft's reference words, per thread: the word's ref, or null when it gave none (the word stays text). Forgotten
+    // when the thread's screen closes and with the connection, so a skill installed or a thread named since is found.
+    private val pillKnown = mutableStateMapOf<String, Map<String, DPillRef?>>()
+    fun pillRefs(tid: String): Map<String, DPillRef?> = pillKnown[tid] ?: emptyMap()
+    fun pillLearn(tid: String, refs: Map<String, DPillRef?>) { if (refs.isNotEmpty()) pillKnown[tid] = pillRefs(tid) + refs }
+    fun pillForget(tid: String) { pillKnown.remove(tid) }
     /**
-     * Asks the hub about the draft's `$words` it has no answer for yet: only those words go (a long draft costs nothing), and a word the hub
-     * gives no ref for (`$HOME`, `$5`) is kept as null so it is not asked again.
+     * Asks the hub about the draft's reference words it has no answer for yet: only those words go (a long draft costs nothing), and a word
+     * the hub gives no ref for (`$HOME`, `#5`, `@nobody`) is kept as null so it is not asked again.
      */
-    suspend fun skillResolve(tid: String, draft: String) {
+    suspend fun pillResolve(tid: String, draft: String) {
         if (!has("skillrefs") || tid.isEmpty()) return
-        val known = skillRefs(tid)
-        val ask = SkillPills.skillTokens(draft).map { it.word }.distinct().filter { it !in known }
+        val known = pillRefs(tid)
+        val ask = SkillPills.pillTokens(draft).map { it.word }.distinct().filter { it !in known }
         if (ask.isEmpty()) return
         val got = mentionsResolve(tid, ask.joinToString(" ")).associateBy { it.word }
-        skillLearn(tid, ask.associateWith { got[it] })
+        pillLearn(tid, ask.associateWith { got[it] })
+    }
+    /**
+     * A word picked from the mention bar is a pill at once: the hub offered it, so it names something. What it is known by until the hub's own
+     * word about it is in (asked here: its id, its line) is the row's name; a skill's row is the skill itself.
+     */
+    fun pillPicked(tid: String, m: Mention) {
+        val kind = m.sigil.firstOrNull()?.let(DPillRef::kindOf).orEmpty()
+        if (!has("skillrefs") || tid.isEmpty() || kind.isEmpty() || m.word.length < 2 || !m.word.startsWith(m.sigil) || SkillPills.pillTokens(m.word).singleOrNull()?.word != m.word) return
+        pillLearn(tid, mapOf(m.word to if (kind == "skill") DPillRef(m.word, kind, "", m.word.drop(1), m.detail, "ok") else DPillRef(m.word, kind, "", m.label)))
+        val g = gen
+        scope.launch { runCatching { mentionsResolve(tid, m.word) }.onSuccess { got -> if (g == gen) got.firstOrNull { it.word == m.word }?.let { pillLearn(tid, mapOf(m.word to it)) } } }
     }
     /** `mark`: the short name of the linked machine a bot or room is on ("" for this hub's own) */
     /** `delete`: the hub offers Delete bot for it (a bot of this hub that is not the uberbot). */

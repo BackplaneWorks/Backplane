@@ -135,17 +135,18 @@ fun BoxScope.LinkNote() {
 }
 
 /** Plain text with its links tappable (a user's message, a room post, a note): not Markdown, so `*` and `_` stay as typed. Selectable. */
-/** `skills`: the message's `$skill` words as the hub resolved them (data/1 `refs`): each is drawn as a pill in the word's place (SkillPillViews.kt). */
+/** `refs`: the message's reference words as the hub resolved them (data/1 `refs`): each is drawn as a pill in the word's place (SkillPillViews.kt). */
 @Composable
-fun LinkText(text: String, thread: String, modifier: Modifier = Modifier, color: Color = dcs.onSurface, size: Int = 13, lineHeight: Int = 0, mono: Boolean = true, skills: List<DSkillRef> = emptyList()) {
+fun LinkText(text: String, thread: String, modifier: Modifier = Modifier, color: Color = dcs.onSurface, size: Int = 13, lineHeight: Int = 0, mono: Boolean = true, refs: List<DPillRef> = emptyList()) {
     val ctx = LocalContext.current
     SideEffect { MdLinks.ctx = ctx.applicationContext; if (thread.isNotEmpty()) MdLinks.thread = thread }
     val link = dcs.primary
-    val pills = rememberMessagePills(text, skills)
+    val pills = rememberMessagePills(text, refs)
     val styled = remember(text, link, pills) {
         buildAnnotatedString {
             linkRuns(text).forEach { (t, u) ->
-                if (u == null) append(t)
+                // (a pill's word is the pill's: what looks like a path inside it is no link)
+                if (u == null || pills?.covers(length, length + t.length) == true) append(t)
                 else withLink(LinkAnnotation.Clickable(u, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline))) { MdLinks.open(u) }) { append(t) }
             }
             pills?.style(this)
@@ -155,6 +156,6 @@ fun LinkText(text: String, thread: String, modifier: Modifier = Modifier, color:
     if (pills == null) SelectionContainer { Text(styled, modifier, color = color, fontSize = size.sp, lineHeight = height, fontFamily = face) }
     else Box(modifier) {
         SelectionContainer { Text(styled, pills.modifier, color = color, fontSize = size.sp, lineHeight = height, fontFamily = face, onTextLayout = { pills.layout = it }) }
-        MessagePillPopup(pills)
+        MessagePillPopup(pills, thread)
     }
 }
