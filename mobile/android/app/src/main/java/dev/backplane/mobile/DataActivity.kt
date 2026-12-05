@@ -19,14 +19,16 @@ class DataActivity : ComponentActivity() {
         DataClient.init(this)
         intent?.data?.let { route(it) }
         handleShare(intent)
-        // Defer non-rendering Binder IPC (notification channels) and EnterpriseAuth KeyStore init until after first frame when already paired.
+        // Defer non-rendering Binder IPC (notification channels), EnterpriseAuth KeyStore init, and WS connect until right after frame 0 is queued.
         val appCtx = applicationContext
         if (DataClient.link != null && intent?.data?.let { EnterpriseLogic.isCallbackUri(it.toString()) } != true) {
             window.decorView.post {
+                DataClient.runPostFirstFrame()
                 EnterpriseAuth.init(appCtx)
                 Thread { DataClient.channels() }.start()
             }
         } else {
+            DataClient.runPostFirstFrame()
             EnterpriseAuth.init(this)
             Thread { DataClient.channels() }.start()
         }

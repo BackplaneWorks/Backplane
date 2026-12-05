@@ -189,6 +189,26 @@ object DataClient {
         save()
     }
 
+    private var deferredPostFrame: (() -> Unit)? = null
+    private var postFrameDone = false
+
+    fun runPostFirstFrame() {
+        if (postFrameDone) return
+        postFrameDone = true
+        deferredPostFrame?.invoke()
+        deferredPostFrame = null
+        if (link != null && conn == Conn.OFFLINE) connect()
+        scope.launch(Dispatchers.IO) {
+            val f = outboxFile()
+            if (f.exists()) {
+                val decoded = Outbox.decode(runCatching { f.readText() }.getOrNull())
+                if (decoded != Outbox()) withContext(Dispatchers.Main.immediate) { outbox = decoded }
+            }
+        }
+        // while threads work the process stays (LiveService): their alerts reach this phone with the app off screen
+        scope.launch { androidx.compose.runtime.snapshotFlow { threads.filter { it.state == "working" && !it.archived && !it.history }.map { it.title } to foreground }.collect { (w, front) -> LiveService.sync(app, w, front) } }
+    }
+
     fun init(ctx: Context) {
         if (this::app.isInitialized) return
         coldStartMs = android.os.SystemClock.elapsedRealtime()
@@ -202,10 +222,8 @@ object DataClient {
         settledOpen = prefs().getStringSet("settled.open", emptySet())!!.toSet(); historyOpen = prefs().getBoolean("history.open", false)
         System.getenv("BACKPLANE_LINK")?.let { links = it.split(' ').filter(String::isNotBlank) }
         loadCache()
-        outbox = Outbox.decode(runCatching { outboxFile().readText() }.getOrNull())
-        if (link != null) connect()
-        // while threads work the process stays (LiveService): their alerts reach this phone with the app off screen
-        scope.launch { androidx.compose.runtime.snapshotFlow { threads.filter { it.state == "working" && !it.archived && !it.history }.map { it.title } to foreground }.collect { (w, front) -> LiveService.sync(app, w, front) } }
+        // If there is no cached content, connect immediately; otherwise let frame 0 paint uncontended and connect on first post-frame tick.
+        if (link != null && !listsLoaded) connect()
     }
     private fun prefs() = app.getSharedPreferences("data", Context.MODE_PRIVATE)
 
@@ -398,7 +416,8 @@ object DataClient {
         wakeStartMs = android.os.SystemClock.elapsedRealtime()
         val silentMs = System.currentTimeMillis() - heard
         wakeLog("foreground", "conn=$conn silent_ms=$silentMs")
-        // Do not tear down a WebSocket that init() just opened moments ago during cold launch.
+        // Do not tear down a WebSocket that init() just opened, or start a second connect before frame-0 post-frame finishes.
+        if (!postFrameDone && listsLoaded) return
         if (conn == Conn.CONNECTING && silentMs < 5_000L) return
         if (link != null && (conn != Conn.ONLINE || silentMs > 15_000L)) {
             connect()
@@ -2038,22 +2057,32 @@ object DataClient {
             sectionsJson = snap.sectionsJson
             groupsToJson = snap.groupsToJson
             sideTabsJson = snap.sideTabsJson
-            sections = DSection.list(sectionsJson)
-            groupsTo = DSection.groups(groupsToJson)
-            sideTabs = DSideTab.list(sideTabsJson)
-            homeJson = snap.homeJson; home = parseHome(homeJson)
-            presenceJson = snap.presenceJson; presence = parsePresence(presenceJson)
-            fleetJson = snap.fleetJson; fleet = parseFleet(fleetJson)
+            homeJson = snap.homeJson
+            presenceJson = snap.presenceJson
+            fleetJson = snap.fleetJson
             bots = snap.bots
             rooms = snap.rooms
-            snap.swarmsJson?.let { Swarms.restore(it) }
             shellHashes = HashMap(snap.shellHashes)
             activeRoute = snap.activeRoute
             scrollAnchors.clear(); scrollAnchors.putAll(snap.scrollAnchors)
-            listsLoaded = threads.isNotEmpty() || projects.isNotEmpty() || sections.isNotEmpty() || bots.isNotEmpty()
+            listsLoaded = threads.isNotEmpty() || projects.isNotEmpty() || sectionsJson != null || bots.isNotEmpty()
 
-            // Load ONLY the active thread synchronously for 0-flash frame 0; pre-warm Mailroom/recent threads on IO.
+            // Load ONLY the active thread synchronously for 0-flash frame 0; defer Home-only section/swarm parsing when launching straight into a thread.
             val activeTid = openFromIntent ?: activeRoute.threadId.takeIf { activeRoute.kind == "thread" && it.isNotEmpty() }
+            val hydrateHome = {
+                sections = DSection.list(sectionsJson)
+                groupsTo = DSection.groups(groupsToJson)
+                sideTabs = DSideTab.list(sideTabsJson)
+                home = parseHome(homeJson)
+                presence = parsePresence(presenceJson)
+                fleet = parseFleet(fleetJson)
+                snap.swarmsJson?.let { Swarms.restore(it) }
+            }
+            if (activeTid == null) {
+                hydrateHome()
+            } else {
+                deferredPostFrame = { hydrateHome() }
+            }
             var activeHit = false
             if (activeTid != null) {
                 loadedThreadsFromDisk.add(activeTid)
