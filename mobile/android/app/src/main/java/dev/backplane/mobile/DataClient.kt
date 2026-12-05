@@ -48,6 +48,12 @@ object DataClient {
     var secondMachinePrompt by mutableStateOf<DSecondMachinePrompt?>(null); private set
     /** A press on it is on its way: its buttons wait for the answer. */
     var secondMachineBusy by mutableStateOf(false); private set
+    /** memories edited on two machines (feature `memconflicts`): Needs-you items, one per key; [memConflictBusy] the key whose press is on its way */
+    var memConflicts by mutableStateOf<List<DMemConflict>>(emptyList()); private set
+    var memConflictBusy by mutableStateOf(""); private set
+    var memConflictError by mutableStateOf(""); private set
+    private var memoryConflictUid = "uber"
+    private var memoryConflictRead = 0
     var star by mutableStateOf<DStarOffer?>(null); private set
     // the hub's restart in the connection strip (feature "restarting", RestartStrip.kt): what it said as it went, its crash note as we join
     var restarting by mutableStateOf<RestartNote?>(null); private set
@@ -96,8 +102,18 @@ object DataClient {
     /** photos and videos handed over by Android Share (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`): wait for the open thread's composer */
     val incomingImages = androidx.compose.runtime.mutableStateListOf<ByteArray>()
     val incomingVideos = androidx.compose.runtime.mutableStateListOf<android.net.Uri>()
-    fun hubLabel(key: String): String = EnterpriseAuth.displayNameForKey(key) ?: key
+    /** the names the paired hubs gave in their hellos, by hub key (HubNames.kt): a hub paired by address is called by its own name once it has answered */
+    private var hubNames by mutableStateOf<Map<String, String>>(emptyMap())
+    private fun keepHubNames(next: Map<String, String>) {
+        if (next == hubNames) return
+        hubNames = next
+        prefs().edit().putString("hub.names", HubNames.encode(next)).apply()
+    }
+    fun hubLabel(key: String): String = HubNames.title(key, EnterpriseAuth.displayNameForKey(key), hubNames)
+    /** what the hub in use is called: its own name once known, else its address */
     val hubName get() = link?.let { Pairing.key(it)?.let(::hubLabel) } ?: ""
+    /** the hub in use by its address (its key): what tells one hub from another, and what the Hub screen shows as where it is reached */
+    val hubAddr get() = link?.let { Pairing.key(it) } ?: ""
 
     private var ws: WebSocket? = null
     private var inflater: java.util.zip.Inflater? = null
@@ -124,6 +140,7 @@ object DataClient {
         MeshDisk.dir = java.io.File(app.cacheDir, "models")
         links = HubList.decode(prefs().getString("links", null), prefs().getString("link", null))
         homeKey = prefs().getString("home", "") ?: ""
+        hubNames = HubNames.decode(prefs().getString("hub.names", null))
         settledOpen = prefs().getStringSet("settled.open", emptySet())!!.toSet(); historyOpen = prefs().getBoolean("history.open", false)
         System.getenv("BACKPLANE_LINK")?.let { links = it.split(' ').filter(String::isNotBlank) }
         loadCache()
@@ -164,7 +181,7 @@ object DataClient {
         val toForget = links.filter { Pairing.isRelayHub(it) && HubList.origin(it) == origin }.mapNotNull { Pairing.key(it) }.distinct()
         toForget.forEach { forgetHub(it) }
     }
-    private fun save(next: List<String>) { links = next; prefs().edit().putString("links", HubList.encode(next)).remove("link").apply() }
+    private fun save(next: List<String>) { links = next; prefs().edit().putString("links", HubList.encode(next)).remove("link").apply(); keepHubNames(HubNames.kept(hubNames, next.mapNotNull { Pairing.key(it) })) }
     private fun adopt(l: String) {
         if (Pairing.key(l) == null) { pairingError = Msg.android_pair_link_none; return }
         val changed = Pairing.key(link ?: "") != Pairing.key(l)
@@ -194,7 +211,7 @@ object DataClient {
     fun unpair() {
         for (l in links) { Pairing.key(l)?.let { cacheFile(it).delete() } }
         legacyCacheFile().delete()
-        setHome(""); leaveHome(); keepOutbox(Outbox()); links = emptyList(); adding = false; prefs().edit().remove("link").remove("links").apply(); reset(clearDisk = true); close(); conn = Conn.OFFLINE; needsRepair = false; pairingError = ""; askLink = null; pairEpoch++
+        setHome(""); leaveHome(); keepOutbox(Outbox()); links = emptyList(); adding = false; prefs().edit().remove("link").remove("links").apply(); keepHubNames(emptyMap()); reset(clearDisk = true); close(); conn = Conn.OFFLINE; needsRepair = false; pairingError = ""; askLink = null; pairEpoch++
     }
     private var sectionsJson: JSONArray? = null
     private var groupsToJson: JSONArray? = null
@@ -202,7 +219,7 @@ object DataClient {
     private fun reset(clearDisk: Boolean = false) {
         saveJob?.cancel()
         shellHashes.clear(); threadHashes.clear(); threadIds.clear(); subEntriesById.clear(); subEntryIds = emptyList()
-        secondMachinePrompt = null; secondMachineBusy = false
+        secondMachinePrompt = null; secondMachineBusy = false; memConflicts = emptyList(); memConflictBusy = ""; memConflictError = ""
         Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; telemetryNotice = null; noProvider = null; migrating = null; migrateOpen = false
         projects = emptyList(); threads = emptyList(); entries = emptyMap(); older = emptyMap(); listsLoaded = false; open = null
         sections = emptyList(); groupsTo = emptyList(); sideTabs = emptyList(); sectionsJson = null; groupsToJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
@@ -232,9 +249,9 @@ object DataClient {
                 // the words a person reads in Settings: not the socket's ("failed to connect to /192.168.77.2 (port 3871) from /10.0.2.16")
                 val why = when {
                     st != 0 -> Msg.android_fail_http(st.toString())
-                    t is java.net.ConnectException || t is java.net.NoRouteToHostException -> Msg.android_fail_reach(hubName)
-                    t is java.net.SocketTimeoutException -> Msg.android_fail_timeout(hubName)
-                    t is java.net.UnknownHostException -> Msg.android_fail_dns(hubName)
+                    t is java.net.ConnectException || t is java.net.NoRouteToHostException -> Msg.android_fail_reach(hubAddr)
+                    t is java.net.SocketTimeoutException -> Msg.android_fail_timeout(hubAddr)
+                    t is java.net.UnknownHostException -> Msg.android_fail_dns(hubAddr)
                     else -> t.message ?: Msg.android_offline_word
                 }
                 scope.launch { if (g == gen && (st == 401 || st == 403)) needsRepair = true; lost(g, why) }
@@ -304,7 +321,7 @@ object DataClient {
     }
     fun foreground() {
         if (link != null && (conn != Conn.ONLINE || System.currentTimeMillis() - heard > 20_000)) connect()
-        else if (link != null) { sendDeskLook(force = false); startLookBeat(); scope.launch { syncPush() } }
+        else if (link != null) { sendDeskLook(force = false); startLookBeat(); scope.launch { syncPush(); loadMemConflicts() } }
     }
     fun background() {
         foreground = false
@@ -331,6 +348,11 @@ object DataClient {
                 inflater?.end()
                 inflater = if (o.optString("z") == "deflate") java.util.zip.Inflater(true) else null
                 features = o.optJSONArray("features")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+                keepHubNames(HubNames.heard(hubNames, hubKey(), o.opt("name") as? String))
+                memoryConflictUid = (o.opt("memoryConflictUid") as? String).orEmpty().ifBlank { "uber" }
+                memConflicts = emptyList()
+                memConflictBusy = ""
+                memConflictError = ""
                 home = parseHome(o.optJSONObject("home"))
                 presence = parsePresence(o.optJSONObject("presence"))
                 fleet = parseFleet(o.optJSONObject("fleet"))
@@ -526,6 +548,7 @@ object DataClient {
                 coroutineScope { launch { loadProjects(g) }; launch { loadThreads(g) }; launch { runCatching { if (has("bots")) loadBots() } }; launch { runCatching { loadLocks() } }; launch { runCatching { loadStar() } }; launch { runCatching { loadTelemetryNotice() } }; launch { loadHistory() }; launch { Swarms.load() }; launch { loadSections() } }
             }
             syncPush()
+            scope.launch { loadMemConflicts() }
             open?.let { if (has("open")) openThreadBundled(it, g) else { subscribeThread(it, g); refreshThread(it) } }
             sendDeskLook(force = true)
             if (foreground) startLookBeat()
@@ -655,6 +678,32 @@ object DataClient {
             secondMachineBusy = false
         }
     }
+    // The session hello exposes memoryConflictUid. Until data/1 carries it too, only the legacy namespace is discoverable.
+    /** The memories edited on two machines, asked for: at connect, when the app comes back to the front, and with a press's answer. The hub
+     *  says nothing by itself when one appears (no hello field, no push on data/1), and this app does not ask on a timer. */
+    suspend fun loadMemConflicts() {
+        if (!has("memconflicts") || memConflictBusy.isNotEmpty()) return
+        val g = gen
+        val read = ++memoryConflictRead
+        runCatching { call("bot.memory.conflicts", JSONObject().put("uid", memoryConflictUid)) }.onSuccess { r ->
+            if (g == gen && read == memoryConflictRead) memConflicts = DMemConflict.list(r.optJSONArray("conflicts"))
+        }
+    }
+    /** Keep the one from a machine (`bot.memory.resolve {uid, key, keep}`): the answer carries what is still in conflict, so the item leaves with it. */
+    fun memConflictKeep(key: String, rn: String) {
+        if (memConflictBusy.isNotEmpty()) return
+        memConflictBusy = key; memConflictError = ""
+        memoryConflictRead++
+        val g = gen
+        val uid = memoryConflictUid
+        scope.launch {
+            val result = runCatching { call("bot.memory.resolve", JSONObject().put("uid", uid).put("key", key).put("keep", rn)) }
+            if (g != gen) return@launch
+            memConflictBusy = ""
+            result.onSuccess { r -> memConflicts = DMemConflict.list(r.optJSONArray("conflicts")) }
+                .onFailure { memConflictError = key; loadMemConflicts() }
+        }
+    }
     fun moveHomeHere() { if (presence != null) presenceAct("move_here") else scope.launch { runCatching { call("home.move", JSONObject().put("to", "back")) } } }
     private suspend fun loadWork(id: String) { if (has("work")) setWork(id, call("thread.work", JSONObject().put("thread", id)).optJSONObject("subs")) }
     private fun setWork(id: String, o: JSONObject?) { work = if (o == null) work - id else work + (id to parseWork(o)) }
@@ -759,11 +808,8 @@ object DataClient {
             setWork(id, w?.optJSONObject("subs") ?: w)
         }
         if (r.has("queue")) {
-            val a = r.optJSONObject("queue")?.optJSONArray("rows")
-            val rows = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { row ->
-                val b = row.optJSONArray("buttons"); QRow(row.optString("msg"), row.optString("tag"), row.optString("text"), if (b == null) emptyList() else (0 until b.length()).mapNotNull { b.optJSONObject(it) }.map { QButton(it.optString("label"), it.optString("action"), it.optString("value")) })
-            }
-            queues = if (rows.isEmpty()) queues - id else queues + (id to rows)
+            val rows = QRow.list(r.optJSONObject("queue")?.optJSONArray("rows"))
+            updateQueue(id, rows)
         }
         r.optJSONObject("h")?.let { h ->
             val next = HashMap<String, String>()
@@ -1225,15 +1271,21 @@ object DataClient {
     var queues by mutableStateOf<Map<String, List<QRow>>>(emptyMap()); private set
     suspend fun loadQueue(tid: String) {
         if (!has("queue")) return
-        val a = call("thread.queue", JSONObject().put("thread", tid)).optJSONArray("rows")
-        val rows = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { r ->
-            val b = r.optJSONArray("buttons"); QRow(r.optString("msg"), r.optString("tag"), r.optString("text"), if (b == null) emptyList() else (0 until b.length()).mapNotNull { b.optJSONObject(it) }.map { QButton(it.optString("label"), it.optString("action"), it.optString("value")) })
-        }
+        val rows = QRow.list(call("thread.queue", JSONObject().put("thread", tid)).optJSONArray("rows"))
+        updateQueue(tid, rows)
+    }
+    private fun updateQueue(tid: String, rows: List<QRow>) {
         queues = if (rows.isEmpty()) queues - tid else queues + (tid to rows)
     }
     /** A queue row's button; q-edit and o-edit answer the message's text (it left the queue, or the far outbox) for the draft. */
     suspend fun queueAct(tid: String, b: QButton): String {
+        val row = queues[tid]?.firstOrNull { b in it.buttons }
         val r = call("queue.act", JSONObject().put("thread", tid).put("action", b.action).put("value", b.value))
+        if (row != null && (b.action == "o-remove" || b.action == "o-edit")) {
+            entries = entries + (tid to entries[tid].orEmpty().filterNot { it.id == row.msg || it.clientId == row.msg })
+            updateQueue(tid, queues[tid].orEmpty().filterNot { it.msg == row.msg })
+            save()
+        }
         runCatching { loadQueue(tid) }
         return r.optString("text")
     }
@@ -1507,7 +1559,7 @@ object DataClient {
     var sheets by mutableStateOf<List<Sheet>>(emptyList())
     private var sheetsGen = 0L
     suspend fun watch(tid: String, kind: String, path: String = "", board: String = "", tree: String = "") {
-        val slot = if (kind.startsWith("3d")) listOf(hubName, tid, kind, path).joinToString("|") else ""
+        val slot = if (kind.startsWith("3d")) listOf(hubAddr, tid, kind, path).joinToString("|") else ""
         val begun = if (kind.isNotEmpty()) withContext(Dispatchers.Main) { plots.begin(slot) } else null
         val kept = begun?.kept.orEmpty(); val serial = begun?.serial ?: 0
         val sendKeptChunks = has("keptChunks") && (kind == "board" || kind == "schematic" || kind == "gerbers" || kind == "split")

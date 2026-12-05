@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline as GlyphMessag
 import androidx.compose.material.icons.outlined.CheckCircle as GlyphCheckCircle
 import androidx.compose.material.icons.outlined.DarkMode as GlyphMoon
 import androidx.compose.material.icons.outlined.ErrorOutline as GlyphAlert
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Folder as GlyphFolder
 import androidx.compose.material.icons.outlined.HighlightOff as GlyphX
 import androidx.compose.material.icons.outlined.History as GlyphHistory
@@ -1012,25 +1013,21 @@ fun LazyListScope.inboxItems(
     openSwarm: (String) -> Unit = {},
     openProject: (DSecRow) -> Unit = {},
     menu: (DSecRow) -> Unit = {},
-    prompt: DSecondMachinePrompt? = null,
+    asks: FocusAsks = FocusAsks(null, emptyList()),
 ) {
-    // what the hub asks beside its sections is a Needs-you item: under that section's head, first; the head is made here when the hub has
-    // no row of its own there (its count holds the item either way)
-    val ask = prompt?.takeIf { it.shown }
-    if (ask != null && inbox.none { it.id == "needs" && it.rows.isNotEmpty() }) {
-        item("sec:needs") { SectionHead(DSection.needsHead(Msg.sidebar_sections_needs, 1), null) }
-        item("ask:second-machine") { SecondMachinePromptCard(ask) }
+    if (asks.count > 0 && inbox.none { it.id == "needs" }) {
+        item("sec:needs") { SectionHead(DSection.needsHead(Msg.sidebar_sections_needs, asks.count), null) }
+        askItems(asks)
     }
     for (s in inbox) {
         if (s.kind == "note") {
             item("sec:${s.id}") { NoteSectionRow(s) }
             continue
         }
-        if (s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
-        if (ask != null && s.id == "needs" && s.rows.isNotEmpty()) {
-            item("sec:${s.id}") { SectionHead(s.copy(count = maxOf(s.count, s.rows.size) + 1), null) }
-            item("ask:second-machine") { SecondMachinePromptCard(ask) }
-        } else item("sec:${s.id}") { SectionHead(s, null) }
+        val extra = if (s.id == "needs") asks.count else 0
+        if (extra == 0 && s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
+        item("sec:${s.id}") { SectionHead(s.copy(count = maxOf(s.count, s.rows.size) + extra), null) }
+        if (extra > 0) askItems(asks)
         items(s.rows, key = { "sn:${s.id}:${it.id}" }) { r ->
             if (s.kind == "agenda") {
                 AgendaRow(r, open = open, openSwarm = openSwarm)
@@ -1057,6 +1054,40 @@ fun LazyListScope.inboxItems(
     }
 }
 
+class FocusAsks(prompt: DSecondMachinePrompt?, conflicts: List<DMemConflict>) {
+    val prompt = prompt?.takeIf { it.shown }
+    val conflicts = conflicts.filter { it.shown }
+    val count = this.conflicts.size + if (this.prompt == null) 0 else 1
+}
+
+private fun LazyListScope.askItems(asks: FocusAsks) {
+    asks.prompt?.let { prompt -> item("ask:second-machine") { SecondMachinePromptCard(prompt) } }
+    items(asks.conflicts, key = { "ask:memory:${it.key}" }) { MemoryConflictCard(it) }
+}
+
+@Composable
+private fun MemoryConflictCard(conflict: DMemConflict) {
+    val text = conflict.text() ?: return
+    Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant).testTag("home.ask.memory")) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(text, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp)
+            for (choice in conflict.shownChoices()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    choice.time()?.let { DMono(it, dcs.onSurfaceVariant, 11) }
+                    Text(choice.preview, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 19.sp)
+                    choice.keep()?.let { label ->
+                        DBtn(label, false, enabled = DataClient.memConflictBusy.isEmpty()) {
+                            DataClient.memConflictKeep(conflict.key, choice.rn)
+                        }
+                    }
+                }
+            }
+            if (DataClient.memConflictError == conflict.key) DMono(Msg.android_hub_refused, dcs.error, 12)
+        }
+        DLine()
+    }
+}
+
 /** The second-machine prompt as a Needs-you item, in that section's row style: its sentence (two, the catalog's break kept), what may be
  *  pressed (Allow filled, Not now quiet), and under them where to change it later, dim. A press goes to the hub; the item leaves with its answer. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -1066,7 +1097,7 @@ fun SecondMachinePromptCard(p: DSecondMachinePrompt) {
     val busy = DataClient.secondMachineBusy
     Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant).testTag("home.ask.second_machine")) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 9.dp, bottom = 10.dp), verticalAlignment = Alignment.Top) {
-            Icon(glyphIcon("circle-alert"), null, tint = glyphColor("bad"), modifier = Modifier.padding(top = 2.dp).size(16.dp))
+            Icon(Icons.Outlined.Computer, null, tint = dcs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(16.dp))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(text, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.testTag("home.ask.second_machine.text"))

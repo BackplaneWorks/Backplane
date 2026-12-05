@@ -536,9 +536,8 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
     var flash by remember { mutableStateOf("") }
     val rowOf = remember { mutableMapOf<String, Int>() }   // a project's header row in the list
     val sectioned = DataClient.has("sections") && DataClient.sections.isNotEmpty()
-    // the second-machine prompt is a Needs-you item the hub hands beside its sections: counted there while this build can draw it
-    val askPrompt = DataClient.secondMachinePrompt?.takeIf { it.shown }
-    val partition = remember(DataClient.sections, askPrompt != null) { partitionSections(DataClient.sections, if (askPrompt != null) 1 else 0) }
+    val asks = FocusAsks(DataClient.secondMachinePrompt, DataClient.memConflicts)
+    val partition = remember(DataClient.sections, asks.count) { partitionSections(DataClient.sections, asks.count) }
     val uberBot = DataClient.bots.firstOrNull { it.uber && it.thread.isNotEmpty() }
     val needsRowIds = remember(DataClient.sections) { DataClient.sections.firstOrNull { it.id == "needs" }?.rows?.map { it.id }?.toSet() ?: emptySet() }
     fun botNeeds(b: DataClient.Bot): Boolean {
@@ -677,7 +676,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                             }
                             val tone = when (tabId) {
                                 "crew" -> if (crewBadge > 0) (sideTabOf("crew")?.tone?.ifEmpty { "bad" } ?: "bad") else ""
-                                "focus" -> if (focusBadge > 0) (if (askPrompt != null) "bad" else sideTabOf("focus")?.tone?.ifEmpty { "bad" } ?: "bad") else ""
+                                "focus" -> if (focusBadge > 0) (if (asks.count > 0) "bad" else sideTabOf("focus")?.tone?.ifEmpty { "bad" } ?: "bad") else ""
                                 else -> sideTabOf("projects")?.tone ?: ""
                             }
                             item("pane.head.$tabId") {
@@ -829,7 +828,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                         }
                                         inboxItems(quietInbox(partition.inbox), open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
                                     } else {
-                                        inboxItems(partition.inbox, open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it }, prompt = askPrompt)
+                                        inboxItems(partition.inbox, open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it }, asks = asks)
                                     }
                                 }
                                 else -> {
@@ -1335,7 +1334,11 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         order?.let { OrderCard(it) }
         MentionPopup(draft, id) { put(it) }
         DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
-        if (queue.isNotEmpty()) QueueStrip(id, queue) { put(if (draft.isBlank()) it else draft.trimEnd() + "\n\n" + it) }
+        if (queue.isNotEmpty()) {
+            // A remote send may label the recipient with the machine's name. The bot directory identifies the bot by this exact thread.
+            val recipient = DataClient.bots.firstOrNull { it.thread == id }?.name
+            QueueStrip(id, queue, recipient) { put(if (draft.isBlank()) it else draft.trimEnd() + "\n\n" + it) }
+        }
         val asked = DataClient.secretAsks[id]?.firstOrNull()
         if (box != null || asked != null) SecretBox(id, box ?: asked?.name ?: "", asked?.takeIf { box == null || it.name == box }, { box = null })
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

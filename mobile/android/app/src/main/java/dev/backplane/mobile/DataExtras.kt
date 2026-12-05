@@ -436,25 +436,32 @@ fun FindInThread(tid: String, close: () -> Unit, go: (String) -> Unit) {
 /** What waits for the agent (the desktop's queue strip over the composer): each message's first line and the buttons the hub gives it (Steer sends it into the running turn now,
  *  Edit takes it back into the draft, Remove drops it). */
 @Composable
-fun QueueStrip(tid: String, rows: List<QRow>, edit: (String) -> Unit) {
+fun QueueStrip(tid: String, rows: List<QRow>, recipient: String?, edit: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var err by remember { mutableStateOf("") }
     Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("thread.queue"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         rows.forEach { r ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                DMono(Tr.t(r.tag).uppercase(), dfaint, 10); Spacer(Modifier.width(8.dp))
-                DMono(r.text, dcs.onSurface, 12, Modifier.weight(1f))
+                if (r.delivery == null) {
+                    DMono(Tr.t(r.tag).uppercase(), dfaint, 10)
+                    Spacer(Modifier.width(8.dp))
+                }
+                DMono(r.shownText(), dcs.onSurface, 12, Modifier.weight(1f))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
                 r.buttons.filter { it.action != "q-up" }.forEach { b ->
                     // q-* the hub's queue, o-* its far outbox, u-* this phone's own outbox (Outbox.kt; never sent to the hub)
-                    DMono(Tr.t(b.label), if (b.action == "q-steer") dcs.primary else if (b.action.endsWith("-remove")) dcs.error else dcs.onSurfaceVariant, 12,
+                    DMono(r.buttonLabel(b), if (b.action == "q-steer") dcs.primary else if (b.action.endsWith("-remove")) dcs.error else dcs.onSurfaceVariant, 12,
                         Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { scope.launch { try {
                             val t = if (Outbox.isOwn(b.action)) DataClient.outboxAct(b) else DataClient.queueAct(tid, b)
                             if (b.action.endsWith("-edit") && t.isNotEmpty()) edit(t); err = ""
                         } catch (e: Exception) { err = e.message ?: "" } } }
                             .padding(horizontal = 10.dp, vertical = 5.dp).testTag("queue.${b.action}"), bold = b.action == "q-steer")
                 }
+            }
+            r.delivery?.line(recipient)?.let { line ->
+                DMono(line, if (r.delivery.failed) dcs.error else dcs.onSurfaceVariant, 12, Modifier.testTag("queue.delivery"))
+                r.delivery.extra().forEach { (_, label) -> DBtn(label, false, enabled = false) {} }
             }
         }
         if (err.isNotEmpty()) DMono(Tr.t(err), dcs.error, 11)

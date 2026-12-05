@@ -32,7 +32,7 @@ object DataDevices {
         if (!keep.took(h, r)) return
         rows = r.optJSONArray("rows").let { a -> if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) } }; error = ""
     }
-    private fun hubNow(): String { val h = DataClient.hubName; if (h != keep.hub) { rows = emptyList(); error = "" }; return h }
+    private fun hubNow(): String { val h = DataClient.hubAddr; if (h != keep.hub) { rows = emptyList(); error = "" }; return h }
 
     // the state along, once the hub has given one
     private fun params(h: String, p: JSONObject = JSONObject()) = p.apply { keep.to(h).takeIf { it.isNotEmpty() }?.let { put("state", it) } }
@@ -51,6 +51,6 @@ object DataDevices {
 
 @Composable
 internal fun DevicesSettings() {
-    LaunchedEffect(DataClient.conn, DataClient.hubName) { if (DataClient.conn == DataClient.Conn.ONLINE) DataDevices.load() }
+    LaunchedEffect(DataClient.conn, DataClient.hubAddr) { if (DataClient.conn == DataClient.Conn.ONLINE) DataDevices.load() }
     PageRows(Msg.android_devices_head, "devices", DataDevices.rows, DataDevices.error) { action, value, _ -> DataDevices.act(action, value); null }
 }
