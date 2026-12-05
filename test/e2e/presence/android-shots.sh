@@ -693,7 +693,7 @@ delivery_looks() {
 }
 
 conflict_looks() {
-  local l=$1 log="$OUT/android-conflict-$1.hub.jsonl" keep other head
+  local l=$1 log="$OUT/android-conflict-$1.hub.jsonl" keep other head clear
   keep=$(words "$l" memory.conflict.keep | sed 's/{machine}/hub-a/g')
   other=$(words "$l" memory.conflict.keep | sed 's/{machine}/hub-b/g')
   head=$(words "$l" sidebar.sections.needs)
@@ -702,20 +702,26 @@ conflict_looks() {
   want "$keep" exact || return 1
   m3b_capture "$l" before "$keep" "$other" "$head" "0.12 mm" "0.15 mm"
   [ "$(grep -cx 1 "$OUT/android-conflict-$l-before.txt")" -ge 2 ] || bad="$bad conflict-$l-counts"
-  tapt "$keep" || return 1
-  m3b_query after >> "$log" || return 1
+  m3b_query resolve >> "$log" || return 1
   python3 - "$log" <<'CHECK' || return 1
 import json, sys
 with open(sys.argv[1], encoding="utf8") as f:
     before, after = [json.loads(line)["reply"] for line in f]
-assert before["legacy"]["result"]["conflicts"]
-assert not after["legacy"]["result"]["conflicts"]
-assert before["promoted"]["result"]["conflicts"] == after["promoted"]["result"]["conflicts"]
-event = json.loads(after["legacyEvents"][-1]["op"])
+assert before["helloUid"] == before["promoted"]["result"]["uid"] != "uber"
+assert before["helloConflicts"] == before["promoted"]["result"]["conflicts"]
+assert before["helloConflicts"]
+assert after["resolved"]["ok"], after["resolved"]
+assert not after["promoted"]["result"]["conflicts"]
+event = json.loads(after["resolved"]["result"]["event"]["op"])
 assert event["resolve"] is True and event["value"] == "0.12 mm"
 CHECK
-  m3b_capture "$l" resolved
-  grep -qxF "$keep" "$OUT/android-conflict-$l-resolved.txt" && bad="$bad conflict-$l-remains"
+  clear=$(words "$l" mobile.inbox.clear)
+  want "$clear" exact || return 1
+  m3b_capture "$l" resolved "$clear"
+  if grep -qxF "$keep" "$OUT/android-conflict-$l-resolved.txt" ||
+     grep -qx 1 "$OUT/android-conflict-$l-resolved.txt"; then
+    bad="$bad conflict-$l-remains"
+  fi
 }
 
 m3b_looks() {
