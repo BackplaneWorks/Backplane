@@ -1814,4 +1814,238 @@ mod tests {
         assert_eq!(got_provs, providers_of(&all));
         assert_eq!(seen_hashes_from_store(&store).len(), all.len());
     }
+
+    #[test]
+    fn homemove_model_page_and_ckpt_stay_exact_across_zstd_compaction() {
+        let d = crate::plat::tmp::dir("homemove-compact-e2e");
+        let p = d.join("events.jsonl");
+        let img = "ef".repeat(32);
+        let pad = "payload_padding_".repeat(16);
+        let mut raw = Vec::new();
+        raw.push(l(json!({"$":"ProjectCreated","id":"p1","title":"Board","at":1})));
+        raw.push(l(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"desk","provider":"grok","at":1})));
+        raw.push(l(json!({"$":"ThreadCreated","id":"tb","project":"","title":"Bub","provider":"claude","at":1})));
+        raw.push(l(json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tb","at":1})));
+        raw.push(l(json!({"$":"UberSet","bot":"b1","uid":"u1","at":1})));
+        raw.push(l(json!({"$":"HookSet","id":"h1","bot":"b1","name":"Hook1","revoked":false,"at":2})));
+        for i in 0..300u64 {
+            let th = if i % 3 == 0 { "t1" } else { "tb" };
+            raw.push(l(json!({"$":"MessagePosted","thread":th,"msg":format!("m{i}"),"role":if i%2==0 {"user"} else {"assistant"},"text":format!("msg-{i} {pad}"),"images":[img.clone()],"at":10 + i})));
+            if i % 50 == 0 {
+                raw.push(l(json!({"$":"UberOp","uid":"u1","op":format!("{{\"i\":{i}}}"),"at":10 + i})));
+            }
+        }
+        std::fs::write(&p, raw.iter().map(|s| format!("{s}\n")).collect::<String>()).unwrap();
+
+        let s_before = crate::store::Store::open(&p).unwrap();
+        let n_before = s_before.len();
+        let fp_before = crate::ckpt::fingerprint(&s_before, n_before);
+        let m_before = crate::model::Model::open(&s_before).unwrap();
+        let _ = m_before.save(&s_before);
+        let page_tb_before = m_before.page(&s_before, "tb", 0, 40).unwrap();
+        let page_t1_before = m_before.page(&s_before, "t1", 0, 40).unwrap();
+        let (carry_before, ops_before) = carry_from_store(&s_before, 0, n_before, "u1", 555).unwrap();
+        let (bytes_before, provs_before) = providers_and_bytes_from_store(&s_before);
+        let hooks_before = hooks_from_store(&s_before);
+        let hashes_before = seen_hashes_from_store(&s_before);
+
+        // Compact into multiple zstd segments + hot tail
+        let cfg = crate::store::archive::CompactConfig {
+            trigger_bytes: 24_000,
+            hot_target_bytes: 12_000,
+            segment_bytes: 16_000,
+            frame_bytes: 4_096,
+            min_archive_bytes: 8_000,
+        };
+        let rep = s_before.compact(&cfg).unwrap();
+        assert!(rep.compacted && rep.segments_written >= 2, "{rep:?}");
+
+        // Reopen cold and verify 100% parity across Model::page, ckpt::fingerprint, and homemove streaming
+        let s_after = crate::store::Store::open(&p).unwrap();
+        assert_eq!(s_after.len(), n_before);
+        assert_eq!(crate::ckpt::fingerprint(&s_after, n_before), fp_before);
+        assert!(s_after.archive_stats().archived_lines > 150);
+
+        let m_after = crate::model::Model::open(&s_after).unwrap();
+        let page_tb_after = m_after.page(&s_after, "tb", 0, 40).unwrap();
+        let page_t1_after = m_after.page(&s_after, "t1", 0, 40).unwrap();
+        assert_eq!(page_tb_after.rows.len(), page_tb_before.rows.len());
+        for (a, b) in page_tb_after.rows.iter().zip(page_tb_before.rows.iter()) {
+            assert_eq!((a.seq, &a.id, &a.text), (b.seq, &b.id, &b.text));
+        }
+        assert_eq!(page_t1_after.rows.len(), page_t1_before.rows.len());
+        for (a, b) in page_t1_after.rows.iter().zip(page_t1_before.rows.iter()) {
+            assert_eq!((a.seq, &a.id, &a.text), (b.seq, &b.id, &b.text));
+        }
+
+        let (carry_after, ops_after) = carry_from_store(&s_after, 0, s_after.len(), "u1", 555).unwrap();
+        assert_eq!(carry_after.lines, carry_before.lines);
+        assert_eq!(carry_after.bots, carry_before.bots);
+        assert_eq!(carry_after.hooks, carry_before.hooks);
+        assert_eq!(carry_after.hashes, carry_before.hashes);
+        assert_eq!(ops_after, ops_before);
+        assert_eq!(providers_and_bytes_from_store(&s_after), (bytes_before, provs_before));
+        assert_eq!(hooks_from_store(&s_after), hooks_before);
+        assert_eq!(seen_hashes_from_store(&s_after), hashes_before);
+    }
+
+    /// Real-log end-to-end compaction, parity, latency, search.bin, and homemove benchmark.
+    /// Run against a read-only copy in `$BP_TMP` (NEVER live home):
+    ///   BP_BENCH_DIR=$BP_TMP/events-compact-bench scripts/cargo-q test --offline --profile fast bench_real_3_5gb_compaction_parity_and_latency -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_real_3_5gb_compaction_parity_and_latency() {
+        use std::time::Instant;
+        let Ok(bench_dir) = std::env::var("BP_BENCH_DIR") else { return };
+        let base = PathBuf::from(&bench_dir);
+        let orig_log = base.join("orig/events.jsonl");
+        let work_dir = base.join("compacted");
+        let _ = std::fs::remove_dir_all(&work_dir);
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let work_log = work_dir.join("events.jsonl");
+        std::fs::copy(&orig_log, &work_log).unwrap();
+
+        let rss_mb = || -> f64 {
+            std::fs::read_to_string("/proc/self/status").ok()
+                .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()))
+                .unwrap_or(0) as f64 / 1024.0
+        };
+
+        // 1. Open uncompacted copy
+        let t0 = Instant::now();
+        let s_before = crate::store::Store::open(&work_log).unwrap();
+        let open_before_s = t0.elapsed().as_secs_f64();
+        let n = s_before.len();
+        let bad_before = s_before.bad;
+        let fp_before = crate::ckpt::fingerprint(&s_before, n);
+        let hot_before = std::fs::metadata(&work_log).unwrap().len();
+
+        // Stream hash of every logical line before compaction
+        let mut fnv_before = 0xcbf29ce484222325u64;
+        for a in (0..n).step_by(4096) {
+            for l in s_before.range(a, (a + 4096).min(n)).unwrap() {
+                for &b in l.as_bytes() { fnv_before ^= b as u64; fnv_before = fnv_before.wrapping_mul(0x100000001b3); }
+                fnv_before ^= b'\n' as u64; fnv_before = fnv_before.wrapping_mul(0x100000001b3);
+            }
+        }
+
+        // Baseline model + checkpoints + search.bin + homemove
+        let t_m0 = Instant::now();
+        let m_before = crate::model::Model::open(&s_before).unwrap();
+        let model_before_s = t_m0.elapsed().as_secs_f64();
+        let _ = m_before.save(&s_before);
+        let _ = s_before.save_index();
+
+        // Pick 20 oldest threads with messages (guaranteed to live in archived zstd segments)
+        let mut by_age: Vec<(u64, String)> = m_before.threads.iter()
+            .filter(|(_, t)| !t.deleted && t.activity > 0)
+            .map(|(id, t)| (t.activity, id.clone()))
+            .collect();
+        by_age.sort_unstable();
+        let mut archived_threads: Vec<String> = Vec::new();
+        let mut sample_pages_before: Vec<Vec<(u64, String)>> = Vec::new();
+        for (_, th) in by_age {
+            if let Ok(pg) = m_before.page(&s_before, &th, 0, 30) {
+                if !pg.rows.is_empty() && pg.rows.last().unwrap().seq < (n as u64 / 2) {
+                    archived_threads.push(th);
+                    sample_pages_before.push(pg.rows.into_iter().map(|r| (r.seq, r.text)).collect());
+                    if archived_threads.len() >= 20 { break }
+                }
+            }
+        }
+
+        let t_hm0 = Instant::now();
+        let (bytes_before, provs_before) = providers_and_bytes_from_store(&s_before);
+        let hm_prov_before_s = t_hm0.elapsed().as_secs_f64();
+        let t_c0 = Instant::now();
+        let (carry_before, _) = carry_from_store(&s_before, 0, n, "", 1_796_500_000).unwrap();
+        let hm_carry_before_s = t_c0.elapsed().as_secs_f64();
+
+        eprintln!("BENCH_BEFORE: hot_bytes={hot_before} ({:.1} MiB) lines={n} bad={bad_before} open_s={open_before_s:.2} model_s={model_before_s:.2} hm_prov_s={hm_prov_before_s:.2} hm_carry_s={hm_carry_before_s:.2} carry_lines={} rss_mb={:.1}",
+            hot_before as f64 / 1048576.0, carry_before.lines.len(), rss_mb());
+
+        // 2. Run rolling compaction with default config (trigger 96 MiB, hot target 48 MiB, 64 MiB segs, 256 KiB frames)
+        let t_cmp = Instant::now();
+        let rep = s_before.compact(&crate::store::archive::CompactConfig::default()).unwrap();
+        let compact_s = t_cmp.elapsed().as_secs_f64();
+        assert!(rep.compacted);
+        assert!(rep.hot_bytes_after < 100 * 1024 * 1024, "hot tail must be <100 MiB, got {}", rep.hot_bytes_after);
+        let _ = s_before.save_index();
+        drop(m_before);
+        drop(s_before);
+
+        // 3. Reopen compacted Store cold
+        let t_open2 = Instant::now();
+        let s_after = crate::store::Store::open(&work_log).unwrap();
+        let open_after_s = t_open2.elapsed().as_secs_f64();
+        let stats = s_after.archive_stats();
+        assert_eq!(s_after.len(), n, "line count parity");
+        assert_eq!(s_after.bad, bad_before, "bad line count parity");
+        assert_eq!(crate::ckpt::fingerprint(&s_after, n), fp_before, "ckpt::fingerprint parity");
+
+        // Full 3.8M-line logical content parity
+        let t_par = Instant::now();
+        let mut fnv_after = 0xcbf29ce484222325u64;
+        for a in (0..n).step_by(4096) {
+            for l in s_after.range(a, (a + 4096).min(n)).unwrap() {
+                for &b in l.as_bytes() { fnv_after ^= b as u64; fnv_after = fnv_after.wrapping_mul(0x100000001b3); }
+                fnv_after ^= b'\n' as u64; fnv_after = fnv_after.wrapping_mul(0x100000001b3);
+            }
+        }
+        let parity_scan_s = t_par.elapsed().as_secs_f64();
+        assert_eq!(fnv_after, fnv_before, "100% byte-for-byte logical stream parity failed!");
+
+        // Model reload (checkpoint hit) + archived thread page parity + latency
+        let t_m1 = Instant::now();
+        let m_after = crate::model::Model::open(&s_after).unwrap();
+        let model_after_s = t_m1.elapsed().as_secs_f64();
+
+        let mut page_cold_us = Vec::new();
+        for (idx, th) in archived_threads.iter().enumerate() {
+            let t = Instant::now();
+            let pg = m_after.page(&s_after, th, 0, 30).unwrap();
+            page_cold_us.push(t.elapsed().as_micros() as u64);
+            let got: Vec<(u64, String)> = pg.rows.into_iter().map(|r| (r.seq, r.text)).collect();
+            assert_eq!(got, sample_pages_before[idx], "archived thread page mismatch for {th}");
+        }
+        let mut page_warm_us = Vec::new();
+        for th in &archived_threads {
+            let t = Instant::now();
+            let _ = m_after.page(&s_after, th, 0, 30).unwrap();
+            page_warm_us.push(t.elapsed().as_micros() as u64);
+        }
+        page_cold_us.sort_unstable();
+        page_warm_us.sort_unstable();
+
+        // Random single-line archived read latency (200 deterministic indices across archived prefix)
+        let arch_n = stats.archived_lines.max(1);
+        let mut get_cold_us = Vec::new();
+        let mut x = 0x9e3779b97f4a7c15u64;
+        for _ in 0..200 {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            let li = (x as usize) % arch_n;
+            let t = Instant::now();
+            let _ = s_after.get(li).unwrap();
+            get_cold_us.push(t.elapsed().as_micros() as u64);
+        }
+        get_cold_us.sort_unstable();
+
+        // Homemove streaming parity on compacted store
+        let t_hm1 = Instant::now();
+        let (bytes_after, provs_after) = providers_and_bytes_from_store(&s_after);
+        let hm_prov_after_s = t_hm1.elapsed().as_secs_f64();
+        assert_eq!((bytes_after, provs_after), (bytes_before, provs_before));
+
+        let p50 = |v: &[u64]| v.get(v.len() / 2).copied().unwrap_or(0);
+        let p95 = |v: &[u64]| v.get(v.len() * 95 / 100).copied().unwrap_or(0);
+        let p99 = |v: &[u64]| v.get(v.len() * 99 / 100).copied().unwrap_or(0);
+        let ratio = stats.archived_raw_bytes as f64 / stats.archived_zst_bytes.max(1) as f64;
+        eprintln!("BENCH_AFTER: compact_s={compact_s:.2} segs={} archived_lines={} hot_lines={} hot_bytes={} ({:.1} MiB) arch_raw_mb={:.1} arch_zst_mb={:.1} ratio={ratio:.2}x open_s={open_after_s:.3} model_ckpt_s={model_after_s:.3} parity_scan_s={parity_scan_s:.2} hm_prov_s={hm_prov_after_s:.2} rss_mb={:.1}",
+            stats.segments, stats.archived_lines, stats.hot_lines, stats.hot_bytes, stats.hot_bytes as f64 / 1048576.0,
+            stats.archived_raw_bytes as f64 / 1048576.0, stats.archived_zst_bytes as f64 / 1048576.0, rss_mb());
+        eprintln!("BENCH_LATENCY_US: get_200(p50={}, p95={}, p99={}) page_cold_20(p50={}, p95={}, p99={}) page_warm_20(p50={}, p95={}, p99={})",
+            p50(&get_cold_us), p95(&get_cold_us), p99(&get_cold_us),
+            p50(&page_cold_us), p95(&page_cold_us), p99(&page_cold_us),
+            p50(&page_warm_us), p95(&page_warm_us), p99(&page_warm_us));
+    }
 }

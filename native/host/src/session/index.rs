@@ -747,6 +747,70 @@ mod tests {
         assert_eq!(ids(&j.query(&s, &w("rev2"), None, &all, None, 10, true).0), [("t1", "m4")]);
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    #[test] fn search_and_rebuild_work_seamlessly_across_zstd_compacted_segments() {
+        let mut lines = Vec::new();
+        for i in 0..400u64 {
+            let th = format!("t{}", i % 7);
+            let txt = format!("Compaction marker_{i:04} zstd replay payload {}", "abc123 ".repeat(30));
+            lines.push(line(&th, &format!("m{i}"), if i % 2 == 0 { "user" } else { "assistant" }, &txt, 100 + i));
+        }
+        let (d, s) = rig("compact-search", &lines);
+        let all = |_: &str| true;
+
+        // 1. Build & flush search.bin BEFORE compaction
+        let mut before = Index::default();
+        before.sync(&s);
+        assert!(before.flush_to_disk(&s));
+        let q_old_before = before.query(&s, &w("marker_0012"), None, &all, None, 10, true).0;
+        let q_mid_before = before.query(&s, &w("marker_0205"), None, &all, None, 10, true).0;
+        let q_hot_before = before.query(&s, &w("marker_0395"), None, &all, None, 10, true).0;
+        let hits_old_before = ids(&q_old_before);
+        let hits_mid_before = ids(&q_mid_before);
+        let hits_hot_before = ids(&q_hot_before);
+        assert_eq!(hits_old_before, [("t5", "m12")]);
+        assert_eq!(hits_mid_before, [("t2", "m205")]);
+        assert_eq!(hits_hot_before, [("t3", "m395")]);
+
+        // 2. Compact into multiple zstd segments + small hot tail
+        let cfg = crate::store::archive::CompactConfig {
+            trigger_bytes: 20_000,
+            hot_target_bytes: 12_000,
+            segment_bytes: 16_000,
+            frame_bytes: 4_096,
+            min_archive_bytes: 8_000,
+        };
+        let rep = s.compact(&cfg).unwrap();
+        assert!(rep.compacted && rep.segments_written >= 2, "{rep:?}");
+        assert!(s.archive_stats().archived_lines > 200);
+
+        // 3. Reopen Store: existing search.bin loads WITHOUT rebuild (fingerprint invariant!)
+        let s2 = Store::open(&d.join("events.jsonl")).unwrap();
+        let mut reloaded = Index::default();
+        reloaded.sync(&s2);
+        assert!(reloaded.has_disk_base(), "existing search.bin stays valid across compaction");
+        assert_eq!(reloaded.delta_term_count(), 0, "no full rebuild triggered");
+        assert_eq!(ids(&reloaded.query(&s2, &w("marker_0012"), None, &all, None, 10, true).0), hits_old_before);
+        assert_eq!(ids(&reloaded.query(&s2, &w("marker_0205"), None, &all, None, 10, true).0), hits_mid_before);
+        assert_eq!(ids(&reloaded.query(&s2, &w("marker_0395"), None, &all, None, 10, true).0), hits_hot_before);
+
+        // 4. Append new message after compaction & verify incremental sync across archive + hot tail
+        s2.append(&line("t1", "m400", "user", "postcompact marker_0400 zstd replay", 999)).unwrap();
+        reloaded.sync(&s2);
+        assert_eq!(ids(&reloaded.query(&s2, &w("marker_0400"), None, &all, None, 10, true).0), [("t1", "m400")]);
+        assert_eq!(ids(&reloaded.query(&s2, &w("marker_0012"), None, &all, None, 10, true).0), hits_old_before);
+
+        // 5. Delete search.bin and force full cold rebuild from archived zstd segments + hot tail
+        let _ = std::fs::remove_file(search_path(&s2));
+        let mut rebuilt = Index::default();
+        rebuilt.sync(&s2);
+        assert_eq!(rebuilt.messages(), 401);
+        assert_eq!(ids(&rebuilt.query(&s2, &w("marker_0012"), None, &all, None, 10, true).0), hits_old_before);
+        assert_eq!(ids(&rebuilt.query(&s2, &w("marker_0205"), None, &all, None, 10, true).0), hits_mid_before);
+        assert_eq!(ids(&rebuilt.query(&s2, &w("marker_0395"), None, &all, None, 10, true).0), hits_hot_before);
+        assert_eq!(ids(&rebuilt.query(&s2, &w("marker_0400"), None, &all, None, 10, true).0), [("t1", "m400")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
     /// `BACKPLANE_INDEX_BENCH=<a copy of a log>`: how long the index takes to build and to answer (cargo test -- --ignored --nocapture index_bench).
     #[test] #[ignore] fn index_bench() {
         let Ok(p) = std::env::var("BACKPLANE_INDEX_BENCH") else { return };
