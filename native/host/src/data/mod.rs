@@ -33,6 +33,33 @@ async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
     let here = crate::net::botnet::name().await;
     crate::present::fleet::prompts::second_machine_prompt_now(hub, &bot, &here).await.map_or(Value::Null, |p| json!(p))
 }
+/// The phone's conflict inbox for the current bot. Use the incremental bot fold
+/// so a lists heartbeat does not reread the event log.
+async fn memory_conflicts(hub: &Arc<Hub>) -> Value {
+    let Some(bots) = crate::bots::api::of(hub) else { return Value::Null };
+    let names = hub.mirrors().names();
+    let here = crate::net::botnet::name().await;
+    let world = bots.world().await;
+    memory_conflicts_snapshot(&world.ub, &world.uber_bot(), &here, &names)
+}
+
+fn memory_conflicts_snapshot(
+    state: &crate::state::State,
+    bot: &str,
+    here: &str,
+    names: &[(String, String)],
+) -> Value {
+    let uid = state.settings.get("uber.uid").filter(|uid| !uid.is_empty())
+        .map(String::as_str).unwrap_or(if bot.is_empty() { "uber" } else { bot });
+    let cards = crate::present::fleet::mem_conflict::conflict_cards_of(state, uid, |mid| {
+        if mid == "local" {
+            here.to_owned()
+        } else {
+            names.iter().find(|(id, _)| id == mid).map_or_else(|| mid.to_owned(), |(_, name)| name.clone())
+        }
+    });
+    json!({"memoryConflictUid": uid, "memoryConflicts": cards})
+}
 const PREVIEW: usize = 140;
 const ASK_SCAN: usize = 4000;
 
@@ -1493,6 +1520,12 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     // a machine paired since the bot got its home, not yet allowed or put off (feature "secondmachine", present/prompts.rs): the prompt a phone
     // draws in Needs you; null when there is none (or no bot); `k:"secondMachinePrompt"` pushes follow it
     let mut prompt_sent = second_machine_prompt(&hub).await; hello["secondMachinePrompt"] = prompt_sent.clone();
+    let mut conflicts_sent = Value::Null;
+    if browser.is_none() {
+        conflicts_sent = memory_conflicts(&hub).await;
+        hello["memoryConflictUid"] = conflicts_sent["memoryConflictUid"].clone();
+        hello["memoryConflicts"] = conflicts_sent["memoryConflicts"].clone();
+    }
     tx.send(pack(&hello, json_mode)).await?;
     tx.arm(); // the hello went as it is: what follows is compressed (when a codec was chosen)
     let no_provider_now = crate::settings::provider_notice::for_hub(&hub).await.map_or(Value::Null, |n| n.json());
@@ -1640,6 +1673,19 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, frame).await? { return Ok(()) }
                     } } }
             _ = far_beat.tick() => { if !subs.lists().is_empty() {
+                if browser.is_none() {
+                    let snapshot = memory_conflicts(&hub).await;
+                    if snapshot != conflicts_sent {
+                        conflicts_sent = snapshot;
+                        for sub in subs.lists() {
+                            let frame = d(sub, "memoryConflicts", json!({
+                                "memoryConflictUid": conflicts_sent["memoryConflictUid"],
+                                "memoryConflicts": conflicts_sent["memoryConflicts"],
+                            }));
+                            if !send_frame(&mut tx, &hub, None, conn.client, pack(&frame, json_mode)).await? { return Ok(()) }
+                        }
+                    }
+                }
                 { let sm = second_machine_prompt(&hub).await; if sm != prompt_sent { prompt_sent = sm.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "secondMachinePrompt", json!({"secondMachinePrompt": sm})), json_mode)).await? { return Ok(()) } } } }
                 { let fl = crate::present::fleet::fleet_now(&hub).await; if fl != fleet_sent { fleet_sent = fl.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet", json!({"fleet": fl})), json_mode)).await? { return Ok(()) } } } }
                 { let pr = crate::net::presence::now(&hub).await; if pr != presence_sent { presence_sent = pr.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "presence", json!({"presence": pr})), json_mode)).await? { return Ok(()) } } } }
@@ -1700,6 +1746,30 @@ mod proposal_tests {
         hub.commit(&json!({"$":"SettingSet","key":"ui.theme","value":"light","at":5})).await.unwrap();
         let asks_after = open_asks_for(&hub, "t1").await;
         assert_eq!(asks_after[0]["ask"]["proposal"]["stale"], true);
+    }
+
+    #[test]
+    fn memory_conflicts_follow_promoted_bot_uid_and_resolution() {
+        let mut state = crate::state::State::new();
+        for (origin, n, stamp, op) in [
+            ("m1", 1, "0000000001.000000.m1", json!({"k":"mem","key":"pinout","value":"rev1"})),
+            ("m1", 2, "0000000005.000000.m1", json!({"k":"mem","key":"pinout","value":"desk","ctx":"m1.1"})),
+            ("m2", 1, "0000000003.000000.m2", json!({"k":"mem","key":"pinout","value":"lap","ctx":"m1.1"})),
+        ] {
+            state.apply(&json!({"$":"UberOp","uid":"B-promoted","origin":origin,"n":n,"stamp":stamp,"op":op.to_string(),"at":10}));
+        }
+        let names = [("m1".into(), "Desk".into()), ("m2".into(), "Laptop".into())];
+        assert_eq!(memory_conflicts_snapshot(&state, "uber", "Here", &names)["memoryConflicts"], json!([]));
+        state.apply(&json!({"$":"UberSet","bot":"promoted","uid":"B-promoted","at":11}));
+        let open = memory_conflicts_snapshot(&state, "promoted", "Here", &names);
+        assert_eq!(open["memoryConflictUid"], "B-promoted");
+        assert_eq!(open["memoryConflicts"][0]["key"], "pinout");
+        assert_eq!(open["memoryConflicts"][0]["versions"][0]["machine"]["name"], "Desk");
+        assert_eq!(open, memory_conflicts_snapshot(&state, "promoted", "Here", &names));
+
+        let op = json!({"k":"mem","key":"pinout","value":"lap","ctx":"m2.1","resolve":true});
+        state.apply(&json!({"$":"UberOp","uid":open["memoryConflictUid"],"origin":"m1","n":3,"stamp":"0000000006.000000.m1","op":op.to_string(),"at":12}));
+        assert_eq!(memory_conflicts_snapshot(&state, "promoted", "Here", &names)["memoryConflicts"], json!([]));
     }
 
     #[test]
