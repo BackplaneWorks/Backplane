@@ -199,6 +199,16 @@ pub async fn probe_git(limit: std::time::Duration) -> GitProbe {
     }
     res
 }
+/// Fast-path `probe_git`: returns the cached `GitProbe::Ok` immediately (0 spawns) once git has
+/// succeeded in this hub session and still exists on `PATH`; otherwise runs `probe_git(limit)`.
+pub async fn probe_git_cached(limit: std::time::Duration) -> GitProbe {
+    if let Some(version) = known_git_version() {
+        if git_binary_exists() {
+            return GitProbe::Ok { version };
+        }
+    }
+    probe_git(limit).await
+}
 async fn sh(script: &str, args: &[&str], cwd: &str, env: &[(&str, &str)]) -> Ran {
     let (script, args) = carry_braces(script, args); let mut a = vec!["-c", script.as_str(), "sh"]; a.extend(args.iter().map(String::as_str));
     proc("sh", &a, cwd, env).await
@@ -228,12 +238,16 @@ pub fn carry_braces_on(windows: bool, script: &str, args: &[&str]) -> (String, V
 pub async fn run(cwd: &str, args: &[&str]) -> Ran { git_safe(cwd, args, &[], true).await }
 /// Git.run for git that only reads (rev-parse, status, for-each-ref, cat-file, ls-files, a diff between two refs).
 pub async fn run_ro(cwd: &str, args: &[&str]) -> Ran { git_safe(cwd, args, &[], false).await }
+/// `run_ro` with extra environment variables (e.g. `GIT_OPTIONAL_LOCKS=0`), still blanking repository filters.
+pub async fn run_ro_env(cwd: &str, args: &[&str], env: &[(&str, &str)]) -> Ran { git_safe(cwd, args, env, false).await }
 /// Git.run.idx: git with a private index file
 pub async fn run_idx(cwd: &str, idx: &str, args: &[&str]) -> Ran { git_safe_in(cwd, args, &[("GIT_INDEX_FILE", idx)], true, None).await }
 /// `run_idx` with the child's input fed whole (update-index --index-info's listing).
 pub async fn run_idx_in(cwd: &str, idx: &str, args: &[&str], stdin: &[u8]) -> Ran { git_safe_in(cwd, args, &[("GIT_INDEX_FILE", idx)], true, Some(stdin)).await }
 /// `run` with more environment (an author, a private index): a write.
 pub async fn run_env(cwd: &str, args: &[&str], env: &[(&str, &str)]) -> Ran { git_safe(cwd, args, env, true).await }
+/// `run_env` with stdin bytes fed whole (e.g. `git add --pathspec-from-file=- --pathspec-file-nul`).
+pub async fn run_env_in(cwd: &str, args: &[&str], env: &[(&str, &str)], stdin: &[u8]) -> Ran { git_safe_in(cwd, args, env, true, Some(stdin)).await }
 
 /// `bp_safe` (scripts/safe.sh) in Rust: the repository's own filters (`filter.*.clean|smudge|process` set in its local or worktree config, an
 /// includeIf'd file there too) blanked for this one git, as GIT_CONFIG_KEY_n/VALUE_n after the hub's own (GIT_ENV), so no command of the
@@ -257,6 +271,8 @@ tokio::task_local! { static SAFE_HELD: (String, Vec<(String, String)>); }
 /// `f` with `cwd`'s safe environment read once for every git it runs in `cwd` (one snapshot, restore or first commit, under the repository's
 /// lock: Backplane changes no filter setting meanwhile), instead of a `git config` before each. Elsewhere each git reads it, as before.
 pub async fn with_safe<F: std::future::Future>(cwd: &str, f: F) -> F::Output { let e = safe_env(cwd).await; SAFE_HELD.scope((cwd.to_string(), e), f).await }
+/// `with_safe` using a pre-computed safe environment (e.g. from a combined `git config` query).
+pub async fn with_safe_env<F: std::future::Future>(cwd: &str, env: Vec<(String, String)>, f: F) -> F::Output { SAFE_HELD.scope((cwd.to_string(), env), f).await }
 /// git run directly in `cwd` with the safe environment (`safe_env`, or the one `with_safe` read for `cwd`) and `env`; `write` as `proc`
 /// (refused on a copy), else as `proc_ro`.
 async fn git_safe(cwd: &str, args: &[&str], env: &[(&str, &str)], write: bool) -> Ran { git_safe_in(cwd, args, env, write, None).await }

@@ -48,9 +48,10 @@ fn fmt_limit(limit: std::time::Duration) -> String {
 }
 
 /// Probe whether git runs here (Windows: one installed since this hub started is put on its PATH first).
-/// Retries once on timeout, logs failures, and distinguishes a genuinely missing git from a transient failure.
+/// Returns cached `GitProbe::Ok` immediately once git has succeeded in this session and still exists on PATH;
+/// otherwise probes with retry on timeout and distinguishes missing git from transient errors.
 pub async fn git_probe() -> crate::files::git::GitProbe {
-    crate::files::git::probe_git(GIT_PROBE_TIMEOUT).await
+    crate::files::git::probe_git_cached(GIT_PROBE_TIMEOUT).await
 }
 /// User-facing error when git is installed (or failed transiently) rather than genuinely missing.
 pub fn git_transient_error(reason: &str) -> String {
@@ -244,9 +245,11 @@ impl Agents {
         let off = self.off_branch().await;
         let made = sn::ensure_repo(root, Some(&uh), off).await;
         match &made { Ok(e) => { let l = e.line(); if !l.is_empty() { self.guard_say(th, if e.not_made.is_empty() { "info" } else { "warn" }, l).await } } Err(e) => self.guard_say(th, "warn", format!("Not made a git repository: {e}")).await }
-        let top = sn::top_of(root).await?;
-        let turn = sn::next_turn(&top, th).await;
-        let title = self.thread_title(th).await;
+        let top = match made {
+            Ok(e) if !e.top.is_empty() => e.top,
+            _ => sn::top_of(root).await?,
+        };
+        let (turn, title) = tokio::join!(sn::next_turn(&top, th), self.thread_title(th));
         match sn::snapshot(&top, th, &sn::snap_ref(th, turn), &sn::snap_msg(th, turn, &title, ""), off).await {
             // every turn's snapshot is logged, a quiet line (present::thread::quiet_act): the person's message offers Restore to before this from it
             Ok(s) => { self.guard_say(th, "info", s.line()).await; Some((top, turn, s.reference)) }
