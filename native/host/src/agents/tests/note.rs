@@ -32,3 +32,148 @@ const SESSION_OK: &str = "{\"$\":\"SessionSet\",\"id\":\"t1700000001-2\",\"sessi
     assert!(ev.iter().any(|e| turn_is(e, "completed")), "{ev:?}"); assert!(r.users()[0].contains("wake-words-zq"));
     r.ag.shutdown();
 }
+
+/// Stand-in ACP `sh` for an `antigravity` thread: handles initialize/authenticate/session/set_mode/session/prompt,
+/// logs every prompt to `$D/prompts.log`, and when the prompt contains `wait-bg` spawns a background child (`sleep 60 &`)
+/// and waits for `$D/release` before finishing the turn (modelling a live `agy` turn waiting on an interactive command).
+const AGY_ACP_STANDIN: &str = r#"#!/bin/sh
+D=$(dirname "$0")
+while IFS= read -r l; do
+  case "$l" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}\n' ;;
+    *'"method":"authenticate"'*) printf '{"jsonrpc":"2.0","id":4,"result":{}}\n' ;;
+    *'"method":"session/new"'*|*'"method":"session/resume"'*) printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-s1"}}\n' ;;
+    *'"id":15,'*) printf '{"jsonrpc":"2.0","id":15,"result":{}}\n' ;;
+    *'"id":5,'*) printf '{"jsonrpc":"2.0","id":5,"result":{}}\n' ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "$l" >> "$D/prompts.log"
+      case "$l" in
+        *wait-bg*)
+          sleep 60 &
+          bg=$!
+          echo "$bg" > "$D/bg_pid.tmp" && mv "$D/bg_pid.tmp" "$D/bg_pid"
+          echo "$$" > "$D/pid.tmp" && mv "$D/pid.tmp" "$D/pid"
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"waiting-for-callback"}}}}\n'
+          while [ ! -f "$D/release" ]; do sleep 0.05; done
+          kill "$bg" 2>/dev/null || true
+          printf '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}\n'
+          ;;
+        *)
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"agy-ok"}}}}\n'
+          printf '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}\n'
+          ;;
+      esac
+      ;;
+  esac
+done
+"#;
+
+async fn agy_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::TempDir) {
+    let mut sd = dir(&format!("{name}-bin"));
+    script(&sd, "sh", AGY_ACP_STANDIN);
+    let home = dir(&format!("{name}-home"));
+    let work = dir(&format!("{name}-work"));
+    std::fs::write(home.join("events.jsonl"), base_log(&work, 1, "").replace("\"provider\":\"claude\"", "\"provider\":\"antigravity\"")).unwrap();
+    let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let ag = Agents::start_host(hub.clone(), Cli::standin(&sd), host::HostInfo { home: home.to_path_buf(), ..Default::default() }).await.unwrap();
+    sd.keep(home); sd.keep(work);
+    (hub, ag, sd)
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn a_quiet_told_note_on_idle_antigravity_starts_no_turn_and_rides_on_next_user_turn() {
+    let (hub, ag, sd) = agy_start("agy-told-idle").await;
+    let from = len(&hub).await;
+    assert!(ag.ride_note(T1, "told:tell:1", "[Backplane] Your private mailroom just told the person this in your conversation (key instant:done-1).\n\nFinished: task one").await.is_ok());
+    assert!(ag.ride_note(T1, "told:tell:2", "[Backplane] Your private mailroom just told the person this in your conversation (key instant:done-2).\n\nFinished: task two").await.is_ok());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let ev = log_from(&hub, from).await;
+    assert!(!ev.iter().any(|e| is(e, "TurnChanged")), "quiet told notes must not wake idle antigravity: {ev:?}");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 0, "no agy process spawned");
+    let ride = ag.world().await.setting(&format!("ride.{T1}")).to_string();
+    assert!(!codex::ride_wakes(&ride), "quiet told ride is non-waking: {ride}");
+    assert!(ride.contains("task one") && ride.contains("task two"), "folded told notes wait in ride: {ride}");
+
+    let from2 = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"next real message"})).await["ok"], true);
+    let ev2 = until(&hub, from2, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    assert!(ev2.iter().any(|e| turn_is(e, "completed")), "{ev2:?}");
+    let prompts = std::fs::read_to_string(sd.join("prompts.log")).unwrap_or_default();
+    assert!(prompts.contains("task one") && prompts.contains("task two") && prompts.contains("next real message"), "told notes ride ahead of the next real turn: {prompts}");
+    assert!(prompts.find("task one").unwrap() < prompts.find("next real message").unwrap());
+    assert_eq!(ag.world().await.setting(&format!("ride.{T1}")), "", "ride cleared once delivered");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1);
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn a_quiet_told_note_during_running_antigravity_turn_does_not_restart_or_kill_background_work_or_spawn_followup_turn() {
+    let (hub, ag, sd) = agy_start("agy-told-running").await;
+    let from = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"wait-bg login flow"})).await["ok"], true);
+    wait_file(&sd.join("pid")).await;
+    wait_file(&sd.join("bg_pid")).await;
+    let pid: u32 = std::fs::read_to_string(sd.join("pid")).unwrap().trim().parse().unwrap();
+    let bg_pid: u32 = std::fs::read_to_string(sd.join("bg_pid")).unwrap().trim().parse().unwrap();
+    assert!(proc::alive(pid) && proc::alive(bg_pid), "agy process and its background command are running");
+
+    // Quiet mailroom instant:done notifications arrive mid-turn: must NOT steer, kill, or cycle the agy process!
+    assert!(ag.ride_note(T1, "told:tell:1", "[Backplane] Your private mailroom just told the person this in your conversation (key instant:done-1).\n\nFinished: worker A").await.is_ok());
+    assert!(ag.ride_note(T1, "told:tell:2", "[Backplane] Your private mailroom just told the person this in your conversation (key instant:done-2).\n\nFinished: worker B").await.is_ok());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert!(proc::alive(pid), "quiet told note must not kill the running agy process");
+    assert!(proc::alive(bg_pid), "quiet told note must not kill agy's background command");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1, "no second agy process spawned mid-turn");
+    let mid_ev = log_from(&hub, from).await;
+    assert!(!mid_ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "steer"), "quiet told note must never steer: {mid_ev:?}");
+    let ride_mid = ag.world().await.setting(&format!("ride.{T1}")).to_string();
+    assert!(ride_mid.contains("worker A") && ride_mid.contains("worker B") && !codex::ride_wakes(&ride_mid), "quiet told notes wait in ride: {ride_mid}");
+
+    // Let the running turn finish cleanly without calling any Backplane MCP tool: codex_next must NOT spawn a follow-up turn for quiet notes!
+    std::fs::write(sd.join("release"), "ok").unwrap();
+    let done_ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    assert!(done_ev.iter().any(|e| turn_is(e, "completed")), "{done_ev:?}");
+    let after_done = len(&hub).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let quiet_after = log_from(&hub, after_done).await;
+    assert!(!quiet_after.iter().any(|e| turn_is(e, "running")), "codex_next must not wake antigravity for quiet told notes: {quiet_after:?}");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1, "still only the original process");
+    let ride_after = ag.world().await.setting(&format!("ride.{T1}")).to_string();
+    assert!(ride_after.contains("worker A") && ride_after.contains("worker B"), "quiet told notes stay queued for the next real turn: {ride_after}");
+
+    // The next real user turn carries the queued told notes along and empties the ride.
+    let from_next = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"follow up after login"})).await["ok"], true);
+    let next_ev = until(&hub, from_next, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    assert!(next_ev.iter().any(|e| turn_is(e, "completed")), "{next_ev:?}");
+    let prompts = std::fs::read_to_string(sd.join("prompts.log")).unwrap_or_default();
+    let second = prompts.lines().nth(1).unwrap_or("");
+    assert!(second.contains("worker A") && second.contains("worker B") && second.contains("follow up after login"), "second prompt carries quiet told notes: {prompts}");
+    assert_eq!(ag.world().await.setting(&format!("ride.{T1}")), "");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2);
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn ride_defer_does_not_restart_running_non_claude_turn_and_runs_at_turn_end() {
+    let (hub, ag, sd) = agy_start("agy-defer").await;
+    let from = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"wait-bg peer test"})).await["ok"], true);
+    wait_file(&sd.join("pid")).await;
+    let pid: u32 = std::fs::read_to_string(sd.join("pid")).unwrap().trim().parse().unwrap();
+    assert!(proc::alive(pid));
+
+    // Deferred wake (swarm peer post): does not restart the running turn, but wakes at turn end.
+    assert!(ag.ride_defer(T1, "room:r1:p1", "[#room] peer posted an update").await.is_ok());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(proc::alive(pid), "ride_defer must not kill the running turn");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1, "no mid-turn restart");
+    assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "steer"));
+
+    // Once the running turn ends, codex_next runs the deferred peer post automatically.
+    std::fs::write(sd.join("release"), "ok").unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while ag.stats.procs_spawned.load(Relaxed) < 2 && Instant::now() < end { tokio::time::sleep(Duration::from_millis(50)).await }
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2, "deferred wake started after turn end");
+    let prompts = std::fs::read_to_string(sd.join("prompts.log")).unwrap_or_default();
+    assert!(prompts.contains("peer posted an update"), "deferred note delivered in follow-up turn: {prompts}");
+    ag.shutdown();
+}
