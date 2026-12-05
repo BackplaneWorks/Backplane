@@ -117,6 +117,8 @@ impl Agents {
         let now = now_s();
         self.commit_events(vec![json!({"$":"TaskStateSet","task":id,"state":"cancelled","summary":"cancelled by the parent","at":now}), json!({"$":"TurnChanged","thread":k.child,"state":"interrupted","at":now})]).await;
         let _ = self.stop(&k.child).await;
+        // a mission's task its orchestrator cancelled is a failed task of the mission (it pauses and says so), never one left at work
+        if !k.terminal() { self.mission_task_end(&Finish { id: id.clone(), parent: thread.to_string(), child: k.child.clone(), want: "cancelled", summary: "cancelled by the parent".into(), deliver: None }).await; }
         if !k.terminal() { k.state = "cancelled".into() }
         let w = self.world().await;
         (true, task_json(&w, &id, &k))
@@ -126,6 +128,7 @@ impl Agents {
     pub async fn task_end(self: &Arc<Self>, child: &str, ended: &str) {
         let plan = { let w = self.world().await; finish_plan(&w, child, ended) };
         let Some(f) = plan else { return };
+        if self.mission_task_end(&f).await { return } // a mission's task or validator: the hub takes its end and schedules what is next (agents/mission.rs)
         self.commit_events(vec![json!({"$":"TaskStateSet","task":f.id,"state":f.want,"summary":f.summary,"at":now_s()})]).await;
         if let Some(text) = f.deliver { self.deliver_result(&f.id, &f.parent, &f.child, &text).await }
     }
@@ -138,6 +141,7 @@ impl Agents {
     /// Task.repair: run the plan taken at start (before recovery).
     pub async fn task_repair_run(self: &Arc<Self>, plan: Vec<Repair>) {
         for r in plan {
+            if self.mission_repair_end(&r).await { continue } // a mission's task: the hub takes its end, as it does a live one
             let now = now_s();
             if let Some((st, sum)) = &r.state_set { self.commit_events(vec![json!({"$":"TaskStateSet","task":r.id,"state":st,"summary":sum,"at":now})]).await }
             match (r.has, r.wake) {

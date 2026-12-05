@@ -2415,6 +2415,7 @@ async fn a_dollar_skill_of_the_persons_own_reaches_the_agent_as_a_slash_command_
 #[cfg(test)] mod note;
 #[cfg(test)] mod order;
 #[cfg(test)] mod checkpoint;
+#[cfg(test)] mod mission_e2e;
 #[cfg(test)] mod snapguard;
 
 /// A desktop of the new protocol answering the hub's push for `T1`: what it does with the token (`applied`: it answered `view-show`; `refuse`: its reason) and the report it then makes.

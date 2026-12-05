@@ -1,0 +1,389 @@
+//! A mission end to end, with stand-in agents: scoped through the MCP endpoint as an agent calls it, approved as the person does, then run by
+//! the hub: fresh threads with their role's settings, each told only its part, their ends taken by the hub and never sent to the orchestrator,
+//! a read-only validator per milestone, a fix round, the pauses that need a decision, and a restart in the middle.
+use super::*;
+use crate::agents::mission::{self, APPROVE_NO, APPROVE_TOOL, APPROVE_YES};
+use crate::missions::{Milestone, Mission, Role, State, Task, TaskState};
+
+/// The codex stand-in with a mission's needs. A validator's turn stays open until a file `release` is beside the script, so the test gives the
+/// verdict as a validator does, mid-turn. A task whose prompt says ZQFAIL dies once, then works. One that says ZQWAIT waits for a file `go`.
+fn mission_standin(d: &Path) {
+    const CASE: &str = "case \"$last\" in *slow*) sleep 2;; *die*) exit 3;; *hang*) sleep 60;; esac";
+    assert!(CODEX_STANDIN.contains(CASE), "the codex stand-in's case line changed: this file rewrites it");
+    script(d, "codex", &CODEX_STANDIN.replace(CASE, concat!("case \"$last\" in ",
+        "*'You are the validator'*) n=0; while [ ! -f \"$D/release\" ] && [ $n -lt 900 ]; do sleep 0.1; n=$((n+1)); done;; ",
+        "*ZQWAIT*) n=0; while [ ! -f \"$D/go\" ] && [ $n -lt 900 ]; do sleep 0.1; n=$((n+1)); done;; ",
+        "*ZQFAIL*) if [ ! -f \"$D/failed-once\" ]; then : > \"$D/failed-once\"; exit 3; fi;; esac")));
+}
+async fn mission_up(name: &str, log: impl FnOnce(&Path) -> String) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::TempDir) {
+    let mut sd = dir(&format!("{name}-bin")); mission_standin(&sd);
+    let (hub, ag, h, w) = start(name, log, |_| Cli::standin(&sd)).await; sd.keep(h); sd.keep(w); (hub, ag, sd)
+}
+/// A tool called as an agent calls it: over the MCP endpoint of its thread.
+async fn call(ag: &Arc<Agents>, thread: &str, name: &str, args: Value) -> (bool, Value) {
+    let (st, r) = rpc_mcp(ag, thread, "", "tools/call", json!({"name":name,"arguments":args})).await; assert_eq!(st, 200, "{name}: {r}");
+    (r["result"]["isError"] == false, tool_text(&r))
+}
+fn err(v: &Value) -> &str { v["error"].as_str().unwrap_or("") }
+/// The mission as the log last has it.
+fn mission_in(ev: &[Value]) -> Option<Mission> {
+    ev.iter().rev().find(|e| is(e, "SettingSet") && e["key"].as_str().is_some_and(mission::is_mission_key)).and_then(|e| serde_json::from_str(e["value"].as_str()?).ok())
+}
+async fn mission_when(hub: &Arc<Hub>, what: &str, f: impl Fn(&Mission) -> bool) -> Mission {
+    let ev = until(hub, 0, 90, |ev| mission_in(ev).is_some_and(|m| f(&m))).await;
+    let m = mission_in(&ev).unwrap_or_default(); assert!(f(&m), "{what}: {}\n{:?}", serde_json::to_string(&m).unwrap(), said(&ev)); m
+}
+fn setting(ev: &[Value], key: &str) -> String { ev.iter().rev().find(|e| is(e, "SettingSet") && e["key"] == key).map(|e| e["value"].as_str().unwrap_or("").to_string()).unwrap_or_default() }
+/// What the mission said in its orchestrator's thread.
+fn said(ev: &[Value]) -> Vec<String> { ev.iter().filter(|e| is(e, "ActivityLogged") && e["kind"] == "mission").map(|e| e["summary"].as_str().unwrap_or("").to_string()).collect() }
+fn says(ev: &[Value], what: &str) -> bool { said(ev).iter().any(|t| t.contains(what)) }
+fn count(ev: &[Value], t: &str) -> usize { ev.iter().filter(|e| is(e, t)).count() }
+/// What the orchestrator's thread was sent by the hub (a task's result would be one).
+fn told(ev: &[Value]) -> Vec<&Value> { ev.iter().filter(|e| is(e, "MessagePosted") && e["thread"] == T1 && e["role"] == "system").collect() }
+fn title_of(ev: &[Value], thread: &str) -> String { ev.iter().find(|e| is(e, "ThreadCreated") && e["id"] == thread).map(|e| e["title"].as_str().unwrap_or("").to_string()).unwrap_or_default() }
+/// The first message a thread was given: all a mission's thread knows.
+fn brief_of(ev: &[Value], thread: &str) -> String { ev.iter().find(|e| is(e, "MessagePosted") && e["thread"] == thread && e["role"] == "user").map(|e| e["text"].as_str().unwrap_or("").to_string()).unwrap_or_default() }
+fn task_id_of(ev: &[Value], thread: &str) -> String { ev.iter().find(|e| is(e, "TaskDelegated") && e["child"] == thread).map(|e| e["task"].as_str().unwrap_or("").to_string()).unwrap_or_default() }
+fn pos(ev: &[Value], what: &str, f: impl Fn(&Value) -> bool) -> usize { ev.iter().position(|e| f(e)).unwrap_or_else(|| panic!("not in the log: {what}")) }
+fn thread_of(m: &Mission, task: &str) -> String { m.task(task).map(|t| t.thread.clone()).unwrap_or_default() }
+fn done(m: &Mission, task: &str) -> bool { m.task(task).is_some_and(|t| t.state == TaskState::Done) }
+async fn open_approval(hub: &Arc<Hub>) -> Vec<String> {
+    let ev = log_from(hub, 0).await;
+    ev.iter().filter(|e| is(e, "AskOpened") && e["tool"] == APPROVE_TOOL).map(|e| e["id"].as_str().unwrap().to_string()).filter(|id| !ev.iter().any(|e| is(e, "AskClosed") && e["id"] == id.as_str())).collect()
+}
+
+const CONTRACT: &str = "# Validation contract\n- VAL-SCH-001: every IC has a decoupling capacitor (read the schematic).\n- VAL-SCH-002: the regulator's output is 3V3 (read the schematic).\n- VAL-PCB-001: the board outline is 40 x 30 mm (measure it).";
+fn roles() -> Value { json!({"schematic":{"provider":"codex","effort":"high"},"layout":{"provider":"codex"},"validator":{"provider":"codex","read_only":true}}) }
+fn plan() -> Value { json!([
+    {"id":"M1","title":"Schematic","gates":["validator"],"tasks":[
+        {"id":"s1","role":"schematic","title":"Power","prompt":"Draw the power sheet.","files":["power.kicad_sch"],"asserts":["VAL-SCH-001"]},
+        {"id":"s2","role":"schematic","title":"MCU","prompt":"Draw the MCU sheet.","files":["mcu.kicad_sch"]},
+        {"id":"s3","role":"schematic","prompt":"Wire the regulator to the MCU.","files":["power.kicad_sch"],"asserts":["VAL-SCH-002"],"needs":["s1"]}]},
+    {"id":"M2","title":"Layout","gates":["validator"],"tasks":[
+        {"id":"l1","role":"layout","prompt":"Draw the outline.","files":["board.kicad_pcb"],"asserts":["VAL-PCB-001"],"needs":["s3"]}]}]) }
+/// A one-milestone mission of `tasks`, scoped and waiting for the person; the approval's ask id.
+async fn scoped(hub: &Arc<Hub>, ag: &Arc<Agents>, extra: Value, tasks: Value) -> String {
+    let mut a = json!({"brief":"A small board.","roles":{"worker":{"provider":"codex"},"validator":{"provider":"codex","read_only":true}}});
+    for (k, v) in extra.as_object().unwrap() { a[k.as_str()] = v.clone() }
+    let (ok, r) = call(ag, T1, "mission_create", a).await; assert!(ok, "{r}");
+    let (ok, r) = call(ag, T1, "mission_contract", json!({"markdown":"- VAL-A-001: it works (try it)."})).await; assert!(ok, "{r}");
+    let (ok, r) = call(ag, T1, "mission_plan", json!({"milestones":[{"id":"M1","gates":["validator"],"tasks":tasks}]})).await; assert!(ok, "{r}");
+    let open = open_approval(hub).await; assert_eq!(open.len(), 1, "one approval is open"); open[0].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn a_mission_runs_from_its_brief_to_its_last_validation() {
+    let (hub, ag, sd) = mission_up("mi1", |w| codex_log(w)).await;
+    // scoped by the orchestrating thread: the contract before the plan, then the person is asked
+    let (ok, c) = call(&ag, T1, "mission_create", json!({"brief":"A small sensor board.","roles":roles(),"parallel":2,"budget_usd":50})).await; assert!(ok, "{c}");
+    let id = c["missionId"].as_str().unwrap().to_string();
+    let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":plan()})).await; assert!(!ok && err(&r).contains("lock the validation contract"), "no plan before the contract: {r}");
+    let (ok, r) = call(&ag, T1, "mission_contract", json!({"markdown":CONTRACT})).await; assert!(ok, "{r}"); assert_eq!(r["assertions"], json!(["VAL-SCH-001", "VAL-SCH-002", "VAL-PCB-001"]));
+    let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":plan()})).await; assert!(ok, "{r}");
+    let ev = log_from(&hub, 0).await;
+    let ask = ev.iter().find(|e| is(e, "AskOpened") && e["tool"] == APPROVE_TOOL).expect("the person is asked").clone();
+    assert!(ask["thread"] == T1 && ask["kind"] == "input" && ask["options"] == format!("{APPROVE_YES}\n{APPROVE_NO}"), "{ask}");
+    assert!(ask["detail"].as_str().unwrap().starts_with("Start this mission? 2 milestones, 4 tasks, 3 assertions in the contract. Budget: $50.00."), "{ask}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(count(&log_from(&hub, 0).await, "TaskDelegated"), 0, "nothing runs before the person's yes");
+    ag.answer(ask["id"].as_str().unwrap(), APPROVE_YES).await.unwrap();
+
+    // milestone 1: s1 and s2 together (two at a time, different files), s3 after s1 (it needs it and writes its file), then the validator
+    let m = mission_when(&hub, "M1 reaches its validator", |m| !m.milestones[0].validator.is_empty()).await;
+    let ev = log_from(&hub, 0).await; assert!(says(&ev, "Mission approved"), "{:?}", said(&ev));
+    let (s1, s2, s3, val) = (thread_of(&m, "s1"), thread_of(&m, "s2"), thread_of(&m, "s3"), m.milestones[0].validator.clone());
+    assert!(["s1", "s2", "s3"].iter().all(|t| done(&m, t)) && m.task("l1").unwrap().state == TaskState::Pending, "{m:?}");
+    let s1_done = pos(&ev, "s1 done", |e| is(e, "TaskStateSet") && e["task"] == task_id_of(&ev, &s1).as_str() && e["state"] == "done");
+    assert!(pos(&ev, "s2 started", |e| is(e, "TaskDelegated") && e["child"] == s2.as_str()) < s1_done, "s2 starts while s1 is at work");
+    assert!(pos(&ev, "s3 started", |e| is(e, "TaskDelegated") && e["child"] == s3.as_str()) > s1_done, "s3 waits for s1");
+    assert_eq!((title_of(&ev, &s1), title_of(&ev, &s3), title_of(&ev, &val)), ("s1: Power".to_string(), "s3: schematic".to_string(), "Validate M1".to_string()));
+    // each thread has its role's settings and belongs to the mission; only the validator is read-only
+    assert_eq!((setting(&ev, &format!("effort.{s1}")), setting(&ev, &format!("review.ro.{s1}")), setting(&ev, &format!("review.ro.{val}"))), ("high".to_string(), String::new(), "pin".to_string()));
+    for t in [&s1, &s2, &s3, &val] { assert_eq!(setting(&ev, &mission::of_key(t)), id, "{t}") }
+    // each is told its own part only; a later task gets the handoff of the task it needs; the validator gets the milestone's assertions and handoffs
+    let (b1, b3, bv) = (brief_of(&ev, &s1), brief_of(&ev, &s3), brief_of(&ev, &val));
+    assert!(b1.starts_with(&format!("[Backplane mission {id}] You are doing one task")) && b1.contains("Mission: A small sensor board.") && b1.contains("Task s1 (role schematic): Power\n\nDraw the power sheet."), "{b1}");
+    assert!(b1.contains("Files you may write: power.kicad_sch.") && b1.contains("VAL-SCH-001: every IC") && !b1.contains("VAL-SCH-002") && !b1.contains("Handoffs from"), "{b1}");
+    assert!(b3.contains(&format!("--- s1 ---\nre: [Backplane mission {id}] You are doing one task")) && b3.contains("VAL-SCH-002: the regulator") && !b3.contains("--- s2 ---") && !b3.contains("VAL-PCB-001"), "{b3}");
+    assert!(bv.contains("You are the validator of milestone M1 (Schematic)") && bv.contains("VAL-SCH-001") && bv.contains("VAL-SCH-002") && !bv.contains("VAL-PCB-001") && bv.contains("--- s3 ---\nre: "), "{bv}");
+    // the hub took every task's end: finished and marked delivered, and the orchestrator's thread was sent nothing
+    assert_eq!((count(&ev, "TaskDelegated"), count(&ev, "TaskDelivered")), (4, 3)); assert!(told(&ev).is_empty(), "{:?}", told(&ev));
+
+    // only the milestone's validator judges it, with names the contract has, and once
+    let (ok, r) = call(&ag, &s1, "mission_verdict", json!({"failed":[]})).await; assert!(!ok && err(&r).contains("only the validator"), "{r}");
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"notes":"fine"})).await; assert!(!ok && err(&r).contains("failed is required"), "{r}");
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":["VAL-NOPE-001"]})).await; assert!(!ok && err(&r).contains("neither a gate nor an assertion"), "{r}");
+    let (ok, r) = call(&ag, &val, "mission_plan", json!({"milestones":plan()})).await; assert!(!ok && err(&r).contains("only the thread that created the mission"), "{r}");
+    let (ok, st) = call(&ag, &val, "mission_status", json!({})).await; assert!(ok && st["id"] == id.as_str() && st["milestone"] == "M1" && st["state"] == "running", "{st}");
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":["VAL-SCH-002"],"notes":"The regulator's output is 5 V."})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":[]})).await; assert!(!ok, "a verdict is given once: {r}");
+    // a failed validation is one note to the orchestrator, which starts its turn; the validator's own end after its verdict changes nothing
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty() && ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1)).await;
+    let note = told(&ev)[0].clone(); assert_eq!(note["msg"], format!("t:{val}:mi-M1-r1"));
+    assert!(note["text"].as_str().unwrap().contains("Milestone M1 failed its validation (fix round 1 of 3): VAL-SCH-002.\n\nThe regulator's output is 5 V.\n\nPlan the fixes with `mission_fix`"), "{note}");
+    std::fs::write(sd.join("release"), "").unwrap();
+    let ev = until(&hub, 0, 60, |ev| count(ev, "TaskDelivered") == 4).await; assert_eq!(count(&ev, "TaskDelivered"), 4, "the validator's task ends");
+    std::fs::remove_file(sd.join("release")).unwrap();
+    let m = mission_in(&ev).unwrap(); assert!(m.state == State::Running && m.milestones[0].fixing && m.milestones[0].failed == ["VAL-SCH-002"], "{m:?}");
+
+    // the orchestrator plans the fix; the hub runs it and validates again, in a fresh validator that hears of the fix only
+    let fix = |ms: &str, role: &str| json!({"milestone":ms,"tasks":[{"id":"f1","role":role,"title":"Fix the regulator","prompt":"Set the regulator to 3V3.","files":["power.kicad_sch"],"asserts":["VAL-SCH-002"],"needs":["s3"]}]});
+    let (ok, r) = call(&ag, T1, "mission_fix", fix("M2", "schematic")).await; assert!(!ok && err(&r).contains("is not waiting for fix tasks"), "{r}");
+    let (ok, r) = call(&ag, T1, "mission_fix", fix("M1", "nobody")).await; assert!(!ok && err(&r).contains("unknown role"), "{r}");
+    let (ok, r) = call(&ag, &s1, "mission_fix", fix("M1", "schematic")).await; assert!(!ok, "only the orchestrator plans fixes: {r}");
+    let (ok, r) = call(&ag, T1, "mission_fix", fix("M1", "schematic")).await; assert!(ok, "{r}");
+    let m = mission_when(&hub, "M1 is validated again", |m| done(m, "f1") && !m.milestones[0].validator.is_empty()).await;
+    let ev = log_from(&hub, 0).await; let (f1, val2) = (thread_of(&m, "f1"), m.milestones[0].validator.clone());
+    assert!(val2 != val && title_of(&ev, &val2) == "Validate M1 (round 2)" && title_of(&ev, &f1) == "f1: Fix the regulator" && setting(&ev, &format!("review.ro.{val2}")) == "pin");
+    assert!(brief_of(&ev, &f1).contains("--- s3 ---") && brief_of(&ev, &val2).contains("--- f1 ---") && !brief_of(&ev, &val2).contains("
+--- s1 ---
+"), "{}", brief_of(&ev, &val2));
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":[]})).await; assert!(!ok, "the first validator has had its say: {r}");
+    let (ok, r) = call(&ag, &val2, "mission_verdict", json!({"failed":[],"notes":"All hold."})).await; assert!(ok, "{r}");
+
+    // milestone 2 starts by itself, and its passing verdict ends the mission
+    let m = mission_when(&hub, "M2 reaches its validator", |m| m.at == 1 && !m.milestones[1].validator.is_empty()).await;
+    let ev = log_from(&hub, 0).await; let (l1, val3) = (thread_of(&m, "l1"), m.milestones[1].validator.clone());
+    assert!(says(&ev, "Milestone M1 passed its validation.") && m.milestones[0].passed && title_of(&ev, &val3) == "Validate M2", "{:?}", said(&ev));
+    assert!(brief_of(&ev, &l1).contains("--- s3 ---") && brief_of(&ev, &val3).contains("against the design as it is now:
+- VAL-PCB-001: the board outline") && brief_of(&ev, &val3).contains("
+--- l1 ---
+"), "{}", brief_of(&ev, &val3));
+    let (ok, r) = call(&ag, &val3, "mission_verdict", json!({"failed":[]})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| says(ev, "Mission complete")).await; assert!(says(&ev, "Mission complete: every milestone passed its validation."), "{:?}", said(&ev));
+    let m = mission_in(&ev).unwrap(); assert!(m.state == State::Done && m.milestones.iter().all(|x| x.passed), "{m:?}"); assert_eq!(setting(&ev, &format!("mission.done.{id}")), "1");
+    // five tasks and three validators, all children of the orchestrator; all it was ever sent is the one fix note
+    assert_eq!(count(&ev, "TaskDelegated"), 8); assert!(ev.iter().filter(|e| is(e, "TaskDelegated")).all(|e| e["parent"] == T1 && e["depth"] == 1));
+    assert_eq!(told(&ev).len(), 1, "{:?}", told(&ev)); assert_eq!(count(&ev, "AskOpened"), 1);
+    let (ok, st) = call(&ag, T1, "mission_status", json!({})).await; assert!(ok && st["state"] == "done" && st["next"] == "done", "{st}");
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"The next board.","roles":roles()})).await; assert!(ok, "a finished mission's thread may start another: {r}");
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn a_mission_pauses_for_a_decision_and_goes_on_when_told() {
+    let (hub, ag, sd) = mission_up("mi2", |w| codex_log(w)).await;
+    let ask = scoped(&hub, &ag, json!({}), json!([{"id":"w1","role":"worker","prompt":"ZQFAIL do the work.","asserts":["VAL-A-001"]}, {"id":"w2","role":"worker","prompt":"Then this.","needs":["w1"]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    // a task whose agent dies: the mission pauses and says why, the next task does not start, the orchestrator's thread is sent nothing
+    let m = mission_when(&hub, "the failed task pauses it", |m| m.state == State::Paused).await; assert_eq!(m.why, "task w1 failed");
+    let ev = log_from(&hub, 0).await; let first = thread_of(&m, "w1");
+    assert!(says(&ev, "Mission paused: task w1 failed.") && m.task("w1").unwrap().state == TaskState::Failed && m.task("w2").unwrap().state == TaskState::Pending, "{:?}", said(&ev));
+    assert!(ev.iter().any(|e| is(e, "TaskStateSet") && e["task"] == task_id_of(&ev, &first).as_str() && e["state"] == "failed"));
+    assert_eq!((count(&ev, "TaskDelegated"), count(&ev, "TaskDelivered"), told(&ev).len()), (1, 1, 0));
+    let (ok, st) = call(&ag, T1, "mission_status", json!({})).await; assert!(ok && st["next"] == "paused: task w1 failed", "{st}");
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"retry","task":"w2"})).await; assert!(!ok && err(&r).contains("did not fail"), "{r}");
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"explode"})).await; assert!(!ok && err(&r).contains("unknown action"), "{r}");
+    let (ok, r) = call(&ag, &first, "mission_control", json!({"action":"resume"})).await; assert!(!ok, "a task's thread does not steer the mission: {r}");
+    // retried, it runs again in a fresh thread and the mission goes on to the validator
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"retry","task":"w1"})).await; assert!(ok && r["state"] == "running", "{r}");
+    let m = mission_when(&hub, "the retried task and the next reach the validator", |m| m.state == State::Running && !m.milestones[0].validator.is_empty()).await;
+    assert!(done(&m, "w1") && done(&m, "w2") && thread_of(&m, "w1") != first, "{m:?}"); let val = m.milestones[0].validator.clone();
+    // a validator that ends with no verdict passes nothing: the mission pauses, and resumed, a fresh validator judges
+    std::fs::write(sd.join("release"), "").unwrap();
+    let m = mission_when(&hub, "the silent validator pauses it", |m| m.state == State::Paused).await; assert_eq!(m.why, "the validator of milestone M1 ended without a verdict");
+    std::fs::remove_file(sd.join("release")).unwrap();
+    assert!(m.milestones[0].validator.is_empty() && !m.milestones[0].passed, "{m:?}");
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":[]})).await; assert!(!ok, "its thread ended: it has no say now: {r}");
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"resume"})).await; assert!(ok, "{r}");
+    let m = mission_when(&hub, "a fresh validator", |m| m.state == State::Running && !m.milestones[0].validator.is_empty()).await; let val2 = m.milestones[0].validator.clone(); assert!(val2 != val);
+    let (ok, r) = call(&ag, &val2, "mission_verdict", json!({"failed":[]})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| says(ev, "Mission complete")).await; assert!(says(&ev, "Mission complete"), "{:?}", said(&ev));
+    assert!(told(&ev).is_empty(), "no pause sent the orchestrator a task's result: {:?}", told(&ev)); ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn a_plan_is_asked_again_until_the_person_says_yes() {
+    let (hub, ag, sd) = mission_up("mi3", |w| codex_log(w)).await;
+    // what a mission must have before it exists
+    let v = json!({"provider":"codex","read_only":true});
+    for (a, why) in [(json!({"roles":{"validator":v}}), "brief is required"), (json!({"brief":"b"}), "roles"), (json!({"brief":"b","roles":{"worker":{"provider":"codex"}}}), "role named validator"),
+        (json!({"brief":"b","roles":{"validator":{"provider":"codex"}}}), "read_only: true"), (json!({"brief":"b","roles":{"validator":v,"worker":{"provider":"nope"}}}), "not an agent this hub runs"),
+        (json!({"brief":"b","roles":{"validator":v},"budget_usd":"lots"}), "budget_usd")] {
+        let (ok, r) = call(&ag, T1, "mission_create", a.clone()).await; assert!(!ok && err(&r).contains(why), "{a}: {r}");
+    }
+    let (ok, r) = call(&ag, T1, "mission_status", json!({})).await; assert!(!ok && err(&r).contains("no mission"), "{r}");
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"A small board.","roles":{"worker":{"provider":"codex"},"validator":v}})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"Another.","roles":{"validator":v}})).await; assert!(!ok && err(&r).contains("already belongs to mission"), "{r}");
+    let (ok, r) = call(&ag, T1, "mission_contract", json!({"markdown":"It should work."})).await; assert!(!ok && err(&r).contains("names no assertion"), "{r}");
+    let (ok, r) = call(&ag, T1, "mission_contract", json!({"markdown":"- VAL-A-001: it works.\n- VAL-A-002: it is small."})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, T1, "mission_contract", json!({"markdown":"- VAL-B-001: more."})).await; assert!(!ok && err(&r).contains("already locked"), "{r}");
+    // a plan that would leave something unchecked is refused, and says what to change
+    let t = |id: &str, role: &str, prompt: &str, asserts: &[&str], needs: &[&str]| json!({"id":id,"role":role,"prompt":prompt,"asserts":asserts,"needs":needs});
+    let good = json!([{"id":"M1","gates":["validator"],"tasks":[t("p1", "worker", "ZQWAIT first.", &["VAL-A-001"], &[]), t("p2", "worker", "Second.", &["VAL-A-002"], &["p1"])]}]);
+    for (ms, why) in [(json!([{"id":"M1","gates":[],"tasks":[t("p1", "worker", "x", &["VAL-A-001", "VAL-A-002"], &[])]}]), "has no gate that judges it"),
+        (json!([{"id":"M1","gates":["validator"],"tasks":[t("p1", "nobody", "x", &["VAL-A-001", "VAL-A-002"], &[])]}]), "unknown role"),
+        (json!([{"id":"M1","gates":["validator"],"tasks":[t("p1", "worker", " ", &["VAL-A-001", "VAL-A-002"], &[])]}]), "has no prompt"),
+        (json!([{"id":"M1","gates":["validator"],"tasks":[t("p1", "worker", "x", &["VAL-A-001"], &[])]}]), "VAL-A-002"),
+        (json!([{"id":"M1","gates":["validator", "magic"],"tasks":[t("p1", "worker", "x", &["VAL-A-001", "VAL-A-002"], &[])]}]), "unknown gate"),
+        (json!([{"id":"M1","gates":["validator"],"tasks":[t("p1", "worker", "x", &["VAL-A-001", "VAL-A-002"], &["p9"])]}]), "needs p9"),
+        (json!("soon"), "milestones must be a list")] {
+        let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":ms})).await; assert!(!ok && err(&r).contains(why), "{why}: {r}");
+    }
+    assert!(open_approval(&hub).await.is_empty(), "a refused plan asks nobody");
+    // not yet: the plan is open again and nothing ran
+    let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":good})).await; assert!(ok, "{r}");
+    let a1 = open_approval(&hub).await; assert_eq!(a1.len(), 1); ag.answer(&a1[0], APPROVE_NO).await.unwrap();
+    let m = mission_when(&hub, "not approved", |m| m.state == State::Scoping).await; assert_eq!(m.contract.len(), 2, "the contract stays locked");
+    let ev = log_from(&hub, 0).await; assert!(says(&ev, "plan is not approved") && count(&ev, "TaskDelegated") == 0 && open_approval(&hub).await.is_empty(), "{:?}", said(&ev));
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"pause"})).await; assert!(!ok, "there is nothing to pause yet: {r}");
+    // planned twice before an answer: the first ask is closed, one is open, and an answer to the old one starts nothing
+    let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":good})).await; assert!(ok, "{r}"); let a2 = open_approval(&hub).await;
+    let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":good})).await; assert!(ok, "{r}"); let a3 = open_approval(&hub).await;
+    assert!(a2.len() == 1 && a3.len() == 1 && a2 != a3, "{a2:?} {a3:?}");
+    let ev = log_from(&hub, 0).await; assert!(ev.iter().any(|e| is(e, "AskClosed") && e["id"] == a2[0].as_str() && e["answer"] == "replaced by a new plan"));
+    let _ = ag.answer(&a2[0], APPROVE_YES).await; tokio::time::sleep(Duration::from_millis(300)).await;
+    let ev = log_from(&hub, 0).await; assert!(mission_in(&ev).unwrap().state == State::Awaiting && count(&ev, "TaskDelegated") == 0, "a closed ask approves nothing");
+    // yes: it runs. Paused by its orchestrator, the task at work still ends and is taken, and nothing new starts until it is resumed
+    ag.answer(&a3[0], APPROVE_YES).await.unwrap();
+    mission_when(&hub, "the first task is at work", |m| m.task("p1").is_some_and(|t| t.state == TaskState::Running)).await;
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"pause"})).await; assert!(ok && r["state"] == "paused" && r["why"] == "paused by its orchestrator", "{r}");
+    std::fs::write(sd.join("go"), "").unwrap();
+    mission_when(&hub, "the task at work ends while paused", |m| done(m, "p1")).await; tokio::time::sleep(Duration::from_millis(600)).await;
+    let ev = log_from(&hub, 0).await; let m = mission_in(&ev).unwrap();
+    assert!(m.state == State::Paused && m.task("p2").unwrap().state == TaskState::Pending && count(&ev, "TaskDelegated") == 1, "{m:?}");
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"resume"})).await; assert!(ok && r["state"] == "running", "{r}");
+    let m = mission_when(&hub, "resumed, it reaches the validator", |m| done(m, "p2") && !m.milestones[0].validator.is_empty()).await; assert_eq!(m.state, State::Running);
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn a_cancelled_task_and_spent_fix_rounds_pause_the_mission() {
+    let (hub, ag, sd) = mission_up("mi4", |w| codex_log(w)).await;
+    let ask = scoped(&hub, &ag, json!({"max_rounds":1}), json!([{"id":"w1","role":"worker","prompt":"ZQWAIT do the work.","asserts":["VAL-A-001"]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    // the orchestrator cancels a task of its mission: a failed task of the mission, not one left at work for ever
+    let m = mission_when(&hub, "the task is at work", |m| m.task("w1").is_some_and(|t| t.state == TaskState::Running)).await;
+    let k = task_id_of(&log_from(&hub, 0).await, &thread_of(&m, "w1")); assert!(!k.is_empty());
+    let (ok, r) = ag.tool_task_cancel(T1, &json!({"taskId":k})).await; assert!(ok && r["state"] == "cancelled", "{r}");
+    let m = mission_when(&hub, "the cancelled task pauses it", |m| m.state == State::Paused).await; assert_eq!(m.why, "task w1 failed");
+    let ev = log_from(&hub, 0).await; assert!(ev.iter().any(|e| is(e, "TaskDelivered") && e["task"] == k.as_str()) && told(&ev).is_empty(), "{:?}", told(&ev));
+    std::fs::write(sd.join("go"), "").unwrap();
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"retry","task":"w1"})).await; assert!(ok, "{r}");
+    // one fix round allowed: the first failed validation asks for fixes, the second pauses for the person
+    let m = mission_when(&hub, "the validator", |m| m.state == State::Running && !m.milestones[0].validator.is_empty()).await; let val = m.milestones[0].validator.clone();
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":["VAL-A-001"],"notes":"It does not work."})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty()).await; assert!(told(&ev)[0]["text"].as_str().unwrap().contains("(fix round 1 of 1): VAL-A-001."), "{:?}", told(&ev));
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[]})).await; assert!(!ok && err(&r).contains("at least one task"), "{r}");
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[{"id":"f1","role":"worker","prompt":"Make it work.","asserts":["VAL-A-001"]}]})).await; assert!(ok, "{r}");
+    let m = mission_when(&hub, "validated again", |m| done(m, "f1") && !m.milestones[0].validator.is_empty()).await; let val2 = m.milestones[0].validator.clone();
+    let (ok, r) = call(&ag, &val2, "mission_verdict", json!({"failed":["VAL-A-001", "validator"],"notes":"Still broken."})).await; assert!(ok, "{r}");
+    let m = mission_when(&hub, "out of rounds", |m| m.state == State::Paused).await; assert_eq!(m.why, "milestone M1 still fails after 1 fix rounds: VAL-A-001, validator");
+    let ev = log_from(&hub, 0).await; assert!(says(&ev, "Mission paused: milestone M1 still fails after 1 fix rounds") && says(&ev, "Still broken."), "{:?}", said(&ev));
+    assert_eq!(told(&ev).len(), 1, "no second fix note: the person decides now"); assert!(!m.milestones[0].passed);
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[{"id":"f2","role":"worker","prompt":"Again."}]})).await; assert!(!ok, "a paused mission takes no fix: {r}");
+    ag.shutdown();
+}
+
+fn ev_line(v: Value) -> String { format!("{v}\n") }
+fn kept(state: State, tasks: Vec<Task>) -> Mission {
+    let mut m = Mission { id: "miA".into(), project: "p1".into(), brief: "A small board.".into(), thread: T1.into(), state, parallel: 1, contract: vec!["VAL-A-001".into()], ..Default::default() };
+    m.roles.insert("worker".into(), Role { provider: "codex".into(), ..Default::default() }); m.roles.insert("validator".into(), Role { provider: "codex".into(), read_only: true, ..Default::default() });
+    m.milestones = vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks, ..Default::default() }]; m
+}
+fn kept_log(w: &Path, n: usize, m: &Mission, extra: &str) -> String {
+    base_log(w, n, "").replace("\"provider\":\"claude\"", "\"provider\":\"codex\"")
+        + &ev_line(json!({"$":"SettingSet","key":"mission.miA","value":serde_json::to_string(m).unwrap(),"at":1700000050}))
+        + &ev_line(json!({"$":"SettingSet","key":format!("mission.of.{T1}"),"value":"miA","at":1700000050}))
+        + &ev_line(json!({"$":"SettingSet","key":"mission.contract.miA","value":"- VAL-A-001: it works.","at":1700000050})) + extra
+}
+
+/// The hub stopped after a task's turn ended and before it took the end: at the next start the mission takes it (the orchestrator is sent
+/// nothing) and goes on with the task that waited.
+#[tokio::test(flavor = "multi_thread")] async fn a_restart_between_a_tasks_end_and_the_next_task_loses_nothing() {
+    let child = tid(1);
+    let w1 = Task { id: "w1".into(), role: "worker".into(), prompt: "First.".into(), asserts: vec!["VAL-A-001".into()], state: TaskState::Running, thread: child.clone(), ..Default::default() };
+    let w2 = Task { id: "w2".into(), role: "worker".into(), prompt: "Second.".into(), needs: vec!["w1".into()], ..Default::default() };
+    let m = kept(State::Running, vec![w1, w2]);
+    let extra = ev_line(json!({"$":"SettingSet","key":format!("mission.of.{child}"),"value":"miA","at":1700000051}))
+        + &ev_line(json!({"$":"TaskDelegated","task":"k1","parent":T1,"child":child,"depth":1,"provider":"codex","model":"","at":1700000052}))
+        + &ev_line(json!({"$":"TaskStateSet","task":"k1","state":"running","summary":"","at":1700000052}))
+        + &ev_line(json!({"$":"MessagePosted","thread":child,"msg":"m1","role":"user","text":"First.","at":1700000053}))
+        + &ev_line(json!({"$":"TurnChanged","thread":child,"state":"running","at":1700000053}))
+        + &ev_line(json!({"$":"MessagePosted","thread":child,"msg":"m2","role":"assistant","text":"did the first","at":1700000054}))
+        + &ev_line(json!({"$":"TurnChanged","thread":child,"state":"completed","at":1700000054}));
+    let (hub, ag, _sd) = mission_up("mi5", |w| kept_log(w, 2, &m, &extra)).await;
+    let m = mission_when(&hub, "the mission goes on to its validator", |m| done(m, "w1") && done(m, "w2") && !m.milestones[0].validator.is_empty()).await;
+    let ev = log_from(&hub, 0).await;
+    assert!(ev.iter().any(|e| is(e, "TaskStateSet") && e["task"] == "k1" && e["state"] == "done") && ev.iter().any(|e| is(e, "TaskDelivered") && e["task"] == "k1"), "the interrupted end is taken");
+    assert!(told(&ev).is_empty(), "and not delivered to the orchestrator: {:?}", told(&ev));
+    assert!(brief_of(&ev, &thread_of(&m, "w2")).contains("--- w1 ---\ndid the first"), "the next task gets its handoff: {}", brief_of(&ev, &thread_of(&m, "w2")));
+    ag.shutdown();
+}
+
+/// A mission approved just before the hub stopped starts its tasks at the next start; one still waiting for the person keeps its ask open.
+#[tokio::test(flavor = "multi_thread")] async fn a_restart_starts_an_approved_mission_and_keeps_an_unanswered_approval() {
+    let w1 = || Task { id: "w1".into(), role: "worker".into(), prompt: "First.".into(), asserts: vec!["VAL-A-001".into()], ..Default::default() };
+    let m = kept(State::Running, vec![w1()]);
+    let (hub, ag, _sd) = mission_up("mi6", |w| kept_log(w, 1, &m, "")).await;
+    mission_when(&hub, "the approved mission starts with no one asking", |m| done(m, "w1") && !m.milestones[0].validator.is_empty()).await; ag.shutdown();
+
+    let m = kept(State::Awaiting, vec![w1()]);
+    let ask = ev_line(json!({"$":"AskOpened","id":"q7","thread":T1,"kind":"input","tool":APPROVE_TOOL,"detail":"Start this mission?","options":format!("{APPROVE_YES}\n{APPROVE_NO}"),"at":1700000060}))
+        + &ev_line(json!({"$":"PendingChanged","thread":T1,"count":1,"at":1700000060}));
+    let (hub, ag, _sd2) = mission_up("mi7", |w| kept_log(w, 1, &m, &ask)).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let ev = log_from(&hub, 0).await; assert!(!ev.iter().any(|e| is(e, "AskClosed")) && count(&ev, "TaskDelegated") == 0, "the ask stays open and nothing starts");
+    ag.answer("q7", APPROVE_YES).await.unwrap();
+    mission_when(&hub, "approved after the restart, it runs", |m| done(m, "w1") && !m.milestones[0].validator.is_empty()).await; ag.shutdown();
+}
+
+/// A mission of `milestones` with one assertion, scoped and waiting for the person; the approval's ask id.
+async fn planned(hub: &Arc<Hub>, ag: &Arc<Agents>, milestones: Value) -> String {
+    let (ok, r) = call(ag, T1, "mission_create", json!({"brief":"A small board.","roles":{"worker":{"provider":"codex"},"validator":{"provider":"codex","read_only":true}}})).await; assert!(ok, "{r}");
+    let (ok, r) = call(ag, T1, "mission_contract", json!({"markdown":"- VAL-A-001: it works (try it)."})).await; assert!(ok, "{r}");
+    let (ok, r) = call(ag, T1, "mission_plan", json!({"milestones":milestones})).await; assert!(ok, "{r}");
+    let open = open_approval(hub).await; assert_eq!(open.len(), 1, "one approval is open"); open[0].clone()
+}
+/// KiCad's ERC report with these errors and a warning (which fails nothing).
+fn erc(errors: &[&str]) -> Value {
+    let mut v: Vec<Value> = errors.iter().map(|d| json!({"type":"pin_not_connected","severity":"error","description":d,"items":[{"description":"Symbol U1 Pin 3"}]})).collect();
+    v.push(json!({"type":"lib_symbol_issues","severity":"warning","description":"a warning"}));
+    json!({"sheets":[{"path":"/","violations":v}]})
+}
+fn drc(unrouted: usize) -> Value { json!({"violations":[{"type":"silk_overlap","severity":"warning","description":"a warning"}],"schematic_parity":[],
+    "unconnected_items":(0..unrouted).map(|_| json!({"type":"unconnected_items","severity":"error","description":"Missing connection between items","items":[{"description":"Pad 1 [GND] of J5"}]})).collect::<Vec<_>>()}) }
+
+/// KiCad's own ERC faults the schematic: the milestone goes back for fixes with what KiCad found, and no validator is spent on it. Fixed, the
+/// validator is told what Backplane already checked and what it could not (no board is saved here), so only that is left to it.
+#[tokio::test(flavor = "multi_thread")] async fn backplanes_own_checks_fail_a_milestone_before_any_validator_runs() {
+    let (hub, ag, _sd) = mission_up("mi8", |w| codex_log(w)).await;
+    mission::report_set(&hub, "erc", Ok(erc(&["Pin not connected"])));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","gates":["erc_zero","drc_zero","validator"],"tasks":[{"id":"w1","role":"worker","prompt":"Draw it.","asserts":["VAL-A-001"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty()).await; let m = mission_in(&ev).unwrap();
+    let note = told(&ev).first().cloned().cloned().unwrap_or_else(|| panic!("no fix note: {:?} {m:?}", said(&ev)));
+    assert!(note["text"].as_str().unwrap().contains("Milestone M1 failed its validation (fix round 1 of 3): erc_zero.\n\nerc_zero: 1 finding in KiCad's own check of the saved files.\n- Pin not connected [pin_not_connected]: Symbol U1 Pin 3\n\nPlan the fixes"), "{note}");
+    assert_eq!(note["msg"], format!("t:{}:mi-M1-r1", thread_of(&m, "w1")));
+    assert!(m.state == State::Running && m.milestones[0].fixing && m.milestones[0].failed == ["erc_zero"] && m.milestones[0].validator.is_empty(), "{m:?}");
+    assert_eq!(count(&ev, "TaskDelegated"), 1, "no validator was started for a schematic KiCad already faults");
+    mission::report_set(&hub, "erc", Ok(erc(&[])));
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[{"id":"f1","role":"worker","prompt":"Connect the pin.","asserts":["VAL-A-001"]}]})).await; assert!(ok, "{r}");
+    let m = mission_when(&hub, "the fixed milestone reaches its validator", |m| done(m, "f1") && !m.milestones[0].validator.is_empty()).await; let val = m.milestones[0].validator.clone();
+    let bv = brief_of(&log_from(&hub, 0).await, &val);
+    assert!(bv.contains("Backplane ran these checks itself on the saved files and they pass: erc_zero. Do not run them again.") && bv.contains("report by its name each one that does not pass: drc_zero."), "{bv}");
+    // the validator may still fail a check by its name
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":["drc_zero"],"notes":"Two tracks touch."})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| told(ev).len() == 2).await; assert!(told(&ev).len() == 2 && told(&ev)[1]["text"].as_str().unwrap().contains("(fix round 2 of 3): drc_zero.\n\nTwo tracks touch."), "{:?}", told(&ev));
+    ag.shutdown();
+}
+
+/// A milestone whose gates are all Backplane's own checks passes on KiCad's word alone, with no validator; a check that cannot be run passes
+/// nothing: the mission pauses and says which.
+#[tokio::test(flavor = "multi_thread")] async fn a_milestone_of_backplanes_own_checks_needs_no_validator() {
+    let (hub, ag, _sd) = mission_up("mi9", |w| codex_log(w)).await;
+    mission::report_set(&hub, "erc", Ok(erc(&[])));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","gates":["erc_zero"],"tasks":[{"id":"a1","role":"worker","prompt":"Draw it.","asserts":["VAL-A-001"]}]},
+        {"id":"M2","gates":["drc_zero","unrouted_zero"],"tasks":[{"id":"b1","role":"worker","prompt":"Route it.","needs":["a1"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let m = mission_when(&hub, "the board cannot be checked: it pauses", |m| m.state == State::Paused).await;
+    assert_eq!(m.why, "drc_zero of milestone M2 could not be checked: the project has no saved board"); assert!(m.milestones[0].passed && !m.milestones[1].passed && done(&m, "b1"), "{m:?}");
+    let ev = log_from(&hub, 0).await; assert!(says(&ev, "Milestone M1 passed Backplane's own checks: erc_zero.") && says(&ev, "Mission paused: drc_zero of milestone M2 could not be checked"), "{:?}", said(&ev));
+    assert_eq!((count(&ev, "TaskDelegated"), told(&ev).len()), (2, 0), "two tasks, no validator");
+    // the board is there now, with a connection left unrouted: a fix round, told what KiCad found
+    mission::report_set(&hub, "drc", Ok(drc(1)));
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"resume"})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty()).await; assert!(!told(&ev).is_empty(), "{:?}", said(&ev));
+    assert!(told(&ev)[0]["text"].as_str().unwrap().contains("(fix round 1 of 3): unrouted_zero.\n\nunrouted_zero: 1 finding in KiCad's own check of the saved files.\n- Missing connection between items [unconnected_items]: Pad 1 [GND] of J5"), "{:?}", told(&ev));
+    mission::report_set(&hub, "drc", Ok(drc(0)));
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M2","tasks":[{"id":"f1","role":"worker","prompt":"Route the last net."}]})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| says(ev, "Mission complete")).await;
+    assert!(says(&ev, "Mission complete") && says(&ev, "Milestone M2 passed Backplane's own checks: drc_zero, unrouted_zero."), "{:?}", said(&ev));
+    assert_eq!((count(&ev, "TaskDelegated"), told(&ev).len()), (3, 1), "three tasks and never a validator"); ag.shutdown();
+}
