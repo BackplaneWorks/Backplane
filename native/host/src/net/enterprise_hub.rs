@@ -30,12 +30,6 @@ pub const DEFAULT_URL: &str = "https://enterprise.backplaneworks.com";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const HTTP_TIMEOUT_SECS: &str = "15";
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct CredFile {
-    url: String,
-    token: String,
-}
-
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VmSummary {
@@ -97,7 +91,8 @@ struct State {
     vm_grants: HashMap<String, Vec<VmGrantSummary>>,
     selected_vm: Option<String>,
     login: Option<PendingLogin>,
-    bridge: Option<BridgeProcess>,
+    /// Multiplexed Enterprise relay bridges, keyed by `vm_id` so multiple remote hubs stay connected concurrently.
+    bridges: HashMap<String, BridgeProcess>,
     next_bridge_gen: u64,
     autolink: super::enterprise_autolink::AutolinkState,
     note: String,
@@ -139,6 +134,24 @@ impl Shared {
             .and_then(|id| g.vm_grants.get(id))
             .cloned()
             .unwrap_or_default();
+        let mut bridge_list: Vec<&BridgeProcess> = g.bridges.values().collect();
+        bridge_list.sort_by(|a, b| a.vm_id.cmp(&b.vm_id));
+        let bridge_json = |b: &BridgeProcess| {
+            json!({
+                "vmId": b.vm_id,
+                "vmName": b.vm_name,
+                "peerListen": b.peer_listen,
+                "status": b.status,
+                "lastError": b.last_error,
+            })
+        };
+        let primary_bridge = g
+            .selected_vm
+            .as_ref()
+            .and_then(|id| g.bridges.get(id))
+            .or_else(|| bridge_list.first().copied())
+            .map(bridge_json);
+        let bridges_json: Vec<Value> = bridge_list.into_iter().map(bridge_json).collect();
         let mut out = json!({
             "signedIn": g.signed_in,
             "url": g.url,
@@ -151,13 +164,8 @@ impl Shared {
             "selectedVm": g.selected_vm,
             "selectedGrants": selected_grants,
             "login": g.login.as_ref().map(|l| json!({"url": l.url, "startedAt": l.started_at})),
-            "bridge": g.bridge.as_ref().map(|b| json!({
-                "vmId": b.vm_id,
-                "vmName": b.vm_name,
-                "peerListen": b.peer_listen,
-                "status": b.status,
-                "lastError": b.last_error,
-            })),
+            "bridge": primary_bridge,
+            "bridges": bridges_json,
             "note": g.note,
             "err": g.err,
         });
@@ -343,7 +351,7 @@ pub async fn sync_before_signout(hub: &Arc<Hub>) {
 }
 
 pub(crate) async fn sync_before_signout_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
-    stop_bridge(sh).await;
+    stop_all_bridges(sh).await;
     super::enterprise_autolink::unlink_and_stop(hub, sh, false).await;
     {
         let mut g = sh.st.lock().unwrap();
@@ -365,50 +373,21 @@ pub(crate) async fn sync_before_signout_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
     sh.publish(hub).await;
 }
 
+/// Write `<home>/secrets/enterprise.json` using the unified `crate::enterprise::Secrets` schema
+/// (preserving org/profile metadata when updating credentials for the same Enterprise URL, and
+/// atomically writing `0600` in a `0700` directory via `crate::enterprise::write_secrets`).
 pub fn write_credentials(home: &Path, url: &str, token: &str) -> Result<(), String> {
     let clean_url = normalize_enterprise_url(url)?;
     let tok = token.trim();
     if tok.is_empty() || tok.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return Err("Enterprise token is empty or contains invalid characters".into());
     }
-    let dir = home.join("secrets");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .map_err(|e| format!("create secrets directory: {e}"))?;
-    let payload = {
-        let mut obj = std::fs::read_to_string(secret_path(home))
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        obj.insert("url".into(), Value::String(clean_url));
-        obj.insert("token".into(), Value::String(tok.to_string()));
-        serde_json::to_string_pretty(&Value::Object(obj))
-            .map_err(|e| format!("serialize Enterprise credentials: {e}"))?
-    };
-    let suffix = hex::encode(urandom(8));
-    let tmp = dir.join(format!(".enterprise.json.tmp.{suffix}"));
-    {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| format!("create temp Enterprise credential file: {e}"))?;
-        f.write_all(payload.as_bytes())
-            .and_then(|_| f.write_all(b"\n"))
-            .and_then(|_| f.sync_all())
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                format!("write Enterprise credential file: {e}")
-            })?;
-    }
-    rename(&tmp, secret_path(home)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("install Enterprise credential file: {e}")
-    })
+    let mut secrets = crate::enterprise::read_secrets(home)
+        .filter(|existing| existing.url == clean_url)
+        .unwrap_or_default();
+    secrets.url = clean_url;
+    secrets.token = tok.to_string();
+    crate::enterprise::write_secrets(home, &secrets)
 }
 
 fn read_credentials(home: &Path) -> Result<Option<(String, String)>, String> {
@@ -418,7 +397,7 @@ fn read_credentials(home: &Path) -> Result<Option<(String, String)>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("read Enterprise credentials: {e}")),
     };
-    let parsed: CredFile = serde_json::from_str(&raw)
+    let parsed: crate::enterprise::Secrets = serde_json::from_str(&raw)
         .map_err(|e| format!("parse Enterprise credentials: {e}"))?;
     let url = normalize_enterprise_url(&parsed.url)?;
     let token = parsed.token.trim().to_string();
@@ -1015,12 +994,25 @@ async fn finish_pkce_callback(
     hub.push_all(&json!({"t": "enterprise"}));
 }
 
-async fn stop_bridge(sh: &Arc<Shared>) {
+async fn stop_bridge_for(sh: &Arc<Shared>, vm_id: &str) {
     let stop_tx = {
         let mut g = sh.st.lock().unwrap();
-        g.bridge.take().and_then(|mut b| b.stop_tx.take())
+        g.bridges.remove(vm_id).and_then(|mut b| b.stop_tx.take())
     };
     if let Some(tx) = stop_tx {
+        let _ = tx.send(());
+    }
+}
+
+async fn stop_all_bridges(sh: &Arc<Shared>) {
+    let stops: Vec<oneshot::Sender<()>> = {
+        let mut g = sh.st.lock().unwrap();
+        g.bridges
+            .drain()
+            .filter_map(|(_, mut b)| b.stop_tx.take())
+            .collect()
+    };
+    for tx in stops {
         let _ = tx.send(());
     }
 }
@@ -1140,13 +1132,13 @@ fn set_bridge_pair_state(
     note: Option<String>,
 ) {
     let mut g = sh.st.lock().unwrap();
-    let matches = g.bridge.as_ref().is_some_and(|b| {
+    let matches = g.bridges.get(vm_id).is_some_and(|b| {
         b.gen == bridge_gen && b.vm_id == vm_id && b.peer_listen == bridge_url
     });
     if !matches {
         return;
     }
-    if let Some(b) = g.bridge.as_mut() {
+    if let Some(b) = g.bridges.get_mut(vm_id) {
         b.status = status.into();
         if let Some(e) = last_error {
             b.last_error = redact_enterprise_tokens(&e);
@@ -1169,8 +1161,8 @@ async fn auto_pair_bridge(
     let bridge_url = format!("http://{peer_listen}");
     let still_active = || {
         let g = sh.st.lock().unwrap();
-        g.bridge
-            .as_ref()
+        g.bridges
+            .get(&vm_id)
             .is_some_and(|b| b.gen == bridge_gen && b.vm_id == vm_id && b.peer_listen == bridge_url)
     };
     let Some(peering) = super::start::peering() else {
@@ -1468,7 +1460,7 @@ pub async fn act(
             Ok(json!({}))
         }
         "enterprise-logout" => {
-            stop_bridge(sh).await;
+            stop_all_bridges(sh).await;
             super::enterprise_autolink::unlink_and_stop(hub, sh, false).await;
             if let Ok(Some((url, token))) = read_credentials(&hub.cfg.home) {
                 if !copy::on() {
@@ -1514,7 +1506,7 @@ pub async fn act(
             )
             .await;
             let _ = refresh_account_with(&url, &token, sh).await;
-            stop_bridge(sh).await;
+            stop_bridge_for(sh, &vm_id).await;
 
             let peer_listen = allocate_peer_listen_for_vm(hub, &vm_id).await?;
             let local_hub = hub_local_url(hub);
@@ -1562,15 +1554,18 @@ pub async fn act(
                 let mut g = sh.st.lock().unwrap();
                 g.next_bridge_gen += 1;
                 let bg = g.next_bridge_gen;
-                g.bridge = Some(BridgeProcess {
-                    gen: bg,
-                    vm_id: vm_id.clone(),
-                    vm_name,
-                    peer_listen: format!("http://{peer_listen}"),
-                    status: "connected".into(),
-                    last_error: String::new(),
-                    stop_tx: Some(stop_tx),
-                });
+                g.bridges.insert(
+                    vm_id.clone(),
+                    BridgeProcess {
+                        gen: bg,
+                        vm_id: vm_id.clone(),
+                        vm_name,
+                        peer_listen: format!("http://{peer_listen}"),
+                        status: "connected".into(),
+                        last_error: String::new(),
+                        stop_tx: Some(stop_tx),
+                    },
+                );
                 g.err.clear();
                 bg
             };
@@ -1595,11 +1590,11 @@ pub async fn act(
                         };
                         {
                             let mut g = s.st.lock().unwrap();
-                            if g.bridge
-                                .as_ref()
-                                .is_some_and(|b| b.gen == bridge_gen && b.vm_id == vm_id_owned)
+                            if g.bridges
+                                .get(&vm_id_owned)
+                                .is_some_and(|b| b.gen == bridge_gen)
                             {
-                                g.bridge = None;
+                                g.bridges.remove(&vm_id_owned);
                                 if !msg.is_empty() {
                                     g.err = msg;
                                 }
@@ -1623,7 +1618,12 @@ pub async fn act(
             Ok(json!({"peerListen": format!("http://{peer_listen}"), "vmId": vm_id}))
         }
         "enterprise-vm-disconnect" => {
-            stop_bridge(sh).await;
+            let target = value.trim();
+            if target.is_empty() {
+                stop_all_bridges(sh).await;
+            } else {
+                stop_bridge_for(sh, target).await;
+            }
             Ok(json!({}))
         }
         "enterprise-vm-stop" => {
@@ -1633,15 +1633,9 @@ pub async fn act(
             let vm_id = parse_uuid(value, "VM id")?;
             let (url, token) = read_credentials(&hub.cfg.home)?
                 .ok_or_else(|| "Sign in to Backplane Enterprise first".to_string())?;
-            let attached = sh
-                .st
-                .lock()
-                .unwrap()
-                .bridge
-                .as_ref()
-                .is_some_and(|b| b.vm_id == vm_id);
+            let attached = sh.st.lock().unwrap().bridges.contains_key(&vm_id);
             if attached {
-                stop_bridge(sh).await;
+                stop_bridge_for(sh, &vm_id).await;
             }
             let (st, body) = api_call(
                 "POST",
@@ -1896,10 +1890,27 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         ""
     };
 
-    let bridge_vm = v["bridge"]["vmId"].as_str().unwrap_or("");
-    let bridge_listen = v["bridge"]["peerListen"].as_str().unwrap_or("");
-    let bridge_status = v["bridge"]["status"].as_str().unwrap_or("");
-    let bridge_err = v["bridge"]["lastError"].as_str().unwrap_or("");
+    // Map active bridges by vmId from `bridges` array (multiplexed) with fallback to legacy single `bridge`.
+    let mut bridge_by_vm: HashMap<&str, (&str, &str)> = HashMap::new();
+    if let Some(arr) = v["bridges"].as_array() {
+        for b in arr {
+            if let Some(bvm) = b["vmId"].as_str().filter(|s| !s.is_empty()) {
+                bridge_by_vm.insert(
+                    bvm,
+                    (
+                        b["status"].as_str().unwrap_or(""),
+                        b["lastError"].as_str().unwrap_or(""),
+                    ),
+                );
+            }
+        }
+    }
+    if let Some(bvm) = v["bridge"]["vmId"].as_str().filter(|s| !s.is_empty()) {
+        bridge_by_vm.entry(bvm).or_insert((
+            v["bridge"]["status"].as_str().unwrap_or(""),
+            v["bridge"]["lastError"].as_str().unwrap_or(""),
+        ));
+    }
     let selected_vm = v["selectedVm"].as_str().unwrap_or("");
     let vms = v["vms"].as_array().cloned().unwrap_or_default();
     let visible_vms: Vec<&Value> = vms
@@ -1928,7 +1939,8 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         let state = vm["state"].as_str().unwrap_or("unknown");
         let tunnel = vm["tunnelState"].as_str().unwrap_or("offline");
         let region = vm["region"].as_str().unwrap_or("");
-        let is_connected = !id.is_empty() && id == bridge_vm;
+        let bridge_info = if id.is_empty() { None } else { bridge_by_vm.get(id).copied() };
+        let is_connected = bridge_info.is_some();
         // in plain words: how it is, then whether this computer uses it; the relay, the bridge's port and the reverse link are not the person's to read
         let how = match (state, tunnel) {
             ("running", "offline") | ("running", "") => "Running, not reachable right now".to_string(),
@@ -1939,7 +1951,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         if !region.is_empty() {
             parts.push(region.to_string());
         }
-        if is_connected {
+        if let Some((bridge_status, bridge_err)) = bridge_info {
             parts.push(match bridge_status {
                 "paired" => "Connected and paired with this computer: it is in Your machines above".to_string(),
                 "pairing" => "Connecting: pairing with this computer…".to_string(),
@@ -1951,7 +1963,6 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         } else {
             parts.push("Connect pairs it with this computer".to_string());
         }
-        let _ = bridge_listen;
         let mut buttons = if is_connected {
             vec![btn("Disconnect", "enterprise-vm-disconnect", id, true)]
         } else {
@@ -2337,7 +2348,7 @@ mod tests {
         assert!(!argv.contains(tok), "bridge argv must NEVER contain the Enterprise token");
 
         act(&th, &sh, "enterprise-vm-disconnect", "", &json!({})).await.unwrap();
-        assert!(sh.st.lock().unwrap().bridge.is_none());
+        assert!(sh.st.lock().unwrap().bridges.is_empty());
     }
 
     #[test]
@@ -2548,15 +2559,18 @@ mod tests {
         {
             let mut g = sh.st.lock().unwrap();
             g.next_bridge_gen = 2;
-            g.bridge = Some(BridgeProcess {
-                gen: 2,
-                vm_id: "vm-b".into(),
-                vm_name: "VM B".into(),
-                peer_listen: "http://127.0.0.1:42002".into(),
-                status: "paired".into(),
-                last_error: String::new(),
-                stop_tx: None,
-            });
+            g.bridges.insert(
+                "vm-b".into(),
+                BridgeProcess {
+                    gen: 2,
+                    vm_id: "vm-b".into(),
+                    vm_name: "VM B".into(),
+                    peer_listen: "http://127.0.0.1:42002".into(),
+                    status: "paired".into(),
+                    last_error: String::new(),
+                    stop_tx: None,
+                },
+            );
             g.note = "Paired with VM B over reverse link.".into();
         }
 
@@ -2571,7 +2585,7 @@ mod tests {
             Some("stale note".into()),
         );
         let g = sh.st.lock().unwrap();
-        let b = g.bridge.as_ref().unwrap();
+        let b = g.bridges.get("vm-b").unwrap();
         assert_eq!(b.status, "paired");
         assert!(b.last_error.is_empty());
         assert_eq!(g.note, "Paired with VM B over reverse link.");
@@ -2598,5 +2612,93 @@ mod tests {
         let vm_row = r.iter().find(|row| row["label"] == "Cloud VM: pcb-worker").unwrap();
         let note = vm_row["note"].as_str().unwrap();
         assert_eq!(note, "Running · Connected and paired with this computer: it is in Your machines above", "plain words, no relay, bridge or port");
+    }
+
+    #[test]
+    fn write_credentials_preserves_unified_enterprise_secrets_schema() {
+        let dir = crate::plat::tmp::dir("ent-unified-schema");
+        let orig = crate::enterprise::Secrets {
+            url: "https://enterprise.example.com".into(),
+            token: "bpe_u_old_token".into(),
+            org_slug: "acme".into(),
+            email: "person@example.com".into(),
+            org_name: "Acme Corp".into(),
+            display_name: "Alex".into(),
+            expires_at: "2027-01-01T00:00:00Z".into(),
+        };
+        crate::enterprise::write_secrets(&dir, &orig).unwrap();
+
+        // Updating token for the same URL via enterprise_hub::write_credentials preserves all 5 metadata fields.
+        write_credentials(&dir, "https://enterprise.example.com/", "bpe_u_new_token").unwrap();
+        let after = crate::enterprise::read_secrets(&dir).unwrap();
+        assert_eq!(after.url, "https://enterprise.example.com");
+        assert_eq!(after.token, "bpe_u_new_token");
+        assert_eq!(after.org_slug, "acme");
+        assert_eq!(after.email, "person@example.com");
+        assert_eq!(after.org_name, "Acme Corp");
+        assert_eq!(after.display_name, "Alex");
+        assert_eq!(after.expires_at, "2027-01-01T00:00:00Z");
+        assert_eq!(
+            read_credentials(&dir).unwrap(),
+            Some(("https://enterprise.example.com".into(), "bpe_u_new_token".into()))
+        );
+
+        // Switching to a different Enterprise URL clears stale org metadata from the old server.
+        write_credentials(&dir, "https://other.example.com", "bpe_u_other_token").unwrap();
+        let switched = crate::enterprise::read_secrets(&dir).unwrap();
+        assert_eq!(switched.url, "https://other.example.com");
+        assert_eq!(switched.token, "bpe_u_other_token");
+        assert!(switched.org_slug.is_empty());
+        assert!(switched.email.is_empty());
+    }
+
+    #[tokio::test]
+    async fn multiplexed_bridges_coexist_in_view_rows_and_disconnect_independently() {
+        let sh = Arc::new(Shared::default());
+        let (tx_a, mut rx_a) = oneshot::channel();
+        let (tx_b, mut rx_b) = oneshot::channel();
+        {
+            let mut g = sh.st.lock().unwrap();
+            g.signed_in = true;
+            g.url = DEFAULT_URL.into();
+            g.selected_vm = Some("vm-b".into());
+            g.vms = vec![
+                VmSummary { id: "vm-a".into(), name: "alpha".into(), kind: String::new(), state: "running".into(), tunnel_state: "connected_mtls".into(), region: String::new() },
+                VmSummary { id: "vm-b".into(), name: "beta".into(), kind: String::new(), state: "running".into(), tunnel_state: "connected_mtls".into(), region: String::new() },
+            ];
+            g.bridges.insert("vm-a".into(), BridgeProcess {
+                gen: 1, vm_id: "vm-a".into(), vm_name: "alpha".into(),
+                peer_listen: "http://127.0.0.1:41001".into(), status: "paired".into(),
+                last_error: String::new(), stop_tx: Some(tx_a),
+            });
+            g.bridges.insert("vm-b".into(), BridgeProcess {
+                gen: 2, vm_id: "vm-b".into(), vm_name: "beta".into(),
+                peer_listen: "http://127.0.0.1:41002".into(), status: "connected".into(),
+                last_error: String::new(), stop_tx: Some(tx_b),
+            });
+        }
+
+        let v = sh.view();
+        assert_eq!(v["bridges"].as_array().unwrap().len(), 2);
+        assert_eq!(v["bridge"]["vmId"], "vm-b", "primary bridge follows selectedVm for backwards compatibility");
+
+        // Both VMs render as connected simultaneously in rows().
+        let info = json!({"enterprise": serde_json::to_string(&v).unwrap()});
+        let r = rows(&info, &|_| String::new());
+        let row_a = r.iter().find(|row| row["label"] == "Cloud VM: alpha").unwrap();
+        let row_b = r.iter().find(|row| row["label"] == "Cloud VM: beta").unwrap();
+        assert!(row_a["note"].as_str().unwrap().contains("Connected and paired"));
+        assert!(row_b["note"].as_str().unwrap().contains("Connected"));
+
+        // Disconnecting vm-a stops only vm-a and leaves vm-b alive.
+        stop_bridge_for(&sh, "vm-a").await;
+        assert!(rx_a.try_recv().is_ok(), "vm-a stop signal sent");
+        assert!(rx_b.try_recv().is_err(), "vm-b remains running");
+        assert_eq!(sh.st.lock().unwrap().bridges.len(), 1);
+        assert!(sh.st.lock().unwrap().bridges.contains_key("vm-b"));
+
+        stop_all_bridges(&sh).await;
+        assert!(rx_b.try_recv().is_ok(), "vm-b stopped on stop_all_bridges");
+        assert!(sh.st.lock().unwrap().bridges.is_empty());
     }
 }
