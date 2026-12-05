@@ -51,7 +51,7 @@ pub fn altium_schdoc_lint(spec: &Value) -> Option<Value> {
     None
 }
 pub const TOOLS_JSON: &str = include_str!("../../../../test/agents/fixtures/mcp-tools.json");
-pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "model_list", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "mission_create", "mission_contract", "mission_plan", "mission_status", "mission_fix", "mission_verdict", "mission_report", "mission_control", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "ask_user", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
+pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "model_list", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "mission_create", "mission_contract", "mission_plan", "mission_status", "mission_round", "mission_close", "mission_fix", "mission_verdict", "mission_report", "mission_control", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "ask_user", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
 const MAX_BODY: usize = 4 << 20;
 const MAX_CONNS: usize = 256;
 const MAX_PARKED_PER_THREAD: usize = 16;
@@ -407,6 +407,8 @@ impl Mcp {
             "mission_contract" => ag.tool_mission_contract(thread, &a).await,
             "mission_plan" => ag.tool_mission_plan(thread, &a).await,
             "mission_status" => ag.tool_mission_status(thread).await,
+            "mission_round" => ag.tool_mission_round(thread, &a).await, // the orchestrator plans the next round of a milestone planned in rounds, from what the last one reported
+            "mission_close" => ag.tool_mission_close(thread, &a).await, // or closes it: it is checked and validated as every milestone is
             "mission_fix" => ag.tool_mission_fix(thread, &a).await,
             "mission_verdict" => ag.tool_mission_verdict(thread, &a).await,
             "mission_control" => ag.tool_mission_control(thread, &a).await,
@@ -662,6 +664,16 @@ mod tests {
         let mr = all["result"]["tools"].as_array().unwrap().iter().find(|t| sv(t, "name") == "mission_report").expect("mission_report is defined");
         assert!(IMPLEMENTED.contains(&"mission_report") && sv(mr, "description").starts_with("End a mission task by reporting up") && sv(mr, "description").ends_with("your result is recorded as your word."), "{mr}");
         assert_eq!(mr["inputSchema"]["required"], json!(["summary"])); assert_eq!(mr["inputSchema"]["properties"]["checks"]["items"]["properties"]["result"]["enum"], json!(["pass", "fail", "not_run"]));
+        // a milestone planned in rounds (agents/mission.rs): the plan may say so, the next round and the close are tools of their own, and a round's task may answer an open issue
+        let tool = |n: &str| all["result"]["tools"].as_array().unwrap().iter().find(|t| sv(t, "name") == n).unwrap_or_else(|| panic!("{n} is defined")).clone();
+        let (plan, round, close, create) = (tool("mission_plan"), tool("mission_round"), tool("mission_close"), tool("mission_create"));
+        assert!(IMPLEMENTED.contains(&"mission_round") && IMPLEMENTED.contains(&"mission_close"));
+        let ms = &plan["inputSchema"]["properties"]["milestones"]["items"]["properties"]; assert!(ms["rounds"]["type"] == "boolean" && ms["covers"]["type"] == "array", "{ms}");
+        assert_eq!(create["inputSchema"]["properties"]["rounds_per_milestone"]["type"], "integer");
+        assert!(sv(&round, "description").starts_with("Plan the next round of a milestone that is planned in rounds, after Backplane's note that the last round ended."), "{round}");
+        assert_eq!(round["inputSchema"]["required"], json!(["milestone", "tasks"])); assert_eq!(round["inputSchema"]["properties"]["tasks"]["items"]["properties"]["answers"]["type"], "array");
+        assert!(sv(&close, "description").starts_with("Close a milestone planned in rounds: it is checked and validated now."), "{close}");
+        assert_eq!(close["inputSchema"]["required"], json!(["milestone"])); assert_eq!(close["inputSchema"]["properties"]["dismiss"]["items"]["required"], json!(["issue", "why"]));
         let ke = all["result"]["tools"].as_array().unwrap().iter().find(|t| sv(t, "name") == "kicad_edit").unwrap();
         let desc = sv(ke, "description");
         assert!(desc.contains("load and follow the matching KiStack skill") && desc.contains("kistack:kicad-schematic"), "{desc}");

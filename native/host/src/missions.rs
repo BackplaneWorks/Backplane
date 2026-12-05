@@ -2,6 +2,8 @@
 //! written and locked before any work), roles (which agent, model, effort and speed does what, and which roles are read-only), and
 //! milestones of small tasks. Each task runs in a fresh thread; when a milestone's tasks are done its gates run and a read-only validator
 //! judges the contract's assertions; what fails comes back as fix tasks, a bounded number of rounds, before the next milestone starts.
+//! A milestone may be planned in rounds instead of all at once: when a round's tasks are done the orchestrator is given what each reported
+//! and plans the next round from it, or closes the milestone, which is then checked and validated like any other.
 //!
 //! This file is the pure core: the mission as data, the checks a plan must pass, the transitions, and `next`, which says what the hub
 //! does now. It starts no thread and reads no file; the hub's tools drive it (and keep it in the log) and are not in this file.
@@ -20,6 +22,8 @@ pub const GATES: [&str; 5] = ["erc_zero", "drc_zero", "unrouted_zero", "gerber_c
 pub const VALIDATOR: &str = "validator";
 /// Fix rounds a milestone gets before the mission pauses for the person, when the mission names none.
 pub const MAX_ROUNDS: u32 = 3;
+/// Rounds a milestone that is planned in rounds gets before it must be closed, when the mission names none.
+pub const MAX_WAVES: u32 = 12;
 /// Times a note is sent before the mission pauses and says it could not reach the thread.
 pub const NOTE_TRIES: u32 = 5;
 /// Seconds between two tries of one note.
@@ -77,6 +81,10 @@ pub struct Task {
     #[serde(default)] pub reported: bool,
     /// what its report left open, in the report's order (`<id>#1` is the first)
     #[serde(default)] pub issues: Vec<String>,
+    /// the round of its milestone that planned it, from 0 (`round` above is the fix round; a fix task has the round its milestone closed at)
+    #[serde(default)] pub wave: u32,
+    /// the open issues of earlier rounds it answers, by name (`s1#2`): done, it has answered them
+    #[serde(default)] pub answers: Vec<String>,
 }
 
 /// One check a worker says it ran, in its report. Its own word: it passes and fails nothing (Backplane's checks and the validator do).
@@ -139,6 +147,16 @@ impl Report {
 }
 /// The name an open issue of a task's report goes by: its place in the report, from 1 (`s1#2`).
 pub fn issue_id(task: &str, n: usize) -> String { format!("{task}#{n}") }
+/// What a task said when it ended, as the hub read it: the task's id, its report when it sent one up, and its thread's last words.
+pub type Said = (String, Option<Report>, String);
+
+/// A reported issue the orchestrator set aside when it closed a milestone, and why. It passes nothing: the validator reads and judges it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Dismissal {
+    /// the issue's name (`s1#2`)
+    #[serde(default)] pub issue: String,
+    #[serde(default)] pub why: String,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Milestone {
@@ -155,6 +173,31 @@ pub struct Milestone {
     #[serde(default)] pub passed: bool,
     /// the thread judging it now ("" none): no second validation starts while one is out
     #[serde(default)] pub validator: String,
+    /// planned in rounds (an agent's plan says `rounds: true`): the orchestrator plans its tasks a round at a time, each from what the round
+    /// before reported, and closes it when its work is done. It may begin with no task at all
+    #[serde(default, alias = "rounds")] pub open: bool,
+    /// the contract's assertions it answers for as a whole: the tasks of its later rounds are not planned yet when the person approves
+    #[serde(default)] pub covers: Vec<String>,
+    /// the round at work, from 0 (`round` above counts failed validations)
+    #[serde(default)] pub wave: u32,
+    /// the orchestrator closed it: no more rounds; it is checked and validated, and stays closed through its fix rounds
+    #[serde(default)] pub closing: bool,
+    /// the reported issues the orchestrator set aside when it closed it, each with its reason
+    #[serde(default)] pub dismissed: Vec<Dismissal>,
+}
+impl Milestone {
+    /// Every issue its tasks' reports left open: the name it goes by (`s1#2`), the task that raised it, and its line.
+    pub fn raised(&self) -> Vec<(String, &Task, &str)> {
+        self.tasks.iter().flat_map(|t| t.issues.iter().enumerate().map(move |(n, x)| (issue_id(&t.id, n + 1), t, x.as_str()))).collect()
+    }
+    /// The raised issues nobody has answered for, of every round: not dismissed, and not named in `answers` by a task of a later round
+    /// that is done. Name and line.
+    pub fn unanswered(&self) -> Vec<(String, String)> {
+        self.raised().into_iter().filter(|(id, by, _)| !self.dismissed.iter().any(|d| &d.issue == id) && !self.tasks.iter().any(|t| t.state == TaskState::Done && t.wave > by.wave && t.answers.contains(id)))
+            .map(|(id, _, x)| (id, x.to_string())).collect()
+    }
+    /// The rounds it has had (none: nothing was planned for it yet).
+    pub fn rounds_had(&self) -> u32 { if self.tasks.is_empty() { 0 } else { self.wave + 1 } }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +248,8 @@ pub struct Mission {
     #[serde(default)] pub budget_nano: u64,
     /// 0: MAX_ROUNDS
     #[serde(default)] pub max_rounds: u32,
+    /// the rounds a milestone planned in rounds may have (0: MAX_WAVES)
+    #[serde(default)] pub max_waves: u32,
     /// tasks at work at once (0: 1)
     #[serde(default)] pub parallel: usize,
     /// what the hub still owes the mission's threads (a fix note to the orchestrator), each until its marker is in the log
@@ -222,6 +267,9 @@ pub enum Next {
     Validate(String),
     /// the milestone's validation failed: the orchestrator plans fix tasks for these
     Fix(String, Vec<String>),
+    /// a round of the milestone, which is planned in rounds, has ended, or the milestone begins with nothing planned: the orchestrator
+    /// plans its next round or closes it. Nothing is validated before it is closed
+    Plan(String),
     /// tasks are at work, or the mission is not running: nothing to start
     Wait,
     /// the person decides (the reason, as they read it)
@@ -245,6 +293,8 @@ pub fn assert_ids(contract: &str) -> Vec<String> {
 
 impl Mission {
     pub fn rounds(&self) -> u32 { if self.max_rounds == 0 { MAX_ROUNDS } else { self.max_rounds } }
+    /// The rounds a milestone that is planned in rounds may have.
+    pub fn waves(&self) -> u32 { if self.max_waves == 0 { MAX_WAVES } else { self.max_waves } }
     pub fn spent_nano(&self) -> u64 { self.milestones.iter().flat_map(|m| &m.tasks).map(|t| t.spent_nano).sum() }
     pub fn task(&self, id: &str) -> Option<&Task> { self.milestones.iter().flat_map(|m| &m.tasks).find(|t| t.id == id) }
     fn task_mut(&mut self, id: &str) -> Option<&mut Task> { self.milestones.iter_mut().flat_map(|m| &mut m.tasks).find(|t| t.id == id) }
@@ -258,18 +308,31 @@ impl Mission {
         if let Some(d) = dup(self.milestones.iter().flat_map(|m| &m.tasks).map(|t| t.id.as_str())) { return Err(format!("two tasks are named {d}")) }
         for (name, r) in &self.roles { if r.provider.trim().is_empty() { return Err(format!("role {name} names no provider")) } }
         let mut earlier: BTreeSet<&str> = BTreeSet::new(); let mut covered: BTreeSet<&str> = BTreeSet::new();
-        for m in &self.milestones {
+        for (i, m) in self.milestones.iter().enumerate() {
             if m.id.trim().is_empty() { return Err("a milestone has no id".into()) }
-            if m.tasks.is_empty() { return Err(format!("milestone {} has no task", m.id)) }
+            // only a milestone planned in rounds may begin empty: it is planned when the mission reaches it, from what was delivered before it.
+            // Not the first (its round's note comes from a task's thread), and it says what it answers for, so the person sees what they approve
+            if m.tasks.is_empty() {
+                if !m.open { return Err(format!("milestone {} has no task", m.id)) }
+                if i == 0 { return Err(format!("milestone {} has no task: the first milestone needs its first round of tasks", m.id)) }
+                if m.covers.is_empty() { return Err(format!("milestone {} begins with no task: name the assertions it answers for (covers)", m.id)) }
+            }
             for g in &m.gates { if !GATES.contains(&g.as_str()) { return Err(format!("milestone {} names an unknown gate {g} (known: {})", m.id, GATES.join(", "))) } }
             if m.gates.iter().any(|g| g == VALIDATOR) && !self.roles.get(VALIDATOR).is_some_and(|r| r.read_only) { return Err(format!("milestone {} asks for the validator: give a read-only role named {VALIDATOR}", m.id)) }
+            // what a milestone answers for as a whole only the validator can judge: no task is named for it
+            if !m.covers.is_empty() && !m.gates.iter().any(|g| g == VALIDATOR) { return Err(format!("milestone {} covers assertions but has no validator gate", m.id)) }
+            // nor can a check of Backplane's own judge what rounds added up to, or an issue the orchestrator set aside when it closed: the validator reads those
+            if m.open && !m.gates.iter().any(|g| g == VALIDATOR) { return Err(format!("milestone {} is planned in rounds but has no validator gate: its rounds and any issue you dismiss are the validator's to judge", m.id)) }
+            for a in &m.covers { if !self.contract.contains(a) { return Err(format!("milestone {} covers {a}, which is not in the contract", m.id)) } covered.insert(a.as_str()); }
             let here: BTreeSet<&str> = m.tasks.iter().map(|t| t.id.as_str()).collect();
+            let raised: BTreeSet<String> = m.raised().into_iter().map(|(id, ..)| id).collect();
             for t in &m.tasks {
                 if t.id.trim().is_empty() { return Err(format!("a task of milestone {} has no id", m.id)) }
                 let Some(r) = self.roles.get(&t.role) else { return Err(format!("task {} names an unknown role {:?}", t.id, t.role)) };
                 if r.read_only && !t.files.is_empty() { return Err(format!("task {} writes files but its role {} is read-only", t.id, t.role)) }
                 for a in &t.asserts { if !self.contract.contains(a) { return Err(format!("task {} names {a}, which the contract does not have", t.id)) } covered.insert(a.as_str()); }
                 for n in &t.needs { if n == &t.id || !(here.contains(n.as_str()) || earlier.contains(n.as_str())) { return Err(format!("task {} needs {n}, which is not a task of its milestone or an earlier one", t.id)) } }
+                if let Some(x) = t.answers.iter().find(|x| !raised.contains(*x)) { return Err(format!("task {} answers {x}, which no report raised (an issue is named <task>#<n>, as Backplane's note lists it, and is answered in its own milestone)", t.id)) }
             }
             // within a milestone the needs must resolve in some order: a ring of tasks waiting on each other never starts
             let mut done: BTreeSet<&str> = earlier.clone(); let mut left: Vec<&Task> = m.tasks.iter().collect();
@@ -301,7 +364,10 @@ impl Mission {
         }
         if !go.is_empty() { return Next::Dispatch(go) }
         if !at_work.is_empty() { return Next::Wait }
-        if m.tasks.iter().all(|t| t.state == TaskState::Done) { return if m.fixing { Next::Fix(m.id.clone(), m.failed.clone()) } else if !m.validator.is_empty() { Next::Wait } else { Next::Validate(m.id.clone()) } }
+        // all done (of a milestone that begins with nothing planned: all of none). One planned in rounds goes to its orchestrator until it is closed
+        if m.tasks.iter().all(|t| t.state == TaskState::Done) {
+            return if m.fixing { Next::Fix(m.id.clone(), m.failed.clone()) } else if !m.validator.is_empty() { Next::Wait } else if m.open && !m.closing { Next::Plan(m.id.clone()) } else { Next::Validate(m.id.clone()) }
+        }
         Next::Ask(format!("milestone {} cannot go on: its tasks wait on work that is not done", m.id))
     }
 
@@ -363,6 +429,7 @@ impl Mission {
         self.running()?; let rounds = self.rounds();
         let m = self.milestones.get_mut(self.at).filter(|m| m.id == milestone).ok_or_else(|| format!("{milestone} is not the milestone at work"))?;
         if m.fixing || !m.tasks.iter().all(|t| t.state == TaskState::Done) { return Err(format!("milestone {milestone} still has work to do")) }
+        if m.open && !m.closing { return Err(format!("milestone {milestone} is planned in rounds and is not closed yet (mission_close)")) }
         if let Some(x) = failed.iter().find(|f| !GATES.contains(&f.as_str()) && !self.contract.contains(*f)) { return Err(format!("{x} is neither a gate nor an assertion of the contract")) }
         m.validator.clear();
         if failed.is_empty() {
@@ -378,7 +445,7 @@ impl Mission {
     pub fn validating(&mut self, milestone: &str, thread: &str) -> Result<(), String> {
         self.running()?;
         let m = self.milestones.get_mut(self.at).filter(|m| m.id == milestone).ok_or_else(|| format!("{milestone} is not the milestone at work"))?;
-        if m.fixing || !m.validator.is_empty() || !m.tasks.iter().all(|t| t.state == TaskState::Done) { return Err(format!("milestone {milestone} is not ready to be validated")) }
+        if m.fixing || !m.validator.is_empty() || !m.tasks.iter().all(|t| t.state == TaskState::Done) || (m.open && !m.closing) { return Err(format!("milestone {milestone} is not ready to be validated")) }
         m.validator = thread.to_string(); Ok(())
     }
     /// The validation that was out gave no verdict (its thread ended or could not start): the milestone can be validated again.
@@ -393,12 +460,74 @@ impl Mission {
         if tasks.is_empty() { return Err("a fix round needs at least one task".into()) }
         let mut next = self.clone();
         let m = next.milestones.get_mut(self.at).filter(|m| m.id == milestone && m.fixing).ok_or_else(|| format!("milestone {milestone} is not waiting for fix tasks"))?;
-        let round = m.round;
-        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), spent_nano: 0, reported: false, issues: vec![], round, ..t }));
+        let (round, wave) = (m.round, m.wave);
+        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), spent_nano: 0, reported: false, issues: vec![], round, wave, ..t }));
         m.fixing = false;
         next.check_plan()?;
         // the fixes are planned: the note that asked for them has nothing left to say, delivered or not (it must not start a turn later)
         next.delivered(&fix_key(milestone, round));
+        *self = next; Ok(())
+    }
+
+    /// The milestone at work, when it is planned in rounds and waits for its orchestrator (the round before has ended, or nothing is
+    /// planned yet, and it is not closed), or why it does not: what `add_round` and `close` both need first.
+    fn planning(&self, milestone: &str) -> Result<Milestone, String> {
+        self.running()?;
+        let cur = self.milestones.get(self.at).map(|x| x.id.as_str()).unwrap_or("none");
+        let Some(x) = self.milestones.get(self.at).filter(|x| x.id == milestone) else { return Err(format!("milestone {milestone} is not the one at work ({cur})")) };
+        if !x.open { return Err(format!("milestone {milestone} is not planned in rounds")) }
+        if x.closing { return Err(format!("milestone {milestone} is closing: it is being validated (a closed milestone takes only fix tasks, mission_fix)")) }
+        match self.next() {
+            Next::Plan(_) => Ok(x.clone()),
+            Next::Ask(why) => Err(format!("milestone {milestone} waits for the person: {why}")),
+            _ => Err(format!("round {} of {milestone} is still at work: wait for Backplane's note", x.wave + 1)),
+        }
+    }
+    /// The orchestrator's next round for the milestone at work, which is planned in rounds: only once the round before has ended (`next`
+    /// says Plan), and no more rounds than the mission allows. The plan's rules hold for its tasks too. The first round of a milestone that
+    /// began with nothing planned is its round 1. A refused round changes nothing.
+    pub fn add_round(&mut self, milestone: &str, tasks: Vec<Task>) -> Result<(), String> {
+        let x = self.planning(milestone)?;
+        if tasks.is_empty() { return Err("a round needs at least one task".into()) }
+        let (had, most) = (x.rounds_had(), self.waves());
+        if had >= most { return Err(format!("milestone {milestone} has had {had} round{}, the most this mission allows: close it (mission_close) or pause for the person", if had == 1 { "" } else { "s" })) }
+        let mut next = self.clone();
+        let m = &mut next.milestones[self.at];
+        let (round, wave) = (m.round, had);
+        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), spent_nano: 0, reported: false, issues: vec![], round, wave,
+            answers: t.answers.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(), ..t }));
+        m.wave = wave;
+        next.check_plan()?;
+        // the round is planned: the note that asked for it has nothing left to say, delivered or not (it must not start a turn later)
+        next.delivered(&plan_key(&x));
+        *self = next; Ok(())
+    }
+    /// The issues the reports of a milestone left open that nobody has answered for, by name (`s1#2`): see `Milestone::unanswered`.
+    pub fn unanswered(&self, milestone: &str) -> Vec<String> {
+        self.milestones.iter().find(|x| x.id == milestone).map(|x| x.unanswered().into_iter().map(|(id, _)| id).collect()).unwrap_or_default()
+    }
+    /// The orchestrator closes the milestone at work, which is planned in rounds: no more rounds, `next` says Validate, and it is checked
+    /// and judged as every milestone is (closing passes nothing). Only between rounds, and only when every issue a report of any round
+    /// left open is answered by a later round's done task or dismissed here with a reason, which the validator reads. A refused close
+    /// changes nothing, its dismissals included.
+    pub fn close(&mut self, milestone: &str, dismiss: Vec<Dismissal>) -> Result<(), String> {
+        let x = self.planning(milestone)?;
+        if x.tasks.is_empty() { return Err(format!("milestone {milestone} has no task yet: plan its first round (mission_round)")) }
+        let mut next = self.clone(); let given = !dismiss.is_empty();
+        let m = &mut next.milestones[self.at];
+        for d in dismiss {
+            let (issue, why) = (d.issue.trim().to_string(), d.why.trim().to_string());
+            if why.is_empty() { return Err(format!("dismissing {issue} needs a reason (why): the validator reads it and judges it")) }
+            if !m.raised().iter().any(|(id, ..)| *id == issue) { return Err(format!("{issue} is not an issue a report of milestone {milestone} raised (an issue is named <task>#<n>, as Backplane's note lists it)")) }
+            m.dismissed.retain(|o| o.issue != issue); m.dismissed.push(Dismissal { issue, why });
+        }
+        let open: Vec<String> = m.unanswered().into_iter().map(|(id, _)| id).collect();
+        if !open.is_empty() {
+            return Err(format!("milestone {milestone} cannot close: unanswered issues {}. Plan a task that answers them (mission_round, answers) or dismiss each with a reason (mission_close, dismiss){}",
+                open.join(", "), if given { ". Nothing was dismissed by this call: name every dismissal again when you close" } else { "" }))
+        }
+        m.closing = true;
+        next.delivered(&plan_key(&x));
         *self = next; Ok(())
     }
 
@@ -439,9 +568,35 @@ impl Mission {
         let text = brief::fix_note(self, &x, &notes);
         self.note(&fix_key(milestone, x.round), "", from, &text)
     }
+    /// The tasks whose word the note that asks the orchestrator for a round carries: those of the round that has ended, or, for a milestone
+    /// that begins with nothing planned, those of the milestone before it. None: no such note is owed now (`next` does not say Plan, or
+    /// the note of this round waits in the outbox or was delivered).
+    pub fn plan_tasks(&self) -> Option<Vec<String>> {
+        let Next::Plan(_) = self.next() else { return None };
+        let x = self.milestones.get(self.at)?;
+        if self.noted(&plan_key(x)) { return None }
+        let of = |ts: &mut dyn Iterator<Item = &Task>| ts.map(|t| t.id.clone()).collect::<Vec<_>>();
+        Some(if x.tasks.is_empty() { self.at.checked_sub(1).and_then(|i| self.milestones.get(i)).map(|p| of(&mut p.tasks.iter())).unwrap_or_default() } else { of(&mut x.tasks.iter().filter(|t| t.wave == x.wave)) })
+    }
+    /// A round of the milestone at work has ended, or the milestone begins with nothing planned: the orchestrator is owed one note for it,
+    /// with what the tasks of `plan_tasks` said (`said`), from the thread of the last of them. It is queued with the change that made
+    /// `next` say Plan, so it is owed from that moment and sent once. False: no such note is owed now, and nothing changed.
+    pub fn note_plan(&mut self, said: &[Said]) -> bool {
+        if self.plan_tasks().is_none() { return false }
+        let Some(x) = self.milestones.get(self.at).cloned() else { return false };
+        let last = |ts: &[Task], wave: Option<u32>| ts.iter().rev().find(|t| !t.thread.is_empty() && wave.map_or(true, |w| t.wave == w)).map(|t| t.thread.clone()).unwrap_or_default();
+        let (from, text) = if x.tasks.is_empty() {
+            let p = self.at.checked_sub(1).and_then(|i| self.milestones.get(i)).cloned().unwrap_or_default();
+            (last(&p.tasks, None), brief::start_note(self, &x, &p, said))
+        } else { (last(&x.tasks, Some(x.wave)), brief::round_note(self, &x, said)) };
+        self.note(&plan_key(&x), "", &from, &text)
+    }
 }
 /// The key of the note that asks for a milestone's fix round: also the tail of its message id (`t:<from>:mi-M1-r1`).
 pub fn fix_key(milestone: &str, round: u32) -> String { format!("{milestone}-r{round}") }
+/// The key of the note that asks the orchestrator for a milestone's next round, as the milestone stands: `plan-M1-w0` when its first round
+/// has ended, `plan-M2-start` when it begins with nothing planned. Also the tail of the note's message id.
+pub fn plan_key(ms: &Milestone) -> String { if ms.tasks.is_empty() { format!("plan-{}-start", ms.id) } else { format!("plan-{}-w{}", ms.id, ms.wave) } }
 
 #[cfg(test)]
 mod tests {
@@ -658,5 +813,172 @@ mod tests {
         f.add_fix("M1", vec![Task { reported: true, issues: vec!["x".into()], ..task("f1", "schematic", &[], &[], &[]) }]).unwrap();
         assert!(!f.task("f1").unwrap().reported && f.task("f1").unwrap().issues.is_empty());
         let old: Task = serde_json::from_str(r#"{"id":"a","role":"r"}"#).unwrap(); assert!(!old.reported && old.issues.is_empty());
+    }
+    /// a milestone planned in rounds with a first round of two tasks, then one that begins with nothing planned and answers for the DRC
+    fn rounds() -> Mission {
+        let mut m = Mission { id: "m1".into(), thread: "t0".into(), parallel: 2, ..Default::default() };
+        m.roles.insert("schematic".into(), role(false)); m.roles.insert("layout".into(), role(false)); m.roles.insert(VALIDATOR.into(), role(true));
+        m.lock(CONTRACT).unwrap();
+        m.milestones = vec![
+            Milestone { id: "M1".into(), open: true, gates: vec![VALIDATOR.into()], tasks: vec![task("a1", "schematic", &["a.kicad_sch"], &["VAL-SCH-001"], &[]), task("a2", "schematic", &["b.kicad_sch"], &[], &[])], ..Default::default() },
+            Milestone { id: "M2".into(), open: true, gates: vec!["drc_zero".into(), VALIDATOR.into()], covers: vec!["VAL-DRC-001".into()], ..Default::default() }];
+        m
+    }
+    fn go(m: &mut Mission) { m.submit().unwrap(); m.approve().unwrap() }
+    fn answering(id: &str, answers: &[&str]) -> Task { Task { answers: answers.iter().map(|a| a.to_string()).collect(), ..task(id, "schematic", &[], &[], &[]) } }
+    fn dismiss(issue: &str, why: &str) -> Dismissal { Dismissal { issue: issue.into(), why: why.into() } }
+
+    #[test] fn a_round_ends_in_plan_not_validation() {
+        let mut m = rounds(); assert_eq!(m.check_plan(), Ok(())); go(&mut m);
+        assert_eq!(m.next(), Next::Dispatch(vec!["a1".into(), "a2".into()]));
+        run(&mut m, "a1"); m.started("a2", "t-a2").unwrap(); assert_eq!(m.next(), Next::Wait); m.ended("a2", true, 1).unwrap();
+        assert_eq!(m.next(), Next::Plan("M1".into()), "the round's tasks are done: the orchestrator plans, nothing is validated");
+        assert!(m.validating("M1", "v1").is_err() && m.milestones[0].validator.is_empty(), "no validator before it is closed");
+        assert_eq!(m.validated("M1", vec![]).unwrap_err(), "milestone M1 is planned in rounds and is not closed yet (mission_close)"); assert!(!m.milestones[0].passed && m.at == 0);
+        // the next round: its tasks carry the round, the plan's rules hold for them, and they may need a task of an earlier round
+        m.add_round("M1", vec![task("b1", "schematic", &["a.kicad_sch"], &[], &["a1"])]).unwrap();
+        let b1 = m.task("b1").unwrap(); assert_eq!((m.milestones[0].wave, b1.wave, b1.round, b1.state), (1, 1, 0, TaskState::Pending));
+        assert_eq!(m.next(), Next::Dispatch(vec!["b1".into()])); run(&mut m, "b1"); assert_eq!(m.next(), Next::Plan("M1".into()));
+        // closed, it is validated as any milestone is, and the next one begins
+        m.close("M1", vec![]).unwrap(); assert!(m.milestones[0].closing && !m.milestones[0].passed); assert_eq!(m.next(), Next::Validate("M1".into()));
+        m.validating("M1", "v1").unwrap(); assert_eq!(m.next(), Next::Wait); m.validated("M1", vec![]).unwrap();
+        assert!(m.milestones[0].passed && m.at == 1); assert_eq!(m.next(), Next::Plan("M2".into()), "nothing is planned for the next milestone: its orchestrator plans it now");
+        // an agent's plan says `rounds`; it is kept as `open`, and a milestone kept before rounds existed is not planned in rounds
+        let x: Milestone = serde_json::from_str(r#"{"id":"M9","rounds":true,"covers":["VAL-SCH-001"]}"#).unwrap(); assert!(x.open && x.covers == ["VAL-SCH-001"] && x.wave == 0 && !x.closing);
+        let text = serde_json::to_string(&m).unwrap(); assert!(text.contains("\"open\":true") && text.contains("\"wave\":1") && text.contains("\"closing\":true"), "{text}"); assert_eq!(serde_json::from_str::<Mission>(&text).unwrap(), m);
+        let old: Milestone = serde_json::from_str(r#"{"id":"M1","tasks":[{"id":"a","role":"r"}]}"#).unwrap(); assert!(!old.open && old.covers.is_empty() && old.dismissed.is_empty() && old.tasks[0].wave == 0 && old.tasks[0].answers.is_empty());
+    }
+    #[test] fn a_round_is_refused_while_tasks_are_at_work_and_after_closing() {
+        let extra = || vec![task("b1", "schematic", &[], &[], &[])];
+        let mut m = rounds(); m.submit().unwrap(); assert_eq!(m.add_round("M1", extra()).unwrap_err(), "the mission is not running (awaiting)"); m.approve().unwrap();
+        assert_eq!(m.add_round("M2", extra()).unwrap_err(), "milestone M2 is not the one at work (M1)"); assert_eq!(m.close("M2", vec![]).unwrap_err(), "milestone M2 is not the one at work (M1)");
+        // not before the round's tasks have started, not while one is at work, and not over a failed one
+        assert_eq!(m.add_round("M1", extra()).unwrap_err(), "round 1 of M1 is still at work: wait for Backplane's note");
+        m.started("a1", "t-a1").unwrap(); m.started("a2", "t-a2").unwrap();
+        assert_eq!(m.add_round("M1", extra()).unwrap_err(), "round 1 of M1 is still at work: wait for Backplane's note"); assert_eq!(m.close("M1", vec![]).unwrap_err(), "round 1 of M1 is still at work: wait for Backplane's note");
+        m.ended("a1", true, 1).unwrap(); m.ended("a2", false, 1).unwrap();
+        assert_eq!(m.add_round("M1", extra()).unwrap_err(), "milestone M1 waits for the person: task a2 failed"); assert_eq!(m.close("M1", vec![]).unwrap_err(), "milestone M1 waits for the person: task a2 failed");
+        m.retry("a2").unwrap(); run(&mut m, "a2"); assert_eq!(m.next(), Next::Plan("M1".into()));
+        // a round needs tasks, and the plan's rules hold for them: a refused round changes nothing
+        assert_eq!(m.add_round("M1", vec![]).unwrap_err(), "a round needs at least one task");
+        assert!(m.add_round("M1", vec![task("b1", "nobody", &[], &[], &[])]).unwrap_err().contains("unknown role"));
+        assert_eq!(m.add_round("M1", vec![task("a1", "schematic", &[], &[], &[])]).unwrap_err(), "two tasks are named a1");
+        assert!(m.add_round("M1", vec![task("b1", "schematic", &[], &[], &["l9"])]).unwrap_err().contains("needs l9"));
+        assert!(m.milestones[0].tasks.len() == 2 && m.milestones[0].wave == 0 && m.next() == Next::Plan("M1".into()), "nothing changed");
+        // paused, nothing is planned; closed, it takes no more rounds and is not closed twice
+        m.pause("you paused it").unwrap(); assert_eq!(m.add_round("M1", extra()).unwrap_err(), "the mission is not running (paused)"); assert_eq!(m.close("M1", vec![]).unwrap_err(), "the mission is not running (paused)"); m.resume().unwrap();
+        m.close("M1", vec![]).unwrap();
+        let closed = "milestone M1 is closing: it is being validated (a closed milestone takes only fix tasks, mission_fix)";
+        assert_eq!(m.add_round("M1", extra()).unwrap_err(), closed); assert_eq!(m.close("M1", vec![]).unwrap_err(), closed);
+        // a milestone that is not planned in rounds takes none, and is never closed by its orchestrator
+        let mut d = demo(); go(&mut d); assert_eq!(d.add_round("M1", extra()).unwrap_err(), "milestone M1 is not planned in rounds"); assert_eq!(d.close("M1", vec![]).unwrap_err(), "milestone M1 is not planned in rounds");
+    }
+    #[test] fn the_rounds_of_a_milestone_are_bounded() {
+        assert_eq!((Mission::default().waves(), MAX_WAVES), (12, 12));
+        let mut m = rounds(); m.max_waves = 2; assert_eq!(m.waves(), 2); go(&mut m); run(&mut m, "a1"); run(&mut m, "a2");
+        m.add_round("M1", vec![task("b1", "schematic", &[], &[], &[])]).unwrap(); run(&mut m, "b1"); assert_eq!(m.milestones[0].rounds_had(), 2);
+        assert_eq!(m.add_round("M1", vec![task("c1", "schematic", &[], &[], &[])]).unwrap_err(), "milestone M1 has had 2 rounds, the most this mission allows: close it (mission_close) or pause for the person");
+        assert!(m.task("c1").is_none() && m.milestones[0].wave == 1); m.close("M1", vec![]).unwrap(); assert_eq!(m.next(), Next::Validate("M1".into()));
+        let mut one = rounds(); one.max_waves = 1; go(&mut one); run(&mut one, "a1"); run(&mut one, "a2");
+        assert!(one.add_round("M1", vec![task("b1", "schematic", &[], &[], &[])]).unwrap_err().starts_with("milestone M1 has had 1 round, the most this mission allows"));
+    }
+    #[test] fn closing_needs_every_issue_of_every_round_answered_or_dismissed() {
+        let mut m = rounds(); go(&mut m);
+        m.started("a1", "t-a1").unwrap(); m.reported("a1", vec!["C4 has no footprint".into(), "R2 is a guess".into()]).unwrap(); m.ended("a1", true, 1).unwrap(); run(&mut m, "a2");
+        assert_eq!(m.unanswered("M1"), ["a1#1", "a1#2"]); assert!(m.unanswered("M2").is_empty() && m.unanswered("nope").is_empty());
+        assert_eq!(m.close("M1", vec![]).unwrap_err(), "milestone M1 cannot close: unanswered issues a1#1, a1#2. Plan a task that answers them (mission_round, answers) or dismiss each with a reason (mission_close, dismiss)");
+        // a later round that does not name them answers nothing: the issues of round 1 still count after round 2
+        m.add_round("M1", vec![task("b1", "schematic", &[], &[], &[])]).unwrap(); run(&mut m, "b1");
+        assert!(m.close("M1", vec![]).unwrap_err().contains("unanswered issues a1#1, a1#2."), "an issue is not forgotten with its round");
+        // an answer names an issue a report of this milestone raised
+        assert!(m.add_round("M1", vec![answering("c1", &["a1#3"])]).unwrap_err().starts_with("task c1 answers a1#3, which no report raised"));
+        assert!(m.add_round("M1", vec![answering("c1", &["a2#1"])]).unwrap_err().starts_with("task c1 answers a2#1, which no report raised"));
+        assert!(m.add_round("M1", vec![answering("c1", &["C4 has no footprint"])]).unwrap_err().starts_with("task c1 answers C4 has no footprint, which no report raised"));
+        // planned, it is not answered yet; done, it is
+        m.add_round("M1", vec![answering("c1", &[" a1#1 "])]).unwrap(); assert_eq!(m.task("c1").unwrap().answers, ["a1#1"]);
+        assert_eq!(m.unanswered("M1"), ["a1#1", "a1#2"], "a task that is not done has answered nothing"); run(&mut m, "c1"); assert_eq!(m.unanswered("M1"), ["a1#2"]);
+        // a task of the issue's own round answers nothing, whatever it names
+        let mut same = m.clone(); same.milestones[0].tasks[1].answers = vec!["a1#2".into()]; assert_eq!(same.unanswered("M1"), ["a1#2"]);
+        // a dismissal names a raised issue and says why; a refused close keeps none of its dismissals
+        assert_eq!(m.close("M1", vec![dismiss("a1#2", "  ")]).unwrap_err(), "dismissing a1#2 needs a reason (why): the validator reads it and judges it");
+        assert!(m.close("M1", vec![dismiss("a9#1", "It is fine.")]).unwrap_err().starts_with("a9#1 is not an issue a report of milestone M1 raised"));
+        let mut two = m.clone(); two.milestones[0].tasks[3].issues = vec!["The net is unnamed".into()];
+        let e = two.close("M1", vec![dismiss("a1#2", "The value is in the datasheet.")]).unwrap_err();
+        assert!(e.contains("unanswered issues c1#1.") && e.ends_with("Nothing was dismissed by this call: name every dismissal again when you close"), "{e}"); assert!(two.milestones[0].dismissed.is_empty() && !two.milestones[0].closing);
+        m.close("M1", vec![dismiss(" a1#2 ", " The value is in the datasheet. "), dismiss("a1#1", "Answered by c1 as well.")]).unwrap();
+        assert_eq!(m.milestones[0].dismissed, [dismiss("a1#2", "The value is in the datasheet."), dismiss("a1#1", "Answered by c1 as well.")]);
+        assert!(m.milestones[0].closing && m.unanswered("M1").is_empty()); assert_eq!(m.next(), Next::Validate("M1".into()));
+    }
+    #[test] fn covers_count_as_coverage_and_need_the_validator_gate() {
+        assert_eq!(rounds().check_plan(), Ok(()), "VAL-DRC-001 is no task's: the milestone that begins empty answers for it");
+        let bad = |f: &dyn Fn(&mut Mission)| { let mut m = rounds(); f(&mut m); m.check_plan().unwrap_err() };
+        assert_eq!(bad(&|m| m.milestones[1].covers.clear()), "milestone M2 begins with no task: name the assertions it answers for (covers)");
+        assert_eq!(bad(&|m| m.milestones[1].gates = vec!["drc_zero".into()]), "milestone M2 covers assertions but has no validator gate");
+        assert_eq!(bad(&|m| m.milestones[0].gates = vec!["erc_zero".into()]), "milestone M1 is planned in rounds but has no validator gate: its rounds and any issue you dismiss are the validator's to judge", "a dismissal nobody reads would pass on the orchestrator's word");
+        assert_eq!(bad(&|m| m.milestones[1].covers = vec!["VAL-ZZ-9".into()]), "milestone M2 covers VAL-ZZ-9, which is not in the contract");
+        assert_eq!(bad(&|m| m.milestones[1].open = false), "milestone M2 has no task", "only a milestone planned in rounds may begin empty");
+        assert_eq!(bad(&|m| m.milestones[0].tasks.clear()), "milestone M1 has no task: the first milestone needs its first round of tasks");
+        assert_eq!(bad(&|m| { m.milestones[1].covers.clear(); m.milestones[1].tasks = vec![task("l1", "layout", &[], &[], &[])] }), "no task covers VAL-DRC-001");
+        assert!(bad(&|m| m.milestones[0].tasks[1].answers = vec!["a1#1".into()]).starts_with("task a2 answers a1#1, which no report raised"), "nothing is reported before the plan runs");
+        // a milestone that is planned whole may answer for an assertion too, with the validator
+        let mut d = demo(); d.milestones[1].tasks[0].asserts.clear(); d.milestones[1].covers = vec!["VAL-DRC-001".into()];
+        assert_eq!(d.check_plan().unwrap_err(), "milestone M2 covers assertions but has no validator gate"); d.milestones[1].gates.push(VALIDATOR.into()); assert_eq!(d.check_plan(), Ok(()));
+    }
+    #[test] fn a_milestone_may_begin_with_nothing_planned() {
+        let mut m = rounds(); go(&mut m); run(&mut m, "a1"); run(&mut m, "a2"); m.close("M1", vec![]).unwrap(); m.validated("M1", vec![]).unwrap();
+        assert_eq!((m.at, m.next(), m.milestones[1].rounds_had(), plan_key(&m.milestones[1])), (1, Next::Plan("M2".into()), 0, "plan-M2-start".to_string()));
+        assert_eq!(m.close("M2", vec![]).unwrap_err(), "milestone M2 has no task yet: plan its first round (mission_round)"); assert!(!m.milestones[1].closing);
+        assert!(m.validating("M2", "v").is_err() && m.validated("M2", vec![]).is_err(), "and nothing of it is validated");
+        // its first round is round 1, planned from what was delivered before it
+        m.add_round("M2", vec![task("l1", "layout", &["board.kicad_pcb"], &[], &["a1"])]).unwrap();
+        assert_eq!((m.milestones[1].wave, m.task("l1").unwrap().wave, m.milestones[1].rounds_had(), plan_key(&m.milestones[1])), (0, 0, 1, "plan-M2-w0".to_string()));
+        assert_eq!(m.next(), Next::Dispatch(vec!["l1".into()])); run(&mut m, "l1"); assert_eq!(m.next(), Next::Plan("M2".into()));
+        m.add_round("M2", vec![task("l2", "layout", &[], &[], &[])]).unwrap(); assert_eq!((m.milestones[1].wave, m.task("l2").unwrap().wave), (1, 1)); run(&mut m, "l2");
+        m.close("M2", vec![]).unwrap(); m.validated("M2", vec![]).unwrap(); assert_eq!((m.state, m.next()), (State::Done, Next::Done));
+    }
+    #[test] fn a_fix_round_of_a_closed_milestone_goes_back_to_validation() {
+        let mut m = rounds(); go(&mut m); run(&mut m, "a1"); run(&mut m, "a2"); m.add_round("M1", vec![task("b1", "schematic", &[], &[], &[])]).unwrap(); run(&mut m, "b1");
+        assert!(m.add_fix("M1", vec![task("f0", "schematic", &[], &[], &[])]).unwrap_err().contains("is not waiting for fix tasks"), "between rounds there is nothing to fix");
+        m.close("M1", vec![]).unwrap(); m.validating("M1", "v1").unwrap(); m.validated("M1", vec!["VAL-SCH-001".into()]).unwrap();
+        assert_eq!(m.next(), Next::Fix("M1".into(), vec!["VAL-SCH-001".into()])); assert!(m.milestones[0].closing, "it stays closed");
+        assert!(m.add_round("M1", vec![task("c1", "schematic", &[], &[], &[])]).unwrap_err().starts_with("milestone M1 is closing"), "a closed milestone is fixed, not planned again");
+        m.add_fix("M1", vec![task("f1", "schematic", &[], &["VAL-SCH-001"], &[])]).unwrap();
+        let f1 = m.task("f1").unwrap(); assert_eq!((f1.round, f1.wave, m.milestones[0].wave), (1, 1, 1), "a fix task has the round its milestone closed at");
+        assert_eq!(m.next(), Next::Dispatch(vec!["f1".into()])); run(&mut m, "f1");
+        assert_eq!(m.next(), Next::Validate("M1".into()), "fixed, it is validated again: no round is planned");
+        m.validated("M1", vec![]).unwrap(); assert!(m.milestones[0].passed && m.milestones[0].closing && m.at == 1);
+    }
+    #[test] fn an_old_plan_without_open_milestones_never_returns_plan() {
+        let mut m = demo(); go(&mut m); let mut steps = vec![];
+        loop {
+            let n = m.next(); assert!(!matches!(n, Next::Plan(_)), "{n:?}"); assert!(m.plan_tasks().is_none() && !m.note_plan(&[]) && m.outbox.is_empty());
+            match n { Next::Dispatch(ids) => for id in ids { steps.push(id.clone()); run(&mut m, &id) }, Next::Validate(x) => { steps.push(x.clone()); m.validated(&x, vec![]).unwrap() } Next::Done => break, other => panic!("{other:?}") }
+        }
+        assert_eq!(steps, ["s1", "bom", "s2", "M1", "l1", "M2"], "exactly as before rounds existed"); assert_eq!(m.state, State::Done);
+        assert!(m.milestones.iter().all(|x| !x.open && !x.closing && x.wave == 0 && x.tasks.iter().all(|t| t.wave == 0)));
+    }
+    #[test] fn the_end_of_a_round_owes_the_orchestrator_one_note() {
+        let mut m = rounds(); go(&mut m); m.started("a1", "t-a1").unwrap(); assert!(m.plan_tasks().is_none() && !m.note_plan(&[]), "not while the round is at work");
+        m.reported("a1", vec!["C4 has no footprint".into()]).unwrap(); m.ended("a1", true, 1).unwrap(); run(&mut m, "a2");
+        assert_eq!(m.plan_tasks(), Some(vec!["a1".to_string(), "a2".to_string()]), "the note carries the word of the round's tasks");
+        let said: Vec<Said> = vec![("a1".into(), Some(Report { summary: "Drew the rail.".into(), issues: vec!["C4 has no footprint".into()], ..Default::default() }), "re: the rail".into()), ("a2".into(), None, "drew the MCU".into())];
+        assert!(m.note_plan(&said) && !m.note_plan(&said) && m.plan_tasks().is_none(), "one note for the round"); let n = m.outbox[0].clone();
+        assert_eq!((n.key.as_str(), n.to.as_str(), n.msg()), ("plan-M1-w0", "", "t:t-a2:mi-plan-M1-w0".to_string()), "from the thread of the round's last task, to the orchestrator");
+        assert!(n.text.starts_with("[Backplane mission m1] Round 1 of milestone M1 has ended: 2 tasks done.\n\n--- a1 ---\nDrew the rail.\n\nStill open:\n- a1#1: C4 has no footprint\n\n--- a2 ---\nNo report. Its last message: drew the MCU\n\nOpen issues not yet answered:\n- a1#1: C4 has no footprint\nNow either plan the next round (mission_round"), "{}", n.text);
+        // the round is planned: its note has nothing left to say, delivered or not; the next round owes its own
+        m.add_round("M1", vec![answering("b1", &["a1#1"])]).unwrap(); assert!(m.outbox.is_empty() && m.noted("plan-M1-w0") && m.plan_tasks().is_none());
+        run(&mut m, "b1"); assert_eq!(m.plan_tasks(), Some(vec!["b1".to_string()]));
+        // paused, nothing is owed; resumed, it is
+        m.pause("you paused it").unwrap(); assert!(m.plan_tasks().is_none() && !m.note_plan(&[])); m.resume().unwrap();
+        assert!(m.note_plan(&[("b1".into(), None, String::new())])); let n = m.outbox[0].clone(); assert_eq!(n.msg(), "t:t-b1:mi-plan-M1-w1");
+        assert!(n.text.contains("Round 2 of milestone M1 has ended: 1 task done.\n\n--- b1 ---\nNo report, and no last message.\n\nOpen issues not yet answered: none.\nNow either") && n.text.ends_with("The next round would be round 3 of at most 12."), "{}", n.text);
+        // closed, that note is answered too; validated, the milestone that begins empty owes its own, with what the one before it delivered
+        m.close("M1", vec![]).unwrap(); assert!(m.outbox.is_empty() && m.noted("plan-M1-w1") && m.plan_tasks().is_none(), "a closed milestone asks for no round");
+        m.validated("M1", vec![]).unwrap(); assert_eq!(m.plan_tasks(), Some(vec!["a1".to_string(), "a2".to_string(), "b1".to_string()]));
+        assert!(m.note_plan(&said) && !m.note_plan(&said)); let n = m.outbox[0].clone();
+        assert_eq!((n.key.as_str(), n.msg()), ("plan-M2-start", "t:t-b1:mi-plan-M2-start".to_string()), "from the last task of the milestone before it");
+        assert!(n.text.starts_with("[Backplane mission m1] Milestone M2 begins: nothing is planned for it yet. It answers for VAL-DRC-001.\n\nWhat milestone M1 delivered:\n- a1 (done): Drew the rail.\n- a2 (done): no report; its last message: drew the MCU\n- b1 (done): no report\n\nNow plan its first round (mission_round"), "{}", n.text);
+        m.add_round("M2", vec![task("l1", "layout", &[], &[], &[])]).unwrap(); assert!(m.outbox.is_empty() && m.noted("plan-M2-start"));
+        run(&mut m, "l1"); assert!(m.note_plan(&[])); assert_eq!(m.outbox[0].key, "plan-M2-w0");
     }
 }

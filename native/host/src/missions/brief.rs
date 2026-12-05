@@ -1,7 +1,7 @@
 //! What a mission's threads and the person are told: a task's whole brief (a fresh thread knows nothing else), the validator's, the plan as
-//! the person approves it, the note a failed validation sends the orchestrator, and a task's report as those after it read it. Pure text
-//! from the mission and its contract.
-use super::{assert_ids, issue_id, Milestone, Mission, Report, Task, VALIDATOR};
+//! the person approves it, the note a failed validation sends the orchestrator, the note that hands it a round's reports and asks for the
+//! next round, and a task's report as those after it read it. Pure text from the mission and its contract.
+use super::{assert_ids, issue_id, Milestone, Mission, Report, Said, Task, TaskState, NOTE_MAX, VALIDATOR};
 
 /// The most of one handoff a later task is given. A report is given whole: it was held to REPORT_MAX when it was taken, and one whose
 /// text (longer than its JSON by its headings and by the task's id on each open line) would be cut here was refused then (the hub's
@@ -14,9 +14,9 @@ fn money(nano: u64) -> String { format!("${:.2}", nano as f64 / 1e9) }
 pub fn assertion_lines(contract: &str, ids: &[String]) -> String {
     contract.lines().filter(|l| { let found = assert_ids(l); ids.iter().any(|i| found.contains(i)) }).map(str::trim).collect::<Vec<_>>().join("\n")
 }
-/// The assertions a milestone's tasks are to make true, each once, in the contract's order.
+/// The assertions a milestone answers for: those its tasks are to make true and those it covers as a whole, each once, in the contract's order.
 pub fn milestone_asserts(m: &Mission, ms: &Milestone) -> Vec<String> {
-    m.contract.iter().filter(|a| ms.tasks.iter().any(|t| t.asserts.contains(a))).cloned().collect()
+    m.contract.iter().filter(|a| ms.covers.contains(a) || ms.tasks.iter().any(|t| t.asserts.contains(a))).cloned().collect()
 }
 fn handoff_text(handoffs: &[(String, String)]) -> String {
     handoffs.iter().filter(|(_, t)| !t.trim().is_empty()).map(|(id, t)| format!("--- {id} ---\n{}", cut(t, HANDOFF))).collect::<Vec<_>>().join("\n\n")
@@ -71,6 +71,13 @@ pub fn validator_prompt(m: &Mission, contract: &str, ms: &Milestone, handoffs: &
     if !a.is_empty() { s += &format!("\n\nThen check each of these assertions against the design as it is now:\n{a}") }
     let h = handoff_text(handoffs);
     if !h.is_empty() { s += &format!("\n\nWhat the tasks say they did (check it, do not take it on trust):\nReports are the workers' own words. Verify, do not trust them.\n\n{h}") }
+    let e = earlier_lines(ms);
+    if ms.open && !e.is_empty() { s += &format!("\n\nThis milestone was planned in rounds. The tasks before those above, whose work is part of what you judge:\n{e}") }
+    if !ms.dismissed.is_empty() {
+        s += "\n\nThe orchestrator dismissed these reported issues. Judge each dismissal; a wrong one fails the assertion it touches:";
+        let raised = ms.raised();
+        for d in &ms.dismissed { s += &format!("\n- {}{}: {}", d.issue, raised.iter().find(|(id, ..)| *id == d.issue).map(|(_, _, x)| format!(" ({})", x.trim())).unwrap_or_default(), d.why.trim()) }
+    }
     s += "\n\nFinish by calling `mission_verdict` once: `failed` lists every check name and assertion id that does not hold (an empty list when all hold), and `notes` says for each what is wrong and where. Fail what you could not verify.";
     s
 }
@@ -81,6 +88,8 @@ pub fn plan_summary(m: &Mission) -> String {
     let mut s = format!("Start this mission? {} milestone{}, {} task{}, {} assertion{} in the contract. Budget: {}. Up to {} fix round{} per milestone, then it pauses for you.",
         m.milestones.len(), if m.milestones.len() == 1 { "" } else { "s" }, tasks, if tasks == 1 { "" } else { "s" }, m.contract.len(), if m.contract.len() == 1 { "" } else { "s" },
         if m.budget_nano > 0 { money(m.budget_nano) } else { "no cap of its own".to_string() }, m.rounds(), if m.rounds() == 1 { "" } else { "s" });
+    // the count above is of the tasks planned so far: the person is told where more will come, and how far that can go
+    if m.milestones.iter().any(|x| x.open) { s += &format!(" The milestones planned in rounds get more tasks as the work goes: at most {} round{} each.", m.waves(), if m.waves() == 1 { "" } else { "s" }) }
     s += "\n\nRoles:";
     for (name, r) in &m.roles {
         let mut bits = vec![if r.model.is_empty() { r.provider.clone() } else { format!("{} / {}", r.provider, r.model) }];
@@ -88,8 +97,11 @@ pub fn plan_summary(m: &Mission) -> String {
         s += &format!("\n- {name}: {}", bits.join(" \u{b7} "));
     }
     for ms in &m.milestones {
-        s += &format!("\n\n{}{}: {}", ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" {}", ms.title.trim()) },
-            ms.tasks.iter().map(|t| format!("{} ({})", if t.title.trim().is_empty() { t.id.as_str() } else { t.title.trim() }, t.role)).collect::<Vec<_>>().join(", "));
+        let tasks = ms.tasks.iter().map(|t| format!("{} ({})", if t.title.trim().is_empty() { t.id.as_str() } else { t.title.trim() }, t.role)).collect::<Vec<_>>().join(", ");
+        // a milestone planned in rounds: the person approves its bound and what it answers for, not tasks that are not planned yet
+        let what = if ms.open && ms.tasks.is_empty() { format!("planned in rounds when it is reached (at most {}); answers for {}", m.waves(), ms.covers.join(", ")) }
+            else if ms.open { format!("planned in rounds (at most {}); first round: {tasks}", m.waves()) } else { tasks };
+        s += &format!("\n\n{}{}: {what}", ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" {}", ms.title.trim()) });
         if !ms.gates.is_empty() { s += &format!("\nGates: {}", ms.gates.join(", ")) }
     }
     s
@@ -103,6 +115,80 @@ pub fn fix_note(m: &Mission, ms: &Milestone, notes: &str) -> String {
 /// What the person reads when a note did not reach a thread of the mission (`to`) in all its tries, and the mission paused for it.
 pub fn lost_note(to: &str, key: &str) -> String {
     format!("Mission paused: Backplane could not deliver a note to this mission's thread {to} after {} tries ({key}). Open that thread, then resume the mission.", super::NOTE_TRIES)
+}
+
+/// The most of one report a round's note carries (characters): three reports at their limit are more than a note holds.
+pub const ROUND_REPORT: usize = 3500;
+/// The most of a task's summary in the note that begins a milestone with nothing planned (characters).
+pub const START_SUMMARY: usize = 300;
+/// The most open issues a round's note lists, and the most of each one's line (characters).
+const ROUND_ISSUES: usize = 30;
+const ROUND_ISSUE: usize = 160;
+fn one_line(t: &str) -> String { t.split_whitespace().collect::<Vec<_>>().join(" ") }
+fn named(t: &Task) -> String { if t.title.trim().is_empty() { t.id.clone() } else { format!("{}: {}", t.id, cut(&one_line(&t.title), 80)) } }
+fn state_word(s: TaskState) -> &'static str { match s { TaskState::Pending => "waiting", TaskState::Running => "at work", TaskState::Done => "done", TaskState::Failed => "failed" } }
+/// A note's middle part held to the room a note has beside its first and last parts (`around`: their length): cut, and said so, so that
+/// the cut of the whole note never takes the instruction that ends it.
+fn held(body: String, around: usize) -> String {
+    let keep = NOTE_MAX.saturating_sub(around + 120);
+    if body.chars().count() > keep { format!("{}\n[Backplane cut the note here: it was longer than a note holds.]", body.chars().take(keep).collect::<String>()) } else { body }
+}
+/// What the orchestrator is told when a round of a milestone planned in rounds has ended: what each task of the round reported (`said`; a
+/// long report is cut and says so, a task that sent none gives its last message), every issue of any round still unanswered, and what
+/// it may do now: plan the next round or close the milestone. In a text for an agent a wave is a "round" and a fix round a "fix round".
+pub fn round_note(m: &Mission, ms: &Milestone, said: &[Said]) -> String {
+    let tasks: Vec<&Task> = ms.tasks.iter().filter(|t| t.wave == ms.wave).collect();
+    let (had, most) = (ms.rounds_had(), m.waves());
+    let head = format!("[Backplane mission {}] Round {had} of milestone {}{} has ended: {} task{} done.", m.id, ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" ({})", ms.title.trim()) }, tasks.len(), if tasks.len() == 1 { "" } else { "s" });
+    let open = ms.unanswered();
+    let mut tail = if open.is_empty() { "Open issues not yet answered: none.".to_string() } else { "Open issues not yet answered:".to_string() };
+    for (id, x) in open.iter().take(ROUND_ISSUES) { tail += &format!("\n- {id}: {}", cut(&one_line(x), ROUND_ISSUE)) }
+    if open.len() > ROUND_ISSUES { tail += &format!("\n- and {} more (mission_status lists every task's issues)", open.len() - ROUND_ISSUES) }
+    tail += "\nNow either plan the next round (mission_round: small tasks, each naming its files, what it needs and the issue it answers) or close the milestone (mission_close) so it is checked and validated. Do not do the work yourself.";
+    tail += &if had < most { format!(" The next round would be round {} of at most {most}.", had + 1) }
+        else { format!(" This was round {had} of at most {most}, the last this mission allows the milestone: close it (every open issue dismissed with a reason), or pause the mission for the person (mission_control).") };
+    let around = head.chars().count() + tail.chars().count();
+    // each report has its share of the room, less what stands around it (its heading, and the line that says it was cut)
+    let over = 120 + tasks.iter().map(|t| t.id.chars().count()).max().unwrap_or(0);
+    let per = (NOTE_MAX.saturating_sub(around + 120) / tasks.len().max(1)).saturating_sub(over).clamp(200, ROUND_REPORT);
+    let part = |text: &str| { let text = text.trim(); if text.chars().count() > per { format!("{}\n[Backplane cut this report here: it was longer than a round's note holds.]", text.chars().take(per).collect::<String>()) } else { text.to_string() } };
+    let body = tasks.iter().map(|t| {
+        let text = match said.iter().find(|x| x.0 == t.id) {
+            Some((_, Some(r), _)) => part(&report_text(r, &t.id)),
+            Some((_, None, words)) if !words.trim().is_empty() => format!("No report. Its last message: {}", part(words)),
+            _ => "No report, and no last message.".to_string(),
+        };
+        format!("--- {} ---\n{text}", t.id)
+    }).collect::<Vec<_>>().join("\n\n");
+    format!("{head}\n\n{}\n\n{tail}", held(body, around))
+}
+/// What the orchestrator is told when the mission reaches a milestone that begins with nothing planned: what the milestone before it
+/// (`before`) delivered, a line a task (`said`: its report's summary, or its last message), and that it now plans the first round, from
+/// the design as it is and not from a guess made before the work was done.
+pub fn start_note(m: &Mission, ms: &Milestone, before: &Milestone, said: &[Said]) -> String {
+    let mut head = format!("[Backplane mission {}] Milestone {}{} begins: nothing is planned for it yet.", m.id, ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" ({})", ms.title.trim()) });
+    let covers = assertion_ids(m, ms);
+    if !covers.is_empty() { head += &format!(" It answers for {}.", covers.join(", ")) }
+    let tail = format!("Now plan its first round (mission_round: small tasks, each naming its files and what it needs), from the design as it is now. Do not do the work yourself. The milestone may have at most {} rounds; when its work is done, close it (mission_close) so it is checked and validated.", m.waves());
+    let around = head.chars().count() + tail.chars().count();
+    let per = (NOTE_MAX.saturating_sub(around + 120) / before.tasks.len().max(1)).saturating_sub(140).min(START_SUMMARY);
+    let lines = before.tasks.iter().map(|t| {
+        let what = match said.iter().find(|x| x.0 == t.id) {
+            Some((_, Some(r), _)) => cut(&one_line(&r.summary), per),
+            Some((_, None, words)) if !words.trim().is_empty() => format!("no report; its last message: {}", cut(&one_line(words), per)),
+            _ => "no report".to_string(),
+        };
+        format!("- {} ({}): {what}", named(t), state_word(t.state))
+    }).collect::<Vec<_>>().join("\n");
+    let body = if before.tasks.is_empty() { "No milestone before it delivered anything.".to_string() } else { format!("What milestone {} delivered:\n{lines}", before.id) };
+    format!("{head}\n\n{}\n\n{tail}", held(body, around))
+}
+fn assertion_ids(m: &Mission, ms: &Milestone) -> Vec<String> { m.contract.iter().filter(|a| ms.covers.contains(a)).cloned().collect() }
+/// The tasks of a milestone that the validator is given no handoff of (those of its earlier rounds, and of fix rounds before the last), a
+/// line each: its id and title, the round that planned it, and how it ended. Empty: the handoffs are of every task.
+pub fn earlier_lines(ms: &Milestone) -> String {
+    ms.tasks.iter().filter(|t| !(t.round == ms.round && t.wave == ms.wave))
+        .map(|t| format!("- {} ({}): {}", named(t), if t.round > 0 { format!("fix round {}", t.round) } else { format!("round {}", t.wave + 1) }, state_word(t.state))).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -180,5 +266,76 @@ mod tests {
     }
     #[test] fn a_lost_note_says_which_thread_to_open() {
         assert_eq!(lost_note("t7", "M1-r1"), "Mission paused: Backplane could not deliver a note to this mission's thread t7 after 5 tries (M1-r1). Open that thread, then resume the mission.");
+    }
+    /// the mission with its milestone planned in rounds, and a second one that begins with nothing planned and answers for the fab outputs
+    fn rounds() -> Mission {
+        let mut m = mission(); m.milestones[0].open = true;
+        m.milestones.push(Milestone { id: "M2".into(), title: "Layout".into(), open: true, gates: vec![VALIDATOR.to_string()], covers: vec!["VAL-FAB-001".into()], ..Default::default() }); m
+    }
+    #[test] fn a_rounds_note_hands_up_every_report_and_asks_for_the_next_round() {
+        let mut m = rounds(); m.milestones[0].tasks[0].issues = vec!["C4 has no\nfootprint yet".into()];
+        for t in m.milestones[0].tasks.iter_mut() { t.state = TaskState::Done }
+        let r = Report { summary: "Drew the 3V3 rail.".into(), issues: vec!["C4 has no footprint yet".into()], ..Default::default() };
+        let n = round_note(&m, &m.milestones[0], &[("s1".into(), Some(r.clone()), "re: the rail".into()), ("s2".into(), None, " wired the MCU ".into())]);
+        assert_eq!(n, "[Backplane mission mi1] Round 1 of milestone M1 (Schematic) has ended: 2 tasks done.\n\n--- s1 ---\nDrew the 3V3 rail.\n\nStill open:\n- s1#1: C4 has no footprint yet\n\n--- s2 ---\nNo report. Its last message: wired the MCU\n\n\
+            Open issues not yet answered:\n- s1#1: C4 has no footprint yet\nNow either plan the next round (mission_round: small tasks, each naming its files, what it needs and the issue it answers) or close the milestone (mission_close) so it is checked and validated. \
+            Do not do the work yourself. The next round would be round 2 of at most 12.");
+        // a later round: only its own tasks are handed up, an issue of an earlier round that nobody answered is still listed, and the last round says so
+        m.milestones[0].tasks.push(Task { id: "s3".into(), role: "schematic".into(), wave: 1, state: TaskState::Done, ..Default::default() }); m.milestones[0].wave = 1; m.max_waves = 2;
+        let n = round_note(&m, &m.milestones[0], &[]);
+        assert!(n.starts_with("[Backplane mission mi1] Round 2 of milestone M1 (Schematic) has ended: 1 task done.\n\n--- s3 ---\nNo report, and no last message.\n\nOpen issues not yet answered:\n- s1#1: C4 has no footprint yet\nNow either") && !n.contains("--- s1 ---"), "{n}");
+        assert!(n.ends_with("This was round 2 of at most 2, the last this mission allows the milestone: close it (every open issue dismissed with a reason), or pause the mission for the person (mission_control)."), "{n}");
+        m.milestones[0].tasks[2].answers = vec!["s1#1".into()]; assert!(round_note(&m, &m.milestones[0], &[]).contains("\n\nOpen issues not yet answered: none.\nNow either"), "answered by a later round's done task");
+        // a report longer than a round's note has room for is cut and says so; many long reports and many open issues still leave the note its last lines
+        let mut big = rounds(); let long = Report { summary: "x".repeat(crate::missions::REPORT_SUMMARY), checks: vec![Ran { name: "c".into(), how: "h".into(), result: "pass".into(), evidence: "e".repeat(300) }; 10], ..Default::default() };
+        assert!(long.check(true).is_ok() && report_text(&long, "s1").chars().count() > ROUND_REPORT);
+        let n = round_note(&big, &big.milestones[0], &[("s1".into(), Some(long.clone()), String::new()), ("s2".into(), Some(r.clone()), String::new())]);
+        assert!(n.contains(&format!("--- s1 ---\n{}\n[Backplane cut this report here: it was longer than a round's note holds.]\n\n--- s2 ---\nDrew the 3V3 rail.", report_text(&long, "s1").chars().take(ROUND_REPORT).collect::<String>())) && n.chars().count() <= NOTE_MAX, "{}", n.chars().count());
+        big.milestones[0].tasks = (0..40).map(|i| Task { id: format!("w{i:02}"), role: "schematic".into(), state: TaskState::Done, issues: vec!["y".repeat(crate::missions::REPORT_ISSUE); 2], ..Default::default() }).collect();
+        let said: Vec<Said> = (0..40).map(|i| (format!("w{i:02}"), Some(long.clone()), String::new())).collect();
+        let n = round_note(&big, &big.milestones[0], &said);
+        assert!(n.chars().count() <= NOTE_MAX && n.contains("\n[Backplane cut the note here: it was longer than a note holds.]\n\nOpen issues not yet answered:\n- w00#1: yyy") && n.contains("\n- and 50 more (mission_status lists every task's issues)\nNow either plan the next round") && n.ends_with("The next round would be round 2 of at most 12."), "{}", n.chars().count());
+        // a dozen long reports: each is given its share of the note, and every task is in it
+        big.milestones[0].tasks.truncate(12); for t in big.milestones[0].tasks.iter_mut() { t.issues.clear() }
+        let n = round_note(&big, &big.milestones[0], &said);
+        assert!(n.chars().count() <= NOTE_MAX && n.contains("--- w00 ---\nxxx") && n.contains("--- w11 ---\nxxx") && !n.contains("cut the note here") && n.contains("Open issues not yet answered: none.\nNow either"), "{}", n.chars().count());
+    }
+    #[test] fn a_milestone_that_begins_with_nothing_planned_is_told_what_came_before_it() {
+        let mut m = rounds(); m.milestones[0].tasks[0].state = TaskState::Done; m.milestones[0].tasks[1].state = TaskState::Failed;
+        let r = Report { summary: format!("Drew the rail.\n{}", "z".repeat(400)), ..Default::default() };
+        let n = start_note(&m, &m.milestones[1], &m.milestones[0], &[("s1".into(), Some(r), String::new()), ("s2".into(), None, "it\nbroke".into())]);
+        assert!(n.starts_with("[Backplane mission mi1] Milestone M2 (Layout) begins: nothing is planned for it yet. It answers for VAL-FAB-001.\n\nWhat milestone M1 delivered:\n- s1: Power (done): Drew the rail. zzz"), "{n}");
+        assert!(n.contains(&format!("{}\u{2026}\n- s2 (failed): no report; its last message: it broke\n\nNow plan its first round (mission_round: small tasks, each naming its files and what it needs), from the design as it is now.", "z".repeat(START_SUMMARY - 15))), "a summary is given in its first 300 characters, on one line: {n}");
+        assert!(n.ends_with("The milestone may have at most 12 rounds; when its work is done, close it (mission_close) so it is checked and validated."), "{n}");
+        // many tasks before it: each gets less, and the instruction that ends the note is kept
+        let mut big = rounds(); big.milestones[0].tasks = (0..80).map(|i| Task { id: format!("w{i:02}"), role: "schematic".into(), title: "t".repeat(200), state: TaskState::Done, ..Default::default() }).collect();
+        let said: Vec<Said> = (0..80).map(|i| (format!("w{i:02}"), None, "q".repeat(900))).collect();
+        let n = start_note(&big, &big.milestones[1], &big.milestones[0], &said);
+        assert!(n.chars().count() <= NOTE_MAX && n.contains("\n- w79: ttt") && n.ends_with("so it is checked and validated."), "{}", n.chars().count());
+        assert!(start_note(&m, &m.milestones[1], &Milestone::default(), &[]).contains("yet. It answers for VAL-FAB-001.\n\nNo milestone before it delivered anything.\n\nNow plan"));
+    }
+    #[test] fn the_validator_of_a_milestone_planned_in_rounds_is_told_of_its_earlier_rounds_and_of_what_was_dismissed() {
+        let mut m = rounds(); let plain = validator_prompt(&mission(), CONTRACT, &mission().milestones[0], &[("s1".into(), "drew it".into())], &[]);
+        assert!(!plain.contains("planned in rounds") && !plain.contains("dismissed") && earlier_lines(&mission().milestones[0]).is_empty(), "a milestone planned whole reads as before: {plain}");
+        for t in m.milestones[0].tasks.iter_mut() { t.state = TaskState::Done } m.milestones[0].tasks[0].issues = vec!["C4 has no footprint yet".into(), "R2 is a guess".into()];
+        m.milestones[0].tasks.push(Task { id: "s3".into(), role: "schematic".into(), title: "Footprints".into(), wave: 1, state: TaskState::Done, answers: vec!["s1#1".into()], ..Default::default() });
+        m.milestones[0].wave = 1; m.milestones[0].closing = true; m.milestones[0].covers = vec!["VAL-FAB-001".into()];
+        m.milestones[0].dismissed = vec![crate::missions::Dismissal { issue: "s1#2".into(), why: "The value is in the datasheet.".into() }];
+        assert_eq!(earlier_lines(&m.milestones[0]), "- s1: Power (round 1): done\n- s2 (round 1): done");
+        assert_eq!(milestone_asserts(&m, &m.milestones[0]), ["VAL-SCH-001", "VAL-DRC-001", "VAL-FAB-001"], "what its tasks assert and what it covers, each once, in the contract's order");
+        let p = validator_prompt(&m, CONTRACT, &m.milestones[0], &[("s3".into(), "placed them".into())], &[]);
+        assert!(p.contains("- VAL-FAB-001: gerbers match.") && p.contains("--- s3 ---\nplaced them\n\nThis milestone was planned in rounds. The tasks before those above, whose work is part of what you judge:\n- s1: Power (round 1): done\n- s2 (round 1): done\n\n\
+            The orchestrator dismissed these reported issues. Judge each dismissal; a wrong one fails the assertion it touches:\n- s1#2 (R2 is a guess): The value is in the datasheet.\n\nFinish by calling `mission_verdict` once"), "{p}");
+        // after a fix round the fix is what is handed over, and the rounds before it are the earlier ones
+        m.milestones[0].round = 1; m.milestones[0].tasks.push(Task { id: "f1".into(), role: "schematic".into(), round: 1, wave: 1, state: TaskState::Done, ..Default::default() });
+        assert_eq!(earlier_lines(&m.milestones[0]), "- s1: Power (round 1): done\n- s2 (round 1): done\n- s3: Footprints (round 2): done");
+        m.milestones[0].round = 2; assert!(earlier_lines(&m.milestones[0]).ends_with("\n- f1 (fix round 1): done"));
+    }
+    #[test] fn the_person_reads_which_milestones_are_planned_in_rounds() {
+        let mut m = rounds(); m.max_waves = 6; let s = plan_summary(&m);
+        assert!(s.starts_with("Start this mission? 2 milestones, 2 tasks, 3 assertions in the contract."), "{s}");
+        assert!(s.contains("then it pauses for you. The milestones planned in rounds get more tasks as the work goes: at most 6 rounds each.\n\nRoles:") && !plan_summary(&mission()).contains("planned in rounds"), "the tasks counted are those planned so far: {s}");
+        assert!(s.contains("\n\nM1 Schematic: planned in rounds (at most 6); first round: Power (schematic), s2 (schematic)\nGates: erc_zero, validator"), "{s}");
+        assert!(s.ends_with("\n\nM2 Layout: planned in rounds when it is reached (at most 6); answers for VAL-FAB-001\nGates: validator"), "{s}");
     }
 }

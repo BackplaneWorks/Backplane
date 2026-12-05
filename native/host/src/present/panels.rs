@@ -47,6 +47,8 @@ fn mission_word(m: &Mission) -> &'static str {
 }
 /// A mission in its orchestrator's thread: the mission in a line (what is at work, how far, what it spent, or why it waits), each milestone with
 /// how it stands, and the tasks of the milestone at work with their threads to open. Also how many of its threads are at work now.
+/// A milestone planned in rounds says which round it is at and lists that round's tasks only; between two rounds it says that the
+/// orchestrator plans the next. (A person reads "round"; in the mission's data that is `wave`, and `round` is the fix round.)
 fn mission_rows(st: &State, m: &Mission, now: u64) -> (Vec<Value>, usize) {
     use missions::{State as Ms, TaskState as Ts};
     let name = |x: &missions::Milestone| if x.title.trim().is_empty() { x.id.clone() } else { format!("{} {}", x.id, x.title.trim()) };
@@ -67,10 +69,16 @@ fn mission_rows(st: &State, m: &Mission, now: u64) -> (Vec<Value>, usize) {
     for (i, x) in m.milestones.iter().enumerate() {
         let here = i == m.at && m.state != Ms::Done && m.state != Ms::Awaiting;
         let state = if x.passed { "passed" } else if !here { "waiting" } else if x.fixing { "needs fixes" } else if !x.validator.is_empty() { "validating" } else { "in progress" };
-        let doing = if here && x.round > 0 && !x.failed.is_empty() { format!("fix round {} of {}: {}", x.round, m.rounds(), x.failed.join(", ")) } else { String::new() };
+        let earlier = x.tasks.iter().filter(|t| t.wave < x.wave).count();
+        let doing = if here && x.round > 0 && !x.failed.is_empty() { format!("fix round {} of {}: {}", x.round, m.rounds(), x.failed.join(", ")) }
+            else if !here || !x.open { String::new() }
+            else if x.tasks.is_empty() { "nothing planned yet: the orchestrator plans its first round".to_string() }
+            else if matches!(m.next(), missions::Next::Plan(_)) { if x.rounds_had() >= m.waves() { format!("round {} ended (the last): the orchestrator closes it", x.wave + 1) } else { format!("round {} ended: the orchestrator plans the next", x.wave + 1) } }
+            else if earlier == 0 { format!("round {}", x.wave + 1) }
+            else { format!("round {} \u{b7} {earlier} task{} done earlier", x.wave + 1, if earlier == 1 { "" } else { "s" }) };
         rows.push(json!({"title": name(x), "kind": "milestone", "state": state, "doing": doing}));
         if !here { continue }
-        for t in &x.tasks {
+        for t in x.tasks.iter().filter(|t| !x.open || t.wave == x.wave) {
             let title = st.threads.get(&t.thread).map(|th| th.title.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("{}: {}", t.id, if t.title.trim().is_empty() { t.role.as_str() } else { t.title.trim() }));
             let (state, (doing, ago)) = match t.state { Ts::Pending => ("waiting", (if t.needs.is_empty() { String::new() } else { format!("after {}", t.needs.join(", ")) }, String::new())),
                 Ts::Running => { live += 1; ("working", child_live(st, &t.thread, now)) } Ts::Done => ("done", Default::default()), Ts::Failed => ("failed", Default::default()) };
@@ -469,6 +477,32 @@ mod tests {
         assert_eq!(read(&v), ["Mission: A small sensor board. | mission | waiting for approval | waiting for approval: 2 milestones, 4 tasks", "M1 Schematic | milestone | waiting | ", "M2 | milestone | waiting | "]);
         m.state = Ms::Done; for x in m.milestones.iter_mut() { x.passed = true } m.at = 2; put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
         assert_eq!(read(&v), ["Mission: A small sensor board. | mission | done | done: 2 milestones passed \u{b7} $1.25 of $50.00", "M1 Schematic | milestone | passed | ", "M2 | milestone | passed | "]); assert_eq!(v["word"], "3 done");
+    }
+    // a milestone planned in rounds: its row says the round, only that round's tasks are listed, and between two rounds it says who acts
+    #[test] fn a_milestone_planned_in_rounds_lists_the_round_at_work() {
+        use crate::missions::{Milestone, State as Ms, Task, TaskState as Ts};
+        let mut s = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Orchestrator","at":1}"#] { s.apply_line(l); }
+        let task = |id: &str, wave: u32, state: Ts| Task { id: id.into(), role: "layout".into(), prompt: "p".into(), state, wave, ..Default::default() };
+        let mut m = Mission { id: "mi1".into(), brief: "A small board.".into(), thread: "t1".into(), state: Ms::Running, ..Default::default() };
+        m.milestones = vec![Milestone { id: "M1".into(), title: "Layout".into(), open: true, gates: vec!["validator".into()], tasks: vec![task("a1", 0, Ts::Done), task("a2", 0, Ts::Running)], ..Default::default() },
+            Milestone { id: "M2".into(), open: true, gates: vec!["validator".into()], covers: vec!["VAL-A-001".into()], ..Default::default() }];
+        fn put(s: &mut State, m: &Mission) { s.settings.insert("mission.mi1".into(), serde_json::to_string(m).unwrap()); }
+        fn read(s: &State) -> Vec<String> { subs_at(s, "t1", &Value::Null, 1012)["rows"].as_array().unwrap().iter().map(|r| format!("{} | {} | {} | {}", r["title"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["state"].as_str().unwrap(), r["doing"].as_str().unwrap())).collect() }
+        s.settings.insert("mission.of.t1".into(), "mi1".into()); put(&mut s, &m);
+        assert_eq!(read(&s), ["Mission: A small board. | mission | working | M1 Layout \u{b7} 1 of 2 tasks done", "M1 Layout | milestone | in progress | round 1", "a1: layout | layout | done | ", "a2: layout | layout | working | ", "M2 | milestone | waiting | "]);
+        // the second round: the first one's tasks are counted, not listed
+        m.milestones[0].tasks[1].state = Ts::Done; m.milestones[0].tasks.push(task("b1", 1, Ts::Running)); m.milestones[0].wave = 1; put(&mut s, &m);
+        assert_eq!(read(&s)[1..], ["M1 Layout | milestone | in progress | round 2 \u{b7} 2 tasks done earlier", "b1: layout | layout | working | ", "M2 | milestone | waiting | "]);
+        // the round has ended: the orchestrator plans the next, or closes the milestone, which is then validated
+        m.milestones[0].tasks[2].state = Ts::Done; put(&mut s, &m);
+        assert_eq!(read(&s)[1..3], ["M1 Layout | milestone | in progress | round 2 ended: the orchestrator plans the next", "b1: layout | layout | done | "]);
+        m.max_waves = 2; put(&mut s, &m); assert_eq!(read(&s)[1], "M1 Layout | milestone | in progress | round 2 ended (the last): the orchestrator closes it", "no round is promised that would be refused"); m.max_waves = 0;
+        m.milestones[0].closing = true; m.milestones[0].validator = "t9".into(); put(&mut s, &m);
+        assert_eq!(read(&s)[1..], ["M1 Layout | milestone | validating | round 2 \u{b7} 2 tasks done earlier", "b1: layout | layout | done | ", "Validate M1 | validator | working | ", "M2 | milestone | waiting | "]);
+        // the next milestone begins with nothing planned
+        m.milestones[0].validator.clear(); m.milestones[0].passed = true; m.at = 1; put(&mut s, &m);
+        assert_eq!(read(&s)[1..], ["M1 Layout | milestone | passed | ", "M2 | milestone | in progress | nothing planned yet: the orchestrator plans its first round"]);
     }
     // 11-16: a delegated task is listed under its parent while it works, with what it does, how recently, and Open (its own thread)
     #[test] fn a_delegated_task_is_listed_with_what_it_does_and_opens_its_thread() {
