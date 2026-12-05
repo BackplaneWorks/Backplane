@@ -1201,7 +1201,8 @@ final class DataClient {
             return
         }
         if r.sub != 0 { threadSub = r.sub }
-        let cur = SnapshotReconcile.advanceCursor(currentEpoch: hubEpoch, currentSeq: threadSeqs[id] ?? 0, incomingEpoch: r.epoch, incomingSeq: r.seq)
+        let prevSeq = threadSeqs[id] ?? 0
+        let cur = SnapshotReconcile.advanceCursor(currentEpoch: hubEpoch, currentSeq: prevSeq, incomingEpoch: r.epoch, incomingSeq: r.seq)
         if cur.epochChanged { hubEpoch = cur.epoch; shellSeq = 0; threadSeqs = [:] }
         if cur.seq > 0 { threadSeqs[id] = cur.seq }
         if !r.unchanged {
@@ -1227,6 +1228,10 @@ final class DataClient {
             scheduleSave()
         } else {
             loadedThreads.insert(id)
+            if cur.seq > prevSeq {
+                dirtyThreads.insert(id)
+                scheduleSave()
+            }
         }
         #if DEBUG || BP_MEASURE
         let ms = Double(DispatchTime.now().uptimeNanoseconds - openStartNs) / 1e6
@@ -1501,7 +1506,11 @@ final class DataClient {
             var seen = false
             l = l.filter { x in if x.id == e.id { if seen { return false }; seen = true }; return true }
         }
-        else if let i = l.firstIndex(where: { $0.id == e.id }) { l[i] = e }
+        else if let i = l.firstIndex(where: { $0.id == e.id }) {
+            // Guard against stale live partial overwriting a committed non-live entry.
+            if !l[i].live && e.live { return }
+            l[i] = e
+        }
         else { l.append(e) }
         entries[tid] = l
         dirtyThreads.insert(tid)
@@ -2235,7 +2244,12 @@ final class DataClient {
         threadSnaps.reserveCapacity(toWriteIds.count)
         for tid in toWriteIds {
             guard let list = entries[tid] else { continue }
-            let committed = Array(list.filter { !$0.sending && !$0.failed }.suffix(40))
+            // Strip `live = false` on disk so offline cold launch after a mid-stream kill never paints a stuck streaming bubble.
+            let committed: [DEntry] = list.filter { !$0.sending && !$0.failed }.suffix(40).map { entry in
+                var copy = entry
+                if copy.live { copy.live = false }
+                return copy
+            }
             threadSnaps.append(ThreadSnapshot(
                 hub: hub,
                 threadId: tid,

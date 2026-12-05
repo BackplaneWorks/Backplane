@@ -239,6 +239,17 @@ struct DataThreadsView: View {
     private var showReconnectingPill: Bool {
         !showBanner && client.conn != .online && client.hasCachedSidebar
     }
+    @ViewBuilder private var sidebarConnStatus: some View {
+        if showBanner && client.hasCachedSidebar {
+            Button { client.connect() } label: {
+                Image(systemName: client.conn == .offline ? "wifi.slash" : "arrow.triangle.2.circlepath")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(client.conn == .offline ? BackplaneDesign.bad : BackplaneDesign.warn)
+            }
+            .accessibilityLabel(Tr.t(client.conn == .offline ? "Retry" : "Connecting"))
+            .accessibilityIdentifier("data.conn.status")
+        }
+    }
     private var bub: DBot? { client.bots.first { $0.uber && !$0.thread.isEmpty } }
     private var needsRowIds: Set<String> { Set(client.sections.first { $0.id == "needs" }?.rows.map(\.id) ?? []) }
     private func botThread(_ b: DBot) -> DThread? { client.threads.first { $0.id == b.thread } }
@@ -323,12 +334,6 @@ struct DataThreadsView: View {
             } else if sectioned { tabs } else { list }
         }
         .background(BackplaneDesign.background)
-        .overlay(alignment: .top) {
-            if showBanner && client.hasCachedSidebar {
-                DataConnectionBanner(client: client)
-                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-            }
-        }
         .onAppear { client.markFirstPaint("sidebar") }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
@@ -356,6 +361,7 @@ struct DataThreadsView: View {
                 }.accessibilityIdentifier("data.hub")
             }.dflat()
             ToolbarItemGroup(placement: .topBarTrailing) {
+                sidebarConnStatus
                 // the crew in the bar, from every tab: Bub one press away, and the switcher beside it (one view, so it never pushes the others into "…")
                 if sectioned { crewPill }
                 Button { searching = true; searchFocus = true } label: { Image(systemName: "magnifyingglass").foregroundStyle(client.has("search") ? BackplaneDesign.dim : BackplaneDesign.faint) }
@@ -1380,18 +1386,6 @@ struct DataNewThreadSheet: View {
 
 // The list's one bottom anchor (it opens at the end unless restoring a saved mid-scroll anchor, and keeps the end in view as rows grow),
 // and on iOS 18 whether the reader is at the end.
-private struct DConnOverlay: ViewModifier {
-    var client: DataClient
-    func body(content: Content) -> some View {
-        content.overlay(alignment: .top) {
-            if client.restartLine != .none {
-                DataConnectionBanner(client: client)
-                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-            }
-        }
-    }
-}
-
 private struct DStick: ViewModifier {
     @Binding var atEnd: Bool
     var anchorBottom: Bool = true
@@ -1553,6 +1547,20 @@ struct DataThreadView: View {
         return SkillPills.unknown(text, known: refAsked.contains).joined(separator: " ")
     }
     private var chip: String { guard let t = thread else { return "" }; return t.chip.isEmpty ? "\(t.provider) / \(t.model.isEmpty ? Tr.t("default") : t.model)" : t.chip }
+    @ViewBuilder private var threadConnStatus: some View {
+        if client.restartLine != .none {
+            Text("·").dui(11).foregroundStyle(BackplaneDesign.faint)
+            Button { client.connect() } label: {
+                Text(Tr.t(client.conn == .offline ? "Offline" : "Connecting"))
+                    .dui(11, weight: .medium)
+                    .foregroundStyle(client.conn == .offline ? BackplaneDesign.bad : BackplaneDesign.warn)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Tr.t(client.conn == .offline ? "Retry" : "Connecting"))
+            .accessibilityIdentifier("data.thread.conn")
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1646,7 +1654,6 @@ struct DataThreadView: View {
                     findGo = nil
                 }
             }
-            .modifier(DConnOverlay(client: client))
             if !id.contains("~") { DataNoProviderBanner(client: client) }
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order { DataOrderCard(order: order) }
@@ -1730,6 +1737,7 @@ struct DataThreadView: View {
                             DStatusDot(thread: t, size: 6)
                             Text(Tr.t(dStatusWord(t))).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
                                 .accessibilityIdentifier("data.thread.state")
+                            threadConnStatus
                             if let pm = DPlanMode.effective(for: t), pm.isActive {
                                 Text("· " + planPhaseLabel(pm)).dui(11, weight: .medium).foregroundStyle(planModeTint(pm)).lineLimit(1)
                                     .accessibilityIdentifier("data.thread.planmode")
