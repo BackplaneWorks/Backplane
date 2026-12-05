@@ -537,11 +537,17 @@ pub fn tok_chip(st: &State, id: &str) -> String {
     let mix = std::iter::once(id).chain(kids.iter().map(String::as_str)).map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n");
     super::tokstats::chip(get(format!("usage.{id}")), &super::tokstats::tv_sum(&tvs), &live(st, id), &mix)
 }
-/// The threads a thread delegated tasks to, and the ones those delegated to, every one once (at most 500).
+/// The threads a thread delegated tasks to or started as its subthreads (`thread.parent.<id>`), and theirs, every one once (at most 500).
+/// Dec 5: a lead that ran its work in subthreads (no task) showed $293 of a $2,113 job: subthreads count as tasks do.
 pub fn task_tree(st: &State, id: &str) -> Vec<String> {
+    let mut by_parent: std::collections::HashMap<&str, Vec<&String>> = std::collections::HashMap::new();
+    for (par, c, ..) in st.tasks.values() { if !c.is_empty() { by_parent.entry(par.as_str()).or_default().push(c); } }
+    for t in st.threads.keys() {
+        if let Some(par) = st.settings.get(&format!("thread.parent.{t}")).filter(|p| !p.is_empty() && *p != t) { by_parent.entry(par.as_str()).or_default().push(t); }
+    }
     let mut out: Vec<String> = vec![]; let mut todo = vec![id.to_string()]; let mut seen = std::collections::HashSet::from([id.to_string()]);
     while let Some(p) = todo.pop() {
-        let mut kids: Vec<&String> = st.tasks.values().filter(|(par, ..)| *par == p).map(|(_, c, ..)| c).filter(|c| !c.is_empty()).collect(); kids.sort();
+        let mut kids: Vec<&String> = by_parent.get(p.as_str()).cloned().unwrap_or_default(); kids.sort(); kids.dedup();
         for c in kids { if out.len() >= 500 { return out } if seen.insert(c.clone()) { out.push(c.clone()); todo.push(c.clone()); } }
     }
     out
@@ -650,6 +656,18 @@ mod tests {
         assert_eq!(task_tree(&st, "t1"), ["t2", "t3"]); assert!(task_tree(&st, "t3").is_empty());
         assert_eq!(tok_chip(&st, "t1"), "7k tok · $3.50", "its own 2k tokens and $1.00, and its tasks'");
         assert_eq!(tok_chip(&st, "t2"), "5k tok · $2.50");
+    }
+    /// Dec 5: subthreads (ThreadParentSet, no TaskDelegated) count in their lead's spend too, theirs included; a detached one (empty parent) does not
+    #[test] fn a_threads_spend_counts_its_subthreads() {
+        let mut st = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Lead","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"Sub","at":2}"#, r#"{"$":"ThreadCreated","id":"t3","project":"p1","title":"Sub-sub","at":3}"#,
+            r#"{"$":"ThreadCreated","id":"t4","project":"p1","title":"Detached","at":4}"#,
+            r#"{"$":"ThreadParentSet","id":"t2","parent":"t1","at":2}"#, r#"{"$":"ThreadParentSet","id":"t3","parent":"t2","at":3}"#,
+            r#"{"$":"ThreadParentSet","id":"t4","parent":"t1","at":4}"#, r#"{"$":"ThreadParentSet","id":"t4","parent":"","at":5}"#] { st.apply_line(l); }
+        for (k, v) in [("tok.t.t1", "1/1000/0/0/1000/0/1000000000/1/1"), ("tok.t.t2", "2/3000/0/0/1000/0/2000000000/2/2"), ("tok.t.t3", "1/500/0/0/500/0/500000000/1/1"), ("tok.t.t4", "1/500/0/0/500/0/9000000000/1/1")] { st.settings.insert(k.into(), v.into()); }
+        assert_eq!(task_tree(&st, "t1"), ["t2", "t3"]);
+        assert_eq!(tok_chip(&st, "t1"), "7k tok · $3.50", "its own spend and its subthreads', not the detached one's");
     }
     #[test] fn allowance_is_the_least_remaining_window_and_never_invented() {
         let snap = json!({"provider":"claude","windows":[{"scope":"shared","shared":true,"used_permille":280},{"scope":"shared","shared":true,"used_permille":420},{"scope":"opus","shared":true,"used_permille":900}]});
