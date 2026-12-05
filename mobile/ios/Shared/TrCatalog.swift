@@ -5769,6 +5769,7 @@ approval.grants.revoke	Revoke	取り消す	Revocar
 approval.grants.confirm	Confirm revoke	取り消しを確定	Confirmar revocación
 approval.grants.load.failed	Could not load permissions.	権限を読み込めませんでした。	No se pudieron cargar los permisos.
 approval.grants.revoke.failed	Could not revoke this permission.	この権限を取り消せませんでした。	No se pudo revocar este permiso.
+approval.action.allow.longer	Allow longer	長めに許可	Permitir por más tiempo
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

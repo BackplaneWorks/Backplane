@@ -1895,9 +1895,104 @@ private fun HandoffCard(tid: String, e: DEntry) {
     }
 }
 
+private fun approvalLine(card: org.json.JSONObject, label: String, args: String): String? =
+    HubSays.line(card.optString(label), HubSays.args(card.optJSONArray(args)))
+
+@Composable
+private fun ProjectedApproval(card: org.json.JSONObject, summary: String, open: Boolean, update: (org.json.JSONObject) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var stale by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf(false) }
+    var longer by remember { mutableStateOf(false) }
+    val enabled = !busy && DataClient.conn == DataClient.Conn.ONLINE
+
+    fun answer(grant: String = "once", until: Long? = null, deny: Boolean = false) {
+        if (busy || !enabled) return
+        busy = true
+        failure = false
+        scope.launch {
+            try {
+                val params = org.json.JSONObject().put("id", card.getString("approval_id")).put("scope", grant).put("deny", deny)
+                if (until != null) params.put("until_ms", until)
+                val result = DataClient.call("approval.cards.act", params)
+                stale = result.optBoolean("stale")
+                result.optJSONObject("card")?.let(update)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failure = true
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(dShapeCard).background(dcs.surfaceVariant).padding(12.dp).testTag("ask.card"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DText(summary, dcs.onSurface, 15, bold = true, lines = 8)
+        if (failure) DText(Msg.gpui_c_kicad_try_again, dcs.error, 13)
+        val outcome = approvalLine(card, "outcome_label_key", "outcome_args")
+        if (stale || (!open && outcome == null)) DText(Msg.approval_stale, dcs.onSurfaceVariant, 13, lines = 4)
+        if (outcome != null) {
+            DText(outcome, dcs.onSurfaceVariant, 14, lines = 4)
+        } else if (open && !stale) {
+            approvalLine(card, "expiry_label_key", "expiry_args")?.let { DText(it, dcs.onSurfaceVariant, 13, lines = 4) }
+            val actions = card.optJSONArray("allowed_actions")
+            for (i in 0 until (actions?.length() ?: 0)) {
+                val action = actions?.optJSONObject(i) ?: continue
+                val label = approvalLine(action, "label_key", "args") ?: continue
+                when (action.optString("id")) {
+                    "allow_once" -> DBtn(label, true, enabled) { answer() }
+                    "allow_session" -> DBtn(label, false, enabled) { answer("session") }
+                    "allow_project" -> DBtn(label, false, enabled) { answer("this_project") }
+                    "deny" -> DBtn(label, false, enabled, danger = true) { answer(deny = true) }
+                    "allow_until" -> {
+                        val scopes = card.optJSONArray("scopes")
+                        val presets = (0 until (scopes?.length() ?: 0)).asSequence().mapNotNull { scopes?.optJSONObject(it) }
+                            .firstOrNull { it.optString("scope") == "until_time" }?.optJSONArray("presets")
+                        if (presets != null && presets.length() > 0) Box {
+                            DBtn(Msg.approval_action_allow_longer, false, enabled) { longer = true }
+                            DropdownMenu(expanded = longer, onDismissRequest = { longer = false }) {
+                                for (index in 0 until presets.length()) {
+                                    val preset = presets.optJSONObject(index) ?: continue
+                                    val until = preset.optLong("until_ms")
+                                    val title = HubSays.line(action.optString("label_key"), HubSays.args(preset.optJSONArray("args")))
+                                    if (until > 0 && title != null) DropdownMenuItem(text = { Text(title) }, onClick = {
+                                        longer = false
+                                        answer("until_time", until)
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun AskCard(tid: String, e: DEntry) {
     val a = e.ask
+    val hub = DataClient.usingKey
+    var approval by remember(hub, a?.id) { mutableStateOf<org.json.JSONObject?>(null) }
+    LaunchedEffect(hub, DataClient.conn, a?.id, a?.open) {
+        if (a?.kind != "approval" || !a.open || !DataClient.has("approvalcards") || DataClient.conn != DataClient.Conn.ONLINE) return@LaunchedEffect
+        approval = null
+        val cards = runCatching { DataClient.call("approval.cards.get").optJSONArray("cards") }.getOrNull()
+        if (cards != null) approval = (0 until cards.length()).asSequence()
+            .mapNotNull { cards.optJSONObject(it) }.firstOrNull { it.optString("approval_id") == a.id }
+    }
+    val projected = approval
+    val summary = projected?.let { approvalLine(it, "label_key", "args") }
+    if (projected != null && summary != null) {
+        key(hub, a?.id) { ProjectedApproval(projected, summary, a?.open == true) { approval = it } }
+        return
+    }
     var answer by remember(e.id) { mutableStateOf("") }
     var selected by remember(e.id) { mutableStateOf(setOf<String>()) }
     var revising by remember(e.id) { mutableStateOf(false) }
