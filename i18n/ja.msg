@@ -5954,3 +5954,6 @@ approval.grants.thread.named = {thread} でのすべての呼び出し
 approval.grants.thread.scope = このスレッドでのすべての呼び出し
 approval.grants.project.named = {project} でのすべての呼び出し
 approval.grants.project.scope = このプロジェクトでのすべての呼び出し
+send.queued.retrying = 待機中 — 再試行します
+send.failed = 未送信
+send.failed.why = 未送信: {why}

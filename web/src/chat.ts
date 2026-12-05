@@ -123,6 +123,8 @@ export interface EntryItem {
   tone?: string;
   at: number;
   clientId?: string;
+  localState?: "sending" | "queued" | "failed";
+  localWhy?: string;
   live?: boolean;
   queued?: boolean;
   agentOnly?: boolean;
@@ -150,6 +152,10 @@ export interface ChatCallbacks {
   onToggleReview: (nextOn: boolean) => void;
   onUnansweredAction: (action: string, value: string) => void;
   onReplyEntry: (entry: EntryItem) => void;
+  /** Durable outbox bubble actions (`localState === "failed" | "queued"`). */
+  onRetryLocal?: (clientId: string) => void;
+  onEditLocal?: (clientId: string) => void;
+  onDismissLocal?: (clientId: string) => void;
   /** feature `delete`: the confirmed Delete of a message (the hub's `message.delete`); absent or false from `canDeleteEntries`: no trash is drawn */
   onDeleteEntry?: (entry: EntryItem) => void;
   /** Time-boxed / project-scoped approval decision (`approval.cards.act`). */
@@ -893,8 +899,21 @@ export class ChatView {
     if (idx < 0 && entry.clientId) {
       idx = this.entries.findIndex((e) => e.clientId && e.clientId === entry.clientId);
     }
+    if (idx < 0 && entry.id && !entry.id.startsWith("local-")) {
+      idx = this.entries.findIndex((e) => e.clientId && e.clientId === entry.id);
+    }
     if (idx >= 0) this.entries[idx] = entry;
     else this.entries.push(entry);
+    this.renderEntries(atBottom);
+  }
+
+  /** Replace all local outbox entries (`local-*`) while preserving real hub entries and scroll position. */
+  public syncLocalEntries(locals: EntryItem[], scrollToBottom = false): void {
+    const atBottom = scrollToBottom || this.isNearBottom();
+    const real = this.entries.filter((e) => !e.id.startsWith("local-") || e.attachments?.length);
+    const localIds = new Set(locals.map((l) => l.id));
+    const kept = real.filter((e) => !localIds.has(e.id));
+    this.entries = [...kept, ...locals];
     this.renderEntries(atBottom);
   }
 
@@ -1187,8 +1206,48 @@ export class ChatView {
 
     const timeEl = document.createElement("span");
     timeEl.className = "bp-entry-time";
+    const localState = entry.localState ?? (entry.id.startsWith("local-") ? "sending" : undefined);
     const ts = formatTime24(entry.at);
-    if (isUser) {
+    if (isUser && localState) {
+      const cid = entry.clientId ?? entry.id.replace(/^local-/, "");
+      const localActs: HTMLElement[] = [copyBtn];
+      if (localState === "failed" && cid) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "bp-entry-act bp-entry-retry";
+        retryBtn.setAttribute("data-testid", "local-retry");
+        retryBtn.textContent = t("tools.retry", "Retry");
+        retryBtn.addEventListener("click", () => this.cb.onRetryLocal?.(cid));
+        localActs.push(retryBtn);
+      }
+      if ((localState === "failed" || localState === "queued") && cid) {
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "bp-entry-act";
+        editBtn.setAttribute("data-testid", "local-edit");
+        editBtn.textContent = t("queue.edit", "Edit");
+        editBtn.addEventListener("click", () => this.cb.onEditLocal?.(cid));
+        const dismissBtn = document.createElement("button");
+        dismissBtn.type = "button";
+        dismissBtn.className = "bp-entry-act bp-entry-dismiss";
+        dismissBtn.setAttribute("data-testid", "local-dismiss");
+        dismissBtn.textContent = t("approval.dismiss", "Dismiss");
+        dismissBtn.addEventListener("click", () => this.cb.onDismissLocal?.(cid));
+        localActs.push(editBtn, dismissBtn);
+      }
+      if (localState === "failed") {
+        timeEl.classList.add("is-failed");
+        timeEl.textContent = entry.localWhy
+          ? t("send.failed.why", "Not sent: {why}", { why: trs(entry.localWhy) })
+          : t("send.failed", "Not sent");
+      } else if (localState === "queued") {
+        timeEl.classList.add("is-queued");
+        timeEl.textContent = t("send.queued.retrying", "Queued — retrying");
+      } else {
+        timeEl.textContent = t("native.thread.sending", "Sending…");
+      }
+      foot.append(...localActs, timeEl);
+    } else if (isUser) {
       timeEl.textContent = ts;
       foot.append(...(delEl ? [delEl] : []), copyBtn, ...(replyable ? [replyBtn] : []), timeEl);
     } else {
@@ -1295,6 +1354,8 @@ export class ChatView {
       e.id,
       entryTextDigest(e),
       e.live ? 1 : 0,
+      e.localState ?? "",
+      e.localWhy ?? "",
       e.at,
       row.prevUserAt ?? 0,
       e.images?.length ?? 0,
@@ -1482,7 +1543,11 @@ export class ChatView {
 
   private buildEntryRow(entry: EntryItem, prevUserAt: number | undefined, fp: string): CachedRow {
     const row = document.createElement("article");
-    row.className = `bp-entry bp-entry-${entry.kind}` + (entry.live ? " is-live" : "");
+    const localState = entry.localState ?? (entry.id.startsWith("local-") ? "sending" : undefined);
+    row.className = `bp-entry bp-entry-${entry.kind}`
+      + (entry.live ? " is-live" : "")
+      + (localState === "failed" ? " is-failed" : "")
+      + (localState === "queued" ? " is-queued" : "");
     row.setAttribute("data-entry-id", entry.id);
 
     if (entry.kind === "ask" && entry.ask) {

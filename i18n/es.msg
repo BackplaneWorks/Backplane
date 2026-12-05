@@ -5931,3 +5931,6 @@ approval.grants.thread.named = Todas las llamadas en {thread}
 approval.grants.thread.scope = Todas las llamadas en este hilo
 approval.grants.project.named = Todas las llamadas en {project}
 approval.grants.project.scope = Todas las llamadas en este proyecto
+send.queued.retrying = En cola — reintentando
+send.failed = No enviado
+send.failed.why = No enviado: {why}

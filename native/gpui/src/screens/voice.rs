@@ -164,8 +164,8 @@ impl Win {
     pub fn voice_post(&mut self, thread: &str, text: &str, voice: Value, cx: &mut Context<Self>) {
         let th = thread.rsplit('|').next().unwrap_or("").to_string();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        if thread == self.selected { self.echo_sent(text); }
         let msg = self.screens.unsent.push_voice(&th, text, now, voice); self.send_unsent();
+        if thread == self.selected { self.sync_unsent_bubbles(); self.timeline_to_end(); }
         self.screens.voice.recent = Some((thread.to_string(), msg, text.to_string(), std::time::Instant::now())); cx.notify();
     }
     /// The Send button on a dictated draft: it goes marked as spoken (edited when typed in), as a voice send does. None when the draft is not dictated.
@@ -191,8 +191,9 @@ impl Win {
         let line = if p.cmd == "send" {
             let th = p.thread.rsplit('|').next().unwrap_or("").to_string();
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-            if p.thread == self.selected { self.echo_sent(&p.text); }
-            /* i18n-ok: drawn through trs in pending_view */ self.screens.unsent.push(&th, &p.text, now); self.send_unsent(); "Sent by voice"
+            /* i18n-ok: drawn through trs in pending_view */ self.screens.unsent.push(&th, &p.text, now); self.send_unsent();
+            if p.thread == self.selected { self.sync_unsent_bubbles(); self.timeline_to_end(); }
+            /* i18n-ok: drawn through trs in pending_view */ "Sent by voice"
         /* i18n-ok: drawn through trs in pending_view */ } else { "Draft cleared by voice" };
         self.screens.voice.said = Some((line.to_string(), std::time::Instant::now()));
         cx.spawn(async move |w, cx| { cx.background_executor().timer(SAID).await; let _ = w.update(cx, |_, cx| cx.notify()); }).detach();
