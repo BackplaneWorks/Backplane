@@ -627,9 +627,7 @@ mod tests {
 
     #[test]
     fn warm_stager_recovers_crash_between_journal_append_and_head_rename() {
-        let dir = std::env::temp_dir().join(format!("bp-botmove-crash-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::plat::tmp::dir("botmove-crash");
 
         let l1 = r#"{"$":"ThreadMsg","n":1}"#.to_string();
         let l2 = r#"{"$":"RecallNoted","n":2}"#.to_string();

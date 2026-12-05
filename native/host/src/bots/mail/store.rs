@@ -127,9 +127,7 @@ mod tests {
 
     #[test]
     fn append_fsyncs_and_repairs_incomplete_tail() {
-        let dir = std::env::temp_dir().join(format!("bp-mail-store-fsync-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::plat::tmp::dir("mail-store-fsync");
 
         let body = Body {
             conv: Conv {
