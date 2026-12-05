@@ -46,6 +46,7 @@ pub const ALL_BOT_TASK_LABEL_KEYS: &[&str] = &[
     "action.reason.reconciled.not.applied",
     "task.action.cancel",
     "task.action.request.stop",
+    "task.action.open.result",
     "task.action.check.result",
     "task.action.run.again",
     "task.predispatch",
@@ -82,6 +83,7 @@ fn arg_str(k: &str, v: impl Into<String>) -> FleetArg {
         k: k.to_string(),
         v: Value::String(v.into()),
         as_kind: None,
+        currency: None,
     }
 }
 
@@ -90,6 +92,7 @@ fn arg_num(k: &str, v: u64) -> FleetArg {
         k: k.to_string(),
         v: json!(v),
         as_kind: None,
+        currency: None,
     }
 }
 
@@ -98,6 +101,7 @@ fn arg_time(k: &str, ms: u64) -> FleetArg {
         k: k.to_string(),
         v: json!(ms),
         as_kind: Some("time".to_string()),
+        currency: None,
     }
 }
 
@@ -174,9 +178,15 @@ pub fn task_row_of(receipt: &Receipt, task_title: Option<&str>) -> TaskRowView {
             args.push(arg_str("machine", m.name.trim()));
         }
     }
-    if let Some(t) = task_title.map(str::trim).filter(|s| !s.is_empty()) {
-        args.push(arg_str("title", t));
-    }
+    let effective_title = task_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let t = receipt.title.trim();
+            if t.is_empty() { None } else { Some(t) }
+        })
+        .unwrap_or(receipt.key.action_id.as_str());
+    args.push(arg_str("title", effective_title));
 
     let mut allowed_actions = Vec::new();
     for act in &receipt.allowed_actions {
@@ -190,6 +200,7 @@ pub fn task_row_of(receipt: &Receipt, task_title: Option<&str>) -> TaskRowView {
         let mapped = match act {
             ReceiptAction::Cancel => ("cancel", "task.action.cancel"),
             ReceiptAction::RequestStop => ("request_stop", "task.action.request.stop"),
+            ReceiptAction::OpenResult => ("open_result", "task.action.open.result"),
             ReceiptAction::CheckResult => ("check_result", "task.action.check.result"),
             ReceiptAction::Retry | ReceiptAction::RunAgain => ("run_again", "task.action.run.again"),
         };
@@ -726,6 +737,273 @@ pub fn approval_card_of(facts: &ApprovalCardFacts) -> ApprovalCardView {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 3. Live Personal Approval Cards & Time-Boxed Grant Persistence
+// ---------------------------------------------------------------------------
+
+/// Persisted time-boxed or project-scoped personal approval grant checked by `Mcp::permit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalApprovalGrant {
+    pub id: String,
+    pub thread: String,
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub scope: ApprovalScopeKind,
+    pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+/// Canonical path for personal time-boxed approval grants (`<home>/bots/approval_grants.jsonl`).
+pub fn approval_grants_path(home: &Path) -> PathBuf {
+    home.join("bots").join("approval_grants.jsonl")
+}
+
+/// Persist a personal approval grant with durable `sync_data()`.
+pub fn save_timebox_grant(home: &Path, grant: &PersonalApprovalGrant) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = approval_grants_path(home);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut line = serde_json::to_string(grant)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    line.push('\n');
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
+    f.write_all(line.as_bytes())?;
+    f.flush()?;
+    f.sync_data()?;
+    Ok(())
+}
+
+/// Check whether an active (non-revoked, non-expired) personal time-boxed or project grant covers
+/// `(thread, tool)` at `now_ms`. Called live by `agents::mcp::Mcp::permit`.
+pub fn has_active_timebox_grant(home: &Path, thread: &str, tool: &str, now_ms: u64) -> bool {
+    use std::io::{BufRead, BufReader};
+    let path = approval_grants_path(home);
+    let Ok(f) = std::fs::File::open(&path) else {
+        return false;
+    };
+    let mut latest_by_id: std::collections::HashMap<String, PersonalApprovalGrant> =
+        std::collections::HashMap::new();
+    for line in BufReader::new(f).lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(g) = serde_json::from_str::<PersonalApprovalGrant>(trimmed) {
+            latest_by_id.insert(g.id.clone(), g);
+        }
+    }
+    latest_by_id.values().any(|g| {
+        !g.revoked
+            && g.thread == thread
+            && g.tool == tool
+            && match g.expires_at_ms {
+                Some(exp) => now_ms < exp,
+                None => g.scope == ApprovalScopeKind::ThisProject,
+            }
+    })
+}
+
+struct OpenApprovalAsk {
+    id: String,
+    thread: String,
+    tool: String,
+    at_s: u64,
+}
+
+fn open_approval_asks(hub: &Arc<Hub>) -> Vec<OpenApprovalAsk> {
+    let mut open: std::collections::BTreeMap<String, OpenApprovalAsk> =
+        std::collections::BTreeMap::new();
+    let total = hub.store.len();
+    for idx in 0..total {
+        let Ok(line) = hub.store.get(idx) else { continue };
+        let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
+        match ev.get("$").and_then(Value::as_str).unwrap_or("") {
+            "AskOpened" => {
+                if ev.get("kind").and_then(Value::as_str) != Some("approval") {
+                    continue;
+                }
+                let id = ev.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let thread = ev.get("thread").and_then(Value::as_str).unwrap_or("").to_string();
+                let tool = ev.get("tool").and_then(Value::as_str).unwrap_or("").to_string();
+                let at_s = ev.get("at").and_then(Value::as_u64).unwrap_or(0);
+                if !id.is_empty() {
+                    open.insert(id.clone(), OpenApprovalAsk { id, thread, tool, at_s });
+                }
+            }
+            "AskAnswered" => {
+                if let Some(id) = ev.get("id").and_then(Value::as_str) {
+                    open.remove(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    open.into_values().collect()
+}
+
+/// Live hub gatherer: project every open `kind == "approval"` ask in `hub.store` into a keyed
+/// `ApprovalCardView` with bounded time-box scope choices.
+pub async fn approval_cards_now(hub: &Arc<Hub>) -> Vec<ApprovalCardView> {
+    let asks = open_approval_asks(hub);
+    if asks.is_empty() {
+        return Vec::new();
+    }
+    let now_ms = crate::hub::now_ms();
+    let machine_name = crate::plat::hub::hostname();
+    let model = hub.model().await;
+    asks.into_iter()
+        .map(|ask| {
+            let thread_meta = model.threads.get(&ask.thread);
+            let bot_name = thread_meta
+                .map(|t| t.title.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| ask.thread.clone());
+            let project_name = thread_meta
+                .and_then(|t| model.projects.get(&t.project))
+                .map(|p| p.title.clone())
+                .filter(|s| !s.trim().is_empty());
+            let mut offered = vec![
+                ApprovalScopeKind::Once,
+                ApprovalScopeKind::Session,
+                ApprovalScopeKind::UntilTime,
+            ];
+            if project_name.is_some() {
+                offered.push(ApprovalScopeKind::ThisProject);
+            }
+            approval_card_of(&ApprovalCardFacts {
+                approval_id: ask.id,
+                gate_kind: ApprovalGateKind::BotAction,
+                status: ApprovalCardStatus::Pending,
+                bot_name,
+                on_behalf_of_name: None,
+                action: Some(ask.tool),
+                secret_name: None,
+                machine_name: machine_name.clone(),
+                from_machine_name: None,
+                project_name,
+                request_expires_at_ms: if ask.at_s > 0 {
+                    Some(ask.at_s.saturating_mul(1000).saturating_add(86_400_000))
+                } else {
+                    None
+                },
+                can_decide: true,
+                offered_scopes: offered,
+                until_preset_hours: DEFAULT_UNTIL_PRESET_HOURS.to_vec(),
+                now_ms,
+                outcome: None,
+            })
+        })
+        .collect()
+}
+
+/// Live hub applier for a cross-machine/personal approval card press:
+/// - Persists a bounded time-box (`UntilTime`, clamped to `MAX_GRANT_HOURS`) or project grant to
+///   `<home>/bots/approval_grants.jsonl` so `Mcp::permit` skips re-asking inside the window.
+/// - Commits `AskAnswered` into `hub.store` so the pending ask closes immediately.
+/// - Returns the updated `ApprovalCardView` (`Approved` or `Denied`).
+pub async fn apply_approval(
+    hub: &Arc<Hub>,
+    ask_id: &str,
+    scope: ApprovalScopeKind,
+    until_ms: Option<u64>,
+    deny: bool,
+    approver_name: &str,
+    now_ms: u64,
+) -> Result<ApprovalCardView, String> {
+    let ask = open_approval_asks(hub)
+        .into_iter()
+        .find(|a| a.id == ask_id)
+        .ok_or_else(|| "approval request is no longer pending".to_string())?;
+
+    let (bot_name, project_name) = {
+        let model = hub.model().await;
+        let thread_meta = model.threads.get(&ask.thread);
+        let b = thread_meta
+            .map(|t| t.title.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| ask.thread.clone());
+        let p = thread_meta
+            .and_then(|t| model.projects.get(&t.project))
+            .map(|p| p.title.clone())
+            .filter(|s| !s.trim().is_empty());
+        (b, p)
+    };
+
+    let clamped_until = if !deny && scope == ApprovalScopeKind::UntilTime {
+        let max_until = now_ms.saturating_add(MAX_GRANT_HOURS.saturating_mul(3_600_000));
+        let requested = until_ms.unwrap_or_else(|| now_ms.saturating_add(24 * 7 * 3_600_000));
+        Some(requested.clamp(now_ms.saturating_add(60_000), max_until))
+    } else {
+        None
+    };
+
+    if !deny && matches!(scope, ApprovalScopeKind::UntilTime | ApprovalScopeKind::ThisProject) {
+        let grant = PersonalApprovalGrant {
+            id: format!("pgr-{ask_id}"),
+            thread: ask.thread.clone(),
+            tool: ask.tool.clone(),
+            project: project_name.clone(),
+            scope,
+            created_at_ms: now_ms,
+            expires_at_ms: clamped_until,
+            revoked: false,
+        };
+        save_timebox_grant(&hub.cfg.home, &grant).map_err(|e| e.to_string())?;
+    }
+
+    let answer = if deny {
+        "decline"
+    } else if scope == ApprovalScopeKind::Session {
+        "session"
+    } else {
+        "accept"
+    };
+    let ev = json!({
+        "$": "AskAnswered",
+        "id": ask.id,
+        "thread": ask.thread,
+        "answer": answer,
+        "at": now_ms / 1000,
+    });
+    hub.commit(&ev).await.map_err(|e| e.to_string())?;
+
+    Ok(approval_card_of(&ApprovalCardFacts {
+        approval_id: ask.id,
+        gate_kind: ApprovalGateKind::BotAction,
+        status: if deny {
+            ApprovalCardStatus::Denied
+        } else {
+            ApprovalCardStatus::Approved
+        },
+        bot_name,
+        on_behalf_of_name: None,
+        action: Some(ask.tool),
+        secret_name: None,
+        machine_name: crate::plat::hub::hostname(),
+        from_machine_name: None,
+        project_name,
+        request_expires_at_ms: None,
+        can_decide: false,
+        offered_scopes: Vec::new(),
+        until_preset_hours: Vec::new(),
+        now_ms,
+        outcome: Some(ApprovalOutcome {
+            approver_name: approver_name.to_string(),
+            scope,
+            grant_expires_at_ms: clamped_until,
+        }),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,6 +1039,7 @@ mod tests {
                 action_id: "act-42".to_string(),
             },
             term: 3,
+            title: "Run DRC".to_string(),
             input_digest: "deadbeef".to_string(),
             state: ActionState::OutcomeUnknown,
             label_key: "action.state.outcome_unknown".to_string(),
@@ -832,7 +1111,8 @@ mod tests {
         assert_eq!(rows[1].label_key, "task.state.succeeded");
         assert_eq!(rows[1].tone, "positive");
         assert_eq!(rows[1].result_ref.as_deref(), Some("https://hub/results/1"));
-        assert_eq!(rows[1].allowed_actions[0].id, "check_result");
+        assert_eq!(rows[1].allowed_actions[0].id, "open_result");
+        assert_eq!(rows[1].allowed_actions[0].label_key, "task.action.open.result");
     }
 
     #[test]
@@ -1014,5 +1294,155 @@ mod tests {
         assert_eq!(pd.label_key, "task.predispatch");
         assert_eq!(pd.machine.mid, "local");
         assert!(!pd.machine.name.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_hub_approval_cards_now_and_timebox_grant_skips_second_prompt() {
+        use crate::net::peering::tests::node_extra;
+
+        let n = node_extra("approval-live", false, false, None).await;
+        let hub = n.hub.clone();
+        let now_ms = 1_764_900_000_000;
+        let thread = "t-approval-1";
+        let ask_id = "q-approval-1";
+
+        hub.commit(&json!({
+            "$": "AskOpened",
+            "id": ask_id,
+            "thread": thread,
+            "kind": "approval",
+            "tool": "Bash",
+            "detail": "kicad-cli pcb drc",
+            "options": "",
+            "at": now_ms / 1000,
+        }))
+        .await
+        .unwrap();
+
+        let cards = approval_cards_now(&hub).await;
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].approval_id, ask_id);
+        assert_eq!(cards[0].status, ApprovalCardStatus::Pending);
+        assert!(cards[0].scopes.iter().any(|s| s.scope == ApprovalScopeKind::UntilTime));
+
+        // Grant for 7 days via apply_approval
+        let until_ms = now_ms + 7 * 86_400_000;
+        let decided = apply_approval(
+            &hub,
+            ask_id,
+            ApprovalScopeKind::UntilTime,
+            Some(until_ms),
+            false,
+            "Maya Chen",
+            now_ms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(decided.status, ApprovalCardStatus::Approved);
+        assert_eq!(
+            decided.outcome_label_key.as_deref(),
+            Some("approval.status.approved.until")
+        );
+
+        // Queue is now empty (AskAnswered committed)
+        assert!(approval_cards_now(&hub).await.is_empty());
+        // Live Mcp::permit check sees active grant inside the 7d window and rejects after expiry
+        assert!(has_active_timebox_grant(&hub.cfg.home, thread, "Bash", now_ms + 3_600_000));
+        assert!(!has_active_timebox_grant(&hub.cfg.home, thread, "Bash", until_ms + 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_hub_far_route_records_succeeded_and_drop_mid_run_outcome_unknown() {
+        use crate::agents::{far::FarServe, Agents};
+        use crate::net::{
+            farstore::FarStore,
+            farsync::FarSync,
+            peering::tests::{know, link_by_code, node_extra},
+            peerws,
+        };
+        use std::time::Duration;
+
+        let a = node_extra("far-task-a", false, false, None).await;
+        let b = node_extra("far-task-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link_id = link_by_code(&b, &a).await;
+
+        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+        a.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sa.clone(), false)));
+        b.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sb.clone(), false)));
+        peerws::start(&a.hub, sa.clone());
+        peerws::start(&b.hub, sb.clone());
+
+        let ag_a = Agents::start(a.hub.clone()).await.unwrap();
+        let ag_b = Agents::start(b.hub.clone()).await.unwrap();
+        b.hub.set_far_mcp(Arc::new(FarServe(Arc::downgrade(&ag_b))));
+
+        let lb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_b = lb.local_addr().unwrap().port();
+        let url_b = format!("http://127.0.0.1:{port_b}");
+        let hb_srv = b.hub.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = lb.accept().await else { break };
+                let h = hb_srv.clone();
+                tokio::spawn(async move {
+                    let _ = crate::wire::serve(h, s).await;
+                });
+            }
+        });
+
+        let conn = tokio::spawn(peerws::connect_outbound(
+            a.hub.clone(),
+            sa,
+            link_id.clone(),
+            url_b,
+        ));
+        for _ in 0..50 {
+            if peerws::connected(&a.home, &link_id) && peerws::connected(&b.home, &link_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(peerws::connected(&a.home, &link_id));
+
+        let thread = "t-bub-home";
+        let bot = BotId::new(thread);
+
+        // 1. Live far_route call (thread_list on peer B) succeeds and records titled row on hub A
+        let res = ag_a
+            .far_route(thread, "thread_list", &json!({"machine": &link_id}))
+            .await
+            .unwrap();
+        assert!(res.0, "expected far_route thread_list to succeed: {:?}", res.1);
+
+        let rows = bot_tasks_now(&a.hub, &bot);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label_key, "task.state.succeeded");
+        assert!(rows[0].machine.as_ref().map(|m| m.mid.as_str()) == Some(link_id.as_str()));
+        assert!(rows[0].args.iter().any(|arg| arg.k == "title" && arg.v == "List threads"));
+
+        // 2. Drop B mid-run and issue a side-effecting far_route call -> OutcomeUnknown with ONLY check_result
+        srv.abort();
+        conn.abort();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let res_drop = ag_a
+            .far_route(
+                thread,
+                "thread_send",
+                &json!({"threadId": format!("{link_id}~t-remote"), "text": "run drc"}),
+            )
+            .await
+            .unwrap();
+        assert!(!res_drop.0);
+
+        let rows2 = bot_tasks_now(&a.hub, &bot);
+        assert_eq!(rows2.len(), 2);
+        assert_eq!(rows2[0].label_key, "task.state.outcome.unknown");
+        assert!(rows2[0].machine.as_ref().map(|m| m.mid.as_str()) == Some(link_id.as_str()));
+        assert!(rows2[0].args.iter().any(|arg| arg.k == "title" && arg.v == "Send message"));
+        assert_eq!(rows2[0].allowed_actions.len(), 1);
+        assert_eq!(rows2[0].allowed_actions[0].id, "check_result");
     }
 }

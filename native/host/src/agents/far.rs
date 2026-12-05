@@ -11,6 +11,22 @@ use std::sync::{Arc, Weak};
 fn sv<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 
+fn remote_task_title(tool: &str, args: &Value) -> String {
+    match tool {
+        "thread_launch" => {
+            let proj = sv(args, "project").trim();
+            if proj.is_empty() { "Launch thread".to_string() } else { format!("Launch thread in {proj}") }
+        }
+        "thread_send" => "Send message".to_string(),
+        "thread_read" => "Read thread".to_string(),
+        "thread_list" => "List threads".to_string(),
+        "thread_interrupt" => "Interrupt thread".to_string(),
+        "thread_update" => "Update thread".to_string(),
+        "thread_settle" => "Settle thread".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
 /// The tools that take a thread, and so may name one elsewhere
 const ON_THREAD: &[&str] = &["thread_send", "thread_read", "thread_wait", "thread_interrupt", "thread_update", "thread_settle"];
 /// The tools that need the file they name on this machine
@@ -71,7 +87,100 @@ impl Agents {
         let args = if name == "thread_send" { let mut x = args; x["_msg"] = json!(hub_id("fs", now_s(), self.seq_n())); x } else { args };
         // a launch there: one id for every try too (`_launch`: the owner starts it once, however many times it is posted)
         let args = if name == "thread_launch" { let mut x = args; x["_launch"] = json!(hub_id("fl", now_s(), self.seq_n())); x } else { args };
-        Some(match self.hub.far_call(&link, thread, tool, &args).await {
+        // Record every remote bot/agent execution in the hub's durable ActionStore so `bot_tasks_now`
+        // surfaces live running/succeeded/failed/outcome_unknown rows with machine name & title.
+        let action_id = args.get("_launch")
+            .or_else(|| args.get("_msg"))
+            .and_then(Value::as_str)
+            .map(String::from)
+            .unwrap_or_else(|| hub_id("fa", now_s(), self.seq_n()));
+        let side_effecting = matches!(
+            tool,
+            "thread_launch" | "thread_send" | "thread_interrupt" | "thread_update" | "thread_settle"
+        );
+        let machine_name = self.hub.far_machines()
+            .into_iter()
+            .find(|(id, _, _)| id == &link)
+            .map(|(_, n, _)| n)
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| link.clone());
+        let task_title = remote_task_title(tool, &args);
+        let action_key = crate::bots::action::ActionKey {
+            realm: "personal".to_string(),
+            bot_id: crate::bots::ident::BotId::new(thread),
+            action_id: action_id.clone(),
+        };
+        let action_path = crate::present::bot_tasks::action_store_path(&self.hub.cfg.home);
+        let start_ms = crate::hub::now_ms();
+        let peer_known_away = self.hub.mirrors().away_since(&link).is_some();
+        let mut recorded = false;
+        if let Ok(mut store) = crate::bots::action::ActionStore::load_snapshot(&action_path) {
+            let digest = crate::bots::action::digest_input(&serde_json::to_vec(&args).unwrap_or_default());
+            if store
+                .reserve_titled(
+                    action_key.clone(),
+                    1,
+                    task_title,
+                    digest,
+                    side_effecting,
+                    Some(crate::bots::action::ActionMachineRef {
+                        mid: link.clone(),
+                        name: machine_name,
+                    }),
+                    start_ms,
+                )
+                .is_ok()
+            {
+                if !peer_known_away {
+                    let _ = store.mark_running(&action_key, 1, start_ms);
+                }
+                recorded = true;
+            }
+        }
+        let call_res = self.hub.far_call(&link, thread, tool, &args).await;
+        if recorded {
+            if let Ok(mut store) = crate::bots::action::ActionStore::load_snapshot(&action_path) {
+                let end_ms = crate::hub::now_ms();
+                match &call_res {
+                    Ok((true, body)) => {
+                        let res_ref = body
+                            .get("threadId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(|tid| far::id(&link, tid));
+                        let _ = store.mark_succeeded(&action_key, res_ref, None, end_ms);
+                    }
+                    Ok((false, _)) => {
+                        let _ = store.mark_failed(
+                            &action_key,
+                            crate::bots::action::ActionReason::PreExecutionDenied,
+                            end_ms,
+                        );
+                    }
+                    Err(e) => {
+                        let held_for_away = matches!(name, "thread_send" | "thread_launch")
+                            && e == "that machine is away"
+                            && crate::net::farsend::global().is_some();
+                        if !held_for_away {
+                            if side_effecting && !peer_known_away {
+                                let _ = store.mark_uncertain(
+                                    &action_key,
+                                    crate::bots::action::ActionReason::Timeout,
+                                    end_ms,
+                                );
+                            } else {
+                                let _ = store.mark_failed(
+                                    &action_key,
+                                    crate::bots::action::ActionReason::Timeout,
+                                    end_ms,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(match call_res {
             Ok((ok, body)) => (ok, prefixed(&link, body)),
             // that machine cannot be reached now: the message waits here (net/farsend.rs) and goes, cutting into whatever runs there, the moment it is back
             Err(e) if name == "thread_send" && e == "that machine is away" && crate::net::farsend::global().is_some() => {
