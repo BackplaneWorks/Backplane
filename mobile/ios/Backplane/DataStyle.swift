@@ -18,8 +18,9 @@ private struct DUiFont: ViewModifier {
     func body(content: Content) -> some View { content.font(.system(size: size, weight: weight)) }
 }
 
-/// The phone's corner radii (10 for buttons/fields, 14 for cards, 16 for sheets).
+/// The phone's corner radii (10 for buttons/fields, 14 for cards, 16 for sheets, 6 for a pill inside a line of text).
 enum DRadius {
+    static let pill: CGFloat = 6
     static let control: CGFloat = 10
     static let card: CGFloat = 14
     static let sheet: CGFloat = 16

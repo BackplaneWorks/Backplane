@@ -1400,6 +1400,11 @@ struct DataThreadView: View {
     private let at: String?                // opened at this message (a search hit)
     @State private var caret: (at: Int, rev: Int)?
     @State private var prependAnchor: String?
+    // the draft's `$skill` words (feature skillrefs): the refs the hub gave (mentions.resolve) or a pick made, by the word as written, and the words
+    // asked about since this thread opened or the hub came back (a word asked and not known has no ref: it stays text)
+    @State private var skillKnown: [String: DRef] = [:]
+    @State private var skillAsked: Set<String> = []
+    @State private var pickRev = 0
     @Environment(\.dismiss) private var dismiss
 
     init(client: DataClient, id: String, at: String? = nil) { self.client = client; self.id = id; self.at = at; client.touch(id) }
@@ -1427,6 +1432,11 @@ struct DataThreadView: View {
         let held = Set(q.map(\.msg)); return all.filter { !held.contains($0.id) && !($0.clientId.map(held.contains) ?? false) }
     }
     private var running: Bool { thread?.state == "working" }
+    /// The draft's `$name` words the hub has not been asked about, in one line: what mentions.resolve is asked next ("" for nothing to ask).
+    private var skillAsk: String {
+        guard client.has("skillrefs"), client.conn == .online, !id.isEmpty else { return "" }
+        return SkillPills.unknown(text, known: skillAsked.contains).joined(separator: " ")
+    }
     private var chip: String { guard let t = thread else { return "" }; return t.chip.isEmpty ? "\(t.provider) / \(t.model.isEmpty ? Tr.t("default") : t.model)" : t.chip }
 
     var body: some View {
@@ -1495,7 +1505,14 @@ struct DataThreadView: View {
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order { DataOrderCard(order: order) }
             if let m = thread?.mark { Text(dAway(Tr.t(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
-            DataMentionBar(client: client, text: text) { text = $0; client.setDraft(id, $0) }
+            DataMentionBar(client: client, text: text) { new, at, m in
+                text = new; client.setDraft(id, new)
+                // a picked skill is known at once (its word is a pill as it lands); the caret goes after the word (its own revs, far from dictation's)
+                if m.sigil == "$", let t = SkillPills.skillTokens(m.word).first, t.word == m.word {
+                    skillKnown[m.word] = DRef(word: m.word, kind: "skill", label: m.label, name: m.label, state: "ok", desc: m.detail); skillAsked.insert(m.word)
+                }
+                pickRev += 1; caret = (at, 1_000_000_000 + pickRev)
+            }
             DVoiceStrip(client: client, thread: id, draft: text)
             if let b = client.btw[id] { DataBtwCard(btw: b) { client.closeBtw(id) } }
             let asked = client.secretAsks[id]?.first
@@ -1519,6 +1536,18 @@ struct DataThreadView: View {
             text = new
             caret = (VoiceEdit.utf16(new, caret: c.at), rev)
         }
+        // the draft's `$skill` words the hub has said nothing about yet: asked once the typing has paused (a new word restarts the wait)
+        .task(id: skillAsk) {
+            let ask = skillAsk
+            guard !ask.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let refs = await client.resolveSkills(id, ask), !Task.isCancelled else { return }
+            for r in refs { skillKnown[r.word] = r }
+            for w in ask.split(separator: " ").map(String.init) { if !refs.contains(where: { $0.word == w }) { skillKnown[w] = nil }; skillAsked.insert(w) }
+        }
+        // what a hub said before it went away is asked again; the pills stay as they are until it answers
+        .onChange(of: client.conn) { _, c in if c == .online { skillAsked = [] } }
+        .onChange(of: id) { _, _ in skillKnown = [:]; skillAsked = [] }
         .task(id: "\(list.count)|\(thread?.state ?? "")|\(client.conn == .online)") { if client.has("order"), let o = try? await client.order(id) { order = o } else if !client.has("order") { order = nil } }
         // the review bar (#1305): asked again when the thread's entries or turn change (a review starts with a turn; a press anywhere logs a line)
         .task(id: "r|\(list.count)|\(thread?.state ?? "")|\(client.conn == .online)") { if client.has("reviewmode") { if let r = try? await client.review(id) { review = r } } else { review = nil } }
@@ -1804,8 +1833,8 @@ struct DataThreadView: View {
                 UIKitField(text: text, placeholder: Tr.t("Message"), editable: true,
                            onChange: { text = $0; client.setDraft(id, $0) },
                            onSend: { send() }, onPasteImages: { imgs in add(imgs.compactMap { $0.jpegData(compressionQuality: 0.95) }) },
-                           font: UIFont.preferredFont(forTextStyle: .body), caret: caret)
-                    .padding(.horizontal, 10).padding(.vertical, 9).frame(minHeight: 44, alignment: .topLeading).dbox(borderColor)
+                           font: UIFont.preferredFont(forTextStyle: .body), caret: caret, skills: client.has("skillrefs") ? skillKnown : [:])
+                    .padding(.horizontal, 8).padding(.vertical, 9).frame(minHeight: 44, alignment: .topLeading).dbox(borderColor)
                     .accessibilityLabel(Tr.t("Message"))
                 if let m = thread?.memory { MemoryBar(m: m) }
                 // the context meter, as the desktop composer's "ctx N%", once it is worth a look (from half full; amber from 80%), in the memory bar's form so
@@ -1945,7 +1974,8 @@ struct DataThreadView: View {
         let images = pending; let files = pendingFiles
         text = ""; pending = []; pendingFiles = []; atEnd = true
         // a dictated draft goes marked as spoken (the agent is told; edited when typed in)
-        client.send(id, t, images: images, voice: images.isEmpty ? client.voice.dictated(id) : nil, reply: client.replying[id], files: files)
+        let refs = client.has("skillrefs") ? SkillPills.skillTokens(t).compactMap { skillKnown[$0.word] } : []
+        client.send(id, t, images: images, voice: images.isEmpty ? client.voice.dictated(id) : nil, reply: client.replying[id], files: files, refs: refs)
         client.voice.sent(id, draft: "")
     }
     // pictures chosen or pasted: shrunk off the main thread, at most four to a message
@@ -2207,7 +2237,12 @@ struct DataEntryRow: View {
                                 DataFileChip(name: f.name).accessibilityIdentifier("data.entry.file")
                             }
                         }
-                        if !entry.text.isEmpty { DLinkText(text: entry.text, thread: thread).foregroundStyle(BackplaneDesign.text).lineSpacing(3) }
+                        if !entry.text.isEmpty {
+                            // its `$skill` words as pills in the words' place (feature skillrefs); a message without one is drawn as before
+                            let skills = client.has("skillrefs") ? entry.skills : [:]
+                            if skills.isEmpty { DLinkText(text: entry.text, thread: thread).foregroundStyle(BackplaneDesign.text).lineSpacing(3) }
+                            else { DSkillText(text: entry.text, skills: skills, thread: thread) }
+                        }
                     }.padding(.horizontal, 10).padding(.vertical, 8).dbox(fill: BackplaneDesign.raised, radius: DRadius.card)
                     // long-press: Reply, Copy, and Restore to before this when the hub has the snapshot before the turn this message started
                     .contextMenu { replyMenu; if let r = entry.restore { Button(Tr.t("Restore to before this"), systemImage: "clock.arrow.circlepath") { restoring = r }.accessibilityIdentifier("data.entry.restore") } }

@@ -5586,6 +5586,12 @@ push.mail.snoozed	SNOOZED	スヌーズ中	POSPUESTO
 push.mail.none	No matching mail.	該当するメールはありません。	Ningún correo coincide.
 push.mail.open	Open	開く	Abrir
 push.mail.done	Done	完了	Hecho
+skill.pill.kind	skill	スキル	skill
+skill.pill.missing	No such skill here	ここにそのスキルはありません	Aquí no hay ninguna skill con ese nombre
+skill.pill.file	The agent reads this skill from its file	エージェントはこのスキルをファイルから読みます	El agente lee esta skill desde su archivo
+skill.pill.ok	The agent loads this skill itself	エージェントがこのスキルを直接読み込みます	El agente carga esta skill por sí mismo
+skill.pill.open	Open SKILL.md	SKILL.md を開く	Abrir SKILL.md
+skill.pill.label	Skill {name}	スキル {name}	Skill {name}
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -8923,4 +8929,7 @@ push.mail.done	Done	完了	Hecho
 
     /// push.card.updates = {n} UPDATES
     static func push_card_updates(n: String) -> String { f("push.card.updates", ["n": n]) }
+
+    /// skill.pill.label = Skill {name}
+    static func skill_pill_label(name: String) -> String { f("skill.pill.label", ["name": name]) }
 }
