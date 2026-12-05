@@ -1278,5 +1278,5 @@ async fn isolated_browser_hub() {
         std::fs::write(home.join("events.jsonl"), log).unwrap();
     }
     crate::run(crate::Args { window: None, home, port, host: "127.0.0.1".into(), version: "test".into(),
-        commit: "test".into(), tailscale: false, https: false }).await.unwrap();
+        commit: "test".into(), tailscale: false, https: false, replace: false }).await.unwrap();
 }
