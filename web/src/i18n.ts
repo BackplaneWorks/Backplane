@@ -62,6 +62,10 @@ export function t(key: string, fallback?: string, vars?: Record<string, string |
 export function trs(english: string): string {
   if (!english) return "";
   const key = EN_TO_KEY.get(english);
-  if (!key) return english;
-  return t(key, english);
+  if (key) return t(key, english);
+  const refusal = /^Not run: this bot may not use tools on (.+?) yet\. Allow it in Settings, Machines\.$/.exec(english);
+  if (refusal) {
+    return t("bot.tools.not.allowed.on.machine", english, { machine: refusal[1] });
+  }
+  return english;
 }

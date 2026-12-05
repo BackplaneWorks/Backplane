@@ -196,7 +196,7 @@ impl FarRouter for Router {
             // (internal health probes `machine_list` and reply-back `launch_report` are exempt).
             if tool != "machine_list" && tool != "launch_report" && !crate::present::fleet::prompts::bot_tools_allowed(hub, link).await {
                 let mname = machine_name(&self.sync, link);
-                let home_name = crate::plat::hub::hostname();
+                let home_name = crate::net::botnet::name().await;
                 let prompt = crate::present::fleet::prompts::second_machine_prompt(
                     &crate::present::fleet::prompts::SecondMachineFacts {
                         bot_name: "Bub".into(),
@@ -205,6 +205,19 @@ impl FarRouter for Router {
                         new_machine_name: mname.clone(),
                     },
                 );
+                if !from.is_empty() && hub.model().await.threads.contains_key(from) {
+                    let now_ms = crate::hub::now_ms();
+                    let at = now_ms / 1000;
+                    let _ = hub.commit(&json!({
+                        "$": "ActivityLogged",
+                        "thread": from,
+                        "act": format!("tr-{now_ms}"),
+                        "tone": "warn",
+                        "kind": "tools",
+                        "summary": format!("Not run: this bot may not use tools on {mname} yet. Allow it in Settings, Machines."),
+                        "at": at,
+                    })).await;
+                }
                 return Ok((
                     false,
                     json!({

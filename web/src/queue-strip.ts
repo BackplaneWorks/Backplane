@@ -80,19 +80,30 @@ export class QueueStrip {
       text.textContent = r.text;
       text.title = r.text;
       row.append(tag, text);
-      for (const b of r.buttons) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "bp-btn bp-btn-ghost bp-queue-act";
-        btn.setAttribute("data-testid", `queue-act-${b.action}`);
-        btn.textContent = trs(b.label);
-        const thread = this.thread;
-        btn.addEventListener("click", () => {
-          for (const x of Array.from(this.el.querySelectorAll("button"))) (x as HTMLButtonElement).disabled = true;
-          this.said = "";
-          this.onAct(thread, b).catch((e) => { if (thread === this.thread) { this.said = e instanceof Error && e.message ? trs(e.message) : ""; this.render(); } });
-        });
-        row.appendChild(btn);
+      if (r.buttons.length > 0) {
+        const acts = document.createElement("span");
+        acts.className = "bp-queue-acts";
+        acts.style.display = "inline-flex";
+        acts.style.alignItems = "center";
+        acts.style.gap = "4px";
+        acts.style.flexShrink = "0";
+        acts.style.marginLeft = "auto";
+        acts.style.whiteSpace = "nowrap";
+        for (const b of r.buttons) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "bp-btn bp-btn-ghost bp-queue-act";
+          btn.setAttribute("data-testid", `queue-act-${b.action}`);
+          btn.textContent = trs(b.label);
+          const thread = this.thread;
+          btn.addEventListener("click", () => {
+            for (const x of Array.from(this.el.querySelectorAll("button"))) (x as HTMLButtonElement).disabled = true;
+            this.said = "";
+            this.onAct(thread, b).catch((e) => { if (thread === this.thread) { this.said = e instanceof Error && e.message ? trs(e.message) : ""; this.render(); } });
+          });
+          acts.appendChild(btn);
+        }
+        row.appendChild(acts);
       }
       this.el.appendChild(row);
       if (r.delivery) {

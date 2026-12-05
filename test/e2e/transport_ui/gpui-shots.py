@@ -110,7 +110,43 @@ def rpc(base_url, tok, method, params):
     raise RuntimeError("rpc %s failed: %r" % (method, last_err))
 
 
-def snap(base_url, tok_file, prefix, sizes=SIZES, langs=LANGS, open_tid=None):
+def make_claude_standin(work):
+    adir = os.path.join(work, "agents")
+    os.makedirs(adir, exist_ok=True)
+    path = os.path.join(adir, "claude")
+    open(path, "w").write("""#!/usr/bin/env python3
+import json, sys, urllib.request
+args = sys.argv[1:]
+cfg_path = None
+for i, a in enumerate(args):
+    if a == "--mcp-config" and i + 1 < len(args):
+        cfg_path = args[i + 1]
+if cfg_path:
+    try:
+        cfg = json.load(open(cfg_path))
+        bp = (cfg.get("mcpServers") or {}).get("backplane") or {}
+        url = bp.get("url")
+        hdrs = dict(bp.get("headers") or {})
+        hdrs["Content-Type"] = "application/json"
+        if url:
+            body = json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "thread_list", "arguments": {"machine": "Laptop"}}
+            }).encode()
+            req = urllib.request.Request(url, data=body, headers=hdrs, method="POST")
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+    except Exception as e:
+        sys.stderr.write("standin mcp err: %r\\n" % (e,))
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "s-m7c"}), flush=True)
+print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "I tried to check threads on Laptop, but tools are not allowed there yet."}]}}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "session_id": "s-m7c", "result": "I tried to check threads on Laptop, but tools are not allowed there yet."}), flush=True)
+""")
+    os.chmod(path, 0o755)
+    return adir
+
+
+def snap(base_url, tok_file, prefix, sizes=SIZES, langs=LANGS, open_tid=None, click_id=None):
     out = []
     for (w, h) in sizes:
         for lang, locale in langs:
@@ -144,13 +180,15 @@ def snap(base_url, tok_file, prefix, sizes=SIZES, langs=LANGS, open_tid=None):
                        or ["/usr/share/vulkan/icd.d/lvp_icd.json"])[0]
                 cenv = dict(denv, VK_ICD_FILENAMES=icd, LP_NUM_THREADS="2",
                             BACKPLANE_GPUI_ASSETS=ASSETS, LANG=locale, LC_ALL=locale)
-                if open_tid:
+                if open_tid or click_id:
                     sp = os.path.join(run, "script.json")
-                    open(sp, "w").write(json.dumps([
-                        {"wait": 500},
-                        {"select": 0},
-                        {"wait": 60000},
-                    ]))
+                    steps = [{"wait": 500}]
+                    if click_id:
+                        steps.append({"click": click_id, "within": 5000})
+                    else:
+                        steps.append({"select": 0})
+                    steps.append({"wait": 60000})
+                    open(sp, "w").write(json.dumps(steps))
                     cenv["BACKPLANE_GPUI_SCRIPT"] = sp
                 log = open(os.path.join(OUT, "%s-%s-%d.log" % (prefix, lang, w)), "w")
                 procs.append(subprocess.Popen(
@@ -201,7 +239,8 @@ def main():
         ]
         open(os.path.join(home_b, "events.jsonl"), "w").write("\n".join(b_ops) + "\n")
 
-        env_a = dict(base_env, BACKPLANE_NO_UPDATE="1", BACKPLANE_NAME="Desktop", BACKPLANE_ORDER_SERVER="http://127.0.0.1:9")
+        standin_dir = make_claude_standin(work)
+        env_a = dict(base_env, BACKPLANE_NO_UPDATE="1", BACKPLANE_NAME="Desktop", BACKPLANE_ORDER_SERVER="http://127.0.0.1:9", BACKPLANE_AGENTS=standin_dir)
         env_b = dict(base_env, BACKPLANE_NO_UPDATE="1", BACKPLANE_NAME="Laptop", BACKPLANE_ORDER_SERVER="http://127.0.0.1:9")
         proc_a = subprocess.Popen(
             [HUB, "--home", home_a, "--port", str(port_a), "--no-tailscale", "--foreground"],
@@ -270,6 +309,21 @@ def main():
         # 3. AFTER "Keep" (`bot.memory.resolve`): conflict card gone, FOCUS returns to calm line!
         rpc(url_a, tok_a, "bot.memory.resolve", {"uid": "uber", "key": "pcb", "keep": keep_rn})
         made.extend(snap(url_a, tok_a_file, "gpui-m7b-after-keep-clean", sizes=[(1440, 900)], langs=[("en", "C.UTF-8")]))
+
+        # 3b. REAL end-to-end tool-refusal line in Bub's conversation after `bot.tools.<midB>` is `"skip"` (Stop allowing / Not now):
+        bots_a = data_rpc(url_a, tok_a, "bots.list", {})
+        bub_tid = (bots_a.get("bots") or [{}])[0].get("thread") or ""
+        assert bub_tid, "Bub thread missing: %r" % (bots_a,)
+        data_rpc(url_a, tok_a, "message.send", {"thread": bub_tid, "text": "Check threads on Laptop"})
+        saw_refusal = False
+        for _ in range(60):
+            ent = data_rpc(url_a, tok_a, "thread.entries", {"thread": bub_tid})
+            if any("may not use tools on Laptop" in (e.get("text") or "") for e in (ent.get("entries") or [])):
+                saw_refusal = True
+                break
+            time.sleep(0.25)
+        assert saw_refusal, "tool-refusal activity line never appeared in Bub's conversation"
+        made.extend(snap(url_a, tok_a_file, "gpui-m7c-tool-refusal", sizes=[(1440, 900), (800, 600)], langs=[("en", "C.UTF-8"), ("ja", "ja_JP.UTF-8")], click_id="bot:Bub"))
 
         # 4. REAL Delivery Ladder in GPUI on Hub B's mirrored thread (`far_tid`):
         far_tid = "%s~%s" % (prompt_obj["target_mid"], tid_b)

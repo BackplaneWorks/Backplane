@@ -501,8 +501,17 @@ fn switch(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, auto: bool) -> Opt
     let missed_es: Vec<Line> = cx.entries[..missed.min(cx.entries.len())].iter().filter(|l| !switch_note(l)).cloned().collect();
     let missed = if seen == 0 { missed } else { missed_es.len() };
     if missed != 0 {
-        let why = if seen == 0 { format!("This thread was worked on with {from} until now; you ({to}) take it over. Its conversation so far, oldest first:") }
-            else { format!("This thread went on with {from} since you ({to}) last took part. What happened meanwhile, oldest first:") };
+        let why = if seen == 0 {
+            if from.is_empty() {
+                format!("This thread was started earlier; you ({to}) take it over. Its conversation so far, oldest first:")
+            } else {
+                format!("This thread was worked on with {from} until now; you ({to}) take it over. Its conversation so far, oldest first:")
+            }
+        } else if from.is_empty() {
+            format!("This thread went on since you ({to}) last took part. What happened meanwhile, oldest first:")
+        } else {
+            format!("This thread went on with {from} since you ({to}) last took part. What happened meanwhile, oldest first:")
+        };
         let es = if seen == 0 { &cx.entries[..missed.min(cx.entries.len())] } else { &missed_es[..] };
         ev.push(json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:switch:{n}"),"text":hand_text(&why, es, &th),"at":at}))
     }
