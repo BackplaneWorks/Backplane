@@ -89,5 +89,18 @@ check(Tr.t("Cancel") == "キャンセル", "cached", "")
 Tr.lang = "en"
 check(Tr.t("Cancel") == "Cancel" && Tr.t("3 files changed") == "3 files changed", "a language change clears the cache", Tr.t("Cancel"))
 
+// the fleet bar's lines (docs/PHONE-DATA.md, Fleet): every key the hub can send has words in each language with every value in place
+let fleetArgs: [String: String] = ["current": "2", "total": "3", "version": "0.18.2", "next": "Laptop", "machine": "Laptop", "until": "14:02", "this": "0.18.1", "min": "0.18.3"]
+for tag in ["en", "es", "ja"] {
+    Tr.lang = tag
+    for k in ["fleet.current", "fleet.rolling", "fleet.draining", "fleet.away.behind", "fleet.probation", "fleet.soak", "fleet.standby.lagging", "fleet.refused.log.too.new", "fleet.refused.log.too.new.generic", "fleet.machine.current", "fleet.machine.older", "fleet.machine.draining", "fleet.machine.away", "fleet.local.behind", "fleet.machine.unknown"] {
+        let line = Tr.f(k, fleetArgs)
+        check(line != k && !line.contains("{"), "fleet line \(tag) \(k)", line)
+    }
+}
+Tr.lang = "en"
+check(Tr.f("fleet.rolling", fleetArgs) == "2 of 3 machines on 0.18.2 \u{b7} Laptop is on an older version", "fleet.rolling in English", Tr.f("fleet.rolling", fleetArgs))
+check(Tr.f("fleet.away.behind", ["machine": "Laptop"]).contains("{"), "a fleet line with a missing value keeps its brace (the app then draws nothing)", Tr.f("fleet.away.behind", ["machine": "Laptop"]))
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

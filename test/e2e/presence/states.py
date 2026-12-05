@@ -8,7 +8,7 @@ A plays the desktop, B a second machine, on 127.0.0.1 with --no-tailscale and st
 other is where it works); the home moved to B (seen from A: lives on hub-b, works on hub-a, Move here offered; seen from B: lives here);
 a press with an old revision does nothing and gets the fresh state; B stopped (asleep with since as a time value, nothing offered: no
 takeover); a message sent meanwhile is counted as waiting; B back (awake again). The catalogs have words for every key seen.
-`hold STATE`: stop in one state (awake1, awake2, awake3, cloud, moving, failed, asleep, unreachable), leave hub A up, print one JSON line
+`hold STATE`: stop in one state (awake1, awake2, awake3, cloud, moving, failed, behind, draining, asleep, unreachable), leave hub A up, print one JSON line
 (`base`, `port`, `token`, `token_file`, `presence`) and wait until stdin closes: the clients take their screenshots from A meanwhile. `failed`
 is a real refusal (hub-b's agent is not signed in); `moving` is the record a move writes while it copies, written and left; `cloud` and `unreachable` name hub-b as
 the person's always-on Cloud VM by the setting the hub writes when it makes one.
@@ -67,6 +67,16 @@ def args_of(p):
     return {a["k"]: a for a in p.get("args", [])}
 
 
+def start_with(name, *extra):
+    """`m.start(name)` with more arguments for that hub (an older `--version-string` for a machine that is behind)."""
+    real = m.subprocess.Popen
+    m.subprocess.Popen = lambda argv, **kw: real(list(argv) + list(extra), **kw)
+    try:
+        return m.start(name)
+    finally:
+        m.subprocess.Popen = real
+
+
 def link(A, B):
     """Pair two hubs as a person does: a code made on B, entered on A, approved on B."""
     code = m.rpc(B, "machines.code")
@@ -102,7 +112,7 @@ def signed_agents(*names):
 
 
 def main():
-    # HOLD: "" runs every check; else the state to stop in (awake1, awake2, awake3, cloud, moving, failed, asleep, unreachable)
+    # HOLD: "" runs every check; else the state to stop in (awake1, awake2, awake3, cloud, moving, failed, behind, draining, asleep, unreachable)
     second = os.environ.get("PRESENCE_B_NAME", "")
     # hub-b is not signed in for `failed`: the move's own check refuses, for real
     signed_agents(*(("A",) if HOLD == "failed" else ("A", "B", "C")))
@@ -119,8 +129,14 @@ def main():
     if HOLD == "awake1":
         return hold(A, HOLD)
 
-    B = m.start("B")
+    # `behind`: hub-b runs an older version than this machine
+    B = start_with("B", "--version-string", "0.16.3") if HOLD == "behind" else m.start("B")
     link(A, B)
+    if HOLD == "behind":
+        fl = m.wait(lambda: (lambda f: f if f and f.get("label_key") == "fleet.rolling" else None)(fleet(A)), 90) or {}
+        fa = {x["k"]: x["v"] for x in fl.get("args", [])}
+        check("a machine on an older version: the bar says who is next, and it is not calm", (fa.get("current"), fa.get("total"), fa.get("next"), fl.get("calm")) == (1, 2, "hub-b", False), json.dumps(fl)[:300])
+        return hold(A, HOLD)
     p = m.wait(lambda: (lambda q: q if q and q.get("worksOn") else None)(presence(A)[0]), 60) or {}
     check("two machines: still one Bub at home here, and hub-b is where it can work", p.get("home", {}).get("here") is True and [w.get("name") for w in p.get("worksOn", [])] == ["hub-b"], json.dumps(p.get("worksOn")))
     check("hub-b answers", p.get("worksOn", [{}])[0].get("online") is True)
@@ -128,6 +144,22 @@ def main():
     fa = {x["k"]: x["v"] for x in fl.get("args", [])}
     check("the fleet bar names this machine as every other line does", any(x.get("name") == "hub-a" for x in fl.get("machines", [])), json.dumps(fl.get("machines"))[:200])
     check("two machines on one build: the fleet bar says 2 of 2, by key, with the version as a value", (fl.get("label_key"), fa.get("current"), fa.get("total")) == ("fleet.current", 2, 2) and bool(fa.get("version")) and not any("mid" in k for k in fa), json.dumps(fl)[:300])
+    if HOLD in ("", "draining"):
+        # a machine that is not the home ends with its planned-restart announcement: the fleet bar names it as restarting (never away), and Bub,
+        # who lives here, is untouched
+        gate = os.environ.get("PRESENCE_DRAIN_GATE", "")
+        if HOLD == "draining" and gate:
+            # the state lasts about 30 seconds: a driver that needs its client up first (the phone, paired and on its list) names a file here
+            # and makes it when it is ready
+            m.wait(lambda: os.path.exists(gate), 600)
+        m.stop("B")
+        fd = m.wait(lambda: (lambda f: f if f and f.get("label_key") == "fleet.draining" else None)(fleet(A)), 20) or {}
+        check("hub-b ending with its announcement: the fleet bar names it as restarting, never away", {x["k"]: x["v"] for x in fd.get("args", [])}.get("machine") == "hub-b" and fd.get("calm") is False, json.dumps(fd)[:300])
+        check("and Bub, who lives here, is simply awake", (presence(A)[0] or {}).get("state") == "awake")
+        if HOLD == "draining":
+            return hold(A, HOLD)
+        B = m.start("B")
+        m.wait(lambda: (lambda f: f if f and f.get("label_key") == "fleet.current" else None)(fleet(A)), 90)
     if HOLD in ("awake3", "cloud", "unreachable"):
         m.PORTS["C"] = m.PORTS["B"] + 1
         C = m.start("C")
@@ -177,8 +209,14 @@ def main():
     # Bub's conversation as A names it: the thread on hub-b, behind its link
     tb = next((b.get("thread", "") for b in (m.rpc(B, "bots.list") or {}).get("bots", []) if b.get("uber")), "")
     far_thread = (presence(A)[0] or {}).get("bid", "").split("~")[0] + "~" + tb
+    check("the calm count is marked calm (a phone draws it in Settings alone)", (fleet(A) or {}).get("calm") is True, json.dumps(fleet(A))[:200])
     # the home goes away
     m.stop("B")
+    # it said it was restarting as it went (a planned end): for a while the presence line says restarting, not away, and the fleet bar does
+    # not say it a second time (the machine restarting is the one Bub lives on)
+    pd = m.wait(lambda: (lambda q: q if q and q.get("state") == "updating" else None)(presence(A)[0]), 20) or {}
+    check("the home ending with its announcement: the presence line says restarting, quietly", (pd.get("label_key"), pd.get("tone")) == ("presence.restarting", ""), json.dumps(pd)[:200])
+    check("and the fleet bar does not repeat it", fleet(A) is None, json.dumps(fleet(A))[:200])
     ps = m.wait(lambda: (lambda q: q if q and q.get("state") in ("asleep", "unreachable") else None)(presence(A)[0]), 120) or {}
     a = args_of(ps)
     word = "unreachable" if HOLD == "unreachable" else "asleep"
@@ -186,6 +224,7 @@ def main():
     check("since when is a time value the client writes, not words", a.get("time", {}).get("as") == "time" and abs(a.get("time", {}).get("v", 0) / 1000 - time.time()) < 600, json.dumps(ps.get("args")))
     check("no sentence comes from the hub", not any(isinstance(x.get("v"), str) and " " in x["v"] for x in ps.get("args", [])), json.dumps(ps.get("args")))
     check("nothing is offered while the home is away (no takeover)", ps.get("allowed_actions") == [])
+    check("while hub-b does not answer the calm count is not said (the presence line says who is away)", fleet(A) is None, json.dumps(fleet(A))[:200])
     refused = m.rpc(A, "presence.act", {"id": "move_here", "revision": ps.get("revision")}) or {}
     check("and a press for it is refused", refused.get("ok") is False or "error" in refused, json.dumps(refused)[:160])
     # a message to Bub meanwhile is kept and counted

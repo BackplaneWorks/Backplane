@@ -274,8 +274,9 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
             }
         }
     }
-    // the fleet's versions, one quiet line under it (nothing for one machine)
-    DataClient.fleet?.line()?.let { (line, attention) ->
+    // the fleet's versions, one line under it while there is something to know (an update rolling, a machine restarting or behind, a refusal);
+    // the calm count (every machine on one version) is in Settings, Home machine, and takes no row here
+    DataClient.fleet?.takeIf { !it.calm }?.line()?.let { (line, attention) ->
         Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("fleet.bar"), verticalAlignment = Alignment.CenterVertically) {
             DMono(line, if (attention) dcs.tertiary else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 4)
         }
@@ -2119,6 +2120,8 @@ private fun SettingsScreen(back: () -> Unit, hub: () -> Unit, accounts: () -> Un
                 }
                 DMono(DataClient.presence?.whereText ?: whereText, dcs.onSurface, 13)
                 (DataClient.presence?.let { it.line() } ?: h.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) -> DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, lines = 8) }
+                // the machines' versions, calm or not: here is where a person looks for it
+                DataClient.fleet?.line()?.let { (line, attention) -> DMono(line, if (attention) dcs.tertiary else dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.fleet"), lines = 4) }
                 // what may be pressed is what the hub offers on the presence (an older hub: the home's own flag)
                 val pr = DataClient.presence
                 if (DataClient.presenceStale) DMono(Msg.presence_stale, dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.stale"), lines = 4)

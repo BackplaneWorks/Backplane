@@ -227,6 +227,8 @@ struct DataSettingsPageView: View {
                             if let away = client.presence != nil ? client.presence?.line() : h.awayLine() {
                                 Text(away.text).dmono(11).foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)
                             }
+                            // the machines' versions, calm or not: here is where a person looks for it
+                            if let f = client.fleet?.line() { Text(f.text).dmono(11).foregroundStyle(f.attention ? BackplaneDesign.warn : BackplaneDesign.dim).accessibilityIdentifier("settings.home.fleet") }
                             if client.presenceStale { Text(Tr.k("presence.stale")).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("settings.home.stale") }
                             // what may be pressed is what the hub offers on the presence (an older hub: the home's own flag)
                             if client.presence?.offers("move_here") ?? h.canMoveHere {

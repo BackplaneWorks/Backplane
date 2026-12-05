@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The fleet bar for android-shots.sh: what the hub says, what the catalog makes of it, and which of a screen's texts is it.
   android-fleet.py hub < the rig's hold line     hub A's hello.fleet now, as JSON (null for one machine or while a version is unknown)
-  android-fleet.py words LANG < that JSON        the line a client draws from it (empty for null)
+  android-fleet.py words LANG [list] < that JSON the line a client draws from it (empty for null); `list`: on its list, so empty for a calm line too
   android-fleet.py bar LANG TEXTS                the lines of a screen's text dump that are a fleet bar (a catalog `fleet.*` line with any values;
                                                  the app has no resource ids, so the bar is known by its words)
   android-fleet.py has LANG KEY TEXTS            0 when a line of the dump (or one line of a text of several) is the catalog's KEY with any values
@@ -41,7 +41,7 @@ elif cmd == "words":
         f = json.load(sys.stdin)
     except Exception:
         f = None
-    if isinstance(f, dict) and f.get("label_key"):
+    if isinstance(f, dict) and f.get("label_key") and not (len(sys.argv) > 3 and sys.argv[3] == "list" and f.get("calm")):
         v = catalog(sys.argv[2]).get(f["label_key"], f["label_key"])
         for a in f.get("args", []):
             v = v.replace("{" + str(a.get("k")) + "}", str(a.get("v")))

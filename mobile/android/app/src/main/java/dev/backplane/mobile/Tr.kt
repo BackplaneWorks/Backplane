@@ -66,7 +66,11 @@ object Tr {
             else -> parsedEn.getOrPut(i) { Icu.parse(Msg.en[i]) }
         }
     }
-    private val variants: List<Icu.Variant> by lazy { Msg.templates.flatMap { i -> Icu.variants(i, Icu.parse(Msg.en[i])) }.sortedByDescending { it.letters } }
+    // most specific first; where two say the same English ("{n} files changed": the shared line and the desktop rail's badge), the shared
+    // line is the one a hub writes for a phone, so the desktop client's own keys (`gpui.`) come after it
+    private val variants: List<Icu.Variant> by lazy {
+        Msg.templates.flatMap { i -> Icu.variants(i, Icu.parse(Msg.en[i])) }.sortedWith(compareByDescending<Icu.Variant> { it.letters }.thenBy { Msg.keys[it.key].startsWith("gpui.") })
+    }
 
     private fun translate(text: String, l: String): String? {
         whole(text, l)?.let { return it }
