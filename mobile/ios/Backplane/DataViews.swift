@@ -1925,14 +1925,15 @@ struct DataThreadView: View {
                 HStack(spacing: 8) {
                     if client.has("picker") || thread?.chip.isEmpty == false {
                         let pv = (thread?.provider).flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
+                        let modelLabel = Tr.modelChip(chip)
                         Button { modelSheet = true } label: {
                             HStack(spacing: 6) {
                                 if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
-                                Text(chip).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                                Text(modelLabel).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
                             }
                             .padding(.horizontal, 10).frame(minHeight: 40).dbox(fill: BackplaneDesign.panel)
                         }
-                            .buttonStyle(.plain).accessibilityLabel(Tr.ios_model_label(model: chip)).accessibilityIdentifier("data.thread.model")
+                            .buttonStyle(.plain).accessibilityLabel(Tr.ios_model_label(model: modelLabel)).accessibilityIdentifier("data.thread.model")
                     }
                     Spacer(minLength: 4)
                     if client.has("voice"), client.voice.always || client.voice.alwaysWanted {

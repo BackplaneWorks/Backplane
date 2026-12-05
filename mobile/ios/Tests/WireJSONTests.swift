@@ -136,6 +136,8 @@ for (lang, waiting, keep) in [
 ] {
     Tr.lang = lang
     let line = delivery?.line(bot: "Bub")
+    check(Tr.modelChip("claude / default / auto") == ["claude", Tr.k("ios.model.default"), Tr.k("model.level.auto")].joined(separator: " / "),
+          "model chip settings in \(lang)", "")
     check(line?.hasPrefix(waiting) == true && line?.contains("Bub") == true, "delivery in \(lang)", line ?? "")
     check(conflict?.visible == true && conflict?.prompt?.contains("Stencil") == true && conflict?.choices.first?.label == keep,
           "memory conflict in \(lang)", conflict?.prompt ?? "")
