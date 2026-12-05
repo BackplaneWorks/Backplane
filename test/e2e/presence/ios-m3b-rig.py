@@ -155,11 +155,21 @@ def conflict():
     m.stop("A")
     now = int(time.time())
     n0 = max([e.get("n", 0) for e in m.events(A) if e.get("$") == "UberOp" and e.get("uid") == uid and e.get("origin") == "local"] or [0])
-    ops = [
-        {"$": "UberOp", "uid": uid, "origin": "local", "n": n0 + 1, "stamp": "%010d.000000.local" % (now - 900), "op": json.dumps({"k": "mem", "key": "stencil", "value": "Order the stencil from the usual fab."}), "at": now - 900},
-        {"$": "UberOp", "uid": uid, "origin": "local", "n": n0 + 2, "stamp": "%010d.000000.local" % (now - 300), "op": json.dumps({"k": "mem", "key": "stencil", "value": "Order the stencil with the boards, 0.12 mm.", "ctx": "local.%d" % (n0 + 1)}), "at": now - 300},
-        {"$": "UberOp", "uid": uid, "origin": link, "n": 1, "stamp": "%010d.000000.%s" % (now - 240, link), "op": json.dumps({"k": "mem", "key": "stencil", "value": "Order the stencil later, after the fit check.", "ctx": "local.%d" % (n0 + 1)}), "at": now - 240},
-    ]
+    key, initial, local, remote = (
+        ("ステンシル", "いつもの工場に依頼する。", "基板と一緒に厚さ 0.12 mm で注文する。", "寸法を確認してから注文する。")
+        if os.environ.get("PRESENCE_MEMORY_LANG") == "ja"
+        else ("stencil", "Order from the usual fab.", "Order with the boards, 0.12 mm.", "Order after the fit check.")
+    )
+    def memory(origin, n, age, value, ctx=None):
+        op = {"k": "mem", "key": key, "value": value}
+        if ctx is not None:
+            op["ctx"] = ctx
+        return {"$": "UberOp", "uid": uid, "origin": origin, "n": n,
+                "stamp": "%010d.000000.%s" % (now - age, origin), "op": json.dumps(op), "at": now - age}
+    base = "local.%d" % (n0 + 1)
+    ops = [memory("local", n0 + 1, 900, initial),
+           memory("local", n0 + 2, 300, local, base),
+           memory(link, 1, 240, remote, base)]
     with open(os.path.join(A.home, "events.jsonl"), "a") as f:
         f.write("".join(json.dumps(o) + "\n" for o in ops))
     A = m.start("A")
@@ -175,8 +185,15 @@ def conflict():
         socket.close()
     say({"hold": "conflict", "base": A.base, "port": m.PORTS["A"], "token": A.root, "home": A.home, "uid": uid, "link": link, "seeded": ops,
          "conflicts": got.get("conflicts"), "data_hello_fields": sorted(hello),
-         "data_bots_list": directory, "legacy_uid": legacy, "setting_get": setting})
-    sys.stdin.read()
+         "data_bots_list": directory, "legacy_uid": legacy, "setting_get": setting,
+         "data_hello_uid": hello.get("memoryConflictUid"), "data_hello_conflicts": hello.get("memoryConflicts")})
+    for command in sys.stdin:
+        if command.strip() == "evidence":
+            resolution = next((e for e in reversed(m.events(A)) if e.get("$") == "UberOp" and
+                               e.get("uid") == uid and json.loads(e["op"]).get("resolve")), None)
+            say({"step": "memory-after", "data_reply": ask(A, "bot.memory.conflicts", {"uid": uid}),
+                 "resolution": {**resolution, "op": json.loads(resolution["op"])} if resolution else None})
+
 
 
 if __name__ == "__main__":

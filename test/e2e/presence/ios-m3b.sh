@@ -4,6 +4,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 HUB=$(realpath "${1:?hub binary}")
+MODE=${3:-all}
 OUT=$(mkdir -p "${2:?output directory}" && cd "$2" && pwd)
 M=${MAC_SSH:-$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/build/gpui/mac-ssh}
 export PRESENCE_PORT_A=${PRESENCE_PORT_A:-3995} PRESENCE_PORT_B=${PRESENCE_PORT_B:-3996}
@@ -59,12 +60,22 @@ hold() { sed -n '/^{"hold":/p' "$dir/transcript" | head -1; }
 field() { hold | jq -r ".$1"; }
 
 failed=0
-if start ios-memory-discovery "$HERE/ios-m3b-rig.py" conflict; then
-    hold | jq 'del(.token, .base, .home)' > "$OUT/ios-memory-discovery.hub.json"
-else
-    failed=1
+if [ "$MODE" = all ] || [ "$MODE" = memory ]; then
+    for lang in en ja; do
+        if PRESENCE_MEMORY_LANG=$lang start "ios-memory-$lang" "$HERE/ios-m3b-rig.py" conflict; then
+            hold | jq 'del(.token, .base, .home)' > "$OUT/ios-memory-$lang-before.hub.json"
+            field token | mac memory "$lang" "$PRESENCE_PORT_A" || failed=1
+            printf 'evidence\n' >&9
+            await_line memory-after
+            jq 'select(.step == "memory-after")' "$dir/transcript" > "$OUT/ios-memory-$lang-after.hub.json"
+            jq -e '.resolution != null and .data_reply.conflicts == []' "$OUT/ios-memory-$lang-after.hub.json" >/dev/null || failed=1
+        else
+            failed=1
+        fi
+        stop
+    done
 fi
-stop
+if [ "$MODE" = memory ]; then exit "$failed"; fi
 
 start ios-needs-ja "$HERE/states.py" hold prompt
 hold | python3 -I "$HERE/ios-hub-says.py" prompt > "$OUT/ios-needs-ja-before.hub.json"
