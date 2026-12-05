@@ -611,7 +611,7 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
         }
     }
     cards.extend(asks.iter().enumerate().map(|(i, a)| card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()))));
-    if let Some(msg) = notice {
+    if let Some(msg) = notice.filter(|_| !show_stale) {
         let c = |n: &str| theme::color(light, n);
         let banner = div()
             .w_full()

@@ -102,8 +102,8 @@ def main():
             {
                 "key": {"realm": "personal", "bot_id": "bot-bub", "action_id": "act-reserved"},
                 "term": 1,
-                "title_key": "task.title.thread.send",
-                "title_args": [],
+                "title_key": "task.title.thread.launch",
+                "title_args": [["project", "acme/psu"]],
                 "visible": True,
                 "input_digest": "d0",
                 "state": "reserved",
@@ -182,8 +182,8 @@ def main():
             {
                 "key": {"realm": "personal", "bot_id": "bot-bub", "action_id": "act-unknown"},
                 "term": 1,
-                "title_key": "task.title.thread.send",
-                "title_args": [],
+                "title_key": "task.title.thread.launch",
+                "title_args": [["project", "acme/psu"]],
                 "visible": True,
                 "input_digest": "d3",
                 "state": "outcome_unknown",
@@ -291,6 +291,26 @@ def main():
                 7.0,
             ),
             (
+                "gpui-approval-stale-en-1440",
+                1440,
+                900,
+                "en",
+                "C.UTF-8",
+                [
+                    {"select": 0},
+                    {"wait": 1000},
+                    {"type": "approve: kicad-cli pcb erc acme/psu.kicad_pcb"},
+                    {"send": True},
+                    {"wait": 3000},
+                    {"pointer": "ask:0:longer"},
+                    {"wait": 800},
+                    {"pointer": "ask:0:longer:24h"},
+                    {"pointer": "ask:0:longer:7d"},
+                    {"wait": 12000},
+                ],
+                8.5,
+            ),
+            (
                 "gpui-bot-tasks-en-1440",
                 1440,
                 900,
@@ -351,7 +371,10 @@ def main():
                 7.0,
             ),
         ]
+        only = os.environ.get("GPUI_SHOT_ONLY", "").strip()
         for idx, (name, w, h, lang, locale, steps, sleep_s) in enumerate(shots_plan):
+            if only and name != only:
+                continue
             disp = f":{N + idx}"
             sub = tempfile.mkdtemp(prefix="pg-", dir=run_dir)
             os.chmod(sub, 0o700)

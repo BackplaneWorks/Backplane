@@ -246,13 +246,13 @@ pub fn bar(cx: &mut Context<Backplane>, light: bool, bot: &Value) -> Option<AnyE
     if bot["kind"] != "bot" { return None; }
     let c = |n: &str| theme::color(light, n);
     let on = bot["navTab"].as_str().or(bot["tab"].as_str()).unwrap_or("chat").to_string();
-    let mut strip = div().flex().gap_1();
-    for (i, t) in tabs(bot, "tabs").into_iter().enumerate() { let is = t.id == on; strip = strip.child(btn(cx, light, format!("btab-{i}"), trs(&t.label), is, tab_cmd, t.id)); }
+    let mut strip = div().id("bot-tab-strip").flex_1().min_w_0().overflow_x_scroll().flex().items_center().gap_1();
+    for (i, t) in tabs(bot, "tabs").into_iter().enumerate() { let is = t.id == on; strip = strip.child(div().flex_shrink_0().child(btn(cx, light, format!("btab-{i}"), trs(&t.label), is, tab_cmd, t.id))); }
     let subs = subtabs(bot);
     // the tabs in a band of their own, the sub-tabs in the next: the first row never moves when a tab has sub-tabs
-    let mut col = div().h(px(bar_h(bot))).flex_shrink_0().px_3().flex().flex_col().border_b_1().border_color(c("line")).bg(c("bg"))
-        .child(div().h(px(BAR_H * crate::scale::s())).flex_shrink_0().flex().gap_2().items_center().child(strip).children(super::badge::place(light, &bot["mark"], "", "bot-bar")));
-    if !subs.is_empty() { let cur = string(bot, "tab"); col = col.child(div().flex_1().flex().items_center().gap_1().children(subs.into_iter().enumerate().map(|(i, t)| { let is = t.id == cur; btn(cx, light, format!("bsub-{i}"), trs(&t.label), is, tab_cmd, t.id) }).collect::<Vec<_>>())); }
+    let mut col = div().w_full().min_w_0().overflow_hidden().h(px(bar_h(bot))).flex_shrink_0().px_3().flex().flex_col().border_b_1().border_color(c("line")).bg(c("bg"))
+        .child(div().w_full().min_w_0().h(px(BAR_H * crate::scale::s())).flex_shrink_0().flex().gap_2().items_center().child(strip).children(super::badge::place(light, &bot["mark"], "", "bot-bar")));
+    if !subs.is_empty() { let cur = string(bot, "tab"); col = col.child(div().w_full().min_w_0().flex_1().flex().items_center().gap_1().children(subs.into_iter().enumerate().map(|(i, t)| { let is = t.id == cur; div().flex_shrink_0().child(btn(cx, light, format!("bsub-{i}"), trs(&t.label), is, tab_cmd, t.id)) }).collect::<Vec<_>>())); }
     Some(col.into_any_element())
 }
 

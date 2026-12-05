@@ -125,9 +125,36 @@ export function renderPreDispatch(pd: PreDispatchView | null | undefined): HTMLE
   return el;
 }
 
+function preDispatchStatement(machine: string, project: string, locale = getLocale()): string {
+  if (locale === "ja") return `${machine} で ${project} を使って実行されます。`;
+  if (locale === "es") return `Se ejecutará en ${machine} usando ${project}.`;
+  return `Will run on ${machine} using ${project}.`;
+}
+
+function preDispatchStatusForRow(
+  row: TaskRowView,
+  preDispatch?: PreDispatchView | null,
+): string | null {
+  if (row.state !== "reserved") return null;
+  const machine = preDispatch?.machine?.name || row.machine?.name || "";
+  if (!machine) return null;
+  const pdProj = preDispatch?.args?.find((a) => a.k === "project")?.v;
+  const rowProj = row.title_args?.find((a) => a.k === "project")?.v;
+  const project =
+    (typeof pdProj === "string" && pdProj) ||
+    (typeof rowProj === "string" && rowProj) ||
+    "";
+  if (!project) return null;
+  return preDispatchStatement(machine, project);
+}
+
 /** Render one remote task row (machine chip, keyed title, keyed status, optional reason, allowed actions). */
-export function renderTaskRow(row: TaskRowView, cb: TaskRowCallbacks): HTMLElement | null {
-  const statusText = formatKeyedLine(row.label_key, row.args);
+export function renderTaskRow(
+  row: TaskRowView,
+  cb: TaskRowCallbacks,
+  preDispatch?: PreDispatchView | null,
+): HTMLElement | null {
+  const statusText = preDispatchStatusForRow(row, preDispatch) || formatKeyedLine(row.label_key, row.args);
   if (!statusText) return null;
   const titleText = formatKeyedLine(row.title_key, row.title_args);
   const reasonText = row.reason_code ? formatKeyedLine(row.reason_code) : null;
@@ -237,14 +264,20 @@ export function renderTaskList(
 ): HTMLElement {
   const wrap = document.createElement("div");
   wrap.className = "bp-task-list";
-  const pdEl = renderPreDispatch(preDispatch);
-  if (pdEl) wrap.appendChild(pdEl);
 
   const active = rows.filter((r) => r.state !== "succeeded" && r.state !== "cancelled");
   const finished = rows.filter((r) => r.state === "succeeded" || r.state === "cancelled");
+  const hasReserved = active.some((r) => r.state === "reserved");
+  if (!hasReserved) {
+    const pdEl = renderPreDispatch(preDispatch);
+    if (pdEl) wrap.appendChild(pdEl);
+  }
 
+  let usedPreDispatch = false;
   for (const row of active) {
-    const el = renderTaskRow(row, cb);
+    const usePd = !usedPreDispatch && row.state === "reserved" ? preDispatch : null;
+    if (usePd) usedPreDispatch = true;
+    const el = renderTaskRow(row, cb, usePd);
     if (el) wrap.appendChild(el);
   }
   if (finished.length > 0) {

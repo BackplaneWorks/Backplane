@@ -203,6 +203,27 @@ pub fn task_row_model(v: &Value) -> Option<TaskRowModel> {
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(String::from);
+    let status = if state == "reserved" {
+        let proj = v["title_args"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|a| a["k"].as_str() == Some("project"))
+                    .and_then(|a| a["v"].as_str())
+            })
+            .filter(|s| !s.trim().is_empty());
+        if let (Some(mach), Some(project)) = (machine_name.as_deref(), proj) {
+            match i18n::active_lang() {
+                i18n::Lang::Ja => format!("{mach} で {project} を使って実行されます。"), // i18n-ok: inline ja pre-dispatch statement
+                i18n::Lang::Es => format!("Se ejecutará en {mach} usando {project}."), // i18n-ok: inline es pre-dispatch statement
+                i18n::Lang::En => format!("Will run on {mach} using {project}."), // i18n-ok: inline en pre-dispatch statement
+            }
+        } else {
+            status
+        }
+    } else {
+        status
+    };
     let mut actions = Vec::new();
     for act in v["allowed_actions"].as_array().into_iter().flatten() {
         let Some(id) = act["id"].as_str() else { continue };
@@ -257,18 +278,23 @@ pub fn render_task_rows(
     let c = |n: &str| theme::color(light, n);
     let mut list = div().flex().flex_col().gap_2().w_full();
 
-    if let Some(pd_text) = pre_dispatch.and_then(pre_dispatch_text) {
-        list = list.child(
-            div()
-                .px_3()
-                .py_1()
-                .border_1()
-                .border_color(c("line"))
-                .bg(c("panel"))
-                .text_size(scale::tpx(12.))
-                .text_color(c("dim"))
-                .child(pd_text),
-        );
+    let has_reserved = rows
+        .iter()
+        .any(|r| r["state"].as_str() == Some("reserved"));
+    if !has_reserved {
+        if let Some(pd_text) = pre_dispatch.and_then(pre_dispatch_text) {
+            list = list.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .border_1()
+                    .border_color(c("line"))
+                    .bg(c("panel"))
+                    .text_size(scale::tpx(12.))
+                    .text_color(c("dim"))
+                    .child(pd_text),
+            );
+        }
     }
 
     let mut active_rows: Vec<&Value> = Vec::new();
