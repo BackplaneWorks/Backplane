@@ -26,8 +26,10 @@ pub(super) async fn post(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: &str)
     let url = sync.peering.table.with(|p| p.url(link));
     if url.is_empty() { return (0, String::new()) }
     let r = super::botnet::to_peer(&hub.cfg.home, &url, link, now(), "/far/rpc", true, &nonced(body)).await;
-    // the link's own answer says whether that machine is up, at once (the sidebar's "desktop is off"; mirror.rs also asks each minute)
-    hub.mirrors().set_away(link, unavailable(r.code)); hub.mirrors().publish(hub).await;
+    // the link's own answer says whether that machine is up, at once (the sidebar's "desktop is off"; mirror.rs also asks each minute),
+    // unless the peer announced a planned restart (`peer_draining`) whose grace window has not yet expired.
+    let away = unavailable(r.code) && !super::peerws::is_draining(&hub.cfg.home, link);
+    hub.mirrors().set_away(link, away); hub.mirrors().publish(hub).await;
     (r.code, r.body)
 }
 fn err(id: &Value, e: &str) -> Vec<Value> { vec![json!({"t":"reply","id":id,"ok":false,"error":e})] }

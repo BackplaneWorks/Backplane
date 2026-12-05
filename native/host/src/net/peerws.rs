@@ -561,10 +561,13 @@ pub async fn send_blob_chunk(
         return Some(Err(v["error"]
             .as_str()
             .map(str::to_string)
-            .unwrap_or_else(|| format!("blob chunk failed ({code})"))));
+            .unwrap_or_else(|| format!("the other machine did not take part of the file ({code})"))));
     }
     if v["ok"] != true {
-        return Some(Err(v["error"].as_str().unwrap_or("blob chunk refused").to_string()));
+        return Some(Err(v["error"]
+            .as_str()
+            .unwrap_or("the other machine refused part of the file")
+            .to_string()));
     }
     let have = v["result"]["at"].as_u64().unwrap_or(offset + data.len() as u64);
     let done = v["result"]["done"].as_bool().unwrap_or(false);
@@ -647,6 +650,18 @@ pub fn drain_info(home: &Path, link: &str) -> Option<(String, String, u64)> {
         r.draining.remove(&key);
     }
     None
+}
+
+#[cfg(test)]
+pub(crate) fn set_draining_for_test(home: &Path, link: &str, reason: &str, build: &str, dur: Duration) {
+    reg().lock().unwrap().draining.insert(
+        (home.to_path_buf(), link.to_string()),
+        DrainState {
+            reason: reason.to_string(),
+            build: build.to_string(),
+            until: std::time::Instant::now() + dur,
+        },
+    );
 }
 
 /// Accept an inbound `/far/ws` WebSocket upgrade on the hub's HTTP listener.
@@ -1090,6 +1105,8 @@ mod tests {
 
         let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
         let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+        a.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sa.clone(), false)));
+        b.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sb.clone(), false)));
         start(&a.hub, sa.clone());
         start(&b.hub, sb.clone());
 
@@ -1175,6 +1192,19 @@ mod tests {
             super::super::farblob::staged(&b.home, &link_id, &sha_hex).as_deref(),
             Some(blob_bytes.as_slice()),
             "B staged exact 512 KiB raw binary blob with zero base64"
+        );
+
+        // 4b. End-to-end farblob::upload() with a > 1 MiB multi-chunk payload over /far/ws v2 TAG_BLOB.
+        let big_blob: Vec<u8> = (0..((1 << 20) + (256 << 10)))
+            .map(|i| ((i * 131 + 7) % 251) as u8)
+            .collect();
+        let big_sha = super::super::farblob::upload(&a.hub, &link_id, &big_blob)
+            .await
+            .expect("multi-chunk > 1 MiB farblob::upload succeeded over /far/ws v2");
+        assert_eq!(
+            super::super::farblob::staged(&b.home, &link_id, &big_sha).as_deref(),
+            Some(big_blob.as_slice()),
+            "B staged exact 1.25 MiB multi-chunk blob via farblob::upload"
         );
 
         // 5. TAG_OPS and TAG_EXEC_STREAM dispatch to registered handlers.
@@ -1309,5 +1339,52 @@ mod tests {
             .expect("server read first byte");
         assert_eq!(first_byte, 0x16, "expected TLS ClientHello record (0x16) on https:// peer");
         srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn draining_peer_is_not_marked_away_until_grace_window_expires() {
+        use crate::net::{farstore::FarStore, peering::tests::node_extra};
+
+        let a = node_extra("peerws-drain-a", false, false, None).await;
+        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        a.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sa.clone(), false)));
+        // Register a peer pointing at a closed loopback port (not in the in-memory mock) so
+        // rpc::post & mirror::ask_origins fail with unavailable/away.
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        let link_id = "peer-drain-dead".to_string();
+        sa.peering.table.from_lines(
+            &[
+                json!({"$":"PeerSet","id":link_id,"name":"dead-b","url":format!("http://127.0.0.1:{closed_port}"),"at":1}).to_string(),
+                json!({"$":"SettingSet","key":format!("peer.own.{link_id}"),"value":"pair","at":1}).to_string(),
+            ],
+            1,
+        );
+        a.hub.mirrors().set_away(&link_id, false);
+
+        // While draining grace window is active, neither rpc::post nor mirror::ask_origins flips the peer to away.
+        set_draining_for_test(&a.home, &link_id, "build", "20261205-abc1234", Duration::from_millis(250));
+        let (code, _) = crate::net::rpc::post(&sa, &a.hub, &link_id, &json!({"id":0,"m":"home.state","p":{}}).to_string()).await;
+        assert!(crate::net::rpc::unavailable(code));
+        assert!(
+            a.hub.mirrors().away_since(&link_id).is_none(),
+            "rpc::post must not mark a draining peer away during its grace window"
+        );
+        crate::mirror::ask_origins(&a.hub, &link_id).await;
+        assert!(
+            a.hub.mirrors().away_since(&link_id).is_none(),
+            "mirror::ask_origins must not mark a draining peer away during its grace window"
+        );
+
+        // Once the grace window expires, the peer is no longer draining and flips to away on failed RPC.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!is_draining(&a.home, &link_id));
+        let (code2, _) = crate::net::rpc::post(&sa, &a.hub, &link_id, &json!({"id":0,"m":"home.state","p":{}}).to_string()).await;
+        assert!(crate::net::rpc::unavailable(code2));
+        assert!(
+            a.hub.mirrors().away_since(&link_id).is_some(),
+            "expired draining peer must flip to away when still unreachable"
+        );
     }
 }
