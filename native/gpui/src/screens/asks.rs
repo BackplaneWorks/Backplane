@@ -558,8 +558,7 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
                             .hover(|s| s.opacity(0.85))
                             .child(crate::approval_cards_view::change_link_label())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_settings(cx);
-                                cx.notify();
+                                crate::screens::settings::open_permissions(this, cx);
                             })),
                     )
                     .child(

@@ -10,6 +10,28 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
+use std::cell::RefCell;
+
+thread_local! {
+    static LIVE_GRANTS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    static ARMED_REVOKE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Update the live Settings › Permissions grants cache from `approval.grants.get` / `approval.grants.revoke`.
+pub fn set_grants_data(v: &Value) {
+    let list = v
+        .get("grants")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    LIVE_GRANTS.with(|g| *g.borrow_mut() = list);
+    ARMED_REVOKE.with(|a| *a.borrow_mut() = None);
+}
+
+/// Request fresh grants from the hub (`approval.grants.get`).
+pub fn fetch_grants_cmd() -> Command {
+    Command::Rpc("approval.grants.get".into(), Secret(json!({})), "approval-grants")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalScopeModel {
@@ -426,6 +448,129 @@ pub fn change_link_label() -> &'static str {
         "ja" => "変更",
         _ => "Change",
     }
+}
+
+/// Render the live Settings › Permissions grants list in GPUI with two-press Revoke confirmation.
+pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> {
+    let c = |n: &str| theme::color(light, n);
+    let grants = LIVE_GRANTS.with(|g| g.borrow().clone());
+    let armed = ARMED_REVOKE.with(|a| a.borrow().clone());
+    let mut out: Vec<AnyElement> = Vec::new();
+    if grants.is_empty() {
+        let empty = keyed_line("permissions.grants.empty", None, true).unwrap_or_else(|| {
+            match i18n::tag() {
+                "es" => "No hay permisos activos.",
+                "ja" => "有効な許可はありません。",
+                _ => "No active permission grants.",
+            }
+            .to_string()
+        });
+        out.push(
+            div()
+                .py_4()
+                .text_size(scale::tpx(12.))
+                .text_color(c("dim"))
+                .child(empty)
+                .into_any_element(),
+        );
+        return out;
+    }
+    for (idx, g) in grants.iter().enumerate() {
+        let Some(m) = grant_row_model(g) else {
+            continue;
+        };
+        let is_armed = armed.as_deref() == Some(m.id.as_str());
+        let title = match &m.project_name {
+            Some(p) => format!("{} · {}", m.tool, p),
+            None => m.tool.clone(),
+        };
+        let mut row = div()
+            .id(SharedString::from(format!("perm-grant-{idx}")))
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .py_3()
+            .border_b_1()
+            .border_color(c("line"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(scale::tpx(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c("text"))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(scale::tpx(11.))
+                            .text_color(c("dim"))
+                            .child(m.meta_line),
+                    ),
+            );
+        if m.can_revoke {
+            let gid = m.id.clone();
+            let btn_lbl = if is_armed {
+                keyed_line("permissions.grants.revoke.confirm", None, true).unwrap_or_else(|| {
+                    match i18n::tag() {
+                        "es" => "Revocar: pulsa otra vez",
+                        "ja" => "もう一度押して取り消す",
+                        _ => "Revoke: press again",
+                    }
+                    .to_string()
+                })
+            } else {
+                keyed_line("permissions.grants.revoke", None, true).unwrap_or_else(|| {
+                    match i18n::tag() {
+                        "es" => "Revocar",
+                        "ja" => "取り消す",
+                        _ => "Revoke",
+                    }
+                    .to_string()
+                })
+            };
+            let rect_name = format!("perm-revoke:{idx}");
+            let mut btn = div()
+                .id(SharedString::from(format!("perm-revoke-btn-{idx}")))
+                .px_3()
+                .py_1()
+                .border_1()
+                .border_color(if is_armed { c("bad") } else { c("line") })
+                .bg(if is_armed { c("panel") } else { c("raise") })
+                .text_size(scale::tpx(12.))
+                .text_color(if is_armed { c("bad") } else { c("text") })
+                .cursor_pointer()
+                .hover(|s| s.bg(c("panel")))
+                .child(btn_lbl)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let already = ARMED_REVOKE.with(|a| a.borrow().as_deref() == Some(gid.as_str()));
+                    if already {
+                        ARMED_REVOKE.with(|a| *a.borrow_mut() = None);
+                        let _ = this.tx.try_send(Command::Rpc(
+                            "approval.grants.revoke".into(),
+                            Secret(json!({"id": gid})),
+                            "approval-grant-revoke",
+                        ));
+                    } else {
+                        ARMED_REVOKE.with(|a| *a.borrow_mut() = Some(gid.clone()));
+                    }
+                    cx.notify();
+                }));
+            if crate::art::rects_on() {
+                btn = btn.relative().child(crate::art::probe_rect(rect_name));
+            }
+            row = row.child(btn);
+        }
+        out.push(row.into_any_element());
+    }
+    out
 }
 
 #[cfg(test)]

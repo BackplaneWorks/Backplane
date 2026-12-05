@@ -97,7 +97,7 @@ impl Echo {
 #[derive(Default)]
 pub struct SettingsUi { pub accounts: bool, pub nav: Vec<(String, String)>, /** page -> its group's name (the hub's `group`) */ pub groups: HashMap<String, String>, /** page -> each of its rows' label, note and search words (the hub's `words`, `notes` and `also`): what the search finds besides titles */ pub finds: HashMap<String, Vec<Find>>,
     /** page -> its other names (the hub's `aka`, one a line): found by the search as its title is */ pub akas: HashMap<String, Vec<String>>, pub page: String, pub q: String, pub search: Option<Entity<Composer>>, pub auto: bool, pub open_local: bool,
-    /** the Keyboard page of this device */ pub keys: bool, /** the Hubs page of this device */ pub hubs: bool, /** the pages whose Advanced fold is open (while the app runs) */ pub adv: HashSet<String>,
+    /** the Keyboard page of this device */ pub keys: bool, /** the Hubs page of this device */ pub hubs: bool, /** the Permissions grants page */ pub permissions: bool, /** the pages whose Advanced fold is open (while the app runs) */ pub adv: HashSet<String>,
     /** the rows' scroll: a page opens at its top */ pub scroll: ScrollHandle, /** the hub page last shown (its title), to tell when it changes */ pub shown: String,
     /** the search's results highlighted by Up and Down (Enter opens it) */ pub hit: usize, /** a result or a page was opened since the search last changed: the page shows, not the results */ pub landed: bool,
     /** a result pressed: its page, label and which row of that label it is, until the page draws it (`land`) */ pub pending: Option<(String, String, usize)>,
@@ -313,7 +313,7 @@ const NAV_LINE: f32 = 1.618;
 pub fn nav_icon(page: &str) -> &'static str {
     match page { "appearance" => "sun", "threads" => "message-square", "git" => "git-branch", "notifications" => "bell", "agents" => "cpu", "mcp" => "plug", "skills" => "zap", "writing" => "square-pen", "cad" => "circuit-board", "ordering" => "shopping-cart",
         "devices" => "link", "network" => "globe", "browser" => "external-link", "voice" => "mic", "keys" => "code", "timezone" => "clock", "rules" => "circle-check", "usage" => "gauge", "about" => "book", "privacy" => "file-text",
-        "machines" => "terminal", "mouse" => "zoom-in", "setup" => "wrench", "developer" => "flask-conical", "@device" => "settings", "@keys" => "settings", "@hubs" => "globe", "@accounts" => "user", _ => "settings" }
+        "machines" => "terminal", "mouse" => "zoom-in", "setup" => "wrench", "developer" => "flask-conical", "@device" => "settings", "@keys" => "settings", "@hubs" => "globe", "@accounts" => "user", "@permissions" => "circle-check", _ => "settings" }
 }
 /// The hub shows its page menu (rows that are each one `settings-page` button naming a page) or one page (its first row is the way back).
 #[derive(Debug, PartialEq)]
@@ -466,12 +466,12 @@ pub fn nav_lines(nav: &[(String, String)], groups: &HashMap<String, String>, fin
     let has = |p: &str| nav.iter().any(|(id, _)| id == p);
     for (page, title) in nav {
         let head = groups.get(page).map_or(HUB, String::as_str);
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "agents" { put(head, "@accounts", "Accounts", &[]); }
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "agents" { put(head, "@accounts", "Accounts", &[]); put(head, "@permissions", "Permissions", &[]); }
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "mouse" { put(head, "@keys", "Keyboard", &pairs("@keys")); }
         put(head, page, title, &pairs(page));
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "machines" { put(head, "@hubs", "Hubs", &[]); }
     }
-    /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("agents") { put(HERE, "@accounts", "Accounts", &[]); }
+    /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("agents") { put(HERE, "@accounts", "Accounts", &[]); put(HERE, "@permissions", "Permissions", &[]); }
     /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("mouse") { put(HERE, "@keys", "Keyboard", &pairs("@keys")); }
     /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("machines") { put(HERE, "@hubs", "Hubs", &[]); }
     for (_, id, title) in LOCAL_PAGES { if !id.starts_with('@') && !has(id) { put(HERE, id, title, &pairs(id)); } }
@@ -641,7 +641,7 @@ fn send_field(this: &mut Backplane, f: &Field, cx: &mut Context<Backplane>) {
 fn nav_el_id(id: &str) -> String { format!("set-nav-{id}") }
 /// Send every field's pending (coalesced) text now: called before any button action, so a fast press never overtakes the last keystrokes.
 /// A hub page of the nav, chosen (a click, or the e2e `click` on `set-nav:<page>`): what is typed goes first, then the hub is asked for the page.
-pub fn go_page(this: &mut Backplane, p: &str) { flush_fields(this); this.screens.focus_settings = true; let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = false; ui.hubs = false; ui.accounts = false; ui.page = p.to_string(); ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui); let _ = this.tx.try_send(Command::Action("settings-page".into(), p.to_string()));
+pub fn go_page(this: &mut Backplane, p: &str) { flush_fields(this); this.screens.focus_settings = true; let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = false; ui.hubs = false; ui.accounts = false; ui.permissions = false; ui.page = p.to_string(); ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui); let _ = this.tx.try_send(Command::Action("settings-page".into(), p.to_string()));
     // Usage opens with each account's limit bars over the totals: the hub's accounts read again (and each signed-in account's usage, at most every 5 minutes)
     if p == "usage" { super::accounts::list(this); super::accounts::refresh_usage(this); } }
 /// Where the gear opens Settings: the page it was on when it shut (`left`, this run of the app), else Appearance; as (hub page, Keyboard,
@@ -656,9 +656,15 @@ pub fn open_nav(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     let id = if id == "@device" { "appearance" } else { id };
     if !id.starts_with('@') { go_page(this, id); cx.notify(); return }
     flush_fields(this); this.screens.focus_settings = true;
-    let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = id == "@keys"; ui.hubs = id == "@hubs"; ui.accounts = id == "@accounts"; ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui);
+    let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = id == "@keys"; ui.hubs = id == "@hubs"; ui.accounts = id == "@accounts"; ui.permissions = id == "@permissions"; ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui);
     if id == "@accounts" { super::accounts::open_page(this, cx); }
+    if id == "@permissions" { let _ = this.tx.try_send(crate::approval_cards_view::fetch_grants_cmd()); }
     cx.notify();
+}
+/// Open Settings directly to the Permissions grants page (used by the approval grant strip's Change link).
+pub fn open_permissions(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    if !is_open(this) { this.open_settings(cx); }
+    open_nav(this, "@permissions", cx);
 }
 /// The rows scrolled back to their top: a page opens there, never at the offset the page before had.
 fn to_top(ui: &SettingsUi) { ui.scroll.set_offset(point(px(0.), px(0.))); }
@@ -1039,7 +1045,7 @@ pub fn on_press(this: &mut Backplane, b2: &Btn, cx: &mut Context<Backplane>) {
 /// Settings shut (the ×, Esc, a click outside): this device's page and the accounts page at once, and the hub's pages when it has them open.
 pub fn close(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let hub = this.data["settings"].is_object(); let left = current(this);
-    let ui = &mut this.screens.settings_ui; ui.left = left; ui.refused = None; ui.open_local = false; ui.keys = false; ui.accounts = false; ui.hubs = false; ui.pending = None; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui);
+    let ui = &mut this.screens.settings_ui; ui.left = left; ui.refused = None; ui.open_local = false; ui.keys = false; ui.accounts = false; ui.hubs = false; ui.permissions = false; ui.pending = None; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui);
     this.screens.acct.menu = false;
     if hub { let _ = this.tx.try_send(Command::Action("flag".into(), "settings".into())); }
     cx.notify();
@@ -1054,10 +1060,11 @@ pub struct PageRows { pub page: String, pub on_page: bool, pub title_now: String
 pub fn page_rows(settings: &Value, ui: &SettingsUi, local: &crate::local::Local, dev_rows: &[Row]) -> PageRows {
     let hub_on = settings.is_object();
     let on_acct = ui.accounts;
-    let on_hubs = ui.hubs && !on_acct;
-    let on_keys = ui.keys && !on_acct && !on_hubs;
+    let on_perms = ui.permissions && !on_acct;
+    let on_hubs = ui.hubs && !on_acct && !on_perms;
+    let on_keys = ui.keys && !on_acct && !on_hubs && !on_perms;
     let mut rows = parse(settings);
-    let on_page = hub_on && !on_keys && !on_acct && !on_hubs && matches!(shown(&rows), Shown::Page) && !hub_behind(ui, &rows[0].label);
+    let on_page = hub_on && !on_keys && !on_acct && !on_hubs && !on_perms && matches!(shown(&rows), Shown::Page) && !hub_behind(ui, &rows[0].label);
     let title_now = if on_page { rows[0].label.clone() } else { String::new() };
     let page = page_shown(ui, &title_now, on_keys);
     // About and updates (an older hub's Network and updates, and About): this computer's app beside the hub's version; with the hub's update rows
@@ -1069,7 +1076,7 @@ pub fn page_rows(settings: &Value, ui: &SettingsUi, local: &crate::local::Local,
             rows.insert(at, r);
         }
     }
-    let dev = if on_acct || on_hubs { vec![] } else { device_section(&page, dev_rows) };
+    let dev = if on_acct || on_hubs || on_perms { vec![] } else { device_section(&page, dev_rows) };
     let more = if on_page { rows.len().saturating_sub(1 + MAX_ROWS) } else { 0 };
     // a hub page that holds this device's rows too: "This device" over them (drawn while the hub's rows are on their way too, so nothing moves
     // when they come), "Every device" over the hub's, unless the hub's part starts with a heading of its own (Notifications' "Notify me for").
@@ -1087,8 +1094,9 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let hub_on = settings.is_object();
     if !hub_on && !ui.open_local { return None; }
     let on_acct = ui.accounts;
-    let on_hubs = ui.hubs && !on_acct;
-    let on_keys = ui.keys && !on_acct && !on_hubs;
+    let on_perms = ui.permissions && !on_acct;
+    let on_hubs = ui.hubs && !on_acct && !on_perms;
+    let on_keys = ui.keys && !on_acct && !on_hubs && !on_perms;
     let c = |n: &str| theme::color(light, n);
     let mut dev_rows = device_rows(local);
     mark_device(&mut dev_rows, &device_rows(&crate::local::Local::default()));
@@ -1110,8 +1118,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     // the rarely needed rows (`adv`) after a fold line, in their order; ids by index over both, so no two rows share one
     let (main, folded): (Vec<usize>, Vec<usize>) = (0..list.len()).partition(|&i| !is_adv(&list[i]));
     let hubs_rows = super::hubpick::rows_on(hub_list, on_home);
-    let mut els: Vec<AnyElement> = if on_hubs { hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), r, i, fit.rows)).collect() } else if on_acct { super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts")) } else { main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }).collect() };
-    if !on_hubs && !on_acct && !folded.is_empty() {
+    let mut els: Vec<AnyElement> = if on_hubs { hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), r, i, fit.rows)).collect() } else if on_acct { super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts")) } else if on_perms { crate::approval_cards_view::render_permissions_page(cx, light) } else { main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }).collect() };
+    if !on_hubs && !on_acct && !on_perms && !folded.is_empty() {
         let open = adv_open(&list, &ui.q, ui.adv.contains(&page));
         els.push(adv_el(cx, light, &page, folded.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
         if open { els.extend(folded.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], main.len() + k, fit.rows); lit_el(i, e) })); }
@@ -1140,7 +1148,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         match line {
             NavLine::Head(h) => nav = nav.child(div().px_3().pt(px(if n == 0 { 2. } else { 8. })).pb(px(2.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(group_name(h).to_uppercase())),
             NavLine::Item { id, title, hits } => {
-                let on = match id.as_str() { "@keys" => on_keys, "@hubs" => on_hubs, "@accounts" => on_acct, p => !on_keys && !on_acct && !on_hubs && p == page };
+                let on = match id.as_str() { "@keys" => on_keys, "@hubs" => on_hubs, "@accounts" => on_acct, "@permissions" => on_perms, p => !on_keys && !on_acct && !on_hubs && !on_perms && p == page };
                 let none = searching && hits.is_empty();
                 // each entry its own element id, this app's pages keeping their `@`: the hub's API keys page is `keys`, and Keyboard as `set-nav-keys` too
                 // took its clicks (two elements of one id: the press went to Keyboard's, so the API keys row never opened)
@@ -1159,7 +1167,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         }
     }
     if !hub_on && ui.q.trim().is_empty() { nav = nav.child(div().px_3().pt_2().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("The hub's other settings open here when it serves them."))); }
-    /* i18n-ok: drawn through trs by row_el, nav_title or the title */ let title = if on_hubs { "Hubs".to_string() } else if on_acct { "Accounts".to_string() } else if on_keys { "Keyboard".to_string() } else if on_page { title_now.clone() }
+    /* i18n-ok: drawn through trs by row_el, nav_title or the title */ let title = if on_hubs { "Hubs".to_string() } else if on_acct { "Accounts".to_string() } else if on_perms { "Permissions".to_string() } else if on_keys { "Keyboard".to_string() } else if on_page { title_now.clone() }
         else { ui.nav.iter().find(|(p, _)| *p == page).map(|(_, t)| t.clone()).or_else(|| LOCAL_PAGES.iter().find(|(_, p, _)| *p == page).map(|(_, _, t)| t.to_string())).unwrap_or_default() };
     // this app's own pages say where they are kept; a hub page says nothing (its rows are the hub's, under "Every device" beside this device's)
     // what the search found, in place of the page, while it holds something and nothing was opened from it since
@@ -1475,7 +1483,7 @@ mod tests {
     #[test] fn the_nav_draws_the_hubs_groups_and_a_search_keeps_every_page_with_what_it_found() {
         let all = lines_for("");
         assert_eq!(heads(&all), ["General", "Agents and tools", "Connect", "General", "System", "All devices (hub)", "This device"], "a page the hub put in no group goes under the hub's own name");
-        assert_eq!(ids(&all), ["appearance", "@accounts", "agents", "devices", "notifications", "privacy", "voice", "@keys", "@hubs"],
+        assert_eq!(ids(&all), ["appearance", "@accounts", "@permissions", "agents", "devices", "notifications", "privacy", "voice", "@keys", "@hubs"],
             "Accounts leads the group that holds Agents; a hub without Mouse or Machines has this app's pages for them at the end");
         assert!(all.iter().all(|l| !matches!(l, NavLine::Item { hits, .. } if !hits.is_empty())), "nothing is found while nothing is typed");
         // a search keeps the whole list, in place, and says how many it found on each page
@@ -1492,7 +1500,7 @@ mod tests {
         // a hub that names no groups (an older one): one list under the hub's name, Accounts before Agents, this app's pages at the end
         let nav = vec![("appearance".to_string(), "Appearance".to_string()), ("agents".to_string(), "Agents".to_string())];
         let old = nav_lines(&nav, &HashMap::new(), &HashMap::new(), &HashMap::new(), &HashMap::new(), "");
-        assert_eq!(heads(&old), ["All devices (hub)", "This device"]); assert_eq!(ids(&old), ["appearance", "@accounts", "agents", "@keys", "@hubs", "notifications", "privacy"]);
+        assert_eq!(heads(&old), ["All devices (hub)", "This device"]); assert_eq!(ids(&old), ["appearance", "@accounts", "@permissions", "agents", "@keys", "@hubs", "notifications", "privacy"]);
     }
     #[test] fn a_note_with_a_sentence_on_a_line_of_its_own_is_translated_line_by_line() {
         crate::i18n::with_lang("ja", || {
@@ -1539,9 +1547,9 @@ mod tests {
     #[test] fn the_nav_places_this_apps_pages_inside_the_hubs_groups() {
         let all = hub_lines("");
         assert_eq!(heads(&all), ["General", "Agents", "Workspace", "Connect", "System"]);
-        assert_eq!(ids(&all), ["appearance", "notifications", "threads", "@keys", "mouse", "@accounts", "agents", "keys", "mcp", "skills", "rules", "voice", "usage", "cad", "browser", "ordering",
-            "devices", "machines", "@hubs", "setup", "privacy", "about"], "Keyboard before Mouse and trackpad, Accounts before Agents, Hubs after Machines");
-        assert_eq!(ids(&all).len(), 22);
+        assert_eq!(ids(&all), ["appearance", "notifications", "threads", "@keys", "mouse", "@accounts", "@permissions", "agents", "keys", "mcp", "skills", "rules", "voice", "usage", "cad", "browser", "ordering",
+            "devices", "machines", "@hubs", "setup", "privacy", "about"], "Keyboard before Mouse and trackpad, Accounts and Permissions before Agents, Hubs after Machines");
+        assert_eq!(ids(&all).len(), 23);
         // no hub: the pages that hold this device's rows, and Hubs
         let none = nav_lines(&[], &HashMap::new(), &HashMap::new(), &HashMap::new(), &device_finds(&device_rows(&crate::local::Local::default())), "");
         assert_eq!(ids(&none), ["appearance", "notifications", "@keys", "@hubs", "privacy"]); assert_eq!(heads(&none), ["General", "Connect", "System"]);
