@@ -61,6 +61,8 @@ def main():
         {"$": "ProjectCreated", "id": "proj-psu", "title": "acme/psu", "root": psu_dir, "at": now_s - 300},
         {"$": "ThreadCreated", "id": "t-fix-drc", "project": "proj-psu", "title": "Fix DRC errors", "env": "local", "branch": "", "worktree": "", "provider": "claude", "model": "", "at": now_s - 280},
         {"$": "ModesSet", "id": "t-fix-drc", "runtime": "approval-required", "interaction": "default", "model": "", "at": now_s - 275},
+        {"$": "ThreadCreated", "id": "t-bub", "project": "", "title": "Bub", "env": "local", "branch": "", "worktree": "", "provider": "claude", "model": "", "at": now_s - 260},
+        {"$": "BotSet", "id": "bot-bub", "name": "Bub", "thread": "t-bub", "look": 0, "persona": "Hardware release bot", "at": now_s - 255},
     ]
     with open(os.path.join(hub_home, "events.jsonl"), "w") as f:
         for ev in events:
@@ -92,6 +94,63 @@ def main():
                 time.sleep(0.1)
         token_file = os.path.join(hub_home, "token")
         base_url = f"http://127.0.0.1:{port}"
+        # Seed live bots/actions.jsonl AFTER hub starts so running rows stay live for Request stop press.
+        bots_dir = os.path.join(hub_home, "bots")
+        os.makedirs(bots_dir, exist_ok=True)
+        now_ms = int(time.time() * 1000)
+        action_records = [
+            {
+                "key": {"realm": "personal", "bot_id": "bot-bub", "action_id": "act-running"},
+                "term": 1,
+                "title_key": "task.title.thread.launch",
+                "title_args": [["project", "acme/psu"]],
+                "visible": True,
+                "input_digest": "d1",
+                "state": "running",
+                "side_effecting": True,
+                "machine": {"mid": "m-lab", "name": "Lab Mac"},
+                "result_ref": None,
+                "result_summary": None,
+                "reason": None,
+                "created_at_ms": now_ms - 10_000,
+                "updated_at_ms": now_ms - 1_000,
+            },
+            {
+                "key": {"realm": "personal", "bot_id": "bot-bub", "action_id": "act-succeeded"},
+                "term": 1,
+                "title_key": "task.title.other",
+                "title_args": [["tool", "kicad_drc"]],
+                "visible": True,
+                "input_digest": "d2",
+                "state": "succeeded",
+                "side_effecting": True,
+                "machine": {"mid": "m-lab", "name": "Lab Mac"},
+                "result_ref": "m-lab~t-drc-1",
+                "result_summary": "0 errors",
+                "reason": None,
+                "created_at_ms": now_ms - 30_000,
+                "updated_at_ms": now_ms - 3_000,
+            },
+            {
+                "key": {"realm": "personal", "bot_id": "bot-bub", "action_id": "act-unknown"},
+                "term": 1,
+                "title_key": "task.title.thread.send",
+                "title_args": [],
+                "visible": True,
+                "input_digest": "d3",
+                "state": "outcome_unknown",
+                "side_effecting": True,
+                "machine": {"mid": "m-cloud", "name": "Cloud Hub West"},
+                "result_ref": None,
+                "result_summary": None,
+                "reason": "timeout",
+                "created_at_ms": now_ms - 45_000,
+                "updated_at_ms": now_ms - 5_000,
+            },
+        ]
+        with open(os.path.join(bots_dir, "actions.jsonl"), "w") as af:
+            for rec in action_records:
+                af.write(json.dumps(rec) + "\n")
         made = []
         shots_plan = [
             # (name, w, h, lang, locale, steps, sleep_s)
@@ -152,6 +211,39 @@ def main():
                     {"pointer": "perm-revoke:0"},
                     {"wait": 600},
                     {"pointer": "perm-revoke:0"},
+                    {"wait": 12000},
+                ],
+                7.0,
+            ),
+            (
+                "gpui-bot-tasks-en-1440",
+                1440,
+                900,
+                "en",
+                "C.UTF-8",
+                [{"wait": 1200}, {"pointer": "bot:Bub"}, {"wait": 12000}],
+                5.5,
+            ),
+            (
+                "gpui-bot-tasks-ja-1440",
+                1440,
+                900,
+                "ja",
+                "ja_JP.UTF-8",
+                [{"wait": 1200}, {"pointer": "bot:Bub"}, {"wait": 12000}],
+                5.5,
+            ),
+            (
+                "gpui-bot-tasks-after-stop-en-1440",
+                1440,
+                900,
+                "en",
+                "C.UTF-8",
+                [
+                    {"wait": 1200},
+                    {"pointer": "bot:Bub"},
+                    {"wait": 1800},
+                    {"pointer": "task-act:act-running:request_stop"},
                     {"wait": 12000},
                 ],
                 7.0,
