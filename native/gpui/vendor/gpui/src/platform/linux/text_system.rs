@@ -196,7 +196,9 @@ impl CosmicTextSystemState {
         for bytes in fonts {
             match bytes {
                 Cow::Borrowed(embedded_font) => {
-                    db.load_font_data(embedded_font.to_vec());
+                    db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(
+                        embedded_font,
+                    )));
                 }
                 Cow::Owned(bytes) => {
                     db.load_font_data(bytes);

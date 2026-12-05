@@ -448,12 +448,13 @@ impl Backplane {
         self.selected=raw.clone();
         self.input.update(cx,|input,cx|input.set(text,cx));
         // Stale-while-revalidate: the thread on screen goes into a small cache; a thread seen before is drawn from it at once and the hub's picture
-        // replaces it; one never seen shows its title (from the sidebar row) and "Loading…". Bounded at 32 threads.
+        // replaces it; one never seen shows its title (from the sidebar row) and "Loading…". Bounded at THREAD_CACHE_CAP threads.
         let cur=string(&self.data["thread"],"id");let cur=cur.rsplit_once('|').map_or(cur.as_str(),|(_,i)|i).to_string();
-        if !cur.is_empty()&&self.data["thread"]["loading"]!=true {let t=self.data["thread"].take();self.thread_cache.retain(|(k,_)|*k!=cur);self.thread_cache.insert(0,(cur,t));self.thread_cache.truncate(32);}
+        if !cur.is_empty()&&self.data["thread"]["loading"]!=true {let t=self.data["thread"].take();self.thread_cache.retain(|(k,_)|*k!=cur);self.thread_cache.insert(0,(cur,t));self.thread_cache.truncate(THREAD_CACHE_CAP);}
         if let Some(i)=self.thread_cache.iter().position(|(k,_)|*k==raw) {let (_,t)=self.thread_cache.remove(i);self.data["thread"]=t;self.thread_source="cache";}
         else {let title=self.thread_title(&raw);self.data["thread"]=serde_json::json!({"id":raw,"title":title,"entries":[],"loading":true});self.thread_source="placeholder";}
         self.timeline_show(&raw);
+        trim_allocator();
         let _=self.tx.try_send(Command::Select(id));self.want_focus=true;cx.notify();
     }
     fn thread_title(&self,raw:&str)->String {
@@ -570,7 +571,98 @@ pub(crate) fn window_options(bounds: Bounds<Pixels>, title: impl Into<SharedStri
     }
 }
 
+/// Max retained off-screen thread snapshots for stale-while-revalidate switching.
+pub(crate) const THREAD_CACHE_CAP: usize = 4;
+
+/// Return unused glibc heap pages to the OS (no-op outside Linux glibc).
+pub(crate) fn trim_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+/// Choose a hardware Vulkan ICD path on Linux from detected PCI vendor IDs + available ICD manifests,
+/// avoiding loading unused Mesa/LLVM/lavapipe ICDs (+49 MB RSS) when a hardware GPU is active.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn select_hardware_vulkan_icd(
+    vendors: &[&str],
+    has_nvidia_dev: bool,
+    available_icds: &[&str],
+) -> Option<String> {
+    let find = |suffix: &str| {
+        available_icds
+            .iter()
+            .find(|p| p.ends_with(suffix))
+            .map(|s| (*s).to_string())
+    };
+    if has_nvidia_dev && vendors.iter().any(|v| v.eq_ignore_ascii_case("0x10de")) {
+        if let Some(p) = find("nvidia_icd.json") {
+            return Some(p);
+        }
+    }
+    if vendors.iter().any(|v| v.eq_ignore_ascii_case("0x1002")) {
+        if let Some(p) = find("radeon_icd.json") {
+            return Some(p);
+        }
+    }
+    if vendors.iter().any(|v| v.eq_ignore_ascii_case("0x8086")) {
+        if let Some(p) = find("intel_icd.json") {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Process-start memory hygiene (must run at top of `main` before spawning threads or initializing Vulkan):
+/// 1. Cap glibc malloc arenas (prevents 30+ threads each retaining multi-MB arenas) and lower mmap threshold.
+/// 2. Narrow Vulkan ICD enumeration to the active hardware GPU when `VK_DRIVER_FILES`/`VK_ICD_FILENAMES` are unset.
+fn init_memory_hygiene() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("VK_DRIVER_FILES").is_none()
+        && std::env::var_os("VK_ICD_FILENAMES").is_none()
+    {
+        let mut vendors = Vec::new();
+        if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("card") && !name.contains('-') {
+                    if let Ok(v) = std::fs::read_to_string(entry.path().join("device/vendor")) {
+                        vendors.push(v.trim().to_string());
+                    }
+                }
+            }
+        }
+        let mut icds = Vec::new();
+        for dir in ["/etc/vulkan/icd.d", "/usr/share/vulkan/icd.d"] {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    if let Some(s) = entry.path().to_str() {
+                        if s.ends_with(".json") {
+                            icds.push(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let vendor_refs: Vec<&str> = vendors.iter().map(|s| s.as_str()).collect();
+        let icd_refs: Vec<&str> = icds.iter().map(|s| s.as_str()).collect();
+        let has_nvidia_dev = std::path::Path::new("/dev/nvidia0").exists();
+        if let Some(icd) = select_hardware_vulkan_icd(&vendor_refs, has_nvidia_dev, &icd_refs) {
+            // SAFETY: called single-threaded at the start of `main()` before spawning threads.
+            unsafe { std::env::set_var("VK_DRIVER_FILES", icd); }
+        }
+    }
+}
+
 fn main()->anyhow::Result<()> {
+    init_memory_hygiene();
     #[cfg(target_os="macos")] plat::adopt_app_bundle(); // Backplane.app's launcher named the app as this process's bundle (deploy/mac/launcher.c)
     #[cfg(feature="cef")]
     if let Some(code)=viewers::cef::subprocess(){std::process::exit(code);} // a CEF helper process (renderer, gpu...) is this executable run again
@@ -626,6 +718,15 @@ fn main()->anyhow::Result<()> {
             }
         }
         cx.activate(true);
+        // Return startup/font/shader-compile heap spikes to the OS once the window settles, and periodically while idle.
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            trim_allocator();
+            loop {
+                cx.background_executor().timer(Duration::from_secs(30)).await;
+                trim_allocator();
+            }
+        }).detach();
         // BACKPLANE_GPUI_LOOPTRACE: how late a 100 ms foreground timer wakes (the main loop's stall hunt; vendor/gpui x11 client logs the rest)
         if std::env::var_os("BACKPLANE_GPUI_LOOPTRACE").is_some() {cx.spawn(async move|cx|{loop{let t=Instant::now();cx.background_executor().timer(Duration::from_millis(100)).await;let late=t.elapsed().as_secs_f64()*1e3-100.;if late>50.{eprintln!("GPUI_LOOP {{\"what\":\"wake\",\"ms\":{late:.1},\"at_ms\":{}}}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|d|d.as_millis()));}}}).detach();}
         if let Some(secs)=exit_after {cx.spawn(async move|cx|{cx.background_executor().timer(Duration::from_secs_f64(secs)).await;let _=cx.update(|cx|cx.quit());}).detach();}
@@ -719,6 +820,41 @@ mod tests {
         assert!(
             hits[0].starts_with("main.rs:"),
             "expected the sole WindowOptions literal in main.rs, found: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn memory_budget_constants_stay_bounded() {
+        assert!(crate::screens::images::CACHE_BYTES <= 32 << 20, "image cache cap regressed");
+        assert!(crate::delta::BASES <= 4, "delta base cap regressed");
+        assert!(crate::THREAD_CACHE_CAP <= 4, "thread cache cap regressed");
+        assert!(crate::screens::timeline::PARSE_KEEP <= 512, "parse cache cap regressed");
+        assert!(crate::screens::plot::MAX_CHUNK_CACHE <= 512, "plot chunk cache cap regressed");
+    }
+
+    #[test]
+    fn hardware_vulkan_icd_selection_skips_lavapipe_and_unused_vendors() {
+        let icds = [
+            "/usr/share/vulkan/icd.d/lvp_icd.json",
+            "/usr/share/vulkan/icd.d/radeon_icd.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.json",
+            "/usr/share/vulkan/icd.d/intel_icd.json",
+        ];
+        assert_eq!(
+            crate::select_hardware_vulkan_icd(&["0x1002", "0x10de"], true, &icds).as_deref(),
+            Some("/usr/share/vulkan/icd.d/nvidia_icd.json")
+        );
+        assert_eq!(
+            crate::select_hardware_vulkan_icd(&["0x1002"], false, &icds).as_deref(),
+            Some("/usr/share/vulkan/icd.d/radeon_icd.json")
+        );
+        assert_eq!(
+            crate::select_hardware_vulkan_icd(&["0x8086"], false, &icds).as_deref(),
+            Some("/usr/share/vulkan/icd.d/intel_icd.json")
+        );
+        assert_eq!(
+            crate::select_hardware_vulkan_icd(&[], false, &icds),
+            None
         );
     }
 }

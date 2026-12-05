@@ -1323,7 +1323,7 @@ pub struct ParseCache {
     user_items: std::collections::HashMap<String, (u64, u64, Rc<Vec<UserSeg>>)>,
     tick: u64,
 }
-const PARSE_KEEP: usize = 2048;
+pub(crate) const PARSE_KEEP: usize = 512;
 fn fingerprint(text: &str, nodes: &[Value], extra: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut h); nodes.len().hash(&mut h); extra.hash(&mut h); h.finish()
