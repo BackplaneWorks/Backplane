@@ -292,8 +292,12 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
       return t("web.settings.limits", fallback);
     case "providers":
       return t("web.settings.providers", fallback);
-    case "permissions":
-      return trs("Permissions");
+    case "permissions": {
+      const lang = getLocale();
+      if (lang === "ja") return "権限";
+      if (lang === "es") return "Permisos";
+      return "Permissions";
+    }
     case "skills":
       return t("settings.skills", fallback);
     case "ring":
@@ -303,6 +307,17 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
     case "home":
       return t("bots.machines", fallback);
   }
+}
+
+function pageSubtitle(meta: SettingsPageMeta): string {
+  if (meta.id === "home") return t("web.machines.sub", meta.subtitle);
+  if (meta.id === "permissions") {
+    const lang = getLocale();
+    if (lang === "ja") return "確認なしでエージェントに許可した操作です。いつでも取り消せます。";
+    if (lang === "es") return "Lo que has permitido que los agentes hagan sin preguntar. Puedes revocarlo en cualquier momento.";
+    return "What you have allowed agents to do without asking. Revoke any of these at any time.";
+  }
+  return meta.subtitle;
 }
 
 export class SettingsModal {
@@ -1044,7 +1059,7 @@ export class SettingsModal {
     h3.textContent = pageTitle(meta.id, meta.title);
     const sub = document.createElement("div");
     sub.className = "bp-settings-pane-sub";
-    sub.textContent = meta.id === "home" ? t("web.machines.sub", meta.subtitle) : meta.subtitle;
+    sub.textContent = pageSubtitle(meta);
     header.append(h3, sub);
     frag.appendChild(header);
 

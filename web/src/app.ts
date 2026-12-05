@@ -743,7 +743,13 @@ function mountApp(): void {
     },
     onDecideApproval: async (params) => {
       try {
-        await hub.rpc("approval.cards.act", params as unknown as Record<string, unknown>);
+        const res = await hub.rpc<{ stale?: boolean; label_key?: string }>(
+          "approval.cards.act",
+          params as unknown as Record<string, unknown>,
+        );
+        if (res?.stale) {
+          chat.showStaleApprovalBanner(res.label_key || "approval.stale");
+        }
       } catch (e) {
         const msg = e instanceof Error ? e.message : "Could not save approval";
         composer.showError(msg);
@@ -767,7 +773,8 @@ function mountApp(): void {
         const list = await hub.rpc<{ tasks?: import("./bot-tasks").TaskRowView[] }>("bot.tasks.get", {
           bot_id: row.bot_id,
         });
-        chat.setBotTasks(list.tasks ?? (updated ? [updated] : []));
+        const tasks = list.tasks ?? (updated ? [updated] : []);
+        chat.setBotTasks(tasks, preDispatchForTasks(tasks));
       } catch (e) {
         const msg = e instanceof Error ? e.message : "Could not update task";
         composer.showError(msg);
@@ -2279,6 +2286,25 @@ function mountApp(): void {
     if (selectedSwarmId) swarmView.open(selectedSwarmId);
   }
 
+  function preDispatchForTasks(
+    tasks: import("./bot-tasks").TaskRowView[],
+  ): import("./bot-tasks").PreDispatchView | null {
+    const reserved = tasks.find((row) => row.state === "reserved" && row.machine?.name);
+    if (!reserved?.machine?.name) return null;
+    const argProj = reserved.title_args?.find((a) => a.k === "project")?.v;
+    const projectName = (typeof argProj === "string" && argProj) || projects[0]?.title || "";
+    if (!projectName) return null;
+    return {
+      label_key: "task.predispatch.no.revision",
+      args: [
+        { k: "machine", v: reserved.machine.name },
+        { k: "project", v: projectName },
+      ],
+      machine: reserved.machine,
+      revision: reserved.revision,
+    };
+  }
+
   async function openThread(threadId: string, keepHome = false): Promise<void> {
     if (!keepHome) closeProjectHome();
     closeSwarm();
@@ -2287,7 +2313,8 @@ function mountApp(): void {
       void hub
         .rpc<{ tasks?: import("./bot-tasks").TaskRowView[] }>("bot.tasks.get", { bot_id: matchedBot.id })
         .then((res) => {
-          if (selectedThreadId === threadId) chat.setBotTasks(res.tasks ?? []);
+          const tasks = res.tasks ?? [];
+          if (selectedThreadId === threadId) chat.setBotTasks(tasks, preDispatchForTasks(tasks));
         })
         .catch(() => {});
     } else {

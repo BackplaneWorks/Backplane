@@ -11,6 +11,7 @@ import { splitUserRefs, type MessageRef } from "./user-refs";
 import { makeRefPill, type SkillPillOptions } from "./skill-pill-view";
 import { DeleteAsk, entryDeletable } from "./message-delete";
 import {
+  formatKeyedLine,
   renderTaskList,
   type PreDispatchView,
   type TaskRowView,
@@ -467,7 +468,7 @@ export class ChatView {
   private listEl: HTMLElement;
   private taskHost: HTMLElement;
   private grantNoticeHost: HTMLElement;
-  private grantNotice: { threadId: string; text: string } | null = null;
+  private grantNotice: { threadId: string; text: string; stale?: boolean } | null = null;
   private topSpacerEl: HTMLElement;
   private bottomSpacerEl: HTMLElement;
   private olderBtn: HTMLButtonElement;
@@ -590,17 +591,22 @@ export class ChatView {
     bar.style.justifyContent = "space-between";
     bar.style.gap = "12px";
     const msg = document.createElement("span");
-    msg.className = "bp-approval-outcome";
+    msg.className = cur.stale ? "bp-approval-stale" : "bp-approval-outcome";
     msg.textContent = cur.text;
     const actions = document.createElement("div");
     actions.style.display = "flex";
     actions.style.alignItems = "center";
     actions.style.gap = "8px";
-    const changeBtn = document.createElement("button");
-    changeBtn.type = "button";
-    changeBtn.className = "bp-task-btn";
-    changeBtn.textContent = changeLinkLabel();
-    changeBtn.addEventListener("click", () => this.cb.onOpenPermissions?.());
+    if (cur.stale) {
+      bar.setAttribute("data-stale", "true");
+    } else {
+      const changeBtn = document.createElement("button");
+      changeBtn.type = "button";
+      changeBtn.className = "bp-task-btn";
+      changeBtn.textContent = changeLinkLabel();
+      changeBtn.addEventListener("click", () => this.cb.onOpenPermissions?.());
+      actions.appendChild(changeBtn);
+    }
     const dismissBtn = document.createElement("button");
     dismissBtn.type = "button";
     dismissBtn.className = "bp-task-btn";
@@ -610,10 +616,17 @@ export class ChatView {
       this.grantNotice = null;
       this.renderGrantNotice();
     });
-    actions.append(changeBtn, dismissBtn);
+    actions.appendChild(dismissBtn);
     bar.append(msg, actions);
     this.grantNoticeHost.appendChild(bar);
     this.scrollToBottom();
+  }
+
+  /** Show the calm stale-approval notice when an approval card was already decided elsewhere. */
+  showStaleApprovalBanner(labelKey = "approval.stale"): void {
+    const text = formatKeyedLine(labelKey) || "This was already decided. Here is how it stands now.";
+    this.grantNotice = { threadId: this.thread?.id || "", text, stale: true };
+    this.renderGrantNotice();
   }
 
   /** Render remote bot task rows + optional pre-dispatch sentence inside the conversation timeline. */

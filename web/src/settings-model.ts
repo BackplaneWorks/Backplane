@@ -169,7 +169,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     id: "permissions",
     group: "ai",
     title: "Permissions",
-    subtitle: "Review and revoke time-boxed or project approval grants.",
+    subtitle: "What you have allowed agents to do without asking. Revoke any of these at any time.",
     icon: "sliders",
     keywords: ["permissions", "grants", "approval", "approvals", "revoke", "allow", "tool"],
   },

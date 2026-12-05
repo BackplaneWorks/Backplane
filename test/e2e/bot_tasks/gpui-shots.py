@@ -143,7 +143,7 @@ def main():
                 "machine": {"mid": "m-lab", "name": "Lab Mac"},
                 "result_ref": None,
                 "result_summary": None,
-                "reason": "machine_offline",
+                "reason": "provider_restart",
                 "created_at_ms": now_ms - 25_000,
                 "updated_at_ms": now_ms - 2_000,
             },
