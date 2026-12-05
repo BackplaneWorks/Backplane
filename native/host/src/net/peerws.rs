@@ -23,6 +23,9 @@
 //! - `{"k":"peer_draining","reason":"build"|"restart"|"stop","build":"...","at":u64,"deadline_ms":u64}` (planned restart notice from restarting.rs)
 use super::{botnet, far, farsync::FarSync, sign};
 use crate::{auth::Req, hub::Hub};
+
+#[path = "opsync.rs"]
+pub mod opsync;
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -808,13 +811,17 @@ where
     hub.mirrors().set_away(&link, false);
     hub.mirrors().publish(&hub).await;
 
-    // Immediately announce our version, commit, wire protocol range, and supported peer features on the handshake.
+    // Immediately announce our version, commit, wire protocol range, log.read/log.write levels,
+    // and supported peer features on the handshake.
+    let log_write = crate::update::log_level::load(&hub.cfg.home)
+        .map_or(crate::update::log_level::LOG_WRITE_DEFAULT, |l| l.write_level);
     let _ = tx.try_send(encode_json(&json!({
         "k": "hello",
         "version": hub.cfg.version,
         "commit": hub.cfg.commit,
         "features": super::peerver::PEER_FEATURES,
         "proto": {"min": super::peerver::PROTO_MIN, "max": super::peerver::PROTO_MAX},
+        "log": {"read": crate::update::log_level::LOG_READ_MAX, "write": log_write},
     })));
 
     let writer = tokio::spawn(async move {
@@ -1177,6 +1184,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(supports_v2(&a.home, &link_id), "A negotiated peerwsV2 with B");
+        let peer_info = super::super::peerver::get(&a.home, &link_id).expect("peerver recorded hello");
+        assert_eq!(peer_info.log_read, crate::update::log_level::LOG_READ_MAX);
+        assert_eq!(peer_info.log_write, crate::update::log_level::LOG_WRITE_DEFAULT);
+        assert_eq!((peer_info.proto_min, peer_info.proto_max), (super::super::peerver::PROTO_MIN, super::super::peerver::PROTO_MAX));
         let blob_bytes: Vec<u8> = (0..(512 << 10)).map(|i| ((i * 73 + 19) % 251) as u8).collect();
         let sha_digest: [u8; 32] = {
             use sha2::Digest;
@@ -1219,6 +1230,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((got_link.as_str(), got_sid, got_ops), (link_id.as_str(), 99, ops_payload));
+
+        // 5b. Typed OpSyncMsg::Have over TAG_OPS via opsync::send + opsync::register_handler.
+        let (sync_tx, mut sync_rx) = mpsc::channel::<(String, u64, opsync::OpSyncMsg)>(4);
+        opsync::register_handler(&b.home, Arc::new(move |lnk, sid, msg| {
+            let _ = sync_tx.try_send((lnk.to_string(), sid, msg));
+        }));
+        let mut vv = std::collections::BTreeMap::new();
+        vv.insert("m1".to_string(), 3);
+        let have_msg = opsync::OpSyncMsg::Have { uid: "bot-alpha".into(), vv };
+        assert!(opsync::send(&a.home, &link_id, opsync::STREAM_BOT_OPS, &have_msg));
+        let (sl, ssid, smsg) = tokio::time::timeout(Duration::from_secs(2), sync_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((sl.as_str(), ssid, smsg), (link_id.as_str(), opsync::STREAM_BOT_OPS, have_msg));
 
         let (exec_tx, mut exec_rx) = mpsc::channel::<(String, u64, u8, u64, Vec<u8>)>(4);
         register_exec_handler(&b.home, Arc::new(move |lnk, eid, ch, seq, data| {

@@ -3,3 +3,4 @@ pub mod rel;
 pub mod run;
 pub mod svc;
 pub mod boathub;
+pub mod log_level;
