@@ -112,6 +112,48 @@ final class MoveHere: XCTestCase {
         shot(base + "delivered")
     }
 
+    func testPolicy() throws {
+        let app = XCUIApplication(bundleIdentifier: env["BP_APP"] ?? "dev.backplane.gpui")
+        app.launchEnvironment = ["BACKPLANE_LINK": try XCTUnwrap(env["BP_LINK"]), "BACKPLANE_SELECT": try XCTUnwrap(env["BP_ACT"])]
+        app.launchArguments = ["-AppleLanguages", "(\(lang))", "-AppleLocale", lang, "-app.lang", lang]
+        app.launch()
+        let base = out + "/ios-policy-\(lang)-"
+        let expectedTask = lang == "ja" ? "Lab Mac で acme/psu を使って実行されます。" : "Will run on Lab Mac using acme/psu."
+        XCTAssertTrue(app.staticTexts[expectedTask].waitForExistence(timeout: 40))
+        let longer = app.buttons[lang == "ja" ? "長めに許可" : "Allow longer"]
+        XCTAssertTrue(longer.waitForExistence(timeout: 20))
+        shot(base + "before")
+        longer.tap()
+        let predicate = lang == "ja"
+            ? NSPredicate(format: "label ENDSWITH %@ AND label CONTAINS %@", "まで許可", "月")
+            : NSPredicate(format: "label BEGINSWITH %@", "Allow until ")
+        let preset = app.buttons.matching(predicate).firstMatch
+        XCTAssertTrue(preset.waitForExistence(timeout: 8))
+        shot(base + "scope")
+        preset.tap()
+        let back = app.buttons["data.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        back.tap()
+        let settings = app.buttons["data.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        settings.tap()
+        let permissions = app.buttons["settings.permissions"]
+        XCTAssertTrue(permissions.waitForExistence(timeout: 12))
+        permissions.tap()
+        let active = app.staticTexts[lang == "ja" ? "有効" : "Active"]
+        XCTAssertTrue(active.waitForExistence(timeout: 20))
+        shot(base + "granted")
+        app.buttons[lang == "ja" ? "取り消す" : "Revoke"].tap()
+        let confirm = app.buttons[lang == "ja" ? "取り消しを確定" : "Confirm revoke"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+        XCTAssertTrue(active.exists)
+        shot(base + "confirm")
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts[lang == "ja" ? "取消済み" : "Revoked"].waitForExistence(timeout: 12))
+        XCTAssertFalse(active.exists)
+        shot(base + "revoked")
+    }
+
     func testMemoryConflict() throws {
         let app = XCUIApplication(bundleIdentifier: env["BP_APP"] ?? "dev.backplane.gpui")
         app.launchEnvironment = ["BACKPLANE_LINK": try XCTUnwrap(env["BP_LINK"]), "BACKPLANE_TAB": "focus"]

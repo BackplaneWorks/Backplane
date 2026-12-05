@@ -51,7 +51,7 @@ def main():
     (home / "bots").mkdir(exist_ok=True)
     (home / "bots" / "actions.jsonl").write_text(json.dumps(receipt) + "\n")
     assert ask(hub, "bot.tasks.get", {"bot_id": "bot-bub"})["tasks"], "task fixture is empty"
-    say({"base": hub.base, "token": hub.root, "thread": "t-bub"})
+    say({"hold": "policy", "base": hub.base, "token": hub.root, "thread": "t-bub"})
     for line in sys.stdin:
         say({"command": line.strip(), "reply": {
             "cards": ask(hub, "approval.cards.get")["cards"],

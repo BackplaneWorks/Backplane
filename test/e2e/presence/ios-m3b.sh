@@ -60,6 +60,29 @@ hold() { sed -n '/^{"hold":/p' "$dir/transcript" | head -1; }
 field() { hold | jq -r ".$1"; }
 
 failed=0
+if [ "$MODE" = policy ]; then
+    for lang in en ja; do
+        if start "ios-policy-$lang" "$HERE/phone-policy-rig.py" policy; then
+            printf 'before\n' >&9
+            await_line command
+            field token | mac policy "$lang" "$PRESENCE_PORT_A" "$(field thread)" || failed=1
+            printf 'after\n' >&9
+            await_line after
+            jq -s 'map(select(.command != null))' "$dir/transcript" > "$OUT/ios-policy-$lang.hub.json"
+            jq -e '
+                .[0].reply.cards[0].status == "pending" and
+                .[0].reply.tasks[0].state == "reserved" and
+                .[1].reply.cards == [] and
+                .[1].reply.grants[0].scope == "until_time" and
+                .[1].reply.grants[0].status == "revoked"
+            ' "$OUT/ios-policy-$lang.hub.json" >/dev/null || failed=1
+        else
+            failed=1
+        fi
+        stop
+    done
+    exit "$failed"
+fi
 if [ "$MODE" = all ] || [ "$MODE" = memory ]; then
     for lang in en ja; do
         if PRESENCE_MEMORY_LANG=$lang start "ios-memory-$lang" "$HERE/ios-m3b-rig.py" conflict; then

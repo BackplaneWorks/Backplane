@@ -56,9 +56,9 @@ shoot)
     done
   done
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1 ;;
-movehere|dismiss|prompt|machines|tools|delivery|delivery-big|memory)
+movehere|dismiss|prompt|machines|tools|delivery|delivery-big|memory|policy)
   T=testMoveHere; [ "$1" = dismiss ] && T=testDismiss; [ "$1" = prompt ] && T=testPrompt; [ "$1" = machines ] && T=testMachines; [ "$1" = tools ] && T=testTools
-  case "$1" in delivery|delivery-big) T=testDelivery ;; memory) T=testMemoryConflict ;; esac
+  case "$1" in delivery|delivery-big) T=testDelivery ;; memory) T=testMemoryConflict ;; policy) T=testPolicy ;; esac
   K=$1; L=$2; PORT=$3; X=${4:-}; IFS= read -r TOK; U=$(udid); [ -n "$U" ] || exit 3
   UI=$O/ios-$K-$L-ui.txt; [ "$K" = prompt ] && UI=$O/ios-prompt-$L-$X-ui.txt; [ "$K" = machines ] && UI=$O/ios-machines-$X-$L-ui.txt
   xcrun simctl terminate "$U" "$APP_ID" >/dev/null 2>&1; xcrun simctl uninstall "$U" "$APP_ID" 2>/dev/null; xcrun simctl install "$U" "$APP" || exit 3
