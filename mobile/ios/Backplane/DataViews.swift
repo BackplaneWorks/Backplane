@@ -2190,7 +2190,7 @@ private struct DataBotTasks: View {
                 if let key = row.reason_code, let reason = DPresenceArg.line(key, values: [:]) {
                     Text(reason).dui(13).foregroundStyle(BackplaneDesign.dim)
                 }
-                ForEach(row.allowed_actions) { action in
+                ForEach(row.allowed_actions, id: \.id) { action in
                     if let label = DPresenceArg.line(action.label_key, values: [:]), row.state != "outcome_unknown" || action.id != "run_again" {
                         Button(label) {
                             guard busy == nil, client.conn == .online else { return }
