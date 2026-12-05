@@ -4,6 +4,7 @@
 # (the row `data.home.away`) and on Settings > Machines & devices (where the bot lives, and its line).
 #
 #   ios-shots.sh HUB_BIN OUT [states...]   -> OUT/ios-<state>-<lang>-<screen>.png   lang: en ja   screen: home settings
+#                                             OUT/ios-<state>.presence.json, .fleet.json (what hub A says its clients draw)
 #
 # Two more "states" are a press, not a picture of a held state: `movehere-<lang>` holds awake2 (Bub lives on hub-b, the phone is on hub-a),
 # a UI test (ios-uitest/, XCUITest) presses "Move Bub to this computer" for real, and hub A is asked where Bub lives before and after:
@@ -68,6 +69,8 @@ for state in $STATES; do
   fi
   # what hub A says its clients draw, beside the pictures (the token is not kept)
   grep '^{' "$W/rig.out" | python3 -I -c 'import json,sys; j=json.loads(sys.stdin.readline()); print(json.dumps(j.get("presence"), ensure_ascii=False, indent=1))' > "$OUT/ios-$state.presence.json"
+  # and its fleet bar, asked now (null for one machine or while a version is unknown)
+  grep '^{' "$W/rig.out" | python3 -I "$HERE/ios-hub-says.py" fleet > "$OUT/ios-$state.fleet.json"
   if [ -n "$press" ]; then
     says() { grep '^{' "$W/rig.out" | python3 -I "$HERE/ios-hub-says.py"; }
     H=$OUT/ios-$state.hub.json

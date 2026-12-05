@@ -274,6 +274,12 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
             }
         }
     }
+    // the fleet's versions, one quiet line under it (nothing for one machine)
+    DataClient.fleet?.line()?.let { (line, attention) ->
+        Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("fleet.bar"), verticalAlignment = Alignment.CenterVertically) {
+            DMono(line, if (attention) dcs.tertiary else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 4)
+        }
+    }
     TelemetryBanner(settings)
     StarBanner()
     AlertsBanner()

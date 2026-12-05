@@ -26,7 +26,8 @@ final class MoveHere: XCTestCase {
         let texts = app.staticTexts.allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty }
         let buttons = app.buttons.matching(identifier: "settings.home.move").allElementsBoundByIndex.map(\.label)
         let cross = app.buttons.matching(identifier: "data.home.away.dismiss").allElementsBoundByIndex.map(\.label)
-        said += "\(step)\n  texts: \(texts.joined(separator: " | "))\n  move button: \(buttons.isEmpty ? "(none)" : buttons.joined(separator: " | "))\n  dismiss ×: \(cross.isEmpty ? "(none)" : cross.joined(separator: " | "))\n"
+        let fleet = app.descendants(matching: .any).matching(identifier: "data.fleet.bar").allElementsBoundByIndex.map(\.label)
+        said += "\(step)\n  texts: \(texts.joined(separator: " | "))\n  move button: \(buttons.isEmpty ? "(none)" : buttons.joined(separator: " | "))\n  dismiss ×: \(cross.isEmpty ? "(none)" : cross.joined(separator: " | "))\n  fleet bar: \(fleet.isEmpty ? "(none)" : fleet.joined(separator: " | "))\n"
         try? said.write(toFile: ui.hasPrefix("/") ? ui : stem + ui, atomically: true, encoding: .utf8)
     }
 

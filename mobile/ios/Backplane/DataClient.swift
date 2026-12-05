@@ -140,6 +140,8 @@ final class DataClient {
     private(set) var home: DHome?
     /// The bot's presence (feature `presence`): nil from a hub that sends none, and the home's own line is drawn as before.
     private(set) var presence: DPresence?
+    /// The fleet bar (feature `fleet`): nil for one machine or from a hub that sends none.
+    private(set) var fleet: DFleet?
     // a 0.14 home coming across (hello `migrating`, then `migrating` frames): the hub's card, until one of its buttons answers it (Migration.swift)
     private(set) var migration = DMigration()
     /// the card is open over the screen (a tap on its banner)
@@ -622,6 +624,7 @@ final class DataClient {
             features = Set((o["features"] as? [String]) ?? [])
             home = WireJSON.decode(o["home"], as: DHome.self)
             presence = WireJSON.decode(o["presence"], as: DPresence.self)
+            fleet = WireJSON.decode(o["fleet"], as: DFleet.self)
             notice = HubRescue.notice(o["notice"] as? [String: Any])
             heardMigration(o["migrating"])
             commands = ((o["commands"] as? [[String: Any]]) ?? []).map { Word(word: $0["word"] as? String ?? "", label: $0["label"] as? String ?? "", desc: $0["desc"] as? String ?? "") }
@@ -1121,6 +1124,8 @@ final class DataClient {
             locks = decode("locks", [DLock].self) ?? []
         case "home":
             home = decode("home", DHome.self)
+        case "fleet":
+            fleet = decode("fleet", DFleet.self)
         case "presence":
             let was = presence?.revision
             presence = decode("presence", DPresence.self)

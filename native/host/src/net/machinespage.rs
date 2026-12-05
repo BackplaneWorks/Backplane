@@ -117,6 +117,8 @@ pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
     }
     else { match s(&mv, "state") {
         _ if !err.is_empty() => { m["note"] = json!(format!("The move did not start: {err}")); m["tone"] = json!("bad"); }
+        // (a move back says so in words: its step word and the name of the machine it leaves read "Moving now: back hub-b")
+        "moving" if s(&mv, "step") == "back" => { m["note"] = json!("Moving back to this computer now."); m["buttons"] = json!([]); }
         "moving" => { m["note"] = json!(format!("Moving now: {}", [s(&mv, "step"), s(&mv, "note")].join(" ").trim())); m["buttons"] = json!([]); }
         "failed" => { m["note"] = json!(format!("The move did not finish: {}\nNothing was lost: Uberbot still runs on this computer.", s(&mv, "note"))); m["tone"] = json!("bad"); }
         _ => {}
@@ -142,9 +144,11 @@ pub fn linked_rows(f: &Facts) -> Vec<Value> {
                 // (eight sentences, each one in the catalogs)
                 let mut n = format!("{} · {}{}", if cloud { "Cloud VM" } else { "Computer" }, if l["away"] == true { "Not answering right now" } else { "Connected" }, if s(&at, "link") == id { " · Uberbot runs here" } else { "" });
                 // (while its set-up list is up, the list says what its agents are)
-                // (and nothing is being checked on a machine that does not answer: its line above says so)
-                if !setting_up && !(l["away"] == true && sums[id]["known"] != true) { n.push('\n'); n.push_str(&agents_note(name, &sums[id], s(&sums, "@uber")).note) }
-                (n, if setting_up { vec![] } else if panel == id { vec![btn("Close", "machine-signin-close", id, false)] } else { vec![crate::present::signin_there::open_button(id)] })
+                // a machine that does not answer: its agents cannot be checked or signed in from here, and the row says so in place of the button
+                let away = l["away"] == true;
+                if away { n.push('\n'); n.push_str(&format!("Its agents cannot be checked or signed in while {name} does not answer.")) }
+                else if !setting_up { n.push('\n'); n.push_str(&agents_note(name, &sums[id], s(&sums, "@uber")).note) }
+                (n, if setting_up || away { vec![] } else if panel == id { vec![btn("Close", "machine-signin-close", id, false)] } else { vec![crate::present::signin_there::open_button(id)] })
             }
             "no" => ("Linked, but marked as not yours: nothing of yours is shared with it.".to_string(), vec![btn("It is mine", "machine-mine", id, false)]),
             _ => ("Not paired: nobody approved this link. Confirm it is yours, or pair again with a code.".to_string(), vec![btn("It is mine", "machine-mine", id, false)]),
@@ -486,6 +490,8 @@ mod tests {
         let u = rs.iter().find(|r| s(r, "label") == "Uberbot").unwrap();
         assert!(u["buttons"].as_array().unwrap().is_empty() && u["tone"] == "warn" && s(u, "note").contains("It can be moved once"), "no move while the home is away: {u}");
         assert!(!rs.iter().any(|r| r["buttons"].as_array().into_iter().flatten().any(|b| s(b, "action") == "machine-home")), "no press that moves the home");
+        let m = rs.iter().find(|r| s(r, "label") == name).unwrap();
+        assert!(m["buttons"].as_array().unwrap().is_empty() && s(m, "note").contains(&format!("cannot be checked or signed in while {name} does not answer")) && !s(m, "note").contains("Signed in:") && !s(m, "note").contains("Checking"), "no sign-in press and no claim about its agents: {m}");
         // and when it answers again the page is as it was
         d["linked"][0]["away"] = json!(false);
         let rs = page(&facts(&d, &info, &at), &|_| String::new());

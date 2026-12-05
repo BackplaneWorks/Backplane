@@ -18,7 +18,9 @@ use std::sync::Arc;
 
 /// Complete exported list of delivery ladder catalog keys (dot-spelled, zero underscores).
 pub const ALL_DELIVERY_LABEL_KEYS: &[&str] = &[
-    "delivery.queued.device",
+    "delivery.queued.phone",
+    "delivery.queued.computer",
+    "delivery.queued.browser",
     "delivery.home.asleep",
     "delivery.target.asleep",
     "delivery.failed.send",
@@ -127,9 +129,10 @@ pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
             };
             (
                 "queued_on_device",
-                "delivery.queued.device".to_string(),
+                // the device by key, never as a word in an arg: a line in another language cannot say "phone" from an English value
+                format!("delivery.queued.{dev}"),
                 None,
-                vec![arg_str("bot", &facts.bot_name), arg_str("device", dev)],
+                vec![arg_str("bot", &facts.bot_name)],
                 "neutral",
                 vec![
                     act("edit", "delivery.action.edit"),
@@ -292,9 +295,8 @@ mod tests {
             bot_name: "Bub".into(),
             stage: DeliveryStage::QueuedOnDevice { device: "phone".into() },
         });
-        assert_eq!(q.label_key, "delivery.queued.device");
-        assert_eq!(q.args[1].k, "device");
-        assert_eq!(q.args[1].v, "phone");
+        assert_eq!(q.label_key, "delivery.queued.phone", "the device is in the key, never an English word in an arg");
+        assert_eq!(q.args.len(), 1);
         let q_ids: Vec<&str> = q.allowed_actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(q_ids, vec!["edit", "remove"]);
 

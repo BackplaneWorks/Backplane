@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine"];
 const PREVIEW: usize = 140;
 const ASK_SCAN: usize = 4000;
 
@@ -1074,6 +1074,10 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
         // the bot's presence and a press on it (net/presence.rs): a stale press answers `{stale, label_key, presence}`. And `home.move`: the phones'
         // Move here sent it and the data socket did not know the method, so the button did nothing (a browser is refused both: data/webpolicy.rs)
         "presence.get" | "presence.act" | "home.move" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
+        // what the hub hands a client to draw by key, and the presses on it (present/fleet.rs, bot_tasks.rs, mem_conflict.rs, prompts.rs): a remote
+        // job's rows, the approval cards and the grants they leave, a memory edited on two machines, the second-machine prompt
+        "bot.tasks.get" | "bot.tasks.act" | "approval.cards.get" | "approval.cards.act" | "approval.grants.get" | "approval.grants.revoke"
+        | "bot.memory.conflicts" | "bot.memory.resolve" | "prompt.second_machine.get" | "prompt.second_machine.act" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
         "update.channel" => { let ch = s(p, "channel"); if !["stable", "beta", "nightly"].contains(&ch) { return Err(err("no such channel")) } rpc(hub, c, "setting.set", json!({"key":"update.channel","value":ch})).await?; Ok(rpc(hub, c, "update.status", json!({})).await?["result"].clone()) }
         // Improvements: the projects of every machine a request may go to (searched on the hub) and the last one chosen, as the desktop gets them
         "improvements.projects" | "improvements.project" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
@@ -1476,6 +1480,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut home_sent = crate::net::home::now(&hub).await; hello["home"] = home_sent.clone();
     // the bot's presence (feature "presence", net/presence.rs): keys and fields a client says in its own language; `k:"presence"` pushes follow it
     let mut presence_sent = crate::net::presence::now(&hub).await; hello["presence"] = presence_sent.clone();
+    // the fleet's versions in one line (feature "fleet", present/fleet.rs): null for one machine; `k:"fleet"` pushes follow it
+    let mut fleet_sent = crate::present::fleet::fleet_now(&hub).await; hello["fleet"] = fleet_sent.clone();
     tx.send(pack(&hello, json_mode)).await?;
     tx.arm(); // the hello went as it is: what follows is compressed (when a codec was chosen)
     let no_provider_now = crate::settings::provider_notice::for_hub(&hub).await.map_or(Value::Null, |n| n.json());
@@ -1623,6 +1629,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, frame).await? { return Ok(()) }
                     } } }
             _ = far_beat.tick() => { if !subs.lists().is_empty() {
+                { let fl = crate::present::fleet::fleet_now(&hub).await; if fl != fleet_sent { fleet_sent = fl.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet", json!({"fleet": fl})), json_mode)).await? { return Ok(()) } } } }
                 { let pr = crate::net::presence::now(&hub).await; if pr != presence_sent { presence_sent = pr.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "presence", json!({"presence": pr})), json_mode)).await? { return Ok(()) } } } }
                 let h = crate::net::home::now(&hub).await;
                 if h != home_sent { home_sent = h.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "home", json!({"home": h})), json_mode)).await? { return Ok(()) } } }

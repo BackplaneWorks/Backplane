@@ -61,7 +61,7 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
 
   test("The crew lives in the top bar (not the sidebar's foot) and stacked panes sit directly under search", () => {
     expect(sidebarSrc).toContain('this.crewEl.className = "bp-crew-top bp-hidden"');
-    expect(sidebarSrc).toContain("this.el.append(hostRow, head, this.homeBanner, this.listEl, footer)");
+    expect(sidebarSrc).toContain("this.el.append(hostRow, head, this.homeBanner, this.fleetBanner, this.listEl, footer)");
     expect(sidebarSrc).not.toContain("bp-crew-dock");
     expect(sidebarSrc).not.toContain("bp-bots-group");
     // app.ts hands SidebarView the top bar's slot, first in the right group, and can unfold the sidebar for "Crew ›"

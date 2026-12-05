@@ -96,6 +96,11 @@ pub(crate) fn arg_time(k: &str, ms: u64) -> FleetArg {
     }
 }
 
+/// A moment that may be days away (a grant's end): `as: "datetime"`, unix ms. A client writes the day too (`as: "time"` is a clock time alone).
+pub(crate) fn arg_datetime(k: &str, ms: u64) -> FleetArg {
+    FleetArg { k: k.to_string(), v: json!(ms), as_kind: Some("datetime".to_string()), currency: None }
+}
+
 pub(crate) fn arg_money(k: &str, cents: Value, currency: impl Into<String>) -> FleetArg {
     FleetArg {
         k: k.to_string(),
@@ -380,7 +385,8 @@ pub fn fleet_of(facts: &FleetFacts) -> Option<FleetView> {
 /// and return the serialized `FleetView` (or `Value::Null` when there is nothing to draw).
 pub async fn fleet_now(hub: &Arc<Hub>) -> Value {
     let now_ms = crate::hub::now_ms();
-    let local_name = crate::plat::hub::hostname();
+    // this machine by the name every other line calls it (BACKPLANE_NAME, else its host name: net/botnet.rs), not the bare host name
+    let local_name = crate::net::botnet::name().await;
     let mut machines = vec![FleetMachineFact {
         mid: "local".to_string(),
         name: local_name,
@@ -464,6 +470,9 @@ pub async fn fleet_now(hub: &Arc<Hub>) -> Value {
     };
 
     match fleet_of(&facts) {
+        // "N of N machines on V" is said only when every machine's version is known: while one has not said its version yet (just paired, just
+        // started), a count that leaves it out would read "1 of 1" beside two machines. Nothing is drawn until it is known.
+        Some(view) if view.label_key == "fleet.current" && view.machines.iter().any(|m| m.state == "unknown") => Value::Null,
         Some(view) => serde_json::to_value(view).unwrap_or(Value::Null),
         None => Value::Null,
     }

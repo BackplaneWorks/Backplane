@@ -114,11 +114,15 @@ async function main(binary, hubBin, output) {
                 const shown = banner && await el.isVisible();
                 // nothing is cut: the line's box holds all of its text
                 const cut = banner ? await el.evaluate(e => { const t = e.querySelector('.bp-side-home-text'); return t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1; }) : false;
+                // the fleet bar under it (none for one machine): its words, whole, with no key or brace in them
+                const bar = id('fleet-bar');
+                const fleetText = await bar.isVisible().catch(() => false) ? (await bar.innerText()).replace(/\s+/g, ' ').trim() : '';
+                const fleetBad = !!fleetText && (/fleet\.|\{[a-z]+\}|boat/i.test(fleetText) || await bar.evaluate(e => e.scrollWidth > e.clientWidth + 1));
                 const file = path.join(output, `web-${state}-${lang}-${width}.png`);
                 await page.screenshot({ path: file });
                 const ok = banner ? (shown && !cut && !!text && !/presence\.|\{[a-z]+\}|boat/i.test(text)) : !(await el.isVisible());
-                shots.push({ state, lang, width, file, label_key: p.label_key, text, cut, ok });
-                console.log((ok ? 'ok   ' : 'FAIL ') + path.basename(file) + (text ? '  ' + text : '  (no banner)'));
+                shots.push({ state, lang, width, file, label_key: p.label_key, text, cut, fleet: fleetText, ok: ok && !fleetBad });
+                console.log((ok && !fleetBad ? 'ok   ' : 'FAIL ') + path.basename(file) + (text ? '  ' + text : '  (no banner)') + (fleetText ? '  | fleet: ' + fleetText : ''));
               }
             }
             await setting('ui.lang', 'en');

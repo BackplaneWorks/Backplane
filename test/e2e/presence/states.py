@@ -49,6 +49,20 @@ def presence(hub):
     return p, h
 
 
+def fleet(hub):
+    """The fleet bar as this hub says it in its hello (null for one machine)."""
+    s = Socket(hub, hub.root)
+    try:
+        h = s.hello() or {}
+    finally:
+        s.close()
+    f = h.get("fleet")
+    if isinstance(f, dict):
+        SEEN.add(f.get("label_key", ""))
+        SEEN.update(x.get("label_key", "") for x in f.get("machines", []))
+    return f
+
+
 def args_of(p):
     return {a["k"]: a for a in p.get("args", [])}
 
@@ -101,6 +115,7 @@ def main():
     check("one machine: Bub is awake at home on this computer", (p.get("state"), p.get("label_key"), p.get("attention"), p.get("home", {}).get("here")) == ("awake", "presence.awake.here", False, True), json.dumps(p)[:300])
     check("one machine: nowhere else to work, nothing kept ready, nothing to press", (p.get("worksOn"), p.get("standby"), p.get("allowed_actions")) == ([], [], []))
     check("one bot by its own name and id", (p.get("name"), p.get("bid")) == ("Bub", bub))
+    check("one machine: no fleet bar (the hub sends none)", fleet(A) is None, json.dumps(fleet(A))[:160])
     if HOLD == "awake1":
         return hold(A, HOLD)
 
@@ -109,6 +124,10 @@ def main():
     p = m.wait(lambda: (lambda q: q if q and q.get("worksOn") else None)(presence(A)[0]), 60) or {}
     check("two machines: still one Bub at home here, and hub-b is where it can work", p.get("home", {}).get("here") is True and [w.get("name") for w in p.get("worksOn", [])] == ["hub-b"], json.dumps(p.get("worksOn")))
     check("hub-b answers", p.get("worksOn", [{}])[0].get("online") is True)
+    fl = m.wait(lambda: (lambda f: f if f and f.get("label_key") == "fleet.current" else None)(fleet(A)), 90) or {}
+    fa = {x["k"]: x["v"] for x in fl.get("args", [])}
+    check("the fleet bar names this machine as every other line does", any(x.get("name") == "hub-a" for x in fl.get("machines", [])), json.dumps(fl.get("machines"))[:200])
+    check("two machines on one build: the fleet bar says 2 of 2, by key, with the version as a value", (fl.get("label_key"), fa.get("current"), fa.get("total")) == ("fleet.current", 2, 2) and bool(fa.get("version")) and not any("mid" in k for k in fa), json.dumps(fl)[:300])
     if HOLD in ("awake3", "cloud", "unreachable"):
         m.PORTS["C"] = m.PORTS["B"] + 1
         C = m.start("C")

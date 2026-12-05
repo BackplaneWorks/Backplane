@@ -329,7 +329,7 @@ mod tests {
         let a = h("m1", "L~t", 1000);
         let r_queued = rows_with_names(&[a.clone()], "L~t", 2500, &|_| "Desktop".into());
         assert_eq!(r_queued[0]["delivery"]["state"], "queued_on_device");
-        assert_eq!(r_queued[0]["delivery"]["label_key"], "delivery.queued.device");
+        assert_eq!(r_queued[0]["delivery"]["label_key"], "delivery.queued.computer");
 
         let away = outcome(&a, 0, "", 1100).unwrap();
         let r_away = rows_with_names(&[away], "L~t", 1100, &|_| "Desktop".into());

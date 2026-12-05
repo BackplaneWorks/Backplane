@@ -2204,6 +2204,76 @@ fleet.machine.draining	{machine} · restarting	{machine} · 再起動中	{machin
 fleet.machine.away	{machine} · {version} · off	{machine} · {version} · オフ	{machine} · {version} · apagada
 fleet.local.behind	This computer is still on {this} · {current} of {total} machines are on {version}	このコンピューターはまだ {this} です · {total} 台中 {current} 台が {version}	Este ordenador sigue en {this} · {current} de {total} máquinas están en {version}
 fleet.machine.unknown	{machine} · not seen since the update	{machine} · 更新以降、応答なし	{machine} · sin noticias desde la actualización
+delivery.queued.phone	Queued on this phone · not sent to {bot} yet	このスマホで送信待ち · {bot} にはまだ送られていません	En cola en este teléfono · aún no enviado a {bot}
+delivery.queued.computer	Queued on this computer · not sent to {bot} yet	このコンピューターで送信待ち · {bot} にはまだ送られていません	En cola en este ordenador · aún no enviado a {bot}
+delivery.queued.browser	Queued in this browser · not sent to {bot} yet	このブラウザーで送信待ち · {bot} にはまだ送られていません	En cola en este navegador · aún no enviado a {bot}
+delivery.home.asleep	Waiting for {machine} · {bot} gets this when it answers	{machine} を待機中 · 応答があり次第 {bot} に届きます	Esperando a {machine} · {bot} lo recibirá cuando responda
+delivery.target.asleep	Waiting for {machine} · only this task waits	{machine} を待機中 · 待っているのはこのタスクだけです	Esperando a {machine} · solo esta tarea espera
+delivery.failed.send	Not sent to {bot}. Edit it or remove it.	{bot} に送信できませんでした。編集するか削除してください。	No se envió a {bot}. Edítalo o quítalo.
+delivery.failed.too.large	Not sent to {bot}: it is too large. Shorten it or remove an attachment.	{bot} に送信できませんでした：大きすぎます。短くするか添付を外してください。	No se envió a {bot}: es demasiado grande. Acórtalo o quita un adjunto.
+delivery.failed.not.allowed	Not sent to {bot}: that machine does not accept it from this one.	{bot} に送信できませんでした：相手のマシンがこのマシンからの送信を受け付けません。	No se envió a {bot}: esa máquina no lo acepta desde esta.
+delivery.failed.bot.removed	Not sent: {bot} no longer exists.	送信できませんでした：{bot} はもう存在しません。	No se envió: {bot} ya no existe.
+delivery.received	Received by {bot} at {at}	{at} に {bot} が受信	Recibido por {bot} a las {at}
+delivery.seen	Seen by {bot} at {at}	{at} に {bot} が確認	Visto por {bot} a las {at}
+delivery.action.edit	Edit	編集	Editar
+delivery.action.remove	Remove	削除	Quitar
+delivery.action.wait	Wait	待つ	Esperar
+delivery.action.cancel	Cancel	キャンセル	Cancelar
+delivery.action.choose.machine	Choose another machine	別のマシンを選ぶ	Elegir otra máquina
+prompt.second.machine	{bot} already lives on {home}. Allow {bot} to run builds and tools on {machine}?	{bot} はすでに {home} にいます。{machine} で {bot} がビルドやツールを実行することを許可しますか？	{bot} ya vive en {home}. ¿Permitir que {bot} ejecute compilaciones y herramientas en {machine}?
+prompt.second.machine.allow	Allow	許可	Permitir
+prompt.second.machine.skip	Not now	今はしない	Ahora no
+prompt.second.machine.settings.hint	You can change this later in Settings, Machines.	あとで設定のマシンから変更できます。	Puedes cambiarlo más tarde en Ajustes, Máquinas.
+bot.tools.not.allowed.on.machine	Not run: this bot may not use tools on {machine} yet. Allow it in Settings, Machines.	実行されませんでした：このボットはまだ {machine} でツールを使えません。設定のマシンで許可してください。	No se ejecutó: este bot aún no puede usar herramientas en {machine}. Permítelo en Ajustes, Máquinas.
+onboard.cloud.cost.summary	{plan} · {cpu} CPU · {memory} · {hourly} an hour, about {monthly} a month, billed by your hosting provider, not Backplane	{plan} · {cpu} CPU · {memory} · 1 時間 {hourly}、月額約 {monthly}。請求は Backplane ではなくホスティング事業者から届きます	{plan} · {cpu} CPU · {memory} · {hourly} por hora, unos {monthly} al mes, facturado por tu proveedor de alojamiento, no por Backplane
+onboard.cloud.cost.confirm	Create it at this price	この料金で作成	Crearla a este precio
+onboard.cloud.cost.cancel	Not now	今はしない	Ahora no
+task.state.reserved	Waiting to start on {machine}	{machine} で開始待ち	En espera de empezar en {machine}
+task.state.running	Running on {machine}	{machine} で実行中	En curso en {machine}
+task.state.succeeded	Done on {machine}	{machine} で完了	Hecho en {machine}
+task.state.failed	Failed on {machine}	{machine} で失敗	Falló en {machine}
+task.state.cancelled	Cancelled on {machine}	{machine} でキャンセル済み	Cancelado en {machine}
+task.state.outcome.unknown	{machine} may have done this. Check its result.	{machine} で実行された可能性があります。結果を確認してください。	Puede que {machine} lo haya hecho. Comprueba su resultado.
+task.action.cancel	Cancel	キャンセル	Cancelar
+task.action.request.stop	Request stop	停止を依頼	Pedir que pare
+task.action.open.result	Open result	結果を開く	Abrir resultado
+task.action.check.result	Check result	結果を確認	Comprobar resultado
+task.action.run.again	Run again	もう一度実行	Ejecutar de nuevo
+task.title.thread.launch	Start a thread in {project}	{project} でスレッドを開始	Iniciar un hilo en {project}
+task.title.thread.launch.generic	Start a thread	スレッドを開始	Iniciar un hilo
+task.title.thread.send	Send a message	メッセージを送信	Enviar un mensaje
+task.title.thread.interrupt	Stop a turn	ターンを停止	Detener un turno
+task.title.thread.update	Change a thread's settings	スレッドの設定を変更	Cambiar los ajustes de un hilo
+task.title.thread.settle	Settle a thread	スレッドを完了にする	Archivar un hilo
+task.title.other	Run {tool}	{tool} を実行	Ejecutar {tool}
+task.predispatch	Run this on {machine} using {project}, revision {revision}.	{machine} で {project}（リビジョン {revision}）を使って実行します。	Ejecutar esto en {machine} con {project}, revisión {revision}.
+task.predispatch.no.revision	Run this on {machine} using {project}.	{machine} で {project} を使って実行します。	Ejecutar esto en {machine} con {project}.
+approval.bot.action	{bot} (for {person}) wants to {action} on {machine}	{bot}（{person} の依頼）が {machine} で次の操作を求めています：{action}	{bot} (para {person}) quiere {action} en {machine}
+approval.bot.action.unattended	{bot} wants to {action} on {machine}	{bot} が {machine} で次の操作を求めています：{action}	{bot} quiere {action} en {machine}
+approval.thread.action	{thread} wants to {action} on {machine}	{thread} が {machine} で次の操作を求めています：{action}	{thread} quiere {action} en {machine}
+approval.bot.migrate	{bot} (for {person}) wants to move to {to}	{bot}（{person} の依頼）が {to} への移動を求めています	{bot} (para {person}) quiere moverse a {to}
+approval.bot.migrate.unattended	{bot} wants to move to {to}	{bot} が {to} への移動を求めています	{bot} quiere moverse a {to}
+approval.bot.secret	{bot} (for {person}) wants to use the secret {secret} on {machine}	{bot}（{person} の依頼）が {machine} でシークレット {secret} の使用を求めています	{bot} (para {person}) quiere usar el secreto {secret} en {machine}
+approval.bot.secret.unattended	{bot} wants to use the secret {secret} on {machine}	{bot} が {machine} でシークレット {secret} の使用を求めています	{bot} quiere usar el secreto {secret} en {machine}
+approval.scope.once	Once	今回のみ	Una vez
+approval.scope.session	This session	このセッション	Esta sesión
+approval.scope.until	Until {until}	{until} まで	Hasta {until}
+approval.scope.project	{project}, until revoked	{project}（取り消すまで）	{project}, hasta que se revoque
+approval.action.allow.once	Allow once	今回のみ許可	Permitir una vez
+approval.action.allow.session	Allow for this session	このセッション中は許可	Permitir en esta sesión
+approval.action.allow.until	Allow until {until}	{until} まで許可	Permitir hasta {until}
+approval.action.allow.project	Allow for {project}	{project} で許可	Permitir para {project}
+approval.action.deny	Deny	拒否	Denegar
+approval.request.expires	This request expires {until}	このリクエストの期限：{until}	Esta solicitud caduca {until}
+approval.status.approved.once	Allowed once by {approver}	{approver} が今回のみ許可	Permitido una vez por {approver}
+approval.status.approved.until	Allowed by {approver} until {until}	{approver} が {until} まで許可	Permitido por {approver} hasta {until}
+approval.status.approved.project	Allowed by {approver} for this project, until revoked	{approver} がこのプロジェクトで許可（取り消すまで）	Permitido por {approver} para este proyecto, hasta que se revoque
+approval.status.denied	Denied by {approver}	{approver} が拒否	Denegado por {approver}
+approval.status.expired	This request expired	このリクエストは期限切れです	Esta solicitud caducó
+approval.stale	This was already decided. Here is how it stands now.	すでに決定済みです。現在の状態を表示しています。	Esto ya se decidió. Así está ahora.
+memory.conflict.prompt	"{key}" was edited on {first} and on {second}. Keep which?	「{key}」は {first} と {second} の両方で編集されました。どちらを残しますか？	«{key}» se editó en {first} y en {second}. ¿Cuál conservar?
+memory.conflict.prompt.many	"{key}" was edited on {count} machines. Keep which?	「{key}」は {count} 台のマシンで編集されました。どれを残しますか？	«{key}» se editó en {count} máquinas. ¿Cuál conservar?
+memory.conflict.keep	Keep the one from {machine}	{machine} の内容を残す	Conservar la de {machine}
 gpui.settings.group.general	General	一般	General
 gpui.settings.group.agents	Agents	エージェント	Agentes
 gpui.settings.group.workspace	Workspace	ワークスペース	Espacio de trabajo
@@ -4604,6 +4674,7 @@ android.hub.setup.step.runs	3. Uberbot runs on {name}	3. Uberbot は {name} で�
 android.hub.setup.step.runs.note	Bots, routines, reminders and phone alerts run there too.	ボット、ルーティン、リマインダー、スマホへの通知もそこで動きます。	Los bots, las rutinas, los recordatorios y las alertas del teléfono también se ejecutan allí.
 android.hub.setup.move.nostart	The move did not start: {err}	移動を開始できませんでした: {err}	El traslado no comenzó: {err}
 android.hub.setup.move.now	Moving now: {step}	移動中: {step}	Moviendo ahora: {step}
+android.hub.setup.move.now.back	Moving back to this computer now.	このコンピューターに戻しています。	Volviendo a este ordenador ahora.
 android.hub.setup.move.nofinish	The move did not finish: {note}	移動が完了しませんでした: {note}	El traslado no terminó: {note}
 android.hub.setup.move.nolost	Nothing was lost: Uberbot still runs on this computer.	何も失われていません。Uberbot は引き続きこのコンピューターで動いています。	No se perdió nada: Uberbot sigue ejecutándose en este ordenador.
 android.hub.setup.notsigned.there	Not signed in there yet	まだそこでサインインしていません	Aún sin iniciar sesión allí
@@ -4616,6 +4687,7 @@ android.hub.setup.agents.no	Not signed in yet: {list}.	未サインイン: {list
 android.hub.setup.agents.maybe	Installed, sign-in not checked: {list}.	インストール済み、サインイン未確認: {list}。	Instalado, sesión sin comprobar: {list}.
 android.hub.setup.agents.none	No agent is installed on {name} yet. Install and sign in from here.	{name} にはまだエージェントがインストールされていません。ここからインストールしてサインインできます。	Aún no hay ningún agente instalado en {name}. Instala e inicia sesión desde aquí.
 android.hub.setup.notanswering	Not answering right now	現在応答がありません	No responde en este momento
+android.hub.setup.notanswering.agents	Its agents cannot be checked or signed in while {name} does not answer.	{name} が応答しない間は、エージェントの確認やサインインはできません。	Sus agentes no se pueden comprobar ni iniciar sesión mientras {name} no responda.
 android.hub.setup.uber.here	Uberbot runs here	Uberbot はここで動作中	Uberbot se ejecuta aquí
 android.hub.setup.link.secure	reached over its own secure link	専用の安全なリンク経由で接続	accesible por su propio enlace seguro
 android.hub.setup.notyours	Linked, but marked as not yours: nothing of yours is shared with it.	リンク済みですが、自分のものではないと設定されています。あなたのものは何も共有されません。	Vinculado, pero marcado como ajeno: no se comparte nada tuyo con él.
@@ -6738,6 +6810,135 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
     /// fleet.machine.unknown = {machine} · not seen since the update
     static func fleet_machine_unknown(machine: String) -> String { f("fleet.machine.unknown", ["machine": machine]) }
 
+    /// delivery.queued.phone = Queued on this phone · not sent to {bot} yet
+    static func delivery_queued_phone(bot: String) -> String { f("delivery.queued.phone", ["bot": bot]) }
+
+    /// delivery.queued.computer = Queued on this computer · not sent to {bot} yet
+    static func delivery_queued_computer(bot: String) -> String { f("delivery.queued.computer", ["bot": bot]) }
+
+    /// delivery.queued.browser = Queued in this browser · not sent to {bot} yet
+    static func delivery_queued_browser(bot: String) -> String { f("delivery.queued.browser", ["bot": bot]) }
+
+    /// delivery.home.asleep = Waiting for {machine} · {bot} gets this when it answers
+    static func delivery_home_asleep(machine: String, bot: String) -> String { f("delivery.home.asleep", ["machine": machine, "bot": bot]) }
+
+    /// delivery.target.asleep = Waiting for {machine} · only this task waits
+    static func delivery_target_asleep(machine: String) -> String { f("delivery.target.asleep", ["machine": machine]) }
+
+    /// delivery.failed.send = Not sent to {bot}. Edit it or remove it.
+    static func delivery_failed_send(bot: String) -> String { f("delivery.failed.send", ["bot": bot]) }
+
+    /// delivery.failed.too.large = Not sent to {bot}: it is too large. Shorten it or remove an attachment.
+    static func delivery_failed_too_large(bot: String) -> String { f("delivery.failed.too.large", ["bot": bot]) }
+
+    /// delivery.failed.not.allowed = Not sent to {bot}: that machine does not accept it from this one.
+    static func delivery_failed_not_allowed(bot: String) -> String { f("delivery.failed.not.allowed", ["bot": bot]) }
+
+    /// delivery.failed.bot.removed = Not sent: {bot} no longer exists.
+    static func delivery_failed_bot_removed(bot: String) -> String { f("delivery.failed.bot.removed", ["bot": bot]) }
+
+    /// delivery.received = Received by {bot} at {at}
+    static func delivery_received(bot: String, at: String) -> String { f("delivery.received", ["bot": bot, "at": at]) }
+
+    /// delivery.seen = Seen by {bot} at {at}
+    static func delivery_seen(bot: String, at: String) -> String { f("delivery.seen", ["bot": bot, "at": at]) }
+
+    /// prompt.second.machine = {bot} already lives on {home}. Allow {bot} to run builds and tools on {machine}?
+    static func prompt_second_machine(bot: String, home: String, machine: String) -> String { f("prompt.second.machine", ["bot": bot, "home": home, "machine": machine]) }
+
+    /// bot.tools.not.allowed.on.machine = Not run: this bot may not use tools on {machine} yet. Allow it in Settings, Machines.
+    static func bot_tools_not_allowed_on_machine(machine: String) -> String { f("bot.tools.not.allowed.on.machine", ["machine": machine]) }
+
+    /// onboard.cloud.cost.summary = {plan} · {cpu} CPU · {memory} · {hourly} an hour, about {monthly} a month, billed by your hosting provider, not Backplane
+    static func onboard_cloud_cost_summary(plan: String, cpu: String, memory: String, hourly: String, monthly: String) -> String { f("onboard.cloud.cost.summary", ["plan": plan, "cpu": cpu, "memory": memory, "hourly": hourly, "monthly": monthly]) }
+
+    /// task.state.reserved = Waiting to start on {machine}
+    static func task_state_reserved(machine: String) -> String { f("task.state.reserved", ["machine": machine]) }
+
+    /// task.state.running = Running on {machine}
+    static func task_state_running(machine: String) -> String { f("task.state.running", ["machine": machine]) }
+
+    /// task.state.succeeded = Done on {machine}
+    static func task_state_succeeded(machine: String) -> String { f("task.state.succeeded", ["machine": machine]) }
+
+    /// task.state.failed = Failed on {machine}
+    static func task_state_failed(machine: String) -> String { f("task.state.failed", ["machine": machine]) }
+
+    /// task.state.cancelled = Cancelled on {machine}
+    static func task_state_cancelled(machine: String) -> String { f("task.state.cancelled", ["machine": machine]) }
+
+    /// task.state.outcome.unknown = {machine} may have done this. Check its result.
+    static func task_state_outcome_unknown(machine: String) -> String { f("task.state.outcome.unknown", ["machine": machine]) }
+
+    /// task.title.thread.launch = Start a thread in {project}
+    static func task_title_thread_launch(project: String) -> String { f("task.title.thread.launch", ["project": project]) }
+
+    /// task.title.other = Run {tool}
+    static func task_title_other(tool: String) -> String { f("task.title.other", ["tool": tool]) }
+
+    /// task.predispatch = Run this on {machine} using {project}, revision {revision}.
+    static func task_predispatch(machine: String, project: String, revision: String) -> String { f("task.predispatch", ["machine": machine, "project": project, "revision": revision]) }
+
+    /// task.predispatch.no.revision = Run this on {machine} using {project}.
+    static func task_predispatch_no_revision(machine: String, project: String) -> String { f("task.predispatch.no.revision", ["machine": machine, "project": project]) }
+
+    /// approval.bot.action = {bot} (for {person}) wants to {action} on {machine}
+    static func approval_bot_action(bot: String, person: String, action: String, machine: String) -> String { f("approval.bot.action", ["bot": bot, "person": person, "action": action, "machine": machine]) }
+
+    /// approval.bot.action.unattended = {bot} wants to {action} on {machine}
+    static func approval_bot_action_unattended(bot: String, action: String, machine: String) -> String { f("approval.bot.action.unattended", ["bot": bot, "action": action, "machine": machine]) }
+
+    /// approval.thread.action = {thread} wants to {action} on {machine}
+    static func approval_thread_action(thread: String, action: String, machine: String) -> String { f("approval.thread.action", ["thread": thread, "action": action, "machine": machine]) }
+
+    /// approval.bot.migrate = {bot} (for {person}) wants to move to {to}
+    static func approval_bot_migrate(bot: String, person: String, to: String) -> String { f("approval.bot.migrate", ["bot": bot, "person": person, "to": to]) }
+
+    /// approval.bot.migrate.unattended = {bot} wants to move to {to}
+    static func approval_bot_migrate_unattended(bot: String, to: String) -> String { f("approval.bot.migrate.unattended", ["bot": bot, "to": to]) }
+
+    /// approval.bot.secret = {bot} (for {person}) wants to use the secret {secret} on {machine}
+    static func approval_bot_secret(bot: String, person: String, secret: String, machine: String) -> String { f("approval.bot.secret", ["bot": bot, "person": person, "secret": secret, "machine": machine]) }
+
+    /// approval.bot.secret.unattended = {bot} wants to use the secret {secret} on {machine}
+    static func approval_bot_secret_unattended(bot: String, secret: String, machine: String) -> String { f("approval.bot.secret.unattended", ["bot": bot, "secret": secret, "machine": machine]) }
+
+    /// approval.scope.until = Until {until}
+    static func approval_scope_until(until: String) -> String { f("approval.scope.until", ["until": until]) }
+
+    /// approval.scope.project = {project}, until revoked
+    static func approval_scope_project(project: String) -> String { f("approval.scope.project", ["project": project]) }
+
+    /// approval.action.allow.until = Allow until {until}
+    static func approval_action_allow_until(until: String) -> String { f("approval.action.allow.until", ["until": until]) }
+
+    /// approval.action.allow.project = Allow for {project}
+    static func approval_action_allow_project(project: String) -> String { f("approval.action.allow.project", ["project": project]) }
+
+    /// approval.request.expires = This request expires {until}
+    static func approval_request_expires(until: String) -> String { f("approval.request.expires", ["until": until]) }
+
+    /// approval.status.approved.once = Allowed once by {approver}
+    static func approval_status_approved_once(approver: String) -> String { f("approval.status.approved.once", ["approver": approver]) }
+
+    /// approval.status.approved.until = Allowed by {approver} until {until}
+    static func approval_status_approved_until(approver: String, until: String) -> String { f("approval.status.approved.until", ["approver": approver, "until": until]) }
+
+    /// approval.status.approved.project = Allowed by {approver} for this project, until revoked
+    static func approval_status_approved_project(approver: String) -> String { f("approval.status.approved.project", ["approver": approver]) }
+
+    /// approval.status.denied = Denied by {approver}
+    static func approval_status_denied(approver: String) -> String { f("approval.status.denied", ["approver": approver]) }
+
+    /// memory.conflict.prompt = "{key}" was edited on {first} and on {second}. Keep which?
+    static func memory_conflict_prompt(key: String, first: String, second: String) -> String { f("memory.conflict.prompt", ["key": key, "first": first, "second": second]) }
+
+    /// memory.conflict.prompt.many = "{key}" was edited on {count} machines. Keep which?
+    static func memory_conflict_prompt_many(key: String, count: String) -> String { f("memory.conflict.prompt.many", ["key": key, "count": count]) }
+
+    /// memory.conflict.keep = Keep the one from {machine}
+    static func memory_conflict_keep(machine: String) -> String { f("memory.conflict.keep", ["machine": machine]) }
+
     /// gpui.imp.why.choose.image = {why} Choose an image instead.
     static func gpui_imp_why_choose_image(why: String) -> String { f("gpui.imp.why.choose.image", ["why": why]) }
 
@@ -8444,6 +8645,9 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
 
     /// android.hub.setup.agents.none = No agent is installed on {name} yet. Install and sign in from here.
     static func android_hub_setup_agents_none(name: String) -> String { f("android.hub.setup.agents.none", ["name": name]) }
+
+    /// android.hub.setup.notanswering.agents = Its agents cannot be checked or signed in while {name} does not answer.
+    static func android_hub_setup_notanswering_agents(name: String) -> String { f("android.hub.setup.notanswering.agents", ["name": name]) }
 
     /// android.hub.setup.remove.note = Unlinks {name} from this computer: its threads, bots and projects leave your sidebar. Nothing on {name} is deleted.
     static func android_hub_setup_remove_note(name: String) -> String { f("android.hub.setup.remove.note", ["name": name]) }

@@ -268,6 +268,17 @@ button.primary.stop {
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
+.bp-side-fleet {
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.bp-side-fleet.bp-dim { color: var(--dim); }
+.bp-side-fleet.bp-warn { color: var(--warn); }
 .bp-side-home.bp-bad { color: var(--bad); }
 .bp-side-home.bp-dim { color: var(--dim); }
 .bp-side-home-text { flex: 1; min-width: 0; }
