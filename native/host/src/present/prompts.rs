@@ -14,11 +14,19 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+/// Currency of `net::alwayson::sizes::DEFAULT_RATE` (USD/hour).
+pub const PRICE_CURRENCY: &str = "USD";
+
+/// Setting key recording that pre-existing paired machines were grandfathered to `allow` on upgrade.
+pub const BOT_TOOLS_GATE_KEY: &str = "bot.tools.gate.v1";
+
 /// Complete exported list of prompt/onboarding catalog keys (dot-spelled, zero underscores).
 pub const ALL_PROMPT_LABEL_KEYS: &[&str] = &[
     "prompt.second.machine",
     "prompt.second.machine.allow",
     "prompt.second.machine.skip",
+    "prompt.second.machine.settings.hint",
+    "bot.tools.not.allowed.on.machine",
     "onboard.cloud.cost.summary",
     "onboard.cloud.cost.confirm",
     "onboard.cloud.cost.cancel",
@@ -41,6 +49,7 @@ pub struct SecondMachineFacts {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SecondMachinePromptView {
     pub label_key: String,
+    pub settings_hint_key: String,
     pub args: Vec<FleetArg>,
     pub target_mid: String,
     pub allowed_actions: Vec<PromptAction>,
@@ -75,10 +84,65 @@ pub fn second_machine_prompt(facts: &SecondMachineFacts) -> SecondMachinePromptV
 
     SecondMachinePromptView {
         label_key: "prompt.second.machine".to_string(),
+        settings_hint_key: "prompt.second.machine.settings.hint".to_string(),
         args,
         target_mid: facts.new_machine_mid.clone(),
         allowed_actions,
         revision,
+    }
+}
+
+/// Grandfather every machine paired before this version so upgrading hubs never suddenly
+/// refuse tools on existing pairs. Once `BOT_TOOLS_GATE_KEY` is recorded, newly paired
+/// machines start unset and require explicit `allow` via the second-machine prompt.
+pub async fn grandfather_existing_pairs(hub: &Arc<Hub>) {
+    if hub.setting(BOT_TOOLS_GATE_KEY).await.as_deref() == Some("1") {
+        return;
+    }
+    let mut st = crate::state::State::new();
+    let len = hub.store.len();
+    for at in (0..len).step_by(2000) {
+        if let Ok(lines) = hub.store.range(at, (at + 2000).min(len)) {
+            for line in lines {
+                st.apply_line(&line);
+            }
+        }
+    }
+    let mut mids: Vec<String> = st
+        .settings
+        .keys()
+        .filter_map(|k| k.strip_prefix("peer.own.").map(str::to_string))
+        .collect();
+    for (link, _) in hub.mirrors().names() {
+        if !mids.contains(&link) {
+            mids.push(link);
+        }
+    }
+    let at = crate::hub::now_ms() / 1000;
+    let mut batch: Vec<Value> = vec![];
+    for mid in mids {
+        if mid.is_empty() {
+            continue;
+        }
+        let key = format!("bot.tools.{mid}");
+        if st.settings.get(&key).map_or(true, |v| v.is_empty()) {
+            batch.push(json!({"$": "SettingSet", "key": key, "value": "allow", "at": at}));
+        }
+    }
+    batch.push(json!({"$": "SettingSet", "key": BOT_TOOLS_GATE_KEY, "value": "1", "at": at}));
+    let _ = hub.commit_many(&batch).await;
+}
+
+/// Check whether remote bot/agent tools are allowed on `link`:
+/// - `"allow"` -> allowed
+/// - `"skip"` -> refused
+/// - unset -> refused once `BOT_TOOLS_GATE_KEY` is active (new pair after upgrade);
+///   allowed only before migration has run.
+pub async fn bot_tools_allowed(hub: &Arc<Hub>, link: &str) -> bool {
+    match hub.setting(&format!("bot.tools.{link}")).await.as_deref() {
+        Some("allow") => true,
+        Some("skip") => false,
+        _ => hub.setting(BOT_TOOLS_GATE_KEY).await.as_deref() != Some("1"),
     }
 }
 
@@ -118,6 +182,7 @@ pub fn second_machine_needs_row(prompt: &SecondMachinePromptView) -> Value {
         "id": format!("second-machine-{}", prompt.target_mid),
         "target_mid": prompt.target_mid,
         "label_key": prompt.label_key,
+        "settings_hint_key": prompt.settings_hint_key,
         "args": prompt.args,
         "allowed_actions": prompt.allowed_actions,
         "revision": prompt.revision,
@@ -205,9 +270,11 @@ pub struct CloudVmCostFacts {
     /// Estimated monthly cost in whole cents (rounded).
     pub monthly_estimate_cents: u64,
     pub currency: String,
-    /// Hosting provider that bills the person (never Backplane).
-    pub billed_by: String,
-    pub region: String,
+    /// Real hosting provider name when known; omitted when unknown so the catalog line
+    /// supplies the localized phrase (never hub-written English prose).
+    pub billed_by: Option<String>,
+    /// Real region when known; omitted when unknown (never invented).
+    pub region: Option<String>,
     pub vcpu: u32,
     pub memory_gb: f64,
 }
@@ -221,7 +288,8 @@ pub struct CloudVmCostCardView {
     pub hourly_cents: f64,
     pub monthly_estimate_cents: u64,
     pub currency: String,
-    pub billed_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billed_by: Option<String>,
     pub requires_confirm: bool,
     pub allowed_actions: Vec<PromptAction>,
     pub revision: String,
@@ -235,15 +303,31 @@ pub fn cloud_vm_cost_card(facts: &CloudVmCostFacts) -> CloudVmCostCardView {
     } else {
         format!("{:.1}", facts.memory_gb)
     };
-    let args = vec![
+    let mut args = vec![
         arg_str("plan", &facts.plan_name),
         arg_money("hourly", json!(facts.hourly_cents), &facts.currency),
         arg_money("monthly", json!(facts.monthly_estimate_cents), &facts.currency),
-        arg_str("billed_by", &facts.billed_by),
-        arg_str("region", &facts.region),
         arg_str("cpu", facts.vcpu.to_string()),
         arg_str("memory", mem_str),
     ];
+    let billed_by = facts
+        .billed_by
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref b) = billed_by {
+        args.push(arg_str("billed_by", b));
+    }
+    let region = facts
+        .region
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref r) = region {
+        args.push(arg_str("region", r));
+    }
     let allowed_actions = vec![
         PromptAction {
             id: "confirm_create".to_string(),
@@ -259,8 +343,8 @@ pub fn cloud_vm_cost_card(facts: &CloudVmCostFacts) -> CloudVmCostCardView {
         "hourly_cents": facts.hourly_cents,
         "monthly_estimate_cents": facts.monthly_estimate_cents,
         "currency": facts.currency,
-        "billed_by": facts.billed_by,
-        "region": facts.region,
+        "billed_by": billed_by,
+        "region": region,
         "vcpu": facts.vcpu,
         "memory_gb": facts.memory_gb,
     })
@@ -275,7 +359,7 @@ pub fn cloud_vm_cost_card(facts: &CloudVmCostFacts) -> CloudVmCostCardView {
         hourly_cents: facts.hourly_cents,
         monthly_estimate_cents: facts.monthly_estimate_cents,
         currency: facts.currency.clone(),
-        billed_by: facts.billed_by.clone(),
+        billed_by,
         requires_confirm: true,
         allowed_actions,
         revision,
@@ -287,8 +371,8 @@ pub fn cloud_vm_cost_card_from_size(
     size_id: &str,
     rate_default: f64,
     currency: &str,
-    region: &str,
-    billed_by: &str,
+    region: Option<&str>,
+    billed_by: Option<&str>,
 ) -> Option<CloudVmCostCardView> {
     let sz = sizes::of(size_id)?;
     let rate = if rate_default > 0.0 {
@@ -299,14 +383,19 @@ pub fn cloud_vm_cost_card_from_size(
     let hourly_dollars = rate * sz.mult;
     let hourly_cents = (hourly_dollars * 100.0 * 10.0).round() / 10.0;
     let monthly_cents = (sizes::month_dollars(rate, sz.id) * 100.0).round() as u64;
+    let cur = if currency.trim().is_empty() {
+        PRICE_CURRENCY
+    } else {
+        currency.trim()
+    };
     Some(cloud_vm_cost_card(&CloudVmCostFacts {
         plan_id: sz.id.to_string(),
         plan_name: sz.label.to_string(),
         hourly_cents,
         monthly_estimate_cents: monthly_cents,
-        currency: currency.to_string(),
-        billed_by: billed_by.to_string(),
-        region: region.to_string(),
+        currency: cur.to_string(),
+        billed_by: billed_by.map(str::to_string),
+        region: region.map(str::to_string),
         vcpu: sz.vcpu,
         memory_gb: sz.ram_gb,
     }))
@@ -331,7 +420,8 @@ mod tests {
         assert_eq!(sm.target_mid, "m-mac");
 
         // Fed directly from net::alwayson::sizes ("small" @ DEFAULT_RATE = $0.018/h, ~$13.14/mo).
-        let cost = cloud_vm_cost_card_from_size("small", 0.0, "USD", "us-east", "your hosting provider").unwrap();
+        // Unknown region and provider are omitted (never invented or hub English prose).
+        let cost = cloud_vm_cost_card_from_size("small", 0.0, PRICE_CURRENCY, None, None).unwrap();
         assert_eq!(cost.label_key, "onboard.cloud.cost.summary");
         assert!(cost.requires_confirm);
         assert_eq!(cost.plan_name, "Small");
@@ -343,8 +433,8 @@ mod tests {
         assert_eq!(monthly.as_kind.as_deref(), Some("money"));
         assert_eq!(monthly.currency.as_deref(), Some("USD"));
         assert_eq!(monthly.v, json!(1314));
-        let billed = cost.args.iter().find(|a| a.k == "billed_by").unwrap();
-        assert_eq!(billed.v, "your hosting provider");
+        assert!(cost.args.iter().find(|a| a.k == "billed_by").is_none());
+        assert!(cost.args.iter().find(|a| a.k == "region").is_none());
 
         let serialized = serde_json::to_string(&cost).unwrap();
         assert!(!serialized.contains('$'), "hub must never pre-format currency symbols");

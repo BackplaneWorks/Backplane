@@ -27,6 +27,8 @@ pub struct Held {
     pub tries: u32,
     /// "" (not tried yet, or on its way), "away" (the machine could not be reached), "refused" (the owner said no: `why`)
     pub state: String, pub why: String,
+    /// Structured refusal code from the refusing hub (e.g. `delivery.failed.not_allowed`), empty for older peers.
+    #[serde(default)] pub fail_code: String,
     /// what is posted: `turn.start` (a person's message, `p` its params) or `mcp.call` (an agent's thread_send or thread_launch, or a launch report, `p` {tool, from, args})
     #[serde(default = "turn_start")] pub m: String,
 }
@@ -48,10 +50,35 @@ pub fn outcome(h: &Held, code: u16, body: &str, now: u64) -> Option<Held> {
     h.tries += 1;
     // could not be reached, or busy for now: tried again later. Anything else is the owner's answer, and trying again would get the same one.
     if code == 0 || code == 408 || code == 429 || code >= 500 {
-        h.state = "away".into(); h.why = String::new(); h.next = now + backoff_ms(h.tries);
+        h.state = "away".into(); h.why = String::new(); h.fail_code = String::new(); h.next = now + backoff_ms(h.tries);
     } else {
         h.state = "refused".into();
-        h.why = if code == 200 { reply["error"].as_str().or_else(|| reply["body"]["error"].as_str()).map(str::to_string).unwrap_or_else(|| reply["error"].to_string()) } else { body.chars().take(120).collect() };
+        h.fail_code = reply["code"]
+            .as_str()
+            .or_else(|| reply["body"]["code"].as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if code == 413 {
+                    crate::present::fleet::delivery::DeliveryFailCode::TooLarge.as_str().to_string()
+                } else {
+                    String::new()
+                }
+            });
+        h.why = if code == 200 || reply.is_object() {
+            reply["error"]
+                .as_str()
+                .or_else(|| reply["body"]["error"].as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if code == 200 {
+                        reply["error"].to_string()
+                    } else {
+                        body.chars().take(120).collect()
+                    }
+                })
+        } else {
+            body.chars().take(120).collect()
+        };
         h.next = u64::MAX;
     }
     Some(h)
@@ -69,26 +96,19 @@ pub fn due(items: &[Held], now: u64, busy: &[String]) -> Vec<Held> {
     out
 }
 
-/// Classify a refusal reason string from a remote machine into a closed `DeliveryFailCode`.
-pub fn classify_refusal(why: &str) -> crate::present::fleet::delivery::DeliveryFailCode {
+/// Classify a refusal into a closed `DeliveryFailCode`.
+/// Prefers the structured `fail_code` sent by the refusing hub; word-matching is kept ONLY
+/// as a narrow fallback for older peers (`too large` / `removed`) and defaults to generic
+/// `Rejected` (never guesses `NotAllowed` from English prose).
+pub fn classify_refusal(fail_code: &str, why: &str) -> crate::present::fleet::delivery::DeliveryFailCode {
     use crate::present::fleet::delivery::DeliveryFailCode;
+    if let Some(code) = DeliveryFailCode::from_wire(fail_code) {
+        return code;
+    }
     let w = why.to_ascii_lowercase();
-    if w.contains("too large") || w.contains("payload") || w.contains("size limit") {
+    if w.contains("too large") || w.contains("size limit") {
         DeliveryFailCode::TooLarge
-    } else if w.contains("not allowed")
-        || w.contains("forbidden")
-        || w.contains("denied")
-        || w.contains("permission")
-        || w.contains("unauthorized")
-        || w.contains("not something")
-        || w.contains("shared with")
-    {
-        DeliveryFailCode::NotAllowed
-    } else if w.contains("removed")
-        || w.contains("deleted")
-        || w.contains("unknown bot")
-        || w.contains("no such bot")
-    {
+    } else if w.contains("unknown bot") || w.contains("no such bot") {
         DeliveryFailCode::BotRemoved
     } else {
         DeliveryFailCode::Rejected
@@ -104,7 +124,7 @@ pub fn delivery_for_held(h: &Held, home_name: &str) -> crate::present::fleet::de
             home_name: home_name.to_string(),
         },
         "refused" => DeliveryStage::FailedToSend {
-            reason: classify_refusal(&h.why),
+            reason: classify_refusal(&h.fail_code, &h.why),
         },
         _ => DeliveryStage::QueuedOnDevice {
             device: "computer".to_string(),
@@ -182,7 +202,7 @@ impl Outbox {
     pub fn hold_m(&self, thread: &str, link: &str, m: &str, msg: &str, p: Value, now: u64) {
         let msg = msg.to_string();
         { let mut v = self.items.lock().unwrap();
-          if !v.iter().any(|h| h.msg == msg) { v.push(Held { msg, thread: thread.into(), link: link.into(), p, since: now, next: now, tries: 0, state: String::new(), why: String::new(), m: m.into() }); }
+          if !v.iter().any(|h| h.msg == msg) { v.push(Held { msg, thread: thread.into(), link: link.into(), p, since: now, next: now, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: m.into() }); }
           self.save(&v); }
         self.kick.notify_one();
     }
@@ -256,7 +276,7 @@ impl crate::api::RpcHandler for Rpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn h(msg: &str, th: &str, since: u64) -> Held { Held { msg: msg.into(), thread: th.into(), link: "L".into(), p: json!({"thread": "t", "text": format!("hello {msg}\nmore"), "msg": msg}), since, next: since, tries: 0, state: String::new(), why: String::new(), m: "turn.start".into() } }
+    fn h(msg: &str, th: &str, since: u64) -> Held { Held { msg: msg.into(), thread: th.into(), link: "L".into(), p: json!({"thread": "t", "text": format!("hello {msg}\nmore"), "msg": msg}), since, next: since, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: "turn.start".into() } }
     #[test] fn a_message_on_its_way_shows_only_after_a_second_and_an_away_one_at_once() {
         let a = h("m1", "L~t", 1000);
         assert!(rows(&[a.clone()], "L~t", 1500).is_empty(), "a quick link shows nothing");
@@ -317,13 +337,20 @@ mod tests {
         assert_eq!(r_away[0]["delivery"]["label_key"], "delivery.home.asleep");
         assert_eq!(r_away[0]["delivery"]["args"][1]["v"], "Desktop");
 
-        let refused = outcome(&a, 403, "not allowed on this machine", 1100).unwrap();
-        let r_refused = rows_with_names(&[refused], "L~t", 1100, &|_| "Desktop".into());
+        // Structured refusal code from a refusing hub maps directly without parsing English words.
+        let refused_coded = outcome(&a, 403, r#"{"ok":false,"code":"delivery.failed.not_allowed","error":"reworded message"}"#, 1100).unwrap();
+        let r_refused = rows_with_names(&[refused_coded], "L~t", 1100, &|_| "Desktop".into());
         assert_eq!(r_refused[0]["delivery"]["state"], "failed_to_send");
         assert_eq!(r_refused[0]["delivery"]["label_key"], "delivery.failed.not.allowed");
         assert_eq!(r_refused[0]["delivery"]["reason_code"], "delivery.failed.not_allowed");
 
-        let too_big = outcome(&a, 413, "payload too large", 1100).unwrap();
+        // Plain-text older peer without a code defaults to generic Rejected (never guesses NotAllowed).
+        let refused_legacy = outcome(&a, 403, "not allowed on this machine", 1100).unwrap();
+        let r_legacy = rows_with_names(&[refused_legacy], "L~t", 1100, &|_| "Desktop".into());
+        assert_eq!(r_legacy[0]["delivery"]["label_key"], "delivery.failed.send");
+        assert_eq!(r_legacy[0]["delivery"]["reason_code"], "delivery.failed.send");
+
+        let too_big = outcome(&a, 413, "", 1100).unwrap();
         let r_big = rows_with_names(&[too_big], "L~t", 1100, &|_| "Desktop".into());
         assert_eq!(r_big[0]["delivery"]["label_key"], "delivery.failed.too.large");
     }

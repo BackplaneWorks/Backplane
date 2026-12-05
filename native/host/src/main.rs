@@ -189,6 +189,7 @@ async fn run(a: Args) -> Result<()> {
     guard::start(&hub);
     session::start(&hub);
     present::fleet::install_rpcs(&hub);
+    present::fleet::prompts::grandfather_existing_pairs(&hub).await;
     startup::mark("session started");
     // pairing and the /auth routes, before the listener accepts (net lane)
     let _routes = net::start::start_full(&hub, &a.host, a.port, a.tailscale, a.https);
@@ -438,7 +439,7 @@ mod auth_wire_tests {
             let r = post(port, path, "Content-Length: 2\r\n", b"{}").await;
             assert!(r.starts_with("HTTP/1.1 503") && r.contains("Retry-After: 2") && r.ends_with("not ready yet"), "{path}: {r}");
         }
-        let h = crate::net::farsend::Held { msg: "m".into(), thread: "L~t".into(), link: "L".into(), p: json!({}), since: 0, next: 0, tries: 0, state: String::new(), why: String::new(), m: "turn.start".into() };
+        let h = crate::net::farsend::Held { msg: "m".into(), thread: "L~t".into(), link: "L".into(), p: json!({}), since: 0, next: 0, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: "turn.start".into() };
         assert_eq!(crate::net::farsend::outcome(&h, 503, "not ready yet", 5).unwrap().state, "away", "the held message is tried again");
         assert_eq!(crate::net::farsend::outcome(&h, 404, "not found", 5).unwrap().state, "refused", "which a 404 would not be");
         assert!(post(port, "/nowhere", "", b"").await.starts_with("HTTP/1.1 404"), "an unknown path is still not found");
