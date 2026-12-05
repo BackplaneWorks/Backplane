@@ -57,8 +57,8 @@ pub fn lean_keeps(k: &str) -> bool {
     // a halt card's facts (agents/halt.rs), one per turn that ended out of memory or out of context: the thread view draws the card from it (a few KB at most)
     if k.starts_with("halt.") { return true }
     // a mission and the threads that belong to it (agents/mission.rs): the orchestrator's thread lists its milestones and tasks from them (present/panels.rs).
-    // The contract's text is not kept: only the hub reads it, for the briefs.
-    if k.starts_with("mission.") && !k.starts_with("mission.contract.") { return true }
+    // The contract's text and the tasks' reports (up to 6000 characters each) are not kept: only the hub reads them, for the briefs.
+    if k.starts_with("mission.") && !k.starts_with("mission.contract.") && !k.starts_with("mission.report.") { return true }
     if k.starts_with("task.budget.") { return true } // optional per-task / per-thread spend budget (agents/budget.rs; off by default)
     if k.starts_with("quota.stop.") { return true } // optional unattended usage-window stop threshold (agents/quota.rs; off by default)
     // setup (present/onboard.rs): the step reached, the skipped and seen lists, done, and the last checks of this machine (a few KB, replaced each time)
@@ -302,6 +302,8 @@ mod tests {
         for k in ["alwayson.choice", "alwayson.other"] { assert!(lean_keeps(k), "{k}: setup's always-on step reads it to know a choice was made"); }
         for k in ["enterprise.policy", "enterprise.seat_tier"] { assert!(lean_keeps(k), "{k}: presenters read enterprise policy and seat tier from lean state"); }
         for k in ["ride.t1", "tok.basis.t1", "uber.op.u.m.1", "todos.base.t1", "session.t1.claude"] { assert!(!lean_keeps(k), "{k}"); }
+        for k in ["mission.mi1-2", "mission.of.t1", "mission.done.mi1-2", "mission.told.mi1-2.M1-r1"] { assert!(lean_keeps(k), "{k}: the orchestrator's thread lists its mission from it"); }
+        for k in ["mission.contract.mi1-2", "mission.report.mi1-2.s1"] { assert!(!lean_keeps(k), "{k}: only the hub reads it, and it is long"); }
     }
     #[test] fn lean_thread_screen_gate_preserves_exact_values_and_only_thread_key_presence() {
         let mut core=Core::new();

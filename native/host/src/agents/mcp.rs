@@ -51,7 +51,7 @@ pub fn altium_schdoc_lint(spec: &Value) -> Option<Value> {
     None
 }
 pub const TOOLS_JSON: &str = include_str!("../../../../test/agents/fixtures/mcp-tools.json");
-pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "model_list", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "mission_create", "mission_contract", "mission_plan", "mission_status", "mission_fix", "mission_verdict", "mission_control", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "ask_user", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
+pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "model_list", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "mission_create", "mission_contract", "mission_plan", "mission_status", "mission_fix", "mission_verdict", "mission_report", "mission_control", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "ask_user", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
 const MAX_BODY: usize = 4 << 20;
 const MAX_CONNS: usize = 256;
 const MAX_PARKED_PER_THREAD: usize = 16;
@@ -410,6 +410,7 @@ impl Mcp {
             "mission_fix" => ag.tool_mission_fix(thread, &a).await,
             "mission_verdict" => ag.tool_mission_verdict(thread, &a).await,
             "mission_control" => ag.tool_mission_control(thread, &a).await,
+            "mission_report" => ag.tool_mission_report(thread, &a).await, // a task's thread sends its result up: what the next task and the validator are handed
             "thread_send" => ag.tool_send(thread, &a).await,
             "thread_reply" => ag.tool_reply(thread, &a).await, // #1304: said to the person now, in the thread, while the turn goes on
             "thread_update" => ag.tool_update(thread, &a).await,
@@ -657,6 +658,10 @@ mod tests {
     #[test] fn the_tool_list_is_the_js_hubs_for_every_tool_we_serve() {
         let all: Value = serde_json::from_str(TOOLS_JSON).unwrap(); let names: Vec<&str> = all["result"]["tools"].as_array().unwrap().iter().map(|t| sv(t, "name")).collect();
         for n in IMPLEMENTED { assert!(names.contains(n), "{n} is not a tool the JS hub lists") }
+        // a task's report (agents/mission.rs): the definition says whose word it is, and only the summary is required of every task
+        let mr = all["result"]["tools"].as_array().unwrap().iter().find(|t| sv(t, "name") == "mission_report").expect("mission_report is defined");
+        assert!(IMPLEMENTED.contains(&"mission_report") && sv(mr, "description").starts_with("End a mission task by reporting up") && sv(mr, "description").ends_with("your result is recorded as your word."), "{mr}");
+        assert_eq!(mr["inputSchema"]["required"], json!(["summary"])); assert_eq!(mr["inputSchema"]["properties"]["checks"]["items"]["properties"]["result"]["enum"], json!(["pass", "fail", "not_run"]));
         let ke = all["result"]["tools"].as_array().unwrap().iter().find(|t| sv(t, "name") == "kicad_edit").unwrap();
         let desc = sv(ke, "description");
         assert!(desc.contains("load and follow the matching KiStack skill") && desc.contains("kistack:kicad-schematic"), "{desc}");

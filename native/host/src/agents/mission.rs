@@ -3,12 +3,15 @@
 //!
 //! - A mission is one setting, `mission.<id>` (its JSON); `mission.of.<thread>` names the mission a thread belongs to (its orchestrator, set
 //!   by `mission_create`; a task's thread and a validator's, set in the commit that creates the thread); `mission.contract.<id>` is the
-//!   contract's text.
+//!   contract's text; `mission.report.<id>.<task>` is what a task reported.
 //! - `mission_create`, `mission_contract`, `mission_plan`: the calling thread scopes a mission. The plan is checked, then the person is asked
 //!   (an ask in that thread). Nothing runs before their yes.
 //! - Approved, the hub runs it (`mission_pump`): each task is a delegated task of the orchestrator's thread, started in a fresh thread with its
 //!   role's provider, model, effort, speed and read-only pin, and told only its own part (missions/brief.rs). A task's end is taken by the hub
 //!   (`mission_task_end`), not delivered to the orchestrator: its thread stays small however long the mission is.
+//! - A task's thread sends its result up with `mission_report` before it ends: what it did, the checks it says it ran, values by name, what
+//!   is still open. The tasks that need it and the validator are given that, not its thread's last words. It is the worker's word and
+//!   passes nothing.
 //! - A milestone whose tasks are done is checked by Backplane itself first (KiCad's ERC and DRC of the saved files, missions/gates.rs), then
 //!   judged by a fresh read-only validator, which answers with `mission_verdict`. What fails goes to the orchestrator as one note; it plans
 //!   fix tasks (`mission_fix`). Out of rounds, out of budget or a failed task: the mission pauses and says why.
@@ -18,7 +21,7 @@
 //! - Every change is made under one lock and written as one commit, and `mission_repair` pumps every running mission at start, so a restart
 //!   between a task's end and the next task's start loses nothing.
 use super::{hub_id, lines::s, now_s, Agents};
-use crate::missions::{brief, gates, Milestone, Mission, Next, Role, State, Task, TaskState, NOTE_TRIES, VALIDATOR};
+use crate::missions::{brief, gates, issue_id, Milestone, Mission, Next, Report, Role, State, Task, TaskState, NOTE_TRIES, VALIDATOR};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashSet}, sync::Arc};
 
@@ -26,13 +29,15 @@ use std::{collections::{BTreeMap, HashSet}, sync::Arc};
 pub const APPROVE_TOOL: &str = "mission_approve";
 pub const APPROVE_YES: &str = "Approve and start";
 pub const APPROVE_NO: &str = "Not yet";
-pub const TOOLS: [&str; 7] = ["mission_create", "mission_contract", "mission_plan", "mission_status", "mission_fix", "mission_verdict", "mission_control"];
+pub const TOOLS: [&str; 8] = ["mission_create", "mission_contract", "mission_plan", "mission_status", "mission_fix", "mission_verdict", "mission_report", "mission_control"];
 
 pub fn key(id: &str) -> String { format!("mission.{id}") }
 pub fn of_key(thread: &str) -> String { format!("mission.of.{thread}") }
 pub fn contract_key(id: &str) -> String { format!("mission.contract.{id}") }
 /// The marker of a delivered note ("1"), written in the commit that posts the note's message: the note of this key reached its thread.
 pub fn told_key(id: &str, note: &str) -> String { format!("mission.told.{id}.{note}") }
+/// What a task of the mission reported (a `Report`'s JSON): beside the mission, so the mission itself stays small. Only the hub reads it.
+pub fn report_key(id: &str, task: &str) -> String { format!("mission.report.{id}.{task}") }
 /// Whether a setting is a mission itself (not one of its side keys).
 pub fn is_mission_key(k: &str) -> bool { k.strip_prefix("mission.").is_some_and(|r| !r.is_empty() && !r.contains('.')) }
 fn fail(m: &str) -> (bool, Value) { (false, json!({"error": m})) }
@@ -46,7 +51,7 @@ static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub fn fresh_plan(mut milestones: Vec<Milestone>) -> Vec<Milestone> {
     for m in milestones.iter_mut() {
         m.round = 0; m.failed.clear(); m.fixing = false; m.passed = false; m.validator.clear();
-        for t in m.tasks.iter_mut() { t.state = TaskState::Pending; t.thread.clear(); t.round = 0; t.spent_nano = 0; }
+        for t in m.tasks.iter_mut() { t.state = TaskState::Pending; t.thread.clear(); t.round = 0; t.spent_nano = 0; t.reported = false; t.issues.clear(); }
     }
     milestones
 }
@@ -138,10 +143,19 @@ impl Agents {
         if unsaved { self.commit_events(vec![save(m, now_s())]).await }
         if let Some(t) = say { self.mission_say(&m.thread, "warn", t).await }
     }
-    /// What each of `tasks` handed off: its delegated task's summary (its thread's last words).
+    /// What each of `tasks` handed off: its report as those after it read it (missions/brief.rs `report_text`) when it sent one up, else its
+    /// delegated task's summary (its thread's last words).
     async fn mission_handoffs(&self, m: &Mission, tasks: &[String]) -> Vec<(String, String)> {
-        let w = self.world().await;
-        tasks.iter().filter_map(|id| { let t = m.task(id)?; if t.thread.is_empty() { return None } let k = w.tasks.values().find(|k| k.child == t.thread)?; Some((id.clone(), k.summary.clone())) }).collect()
+        let last: Vec<(String, bool, String)> = { let w = self.world().await;
+            tasks.iter().filter_map(|id| { let t = m.task(id)?; if t.thread.is_empty() { return None } let k = w.tasks.values().find(|k| k.child == t.thread)?; Some((id.clone(), t.reported, k.summary.clone())) }).collect() };
+        let mut out = Vec::with_capacity(last.len());
+        for (id, reported, summary) in last {
+            // only a report of the run that counts: a failed run's report stays in the log, and its task is not marked as having reported
+            let report: Option<Report> = if reported { self.hub.setting(&report_key(&m.id, &id)).await.and_then(|v| serde_json::from_str(&v).ok()) } else { None };
+            let text = match &report { Some(r) => brief::report_text(r, &id), None => summary };
+            out.push((id, text));
+        }
+        out
     }
 
     /// The tool mission_create {brief, roles, budget_usd?, max_rounds?, parallel?}: the calling thread becomes the mission's orchestrator.
@@ -247,6 +261,31 @@ impl Agents {
         };
         let (me, id) = (self.clone(), m.id.clone()); tokio::spawn(async move { me.mission_pump(&id).await });
         (true, json!({"missionId": m.id, "recorded": true, "note": "Verdict recorded. End your turn."}))
+    }
+    /// The tool mission_report {summary, checks?, values?, issues?, files?}: a task's thread sends its result up while its task is at work. A
+    /// second report replaces the first. It is kept beside the mission and is the worker's word: it is what the next task and the validator
+    /// are handed, and it passes or fails nothing.
+    pub async fn tool_mission_report(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
+        const NOT_ONE: &str = "mission_report is for a mission's task thread: this thread is not one";
+        let _g = GATE.lock().await;
+        let Some(mut m) = self.mission_of(thread).await else { return fail(NOT_ONE) };
+        if m.thread == thread { return fail(NOT_ONE) }
+        if m.milestones.iter().any(|x| !x.validator.is_empty() && x.validator == thread) { return fail("a validator answers with mission_verdict, not mission_report") }
+        let Some(t) = m.task_of(thread).cloned() else { return fail(NOT_ONE) };
+        let r = Report::from_args(a);
+        // first whether the task can still report (`m` is this call's own copy: nothing is kept unless the report is taken below), so that a
+        // task that has ended is told so at once and not asked to mend a report that cannot be taken
+        if let Err(e) = m.reported(&t.id, r.issues.clone()) { return fail(&e) }
+        // a task whose role may change files has something it must have checked; a read-only one may have only read
+        let writer = !m.roles.get(&t.role).is_some_and(|x| x.read_only);
+        if let Err(e) = r.check(writer) { return fail(&e) }
+        // what is taken is handed on whole: a report whose text would be cut in the next brief (a long task id on each open line) is refused
+        let n = brief::report_text(&r, &t.id).chars().count();
+        if n > brief::HANDOFF { return fail(&format!("the report is too long ({n} characters as the next task reads it, at most {}): shorten it", brief::HANDOFF)) }
+        let now = now_s();
+        self.commit_events(vec![set(report_key(&m.id, &t.id), serde_json::to_string(&r).unwrap_or_default(), now), save(&m, now)]).await;
+        let issues: Vec<String> = (1..=r.issues.len()).map(|n| issue_id(&t.id, n)).collect();
+        (true, json!({"ok": true, "task": t.id, "issues": issues, "note": "Reported. End your turn unless something is left to do."}))
     }
     /// A validation of `cur` was recorded: say that it passed or why the mission paused. (One that failed with a fix round left says nothing
     /// here: its note to the orchestrator is in the outbox, `Mission::note_fix`.)
@@ -471,13 +510,15 @@ mod tests {
         assert!(is_mission_key("mission.mi1-2")); for k in ["mission.of.t1", "mission.contract.mi1", "mission.done.mi1", "mission.told.mi1.M1-r1", "mission.", "missions.x", "task.budget.t1"] { assert!(!is_mission_key(k), "{k}") }
         assert_eq!((key("a"), of_key("t"), contract_key("a")), ("mission.a".to_string(), "mission.of.t".to_string(), "mission.contract.a".to_string()));
         assert_eq!(told_key("mi1-2", "M1-r1"), "mission.told.mi1-2.M1-r1"); assert!(!is_mission_key(&told_key("mi1-2", "M1-r1")), "a note's marker is never read as a mission");
+        assert_eq!(report_key("mi1-2", "s1"), "mission.report.mi1-2.s1"); assert!(!is_mission_key(&report_key("mi1-2", "s1")), "nor is a task's report");
+        assert!(TOOLS.contains(&"mission_report") && TOOLS.iter().all(|t| super::super::mcp::IMPLEMENTED.contains(t)), "every mission tool is one the hub serves");
     }
     #[test] fn a_plan_an_agent_gives_has_not_started() {
         let ms: Vec<Milestone> = serde_json::from_value(json!([{"id":"M1","gates":["validator"],"passed":true,"round":2,"fixing":true,"validator":"t9","failed":["x"],
-            "tasks":[{"id":"a","role":"r","prompt":"p","state":"done","thread":"t1","spent_nano":5,"round":3}]}])).unwrap();
+            "tasks":[{"id":"a","role":"r","prompt":"p","state":"done","thread":"t1","spent_nano":5,"round":3,"reported":true,"issues":["x"]}]}])).unwrap();
         let f = fresh_plan(ms); let (m, t) = (&f[0], &f[0].tasks[0]);
         assert!(!m.passed && !m.fixing && m.round == 0 && m.failed.is_empty() && m.validator.is_empty());
-        assert_eq!((t.state, t.thread.as_str(), t.spent_nano, t.round), (TaskState::Pending, "", 0, 0));
+        assert_eq!((t.state, t.thread.as_str(), t.spent_nano, t.round), (TaskState::Pending, "", 0, 0)); assert!(!t.reported && t.issues.is_empty(), "and has reported nothing");
     }
     #[test] fn every_milestone_is_judged_by_the_validator_or_by_backplanes_own_checks() {
         let ms = |id: &str, g: &[&str]| Milestone { id: id.into(), gates: g.iter().map(|x| x.to_string()).collect(), ..Default::default() };

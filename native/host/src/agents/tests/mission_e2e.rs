@@ -464,3 +464,69 @@ fn drc(unrouted: usize) -> Value { json!({"violations":[{"type":"silk_overlap","
     assert!(says(&ev, "Mission complete") && says(&ev, "Milestone M2 passed Backplane's own checks: drc_zero, unrouted_zero."), "{:?}", said(&ev));
     assert_eq!((count(&ev, "TaskDelegated"), told(&ev).len()), (3, 1), "three tasks and never a validator"); ag.shutdown();
 }
+
+/// A task sends its result up while it is at work, as an agent does: the tool, called on its own thread in the middle of its turn. The task
+/// after it is handed that report (the checks marked as the worker's word, the values by name, what is left open by its number) and not
+/// the thread's last words, and so is the validator. A task that sent none hands off its last words, as before.
+#[tokio::test(flavor = "multi_thread")] async fn a_report_is_the_handoff_the_next_task_gets() {
+    let (hub, ag, sd) = mission_up("mi13", |w| codex_log(w)).await;
+    let ask = scoped(&hub, &ag, json!({}), json!([{"id":"w1","role":"worker","prompt":"ZQWAIT measure the outline.","asserts":["VAL-A-001"]}, {"id":"w2","role":"worker","prompt":"Place the holes.","needs":["w1"]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let m = mission_when(&hub, "the first task is at work", |m| m.task("w1").is_some_and(|t| t.state == TaskState::Running)).await; let (id, w1) = (m.id.clone(), thread_of(&m, "w1"));
+    // a report says what was done, and a task that may change files has checked something; a refused report records nothing
+    let check = json!({"name":"outline","how":"kicad_edit measure","result":"pass","evidence":"40.00 x 30.00 mm"});
+    let (ok, r) = call(&ag, &w1, "mission_report", json!({"checks":[check.clone()]})).await; assert!(!ok && err(&r).contains("a report needs `summary`"), "{r}");
+    let (ok, r) = call(&ag, &w1, "mission_report", json!({"summary":"Measured the outline."})).await; assert!(!ok && err(&r).contains("a report needs at least one check you ran"), "{r}");
+    let (ok, r) = call(&ag, &w1, "mission_report", json!({"summary":"Measured the outline.","checks":[{"name":"outline","result":"fine"}]})).await; assert!(!ok && err(&r) == "check outline: result must be pass, fail or not_run", "{r}");
+    let ev = log_from(&hub, 0).await; assert!(setting(&ev, &mission::report_key(&id, "w1")).is_empty() && !mission_in(&ev).unwrap().task("w1").unwrap().reported, "nothing is recorded yet");
+    // taken: it is kept beside the mission and the task is marked; a second report while the task is at work replaces the first
+    let (ok, r) = call(&ag, &w1, "mission_report", json!({"summary":"Measured the outline: 39 x 30.","checks":[check.clone()],"issues":["The corners are not rounded.", "The mounting holes are not placed."]})).await;
+    assert!(ok && r["task"] == "w1" && r["issues"] == json!(["w1#1", "w1#2"]), "{r}");
+    let (ok, r) = call(&ag, &w1, "mission_report", json!({"summary":"Measured the outline.","checks":[check.clone()],"values":{"outline_w_mm":40,"outline_h_mm":"30.0"},"issues":["The mounting holes are not placed."],"files":["board.kicad_pcb"]})).await;
+    assert!(ok && r["ok"] == true && r["task"] == "w1" && r["issues"] == json!(["w1#1"]) && r["note"].as_str().unwrap_or("").starts_with("Reported."), "{r}");
+    let ev = log_from(&hub, 0).await; let m = mission_in(&ev).unwrap(); let t = m.task("w1").unwrap();
+    assert!(t.reported && t.issues == ["The mounting holes are not placed."] && t.state == TaskState::Running && m.next() == crate::missions::Next::Wait, "a report marks the task and moves nothing: {m:?}");
+    let kept: Value = serde_json::from_str(&setting(&ev, &mission::report_key(&id, "w1"))).expect("the report is kept as JSON");
+    assert_eq!(kept, json!({"summary":"Measured the outline.","checks":[check.clone()],"values":{"outline_h_mm":"30.0","outline_w_mm":"40"},"issues":["The mounting holes are not placed."],"files":["board.kicad_pcb"]}), "the second report, a number kept as its text");
+    // the task ends: the next one is handed the report under the task's heading, and still told to end with its own
+    std::fs::write(sd.join("go"), "").unwrap();
+    let m = mission_when(&hub, "the next task starts", |m| done(m, "w1") && !thread_of(m, "w2").is_empty()).await;
+    let b2 = brief_of(&log_from(&hub, 0).await, &thread_of(&m, "w2"));
+    assert!(b2.contains("Handoffs from the tasks this one builds on:\n\n--- w1 ---\nMeasured the outline.\n\nChecks the worker ran (its own word, not verified by Backplane):\n- outline: pass. kicad_edit measure. 40.00 x 30.00 mm\n\nValues: outline_h_mm = 30.0; outline_w_mm = 40\n\nFiles it changed: board.kicad_pcb\n\nStill open:\n- w1#1: The mounting holes are not placed.\n\nBefore you end, call mission_report"), "{b2}");
+    assert!(!b2.contains("--- w1 ---\nre: ") && b2.ends_with("the next task sees of this one."), "the report, not the thread's last words: {b2}");
+    // ended, its result stands; the validator is handed the report too, told whose word it is, and the last words of the task that sent none
+    let (ok, r) = call(&ag, &w1, "mission_report", json!({"summary":"One more thing.","checks":[check]})).await; assert!(!ok && err(&r) == "task w1 has already ended", "{r}");
+    let m = mission_when(&hub, "the validator", |m| !m.milestones[0].validator.is_empty()).await; let bv = brief_of(&log_from(&hub, 0).await, &m.milestones[0].validator);
+    assert!(bv.contains("Reports are the workers' own words. Verify, do not trust them.\n\n--- w1 ---\nMeasured the outline.\n\nChecks the worker ran (its own word, not verified by Backplane):") && bv.contains("- w1#1: The mounting holes are not placed.\n\n--- w2 ---\nre: "), "{bv}");
+    assert!(m.task("w1").unwrap().reported && !m.task("w2").unwrap().reported && m.task("w1").unwrap().issues.len() == 1, "{m:?}");
+    ag.shutdown();
+}
+
+/// Only a task's thread reports, and only while its task is at work: not a thread of no mission, not the orchestrator, not a validator (it
+/// gives a verdict), not a task that has ended. A read-only task's thread is offered the tool like any other and may report having run no
+/// check: its role changes no file.
+#[tokio::test(flavor = "multi_thread")] async fn mission_report_is_refused_outside_a_task() {
+    let (hub, ag, sd) = mission_up("mi14", |w| codex_log(w)).await;
+    const NOT_ONE: &str = "mission_report is for a mission's task thread: this thread is not one";
+    let report = json!({"summary":"Read the board: the outline is closed."});
+    let (ok, r) = call(&ag, T1, "mission_report", report.clone()).await; assert!(!ok && err(&r) == NOT_ONE, "a thread of no mission: {r}");
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"A small board.","roles":{"analyst":{"provider":"codex","read_only":true},"validator":{"provider":"codex","read_only":true}}})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, T1, "mission_contract", json!({"markdown":"- VAL-A-001: the outline is closed (read the board)."})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":[{"id":"M1","gates":["validator"],"tasks":[{"id":"a1","role":"analyst","prompt":"ZQWAIT read the board.","asserts":["VAL-A-001"]}]}]})).await; assert!(ok, "{r}");
+    let open = open_approval(&hub).await; assert_eq!(open.len(), 1, "one approval is open"); ag.answer(&open[0], APPROVE_YES).await.unwrap();
+    let m = mission_when(&hub, "the task is at work", |m| m.task("a1").is_some_and(|t| t.state == TaskState::Running)).await; let a1 = thread_of(&m, "a1");
+    assert_eq!(setting(&log_from(&hub, 0).await, &format!("review.ro.{a1}")), "pin", "the analyst's thread is read-only");
+    let (_, l) = rpc_mcp(&ag, &a1, "", "tools/list", json!({})).await;
+    assert!(l["result"]["tools"].as_array().is_some_and(|v| v.iter().any(|t| t["name"] == "mission_report")), "a read-only task's thread is offered the tool");
+    let (ok, r) = call(&ag, T1, "mission_report", report.clone()).await; assert!(!ok && err(&r) == NOT_ONE, "the orchestrator: {r}");
+    let (ok, r) = call(&ag, &a1, "mission_report", json!({"checks":[{"name":"outline","result":"pass"}]})).await; assert!(!ok && err(&r).contains("a report needs `summary`"), "{r}");
+    let (ok, r) = call(&ag, &a1, "mission_report", report.clone()).await; assert!(ok && r["task"] == "a1" && r["issues"] == json!([]), "a read-only task may have run no check: {r}");
+    std::fs::write(sd.join("go"), "").unwrap();
+    let m = mission_when(&hub, "the validator", |m| !m.milestones[0].validator.is_empty()).await; let val = m.milestones[0].validator.clone();
+    let (ok, r) = call(&ag, &val, "mission_report", report.clone()).await; assert!(!ok && err(&r) == "a validator answers with mission_verdict, not mission_report", "{r}");
+    let (ok, r) = call(&ag, &a1, "mission_report", report.clone()).await; assert!(!ok && err(&r) == "task a1 has already ended", "{r}");
+    let ev = log_from(&hub, 0).await; let bv = brief_of(&ev, &val);
+    assert!(bv.contains("Reports are the workers' own words. Verify, do not trust them.\n\n--- a1 ---\nRead the board: the outline is closed.\n\nFinish by calling `mission_verdict` once"), "{bv}");
+    assert_eq!(ev.iter().filter(|e| is(e, "SettingSet") && e["key"] == mission::report_key(&m.id, "a1").as_str()).count(), 1, "one report was taken");
+    assert!(told(&ev).is_empty(), "a report is not a message to the orchestrator: {:?}", told(&ev)); ag.shutdown();
+}
