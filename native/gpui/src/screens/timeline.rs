@@ -1,7 +1,7 @@
 //! The timeline's text: Markdown blocks drawn as styled, wrapped, selectable text (selection runs across blocks and
 //! messages), links, code blocks with Copy and light highlighting, tables, and images. What to draw comes from the hub's
 //! nodes (screens::md); this file only lays them out and answers the pointer. The pure rules are in md.rs and select.rs.
-use super::{images::Slot, md::{self, Align, Block, Dim, Img, Inline, Link, ModelChip, Span, Tok, UserSeg}, select::{self, More, Pos, Selection, Text}};
+use super::{images::Slot, md::{self, Align, Block, Dim, Img, Inline, Link, ModelChip, SkillChip, Span, Tok, UserSeg}, select::{self, More, Pos, Selection, Text}};
 use crate::{art, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
@@ -30,6 +30,8 @@ pub struct Registry {
     pub copy_seen: usize,
     /// The target of the link under the pointer, shown at the corner of the timeline.
     pub hover: String,
+    /// The `$skill` pill under the pointer: where it is drawn and what it says (its name over its description), shown as a tip under it.
+    pub tip: Option<(Bounds<Pixels>, Rc<(String, String)>)>,
     /// The thread's design names: its parts, pins and nets in a message are links (screens/xprobe.rs).
     pub design: Rc<super::xprobe::Design>,
     /// The window's app, for a command's Run in terminal (set each frame by the part that draws the rows).
@@ -70,7 +72,7 @@ impl Default for Registry {
             blocks: Vec::new(), dragging: false, entry: 0, click_seq: 0,
             drag_surface: None, drag_mode: DragMode::Char, drag_origin: None, drag_pos: None, drag_scrolling: false,
             entry_id: String::new(), idx: 0, keyed: None, sel: Selection::default(), copies: Vec::new(), copy_seen: 0,
-            hover: String::new(), design: Default::default(), app: None, cell_row: None, cells: 0,
+            hover: String::new(), tip: None, design: Default::default(), app: None, cell_row: None, cells: 0,
             seen: Default::default(), by_id: Default::default(),
         }
     }
@@ -277,6 +279,16 @@ impl Registry {
         clicks >= 2 && direct
     }
     pub fn link_at(&self, pos: Pos) -> Option<&Link> { self.blocks.get(pos.block)?.links.iter().find(|(r, _)| r.contains(&pos.off)).map(|(_, l)| l) }
+    /// The chip drawn at `p` in the block of `pos` (a chip is one place to the selection, its start or its end, so its own box says whether the pointer is on it).
+    pub fn chip_at(&self, pos: Pos, p: Point<Pixels>) -> Option<(Range<usize>, Bounds<Pixels>, &ChipPaint)> {
+        let Some(BlockLayout::Flow(l)) = self.blocks.get(pos.block)?.layout.as_ref() else { return None };
+        l.lines.iter().flat_map(|vl| vl.items.iter()).find_map(|it| match it { FlowItem::Chip { rect, range, paint, .. } if rect.contains(&p) => Some((range.clone(), *rect, paint)), _ => None })
+    }
+    /// The link at `pos`, or the one a chip at `p` stands for (a skill's pill opens its SKILL.md wherever on it the pointer is).
+    pub fn link_under(&self, pos: Pos, p: Point<Pixels>) -> Option<&Link> {
+        if let Some((range, _, _)) = self.chip_at(pos, p) { return self.blocks.get(pos.block)?.links.iter().find(|(r, _)| *r == range).map(|(_, l)| l) }
+        self.link_at(pos)
+    }
     pub fn copy_span_at(&self, pos: Pos) -> Option<(String, SharedString)> { self.blocks.get(pos.block)?.copy_spans.iter().find(|(r, _, _)| r.contains(&pos.off)).map(|(_, t, id)| (t.clone(), id.clone())) }
 }
 
@@ -556,8 +568,12 @@ impl BlockLayout {
 #[derive(Clone)]
 pub enum FlowItem {
     Text { x: Pixels, text_y: Pixels, range: Range<usize>, shaped: ShapedLine },
-    Chip { rect: Bounds<Pixels>, range: Range<usize>, amp: ShapedLine, label: ShapedLine, kind: ShapedLine, amp_x: Pixels, label_x: Pixels, kind_x: Pixels },
+    Chip { rect: Bounds<Pixels>, range: Range<usize>, amp: ShapedLine, label: ShapedLine, kind: ShapedLine, amp_x: Pixels, label_x: Pixels, kind_x: Pixels, paint: ChipPaint },
 }
+
+/// How a chip's box is drawn, and what pointing at it says (a `$skill` pill: its name over its description).
+#[derive(Clone)]
+pub struct ChipPaint { pub bg: Hsla, pub border: Hsla, pub dashed: bool, pub tip: Option<Rc<(String, String)>> }
 
 #[derive(Clone)]
 pub struct FlowLine {
@@ -694,8 +710,12 @@ fn wrap_flow_lines(atoms: &[WrapAtom], wrap_w: Option<f32>) -> Vec<(Range<usize>
 #[derive(Clone)]
 enum RawPiece {
     Span { text: String, style: md::Style, range: Range<usize> },
-    Chip { label: String, range: Range<usize> },
+    Chip { label: String, range: Range<usize>, look: ChipLook },
 }
+
+/// What a chip stands for: a resolved `&provider/model` (`& label model`), or a `$skill` word (`$name` on the accent's tint; dim and dashed when it names no skill).
+#[derive(Clone)]
+enum ChipLook { Model, Skill { missing: bool, tip: Rc<(String, String)> } }
 
 #[derive(Clone)]
 struct HardLine {
@@ -706,7 +726,7 @@ struct HardLine {
 #[derive(Clone)]
 enum AtomKind {
     Text { text: String, style: md::Style, shaped: ShapedLine },
-    Chip { amp: ShapedLine, label: ShapedLine, kind: ShapedLine, width: Pixels, height: Pixels, pad_x: Pixels, gap: Pixels },
+    Chip { amp: ShapedLine, label: ShapedLine, kind: ShapedLine, width: Pixels, height: Pixels, pad_x: Pixels, gap: Pixels, paint: ChipPaint },
 }
 
 #[derive(Clone)]
@@ -722,7 +742,7 @@ struct MeasuredAtom {
 #[derive(Clone)]
 enum BuiltItem {
     Text { x: Pixels, range: Range<usize>, shaped: ShapedLine },
-    Chip { x: Pixels, w: Pixels, h: Pixels, pad_x: Pixels, gap: Pixels, range: Range<usize>, amp: ShapedLine, label: ShapedLine, kind: ShapedLine },
+    Chip { x: Pixels, w: Pixels, h: Pixels, pad_x: Pixels, gap: Pixels, range: Range<usize>, amp: ShapedLine, label: ShapedLine, kind: ShapedLine, paint: ChipPaint },
 }
 
 #[derive(Clone)]
@@ -803,7 +823,12 @@ fn split_hard_lines(segs: &[UserSeg]) -> Vec<HardLine> {
         match seg {
             UserSeg::Model(m) => {
                 let len = m.word.len();
-                cur.push(RawPiece::Chip { label: m.label.clone(), range: byte_at..byte_at + len });
+                cur.push(RawPiece::Chip { label: m.label.clone(), range: byte_at..byte_at + len, look: ChipLook::Model });
+                byte_at += len;
+            }
+            UserSeg::Skill(k) => {
+                let len = k.word.len();
+                cur.push(RawPiece::Chip { label: k.word[1..].to_string(), range: byte_at..byte_at + len, look: ChipLook::Skill { missing: k.missing(), tip: Rc::new(k.tip()) } });
                 byte_at += len;
             }
             UserSeg::Span(sp) => {
@@ -881,6 +906,8 @@ impl FlowText {
                     at += sp.text.len();
                 }
                 UserSeg::Model(m) => { at += m.word.len(); }
+                // a skill's pill opens its SKILL.md, as a link to that file does (a word that names no skill opens nothing)
+                UserSeg::Skill(k) => { if !k.missing() && !k.path.is_empty() { links.push((at..at + k.word.len(), Link { href: k.path.clone(), file: true })); } at += k.word.len(); }
             }
         }
         let entry = r.entry;
@@ -919,22 +946,31 @@ impl FlowText {
             let mut atoms: Vec<MeasuredAtom> = Vec::new();
             for p in &hl.pieces {
                 match p {
-                    RawPiece::Chip { label, range } => {
+                    RawPiece::Chip { label, range, look } => {
+                        let (mark, mark_c, label_c, kind_text, mark_gap, paint) = match look {
+                            ChipLook::Model => ("&", c("ok"), c("text"), kind_word.clone(), gap, ChipPaint { bg: c("panel").into(), border: c("line").into(), dashed: false, tip: None }),
+                            ChipLook::Skill { missing: true, tip } => ("$", c("faint"), c("dim"), String::new(), px(1. * sc), ChipPaint { bg: gpui::transparent_black(), border: c("faint").into(), dashed: true, tip: Some(tip.clone()) }),
+                            ChipLook::Skill { tip, .. } => { let a: Hsla = c("accent").into(); ("$", c("accent"), c("text"), String::new(), px(1. * sc), ChipPaint { bg: a.opacity(0.12), border: a.opacity(0.45), dashed: false, tip: Some(tip.clone()) }) }
+                        };
                         let mut amp_font = base_font.clone();
                         amp_font.weight = FontWeight::BOLD;
-                        let amp = window.text_system().shape_line("&".into(), chip_fs, &[TextRun { len: 1, font: amp_font, color: c("ok").into(), background_color: None, underline: None, strikethrough: None }], None);
+                        // a skill's pill is the word itself in a box: the text's own size, as the box draws it in the draft; a model's chip is a size smaller
+                        let chip_fs = if matches!(look, ChipLook::Skill { .. }) { font_size } else { chip_fs };
+                        let amp = window.text_system().shape_line(mark.into(), chip_fs, &[TextRun { len: 1, font: amp_font, color: mark_c.into(), background_color: None, underline: None, strikethrough: None }], None);
                         let masked_label = crate::streamer::shown(label);
-                        let lbl = shape_truncated_label(&masked_label, max_label_w, &base_font, chip_fs, c("text"), window);
-                        let kind = window.text_system().shape_line(SharedString::from(kind_word.clone()), kind_fs, &[TextRun { len: kind_word.len(), font: base_font.clone(), color: c("faint").into(), background_color: None, underline: None, strikethrough: None }], None);
-                        let w = pad_x * 2. + amp.width + gap + lbl.width + gap + kind.width;
+                        let lbl = shape_truncated_label(&masked_label, max_label_w, &base_font, chip_fs, label_c, window);
+                        let kind = window.text_system().shape_line(SharedString::from(kind_text.clone()), kind_fs, &[TextRun { len: kind_text.len(), font: base_font.clone(), color: c("faint").into(), background_color: None, underline: None, strikethrough: None }], None);
+                        let is_skill = matches!(look, ChipLook::Skill { .. });
+                        let w = (if is_skill { px(4. * sc) } else { pad_x }) * 2. + amp.width + mark_gap + lbl.width + if kind_text.is_empty() { px(0.) } else { gap + kind.width };
                         let glue_prev = atoms.last().is_some_and(|prev| !prev.is_space);
                         atoms.push(MeasuredAtom {
                             range: range.clone(),
                             width: f32::from(w),
                             is_space: false,
-                            is_chip: true,
+                            // a skill's pill fits the line's own height (a row with one is no taller); a model's chip has a taller row
+                            is_chip: !is_skill,
                             glue_prev,
-                            kind: AtomKind::Chip { amp, label: lbl, kind, width: w, height: chip_h, pad_x, gap },
+                            kind: AtomKind::Chip { amp, label: lbl, kind, width: w, height: if is_skill { lh - px(2. * sc) } else { chip_h }, pad_x: if is_skill { px(4. * sc) } else { pad_x }, gap: mark_gap, paint },
                         });
                     }
                     RawPiece::Span { text, style: sp_style, range } => {
@@ -1020,9 +1056,9 @@ impl FlowText {
                                 pending = Some((text.clone(), st.clone(), a.range.clone()));
                             }
                         }
-                        AtomKind::Chip { amp, label, kind, width, height, pad_x, gap } => {
+                        AtomKind::Chip { amp, label, kind, width, height, pad_x, gap, paint } => {
                             flush_pending(&mut pending, &mut x, &mut merged);
-                            merged.push(BuiltItem::Chip { x, w: *width, h: *height, pad_x: *pad_x, gap: *gap, range: a.range.clone(), amp: amp.clone(), label: label.clone(), kind: kind.clone() });
+                            merged.push(BuiltItem::Chip { x, w: *width, h: *height, pad_x: *pad_x, gap: *gap, range: a.range.clone(), amp: amp.clone(), label: label.clone(), kind: kind.clone(), paint: paint.clone() });
                             x += *width;
                         }
                     }
@@ -1082,13 +1118,13 @@ impl Element for FlowText {
             let top = bounds.top() + vl.top;
             let items = vl.items.into_iter().map(|it| match it {
                 BuiltItem::Text { x, range, shaped } => FlowItem::Text { x: bounds.left() + x, text_y: vl.text_y, range, shaped },
-                BuiltItem::Chip { x, w, h, pad_x, gap, range, amp, label, kind } => {
+                BuiltItem::Chip { x, w, h, pad_x, gap, range, amp, label, kind, paint } => {
                     let chip_y = top + (vl.height - h) / 2.;
                     let rect = Bounds::new(point(bounds.left() + x, chip_y), size(w, h));
                     let amp_x = rect.left() + pad_x;
                     let label_x = amp_x + amp.width + gap;
-                    let kind_x = label_x + label.width + gap;
-                    FlowItem::Chip { rect, range, amp, label, kind, amp_x, label_x, kind_x }
+                    let kind_x = rect.right() - pad_x - kind.width;
+                    FlowItem::Chip { rect, range, amp, label, kind, amp_x, label_x, kind_x, paint }
                 }
             }).collect();
             FlowLine { top, height: vl.height, text_y: vl.text_y, range: vl.range, has_chip: vl.has_chip, items }
@@ -1120,12 +1156,10 @@ impl Element for FlowText {
         for r in &self.shaded {
             for q in flow_range_rects(&layout.lines, r, layout.line_height) { window.paint_quad(fill(q, shade)); }
         }
-        let panel = c("panel");
-        let line_c = c("line");
         for vl in &layout.lines {
             for it in &vl.items {
-                if let FlowItem::Chip { rect, .. } = it {
-                    window.paint_quad(gpui::quad(*rect, Corners::default(), panel, Edges::all(px(1.)), line_c, BorderStyle::Solid));
+                if let FlowItem::Chip { rect, paint, .. } = it {
+                    window.paint_quad(gpui::quad(*rect, Corners::default(), paint.bg, Edges::all(px(1.)), paint.border, if paint.dashed { BorderStyle::Dashed } else { BorderStyle::Solid }));
                 }
             }
         }
@@ -1205,12 +1239,13 @@ pub fn user_text_with_models_scoped(reg: &Reg, light: bool, s: &str, other_refs:
     (FlowText::new(reg, s, segs, light).into_any_element(), inline_words)
 }
 
-/// Cached variant of [`user_text_with_models_scoped`]: avoids re-running `linkify`, `word_ranges` and `chips` on every scroll/tick frame.
-pub fn user_text_with_models_cached(cache: &mut ParseCache, id: &str, reg: &Reg, light: bool, s: &str, other_refs: &[String], models: &[ModelChip], allow_relative: bool) -> (AnyElement, std::collections::HashSet<String>) {
-    let segs = cache.get_user_segments(id, s, other_refs, models, allow_relative);
+/// Cached variant of [`user_text_with_models_scoped`], with the message's `$skill` words as pills too: avoids re-running `linkify`, `word_ranges` and `chips`
+/// on every scroll/tick frame. Answers the words drawn inline (model references and skill words): no card is drawn under the message for those.
+pub fn user_text_with_models_cached(cache: &mut ParseCache, id: &str, reg: &Reg, light: bool, s: &str, other_refs: &[String], models: &[ModelChip], skills: &[SkillChip], allow_relative: bool) -> (AnyElement, std::collections::HashSet<String>) {
+    let segs = cache.get_user_segments(id, s, other_refs, models, skills, allow_relative);
     let mut inline_words = std::collections::HashSet::new();
     for seg in segs.iter() {
-        if let UserSeg::Model(m) = seg { inline_words.insert(m.word.clone()); }
+        match seg { UserSeg::Model(m) => { inline_words.insert(m.word.clone()); } UserSeg::Skill(k) => { inline_words.insert(k.word.clone()); } UserSeg::Span(_) => {} }
     }
     if inline_words.is_empty() {
         let spans: Vec<Span> = segs.iter().filter_map(|seg| match seg { UserSeg::Span(sp) => Some(sp.clone()), _ => None }).collect();
@@ -1331,12 +1366,13 @@ fn fingerprint(text: &str, nodes: &[Value], extra: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut h); nodes.len().hash(&mut h); extra.hash(&mut h); h.finish()
 }
-fn user_fingerprint(text: &str, other_refs: &[String], models: &[ModelChip], allow_relative: bool) -> u64 {
+fn user_fingerprint(text: &str, other_refs: &[String], models: &[ModelChip], skills: &[SkillChip], allow_relative: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
     other_refs.hash(&mut h);
     for m in models { m.word.hash(&mut h); m.label.hash(&mut h); }
+    for k in skills { k.word.hash(&mut h); k.name.hash(&mut h); k.state.hash(&mut h); k.desc.hash(&mut h); k.path.hash(&mut h); }
     allow_relative.hash(&mut h);
     h.finish()
 }
@@ -1365,15 +1401,15 @@ impl ParseCache {
         self.items.insert(id.to_string(), (f, now, b.clone()));
         b
     }
-    pub fn get_user_segments(&mut self, id: &str, text: &str, other_refs: &[String], models: &[ModelChip], allow_relative: bool) -> Rc<Vec<UserSeg>> {
-        let f = user_fingerprint(text, other_refs, models, allow_relative);
+    pub fn get_user_segments(&mut self, id: &str, text: &str, other_refs: &[String], models: &[ModelChip], skills: &[SkillChip], allow_relative: bool) -> Rc<Vec<UserSeg>> {
+        let f = user_fingerprint(text, other_refs, models, skills, allow_relative);
         self.tick = self.tick.wrapping_add(1);
         let now = self.tick;
         if let Some((g, t, segs)) = self.user_items.get_mut(id) {
             if *g == f { *t = now; return segs.clone(); }
         }
         if self.user_items.len() >= PARSE_KEEP { evict_oldest_half(&mut self.user_items); }
-        let segs = Rc::new(md::user_segments_scoped(text, other_refs, models, allow_relative));
+        let segs = Rc::new(md::user_segments_with(text, other_refs, models, skills, allow_relative));
         self.user_items.insert(id.to_string(), (f, now, segs.clone()));
         segs
     }
@@ -1767,7 +1803,7 @@ impl Backplane {
         let Some(pos) = self.scoped_pos(e.position, rows_only) else { return };
         if e.button == MouseButton::Right {
             // a selection's Copy and Quote first, then a link's own items; with nothing selected, on a message's text: Copy message and Select all
-            let link = self.screens.reg.borrow().link_at(pos).cloned();
+            let link = self.screens.reg.borrow().link_under(pos, e.position).cloned();
             let selected = self.timeline_selected();
             let mut items = super::ctxmenu::selection_items(&selected);
             if selected.is_empty() && rows_only && self.screens.reg.borrow().inside(e.position, true) { items = super::ctxmenu::message_items(&self.message_text_at(pos)); }
@@ -1785,8 +1821,12 @@ impl Backplane {
     pub(crate) fn doc_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) { self.sel_hover(e, false, cx); }
     fn sel_hover(&mut self, e: &MouseMoveEvent, rows_only: bool, cx: &mut Context<Self>) {
         if self.screens.reg.borrow().dragging { return; }
-        let under = self.scoped_pos(e.position, rows_only).and_then(|p| self.screens.reg.borrow().link_at(p).map(|l| super::linkroute::target(&l.href))).unwrap_or_default();
-        if under != self.screens.reg.borrow().hover { self.screens.reg.borrow_mut().hover = under; self.notify_sel(rows_only, cx); }
+        let pos = self.scoped_pos(e.position, rows_only);
+        // a skill's pill says what it is in a tip under it (its name, its description), so the strip that names a link's target stays away
+        let tip = pos.and_then(|p| self.screens.reg.borrow().chip_at(p, e.position).and_then(|(_, rect, paint)| paint.tip.clone().map(|t| (rect, t))));
+        let under = if tip.is_some() { String::new() } else { pos.and_then(|p| self.screens.reg.borrow().link_at(p).map(|l| super::linkroute::target(&l.href))).unwrap_or_default() };
+        let changed = { let r = self.screens.reg.borrow(); under != r.hover || tip.as_ref().map(|t| t.0) != r.tip.as_ref().map(|t| t.0) };
+        if changed { { let mut r = self.screens.reg.borrow_mut(); r.hover = under; r.tip = tip; } self.notify_sel(rows_only, cx); }
     }
     fn active_drag_list(&self) -> Option<&ListState> {
         let bot_kind = self.data["bot"]["kind"].as_str().unwrap_or("");
@@ -1860,9 +1900,9 @@ impl Backplane {
         if !was { return; }
         // a click without a drag on a link opens it
         let (collapsed, pos) = { let r = self.screens.reg.borrow(); (r.sel.collapsed(), self.scoped_pos(e.position, rows_only)) };
-        let link = pos.filter(|_| collapsed).and_then(|p| self.screens.reg.borrow().link_at(p).cloned());
+        let link = pos.filter(|_| collapsed).and_then(|p| self.screens.reg.borrow().link_under(p, e.position).cloned());
         if let Some(l) = link {
-            self.screens.reg.borrow_mut().hover.clear();
+            { let mut r = self.screens.reg.borrow_mut(); r.hover.clear(); r.tip = None; }
             // the row the link was pressed in: its `files` decide (the same path may be a link in another row too)
             let entry = pos.and_then(|p| self.screens.reg.borrow().blocks.get(p.block).map(|b| b.id.clone())).unwrap_or_default();
             self.open_link_in(&l, &entry, cx);
@@ -2543,10 +2583,10 @@ mod tests {
         // User-message segments cache hit and invalidation
         let models = vec![ModelChip { word: "&claude/opus".into(), label: "Opus".into() }];
         let refs = vec!["@bot".to_string()];
-        let u1 = cache.get_user_segments("u1", "hi @bot &claude/opus https://example.com", &refs, &models, true);
-        let u2 = cache.get_user_segments("u1", "hi @bot &claude/opus https://example.com", &refs, &models, true);
+        let u1 = cache.get_user_segments("u1", "hi @bot &claude/opus https://example.com", &refs, &models, &[], true);
+        let u2 = cache.get_user_segments("u1", "hi @bot &claude/opus https://example.com", &refs, &models, &[], true);
         assert!(Rc::ptr_eq(&u1, &u2), "user segments reused on identical inputs");
-        let u3 = cache.get_user_segments("u1", "changed text", &refs, &models, true);
+        let u3 = cache.get_user_segments("u1", "changed text", &refs, &models, &[], true);
         assert!(!Rc::ptr_eq(&u1, &u3), "user segments invalidated on text change");
     }
 
@@ -2645,7 +2685,7 @@ mod tests {
                 let _ = cache.get(&format!("a{i}"), "body", &nodes);
             }
             for i in 0..400 {
-                let _ = cache.get_user_segments(&format!("u{i}"), "Please check /home/user/src/main.rs with @bot and &claude/opus", &refs, &models, true);
+                let _ = cache.get_user_segments(&format!("u{i}"), "Please check /home/user/src/main.rs with @bot and &claude/opus", &refs, &models, &[], true);
             }
         }
         let cache_after_ms = t_new_cache.elapsed().as_secs_f64() * 1000.0;
