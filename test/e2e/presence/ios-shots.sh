@@ -26,7 +26,7 @@
 #
 # `tools-<lang>` holds prompt, answers the prompt with Allow through hub A's socket (ios-hub-says.py answer: the call the phone's Allow sends),
 # and the UI test presses the row Settings > Machines then has under hub-b, "Bub can run builds and tools on hub-b", both ways: Stop allowing,
-# then Allow: -> OUT/ios-tools-<lang>-{1-allowed,2-stopped,3-allowed-again}.png, -ui.txt, and ios-tools-<lang>.hub.json: the row as
+# then Allow: -> OUT/ios-tools-<lang>-{0-setup,1-allowed,2-stopped,3-allowed-again}.png, -ui.txt, and ios-tools-<lang>.hub.json: the row as
 # `machines.page` sends it and the prompt (hello and get) before, after, and `during`: each change hub A showed while the test pressed.
 #
 # The hubs run here on 127.0.0.1 with temp homes and stand-in agents; an ssh reverse tunnel gives the Mac mini's loopback hub A's port, so

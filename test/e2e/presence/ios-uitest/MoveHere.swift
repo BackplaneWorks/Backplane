@@ -145,6 +145,10 @@ final class MoveHere: XCTestCase {
             said += "  on screen: \(texts.map(\.label).joined(separator: " | "))\n"
             try? said.write(toFile: ui, atomically: true, encoding: .utf8)
         }
+        // the page as it opened, before the row is scrolled to: the set-up list for the paired machine, its lead sentence over the steps
+        said += "0 set-up (the page as it opened)\n  on screen: \(app.staticTexts.allElementsBoundByIndex.filter { !$0.label.isEmpty && $0.frame.maxY > 0 && $0.frame.minY < app.frame.height }.map(\.label).joined(separator: " | "))\n"
+        try? said.write(toFile: ui, atomically: true, encoding: .utf8)
+        shot(base + "-0-setup")
         place(stop); tell("1 allowed (as the page opened)", stop); shot(base + "-1-allowed")
         XCTAssertTrue(stop.isHittable, "Stop allowing cannot be touched")
         stop.tap()

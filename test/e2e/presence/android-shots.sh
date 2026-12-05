@@ -517,6 +517,7 @@ for r in json.load(sys.stdin).get("rows", []):
 # row; its button is pressed twice (Stop allowing, then Allow), and hub A is asked before and after each press: the row as `machines.page`
 # sends it, its hello's `secondMachinePrompt` (null throughout: stopping here does not ask again), and its own log's `bot.tools.<machine>`.
 # One rig for both languages (the second press puts back what the first changed).
+#   android-tools-<lang>-0-setup.png          the set-up list for the paired machine above it, with its lead sentence
 #   android-tools-<lang>-1-allowed.png        the row saying the bot may, with "Stop allowing"
 #   android-tools-<lang>-2-stopped.png        after that press: the bot may not, with "Allow"
 #   android-tools-<lang>-3-allowed-again.png  after that press
@@ -569,6 +570,17 @@ tools_look() {
   grep -n -E 'android\.hub|machine-tools' "$f.txt" && { echo "FAIL $f.txt: a raw key or an action's id"; bad="$bad tools-$L-$2-raw"; }
   return 0
 }
+# The set-up list's lead sentence for the paired machine ("<machine> is a computer of yours. Two steps ..."), as Settings > Machines stands
+# before the row is scrolled to: android-tools-<lang>-0-setup.png. The sentence whole, in the app's language, is asked of the screen's texts.
+tools_setup() {   # tools_setup LANG
+  local L=$1 f="$OUT/android-tools-$1-0-setup" w
+  w=$(words "$L" android.hub.setup.setup.note | sed "s/{name}/hub-b/")
+  for _ in 1 2 3 4 5 6; do ui has "$w" exact && break; $A input swipe 540 1500 540 1200 2000; sleep 1.2; done
+  sleep 1; pic "$f"; echo "shot $f.png"
+  grep -q -x -F "$w" "$f.txt" || { echo "FAIL $f.txt: the set-up sentence is not drawn: \"$w\""; bad="$bad tools-$L-0-setup"; }
+  clean "$f" || bad="$bad tools-$L-0-setup-raw"
+  grep -n -E 'android\.hub|machine-tools' "$f.txt" && { echo "FAIL $f.txt: a raw key or an action's id"; bad="$bad tools-$L-0-setup-raw"; }
+}
 tools() {
   local L f chip langchip=Language p mid btn xy dec
   rm -f "$OUT"/android-tools*
@@ -580,6 +592,7 @@ tools() {
     : > "$OUT/android-tools-$L.hub.txt"
     if [ "$L" = ja ]; then lang "Language" "日本語" || { miss "the language did not switch"; break; }; langchip="言語"; chip="マシン"; else chip="Machines"; fi
     if ! settings "$chip"; then miss "Settings has no \"$chip\" section ($L)"; continue; fi
+    tools_setup "$L"
     tools_look "$L" 1-allowed machine-tools-stop "$mid" || continue
     xy=$(ui find "$btn" exact) && tap $xy
     echo "pressed: \"$btn\" ($L)" >> "$OUT/android-tools-$L.hub.txt"
