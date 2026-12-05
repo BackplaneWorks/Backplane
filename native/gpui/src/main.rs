@@ -225,6 +225,7 @@ impl Backplane {
             Event::Data(tag,v) if tag=="xsel" => { screens::xprobe::got_select(self,&v); cx.notify(); }
             Event::Data(tag,v) if tag=="xsel-tap" => { eprintln!("GPUI_LOG {}",serde_json::json!({"event":"xprobe_tap","ok":v["ok"],"kicad":v["kicad"],"found":v["found"],"error":v["error"]})); }
             Event::Data("thread-context", v) => screens::thread_context::got(self, v, cx),
+            Event::Data("approval-grants" | "approval-grant-revoke", v) => { approval_cards_view::set_grants_data(&v); cx.notify(); }
             Event::Data("layout-refusal", v) => screens::tile_menu::refused(self, &v, cx),
             Event::Data(tag,v)=>if tag=="enterprise-changed" {screens::enterprise::changed(self)} else if tag=="enterprise" {screens::enterprise::got(self,v,cx)} else if tag=="google-changed" {screens::google::changed(self)} else if tag=="google" {screens::google::got(self,v,cx)} else if tag=="acct-moveall" {screens::accounts::moved(self,&v)} else {screens::accounts::got(self,v,cx)},
             Event::Voice(f)=>self.voice_frame(f,cx),

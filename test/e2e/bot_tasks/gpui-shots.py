@@ -99,8 +99,8 @@ def main():
             ("gpui-approval-ja-1440", 1440, 900, "ja", "ja_JP.UTF-8", [{"select": 0}, {"wait": 12000}], 4.5),
             ("gpui-approval-en-800", 800, 600, "en", "C.UTF-8", [{"select": 0}, {"wait": 12000}], 4.5),
             ("gpui-approval-ja-800", 800, 600, "ja", "ja_JP.UTF-8", [{"select": 0}, {"wait": 12000}], 4.5),
-            ("gpui-approval-menu-en-1440", 1440, 900, "en", "C.UTF-8", [{"select": 0}, {"wait": 1000}, {"pointer": "ask:0:longer"}, {"wait": 12000}], 5.5),
-            ("gpui-approval-menu-ja-1440", 1440, 900, "ja", "ja_JP.UTF-8", [{"select": 0}, {"wait": 1000}, {"pointer": "ask:0:longer"}, {"wait": 12000}], 5.5),
+            ("gpui-approval-menu-en-1440", 1440, 900, "en", "C.UTF-8", [{"select": 0}, {"wait": 2000}, {"pointer": "ask:0:longer"}, {"wait": 12000}], 6.5),
+            ("gpui-approval-menu-ja-1440", 1440, 900, "ja", "ja_JP.UTF-8", [{"select": 0}, {"wait": 2000}, {"pointer": "ask:0:longer"}, {"wait": 12000}], 6.5),
             (
                 "gpui-approval-after-en-1440",
                 1440,
@@ -109,19 +109,56 @@ def main():
                 "C.UTF-8",
                 [
                     {"select": 0},
-                    {"wait": 1000},
+                    {"wait": 2200},
                     {"pointer": "ask:0:longer"},
-                    {"wait": 800},
+                    {"wait": 1000},
                     {"pointer": "ask:0:longer:7d"},
                     {"wait": 2500},
                     {"type": "approve: kicad-cli pcb drc acme/psu.kicad_pcb"},
                     {"send": True},
                     {"wait": 15000},
                 ],
-                10.5,
+                12.5,
+            ),
+            (
+                "gpui-permissions-en-1440",
+                1440,
+                900,
+                "en",
+                "C.UTF-8",
+                [{"open_settings": True}, {"wait": 1000}, {"pointer": "set-nav:@permissions"}, {"wait": 12000}],
+                5.5,
+            ),
+            (
+                "gpui-permissions-ja-1440",
+                1440,
+                900,
+                "ja",
+                "ja_JP.UTF-8",
+                [{"open_settings": True}, {"wait": 1000}, {"pointer": "set-nav:@permissions"}, {"wait": 12000}],
+                5.5,
+            ),
+            (
+                "gpui-permissions-after-revoke-en-1440",
+                1440,
+                900,
+                "en",
+                "C.UTF-8",
+                [
+                    {"open_settings": True},
+                    {"wait": 1000},
+                    {"pointer": "set-nav:@permissions"},
+                    {"wait": 1200},
+                    {"pointer": "perm-revoke:0"},
+                    {"wait": 600},
+                    {"pointer": "perm-revoke:0"},
+                    {"wait": 12000},
+                ],
+                7.0,
             ),
         ]
-        for name, w, h, lang, locale, steps, sleep_s in shots_plan:
+        for idx, (name, w, h, lang, locale, steps, sleep_s) in enumerate(shots_plan):
+            disp = f":{N + idx}"
             sub = tempfile.mkdtemp(prefix="pg-", dir=run_dir)
             os.chmod(sub, 0o700)
             fake = os.path.join(sub, "home")
@@ -130,7 +167,7 @@ def main():
             try:
                 xenv = dict(base_env, LD_LIBRARY_PATH=XLIB) if XLIB else dict(base_env)
                 procs.append(subprocess.Popen(
-                    [XV, DISP, "-screen", "0", f"{w}x{h}x24", "-nolisten", "tcp", "-xkbdir", "/usr/share/X11/xkb"],
+                    [XV, disp, "-screen", "0", f"{w}x{h}x24", "-nolisten", "tcp", "-xkbdir", "/usr/share/X11/xkb"],
                     env=xenv,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -140,7 +177,7 @@ def main():
                     cf.write(f'font pango:monospace 8\nnew_window none\nfor_window [class=".*"] border none\ndefault_border none\nhide_edge_borders both\nipc-socket {sub}/i3.sock\n')
                 denv = dict(
                     base_env,
-                    DISPLAY=DISP,
+                    DISPLAY=disp,
                     HOME=fake,
                     XDG_CACHE_HOME=fake + "/.cache",
                     XDG_CONFIG_HOME=fake + "/.config",
