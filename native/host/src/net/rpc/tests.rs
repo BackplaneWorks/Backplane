@@ -455,3 +455,94 @@ impl RpcHandler for Viewer {
         else { assert!(out.items().is_empty(), "delivered without the switch: {:?}", out.items()); assert_eq!(rec.seen().len(), 1, "the owner took it once") }
     }
 }
+
+/// Second-machine consent enforcement + grandfathering on upgrade + structured refusal `code`:
+/// 1. An existing pair paired before upgrade is grandfathered to `allow` by `grandfather_existing_pairs`
+///    and keeps working with no prompt.
+/// 2. A machine paired AFTER upgrade starts unset: remote tools are refused with
+///    `bot.tools.not_allowed_on_machine` + `{k:"machine"}` + offered prompt (with `settings_hint_key`).
+/// 3. Answering `not_now` (`skip`) keeps refusing; answering `allow_tools` (`allow`) runs the tool.
+/// 4. A 403 refusal from `RpcRoutes` carries structured `code: "delivery.failed.not_allowed"` so
+///    `farsend::outcome` + `rows` never rely on English word matching.
+#[tokio::test]
+async fn two_hub_bot_tools_consent_grandfathering_and_structured_refusal_code() {
+    use crate::api::RpcHandler;
+    use crate::present::fleet::prompts::{
+        grandfather_existing_pairs, second_machine_prompt_now, PromptRpc,
+    };
+
+    let (old_peer, _fo) = side("bt-old", true, false).await;
+    let (new_peer, _fn) = side("bt-new", true, false).await;
+    let (home, _fh) = side("bt-home", false, false).await;
+    let srv_old = Arc::new(Srv(Default::default()));
+    let srv_new = Arc::new(Srv(Default::default()));
+    old_peer.hub.set_far_mcp(srv_old.clone());
+    new_peer.hub.set_far_mcp(srv_new.clone());
+
+    // 1. Existing pair BEFORE upgrade:
+    let l_old = link(&old_peer, &home, true).await;
+    grandfather_existing_pairs(&home.hub).await;
+    assert_eq!(home.hub.setting(&format!("bot.tools.{l_old}")).await.as_deref(), Some("allow"));
+    let (ok, body) = home.hub.far_call(&l_old, "tb", "thread_launch", &json!({"prompt":"hi"})).await.unwrap();
+    assert!(ok, "grandfathered pair must keep working: {body}");
+    assert_eq!(srv_old.0.lock().unwrap().len(), 1);
+
+    // 2. New machine paired AFTER upgrade onto the same home hub: unset -> refused with structured reason_code + prompt!
+    know(&new_peer, &home);
+    know(&home, &new_peer);
+    let l_new = link_by_code(&home, &new_peer).await;
+    let l_new_c = l_new.clone();
+    home.hub.mirrors().set_names(Arc::new(move || vec![(l_new_c.clone(), "Lab Bench".into())]));
+    assert!(second_machine_prompt_now(&home.hub, "Bub", "Desktop").await.is_some());
+
+    let (ok, body) = home.hub.far_call(&l_new, "tb", "thread_launch", &json!({"prompt":"hi"})).await.unwrap();
+    assert!(!ok, "newly paired machine must be refused until allowed");
+    assert_eq!(body["reason_code"], "bot.tools.not_allowed_on_machine");
+    assert_eq!(body["label_key"], "bot.tools.not.allowed.on.machine");
+    assert_eq!(body["args"][0]["k"], "machine");
+    assert_eq!(body["prompt"]["label_key"], "prompt.second.machine");
+    assert_eq!(body["prompt"]["settings_hint_key"], "prompt.second.machine.settings.hint");
+    assert!(srv_new.0.lock().unwrap().is_empty(), "refused tool must never reach remote hub");
+
+    // 3a. Person presses "Not now" (`skip`): still refused!
+    let who = crate::api::Caller { gen: "1".into(), client: 1 };
+    let prpc = PromptRpc;
+    let r_skip = prpc
+        .call(&home.hub, &who, &json!(1), "prompt.second_machine.act", &json!({"mid": l_new, "action": "not_now"}))
+        .await;
+    assert_eq!(r_skip[0]["ok"], true);
+    let (ok, body) = home.hub.far_call(&l_new, "tb", "thread_launch", &json!({"prompt":"hi"})).await.unwrap();
+    assert!(!ok && body["reason_code"] == "bot.tools.not_allowed_on_machine");
+    assert!(srv_new.0.lock().unwrap().is_empty());
+
+    // 3b. Person later allows tools (`allow_tools` in Settings > Machines): now runs!
+    let r_allow = prpc
+        .call(&home.hub, &who, &json!(2), "prompt.second_machine.act", &json!({"mid": l_new, "action": "allow_tools"}))
+        .await;
+    assert_eq!(r_allow[0]["ok"], true);
+    let (ok, body) = home.hub.far_call(&l_new, "tb", "thread_launch", &json!({"prompt":"build"})).await.unwrap();
+    assert!(ok, "allowed machine must run tool: {body}");
+    assert_eq!(srv_new.0.lock().unwrap().len(), 1);
+
+    // 4. Refusing hub emits structured `code: "delivery.failed.not_allowed"` -> farsend::outcome uses it!
+    let r_refused = signed(&home, &new_peer, &l_new, json!({"id":0,"m":"mcp.call","p":{"tool":"secret_run","from":"tb","args":{}}})).await;
+    assert_eq!(r_refused.code, 403);
+    let held = farsend::Held {
+        msg: "m1".into(),
+        thread: format!("{l_new}~t"),
+        link: l_new.clone(),
+        p: json!({"text": "hi", "msg": "m1"}),
+        since: 100,
+        next: 100,
+        tries: 0,
+        state: String::new(),
+        why: String::new(),
+        fail_code: String::new(),
+        m: "turn.start".into(),
+    };
+    let after = farsend::outcome(&held, r_refused.code, &r_refused.body, 200).unwrap();
+    assert_eq!(after.fail_code, "delivery.failed.not_allowed");
+    let rows = farsend::rows_with_names(&[after], &format!("{l_new}~t"), 200, &|_| "Lab Bench".into());
+    assert_eq!(rows[0]["delivery"]["label_key"], "delivery.failed.not.allowed");
+    assert_eq!(rows[0]["delivery"]["reason_code"], "delivery.failed.not_allowed");
+}

@@ -43,21 +43,29 @@ pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
         .and_then(|z| z["id"].as_str())
         .unwrap_or("small");
     let rate = view["rate"].as_f64().unwrap_or(0.0);
-    let region = view["region"].as_str().filter(|s| !s.is_empty()).unwrap_or("us-east");
+    let currency = view["currency"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(super::fleet::prompts::PRICE_CURRENCY);
+    let region = view["region"].as_str().filter(|s| !s.is_empty());
+    let billed_by = view["account"]["provider"]
+        .as_str()
+        .or_else(|| view["provider"].as_str())
+        .filter(|s| !s.is_empty());
     let cost_card = super::fleet::prompts::cloud_vm_cost_card_from_size(
         picked_size,
         rate,
-        "USD",
+        currency,
         region,
-        "your hosting provider",
+        billed_by,
     )
     .or_else(|| {
         super::fleet::prompts::cloud_vm_cost_card_from_size(
             "small",
             rate,
-            "USD",
+            currency,
             region,
-            "your hosting provider",
+            billed_by,
         )
     });
     let mut v = vec![];
@@ -170,8 +178,19 @@ mod tests {
         assert_eq!(choice["costCard"]["requires_confirm"], true);
         let make = r.iter().find(|x| x["label"] == "Make it").unwrap();
         assert_eq!(make["costCard"]["plan_id"], "default");
+        let args = make["costCard"]["args"].as_array().unwrap();
+        assert!(args.iter().any(|a| a["k"] == "region" && a["v"] == "eu-west"));
+        assert!(!args.iter().any(|a| a["k"] == "billed_by"), "no hub English prose in billed_by when provider name is absent");
         let serialized = make["costCard"].to_string();
         assert!(!serialized.contains('$'), "costCard must never pre-format currency symbols");
         assert!(!serialized.to_ascii_lowercase().contains("boat"));
+
+        // When region is absent, never invent one (e.g. no fake "us-east").
+        let empty_info = json!({});
+        let f_empty = Facts::of(&st, &empty_info);
+        let r_empty = rows(&f_empty, &json!({}), &c);
+        let choice_empty = r_empty.iter().find(|x| x["label"] == "An always-on Cloud VM").unwrap();
+        let empty_args = choice_empty["costCard"]["args"].as_array().unwrap();
+        assert!(!empty_args.iter().any(|a| a["k"] == "region"), "unknown region must be omitted, never invented");
     }
 }

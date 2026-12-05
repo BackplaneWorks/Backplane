@@ -192,6 +192,29 @@ impl FarRouter for Router {
         Box::pin(async move {
             if self.copy { return Err("a hub on a copied log does not reach other machines".into()) }
             if !self.sync.own(link) { if self.sync.mine(link) { return Err("that machine is away".into()) } return Err(format!("no machine of yours is linked as {link} (machine_list shows them)")) }
+            // Enforce the second-machine consent decision (`bot.tools.<link>`) for remote bot/agent tools
+            // (internal health probes `machine_list` and reply-back `launch_report` are exempt).
+            if tool != "machine_list" && tool != "launch_report" && !crate::present::fleet::prompts::bot_tools_allowed(hub, link).await {
+                let mname = machine_name(&self.sync, link);
+                let home_name = crate::plat::hub::hostname();
+                let prompt = crate::present::fleet::prompts::second_machine_prompt(
+                    &crate::present::fleet::prompts::SecondMachineFacts {
+                        bot_name: "Bub".into(),
+                        home_name,
+                        new_machine_mid: link.to_string(),
+                        new_machine_name: mname.clone(),
+                    },
+                );
+                return Ok((
+                    false,
+                    json!({
+                        "reason_code": "bot.tools.not_allowed_on_machine",
+                        "label_key": "bot.tools.not.allowed.on.machine",
+                        "args": [{"k": "machine", "v": mname}],
+                        "prompt": prompt,
+                    }),
+                ));
+            }
             let body = json!({"id": 0, "m": "mcp.call", "p": {"tool": tool, "from": from, "args": args}}).to_string();
             let (code, text) = post(&self.sync, hub, link, &body).await;
             match code {
@@ -309,6 +332,16 @@ impl HttpHandler for RpcRoutes {
     }
 }
 fn json_reply(v: &Value) -> HttpReply { HttpReply { status: "200 OK", ctype: "application/json".into(), extra: String::new(), body: v.to_string().into_bytes() } }
+fn refused_not_allowed(error: &str) -> HttpReply {
+    let body = json!({
+        "ok": false,
+        "code": crate::present::fleet::delivery::DeliveryFailCode::NotAllowed.as_str(),
+        "error": error,
+    })
+    .to_string()
+    .into_bytes();
+    HttpReply { status: "403 Forbidden", ctype: "application/json".into(), extra: String::new(), body }
+}
 
 /// POST /far/rpc on the owning hub
 pub async fn serve(sync: &Arc<FarSync>, hub: &Arc<Hub>, r: &PReq) -> HttpReply { serve_with(crate::copy::on(), sync, hub, r).await }
@@ -326,7 +359,7 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     let link = link.to_string();
     // a link says where it is now: taken for an approved link whether or not the machine finder lists it (it is how the finder comes to find it)
     if let Ok(o) = serde_json::from_slice::<Value>(body) { if o["m"] == "peer.address" { return super::mesh::address_received(sync, hub, &link, &o["p"]).await } }
-    if !sync.own(&link) { return HttpReply::text("403 Forbidden", "threads are shared with the owner's own machines") }
+    if !sync.own(&link) { return refused_not_allowed("threads are shared with the owner's own machines") }
     let Ok(o) = serde_json::from_slice::<Value>(body) else { return HttpReply::text("400 Bad Request", "not JSON") };
     let m = o["m"].as_str().unwrap_or("");
     if m == "owner.mail" {
@@ -371,7 +404,7 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     if matches!(m, "solidcraft.manifest" | "solidcraft.blob" | "solidcraft.push" | "solidcraft.project" | "solidcraft.lock" | "solidcraft.unlock") { return json_reply(&crate::solidcraft::remote::serve(hub, &link, m, &p).await) }
     if m == "mcp.call" {
         let tool = p["tool"].as_str().unwrap_or("");
-        if !MCP_REMOTE.contains(&tool) { return HttpReply::text("403 Forbidden", "not something this machine shares") }
+        if !MCP_REMOTE.contains(&tool) { return refused_not_allowed("not something this machine shares") }
         let from = p["from"].as_str().unwrap_or("");
         if from.is_empty() || from.contains('~') { return HttpReply::text("400 Bad Request", "who is asking?") }
         if tool == "plane_read" {
@@ -384,7 +417,7 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
         return json_reply(&json!({"ok": ok, "body": body}));
     }
     let Some(feed) = sync.feed.get() else { return HttpReply::text("503 Service Unavailable", "not ready") };
-    if !feed.allowed(m, &p) { return HttpReply::text("403 Forbidden", "not something this machine shares") }
+    if !feed.allowed(m, &p) { return refused_not_allowed("not something this machine shares") }
     // as a local client's request (Far.client), here and never onward: the reply frame is the answer
     let msg = if m == "turn.start" { p["msg"].as_str().unwrap_or("").to_string() } else { String::new() };
     if taken_before(&link, &msg) { return json_reply(&json!({"t":"reply","id":0,"ok":true})) }

@@ -52,6 +52,17 @@ impl DeliveryFailCode {
             Self::Rejected => "delivery.failed.send",
         }
     }
+
+    /// Parse a structured refusal `code` sent by a refusing hub.
+    pub fn from_wire(code: &str) -> Option<Self> {
+        match code.trim() {
+            "delivery.failed.too_large" | "delivery.failed.too.large" | "too_large" => Some(Self::TooLarge),
+            "delivery.failed.not_allowed" | "delivery.failed.not.allowed" | "not_allowed" => Some(Self::NotAllowed),
+            "delivery.failed.bot_removed" | "delivery.failed.bot.removed" | "bot_removed" => Some(Self::BotRemoved),
+            "delivery.failed.send" | "rejected" => Some(Self::Rejected),
+            _ => None,
+        }
+    }
 }
 
 /// Complete exported list of delivery failure reason codes for i18n catalog parity checks.
