@@ -126,6 +126,17 @@ def main():
     hubs = {}
     st.HOLD = "awake2" if scene == "delivery" else "awake1"
     st.hold = lambda hub, _: hubs.update(A=hub)
+    if scene == "delivery":
+        signed_agents = st.signed_agents
+        def quiet_agents(*names):
+            signed_agents(*names)
+            agent = os.path.join(m.WORK, "agents", "claude")
+            with open(agent, encoding="utf8") as source:
+                script = source.read()
+            # Keep the stand-in's real turn lifecycle and leave its stream empty.
+            with open(agent, "w", encoding="utf8") as output:
+                output.write(script.replace("BP_STREAM_N=1 ", "BP_STREAM_N=0 "))
+        st.signed_agents = quiet_agents
     st.main()
     hub = hubs["A"]
     thread = local_thread = ""

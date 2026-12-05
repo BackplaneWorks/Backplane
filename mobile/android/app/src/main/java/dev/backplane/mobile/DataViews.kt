@@ -491,7 +491,13 @@ internal fun ModelChip(text: String, tag: String, modifier: Modifier = Modifier,
     Box(modifier.height(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable(onClick = onClick).padding(horizontal = 10.dp).testTag(tag), contentAlignment = Alignment.CenterStart) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (pv.isNotEmpty()) ProviderMark(pv, 14.dp)
-            DMono(Tr.t(text), dcs.onSurface, 12)
+            val parts = text.split(" / ", limit = 3)
+            if (parts.size == 3 && pv.isNotEmpty()) {
+                Column {
+                    DMono(if (parts[1] == "default") Msg.common_default else parts[1], dcs.onSurface, 12)
+                    DMono(if (parts[2] == "auto") Msg.model_level_auto else Tr.t(parts[2]), dcs.onSurfaceVariant, 10)
+                }
+            } else DMono(Tr.t(text), dcs.onSurface, 12)
         }
     }
 }
@@ -1397,7 +1403,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     }
                 }
             }
-            ComposerField(id, field, { DataClient.setField(id, it) }, Msg.android_composer_hint, Modifier.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
+            ComposerField(id, field, { DataClient.setField(id, it) }, if (id.contains('~')) Msg.native_bot_message else Msg.android_composer_hint, Modifier.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
             thread?.memory?.let { MemoryBar(it) }
             // the context meter, as the desktop composer's "ctx N%", once it is worth a look (from half full; amber from 80%), in the memory bar's form so
             // the tool row keeps its room: a tap shows Context & Prompt
