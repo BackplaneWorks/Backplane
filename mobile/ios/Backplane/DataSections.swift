@@ -143,7 +143,10 @@ struct DShellSyncReply: Decodable {
     let removed: [String]?
     let sections: DSections?
     let h: [String: String]?
-    enum CodingKeys: String, CodingKey { case sub, projects, threads, removed, sections, h }
+    let seq: UInt64?
+    let epoch: String?
+    let unchanged: Bool
+    enum CodingKeys: String, CodingKey { case sub, projects, threads, removed, sections, h, seq, epoch, unchanged }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         sub = (try? c.decode(Int.self, forKey: .sub)) ?? 0
@@ -152,6 +155,9 @@ struct DShellSyncReply: Decodable {
         removed = try? c.decode([String].self, forKey: .removed)
         sections = try? c.decode(DSections.self, forKey: .sections)
         h = try? c.decode([String: String].self, forKey: .h)
+        seq = try? c.decode(UInt64.self, forKey: .seq)
+        epoch = try? c.decode(String.self, forKey: .epoch)
+        unchanged = (try? c.decode(Bool.self, forKey: .unchanged)) ?? false
     }
 }
 /// A project's page on the navigation stack: its key and name.

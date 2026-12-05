@@ -12,9 +12,23 @@ struct DataRoot: View {
     @Bindable var client: DataClient
     @Bindable private var settings = AppSettings.shared
     @Environment(\.scenePhase) private var phase
-    @State private var path = NavigationPath()
+    @State private var path: NavigationPath
     @State private var demoMode = false
     @State private var enterprise = false
+
+    init(client: DataClient) {
+        self.client = client
+        var initialPath = NavigationPath()
+        #if DEBUG
+        let hasOverride = !(ProcessInfo.processInfo.environment["BACKPLANE_SELECT"] ?? "").isEmpty
+        #else
+        let hasOverride = false
+        #endif
+        if !hasOverride, let restored = client.consumeRestoredThread(), !restored.isEmpty {
+            initialPath.append(restored)
+        }
+        _path = State(initialValue: initialPath)
+    }
 
     var body: some View {
         Group {
@@ -69,8 +83,8 @@ struct DataRoot: View {
             #endif
         }
         .onChange(of: phase) { _, p in
-            if p == .background { client.setForeground(false); client.terms.pause(); client.voice.background(true) }
-            if p == .inactive { client.setForeground(false) }
+            if p == .background { client.setForeground(false); client.backgroundFlush(); client.terms.pause(); client.voice.background(true) }
+            if p == .inactive { client.setForeground(false); client.backgroundFlush() }
             if p == .active { client.setForeground(true); client.terms.resume(); client.foreground(); client.voice.background(false) }
         }
         .fullScreenCover(item: Binding(get: { client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { TermFullView(client: client, route: $0) }
@@ -88,6 +102,12 @@ struct DataRoot: View {
         // a newly paired (or forgotten) hub starts again on the list
         .onChange(of: client.links.isEmpty) { _, _ in path = NavigationPath() }
         .onChange(of: client.link) { _, _ in path = NavigationPath() }
+        .onChange(of: client.deletedOpenThread) { _, tid in
+            if !tid.isEmpty {
+                path = NavigationPath()
+                client.deletedOpenThread = ""
+            }
+        }
     }
 
     /// A link the hub resolved: its screen, inside the app. A thread or file is pushed over what is open; a project is the list at its group; a room is its page.
@@ -276,7 +296,7 @@ struct DataThreadsView: View {
             DataMigrationBanner(client: client)
             DataTelemetryBanner(client: client)
             DataNoProviderBanner(client: client)
-            if showBanner { DataConnectionBanner(client: client) }
+            if showBanner && !client.hasCachedSidebar { DataConnectionBanner(client: client) }
             // the tabs keep the list's whole height: Search is a button of the bar, its field here only while it is used; Add project is on the Bench
             if searching || (!sectioned && (client.conn == .online || !client.projects.isEmpty)) {
                 HStack(spacing: 8) {
@@ -303,6 +323,13 @@ struct DataThreadsView: View {
             } else if sectioned { tabs } else { list }
         }
         .background(BackplaneDesign.background)
+        .overlay(alignment: .top) {
+            if showBanner && client.hasCachedSidebar {
+                DataConnectionBanner(client: client)
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+            }
+        }
+        .onAppear { client.markFirstPaint("sidebar") }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
@@ -1351,14 +1378,32 @@ struct DataNewThreadSheet: View {
 
 // MARK: one thread
 
-// The list's one bottom anchor (it opens at the end and keeps the end in view as rows grow), and on iOS 18 whether the reader is at the end.
+// The list's one bottom anchor (it opens at the end unless restoring a saved mid-scroll anchor, and keeps the end in view as rows grow),
+// and on iOS 18 whether the reader is at the end.
+private struct DConnOverlay: ViewModifier {
+    var client: DataClient
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .top) {
+            if client.restartLine != .none {
+                DataConnectionBanner(client: client)
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+            }
+        }
+    }
+}
+
 private struct DStick: ViewModifier {
     @Binding var atEnd: Bool
+    var anchorBottom: Bool = true
+    var suppressAtEndUpdates: Bool = false
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
-            content.defaultScrollAnchor(.bottom)
-                .onScrollGeometryChange(for: Bool.self) { g in g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 80 } action: { _, v in if atEnd != v { atEnd = v } }
-        } else { content.defaultScrollAnchor(.bottom) }
+            content.defaultScrollAnchor(anchorBottom ? .bottom : .top)
+                .onScrollGeometryChange(for: Bool.self) { g in g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 80 } action: { _, v in
+                    guard !suppressAtEndUpdates else { return }
+                    if atEnd != v { atEnd = v }
+                }
+        } else { content.defaultScrollAnchor(anchorBottom ? .bottom : .top) }
     }
 }
 
@@ -1432,7 +1477,9 @@ struct DataThreadView: View {
     @State private var modelSheet = false
     @State private var noChoice = DNewThreadChoice()
     @State private var openRuns: Set<String> = []
-    @State private var atEnd = true
+    @State private var atEnd: Bool
+    @State private var anchorEntryId: String?
+    @State private var restoringAnchor: Bool
     @State private var order: DOrder?
     @State private var review: DReviewBar?
     @State private var reviewing = false
@@ -1459,7 +1506,16 @@ struct DataThreadView: View {
     @State private var pickRev = 0
     @Environment(\.dismiss) private var dismiss
 
-    init(client: DataClient, id: String, at: String? = nil, onOpenProject: ((DProjectRoute) -> Void)? = nil) { self.client = client; self.id = id; self.at = at; self.onOpenProject = onOpenProject; client.touch(id) }
+    init(client: DataClient, id: String, at: String? = nil, onOpenProject: ((DProjectRoute) -> Void)? = nil) {
+        self.client = client; self.id = id; self.at = at; self.onOpenProject = onOpenProject
+        client.ensureThreadLoadedFromDisk(id)
+        let saved = client.scrollAnchors[id]
+        let wantsRestore = saved != nil && !(saved!.atEnd) && !(saved!.entryId?.isEmpty ?? true)
+        _atEnd = State(initialValue: !wantsRestore)
+        _anchorEntryId = State(initialValue: wantsRestore ? saved?.entryId : nil)
+        _restoringAnchor = State(initialValue: wantsRestore)
+        client.touch(id)
+    }
     /// the find bar's current match: marked, and gone to
     private func findGoTo() { guard let i = findAt, let r = findRes, r.matches.indices.contains(i) else { return }; mark = r.matches[i].msg; findGo = r.matches[i].msg }
     private func findStep(_ by: Int) { findAt = ThreadFind.step(findAt, count: findRes?.matches.count ?? 0, by: by); findGoTo() }
@@ -1500,7 +1556,6 @@ struct DataThreadView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if client.restartLine != .none { DataConnectionBanner(client: client) }
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
             if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w) }
@@ -1532,6 +1587,12 @@ struct DataThreadView: View {
                                 // the message a find or a search hit went to
                                 .background { if mark == e.id { Rectangle().fill(BackplaneDesign.accent.opacity(0.12)).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.accent).frame(width: 2) }.padding(-4).accessibilityElement().accessibilityLabel(Tr.k("ios.thread.marked")).accessibilityIdentifier("data.thread.marked") } }
                                 .id(e.id)
+                                .onAppear {
+                                    if !atEnd && !restoringAnchor {
+                                        anchorEntryId = e.id
+                                        client.updateScrollAnchor(id, entryId: e.id, atEnd: false)
+                                    }
+                                }
                             case .fold(let f): DataFoldRow(fold: f, open: Binding(get: { openRuns.contains(f.id) }, set: { if $0 { openRuns.insert(f.id) } else { openRuns.remove(f.id) } })).equatable().id("fold:" + f.id)
                             }
                         }
@@ -1541,7 +1602,7 @@ struct DataThreadView: View {
                     }
                     .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
                 }
-                .modifier(DStick(atEnd: $atEnd))
+                .modifier(DStick(atEnd: $atEnd, anchorBottom: anchorEntryId == nil, suppressAtEndUpdates: restoringAnchor))
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: list.first?.id) { _, _ in
                     if let target = ThreadScrollAnchor.prependTarget(prevFirstId: prependAnchor, newIds: DataFold.rows(list, running: running).map(\.id)) {
@@ -1549,10 +1610,31 @@ struct DataThreadView: View {
                         proxy.scrollTo(target, anchor: .top)
                     }
                 }
-                .onChange(of: list.last?.id) { _, _ in if atEnd { proxy.scrollTo("end", anchor: .bottom) } }
-                .onChange(of: list.count) { _, _ in if client.pendingAsk.isEmpty, atEnd { proxy.scrollTo("end", anchor: .bottom) }; toAsk(proxy) }
-                .onAppear { toAsk(proxy) }
-                .onChange(of: list.last?.text.count) { _, _ in if atEnd { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: atEnd) { _, isAtEnd in
+                    guard !restoringAnchor else { return }
+                    if isAtEnd {
+                        anchorEntryId = nil
+                        client.updateScrollAnchor(id, entryId: nil, atEnd: true)
+                    } else {
+                        client.markLocalAction("scroll")
+                        client.updateScrollAnchor(id, entryId: anchorEntryId ?? list.last?.id, atEnd: false)
+                    }
+                }
+                .onChange(of: list.last?.id) { _, _ in if atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: list.count) { _, _ in if client.pendingAsk.isEmpty, atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) }; toAsk(proxy) }
+                .onAppear {
+                    if restoringAnchor, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
+                        proxy.scrollTo(target, anchor: .top)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            proxy.scrollTo(target, anchor: .top)
+                            restoringAnchor = false
+                        }
+                    } else {
+                        restoringAnchor = false
+                    }
+                    toAsk(proxy)
+                }
+                .onChange(of: list.last?.text.count) { _, _ in if atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) } }
                 // Search in thread: to the message, loading earlier pages until it is here (a few at most)
                 .task(id: findGo) {
                     guard let m = findGo else { return }
@@ -1564,6 +1646,7 @@ struct DataThreadView: View {
                     findGo = nil
                 }
             }
+            .modifier(DConnOverlay(client: client))
             if !id.contains("~") { DataNoProviderBanner(client: client) }
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order { DataOrderCard(order: order) }
@@ -1739,6 +1822,7 @@ struct DataThreadView: View {
         }
         .onAppear {
             let had = !(client.entries[id] ?? []).isEmpty
+            client.markFirstPaint("thread")
             text = client.drafts[id] ?? ""; client.openThread(id); client.voice.open(id)
             DispatchQueue.main.async { client.shown(id, hadCopy: had) }
             #if DEBUG

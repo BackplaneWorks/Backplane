@@ -1,0 +1,197 @@
+import Foundation
+
+func expect(_ cond: Bool, _ msg: String) {
+    if !cond {
+        fputs("FAIL: \(msg)\n", stderr)
+        exit(1)
+    }
+}
+
+func makeEntry(_ id: String, kind: String = "assistant", text: String = "hello", at: Int = 1000, live: Bool = false, replaces: String? = nil, clientId: String? = nil, h: String = "", sending: Bool = false) -> DEntry {
+    var e = DEntry(id: id, kind: kind, text: text, at: at, clientId: clientId, live: live)
+    e.replaces = replaces
+    e.h = h
+    e.sending = sending
+    return e
+}
+
+let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("bp-snapshot-tests-\(UUID().uuidString)", isDirectory: true)
+defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+let store = SnapshotStore(baseDir: tmpDir)
+
+// 1. Per-hub isolation & full shell/thread round-trip
+let hubA = "hub-a.ts.net:3799"
+let hubB = "hub-b.ts.net:3799"
+let homeA = try JSONDecoder().decode(DHome.self, from: Data(#"{"kind":"local","id":"m1","name":"Workstation","online":true,"queuedCount":0,"canMoveHere":false}"#.utf8))
+let sideTab = try JSONDecoder().decode(DSideTab.self, from: Data(#"{"id":"focus","title":"Focus","count":2,"tone":"bad","open":true}"#.utf8))
+let bot = try JSONDecoder().decode(DBot.self, from: Data(#"{"id":"bub","name":"Bub","thread":"t-mailroom","uber":true}"#.utf8))
+let threadA = try JSONDecoder().decode(DThread.self, from: Data(#"{"id":"t-active","project":"p1","title":"Active Thread","state":"idle","updatedAt":1700000100000,"pinned":false,"pinOrder":0,"settled":false,"settledAt":0,"archived":false,"provider":"claude","model":"opus","preview":"latest","waiting":0,"parent":""}"#.utf8))
+let projA = try JSONDecoder().decode(DProject.self, from: Data(#"{"id":"p1","title":"Backplane","root":"/home/user/bp","origin":"github.com/o/r","threadCount":1,"updatedAt":1700000100000,"waiting":0}"#.utf8))
+
+struct StubSection: Codable, Equatable { var id: String }
+struct StubGroup: Codable, Equatable { var id: String }
+struct StubSwarm: Codable, Equatable { var id: String }
+
+let shellA = ShellSnapshot<StubSection, StubGroup, StubSwarm>(
+    hub: hubA,
+    epoch: "ep-1",
+    seq: 420,
+    projects: [projA],
+    threads: [threadA],
+    sections: [StubSection(id: "needs")],
+    groupsTo: [StubGroup(id: "g1")],
+    sideTabs: [sideTab],
+    bots: [bot],
+    rooms: [],
+    swarms: [],
+    features: ["shell", "open", "seqDelta", "sections"],
+    home: homeA,
+    shellHashes: ["@sections": "abc123", "@open": "def456"],
+    activeThreadId: "t-active",
+    scrollAnchors: ["t-active": ScrollAnchor(entryId: "m-25", atEnd: false)]
+)
+store.saveShellAsync(shellA)
+let entriesA = (1...40).map { i in makeEntry("m-\(i)", text: "Message body \(i) with realistic content", at: 1000 + i, h: "h\(i)") }
+let snapA = ThreadSnapshot(
+    hub: hubA,
+    threadId: "t-active",
+    epoch: "ep-1",
+    seq: 420,
+    entries: entriesA,
+    older: "cursor-40",
+    hashes: ["@thread": "th1", "@ids": "id1", "@work": "w1", "@queue": "q1"],
+    ids: entriesA.map(\.id)
+)
+store.saveThreadsAsync(hubKey: hubA, snapshots: [snapA], keepIds: ["t-active", "t-mailroom"])
+store.flushForTesting()
+
+let loadedA = store.loadShell(hubKey: hubA, as: ShellSnapshot<StubSection, StubGroup, StubSwarm>.self)
+expect(loadedA == shellA, "shell snapshot round-trip matches exactly (including sideTabs, home, activeThreadId, scrollAnchors, epoch, seq)")
+expect(store.loadShell(hubKey: hubB, as: ShellSnapshot<StubSection, StubGroup, StubSwarm>.self) == nil, "cross-hub shell load returns nil")
+let loadedThreadA = store.loadThread(hubKey: hubA, threadId: "t-active")
+expect(loadedThreadA == snapA, "thread snapshot round-trip matches exactly (including hashes, ids, older, entry.h)")
+expect(store.loadThread(hubKey: hubB, threadId: "t-active") == nil, "cross-hub thread load returns nil")
+
+// 2. Smart pinning: active thread & Mailroom/bot thread never evicted even outside top 20
+let recent30 = (1...30).map { "t-\($0)" }
+let pinned = SnapshotReconcile.pinnedThreadIds(activeThreadId: "t-old-active", botThreadIds: ["t-mailroom"], recentThreadIds: recent30, limit: 20)
+expect(pinned.contains("t-old-active"), "active thread is pinned")
+expect(pinned.contains("t-mailroom"), "Mailroom/bot thread is pinned")
+expect(pinned.contains("t-1") && pinned.contains("t-20") && !pinned.contains("t-25"), "top 20 recent threads pinned, older evicted")
+
+// 3. mergeThreadOpen: unchanged fast-path preserves entries and older cursor verbatim
+let unchangedRes = SnapshotReconcile.mergeThreadOpen(
+    existing: entriesA,
+    existingOlder: "cursor-older-page",
+    existingIds: entriesA.map(\.id),
+    replyEntries: [],
+    replyIds: nil,
+    hasNext: false,
+    replyNext: nil,
+    unchanged: true
+)
+expect(unchangedRes.entries == entriesA && unchangedRes.older == "cursor-older-page", "unchanged fast-path preserves everything")
+
+// 4. mergeThreadOpen: preserves loaded older pages on reconnect when new entry arrives at tail
+let olderPage = [makeEntry("m-0a", text: "old 1"), makeEntry("m-0b", text: "old 2")]
+let withOlder = olderPage + entriesA
+let newTail = makeEntry("m-41", text: "arrived while offline", h: "h41")
+let newWindowIds = Array(entriesA.dropFirst().map(\.id)) + ["m-41"]
+let mergedOlder = SnapshotReconcile.mergeThreadOpen(
+    existing: withOlder,
+    existingOlder: "cursor-page-2",
+    existingIds: entriesA.map(\.id),
+    replyEntries: [newTail],
+    replyIds: newWindowIds,
+    hasNext: true,
+    replyNext: "cursor-page-1",
+    unchanged: false
+)
+expect(mergedOlder.entries.first?.id == "m-0a", "older page entry m-0a preserved")
+expect(mergedOlder.entries.contains(where: { $0.id == "m-1" }), "boundary entry m-1 preserved")
+expect(mergedOlder.entries.last?.id == "m-41", "new tail entry m-41 appended")
+expect(mergedOlder.older == "cursor-page-2", "older cursor preserved when older pages are loaded")
+
+// 5. mergeThreadOpen: streaming live:true -> final replaces entry settles cleanly with no duplicate and no stale partial overwrite
+let streamingExisting = [makeEntry("m-1", text: "hi"), makeEntry("live:t1", text: "partial...", live: true)]
+let finalCommitted = makeEntry("m-2", text: "partial... complete!", live: false, replaces: "live:t1", h: "h2")
+let mergedStream = SnapshotReconcile.mergeThreadOpen(
+    existing: streamingExisting,
+    existingOlder: nil,
+    existingIds: ["m-1", "live:t1"],
+    replyEntries: [finalCommitted],
+    replyIds: ["m-1", "m-2"],
+    hasNext: false,
+    replyNext: nil,
+    unchanged: false
+)
+expect(mergedStream.entries.map(\.id) == ["m-1", "m-2"], "live entry replaced cleanly in place")
+expect(mergedStream.entries[1].text == "partial... complete!" && !mergedStream.entries[1].live, "final committed text preserved")
+
+// Guard: stale live partial cannot overwrite committed non-live entry
+let staleLive = makeEntry("m-2", text: "stale partial", live: true)
+let mergedNoRegress = SnapshotReconcile.mergeThreadOpen(
+    existing: mergedStream.entries,
+    existingOlder: nil,
+    existingIds: ["m-1", "m-2"],
+    replyEntries: [staleLive],
+    replyIds: ["m-1", "m-2"],
+    hasNext: false,
+    replyNext: nil,
+    unchanged: false
+)
+expect(mergedNoRegress.entries[1].text == "partial... complete!" && !mergedNoRegress.entries[1].live, "committed entry not overwritten by stale live partial")
+
+// 6. mergeThreadOpen: outbox clientId dedup
+let pendingLocal = makeEntry("local:cid-1", kind: "user", text: "queued offline", clientId: "cid-1", sending: true)
+let committedEcho = makeEntry("m-42", kind: "user", text: "queued offline", clientId: "cid-1", h: "h42")
+let mergedDedup = SnapshotReconcile.mergeThreadOpen(
+    existing: [makeEntry("m-1"), pendingLocal],
+    existingOlder: nil,
+    existingIds: ["m-1"],
+    replyEntries: [committedEcho],
+    replyIds: ["m-1", "m-42"],
+    hasNext: false,
+    replyNext: nil,
+    unchanged: false
+)
+expect(mergedDedup.entries.map(\.id) == ["m-1", "m-42"], "outbox clientId deduplicated cleanly")
+
+// 7. advanceCursor: monotonic seq & epoch change reset
+let c1 = SnapshotReconcile.advanceCursor(currentEpoch: "e1", currentSeq: 100, incomingEpoch: "e1", incomingSeq: 120)
+expect(c1.epoch == "e1" && c1.seq == 120 && !c1.epochChanged, "monotonic advance")
+let c2 = SnapshotReconcile.advanceCursor(currentEpoch: "e1", currentSeq: 120, incomingEpoch: "e1", incomingSeq: 110)
+expect(c2.seq == 120 && !c2.epochChanged, "seq never moves backward in same epoch")
+let c3 = SnapshotReconcile.advanceCursor(currentEpoch: "e1", currentSeq: 120, incomingEpoch: "e2", incomingSeq: 5)
+expect(c3.epoch == "e2" && c3.seq == 5 && c3.epochChanged, "epoch mismatch resets seq")
+
+// 8. Interrupted catch-up: shell advances to seq 500, disconnect before thread.open, cold relaunch keeps thread at seq 420
+let advancedShell = ShellSnapshot<StubSection, StubGroup, StubSwarm>(
+    hub: hubA, epoch: "ep-1", seq: 500,
+    projects: [projA], threads: [threadA], sections: [StubSection(id: "needs")], groupsTo: [StubGroup(id: "g1")],
+    sideTabs: [sideTab], bots: [bot], rooms: [], swarms: [],
+    features: ["shell", "open", "seqDelta", "sections"], home: homeA,
+    shellHashes: ["@sections": "abc999", "@open": "def456"],
+    activeThreadId: "t-active", scrollAnchors: ["t-active": ScrollAnchor(entryId: "m-25", atEnd: false)]
+)
+store.saveShellAsync(advancedShell)
+store.flushForTesting()
+let relaunchedShell = store.loadShell(hubKey: hubA, as: ShellSnapshot<StubSection, StubGroup, StubSwarm>.self)
+let relaunchedThread = store.loadThread(hubKey: hubA, threadId: "t-active")
+expect(relaunchedShell?.seq == 500, "shell cursor persisted at 500")
+expect(relaunchedThread?.seq == 420, "thread cursor remains at 420 (never paired with newer shell cursor)")
+
+// 9. isThreadRemovedByShell: detects deleted thread when project removed or updated without it
+expect(SnapshotReconcile.isThreadRemovedByShell(threadId: "t-active", removedProjectIds: ["p1"], updatedProjectIds: [], updatedThreads: [], knownThreads: [threadA]), "removed project marks thread deleted")
+expect(SnapshotReconcile.isThreadRemovedByShell(threadId: "t-active", removedProjectIds: [], updatedProjectIds: ["p1"], updatedThreads: [], knownThreads: [threadA]), "updated project without thread marks thread deleted")
+expect(!SnapshotReconcile.isThreadRemovedByShell(threadId: "t-active", removedProjectIds: [], updatedProjectIds: ["p1"], updatedThreads: [threadA], knownThreads: [threadA]), "present thread not deleted")
+
+// 9. Cold load latency check (shell + 1 active thread)
+let t0 = DispatchTime.now().uptimeNanoseconds
+let _ = store.loadShell(hubKey: hubA, as: ShellSnapshot<StubSection, StubGroup, StubSwarm>.self)
+let _ = store.loadThread(hubKey: hubA, threadId: "t-active")
+let loadMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+expect(loadMs < 50.0, "cold split snapshot load should be fast (<50ms), got \(loadMs)ms")
+
+print(String(format: "SnapshotStoreTests: PASS (cold split load=%.2f ms)", loadMs))
