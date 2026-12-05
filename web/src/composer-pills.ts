@@ -1,4 +1,4 @@
-// `$skill` pills in the message box. The box stays a textarea and its text stays `$name` (so typing, the input method,
+// Reference pills in the message box (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`, `$skill`). The box stays a textarea and its text stays `$name` (so typing, the input method,
 // undo, copy, cut and paste are the browser's own); while the draft has a pill, a layer behind the box draws the same text
 // with the pills' boxes and colours and the box's own text is transparent. The rules (which word is a pill, the word being
 // typed, the caret and Backspace at a pill) are skill-pills.ts, the same on every client.
@@ -7,7 +7,7 @@ import {
   deleteRange,
   nextLive,
   pillRanges,
-  skillTokens,
+  pillTokens,
   snapCaret,
   snapSelection,
   stepOver,
@@ -16,7 +16,7 @@ import {
 import type { MessageRef } from "./user-refs";
 
 export interface ComposerPillsOptions {
-  /** The hub's word about a draft's `$skill` words (`mentions.resolve`); none when the hub has no such call. */
+  /** The hub's word about a draft's reference words (`mentions.resolve`); none when the hub has no such call. */
   resolve?: (text: string) => Promise<MessageRef[]>;
 }
 
@@ -75,7 +75,7 @@ export class ComposerPills {
     if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => this.render(true)).observe(textarea);
   }
 
-  /** A `$` word picked from the popup is a skill: a pill at once. */
+  /** A word picked from the popup is a reference: a pill at once. */
   public know(word: string, ref: MessageRef): void {
     this.cache.set(word, ref);
     this.render();
@@ -195,7 +195,7 @@ export class ComposerPills {
   private askHub(): void {
     if (!this.opts.resolve) return;
     const text = this.textarea.value;
-    const unknown = skillTokens(text).some((tk) => !this.cache.has(tk.word));
+    const unknown = pillTokens(text).some((tk) => !this.cache.has(tk.word));
     if (this.resolveTimer) clearTimeout(this.resolveTimer);
     this.resolveTimer = null;
     if (!unknown) return;
@@ -205,8 +205,8 @@ export class ComposerPills {
       void this.opts.resolve?.(text).then((refs) => {
         if (seq !== this.resolveSeq) return;
         const byWord = new Map<string, MessageRef>();
-        for (const r of refs) if (r.kind === "skill" && r.word) byWord.set(r.word, r);
-        for (const tk of skillTokens(text)) this.cache.set(tk.word, byWord.get(tk.word) ?? null);
+        for (const r of refs) if (r.word) byWord.set(r.word, r);
+        for (const tk of pillTokens(text)) this.cache.set(tk.word, byWord.get(tk.word) ?? null);
         this.render();
       }).catch(() => {});
     }, 150);
@@ -237,7 +237,7 @@ export class ComposerPills {
       pill.className = ref?.state === "missing" ? "bp-pill is-missing" : "bp-pill";
       const sigil = document.createElement("span");
       sigil.className = "bp-pill-sigil";
-      sigil.textContent = "$";
+      sigil.textContent = v.slice(a, a + 1);
       pill.append(sigil, document.createTextNode(v.slice(a + 1, b)));
       frag.appendChild(pill);
       at = b;

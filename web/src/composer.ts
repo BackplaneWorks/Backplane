@@ -40,6 +40,9 @@ export interface MentionItem {
   word: string;
 }
 
+/** What a popup row of each sigil is: its pick is a pill at once (composer-pills.ts). */
+const PICK_KINDS: Record<string, string> = { "@": "bot", ">": "thread", "%": "project", "#": "room", "&": "model", "~": "machine", "$": "skill" };
+
 export interface PendingAttachment {
   name: string;
   mime: string;
@@ -57,7 +60,7 @@ export interface ComposerCallbacks {
   onRunCommand: (text: string) => void;
   onInterrupt: () => void;
   onQueryMentions: (q: string, kind?: string) => Promise<MentionItem[]>;
-  /** The hub's word about the draft's `$skill` words (`mentions.resolve`): the box draws each as a pill. */
+  /** The hub's word about the draft's reference words (`mentions.resolve`): the box draws each as a pill. */
   onResolveSkills?: (text: string) => Promise<MessageRef[]>;
   onToggleVoice?: () => void;
   onCyclePlanMode?: () => void;
@@ -650,7 +653,7 @@ export class ComposerView {
     return this.textarea.value;
   }
 
-  /** Another thread is on show: its skills are its own, so the hub is asked again about the draft's `$skill` words. */
+  /** Another thread is on show: its skills are its own, so the hub is asked again about the draft's reference words. */
   public resetSkillPills(): void {
     this.pills.reset();
   }
@@ -1272,7 +1275,9 @@ export class ComposerView {
       if (item) {
         const pos = this.textarea.selectionStart ?? this.textarea.value.length;
         const word = item.word || `${item.sigil}${item.label}`;
-        if (item.sigil === "$") this.pills.know(word, { word, kind: "skill", label: word.slice(1), name: word.slice(1), state: "ok", desc: item.detail || "" });
+        const kind = PICK_KINDS[item.sigil];
+        if (kind === "skill") this.pills.know(word, { word, kind, label: word.slice(1), name: word.slice(1), state: "ok", desc: item.detail || "" });
+        else if (kind) this.pills.know(word, { word, kind, id: item.id, label: item.label, desc: item.detail || "" });
         const next = applyTriggerChoice(this.textarea.value, pos, word);
         this.textarea.value = next.text;
         this.textarea.selectionStart = this.textarea.selectionEnd = next.caret;
