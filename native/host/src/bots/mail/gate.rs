@@ -225,6 +225,16 @@ impl<'a> Ctx<'a> {
         if let Some(why) = refusal(kind, text, proof) { let p = self.report_prefs(bot); return Err(if p.is_empty() { why } else { format!("{why}\nThe person's rules:{p}") }) }
         let rkey = proof.as_ref().map(|(r, _)| r.key()).unwrap_or_default();
         let ref_parsed = proof.as_ref().map(|(r, _)| r);
+        if kind != "needs_you" {
+            if let Some(Ref::Thread { id }) = ref_parsed {
+                if self.is_actively_viewed(id) {
+                    let mut clr = if fallback { vec![] } else { self.done_pending_clear(bot, lane, ref_parsed, text) };
+                    clr.extend(self.mark_thread_read(id));
+                    if !clr.is_empty() { self.replay(&clr); }
+                    return Ok((Step { cs: clr, outs: vec![] }, 0));
+                }
+            }
+        }
         let cur_tok = match ref_parsed {
             Some(Ref::Thread { id }) => if fallback { self.thread_turn_token(id) } else { self.lane_turn_token(lane, id) },
             _ => String::new(),

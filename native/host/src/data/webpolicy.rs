@@ -90,6 +90,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "bot.delete"
         | "bots.list"
         | "cat.rig"
+        | "desk.look"
         | "dirs.list"
         | "clone.status"
         | "clone.repos"
@@ -343,6 +344,7 @@ mod tests {
         assert_eq!(policy("limits.set", &Value::Null), Policy::Activity);
         assert_eq!(policy("thread.usage", &Value::Null), Policy::Passive);
         assert_eq!(policy("privacy.ids", &Value::Null), Policy::Passive);
+        assert_eq!(policy("desk.look", &serde_json::json!({"thread":"t1","focused":true})), Policy::Passive);
     }
 
     #[test]

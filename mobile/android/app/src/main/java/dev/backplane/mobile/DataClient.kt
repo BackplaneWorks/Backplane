@@ -269,10 +269,43 @@ object DataClient {
         if (PlotStore.isPlot(raw)) plots.receive(raw)
         else handle(String(raw, Charsets.UTF_8), g)
     }
-    fun foreground() { if (link != null && (conn != Conn.ONLINE || System.currentTimeMillis() - heard > 20_000)) connect() else if (link != null) scope.launch { syncPush() } }
+    private var lastLookKey = ""
+    private var lastLookAt = 0L
+    private var lookBeatJob: Job? = null
+
+    fun sendDeskLook(force: Boolean = false) {
+        if (conn != Conn.ONLINE || !has("look")) return
+        val thread = open ?: ""
+        val focused = foreground
+        val key = "${if (focused) "1" else "0"} $thread"
+        val now = System.currentTimeMillis()
+        if (!force && lastLookKey == key && (!focused || now < lastLookAt + 60_000L)) return
+        lastLookKey = key; lastLookAt = now
+        scope.launch { runCatching { call("desk.look", JSONObject().put("thread", thread).put("focused", focused)) } }
+    }
+    private fun startLookBeat() {
+        lookBeatJob?.cancel()
+        lookBeatJob = scope.launch {
+            while (isActive) {
+                delay(60_000L)
+                if (!foreground || conn != Conn.ONLINE) return@launch
+                sendDeskLook(force = false)
+            }
+        }
+    }
+    fun foreground() {
+        if (link != null && (conn != Conn.ONLINE || System.currentTimeMillis() - heard > 20_000)) connect()
+        else if (link != null) { sendDeskLook(force = false); startLookBeat(); scope.launch { syncPush() } }
+    }
+    fun background() {
+        foreground = false
+        lookBeatJob?.cancel(); lookBeatJob = null
+        sendDeskLook(force = false)
+    }
     private fun lost(g: Int, why: String) {
         if (g != gen) return
         failure = why; close(); conn = Conn.OFFLINE; strip()
+        lastLookKey = ""; lookBeatJob?.cancel(); lookBeatJob = null
         if (downSince == 0L) downSince = System.currentTimeMillis()
         if (onHome && needsRepair) { needsRepair = false; leaveHome(); reset(); loadCache(); connect(); return }   // the home refused this phone: back to the hub chosen
         if (link == null || needsRepair) return
@@ -482,6 +515,8 @@ object DataClient {
             }
             syncPush()
             open?.let { if (has("open")) openThreadBundled(it, g) else { subscribeThread(it, g); refreshThread(it) } }
+            sendDeskLook(force = true)
+            if (foreground) startLookBeat()
             subOpen?.let { (t, k) -> subSub = 0; runCatching { readSub(t, k, g) } }
             flushOutbox(g)
         } catch (e: Exception) { if (g == gen) failure = e.message ?: "" }
@@ -659,6 +694,7 @@ object DataClient {
     }
     fun openThread(id: String) {
         open = id
+        sendDeskLook(force = false)
         if (conn != Conn.ONLINE) return
         val g = gen
         if (has("push")) scope.launch { runCatching { call("push.seen", JSONObject().put("thread", id)) }; syncPush() }
@@ -729,6 +765,7 @@ object DataClient {
     }
     fun closeThread(id: String) {
         if (open == id) open = null
+        sendDeskLook(force = false)
         val s = threadSub; threadSub = 0
         if (s != 0 && conn == Conn.ONLINE) scope.launch { runCatching { call("unsubscribe", JSONObject().put("sub", s)) } }
     }
