@@ -7,8 +7,10 @@
 //! Returns `None` (`Value::Null` from `fleet_now`) when there is only one machine (a fleet bar for one
 //! computer is noise; during its own update the presence line says `home.restarting`).
 use crate::hub::Hub;
+use crate::net::peerver::semver_tuple;
 use crate::update::log_level::{
-    check_startup_floor, load as load_log_level, DowngradeRefusal, ProbationBlocked, RaiseBlocked,
+    can_raise_write_level, check_startup_floor, load as load_log_level, DowngradeRefusal,
+    PeerReadLevel, ProbationBlocked, ProbationState, RaiseBlocked, DEFAULT_PROBATION_MS,
     LOG_READ_MAX,
 };
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,7 @@ pub fn catalog_key(code: &str) -> String {
 pub const ALL_FLEET_LABEL_KEYS: &[&str] = &[
     "fleet.current",
     "fleet.rolling",
+    "fleet.local.behind",
     "fleet.draining",
     "fleet.away.behind",
     "fleet.probation",
@@ -36,6 +39,7 @@ pub const ALL_FLEET_LABEL_KEYS: &[&str] = &[
     "fleet.machine.older",
     "fleet.machine.draining",
     "fleet.machine.away",
+    "fleet.machine.unknown",
 ];
 
 /// Typed placeholder arg matching `net::presence`'s `[{k, v, as?}]` wire shape.
@@ -75,8 +79,9 @@ fn arg_time(k: &str, ms: u64) -> FleetArg {
 pub struct FleetMachineFact {
     pub mid: String,
     pub name: String,
+    /// Semver string reported by this machine; empty when never reported yet (`unknown`).
     pub version: String,
-    pub older: bool,
+    pub is_local: bool,
     pub away: bool,
     /// Active planned-restart drain info `(reason, build, remaining_ms)` from `peerws::drain_info`.
     pub draining: Option<(String, String, u64)>,
@@ -96,7 +101,7 @@ pub struct FleetMachineRow {
     pub mid: String,
     pub name: String,
     pub version: String,
-    /// `"current"` | `"older"` | `"draining"` | `"away"`
+    /// `"current"` | `"older"` | `"draining"` | `"away"` | `"unknown"`
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason_code: Option<String>,
@@ -127,8 +132,38 @@ fn hash_revision(label_key: &str, tone: &str, args: &[FleetArg], machines: &[Fle
     hex::encode(&digest[..8])
 }
 
+/// Find the newest valid semver across all machines in the fleet (fallback to `local_version`).
+fn newest_fleet_version(local_version: &str, machines: &[FleetMachineFact]) -> String {
+    let mut best_ver = local_version.trim().to_string();
+    let mut best_tup = semver_tuple(&best_ver);
+    for m in machines {
+        let v = m.version.trim();
+        if v.is_empty() {
+            continue;
+        }
+        if let Some(t) = semver_tuple(v) {
+            if best_tup.is_none_or(|cur| t > cur) {
+                best_tup = Some(t);
+                best_ver = v.to_string();
+            }
+        }
+    }
+    best_ver
+}
+
+/// True when `version` is known (non-empty, parseable semver) and strictly behind `target_version`.
+fn is_behind(version: &str, target_version: &str) -> bool {
+    match (semver_tuple(version), semver_tuple(target_version)) {
+        (Some(v), Some(t)) => v < t,
+        _ => false,
+    }
+}
+
 /// Pure fleet version bar projection.
 ///
+/// - Target version = newest version seen across the entire fleet (local + peers); local can be `older`.
+/// - Peers with an unknown (empty) version are marked `"unknown"` (`fleet.machine.unknown`) and excluded
+///   from behind/current counts so no state ever prints a blank version.
 /// - Returns `None` for single-machine setups (`machines.len() <= 1`) unless a downgrade refusal
 ///   or active probation requires surfacing.
 /// - Draining/restarting machines always show `"draining"` ("back shortly"), never `"away"`.
@@ -139,14 +174,20 @@ pub fn fleet_of(facts: &FleetFacts) -> Option<FleetView> {
     let mut sorted = facts.machines.clone();
     sorted.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.mid.cmp(&b.mid)));
 
+    let target_version = newest_fleet_version(&facts.local_version, &sorted);
+
     let machines: Vec<FleetMachineRow> = sorted
         .iter()
         .map(|m| {
+            let unknown = m.version.trim().is_empty();
+            let older = !unknown && is_behind(&m.version, &target_version);
             let (state, reason_code, label_key) = if m.draining.is_some() {
                 ("draining", Some("home.restarting".to_string()), "fleet.machine.draining")
+            } else if unknown {
+                ("unknown", None, "fleet.machine.unknown")
             } else if m.away {
                 ("away", None, "fleet.machine.away")
-            } else if m.older {
+            } else if older {
                 ("older", None, "fleet.machine.older")
             } else {
                 ("current", None, "fleet.machine.current")
@@ -162,8 +203,21 @@ pub fn fleet_of(facts: &FleetFacts) -> Option<FleetView> {
         })
         .collect();
 
-    let total = sorted.len();
-    let current = sorted.iter().filter(|m| !m.older && !m.away && m.draining.is_none()).count();
+    // Known-version machines participate in the `current of total` count.
+    let known_total = sorted.iter().filter(|m| !m.version.trim().is_empty()).count();
+    let current = sorted
+        .iter()
+        .filter(|m| {
+            !m.version.trim().is_empty()
+                && !is_behind(&m.version, &target_version)
+                && !m.away
+                && m.draining.is_none()
+        })
+        .count();
+
+    let local_behind = sorted
+        .iter()
+        .find(|m| m.is_local && !m.version.trim().is_empty() && is_behind(&m.version, &target_version));
 
     let (label_key, reason_code, args, tone) = if let Some(ref d) = facts.downgrade {
         if let Some(ref min_v) = d.min_version {
@@ -188,7 +242,7 @@ pub fn fleet_of(facts: &FleetFacts) -> Option<FleetView> {
             vec![arg_time("until", p.until_ms)],
             "neutral".to_string(),
         )
-    } else if total <= 1 {
+    } else if sorted.len() <= 1 {
         // One machine only: draw nothing (a fleet bar for one computer is noise).
         return None;
     } else if let Some(draining) = sorted.iter().find(|m| m.draining.is_some()) {
@@ -198,24 +252,43 @@ pub fn fleet_of(facts: &FleetFacts) -> Option<FleetView> {
             vec![
                 arg_str("machine", &draining.name),
                 arg_num("current", current),
-                arg_num("total", total),
-                arg_str("version", &facts.local_version),
+                arg_num("total", known_total),
+                arg_str("version", &target_version),
             ],
             "neutral".to_string(),
         )
-    } else if let Some(next_online) = sorted.iter().find(|m| m.older && !m.away) {
+    } else if let Some(loc) = local_behind {
+        // This computer itself is behind the newest version in the fleet.
+        (
+            "fleet.local.behind".to_string(),
+            None,
+            vec![
+                arg_str("this", &loc.version),
+                arg_str("version", &target_version),
+                arg_num("current", current),
+                arg_num("total", known_total),
+            ],
+            "neutral".to_string(),
+        )
+    } else if let Some(next_online) = sorted
+        .iter()
+        .find(|m| !m.version.trim().is_empty() && is_behind(&m.version, &target_version) && !m.away)
+    {
         (
             "fleet.rolling".to_string(),
             None,
             vec![
                 arg_num("current", current),
-                arg_num("total", total),
-                arg_str("version", &facts.local_version),
+                arg_num("total", known_total),
+                arg_str("version", &target_version),
                 arg_str("next", &next_online.name),
             ],
             "neutral".to_string(),
         )
-    } else if let Some(away_behind) = sorted.iter().find(|m| m.away && m.older) {
+    } else if let Some(away_behind) = sorted
+        .iter()
+        .find(|m| m.away && !m.version.trim().is_empty() && is_behind(&m.version, &target_version))
+    {
         (
             "fleet.away.behind".to_string(),
             None,
@@ -254,9 +327,9 @@ pub fn fleet_of(facts: &FleetFacts) -> Option<FleetView> {
             "fleet.current".to_string(),
             None,
             vec![
-                arg_num("current", total),
-                arg_num("total", total),
-                arg_str("version", &facts.local_version),
+                arg_num("current", known_total),
+                arg_num("total", known_total),
+                arg_str("version", &target_version),
             ],
             "neutral".to_string(),
         )
@@ -273,48 +346,91 @@ pub fn fleet_of(facts: &FleetFacts) -> Option<FleetView> {
     })
 }
 
-/// Gather live fleet facts from `hub` (`peerver`, `peerws::drain_info`, `mirrors`, `log.level`)
+/// Gather live fleet facts from `hub` (`peerver`, `peerws::drain_info`, `mirrors`, `update::log_level`)
 /// and return the serialized `FleetView` (or `Value::Null` when there is nothing to draw).
 pub async fn fleet_now(hub: &Arc<Hub>) -> Value {
+    let now_ms = crate::hub::now_ms();
     let local_name = crate::plat::hub::hostname();
     let mut machines = vec![FleetMachineFact {
         mid: "local".to_string(),
         name: local_name,
         version: hub.cfg.version.clone(),
-        older: false,
+        is_local: true,
         away: false,
         draining: None,
     }];
 
     let m = hub.mirrors();
+    let mut peer_read_levels = Vec::new();
     for (link, name) in m.names() {
         let peer_info = crate::net::peerver::get(&hub.cfg.home, &link);
         let version = peer_info.as_ref().map(|p| p.version.clone()).unwrap_or_default();
-        let older = peer_info
-            .as_ref()
-            .is_some_and(|p| crate::net::peerver::is_older(&hub.cfg.version, p));
         let away = m.away_since(&link).is_some();
         let draining = crate::net::peerws::drain_info(&hub.cfg.home, &link);
+        if let Some(ref pi) = peer_info {
+            if pi.log_read > 0 {
+                peer_read_levels.push(PeerReadLevel {
+                    mid: link.clone(),
+                    name: name.clone(),
+                    log_read: pi.log_read,
+                    is_standby: true,
+                });
+            }
+        }
         machines.push(FleetMachineFact {
             mid: link,
             name,
             version,
-            older,
+            is_local: false,
             away,
             draining,
         });
     }
 
-    let downgrade = load_log_level(&hub.cfg.home).ok().and_then(|f| {
-        check_startup_floor(f.floor_level, LOG_READ_MAX, &hub.cfg.version, f.min_version).err()
+    let level_file = load_log_level(&hub.cfg.home).ok();
+    let downgrade = level_file.as_ref().and_then(|f| {
+        check_startup_floor(f.floor_level, LOG_READ_MAX, &hub.cfg.version, f.min_version.clone()).err()
     });
+
+    // Live probation & expand-then-contract raise gate from `<home>/log.level` + peer `log_read`:
+    // When `good_since_ms > 0` and `write_level < LOG_READ_MAX`, evaluate probation/soak/standby readiness.
+    let mut probation: Option<ProbationBlocked> = None;
+    let mut raise_blocked: Option<RaiseBlocked> = None;
+    if let Some(ref lf) = level_file {
+        let prob_state = if lf.good_since_ms == 0 && std::env::var_os("BACKPLANE_GUARD_PROBATION").is_some() {
+            ProbationState::new(now_ms, DEFAULT_PROBATION_MS)
+        } else {
+            ProbationState {
+                started_ms: lf.good_since_ms,
+                probation_ms: DEFAULT_PROBATION_MS,
+                proved_good: lf.good_since_ms > 0,
+            }
+        };
+        if let Err(pb) = prob_state.may_claim_lease(now_ms) {
+            if lf.good_since_ms == 0 && std::env::var_os("BACKPLANE_GUARD_PROBATION").is_some() {
+                probation = Some(pb);
+            }
+        }
+        if lf.write_level < LOG_READ_MAX && lf.good_since_ms > 0 {
+            if let Err(rb) = can_raise_write_level(
+                lf,
+                LOG_READ_MAX,
+                LOG_READ_MAX,
+                now_ms,
+                &prob_state,
+                &peer_read_levels,
+            ) {
+                raise_blocked = Some(rb);
+            }
+        }
+    }
 
     let facts = FleetFacts {
         local_version: hub.cfg.version.clone(),
         machines,
-        probation: None,
+        probation,
         downgrade,
-        raise_blocked: None,
+        raise_blocked,
     };
 
     match fleet_of(&facts) {
@@ -326,14 +442,17 @@ pub async fn fleet_now(hub: &Arc<Hub>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::log_level::{StandbyRef, UpdateReasonCode, ALL_UPDATE_REASON_CODES};
+    use crate::update::log_level::{
+        save as save_log_level, LogLevelFile, StandbyRef, UpdateReasonCode, ALL_UPDATE_REASON_CODES,
+        SOAK_MS,
+    };
 
-    fn m(mid: &str, name: &str, version: &str, older: bool, away: bool, draining: bool) -> FleetMachineFact {
+    fn m(mid: &str, name: &str, version: &str, is_local: bool, away: bool, draining: bool) -> FleetMachineFact {
         FleetMachineFact {
             mid: mid.into(),
             name: name.into(),
             version: version.into(),
-            older,
+            is_local,
             away,
             draining: draining.then(|| ("build".into(), "abc1234".into(), 20_000)),
         }
@@ -347,7 +466,7 @@ mod tests {
     fn single_machine_draws_nothing_unless_downgrade_or_probation() {
         let f = FleetFacts {
             local_version: "0.18.2".into(),
-            machines: vec![m("m1", "Desktop", "0.18.2", false, false, false)],
+            machines: vec![m("m1", "Desktop", "0.18.2", true, false, false)],
             ..Default::default()
         };
         assert!(fleet_of(&f).is_none(), "single machine fleet bar must be omitted");
@@ -375,12 +494,53 @@ mod tests {
     }
 
     #[test]
+    fn local_machine_older_than_fleet_emits_fleet_local_behind() {
+        // Local is on 0.18.1 while two peers are already on 0.18.2: target must be 0.18.2, not 0.18.1!
+        let f = FleetFacts {
+            local_version: "0.18.1".into(),
+            machines: vec![
+                m("local", "Laptop", "0.18.1", true, false, false),
+                m("m2", "Desktop", "0.18.2", false, false, false),
+                m("m3", "Lab Mac", "0.18.2", false, false, false),
+            ],
+            ..Default::default()
+        };
+        let v = fleet_of(&f).unwrap();
+        assert_eq!(v.label_key, "fleet.local.behind");
+        assert_eq!(find_arg(&v.args, "this").unwrap().v, "0.18.1");
+        assert_eq!(find_arg(&v.args, "version").unwrap().v, "0.18.2");
+        assert_eq!(find_arg(&v.args, "current").unwrap().v, 2);
+        assert_eq!(find_arg(&v.args, "total").unwrap().v, 3);
+        let loc_row = v.machines.iter().find(|r| r.mid == "local").unwrap();
+        assert_eq!(loc_row.state, "older");
+    }
+
+    #[test]
+    fn unknown_peer_version_never_prints_blank_version_or_away_behind() {
+        // Away peer whose version was never reported must be state "unknown", never "away.behind" with "".
+        let f = FleetFacts {
+            local_version: "0.18.2".into(),
+            machines: vec![
+                m("local", "Desktop", "0.18.2", true, false, false),
+                m("m2", "Laptop", "", false, true, false),
+            ],
+            ..Default::default()
+        };
+        let v = fleet_of(&f).unwrap();
+        assert_ne!(v.label_key, "fleet.away.behind", "unknown-version peer must never emit blank away.behind");
+        assert_eq!(v.label_key, "fleet.current");
+        let laptop_row = v.machines.iter().find(|r| r.mid == "m2").unwrap();
+        assert_eq!(laptop_row.state, "unknown");
+        assert_eq!(laptop_row.label_key, "fleet.machine.unknown");
+    }
+
+    #[test]
     fn all_fleet_states_emit_presence_shaped_args_and_never_mark_draining_as_away() {
         // 1. All current
         let cur = FleetFacts {
             local_version: "0.18.2".into(),
             machines: vec![
-                m("m1", "Desktop", "0.18.2", false, false, false),
+                m("m1", "Desktop", "0.18.2", true, false, false),
                 m("m2", "Laptop", "0.18.2", false, false, false),
                 m("m3", "Lab Mac", "0.18.2", false, false, false),
             ],
@@ -397,8 +557,8 @@ mod tests {
         let roll = FleetFacts {
             local_version: "0.18.2".into(),
             machines: vec![
-                m("m1", "Desktop", "0.18.2", false, false, false),
-                m("m2", "Laptop", "0.18.1", true, false, false),
+                m("m1", "Desktop", "0.18.2", true, false, false),
+                m("m2", "Laptop", "0.18.1", false, false, false),
                 m("m3", "Lab Mac", "0.18.2", false, false, false),
             ],
             ..Default::default()
@@ -413,8 +573,8 @@ mod tests {
         let drain = FleetFacts {
             local_version: "0.18.2".into(),
             machines: vec![
-                m("m1", "Desktop", "0.18.2", false, false, false),
-                m("m2", "Laptop", "0.18.1", true, true, true),
+                m("m1", "Desktop", "0.18.2", true, false, false),
+                m("m2", "Laptop", "0.18.1", false, true, true),
             ],
             ..Default::default()
         };
@@ -429,8 +589,8 @@ mod tests {
         let away = FleetFacts {
             local_version: "0.18.2".into(),
             machines: vec![
-                m("m1", "Desktop", "0.18.2", false, false, false),
-                m("m2", "Laptop", "0.18.1", true, true, false),
+                m("m1", "Desktop", "0.18.2", true, false, false),
+                m("m2", "Laptop", "0.18.1", false, true, false),
             ],
             ..Default::default()
         };
@@ -443,7 +603,7 @@ mod tests {
         // 5. Probation uses typed `{k: "until", v: <ms>, as: "time"}`
         let prob = FleetFacts {
             local_version: "0.18.2".into(),
-            machines: vec![m("m1", "Desktop", "0.18.2", false, false, false)],
+            machines: vec![m("m1", "Desktop", "0.18.2", true, false, false)],
             probation: Some(ProbationBlocked {
                 reason_code: UpdateReasonCode::Probation.as_str().into(),
                 until_ms: 99_000,
@@ -460,7 +620,7 @@ mod tests {
         let lag = FleetFacts {
             local_version: "0.18.2".into(),
             machines: vec![
-                m("m1", "Desktop", "0.18.2", false, false, false),
+                m("m1", "Desktop", "0.18.2", true, false, false),
                 m("m2", "Laptop", "0.18.2", false, false, false),
             ],
             raise_blocked: Some(RaiseBlocked {
@@ -485,12 +645,12 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn two_hub_fleet_now_reports_draining_peer_by_name() {
+    async fn two_hub_fleet_now_reports_draining_and_live_log_level_soak_and_lagging_standby() {
         use crate::net::{
             farstore::FarStore,
             farsync::FarSync,
             peering::tests::{know, link_by_code, node_extra},
-            peerws,
+            peerver, peerws,
         };
         use std::time::Duration;
 
@@ -530,6 +690,32 @@ mod tests {
         a.hub.mirrors().set_names(Arc::new(move || vec![(lid.clone(), "Lab Mac".into())]));
         let v_ok = fleet_now(&a.hub).await;
         assert_eq!(v_ok["label_key"], "fleet.current", "{v_ok}");
+
+        // Live log.level soak: write_level = 1, good_since_ms = now -> fleet_now surfaces fleet.soak!
+        let now = crate::hub::now_ms();
+        save_log_level(&a.home, &LogLevelFile {
+            write_level: 1,
+            floor_level: 1,
+            good_since_ms: now,
+            min_version: None,
+        }).unwrap();
+        let v_soak = fleet_now(&a.hub).await;
+        assert_eq!(v_soak["label_key"], "fleet.soak", "{v_soak}");
+        assert_eq!(v_soak["args"][0]["k"], "until");
+        assert_eq!(v_soak["args"][0]["as"], "time");
+
+        // Live lagging standby: soak elapsed, but Lab Mac reports log_read = 1 < LOG_READ_MAX -> fleet.standby.lagging!
+        save_log_level(&a.home, &LogLevelFile {
+            write_level: 1,
+            floor_level: 1,
+            good_since_ms: now.saturating_sub(SOAK_MS + 1000),
+            min_version: None,
+        }).unwrap();
+        peerver::record_full(&a.home, &link_id, &a.hub.cfg.version, "c", vec![], 1, 2, 1, 1);
+        let v_lag = fleet_now(&a.hub).await;
+        assert_eq!(v_lag["label_key"], "fleet.standby.lagging", "{v_lag}");
+        assert_eq!(v_lag["args"][0]["k"], "machine");
+        assert_eq!(v_lag["args"][0]["v"], "Lab Mac");
 
         // B announces planned restart over /far/ws -> A's fleet_now reports fleet.draining naming Lab Mac.
         peerws::announce_draining(&b.home, "build", "20261205-abc1234", 1000, 30_000);
