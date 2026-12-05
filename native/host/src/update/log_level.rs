@@ -61,6 +61,9 @@ pub struct LogLevelFile {
     pub write_level: u32,
     pub floor_level: u32,
     pub good_since_ms: u64,
+    /// Release version that last raised `floor_level` (if known), surfaced to clients on downgrade refusal.
+    #[serde(default)]
+    pub min_version: Option<String>,
 }
 
 impl Default for LogLevelFile {
@@ -69,23 +72,34 @@ impl Default for LogLevelFile {
             write_level: LOG_WRITE_DEFAULT,
             floor_level: LOG_WRITE_DEFAULT,
             good_since_ms: 0,
+            min_version: None,
         }
     }
+}
+
+/// Human-readable machine reference for lagging standby peers (never bare machine IDs in UI).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandbyRef {
+    pub mid: String,
+    pub name: String,
 }
 
 /// Peer `log.read` capability snapshot used by the expand-then-contract raise gate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerReadLevel {
     pub mid: String,
+    pub name: String,
     pub log_read: u32,
     pub is_standby: bool,
 }
 
-/// Structured downgrade refusal (clients localize from `reason_code` + numeric/version args).
+/// Structured downgrade refusal (clients localize from `reason_code` + `this_version` + `min_version`).
+/// When `min_version` is `None`, clients render the generic "use a newer version" line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DowngradeRefusal {
     pub reason_code: String,
     pub this_version: String,
+    pub min_version: Option<String>,
     pub binary_read_max: u32,
     pub floor_level: u32,
 }
@@ -98,7 +112,7 @@ pub struct RaiseBlocked {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub lagging_standbys: Vec<String>,
+    pub lagging_standbys: Vec<StandbyRef>,
 }
 
 /// Rolling-update probation state for Invariant I12 (`no_claim_on_probation`).
@@ -189,15 +203,18 @@ pub fn save(home: &Path, state: &LogLevelFile) -> Result<(), String> {
 }
 
 /// Startup safe-mode check: refuse to start normally if persisted `floor_level` exceeds this binary's `LOG_READ_MAX`.
+/// Carries `min_version` (from persisted `log.level` if recorded, else `None` so clients say "use a newer version").
 pub fn check_startup_floor(
     floor_level: u32,
     binary_read_max: u32,
     this_version: &str,
+    min_version: Option<String>,
 ) -> Result<(), DowngradeRefusal> {
     if floor_level > binary_read_max {
         return Err(DowngradeRefusal {
             reason_code: UpdateReasonCode::RefusedLogTooNew.as_str().to_string(),
             this_version: this_version.to_string(),
+            min_version,
             binary_read_max,
             floor_level,
         });
@@ -242,10 +259,13 @@ pub fn can_raise_write_level(
             lagging_standbys: Vec::new(),
         });
     }
-    let lagging: Vec<String> = peers
+    let lagging: Vec<StandbyRef> = peers
         .iter()
         .filter(|p| p.is_standby && p.log_read < target_level)
-        .map(|p| p.mid.clone())
+        .map(|p| StandbyRef {
+            mid: p.mid.clone(),
+            name: if p.name.is_empty() { p.mid.clone() } else { p.name.clone() },
+        })
         .collect();
     if !lagging.is_empty() {
         return Err(RaiseBlocked {
@@ -259,10 +279,12 @@ pub fn can_raise_write_level(
 }
 
 /// Attempt to raise `log.write` (and advance `floor_level`), persisting atomically if all gates pass.
+#[allow(clippy::too_many_arguments)]
 pub fn try_raise_write_level(
     home: &Path,
     target_level: u32,
     binary_read_max: u32,
+    this_version: &str,
     now_ms: u64,
     probation: &ProbationState,
     peers: &[PeerReadLevel],
@@ -273,7 +295,10 @@ pub fn try_raise_write_level(
     }
     if target_level > cur.write_level {
         cur.write_level = target_level;
-        cur.floor_level = cur.floor_level.max(target_level);
+        if target_level > cur.floor_level {
+            cur.floor_level = target_level;
+            cur.min_version = (!this_version.is_empty()).then(|| this_version.to_string());
+        }
         save(home, &cur).map_err(Err)?;
     }
     Ok(cur)
@@ -285,12 +310,15 @@ mod tests {
 
     #[test]
     fn downgrade_refused_when_persisted_floor_exceeds_binary_read_max() {
-        let err = check_startup_floor(3, 2, "0.16.4").unwrap_err();
+        let err = check_startup_floor(3, 2, "0.16.4", Some("0.18.0".into())).unwrap_err();
         assert_eq!(err.reason_code, "update.refused.log_too_new");
         assert_eq!(err.this_version, "0.16.4");
+        assert_eq!(err.min_version.as_deref(), Some("0.18.0"));
         assert_eq!(err.binary_read_max, 2);
         assert_eq!(err.floor_level, 3);
-        assert!(check_startup_floor(2, 2, "0.16.4").is_ok());
+        let err_unknown = check_startup_floor(3, 2, "0.16.4", None).unwrap_err();
+        assert_eq!(err_unknown.min_version, None);
+        assert!(check_startup_floor(2, 2, "0.16.4", None).is_ok());
     }
 
     #[test]
@@ -316,11 +344,12 @@ mod tests {
             write_level: 1,
             floor_level: 1,
             good_since_ms: t0,
+            min_version: None,
         };
         save(&home, &base).unwrap();
 
-        let standby_old = vec![PeerReadLevel { mid: "standby-1".into(), log_read: 1, is_standby: true }];
-        let standby_ready = vec![PeerReadLevel { mid: "standby-1".into(), log_read: 2, is_standby: true }];
+        let standby_old = vec![PeerReadLevel { mid: "standby-1".into(), name: "Laptop".into(), log_read: 1, is_standby: true }];
+        let standby_ready = vec![PeerReadLevel { mid: "standby-1".into(), name: "Laptop".into(), log_read: 2, is_standby: true }];
 
         // 1. Blocked while on probation.
         let prob = ProbationState::new(t0 + SOAK_MS, DEFAULT_PROBATION_MS);
@@ -333,15 +362,16 @@ mod tests {
         assert_eq!(b2.reason_code, "update.raise.soak_not_elapsed");
         assert_eq!(b2.until_ms, Some(t0 + SOAK_MS));
 
-        // 3. Blocked while any warm standby has log_read < target.
+        // 3. Blocked while any warm standby has log_read < target (reports structured {mid, name}).
         let b3 = can_raise_write_level(&base, 2, 2, t0 + SOAK_MS, &clear, &standby_old).unwrap_err();
         assert_eq!(b3.reason_code, "update.raise.standbys_not_ready");
-        assert_eq!(b3.lagging_standbys, vec!["standby-1".to_string()]);
+        assert_eq!(b3.lagging_standbys, vec![StandbyRef { mid: "standby-1".into(), name: "Laptop".into() }]);
 
-        // 4. Succeeds and persists floor_level = 2 once probation cleared, 24h elapsed, and all standbys ready.
-        let raised = try_raise_write_level(&home, 2, 2, t0 + SOAK_MS, &clear, &standby_ready).unwrap();
+        // 4. Succeeds and persists floor_level = 2 + min_version once probation cleared, 24h elapsed, and all standbys ready.
+        let raised = try_raise_write_level(&home, 2, 2, "0.17.0", t0 + SOAK_MS, &clear, &standby_ready).unwrap();
         assert_eq!(raised.write_level, 2);
         assert_eq!(raised.floor_level, 2);
+        assert_eq!(raised.min_version.as_deref(), Some("0.17.0"));
         assert_eq!(load(&home).unwrap(), raised);
         assert!(ALL_UPDATE_REASON_CODES.contains(&"update.refused.log_too_new"));
         assert!(ALL_UPDATE_REASON_CODES.contains(&"update.probation"));

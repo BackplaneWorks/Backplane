@@ -4,8 +4,9 @@
 //! clock, and writes its register only if it is later than the one there. A `"fired"` op keeps the highest slot a routine ran for.
 //!
 //! Concurrent `"mem"` edits that carry a causal parent `"ctx"` (`"<origin>.<n>"`) different from the current register's `rn` from
-//! another origin are preserved as sibling conflicts (`mem:<key>~<loser_origin>`) instead of being silently clobbered, and exposed
-//! to clients via structured [`State::memory_conflicts`] (never as raw `~origin` keys).
+//! another origin are preserved as sibling conflicts under the disjoint register prefix `memx:<loser_origin>:<key>` (never colliding
+//! with user memory keys containing `~` or `:`), and exposed to clients via structured [`State::memory_conflicts`] /
+//! [`State::memory_conflicts_json`].
 use super::json::*;
 use super::State;
 use serde::{Deserialize, Serialize};
@@ -116,14 +117,16 @@ impl State {
         out
     }
 
-    /// Structured list of conflicted memory keys for `uid` (never exposing raw `mem:<key>~<origin>` names to UI).
+    /// Structured list of conflicted memory keys for `uid`.
+    /// Reads from the disjoint `uber.r.<uid>.memx:<origin>:<key>` prefix so user memory keys containing `~`
+    /// (e.g. `~/notes`, `v1~draft`) are never misread as conflict siblings.
     pub fn memory_conflicts(&self, uid: &str) -> Vec<MemoryConflict> {
-        let prefix = format!("uber.r.{uid}.mem:");
+        let prefix = format!("uber.r.{uid}.memx:");
         let mut siblings: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         for (k, v) in &self.settings {
             let Some(rest) = k.strip_prefix(&prefix) else { continue };
-            let Some((base, origin)) = rest.split_once('~') else { continue };
-            if !base.is_empty() && !origin.is_empty() && !v.is_empty() {
+            let Some((origin, base)) = rest.split_once(':') else { continue };
+            if !origin.is_empty() && !base.is_empty() && !v.is_empty() {
                 siblings.entry(base.to_string()).or_default().push((origin.to_string(), v.clone()));
             }
         }
@@ -148,7 +151,7 @@ impl State {
                 });
             }
             for (sib_origin, sib_op) in sibs {
-                let sib_reg = format!("mem:{base_key}~{sib_origin}");
+                let sib_reg = format!("memx:{sib_origin}:{base_key}");
                 let rn = self.get(&key_rn(uid, &sib_reg), "");
                 let stamp = self.get(&key_stamp(uid, &sib_reg), "");
                 let parsed = parse_or_null(&sib_op);
@@ -161,6 +164,8 @@ impl State {
                     value: parsed["value"].clone(),
                 });
             }
+            // Deterministic order across replica fold permutations: sort by origin then stamp.
+            versions.sort_by(|a, b| a.origin.cmp(&b.origin).then_with(|| a.stamp.cmp(&b.stamp)));
             if versions.len() >= 2 {
                 out.push(MemoryConflict {
                     key: base_key,
@@ -212,12 +217,17 @@ impl State {
         if ps.len() == 2 { let n = num(ps[1]); self.set(&key_op(uid, ps[0], n), &line_nop(uid, ps[0], n, ostamp)); }
     }
 
-    fn clear_mem_conflicts(&mut self, uid: &str, mem_key: &str) {
-        let prefix = format!("uber.r.{uid}.{mem_key}~");
+    fn clear_mem_conflicts(&mut self, uid: &str, base_key: &str) {
+        let prefix = format!("uber.r.{uid}.memx:");
+        let reg_prefix = format!("uber.r.{uid}.");
         let sib_regs: Vec<String> = self
             .settings
             .keys()
-            .filter_map(|k| k.strip_prefix(&format!("uber.r.{uid}.")).filter(|_| k.starts_with(&prefix)).map(str::to_string))
+            .filter_map(|k| {
+                let rest = k.strip_prefix(&prefix)?;
+                let (_origin, base) = rest.split_once(':')?;
+                (base == base_key).then(|| k.strip_prefix(&reg_prefix).unwrap().to_string())
+            })
             .collect();
         for reg in sib_regs {
             let rn = self.get(&key_rn(uid, &reg), "");
@@ -233,40 +243,46 @@ impl State {
         let (oop, ost) = (self.get(&key_reg(uid, key), ""), self.get(&key_stamp(uid, key), ""));
         let cur_rn = self.get(&key_rn(uid, key), "");
         let kind = gstr(body, "k", "");
-
-        // Explicit conflict resolution clears sibling conflict entries for this memory key.
-        if (kind == "mem" || kind == "forget") && body["resolve"].as_bool() == Some(true) {
-            self.clear_mem_conflicts(uid, key);
-        }
+        let is_resolve = (kind == "mem" || kind == "forget") && body["resolve"].as_bool() == Some(true);
 
         // Causal conflict preservation for concurrent `mem` edits from distinct origins:
-        // when `ctx` is supplied and does not match the current `rn` (from another origin), preserve both!
-        if kind == "mem" && key.starts_with("mem:") {
-            let ctx = gstr(body, "ctx", "");
-            let cur_origin = origin_of_rn(&cur_rn);
-            let old_is_mem = gstr(&parse_or_null(&oop), "k", "") == "mem";
-            if !ctx.is_empty() && !cur_rn.is_empty() && ctx != cur_rn && !cur_origin.is_empty() && cur_origin != origin && old_is_mem {
-                if newer(key, op, stamp, &oop, &ost) {
-                    // New op wins primary register; preserve old op as sibling conflict `<key>~<cur_origin>` (do NOT nop old op).
-                    let sib_key = format!("{key}~{cur_origin}");
-                    self.set(&key_reg(uid, &sib_key), &oop);
-                    self.set(&key_stamp(uid, &sib_key), &ost);
-                    self.set(&key_rn(uid, &sib_key), &cur_rn);
-                    self.set(&key_reg(uid, key), op);
-                    self.set(&key_stamp(uid, key), stamp);
-                    self.set(&key_rn(uid, key), &format!("{origin}.{n}"));
-                } else {
-                    // Existing op stays primary; preserve incoming op as sibling conflict `<key>~<origin>`.
-                    let sib_key = format!("{key}~{origin}");
-                    self.set(&key_reg(uid, &sib_key), op);
-                    self.set(&key_stamp(uid, &sib_key), stamp);
-                    self.set(&key_rn(uid, &sib_key), &format!("{origin}.{n}"));
+        // when `ctx` is supplied, not a resolution, and does not match the current `rn` (from another origin),
+        // preserve both under the disjoint `memx:<loser_origin>:<base_key>` prefix!
+        if !is_resolve && kind == "mem" {
+            if let Some(base_key) = key.strip_prefix("mem:") {
+                let ctx = gstr(body, "ctx", "");
+                let cur_origin = origin_of_rn(&cur_rn);
+                let old_is_mem = gstr(&parse_or_null(&oop), "k", "") == "mem";
+                if !ctx.is_empty() && !cur_rn.is_empty() && ctx != cur_rn && !cur_origin.is_empty() && cur_origin != origin && old_is_mem {
+                    if newer(key, op, stamp, &oop, &ost) {
+                        // New op wins primary register; preserve old op as sibling conflict `memx:<cur_origin>:<base_key>` (do NOT nop old op).
+                        let sib_key = format!("memx:{cur_origin}:{base_key}");
+                        self.set(&key_reg(uid, &sib_key), &oop);
+                        self.set(&key_stamp(uid, &sib_key), &ost);
+                        self.set(&key_rn(uid, &sib_key), &cur_rn);
+                        self.set(&key_reg(uid, key), op);
+                        self.set(&key_stamp(uid, key), stamp);
+                        self.set(&key_rn(uid, key), &format!("{origin}.{n}"));
+                    } else {
+                        // Existing op stays primary; preserve incoming op as sibling conflict `memx:<origin>:<base_key>`.
+                        let sib_key = format!("memx:{origin}:{base_key}");
+                        self.set(&key_reg(uid, &sib_key), op);
+                        self.set(&key_stamp(uid, &sib_key), stamp);
+                        self.set(&key_rn(uid, &sib_key), &format!("{origin}.{n}"));
+                    }
+                    return;
                 }
-                return;
             }
         }
 
         if !newer(key, op, stamp, &oop, &ost) { return }
+        // Only clear sibling conflicts AFTER `newer(...)` succeeds, so an out-of-order stale `resolve: true`
+        // can never wipe newer conflict siblings.
+        if is_resolve {
+            if let Some(base_key) = key.strip_prefix("mem:") {
+                self.clear_mem_conflicts(uid, base_key);
+            }
+        }
         self.uber_nop(uid, &cur_rn, &ost);
         self.set(&key_reg(uid, key), op);
         self.set(&key_stamp(uid, key), stamp);
@@ -287,7 +303,9 @@ impl State {
         let cur_op = self.get(&key_reg(uid, &key), "");
         let cur_st = self.get(&key_stamp(uid, &key), "");
         let cur_rn = self.get(&key_rn(uid, &key), "");
-        let is_mem_conflict = kind == "mem"
+        let is_resolve = (kind == "mem" || kind == "forget") && body["resolve"].as_bool() == Some(true);
+        let is_mem_conflict = !is_resolve
+            && kind == "mem"
             && key.starts_with("mem:")
             && !gstr(&body, "ctx", "").is_empty()
             && !cur_rn.is_empty()
@@ -381,5 +399,30 @@ mod tests {
         let s2 = fold(&[&base, &e1, &e2, &res]);
         assert!(s2.memory_conflicts("bot-1").is_empty());
         assert_eq!(parse_or_null(&s2.settings["uber.r.bot-1.mem:pcb"])["value"], json!("rev B merged"));
+
+        // Commutativity: folding [base, e2, e1] produces the exact same primary register + conflict versions as [base, e1, e2].
+        let s_rev = fold(&[&base, &e2, &e1]);
+        assert_eq!(s.settings["uber.r.bot-1.mem:pcb"], s_rev.settings["uber.r.bot-1.mem:pcb"]);
+        assert_eq!(s.memory_conflicts("bot-1"), s_rev.memory_conflicts("bot-1"));
+    }
+
+    #[test] fn memory_keys_containing_tilde_never_collide_with_conflicts_and_stale_resolve_never_wipes_siblings() {
+        let k1 = ev_uid("bot-1", "m1", 1, "0000000001.000000.m1", r#"{"k":"mem","key":"~/notes","value":"home notes"}"#, 10);
+        let k2 = ev_uid("bot-1", "m1", 2, "0000000002.000000.m1", r#"{"k":"mem","key":"v1~draft","value":"draft text"}"#, 20);
+        let s = fold(&[&k1, &k2]);
+        assert!(s.memory_conflicts("bot-1").is_empty(), "keys containing '~' must never be treated as conflict siblings");
+        assert_eq!(parse_or_null(&s.settings["uber.r.bot-1.mem:~/notes"])["value"], json!("home notes"));
+        assert_eq!(parse_or_null(&s.settings["uber.r.bot-1.mem:v1~draft"])["value"], json!("draft text"));
+
+        // Stale out-of-order resolve: true (stamp 4 < winning stamp 5) must NOT wipe newer conflict siblings.
+        let base = ev_uid("bot-1", "m1", 3, "0000000003.000000.m1", r#"{"k":"mem","key":"bom","value":"v1"}"#, 30);
+        let e1 = ev_uid("bot-1", "m1", 4, "0000000008.000000.m1", r#"{"k":"mem","key":"bom","value":"v2-m1","ctx":"m1.3"}"#, 40);
+        let e2 = ev_uid("bot-1", "m2", 1, "0000000006.000000.m2", r#"{"k":"mem","key":"bom","value":"v2-m2","ctx":"m1.3"}"#, 45);
+        let stale_res = ev_uid("bot-1", "m3", 1, "0000000004.000000.m3", r#"{"k":"mem","key":"bom","value":"stale","resolve":true}"#, 35);
+        let s2 = fold(&[&k1, &k2, &base, &e1, &e2, &stale_res]);
+        assert_eq!(s2.memory_conflicts("bot-1").len(), 1, "stale resolve must not wipe newer conflict siblings");
+        assert_eq!(parse_or_null(&s2.settings["uber.r.bot-1.mem:bom"])["value"], json!("v2-m1"));
+        // And real '~' keys are still intact.
+        assert_eq!(parse_or_null(&s2.settings["uber.r.bot-1.mem:~/notes"])["value"], json!("home notes"));
     }
 }
