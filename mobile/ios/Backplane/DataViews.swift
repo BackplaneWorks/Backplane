@@ -1642,7 +1642,15 @@ struct DataThreadView: View {
                     }
                 }
                 .onChange(of: list.last?.id) { _, _ in if atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) } }
-                .onChange(of: list.count) { _, _ in if client.pendingAsk.isEmpty, atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) }; toAsk(proxy) }
+                .onChange(of: list.count) { _, _ in
+                    if !atEnd, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
+                        var tx = Transaction(); tx.disablesAnimations = true
+                        withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
+                    } else if client.pendingAsk.isEmpty, atEnd && !restoringAnchor {
+                        proxy.scrollTo("end", anchor: .bottom)
+                    }
+                    toAsk(proxy)
+                }
                 .onAppear {
                     if restoringAnchor, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
                         proxy.scrollTo(target, anchor: .top)
