@@ -1235,12 +1235,18 @@ impl Actor {
         // infinite context (agents/recall.rs): a new turn runs in a fresh session with the view ahead of its text; a steer keeps the running turn's session
         let fresh = !self.person && !self.steering && self.ag.recall_on(&th);
 
-        // Persistent warm-process key (e.g. standalone `agy` CLI): reuse live process when model, effort, runtime, interaction, MCP, CLI, and account are unchanged.
+        // Persistent warm-process key (e.g. standalone `agy` CLI): reuse live process when model, effort, runtime, interaction, cwd, speed, account binding, MCP, and CLI are unchanged.
         let standalone_agy = t.provider == "antigravity" && !providers::agy::pinned(&self.ag.host.home.to_string_lossy());
         let reuse_key = if standalone_agy {
             let mcp_fp = crate::mcpx::svc::fingerprint(&th, &t.provider, cwd).await;
             let agy_stamp = providers::agy_cli::find_for(&self.ag.host.home).map(|p| proc::path_stamp(&p)).unwrap_or_default();
-            format!("{}|{}|{}|{}|{}|mcp:{mcp_fp}|cli:{agy_stamp}", t.provider, model, effort, t.runtime, t.interaction)
+            let acct_binding = if !self.person && crate::settings::accounts::supported(&t.provider) {
+                let raw = self.ag.hub.setting(&crate::settings::accounts::binding_key(&th, &t.provider)).await.unwrap_or_default();
+                let b: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                let id = b["id"].as_str().unwrap_or("");
+                if id.is_empty() { String::new() } else { format!("{id}:{}", b["epoch"].as_u64().unwrap_or(0)) }
+            } else { String::new() };
+            format!("{}|{}|{}|{}|{}|cwd:{cwd}|speed:{want_speed}|acct:{acct_binding}|mcp:{mcp_fp}|cli:{agy_stamp}", t.provider, model, effort, t.runtime, t.interaction)
         } else {
             String::new()
         };
