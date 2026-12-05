@@ -251,8 +251,8 @@ struct DataThreadsView: View {
     }
     private var focusBadge: Int {
         let prompt = client.secondPrompt?.card != nil
-        if let t = sideTab("focus"), t.tone == "bad" { return Home.needsBadge(t.count, prompt: prompt) }
-        return Home.needsBadge(needsCount, prompt: prompt)
+        if let t = sideTab("focus"), t.tone == "bad" { return Home.needsBadge(t.count, prompt: prompt, conflicts: client.memoryCards.count) }
+        return Home.needsBadge(needsCount, prompt: prompt, conflicts: client.memoryCards.count)
     }
     private var crewBadge: Int {
         let local = client.bots.filter { b in
@@ -622,21 +622,25 @@ struct DataThreadsView: View {
     }
     /// Focus pane rows: Needs you, Running, Unread, Agenda, Waiting and Snoozed as the hub lists them.
     @ViewBuilder private var focusPaneRows: some View {
-        // the second-machine prompt is a Needs-you item: under that section's head (with one more in its count), or under a head of its own
-        // when nothing else needs the person; All clear is not said while it is shown
         let prompt = client.secondPrompt?.card
+        let conflicts = client.memoryCards
+        let count = Home.needsBadge(0, prompt: prompt != nil, conflicts: conflicts.count)
         let hasNeeds = inboxSections.contains { $0.id == "needs" }
-        if Home.allClear(inboxSections.map(\.id), prompt: prompt != nil) { allClear }
-        if let prompt, !hasNeeds {
-            DataPromptHead(count: Home.needsBadge(0, prompt: true)).dataRow(BackplaneDesign.background)
-            DataSecondPromptCard(client: client, card: prompt).dataRow(BackplaneDesign.background)
+        if Home.allClear(inboxSections.map(\.id), prompt: prompt != nil, conflicts: conflicts.count) { allClear }
+        if count > 0 && !hasNeeds {
+            DataPromptHead(count: count).dataRow(BackplaneDesign.background)
+            if let prompt { DataSecondPromptCard(client: client, card: prompt).dataRow(BackplaneDesign.background) }
+            ForEach(conflicts) { DataMemoryConflictCard(client: client, card: $0).dataRow(BackplaneDesign.background) }
         }
         ForEach(inboxSections) { s in
             if s.kind == "note" {
                 DataNoteSection(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }).dataRow(BackplaneDesign.background)
             } else {
-                DataSectionHead(s: Home.counted(s, prompt: prompt != nil), onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
+                DataSectionHead(s: Home.counted(s, prompt: prompt != nil, conflicts: conflicts.count), onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
                 if s.id == "needs", let prompt { DataSecondPromptCard(client: client, card: prompt).dataRow(BackplaneDesign.background) }
+                if s.id == "needs" {
+                    ForEach(conflicts) { DataMemoryConflictCard(client: client, card: $0).dataRow(BackplaneDesign.background) }
+                }
                 ForEach(s.rows) { r in
                     if s.kind == "agenda" {
                         DataAgendaRow(r: r) { nav in
@@ -2081,14 +2085,22 @@ struct DataQueueStrip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(rows) { r in
-                HStack(spacing: 8) {
-                    Text(Tr.t(r.tag).uppercased()).dmono(10).foregroundStyle(r.tag == "Refused" ? BackplaneDesign.bad : BackplaneDesign.faint).accessibilityIdentifier("queue.tag")
-                    Text(r.text).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("queue.text")
-                    ForEach(r.buttons.filter { $0.action != "q-up" }, id: \.self) { b in
-                        Button { Task { await client.queueAct(thread, b) } } label: {
-                            Text(Tr.t(b.label)).dmono(12).foregroundStyle(b.action == "q-steer" ? BackplaneDesign.accent : b.action.hasSuffix("-remove") ? BackplaneDesign.bad : BackplaneDesign.dim)
-                                .padding(.horizontal, 10).frame(minHeight: 30).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1)).contentShape(RoundedRectangle(cornerRadius: DRadius.control))
-                        }.buttonStyle(.plain).accessibilityIdentifier("queue.\(b.action)")
+                let bot = client.bots.first { $0.thread == thread }
+                let line = r.delivery?.line(bot: bot?.name, machine: bot?.mark?.name)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        if line == nil { Text(Tr.t(r.tag).uppercased()).dmono(10).foregroundStyle(r.tag == "Refused" ? BackplaneDesign.bad : BackplaneDesign.faint).accessibilityIdentifier("queue.tag") }
+                        Text(r.preview).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("queue.text")
+                        ForEach(r.buttons.filter { $0.action != "q-up" }, id: \.self) { b in
+                            Button { Task { await client.queueAct(thread, b) } } label: {
+                                Text(Tr.t(b.label)).dmono(12).foregroundStyle(b.action == "q-steer" ? BackplaneDesign.accent : b.action.hasSuffix("-remove") ? BackplaneDesign.bad : BackplaneDesign.dim)
+                                    .padding(.horizontal, 10).frame(minHeight: 30).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1)).contentShape(RoundedRectangle(cornerRadius: DRadius.control))
+                            }.buttonStyle(.plain).accessibilityIdentifier("queue.\(b.action)")
+                        }
+                    }
+                    if let line {
+                        Text(line).dui(12).foregroundStyle(r.delivery?.failed == true ? BackplaneDesign.bad : BackplaneDesign.dim)
+                            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("queue.delivery")
                     }
                 }.accessibilityElement(children: .contain).accessibilityIdentifier("queue.row")
             }

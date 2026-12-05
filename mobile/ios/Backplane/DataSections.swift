@@ -188,9 +188,9 @@ struct DataSectionHead: View {
 }
 extension Home {
     /// The Needs-you section's head with a prompt drawn under it: one more in its count. Every other section as the hub sent it.
-    static func counted(_ s: DSection, prompt: Bool) -> DSection {
-        guard prompt, s.id == "needs" else { return s }
-        var out = s; out.count = needsBadge(s.count, prompt: true); return out
+    static func counted(_ s: DSection, prompt: Bool, conflicts: Int) -> DSection {
+        guard s.id == "needs" else { return s }
+        var out = s; out.count = needsBadge(s.count, prompt: prompt, conflicts: conflicts); return out
     }
 }
 /// The Needs-you head for a prompt when the hub lists nothing else that needs the person: the section's own head (its glyph, title and count).
@@ -247,6 +247,50 @@ struct DataSecondPromptCard: View {
         }
     }
 }
+struct DataMemoryConflictCard: View {
+    let client: DataClient
+    let card: DMemoryConflict
+    @State private var busy = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let prompt = card.prompt {
+                Text(prompt).dui(15, weight: .semibold)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(Array(card.choices.enumerated()), id: \.element.rn) { index, choice in
+                if let label = choice.label, let version = card.versions.first(where: { $0.rn == choice.rn }) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !version.preview.isEmpty {
+                            Text(version.preview).dui(14).foregroundStyle(BackplaneDesign.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Button(label) { keep(choice.rn) }.buttonStyle(DButton(compact: true)).disabled(busy)
+                            .accessibilityIdentifier("data.memory.conflict.keep.\(index)")
+                    }
+                }
+            }
+            if failed {
+                Text(Tr.k("gpui.c.kicad.try.again")).dui(12).foregroundStyle(BackplaneDesign.bad)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("data.memory.conflict")
+    }
+
+    private func keep(_ rn: String) {
+        busy = true
+        failed = false
+        Task {
+            defer { busy = false }
+            do { try await client.keepMemoryVersion(key: card.key, rn: rn) }
+            catch { failed = true }
+        }
+    }
+}
+
 /// Inline note section (e.g. `stale` / Idle): names idle projects + borderless 1-tap Settle button right in Focus.
 struct DataNoteSection: View {
     let s: DSection; var onHeadAct: ((DSecAction) -> Void)? = nil

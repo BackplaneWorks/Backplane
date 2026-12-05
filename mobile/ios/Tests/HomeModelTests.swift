@@ -92,5 +92,8 @@ check(Home.projectBreadcrumb(projectId: "", projects: bProjs, sectionProjects: b
 check(Home.projectBreadcrumb(projectId: "removed", projects: bProjs, sectionProjects: bSecs, hasSections: true) == nil, "unknown project has no breadcrumb")
 check(Home.projectBreadcrumb(projectId: "p1", projects: bProjs, sectionProjects: bSecs, hasSections: false) == nil, "older hub without sections has no project page breadcrumb")
 
+check(Home.needsBadge(3, prompt: true, conflicts: 2) == 6, "Needs-you count includes each conflict and the prompt")
+check(Home.needsBadge(0, prompt: false, conflicts: 1) == 1 && !Home.allClear([], conflicts: 1), "conflict alone is a Needs-you item")
+check(Home.needsBadge(0, prompt: false, conflicts: 0) == 0 && Home.allClear([], conflicts: 0), "resolving the last conflict restores All clear")
 print("home-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
