@@ -19,7 +19,8 @@ const BIN_CHUNK: u64 = 4 << 20;
 const FRESH: Duration = Duration::from_secs(3);
 const KEEP: usize = 64;
 
-struct Seen { at: Instant, got: Option<Result<String, String>>, asking: bool }
+struct Seen { at: Instant, got: Option<Result<String, String>>, sig: String, asking: bool }
+static COPY_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 type Key = (String, String);
 static DIRS: LazyLock<Mutex<HashMap<Key, Seen>>> = LazyLock::new(Default::default);
 static DOCUMENTS: LazyLock<Mutex<HashMap<Key, Seen>>> = LazyLock::new(Default::default);
@@ -49,7 +50,7 @@ fn seen(map: &'static LazyLock<Mutex<HashMap<Key, Seen>>>, thread: &str, what: &
     let key = (thread.to_string(), what.to_string());
     let mut g = map.lock().unwrap();
     if g.len() >= KEEP && !g.contains_key(&key) { if let Some(old) = g.iter().filter(|(_, s)| !s.asking).min_by_key(|(_, s)| s.at).map(|(k, _)| k.clone()) { g.remove(&old); } }
-    let e = g.entry(key.clone()).or_insert(Seen { at: Instant::now(), got: None, asking: false });
+    let e = g.entry(key.clone()).or_insert(Seen { at: Instant::now(), got: None, sig: String::new(), asking: false });
     // Both folders and file copies revalidate after FRESH (file copies use lightweight `if_etag` over TAG_BLOB_RPC).
     let stale = e.got.is_none() || e.at.elapsed() > FRESH;
     if stale && !e.asking {
@@ -57,17 +58,38 @@ fn seen(map: &'static LazyLock<Mutex<HashMap<Key, Seen>>>, thread: &str, what: &
             e.asking = true;
             if m == "files.get" {
                 let rel = what.to_string();
+                let prev_sig = e.sig.clone();
+                let prev_path = e.got.as_ref().and_then(|r| r.as_ref().ok()).cloned();
                 tokio::spawn(async move {
-                    let got = match fetch_file_bytes(&hub, &sync, &link, &local, &rel).await {
-                        Ok((bytes, _etag)) => write_copy_async(&hub.cfg.home, &key.0, &rel, bytes).await,
-                        Err(e) => Err(e),
+                    let (got, new_sig) = match fetch_file_bytes(&hub, &sync, &link, &local, &rel).await {
+                        Ok((bytes, etag)) => {
+                            let sig = if !etag.is_empty() { etag } else { super::farblob::sha256_hex(&bytes) };
+                            // Skip disk rewrite when content signature is unchanged and local copy still exists.
+                            if !prev_sig.is_empty() && prev_sig == sig {
+                                if let Some(ref p) = prev_path {
+                                    let p_chk = std::path::PathBuf::from(p);
+                                    if tokio::task::spawn_blocking(move || p_chk.is_file()).await.unwrap_or(false) {
+                                        (Ok(p.clone()), sig)
+                                    } else {
+                                        (write_copy_async(&hub.cfg.home, &key.0, &rel, bytes).await, sig)
+                                    }
+                                } else {
+                                    (write_copy_async(&hub.cfg.home, &key.0, &rel, bytes).await, sig)
+                                }
+                            } else {
+                                (write_copy_async(&hub.cfg.home, &key.0, &rel, bytes).await, sig)
+                            }
+                        }
+                        Err(e) => (Err(e), String::new()),
                     };
                     let changed = {
                         let mut g = map.lock().unwrap();
                         match g.get_mut(&key) {
                             Some(e) => {
-                                let ch = e.got.as_ref() != Some(&got);
+                                let sig_changed = !new_sig.is_empty() && e.sig != new_sig;
+                                let ch = e.got.as_ref() != Some(&got) || sig_changed;
                                 e.got = Some(got);
+                                if !new_sig.is_empty() { e.sig = new_sig; }
                                 e.at = Instant::now();
                                 e.asking = false;
                                 ch
@@ -273,8 +295,9 @@ async fn write_copy_async(home: &std::path::Path, thread: &str, rel: &str, bytes
     let p_ret = p.to_string_lossy().into_owned();
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
-        // Atomic write via temp + rename so readers never observe torn copies.
-        let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
+        // Atomic write via unique temp + rename so concurrent tasks never collide and readers never see torn copies.
+        let seq = COPY_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = p.with_extension(format!("tmp.{}.{seq}", std::process::id()));
         std::fs::write(&tmp, &*bytes).map_err(|e| e.to_string())?;
         crate::plat::fs::rename(&tmp, &p).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);

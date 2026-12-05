@@ -588,7 +588,43 @@ mod tests {
         let (got_v2, _) = farfiles::fetch_file_bytes(&b.hub, &sb, &link, "t1", "render.png").await.unwrap();
         assert_eq!(&*got_v2, &png_v2, "invalidated cache returns updated remote file");
 
-        // 4. Backward-compatibility: strip `binBlob` from Hub B's recorded peer features -> falls back cleanly to legacy JSON
+        // 4. Live two-hub `git.diff` over binary `TAG_BLOB_RPC` + cache hit + invalidation on edit
+        let git_ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&proj)
+            .status()
+            .is_ok_and(|s| s.success());
+        if git_ok {
+            let _ = std::process::Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(&proj).status();
+            let _ = std::process::Command::new("git").args(["config", "user.name", "Test"]).current_dir(&proj).status();
+            std::fs::write(proj.join("notes.txt"), "line1\n").unwrap();
+            let _ = std::process::Command::new("git").args(["add", "notes.txt"]).current_dir(&proj).status();
+            let _ = std::process::Command::new("git").args(["commit", "-q", "-m", "init"]).current_dir(&proj).status();
+            crate::files::git::checkpoint_capture(&proj.to_string_lossy(), "t1", 0).await.unwrap();
+            std::fs::write(proj.join("notes.txt"), "line1\nline2-added\n").unwrap();
+
+            // Cold binary TAG_BLOB_RPC git.diff
+            let d1 = farfiles::fetch_git_diff(&b.hub, &link, "t1", "0", "-1")
+                .await
+                .expect("binBlob git.diff active")
+                .expect("git.diff ok");
+            let diff1 = d1["diff"].as_str().unwrap_or("");
+            assert!(diff1.contains("line2-added"), "expected diff to contain line2-added, got: {diff1}");
+
+            // Warm cache hit (<1ms, 0 RTT)
+            let t_warm_diff = std::time::Instant::now();
+            let d2 = farfiles::fetch_git_diff(&b.hub, &link, "t1", "0", "-1").await.unwrap().unwrap();
+            assert_eq!(d2["diff"], d1["diff"]);
+            assert!(t_warm_diff.elapsed().as_millis() < 10, "warm git.diff cache must be <10ms");
+
+            // Edit file + invalidate_thread -> fresh diff returned immediately
+            std::fs::write(proj.join("notes.txt"), "line1\nline3-updated\n").unwrap();
+            farblob_cache::invalidate_thread(&b.home, &link, "t1");
+            let d3 = farfiles::fetch_git_diff(&b.hub, &link, "t1", "0", "-1").await.unwrap().unwrap();
+            assert!(d3["diff"].as_str().unwrap_or("").contains("line3-updated"), "invalidated git.diff returns updated diff");
+        }
+
+        // 5. Backward-compatibility: strip `binBlob` from Hub B's recorded peer features -> falls back cleanly to legacy JSON
         peerver::record(&b.home, &link, "0.16.0", "oldpeer", vec!["peerws".into()]);
         assert!(!peerws::supports_blob_rpc(&b.home, &link));
         farblob_cache::invalidate_thread(&b.home, &link, "t1");
