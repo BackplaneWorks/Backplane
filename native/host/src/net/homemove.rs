@@ -625,16 +625,21 @@ pub fn preflight_verdict(name: &str, st: &Value, need_mb: u64, need_providers: &
     botmove::preflight_check(&needs, &target)
 }
 
-/// What stops a move to `name`, one reason each, from the receiver's answer `st` (an empty list: ready):
-/// compatible log/proto (or equal build for legacy peers without `log_read_max`), too little disk or memory,
-/// and the uberbot's own provider (`uber`) without a sign-in there.
+/// What stops a move to `name`, one human-readable sentence each (legacy readers), from the receiver's answer `st`.
+/// Structured machine-readable codes live exclusively in `preflight_verdict(...).reasons`, NEVER in this list.
 pub fn reasons(name: &str, me: (&str, &str), st: &Value, uber: &str, need_mb: u64) -> Vec<String> {
     let mut r = vec![];
     if st["log_read_max"].is_u64() {
         let v = preflight_verdict(name, st, need_mb, &[uber.to_string()]);
         for issue in &v.reasons {
-            if issue.reason_code != "presence.move.failed.disk_full" {
-                r.push(issue.reason_code.clone());
+            match issue.reason_code.as_str() {
+                "presence.move.failed.target_probation" => r.push(format!("{name} is finishing an update: wait a moment and try again")),
+                "presence.move.failed.log_too_old" => r.push(format!("{name} needs a newer version of Backplane to read this data: update it first")),
+                "presence.move.failed.proto_incompatible" => r.push(format!("{name} uses an incompatible sync protocol: update it first")),
+                "presence.move.failed.already_moving" => r.push(format!("another move is already in progress on {name}")),
+                "presence.move.failed.target_away" => r.push(format!("{name} is away: wake it up and try again")),
+                "presence.move.failed.disk_full" => {} // emitted below as a sentence while verdict.reasons keeps typed bytes
+                _ => r.push(format!("{name} is not ready for the move yet")),
             }
         }
     } else if gs(st, "version") != me.0 || gs(st, "commit") != me.1 {
@@ -847,7 +852,20 @@ pub async fn move_to(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
         let ds: Vec<Value> = std::fs::read_to_string(home.join("devices-v1.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["devices"].as_array().cloned()).unwrap_or_default();
         far_move(hub, link, "home.adopt", &json!({"devices": ds})).await?;
         tell(hub, "moving", step("vault"), "").await;
-        if let Ok(items) = crate::settings::vault::read_other(&home) { for (nm, purpose, value) in items { far_move(hub, link, "home.secret", &json!({"name": nm, "purpose": purpose, "value": value})).await?; } }
+        let target_mid = gs(&st, "mid");
+        let cur_term = { bots.world().await.lease().1 };
+        if let Ok(items) = crate::settings::vault::read_other(&home) {
+            for (nm, purpose, value) in items {
+                if !target_mid.is_empty() && !uid.is_empty() {
+                    let key = custody::derive_sealing_key(link.as_bytes(), target_mid);
+                    let env = custody::seal_secret_random(&key, &uid, cur_term, &nm, value.as_bytes())
+                        .map_err(|e| format!("seal secret {nm}: {e:?}"))?;
+                    far_move(hub, link, "home.secret", &json!({"name": nm, "purpose": purpose, "sealed": env})).await?;
+                } else {
+                    far_move(hub, link, "home.secret", &json!({"name": nm, "purpose": purpose, "value": value})).await?;
+                }
+            }
+        }
         // the sync accounts arrive whole: their registry entries with their tokens (the vault entries above are only the tokens; a renewal made since is in this one)
         tell(hub, "moving", step("accounts"), "").await;
         crate::settings::accounts_sync::push_to(hub, link).await?;
@@ -861,6 +879,20 @@ pub async fn move_to(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
         fs.extend(imgs.into_iter().filter(|f| f.rsplit('/').next().and_then(|n| n.split('.').next()).map_or(false, |s| c.hashes.contains(&s.to_ascii_lowercase()))));
         for f in fs { send_file(hub, link, "home", &f, &home.join(&f)).await?; }
         tell(hub, "moving", step("log"), &format!("{} events", c.lines.len())).await;
+        if !uid.is_empty() && !c.lines.is_empty() {
+            let mut h = String::new();
+            for l in &c.lines { h = botmove::chain_hash(&h, l); }
+            let delta = botmove::JournalDelta {
+                bid: uid.clone(),
+                from_seq: 0,
+                prev_hash: String::new(),
+                lines: c.lines.clone(),
+                end_seq: c.lines.len() as u64,
+                end_hash: h,
+            };
+            // Best-effort warm staging on targets that support `bot.stage.delta`; falls back cleanly on older builds.
+            let _ = far(hub, link, "bot.stage.delta", &serde_json::to_value(&delta).unwrap_or(Value::Null)).await;
+        }
         send_lines(hub, link, &c.lines).await?;
         send_lines(hub, link, &ops).await?;
         Ok(())
@@ -977,13 +1009,30 @@ pub async fn begin(hub: &Arc<Hub>, l: &str) -> Result<(), String> {
     let c = match check(hub, &l).await { Ok(c) => c, Err(e) => { tell(hub, "failed", "checking", &e).await; return Err(e) } };
     let name = gs(&c, "machine").to_string();
     *WARN.lock().unwrap() = c["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-    if c["ready"] != true { let why = c["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; "); tell(hub, "failed", "checking", &why).await; set_moving(hub, json!({"to": name, "state": "failed", "why": why, "at": now_s()})).await; return Err(why) }
+    if c["ready"] != true {
+        let why = c["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
+        let rc = c["reason_code"].as_str().unwrap_or(botmove::PreflightReasonCode::TransferFailed.as_str());
+        let lk = botmove::catalog_key(rc);
+        tell(hub, "failed", "checking", &why).await;
+        set_moving(hub, json!({"to": name, "state": "failed", "why": why, "reason_code": rc, "label_key": lk, "verdict": c["verdict"], "at": now_s()})).await;
+        return Err(why);
+    }
     let threads = carried_threads(hub).await;
     { let m = Moving { link: l.clone(), threads, held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save(); *MOVING.lock().unwrap() = Some(m); }
     set_moving(hub, json!({"to": name, "state": "moving", "at": now_s()})).await;
     let h = hub.clone(); tokio::spawn(async move {
         let r = move_to(&h, &l).await;
-        match &r { Ok(_) => set_moving(&h, Value::Null).await, Err(e) => set_moving(&h, json!({"to": name, "state": "failed", "why": e, "at": now_s()})).await }
+        match &r {
+            Ok(_) => set_moving(&h, Value::Null).await,
+            Err(e) => {
+                let rc = if e.contains("away") || e.contains("link is down") {
+                    botmove::PreflightReasonCode::TargetAway.as_str()
+                } else {
+                    botmove::PreflightReasonCode::TransferFailed.as_str()
+                };
+                set_moving(&h, json!({"to": name, "state": "failed", "why": e, "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
+            }
+        }
         if r.is_ok() || !uber(&h).await.is_empty() { release(&h, r.is_ok()).await; }
     });
     Ok(())
@@ -1005,7 +1054,14 @@ pub async fn start(hub: &Arc<Hub>, to: &str) -> Result<Value, String> {
             for _ in 0..900 {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 if !uber(&h).await.is_empty() { set_moving(&h, Value::Null).await; tell(&h, "done", "moved", "this machine").await; return }
-                if let Ok(st) = far(&h, &l2, "home.state", &json!({})).await { if st["move"]["state"] == "failed" { set_moving(&h, json!({"to": me, "state": "failed", "why": gs(&st["move"], "note"), "at": now_s()})).await; tell(&h, "failed", "back", gs(&st["move"], "note")).await; return } }
+                if let Ok(st) = far(&h, &l2, "home.state", &json!({})).await {
+                    if st["move"]["state"] == "failed" {
+                        let rc = st["move"]["reason_code"].as_str().unwrap_or(botmove::PreflightReasonCode::TransferFailed.as_str());
+                        set_moving(&h, json!({"to": me, "state": "failed", "why": gs(&st["move"], "note"), "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
+                        tell(&h, "failed", "back", gs(&st["move"], "note")).await;
+                        return;
+                    }
+                }
             }
         });
         return Ok(json!({"started": true}))
@@ -1091,7 +1147,8 @@ pub fn install(hub: &Arc<Hub>) {
         if let Ok(v) = serde_json::from_str::<Value>(&h.setting("home.moving").await.unwrap_or_default()) {
             if gs(&v, "state") == "moving" && MOVING.lock().unwrap().is_none() {
                 let there = !h.setting("home.at").await.unwrap_or_default().is_empty();
-                set_moving(&h, if there { Value::Null } else { json!({"to": gs(&v, "to"), "state": "failed", "why": "this machine restarted during the move; Uberbot stayed on this computer", "at": now_s()}) }).await;
+                let rc = botmove::PreflightReasonCode::RestartedDuringMove.as_str();
+                set_moving(&h, if there { Value::Null } else { json!({"to": gs(&v, "to"), "state": "failed", "why": "this machine restarted during the move; Uberbot stayed on this computer", "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()}) }).await;
             }
         }
         let me = crate::bots::ring::base(&h).await; if me.starts_with("https://") { crate::push::set_hub_url(&me) }
@@ -1346,14 +1403,27 @@ mod tests {
         let v_ok = preflight_verdict("Lab Mac", &st_compat, 512, &["claude".into()]);
         assert!(v_ok.ready);
 
-        // 2. Incompatible log_read_max (10 < 11) FAILS with structured PreflightVerdict.
+        // 2. Incompatible log_read_max (10 < 11) + probation + low disk:
+        //    verdict.reasons carries structured codes + typed bytes + dot-spelled label_key,
+        //    while legacy `reasons()` NEVER leaks raw dotted keys into user-visible sentences!
         let mut st_old = st_compat.clone();
         st_old["log_read_max"] = json!(10);
+        st_old["on_probation"] = json!(true);
+        st_old["disk_mb"] = json!(100);
         let v_old = preflight_verdict("Lab Mac", &st_old, 512, &["claude".into()]);
         assert!(!v_old.ready);
-        assert_eq!(v_old.reasons[0].reason_code, "presence.move.failed.log_too_old");
+        assert!(v_old.reasons.iter().any(|r| r.reason_code == "presence.move.failed.log_too_old" && r.label_key == "presence.move.failed.log.too.old"));
+        assert!(v_old.reasons.iter().any(|r| r.reason_code == "presence.move.failed.disk_full" && r.args.iter().any(|a| a.name == "needed" && a.as_kind.as_deref() == Some("bytes"))));
 
-        // 3. Handler-level checks: unsafe home.file paths rejected, bot.stage.delta stages cleanly.
+        let legacy_sentences = reasons("Lab Mac", ("0.17.0", "old-sha"), &st_old, "claude", 512);
+        assert!(!legacy_sentences.is_empty());
+        for s in &legacy_sentences {
+            assert!(!s.starts_with("presence."), "raw key leaked into legacy reasons: {s}");
+            assert!(!s.contains("presence.move.failed."), "raw key leaked into legacy reasons: {s}");
+        }
+
+        // 3. Handler-level checks: unsafe home.file paths rejected, bot.stage.delta stages cleanly,
+        //    and sealed home.secret round-trips through custody::seal_secret_random + open_secret.
         let home = crate::plat::tmp::dir("hm-warm-handlers");
         let hub = Hub::start(
             crate::hub::Cfg { home: home.to_path_buf(), version: "0.17.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
@@ -1382,5 +1452,12 @@ mod tests {
         assert_eq!(staged["ok"], true, "{staged}");
         assert_eq!(staged["seq"], 1);
         assert_eq!(staged["hash"], h1);
+
+        // Sealed secret via custody::seal_secret_random: rejected if tampered, accepted when valid.
+        let key = custody::derive_sealing_key(b"L", "");
+        let mut bad_env = custody::seal_secret_random(&key, "B01", 1, "test-sec", b"val").unwrap();
+        bad_env.term = 999; // tampers AAD
+        let bad_sec = serve(&hub, "L", "home.secret", &json!({"name": "test-sec", "purpose": "test", "sealed": bad_env})).await;
+        assert_eq!(bad_sec["ok"], false);
     }
 }

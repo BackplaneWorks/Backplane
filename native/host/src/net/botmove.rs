@@ -14,7 +14,12 @@ use std::path::{Component, Path, PathBuf};
 /// Post-move reason code surfaced on a bot's row when a provider is not yet signed in on the target.
 pub const POST_MOVE_PROVIDER_MISSING: &str = "bot.post_move.provider_missing";
 
-/// Closed set of preflight block reasons sharing the `presence.move.failed.<code>`
+/// Hub-side spelling rule converting wire `reason_code` (`_` separated) to client catalog `label_key` (`.` separated).
+pub fn catalog_key(code: &str) -> String {
+    code.replace('_', ".")
+}
+
+/// Closed set of preflight and move-failure reasons sharing the `presence.move.failed.<code>`
 /// namespace with client UX catalogs so blocked preflight and failed move render identically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +32,8 @@ pub enum PreflightReasonCode {
     ProviderMissing,
     BotAlreadyMoving,
     ManifestUnsafePath,
+    RestartedDuringMove,
+    TransferFailed,
 }
 
 impl PreflightReasonCode {
@@ -40,6 +47,8 @@ impl PreflightReasonCode {
             PreflightReasonCode::ProviderMissing => "presence.move.failed.provider_missing",
             PreflightReasonCode::BotAlreadyMoving => "presence.move.failed.already_moving",
             PreflightReasonCode::ManifestUnsafePath => "presence.move.failed.unsafe_path",
+            PreflightReasonCode::RestartedDuringMove => "presence.move.failed.restarted_during_move",
+            PreflightReasonCode::TransferFailed => "presence.move.failed.transfer_failed",
         }
     }
 
@@ -53,11 +62,13 @@ impl PreflightReasonCode {
             PreflightReasonCode::ProviderMissing => "presence.move.fix.sign_in_provider",
             PreflightReasonCode::BotAlreadyMoving => "presence.move.fix.wait_move",
             PreflightReasonCode::ManifestUnsafePath => "presence.move.fix.check_files",
+            PreflightReasonCode::RestartedDuringMove => "presence.move.fix.retry_move",
+            PreflightReasonCode::TransferFailed => "presence.move.fix.retry_move",
         }
     }
 }
 
-/// Complete list of preflight reason codes for client en/es/ja catalog parity tests.
+/// Complete list of preflight and move-failure reason codes for client en/es/ja catalog parity tests.
 pub const ALL_PREFLIGHT_REASON_CODES: &[&str] = &[
     "presence.move.failed.target_away",
     "presence.move.failed.target_probation",
@@ -67,6 +78,8 @@ pub const ALL_PREFLIGHT_REASON_CODES: &[&str] = &[
     "presence.move.failed.provider_missing",
     "presence.move.failed.already_moving",
     "presence.move.failed.unsafe_path",
+    "presence.move.failed.restarted_during_move",
+    "presence.move.failed.transfer_failed",
 ];
 
 /// Typed preflight argument matching `presence.args` (`{name, value, as?: "bytes"|"version"|"time"}`)
@@ -108,10 +121,28 @@ impl PreflightArg {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreflightIssue {
     pub reason_code: String,
+    pub label_key: String,
     pub fix_hint_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_move_reason_code: Option<String>,
     pub args: Vec<PreflightArg>,
+}
+
+impl PreflightIssue {
+    pub fn new(
+        code: PreflightReasonCode,
+        post_move_reason_code: Option<String>,
+        args: Vec<PreflightArg>,
+    ) -> Self {
+        let rc = code.as_str();
+        Self {
+            reason_code: rc.to_string(),
+            label_key: catalog_key(rc),
+            fix_hint_key: catalog_key(code.fix_hint_key()),
+            post_move_reason_code,
+            args,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,49 +185,44 @@ pub fn preflight_check(needs: &PreflightNeeds, target: &TargetCapabilities) -> P
     let machine_arg = PreflightArg::text("machine", &target.name);
 
     if !target.online {
-        reasons.push(PreflightIssue {
-            reason_code: PreflightReasonCode::TargetAway.as_str().into(),
-            fix_hint_key: PreflightReasonCode::TargetAway.fix_hint_key().into(),
-            post_move_reason_code: None,
-            args: vec![machine_arg.clone()],
-        });
+        reasons.push(PreflightIssue::new(
+            PreflightReasonCode::TargetAway,
+            None,
+            vec![machine_arg.clone()],
+        ));
     }
     if target.on_probation {
-        reasons.push(PreflightIssue {
-            reason_code: PreflightReasonCode::TargetOnProbation.as_str().into(),
-            fix_hint_key: PreflightReasonCode::TargetOnProbation.fix_hint_key().into(),
-            post_move_reason_code: None,
-            args: vec![machine_arg.clone()],
-        });
+        reasons.push(PreflightIssue::new(
+            PreflightReasonCode::TargetOnProbation,
+            None,
+            vec![machine_arg.clone()],
+        ));
     }
     if target.move_in_progress {
-        reasons.push(PreflightIssue {
-            reason_code: PreflightReasonCode::BotAlreadyMoving.as_str().into(),
-            fix_hint_key: PreflightReasonCode::BotAlreadyMoving.fix_hint_key().into(),
-            post_move_reason_code: None,
-            args: vec![machine_arg.clone()],
-        });
+        reasons.push(PreflightIssue::new(
+            PreflightReasonCode::BotAlreadyMoving,
+            None,
+            vec![machine_arg.clone()],
+        ));
     }
     if target.log_read_max < needs.source_log_level {
-        reasons.push(PreflightIssue {
-            reason_code: PreflightReasonCode::LogSchemaTooOld.as_str().into(),
-            fix_hint_key: PreflightReasonCode::LogSchemaTooOld.fix_hint_key().into(),
-            post_move_reason_code: None,
-            args: vec![
+        reasons.push(PreflightIssue::new(
+            PreflightReasonCode::LogSchemaTooOld,
+            None,
+            vec![
                 machine_arg.clone(),
                 PreflightArg::version("needed", needs.source_log_level.to_string()),
                 PreflightArg::version("found", target.log_read_max.to_string()),
             ],
-        });
+        ));
     }
     let proto_overlap =
         target.proto_min <= needs.source_proto_max && needs.source_proto_min <= target.proto_max;
     if !proto_overlap {
-        reasons.push(PreflightIssue {
-            reason_code: PreflightReasonCode::ProtocolIncompatible.as_str().into(),
-            fix_hint_key: PreflightReasonCode::ProtocolIncompatible.fix_hint_key().into(),
-            post_move_reason_code: None,
-            args: vec![
+        reasons.push(PreflightIssue::new(
+            PreflightReasonCode::ProtocolIncompatible,
+            None,
+            vec![
                 machine_arg.clone(),
                 PreflightArg::version(
                     "needed",
@@ -207,31 +233,29 @@ pub fn preflight_check(needs: &PreflightNeeds, target: &TargetCapabilities) -> P
                     format!("{}..={}", target.proto_min, target.proto_max),
                 ),
             ],
-        });
+        ));
     }
     if target.free_disk_mb < needs.required_disk_mb {
-        reasons.push(PreflightIssue {
-            reason_code: PreflightReasonCode::DiskFull.as_str().into(),
-            fix_hint_key: PreflightReasonCode::DiskFull.fix_hint_key().into(),
-            post_move_reason_code: None,
-            args: vec![
+        reasons.push(PreflightIssue::new(
+            PreflightReasonCode::DiskFull,
+            None,
+            vec![
                 machine_arg.clone(),
                 PreflightArg::bytes("needed", needs.required_disk_mb.saturating_mul(1024 * 1024)),
                 PreflightArg::bytes("found", target.free_disk_mb.saturating_mul(1024 * 1024)),
             ],
-        });
+        ));
     }
     for prov in &needs.required_providers {
         if !target.signed_in_providers.iter().any(|p| p == prov) {
-            warnings.push(PreflightIssue {
-                reason_code: PreflightReasonCode::ProviderMissing.as_str().into(),
-                fix_hint_key: PreflightReasonCode::ProviderMissing.fix_hint_key().into(),
-                post_move_reason_code: Some(POST_MOVE_PROVIDER_MISSING.into()),
-                args: vec![
+            warnings.push(PreflightIssue::new(
+                PreflightReasonCode::ProviderMissing,
+                Some(POST_MOVE_PROVIDER_MISSING.into()),
+                vec![
                     machine_arg.clone(),
                     PreflightArg::text("provider", prov),
                 ],
-            });
+            ));
         }
     }
 
@@ -261,12 +285,11 @@ pub fn validate_manifest_entry(entry: &ManifestEntry) -> Result<(), PreflightIss
             .and_then(|s| s.to_str())
             .unwrap_or("unknown")
             .to_string();
-        PreflightIssue {
-            reason_code: PreflightReasonCode::ManifestUnsafePath.as_str().into(),
-            fix_hint_key: PreflightReasonCode::ManifestUnsafePath.fix_hint_key().into(),
-            post_move_reason_code: None,
-            args: vec![PreflightArg::text("file", basename)],
-        }
+        PreflightIssue::new(
+            PreflightReasonCode::ManifestUnsafePath,
+            None,
+            vec![PreflightArg::text("file", basename)],
+        )
     };
     if entry.is_symlink || entry.rel.is_empty() || entry.rel.contains('\0') || entry.rel.contains('\\') {
         return Err(fail());
