@@ -107,6 +107,7 @@ pub struct ActionMachineRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReceiptAction {
+    OpenResult,
     CheckResult,
     Cancel,
     RequestStop,
@@ -119,6 +120,8 @@ pub enum ReceiptAction {
 pub struct ActionRecord {
     pub key: ActionKey,
     pub term: u64,
+    #[serde(default)]
+    pub title: String,
     pub input_digest: String,
     pub state: ActionState,
     pub side_effecting: bool,
@@ -137,6 +140,8 @@ pub struct ActionRecord {
 pub struct Receipt {
     pub key: ActionKey,
     pub term: u64,
+    #[serde(default)]
+    pub title: String,
     pub input_digest: String,
     pub state: ActionState,
     pub label_key: String,
@@ -156,7 +161,7 @@ impl From<&ActionRecord> for Receipt {
             ActionState::Running => vec![ReceiptAction::RequestStop],
             ActionState::Succeeded => {
                 if r.result_ref.is_some() {
-                    vec![ReceiptAction::CheckResult]
+                    vec![ReceiptAction::OpenResult]
                 } else {
                     vec![]
                 }
@@ -169,6 +174,7 @@ impl From<&ActionRecord> for Receipt {
         Self {
             key: r.key.clone(),
             term: r.term,
+            title: r.title.clone(),
             input_digest: r.input_digest.clone(),
             state: r.state,
             label_key: r.state.label_key().to_string(),
@@ -331,7 +337,28 @@ impl ActionStore {
         machine: Option<ActionMachineRef>,
         now_ms: u64,
     ) -> Result<(Receipt, bool /*newly_reserved*/), ActionError> {
+        let fallback_title = key.action_id.clone();
+        self.reserve_titled(key, term, fallback_title, input_digest, side_effecting, machine, now_ms)
+    }
+
+    /// Reserve an action with an explicit human title shown on remote task rows.
+    pub fn reserve_titled(
+        &mut self,
+        key: ActionKey,
+        term: u64,
+        title: impl Into<String>,
+        input_digest: impl Into<String>,
+        side_effecting: bool,
+        machine: Option<ActionMachineRef>,
+        now_ms: u64,
+    ) -> Result<(Receipt, bool /*newly_reserved*/), ActionError> {
         let input_digest = input_digest.into();
+        let raw_title = title.into();
+        let title = if raw_title.trim().is_empty() {
+            key.action_id.clone()
+        } else {
+            raw_title.trim().to_string()
+        };
         if let Some(existing) = self.records.get(&key) {
             if existing.input_digest != input_digest {
                 return Err(ActionError::DigestMismatch {
@@ -356,6 +383,7 @@ impl ActionStore {
         let rec = ActionRecord {
             key: key.clone(),
             term,
+            title,
             input_digest,
             state: ActionState::Reserved,
             side_effecting,
