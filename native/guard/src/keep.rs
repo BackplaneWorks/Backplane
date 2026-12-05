@@ -14,8 +14,8 @@ const USAGE: &str = "usage: backplane builds keep --builds PREFIX --running TAG 
 
 /// A program run with no console window on Windows (curl, tar).
 fn quiet(prog: impl AsRef<std::ffi::OsStr>) -> Command {
-    #[allow(unused_mut)] let mut c = Command::new(prog);
-    #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+    let mut c = Command::new(prog);
+    crate::sys::no_window(&mut c);
     c
 }
 /// The hub's `svc::curl`: production stays HTTPS on redirects, loopback test feeds allow plain HTTP with redirects disabled, and nothing larger than `max` is written.

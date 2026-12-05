@@ -502,7 +502,7 @@ pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> 
         "download" => { let i = idx(arg, this, cx)?; act(this, Do::Download(i), None, cx) }
         "zip" => act(this, Do::DownloadDir, None, cx),
         "copy" => { let i = idx(arg, this, cx)?; act(this, Do::Copy(i), None, cx) }
-        /* i18n-ok: a script step's error */ "shot" => { let out = std::process::Command::new("import").args(["-window", "root", arg]).status().map_err(|e| e.to_string())?; if !out.success() { return Err("import failed".into()) } }
+        /* i18n-ok: a script step's error */ "shot" => { let mut c = std::process::Command::new("import"); crate::launch::no_window(&mut c); let out = c.args(["-window", "root", arg]).status().map_err(|e| e.to_string())?; if !out.success() { return Err("import failed".into()) } }
         "up" => act(this, Do::Up, None, cx),
         "back" => act(this, Do::Back, None, cx),
         "cancel" => act(this, Do::Cancel, None, cx),

@@ -49,6 +49,8 @@ impl Pty {
     /// `spawn` as another kind of process, its environment then set by `env` (pty.rs `spawn_as`).
     pub fn spawn_as(kind: crate::proc::Kind, cmd: &str, args: &[String], cwd: &str, cols: u16, rows: u16, env: &mut dyn FnMut(&mut std::process::Command)) -> std::io::Result<Spawned> {
         let mut c = crate::proc::std_cmd(kind, cmd);
+        // When `cmd` routes through `bp-sh`, keep the shell attached to this ConPTY instead of passing CREATE_NO_WINDOW.
+        c.env("BP_SH_KEEP_CONSOLE", "1");
         c.args(args).env("TERM", "xterm-256color").env("COLORTERM", "truecolor").env_remove("LINES").env_remove("COLUMNS");
         env(&mut c);
         if !cwd.is_empty() { c.current_dir(cwd); }

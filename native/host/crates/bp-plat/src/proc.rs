@@ -170,6 +170,7 @@ pub fn tokio_cmd_in<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec<St
     let sr = std::env::var("BACKPLANE_SYSTEMD_RUN").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "systemd-run".into());
     let mut c = tokio::process::Command::new(sr); c.args(w).arg(prog).args(pre);
     crate::plat::proc::default_signals_tokio(&mut c);
+    #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW);
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
@@ -956,6 +957,53 @@ mod tests {
             for (i, l) in code.lines().enumerate() { if l.contains("Command::new(") && !l.trim_start().starts_with("//") { bad.push(format!("{}:{}", name, i + 1)) } }
         }
         assert!(bad.is_empty(), "build children with crate::proc::{{tokio_cmd, std_cmd}}: {bad:?}");
+    }
+
+    /// Windows (#2017): every background process spawned by host (including helpers in src/bin/ such as bp-sh) must set CREATE_NO_WINDOW
+    /// (`NO_WINDOW`), and no `.creation_flags(...)` override may silently clear it unless explicitly allowlisted (e.g. GUI `explorer.exe`).
+    #[test] fn every_windows_host_process_sets_no_window() {
+        fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() { walk(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) }
+            }
+        }
+        let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // 1. Every helper binary in src/bin/ that invokes Command::new on Windows (i.e. not macOS/Unix-only) must apply CREATE_NO_WINDOW.
+        let mut bins = vec![];
+        walk(&host.join("src/bin"), &mut bins);
+        let mut bad_bins = vec![];
+        for f in bins {
+            let text = std::fs::read_to_string(&f).unwrap();
+            let code = non_test_code(&text);
+            let name = f.to_string_lossy().replace('\\', "/");
+            if name.ends_with("screen-audit.rs") { continue } // #[cfg(target_os = "macos")] dev audit tool
+            if code.lines().any(|l| l.contains("Command::new(") && !l.trim_start().starts_with("//")) {
+                let has_no_window = code.contains("CREATE_NO_WINDOW") || code.contains("NO_WINDOW") || code.contains("0x0800_0000") || code.contains("0x08000000");
+                if !has_no_window { bad_bins.push(name); }
+            }
+        }
+        assert!(bad_bins.is_empty(), "src/bin helper spawns a child without CREATE_NO_WINDOW on Windows: {bad_bins:?}");
+
+        // 2. Every `.creation_flags(` override in non-test host code must preserve NO_WINDOW / CREATE_NO_WINDOW (unless explicitly allowlisted).
+        const CLEAR_ALLOWED: [&str; 1] = ["files/misc.rs"]; // explorer.exe GUI launch intentionally clears NO_WINDOW
+        let mut files = vec![];
+        walk(&host.join("src"), &mut files);
+        walk(&host.join("crates"), &mut files);
+        let mut bad_flags = vec![];
+        for f in files {
+            let name = f.to_string_lossy().replace('\\', "/");
+            if name.ends_with("tests.rs") || name.ends_with("copy_gate.rs") || name.ends_with("copy_outs.rs") || name.contains("/tests/") || CLEAR_ALLOWED.iter().any(|a| name.ends_with(a)) { continue }
+            let text = std::fs::read_to_string(&f).unwrap();
+            let code = non_test_code(&text);
+            for (i, l) in code.lines().enumerate() {
+                let t = l.trim_start();
+                if t.starts_with("//") || !t.contains(".creation_flags(") { continue }
+                let keeps = t.contains("NO_WINDOW") || t.contains("CREATE_NO_WINDOW") || t.contains("0x0800_0000") || t.contains("0x08000000");
+                if !keeps { bad_flags.push(format!("{name}:{}", i + 1)); }
+            }
+        }
+        assert!(bad_flags.is_empty(), "creation_flags() clears CREATE_NO_WINDOW (include NO_WINDOW or allowlist GUI launch): {bad_flags:?}");
     }
 
     /// A raw socket to another machine is not a child process, so the gate above does not see it: every non-test connect is on this list,

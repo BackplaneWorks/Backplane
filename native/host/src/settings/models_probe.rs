@@ -191,12 +191,22 @@ pub fn cache_read(text: &str) -> Option<String> {
 async fn run(cmd: &Path, args: &[&str], env: &[(&str, &str)], limit: Duration) -> Option<(i32, String, String)> {
     run_unset(cmd, args, env, &[], limit).await
 }
+/// On Windows, unwrap npm `.cmd` / `#!/bin/sh` shims directly to their target `.exe` or `node.exe <script>` so probes never go through `cmd.exe` or `sh.exe`.
+fn unshim_cmd(cmd: &Path) -> (PathBuf, Vec<String>) {
+    if cfg!(windows) {
+        if let Some((prog, pre)) = crate::agents::proc::unshim(cmd, &|| crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "node", true)) {
+            return (prog, pre);
+        }
+    }
+    (cmd.to_path_buf(), vec![])
+}
 /// [`run`] with `unset` taken out of the child's environment (used for `agy models` so an SSH-started hub reads a keyring sign-in).
 async fn run_unset(cmd: &Path, args: &[&str], env: &[(&str, &str)], unset: &[&str], limit: Duration) -> Option<(i32, String, String)> {
-    let mut c = proc::tokio_cmd(Kind::Agent, cmd);
+    let (prog, pre) = unshim_cmd(cmd);
+    let mut c = proc::tokio_cmd(Kind::Agent, &prog);
     if let Some(p) = probe_path() { c.env("PATH", p); }
     for k in unset { c.env_remove(k); }
-    c.args(args).envs(env.iter().copied()).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    c.args(&pre).args(args).envs(env.iter().copied()).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = tokio::time::timeout(limit, c.output()).await.ok()?.ok()?;
     Some((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
@@ -217,9 +227,10 @@ pub fn version_or_why(cmd: &Path, r: Option<(i32, String, String)>) -> String {
 /// A program fed `lines` on stdin, read until a line `done` says is the answer (or its output ends): the lines read.
 /// Closes stdin and waits up to `grace` for the child to exit cleanly (draining stdout) before killing it.
 async fn ask(cmd: &Path, args: &[&str], lines: &[&str], done: fn(&str) -> bool, limit: Duration, grace: Duration) -> String {
-    let mut c = proc::tokio_cmd(Kind::Agent, cmd);
+    let (prog, pre) = unshim_cmd(cmd);
+    let mut c = proc::tokio_cmd(Kind::Agent, &prog);
     if let Some(p) = probe_path() { c.env("PATH", p); }
-    c.args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    c.args(&pre).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     let Ok(mut child) = c.spawn() else { return String::new() };
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         proc::kill_wait(child, Duration::from_secs(2)).await;
@@ -279,9 +290,7 @@ pub async fn detect(home: &Path) -> Found {
     let omp = async { let p = at("omp")?; let v = version(&p).await; let o = run(&p, &["models", "--json"], &[], Duration::from_secs(30)).await.map_or(String::new(), |r| r.1); Some((v, omp_list(&o))) };
     let ag = async {
         let root = agy::root(&home.to_string_lossy());
-        let mut c = proc::tokio_cmd(Kind::Local, "sh"); c.arg("-c").arg(agy::probe_sh()).arg("sh").arg(&root).stdin(std::process::Stdio::null()).kill_on_drop(true);
-        let out = tokio::time::timeout(Duration::from_secs(10), c.output()).await.ok().and_then(Result::ok).map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned());
-        let mut i = agy::info(&out);
+        let mut i = agy::probe_dir(Path::new(&root));
         // no pinned agent: turns run the person's agy CLI (providers/agy_cli.rs), so the picker lists it and the models it offers this sign-in
         if i.have.is_empty() { if let Some(p) = at("agy") {
             let unset = crate::agents::providers::agy_cli::storage_unset_here(&std::path::PathBuf::from(crate::plat::dirs::home_or_empty()));

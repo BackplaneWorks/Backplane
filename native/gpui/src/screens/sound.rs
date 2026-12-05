@@ -145,7 +145,9 @@ fn spawn_playback() {
     if let Ok(cmd) = std::env::var("BACKPLANE_GPUI_SOUND_CMD") {
         if !cmd.is_empty() {
             let path = wav_file_path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            let _ = std::process::Command::new(cmd)
+            let mut c = std::process::Command::new(cmd);
+            crate::launch::no_window(&mut c);
+            let _ = c
                 .arg(path)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())

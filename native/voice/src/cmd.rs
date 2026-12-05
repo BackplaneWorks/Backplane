@@ -122,7 +122,10 @@ fn type_of(name: &str) -> &'static str {
 
 async fn decode(path: &Path, rate: u32) -> Result<Vec<u8>, String> {
     let exe = which("ffmpeg").ok_or("ffmpeg: not found")?;
-    let out = tokio::process::Command::new(exe)
+    let mut cmd = tokio::process::Command::new(exe);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd
         .args(["-nostdin", "-loglevel", "error", "-i"])
         .arg(path)
         .args(["-f", "s16le", "-ac", "1", "-ar", &rate.to_string(), "-"])
@@ -349,5 +352,40 @@ mod tests {
         assert_eq!(basename("a\\b.wav"), "b.wav");
         assert_eq!(type_of("a.M4A"), "audio/mp4");
         assert_eq!(type_of("a"), "application/octet-stream");
+    }
+
+    /// Windows (#2017): every non-test `Command::new(` in `native/voice/src/` that compiles on Windows must set CREATE_NO_WINDOW (`0x0800_0000`).
+    #[test]
+    fn every_voice_windows_command_sets_no_window() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bad = vec![];
+        for e in std::fs::read_dir(&src).unwrap().flatten() {
+            let p = e.path();
+            if p.extension().map_or(true, |x| x != "rs") { continue }
+            let name = p.to_string_lossy().replace('\\', "/");
+            let text = std::fs::read_to_string(&p).unwrap();
+            let mut lines = vec![];
+            let all: Vec<&str> = text.lines().collect();
+            for (i, &l) in all.iter().enumerate() {
+                let t = l.trim();
+                if t.starts_with("#[cfg(test)]") {
+                    let same = t.contains("mod ") && t.contains('{');
+                    let next = all.get(i + 1).map(|s| s.trim()).unwrap_or("");
+                    if same || (next.starts_with("mod ") && !next.contains(';')) { break }
+                }
+                lines.push(l);
+            }
+            for (i, &l) in lines.iter().enumerate() {
+                let t = l.trim_start();
+                if t.starts_with("//") || !t.contains("Command::new(") { continue }
+                let before = lines[i.saturating_sub(6)..=i].join("\n");
+                if before.contains("cfg(not(windows))") || before.contains("cfg(unix)") { continue }
+                let after = lines[i..(i + 6).min(lines.len())].join("\n");
+                if !(after.contains("0x0800_0000") || after.contains("0x08000000") || after.contains("CREATE_NO_WINDOW")) {
+                    bad.push(format!("{name}:{}", i + 1));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "unguarded voice Command::new without CREATE_NO_WINDOW: {bad:?}");
     }
 }

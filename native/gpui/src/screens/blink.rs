@@ -17,10 +17,15 @@ pub fn period() -> u64 {
     static P: OnceLock<u64> = OnceLock::new();
     *P.get_or_init(|| {
         if let Some(v) = std::env::var("BACKPLANE_GPUI_BLINK_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()) { return v; }
-        let get = |key: &str| std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", key]).output().ok()
-            .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-        if get("cursor-blink").as_deref() == Some("false") { return 0; }
-        get("cursor-blink-time").and_then(|t| t.trim_start_matches("uint32 ").parse::<u64>().ok()).filter(|t| (200..=5000).contains(t)).unwrap_or(DEFAULT_MS)
+        #[cfg(target_os = "linux")]
+        {
+            let get = |key: &str| std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", key]).output().ok()
+                .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+            if get("cursor-blink").as_deref() == Some("false") { return 0; }
+            return get("cursor-blink-time").and_then(|t| t.trim_start_matches("uint32 ").parse::<u64>().ok()).filter(|t| (200..=5000).contains(t)).unwrap_or(DEFAULT_MS);
+        }
+        #[cfg(not(target_os = "linux"))]
+        DEFAULT_MS
     })
 }
 
