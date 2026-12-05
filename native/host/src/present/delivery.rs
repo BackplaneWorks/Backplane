@@ -1,22 +1,29 @@
-//! Pure delivery ladder projection (`delivery_of`) for messages sent to a bot across machines.
+//! Pure delivery ladder projection (`delivery_of`) + live hub gatherer (`delivery_now`)
+//! for messages sent to a bot across machines.
 //!
-//! Models the four user-visible stages with strict separation between:
-//! - `QueuedOnDevice`: message has not left this phone/desktop yet (`edit`, `remove`).
+//! Models every user-visible rung with strict separation between:
+//! - `QueuedOnDevice { device }`: message has not left this phone/computer/browser yet (`edit`, `remove`).
 //! - `HomeAsleep`: bot's home machine is offline (`wait`, `cancel` — NEVER takeover per §9.7).
 //! - `TargetAsleep`: bot's home is awake, but the target execution machine is asleep (`wait`, `cancel`,
 //!   and `choose_machine` when an alternate machine exists).
-//! - `ReceivedByBot`: bot's home durably received the message (`[]`).
-use super::{arg_str, arg_time, FleetArg};
+//! - `FailedToSend { reason_code }`: rejected by the home (too large, not allowed) (`edit`, `remove`).
+//! - `ReceivedByBot { received_at_ms, seen_by_bot }`: stored (`delivery.received`) vs actively seen
+//!   by the bot (`delivery.seen`) (`[]`).
+use super::{arg_str, arg_time, catalog_key, FleetArg};
+use crate::hub::Hub;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 /// Complete exported list of delivery ladder catalog keys (dot-spelled, zero underscores).
 pub const ALL_DELIVERY_LABEL_KEYS: &[&str] = &[
     "delivery.queued.device",
     "delivery.home.asleep",
     "delivery.target.asleep",
+    "delivery.failed.send",
     "delivery.received",
+    "delivery.seen",
     "delivery.action.edit",
     "delivery.action.remove",
     "delivery.action.wait",
@@ -26,10 +33,12 @@ pub const ALL_DELIVERY_LABEL_KEYS: &[&str] = &[
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeliveryStage {
-    QueuedOnDevice,
+    /// `device`: `"phone"` | `"computer"` | `"browser"`
+    QueuedOnDevice { device: String },
     HomeAsleep { home_name: String },
     TargetAsleep { target_name: String, has_alternates: bool },
-    ReceivedByBot { received_at_ms: u64 },
+    FailedToSend { reason_code: String },
+    ReceivedByBot { received_at_ms: u64, seen_by_bot: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +59,8 @@ pub struct DeliveryView {
     pub message_id: String,
     pub state: String,
     pub label_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
     pub args: Vec<FleetArg>,
     /// `"neutral"` | `"attention"`
     pub tone: String,
@@ -66,20 +77,28 @@ fn act(id: &str, label_key: &str) -> DeliveryAction {
 
 /// Pure delivery ladder projection matching `presence`/`fleet` `[{k, v, as?}]` contract.
 pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
-    let (state, label_key, args, tone, allowed_actions) = match &facts.stage {
-        DeliveryStage::QueuedOnDevice => (
-            "queued_on_device",
-            "delivery.queued.device",
-            vec![arg_str("bot", &facts.bot_name)],
-            "neutral",
-            vec![
-                act("edit", "delivery.action.edit"),
-                act("remove", "delivery.action.remove"),
-            ],
-        ),
+    let (state, label_key, reason_code, args, tone, allowed_actions) = match &facts.stage {
+        DeliveryStage::QueuedOnDevice { device } => {
+            let dev = match device.as_str() {
+                "phone" | "computer" | "browser" => device.as_str(),
+                _ => "computer",
+            };
+            (
+                "queued_on_device",
+                "delivery.queued.device".to_string(),
+                None,
+                vec![arg_str("bot", &facts.bot_name), arg_str("device", dev)],
+                "neutral",
+                vec![
+                    act("edit", "delivery.action.edit"),
+                    act("remove", "delivery.action.remove"),
+                ],
+            )
+        }
         DeliveryStage::HomeAsleep { home_name } => (
             "home_asleep",
-            "delivery.home.asleep",
+            "delivery.home.asleep".to_string(),
+            None,
             vec![arg_str("bot", &facts.bot_name), arg_str("machine", home_name)],
             "neutral",
             vec![
@@ -100,15 +119,39 @@ pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
             }
             (
                 "target_asleep",
-                "delivery.target.asleep",
+                "delivery.target.asleep".to_string(),
+                None,
                 vec![arg_str("bot", &facts.bot_name), arg_str("machine", target_name)],
                 "neutral",
                 actions,
             )
         }
-        DeliveryStage::ReceivedByBot { received_at_ms } => (
-            "received_by_bot",
-            "delivery.received",
+        DeliveryStage::FailedToSend { reason_code } => (
+            "failed_to_send",
+            if reason_code.is_empty() {
+                "delivery.failed.send".to_string()
+            } else {
+                catalog_key(reason_code)
+            },
+            (!reason_code.is_empty()).then(|| reason_code.clone()),
+            vec![arg_str("bot", &facts.bot_name)],
+            "attention",
+            vec![
+                act("edit", "delivery.action.edit"),
+                act("remove", "delivery.action.remove"),
+            ],
+        ),
+        DeliveryStage::ReceivedByBot {
+            received_at_ms,
+            seen_by_bot,
+        } => (
+            if *seen_by_bot { "seen_by_bot" } else { "received_by_bot" },
+            if *seen_by_bot {
+                "delivery.seen".to_string()
+            } else {
+                "delivery.received".to_string()
+            },
+            None,
             vec![
                 arg_str("bot", &facts.bot_name),
                 arg_time("at", *received_at_ms),
@@ -122,6 +165,7 @@ pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
         "id": facts.message_id,
         "state": state,
         "label_key": label_key,
+        "reason_code": reason_code,
         "args": args,
         "allowed_actions": allowed_actions,
     })
@@ -131,7 +175,8 @@ pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
     DeliveryView {
         message_id: facts.message_id.clone(),
         state: state.to_string(),
-        label_key: label_key.to_string(),
+        label_key,
+        reason_code,
         args,
         tone: tone.to_string(),
         allowed_actions,
@@ -139,18 +184,78 @@ pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
     }
 }
 
+/// Gather live delivery state for a message from `hub.mirrors()` (away/connected machines) and
+/// queue/delivery metadata.
+#[allow(clippy::too_many_arguments)]
+pub async fn delivery_now(
+    hub: &Arc<Hub>,
+    message_id: &str,
+    bot_name: &str,
+    home_link: Option<&str>,
+    target_link: Option<&str>,
+    delivered_at_ms: Option<u64>,
+    seen_by_bot: bool,
+    failed_reason: Option<&str>,
+    device: &str,
+) -> DeliveryView {
+    let m = hub.mirrors();
+    let names = m.names();
+    let name_for = |link: &str| {
+        names
+            .iter()
+            .find(|(l, _)| l == link)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| link.to_string())
+    };
+
+    let stage = if let Some(rc) = failed_reason.filter(|s| !s.is_empty()) {
+        DeliveryStage::FailedToSend {
+            reason_code: rc.to_string(),
+        }
+    } else if let Some(at) = delivered_at_ms {
+        DeliveryStage::ReceivedByBot {
+            received_at_ms: at,
+            seen_by_bot,
+        }
+    } else if let Some(hl) = home_link.filter(|l| m.away_since(l).is_some()) {
+        DeliveryStage::HomeAsleep {
+            home_name: name_for(hl),
+        }
+    } else if let Some(tl) = target_link.filter(|l| m.away_since(l).is_some()) {
+        let has_alternates = names
+            .iter()
+            .any(|(l, _)| l != tl && m.away_since(l).is_none());
+        DeliveryStage::TargetAsleep {
+            target_name: name_for(tl),
+            has_alternates,
+        }
+    } else {
+        DeliveryStage::QueuedOnDevice {
+            device: device.to_string(),
+        }
+    };
+
+    delivery_of(&DeliveryFacts {
+        message_id: message_id.to_string(),
+        bot_name: bot_name.to_string(),
+        stage,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn delivery_ladder_separates_device_queue_home_asleep_target_asleep_and_received() {
+    fn delivery_ladder_separates_device_queue_home_asleep_target_asleep_failed_and_received() {
         let q = delivery_of(&DeliveryFacts {
             message_id: "m1".into(),
             bot_name: "Bub".into(),
-            stage: DeliveryStage::QueuedOnDevice,
+            stage: DeliveryStage::QueuedOnDevice { device: "phone".into() },
         });
         assert_eq!(q.label_key, "delivery.queued.device");
+        assert_eq!(q.args[1].k, "device");
+        assert_eq!(q.args[1].v, "phone");
         let q_ids: Vec<&str> = q.allowed_actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(q_ids, vec!["edit", "remove"]);
 
@@ -182,18 +287,106 @@ mod tests {
         let ta_no_ids: Vec<&str> = ta_no_alt.allowed_actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ta_no_ids, vec!["wait", "cancel"]);
 
-        // Received by bot carries typed time arg and zero actions.
-        let rec = delivery_of(&DeliveryFacts {
+        // Failed to send rung offers Edit/Remove with attention tone.
+        let failed = delivery_of(&DeliveryFacts {
             message_id: "m5".into(),
             bot_name: "Bub".into(),
-            stage: DeliveryStage::ReceivedByBot { received_at_ms: 1_700_000_000_000 },
+            stage: DeliveryStage::FailedToSend { reason_code: "delivery.failed.send".into() },
+        });
+        assert_eq!(failed.label_key, "delivery.failed.send");
+        assert_eq!(failed.tone, "attention");
+        let f_ids: Vec<&str> = failed.allowed_actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(f_ids, vec!["edit", "remove"]);
+
+        // Received vs seen by bot.
+        let rec = delivery_of(&DeliveryFacts {
+            message_id: "m6".into(),
+            bot_name: "Bub".into(),
+            stage: DeliveryStage::ReceivedByBot { received_at_ms: 1_700_000_000_000, seen_by_bot: false },
         });
         assert_eq!(rec.label_key, "delivery.received");
         assert!(rec.allowed_actions.is_empty());
         assert_eq!(rec.args[1].as_kind.as_deref(), Some("time"));
 
+        let seen = delivery_of(&DeliveryFacts {
+            message_id: "m7".into(),
+            bot_name: "Bub".into(),
+            stage: DeliveryStage::ReceivedByBot { received_at_ms: 1_700_000_000_500, seen_by_bot: true },
+        });
+        assert_eq!(seen.label_key, "delivery.seen");
+
         for k in ALL_DELIVERY_LABEL_KEYS {
             assert!(!k.contains('_'), "catalog key must not contain underscore: {k}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_hub_delivery_now_transitions_from_home_asleep_to_received() {
+        use crate::net::{
+            farstore::FarStore,
+            farsync::FarSync,
+            peering::tests::{know, link_by_code, node_extra},
+            peerws,
+        };
+        use std::time::Duration;
+
+        let a = node_extra("deliv-a", false, false, None).await;
+        let b = node_extra("deliv-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link_id = link_by_code(&b, &a).await;
+
+        let lid = link_id.clone();
+        a.hub.mirrors().set_names(Arc::new(move || vec![(lid.clone(), "Cloud VM".into())]));
+        a.hub.mirrors().set_away(&link_id, true);
+
+        // 1. While home B is away, delivery_now reports delivery.home.asleep (no takeover).
+        let v_asleep = delivery_now(&a.hub, "msg-1", "Bub", Some(&link_id), None, None, false, None, "phone").await;
+        assert_eq!(v_asleep.label_key, "delivery.home.asleep");
+        assert_eq!(v_asleep.args[1].v, "Cloud VM");
+
+        // 2. B comes back online over /far/ws -> away clears automatically -> message delivered -> delivery.received!
+        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+        peerws::start(&a.hub, sa.clone());
+        peerws::start(&b.hub, sb.clone());
+
+        let lb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_b = lb.local_addr().unwrap().port();
+        let url_b = format!("http://127.0.0.1:{port_b}");
+        let hb_srv = b.hub.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = lb.accept().await else { break };
+                let h = hb_srv.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+        let conn = tokio::spawn(peerws::connect_outbound(a.hub.clone(), sa, link_id.clone(), url_b));
+        for _ in 0..50 {
+            if peerws::connected(&a.home, &link_id) && a.hub.mirrors().away_since(&link_id).is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(a.hub.mirrors().away_since(&link_id).is_none(), "reconnected home clears away");
+
+        let v_recv = delivery_now(
+            &a.hub,
+            "msg-1",
+            "Bub",
+            Some(&link_id),
+            None,
+            Some(1_700_000_000_000),
+            true,
+            None,
+            "phone",
+        )
+        .await;
+        assert_eq!(v_recv.label_key, "delivery.seen");
+        assert!(v_recv.allowed_actions.is_empty());
+
+        conn.abort();
+        srv.abort();
     }
 }

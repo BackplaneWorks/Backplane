@@ -49,36 +49,50 @@ pub const ALL_FLEET_LABEL_KEYS: &[&str] = &[
     "fleet.machine.unknown",
 ];
 
-/// Typed placeholder arg matching `net::presence`'s `[{k, v, as?}]` wire shape.
+/// Typed placeholder arg matching `net::presence`'s `[{k, v, as?, currency?}]` wire shape.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FleetArg {
     pub k: String,
     pub v: Value,
     #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
     pub as_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
 }
 
-fn arg_str(k: &str, v: impl Into<String>) -> FleetArg {
+pub(crate) fn arg_str(k: &str, v: impl Into<String>) -> FleetArg {
     FleetArg {
         k: k.to_string(),
         v: Value::String(v.into()),
         as_kind: None,
+        currency: None,
     }
 }
 
-fn arg_num(k: &str, v: usize) -> FleetArg {
+pub(crate) fn arg_num(k: &str, v: usize) -> FleetArg {
     FleetArg {
         k: k.to_string(),
         v: json!(v),
         as_kind: None,
+        currency: None,
     }
 }
 
-fn arg_time(k: &str, ms: u64) -> FleetArg {
+pub(crate) fn arg_time(k: &str, ms: u64) -> FleetArg {
     FleetArg {
         k: k.to_string(),
         v: json!(ms),
         as_kind: Some("time".to_string()),
+        currency: None,
+    }
+}
+
+pub(crate) fn arg_money(k: &str, cents: Value, currency: impl Into<String>) -> FleetArg {
+    FleetArg {
+        k: k.to_string(),
+        v: cents,
+        as_kind: Some("money".to_string()),
+        currency: Some(currency.into()),
     }
 }
 

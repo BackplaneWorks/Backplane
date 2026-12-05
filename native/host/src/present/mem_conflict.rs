@@ -1,13 +1,16 @@
-//! Pure memory-conflict picker projection (`conflict_cards_of`) + resolve-op builder (`build_resolve_op`).
+//! Pure memory-conflict picker projection (`conflict_cards_of`), resolve-op builder (`build_resolve_op`),
+//! and live hub gatherer/applier (`conflict_cards_now`, `apply_resolve_op`).
 //!
 //! Built directly on `State::memory_conflicts(uid)` (disjoint `memx:<origin>:<key>` storage from M3):
 //! clients render `"Edited on Desktop and on Laptop: keep which?"` from structured `{key, versions[]}`
 //! and never see raw internal conflict keys.
 use super::{arg_str, FleetArg};
+use crate::hub::Hub;
 use crate::state::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 /// Complete exported list of memory-conflict picker catalog keys (dot-spelled, zero underscores).
 pub const ALL_MEM_CONFLICT_LABEL_KEYS: &[&str] = &[
@@ -123,6 +126,7 @@ pub fn conflict_cards_of(
 }
 
 /// Construct the winning `UberOp` JSON event that resolves a memory conflict by keeping `chosen_value`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_resolve_op(
     uid: &str,
     key: &str,
@@ -150,6 +154,69 @@ pub fn build_resolve_op(
         "op": op_body,
         "at": at,
     })
+}
+
+fn fold_hub_state(hub: &Hub) -> State {
+    let mut st = State::new();
+    let len = hub.store.len();
+    for at in (0..len).step_by(2000) {
+        if let Ok(lines) = hub.store.range(at, (at + 2000).min(len)) {
+            for line in lines {
+                st.apply_line(&line);
+            }
+        }
+    }
+    st
+}
+
+/// Gather live memory-conflict cards for `uid` from `hub`'s folded state + machine names.
+pub async fn conflict_cards_now(hub: &Arc<Hub>, uid: &str) -> Vec<MemoryConflictCard> {
+    let st = fold_hub_state(hub);
+    let names = hub.mirrors().names();
+    let here_name = crate::plat::hub::hostname();
+    conflict_cards_of(&st, uid, |mid| {
+        if mid == "local" {
+            return here_name.clone();
+        }
+        names
+            .iter()
+            .find(|(l, _)| l == mid)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| mid.to_string())
+    })
+}
+
+/// Commit a conflict-resolution `UberOp` (`resolve: true`) directly to `hub`'s event store,
+/// advancing `origin`'s sequence number and HLC stamp above the current `uber.hlc.<uid>`.
+pub async fn apply_resolve_op(
+    hub: &Arc<Hub>,
+    uid: &str,
+    key: &str,
+    chosen_value: Value,
+    ctx_rn: &str,
+    origin: &str,
+) -> Result<Value, String> {
+    if uid.is_empty() || key.is_empty() || origin.is_empty() {
+        return Err("uid, key, and origin are required".into());
+    }
+    let st = fold_hub_state(hub);
+    let next_n = st.bot_vv(uid).get(origin).copied().unwrap_or(0).saturating_add(1);
+    let now_s = crate::hub::now_ms() / 1000;
+    let prev_hlc = st
+        .settings
+        .get(&format!("uber.hlc.{uid}"))
+        .map(String::as_str)
+        .unwrap_or("");
+    let prev_ts: u64 = prev_hlc
+        .split('.')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let stamp_ts = now_s.max(prev_ts.saturating_add(1));
+    let stamp = format!("{stamp_ts:010}.000000.{origin}");
+    let ev = build_resolve_op(uid, key, chosen_value, ctx_rn, origin, next_n, &stamp, now_s);
+    hub.commit(&ev).await.map_err(|e| format!("commit resolve op: {e}"))?;
+    Ok(ev)
 }
 
 #[cfg(test)]
@@ -201,5 +268,39 @@ mod tests {
         for k in ALL_MEM_CONFLICT_LABEL_KEYS {
             assert!(!k.contains('_'), "catalog key must not contain underscore: {k}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_hub_conflict_cards_now_and_apply_resolve_op_clears_conflict() {
+        let home = crate::plat::tmp::dir("mem-conflict-live");
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: home.to_path_buf(),
+                version: "0.18.0".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+
+        hub.commit(&json!({"$":"UberOp","uid":"bot-live","origin":"m1","n":1,"stamp":"0000000001.000000.m1","op":r#"{"k":"mem","key":"bom","value":"v1"}"#,"at":10})).await.unwrap();
+        hub.commit(&json!({"$":"UberOp","uid":"bot-live","origin":"m1","n":2,"stamp":"0000000005.000000.m1","op":r#"{"k":"mem","key":"bom","value":"v2-desktop","ctx":"m1.1"}"#,"at":20})).await.unwrap();
+        hub.commit(&json!({"$":"UberOp","uid":"bot-live","origin":"m2","n":1,"stamp":"0000000003.000000.m2","op":r#"{"k":"mem","key":"bom","value":"v2-laptop","ctx":"m1.1"}"#,"at":25})).await.unwrap();
+
+        let cards = conflict_cards_now(&hub, "bot-live").await;
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].key, "bom");
+
+        let chosen = &cards[0].versions[1];
+        apply_resolve_op(&hub, "bot-live", "bom", chosen.value.clone(), &chosen.rn, "m1")
+            .await
+            .unwrap();
+        assert!(conflict_cards_now(&hub, "bot-live").await.is_empty());
+        let st = fold_hub_state(&hub);
+        assert!(st.settings["uber.r.bot-live.mem:bom"].contains("v2-laptop"));
     }
 }
