@@ -7,7 +7,7 @@ final class ComposerUITextView: UITextView {
     var onSend: (() -> Void)?
     var onPasteImages: (([UIImage]) -> Void)?
 
-    // `$skill` pills (SkillPillText.swift): the text is laid out by TextKit 1 with a layout manager that draws them
+    // reference pills (`@bot >thread %project #room &model ~machine $skill`; SkillPillText.swift): the text is laid out by TextKit 1 with a layout manager that draws them
     private let pillStorage: NSTextStorage
     private let fingers = SkillTouchWatch(target: nil, action: nil)
     /// The text's own font and colour: what a word that is no pill (or no longer one) is drawn in.
@@ -96,7 +96,7 @@ struct UIKitField: UIViewRepresentable {
     let onPasteImages: ([UIImage]) -> Void
     var font: UIFont? = nil   // the data app's mono; else the system's body
     var caret: (at: Int, rev: Int)? = nil   // dictation puts the caret (UTF-16 offset); each rev once
-    var skills: [String: DWordRef] = [:]   // the draft's `$skill` words the hub has a ref for, by the word as written: drawn as pills (SkillPills.swift)
+    var refs: [String: DWordRef] = [:]   // the draft's reference words (every sigil) the hub has a ref for, by the word as written: drawn as pills (SkillPills.swift)
 
     func makeUIView(context: Context) -> UITextView {
         let v = ComposerUITextView()
@@ -164,7 +164,7 @@ struct UIKitField: UIViewRepresentable {
             // a text written here is no typing: its known words are pills at once, and the caret is not left inside one
             context.coordinator.wrote(v)
         }
-        context.coordinator.know(skills, v)
+        context.coordinator.know(refs, v)
         if let c = caret, c.rev != context.coordinator.caretRev {
             context.coordinator.caretRev = c.rev
             let n = (v.text as NSString).length
@@ -222,9 +222,9 @@ struct UIKitField: UIViewRepresentable {
             parent.onChange(v.text)
         }
 
-        // MARK: `$skill` pills. The text keeps its characters; these only style the words that are pills and keep the caret out of them
+        // MARK: reference pills. The text keeps its characters; these only style the words that are pills and keep the caret out of them
         // (the rules: SkillPills.swift, the same on every client).
-        private var skills: [String: DWordRef] = [:]
+        private var refs: [String: DWordRef] = [:]
         private var live: Int?                 // the word being typed (its start): plain text until the caret leaves it
         private var seen = ""                  // the text the rules last looked at
         private var pills: [PillRange] = []    // the pills of `seen`
@@ -260,10 +260,10 @@ struct UIKitField: UIViewRepresentable {
             // only ever on the text the rules looked at: a range past the end would raise
             guard v.markedTextRange == nil, s.length == (seen as NSString).length else { return }
             let text = seen as NSString
-            let want: [(NSRange, Bool)] = skills.isEmpty ? [] : SkillPills.pillRanges(seen, known: { skills[$0] != nil }, live: live).map { p in
+            let want: [(NSRange, Bool)] = refs.isEmpty ? [] : SkillPills.pillRanges(seen, known: { refs[$0] != nil }, live: live).map { p in
                 let r = NSRange(location: p.start, length: p.end - p.start)
-                return (r, skills[text.substring(with: r)]?.missing ?? false)
-            }
+                return (r, refs[text.substring(with: r)]?.missing ?? false)
+            }.reduce(into: []) { out, w in if (out.last.map { NSMaxRange($0.0) } ?? 0) <= w.0.location { out.append(w) } }   // (never one pill inside another)
             pills = want.map { PillRange($0.0.location, NSMaxRange($0.0)) }
             if !pills.isEmpty { tainted = true }
             (v as? ComposerUITextView)?.pillStarts = Set(pills.map(\.start))
@@ -341,8 +341,8 @@ struct UIKitField: UIViewRepresentable {
 
         /// The words the hub has a ref for changed (an answer of mentions.resolve, a pick): the draft's pills with them.
         func know(_ now: [String: DWordRef], _ v: UITextView) {
-            guard now != skills else { return }
-            skills = now
+            guard now != refs else { return }
+            refs = now
             guard v.markedTextRange == nil else { return }   // styled when the composition ends (textViewDidChange)
             if !(v.textStorage.string as NSString).isEqual(to: seen) { seen = v.text ?? ""; live = nil }
             restyle(v)

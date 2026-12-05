@@ -1,4 +1,4 @@
-// SkillPills (the `$skill` pill rules) against the clients' shared cases, test/fixtures/skill_pills.json, read from the path given
+// SkillPills (the reference pill rules: `@bot >thread %project #room &model ~machine $skill`) against the clients' shared cases, test/fixtures/skill_pills.json, read from the path given
 // as the first argument; checked as web/test/skill-pills.test.ts checks them. Compiled with Backplane/SkillPills.swift alone,
 // outside the app: scripts/mobile/ios-unit-tests.sh.
 import Foundation
@@ -21,6 +21,14 @@ for c in cases("tokens") {
     let got = SkillPills.skillTokens(str(c["text"]))
     check(got == want, "tokens \(str(c["text"]))", got)
 }
+// the words of the other sigils, and all of them together
+func tokens(_ v: Any?) -> [PillToken] { (v as! [[Any]]).map { PillToken(start: int($0[0]), end: int($0[1]), word: str($0[2])) } }
+for c in cases("words") { let got = SkillPills.refTokens(str(c["text"])); check(got == tokens(c["want"]), "words \(str(c["text"]))", got) }
+for c in cases("all") { let got = SkillPills.pillTokens(str(c["text"])); check(got == tokens(c["want"]), "all \(str(c["text"]))", got) }
+// a text with `$` words only: the same words
+for c in cases("tokens") where str(c["text"]).rangeOfCharacter(from: CharacterSet(charactersIn: "@>%#&~")) == nil {
+    let got = SkillPills.pillTokens(str(c["text"])); check(got == tokens(c["want"]), "all, of a text with $ words only: \(str(c["text"]))", got)
+}
 // the word being typed stays text
 for c in cases("live") {
     let got = SkillPills.nextLive(opt(c["prev"]), str(c["old"]), str(c["new"]), int(c["caret"]))
@@ -39,17 +47,21 @@ for c in cases("selection") { let got = SkillPills.snapSelection(pills(c["pills"
 for c in cases("backspace") { let got = SkillPills.backspaceRange(pills(c["pills"]), int(c["caret"])); check(got == range(c["want"]), "backspace \(name(c))", got as Any) }
 for c in cases("delete") { let got = SkillPills.deleteRange(pills(c["pills"]), int(c["caret"])); check(got == range(c["want"]), "delete \(name(c))", got as Any) }
 for c in cases("step") { let got = SkillPills.stepOver(pills(c["pills"]), int(c["caret"]), int(c["dir"])); check(got == opt(c["want"]), "step \(name(c))", got as Any) }
-for k in ["tokens", "live", "pills", "nearest", "caret", "selection", "backspace", "delete", "step"] { check(!cases(k).isEmpty, "the fixture has \(k) cases", "") }
+for k in ["tokens", "words", "all", "live", "pills", "nearest", "caret", "selection", "backspace", "delete", "step"] { check(!cases(k).isEmpty, "the fixture has \(k) cases", "") }
 
 // offsets are UTF-16 units past text that is not ASCII (a kanji is one unit, an emoji two)
 check(SkillPills.skillTokens("日本語 $pdf と") == [PillToken(start: 4, end: 8, word: "$pdf")], "UTF-16 offsets after kanji", SkillPills.skillTokens("日本語 $pdf と"))
 check(SkillPills.skillTokens("😀 $pdf") == [PillToken(start: 3, end: 7, word: "$pdf")], "UTF-16 offsets after an emoji", SkillPills.skillTokens("😀 $pdf"))
+check(SkillPills.pillTokens("日本語 >スレ と @bub、$pdf") == [PillToken(start: 4, end: 7, word: ">スレ"), PillToken(start: 10, end: 19, word: "@bub、$pdf")], "the other sigils' words past kanji", SkillPills.pillTokens("日本語 >スレ と @bub、$pdf"))
+check(SkillPills.refTokens("😀 (%lab)") == [PillToken(start: 4, end: 8, word: "%lab")], "UTF-16 offsets of a project's word after an emoji", SkillPills.refTokens("😀 (%lab)"))
+check(SkillPills.nextLive(nil, "plain", "plainer", 7) == nil && SkillPills.pillTokens("no sigil here").isEmpty, "a text without a sigil has no word", "")
 // a text that differs only in how a letter is composed is another text (String == calls the two equal): a change outside the word ends it
 check(SkillPills.nextLive(2, "e\u{301} $pdf", "\u{e9} $pdf", 6) == nil, "texts are compared by their UTF-16 units", "")
 
 // what the composer asks the hub about: the words it has no answer for, each once
 check(SkillPills.unknown("use $pdf and $made-up, $pdf $HOME", known: { $0 == "$HOME" }) == ["$pdf", "$made-up"], "unknown words, each once", "")
 check(SkillPills.unknown("no words", known: { _ in false }).isEmpty, "no words: nothing to ask", "")
+check(SkillPills.unknown("ask @bub, (>fix-lag) on %lab with $pdf and @bub", known: { $0 == "%lab" }) == ["@bub", ">fix-lag", "$pdf"], "unknown words of every sigil, each once", "")
 
 // the pieces of a sent message: text, then each occurrence of a ref's word as a pill
 let refs = ["$pdf": "ok", "$made-up": "missing"]
@@ -58,6 +70,12 @@ check(parts.map(\.text) == ["use ", "$pdf", ", ", "$made-up", " and ", "$pdf", "
 check(parts.map(\.pill) == [false, true, false, true, false, true, false], "which pieces are pills", parts.map(\.pill))
 check(SkillPills.pieces("plain", known: { _ in true }).map(\.text) == ["plain"], "a text without words is one piece", "")
 check(SkillPills.pieces("", known: { _ in true }).isEmpty, "no text: no pieces", "")
+
+// every kind's word is a piece of its own, in the order written; a word with no ref stays in the text around it
+let mixed = SkillPills.pieces("ask @bub (>fix-lag) on %lab, #ops with &claude/opus on ~desk: $pdf, @ghost", known: { $0 != "@ghost" })
+check(mixed.filter(\.pill).map(\.text) == ["@bub", ">fix-lag", "%lab", "#ops", "&claude/opus", "~desk", "$pdf"], "pieces of every kind", mixed)
+check(mixed.map(\.text).joined() == "ask @bub (>fix-lag) on %lab, #ops with &claude/opus on ~desk: $pdf, @ghost" && mixed.last?.text == ", @ghost", "the pieces are the whole text", mixed)
+check(mixed.allSatisfy { p in !p.pill || p.start == ("ask @bub (>fix-lag) on %lab, #ops with &claude/opus on ~desk: $pdf, @ghost" as NSString).range(of: p.text).location }, "each pill piece's start", mixed)
 
 print("skill pills: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

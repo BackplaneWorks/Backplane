@@ -75,6 +75,7 @@ final class DataClient {
     var incomingFiles: [URL] = []
     /// a project a link named: the list opens its group and scrolls to it
     var focusProject = ""
+    var focusProjectPaged = false   // with focusProject: its page is on the path already (DataRoot.follow), the list only unfolds Projects
     #if DEBUG
     /// the link the last tap handed on (the UI tests read it: a system handler cannot be observed from the app)
     var lastLink = ""
@@ -1190,7 +1191,7 @@ final class DataClient {
     /// `voice`: dictated (what the hub tells the agent of it, voice/mark.rs). The message's client id.
     /// `reply`: the message this one answers (the composer's strip, feature `reply`); the strip is dropped once it is sent.
     /// `files`: uploaded already (attachFile); each goes as an `[attachment: <path>]` line under the words (DAttachedFile.join).
-    /// `refs`: what the composer knows of the text's `$skill` words, so the message shows its pills before the hub's entry (which carries its own) is here.
+    /// `refs`: what the composer knows of the text's reference words, so the message shows its pills before the hub's entry (which carries its own) is here.
     @discardableResult func send(_ tid: String, _ text: String, images: [Data] = [], voice: [String: Any]? = nil, reply: DReplyRef? = nil, files: [DAttachedFile] = [], refs: [DWordRef] = []) -> String {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = DAttachedFile.join(words, files)
@@ -1644,10 +1645,25 @@ final class DataClient {
         if !thread.isEmpty { p["thread"] = thread }
         return ((try? await call("mentions.list", p) as DMentions)?.items) ?? []
     }
-    /// The `$skill` words of a draft's `text` as refs (`mentions.resolve`, feature `skillrefs`): the composer draws each as a pill. nil when the hub did not answer.
-    func resolveSkills(_ thread: String, _ text: String) async -> [DWordRef]? {
+    /// The reference words of a draft's `text` (every sigil) as refs (`mentions.resolve`, feature `skillrefs`): the composer draws each as a pill. nil when the hub did not answer.
+    func resolveRefs(_ thread: String, _ text: String) async -> [DWordRef]? {
         guard has("skillrefs") else { return nil }
-        return (try? await call("mentions.resolve", ["thread": thread, "text": text]) as DWordRefs)?.refs.filter(\.isSkill)
+        return (try? await call("mentions.resolve", ["thread": thread, "text": text]) as DWordRefs)?.refs
+    }
+    /// Open on a pill's card (docs/PHONE-DATA.md, Pills): what the word points at, as a link to it opens (DataLinks.swift): a thread, a project's page, a
+    /// bot's chat (the thread `bots.list` names for it) or a room.
+    func openRef(_ r: DWordRef) {
+        guard r.opens else { return }
+        switch r.kind {
+        case "thread": linkTarget = DLinkTarget(kind: .thread, id: r.id)
+        case "project": linkTarget = DLinkTarget(kind: .project, id: r.id)
+        case "room": linkTarget = DLinkTarget(kind: .room, id: r.id, name: r.label)
+        default:
+            Task {
+                if !bots.contains(where: { $0.id == r.id && !$0.thread.isEmpty }) { await loadBots() }
+                if let b = bots.first(where: { $0.id == r.id }), !b.thread.isEmpty { linkTarget = DLinkTarget(kind: .thread, id: b.thread) } else { say("This thread, bot or room is not on this hub: it was deleted, or it is on another machine.") }
+            }
+        }
     }
     func loadBots() async {
         guard has("bots"), let r: DDirectory = try? await call("bots.list") else { return }

@@ -231,6 +231,19 @@ struct DSpeedDial: View {
     }
 }
 
+extension DMention {
+    /// What a pick is known as at once, so its word is a pill as it lands (the hub's own ref replaces it when mentions.resolve answers): nil when the
+    /// word put in the draft is not one whole reference word.
+    var picked: DWordRef? {
+        let w = written, kind = DWordRef.kind(sigil: sigil)
+        guard !kind.isEmpty, let t = SkillPills.pillTokens(w).first, t.word == w else { return nil }
+        if kind == "skill" { return DWordRef(word: w, kind: kind, label: label, name: label, state: "ok", desc: detail) }
+        // a model's row names it in `detail` ("Opus · claude-opus": its first part; `label` is the word's `provider/model`); a model and a machine have no id to open
+        let model = detail.components(separatedBy: " · ").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        return DWordRef(word: w, kind: kind, id: kind == "model" || kind == "machine" ? "" : mid, label: kind == "model" && !model.isEmpty ? model : label)
+    }
+}
+
 /// The word being typed begins with @ > % # & $ and the hub offers matches: one tap puts it in the draft.
 struct DataMentionBar: View {
     let client: DataClient
@@ -274,8 +287,7 @@ struct DataMentionBar: View {
                 DLine()
                 ForEach(items.prefix(5)) { m in
                     Button {
-                        let name = (m.sigil == "@" || m.sigil == "#" || m.sigil == "&" || m.sigil == "$") ? m.label : m.mid
-                        let inserted = (m.word.isEmpty ? m.sigil + name : m.word) + " "
+                        let inserted = m.written + " "
                         let before = String(text[..<t.range.lowerBound]) + inserted
                         pick(before + String(text[t.range.upperBound...]), before.utf16.count, m)
                     } label: {

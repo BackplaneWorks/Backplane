@@ -148,7 +148,7 @@ struct DEntry: Codable, Equatable, Identifiable {
     var h: String = ""        // content hash for thread.open / sub.d resume (docs/PHONE-DATA.md, Phase 1)
     var queued = false        // queued for an away home machine (docs/PHONE-DATA.md, The home)
     var files: [DFileLink] = []   // the files a reply names that the hub serves (feature fileLinks): a tap on one downloads it (FileFetch.swift, DataDownloads.swift)
-    var refs: [DWordRef] = []         // the person's message: its resolved words (data/1 `refs`); the `$skill` ones are drawn as pills in the words' place (feature skillrefs)
+    var refs: [DWordRef] = []         // the person's message: its resolved words (data/1 `refs`), each drawn as a pill in the word's place (feature skillrefs)
     // phone-only, never on the wire: a message sent and not yet confirmed, or one the hub refused
     var sending = false
     var failed = false
@@ -183,27 +183,37 @@ struct DEntry: Codable, Equatable, Identifiable {
         files = ((try? c.decode([DFileLink].self, forKey: .files)) ?? []).filter { !$0.path.isEmpty }
         refs = ((try? c.decode([DWordRef].self, forKey: .refs)) ?? []).filter { !$0.word.isEmpty }
     }
-    /// The message's `$skill` words by the word as written (docs/PHONE-DATA.md, Skill pills).
-    var skills: [String: DWordRef] { refs.isEmpty ? [:] : Dictionary(refs.filter(\.isSkill).map { ($0.word, $0) }, uniquingKeysWith: { a, _ in a }) }
+    /// The message's reference words of every kind by the word as written (docs/PHONE-DATA.md, Pills).
+    var pills: [String: DWordRef] { refs.isEmpty ? [:] : Dictionary(refs.map { ($0.word, $0) }, uniquingKeysWith: { a, _ in a }) }
 }
 
-/// A resolved word of a message or a draft (data/1 `refs`, `mentions.resolve`). A skill's (`kind: "skill"`): `word` is the word as written with
-/// its `$`, `name` the skill's full name, `state` how the thread's agent has it (`ok` loads it itself, `file` reads its SKILL.md, `missing` no such
-/// skill), `desc` its description. A model's (`kind: "model"`) carries its `label` alone.
+/// A resolved word of a message or a draft (data/1 `refs`, `mentions.resolve`; docs/PHONE-DATA.md, Pills): `word` is the word as written with its
+/// sigil, `kind` what it points at (`bot`, `thread`, `project`, `room`, `machine`, `model`, `skill`), `label` its name, `id` what the app opens (a
+/// thread's, a project's, a bot's, a room's; none for a model or a machine) and `desc` a line about it. A skill's adds `name` (its full name), `state`
+/// (how the thread's agent has it: `ok` loads it itself, `file` reads its SKILL.md, `missing` no such skill), `note` and `path`.
 struct DWordRef: Codable, Equatable {
-    var word: String; var kind: String; var label: String = ""; var name: String = ""; var note: String = ""; var state: String = ""; var desc: String = ""; var path: String = ""
-    enum CodingKeys: String, CodingKey { case word, kind, label, name, note, state, desc, path }
-    init(word: String, kind: String, label: String = "", name: String = "", state: String = "", desc: String = "") {
-        self.word = word; self.kind = kind; self.label = label; self.name = name; self.state = state; self.desc = desc
+    var word: String; var kind: String; var id: String = ""; var label: String = ""; var name: String = ""; var note: String = ""; var state: String = ""; var desc: String = ""; var path: String = ""
+    enum CodingKeys: String, CodingKey { case word, kind, id, label, name, note, state, desc, path }
+    init(word: String, kind: String, id: String = "", label: String = "", name: String = "", state: String = "", desc: String = "") {
+        self.word = word; self.kind = kind; self.id = id; self.label = label; self.name = name; self.state = state; self.desc = desc
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        word = c.str(.word); kind = c.str(.kind); label = c.str(.label); name = c.str(.name); note = c.str(.note); state = c.str(.state); desc = c.str(.desc); path = c.str(.path)
+        word = c.str(.word); kind = c.str(.kind); id = c.str(.id); label = c.str(.label); name = c.str(.name); note = c.str(.note); state = c.str(.state); desc = c.str(.desc); path = c.str(.path)
     }
     var isSkill: Bool { kind == "skill" }
-    var missing: Bool { state == "missing" }
-    /// The name a pill's card and VoiceOver say: the skill's full name, else the word without its `$`.
+    /// A word that names no skill: the one pill drawn dim and dashed.
+    var missing: Bool { isSkill && state == "missing" }
+    /// The word's sigil, as written.
+    var sigil: String { String(word.prefix(1)) }
+    /// The name a pill's card and VoiceOver say: a skill's full name, else the label, else the word without its sigil.
     var shown: String { !name.isEmpty ? name : !label.isEmpty ? label : String(word.dropFirst()) }
+    /// Whether its card offers Open: a thread, a project, a bot or a room the hub gave an id for.
+    var opens: Bool { !id.isEmpty && ["thread", "project", "bot", "room"].contains(kind) }
+    /// The kind a sigil's word names (a pick from the mention bar, before the hub has answered); "" for no sigil of ours.
+    static func kind(sigil: String) -> String {
+        switch sigil { case "@": "bot"; case ">": "thread"; case "%": "project"; case "#": "room"; case "&": "model"; case "~": "machine"; case "$": "skill"; default: "" }
+    }
 }
 struct DWordRefs: Decodable { var refs: [DWordRef]
     enum CodingKeys: String, CodingKey { case refs }
@@ -592,6 +602,8 @@ struct DMention: Decodable, Identifiable {
     var word: String   // what goes in the draft, the desktop's word (`>bom-review`, `%demo`): what /give and the reference cards read; "" from an older hub
     enum CodingKeys: String, CodingKey { case sigil, id, label, detail, word }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); sigil = c.str(.sigil); mid = c.str(.id); label = c.str(.label); detail = c.str(.detail); word = c.str(.word) }
+    /// The word a pick puts in the draft: the hub's `word`, else (an older hub) the sigil and the name.
+    var written: String { !word.isEmpty ? word : sigil + ((sigil == "@" || sigil == "#" || sigil == "&" || sigil == "$") ? label : mid) }
 }
 struct DMentions: Decodable { var items: [DMention]
     enum CodingKeys: String, CodingKey { case items }
