@@ -25,6 +25,15 @@ pub mod mem_conflict;
 #[path = "prompts.rs"]
 pub mod prompts;
 
+/// Register the hub-side RPCs for Milestone 5/6 projections (`bot.memory.conflicts`,
+/// `bot.memory.resolve`, `prompt.second_machine.get`, `prompt.second_machine.act`) and bind
+/// the hub into `net::farsend` so outgoing-message delivery badges resolve live machine names.
+pub fn install_rpcs(hub: &Arc<Hub>) {
+    crate::net::farsend::bind_hub(hub);
+    hub.register_rpc(Arc::new(mem_conflict::Rpc));
+    hub.register_rpc(Arc::new(prompts::PromptRpc));
+}
+
 /// Canonical dot-spelled catalog key conversion (`_` -> `.`).
 pub fn catalog_key(code: &str) -> String {
     code.replace('_', ".")
