@@ -2,7 +2,7 @@
 // Bottom-anchored conversation, right-aligned user bubble with Copy · Reply · time,
 // left-aligned plain assistant reply with Finished time · Copy · Reply,
 // hidden routine git/system notes, load-on-scroll pagination, asks, #1309 review bar, #1311 unanswered notice.
-import { t, trs } from "./i18n";
+import { getLocale, t, trs } from "./i18n";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
 import { parseProposal, ProposalModalController } from "./proposal-modal";
 import type { NoProviderNotice } from "./provider-notice";
@@ -26,6 +26,24 @@ import {
   toolNameFromHead,
   type ApprovalDecideParams,
 } from "./approval-cards";
+
+function formatAnsweredAsk(ask: EntryAsk): string {
+  if (ask.kind === "approval") {
+    const raw = (ask.answered ?? "").trim().toLowerCase();
+    const loc = getLocale();
+    if (raw === "accept" || raw === "once" || raw === "session" || raw === "allow" || raw.startsWith("allow")) {
+      if (loc === "ja") return "許可しました。";
+      if (loc === "es") return "Lo permitiste.";
+      return "You allowed this.";
+    }
+    if (raw === "decline" || raw === "deny" || raw === "reject" || raw.startsWith("deny")) {
+      if (loc === "ja") return "拒否しました。";
+      if (loc === "es") return "Lo denegaste.";
+      return "You denied this.";
+    }
+  }
+  return t("web.chat.answered", "Answered: {answer}", { answer: ask.answered ?? "" });
+}
 
 export interface EntryTool { name: string; summary?: string; state?: string; }
 export interface EntryAsk {
@@ -1685,7 +1703,7 @@ export class ChatView {
       } else {
         const ans = document.createElement("div");
         ans.className = "bp-ask-answered";
-        ans.textContent = t("web.chat.answered", "Answered: {answer}", { answer: ask.answered ?? "" });
+        ans.textContent = formatAnsweredAsk(ask);
         card.appendChild(ans);
       }
       row.appendChild(card);
