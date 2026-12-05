@@ -1023,9 +1023,9 @@ button.bp-proj-quick:hover { color: var(--accent); }
 }
 .bp-ref-sigil { font-weight: 700; color: var(--ok); flex-shrink: 0; }
 .bp-ref-label { color: var(--text); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bp-ref-kind { font-size: 10px; color: var(--faint); flex-shrink: 0; }
-/* a `$skill` word of a message: `$` and the name in the word's place, on the accent's tint; a word that names no skill is dim and dashed */
-.bp-ref-skill {
+/* a reference word of a message (`@bot >thread %project #room &model ~machine $skill`): its sigil and the rest of the word in the word's place, on
+   the accent's tint, every kind the same; a `$word` that names no skill is dim and dashed */
+.bp-ref-pill {
   gap: 1px;
   padding: 0 4px;
   font-size: inherit;
@@ -1034,11 +1034,11 @@ button.bp-proj-quick:hover { color: var(--accent); }
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   cursor: pointer;
 }
-.bp-ref-skill .bp-ref-sigil { color: var(--accent); }
-.bp-ref-skill.is-missing { border: 1px dashed var(--faint); background: transparent; cursor: help; }
-.bp-ref-skill.is-missing .bp-ref-sigil { color: var(--faint); }
-.bp-ref-skill.is-missing .bp-ref-label { color: var(--dim); }
-.bp-ref-skill:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.bp-ref-pill .bp-ref-sigil { color: var(--accent); }
+.bp-ref-pill.is-missing { border: 1px dashed var(--faint); background: transparent; cursor: help; }
+.bp-ref-pill.is-missing .bp-ref-sigil { color: var(--faint); }
+.bp-ref-pill.is-missing .bp-ref-label { color: var(--dim); }
+.bp-ref-pill:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .bp-skill-card {
   position: fixed;
   z-index: 60;

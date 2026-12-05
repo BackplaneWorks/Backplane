@@ -1,11 +1,40 @@
-// A `$skill` pill of a sent message: `$` and the name in the word's place, with a card that says what the skill is
-// (pointing at it, or a click or Enter that keeps the card open until a click elsewhere or Escape).
+// A reference word's pill in a sent message (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`, `$skill`): its
+// sigil and the rest of the word in the word's place, every kind the same, with a card that says what it points at
+// (pointing at it, or a click or Enter that keeps the card open until a click elsewhere or Escape) and opens it.
 import { t } from "./i18n";
 import type { MessageRef } from "./user-refs";
 
 export interface SkillPillOptions {
   /** Opens the skill's SKILL.md (the card offers it for a skill the hub gave a path for). */
   onOpen?: (path: string) => void;
+  /** Goes to a thread, project, bot or room by its id; false when this page cannot (the card then has no Open). */
+  canOpenRef?: (kind: string, id: string) => boolean;
+  onOpenRef?: (kind: string, id: string) => void;
+}
+
+/** What a pill is, in a word. */
+export function pillKindWord(kind: string): string {
+  switch (kind) {
+    case "bot": return t("pill.kind.bot", "bot");
+    case "thread": return t("pill.kind.thread", "thread");
+    case "project": return t("pill.kind.project", "project");
+    case "room": return t("pill.kind.room", "room");
+    case "model": return t("pill.kind.model", "model");
+    case "machine": return t("pill.kind.machine", "machine");
+    default: return t("skill.pill.kind", "skill");
+  }
+}
+
+function pillSpoken(kind: string, name: string): string {
+  switch (kind) {
+    case "bot": return t("pill.label.bot", "Bot {name}", { name });
+    case "thread": return t("pill.label.thread", "Thread {name}", { name });
+    case "project": return t("pill.label.project", "Project {name}", { name });
+    case "room": return t("pill.label.room", "Room {name}", { name });
+    case "model": return t("pill.label.model", "Model {name}", { name });
+    case "machine": return t("pill.label.machine", "Machine {name}", { name });
+    default: return t("skill.pill.label", "Skill {name}", { name });
+  }
 }
 
 /** What the card says of the skill's standing in its thread. */
@@ -54,9 +83,10 @@ function showCard(owner: HTMLElement, ref: MessageRef, word: string, pinned: boo
   card.setAttribute("role", "tooltip");
   card.setAttribute("data-testid", "skill-card");
 
+  const skill = ref.kind === "skill";
   const name = document.createElement("div");
   name.className = "bp-skill-card-name";
-  name.textContent = `$${ref.name || word.slice(1)}`;
+  name.textContent = skill ? `$${ref.name || word.slice(1)}` : ref.label || word.slice(1);
   card.appendChild(name);
 
   if (ref.desc) {
@@ -67,10 +97,24 @@ function showCard(owner: HTMLElement, ref: MessageRef, word: string, pinned: boo
   }
   const state = document.createElement("div");
   state.className = "bp-skill-card-state";
-  state.textContent = skillStateLine(ref.state);
+  state.textContent = skill ? skillStateLine(ref.state) : pillKindWord(ref.kind);
   card.appendChild(state);
 
-  if (ref.path && ref.state !== "missing" && opts.onOpen) {
+  const id = ref.id || "";
+  if (!skill && id && opts.onOpenRef && (ref.kind === "thread" || ref.kind === "project" || ref.kind === "bot" || ref.kind === "room") && (opts.canOpenRef?.(ref.kind, id) ?? true)) {
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "bp-skill-card-open";
+    open.setAttribute("data-testid", "pill-open");
+    open.textContent = t("pill.open", "Open");
+    open.addEventListener("click", (e) => {
+      e.preventDefault();
+      closeCard();
+      opts.onOpenRef?.(ref.kind, id);
+    });
+    card.appendChild(open);
+  }
+  if (skill && ref.path && ref.state !== "missing" && opts.onOpen) {
     const open = document.createElement("button");
     open.type = "button";
     open.className = "bp-skill-card-open";
@@ -97,21 +141,22 @@ function showCard(owner: HTMLElement, ref: MessageRef, word: string, pinned: boo
   openCard = { el: card, owner, pinned };
 }
 
-/** The pill for `word` of a message, as the hub's ref describes it. Its text is the word as written, so a copy gives `$name`. */
-export function makeSkillPill(word: string, ref: MessageRef, opts: SkillPillOptions = {}): HTMLElement {
+/** The pill for `word` of a message, as the hub's ref describes it. Its text is the word as written, so a copy gives the word. */
+export function makeRefPill(word: string, ref: MessageRef, opts: SkillPillOptions = {}): HTMLElement {
   const pill = document.createElement("span");
-  const missing = ref.state === "missing";
-  pill.className = missing ? "bp-ref-chip bp-ref-skill is-missing" : "bp-ref-chip bp-ref-skill";
+  const missing = ref.kind === "skill" && ref.state === "missing";
+  pill.className = missing ? "bp-ref-chip bp-ref-pill is-missing" : "bp-ref-chip bp-ref-pill";
   pill.setAttribute("data-ref-word", word);
-  pill.setAttribute("data-skill-state", ref.state || "ok");
-  pill.setAttribute("data-testid", "skill-pill");
+  pill.setAttribute("data-ref-kind", ref.kind);
+  if (ref.kind === "skill") pill.setAttribute("data-skill-state", ref.state || "ok");
+  pill.setAttribute("data-testid", ref.kind === "skill" ? "skill-pill" : "ref-pill");
   pill.setAttribute("role", "button");
   pill.tabIndex = 0;
-  pill.setAttribute("aria-label", t("skill.pill.label", "Skill {name}", { name: ref.name || word.slice(1) }));
+  pill.setAttribute("aria-label", pillSpoken(ref.kind, (ref.kind === "skill" ? ref.name : ref.label) || word.slice(1)));
 
   const sigil = document.createElement("span");
   sigil.className = "bp-ref-sigil";
-  sigil.textContent = "$";
+  sigil.textContent = word.slice(0, 1);
   const label = document.createElement("span");
   label.className = "bp-ref-label";
   label.textContent = word.slice(1);
@@ -129,6 +174,9 @@ export function makeSkillPill(word: string, ref: MessageRef, opts: SkillPillOpti
   });
   pill.addEventListener("click", (e) => {
     e.stopPropagation();
+    // a press on a pill is a press, not a selection of its word (a drag across it still takes the word whole)
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && !sel.isCollapsed && pill.contains(sel.anchorNode) && pill.contains(sel.focusNode)) sel.removeAllRanges();
     if (openCard && openCard.owner === pill && openCard.pinned) closeCard();
     else showCard(pill, ref, word, true, opts);
   });

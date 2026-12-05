@@ -1,4 +1,5 @@
-// `$skill` pills on the web client (web/src/skill-pills.ts, composer-pills.ts, skill-pill-view.ts), driven headless against the disposable
+// Reference pills on the web client: `$skill` words and the other sigils' (`>thread`, `%project`...) (web/src/skill-pills.ts, composer-pills.ts,
+// skill-pill-view.ts), driven headless against the disposable
 // browser hub of rig.mjs. Run with BP_TMP=<scratch> bun test/web/skill-pills.mjs <hub test executable> <screenshot directory>, after
 // cargo test --bin backplane-hub --no-run in native/host (the web bundle is compiled into it: scripts/build-web.sh first).
 // In the box: a word is text while it is typed and a pill once it is left (a skill, and a word that names none), the caret crosses a pill in
@@ -112,6 +113,13 @@ async function main(binary, output) {
             await testId('thread-row-t1').click();
             await testId('timeline').waitFor();
 
+            // the other sigils: a second thread to name, the fixture's project, and words that name nothing
+            const made = await rpc('thread.create', { project: 'p1', title: 'Chuddy notes' });
+            assert.ok(made.thread, 'a second thread: ' + JSON.stringify(made));
+            const other = (await rpc('mentions.resolve', { thread: 't1', text: 'see >chuddy-notes in (%browser-fixture), not @ghost or #123' })).refs;
+            assert.deepEqual(other.map(r => [r.word, r.kind, r.id, r.label]), [['>chuddy-notes', 'thread', made.thread.id ?? made.thread, 'Chuddy notes'], ['%browser-fixture', 'project', 'p1', 'Browser fixture']], JSON.stringify(other));
+            const secondId = other[0].id;
+
             const box = testId('composer-input');
             const pills = page.locator('.bp-composer-mirror .bp-pill');
             const value = () => box.inputValue();
@@ -192,6 +200,19 @@ async function main(binary, output) {
             assert.deepEqual(await pillWords(), ['$skill-creator'], 'pasted whole: a pill, the caret at its end');
             await box.fill('');
 
+            // 5b. the other sigils are pills too, the same way: text while typed, a pill once left; a word that names nothing stays text
+            await page.keyboard.type('see >chuddy-notes');
+            await settle();
+            assert.deepEqual(await pillWords(), [], 'a thread word under the caret is text');
+            await page.keyboard.type(' in %browser-fixture, not @ghost ');
+            await page.waitForFunction(() => document.querySelectorAll('.bp-composer-mirror .bp-pill').length === 2);
+            assert.deepEqual(await pillWords(), ['>chuddy-notes', '%browser-fixture']);
+            const tv = await value();
+            await place(tv.indexOf('>chuddy-notes') + '>chuddy-notes'.length);
+            await page.keyboard.press('Backspace');
+            assert.equal(await value(), tv.replace('>chuddy-notes', ''), 'Backspace removes a thread pill whole');
+            await box.fill('');
+
             // 6. a pick from the popup is a pill at once
             await page.keyboard.type('$skill-cr');
             await testId('mention-menu').waitFor({ timeout: 5000 }).catch(() => {});
@@ -202,7 +223,7 @@ async function main(binary, output) {
             await box.fill('');
 
             // 7. a sent message: a pill in each word's place, nothing under it, and the text is the text as written
-            const said = 'mode:plain Do we have a $skill-creator skill? Read $board-review and tell me about $made-up-skill (not $HOME or $5).';
+            const said = 'mode:plain Do we have a $skill-creator skill? Read $board-review and tell me about $made-up-skill (not $HOME or $5). See >chuddy-notes in %browser-fixture, not @ghost.';
             await box.fill(said);
             await settle();
             await shot('skill-pills-2-draft');
@@ -213,6 +234,11 @@ async function main(binary, output) {
             assert.deepEqual(await chat.evaluateAll(l => l.map(p => [p.getAttribute('data-ref-word'), p.getAttribute('data-skill-state')])),
               [['$skill-creator', 'ok'], ['$board-review', 'file'], ['$made-up-skill', 'missing']]);
             assert.equal(await sent.evaluate(e => e.textContent), said, 'every character of the message, in order');
+            const others = sent.locator('[data-testid="ref-pill"]');
+            assert.deepEqual(await others.evaluateAll(l => l.map(p => [p.getAttribute('data-ref-word'), p.getAttribute('data-ref-kind')])), [['>chuddy-notes', 'thread'], ['%browser-fixture', 'project']], 'the other sigils are pills too');
+            // every kind is the same pill: one box, one colour of sigil
+            const looks = await sent.locator('.bp-ref-pill:not(.is-missing)').evaluateAll(l => l.map(p => { const c = getComputedStyle(p), g = getComputedStyle(p.querySelector('.bp-ref-sigil')); return [c.backgroundColor, c.borderTopColor, c.borderTopStyle, c.paddingLeft, c.fontSize, g.color].join('|'); }));
+            assert.equal(new Set(looks).size, 1, 'one look for every kind: ' + JSON.stringify(looks));
             await page.mouse.move(5, 5);
             await page.waitForTimeout(1500); // the stand-in's turn ends
             await shot('skill-pills-3-message');
@@ -230,24 +256,41 @@ async function main(binary, output) {
             await page.waitForFunction(() => document.querySelector('[data-testid="skill-card"]')?.textContent.includes('The agent reads this skill from its file'));
             await page.keyboard.press('Escape');
             await testId('skill-card').waitFor({ state: 'detached' });
+            // a thread's pill says what it is and opens the thread; a project's too
+            await others.nth(1).hover();
+            await page.waitForFunction(() => { const c = document.querySelector('[data-testid="skill-card"]')?.textContent ?? ''; return c.includes('Browser fixture') && c.includes('project'); });
+            await others.first().hover();
+            await page.waitForFunction(() => { const c = document.querySelector('[data-testid="skill-card"]')?.textContent ?? ''; return c.includes('Chuddy notes') && c.includes('thread'); });
+            await shot('skill-pills-5b-card-thread');
+            await page.mouse.move(5, 5);
 
             // 9. the dark theme and a narrow window
-            await box.fill('use $skill-creator, then $board-review and $made-up-skill, not $pd');
-            await page.waitForFunction(() => document.querySelectorAll('.bp-composer-mirror .bp-pill').length === 3);
+            await box.fill('use $skill-creator on >chuddy-notes in %browser-fixture and $made-up-skill, not $pd');
+            await page.waitForFunction(() => document.querySelectorAll('.bp-composer-mirror .bp-pill').length === 4);
             await page.evaluate(() => localStorage.setItem('bp.theme.pref', 'dark'));
             await page.reload();
             await testId('composer-input').waitFor();
             if (await testId('thread-row-t1').count() === 0) await testId('section-toggle-quiet').click().catch(() => {});
             await testId('thread-row-t1').click().catch(() => {});
             await page.locator('[data-testid="skill-pill"]').first().waitFor({ timeout: 20000 });
-            await testId('composer-input').fill('use $skill-creator, then $board-review and $made-up-skill, not $pd');
-            await page.waitForFunction(() => document.querySelectorAll('.bp-composer-mirror .bp-pill').length === 3);
+            await testId('composer-input').fill('use $skill-creator on >chuddy-notes in %browser-fixture and $made-up-skill, not $pd');
+            await page.waitForFunction(() => document.querySelectorAll('.bp-composer-mirror .bp-pill').length === 4);
             await shot('skill-pills-6-dark');
             await page.setViewportSize({ width: 411, height: 860 });
             await page.waitForTimeout(400);
             const narrow = await testId('composer-input').evaluate(t => { const m = t.parentElement.querySelector('.bp-composer-mirror'); return [t.scrollHeight, m.scrollHeight]; });
             assert.equal(narrow[0], narrow[1], 'wrapped the same in a narrow window');
             await shot('skill-pills-7-narrow');
+
+            // 10. Open on a thread's pill goes to that thread
+            await page.setViewportSize({ width: 1280, height: 860 });
+            const pill = page.locator('[data-testid="ref-pill"][data-ref-kind="thread"]').last();
+            await pill.scrollIntoViewIfNeeded();
+            await pill.click();
+            await testId('pill-open').click();
+            await page.waitForFunction(() => !document.body.innerText.includes('Do we have a'), null, { timeout: 10000 });
+            await page.waitForFunction(id => !!document.querySelector('[data-testid="thread-row-' + id + '"]'), secondId);
+            await shot('skill-pills-8-opened-thread');
 
             assert.deepEqual(errors, [], 'page errors: ' + errors.join('\n'));
             console.log('web skill pills: ok');

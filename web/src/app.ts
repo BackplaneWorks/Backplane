@@ -721,6 +721,13 @@ function mountApp(): void {
     onLoadOlder: () => { void loadOlderEntries(); },
     onGoToEntry: (id) => { void goToEntry(id); },
     onOpenLink: (href, project) => { void handleMessageLink(href, project); },
+    // a pill's Open: a thread, a project's page, a bot's conversation (the web has no page for a plain room, so a room's pill has no Open)
+    canOpenRef: (kind, id) => kind === "thread" || kind === "project" || (kind === "bot" && bots.some((b) => b.id === id)),
+    onOpenRef: (kind, id) => {
+      if (kind === "thread") void openThread(id);
+      else if (kind === "project") openProjectHome(rawProjectId(id));
+      else if (kind === "bot") { const b = bots.find((x) => x.id === id); if (b) void openThread(b.thread); }
+    },
     onAckPush: (id, acked) => { void hub.rpc("push.ack", { id, acked }).catch(() => {}); },
     onAckAllPush: (threadId) => { void hub.rpc("push.ack_all", { thread: threadId }).catch(() => {}); },
     onOpenAccounts: () => { openAccounts(); },

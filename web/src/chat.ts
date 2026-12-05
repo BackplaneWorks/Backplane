@@ -8,7 +8,7 @@ import { parseProposal, ProposalModalController } from "./proposal-modal";
 import type { NoProviderNotice } from "./provider-notice";
 import { CHATS, type ThreadItem } from "./sidebar";
 import { splitUserRefs, type MessageRef } from "./user-refs";
-import { makeSkillPill } from "./skill-pill-view";
+import { makeRefPill, type SkillPillOptions } from "./skill-pill-view";
 import { DeleteAsk, entryDeletable } from "./message-delete";
 
 export interface EntryTool { name: string; summary?: string; state?: string; }
@@ -123,6 +123,9 @@ export interface ChatCallbacks {
   /** a reply's quote: go to the message it answers, reading older pages until it is loaded */
   onGoToEntry?: (entryId: string) => void;
   onOpenLink?: (href: string, project?: string) => void;
+  /** A pill's Open: goes to a thread, project, bot or room by its id (`canOpenRef` says whether this page can). */
+  canOpenRef?: (kind: string, id: string) => boolean;
+  onOpenRef?: (kind: string, id: string) => void;
   onAckPush?: (id: string, acked: boolean) => void;
   onAckAllPush?: (threadId: string) => void;
   onLoadImage: (entryId: string, path: string) => Promise<{ url?: string; mime?: string; data?: string } | null>;
@@ -229,39 +232,11 @@ function formatDuration(deltaMs: number): string {
   return s > 0 ? `${m}m ${s}s` : `${m}m`;
 }
 
-function renderUserBody(text: string, refs?: MessageRef[], onOpenSkill?: (path: string) => void): DocumentFragment {
+function renderUserBody(text: string, refs: MessageRef[] | undefined, opts: SkillPillOptions): DocumentFragment {
   const frag = document.createDocumentFragment();
-  const segs = splitUserRefs(text, refs);
-  const modelLbl = t("native.thread.model", "Model").toLowerCase();
-  for (const seg of segs) {
-    if (seg.kind === "text") {
-      frag.appendChild(document.createTextNode(seg.text));
-      continue;
-    }
-    if (seg.kind === "skill") {
-      // a `$skill` word: a pill in its place (its card says what the skill is and opens its SKILL.md)
-      frag.appendChild(makeSkillPill(seg.word, seg.ref, { onOpen: onOpenSkill }));
-      continue;
-    }
-    const chip = document.createElement("span");
-    chip.className = "bp-ref-chip bp-ref-model";
-    chip.title = seg.word;
-    chip.setAttribute("data-ref-word", seg.word);
-
-    const sigil = document.createElement("span");
-    sigil.className = "bp-ref-sigil";
-    sigil.textContent = "&";
-
-    const label = document.createElement("span");
-    label.className = "bp-ref-label";
-    label.textContent = seg.label;
-
-    const kind = document.createElement("span");
-    kind.className = "bp-ref-kind";
-    kind.textContent = modelLbl;
-
-    chip.append(sigil, label, kind);
-    frag.appendChild(chip);
+  for (const seg of splitUserRefs(text, refs)) {
+    // a reference word (`@bot >thread %project #room &model ~machine $skill`): a pill in its place (its card says what it is and opens it)
+    frag.appendChild(seg.kind === "text" ? document.createTextNode(seg.text) : makeRefPill(seg.word, seg.ref, opts));
   }
   return frag;
 }
@@ -1544,7 +1519,11 @@ export class ChatView {
       const body = document.createElement("div");
       body.className = "bp-entry-body";
       if (entry.kind === "user") {
-        body.appendChild(renderUserBody(entry.text || "", entry.refs, this.cb.onOpenLink ? (path) => this.cb.onOpenLink?.(path) : undefined));
+        body.appendChild(renderUserBody(entry.text || "", entry.refs, {
+          onOpen: this.cb.onOpenLink ? (path) => this.cb.onOpenLink?.(path) : undefined,
+          canOpenRef: this.cb.canOpenRef,
+          onOpenRef: this.cb.onOpenRef,
+        }));
       } else {
         body.appendChild(renderMarkdown(entry.text || "", { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
       }
