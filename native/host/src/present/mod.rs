@@ -39,6 +39,7 @@ pub mod screen;
 pub mod merged;
 pub mod sections;
 pub mod home;
+pub mod fleet;
 pub mod linkopen;
 pub mod filelink;
 mod native_sidebar;
