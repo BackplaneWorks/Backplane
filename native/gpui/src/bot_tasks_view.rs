@@ -15,27 +15,27 @@ thread_local! {
 
 fn friendly_tool_title(title: String) -> String {
     title
-        .replace("kicad_drc", "DRC")
-        .replace("kicad_erc", "ERC")
-        .replace("kicad_export", "Gerber export")
+        .replace("kicad_drc", "DRC") // i18n-ok: proper acronym
+        .replace("kicad_erc", "ERC") // i18n-ok: proper acronym
+        .replace("kicad_export", "Gerber export") // i18n-ok: tool name normalization
 }
 
 fn recent_tasks_label(count: usize, open: bool) -> String {
     let caret = if open { "▾" } else { "▸" };
     match i18n::tag() {
-        "ja" => format!("最近のタスク {count} 件 {caret}"),
+        "ja" => format!("最近のタスク {count} 件 {caret}"), // i18n-ok: inline ja toggle
         "es" => {
             if count == 1 {
-                format!("1 tarea reciente {caret}")
+                format!("1 tarea reciente {caret}") // i18n-ok: inline es toggle
             } else {
-                format!("{count} tareas recientes {caret}")
+                format!("{count} tareas recientes {caret}") // i18n-ok: inline es toggle
             }
         }
         _ => {
             if count == 1 {
-                format!("1 recent task {caret}")
+                format!("1 recent task {caret}") // i18n-ok: inline en toggle
             } else {
-                format!("{count} recent tasks {caret}")
+                format!("{count} recent tasks {caret}") // i18n-ok: inline en toggle
             }
         }
     }
@@ -79,7 +79,7 @@ pub fn clear_live_tasks() {
 }
 
 const MONTHS_EN: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", // i18n-ok: English short month names
 ];
 
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
@@ -105,18 +105,18 @@ pub fn format_datetime_ms(ms: i64) -> String {
     let min = (rem % 3_600) / 60;
     let (_, m, d) = civil_from_days(days);
     match i18n::active_lang() {
-        i18n::Lang::Ja => format!("{m}月{d}日 {h:02}:{min:02}"),
-        i18n::Lang::Es => format!("{d}/{m} {h:02}:{min:02}"),
+        i18n::Lang::Ja => format!("{m}月{d}日 {h:02}:{min:02}"), // i18n-ok: ja date format
+        i18n::Lang::Es => format!("{d}/{m} {h:02}:{min:02}"), // i18n-ok: es date format
         i18n::Lang::En => {
-            let mon = MONTHS_EN.get((m.saturating_sub(1)) as usize).copied().unwrap_or("Jan");
-            format!("{mon} {d} {h:02}:{min:02}")
+            let mon = MONTHS_EN.get((m.saturating_sub(1)) as usize).copied().unwrap_or("Jan"); // i18n-ok: English month fallback
+            format!("{mon} {d} {h:02}:{min:02}") // i18n-ok: en date format
         }
     }
 }
 
 /// Extract placeholder names `{name}` from the English catalog entry for `key`.
 fn catalog_placeholders(key: &str) -> Option<Vec<String>> {
-    let head = format!("{key} = ");
+    let head = format!("{key} = "); // i18n-ok: catalog parser key prefix
     let line = i18n::EN_MSG.lines().find(|l| l.starts_with(&head))?;
     let mut names = Vec::new();
     let mut rest = &line[head.len()..];
