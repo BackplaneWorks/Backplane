@@ -1,6 +1,7 @@
 //! A mission end to end, with stand-in agents: scoped through the MCP endpoint as an agent calls it, approved as the person does, then run by
 //! the hub: fresh threads with their role's settings, each told only its part, their ends taken by the hub and never sent to the orchestrator,
-//! a read-only validator per milestone, a fix round, the pauses that need a decision, and a restart in the middle.
+//! a read-only validator per milestone, a fix round, the pauses that need a decision, a restart in the middle, and the tick that keeps a
+//! mission from sitting silently (a test calls `mission_tick` itself: no test's hub ticks by itself).
 use super::*;
 use crate::agents::mission::{self, APPROVE_NO, APPROVE_TOOL, APPROVE_YES};
 use crate::missions::{Milestone, Mission, Role, State, Task, TaskState};
@@ -646,4 +647,136 @@ fn drc(unrouted: usize) -> Value { json!({"violations":[{"type":"silk_overlap","
     for k in ["plan-M1-w0", "plan-M1-w1", "plan-M2-start", "plan-M2-w0"] { assert_eq!(ev.iter().filter(|e| is(e, "SettingSet") && e["key"] == mission::told_key(&id, k).as_str()).count(), 1, "{k} is marked once") }
     assert_eq!((count(&ev, "TaskDelegated"), count(&ev, "AskOpened")), (6, 1)); assert_eq!(setting(&ev, &format!("mission.done.{id}")), "1");
     ag.shutdown();
+}
+
+/// The hub stays up, no task ends and no tool is called: only the tick pumps a mission then. A note whose first try was counted and whose
+/// message never reached its thread is sent again by the tick once its gap has passed, as a message of its own, and not before.
+#[tokio::test(flavor = "multi_thread")] async fn a_lost_note_is_sent_again_by_the_tick() {
+    let child = tid(1);
+    let w1 = Task { id: "w1".into(), role: "worker".into(), prompt: "First.".into(), asserts: vec!["VAL-A-001".into()], state: TaskState::Done, thread: child.clone(), ..Default::default() };
+    // at the start the mission is paused and owes nothing: the start's own pump (mission_repair) leaves it alone, and has passed it by now
+    let mut m = kept(State::Paused, vec![w1]); m.why = "paused by its orchestrator".into();
+    m.milestones[0].round = 1; m.milestones[0].failed = vec!["VAL-A-001".into()]; m.milestones[0].fixing = true;
+    let (hub, ag, _sd) = mission_up("mi16", |w| kept_log(w, 2, &m, "")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // the hub is up: the mission goes on and owes its orchestrator the fix note, whose first try was made a moment ago and reached nobody
+    let keep = |m: &Mission| json!({"$":"SettingSet","key":mission::key("miA"),"value":serde_json::to_string(m).unwrap(),"at":now_s()});
+    m.resume().unwrap(); assert!(m.note("M1-r1", "", &child, "Milestone M1 failed its validation: it does not work. Plan the fixes.")); m.tried("M1-r1", now_s());
+    ag.commit_events(vec![keep(&m)]).await;
+    ag.mission_tick().await; tokio::time::sleep(Duration::from_millis(300)).await;
+    let ev = log_from(&hub, 0).await; let now = mission_in(&ev).unwrap();
+    assert!(told(&ev).is_empty() && now.state == State::Running && now.outbox.len() == 1 && now.outbox[0].tries == 1, "its gap has not passed: the tick sends nothing: {now:?}");
+    // the gap has passed: the next tick sends the second try
+    m.outbox[0].at = now_s() - crate::missions::NOTE_GAP_S - 1; ag.commit_events(vec![keep(&m)]).await;
+    ag.mission_tick().await;
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty() && ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1)).await;
+    let note = told(&ev).first().cloned().cloned().unwrap_or_else(|| panic!("the tick did not send the owed note: {:?}", said(&ev)));
+    assert_eq!(note["msg"], format!("t:{child}:mi-M1-r1-2"), "the second try is a message of its own");
+    assert_eq!(note["text"], "Milestone M1 failed its validation: it does not work. Plan the fixes.");
+    assert!(ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1), "the orchestrator's turn ran");
+    assert_eq!(setting(&ev, &mission::told_key("miA", "M1-r1")), "1");
+    let m = mission_when(&hub, "the note left the outbox", |m| m.outbox.is_empty() && m.told == ["M1-r1"]).await; assert_eq!(m.state, State::Running, "{m:?}");
+    // delivered, a tick sends nothing more
+    ag.mission_tick().await; tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(told(&log_from(&hub, 0).await).len(), 1, "one note"); ag.shutdown();
+}
+
+/// A task that is at work by the mission's record while its thread has no turn and nothing left to do: its end was lost, and nothing
+/// would ever end it. The tick surfaces it. Found so three ticks in a row, the mission pauses and names the task; two ticks pause
+/// nothing (the end of a task may still be on its way), and the task is not failed.
+#[tokio::test(flavor = "multi_thread")] async fn a_task_that_stopped_without_ending_pauses_the_mission_on_the_third_tick() {
+    let child = tid(1);
+    let w1 = Task { id: "w1".into(), role: "worker".into(), prompt: "First.".into(), asserts: vec!["VAL-A-001".into()], state: TaskState::Running, thread: child.clone(), ..Default::default() };
+    let m = kept(State::Running, vec![w1]);
+    // the task's thread exists and was never given a turn
+    let extra = ev_line(json!({"$":"SettingSet","key":format!("mission.of.{child}"),"value":"miA","at":1700000051}))
+        + &ev_line(json!({"$":"TaskDelegated","task":"k1","parent":T1,"child":child,"depth":1,"provider":"codex","model":"","at":1700000052}))
+        + &ev_line(json!({"$":"TaskStateSet","task":"k1","state":"running","summary":"","at":1700000052}));
+    let (hub, ag, _sd) = mission_up("mi17", |w| kept_log(w, 2, &m, &extra)).await;
+    let paused = |ev: &[Value]| said(ev).iter().filter(|t| t.starts_with("Mission paused")).count();
+    ag.mission_tick().await; ag.mission_tick().await;
+    let ev = log_from(&hub, 0).await; let now = mission_in(&ev).unwrap();
+    assert!(now.state == State::Running && paused(&ev) == 0, "two ticks pause nothing: {:?}", said(&ev));
+    ag.mission_tick().await;
+    let ev = log_from(&hub, 0).await; let now = mission_in(&ev).unwrap();
+    assert_eq!((now.state, now.why.as_str()), (State::Paused, "task w1 stopped without ending"), "{:?}", said(&ev));
+    assert!(says(&ev, "Mission paused: task w1 stopped without ending (its thread is idle). Open its thread to see why. The mission goes on when that thread has ended a turn (send it a message)"), "{:?}", said(&ev));
+    assert!(now.task("w1").is_some_and(|t| t.state == TaskState::Running && t.thread == child) && told(&ev).is_empty() && count(&ev, "TaskDelegated") == 1, "a pause, not a failure: {now:?}");
+    let (ok, st) = call(&ag, T1, "mission_status", json!({})).await; assert!(ok && st["next"] == "paused: task w1 stopped without ending", "{st}");
+    // paused, the tick has nothing more to say
+    for _ in 0..3 { ag.mission_tick().await }
+    let ev = log_from(&hub, 0).await; assert_eq!((paused(&ev), mission_in(&ev).unwrap().state), (1, State::Paused), "{:?}", said(&ev)); ag.shutdown();
+}
+
+/// A task whose thread stopped at its provider's limit has not stopped without ending: the thread has its resume record and goes on by
+/// itself when the limit resets. The tick says so once and pauses nothing, however many ticks the wait lasts.
+#[tokio::test(flavor = "multi_thread")] async fn a_task_that_waits_for_its_provider_is_said_once_and_pauses_nothing() {
+    let child = tid(1);
+    let w1 = Task { id: "w1".into(), role: "worker".into(), prompt: "First.".into(), asserts: vec!["VAL-A-001".into()], state: TaskState::Running, thread: child.clone(), ..Default::default() };
+    let m = kept(State::Running, vec![w1]);
+    // the task's thread has no turn at work and a resume record whose reset is an hour away
+    let extra = ev_line(json!({"$":"SettingSet","key":format!("mission.of.{child}"),"value":"miA","at":1700000051}))
+        + &ev_line(json!({"$":"TaskDelegated","task":"k1","parent":T1,"child":child,"depth":1,"provider":"codex","model":"","at":1700000052}))
+        + &ev_line(json!({"$":"TaskStateSet","task":"k1","state":"running","summary":"","at":1700000052}))
+        + &ev_line(json!({"$":"SettingSet","key":format!("provider.resume.{child}"),"value":json!({"target":"codex/","reset":now_s() + 3600,"reason":"limit"}).to_string(),"at":1700000053}));
+    let (hub, ag, _sd) = mission_up("mi19", |w| kept_log(w, 2, &m, &extra)).await;
+    for _ in 0..4 { ag.mission_tick().await }
+    let ev = log_from(&hub, 0).await; let now = mission_in(&ev).unwrap();
+    assert!(now.state == State::Running && now.task("w1").is_some_and(|t| t.state == TaskState::Running), "it waits, it is not stuck: {now:?} {:?}", said(&ev));
+    assert_eq!(said(&ev).iter().filter(|t| t.starts_with("Mission paused")).count(), 0, "{:?}", said(&ev));
+    assert_eq!(said(&ev).iter().filter(|t| t.as_str() == "Mission task w1 waits for its provider: limit.").count(), 1, "said once: {:?}", said(&ev));
+    assert!(told(&ev).is_empty() && count(&ev, "TaskDelegated") == 1, "nothing is sent and nothing starts: {:?}", said(&ev)); ag.shutdown();
+}
+
+/// A model sometimes ends its turn after the note that asks it to plan and calls no tool: the mission would sit for ever. The tick sees
+/// the orchestrator's thread idle under a delivered note: on the third tick in a row it sends one reminder, which says which tool is owed;
+/// idle for three more, the mission pauses for the person and says what was not planned. Resumed by its orchestrator, the round is
+/// planned and the mission goes on; a later note that is not answered is reminded by a note of its own.
+#[tokio::test(flavor = "multi_thread")] async fn an_orchestrator_that_does_not_plan_is_reminded_once_and_then_the_mission_pauses() {
+    let (hub, ag, _sd) = mission_up("mi18", |w| codex_log(w)).await;
+    let ask = planned(&hub, &ag, json!([{"id":"M1","rounds":true,"gates":["validator"],"tasks":[{"id":"a1","role":"worker","prompt":"Measure the outline.","asserts":["VAL-A-001"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let turns = |ev: &[Value]| ev.iter().filter(|e| turn_is(e, "completed") && e["thread"] == T1).count();
+    let msgs = |ev: &[Value]| told(ev).iter().map(|e| e["msg"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+    let paused = |ev: &[Value]| said(ev).iter().filter(|t| t.starts_with("Mission paused")).count();
+    // the first round ends: its note reaches the orchestrator, whose turn ends without a plan (the stand-in only answers)
+    let ev = until(&hub, 0, 90, |ev| told(ev).len() == 1 && turns(ev) >= 1).await; assert_eq!((told(&ev).len(), turns(&ev)), (1, 1), "the round's note and the turn it started: {:?}", said(&ev));
+    let m = mission_when(&hub, "the round's note left the outbox", |m| m.outbox.is_empty() && m.told == ["plan-M1-w0"]).await; let (id, a1) = (m.id.clone(), thread_of(&m, "a1"));
+    assert!(m.state == State::Running && m.next() == crate::missions::Next::Plan("M1".into()), "{m:?}");
+    let (first, again) = (format!("t:{a1}:mi-plan-M1-w0"), format!("t:{a1}:mi-again-plan-M1-w0"));
+    // two ticks remind nobody; the third sends exactly one reminder, from the thread the round's note came from, and its turn runs
+    ag.mission_tick().await; ag.mission_tick().await;
+    let ev = log_from(&hub, 0).await; assert_eq!(msgs(&ev), [first.clone()], "two ticks remind nobody");
+    ag.mission_tick().await;
+    let ev = until(&hub, 0, 60, |ev| told(ev).len() == 2 && turns(ev) >= 2).await; assert_eq!(msgs(&ev), [first.clone(), again.clone()], "one reminder: {:?}", said(&ev));
+    let note = told(&ev)[1].clone(); let text = note["text"].as_str().unwrap();
+    assert!(text.starts_with(&format!("[Backplane mission {id}] Reminder: round 1 of milestone M1 has ended and nothing was planned after it. Call mission_round now to plan the next round, or mission_close when the milestone's work is done")), "{text}");
+    assert!(text.ends_with("Backplane's earlier note in this thread has the round's reports. If you cannot go on, say why in your reply and the mission will pause for the person."), "{text}");
+    assert_eq!(setting(&ev, &mission::told_key(&id, "again-plan-M1-w0")), "1", "a reminder is a note like any other, with its marker");
+    let m = mission_when(&hub, "the reminder left the outbox", |m| m.outbox.is_empty() && m.told == ["plan-M1-w0", "again-plan-M1-w0"]).await; assert_eq!(m.state, State::Running, "reminded, it still runs: {m:?}");
+    // idle for three more ticks: no second reminder; the mission pauses and says what was not planned
+    ag.mission_tick().await; ag.mission_tick().await;
+    let ev = log_from(&hub, 0).await; assert!(mission_in(&ev).unwrap().state == State::Running && told(&ev).len() == 2 && paused(&ev) == 0, "two more ticks change nothing: {:?}", said(&ev));
+    ag.mission_tick().await;
+    let ev = log_from(&hub, 0).await; let m = mission_in(&ev).unwrap();
+    assert_eq!((m.state, m.why.as_str()), (State::Paused, "the orchestrator did not answer: round 2 of milestone M1 is not planned"), "{:?}", said(&ev));
+    assert!(says(&ev, "Mission paused: its orchestrator has not planned the next round of milestone M1. Tell it to in this thread; the mission goes on when it has resumed it (mission_control) and done so."), "{:?}", said(&ev));
+    assert_eq!((msgs(&ev), paused(&ev)), (vec![first.clone(), again.clone()], 1), "exactly one reminder, then one pause");
+    // paused, the tick does nothing more and no round is taken; resumed by its orchestrator, the round is planned and starts
+    for _ in 0..3 { ag.mission_tick().await }
+    let round = json!({"milestone":"M1","tasks":[{"id":"b1","role":"worker","prompt":"Place the mounting holes.","needs":["a1"]}]});
+    let (ok, r) = call(&ag, T1, "mission_round", round.clone()).await; assert!(!ok && err(&r) == "the mission is not running (paused)", "{r}");
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"resume"})).await; assert!(ok && r["state"] == "running", "{r}");
+    let (ok, r) = call(&ag, T1, "mission_round", round).await; assert!(ok && r["round"] == 2 && r["tasks"] == json!(["b1"]), "{r}");
+    let ev = until(&hub, 0, 90, |ev| told(ev).len() == 3 && turns(ev) >= 3).await; let m = mission_in(&ev).unwrap(); let b1 = thread_of(&m, "b1");
+    let second = format!("t:{b1}:mi-plan-M1-w1");
+    assert_eq!((msgs(&ev), paused(&ev)), (vec![first.clone(), again.clone(), second.clone()], 1), "the round ran and its note came: {:?} {m:?}", said(&ev));
+    assert!(done(&m, "b1") && m.state == State::Running && count(&ev, "TaskDelegated") == 2, "{m:?}");
+    mission_when(&hub, "the second round's note left the outbox", |m| m.outbox.is_empty() && m.told == ["plan-M1-w0", "again-plan-M1-w0", "plan-M1-w1"]).await;
+    // that note is not answered either: its reminder is a note of its own, named for the time the mission went on
+    for _ in 0..3 { ag.mission_tick().await }
+    let ev = until(&hub, 0, 60, |ev| told(ev).len() == 4 && turns(ev) >= 4).await;
+    assert_eq!(msgs(&ev), [first, again, second, format!("t:{b1}:mi-again-plan-M1-w1~1")], "exactly these, each once: {:?}", said(&ev));
+    let m = mission_when(&hub, "the second reminder left the outbox", |m| m.outbox.is_empty() && m.told.last().is_some_and(|k| k == "again-plan-M1-w1~1")).await;
+    assert!(m.state == State::Running && m.resumed == 1 && paused(&log_from(&hub, 0).await) == 1, "{m:?}"); ag.shutdown();
 }

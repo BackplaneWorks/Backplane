@@ -1,7 +1,8 @@
 //! What a mission's threads and the person are told: a task's whole brief (a fresh thread knows nothing else), the validator's, the plan as
 //! the person approves it, the note a failed validation sends the orchestrator, the note that hands it a round's reports and asks for the
-//! next round, and a task's report as those after it read it. Pure text from the mission and its contract.
-use super::{assert_ids, issue_id, Milestone, Mission, Report, Said, Task, TaskState, NOTE_MAX, VALIDATOR};
+//! next round, the reminder of a note it did not answer, what the hub's tick says when a mission would otherwise sit, and a task's report
+//! as those after it read it. Pure text from the mission and its contract.
+use super::{assert_ids, issue_id, Milestone, Mission, Next, Report, Said, Task, TaskState, NOTE_MAX, VALIDATOR};
 
 /// The most of one handoff a later task is given. A report is given whole: it was held to REPORT_MAX when it was taken, and one whose
 /// text (longer than its JSON by its headings and by the task's id on each open line) would be cut here was refused then (the hub's
@@ -115,6 +116,59 @@ pub fn fix_note(m: &Mission, ms: &Milestone, notes: &str) -> String {
 /// What the person reads when a note did not reach a thread of the mission (`to`) in all its tries, and the mission paused for it.
 pub fn lost_note(to: &str, key: &str) -> String {
     format!("Mission paused: Backplane could not deliver a note to this mission's thread {to} after {} tries ({key}). Open that thread, then resume the mission.", super::NOTE_TRIES)
+}
+
+/// What the orchestrator is told when it has not answered the note `key` (`Mission::waits_on_orchestrator`; sent once, by the hub's
+/// tick): the mission and the milestone, exactly which tool the mission waits for, where what it needs for the call is, and how to hand
+/// the decision to the person. Empty: the mission does not wait for its orchestrator.
+pub fn again_note(m: &Mission, key: &str) -> String {
+    let Some(ms) = m.milestones.get(m.at) else { return String::new() };
+    let name = format!("milestone {}{}", ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" ({})", ms.title.trim()) });
+    let had = ms.rounds_had();
+    let (what, call, has) = match m.next() {
+        // a mission that still failed after its last fix round paused, and was resumed for one more: its count is past the limit
+        Next::Fix(_, failed) => (format!("{name} failed its validation ({}) and its fixes are not planned: {}", if ms.round <= m.rounds() { format!("fix round {} of {}", ms.round, m.rounds()) } else { format!("fix round {}, past the {} this mission allows", ms.round, m.rounds()) }, failed.join(", ")),
+            "Call `mission_fix` now: small tasks, each naming the files it writes and the assertions it fixes. Do not make the fixes yourself.", "what failed and why"),
+        Next::Plan(_) if ms.tasks.is_empty() => (format!("{name} has begun and nothing is planned for it"),
+            "Call mission_round now with its first round: small tasks, each naming its files and what it needs. Do not do the work yourself.", "what was delivered before it"),
+        Next::Plan(_) if had >= m.waves() => (format!("round {had} of {name} has ended, the last this mission allows it, and the milestone is not closed"),
+            "Call mission_close now so it is checked and validated: every open issue dismissed with a reason.", "the round's reports"),
+        Next::Plan(_) => (format!("round {had} of {name} has ended and nothing was planned after it"),
+            "Call mission_round now to plan the next round, or mission_close when the milestone's work is done, so it is checked and validated. Do not do the work yourself.", "the round's reports"),
+        _ => return String::new(),
+    };
+    // the earlier note is named only when it reached this thread: a mission resumed at a fix round was sent none
+    let earlier = if m.told.iter().any(|k| k == key) { format!(" Backplane's earlier note in this thread has {has}.") } else { String::new() };
+    format!("[Backplane mission {}] Reminder: {what}. {call}{earlier} If you cannot go on, say why in your reply and the mission will pause for the person.", m.id)
+}
+/// A mission whose orchestrator answered neither a note nor its reminder pauses for the person: the reason kept in `why`, and the line
+/// the person reads in the orchestrator's thread. Only its orchestrator resumes a mission today (mission_control), so the line says to
+/// tell it. None: the mission does not wait for its orchestrator.
+pub fn silent(m: &Mission) -> Option<(String, String)> {
+    let ms = m.milestones.get(m.at)?;
+    let (left, not) = match m.next() {
+        Next::Fix(..) => (format!("fix round {} of milestone {} is not planned", ms.round, ms.id), format!("planned fix tasks for milestone {}", ms.id)),
+        Next::Plan(_) if ms.tasks.is_empty() => (format!("round 1 of milestone {} is not planned", ms.id), format!("planned the first round of milestone {}", ms.id)),
+        Next::Plan(_) if ms.rounds_had() >= m.waves() => (format!("milestone {} is not closed after its last round", ms.id), format!("closed milestone {}", ms.id)),
+        Next::Plan(_) => (format!("round {} of milestone {} is not planned", ms.rounds_had() + 1, ms.id), format!("planned the next round of milestone {}", ms.id)),
+        _ => return None,
+    };
+    Some((format!("the orchestrator did not answer: {left}"), format!("Mission paused: its orchestrator has not {not}. Tell it to in this thread; the mission goes on when it has resumed it (mission_control) and done so.")))
+}
+/// Why a mission pauses over a task whose thread stopped without ending, as it is kept in `why`. The words "task <id> " name the task
+/// to whatever offers it again.
+pub fn idle_why(task: &str) -> String { format!("task {task} stopped without ending") }
+/// What the person reads then, in the orchestrator's thread. The task is still at work by the mission's record: it ends when its thread
+/// ends a turn (the orchestrator has no id to cancel it by: task_cancel wants the hub's task id, which a mission never hands it), and
+/// only the orchestrator resumes the mission today.
+pub fn idle_note(task: &str) -> String {
+    format!("Mission paused: {} (its thread is idle). Open its thread to see why. The mission goes on when that thread has ended a turn (send it a message) and the agent in this thread has then resumed the mission (mission_control).", idle_why(task))
+}
+/// What the person reads, once, when a task's thread waits for its provider (`reason`: its resume record's): the task has not stopped,
+/// and the mission is not stuck.
+pub fn provider_note(task: &str, reason: &str) -> String {
+    let r = one_line(reason); let r = r.trim_end_matches('.');
+    if r.is_empty() { format!("Mission task {task} waits for its provider.") } else { format!("Mission task {task} waits for its provider: {}.", cut(r, 300)) }
 }
 
 /// The most of one report a round's note carries (characters): three reports at their limit are more than a note holds.
@@ -337,5 +391,49 @@ mod tests {
         assert!(s.contains("then it pauses for you. The milestones planned in rounds get more tasks as the work goes: at most 6 rounds each.\n\nRoles:") && !plan_summary(&mission()).contains("planned in rounds"), "the tasks counted are those planned so far: {s}");
         assert!(s.contains("\n\nM1 Schematic: planned in rounds (at most 6); first round: Power (schematic), s2 (schematic)\nGates: erc_zero, validator"), "{s}");
         assert!(s.ends_with("\n\nM2 Layout: planned in rounds when it is reached (at most 6); answers for VAL-FAB-001\nGates: validator"), "{s}");
+    }
+    /// the mission in rounds, approved, its first round done
+    fn waiting() -> Mission { let mut m = rounds(); m.state = crate::missions::State::Running; for t in m.milestones[0].tasks.iter_mut() { t.state = TaskState::Done } m }
+    #[test] fn a_reminder_says_exactly_which_tool_the_mission_waits_for() {
+        const END: &str = " If you cannot go on, say why in your reply and the mission will pause for the person.";
+        // between two rounds: the next round or the close, and the earlier note has the reports
+        let mut m = waiting(); m.told = vec!["plan-M1-w0".into()];
+        assert_eq!(again_note(&m, "plan-M1-w0"), format!("[Backplane mission mi1] Reminder: round 1 of milestone M1 (Schematic) has ended and nothing was planned after it. \
+            Call mission_round now to plan the next round, or mission_close when the milestone's work is done, so it is checked and validated. Do not do the work yourself. \
+            Backplane's earlier note in this thread has the round's reports.{END}"));
+        // after its last round: only the close
+        m.max_waves = 1; let n = again_note(&m, "plan-M1-w0");
+        assert!(n.starts_with("[Backplane mission mi1] Reminder: round 1 of milestone M1 (Schematic) has ended, the last this mission allows it, and the milestone is not closed. Call mission_close now so it is checked and validated: every open issue dismissed with a reason. Backplane's") && !n.contains("mission_round") && n.ends_with(END), "{n}");
+        // a fix round: mission_fix, with what failed; a mission that was sent no note for it is not told of one
+        m.max_waves = 0; m.milestones[0].closing = true; m.milestones[0].round = 2; m.milestones[0].fixing = true; m.milestones[0].failed = vec!["erc_zero".into(), "VAL-SCH-001".into()]; m.told.push("M1-r2".into());
+        assert_eq!(again_note(&m, "M1-r2"), format!("[Backplane mission mi1] Reminder: milestone M1 (Schematic) failed its validation (fix round 2 of 3) and its fixes are not planned: erc_zero, VAL-SCH-001. \
+            Call `mission_fix` now: small tasks, each naming the files it writes and the assertions it fixes. Do not make the fixes yourself. Backplane's earlier note in this thread has what failed and why.{END}"));
+        m.told.clear(); let n = again_note(&m, "M1-r2"); assert!(n.contains("Do not make the fixes yourself. If you cannot go on") && !n.contains("earlier note"), "{n}");
+        // resumed after its last fix round still failed: the count does not claim a round the mission's limit does not have
+        m.max_rounds = 1; let n = again_note(&m, "M1-r2"); assert!(n.contains("failed its validation (fix round 2, past the 1 this mission allows) and its fixes are not planned: erc_zero, VAL-SCH-001. Call `mission_fix` now"), "{n}"); m.max_rounds = 0;
+        // a milestone that begins with nothing planned: only its first round
+        m.milestones[0].fixing = false; m.milestones[0].passed = true; m.at = 1; m.told = vec!["plan-M2-start".into()]; let n = again_note(&m, "plan-M2-start");
+        assert!(n.starts_with("[Backplane mission mi1] Reminder: milestone M2 (Layout) has begun and nothing is planned for it. Call mission_round now with its first round: small tasks, each naming its files and what it needs. Do not do the work yourself. Backplane's earlier note in this thread has what was delivered before it.") && !n.contains("mission_close") && n.ends_with(END), "{n}");
+        // a mission that does not wait for its orchestrator has nothing to be reminded of
+        m.state = crate::missions::State::Paused; assert_eq!(again_note(&m, "plan-M2-start"), ""); assert_eq!(again_note(&mission(), "M1-r1"), "");
+    }
+    #[test] fn a_silent_orchestrator_pauses_the_mission_and_the_person_reads_what_it_did_not_do() {
+        let line = |not: &str| format!("Mission paused: its orchestrator has not {not}. Tell it to in this thread; the mission goes on when it has resumed it (mission_control) and done so.");
+        let mut m = waiting();
+        assert_eq!(silent(&m), Some(("the orchestrator did not answer: round 2 of milestone M1 is not planned".to_string(), line("planned the next round of milestone M1"))));
+        m.max_waves = 1; assert_eq!(silent(&m), Some(("the orchestrator did not answer: milestone M1 is not closed after its last round".to_string(), line("closed milestone M1"))));
+        m.milestones[0].closing = true; m.milestones[0].round = 1; m.milestones[0].fixing = true; m.milestones[0].failed = vec!["erc_zero".into()];
+        assert_eq!(silent(&m), Some(("the orchestrator did not answer: fix round 1 of milestone M1 is not planned".to_string(), line("planned fix tasks for milestone M1"))));
+        m.milestones[0].fixing = false; m.at = 1;
+        assert_eq!(silent(&m), Some(("the orchestrator did not answer: round 1 of milestone M2 is not planned".to_string(), line("planned the first round of milestone M2"))));
+        // nothing here names a task: only a pause over a task does (its words "task <id> " are looked for)
+        assert!(!silent(&m).unwrap().0.contains("task "));
+        m.state = crate::missions::State::Paused; assert_eq!(silent(&m), None); assert_eq!(silent(&mission()), None, "a mission that is not running waits for nobody");
+    }
+    #[test] fn a_task_that_stopped_without_ending_is_named_and_a_provider_wait_is_said_plainly() {
+        assert_eq!(idle_why("s1"), "task s1 stopped without ending");
+        assert_eq!(idle_note("s1"), "Mission paused: task s1 stopped without ending (its thread is idle). Open its thread to see why. The mission goes on when that thread has ended a turn (send it a message) and the agent in this thread has then resumed the mission (mission_control).");
+        assert_eq!(provider_note("s1", " You have hit\nyour limit. "), "Mission task s1 waits for its provider: You have hit your limit.");
+        assert_eq!(provider_note("s1", " "), "Mission task s1 waits for its provider."); assert!(provider_note("s1", &"x".repeat(900)).chars().count() < 360);
     }
 }

@@ -25,8 +25,13 @@
 //!   the marker is missing; a note that reaches nobody in all its tries pauses the mission, which says so.
 //! - Every change is made under one lock and written as one commit, and `mission_repair` pumps every running mission at start, so a restart
 //!   between a task's end and the next task's start loses nothing.
+//! - While the hub is up a tick (`mission_tick`, every TICK_S) pumps every mission that is running or still owes a note, so a note whose
+//!   retry gap has passed is sent again with no task's end or tool call to wait for. The same tick finds what would otherwise sit for
+//!   ever, and acts only on what it found IDLE_TICKS ticks in a row: a task whose thread stopped without ending pauses the mission, which
+//!   names it; an orchestrator that did not answer the note that asked it to plan is reminded once, and, silent after that too, the
+//!   mission pauses for the person.
 use super::{hub_id, lines::s, now_s, Agents};
-use crate::missions::{brief, gates, issue_id, Dismissal, Milestone, Mission, Next, Report, Role, Said, State, Task, TaskState, NOTE_TRIES, VALIDATOR};
+use crate::missions::{brief, gates, issue_id, Dismissal, Milestone, Mission, Next, Report, Role, Said, State, Task, TaskState, IDLE_TICKS, NOTE_TRIES, TICK_S, VALIDATOR};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashSet}, sync::Arc};
 
@@ -114,9 +119,10 @@ impl Agents {
     /// with the lock held. A note has arrived when its marker is in the log. The marker goes in `inbound`'s `extra`, which every path that
     /// posts the message commits with it (a thread that is idle, at work or settled; mail filed for a bot), so a note is never posted and
     /// still owed. Where nothing is posted (an error, a full queue, a budget or quota hold, a thread that is moving to another machine) the
-    /// marker is missing and the note is sent again, as a new message, the next time the mission is pumped once NOTE_GAP_S has passed (a
-    /// task's end, a mission tool: no timer pumps it yet) or, without that wait, at the hub's next start (`mission_repair`). `tried`: the notes this run of the caller already sent. A
-    /// note that is out of tries pauses the mission, at the next such pump, and the person is told which thread to open.
+    /// marker is missing and the note is sent again, as a new message, the next time the mission is pumped once NOTE_GAP_S has passed (the
+    /// hub's tick pumps it every TICK_S, `mission_tick`; a task's end and a mission tool pump it too) or, without that wait, at the hub's
+    /// next start (`mission_repair`). `tried`: the notes this run of the caller already sent. A note that is out of tries pauses the
+    /// mission, at the next such pump, and the person is told which thread to open.
     async fn mission_notes(self: &Arc<Self>, m: &mut Mission, tried: &mut HashSet<String>) {
         let mut unsaved = false;
         for n in m.outbox.clone() {
@@ -557,7 +563,8 @@ impl Agents {
     }
     /// At start: every mission that is running, or that still owes a thread a note, is pumped once, so what a restart interrupted between two
     /// steps goes on and a note that was not delivered is sent. One that waits for its gap goes now: the hub that made its last try is gone,
-    /// so that try is not still on its way, and nothing else would pump a mission that waits for its orchestrator.
+    /// so that try is not still on its way. (While the hub stays up it is the tick, `mission_tick`, that sends a note once its gap has
+    /// passed.)
     pub async fn mission_repair(self: &Arc<Self>) {
         let ids: Vec<String> = { let w = self.world().await; w.st.entries_with_prefix("mission.").into_iter().filter(|(k, _)| is_mission_key(k)).filter_map(|(_, v)| serde_json::from_str::<Mission>(&v).ok()).filter(|m| m.state == State::Running || !m.outbox.is_empty()).map(|m| m.id).collect() };
         for id in ids {
@@ -573,6 +580,95 @@ impl Agents {
             self.mission_pump(&id).await
         }
     }
+
+    /// The hub's watch over its missions: once every TICK_S while the hub is up (`ticks`), and whenever a test calls it. Every mission that
+    /// is running, or that still owes a thread a note, is ticked in a task of its own: one mission's failure ends neither the tick for
+    /// the others nor the loop. What the tick counted for a mission that is not running any more is forgotten (`Watch`: in memory only).
+    pub async fn mission_tick(self: &Arc<Self>) {
+        let all: Vec<(String, bool)> = { let w = self.world().await; w.st.entries_with_prefix("mission.").into_iter().filter(|(k, _)| is_mission_key(k)).filter_map(|(_, v)| serde_json::from_str::<Mission>(&v).ok()).filter(|m| m.state == State::Running || !m.outbox.is_empty()).map(|m| (m.id.clone(), m.state == State::Running)).collect() };
+        let running: Vec<String> = all.iter().filter(|(_, r)| *r).map(|(id, _)| id.clone()).collect();
+        self.mission_watch.lock().unwrap().keep(&running);
+        for (id, _) in all {
+            let (me, mid) = (self.clone(), id.clone());
+            if tokio::spawn(async move { me.mission_tick_one(&mid).await }).await.is_err() { eprintln!("mission {id}: its tick failed; the other missions are ticked all the same") }
+        }
+    }
+    /// One mission's tick. First the pump: what is due is sent (this is the pump a note's retry gap waits for) and what can go on goes on.
+    /// Then, for a running mission, under the lock, what would otherwise sit for ever:
+    /// - a task that is at work by the mission's record while its thread has no turn (`Mission::idle`). Its thread waits for its provider
+    ///   (`provider.resume.<thread>`): said once, and nothing else, because it goes on by itself. Its thread has nothing left to do
+    ///   (`World::ready`) for the IDLE_TICKS-th tick in a row: the mission pauses and names the task. A pause, never a failure: the end
+    ///   of a task may still be on its way, and a thread between two turns with work queued is not ready.
+    /// - an orchestrator that has not answered the note that asked it to plan (`Mission::waits_on_orchestrator`), its thread idle for the
+    ///   IDLE_TICKS-th tick in a row: it is sent one reminder, a note like any other (`Mission::note_again`). Reminded and idle that long
+    ///   again, the mission pauses for the person and says what was not planned.
+    /// The counts are in memory (`Watch`) and start again when a thing is not found idle on a tick. The lock is taken after the pump,
+    /// which takes it itself, and the world is read in one look with nothing awaited meanwhile; the providers' resume records, which the
+    /// world does not keep, are read from the hub after that look.
+    async fn mission_tick_one(self: &Arc<Self>, id: &str) {
+        self.mission_pump(id).await;
+        let _g = GATE.lock().await;
+        let Some(mut m) = self.mission_get(id).await else { return };
+        if m.state != State::Running { self.mission_watch.lock().unwrap().forget(id); return }
+        let owed = m.waits_on_orchestrator();
+        // each idle task: its id, its thread, the thread's provider wait (its record, "" none), and whether the thread has nothing left to do;
+        // and whether the orchestrator's thread has neither a turn at work nor anything left to do (one that waits for its provider goes on
+        // by itself, and one with a question open waits for the person's answer: neither is taken for silent)
+        let (seen, quiet) = { let w = self.world().await;
+            let seen: Vec<(String, String, bool)> = m.idle(&|t: &str| w.running(t)).into_iter().filter_map(|tid| { let th = m.task(&tid)?.thread.clone(); let ready = w.ready(&th); Some((tid, th, ready)) }).collect();
+            (seen, !w.running(&m.thread) && w.ready(&m.thread) && !w.asks.values().any(|a| a.thread == m.thread)) };
+        // a provider's resume record is not among the settings the agents' world keeps (world.rs KEYS): it is read from the hub, with the world closed
+        let mut idle: Vec<(String, String, String, bool)> = Vec::with_capacity(seen.len());
+        for (tid, th, ready) in seen { let wait = self.hub.setting(&format!("provider.resume.{th}")).await.unwrap_or_default(); idle.push((tid, th, wait, ready)) }
+        let free = quiet && self.hub.setting(&format!("provider.resume.{}", m.thread)).await.unwrap_or_default().is_empty();
+        let mut found: Vec<String> = vec![];
+        for (_, th, wait, ready) in &idle { if !wait.is_empty() { found.push(format!("wait|{th}")) } else if *ready { found.push(format!("task|{th}")) } }
+        if let Some(key) = owed.as_ref().filter(|_| free) { found.push(format!("note|{key}")) }
+        let counts = self.mission_watch.lock().unwrap().tick(id, &found);
+        let count = |what: String| found.iter().position(|f| *f == what).map_or(0, |i| counts[i]);
+        for x in &idle {
+            if count(format!("wait|{}", x.1)) != 1 { continue }
+            let reason = serde_json::from_str::<Value>(&x.2).ok().and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or_default();
+            self.mission_say(&m.thread, "info", brief::provider_note(&x.0, &reason)).await
+        }
+        if let Some(x) = idle.iter().find(|x| count(format!("task|{}", x.1)) >= IDLE_TICKS) {
+            if m.pause(&brief::idle_why(&x.0)).is_ok() {
+                self.commit_events(vec![save(&m, now_s())]).await;
+                self.mission_watch.lock().unwrap().forget(id);
+                self.mission_say(&m.thread, "warn", brief::idle_note(&x.0)).await
+            }
+            return
+        }
+        let Some(key) = owed else { return };
+        let what = format!("note|{key}");
+        if count(what.clone()) < IDLE_TICKS { return }
+        self.mission_watch.lock().unwrap().reset(id, &what);
+        if !m.noted(&m.again(&key)) {
+            // not reminded yet: the reminder is queued and saved as every note is, and sent now (the lock is held, as `mission_notes` wants)
+            if m.note_again(&key) { self.commit_events(vec![save(&m, now_s())]).await; self.mission_notes(&mut m, &mut HashSet::new()).await }
+        } else if let Some((why, line)) = brief::silent(&m) {
+            // reminded, and idle as long again: the person decides
+            if m.pause(&why).is_ok() {
+                self.commit_events(vec![save(&m, now_s())]).await;
+                self.mission_watch.lock().unwrap().forget(id);
+                self.mission_say(&m.thread, "warn", line).await
+            }
+        }
+    }
+}
+
+/// The tick's loop, for as long as the hub's agents live: `mission_tick` every TICK_S, the first one TICK_S after the start (`mission_repair`
+/// has pumped every mission by then). Each tick is a task of its own, so one that fails does not end the loop. agents/mod.rs starts it,
+/// outside safe mode and never in a test's hub: a test calls `mission_tick` itself.
+pub fn ticks(ag: &Arc<Agents>) {
+    let weak = Arc::downgrade(ag);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(TICK_S)).await;
+            let Some(ag) = weak.upgrade() else { break };
+            if tokio::spawn(async move { ag.mission_tick().await }).await.is_err() { eprintln!("missions: a tick failed; the next one comes in {TICK_S} s") }
+        }
+    });
 }
 
 #[cfg(test)]

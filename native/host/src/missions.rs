@@ -26,12 +26,17 @@ pub const MAX_ROUNDS: u32 = 3;
 pub const MAX_WAVES: u32 = 12;
 /// Times a note is sent before the mission pauses and says it could not reach the thread.
 pub const NOTE_TRIES: u32 = 5;
-/// Seconds between two tries of one note.
+/// Seconds between two tries of one note, at least: the next try goes with the first pump after them, and the hub's tick is one (TICK_S).
 pub const NOTE_GAP_S: u64 = 120;
 /// The most of a note's text that is kept (characters): it waits inside the mission's own record.
 pub const NOTE_MAX: usize = 12000;
 /// The keys of delivered notes a mission remembers (the newest).
 pub const TOLD_KEEP: usize = 200;
+/// Seconds between two ticks of the hub's watch over its missions (agents/mission.rs `mission_tick`): each tick pumps every mission, so
+/// a note whose NOTE_GAP_S has passed is sent again while the hub stays up.
+pub const TICK_S: u64 = 60;
+/// Ticks in a row a thread must be found idle before the tick acts on it: a task's end, or the orchestrator's answer, may be on its way.
+pub const IDLE_TICKS: u32 = 3;
 /// The most a task's report holds, as JSON (characters): it is handed whole to the tasks after it and to the validator.
 pub const REPORT_MAX: usize = 6000;
 /// The most of a report's parts: its summary (characters), its checks, its named values, and what it leaves open (lines, and characters a line).
@@ -212,7 +217,8 @@ pub struct Note {
     #[serde(default)] pub key: String,
     /// the thread it goes to ("": the orchestrator's)
     #[serde(default)] pub to: String,
-    /// the thread it comes from (a validator's, or the task's whose work Backplane's own check faulted)
+    /// the thread it comes from (a validator's, the task's whose work Backplane's own check faulted, the last task's of a round; a
+    /// reminder's is its note's where the mission still knows it, else the orchestrator's own)
     #[serde(default)] pub from: String,
     #[serde(default)] pub text: String,
     /// times it was sent since the mission last went on: it has NOTE_TRIES, then the mission pauses for the person
@@ -256,6 +262,8 @@ pub struct Mission {
     #[serde(default)] pub outbox: Vec<Note>,
     /// the keys of the notes that were delivered (the newest TOLD_KEEP), and `lost-<key>` for one the person was told could not be
     #[serde(default)] pub told: Vec<String>,
+    /// times it went on after a pause: the orchestrator is reminded of a note it did not answer once per note and per such time (`again`)
+    #[serde(default)] pub resumed: u32,
 }
 
 /// What the hub does now.
@@ -388,10 +396,11 @@ impl Mission {
     pub fn revise(&mut self) -> Result<(), String> { if self.state != State::Awaiting { return Err("there is no plan waiting for approval".into()) } self.state = State::Scoping; Ok(()) }
     pub fn approve(&mut self) -> Result<(), String> { if self.state != State::Awaiting { return Err("there is no plan waiting for approval".into()) } self.state = State::Running; Ok(()) }
     pub fn pause(&mut self, why: &str) -> Result<(), String> { self.running()?; self.state = State::Paused; self.why = why.to_string(); Ok(()) }
-    /// It goes on. A note that ran out of tries has them again (as new messages): the person saw what kept it from its thread.
+    /// It goes on. A note that ran out of tries has them again (as new messages): the person saw what kept it from its thread. And an
+    /// orchestrator that was reminded of a note it has not answered may be reminded of it once more (`again`: the reminder's key is new).
     pub fn resume(&mut self) -> Result<(), String> {
         if self.state != State::Paused { return Err("the mission is not paused".into()) }
-        self.state = State::Running; self.why.clear();
+        self.state = State::Running; self.why.clear(); self.resumed = self.resumed.saturating_add(1);
         let again: Vec<String> = self.outbox.iter_mut().filter(|n| n.tries >= NOTE_TRIES).map(|n| { n.tries = 0; n.at = 0; format!("lost-{}", n.key) }).collect();
         self.told.retain(|k| !again.contains(k)); Ok(())
     }
@@ -464,8 +473,9 @@ impl Mission {
         m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), spent_nano: 0, reported: false, issues: vec![], round, wave, ..t }));
         m.fixing = false;
         next.check_plan()?;
-        // the fixes are planned: the note that asked for them has nothing left to say, delivered or not (it must not start a turn later)
-        next.delivered(&fix_key(milestone, round));
+        // the fixes are planned: the note that asked for them has nothing left to say, delivered or not (it must not start a turn later),
+        // and neither has a reminder of it
+        next.answered(&fix_key(milestone, round));
         *self = next; Ok(())
     }
 
@@ -498,8 +508,9 @@ impl Mission {
             answers: t.answers.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(), ..t }));
         m.wave = wave;
         next.check_plan()?;
-        // the round is planned: the note that asked for it has nothing left to say, delivered or not (it must not start a turn later)
-        next.delivered(&plan_key(&x));
+        // the round is planned: the note that asked for it has nothing left to say, delivered or not (it must not start a turn later),
+        // and neither has a reminder of it
+        next.answered(&plan_key(&x));
         *self = next; Ok(())
     }
     /// The issues the reports of a milestone left open that nobody has answered for, by name (`s1#2`): see `Milestone::unanswered`.
@@ -527,7 +538,7 @@ impl Mission {
                 open.join(", "), if given { ". Nothing was dismissed by this call: name every dismissal again when you close" } else { "" }))
         }
         m.closing = true;
-        next.delivered(&plan_key(&x));
+        next.answered(&plan_key(&x));
         *self = next; Ok(())
     }
 
@@ -591,6 +602,71 @@ impl Mission {
         } else { (last(&x.tasks, Some(x.wave)), brief::round_note(self, &x, said)) };
         self.note(&plan_key(&x), "", &from, &text)
     }
+
+    /// The tasks that are at work by the mission's record while their thread has no turn at work (`running`: whether a thread has one):
+    /// their ids. Such a task has not ended and is not working. The hub's tick looks at each: its thread may wait for its provider, or
+    /// it stopped without ending, and then nothing but the tick would ever say so.
+    pub fn idle(&self, running: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.milestones.iter().flat_map(|m| &m.tasks).filter(|t| t.state == TaskState::Running && !t.thread.is_empty() && !running(&t.thread)).map(|t| t.id.clone()).collect()
+    }
+    /// The key of the note the mission waits for its orchestrator to answer: it is running, `next` says Plan or Fix, and neither the note
+    /// that asks for it (`plan_key` of the milestone at work, or `fix_key` of its fix round) nor a reminder of it waits in the outbox.
+    /// None while one of them is still owed (a note that does not arrive has its own tries, then its own pause), and whenever the
+    /// mission waits for something else. A mission resumed at a fix round was sent no note: it waits on its orchestrator all the same.
+    pub fn waits_on_orchestrator(&self) -> Option<String> {
+        let x = self.milestones.get(self.at)?;
+        let key = match self.next() { Next::Plan(_) => plan_key(x), Next::Fix(..) => fix_key(&x.id, x.round), _ => return None };
+        if self.outbox.iter().any(|n| n.key == key || is_again(&n.key, &key)) { None } else { Some(key) }
+    }
+    /// The key of the reminder of the note `key`, as the mission stands: `again-<key>`, and a new one each time the mission went on after
+    /// a pause (`again-<key>~1`). A reminder is a note of its own, with its own marker and message id, so one that was delivered before a
+    /// pause is not taken for the one owed after it.
+    pub fn again(&self, key: &str) -> String { if self.resumed == 0 { again_key(key) } else { format!("{}~{}", again_key(key), self.resumed) } }
+    /// The orchestrator has not answered the note `key` (`waits_on_orchestrator`): it is owed one reminder (missions/brief.rs
+    /// `again_note`), from the thread the note came from where the mission still knows it (the last task of the round that ended, or of
+    /// the milestone before one that begins with nothing planned), else from its own thread. False: the mission does not wait on that
+    /// note, or it was reminded of it since it last went on, and nothing changed.
+    pub fn note_again(&mut self, key: &str) -> bool {
+        if self.waits_on_orchestrator().as_deref() != Some(key) { return false }
+        let Some(x) = self.milestones.get(self.at) else { return false };
+        let last = |ts: &[Task], wave: Option<u32>| ts.iter().rev().find(|t| !t.thread.is_empty() && wave.map_or(true, |w| t.wave == w)).map(|t| t.thread.clone());
+        let from = match self.next() {
+            Next::Plan(_) if x.tasks.is_empty() => self.at.checked_sub(1).and_then(|i| self.milestones.get(i)).and_then(|p| last(&p.tasks, None)),
+            Next::Plan(_) => last(&x.tasks, Some(x.wave)),
+            _ => None,
+        }.unwrap_or_else(|| self.thread.clone());
+        let text = brief::again_note(self, key);
+        self.note(&self.again(key), "", &from, &text)
+    }
+    /// The orchestrator answered the note `key` (it planned, or closed): the note has nothing left to say, delivered or not, and a
+    /// reminder of it that still waits is not sent late. Only what was delivered is remembered.
+    fn answered(&mut self, key: &str) { self.delivered(key); self.outbox.retain(|n| !is_again(&n.key, key)) }
+}
+/// The key of the note that reminds the orchestrator of the note `key`, which it did not answer (the first: see `Mission::again`).
+pub fn again_key(key: &str) -> String { format!("again-{key}") }
+/// Whether `k` is the key of a reminder of the note `key`, of any time the mission went on.
+fn is_again(k: &str, key: &str) -> bool { k.strip_prefix(again_key(key).as_str()).is_some_and(|r| r.is_empty() || r.starts_with('~')) }
+
+/// What the hub's tick (agents/mission.rs `mission_tick`) remembers from one tick to the next, in memory only: for each thing it found
+/// idle in a mission (a task's thread, the orchestrator under a note it has not answered, a thread waiting for its provider), the ticks
+/// in a row it was found so. Nothing of it is kept in the log: a hub that starts again counts again.
+#[derive(Debug, Default)]
+pub struct Watch { seen: BTreeMap<String, u32> }
+impl Watch {
+    fn name(mission: &str, what: &str) -> String { format!("{mission}|{what}") }
+    /// One tick's findings for a mission (`found`: what is idle now, each by a name of the caller's, each once). Each one's count goes up
+    /// by one and is given back, in `found`'s order; whatever of the mission was not found this tick starts again from nothing.
+    pub fn tick(&mut self, mission: &str, found: &[String]) -> Vec<u32> {
+        let pre = Self::name(mission, "");
+        self.seen.retain(|k, _| !k.starts_with(&pre) || found.iter().any(|f| &k[pre.len()..] == f.as_str()));
+        found.iter().map(|f| { let n = self.seen.entry(Self::name(mission, f)).or_insert(0); *n = n.saturating_add(1); *n }).collect()
+    }
+    /// What was found was acted on: it starts again from nothing.
+    pub fn reset(&mut self, mission: &str, what: &str) { self.seen.remove(&Self::name(mission, what)); }
+    /// The mission is not running any more: nothing of it is counted.
+    pub fn forget(&mut self, mission: &str) { self.tick(mission, &[]); }
+    /// Only these missions are watched (those that are running): what was counted for any other is forgotten.
+    pub fn keep(&mut self, missions: &[String]) { self.seen.retain(|k, _| missions.iter().any(|m| k.starts_with(&Self::name(m, "")))) }
 }
 /// The key of the note that asks for a milestone's fix round: also the tail of its message id (`t:<from>:mi-M1-r1`).
 pub fn fix_key(milestone: &str, round: u32) -> String { format!("{milestone}-r{round}") }
@@ -980,5 +1056,88 @@ mod tests {
         assert!(n.text.starts_with("[Backplane mission m1] Milestone M2 begins: nothing is planned for it yet. It answers for VAL-DRC-001.\n\nWhat milestone M1 delivered:\n- a1 (done): Drew the rail.\n- a2 (done): no report; its last message: drew the MCU\n- b1 (done): no report\n\nNow plan its first round (mission_round"), "{}", n.text);
         m.add_round("M2", vec![task("l1", "layout", &[], &[], &[])]).unwrap(); assert!(m.outbox.is_empty() && m.noted("plan-M2-start"));
         run(&mut m, "l1"); assert!(m.note_plan(&[])); assert_eq!(m.outbox[0].key, "plan-M2-w0");
+    }
+    #[test] fn idle_lists_running_tasks_without_a_turn() {
+        let mut m = demo(); go(&mut m); assert!(m.idle(&|_| false).is_empty(), "nothing is at work yet");
+        m.started("s1", "t-s1").unwrap(); m.started("bom", "t-bom").unwrap();
+        assert_eq!(m.idle(&|_| false), ["s1", "bom"]); assert_eq!(m.idle(&|t| t == "t-s1"), ["bom"], "a thread with a turn at work is not idle"); assert!(m.idle(&|_| true).is_empty());
+        // paused, what was at work still is; a task that has ended, one that waits and one that never had a thread are not listed
+        m.pause("you paused it").unwrap(); assert_eq!(m.idle(&|_| false), ["s1", "bom"]); m.resume().unwrap();
+        m.ended("bom", true, 1).unwrap(); assert_eq!(m.idle(&|_| false), ["s1"]);
+        m.ended("s1", false, 1).unwrap(); assert!(m.idle(&|_| false).is_empty());
+        m.retry("s1").unwrap(); assert!(m.idle(&|_| false).is_empty()); m.started("s1", "").unwrap(); assert!(m.idle(&|_| false).is_empty(), "no thread, nothing to look at");
+    }
+    #[test] fn a_mission_waits_on_its_orchestrator_once_its_note_was_delivered() {
+        let key = |k: &str| Some(k.to_string());
+        let mut m = rounds(); assert_eq!(m.waits_on_orchestrator(), None, "not approved"); go(&mut m); assert_eq!(m.waits_on_orchestrator(), None, "its tasks are to start");
+        run(&mut m, "a1"); m.started("a2", "t-a2").unwrap(); assert_eq!(m.waits_on_orchestrator(), None, "a task is at work"); m.ended("a2", true, 1).unwrap();
+        // the round has ended: while its note is still owed the note's own tries are in charge; delivered, the mission waits on its orchestrator
+        assert!(m.note_plan(&[])); assert_eq!((m.next(), m.waits_on_orchestrator()), (Next::Plan("M1".into()), None), "the note is still owed");
+        m.delivered("plan-M1-w0"); assert_eq!(m.waits_on_orchestrator(), key("plan-M1-w0"));
+        m.pause("you paused it").unwrap(); assert_eq!(m.waits_on_orchestrator(), None, "a paused mission waits for the person"); m.resume().unwrap(); assert_eq!(m.waits_on_orchestrator(), key("plan-M1-w0"));
+        // planned, it waits on its tasks; the next round's end is a note of its own
+        m.add_round("M1", vec![task("b1", "schematic", &[], &[], &[])]).unwrap(); assert_eq!(m.waits_on_orchestrator(), None); run(&mut m, "b1");
+        assert!(m.note_plan(&[])); assert_eq!(m.waits_on_orchestrator(), None); m.delivered("plan-M1-w1"); assert_eq!(m.waits_on_orchestrator(), key("plan-M1-w1"));
+        // closed, it waits on Backplane's checks and then on its validator, not on its orchestrator
+        m.close("M1", vec![]).unwrap(); assert_eq!((m.next(), m.waits_on_orchestrator()), (Next::Validate("M1".into()), None));
+        m.validating("M1", "v1").unwrap(); assert_eq!((m.next(), m.waits_on_orchestrator()), (Next::Wait, None));
+        // a failed validation: the fix note, owed and then delivered; the fixes planned, nothing is owed
+        m.validated("M1", vec!["VAL-SCH-001".into()]).unwrap(); assert!(m.note_fix("M1", "v1", "The cap is missing."));
+        assert_eq!((m.next(), m.waits_on_orchestrator()), (Next::Fix("M1".into(), vec!["VAL-SCH-001".into()]), None), "the fix note is still owed");
+        m.delivered("M1-r1"); assert_eq!(m.waits_on_orchestrator(), key("M1-r1"));
+        m.add_fix("M1", vec![task("f1", "schematic", &[], &[], &[])]).unwrap(); assert_eq!(m.waits_on_orchestrator(), None); run(&mut m, "f1");
+        // the milestone that begins with nothing planned
+        m.validated("M1", vec![]).unwrap(); assert!(m.note_plan(&[])); assert_eq!(m.waits_on_orchestrator(), None); m.delivered("plan-M2-start"); assert_eq!(m.waits_on_orchestrator(), key("plan-M2-start"));
+        // a plan without rounds never waits on its orchestrator between its tasks and its validator
+        let mut d = demo(); go(&mut d); for id in ["s1", "bom", "s2"] { run(&mut d, id) }
+        assert_eq!((d.next(), d.waits_on_orchestrator()), (Next::Validate("M1".into()), None)); d.validating("M1", "v1").unwrap(); assert_eq!((d.next(), d.waits_on_orchestrator()), (Next::Wait, None));
+        // out of fix rounds it pauses, and the person's go sends no note: it waits on its orchestrator all the same
+        d.max_rounds = 1; d.validated("M1", vec!["erc_zero".into()]).unwrap(); d.note_fix("M1", "v1", ""); d.delivered("M1-r1"); d.add_fix("M1", vec![task("f1", "schematic", &[], &[], &[])]).unwrap(); run(&mut d, "f1");
+        d.validated("M1", vec!["erc_zero".into()]).unwrap(); assert_eq!((d.state, d.waits_on_orchestrator()), (State::Paused, None)); assert!(!d.note_fix("M1", "v2", ""));
+        d.resume().unwrap(); assert!(!d.noted("M1-r2")); assert_eq!(d.waits_on_orchestrator(), key("M1-r2"));
+    }
+    #[test] fn an_unanswered_note_is_reminded_once_and_once_more_after_a_resume() {
+        assert_eq!(again_key("plan-M1-w0"), "again-plan-M1-w0"); assert!(is_again("again-M1-r1", "M1-r1") && is_again("again-M1-r1~2", "M1-r1") && !is_again("again-M1-r10", "M1-r1") && !is_again("M1-r1", "M1-r1"));
+        let mut m = rounds(); go(&mut m); run(&mut m, "a1"); run(&mut m, "a2"); assert!(m.note_plan(&[]));
+        assert!(!m.note_again("plan-M1-w0"), "the note itself is still owed"); m.delivered("plan-M1-w0");
+        assert!(!m.note_again("plan-M1-w1") && !m.note_again("M1-r1") && m.outbox.is_empty(), "only the note it waits on");
+        assert!(m.note_again("plan-M1-w0") && !m.note_again("plan-M1-w0"), "one reminder"); let n = m.outbox[0].clone();
+        assert_eq!((n.key.as_str(), n.to.as_str(), n.from.as_str(), n.msg()), ("again-plan-M1-w0", "", "t-a2", "t:t-a2:mi-again-plan-M1-w0".to_string()), "from the thread its note came from, to the orchestrator");
+        assert_eq!(n.text, brief::again_note(&m, "plan-M1-w0")); assert!(n.text.starts_with("[Backplane mission m1] Reminder: round 1 of milestone M1 has ended and nothing was planned after it. Call mission_round now"), "{}", n.text);
+        // while the reminder is owed its own tries are in charge; delivered, the mission waits again, and is not reminded twice
+        assert_eq!(m.waits_on_orchestrator(), None); m.delivered("again-plan-M1-w0"); assert_eq!(m.waits_on_orchestrator(), Some("plan-M1-w0".to_string()));
+        assert!(m.noted(&m.again("plan-M1-w0")) && !m.note_again("plan-M1-w0") && m.outbox.is_empty(), "exactly one reminder per owed note");
+        // the mission paused over it and went on: it may be reminded once more, by a note of its own (a new key, so a new marker and message id)
+        m.pause("the orchestrator did not answer: round 2 of milestone M1 is not planned").unwrap(); assert!(!m.note_again("plan-M1-w0"), "not while it is paused"); m.resume().unwrap();
+        assert_eq!((m.resumed, m.again("plan-M1-w0")), (1, "again-plan-M1-w0~1".to_string())); assert!(!m.noted(&m.again("plan-M1-w0")));
+        assert!(m.note_again("plan-M1-w0") && !m.note_again("plan-M1-w0")); assert_eq!(m.outbox[0].msg(), "t:t-a2:mi-again-plan-M1-w0~1");
+        // a reminder of an earlier time that still waits counts too: paused and resumed again, no second one is queued beside it
+        m.pause("you paused it").unwrap(); m.resume().unwrap(); assert_eq!(m.again("plan-M1-w0"), "again-plan-M1-w0~2"); assert!(m.waits_on_orchestrator().is_none() && !m.note_again("plan-M1-w0") && m.outbox.len() == 1);
+        // answered: the reminder that still waits is not sent late, and only what was delivered is remembered
+        m.add_round("M1", vec![task("b1", "schematic", &[], &[], &[])]).unwrap(); assert!(m.outbox.is_empty()); assert_eq!(m.told, ["plan-M1-w0", "again-plan-M1-w0"]);
+        // closing answers too, and so do planned fixes; a fix round's reminder comes from the orchestrator's own thread (its validator's is not kept)
+        run(&mut m, "b1"); assert!(m.note_plan(&[])); m.delivered("plan-M1-w1"); assert!(m.note_again("plan-M1-w1")); assert_eq!(m.outbox[0].from, "t-b1");
+        m.close("M1", vec![]).unwrap(); assert!(m.outbox.is_empty() && !m.told.iter().any(|k| k.starts_with("again-plan-M1-w1")));
+        m.validated("M1", vec!["VAL-SCH-001".into()]).unwrap(); assert!(m.note_fix("M1", "v1", "The cap is missing.")); m.delivered("M1-r1"); assert!(m.note_again("M1-r1")); let n = m.outbox[0].clone();
+        assert_eq!((n.key.as_str(), n.from.as_str(), n.msg()), ("again-M1-r1~2", "t0", "t:t0:mi-again-M1-r1~2".to_string())); assert!(n.text.contains("Call `mission_fix` now"), "{}", n.text);
+        m.add_fix("M1", vec![task("f1", "schematic", &[], &[], &[])]).unwrap(); assert!(m.outbox.is_empty() && m.noted("M1-r1") && !m.noted("again-M1-r1~2")); run(&mut m, "f1");
+        // a milestone that begins with nothing planned: from the last task of the milestone before it
+        m.validated("M1", vec![]).unwrap(); assert!(m.note_plan(&[])); m.delivered("plan-M2-start"); assert!(m.note_again("plan-M2-start")); assert_eq!(m.outbox[0].msg(), "t:t-f1:mi-again-plan-M2-start~2");
+        // kept as JSON it reads back the same, and a mission kept before this has never gone on after a pause
+        let text = serde_json::to_string(&m).unwrap(); assert!(text.contains("\"resumed\":2"), "{text}"); assert_eq!(serde_json::from_str::<Mission>(&text).unwrap(), m);
+        let old: Mission = serde_json::from_str(r#"{"id":"m2"}"#).unwrap(); assert_eq!((old.resumed, old.again("k")), (0, "again-k".to_string()));
+    }
+    #[test] fn the_tick_counts_what_stays_idle_and_starts_again_when_it_does_not() {
+        assert_eq!((TICK_S, IDLE_TICKS), (60, 3)); assert!(TICK_S * (IDLE_TICKS as u64) >= NOTE_GAP_S, "a note is tried again before its thread is taken for idle");
+        let f = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>(); let mut w = Watch::default();
+        assert_eq!(w.tick("mi1", &f(&["task|t1", "note|plan-M1-w0"])), [1, 1]); assert_eq!(w.tick("mi1", &f(&["note|plan-M1-w0", "task|t1"])), [2, 2], "in the order asked");
+        assert_eq!(w.tick("mi1", &f(&["task|t1"])), [3]); assert_eq!(w.tick("mi1", &f(&["task|t1", "note|plan-M1-w0"])), [4, 1], "not found on one tick, it starts again");
+        // another mission's counts are its own, also when its id begins as this one's does
+        assert_eq!(w.tick("mi10", &f(&["task|t1"])), [1]); assert_eq!(w.tick("mi1", &f(&["task|t1"])), [5]); assert_eq!(w.tick("mi10", &f(&["task|t1"])), [2]);
+        // acted on, a thing starts again; a mission that is not running is forgotten, alone or with every mission that is not kept
+        w.reset("mi1", "task|t1"); assert_eq!(w.tick("mi1", &f(&["task|t1"])), [1]);
+        w.forget("mi10"); assert_eq!(w.tick("mi10", &f(&["task|t1"])), [1]);
+        w.keep(&f(&["mi10"])); assert_eq!(w.tick("mi1", &f(&["task|t1"])), [1]); assert_eq!(w.tick("mi10", &f(&["task|t1"])), [2]);
+        w.keep(&[]); assert_eq!(w.tick("mi10", &f(&["task|t1"])), [1]);
     }
 }
