@@ -701,12 +701,19 @@ struct DMemoryConflict: Decodable, Equatable, Identifiable {
     struct Version: Decodable, Equatable {
         let rn: String
         let preview: String
+        let at: Double?
 
-        private enum CodingKeys: String, CodingKey { case rn, value }
+        var timeLabel: String? {
+            guard let at, at > 0 else { return nil }
+            return Tr.dateTime(ms: at < 100_000_000_000 ? at * 1000 : at)
+        }
+
+        private enum CodingKeys: String, CodingKey { case rn, value, at }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             rn = try c.decode(String.self, forKey: .rn)
+            at = try c.decodeIfPresent(Double.self, forKey: .at)
             let value = try c.decodeIfPresent(DJSON.self, forKey: .value)?.value
             if let text = value as? String { preview = text }
             else if let value, let data = WireJSON.data(value) { preview = String(decoding: data, as: UTF8.self) }

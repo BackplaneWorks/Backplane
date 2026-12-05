@@ -262,6 +262,10 @@ struct DataMemoryConflictCard: View {
             ForEach(Array(card.choices.enumerated()), id: \.element.rn) { index, choice in
                 if let label = choice.label, let version = card.versions.first(where: { $0.rn == choice.rn }) {
                     VStack(alignment: .leading, spacing: 4) {
+                        if let time = version.timeLabel {
+                            Text(time).dui(12).foregroundStyle(BackplaneDesign.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         if !version.preview.isEmpty {
                             Text(version.preview).dui(14).foregroundStyle(BackplaneDesign.dim)
                                 .fixedSize(horizontal: false, vertical: true)

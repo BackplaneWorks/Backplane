@@ -128,13 +128,16 @@ check(WireJSON.decode(frame(#"{"label_key":"onboard.cloud.cost.summary","args":[
 check(WireJSON.decode(frame(#"{"label_key":"onboard.cloud.cost.newer","args":[]}"#), as: DCostCard.self).map { $0.lines == nil } == true, "a cost card this build has no words for draws nothing", "")
 
 let delivery = WireJSON.decode(frame(#"{"state":"home_asleep","label_key":"delivery.home.asleep","args":[{"k":"machine","v":"hub-b"},{"k":"bot","v":"hub-b"}]}"#), as: DDelivery.self)
-let conflict = WireJSON.decode(frame(#"{"key":"Stencil","label_key":"memory.conflict.prompt","args":[{"k":"key","v":"Stencil"},{"k":"first","v":"hub-a"},{"k":"second","v":"hub-b"}],"versions":[{"rn":"1","value":"0.12 mm"},{"rn":"2","value":{"size":2}}],"allowed_actions":[{"id":"keep_version","rn":"1","label_key":"memory.conflict.keep","args":[{"k":"machine","v":"hub-a"}]},{"id":"keep_version","rn":"2","label_key":"memory.conflict.keep","args":[{"k":"machine","v":"hub-b"}]}]}"#), as: DMemoryConflict.self)
+let conflict = WireJSON.decode(frame(#"{"key":"Stencil","label_key":"memory.conflict.prompt","args":[{"k":"key","v":"Stencil"},{"k":"first","v":"hub-a"},{"k":"second","v":"hub-b"}],"versions":[{"rn":"1","value":"0.12 mm","at":1765000000},{"rn":"2","value":{"size":2}}],"allowed_actions":[{"id":"keep_version","rn":"1","label_key":"memory.conflict.keep","args":[{"k":"machine","v":"hub-a"}]},{"id":"keep_version","rn":"2","label_key":"memory.conflict.keep","args":[{"k":"machine","v":"hub-b"}]}]}"#), as: DMemoryConflict.self)
 for (lang, waiting, keep) in [
     ("en", "Waiting for hub-b", "Keep the one from hub-a"),
     ("ja", "hub-b を待機中", "hub-a の内容を残す"),
     ("es", "Esperando a hub-b", "Conservar la de hub-a")
 ] {
     Tr.lang = lang
+    check(conflict?.versions.first?.timeLabel == Tr.dateTime(ms: 1_765_000_000_000),
+          "conflict version timestamp in \(lang)", "")
+    check(conflict?.versions.last?.timeLabel == nil, "a conflict version without a timestamp", "")
     let line = delivery?.line(bot: "Bub")
     check(DThread.modelChip("claude / default / auto") == ["claude", Tr.k("ios.model.default"), Tr.k("model.level.auto")].joined(separator: " / "),
           "model chip settings in \(lang)", "")
