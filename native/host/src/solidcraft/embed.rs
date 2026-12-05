@@ -471,24 +471,56 @@ async fn ensure_active_doc(root: &str, open_reply: &Value, file: &str) -> Option
     None
 }
 /// Ask the live window to show `file` (a tab of its own, made active). The session's `file` follows on success.
-/// When `force_reload` is false and `file` is already open in a tab with an identical on-disk `(len, mtime, ctime)`,
-/// activates that tab directly without re-parsing/re-tessellating from disk; any stamp change or activation error
-/// falls through to a full `doc.open`.
+/// - When `force_reload` is false and `file` is already open in a tab with an identical on-disk `(len, mtime, ctime)`,
+///   activates that tab directly (`document.activate`) without re-parsing/re-tessellating from disk.
+/// - When `force_reload` is true or the file's on-disk stamp changed while already open in a tab, activates the tab
+///   and sends `file.revert_saved` so SolidCraft reloads the revised geometry from disk in place (since `doc.open`
+///   on an already-open path in SolidCraft 0.54+ activates the existing tab without re-reading disk).
 async fn open_in_mode(hub: &Arc<Hub>, root: &str, file: &str, force_reload: bool) -> Result<(), String> {
     let stamp = file_stamp(file);
     let key = path_key(file);
+    let tracked = with(root, |s| {
+        let same_active = same_path(&s.file, file);
+        let tab = s.open_tabs.get(&key).cloned();
+        (same_active, tab)
+    });
     if !force_reload {
-        if let Some(cur_stamp) = stamp {
-            let cached_doc = with(root, |s| {
-                s.open_tabs.get(&key).filter(|(st, id)| *st == cur_stamp && !id.is_empty()).map(|(_, id)| id.clone())
-            });
-            if let Some(doc_id) = cached_doc {
+        if let (Some(cur_stamp), Some((old_stamp, doc_id))) = (stamp, &tracked.1) {
+            if *old_stamp == cur_stamp && !doc_id.is_empty() {
                 if command(root, "document.activate", json!({"document_id": doc_id}), Duration::from_secs(5)).await.is_ok() {
                     with(root, |s| s.file = file.to_string());
                     publish(hub, root).await;
                     return Ok(());
                 }
                 with(root, |s| { s.open_tabs.remove(&key); });
+            }
+        }
+    }
+    let already_open = tracked.0 || tracked.1.is_some();
+    if already_open {
+        let mut activated = tracked.0;
+        if !activated {
+            if let Some((_, ref doc_id)) = tracked.1 {
+                if !doc_id.is_empty() {
+                    activated = command(root, "document.activate", json!({"document_id": doc_id}), Duration::from_secs(5)).await.is_ok();
+                }
+            }
+        }
+        if activated {
+            if let Ok(rev_res) = command(root, "file.revert_saved", json!({}), Duration::from_secs(120)).await {
+                let doc_id = ensure_active_doc(root, &rev_res, file).await;
+                let new_stamp = file_stamp(file).or(stamp);
+                with(root, |s| {
+                    s.file = file.to_string();
+                    if let (Some(st), Some(id)) = (new_stamp, doc_id) {
+                        if s.open_tabs.len() >= 32 { s.open_tabs.clear(); }
+                        s.open_tabs.insert(key, (st, id));
+                    } else {
+                        s.open_tabs.remove(&key);
+                    }
+                });
+                publish(hub, root).await;
+                return Ok(());
             }
         }
     }
@@ -1278,6 +1310,7 @@ mod tests {
                             json!({"ok": true, "id": v["id"], "result": {"document_id": id, "active": true}})
                         }
                         "document.activate" => json!({"ok": true, "id": v["id"], "result": {"ok": true}}),
+                        "file.revert_saved" => json!({"ok": true, "id": v["id"], "result": {"document_id": "doc-a-v2", "active": true}}),
                         _ => json!({"ok": true, "id": v["id"], "result": {}}),
                     };
                     let _ = s.write_all(format!("{res}\n").as_bytes()).await;
@@ -1300,14 +1333,14 @@ mod tests {
         open_in(&hub, &root_str, &fb_s).await.unwrap();
         // 3. Switch back to A unchanged -> fast-path document.activate (zero doc.open!)
         open_in(&hub, &root_str, &fa_s).await.unwrap();
-        // 4. Edit A on disk (size changes) -> MUST invalidate tab cache and call doc.open!
+        // 4. Edit A on disk (size changes) -> MUST invalidate tab cache and reload via file.revert_saved!
         std::fs::write(&fa, b"STEP-A-v2-edited").unwrap();
         open_in(&hub, &root_str, &fa_s).await.unwrap();
-        // 5. reload_file -> ALWAYS forces doc.open even when unchanged!
+        // 5. reload_file -> ALWAYS forces reload via file.revert_saved even when unchanged!
         reload_file(&hub, &root_str, &fa_s).await.unwrap();
 
         let cmds = log.lock().unwrap().clone();
-        assert_eq!(cmds, vec!["doc.open", "doc.open", "document.activate", "doc.open", "doc.open"]);
+        assert_eq!(cmds, vec!["doc.open", "doc.open", "document.activate", "file.revert_saved", "file.revert_saved"]);
 
         with(&root_str, |s| { s.state = "stopped".into(); s.pid = 0; s.open_tabs.clear(); });
         srv.abort();
