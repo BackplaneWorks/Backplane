@@ -265,20 +265,30 @@ internal fun DBar(
 }
 
 @Composable
-private fun BoxScope.ReconnectingPill() {
-    if (DataClient.conn == DataClient.Conn.CONNECTING && DataClient.restartText == null && (DataClient.listsLoaded || DataClient.sections.isNotEmpty() || DataClient.projects.isNotEmpty())) {
-        Row(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 10.dp)
-                .background(dcs.surfaceContainerHigh, CircleShape)
-                .border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape)
-                .padding(horizontal = 10.dp, vertical = 5.dp)
-                .testTag("conn.reconnecting"),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DDot(dwarn, 6); Spacer(Modifier.width(6.dp))
-            DMono(Msg.mobile_conn_reconnecting, dcs.onSurfaceVariant, 11)
+private fun BoxScope.ConnOverlayPill(hub: () -> Unit) {
+    val hasCached = DataClient.listsLoaded || DataClient.sections.isNotEmpty() || DataClient.projects.isNotEmpty() || DataClient.threads.isNotEmpty()
+    if (!hasCached || DataClient.conn == DataClient.Conn.ONLINE || DataClient.restartText != null) return
+    val connecting = DataClient.conn == DataClient.Conn.CONNECTING
+    Row(
+        Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = 10.dp)
+            .background(dcs.surfaceContainerHigh, CircleShape)
+            .border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag(if (connecting) "conn.reconnecting" else "conn.strip"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DDot(if (connecting) dwarn else dcs.error, 6); Spacer(Modifier.width(6.dp))
+        DMono(
+            if (connecting) Msg.mobile_conn_reconnecting else Msg.android_conn_offline,
+            dcs.onSurfaceVariant,
+            11,
+            modifier = Modifier.widthIn(max = 220.dp),
+        )
+        if (!connecting) {
+            Spacer(Modifier.width(8.dp))
+            DMono(Msg.android_hub, dcs.primary, 11, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 2.dp), bold = true)
         }
     }
 }
@@ -310,9 +320,10 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
     // the hub's restart (RestartStrip.kt) says itself here in place of the usual look: while it is away, and its crash note as we join
     val online = DataClient.conn == DataClient.Conn.ONLINE
     val restart = DataClient.restartText
-    val hasCached = DataClient.listsLoaded || DataClient.sections.isNotEmpty() || DataClient.projects.isNotEmpty()
+    val hasCached = DataClient.listsLoaded || DataClient.sections.isNotEmpty() || DataClient.projects.isNotEmpty() || DataClient.threads.isNotEmpty()
     if (online && restart == null) return
-    if (!online && restart == null && DataClient.conn == DataClient.Conn.CONNECTING && hasCached) return
+    // Keep viewport steady (0 px layout jump) when cached content is visible: ConnOverlayPill floats over the list instead of shifting it.
+    if (!online && restart == null && hasCached) return
     Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("conn.strip"), verticalAlignment = Alignment.CenterVertically) {
         DDot(if (online) dcs.primary else if (restart != null || DataClient.conn == DataClient.Conn.CONNECTING) dwarn else dcs.error, 8); Spacer(Modifier.width(8.dp))
         DMono(restart?.let { Tr.t(it) } ?: if (DataClient.conn == DataClient.Conn.CONNECTING) Msg.android_conn_connecting(DataClient.hubName) else Msg.android_conn_offline, dcs.onSurface, 12, Modifier.weight(1f))
@@ -902,7 +913,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                             }
                         }
                     }
-                    ReconnectingPill()
+                    ConnOverlayPill(hub)
                 }
             }
         } else {
@@ -1006,7 +1017,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
             if (DataClient.rooms.isNotEmpty()) { item("rooms") { DMono(Msg.plane_heading_rooms, dfaint, 11, Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, bottom = 4.dp)) }
                 items(DataClient.rooms, key = { "r:${it.id}" }) { r -> SidebarRow("#", r.name, onMachine(Msg.android_kind_room, r.mark), onLong = if (r.delete) ({ roomDelete = r }) else null) { openRoom(r) } } }
         }
-        ReconnectingPill()
+        ConnOverlayPill(hub)
         }
         } // end !sectioned
         // Delete bot (a long press on a bot the hub offers it for): asked first, then `bot.delete`
@@ -1391,19 +1402,22 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             key(DataClient.usingKey, bot.id) { BotTasksPanel(bot.id, thread?.state) }
         }
         PushBar(id, all)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("thread.list"), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
-            if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
-            items(rows, key = { it.id }) { r ->
-                Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
-                when (r) {
-                    // a thought: folded to its first line, opened with a tap, kept open or shut as a run of tool calls is
-                    is DRow.Entry -> if (r.entry.folds) ThoughtRow(id, r.entry, r.entry.id in openRuns) { openRuns = if (r.entry.id in openRuns) openRuns - r.entry.id else openRuns + r.entry.id } else EntryRow(id, r.entry, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
-                    is DRow.Fold -> FoldRow(r.fold, r.fold.id in openRuns) { openRuns = if (r.fold.id in openRuns) openRuns - r.fold.id else openRuns + r.fold.id }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.fillMaxSize().testTag("thread.list"), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
+                if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
+                items(rows, key = { it.id }) { r ->
+                    Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
+                    when (r) {
+                        // a thought: folded to its first line, opened with a tap, kept open or shut as a run of tool calls is
+                        is DRow.Entry -> if (r.entry.folds) ThoughtRow(id, r.entry, r.entry.id in openRuns) { openRuns = if (r.entry.id in openRuns) openRuns - r.entry.id else openRuns + r.entry.id } else EntryRow(id, r.entry, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
+                        is DRow.Fold -> FoldRow(r.fold, r.fold.id in openRuns) { openRuns = if (r.fold.id in openRuns) openRuns - r.fold.id else openRuns + r.fold.id }
+                    }
+                    }
                 }
-                }
+                if (list.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
+                if (thread?.state == "working") item("working") { WorkingRow() }
             }
-            if (list.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
-            if (thread?.state == "working") item("working") { WorkingRow() }
+            ConnOverlayPill(hub)
         }
         DLine()
         if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }

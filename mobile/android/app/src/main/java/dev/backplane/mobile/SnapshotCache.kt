@@ -70,10 +70,12 @@ class SnapshotCache(private val rootDir: File) {
         internal fun safeName(raw: String): String =
             raw.map { if (it.isLetterOrDigit() || it == '.' || it == '-') it else '_' }.joinToString("").take(120)
 
-        internal fun atomicWrite(target: File, text: String): Boolean {
+        private val writeLock = Any()
+
+        internal fun atomicWrite(target: File, text: String): Boolean = synchronized(writeLock) {
             target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, target.name + ".tmp")
-            return runCatching {
+            val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
+            runCatching {
                 tmp.writeText(text, Charsets.UTF_8)
                 if (!tmp.renameTo(target)) {
                     target.delete()
@@ -84,6 +86,12 @@ class SnapshotCache(private val rootDir: File) {
                 tmp.delete()
                 false
             }
+        }
+
+        /** True only when a hub refusal explicitly indicates the thread no longer exists (never transient/auth errors). */
+        fun isUnknownThreadError(message: String?): Boolean {
+            val m = message?.lowercase() ?: return false
+            return "unknown thread" in m || "thread not found" in m || "notfound" in m || "thread deleted" in m
         }
 
         fun entryToJson(o: DEntry, forDisk: Boolean = true): JSONObject = JSONObject()
