@@ -927,6 +927,9 @@ struct Actor {
     /// (`proc::terminate` -> Job Object / process group) if Claude does not acknowledge within `INTERRUPT_GRACE_MS`
     /// (for example while blocked inside a long foreground Bash/tool call).
     interrupt_deadline: Option<(u32, Instant)>,
+    /// The tasks told to stop alone (the panel's Stop on one row: Claude's stop_task) and when each one's wait ends: one still at work then is
+    /// marked `bg::STOP_IGNORED` and the thread says so; the next Stop on it ends the agent's process tree (`task_force`).
+    task_stops: Vec<(String, Instant)>,
 }
 
 /// Default grace period after a soft Claude `interrupt` before escalating to a full process-tree kill.
@@ -956,13 +959,14 @@ async fn recv_opt(r: &mut Option<mpsc::Receiver<String>>) -> Option<Vec<String>>
 async fn exit_opt(r: &mut Option<oneshot::Receiver<Exit>>) -> Result<Exit, oneshot::error::RecvError> { match r { Some(rx) => rx.await, None => std::future::pending().await } }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, task_stops: vec![] } }
 
     async fn run(mut self, mut rx: mpsc::Receiver<Cmd>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1)); tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let pace = self.pacing;
             let esc = self.interrupt_deadline.map(|(_, t)| t);
+            let tsk = self.task_stops.iter().map(|(_, t)| *t).min();
             tokio::select! {
                 c = rx.recv() => match c { None => break, Some(c) => self.cmd(c).await },
                 b = recv_opt(&mut self.lines), if self.lines.is_some() && pace.map_or(true, |t| Instant::now() >= t) => match b {
@@ -972,13 +976,14 @@ impl Actor {
                 e = exit_opt(&mut self.exit), if self.exit.is_some() => { self.exit = None; let e = e.unwrap_or(Exit { code: None, signal: None, stderr: String::new() }); self.gone(e).await }
                 _ = tokio::time::sleep_until(pace.unwrap_or_else(Instant::now).into()), if pace.is_some() => { self.pacing = None }
                 _ = tokio::time::sleep_until(esc.unwrap_or_else(Instant::now).into()), if esc.is_some() => { self.interrupt_escalate(false).await }
+                _ = tokio::time::sleep_until(tsk.unwrap_or_else(Instant::now).into()), if tsk.is_some() => { self.task_stops_due().await }
                 _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() => { self.beat().await }
             }
         }
         self.stop().await;
     }
 
-    async fn stop(&mut self) { self.interrupt_deadline = None; if let Some(p) = self.live_proc.take() { proc::terminate(p.pid, Duration::from_secs(2)) } }
+    async fn stop(&mut self) { self.interrupt_deadline = None; self.task_stops.clear(); if let Some(p) = self.live_proc.take() { proc::terminate(p.pid, Duration::from_secs(2)) } }
 
     /// The speed a turn was started at (`turn.tier.<thread>`: "" Normal, "fast", "ultrafast"), for the thread's usage; Claude's result then says what it ran at (lines.rs).
     async fn tier_set(&mut self, th: &str, mode: &str, now: u64) {
@@ -1047,12 +1052,15 @@ impl Actor {
             Cmd::StopTask { id, reply } => {
                 // only a task this thread lists as at work, and only through the process that runs it
                 let listed = self.cx.bg.iter().any(|l| bg::field(l, 0) == bg::clean(&id) && !bg::ended(l));
+                // a task that already ignored its own stop: this press ends the agent's process tree, the one thing that reaches its children
+                if listed && self.live_proc.is_some() && bg::stop_ignored(&self.cx.bg, &id) { self.task_force().await; let _ = reply.send(Ok(())); return }
                 let r = match (&self.live_proc, listed) {
                     (_, false) => Err("that task is not running".to_string()),
                     (None, _) => Err("the agent's process is gone; its tasks went with it".to_string()),
                     (Some(p), true) => { self.rid += 1; let line = json!({"type":"control_request","request_id":format!("st-{}-{}", now_s(), self.rid),"request":{"subtype":"stop_task","task_id":id}}).to_string();
                         p.input.try_send(line).map_err(|_| "the agent's process is busy; try again".to_string()) }
                 };
+                if r.is_ok() { let id = bg::clean(&id); if !self.task_stops.iter().any(|(x, _)| *x == id) { self.task_stops.push((id, Instant::now() + interrupt_grace())) } }
                 let _ = reply.send(r);
             }
             Cmd::Stop { reply } => { self.cx.running = false; if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); } self.stop().await; self.lines = None; self.exit = None; self.next_ride = false; self.asked.clear(); self.live_proc = None; let _ = reply.send(()); }
@@ -1894,6 +1902,26 @@ impl Actor {
         if let (Some(d), Some(p)) = (self.driver.as_mut(), self.live_proc.as_ref()) { for s in d.on_stop() { let _ = p.input.try_send(s); } }
         if self.codex { self.stop().await; self.lines = None; self.exit = None; self.next_ride = false; self.codex_next().await } // AgentStop ends the process; mail waiting starts the next turn (ride_interrupted_starts)
         else if let Some(p) = &self.live_proc { self.interrupt_deadline = Some((p.pid, Instant::now() + interrupt_grace())); }
+    }
+
+    /// The wait of a task's own stop is over: one that ended (or left the list) is forgotten; one still at work is marked and the thread says so.
+    /// Nothing is killed here: the hub knows the agent's process, not its task's, so ending it takes the whole tree and is the person's press.
+    async fn task_stops_due(&mut self) {
+        let t = Instant::now();
+        let asked: Vec<String> = self.task_stops.iter().filter(|(_, at)| *at <= t).map(|(id, _)| id.clone()).collect();
+        self.task_stops.retain(|(_, at)| *at > t);
+        let now = now_s(); let mut ev = vec![];
+        for id in bg::stops_due(&self.cx.bg, &asked) {
+            let title = self.cx.bg.iter().find(|l| bg::field(l, 0) == id).map(|l| bg::work_title(l)).unwrap_or_else(|| id.clone());
+            ev.extend(self.cx.bg_doing(&id, bg::STOP_IGNORED, now));
+            ev.push(json!({"$":"ActivityLogged","thread":self.th,"act":hub_id("st", now, self.ag.seq()),"tone":"warn","kind":"stop","summary":format!("\u{201C}{}\u{201D} did not stop when asked and may still be running. Stop on it again ends the agent's process and every task it started.", title.chars().take(80).collect::<String>()),"at":now}));
+        }
+        if !ev.is_empty() { self.commit(ev).await }
+    }
+    /// The second Stop on a task that ignored the first: the turn, if one runs, is stopped as Stop does, and the process tree goes at once.
+    async fn task_force(&mut self) {
+        if self.cx.running { self.interrupt().await }
+        if self.live_proc.is_some() { self.interrupt_escalate(true).await }
     }
 
     /// Escalate an unacknowledged Claude Stop (or a second Stop / Stop during hung background shells) to a full process-tree termination.
