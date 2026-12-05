@@ -22,7 +22,7 @@ const NO_HELPER: &str = "the Backplane browser could not start: no backplane-bro
 pub const PREVIEW: &[&str] = &["preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status"];
 
 #[derive(Default)]
-struct St { input: Option<mpsc::Sender<String>>, pending: HashMap<u64, oneshot::Sender<String>>, next: u64, gen: u64, drive: HashMap<String, String>, tabs: HashMap<String, String>, cast: HashMap<String, std::time::Instant> , downloads: Vec<(String, PathBuf, String)>}
+struct St { input: Option<mpsc::Sender<String>>, pending: HashMap<u64, oneshot::Sender<String>>, next: u64, gen: u64, drive: HashMap<String, String>, tabs: HashMap<String, String>, cast: HashMap<String, std::time::Instant>, far_watchers: HashMap<(String, String), (std::time::Instant, Option<std::time::Instant>)>, downloads: Vec<(String, PathBuf, String)> }
 pub struct Browser { hub: Arc<Hub>, st: Mutex<St>, exe: Option<PathBuf>, events: tokio::sync::broadcast::Sender<Value> }
 
 static BROWSERS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Browser>>>> = OnceLock::new();
@@ -149,10 +149,39 @@ impl Browser {
         if let Some(ev) = o.get("event").and_then(Value::as_str) {
             let page = o.get("page").and_then(Value::as_str).unwrap_or("");
             match ev {
-                "frame" => if o.get("page").is_some() { self.hub.push_all(&json!({"t":"shot","bot":page,"n":o.get("n").cloned().unwrap_or(json!(0))})); },
+                "frame" => if o.get("page").is_some() {
+                    let n = o.get("n").cloned().unwrap_or(json!(0));
+                    self.hub.push_all(&json!({"t":"shot","bot":page,"n":n}));
+                    let links: Vec<String> = {
+                        let mut st = self.st.lock().await;
+                        let now = std::time::Instant::now();
+                        st.far_watchers.retain(|_, (seen, _)| now.duration_since(*seen) < Duration::from_secs(5));
+                        let mut out = Vec::new();
+                        for ((p, link), (_, last)) in st.far_watchers.iter_mut() {
+                            if p == page && last.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(80)) {
+                                *last = Some(now);
+                                out.push(link.clone());
+                            }
+                        }
+                        out
+                    };
+                    for link in links {
+                        crate::net::peerws::send_json(&self.hub.cfg.home, &link, &json!({"k":"browser_shot","bot":page,"n":n}));
+                    }
+                },
                 "tabs" => {
-                    { let mut st = self.st.lock().await; if st.tabs.contains_key(page) || st.tabs.len() < MAX_OWNERS { st.tabs.insert(page.to_string(), o.to_string()); } }
-                    if !self.hub.set_info(&format!("browser.tabs.{page}"), &o.to_string()).await { eprintln!("term: info browser.tabs.{page} refused (bounded)") }
+                    let serialized = o.to_string();
+                    let changed = {
+                        let mut st = self.st.lock().await;
+                        let same = st.tabs.get(page).is_some_and(|prev| prev == &serialized);
+                        if st.tabs.contains_key(page) || st.tabs.len() < MAX_OWNERS { st.tabs.insert(page.to_string(), serialized.clone()); }
+                        !same
+                    };
+                    if !self.hub.set_info(&format!("browser.tabs.{page}"), &serialized).await { eprintln!("term: info browser.tabs.{page} refused (bounded)") }
+                    if changed && !page.is_empty() && !crate::net::far::is(page) {
+                        let (hub, ann) = (self.hub.clone(), json!({"bot": page, "tabs": serialized}));
+                        tokio::spawn(async move { hub.far_announce("browser.tabs", &ann).await });
+                    }
                 }
                 "record" | "navigated" | "load" | "shield-click" | "engine" => { let _ = self.events.send(o.clone()); }
                 "download" => self.take_download(page, &o).await,
@@ -205,6 +234,17 @@ impl Browser {
     pub fn events(&self) -> tokio::sync::broadcast::Receiver<Value> { self.events.subscribe() }
     /// Whether the agent may use `owner`'s page now (tests and the teach driver).
     pub async fn agent_drives_ok(&self, owner: &str) -> bool { self.st.lock().await.drive.get(owner).map_or(true, |m| m.is_empty()) }
+    /// Record a remote linked hub watching `owner`'s browser frames (5 s lease) so `frame` events push 0-RTT `browser_shot` notifications over `/far/ws`.
+    pub async fn note_far_watcher(&self, owner: &str, link: &str) {
+        if owner.is_empty() || link.is_empty() { return }
+        let mut st = self.st.lock().await;
+        let now = std::time::Instant::now();
+        st.far_watchers.retain(|_, (seen, _)| now.duration_since(*seen) < Duration::from_secs(5));
+        if st.far_watchers.len() < MAX_OWNERS {
+            let entry = st.far_watchers.entry((owner.to_string(), link.to_string())).or_insert((now, None));
+            entry.0 = now;
+        }
+    }
     /// The latest `tabs` event of a page (what `browser.tabs.<page>` info carries).
     pub async fn tabs_of(&self, page: &str) -> Option<String> { self.st.lock().await.tabs.get(page).cloned() }
     }
@@ -234,8 +274,12 @@ pub fn content(line: &str) -> (bool, Vec<Value>) {
 pub async fn preview(hub: &Arc<Hub>, thread: &str, name: &str, args: &Value) -> (bool, Value) {
     let blocks = |ok: bool, b: Vec<Value>| (ok, json!({ "$content": b }));
     let Some(b) = get(hub) else { return blocks(false, vec![json!({"type":"text","text":"no browser in this Backplane"})]) };
-    // preview_open / preview_navigate bring the Browser tab forward in the thread's viewer, as the call starts
-    if matches!(name, "preview_open" | "preview_navigate") { hub.push_all(&json!({"t":"view","thread":thread,"kind":"browser","path":""})); }
+    // preview_open / preview_navigate bring the Browser tab forward in the thread's viewer, as the call starts (and on paired machines)
+    if matches!(name, "preview_open" | "preview_navigate") {
+        hub.push_all(&json!({"t":"view","thread":thread,"kind":"browser","path":""}));
+        let (h, ann) = (hub.clone(), json!({"thread": thread, "path": "", "kind": "browser"}));
+        tokio::spawn(async move { h.far_announce("viewer.show", &ann).await });
+    }
     let line = b.ask_as(thread, &name[8..], args, true).await;
     let (ok, bl) = content(&line); blocks(ok, bl)
 }

@@ -486,7 +486,14 @@ impl Backplane {
             let Some(t) = self.screens.attacher.target.clone() else { return };
             let (base, tok) = (t.base(), t.token.clone());
             let o = owner.clone(); let hubtx = self.tx.clone();
-            let page = cx.new(move |cx| crate::viewers::browser::BrowserPage::new(cx, base, o, tok, hubtx));
+            let cached_tabs = self.screens.browser_tabs.get(&owner).cloned();
+            let cached_taken = self.screens.browser_drive.get(&owner).is_some_and(|m| !m.is_empty());
+            let page = cx.new(move |cx| {
+                let mut p = crate::viewers::browser::BrowserPage::new(cx, base, o, tok, hubtx);
+                if let Some(tabs) = cached_tabs { p.set_tabs(&tabs, cx); }
+                if cached_taken { p.set_taken(true, cx); }
+                p
+            });
             self.screens.browser = Some((owner, page));
         }
         let light = self.light();

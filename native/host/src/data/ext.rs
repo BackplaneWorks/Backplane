@@ -888,7 +888,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 Ok(json!({"parts":paths.iter().filter(|p| crate::files::fm::is_cad(p)).collect::<Vec<_>>(),"renders":paths.iter().filter(|p| !crate::files::fm::is_cad(p)).collect::<Vec<_>>(),"primary":s(&res, "primary")}))
             }
             _ => { // browser
-                if !hub.model().await.threads.get(th).map_or(false, |t| !t.deleted) { return Err(err("unknown thread")) }
+                if !known_any(hub, &*hub.model().await, th) { return Err(err("unknown thread")) }
                 for q in browser_requests(th, p).map_err(|e| err(&e))? { rpc(hub, c, "bots.browser", q).await?; }
                 Ok(json!({}))
             }

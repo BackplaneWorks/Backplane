@@ -397,6 +397,26 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
             if !g("thread").is_empty() && !g("kind").is_empty() { hub.push_all(&json!({"t":"view","thread": far::id(&link, &g("thread")),"path": g("path"),"kind": g("kind")})); }
             return json_reply(&json!({"t":"reply","ok":true}))
         }
+        // a paired machine viewing a thread's browser here: newest JPEG frame + tabs metadata
+        "browser.screen" => return json_reply(&crate::term::driver::far_screen(hub, &link, p["bot"].as_str().unwrap_or("")).await),
+        // a paired machine's browser tabs changed: mirror under `browser.tabs.<link>~<bot>` so rail badges and tab strips stay live
+        "browser.tabs" => {
+            let bot = p["bot"].as_str().unwrap_or("");
+            let tabs = p["tabs"].as_str().unwrap_or("");
+            if !bot.is_empty() && !far::is(bot) && crate::term::teach::part_ok(bot, false) {
+                let _ = hub.set_info(&format!("browser.tabs.{}", far::id(&link, bot)), tabs).await;
+            }
+            return json_reply(&json!({"t":"reply","ok":true}))
+        }
+        // a paired machine's browser drive state changed ("" / "takeover" / "teach"): mirror under `drive.<link>~<bot>` so Hand back stays in sync
+        "browser.drive" => {
+            let bot = p["bot"].as_str().unwrap_or("");
+            let drive = p["drive"].as_str().unwrap_or("");
+            if !bot.is_empty() && !far::is(bot) && crate::term::teach::part_ok(bot, false) && matches!(drive, "" | "takeover" | "teach") {
+                let _ = hub.set_info(&format!("drive.{}", far::id(&link, bot)), drive).await;
+            }
+            return json_reply(&json!({"t":"reply","ok":true}))
+        }
         _ => {}
     }
     if m == "bots.mesh_code" { return super::mesh::serve_code(sync, hub, &o.get("p").cloned().unwrap_or(Value::Null)).await }

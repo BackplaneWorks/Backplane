@@ -835,6 +835,7 @@ pub fn reply_error(x: &Value) -> String {
 /// The hub answered a direct request: a secret's outcome is shown by the client (`secret-sent` shuts the box, `secret-err` says why).
 pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) {
     if tag == "browser" { if !ok { if let Some((_, page)) = &this.screens.browser { let page = page.clone(); page.update(cx, |p, cx| p.open_failed(why, cx)); } } return; }
+    if tag == "cef" { if !ok { if let Some((_, page)) = &this.screens.browser { let page = page.clone(); page.update(cx, |p, cx| p.cef_attach_failed(why, cx)); } } return; }
     if tag.starts_with("hook") { return super::bots::hook_done(this, tag, ok, why, cx); }
     if tag == "signin" || tag == "signin-code" {
         if ok { if let Some(input) = this.screens.fields.get(if tag == "signin" { "sikeys" } else { "sicode" }).map(|s| s.input.clone()) { input.update(cx, |i, cx| i.set(String::new(), cx)); } }

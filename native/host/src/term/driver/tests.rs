@@ -195,3 +195,46 @@ fn dir_handle(p: &std::path::Path) -> std::fs::File {
     let r = call("/bots/b1/screen.jpg".into()).await; assert_eq!((r.status, r.ctype.as_str(), r.body.as_slice()), ("200 OK", "image/jpeg", &b"FRAME"[..])); assert!(r.extra.contains("no-store"));
     for bad in ["/bots/../screen.jpg", "/bots/a%2fb/screen.jpg", "/bots//screen.jpg"] { assert_eq!(call(bad.into()).await.status, "404 Not Found", "{bad}") }
 }
+
+/// Remote clients (macOS connected to a remote Linux hub) must never attach their own loopback CEF port to the hub,
+/// but can open/navigate/drag/click/type/handback the hub's browser directly so both user and agent share one page.
+#[tokio::test] async fn remote_client_cannot_attach_loopback_cef_but_can_drive_and_hand_back_hub_browser() {
+    let (hub, d, log, _tmp) = setup("remote-attach").await;
+    let h = hub.rpc_for("bots.browser").unwrap();
+    let remote_id = hub.fresh_client();
+    let local_id = hub.fresh_client();
+    let _remote_ob = hub.attach(remote_id);
+    let _local_ob = hub.attach(local_id);
+    crate::settings::signin_remote::note_local(local_id);
+
+    // 1. Remote direct client cannot attach a loopback CEF endpoint (its 127.0.0.1 is not the hub's machine)
+    let r = h.call(&hub, &Caller { gen: "1".into(), client: remote_id }, &json!(1), "bots.browser", &json!({"bot":"b1","op":"attach","endpoint":"http://127.0.0.1:9222"})).await;
+    assert_eq!(r[0]["ok"], false);
+    assert!(r[0]["error"].as_str().unwrap().contains("only available on the hub's own machine"), "{r:?}");
+
+    // 2. A `/far/rpc` peer call cannot attach either
+    let r_far = h.call(&hub, &Caller { gen: "far".into(), client: hub.fresh_client() }, &json!(2), "bots.browser", &json!({"bot":"b1","op":"attach","endpoint":"http://127.0.0.1:9222"})).await;
+    assert_eq!(r_far[0]["ok"], false);
+    assert!(r_far[0]["error"].as_str().unwrap().contains("only available on the hub's own machine"), "{r_far:?}");
+
+    // 3. Local loopback view client CAN attach its embedded CEF
+    let r_local = h.call(&hub, &Caller { gen: "1".into(), client: local_id }, &json!(3), "bots.browser", &json!({"bot":"b1","op":"attach","endpoint":"http://127.0.0.1:9222"})).await;
+    assert!(r_local.is_empty(), "local attach proceeds asynchronously to the helper: {r_local:?}");
+
+    // 4. Remote client takes over, drags a slider CAPTCHA (down/move/up) and right-clicks, then hands back to the agent
+    let remote_caller = Caller { gen: "1".into(), client: remote_id };
+    assert_eq!(h.call(&hub, &remote_caller, &json!(4), "bots.browser", &json!({"bot":"b1","op":"takeover"})).await[0]["ok"], true);
+    assert!(hub.view_info_frame().unwrap()["info"]["drive.b1"] == "takeover", "joining/returning clients see active takeover state");
+    let (ok_during, _) = super::super::browser::preview(&hub, "b1", "preview_status", &json!({})).await;
+    assert!(!ok_during, "agent is paused while remote user solves CAPTCHA/logs in");
+    assert_eq!(h.call(&hub, &remote_caller, &json!(5), "bots.browser", &json!({"bot":"b1","op":"mouse","type":"down","x":100,"y":200})).await[0]["ok"], true);
+    assert_eq!(h.call(&hub, &remote_caller, &json!(6), "bots.browser", &json!({"bot":"b1","op":"mouse","type":"move","x":400,"y":200})).await[0]["ok"], true);
+    assert_eq!(h.call(&hub, &remote_caller, &json!(7), "bots.browser", &json!({"bot":"b1","op":"mouse","type":"up","x":400,"y":200})).await[0]["ok"], true);
+    assert_eq!(h.call(&hub, &remote_caller, &json!(8), "bots.browser", &json!({"bot":"b1","op":"click","x":500,"y":500,"button":"right"})).await[0]["ok"], true);
+    assert!(wait(10, || sent(&log).iter().any(|r| r["op"] == "click" && r["button"] == "right")).await, "right-click button reaches helper");
+    assert_eq!(h.call(&hub, &remote_caller, &json!(9), "bots.browser", &json!({"bot":"b1","op":"handback"})).await[0]["ok"], true);
+    assert!(d.br.agent_drives_ok("b1").await);
+    let (ok_after, _) = super::super::browser::preview(&hub, "b1", "preview_status", &json!({})).await;
+    assert!(ok_after, "agent resumes on the exact same page after handback");
+    crate::settings::signin_remote::forget(local_id);
+}

@@ -63,6 +63,9 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
             let saved_drafts = crate::screens::drafts::load(&drafts_path);
             this.screens.attacher.target = new_target.clone();
             this.screens.attacher.show("");
+            this.screens.browser = None;
+            this.screens.browser_tabs.clear();
+            this.screens.browser_drive.clear();
             this.screens.images = Default::default();
             crate::screens::place::retarget(&token_file);
             this.screens.drafts.retarget(drafts_path.clone(), saved_drafts.clone());
