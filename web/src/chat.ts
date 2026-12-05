@@ -464,6 +464,8 @@ export class ChatView {
   private scrollEl: HTMLElement;
   private listEl: HTMLElement;
   private taskHost: HTMLElement;
+  private grantNoticeHost: HTMLElement;
+  private grantNotice: { threadId: string; text: string } | null = null;
   private topSpacerEl: HTMLElement;
   private bottomSpacerEl: HTMLElement;
   private olderBtn: HTMLButtonElement;
@@ -566,9 +568,50 @@ export class ChatView {
 
     this.taskHost = document.createElement("div");
     this.taskHost.className = "bp-chat-tasks";
+    this.grantNoticeHost = document.createElement("div");
+    this.grantNoticeHost.className = "bp-chat-grant-notice";
     attachTimelineCopyHandler(this.scrollEl);
-    this.scrollEl.append(this.olderBtn, this.listEl, this.taskHost);
+    this.scrollEl.append(this.olderBtn, this.listEl, this.taskHost, this.grantNoticeHost);
     container.append(this.bannerEl, this.pushBannerEl, this.scrollEl);
+  }
+
+  private renderGrantNotice(): void {
+    this.grantNoticeHost.replaceChildren();
+    const cur = this.grantNotice;
+    if (!cur || cur.threadId !== (this.thread?.id || "")) return;
+    const bar = document.createElement("div");
+    bar.className = "bp-ask-card";
+    bar.setAttribute("data-testid", "grant-notice-banner");
+    bar.style.display = "flex";
+    bar.style.flexDirection = "row";
+    bar.style.alignItems = "center";
+    bar.style.justifyContent = "space-between";
+    bar.style.gap = "12px";
+    const msg = document.createElement("span");
+    msg.className = "bp-approval-outcome";
+    msg.textContent = cur.text;
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.alignItems = "center";
+    actions.style.gap = "8px";
+    const changeBtn = document.createElement("button");
+    changeBtn.type = "button";
+    changeBtn.className = "bp-task-btn";
+    changeBtn.textContent = changeLinkLabel();
+    changeBtn.addEventListener("click", () => this.cb.onOpenPermissions?.());
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "bp-task-btn";
+    dismissBtn.setAttribute("aria-label", "Dismiss");
+    dismissBtn.textContent = "×";
+    dismissBtn.addEventListener("click", () => {
+      this.grantNotice = null;
+      this.renderGrantNotice();
+    });
+    actions.append(changeBtn, dismissBtn);
+    bar.append(msg, actions);
+    this.grantNoticeHost.appendChild(bar);
+    this.scrollToBottom();
   }
 
   /** Render remote bot task rows + optional pre-dispatch sentence inside the conversation timeline. */
@@ -723,6 +766,10 @@ export class ChatView {
     unanswered: UnansweredNotice | null,
   ): void {
     const switching = (this.thread?.id ?? "") !== (thread?.id ?? "");
+    if (switching && this.grantNotice && this.grantNotice.threadId !== (thread?.id ?? "")) {
+      this.grantNotice = null;
+      this.renderGrantNotice();
+    }
     if (switching) {
       this.resetRowCaches();
       this.openFolds.clear();
@@ -1446,7 +1493,7 @@ export class ChatView {
             btn.className = "bp-ask-opt-btn";
             const lbl = document.createElement("span");
             lbl.className = "bp-ask-opt-label";
-            lbl.textContent = opt.id === "session" ? sessionButtonLabel(tool) : opt.label;
+            lbl.textContent = opt.id === "session" ? sessionButtonLabel(tool) : trs(opt.label);
             btn.appendChild(lbl);
             btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
             opts.appendChild(btn);
@@ -1470,36 +1517,9 @@ export class ChatView {
               params: ApprovalDecideParams,
               noticeText: string,
             ) => {
+              this.grantNotice = { threadId: this.thread?.id || "", text: noticeText };
+              this.renderGrantNotice();
               void this.cb.onDecideApproval?.(params);
-              card.replaceChildren();
-              const resolvedRow = document.createElement("div");
-              resolvedRow.style.display = "flex";
-              resolvedRow.style.alignItems = "center";
-              resolvedRow.style.justifyContent = "space-between";
-              resolvedRow.style.gap = "12px";
-              const msg = document.createElement("span");
-              msg.className = "bp-approval-outcome";
-              msg.textContent = noticeText;
-              resolvedRow.appendChild(msg);
-              const actions = document.createElement("div");
-              actions.style.display = "flex";
-              actions.style.alignItems = "center";
-              actions.style.gap = "8px";
-              const changeBtn = document.createElement("button");
-              changeBtn.type = "button";
-              changeBtn.className = "bp-task-btn";
-              changeBtn.textContent = changeLinkLabel();
-              changeBtn.addEventListener("click", () => this.cb.onOpenPermissions?.());
-              actions.appendChild(changeBtn);
-              const dismissBtn = document.createElement("button");
-              dismissBtn.type = "button";
-              dismissBtn.className = "bp-task-btn";
-              dismissBtn.setAttribute("aria-label", "Dismiss");
-              dismissBtn.textContent = "×";
-              dismissBtn.addEventListener("click", () => card.remove());
-              actions.appendChild(dismissBtn);
-              resolvedRow.appendChild(actions);
-              card.appendChild(resolvedRow);
             };
 
             const nowMs = Date.now();
@@ -1543,6 +1563,7 @@ export class ChatView {
               menu.style.display = open ? "flex" : "none";
               longerBtn.setAttribute("aria-expanded", open ? "true" : "false");
               longerBtn.textContent = longerButtonLabel(open);
+              if (open) this.scrollToBottom();
             });
             opts.appendChild(longerBtn);
             longerMenu = menu;
@@ -1553,7 +1574,7 @@ export class ChatView {
             btn.className = "bp-ask-opt-btn";
             const lbl = document.createElement("span");
             lbl.className = "bp-ask-opt-label";
-            lbl.textContent = opt.label;
+            lbl.textContent = trs(opt.label);
             btn.appendChild(lbl);
             btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
             opts.appendChild(btn);
