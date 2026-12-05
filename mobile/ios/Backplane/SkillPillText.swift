@@ -314,13 +314,13 @@ final class SkillTextUIView: UIView {
 private struct SkillTextRep: UIViewRepresentable {
     let text: String
     let size: CGFloat
-    let skills: [String: DRef]
+    let skills: [String: DWordRef]
     let lang: String
-    let onPill: (DRef, CGRect) -> Void
+    let onPill: (DWordRef, CGRect) -> Void
     let onLink: (URL) -> Void
 
     /// The message as DLinkText draws it (the system face, links in the accent colour and underlined), its skills' words as pills.
-    static func attributed(_ text: String, size: CGFloat, skills: [String: DRef]) -> NSAttributedString {
+    static func attributed(_ text: String, size: CGFloat, skills: [String: DWordRef]) -> NSAttributedString {
         let font = UIFont.systemFont(ofSize: size)
         let out = NSMutableAttributedString()
         for run in dLinkRuns(text) {
@@ -366,7 +366,7 @@ private struct SkillTextRep: UIViewRepresentable {
 /// A person's message with `$skill` words (`skills`, by the word as written): DLinkText with each of them a pill. A tap on a pill shows its card.
 struct DSkillText: View {
     let text: String
-    let skills: [String: DRef]
+    let skills: [String: DWordRef]
     var thread = ""
     var body: some View {
         DSkillTextBody(text: text, skills: skills)
@@ -376,11 +376,11 @@ struct DSkillText: View {
 
 private struct DSkillTextBody: View {
     let text: String
-    let skills: [String: DRef]
+    let skills: [String: DWordRef]
     @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 15
     @Environment(\.openURL) private var openURL
     @State private var shown = false
-    @State private var card: DRef?   // the pill tapped last: kept while its card closes
+    @State private var card: DWordRef?   // the pill tapped last: kept while its card closes
     @State private var at = CGRect.zero
     var body: some View {
         SkillTextRep(text: text, size: size, skills: skills, lang: Tr.lang, onPill: { r, rect in at = rect; card = r; shown = true }, onLink: { openURL($0) })
@@ -393,7 +393,7 @@ private struct DSkillTextBody: View {
 
 /// What a tap on a pill says: the skill's name, how the thread's agent has it, and its description.
 struct DSkillCard: View {
-    let ref: DRef
+    let ref: DWordRef
     private var state: String { Tr.k(ref.missing ? "skill.pill.missing" : ref.state == "file" ? "skill.pill.file" : "skill.pill.ok") }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

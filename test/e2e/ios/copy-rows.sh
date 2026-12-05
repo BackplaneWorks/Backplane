@@ -2,6 +2,7 @@
 # The copy button and Run in terminal on an iOS simulator on the Mac, headless (simctl only), through real taps (XCUITest CopyRows) against a private hub on a
 # temp home here: test/e2e/ios/copy-rows.sh HUB_BIN [OUT] [TEST...]   TEST: test_copy_rows (default) and/or test_copy_shot
 #   CLASS (default CopyRows): another XCUITest class on the same hub (reply-rows.sh: ReplyRows)
+#   HUBJS (default copy-hub.mjs): another private hub beside this script (skill-pills.sh: skill-hub.mjs)
 #   the hub: copy-hub.mjs (a project thread, the uberbot Bub's chat, the bot Pip's chat and a room, each with the same reply); its control port: f-ctl.mjs
 #   (PORT+1, /find for the markers Run in terminal writes); both reach the simulator through ssh -R. The app is built on the Mac from this checkout
 #   (mobile/ios, DATA_APP Debug). Take the work_run lock mac-heavy around it; the Mac side holds its lockf too. Stops what it started, by pid.
@@ -14,7 +15,7 @@ M=${MAC_SSH:-$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-
 . "$ROOT/test/e2e/lib/own-group.sh"; rm -rf "$OUT"/*; pids=()
 stop() { curl -s -m3 "http://127.0.0.1:$((PORT+1))/stop" >/dev/null 2>&1; sleep 1; for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; own_stop; }
 trap stop EXIT; trap "exit 143" INT TERM HUP
-own bun "$ROOT/test/e2e/ios/copy-hub.mjs" "$HUB" "$OUT/hub" "$PORT" > "$OUT/hub.out" 2>&1; pids+=($!)
+own bun "$ROOT/test/e2e/ios/${HUBJS:-copy-hub.mjs}" "$HUB" "$OUT/hub" "$PORT" > "$OUT/hub.out" 2>&1; pids+=($!)
 for _ in $(seq 60); do [ -f "$OUT/hub/state.json" ] && break; sleep 1; done
 [ -f "$OUT/hub/state.json" ] || { echo "the hub did not start"; tail -5 "$OUT/hub.out"; exit 1; }
 own bun "$ROOT/test/e2e/ios/f-ctl.mjs" "$HUB" "$OUT" "$PORT" > "$OUT/ctl.log" 2>&1; pids+=($!)
@@ -45,12 +46,12 @@ rc=\$?; kill -INT \$REC 2>/dev/null; wait \$REC 2>/dev/null
 rm -f c-token; xcrun simctl shutdown \$U 2>/dev/null; exit \$rc
 '" 2>&1 | tail -15 | tee "$OUT/run.log"; rc=${PIPESTATUS[0]}
 RSYNC_RSH=$M rsync -a hs-mac-mini:$MAC_DIR/c-out/ "$OUT/"
-for j in "$OUT"/copy-rows.json "$OUT"/copy-shot.json "$OUT"/reply-rows.json; do [ -f "$j" ] || continue; python3 - "$j" <<'PY' 2>&1 | tee -a "$OUT/run.log"
+for j in "$OUT"/copy-rows.json "$OUT"/copy-shot.json "$OUT"/reply-rows.json "$OUT"/skill-pills.json; do [ -f "$j" ] || continue; python3 - "$j" <<'PY' 2>&1 | tee -a "$OUT/run.log"
 import json,sys
 r=json.load(open(sys.argv[1])); print(r["journey"], "status", r.get("status"))
 for s in r["metrics"]["steps"]: print(" ", "ok  " if s.get("ok") else "FAIL", s["do"])
 for n in r.get("notes", [])[:-1]: print("  note", n[:240])
 PY
 done
-[ -n "$(ls "$OUT"/copy-*.json "$OUT"/reply-*.json 2>/dev/null)" ] || { [ "$rc" = 0 ] && rc=5; }
+[ -n "$(ls "$OUT"/copy-*.json "$OUT"/reply-*.json "$OUT"/skill-*.json 2>/dev/null)" ] || { [ "$rc" = 0 ] && rc=5; }
 echo "xcodebuild exit $rc"; exit "$rc"

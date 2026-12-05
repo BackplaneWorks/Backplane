@@ -1,0 +1,110 @@
+import XCTest
+
+// `$skill` pills on the iOS simulator (feature `skillrefs`, docs/PHONE-DATA.md, Skill pills), through real taps and typing, against a private hub whose
+// project has the skill `pdf-tools` (skill-hub.mjs, run by skill-pills.sh). Thread t5 holds a message naming `$pdf-tools` (the agent loads it),
+// `$cdx-notes` (read from its file), `$made-up-skill` (no skill) and `$HOME` (no word of the hub's). What a pill is cannot be read from the text
+// view's value, which stays the text as written; it is read from what the keyboard does to it: one Backspace after a pill takes the whole word.
+final class SkillPillRows: XCTestCase {
+    var d: Driver!
+    override func setUp() { continueAfterFailure = true }
+
+    func test_skill_pills() {
+        d = Driver("skill-pills"); defer { d.finish() }
+        d.app.terminate()
+        d.app.launchArguments = ["-app.alerts", "<false/>"]
+        d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "t5"]
+        d.app.launch()
+        let composer = d.el("thread.composer")
+        _ = composer.waitForExistence(timeout: 40)
+        func draft() -> String { (composer.value as? String) ?? "" }
+        func back(_ n: Int = 1) { composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: n)) }
+        func clear() { let n = draft().count; if n > 0 { back(n + 2) } }
+
+        // a sent message: every word the hub gave a ref for is a pill, said as "Skill name"; $HOME stays text
+        let said = "Skill pdf-tools first, then Skill made-up-skill and Skill cdx-notes for the notes. $HOME stays as it is, and Skill pdf-tools again."
+        let msg = d.label("Skill pdf-tools first")
+        d.step("the message's skill words are pills", timeout: 40, act: {}, expect: { msg.exists && msg.label == said })
+        if msg.exists && msg.label != said { d.note("the message says: \(msg.label)") }
+        d.shot("sent-light")
+
+        // a tap on a pill: its card, with how the agent has the skill and its description
+        let card = d.el("data.skill.card")
+        d.step("a tap on a known pill shows its card", timeout: 10, act: { msg.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 34, dy: 10)).tap() },
+               expect: { card.exists && card.label.contains("pdf-tools") && card.label.contains("The agent loads this skill itself") && card.label.contains("Read, split, merge and fill PDF files.") })
+        d.shot("card-known")
+        d.step("a tap elsewhere closes it", timeout: 10, act: { d.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }, expect: { !card.exists })
+        // the other pills are found by tapping along the message's lines (where they wrap depends on the screen)
+        var seen: [String] = []
+        for y in stride(from: CGFloat(10), to: msg.frame.height, by: 21) {
+            for x in stride(from: CGFloat(20), to: msg.frame.width - 6, by: 36) {
+                if seen.count == 2 { break }
+                msg.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
+                guard card.waitForExistence(timeout: 0.8) else { continue }
+                let l = card.label
+                for (name, line) in [("made-up-skill", "No such skill here"), ("cdx-notes", "The agent reads this skill from its file")] where l.contains(name) && l.contains(line) && !seen.contains(name) {
+                    seen.append(name); d.shot("card-" + name)
+                }
+                d.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                _ = card.waitForNonExistence(timeout: 3)
+            }
+        }
+        d.step("the missing skill's card says so, the Codex skill's that it is read from its file", timeout: 1, act: {}, expect: { seen.sorted() == ["cdx-notes", "made-up-skill"] })
+        // long-press: the message's own menu still comes (the pills' view takes only the taps on a pill)
+        d.step("a long-press still offers the message's menu", timeout: 10, act: { msg.press(forDuration: 1.2) }, expect: { d.app.buttons["Copy"].exists })
+        d.shot("menu")
+        d.tap(d.app.buttons["Copy"])
+
+        // the composer: a word being typed is text; once ended (and the hub has answered) it is a pill, and Backspace takes it whole
+        d.tap(composer)
+        d.type(composer, "use $pdf-tools")
+        if d.app.buttons["Continue"].waitForExistence(timeout: 2) { d.app.buttons["Continue"].tap() }
+        sleep(2)
+        d.step("Backspace in the word being typed takes one letter", timeout: 5, act: { back() }, expect: { draft() == "use $pdf-tool" })
+        d.type(composer, "s and ")
+        sleep(2)   // the space ended the word: mentions.resolve is asked (150 ms after the last change) and its answer styles it
+        d.step("the text is kept as written", timeout: 5, act: {}, expect: { draft() == "use $pdf-tools and " })
+        d.type(composer, "$made-up-skill, $HOME then $cdx-no")
+        sleep(2)
+        d.shot("composer-light")
+        d.step("Backspace in the last word takes one letter", timeout: 5, act: { back() }, expect: { draft() == "use $pdf-tools and $made-up-skill, $HOME then $cdx-n" })
+        d.step("back to the word that is no skill: its letters go one by one", timeout: 5, act: { back(13) }, expect: { draft() == "use $pdf-tools and $made-up-skill, $HOM" })
+        d.step("and on to the missing skill's word: the comma after it goes, the pill stays", timeout: 5, act: { back(6) }, expect: { draft() == "use $pdf-tools and $made-up-skill" })
+        d.step("Backspace after the missing skill's pill takes the whole pill", timeout: 5, act: { back() }, expect: { draft() == "use $pdf-tools and " })
+        d.step("the space and the word before it go letter by letter", timeout: 5, act: { back(5) }, expect: { draft() == "use $pdf-tools" })
+        d.step("Backspace after the known pill takes the whole pill", timeout: 5, act: { back() }, expect: { draft() == "use " })
+        d.step("typing goes on as text", timeout: 5, act: { d.type(composer, "it") }, expect: { draft() == "use it" })
+        clear()
+
+        // a pick from the mention bar is a pill at once, the caret after it
+        d.type(composer, "$pdf")
+        let pick = d.app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "$pdf-tools")).firstMatch
+        d.step("the bar offers the skill", timeout: 15, act: {}, expect: { pick.exists })
+        d.step("a pick puts the word in the draft", timeout: 10, act: { d.tap(pick) }, expect: { draft() == "$pdf-tools " })
+        d.step("the caret is after it: typing goes on there", timeout: 5, act: { d.type(composer, "x") }, expect: { draft() == "$pdf-tools x" })
+        d.step("Backspace twice is back at the pill's end", timeout: 5, act: { back(2) }, expect: { draft() == "$pdf-tools" })
+        d.step("a letter typed at the pill's end makes it text again: Backspace then takes one letter", timeout: 5, act: { d.type(composer, "y"); back(2) }, expect: { draft() == "$pdf-tool" })
+        clear()
+
+        // a tap inside a pill puts the caret at an edge, never in it
+        d.type(composer, "ab $pdf-tools cd")
+        sleep(2)
+        d.step("a tap in the pill leaves the caret at one of its edges", timeout: 8, act: {
+            composer.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 70, dy: 12)).tap(); sleep(1); composer.typeText("Z")
+        }, expect: { ["ab Z$pdf-tools cd", "ab $pdf-toolsZ cd"].contains(draft()) })
+        if !["ab Z$pdf-tools cd", "ab $pdf-toolsZ cd"].contains(draft()) { d.note("after the tap and Z: \(draft())") }
+        clear()
+
+        // dark: the same pills in the dark colours
+        d.type(composer, "use $pdf-tools and $made-up-skill then $cdx-no")
+        sleep(2)
+        XCUIDevice.shared.appearance = .dark
+        sleep(2)
+        d.shot("composer-dark")
+        d.step("the draft goes as written", timeout: 30, act: { back(13); d.type(composer, " zqshort"); d.tap(d.el("thread.send")) },
+               expect: { d.label("use Skill pdf-tools and Skill made-up-skill zqshort").exists })
+        d.app.swipeDown()   // the keyboard away
+        sleep(1)
+        d.shot("sent-dark")
+        XCUIDevice.shared.appearance = .light
+    }
+}
