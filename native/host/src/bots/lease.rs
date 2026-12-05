@@ -143,7 +143,10 @@ impl LeaseRecord {
     }
 
     pub fn is_expired_at(&self, now_boot_ms: u64) -> bool {
-        self.arbiter.is_timed() && now_boot_ms >= self.fence_deadline_boot_ms()
+        // If `now_boot_ms < granted_boot_ms`, the machine rebooted and `CLOCK_BOOTTIME` reset;
+        // fail closed so a persisted pre-reboot timed lease can never look valid after reboot.
+        self.arbiter.is_timed()
+            && (now_boot_ms < self.granted_boot_ms || now_boot_ms >= self.fence_deadline_boot_ms())
     }
 }
 
@@ -606,6 +609,28 @@ mod tests {
         assert_eq!(
             guard.may_act(&bid, clock.now_boot_ms()),
             Err(Fenced::Expired { term: 10 })
+        );
+    }
+
+    #[test]
+    fn boottime_reboot_reset_fences_stale_persisted_lease() {
+        let bid = BotId::new("B01TEST0000000000000000007");
+        let mut guard = LeaseGuard::new("mid-laptop");
+        // Persisted timed lease granted when uptime was 500,000 s.
+        guard
+            .accept_arbiter_grant(
+                &bid,
+                12,
+                DEFAULT_LEASE_TTL_MS,
+                500_000_000,
+                Arbiter::ControlPlane,
+            )
+            .unwrap();
+        // After a reboot, CLOCK_BOOTTIME resets near 0 (e.g. 2,000 ms).
+        // MUST self-fence immediately as Expired!
+        assert_eq!(
+            guard.may_act(&bid, 2_000),
+            Err(Fenced::Expired { term: 12 })
         );
     }
 

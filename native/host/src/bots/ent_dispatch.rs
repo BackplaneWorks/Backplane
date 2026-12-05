@@ -7,13 +7,15 @@
 //! 2. Enrolled org peer verification.
 //! 3. Target's own lease view (law I15 `target_trusts_only_itself` + I4 `effect_carries_term`).
 //! 4. `authz::decide` (human ∩ bot intersection, desktop isolation, staleness).
-//! 5. Verified online authority admission proof for `MutatingExternal` actions.
+//! 5. Cryptographically verified online authority admission proof (Ed25519 signature +
+//!    `tenant_id` match against `policy.owner`) for `MutatingExternal` actions.
 //! 6. `ActionStore` idempotency & `outcome_unknown` protection.
 
-use super::action::{ActionError, ActionKey, ActionStore, Receipt};
+use super::action::{ActionError, ActionKey, ActionMachineRef, ActionStore, Receipt};
 use super::authz::{decide, AuthzRequest, BotPolicySnapshot, Decision, InvocationContext, TargetContext};
-use super::ident::BotId;
+use super::ident::{BotId, Owner};
 use super::lease::{Fenced, LeaseGuard};
+use ed25519_compact::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 
 /// Allowlisted RPC methods on the Enterprise bot `/far/ws` channel.
@@ -24,8 +26,38 @@ pub const ALLOWED_BOT_METHODS: &[&str] = &[
     "bot.standby.ack",
 ];
 
+/// Cryptographic verifier for authority-issued `OnlineAdmissionProof`s.
+pub trait AdmissionVerifier: Send + Sync {
+    fn verify(&self, proof: &OnlineAdmissionProof) -> bool;
+}
+
+/// Real Ed25519 verifier backed by the Enterprise control plane's admission public key.
+#[derive(Debug, Clone)]
+pub struct Ed25519AdmissionVerifier {
+    pub public_key: PublicKey,
+}
+
+impl Ed25519AdmissionVerifier {
+    pub fn new(public_key: PublicKey) -> Self {
+        Self { public_key }
+    }
+}
+
+impl AdmissionVerifier for Ed25519AdmissionVerifier {
+    fn verify(&self, proof: &OnlineAdmissionProof) -> bool {
+        let Ok(sig_bytes) = hex::decode(&proof.signature_hex) else {
+            return false;
+        };
+        let Ok(sig) = Signature::from_slice(&sig_bytes) else {
+            return false;
+        };
+        self.public_key.verify(proof.signing_bytes(), &sig).is_ok()
+    }
+}
+
 /// Proof returned by the Enterprise authority (`POST /v1/relay/vm/bots/act`) in the same
 /// serial transaction that verified `(holder, term, expires_at > now())`.
+/// Carries a real Ed25519 signature — never a caller-supplied boolean!
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnlineAdmissionProof {
     pub admission_id: String,
@@ -36,19 +68,46 @@ pub struct OnlineAdmissionProof {
     pub action_id: String,
     pub input_digest: String,
     pub expires_at_ms: u64,
-    /// Authority-verified signature/MAC checked by target before accepting.
-    pub verified: bool,
+    /// Hex-encoded 64-byte Ed25519 signature over `signing_bytes()`.
+    pub signature_hex: String,
 }
 
 impl OnlineAdmissionProof {
-    pub fn matches_request(&self, req: &BotActRequest, now_ms: u64) -> bool {
-        self.verified
-            && now_ms < self.expires_at_ms
+    /// Canonical length-prefixed signing payload covered by `signature_hex`.
+    pub fn signing_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(256);
+        out.extend_from_slice(b"bpe-bot-admission-v1");
+        for part in [
+            self.admission_id.as_bytes(),
+            self.tenant_id.as_bytes(),
+            self.bot_id.as_str().as_bytes(),
+            self.holder_machine.as_bytes(),
+            self.action_id.as_bytes(),
+            self.input_digest.as_bytes(),
+        ] {
+            out.extend_from_slice(&(part.len() as u32).to_be_bytes());
+            out.extend_from_slice(part);
+        }
+        out.extend_from_slice(&self.term.to_be_bytes());
+        out.extend_from_slice(&self.expires_at_ms.to_be_bytes());
+        out
+    }
+
+    pub fn verify_for_request(
+        &self,
+        verifier: &dyn AdmissionVerifier,
+        expected_tenant: &str,
+        req: &BotActRequest,
+        now_ms: u64,
+    ) -> bool {
+        now_ms < self.expires_at_ms
+            && self.tenant_id == expected_tenant
             && self.bot_id == req.bot_id
             && self.holder_machine == req.home_mid
             && self.term == req.term
             && self.action_id == req.action_id
             && self.input_digest == req.input_digest
+            && verifier.verify(self)
     }
 }
 
@@ -74,11 +133,12 @@ pub enum DispatchOutcome {
     ExecuteNow { receipt: Receipt },
     /// Idempotent replay of an already-completed action (law I7).
     Replayed { receipt: Receipt },
-    /// Refused with HTTP-like status code and machine-readable error code.
+    /// Refused with HTTP-like status code and separated structured `reason_code` + `rule`.
     Rejected {
         status: u16,
         error: &'static str,
-        detail: String,
+        reason_code: String,
+        rule: Option<String>,
     },
 }
 
@@ -97,6 +157,7 @@ pub fn dispatch_bot_act(
     policy: &BotPolicySnapshot,
     invocation: &InvocationContext,
     target: &TargetContext,
+    verifier: &dyn AdmissionVerifier,
     actions: &mut ActionStore,
     now_ms: u64,
 ) -> DispatchOutcome {
@@ -104,7 +165,8 @@ pub fn dispatch_bot_act(
         return DispatchOutcome::Rejected {
             status: 403,
             error: "forbidden_on_bot_channel",
-            detail: format!("method '{method}' is not allowed on enterprise bot channel"),
+            reason_code: "dispatch.forbidden_method".into(),
+            rule: Some(method.to_string()),
         };
     }
 
@@ -112,7 +174,8 @@ pub fn dispatch_bot_act(
         return DispatchOutcome::Rejected {
             status: 403,
             error: "peer_not_enrolled",
-            detail: "caller is not an enrolled org machine".into(),
+            reason_code: "dispatch.peer_not_enrolled".into(),
+            rule: None,
         };
     }
 
@@ -126,7 +189,8 @@ pub fn dispatch_bot_act(
         return DispatchOutcome::Rejected {
             status,
             error: err,
-            detail: fenced.reason_code().to_string(),
+            reason_code: fenced.reason_code().to_string(),
+            rule: None,
         };
     }
 
@@ -148,26 +212,39 @@ pub fn dispatch_bot_act(
             return DispatchOutcome::Rejected {
                 status: 403,
                 error: "denied",
-                detail: format!("{reason_code}:{rule}"),
+                reason_code,
+                rule: Some(rule),
             };
         }
         Decision::Ask { rule, reason_code } => {
             return DispatchOutcome::Rejected {
                 status: 202,
                 error: "needs_approval",
-                detail: format!("{reason_code}:{rule}"),
+                reason_code,
+                rule: Some(rule),
             };
         }
         Decision::RequireOnlineAdmission { .. } => {
-            let valid = req
-                .admission
-                .as_ref()
-                .map_or(false, |proof| proof.matches_request(req, now_ms));
+            let expected_tenant = match &policy.owner {
+                Owner::Org { tenant, .. } => tenant.as_str(),
+                Owner::Person { .. } => {
+                    return DispatchOutcome::Rejected {
+                        status: 403,
+                        error: "online_admission_required",
+                        reason_code: "authz.missing_org_tenant".into(),
+                        rule: None,
+                    };
+                }
+            };
+            let valid = req.admission.as_ref().map_or(false, |proof| {
+                proof.verify_for_request(verifier, expected_tenant, req, now_ms)
+            });
             if !valid {
                 return DispatchOutcome::Rejected {
                     status: 403,
                     error: "online_admission_required",
-                    detail: "mutating/external org action requires verified online authority admission".into(),
+                    reason_code: "authz.online_admission_invalid".into(),
+                    rule: None,
                 };
             }
         }
@@ -180,28 +257,43 @@ pub fn dispatch_bot_act(
         bot_id: req.bot_id.clone(),
         action_id: req.action_id.clone(),
     };
-    match actions.reserve(key, req.term, req.input_digest.clone(), req.side_effecting, now_ms) {
+    let machine_ref = Some(ActionMachineRef {
+        mid: target.machine_id.clone(),
+        name: target.machine_id.clone(),
+    });
+    match actions.reserve(
+        key,
+        req.term,
+        req.input_digest.clone(),
+        req.side_effecting,
+        machine_ref,
+        now_ms,
+    ) {
         Ok((receipt, true)) => DispatchOutcome::ExecuteNow { receipt },
         Ok((receipt, false)) => DispatchOutcome::Replayed { receipt },
         Err(ActionError::OutcomeUnknownNoAutoRetry { .. }) => DispatchOutcome::Rejected {
             status: 409,
             error: "outcome_unknown",
-            detail: "action.state.outcome_unknown".into(),
+            reason_code: "action.state.outcome_unknown".into(),
+            rule: None,
         },
         Err(ActionError::AlreadyInFlight { .. }) => DispatchOutcome::Rejected {
             status: 409,
             error: "already_in_flight",
-            detail: "action is already executing".into(),
+            reason_code: "action.state.running".into(),
+            rule: None,
         },
         Err(ActionError::DigestMismatch { .. }) => DispatchOutcome::Rejected {
             status: 409,
             error: "digest_mismatch",
-            detail: "action_id reused with different input digest".into(),
+            reason_code: "action.digest_mismatch".into(),
+            rule: None,
         },
-        Err(e) => DispatchOutcome::Rejected {
+        Err(_) => DispatchOutcome::Rejected {
             status: 500,
             error: "action_store_error",
-            detail: format!("{e:?}"),
+            reason_code: "action.store_error".into(),
+            rule: None,
         },
     }
 }
@@ -211,10 +303,32 @@ mod tests {
     use super::*;
     use crate::bots::action::digest_input;
     use crate::bots::authz::{BotGrant, GrantEffect};
-    use crate::bots::ident::{MachineKind, Owner};
+    use crate::bots::ident::MachineKind;
     use crate::bots::lease::{Arbiter, LeaseRecord};
+    use ed25519_compact::{KeyPair, Seed};
 
-    fn fixture() -> (LeaseGuard, BotPolicySnapshot, InvocationContext, TargetContext, BotId) {
+    const TENANT_A: &str = "00000000-0000-0000-0000-000000000001";
+    const TENANT_B: &str = "00000000-0000-0000-0000-000000000099";
+
+    fn test_keypair() -> KeyPair {
+        KeyPair::from_seed(Seed::new([7u8; 32]))
+    }
+
+    fn sign_proof(kp: &KeyPair, mut proof: OnlineAdmissionProof) -> OnlineAdmissionProof {
+        let sig = kp.sk.sign(proof.signing_bytes(), None);
+        proof.signature_hex = hex::encode(sig.as_ref());
+        proof
+    }
+
+    fn fixture() -> (
+        LeaseGuard,
+        BotPolicySnapshot,
+        InvocationContext,
+        TargetContext,
+        BotId,
+        KeyPair,
+        Ed25519AdmissionVerifier,
+    ) {
         let bid = BotId::new("B01ENT00000000000000000001");
         let mut lg = LeaseGuard::new("mid-target");
         lg.apply_replicated(LeaseRecord::new_held(
@@ -227,7 +341,7 @@ mod tests {
         let policy = BotPolicySnapshot {
             bid: bid.clone(),
             owner: Owner::Org {
-                tenant: "00000000-0000-0000-0000-000000000001".into(),
+                tenant: TENANT_A.into(),
                 bot: "00000000-0000-0000-0000-000000000002".into(),
             },
             active: true,
@@ -260,7 +374,9 @@ mod tests {
             process_isolated: true,
             owner_consented: true,
         };
-        (lg, policy, inv, target, bid)
+        let kp = test_keypair();
+        let verifier = Ed25519AdmissionVerifier::new(kp.pk);
+        (lg, policy, inv, target, bid, kp, verifier)
     }
 
     #[test]
@@ -273,8 +389,8 @@ mod tests {
     }
 
     #[test]
-    fn mutating_org_act_requires_verified_online_admission_proof() {
-        let (lg, policy, inv, target, bid) = fixture();
+    fn mutating_org_act_requires_cryptographically_verified_online_admission() {
+        let (lg, policy, inv, target, bid, kp, verifier) = fixture();
         let mut store = ActionStore::in_memory();
         let dig = digest_input(b"{\"op\":\"write\"}");
 
@@ -293,8 +409,10 @@ mod tests {
             admission: None,
         };
 
-        // Without online admission proof -> rejected!
-        let r1 = dispatch_bot_act("bot.act", true, &req, &lg, &policy, &inv, &target, &mut store, 2_000);
+        // 1. Missing proof -> rejected.
+        let r1 = dispatch_bot_act(
+            "bot.act", true, &req, &lg, &policy, &inv, &target, &verifier, &mut store, 2_000,
+        );
         assert!(matches!(
             r1,
             DispatchOutcome::Rejected {
@@ -304,25 +422,113 @@ mod tests {
             }
         ));
 
-        // With valid online admission proof bound to (bot, home, term, action_id, digest) -> executes!
-        req.admission = Some(OnlineAdmissionProof {
-            admission_id: "adm-1".into(),
-            tenant_id: "acme".into(),
-            bot_id: bid,
+        // 2. Forged signature -> rejected.
+        let forged = OnlineAdmissionProof {
+            admission_id: "adm-forged".into(),
+            tenant_id: TENANT_A.into(),
+            bot_id: bid.clone(),
             holder_machine: "mid-home".into(),
             term: 5,
             action_id: "act-1".into(),
-            input_digest: dig,
+            input_digest: dig.clone(),
             expires_at_ms: 10_000,
-            verified: true,
-        });
-        let r2 = dispatch_bot_act("bot.act", true, &req, &lg, &policy, &inv, &target, &mut store, 2_000);
+            signature_hex: hex::encode([0x42u8; 64]),
+        };
+        req.admission = Some(forged);
+        let r_forged = dispatch_bot_act(
+            "bot.act", true, &req, &lg, &policy, &inv, &target, &verifier, &mut store, 2_000,
+        );
+        assert!(matches!(
+            r_forged,
+            DispatchOutcome::Rejected {
+                status: 403,
+                error: "online_admission_required",
+                ..
+            }
+        ));
+
+        // 3. Valid signature for WRONG tenant -> rejected.
+        let wrong_tenant = sign_proof(
+            &kp,
+            OnlineAdmissionProof {
+                admission_id: "adm-wrong-tenant".into(),
+                tenant_id: TENANT_B.into(),
+                bot_id: bid.clone(),
+                holder_machine: "mid-home".into(),
+                term: 5,
+                action_id: "act-1".into(),
+                input_digest: dig.clone(),
+                expires_at_ms: 10_000,
+                signature_hex: String::new(),
+            },
+        );
+        req.admission = Some(wrong_tenant);
+        let r_tenant = dispatch_bot_act(
+            "bot.act", true, &req, &lg, &policy, &inv, &target, &verifier, &mut store, 2_000,
+        );
+        assert!(matches!(
+            r_tenant,
+            DispatchOutcome::Rejected {
+                status: 403,
+                error: "online_admission_required",
+                ..
+            }
+        ));
+
+        // 4. Tampered field after valid signing -> rejected.
+        let mut tampered = sign_proof(
+            &kp,
+            OnlineAdmissionProof {
+                admission_id: "adm-tampered".into(),
+                tenant_id: TENANT_A.into(),
+                bot_id: bid.clone(),
+                holder_machine: "mid-home".into(),
+                term: 5,
+                action_id: "act-1".into(),
+                input_digest: dig.clone(),
+                expires_at_ms: 10_000,
+                signature_hex: String::new(),
+            },
+        );
+        tampered.expires_at_ms = 99_999; // tampered after signing!
+        req.admission = Some(tampered);
+        let r_tampered = dispatch_bot_act(
+            "bot.act", true, &req, &lg, &policy, &inv, &target, &verifier, &mut store, 2_000,
+        );
+        assert!(matches!(
+            r_tampered,
+            DispatchOutcome::Rejected {
+                status: 403,
+                error: "online_admission_required",
+                ..
+            }
+        ));
+
+        // 5. Valid Ed25519-signed proof for TENANT_A -> executes!
+        let valid = sign_proof(
+            &kp,
+            OnlineAdmissionProof {
+                admission_id: "adm-1".into(),
+                tenant_id: TENANT_A.into(),
+                bot_id: bid,
+                holder_machine: "mid-home".into(),
+                term: 5,
+                action_id: "act-1".into(),
+                input_digest: dig,
+                expires_at_ms: 10_000,
+                signature_hex: String::new(),
+            },
+        );
+        req.admission = Some(valid);
+        let r2 = dispatch_bot_act(
+            "bot.act", true, &req, &lg, &policy, &inv, &target, &verifier, &mut store, 2_000,
+        );
         assert!(matches!(r2, DispatchOutcome::ExecuteNow { .. }));
     }
 
     #[test]
     fn stale_term_returns_409() {
-        let (lg, policy, inv, target, bid) = fixture();
+        let (lg, policy, inv, target, bid, _kp, verifier) = fixture();
         let mut store = ActionStore::in_memory();
         let req = BotActRequest {
             action_id: "act-stale".into(),
@@ -338,7 +544,9 @@ mod tests {
             side_effecting: false,
             admission: None,
         };
-        let out = dispatch_bot_act("bot.act", true, &req, &lg, &policy, &inv, &target, &mut store, 2_000);
+        let out = dispatch_bot_act(
+            "bot.act", true, &req, &lg, &policy, &inv, &target, &verifier, &mut store, 2_000,
+        );
         assert!(matches!(
             out,
             DispatchOutcome::Rejected {
