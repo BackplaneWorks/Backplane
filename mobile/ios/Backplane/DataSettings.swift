@@ -400,13 +400,13 @@ private struct DataPermissionsSection: View {
     @State private var grants: [Grant]?
     @State private var confirming: String?
     @State private var busy = false
-    @State private var error: String?
+    @State private var failureMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(Tr.k("approval.grants.note")).dui(14).foregroundStyle(BackplaneDesign.dim)
-            if let error {
-                Text(error).dui(14).foregroundStyle(BackplaneDesign.bad)
+            if let failureMessage {
+                Text(failureMessage).dui(14).foregroundStyle(BackplaneDesign.bad)
                 if grants == nil {
                     Button(Tr.k("gpui.c.kicad.try.again")) { Task { await update() } }
                         .buttonStyle(DButton(compact: true)).disabled(busy || client.conn != .online)
@@ -437,7 +437,7 @@ private struct DataPermissionsSection: View {
                         }
                     }
                 }
-            } else if error == nil {
+            } else if failureMessage == nil {
                 ProgressView()
             }
         }
@@ -445,9 +445,9 @@ private struct DataPermissionsSection: View {
         .task(id: "\(client.usingKey):\(client.conn.rawValue)") {
             grants = nil
             confirming = nil
-            error = nil
+            failureMessage = nil
             guard client.conn == .online else {
-                error = Tr.k("approval.grants.load.failed")
+                failureMessage = Tr.k("approval.grants.load.failed")
                 return
             }
             await update()
@@ -457,7 +457,7 @@ private struct DataPermissionsSection: View {
     private func update(revoke id: String? = nil) async {
         let hub = client.usingKey
         busy = true
-        error = nil
+        failureMessage = nil
         defer { if client.usingKey == hub { busy = false } }
         do {
             let reply: Reply
@@ -468,7 +468,7 @@ private struct DataPermissionsSection: View {
             confirming = nil
         } catch {
             guard !Task.isCancelled, client.usingKey == hub else { return }
-            error = Tr.k(id == nil ? "approval.grants.load.failed" : "approval.grants.revoke.failed")
+            failureMessage = Tr.k(id == nil ? "approval.grants.load.failed" : "approval.grants.revoke.failed")
         }
     }
 }
