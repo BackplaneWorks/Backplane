@@ -64,6 +64,40 @@ pub fn expected_elsewhere(home: &Path, list: &[crate::hubs::Hub]) -> Option<Path
 
 /// `<home>/hub.lock`: "<pid> <port> flock". The port of the hub the lock names.
 pub fn lock_port(text: &str) -> Option<u16> { text.split_whitespace().nth(1)?.parse().ok() }
+/// `<home>/hub.lock`: "<pid> <port> flock". The pid of the hub the lock names.
+pub fn lock_pid(text: &str) -> Option<u32> { text.split_whitespace().next()?.parse::<u32>().ok().filter(|&p| p > 1) }
+
+fn replace_env_enabled(raw: Option<&str>) -> bool {
+    matches!(raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "yes" | "on"))
+}
+fn replace_requested() -> bool {
+    std::env::args().any(|a| a == "--replace") || replace_env_enabled(std::env::var("BACKPLANE_REPLACE").ok().as_deref())
+}
+fn exe_stamp(p: &Path) -> (String, u128) {
+    let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = real.to_string_lossy().into_owned();
+    let norm = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+    let mtime = std::fs::metadata(&real).ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    (norm, mtime)
+}
+fn read_hub_meta(home: &Path) -> Option<serde_json::Value> {
+    std::fs::read_to_string(home.join("hub.meta")).ok().and_then(|raw| serde_json::from_str(&raw).ok()) /* i18n-ok: hub metadata file */
+}
+/// Whether an already-running unguarded dev/preview hub should be replaced by our sibling `hub_bin()`:
+/// always when `--replace` / `BACKPLANE_REPLACE=1` was asked, or when `hub.meta` shows the running hub
+/// came from a different binary path or older mtime than the build we are launching now.
+pub fn needs_hub_replace(meta: Option<&serde_json::Value>, want_exe: &str, want_mtime_ns: u128, force_replace: bool) -> bool {
+    if force_replace { return true }
+    let Some(m) = meta else { return false };
+    let cur_exe = m["exe"].as_str().unwrap_or("");
+    let cur_mtime = m["mtime_ns"].as_str().and_then(|s| s.parse::<u128>().ok()).unwrap_or(0);
+    if !cur_exe.is_empty() && !want_exe.is_empty() && cur_exe != want_exe { return true }
+    if cur_mtime > 0 && want_mtime_ns > 0 && cur_mtime != want_mtime_ns { return true }
+    false
+}
 fn guard_running(home: &Path) -> bool {
     let Ok(f) = std::fs::File::open(home.join("guard").join("lock")) else { return false }; /* i18n-ok: lock file path */
     match f.try_lock() {
@@ -161,10 +195,30 @@ fn log_tail(log: &Path) -> String { let t = std::fs::read_to_string(log).unwrap_
 pub fn ensure_hub(home: &Path) -> Result<(String, PathBuf)> {
     std::fs::create_dir_all(home).with_context(|| crate::i18n::tf("gpui.launch.could.not.make", &[("path", home.display().to_string().into())]))?;
     let (lock, token) = (home.join("hub.lock"), home.join("token"));
-    if let Some(port) = std::fs::read_to_string(&lock).ok().as_deref().and_then(lock_port) { if answering(port) && token.is_file() { return Ok((format!("http://127.0.0.1:{port}"), token)) } }
-    if let Some(other) = expected_elsewhere(home, &crate::hubs::load()) { bail!("{}", crate::i18n::tf("gpui.launch.elsewhere", &[("home", home.display().to_string().into()), ("other", other.display().to_string().into())])) }
     let me = std::env::current_exe()?;
     let guarded = guarded_install(&me).filter(|_| std::env::var_os("BACKPLANE_HUB_BIN").is_none());
+    let lock_text = std::fs::read_to_string(&lock).ok();
+    let existing_port = lock_text.as_deref().and_then(lock_port);
+    let existing_pid = lock_text.as_deref().and_then(lock_pid);
+    let mut replace_stale = false;
+    let mut replaced_pid: Option<u32> = None;
+    if let Some(port) = existing_port {
+        if answering(port) && token.is_file() {
+            if guarded.is_none() {
+                if let Ok(want_bin) = hub_bin() {
+                    let (want_exe, want_mtime) = exe_stamp(&want_bin);
+                    let meta = read_hub_meta(home);
+                    if needs_hub_replace(meta.as_ref(), &want_exe, want_mtime, replace_requested()) {
+                        /* i18n-ok: a log line, never drawn */ eprintln!("launch: replacing stale local hub on port {port} with {}", want_bin.display());
+                        replace_stale = true;
+                        replaced_pid = existing_pid;
+                    }
+                }
+            }
+            if !replace_stale { return Ok((format!("http://127.0.0.1:{port}"), token)) }
+        }
+    }
+    if let Some(other) = expected_elsewhere(home, &crate::hubs::load()) { bail!("{}", crate::i18n::tf("gpui.launch.elsewhere", &[("home", home.display().to_string().into()), ("other", other.display().to_string().into())])) }
     let log_path = home.join("hub.log");
     if guarded.is_some() && guard_running(home) {
         let t0 = Instant::now();
@@ -181,7 +235,7 @@ pub fn ensure_hub(home: &Path) -> Result<(String, PathBuf)> {
     }
     let bin = match &guarded { Some((g, _)) => g.clone(), None => hub_bin()? };
     let want = std::env::var("BACKPLANE_PORT").ok().and_then(|p| p.parse::<u16>().ok());
-    let port = want.or_else(|| free_port(PORT_FIRST, PORT_LAST)).with_context(|| crate::i18n::trs("No free port between 3800 and 3899."))?;
+    let port = want.or_else(|| replace_stale.then_some(existing_port).flatten()).or_else(|| free_port(PORT_FIRST, PORT_LAST)).with_context(|| crate::i18n::trs("No free port between 3800 and 3899."))?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
     // Linux: the hub in a systemd scope of its own with OOMPolicy=continue, so the kernel killing one process there (a runaway the hub started) never
     // makes systemd stop the hub with it; oomd's last pick (ManagedOOMPreference=avoid). Agents and jobs get scopes of their own (host memscope.rs).
@@ -191,7 +245,10 @@ pub fn ensure_hub(home: &Path) -> Result<(String, PathBuf)> {
         match &guarded {
             // the guard starts the hub of CURRENT and owns it from here: restarts, updates, rollback (docs/deploy.md)
             Some((_, prefix)) => { cmd.args(["hub", "run", "--home"]).arg(home).args(["--port", &port.to_string(), "--host", "127.0.0.1", "--builds"]).arg(prefix).arg("--default").args(["--", "--foreground"]); }
-            None => { cmd.arg("--home").arg(home).arg("--port").arg(port.to_string()).arg("--host").arg("127.0.0.1").arg("--foreground"); }
+            None => {
+                cmd.arg("--home").arg(home).arg("--port").arg(port.to_string()).arg("--host").arg("127.0.0.1").arg("--foreground");
+                if replace_stale || replace_requested() { cmd.arg("--replace"); }
+            }
         }
         cmd.stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log.try_clone()?);
         if std::env::var_os("BACKPLANE_NO_TAILSCALE").is_some() { cmd.arg("--no-tailscale"); }
@@ -207,7 +264,8 @@ pub fn ensure_hub(home: &Path) -> Result<(String, PathBuf)> {
     }
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(60) {
-        if answering(port) && token.is_file() { return Ok((format!("http://127.0.0.1:{port}"), token)) }
+        let fresh_owner = replaced_pid.map_or(true, |old| std::fs::read_to_string(&lock).ok().as_deref().and_then(lock_pid).map_or(false, |cur| cur != old));
+        if fresh_owner && answering(port) && token.is_file() { return Ok((format!("http://127.0.0.1:{port}"), token)) }
         if let Ok(Some(code)) = child.try_wait() { bail!("{}", crate::i18n::tf("gpui.launch.stopped", &[("code", code.code().unwrap_or(-1).to_string().into()), ("log", log_tail(&log_path).into())])) }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -310,6 +368,21 @@ mod tests {
     #[test] fn the_lock_says_the_port() {
         assert_eq!(lock_port("1234 3801 flock\n"), Some(3801));
         assert_eq!(lock_port(""), None); assert_eq!(lock_port("1234 x flock"), None);
+        assert_eq!(lock_pid("1234 3801 flock\n"), Some(1234));
+        assert_eq!(lock_pid("1 3801 flock\n"), None);
+        assert_eq!(lock_pid(""), None);
+    }
+    #[test] fn stale_dev_hub_replacement_triggers_on_new_binary_or_flag() {
+        let same = serde_json::json!({"pid": 42, "port": 3800, "exe": "/dev/backplane-hub", "mtime_ns": "1000"});
+        assert!(!needs_hub_replace(Some(&same), "/dev/backplane-hub", 1000, false), "identical build is reused");
+        assert!(needs_hub_replace(Some(&same), "/dev/backplane-hub", 2000, false), "rebuilt binary replaces old hub");
+        assert!(needs_hub_replace(Some(&same), "/tmp/r45/backplane-hub", 1000, false), "different path replaces old hub");
+        assert!(needs_hub_replace(None, "/dev/backplane-hub", 1000, true), "--replace forces replacement even without hub.meta");
+        assert!(!needs_hub_replace(None, "/dev/backplane-hub", 1000, false), "missing hub.meta without --replace keeps legacy reuse");
+        assert!(replace_env_enabled(Some("1")));
+        assert!(replace_env_enabled(Some("yes")));
+        assert!(!replace_env_enabled(Some("0")));
+        assert!(!replace_env_enabled(None));
     }
     #[test] fn a_pasted_address_or_link_is_read() {
         assert_eq!(parse_hub("desktop.ts.net:3800/"), Some(("http://desktop.ts.net:3800".into(), None)));

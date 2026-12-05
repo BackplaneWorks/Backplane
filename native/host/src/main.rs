@@ -16,9 +16,102 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::{handshake::server::ErrorResponse, protocol::WebSocketConfig, Message};
 
-const USAGE: &str = "usage: backplane-hub --home DIR --port N [--host ADDR] [--no-tailscale | --tailscale | --tailscale-https | --tailnet-only] [--foreground] [--headless] [--no-tray]\n       backplane-hub --render MODEL...\n       backplane-hub --dump-tray-icons DIR\n       backplane-hub --help | --version\n";
+const USAGE: &str = "usage: backplane-hub --home DIR --port N [--host ADDR] [--no-tailscale | --tailscale | --tailscale-https | --tailnet-only] [--replace] [--foreground] [--headless] [--no-tray]\n       backplane-hub --render MODEL...\n       backplane-hub --dump-tray-icons DIR\n       backplane-hub --help | --version\n";
 
-struct Args { window: Option<PathBuf>, home: PathBuf, port: u16, host: String, version: String, commit: String, tailscale: bool, https: bool }
+struct Args { window: Option<PathBuf>, home: PathBuf, port: u16, host: String, version: String, commit: String, tailscale: bool, https: bool, replace: bool }
+
+/// Whether an env value enables `--replace` (`1`, `true`, `yes`, `on`).
+fn replace_env_enabled(raw: Option<&str>) -> bool {
+    matches!(raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "yes" | "on"))
+}
+
+/// Whether a process image path / comm name belongs to `backplane-hub` (used by `--replace` so a recycled PID is never killed).
+fn is_hub_exe_name(name: &str) -> bool {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let base = base.strip_suffix(" (deleted)").unwrap_or(base);
+    let lower = base.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    stem == "backplane-hub" || stem.starts_with("backplane-hub-") || stem.starts_with("backplane-hub_")
+}
+
+/// Parse `<pid> <port> flock` from `<home>/hub.lock`.
+fn parse_lock_holder(text: &str) -> Option<(u32, u16)> {
+    let mut it = text.split_whitespace();
+    let pid: u32 = it.next()?.parse().ok()?;
+    let port: u16 = it.next()?.parse().ok()?;
+    (pid > 1 && port > 0).then_some((pid, port))
+}
+
+fn hub_meta_json(pid: u32, port: u16, exe: &std::path::Path, mtime_ns: u128, commit: &str) -> Value {
+    json!({
+        "pid": pid,
+        "port": port,
+        "exe": exe.to_string_lossy(),
+        "mtime_ns": mtime_ns.to_string(),
+        "commit": commit,
+    })
+}
+
+fn write_hub_meta(home: &std::path::Path, port: u16, commit: &str) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = plat::fs::canonicalize(&exe).unwrap_or(exe);
+    let mtime_ns = std::fs::metadata(&exe).ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    let body = hub_meta_json(std::process::id(), port, &exe, mtime_ns, commit).to_string();
+    let _ = std::fs::write(home.join("hub.meta"), format!("{body}\n"));
+}
+
+/// Stop a previous `backplane-hub` holding this home's lock (`--replace`). Verifies the PID is actually a `backplane-hub` binary first so a recycled PID is never touched.
+#[cfg(unix)]
+fn stop_previous_hub(pid: u32, force: bool) -> bool {
+    if pid <= 1 || pid > i32::MAX as u32 || pid == std::process::id() { return false }
+    let name = {
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::read_link(format!("/proc/{pid}/exe"))
+                .map(|p| p.to_string_lossy().into_owned())
+                .or_else(|_| std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()))
+                .unwrap_or_default()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output().ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        }
+    };
+    if !is_hub_exe_name(&name) {
+        eprintln!("backplane-hub: --replace: refused to stop pid {pid} (process {name:?} is not backplane-hub)");
+        return false;
+    }
+    unsafe { libc::kill(pid as i32, if force { libc::SIGKILL } else { libc::SIGTERM }) == 0 }
+}
+
+#[cfg(windows)]
+fn stop_previous_hub(pid: u32, _force: bool) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE};
+    if pid <= 1 || pid == std::process::id() { return false }
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() { return false }
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 && len > 0;
+        let name = if ok { String::from_utf16_lossy(&buf[..len as usize]) } else { String::new() };
+        let r = if is_hub_exe_name(&name) {
+            TerminateProcess(h, 0) != 0
+        } else {
+            eprintln!("backplane-hub: --replace: refused to stop pid {pid} (process {name:?} is not backplane-hub)");
+            false
+        };
+        CloseHandle(h);
+        r
+    }
+}
 
 /// (tailscale, https) from the flags: a hub on a copied log (BACKPLANE_COPY=1) runs neither (no `tailscale serve` on a copy), and
 /// `--no-tailscale` turns https off with it.
@@ -41,7 +134,7 @@ fn commit_of(built: Option<&str>, env: Option<String>) -> String {
 fn parse() -> std::result::Result<Args, i32> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (mut home, mut port, mut host, mut window) = (None, None, "127.0.0.1".to_string(), None::<PathBuf>);
-    let (mut no_tailscale, mut https, mut only) = (false, false, false);
+    let (mut no_tailscale, mut https, mut only, mut replace) = (false, false, false, replace_env_enabled(std::env::var("BACKPLANE_REPLACE").ok().as_deref()));
     let (mut version, mut commit) = (env!("CARGO_PKG_VERSION").to_string(), commit_of(option_env!("BACKPLANE_COMMIT"), std::env::var("BACKPLANE_COMMIT").ok()));
     let mut i = 0;
     while i < a.len() {
@@ -59,6 +152,7 @@ fn parse() -> std::result::Result<Args, i32> {
             "--tailscale" => no_tailscale = false,
             "--tailscale-https" => { no_tailscale = false; https = true }
             "--tailnet-only" => { no_tailscale = false; https = true; only = true }
+            "--replace" => replace = true,
             "--foreground" | "--headless" | "--no-tray" => {}
             _ => { eprint!("{USAGE}"); return Err(2) }
         }
@@ -67,15 +161,39 @@ fn parse() -> std::result::Result<Args, i32> {
     if only { if let Err(why) = tailnet_only(&host, std::env::var("BACKPLANE_HTTPS_PORT").ok().as_deref(), copy::on()) { eprintln!("{why}"); return Err(2) } }
     if window.is_none() { window = std::env::var("BACKPLANE_WINDOW_BIN").ok().filter(|p| !p.is_empty()).map(PathBuf::from); }
     // no default home or port: this binary must never land on a live hub's by accident
-    match (home, port) { (Some(home), Some(port)) => Ok(Args { window, home, port, host, version, commit, tailscale: tailnet_flags(no_tailscale, https, copy::on()).0, https: tailnet_flags(no_tailscale, https, copy::on()).1 }), _ => { eprint!("{USAGE}"); Err(2) } }
+    match (home, port) { (Some(home), Some(port)) => Ok(Args { window, home, port, host, version, commit, tailscale: tailnet_flags(no_tailscale, https, copy::on()).0, https: tailnet_flags(no_tailscale, https, copy::on()).1, replace }), _ => { eprint!("{USAGE}"); Err(2) } }
 }
 
 /// One hub per home: an exclusive flock on <home>/hub.lock, which says "<pid> <port> flock".
-fn take_lock(home: &std::path::Path, port: u16) -> Result<std::fs::File> {
+/// With `--replace` (or `BACKPLANE_REPLACE=1`), stops the previous `backplane-hub` holding the lock and waits for handover.
+fn take_lock(home: &std::path::Path, port: u16, replace: bool) -> Result<std::fs::File> {
     let path = home.join("hub.lock");
     let f = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path)?;
     if !plat::hub::lock(&f) {
         let said = std::fs::read_to_string(&path).unwrap_or_default();
+        if replace {
+            if let Some((old_pid, old_port)) = parse_lock_holder(&said) {
+                eprintln!("backplane-hub: --replace: stopping previous hub for {} (pid {old_pid}, port {old_port})", home.display());
+                if stop_previous_hub(old_pid, false) {
+                    let t0 = std::time::Instant::now();
+                    let mut forced = false;
+                    while !plat::hub::lock(&f) {
+                        if t0.elapsed() >= Duration::from_secs(5) {
+                            eprintln!("backplane-hub: --replace: previous hub (pid {old_pid}) did not release {} within 5s", path.display());
+                            std::process::exit(guard::EXIT_MACHINE);
+                        }
+                        if !forced && t0.elapsed() >= Duration::from_secs(3) {
+                            forced = true;
+                            let _ = stop_previous_hub(old_pid, true);
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    f.set_len(0)?;
+                    use std::io::Write; (&f).write_all(format!("{} {} flock\n", std::process::id(), port).as_bytes())?;
+                    return Ok(f);
+                }
+            }
+        }
         let mut it = said.split_whitespace();
         eprintln!("a hub already serves {} (pid {}, port {})", home.display(), it.next().unwrap_or("?"), it.next().unwrap_or("?"));
         std::process::exit(guard::EXIT_MACHINE);
@@ -181,7 +299,8 @@ async fn run(a: Args) -> Result<()> {
     std::fs::create_dir_all(&a.home)?;
     guard::begin(&a.home);
     if guard::safe() { eprintln!("backplane-hub: SAFE MODE: agents, routines, bots and the policies do nothing by themselves"); }
-    let _lock = take_lock(&a.home, a.port)?;
+    let _lock = take_lock(&a.home, a.port, a.replace)?;
+    write_hub_meta(&a.home, a.port, &a.commit);
     copy::mark(&a.home);
     ensure_token(&a.home)?;
     // macOS: KiCad's documents folder under the hub's KiCad home, for every KiCad it starts (proc::KICAD_DOCUMENTS: no Documents prompt)
@@ -196,7 +315,18 @@ async fn run(a: Args) -> Result<()> {
     if cfg!(target_os = "macos") { let d = a.home.join("cache").join("pyuser"); if proc::write_userbase(&d).is_ok() { let _ = proc::PYUSERBASE.set(d); } }
     // the port first: a port that is taken must end the start before anything else happens (it used to be bound last, after every interrupted agent had been started again)
     let listen = format!("{}:{}", a.host, a.port);
-    let l = TcpListener::bind(&listen).await.with_context(|| format!("bind {listen}"))?;
+    let l = {
+        let t0 = std::time::Instant::now();
+        loop {
+            match TcpListener::bind(&listen).await {
+                Ok(l) => break l,
+                Err(e) if a.replace && e.kind() == std::io::ErrorKind::AddrInUse && t0.elapsed() < Duration::from_secs(2) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(e) => return Err(e).with_context(|| format!("bind {listen}")),
+            }
+        }
+    };
     guard::listening(&listen);
     startup::mark("listening");
     eprintln!("Backplane listening on http://{listen}");
@@ -658,5 +788,33 @@ mod wire_private_tests {
             assert!(!signal_ignored(sig), "the default is not ignored");
             libc::sigaction(sig, &old, std::ptr::null_mut()); assert_eq!(signal_ignored(sig), was, "restored");
         }
+    }
+    #[test] fn hub_replace_helpers_validate_lock_exe_name_and_meta() {
+        assert_eq!(parse_lock_holder("4321 3800 flock\n"), Some((4321, 3800)));
+        assert_eq!(parse_lock_holder("1 3800 flock\n"), None, "never PID 1");
+        assert_eq!(parse_lock_holder("0 3800 flock\n"), None, "never PID 0");
+        assert_eq!(parse_lock_holder("bad"), None);
+
+        assert!(is_hub_exe_name("/opt/backplane/backplane-hub"));
+        assert!(is_hub_exe_name(r"C:\Temp\backplane-hub.exe"));
+        assert!(is_hub_exe_name(r"C:\Temp\backplane-hub-r44.exe"));
+        assert!(is_hub_exe_name("/tmp/backplane-hub (deleted)"));
+        assert!(!is_hub_exe_name("/usr/bin/python3"));
+        assert!(!is_hub_exe_name(r"C:\Program Files\KiCad\bin\kicad.exe"));
+        assert!(!is_hub_exe_name("backplane-gpui.exe"));
+        assert!(!is_hub_exe_name(""));
+
+        assert!(replace_env_enabled(Some("1")));
+        assert!(replace_env_enabled(Some("TRUE")));
+        assert!(!replace_env_enabled(Some("0")));
+        assert!(!replace_env_enabled(Some("")));
+        assert!(!replace_env_enabled(None));
+
+        let m = hub_meta_json(999, 3800, std::path::Path::new("/tmp/backplane-hub"), 123456789, "abc123");
+        assert_eq!(m["pid"], 999);
+        assert_eq!(m["port"], 3800);
+        assert_eq!(m["exe"], "/tmp/backplane-hub");
+        assert_eq!(m["mtime_ns"], "123456789");
+        assert_eq!(m["commit"], "abc123");
     }
 }
