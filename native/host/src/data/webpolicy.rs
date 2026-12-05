@@ -36,6 +36,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "project.add"
         | "push.ack"
         | "push.ack_all"
+        | "outbox.remove"
         | "queue.act"
         | "review.comment"
         | "review.tick"

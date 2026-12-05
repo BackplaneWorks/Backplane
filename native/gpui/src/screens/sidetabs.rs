@@ -49,8 +49,11 @@ pub fn panes_of(data: &Value) -> Vec<Pane> {
             count = count.saturating_add(extra_focus);
             if tone.is_empty() { tone = "bad".to_string(); }
         }
-        Pane { title: string(t, "title"), count, tone, open: t["open"].as_bool().unwrap_or(true),
-            size: t["size"].as_f64().filter(|n| *n > 0.).unwrap_or(if id == "crew" { 20. } else { 40. }) as f32, id } }).collect()
+        let mut size = t["size"].as_f64().filter(|n| *n > 0.).unwrap_or(if id == "crew" { 20. } else { 40. }) as f32;
+        if id == "focus" && extra_focus >= 1 {
+            size *= if extra_focus >= 2 { 1.8 } else { 1.4 };
+        }
+        Pane { title: string(t, "title"), count, tone, open: t["open"].as_bool().unwrap_or(true), size, id } }).collect()
 }
 /// The least an open pane's rows keep while a divider is dragged (about two rows).
 pub const PANE_LEAST: f32 = 56.;

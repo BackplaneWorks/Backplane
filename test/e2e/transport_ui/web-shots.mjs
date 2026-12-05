@@ -61,9 +61,18 @@ async function main(binary, hubBin, output) {
       const child = spawn(binary, ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'], {
         env, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
       });
-      const other = spawn(hubBin, ['--home', otherHome, '--port', String(otherPort), '--no-tailscale', '--foreground'], {
+      const otherProj = path.join(temp, 'laptop-pcb');
+      await fs.mkdir(otherProj, { recursive: true });
+      const nowSec = Math.floor(Date.now() / 1000);
+      await fs.writeFile(path.join(otherHome, 'events.jsonl'), [
+        JSON.stringify({ $: 'ProjectCreated', id: 'p-laptop', title: 'laptop-pcb', root: otherProj, at: nowSec - 60 }),
+        JSON.stringify({ $: 'ThreadCreated', id: 't-laptop', project: 'p-laptop', title: 'Rev B Board Bringup', at: nowSec - 30 }),
+        JSON.stringify({ $: 'MessagePosted', thread: 't-laptop', id: 'm-laptop-1', role: 'user', text: 'Check Rev B schematic', at: nowSec - 10 }),
+      ].join('\n') + '\n');
+      const spawnHubB = () => spawn(hubBin, ['--home', otherHome, '--port', String(otherPort), '--no-tailscale', '--foreground'], {
         env: { ...env, BACKPLANE_NAME: 'Laptop' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
       });
+      let other = spawnHubB();
       const logs = [];
       for (const s of [child.stdout, child.stderr]) s.on('data', c => logs.push(c));
       const exited = once(child, 'exit');
@@ -94,7 +103,9 @@ async function main(binary, hubBin, output) {
         const vb = view(otherPort, otherTok);
         await va('setting.set', { key: 'onboard.done', value: '1' });
 
-        // Pair real Hub B ("Laptop") onto Hub A ("Desktop"), then create Bub.
+        const tidB = 't-laptop';
+
+        // Pair real Hub B ("Laptop") onto Hub A ("Desktop"), then create local Bub.
         const code = (await vb('machines.code')).code;
         assert.ok(code, 'Hub B machines.code');
         await va('machines.pair', { address: 'http://127.0.0.1:' + otherPort, code });
@@ -139,6 +150,17 @@ async function main(binary, hubBin, output) {
           await Bun.sleep(200);
         }
         assert.ok(smPrompt, 'second_machine_prompt never appeared');
+
+        // Trigger a real concurrent memory conflict on Hub A ("Laptop" vs "Desktop") so Web FOCUS shows BOTH cards + count badge!
+        const uidA = 'uber';
+        await va('setting.set', { key: 'uber.r.uber.mem:pcb', value: JSON.stringify({ k: 'mem', key: 'pcb', value: 'rev B desktop' }) });
+        await va('setting.set', { key: 'uber.rn.uber.mem:pcb', value: 'local.2' });
+        await va('setting.set', { key: 'uber.rs.uber.mem:pcb', value: '0000000005.000000.local' });
+        await va('setting.set', { key: 'uber.op.uber.local.2', value: JSON.stringify({ u: 'uber', o: 'local', n: 2, s: '0000000005.000000.local', op: '{}', at: 1700000100 }) });
+        await va('setting.set', { key: 'uber.r.uber.memx:Laptop:pcb', value: JSON.stringify({ k: 'mem', key: 'pcb', value: 'rev B laptop' }) });
+        await va('setting.set', { key: 'uber.rn.uber.memx:Laptop:pcb', value: 'Laptop.1' });
+        await va('setting.set', { key: 'uber.rs.uber.memx:Laptop:pcb', value: '0000000003.000000.Laptop' });
+        await va('setting.set', { key: 'uber.op.uber.Laptop.1', value: JSON.stringify({ u: 'uber', o: 'Laptop', n: 1, s: '0000000003.000000.Laptop', op: '{}', at: 1700000160 }) });
 
         await withBrowser(tls, async (context, origin) => {
           await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
@@ -193,12 +215,145 @@ async function main(binary, hubBin, output) {
             }
           };
 
-          // 1. BEFORE "Not now": real Web client shows Second-Machine Prompt inside FOCUS!
-          await shootClient('before-not-now', true, false);
+          // 1. BEFORE "Not now": real Web client shows Second-Machine Prompt + read-only Memory Conflict + FOCUS badge "2"!
+          await shootClient('before-not-now', true, true);
 
-          // 2. Press "Not now" (`not_now` -> `skip`): prompt disappears, FOCUS returns to calm line!
+          // 2. Press "Not now" (`not_now` -> `skip`): prompt disappears, FOCUS badge "1" + read-only Memory Conflict card remains!
           await rpc('prompt.second_machine.act', { mid: smPrompt.target_mid, action: 'not_now' });
-          await shootClient('after-not-now', false, false);
+          await shootClient('mem-conflict', false, true);
+
+          // 2b. Resolve the memory conflict on Desktop (`bot.memory.resolve`): FOCUS returns to calm line!
+          const mcList = await rpc('bot.memory.conflicts', { uid: uidA });
+          const keepRn = mcList?.conflicts?.[0]?.versions?.[0]?.rn;
+          assert.ok(keepRn, 'memory conflict version rn missing');
+          await rpc('bot.memory.resolve', { uid: uidA, key: 'pcb', keep: keepRn });
+          await va('setting.set', { key: 'ui.lang', value: 'en' });
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await page.reload();
+          await id('sidebar-list').waitFor();
+          await page.waitForTimeout(400);
+          const afterResolveFile = path.join(output, 'web-m7b-after-resolve-en-1440.png');
+          await page.screenshot({ path: afterResolveFile });
+          shots.push({ state: 'after-resolve', lang: 'en', width: 1440, file: afterResolveFile });
+
+          // Helper to open the mirrored Hub B thread ("Rev B Board Bringup") in Web
+          const farTid = `${smPrompt.target_mid}~${tidB}`;
+          const openFarThread = async (lang, width, height) => {
+            await va('setting.set', { key: 'ui.lang', value: lang });
+            await page.setViewportSize({ width, height });
+            await page.reload();
+            if (!await id('sidebar-list').isVisible().catch(() => false)) {
+              await page.locator('.bp-side-toggle').click({ timeout: 3000 }).catch(() => {});
+            }
+            await id('sidebar-list').waitFor();
+            const farRow = page.locator(`[data-thread-id*="${tidB}"]`).first();
+            if (!await farRow.isVisible().catch(() => false)) {
+              await page.getByText('laptop-pcb').first().click({ timeout: 5000 });
+              await page.waitForTimeout(800);
+            }
+            if (await farRow.isVisible().catch(() => false)) {
+              await farRow.click({ timeout: 15000 });
+            } else if (await page.getByText('Rev B Board Bringup').first().isVisible().catch(() => false)) {
+              await page.getByText('Rev B Board Bringup').first().click({ timeout: 15000 });
+            } else {
+              const tl = await rpc('threads.list', {});
+              const ss = await rpc('sidebar.sections', {});
+              throw Error(`farRow not visible for ${farTid}; threads.list=${JSON.stringify(tl).slice(0, 600)}; sections=${JSON.stringify(ss).slice(0, 600)}`);
+            }
+            await page.waitForTimeout(300);
+          };
+          const shootLadder = async (state) => {
+            for (const lang of LANGS) {
+              for (const [width, height] of SIZES) {
+                await openFarThread(lang, width, height);
+                await id('delivery-ladder').waitFor({ timeout: 15000 });
+                await page.waitForTimeout(250);
+                const dCheck = await page.evaluate(() => {
+                  const el = document.querySelector('[data-testid="delivery-ladder"]');
+                  const text = (el?.textContent || '').replace(/\s+/g, ' ').trim();
+                  return {
+                    text,
+                    cut: el ? el.scrollWidth > el.clientWidth + 1 : true,
+                    rawKey: /delivery\./.test(text),
+                    brace: /\{[a-zA-Z0-9_.-]+\}/.test(text),
+                    hasWaitBtn: Boolean(document.querySelector('[data-testid="delivery-act-wait"]')),
+                  };
+                });
+                assert.equal(dCheck.cut, false, `${state} overflow in ${lang}/${width}`);
+                assert.equal(dCheck.rawKey, false, `${state} raw key in ${lang}/${width}`);
+                assert.equal(dCheck.brace, false, `${state} brace in ${lang}/${width}`);
+                assert.equal(dCheck.hasWaitBtn, false, 'dead Wait button must not appear');
+                const file = path.join(output, `web-m7b-${state}-${lang}-${width}.png`);
+                await page.screenshot({ path: file });
+                shots.push({ state, lang, width, file, ...dCheck });
+              }
+            }
+          };
+
+          // 3a. REAL Delivery Ladder `failed_to_send` (`too_large`, real HTTP 413 from Hub B!)
+          await rpc('message.send', { thread: farTid, text: 'x'.repeat(270000) });
+          let qTooLarge = null;
+          for (let i = 0; i < 60; ++i) {
+            const q = await rpc('thread.queue', { thread: farTid });
+            if (q?.rows?.length && q.rows[0]?.delivery?.state === 'failed_to_send') { qTooLarge = q.rows[0]; break; }
+            await Bun.sleep(250);
+          }
+          assert.ok(qTooLarge, 'farsend failed_to_send (too_large) row never appeared on Hub A');
+          await shootLadder('delivery-too-large');
+          // Click Remove on the failed row via real browser outbox.remove
+          await openFarThread('en', 1440, 900);
+          await id('delivery-act-remove').waitFor({ timeout: 15000 });
+          await id('delivery-act-remove').click();
+          await page.waitForTimeout(800);
+          assert.equal(await id('delivery-ladder').isVisible().catch(() => false), false, 'too_large row must vanish after Remove');
+
+          // 3b. REAL Delivery Ladder `home_asleep` + interactive Cancel press:
+          //     Stop Hub B ("Laptop" goes asleep) and send a message to its mirrored thread -> held in farsend as `home_asleep`!
+          try { process.kill(-other.pid, 'SIGTERM'); } catch {}
+          await Bun.sleep(1000);
+          await va('turn.start', { thread: farTid, text: 'Run DRC on rev B' });
+          let qRow = null;
+          for (let i = 0; i < 60; ++i) {
+            const q = await rpc('thread.queue', { thread: farTid });
+            if (q?.rows?.length && q.rows[0]?.delivery?.state === 'home_asleep') { qRow = q.rows[0]; break; }
+            await Bun.sleep(250);
+          }
+          assert.ok(qRow, 'farsend home_asleep delivery row never appeared on Hub A');
+          await shootLadder('delivery-asleep');
+
+          // Interactive press: click Cancel on the live delivery ladder -> row disappears!
+          await openFarThread('en', 1440, 900);
+          await id('delivery-act-cancel').waitFor({ timeout: 15000 });
+          await id('delivery-act-cancel').click();
+          await page.waitForTimeout(800);
+          const stillThere = await id('delivery-ladder').isVisible().catch(() => false);
+          assert.equal(stillThere, false, 'delivery ladder must vanish after pressing Cancel');
+          const afterCancelFile = path.join(output, 'web-m7b-delivery-after-cancel-en-1440.png');
+          await page.screenshot({ path: afterCancelFile });
+          shots.push({ state: 'delivery-after-cancel', lang: 'en', width: 1440, file: afterCancelFile, stillThere });
+
+          // 3c. Start Laptop again -> queued message is delivered & received (ladder clears cleanly)!
+          await va('turn.start', { thread: farTid, text: 'Check power rails' });
+          let qRow2 = null;
+          for (let i = 0; i < 40; ++i) {
+            const q = await rpc('thread.queue', { thread: farTid });
+            if (q?.rows?.length && q.rows[0]?.delivery?.state === 'home_asleep') { qRow2 = q.rows[0]; break; }
+            await Bun.sleep(250);
+          }
+          assert.ok(qRow2, 'second home_asleep row never appeared');
+          other = spawnHubB();
+          let drained = false;
+          for (let i = 0; i < 120; ++i) {
+            const q = await rpc('thread.queue', { thread: farTid });
+            if (!q?.rows?.length) { drained = true; break; }
+            await Bun.sleep(500);
+          }
+          assert.ok(drained, 'queued message did not drain after Laptop woke up');
+          await openFarThread('en', 1440, 900);
+          await page.waitForTimeout(400);
+          const afterWakeFile = path.join(output, 'web-m7b-delivery-after-wake-en-1440.png');
+          await page.screenshot({ path: afterWakeFile });
+          shots.push({ state: 'delivery-after-wake', lang: 'en', width: 1440, file: afterWakeFile, drained });
         });
       } finally {
         ws?.close();
