@@ -2259,10 +2259,10 @@ fn probed_models(installed: &[&str]) -> Value {
     assert_eq!(after_ask_closed["ok"], true, "{after_ask_closed}");
     assert!(after_ask_closed["result"]["unchanged"].is_null(), "AskClosed must bypass fast-path even without thread id in JSON: {after_ask_closed}");
     assert!(after_ask_closed["result"]["ids"].as_array().unwrap().iter().all(|i| i != "ask:ask-seq-1"), "answered ask removed from ids: {after_ask_closed}");
-    assert_eq!(after_ask_closed["result"]["thread"]["state"].as_str(), Some("idle"), "thread state reconciled to idle: {after_ask_closed}");
+    assert_eq!(after_ask_closed["result"]["thread"]["waiting"].as_u64(), Some(1), "waiting count decremented from 2 to 1 (q1 still open): {after_ask_closed}");
 
     // 10. Running turn on t1 NEVER takes unchanged fast-path (mid-stream safety)
-    let _ = hub.commit(&json!({"$":"TurnStarted","thread":"t1","turn":"turn1","at":1700000104})).await.unwrap();
+    let _ = hub.commit(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":1700000104})).await.unwrap();
     let running_seq = hub.store.len() as u64;
     let running_open = ask(&mut ws, 11, "thread.open", json!({"thread": "t1", "have": held_with_ask, "sinceSeq": running_seq, "epoch": epoch})).await;
     assert_eq!(running_open["ok"], true, "{running_open}");
