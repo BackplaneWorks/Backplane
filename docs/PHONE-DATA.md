@@ -483,6 +483,13 @@ A key the client has no words for, or a line left with an unfilled `{name}`, dra
   presence line; a phone draws a calm line in Settings, Home machine alone and every other line on its home screen too. `attention` (a refused
   downgrade) in the warning colour. The calm count is not sent while a machine's version is unknown or a machine does not answer (the
   presence line says who).
+- **The second-machine prompt** (present/prompts.rs): `hello.secondMachinePrompt`, `k:"secondMachinePrompt"` `{secondMachinePrompt}` on a
+  `lists` subscription (the desktop view's `shown.secondMachinePrompt`); null when there is none. `{label_key, settings_hint_key, args,
+  target_mid, allowed_actions:[{id: "allow_tools"|"not_now", label_key}], revision}`: a Needs-you item; a press sends `prompt.second_machine.act
+  {mid: target_mid, action}` and the answer's `prompt` is the next one, or null.
+- **The Cloud VM's price before it is made**: `costCard` on the Machines page's "New always-on Cloud VM" and "Make it" rows (`machines.page`)
+  and on the setup step's rows: `{label_key: "onboard.cloud.cost.summary", args (hourly and monthly as `money`), allowed_actions, revision}`.
+  The line breaks (`\n`) where its second line starts.
 - **Remote jobs** `bot.tasks.get {bot_id}` → `{tasks}`, `bot.tasks.act {bot_id, action_id, action}`; **approval cards** `approval.cards.get` →
   `{cards}`, `approval.cards.act {id, scope?, until_ms?, deny?}`; **grants** `approval.grants.get` → `{grants}`, `approval.grants.revoke {id}`;
   **a memory edited on two machines** `bot.memory.conflicts {uid}` → `{conflicts}`, `bot.memory.resolve {uid, key, keep}`; **the second-machine

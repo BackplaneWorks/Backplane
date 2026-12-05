@@ -2225,7 +2225,7 @@ prompt.second.machine.allow	Allow	許可	Permitir
 prompt.second.machine.skip	Not now	今はしない	Ahora no
 prompt.second.machine.settings.hint	You can change this later in Settings, Machines.	あとで設定のマシンから変更できます。	Puedes cambiarlo más tarde en Ajustes, Máquinas.
 bot.tools.not.allowed.on.machine	Not run: this bot may not use tools on {machine} yet. Allow it in Settings, Machines.	実行されませんでした：このボットはまだ {machine} でツールを使えません。設定のマシンで許可してください。	No se ejecutó: este bot aún no puede usar herramientas en {machine}. Permítelo en Ajustes, Máquinas.
-onboard.cloud.cost.summary	{plan} · {cpu} CPU · {memory} · {hourly} an hour, about {monthly} a month, billed by your hosting provider, not Backplane	{plan} · {cpu} CPU · {memory} · 1 時間 {hourly}、月額約 {monthly}。請求は Backplane ではなくホスティング事業者から届きます	{plan} · {cpu} CPU · {memory} · {hourly} por hora, unos {monthly} al mes, facturado por tu proveedor de alojamiento, no por Backplane
+onboard.cloud.cost.summary	{plan} · {cpu} CPU · {memory} · {hourly} an hour, about {monthly} a month\nBilled by your hosting provider, not Backplane	{plan} · {cpu} CPU · {memory} · 1 時間 {hourly}、月額約 {monthly}\n請求は Backplane ではなくホスティング事業者から届きます	{plan} · {cpu} CPU · {memory} · {hourly} por hora, unos {monthly} al mes\nLo factura tu proveedor de alojamiento, no Backplane
 onboard.cloud.cost.confirm	Create it at this price	この料金で作成	Crearla a este precio
 onboard.cloud.cost.cancel	Not now	今はしない	Ahora no
 task.state.reserved	Waiting to start on {machine}	{machine} で開始待ち	En espera de empezar en {machine}
@@ -6849,7 +6849,7 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
     /// bot.tools.not.allowed.on.machine = Not run: this bot may not use tools on {machine} yet. Allow it in Settings, Machines.
     static func bot_tools_not_allowed_on_machine(machine: String) -> String { f("bot.tools.not.allowed.on.machine", ["machine": machine]) }
 
-    /// onboard.cloud.cost.summary = {plan} · {cpu} CPU · {memory} · {hourly} an hour, about {monthly} a month, billed by your hosting provider, not Backplane
+    /// onboard.cloud.cost.summary = {plan} · {cpu} CPU · {memory} · {hourly} an hour, about {monthly} a month\nBilled by your hosting provider, not Backplane
     static func onboard_cloud_cost_summary(plan: String, cpu: String, memory: String, hourly: String, monthly: String) -> String { f("onboard.cloud.cost.summary", ["plan": plan, "cpu": cpu, "memory": memory, "hourly": hourly, "monthly": monthly]) }
 
     /// task.state.reserved = Waiting to start on {machine}

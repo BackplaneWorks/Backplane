@@ -25,6 +25,14 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
 pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine"];
+/// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
+/// none: no bot, or no machine waiting for the person's yes or not-now.
+async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
+    let (_, bot) = crate::bots::api::uber_named(hub).await;
+    if bot.is_empty() { return Value::Null }
+    let here = crate::net::botnet::name().await;
+    crate::present::fleet::prompts::second_machine_prompt_now(hub, &bot, &here).await.map_or(Value::Null, |p| json!(p))
+}
 const PREVIEW: usize = 140;
 const ASK_SCAN: usize = 4000;
 
@@ -1482,6 +1490,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut presence_sent = crate::net::presence::now(&hub).await; hello["presence"] = presence_sent.clone();
     // the fleet's versions in one line (feature "fleet", present/fleet.rs): null for one machine; `k:"fleet"` pushes follow it
     let mut fleet_sent = crate::present::fleet::fleet_now(&hub).await; hello["fleet"] = fleet_sent.clone();
+    // a machine paired since the bot got its home, not yet allowed or put off (feature "secondmachine", present/prompts.rs): the prompt a phone
+    // draws in Needs you; null when there is none (or no bot); `k:"secondMachinePrompt"` pushes follow it
+    let mut prompt_sent = second_machine_prompt(&hub).await; hello["secondMachinePrompt"] = prompt_sent.clone();
     tx.send(pack(&hello, json_mode)).await?;
     tx.arm(); // the hello went as it is: what follows is compressed (when a codec was chosen)
     let no_provider_now = crate::settings::provider_notice::for_hub(&hub).await.map_or(Value::Null, |n| n.json());
@@ -1629,6 +1640,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, frame).await? { return Ok(()) }
                     } } }
             _ = far_beat.tick() => { if !subs.lists().is_empty() {
+                { let sm = second_machine_prompt(&hub).await; if sm != prompt_sent { prompt_sent = sm.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "secondMachinePrompt", json!({"secondMachinePrompt": sm})), json_mode)).await? { return Ok(()) } } } }
                 { let fl = crate::present::fleet::fleet_now(&hub).await; if fl != fleet_sent { fleet_sent = fl.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet", json!({"fleet": fl})), json_mode)).await? { return Ok(()) } } } }
                 { let pr = crate::net::presence::now(&hub).await; if pr != presence_sent { presence_sent = pr.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "presence", json!({"presence": pr})), json_mode)).await? { return Ok(()) } } } }
                 let h = crate::net::home::now(&hub).await;

@@ -8,7 +8,7 @@ A plays the desktop, B a second machine, on 127.0.0.1 with --no-tailscale and st
 other is where it works); the home moved to B (seen from A: lives on hub-b, works on hub-a, Move here offered; seen from B: lives here);
 a press with an old revision does nothing and gets the fresh state; B stopped (asleep with since as a time value, nothing offered: no
 takeover); a message sent meanwhile is counted as waiting; B back (awake again). The catalogs have words for every key seen.
-`hold STATE`: stop in one state (awake1, awake2, awake3, cloud, moving, failed, behind, draining, asleep, unreachable), leave hub A up, print one JSON line
+`hold STATE`: stop in one state (awake1, prompt, awake2, awake3, cloud, moving, failed, behind, draining, asleep, unreachable), leave hub A up, print one JSON line
 (`base`, `port`, `token`, `token_file`, `presence`) and wait until stdin closes: the clients take their screenshots from A meanwhile. `failed`
 is a real refusal (hub-b's agent is not signed in); `moving` is the record a move writes while it copies, written and left; `cloud` and `unreachable` name hub-b as
 the person's always-on Cloud VM by the setting the hub writes when it makes one.
@@ -63,6 +63,20 @@ def fleet(hub):
     return f
 
 
+def prompt(hub):
+    """The second-machine prompt as this hub says it in its hello (null when there is none)."""
+    s = Socket(hub, hub.root)
+    try:
+        h = s.hello() or {}
+    finally:
+        s.close()
+    q = h.get("secondMachinePrompt")
+    if isinstance(q, dict):
+        SEEN.add(q.get("label_key", "")); SEEN.add(q.get("settings_hint_key", ""))
+        SEEN.update(x.get("label_key", "") for x in q.get("allowed_actions", []))
+    return q
+
+
 def args_of(p):
     return {a["k"]: a for a in p.get("args", [])}
 
@@ -112,7 +126,7 @@ def signed_agents(*names):
 
 
 def main():
-    # HOLD: "" runs every check; else the state to stop in (awake1, awake2, awake3, cloud, moving, failed, behind, draining, asleep, unreachable)
+    # HOLD: "" runs every check; else the state to stop in (awake1, prompt, awake2, awake3, cloud, moving, failed, behind, draining, asleep, unreachable)
     second = os.environ.get("PRESENCE_B_NAME", "")
     # hub-b is not signed in for `failed`: the move's own check refuses, for real
     signed_agents(*(("A",) if HOLD == "failed" else ("A", "B", "C")))
@@ -144,6 +158,14 @@ def main():
     fa = {x["k"]: x["v"] for x in fl.get("args", [])}
     check("the fleet bar names this machine as every other line does", any(x.get("name") == "hub-a" for x in fl.get("machines", [])), json.dumps(fl.get("machines"))[:200])
     check("two machines on one build: the fleet bar says 2 of 2, by key, with the version as a value", (fl.get("label_key"), fa.get("current"), fa.get("total")) == ("fleet.current", 2, 2) and bool(fa.get("version")) and not any("mid" in k for k in fa), json.dumps(fl)[:300])
+    # a machine paired after Bub got its home: the person is asked once whether Bub may run tools there
+    pq = m.wait(lambda: prompt(A), 30) or {}
+    qa = {x["k"]: x["v"] for x in pq.get("args", [])}
+    check("a newly paired machine: the phone's hello carries the prompt, by key, naming bot, home and machine", (pq.get("label_key"), qa.get("bot"), qa.get("home"), qa.get("machine")) == ("prompt.second.machine", "Bub", "hub-a", "hub-b") and [x["id"] for x in pq.get("allowed_actions", [])] == ["allow_tools", "not_now"], json.dumps(pq)[:300])
+    if HOLD == "prompt":
+        return hold(A, HOLD)
+    done = m.rpc(A, "prompt.second_machine.act", {"mid": pq.get("target_mid", ""), "action": "allow_tools"}) or {}
+    check("allowed: the prompt is answered and gone", done.get("decision") == "allow" and prompt(A) is None, json.dumps(done)[:200])
     if HOLD in ("", "draining"):
         # a machine that is not the home ends with its planned-restart announcement: the fleet bar names it as restarting (never away), and Bub,
         # who lives here, is untouched

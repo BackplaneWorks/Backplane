@@ -222,7 +222,14 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
     }
     r.push(head("Add a machine"));
     let add_at = r.len();
-    if !made { r.extend(super::alwayson::rows::new_cloud_rows(&aon)) }
+    if !made {
+        // the price before the press that makes it, on the row that offers it and on Make it (the card the setup step draws: one card, every client)
+        let mut cloud = super::alwayson::rows::new_cloud_rows(&aon);
+        if let Some(card) = crate::present::onboard_alwayson::cost_card_of(&aon) {
+            for x in &mut cloud { if s(x, "label") == "New always-on Cloud VM" || x["buttons"].as_array().into_iter().flatten().any(|b| s(b, "action") == "alwayson-make") { x["costCard"] = card.clone() } }
+        }
+        r.extend(cloud);
+    }
     r.extend(super::enterprise_hub::rows(f.info, draft));
     for x in d["found"].as_array().into_iter().flatten() {
         let mut y = row(s(x, "name"), &format!("{} · found on the network{}", s(x, "url"), if x["same_user"] == false { ", another account's" } else { "" }), vec![btn("Pair", "machine-pair", s(x, "url"), true)]);
@@ -496,6 +503,19 @@ mod tests {
         d["linked"][0]["away"] = json!(false);
         let rs = page(&facts(&d, &info, &at), &|_| String::new());
         assert!(rs.iter().any(|r| r["buttons"].as_array().into_iter().flatten().any(|b| s(b, "action") == "machine-home")));
+    }
+    #[test]
+    fn the_cloud_vm_rows_carry_the_price_before_anything_is_made() {
+        let aon = json!({"key": false, "account": {"email": "person@example.com"}, "sizes": crate::net::alwayson::sizes::list(0.036, true, 2, &[], ""), "steps": [], "boat": null, "network": "public", "rate": 0.036}).to_string();
+        let d = json!({"me": "desk", "linked": []});
+        let info = inf(json!({"alwayson": aon}));
+        let rs = page(&facts(&d, &info, ""), &|_| String::new());
+        let offer = rs.iter().find(|r| s(r, "label") == "New always-on Cloud VM").expect("the row that offers it");
+        let card = &offer["costCard"];
+        assert_eq!(card["label_key"], "onboard.cloud.cost.summary", "{offer}");
+        let money: Vec<&Value> = card["args"].as_array().unwrap().iter().filter(|a| a["as"] == "money").collect();
+        assert!(money.len() == 2 && money.iter().all(|a| a["v"].is_number() && a["currency"].is_string()), "hourly and monthly as typed money, never a formatted string: {card}");
+        assert!(!card.to_string().contains('$'), "the hub formats no money");
     }
     #[test]
     fn a_pairing_that_ended_in_a_link_leaves_no_row_and_nothing_drawn_names_a_provider_or_a_home() {
