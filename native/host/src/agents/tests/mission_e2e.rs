@@ -37,6 +37,9 @@ fn setting(ev: &[Value], key: &str) -> String { ev.iter().rev().find(|e| is(e, "
 /// What the mission said in its orchestrator's thread.
 fn said(ev: &[Value]) -> Vec<String> { ev.iter().filter(|e| is(e, "ActivityLogged") && e["kind"] == "mission").map(|e| e["summary"].as_str().unwrap_or("").to_string()).collect() }
 fn says(ev: &[Value], what: &str) -> bool { said(ev).iter().any(|t| t.contains(what)) }
+/// The log once the mission has said `what`. A change of the mission is written first and said after: a test that reads the log the moment
+/// the state changed may be between the two.
+async fn said_when(hub: &Arc<Hub>, what: &str) -> Vec<Value> { let ev = until(hub, 0, 60, |ev| says(ev, what)).await; assert!(says(&ev, what), "never said {what:?}: {:?}", said(&ev)); ev }
 fn count(ev: &[Value], t: &str) -> usize { ev.iter().filter(|e| is(e, t)).count() }
 /// What the orchestrator's thread was sent by the hub (a task's result would be one).
 fn told(ev: &[Value]) -> Vec<&Value> { ev.iter().filter(|e| is(e, "MessagePosted") && e["thread"] == T1 && e["role"] == "system").collect() }
@@ -165,7 +168,7 @@ async fn scoped(hub: &Arc<Hub>, ag: &Arc<Agents>, extra: Value, tasks: Value) ->
     ag.answer(&ask, APPROVE_YES).await.unwrap();
     // a task whose agent dies: the mission pauses and says why, the next task does not start, the orchestrator's thread is sent nothing
     let m = mission_when(&hub, "the failed task pauses it", |m| m.state == State::Paused).await; assert_eq!(m.why, "task w1 failed");
-    let ev = log_from(&hub, 0).await; let first = thread_of(&m, "w1");
+    let ev = said_when(&hub, "Mission paused: task w1 failed.").await; let first = thread_of(&m, "w1");
     assert!(says(&ev, "Mission paused: task w1 failed.") && m.task("w1").unwrap().state == TaskState::Failed && m.task("w2").unwrap().state == TaskState::Pending, "{:?}", said(&ev));
     assert!(ev.iter().any(|e| is(e, "TaskStateSet") && e["task"] == task_id_of(&ev, &first).as_str() && e["state"] == "failed"));
     assert_eq!((count(&ev, "TaskDelegated"), count(&ev, "TaskDelivered"), told(&ev).len()), (1, 1, 0));
@@ -222,7 +225,7 @@ async fn scoped(hub: &Arc<Hub>, ag: &Arc<Agents>, extra: Value, tasks: Value) ->
     let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":good})).await; assert!(ok, "{r}");
     let a1 = open_approval(&hub).await; assert_eq!(a1.len(), 1); ag.answer(&a1[0], APPROVE_NO).await.unwrap();
     let m = mission_when(&hub, "not approved", |m| m.state == State::Scoping).await; assert_eq!(m.contract.len(), 2, "the contract stays locked");
-    let ev = log_from(&hub, 0).await; assert!(says(&ev, "plan is not approved") && count(&ev, "TaskDelegated") == 0 && open_approval(&hub).await.is_empty(), "{:?}", said(&ev));
+    let ev = said_when(&hub, "plan is not approved").await; assert!(count(&ev, "TaskDelegated") == 0 && open_approval(&hub).await.is_empty(), "{:?}", said(&ev));
     let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"pause"})).await; assert!(!ok, "there is nothing to pause yet: {r}");
     // planned twice before an answer: the first ask is closed, one is open, and an answer to the old one starts nothing
     let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":good})).await; assert!(ok, "{r}"); let a2 = open_approval(&hub).await;
@@ -374,7 +377,7 @@ fn drc(unrouted: usize) -> Value { json!({"violations":[{"type":"silk_overlap","
     ag.answer(&ask, APPROVE_YES).await.unwrap();
     let m = mission_when(&hub, "the board cannot be checked: it pauses", |m| m.state == State::Paused).await;
     assert_eq!(m.why, "drc_zero of milestone M2 could not be checked: the project has no saved board"); assert!(m.milestones[0].passed && !m.milestones[1].passed && done(&m, "b1"), "{m:?}");
-    let ev = log_from(&hub, 0).await; assert!(says(&ev, "Milestone M1 passed Backplane's own checks: erc_zero.") && says(&ev, "Mission paused: drc_zero of milestone M2 could not be checked"), "{:?}", said(&ev));
+    let ev = said_when(&hub, "Mission paused: drc_zero of milestone M2 could not be checked").await; assert!(says(&ev, "Milestone M1 passed Backplane's own checks: erc_zero."), "{:?}", said(&ev));
     assert_eq!((count(&ev, "TaskDelegated"), told(&ev).len()), (2, 0), "two tasks, no validator");
     // the board is there now, with a connection left unrouted: a fix round, told what KiCad found
     mission::report_set(&hub, "drc", Ok(drc(1)));

@@ -81,7 +81,7 @@ pub fn status_json(m: &Mission) -> Value {
 }
 
 impl Agents {
-    async fn mission_get(&self, id: &str) -> Option<Mission> { if id.is_empty() { return None } let w = self.world().await; serde_json::from_str(w.setting(&key(id))).ok() }
+    async fn mission_get(&self, id: &str) -> Option<Mission> { if id.is_empty() { return None } let w = self.world().await; serde_json::from_str(&w.setting(&key(id))).ok() }
     /// The mission a thread belongs to.
     async fn mission_of(&self, thread: &str) -> Option<Mission> { let id = self.world().await.setting(&of_key(thread)).to_string(); self.mission_get(&id).await }
     /// The mission this thread orchestrates, or why it has none.
@@ -393,7 +393,7 @@ impl Agents {
     }
     /// At start: every mission that is running is pumped once, so what a restart interrupted between two steps goes on.
     pub async fn mission_repair(self: &Arc<Self>) {
-        let ids: Vec<String> = { let w = self.world().await; w.st.iter().filter(|(k, _)| is_mission_key(k)).filter_map(|(_, v)| serde_json::from_str::<Mission>(v).ok()).filter(|m| m.state == State::Running).map(|m| m.id).collect() };
+        let ids: Vec<String> = { let w = self.world().await; w.st.entries_with_prefix("mission.").into_iter().filter(|(k, _)| is_mission_key(k)).filter_map(|(_, v)| serde_json::from_str::<Mission>(&v).ok()).filter(|m| m.state == State::Running).map(|m| m.id).collect() };
         for id in ids { self.mission_pump(&id).await }
     }
 }
