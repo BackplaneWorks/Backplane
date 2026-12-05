@@ -271,18 +271,21 @@ async function main(binary, hubBin, output) {
                 const dCheck = await page.evaluate(() => {
                   const el = document.querySelector('[data-testid="delivery-ladder"]');
                   const text = (el?.textContent || '').replace(/\s+/g, ' ').trim();
+                  const bodyText = (document.body.innerText || '');
                   return {
                     text,
                     cut: el ? el.scrollWidth > el.clientWidth + 1 : true,
                     rawKey: /delivery\./.test(text),
                     brace: /\{[a-zA-Z0-9_.-]+\}/.test(text),
                     hasWaitBtn: Boolean(document.querySelector('[data-testid="delivery-act-wait"]')),
+                    hasUnknownMethod: /unknown method/i.test(bodyText),
                   };
                 });
                 assert.equal(dCheck.cut, false, `${state} overflow in ${lang}/${width}`);
                 assert.equal(dCheck.rawKey, false, `${state} raw key in ${lang}/${width}`);
                 assert.equal(dCheck.brace, false, `${state} brace in ${lang}/${width}`);
                 assert.equal(dCheck.hasWaitBtn, false, 'dead Wait button must not appear');
+                assert.equal(dCheck.hasUnknownMethod, false, `unknown method error appeared on screen in ${state}/${lang}/${width}`);
                 const file = path.join(output, `web-m7b-${state}-${lang}-${width}.png`);
                 await page.screenshot({ path: file });
                 shots.push({ state, lang, width, file, ...dCheck });
@@ -300,10 +303,10 @@ async function main(binary, hubBin, output) {
           }
           assert.ok(qTooLarge, 'farsend failed_to_send (too_large) row never appeared on Hub A');
           await shootLadder('delivery-too-large');
-          // Click Remove on the failed row via real browser outbox.remove
+          // Click Remove on the failed row (single Remove button on the queue row, zero duplicate buttons!)
           await openFarThread('en', 1440, 900);
-          await id('delivery-act-remove').waitFor({ timeout: 15000 });
-          await id('delivery-act-remove').click();
+          await id('queue-act-o-remove').first().waitFor({ timeout: 15000 });
+          await id('queue-act-o-remove').first().click();
           await page.waitForTimeout(800);
           assert.equal(await id('delivery-ladder').isVisible().catch(() => false), false, 'too_large row must vanish after Remove');
 
@@ -321,10 +324,10 @@ async function main(binary, hubBin, output) {
           assert.ok(qRow, 'farsend home_asleep delivery row never appeared on Hub A');
           await shootLadder('delivery-asleep');
 
-          // Interactive press: click Cancel on the live delivery ladder -> row disappears!
+          // Interactive press: click Remove on the live queue row -> row & delivery status disappear!
           await openFarThread('en', 1440, 900);
-          await id('delivery-act-cancel').waitFor({ timeout: 15000 });
-          await id('delivery-act-cancel').click();
+          await id('queue-act-o-remove').first().waitFor({ timeout: 15000 });
+          await id('queue-act-o-remove').first().click();
           await page.waitForTimeout(800);
           const stillThere = await id('delivery-ladder').isVisible().catch(() => false);
           assert.equal(stillThere, false, 'delivery ladder must vanish after pressing Cancel');

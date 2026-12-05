@@ -1361,7 +1361,7 @@ async fn handle_for(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value, is
 fn waits_far(v: &Value) -> bool {
     let (m, p) = (s(v, "m"), v.get("p").unwrap_or(&Value::Null));
     if m.starts_with("term.") { return term::far_wait(m, p) }
-    if matches!(m, "subscribe" | "unsubscribe" | "thread.entries" | "link.resolve") { return false }
+    if matches!(m, "subscribe" | "unsubscribe" | "thread.entries" | "thread.open" | "link.resolve") { return false }
     if m == "clone.repos" || m == "clone.signin" { return true } // gh may take seconds: answered later, the socket keeps answering meanwhile
     machines::is_far(s(p, "thread")) || machines::is_far(s(p, "project")) || matches!(m, "viewer.info" | "viewer.probe" | "viewer.watch")
 }
@@ -1688,5 +1688,12 @@ mod proposal_tests {
         hub.commit(&json!({"$":"SettingSet","key":"ui.theme","value":"light","at":5})).await.unwrap();
         let asks_after = open_asks_for(&hub, "t1").await;
         assert_eq!(asks_after[0]["ask"]["proposal"]["stale"], true);
+    }
+
+    #[test]
+    fn waits_far_keeps_thread_open_on_handle_for() {
+        assert!(!waits_far(&json!({"id": 1, "m": "thread.open", "p": {"thread": "p123~t456"}})));
+        assert!(!waits_far(&json!({"id": 2, "m": "thread.entries", "p": {"thread": "p123~t456"}})));
+        assert!(waits_far(&json!({"id": 3, "m": "message.send", "p": {"thread": "p123~t456", "text": "hi"}})));
     }
 }

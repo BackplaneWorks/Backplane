@@ -3,7 +3,7 @@
 // slash-command popup (hello.commands), mentions popup, and bottom toolbar row
 // with model chip on the left and accent-blue Send / red Stop on the right.
 import { parsePauseNotice, renderPauseNotice } from "./budget-notice";
-import { renderDeliveryLadder, type DeliveryView } from "./delivery-ladder";
+import type { DeliveryView } from "./delivery-ladder";
 import { applyTriggerChoice, findTriggerAtCaret } from "./composer-triggers";
 import { ComposerPills } from "./composer-pills";
 import type { MessageRef } from "./user-refs";
@@ -593,15 +593,11 @@ export class ComposerView {
   }
 
   public setDeliveryRows(
-    rows: Array<{ msg?: string; delivery?: DeliveryView | null }> | null | undefined,
-    onAction?: (actionId: string, messageId: string) => void,
+    _rows: Array<{ msg?: string; delivery?: DeliveryView | null }> | null | undefined,
+    _onAction?: (actionId: string, messageId: string) => void,
   ): void {
+    // Delivery status is rendered inline inside each QueueStrip row (one row per message, zero duplicate buttons).
     this.deliveryEl.replaceChildren();
-    for (const r of rows || []) {
-      if (!r?.delivery) continue;
-      const el = renderDeliveryLadder(r.delivery, onAction);
-      if (el) this.deliveryEl.appendChild(el);
-    }
   }
 
   public closeUsagePopover(): void {

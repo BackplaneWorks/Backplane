@@ -192,9 +192,8 @@ pub fn row_el(
         .items_center()
         .gap_2()
         .px_2()
-        .py(px(3.))
-        .border_t_1()
-        .border_color(c(if st.attention { "bad" } else { "line" }))
+        .pb(px(4.))
+        .pt(px(0.))
         .bg(c("panel"))
         .child(
             div()
@@ -205,7 +204,8 @@ pub fn row_el(
                 .child(st.text),
         );
 
-    for b in st.buttons {
+    // Queue rows already provide Edit and Remove; only show non-duplicate actions (e.g. "Choose another machine").
+    for b in st.buttons.into_iter().filter(|b| !matches!(b.id.as_str(), "edit" | "remove" | "cancel")) {
         let bid = b.id.clone();
         let ev = edit_value.clone();
         let rv = remove_value.clone();
