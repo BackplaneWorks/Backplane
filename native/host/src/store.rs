@@ -1,13 +1,20 @@
 //! events.jsonl, format unchanged: one JSON change per line. Whole lines only; a torn tail
 //! (bytes after the last newline) is never a line and is closed off with a newline before the
 //! next write, as hub does (evlog.js "tail's fix"). A write is fsync'd before it is
-//! acknowledged.
+//! acknowledged. Older prefixes may be rotated into seekable multi-frame zstd segments under
+//! `events-archive/` (`archive.rs`) while keeping global 0-based line indices invariant.
+#[path = "archive.rs"]
+pub mod archive;
+
+pub use archive::{ArchiveStats, CompactConfig, CompactReport};
+
 use anyhow::{Context, Result};
 use serde::de::IgnoredAny;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use crate::plat::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A lone surrogate escape (\\ud83d with no partner, a pasted half emoji) is not valid JSON text for a Rust
 /// parser; hub reads it as U+FFFD (src/web/wire.js json()), and so does this: the line becomes valid.
@@ -87,19 +94,23 @@ impl DiskIdx {
         Ok(())
     }
 }
-#[derive(Default)]
 struct IdxStore {
+    gen: u64,
+    archive: Arc<archive::Archive>,
+    hot_read: Option<Arc<File>>,
     disk: Option<DiskIdx>,
     tail: Vec<(u64, u32)>,
 }
 impl IdxStore {
-    fn len(&self) -> usize { self.disk.as_ref().map_or(0, |d| d.lines) + self.tail.len() }
-    fn get(&self, i: usize) -> Option<(u64, u32)> {
+    fn archived_lines(&self) -> usize { self.archive.archived_lines() }
+    fn hot_len(&self) -> usize { self.disk.as_ref().map_or(0, |d| d.lines) + self.tail.len() }
+    fn len(&self) -> usize { self.archived_lines() + self.hot_len() }
+    fn hot_get(&self, i: usize) -> Option<(u64, u32)> {
         let dlines = self.disk.as_ref().map_or(0, |d| d.lines);
         if i < dlines { self.disk.as_ref()?.get(i).ok() } else { self.tail.get(i - dlines).copied() }
     }
-    fn range(&self, a: usize, b: usize) -> Option<Vec<(u64, u32)>> {
-        let total = self.len();
+    fn hot_range(&self, a: usize, b: usize) -> Option<Vec<(u64, u32)>> {
+        let total = self.hot_len();
         let b = b.min(total);
         if a >= b { return Some(vec![]) }
         let mut out = Vec::with_capacity(b - a);
@@ -116,8 +127,8 @@ impl IdxStore {
 
 struct Inner {
     path: PathBuf,
-    read: File,
     w: std::sync::Mutex<W>,
+    compact_lock: std::sync::Mutex<()>,
     idx: std::sync::RwLock<IdxStore>,
     held: std::sync::RwLock<std::collections::HashSet<usize>>,
     rows: std::sync::Mutex<RowCache>,
@@ -186,13 +197,17 @@ pub static ON_QUARANTINE: std::sync::OnceLock<fn(usize)> = std::sync::OnceLock::
 pub static PROGRESS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// (`BACKPLANE_FAULT=panic-line:<text>`, for test/guard/faults.sh: a fold panics on a line holding the text.)
 fn fault_line() -> Option<&'static str> { static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new(); F.get_or_init(|| std::env::var("BACKPLANE_FAULT").ok().and_then(|v| v.strip_prefix("panic-line:").map(str::to_string))).as_deref() }
-struct W { file: File, size: u64, torn: bool }
+struct W { file: Option<File>, size: u64, torn: bool, hot_bad: usize }
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
-        // the saved index (ckpt/index.bin) covers the first part of the log; only the bytes past it are scanned
-        let (disk, mut size, mut bad) = match Self::load_index(path) {
-            Some((d, sc, b)) => { crate::ckpt::saved("index", d.lines); (Some(d), sc, b) }
+        // Recover any interrupted compaction and open committed zstd archive segments first.
+        let archive = Arc::new(archive::Archive::recover_and_open(path)?);
+        let arch_lines = archive.archived_lines();
+        let arch_bad = archive.archived_bad();
+        // the saved index (ckpt/index.bin) covers the first part of the active hot log; only the bytes past it are scanned
+        let (disk, mut size, mut hot_bad) = match Self::load_index(path, arch_lines) {
+            Some((d, sc, b)) => { crate::ckpt::saved("index", arch_lines + d.lines); (Some(d), sc, b) }
             None => (None, 0u64, 0usize),
         };
         let mut tail: Vec<(u64, u32)> = Vec::new();
@@ -210,16 +225,29 @@ impl Store {
                 let body = &buf[..n - 1];
                 PROGRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if !body.is_empty() {
-                    if body.len() > u32::MAX as usize || serde_json::from_str::<IgnoredAny>(&clean(&String::from_utf8_lossy(body))).is_err() { bad += 1; note_bad(path, size, body); } else { tail.push((size, body.len() as u32)) }
+                    if body.len() > u32::MAX as usize || serde_json::from_str::<IgnoredAny>(&clean(&String::from_utf8_lossy(body))).is_err() { hot_bad += 1; note_bad(path, size, body); } else { tail.push((size, body.len() as u32)) }
                 }
                 size += n as u64;
             }
         }
         let file = OpenOptions::new().create(true).read(true).append(true).open(path).with_context(|| format!("append {}", path.display()))?;
-        let read = File::open(path)?;
+        let hot_read = Arc::new(File::open(path)?);
         let held = held_lines(path);
         if !held.is_empty() { eprintln!("store: {} log line(s) are quarantined (see quarantine/ in the home)", held.len()); }
-        Ok(Store { inner: std::sync::Arc::new(Inner { path: path.to_path_buf(), read, w: std::sync::Mutex::new(W { file, size, torn: torn_bytes > 0 }), idx: std::sync::RwLock::new(IdxStore { disk, tail }), held: std::sync::RwLock::new(held), rows: Default::default(), att: Default::default() }), torn_bytes, bad })
+        let bad = arch_bad + hot_bad;
+        Ok(Store {
+            inner: Arc::new(Inner {
+                path: path.to_path_buf(),
+                w: std::sync::Mutex::new(W { file: Some(file), size, torn: torn_bytes > 0, hot_bad }),
+                compact_lock: std::sync::Mutex::new(()),
+                idx: std::sync::RwLock::new(IdxStore { gen: 0, archive, hot_read: Some(hot_read), disk, tail }),
+                held: std::sync::RwLock::new(held),
+                rows: Default::default(),
+                att: Default::default(),
+            }),
+            torn_bytes,
+            bad,
+        })
     }
     /// Run a fold over line `at` (0-based). A line that panics its fold is quarantined and the fold goes on: one bad record must not stop every start from here on, and this holds for
     /// every fold of the log, whichever thread it is on.
@@ -242,10 +270,11 @@ impl Store {
     fn is_held(&self, i: usize) -> bool { let h = self.inner.held.read().unwrap_or_else(|e| e.into_inner()); !h.is_empty() && h.contains(&i) }
 
     fn index_path(log: &Path) -> PathBuf { crate::ckpt::dir(log).join("index.bin") }
-    /// The saved index, when it is the index of this log's first bytes: its head and the bytes it ended on hash as they did, and the log is not shorter.
-    /// File: one JSON header line, then the offsets (u64 LE) and the lengths (u32 LE) of every line.
+    /// The saved index, when it is the index of this active log's first bytes and matches the current archive generation:
+    /// its head and the bytes it ended on hash as they did, and the log is not shorter.
+    /// File: one JSON header line, then the offsets (u64 LE) and the lengths (u32 LE) of every hot line.
     /// Streamed and kept on disk via `pread` so millions of entries occupy ~0 MB of heap RAM.
-    fn load_index(log: &Path) -> Option<(DiskIdx, u64, usize)> {
+    fn load_index(log: &Path, expected_archived_lines: usize) -> Option<(DiskIdx, u64, usize)> {
         let idx_file = File::open(Self::index_path(log)).ok()?;
         let flen = idx_file.metadata().ok()?.len();
         let head_n = flen.min(4096) as usize;
@@ -255,11 +284,12 @@ impl Store {
         let h: serde_json::Value = serde_json::from_slice(&hbuf[..nl]).ok()?;
         let (lines, scanned, bad) = (h["lines"].as_u64()? as usize, h["scanned"].as_u64()?, h["bad"].as_u64()? as usize);
         if h["v"].as_u64()? != crate::ckpt::VERSION { return None }
+        if h["archived_lines"].as_u64().unwrap_or(0) as usize != expected_archived_lines { return None }
         let offs_off = (nl + 1) as u64;
         let body_len = (lines as u64).checked_mul(12)?;
         if flen != offs_off.checked_add(body_len)? { return None }
         let lens_off = offs_off + (lines as u64) * 8;
-        // Streaming FNV-1a verification without loading the entire 45+ MB file into RAM.
+        // Streaming FNV-1a verification without loading the entire file into RAM.
         if let Some(sum) = h["sum"].as_u64() {
             let mut hash = 0xcbf29ce484222325u64;
             let mut pos = offs_off;
@@ -297,19 +327,21 @@ impl Store {
         }
         Some((DiskIdx { file: idx_file, lines, offs_off, lens_off }, scanned, bad))
     }
-    /// Save the index of the log as it is now (nothing when a torn tail waits for the next write). Appends wait only while the snapshot metadata is captured.
+    /// Save the index of the active hot log as it is now (nothing when a torn tail waits for the next write).
+    /// Appends wait only while the snapshot metadata is captured. Returns total global lines covered (archived + hot).
     pub fn save_index(&self) -> Result<usize> {
-        let (disk_lines, tail_snap, size) = {
+        let (snap_gen, arch_lines, disk_lines, tail_snap, size, hot_bad, hot_read, old_offs_off, old_lens_off) = {
             let w = self.inner.w.lock().unwrap();
             if w.torn { return Ok(0) }
             let idx = self.inner.idx.read().unwrap();
-            (idx.disk.as_ref().map_or(0, |d| d.lines), idx.tail.clone(), w.size)
+            let Some(hr) = idx.hot_read.clone() else { return Ok(0) };
+            let (dl, oo, lo) = idx.disk.as_ref().map_or((0, 0, 0), |d| (d.lines, d.offs_off, d.lens_off));
+            (idx.gen, idx.archived_lines(), dl, idx.tail.clone(), w.size, w.hot_bad, hr, oo, lo)
         };
         let total = disk_lines + tail_snap.len();
         let k = size.min(4096) as usize;
-        let take = |at: u64| -> Result<Vec<u8>> { let mut b = vec![0u8; k]; self.inner.read.read_exact_at(&mut b, at)?; Ok(b) };
+        let take = |at: u64| -> Result<Vec<u8>> { let mut b = vec![0u8; k]; hot_read.read_exact_at(&mut b, at)?; Ok(b) };
         let (head, tail_fp) = (crate::ckpt::fnv(&take(0)?), crate::ckpt::fnv(&take(size - k as u64)?));
-        let bad = self.bad;
 
         // Compute streaming FNV over [disk_offs, tail_offs, disk_lens, tail_lens] and stream directly to temp file.
         let mut sum = 0xcbf29ce484222325u64;
@@ -319,10 +351,6 @@ impl Store {
         let path = Self::index_path(&self.inner.path);
         if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
         let old_disk = if disk_lines > 0 { Some(File::open(&path)?) } else { None };
-        let (old_offs_off, old_lens_off) = {
-            let idx = self.inner.idx.read().unwrap();
-            idx.disk.as_ref().map_or((0, 0), |d| (d.offs_off, d.lens_off))
-        };
         let mut buf = vec![0u8; 256 * 1024];
         // Pass 1: checksum
         if let Some(ref f) = old_disk {
@@ -338,7 +366,10 @@ impl Store {
         }
         for (_, l) in &tail_snap { fnv_feed(&l.to_le_bytes()); }
 
-        let header = format!("{{\"v\":{},\"lines\":{},\"scanned\":{},\"bad\":{},\"head\":{},\"tail\":{},\"sum\":{}}}\n", crate::ckpt::VERSION, total, size, bad, head, tail_fp, sum);
+        let header = format!(
+            "{{\"v\":{},\"archived_lines\":{},\"lines\":{},\"scanned\":{},\"bad\":{},\"head\":{},\"tail\":{},\"sum\":{}}}\n",
+            crate::ckpt::VERSION, arch_lines, total, size, hot_bad, head, tail_fp, sum
+        );
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
         let write_res = (|| -> std::io::Result<()> {
             let mut out = std::io::BufWriter::with_capacity(256 * 1024, File::create(&tmp)?);
@@ -355,7 +386,8 @@ impl Store {
                 while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; out.write_all(&buf[..n])?; pos += n as u64; rem -= n as u64; }
             }
             for (_, l) in &tail_snap { out.write_all(&l.to_le_bytes())?; }
-            out.flush()
+            out.flush()?;
+            out.into_inner()?.sync_all()
         })();
         drop(old_disk);
         if let Err(e) = write_res { let _ = std::fs::remove_file(&tmp); return Err(e.into()) }
@@ -363,6 +395,11 @@ impl Store {
         // Atomically swap index.bin and switch IdxStore to the new disk prefix (preserving any lines appended concurrently).
         {
             let mut idx = self.inner.idx.write().unwrap();
+            if idx.gen != snap_gen {
+                // A compaction rotated events.jsonl while we were building index.bin: discard stale snapshot.
+                let _ = std::fs::remove_file(&tmp);
+                return Ok(0);
+            }
             idx.disk = None; // close old handle before rename (Windows safety)
             if let Err(e) = crate::plat::fs::rename(&tmp, &path) {
                 let _ = std::fs::remove_file(&tmp);
@@ -376,47 +413,97 @@ impl Store {
             idx.tail.drain(..consumed);
             idx.tail.shrink_to_fit();
         }
-        Ok(total)
+        Ok(arch_lines + total)
     }
     pub fn len(&self) -> usize { self.inner.idx.read().unwrap().len() }
+    pub fn archived_lines(&self) -> usize { self.inner.idx.read().unwrap().archived_lines() }
+    pub fn hot_bytes(&self) -> u64 { self.inner.w.lock().unwrap().size }
+    pub fn archive_stats(&self) -> ArchiveStats {
+        let hot_bytes = self.inner.w.lock().unwrap().size;
+        let idx = self.inner.idx.read().unwrap();
+        ArchiveStats {
+            segments: idx.archive.segment_count(),
+            archived_lines: idx.archive.archived_lines(),
+            archived_bad: idx.archive.archived_bad(),
+            archived_raw_bytes: idx.archive.archived_raw_bytes(),
+            archived_zst_bytes: idx.archive.archived_zst_bytes(),
+            hot_lines: idx.hot_len(),
+            hot_bytes,
+        }
+    }
     pub fn path(&self) -> &Path { &self.inner.path }
     pub fn get(&self, i: usize) -> Result<String> {
-        let (off, len) = self.inner.idx.read().unwrap().get(i).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
-        if self.is_held(i) { return Ok(QUARANTINED.to_string()) }
-        let mut b = vec![0u8; len as usize]; self.inner.read.read_exact_at(&mut b, off)?;
-        Ok(clean(&String::from_utf8_lossy(&b)).into_owned())
+        if self.is_held(i) {
+            if i >= self.len() { return Err(anyhow::anyhow!("no line {i}")) }
+            return Ok(QUARANTINED.to_string());
+        }
+        enum Loc {
+            Archived(Arc<archive::Archive>),
+            Hot(Arc<File>, u64, u32),
+        }
+        let loc = {
+            let idx = self.inner.idx.read().unwrap();
+            let arch_n = idx.archived_lines();
+            if i < arch_n {
+                Loc::Archived(idx.archive.clone())
+            } else {
+                let (off, len) = idx.hot_get(i - arch_n).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                let read = idx.hot_read.clone().ok_or_else(|| anyhow::anyhow!("hot read handle closed"))?;
+                Loc::Hot(read, off, len)
+            }
+        };
+        match loc {
+            Loc::Archived(arch) => arch.get(i),
+            Loc::Hot(read, off, len) => {
+                let mut b = vec![0u8; len as usize];
+                read.read_exact_at(&mut b, off)?;
+                Ok(clean(&String::from_utf8_lossy(&b)).into_owned())
+            }
+        }
     }
-    /// Read multiple arbitrary 0-based lines in input order, coalescing nearby byte spans into batched `pread`s.
+    /// Read multiple arbitrary 0-based lines in input order, coalescing nearby byte spans into batched `pread`s
+    /// and grouping archived lines by `(segment, frame)` so each zstd frame is decoded at most once.
     pub fn get_many(&self, lines: &[usize]) -> Result<Vec<String>> {
         if lines.is_empty() { return Ok(Vec::new()) }
         if lines.len() == 1 { return Ok(vec![self.get(lines[0])?]) }
         let mut out = vec![String::new(); lines.len()];
-        let mut spans: Vec<(usize, u64, u32)> = Vec::with_capacity(lines.len());
-        {
+        let mut arch_reqs: Vec<(usize, usize)> = Vec::new();
+        let mut hot_spans: Vec<(usize, u64, u32)> = Vec::new();
+        let (archive, hot_read) = {
             let idx = self.inner.idx.read().unwrap();
             let held = self.inner.held.read().unwrap_or_else(|e| e.into_inner());
+            let arch_n = idx.archived_lines();
+            let total = idx.len();
             for (pos, &i) in lines.iter().enumerate() {
-                let (off, len) = idx.get(i).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                if i >= total { return Err(anyhow::anyhow!("no line {i}")) }
                 if !held.is_empty() && held.contains(&i) {
                     out[pos] = QUARANTINED.to_string();
+                } else if i < arch_n {
+                    arch_reqs.push((pos, i));
                 } else {
-                    spans.push((pos, off, len));
+                    let (off, len) = idx.hot_get(i - arch_n).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                    hot_spans.push((pos, off, len));
                 }
             }
+            (idx.archive.clone(), idx.hot_read.clone())
+        };
+        if !arch_reqs.is_empty() {
+            archive.get_many(&arch_reqs, &mut out)?;
         }
-        if spans.is_empty() { return Ok(out) }
-        spans.sort_unstable_by_key(|&(_, off, _)| off);
+        if hot_spans.is_empty() { return Ok(out) }
+        let hot_read = hot_read.ok_or_else(|| anyhow::anyhow!("hot read handle closed"))?;
+        hot_spans.sort_unstable_by_key(|&(_, off, _)| off);
         const MAX_GAP: u64 = 64 * 1024;
         const MAX_CLUSTER: u64 = 2 * 1024 * 1024;
         let mut buf: Vec<u8> = Vec::new();
         let mut i = 0;
-        while i < spans.len() {
-            let start = spans[i].1;
-            let mut end = start + spans[i].2 as u64;
+        while i < hot_spans.len() {
+            let start = hot_spans[i].1;
+            let mut end = start + hot_spans[i].2 as u64;
             let mut j = i + 1;
-            while j < spans.len() {
-                let next_off = spans[j].1;
-                let next_end = next_off + spans[j].2 as u64;
+            while j < hot_spans.len() {
+                let next_off = hot_spans[j].1;
+                let next_end = next_off + hot_spans[j].2 as u64;
                 if next_off <= end + MAX_GAP && next_end.saturating_sub(start) <= MAX_CLUSTER {
                     if next_end > end { end = next_end; }
                     j += 1;
@@ -426,8 +513,8 @@ impl Store {
             }
             let need = (end - start) as usize;
             buf.resize(need, 0);
-            self.inner.read.read_exact_at(&mut buf, start)?;
-            for &(pos, off, len) in &spans[i..j] {
+            hot_read.read_exact_at(&mut buf, start)?;
+            for &(pos, off, len) in &hot_spans[i..j] {
                 let s = (off - start) as usize;
                 out[pos] = clean(&String::from_utf8_lossy(&buf[s..s + len as usize])).into_owned();
             }
@@ -447,17 +534,66 @@ impl Store {
     pub(crate) fn cache_attachments(&self, line: usize, val: Option<serde_json::Value>) {
         if let Ok(mut ac) = self.inner.att.lock() { ac.put(line, val); }
     }
-    /// Lines a..b (clamped), read in one pass over their byte range.
+    /// Lines a..b (clamped), read seamlessly across zstd archive segments and the active hot log.
     pub fn range(&self, a: usize, b: usize) -> Result<Vec<String>> {
-        let spans: Vec<(u64, u32)> = {
+        let (arch_part, hot_part, arch_n, hot_a) = {
             let idx = self.inner.idx.read().unwrap();
-            let s = idx.range(a, b).ok_or_else(|| anyhow::anyhow!("index read failed for {a}..{b}"))?;
-            if s.is_empty() { return Ok(vec![]) }
-            s
+            let total = idx.len();
+            let b = b.min(total);
+            if a >= b { return Ok(vec![]) }
+            let arch_n = idx.archived_lines();
+            let arch_part = if a < arch_n {
+                Some((idx.archive.clone(), a, b.min(arch_n)))
+            } else {
+                None
+            };
+            let ha = a.saturating_sub(arch_n);
+            let hot_part = if b > arch_n {
+                let hb = b - arch_n;
+                let spans = idx.hot_range(ha, hb).ok_or_else(|| anyhow::anyhow!("index read failed for {a}..{b}"))?;
+                let read = idx.hot_read.clone().ok_or_else(|| anyhow::anyhow!("hot read handle closed"))?;
+                Some((read, spans))
+            } else {
+                None
+            };
+            (arch_part, hot_part, arch_n, ha)
         };
-        let (start, last) = (spans[0].0, *spans.last().unwrap());
-        let mut buf = vec![0u8; (last.0 + last.1 as u64 - start) as usize]; self.inner.read.read_exact_at(&mut buf, start)?;
-        Ok(spans.iter().enumerate().map(|(k, (off, len))| if self.is_held(a + k) { QUARANTINED.to_string() } else { clean(&String::from_utf8_lossy(&buf[(off - start) as usize..(off - start) as usize + *len as usize])).into_owned() }).collect())
+        let mut out = Vec::new();
+        if let Some((arch, aa, ab)) = arch_part {
+            out = arch.range(aa, ab, |gi| self.is_held(gi))?;
+        }
+        if let Some((hot_read, spans)) = hot_part {
+            if !spans.is_empty() {
+                let (start, last) = (spans[0].0, *spans.last().unwrap());
+                let mut buf = vec![0u8; (last.0 + last.1 as u64 - start) as usize];
+                hot_read.read_exact_at(&mut buf, start)?;
+                out.reserve(spans.len());
+                for (k, (off, len)) in spans.iter().enumerate() {
+                    let gi = arch_n + hot_a + k;
+                    if self.is_held(gi) {
+                        out.push(QUARANTINED.to_string());
+                    } else {
+                        let s = (off - start) as usize;
+                        out.push(clean(&String::from_utf8_lossy(&buf[s..s + *len as usize])).into_owned());
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+    /// Stream lines `[start..end)` in bounded chunks of `chunk_size` without allocating the whole log.
+    pub fn for_each_chunk(&self, start: usize, end: usize, chunk_size: usize, mut f: impl FnMut(usize, &[String]) -> Result<()>) -> Result<()> {
+        let step = chunk_size.max(1);
+        let end = end.min(self.len());
+        let mut cur = start;
+        while cur < end {
+            let to = (cur + step).min(end);
+            let batch = self.range(cur, to)?;
+            if batch.is_empty() { break }
+            f(cur, &batch)?;
+            cur = to;
+        }
+        Ok(())
     }
     pub fn all(&self) -> Vec<String> { self.range(0, self.len()).unwrap_or_default() }
     /// Durable before it returns; blocking (an fsync): call it from a blocking thread. Returns the index of the
@@ -471,10 +607,14 @@ impl Store {
         for l in lines { debug_assert!(!l.contains('\n')); spans.push((at, l.len() as u32)); buf.extend(l.as_bytes()); buf.push(b'\n'); at += l.len() as u64 + 1; }
         // A write that fails part way (ENOSPC, EFBIG, EIO) leaves a fragment: cut the file back to the last whole line before answering, or the
         // next append would glue onto the fragment and lose an acknowledged write. If even the cut fails, the next append starts with a newline.
-        let wrote = w.file.write_all(&buf).and_then(|_| w.file.sync_data());
+        let size = w.size;
+        let wrote = {
+            let file = w.file.as_mut().ok_or_else(|| anyhow::anyhow!("store write handle closed"))?;
+            file.write_all(&buf).and_then(|_| file.sync_data())
+        };
         if let Err(e) = wrote {
-            let size = w.size;
-            if w.file.set_len(size).is_err() { w.torn = true; }
+            let cut_err = w.file.as_mut().map_or(true, |f| f.set_len(size).is_err());
+            if cut_err { w.torn = true; }
             return Err(e.into());
         }
         w.size += buf.len() as u64; w.torn = false;
@@ -482,6 +622,257 @@ impl Store {
         Ok(first)
     }
     pub fn append(&self, line: &str) -> Result<()> { self.append_many(&[line]).map(|_| ()) }
+
+    /// Compact the oldest prefix of active `events.jsonl` into seekable multi-frame zstd segments
+    /// under `<home>/events-archive/` using the default environment-aware policy.
+    pub fn compact_default(&self) -> Result<CompactReport> {
+        self.compact(&CompactConfig::from_env())
+    }
+
+    /// Compact active `events.jsonl` when it exceeds `cfg.trigger_bytes`, keeping the newest
+    /// `<= cfg.hot_target_bytes` in active `events.jsonl`.
+    ///
+    /// Two-phase crash-safe protocol:
+    /// - Phase 1 (lock-free): compress immutable prefix `[0..cut_byte_offset)` into synced
+    ///   `seg-NNNNNN.jsonl.zst` + `.idx` files, and pre-copy `[cut_byte_offset..pre_size)` into
+    ///   `events.jsonl.compact.tmp.<pid>`. Readers and writers stay unblocked.
+    /// - Phase 2 (brief write lock): copy any concurrent appends `[pre_size..w.size)` into `hot_tmp`
+    ///   + `sync_all`, write synced `manifest.next` and atomic `commit.pending`, then atomically
+    ///   rename `hot_tmp -> events.jsonl` (Step A), `manifest.next -> manifest.json` (Step B),
+    ///   and remove `commit.pending` (Step C), updating in-memory handles & shifted hot spans.
+    pub fn compact(&self, cfg: &CompactConfig) -> Result<CompactReport> {
+        #[cfg(test)]
+        { self.compact_impl(cfg, None) }
+        #[cfg(not(test))]
+        { self.compact_impl(cfg) }
+    }
+
+    #[cfg(test)]
+    pub fn compact_with_fault(&self, cfg: &CompactConfig, crash: Option<archive::CrashPoint>) -> Result<CompactReport> {
+        self.compact_impl(cfg, crash)
+    }
+
+    fn compact_impl(
+        &self,
+        cfg: &CompactConfig,
+        #[cfg(test)] crash: Option<archive::CrashPoint>,
+    ) -> Result<CompactReport> {
+        let _guard = self.inner.compact_lock.lock().unwrap();
+        let home = self.inner.path.parent().unwrap_or(Path::new("."));
+        let arch_dir = archive::archive_dir(&self.inner.path);
+
+        // Phase 1a: decide cut point under brief lock.
+        let (hot_bytes_before, cut_hot_line, cut_byte_offset, start_seg_id, start_global_line, prev_manifest) = {
+            let w = self.inner.w.lock().unwrap();
+            if w.torn || w.size <= cfg.trigger_bytes {
+                return Ok(CompactReport {
+                    compacted: false,
+                    hot_bytes_before: w.size,
+                    hot_bytes_after: w.size,
+                    ..Default::default()
+                });
+            }
+            let idx = self.inner.idx.read().unwrap();
+            let hot_len = idx.hot_len();
+            let (cut_line, cut_off) = if cfg.hot_target_bytes == 0 {
+                (hot_len, w.size)
+            } else {
+                let want_cut_off = w.size.saturating_sub(cfg.hot_target_bytes);
+                // Binary search smallest hot_i with line start offset >= want_cut_off.
+                let mut lo = 0usize;
+                let mut hi = hot_len;
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let off = idx.hot_get(mid).map_or(w.size, |(o, _)| o);
+                    if off < want_cut_off {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let off = if lo < hot_len {
+                    idx.hot_get(lo).map_or(w.size, |(o, _)| o)
+                } else {
+                    w.size
+                };
+                (lo, off)
+            };
+            if cut_off < cfg.min_archive_bytes || cut_off == 0 {
+                return Ok(CompactReport {
+                    compacted: false,
+                    hot_bytes_before: w.size,
+                    hot_bytes_after: w.size,
+                    ..Default::default()
+                });
+            }
+            (
+                w.size,
+                cut_line,
+                cut_off,
+                idx.archive.next_segment_id(),
+                idx.archived_lines(),
+                idx.archive.manifest().clone(),
+            )
+        };
+
+        // Phase 1b (lock-free): compress immutable prefix [0..cut_byte_offset) into zstd segments.
+        let new_metas = archive::write_segments_for_prefix(
+            &self.inner.path,
+            cut_byte_offset,
+            start_seg_id,
+            start_global_line,
+            cfg,
+        )?;
+        let lines_archived: usize = new_metas.iter().map(|s| s.lines).sum();
+        let bad_archived: usize = new_metas.iter().map(|s| s.bad).sum();
+        let raw_bytes_archived: u64 = new_metas.iter().map(|s| s.raw_bytes).sum();
+        let zst_bytes_written: u64 = new_metas.iter().map(|s| s.zst_bytes).sum();
+        if lines_archived != cut_hot_line {
+            return Err(anyhow::anyhow!(
+                "compaction line count mismatch: archived {lines_archived} != cut_hot_line {cut_hot_line}"
+            ));
+        }
+
+        #[cfg(test)]
+        if crash == Some(archive::CrashPoint::AfterSegmentsBeforePending) {
+            return Err(anyhow::anyhow!("injected crash: AfterSegmentsBeforePending"));
+        }
+
+        // Phase 1c (lock-free): pre-copy hot tail [cut_byte_offset..pre_size) into compact tmp.
+        let pre_size = self.inner.w.lock().unwrap().size;
+        let (mut hot_tmp, hot_tmp_name, hot_tmp_path) = archive::create_hot_tmp(&self.inner.path)?;
+        let pre_copy_res = (|| -> std::io::Result<()> {
+            let src = File::open(&self.inner.path)?;
+            archive::copy_range(&src, &mut hot_tmp, cut_byte_offset, pre_size)
+        })();
+        if let Err(e) = pre_copy_res {
+            drop(hot_tmp);
+            let _ = std::fs::remove_file(&hot_tmp_path);
+            return Err(e.into());
+        }
+
+        // Phase 2 (brief write lock): finish delta copy, write manifest.next + commit.pending, swap.
+        let new_hot_size = {
+            let mut w = self.inner.w.lock().unwrap();
+            if w.torn {
+                drop(hot_tmp);
+                let _ = std::fs::remove_file(&hot_tmp_path);
+                return Ok(CompactReport {
+                    compacted: false,
+                    hot_bytes_before,
+                    hot_bytes_after: w.size,
+                    ..Default::default()
+                });
+            }
+            if w.size > pre_size {
+                let src = File::open(&self.inner.path)?;
+                archive::copy_range(&src, &mut hot_tmp, pre_size, w.size)?;
+            }
+            hot_tmp.sync_all()?;
+            let new_hot_size = w.size - cut_byte_offset;
+            let (hot_head_fnv, hot_head_len) = archive::head_fingerprint(&hot_tmp, new_hot_size)?;
+            drop(hot_tmp);
+
+            let new_manifest = archive::next_manifest(&prev_manifest, new_metas.clone(), hot_head_fnv, hot_head_len);
+            let manifest_bytes = serde_json::to_vec(&new_manifest)?;
+            let manifest_fnv = crate::ckpt::fnv(&manifest_bytes);
+            let manifest_next = arch_dir.join(archive::MANIFEST_NEXT);
+            let manifest_path = arch_dir.join(archive::MANIFEST_FILE);
+            let pending_path = arch_dir.join(archive::COMMIT_PENDING);
+
+            archive::write_synced_file(&manifest_next, &manifest_bytes)?;
+            let pending = archive::CommitPending {
+                v: archive::MANIFEST_VERSION,
+                hot_tmp: hot_tmp_name,
+                cut_byte_offset,
+                new_segment_ids: new_metas.iter().map(|s| s.id).collect(),
+                new_archived_lines: new_manifest.archived_lines,
+                new_hot_size,
+                new_hot_head_fnv: hot_head_fnv,
+                new_hot_head_len: hot_head_len,
+                new_manifest_fnv: manifest_fnv,
+            };
+            let pending_bytes = serde_json::to_vec(&pending)?;
+            archive::write_synced_atomic(&pending_path, &pending_bytes)?;
+
+            #[cfg(test)]
+            if crash == Some(archive::CrashPoint::AfterPendingBeforeHotSwap) {
+                return Err(anyhow::anyhow!("injected crash: AfterPendingBeforeHotSwap"));
+            }
+
+            // Capture shifted remaining hot spans before closing DiskIdx / renaming events.jsonl.
+            let mut idx = self.inner.idx.write().unwrap();
+            let old_hot_len = idx.hot_len();
+            let mut shifted_tail = idx
+                .hot_range(cut_hot_line, old_hot_len)
+                .ok_or_else(|| anyhow::anyhow!("failed to read remaining hot spans during compaction"))?;
+            for (o, _) in &mut shifted_tail {
+                *o -= cut_byte_offset;
+            }
+
+            // Close open handles on events.jsonl and index.bin before rename (Windows safety).
+            w.file = None;
+            idx.disk = None;
+            #[cfg(windows)]
+            {
+                idx.hot_read = None;
+            }
+
+            // Step A: atomic hot-tail swap.
+            crate::plat::fs::rename(&hot_tmp_path, &self.inner.path)?;
+            archive::sync_dir_best_effort(home);
+
+            #[cfg(test)]
+            if crash == Some(archive::CrashPoint::AfterHotSwapBeforeManifestSwap) {
+                return Err(anyhow::anyhow!("injected crash: AfterHotSwapBeforeManifestSwap"));
+            }
+
+            // Step B: atomic manifest swap.
+            crate::plat::fs::rename(&manifest_next, &manifest_path)?;
+            archive::sync_dir_best_effort(&arch_dir);
+
+            #[cfg(test)]
+            if crash == Some(archive::CrashPoint::AfterManifestSwapBeforePendingRemove) {
+                return Err(anyhow::anyhow!("injected crash: AfterManifestSwapBeforePendingRemove"));
+            }
+
+            // Step C: remove commit.pending.
+            let _ = std::fs::remove_file(&pending_path);
+            archive::sync_dir_best_effort(&arch_dir);
+
+            // Reopen handles and atomically switch in-memory state.
+            let new_w_file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .append(true)
+                .open(&self.inner.path)?;
+            let new_hot_read = Arc::new(File::open(&self.inner.path)?);
+            let new_archive = Arc::new(archive::Archive::recover_and_open(&self.inner.path)?);
+
+            w.file = Some(new_w_file);
+            w.size = new_hot_size;
+            w.hot_bad = w.hot_bad.saturating_sub(bad_archived);
+
+            idx.gen = idx.gen.wrapping_add(1);
+            idx.archive = new_archive;
+            idx.hot_read = Some(new_hot_read);
+            idx.tail = shifted_tail;
+            new_hot_size
+        };
+
+        // Immediately write a fresh tiny ckpt/index.bin for the new hot tail so next startup is instant.
+        let _ = self.save_index();
+
+        Ok(CompactReport {
+            compacted: true,
+            segments_written: new_metas.len(),
+            lines_archived,
+            raw_bytes_archived,
+            zst_bytes_written,
+            hot_bytes_before,
+            hot_bytes_after: new_hot_size,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -648,5 +1039,307 @@ mod tests {
         assert_eq!(again.len(), 3, "the reopened log holds A, B, D");
         assert_eq!((again.bad, again.torn_bytes), (0, 0), "no bad line, no fragment");
         assert_eq!(again.get(2).unwrap(), "{\"$\":\"D\",\"at\":4}", "the acknowledged write is whole");
+    }
+
+    fn synth_log_bytes(n: usize) -> Vec<u8> {
+        let mut raw = Vec::new();
+        for i in 0..n {
+            if i == 17 || i == 143 {
+                raw.extend_from_slice(b"not-valid-json-line\n");
+            }
+            let payload = "abcdefghij".repeat((i % 7) + 3);
+            let line = format!(
+                "{{\"$\":\"MessagePosted\",\"thread\":\"t{}\",\"msg\":\"m{i}\",\"role\":\"user\",\"text\":\"body-{i}-{payload}-日本語\",\"at\":{i}}}\n",
+                i % 5
+            );
+            raw.extend_from_slice(line.as_bytes());
+        }
+        raw
+    }
+
+    fn small_cfg() -> CompactConfig {
+        CompactConfig {
+            trigger_bytes: 8 * 1024,
+            hot_target_bytes: 4 * 1024,
+            segment_bytes: 6 * 1024,
+            frame_bytes: 2 * 1024,
+            min_archive_bytes: 2 * 1024,
+        }
+    }
+
+    #[test]
+    fn compact_roundtrip_byte_parity_checkpoints_and_quarantine() {
+        let d = tmp_dir("compact-rt");
+        let p = d.join("events.jsonl");
+        let orig_bytes = synth_log_bytes(250);
+        std::fs::write(&p, &orig_bytes).unwrap();
+
+        let s = Store::open(&p).unwrap();
+        let before_all = s.all();
+        let before_len = s.len();
+        let before_bad = s.bad;
+        let before_fp = crate::ckpt::fingerprint(&s, before_len);
+        assert_eq!(before_len, 250);
+        assert_eq!(before_bad, 2);
+
+        // Quarantine one line that will be archived and one that will remain hot.
+        s.quarantine(10, &before_all[10]);
+        s.quarantine(245, &before_all[245]);
+
+        let rep = s.compact(&small_cfg()).unwrap();
+        assert!(rep.compacted);
+        assert!(rep.segments_written >= 2, "expected multiple segments, got {}", rep.segments_written);
+        assert!(rep.hot_bytes_after <= small_cfg().hot_target_bytes);
+        assert!(rep.zst_bytes_written < rep.raw_bytes_archived, "zstd must compress");
+        assert_eq!(s.len(), before_len, "global line count invariant");
+        assert_eq!(crate::ckpt::fingerprint(&s, before_len), before_fp, "checkpoint fingerprint invariant");
+
+        // Verify exact byte-for-byte parity of concatenated zstd segments + active events.jsonl!
+        let arch_dir = archive::archive_dir(&p);
+        let manifest: archive::Manifest =
+            serde_json::from_slice(&std::fs::read(arch_dir.join(archive::MANIFEST_FILE)).unwrap()).unwrap();
+        let mut reconstructed = Vec::new();
+        for seg in &manifest.segments {
+            let zbytes = std::fs::read(arch_dir.join(&seg.file)).unwrap();
+            let mut cur = std::io::Cursor::new(&zbytes[..]);
+            while (cur.position() as usize) < zbytes.len() {
+                let mut dec = ruzstd::decoding::StreamingDecoder::new(&mut cur).unwrap();
+                use std::io::Read;
+                dec.read_to_end(&mut reconstructed).unwrap();
+            }
+        }
+        reconstructed.extend_from_slice(&std::fs::read(&p).unwrap());
+        assert_eq!(reconstructed, orig_bytes, "zstdcat(segments) + events.jsonl must equal original bytes");
+        // If system `zstd` CLI is present, also prove standard external zstd -dc compatibility.
+        if let Ok(out) = std::process::Command::new("zstd")
+            .arg("-dc")
+            .args(manifest.segments.iter().map(|s| arch_dir.join(&s.file)))
+            .output()
+        {
+            if out.status.success() {
+                let mut ext = out.stdout;
+                ext.extend_from_slice(&std::fs::read(&p).unwrap());
+                assert_eq!(ext, orig_bytes, "external zstd -dc + events.jsonl must equal original bytes");
+            }
+        }
+
+        // Verify live reads (get, get_many, range, for_each_chunk) across archive + hot tail + quarantine.
+        assert_eq!(s.get(10).unwrap(), QUARANTINED);
+        assert_eq!(s.get(245).unwrap(), QUARANTINED);
+        assert_eq!(s.get(0).unwrap(), before_all[0]);
+        assert_eq!(s.get(before_len - 1).unwrap(), before_all[before_len - 1]);
+        let picks = vec![before_len - 1, 0, 10, 100, 245, 50, 200];
+        let got_many = s.get_many(&picks).unwrap();
+        for (pos, &idx) in picks.iter().enumerate() {
+            let expect = if idx == 10 || idx == 245 { QUARANTINED } else { before_all[idx].as_str() };
+            assert_eq!(got_many[pos], expect, "get_many mismatch at {idx}");
+        }
+        let mut streamed = Vec::new();
+        s.for_each_chunk(0, before_len, 37, |_start, chunk| {
+            streamed.extend_from_slice(chunk);
+            Ok(())
+        }).unwrap();
+        assert_eq!(streamed.len(), before_len);
+        for i in 0..before_len {
+            let expect = if i == 10 || i == 245 { QUARANTINED } else { before_all[i].as_str() };
+            assert_eq!(streamed[i], expect, "stream mismatch at {i}");
+        }
+
+        // Reopen from disk and verify parity + bad count + index.bin archive binding.
+        let again = Store::open(&p).unwrap();
+        assert_eq!(again.len(), before_len);
+        assert_eq!(again.bad, before_bad);
+        assert_eq!(again.all(), streamed);
+        assert_eq!(crate::ckpt::fingerprint(&again, before_len), before_fp);
+
+        // Append more lines and run a second rolling compaction.
+        for i in 250..450 {
+            again.append(&format!("{{\"$\":\"MessagePosted\",\"thread\":\"t0\",\"msg\":\"m{i}\",\"text\":\"extra-{i}-zzzzzzzzzzzzzzzzzz\",\"at\":{i}}}")).unwrap();
+        }
+        let expected_after = again.all();
+        let rep2 = again.compact(&small_cfg()).unwrap();
+        assert!(rep2.compacted);
+        assert!(rep2.hot_bytes_after <= small_cfg().hot_target_bytes);
+        let reopened2 = Store::open(&p).unwrap();
+        assert_eq!(reopened2.len(), 450);
+        assert_eq!(reopened2.all(), expected_after);
+    }
+
+    #[test]
+    fn compact_crash_recovery_at_every_point() {
+        let crashes = [
+            archive::CrashPoint::AfterSegmentsBeforePending,
+            archive::CrashPoint::AfterPendingBeforeHotSwap,
+            archive::CrashPoint::AfterHotSwapBeforeManifestSwap,
+            archive::CrashPoint::AfterManifestSwapBeforePendingRemove,
+        ];
+        for (k, cp) in crashes.iter().enumerate() {
+            let d = tmp_dir(&format!("compact-crash-{k}"));
+            let p = d.join("events.jsonl");
+            std::fs::write(&p, synth_log_bytes(180)).unwrap();
+            let s = Store::open(&p).unwrap();
+            let expected = s.all();
+            let expected_bad = s.bad;
+            assert!(s.compact_with_fault(&small_cfg(), Some(*cp)).is_err());
+            drop(s);
+
+            let recovered = Store::open(&p).unwrap();
+            assert_eq!(recovered.len(), expected.len(), "len mismatch after {cp:?}");
+            assert_eq!(recovered.bad, expected_bad, "bad mismatch after {cp:?}");
+            assert_eq!(recovered.all(), expected, "content mismatch after {cp:?}");
+            assert!(
+                !archive::archive_dir(&p).join(archive::COMMIT_PENDING).exists(),
+                "commit.pending must be cleaned after recovery for {cp:?}"
+            );
+        }
+
+        // Also test torn commit.pending (corrupt JSON before Step A).
+        let d = tmp_dir("compact-torn-pending");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, synth_log_bytes(120)).unwrap();
+        let s = Store::open(&p).unwrap();
+        let expected = s.all();
+        drop(s);
+        let adir = archive::archive_dir(&p);
+        std::fs::create_dir_all(&adir).unwrap();
+        std::fs::write(adir.join(archive::COMMIT_PENDING), b"{\"v\":1,\"hot_tmp\":\"torn").unwrap();
+        let recovered = Store::open(&p).unwrap();
+        assert_eq!(recovered.all(), expected);
+        assert!(!adir.join(archive::COMMIT_PENDING).exists());
+    }
+
+    #[test]
+    fn compact_rebuilds_missing_or_corrupt_idx() {
+        let d = tmp_dir("compact-rebuild-idx");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, synth_log_bytes(200)).unwrap();
+        let s = Store::open(&p).unwrap();
+        let expected = s.all();
+        let rep = s.compact(&small_cfg()).unwrap();
+        assert!(rep.compacted && rep.segments_written >= 2);
+        drop(s);
+
+        let adir = archive::archive_dir(&p);
+        // Delete seg-000001.idx and corrupt seg-000002.idx.
+        std::fs::remove_file(adir.join("seg-000001.idx")).unwrap();
+        let idx2 = adir.join("seg-000002.idx");
+        let mut b = std::fs::read(&idx2).unwrap();
+        let n = b.len();
+        b[n - 12] ^= 0xff;
+        std::fs::write(&idx2, b).unwrap();
+
+        let rebuilt = Store::open(&p).unwrap();
+        assert_eq!(rebuilt.all(), expected);
+        assert!(adir.join("seg-000001.idx").exists());
+    }
+
+    #[test]
+    fn compact_concurrent_readers_and_writers() {
+        let d = tmp_dir("compact-conc");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, synth_log_bytes(220)).unwrap();
+        let s = Store::open(&p).unwrap();
+
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut readers = Vec::new();
+        for r in 0..4 {
+            let st = s.clone();
+            let flag = stop.clone();
+            readers.push(std::thread::spawn(move || {
+                let mut iter = 0usize;
+                while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    let n = st.len();
+                    if n > 0 {
+                        let i = (iter * 17 + r * 31) % n;
+                        let line = st.get(i).unwrap();
+                        assert!(line.starts_with('{'), "corrupt read at {i}: {line}");
+                        let a = i.saturating_sub(5);
+                        let b = (i + 5).min(n);
+                        let rng = st.range(a, b).unwrap();
+                        assert_eq!(rng.len(), b - a);
+                    }
+                    iter += 1;
+                }
+            }));
+        }
+
+        let writer_store = s.clone();
+        let writer = std::thread::spawn(move || {
+            for i in 220..420 {
+                writer_store
+                    .append(&format!(
+                        "{{\"$\":\"MessagePosted\",\"thread\":\"tc\",\"msg\":\"mw{i}\",\"text\":\"live-write-{i}-yyyyyyyyyyyyyy\",\"at\":{i}}}"
+                    ))
+                    .unwrap();
+            }
+        });
+
+        for _ in 0..3 {
+            let _ = s.compact(&small_cfg()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        writer.join().unwrap();
+        let _ = s.compact(&small_cfg()).unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for h in readers {
+            h.join().unwrap();
+        }
+
+        let live_all = s.all();
+        assert_eq!(live_all.len(), 420);
+        let reopened = Store::open(&p).unwrap();
+        assert_eq!(reopened.all(), live_all);
+    }
+
+    #[test]
+    fn compact_skips_torn_tail_and_resumes_after_close() {
+        let d = tmp_dir("compact-torn");
+        let p = d.join("events.jsonl");
+        let mut raw = synth_log_bytes(150);
+        raw.extend_from_slice(b"{\"$\":\"Torn\",\"a");
+        std::fs::write(&p, &raw).unwrap();
+
+        let s = Store::open(&p).unwrap();
+        assert!(s.torn_bytes > 0);
+        let r1 = s.compact(&small_cfg()).unwrap();
+        assert!(!r1.compacted, "must not compact while torn tail is open");
+
+        s.append("{\"$\":\"AfterTorn\",\"at\":999}").unwrap();
+        let expected = s.all();
+        let r2 = s.compact(&small_cfg()).unwrap();
+        assert!(r2.compacted, "compaction resumes once torn tail is closed");
+        let reopened = Store::open(&p).unwrap();
+        assert_eq!(reopened.all(), expected);
+    }
+
+    #[test]
+    fn compact_index_bin_archive_generation_binding() {
+        let d = tmp_dir("compact-idx-gen");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, synth_log_bytes(160)).unwrap();
+        let s = Store::open(&p).unwrap();
+        let expected = s.all();
+        assert_eq!(s.save_index().unwrap(), 160);
+        let rep = s.compact(&small_cfg()).unwrap();
+        assert!(rep.compacted);
+        let ix = crate::ckpt::dir(&p).join("index.bin");
+        let hdr_line = String::from_utf8_lossy(&std::fs::read(&ix).unwrap()).lines().next().unwrap().to_string();
+        let h: serde_json::Value = serde_json::from_str(&hdr_line).unwrap();
+        assert_eq!(h["archived_lines"].as_u64().unwrap() as usize, rep.lines_archived);
+        assert_eq!(h["lines"].as_u64().unwrap() as usize, 160 - rep.lines_archived);
+
+        // Tamper archived_lines in index.bin header: load_index must reject it and rescan cleanly.
+        let mut raw_ix = std::fs::read(&ix).unwrap();
+        let nl = raw_ix.iter().position(|&b| b == b'\n').unwrap();
+        let mut bad_h = h.clone();
+        bad_h["archived_lines"] = serde_json::json!(rep.lines_archived + 99);
+        let mut tampered = serde_json::to_vec(&bad_h).unwrap();
+        tampered.push(b'\n');
+        tampered.extend_from_slice(&raw_ix[nl + 1..]);
+        raw_ix = tampered;
+        std::fs::write(&ix, &raw_ix).unwrap();
+        assert!(Store::load_index(&p, rep.lines_archived).is_none(), "mismatched archived_lines must be rejected");
+        let reopened = Store::open(&p).unwrap();
+        assert_eq!(reopened.all(), expected);
     }
 }
