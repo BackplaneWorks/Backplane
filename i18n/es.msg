@@ -5743,3 +5743,17 @@ skill.pill.file = El agente lee esta skill desde su archivo
 skill.pill.ok = El agente carga esta skill por sí mismo
 skill.pill.open = Abrir SKILL.md
 skill.pill.label = Skill {name}
+# the other reference words (@bot >thread %project #room &model ~machine) are pills too: what each is, and its card's Open
+pill.kind.bot = bot
+pill.kind.thread = hilo
+pill.kind.project = proyecto
+pill.kind.room = sala
+pill.kind.model = modelo
+pill.kind.machine = máquina
+pill.open = Abrir
+pill.label.bot = Bot {name}
+pill.label.thread = Hilo {name}
+pill.label.project = Proyecto {name}
+pill.label.room = Sala {name}
+pill.label.model = Modelo {name}
+pill.label.machine = Máquina {name}

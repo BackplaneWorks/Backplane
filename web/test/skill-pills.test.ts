@@ -6,6 +6,8 @@ import {
   deleteRange,
   nextLive,
   pillRanges,
+  pillTokens,
+  refTokens,
   skillTokens,
   snapCaret,
   snapNearest,
@@ -20,6 +22,18 @@ describe("skill pills (test/fixtures/skill_pills.json)", () => {
   test("the $name words of a text", () => {
     for (const c of cases.tokens) {
       expect({ text: c.text, got: skillTokens(c.text).map((t) => [t.start, t.end, t.word]) }).toEqual({ text: c.text, got: c.want });
+    }
+  });
+  test("the words of the other sigils, and all of them together", () => {
+    for (const c of cases.words) {
+      expect({ text: c.text, got: refTokens(c.text).map((t) => [t.start, t.end, t.word]) }).toEqual({ text: c.text, got: c.want });
+    }
+    for (const c of cases.all) {
+      expect({ text: c.text, got: pillTokens(c.text).map((t) => [t.start, t.end, t.word]) }).toEqual({ text: c.text, got: c.want });
+    }
+    for (const c of cases.tokens) {
+      // a text with `$` words only: the same words
+      if (!/[@>%#&~]/.test(c.text)) expect(pillTokens(c.text).map((t) => [t.start, t.end, t.word])).toEqual(c.want);
     }
   });
   test("the word being typed stays text", () => {

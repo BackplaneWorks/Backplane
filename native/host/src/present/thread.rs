@@ -910,8 +910,10 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     // Buy it heads the thread's tools: in the window's header, and the first of the phones' overflow menu, which lists them
     if !is_chat { if let Some(b) = super::ready::header(st, thread, &params["session"]) { if let Some(t) = o.get_mut("tools").and_then(Value::as_array_mut) { t.insert(0, b) } } }
     for k in ["draft", "skills", "send", "sendAct"] { o.insert(k.into(), c[k].clone()); }
-    // the draft's `$skill` words, as a sent message's `refs`: the composer draws each as a pill in the word's place (known, read from its file, or no such skill); no key for a draft with none
-    if crate::session::composer::mention::has_skill_word(draft) { o.insert("draftRefs".into(), Value::Array(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), draft))); }
+    // the draft's reference words (`@bot >thread %project #room &model ~machine $skill`), as a sent message's `refs`: the composer draws each as a pill in the word's place; no key for a draft with none
+    { let mut refs = if crate::session::composer::mention::has_ref_word(draft) { ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, draft) } else { vec![] };
+      if crate::session::composer::mention::has_skill_word(draft) { refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), draft)); }
+      if !refs.is_empty() { o.insert("draftRefs".into(), Value::Array(refs)); } }
     Ok(Value::Object(o))
 }
 

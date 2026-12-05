@@ -1,5 +1,6 @@
-// `$skill` words drawn as pills, in a sent message and in the draft. The text keeps its characters (`$name`), so what is
-// copied, sent and undone is the text as written; these functions only say which words are pills and how the caret treats one.
+// Reference words drawn as pills, in a sent message and in the draft: `@bot`, `>thread`, `%project`, `#room`, `&model`,
+// `~machine` and `$skill`. The text keeps its characters, so what is copied, sent and undone is the text as written; these
+// functions only say which words are pills and how the caret treats one.
 // The same rules are in the desktop client (native/gpui/src/screens/pills.rs), the hub (agents/skills.rs `mention_tokens`) and
 // both phone apps; test/fixtures/skill_pills.json holds the cases all of them pass. Offsets are UTF-16 units here.
 
@@ -73,13 +74,73 @@ export function skillTokens(text: string): PillToken[] {
   return out;
 }
 
+function isRefSigil(ch: string): boolean {
+  return ch === "@" || ch === ">" || ch === "%" || ch === "#" || ch === "&" || ch === "~";
+}
+
+function isRefTail(ch: string): boolean {
+  return ch === "." || ch === "," || ch === ":" || ch === ";" || ch === "!" || ch === "?" || ch === ")" || ch === "\"" || ch === "'" || ch === "`";
+}
+
+/**
+ * The other reference words of `text` (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`), as the hub cuts them
+ * (session/mention.rs `sigil_words`): a run with no white space, its opening brackets and quotes off the front, its
+ * punctuation (and a `]` no `[` opens) off the end, that starts with a sigil and has something after it.
+ */
+export function refTokens(text: string): PillToken[] {
+  const out: PillToken[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (isSpace(text[i])) {
+      i += 1;
+      continue;
+    }
+    let stop = i;
+    while (stop < text.length && !isSpace(text[stop])) stop += 1;
+    let start = i;
+    while (start < stop && isOpen(text[start])) start += 1;
+    let end = stop;
+    for (;;) {
+      if (end > start && isRefTail(text[end - 1])) {
+        end -= 1;
+        continue;
+      }
+      if (end > start && text[end - 1] === "]") {
+        let open = 0;
+        let shut = 0;
+        for (let k = start; k < end; k += 1) {
+          if (text[k] === "[") open += 1;
+          else if (text[k] === "]") shut += 1;
+        }
+        if (shut > open) {
+          end -= 1;
+          continue;
+        }
+      }
+      break;
+    }
+    if (end - start > 1 && isRefSigil(text[start])) out.push({ start, end, word: text.slice(start, end) });
+    i = stop;
+  }
+  return out;
+}
+
+/** Every reference word of `text`, in order: its `$skill` words and the words of the other sigils. */
+export function pillTokens(text: string): PillToken[] {
+  const refs = refTokens(text);
+  if (text.indexOf("$") < 0) return refs;
+  const skills = skillTokens(text);
+  if (refs.length === 0) return skills;
+  return [...skills, ...refs].sort((a, b) => a.start - b.start);
+}
+
 /**
  * The word being typed (its start), which stays plain text until the caret leaves it: `prev` is the one before this change.
  * A change that types inside a word (no white space, not the whole word at once) makes that word live; a deletion keeps the
  * live word live; anything else (a paste of a whole word, a pick, the caret going elsewhere) ends it.
  */
 export function nextLive(prev: number | null, oldText: string, newText: string, caret: number): number | null {
-  const tokens = skillTokens(newText);
+  const tokens = pillTokens(newText);
   const holds = (t: PillToken | undefined): t is PillToken => !!t && caret > t.start && caret <= t.end;
   if (oldText === newText) {
     const t = prev === null ? undefined : tokens.find((x) => x.start === prev);
@@ -103,7 +164,7 @@ export function nextLive(prev: number | null, oldText: string, newText: string, 
 
 /** The words drawn as pills: those the hub has a word about (`known`), but for the one being typed. */
 export function pillRanges(text: string, known: (word: string) => boolean, live: number | null): PillRange[] {
-  return skillTokens(text)
+  return pillTokens(text)
     .filter((t) => t.start !== live && known(t.word))
     .map((t) => [t.start, t.end] as PillRange);
 }

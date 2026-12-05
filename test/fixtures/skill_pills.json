@@ -1,5 +1,5 @@
 {
-  "about": "Cases every client passes for `$skill` pills (web/src/skill-pills.ts, native/gpui/src/screens/pills.rs, the hub's agents/skills.rs, mobile/ios and mobile/android). All text is ASCII, so an offset is the same in bytes and in UTF-16 units. Ranges are [start, end).",
+  "about": "Cases every client passes for reference pills: `@bot >thread %project #room &model ~machine $skill` (web/src/skill-pills.ts, native/gpui/src/screens/pills.rs, the hub's agents/skills.rs and session/mention.rs, mobile/ios and mobile/android). `tokens`: the `$skill` words alone; `words`: the words of the other sigils; `all`: both, in order. All text is ASCII, so an offset is the same in bytes and in UTF-16 units. Ranges are [start, end).",
   "tokens": [
     {"text": "", "want": []},
     {"text": "$", "want": []},
@@ -36,14 +36,20 @@
     {"why": "a $ typed before a word", "prev": null, "old": "a-b", "new": "$a-b", "caret": 1, "want": 0},
     {"why": "typing elsewhere", "prev": null, "old": "use $pdf now", "new": "use $pdf nowx", "caret": 13, "want": null},
     {"why": "typing in the middle of a word", "prev": null, "old": "$a-b", "new": "$ax-b", "caret": 3, "want": 0},
-    {"why": "a letter typed twice", "prev": 0, "old": "$aa", "new": "$aaa", "caret": 4, "want": 0}
+    {"why": "a letter typed twice", "prev": 0, "old": "$aa", "new": "$aaa", "caret": 4, "want": 0},
+    {"why": "typing a bot's name", "prev": null, "old": "ask @bu", "new": "ask @bub", "caret": 8, "want": 4},
+    {"why": "a comma ends the word", "prev": 4, "old": "ask @bub", "new": "ask @bub,", "caret": 9, "want": null},
+    {"why": "a dot typed inside a model's name keeps on", "prev": null, "old": "&claude/opus-4.", "new": "&claude/opus-4.5", "caret": 16, "want": 0},
+    {"why": "a thread pasted whole is a pill at once", "prev": null, "old": "see ", "new": "see >fix-perf-lag", "caret": 17, "want": null}
   ],
   "pills": [
     {"text": "use $pdf and $made-up and $HOME", "known": ["$pdf", "$made-up"], "live": null, "want": [[4, 8], [13, 21]]},
     {"text": "use $pdf and $made-up", "known": ["$pdf", "$made-up"], "live": 13, "want": [[4, 8]]},
     {"text": "use $pdf and $pdf", "known": ["$pdf"], "live": 4, "want": [[13, 17]]},
     {"text": "nothing here", "known": ["$pdf"], "live": null, "want": []},
-    {"text": "$pdf", "known": [], "live": null, "want": []}
+    {"text": "$pdf", "known": [], "live": null, "want": []},
+    {"text": "ask @bub and @ghost on %rocket-lab with $pdf", "known": ["@bub", "%rocket-lab", "$pdf"], "live": null, "want": [[4, 8], [23, 34], [40, 44]]},
+    {"text": "ask @bub and %rocket-lab", "known": ["@bub", "%rocket-lab"], "live": 13, "want": [[4, 8]]}
   ],
   "nearest": [
     {"pills": [[4, 8]], "at": 3, "want": 3},
@@ -89,5 +95,24 @@
     {"pills": [[4, 8]], "caret": 4, "dir": -1, "want": null},
     {"pills": [[4, 8]], "caret": 8, "dir": 1, "want": null},
     {"pills": [[4, 8]], "caret": 9, "dir": -1, "want": null}
+  ],
+  "words": [
+    {"text": "", "want": []},
+    {"text": "@ > % # & ~", "want": []},
+    {"text": "@bible-bot >backplane-chuddy %backplane-crosspost #100x-faster &antigravity/gemini-4-neon ~desk", "want": [[0, 10, "@bible-bot"], [11, 28, ">backplane-chuddy"], [29, 49, "%backplane-crosspost"], [50, 62, "#100x-faster"], [63, 89, "&antigravity/gemini-4-neon"], [90, 95, "~desk"]]},
+    {"text": "ask @bub, then (>fix-perf-lag) and \"%rocket-lab\".", "want": [[4, 8, "@bub"], [16, 29, ">fix-perf-lag"], [36, 47, "%rocket-lab"]]},
+    {"text": "use [&claude/opus] or &claude/claude-fable-5-2[1m]: both; &claude/opus-4.5.", "want": [[5, 17, "&claude/opus"], [22, 50, "&claude/claude-fable-5-2[1m]"], [58, 74, "&claude/opus-4.5"]]},
+    {"text": "mail a@b.io, 100%off, a>b, x#1 and R&D", "want": []},
+    {"text": "> a quoted line\n# A heading\n#room-a and >thread-b", "want": [[28, 35, "#room-a"], [40, 49, ">thread-b"]]},
+    {"text": "see #123! is @ghost? `@bub`", "want": [[4, 8, "#123"], [13, 19, "@ghost"], [22, 26, "@bub"]]},
+    {"text": "'~desk-top' %boards; >same-9...", "want": [[1, 10, "~desk-top"], [12, 19, "%boards"], [21, 28, ">same-9"]]},
+    {"text": "@a@b >x>y %%z", "want": [[0, 4, "@a@b"], [5, 9, ">x>y"], [10, 13, "%%z"]]},
+    {"text": "([@bub])", "want": [[2, 6, "@bub"]]}
+  ],
+  "all": [
+    {"text": "ask @bub to run $pdf on %rocket-lab, not $HOME/x", "want": [[4, 8, "@bub"], [16, 20, "$pdf"], [24, 35, "%rocket-lab"]]},
+    {"text": "$a-b >c #d", "want": [[0, 4, "$a-b"], [5, 7, ">c"], [8, 10, "#d"]]},
+    {"text": "cost $5, see #5", "want": [[5, 7, "$5"], [13, 15, "#5"]]},
+    {"text": "plain text", "want": []}
   ]
 }

@@ -295,10 +295,11 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             match r { Ok(_) => thread_now(hub, th).await.map(|t| json!({"thread":t})), Err(e) => Err(e) }
         }
         "mentions.list" => mentions(hub, p).await,
-        // the `$skill` words of a draft, as a sent message's skill `refs`: the composer draws each as a pill (feature `skillrefs`)
-        "mentions.resolve" => { let (th, text) = (s(p, "thread").to_string(), s(p, "text").to_string());
-            let refs = if text.len() > 65536 || !crate::session::composer::mention::has_skill_word(&text) { vec![] } else {
-                tokio::task::spawn_blocking(move || super::skill_scope_of(&th).map(|sc| crate::session::composer::mention::skill_refs(&sc, &text)).unwrap_or_default()).await.unwrap_or_default() };
+        // a draft's reference words (`@bot >thread %project #room &model ~machine $skill`), as a sent message's `refs`: the composer draws each as a pill
+        "mentions.resolve" => { use crate::session::composer::mention as mn; let (th, text) = (s(p, "thread").to_string(), s(p, "text").to_string());
+            if text.len() > 65536 { return Some(Ok(json!({"refs": []}))) }
+            let mut refs = if mn::has_ref_word(&text) { crate::statehost::with_state_of(hub, |st| mn::refs_plain(st, &text)).unwrap_or_default() } else { vec![] };
+            if mn::has_skill_word(&text) { refs.extend(tokio::task::spawn_blocking(move || super::skill_scope_of(&th).map(|sc| mn::skill_refs(&sc, &text)).unwrap_or_default()).await.unwrap_or_default()); }
             Ok(json!({"refs": refs})) }
         "viewer.files" | "viewer.watch" | "viewer.probe" | "viewer.info" | "viewer.layers" | "viewer.refs" | "viewer.compare" | "viewer.rail" | "viewer.follow" | "viewer.layout" | "viewer.layout.act" | "files.entries" | "mech.list" | "browser" => viewers(hub, c, m, p, is_browser).await?,
         "thread.context" | "thread.context.mcp" => rpc(hub, c, m, p.clone()).await.map(result),
