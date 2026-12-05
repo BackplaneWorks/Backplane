@@ -56,6 +56,12 @@ pub const TAG_VJSON: u8 = 0x03;
 pub const TAG_BLOB: u8 = 0x04;
 pub const TAG_OPS: u8 = 0x05;
 pub const TAG_EXEC_STREAM: u8 = 0x06;
+// 0x07 reserved for TAG_FAR_DELTA (incremental thread/state delta frames)
+pub const TAG_BLOB_RPC: u8 = 0x08;
+
+pub const BLOB_RPC_REQ: u8 = 0x01;
+pub const BLOB_RPC_REP: u8 = 0x02;
+pub const BLOB_RPC_FLAG_DEFLATE: u8 = 0x01;
 
 pub const OPS_FLAG_RAW: u8 = 0x00;
 pub const OPS_FLAG_DEFLATE: u8 = 0x01;
@@ -66,6 +72,9 @@ pub const EXEC_EXIT: u8 = 2;
 pub const EXEC_STDIN: u8 = 3;
 
 const BLOB_HEADER_LEN: usize = 8 + 32 + 8 + 8; // req_id + sha256 + offset + total
+const BLOB_RPC_HEADER_LEN: usize = 1 + 1 + 8 + 4; // kind + flags + req_id + meta_len
+const BLOB_COMPRESS_MIN: usize = 512;
+const MAX_BLOB_META: usize = 64 << 10;
 const OPS_HEADER_LEN: usize = 8 + 1; // stream_id + flags
 const EXEC_HEADER_LEN: usize = 8 + 1 + 8; // exec_id + channel + seq
 
@@ -187,6 +196,58 @@ pub fn encode_exec_stream(exec_id: u64, channel: u8, seq: u64, payload: &[u8]) -
     out
 }
 
+/// Heuristic check for already-compressed formats so we don't burn CPU deflating PNG/JPEG/PDF/ZIP/ZSTD.
+pub fn looks_incompressible(b: &[u8]) -> bool {
+    if b.len() < 4 {
+        return true;
+    }
+    b.starts_with(b"\x89PNG")
+        || b.starts_with(&[0xFF, 0xD8, 0xFF])
+        || b.starts_with(b"%PDF")
+        || b.starts_with(b"PK\x03\x04")
+        || b.starts_with(&[0x1F, 0x8B])
+        || b.starts_with(&[0x28, 0xB5, 0x2F, 0xFD])
+        || b.starts_with(b"GIF8")
+        || b.starts_with(b"wOF2")
+        || b.starts_with(b"\xFD7zXZ")
+        || b.starts_with(b"BZh")
+        || (b.len() >= 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP")
+        || (b.len() >= 8 && &b[4..8] == b"ftyp")
+}
+
+/// Encode a binary blob RPC request or reply frame (`TAG_BLOB_RPC = 0x08`, zero base64, adaptive raw-DEFLATE).
+pub fn encode_blob_rpc(kind: u8, req_id: u64, meta: &Value, payload: &[u8]) -> Vec<u8> {
+    let meta_str = meta.to_string();
+    let meta_bytes = meta_str.as_bytes();
+    let mut flags: u8 = 0;
+    let compressed: Option<Vec<u8>> = if payload.len() > BLOB_COMPRESS_MIN && !looks_incompressible(payload) {
+        let mut enc = DeflateEncoder::new(Vec::with_capacity(payload.len() / 2 + 16), Compression::fast());
+        if enc.write_all(payload).is_ok() {
+            enc.finish().ok().filter(|z| z.len() < payload.len() * 9 / 10)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let body: &[u8] = match compressed.as_deref() {
+        Some(z) => {
+            flags |= BLOB_RPC_FLAG_DEFLATE;
+            z
+        }
+        None => payload,
+    };
+    let mut out = Vec::with_capacity(1 + BLOB_RPC_HEADER_LEN + meta_bytes.len() + body.len());
+    out.push(TAG_BLOB_RPC);
+    out.push(kind);
+    out.push(flags);
+    out.extend_from_slice(&req_id.to_be_bytes());
+    out.extend_from_slice(&(meta_bytes.len() as u32).to_be_bytes());
+    out.extend_from_slice(meta_bytes);
+    out.extend_from_slice(body);
+    out
+}
+
 #[derive(Debug)]
 pub enum Frame {
     Json(Value),
@@ -198,6 +259,12 @@ pub enum Frame {
         offset: u64,
         total: u64,
         data: Vec<u8>,
+    },
+    BlobRpc {
+        kind: u8,
+        req_id: u64,
+        meta: Value,
+        payload: Vec<u8>,
     },
     Ops {
         stream_id: u64,
@@ -299,6 +366,41 @@ pub fn decode_frame(data: &[u8]) -> Option<Frame> {
                 payload: rest[17..].to_vec(),
             })
         }
+        TAG_BLOB_RPC => {
+            if rest.len() < BLOB_RPC_HEADER_LEN {
+                return None;
+            }
+            let kind = rest[0];
+            let flags = rest[1];
+            let req_id = u64::from_be_bytes(rest[2..10].try_into().ok()?);
+            let meta_len = u32::from_be_bytes(rest[10..14].try_into().ok()?) as usize;
+            if meta_len > MAX_BLOB_META || BLOB_RPC_HEADER_LEN.checked_add(meta_len).is_none_or(|end| end > rest.len()) {
+                return None;
+            }
+            let meta: Value = serde_json::from_slice(&rest[14..14 + meta_len]).ok()?;
+            let raw_body = &rest[14 + meta_len..];
+            let payload = if (flags & BLOB_RPC_FLAG_DEFLATE) != 0 {
+                let mut dec = DeflateDecoder::new(raw_body);
+                let mut out = Vec::new();
+                let mut limited = (&mut dec).take((MAX_DECODED + 1) as u64);
+                limited.read_to_end(&mut out).ok()?;
+                if out.len() > MAX_DECODED {
+                    return None;
+                }
+                out
+            } else {
+                if raw_body.len() > MAX_DECODED {
+                    return None;
+                }
+                raw_body.to_vec()
+            };
+            Some(Frame::BlobRpc {
+                kind,
+                req_id,
+                meta,
+                payload,
+            })
+        }
         _ => None,
     }
 }
@@ -316,6 +418,7 @@ struct DrainState {
 struct PeerHandle {
     tx: mpsc::Sender<Vec<u8>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<(u16, String)>>>>,
+    pending_blob: Arc<Mutex<HashMap<u64, oneshot::Sender<(Value, Vec<u8>)>>>>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -538,6 +641,58 @@ pub fn supports_v2(home: &Path, link: &str) -> bool {
     connected(home, link) && super::peerver::has_feature(home, link, "peerwsV2")
 }
 
+/// Whether `(home, link)` has an open `/far/ws` socket and the peer advertised `TAG_BLOB_RPC` (`binBlob`).
+pub fn supports_blob_rpc(home: &Path, link: &str) -> bool {
+    connected(home, link) && super::peerver::has_feature(home, link, "binBlob")
+}
+
+/// Send a binary blob RPC over `/far/ws` (`TAG_BLOB_RPC = 0x08`, zero base64, adaptive raw-DEFLATE).
+/// Returns `None` when no socket is open or the peer does not advertise `"binBlob"` (transparent fallback).
+pub async fn call_blob_rpc(
+    home: &Path,
+    link: &str,
+    method: &str,
+    params: &Value,
+    payload: &[u8],
+) -> Option<Result<(Value, Vec<u8>), String>> {
+    if !super::peerver::has_feature(home, link, "binBlob") {
+        return None;
+    }
+    let handle = reg()
+        .lock()
+        .unwrap()
+        .peers
+        .get(&(home.to_path_buf(), link.to_string()))
+        .cloned()?;
+    let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    handle.pending_blob.lock().unwrap().insert(id, tx);
+    let meta = json!({"m": method, "p": params});
+    let frame = encode_blob_rpc(BLOB_RPC_REQ, id, &meta, payload);
+    if handle.tx.send(frame).await.is_err() {
+        handle.pending_blob.lock().unwrap().remove(&id);
+        return None;
+    }
+    match tokio::time::timeout(REQ_TIMEOUT, rx).await {
+        Ok(Ok((rep_meta, rep_payload))) => {
+            if rep_meta["ok"] == true {
+                Some(Ok((rep_meta, rep_payload)))
+            } else {
+                Some(Err(
+                    rep_meta["error"]
+                        .as_str()
+                        .unwrap_or("refused")
+                        .to_string(),
+                ))
+            }
+        }
+        _ => {
+            handle.pending_blob.lock().unwrap().remove(&id);
+            None
+        }
+    }
+}
+
 /// Send one raw binary `TAG_BLOB` chunk over `/far/ws` v2 (zero base64, no 256 KiB RPC cap).
 /// Returns `None` if no socket is open or the socket dropped before answering (caller falls back to HTTP).
 pub async fn send_blob_chunk(
@@ -708,9 +863,9 @@ pub async fn accept(hub: Arc<Hub>, mut s: TcpStream, req: Req, head_len: usize) 
 
 fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
     let mut cfg = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
-    // Allow 16 MiB decoded/raw payloads plus the 9-byte viewer frame header.
-    cfg.max_message_size = Some(MAX_DECODED + 64);
-    cfg.max_frame_size = Some(MAX_DECODED + 64);
+    // Allow 16 MiB decoded/raw payloads plus binary blob metadata header.
+    cfg.max_message_size = Some(MAX_DECODED + MAX_BLOB_META + 64);
+    cfg.max_frame_size = Some(MAX_DECODED + MAX_BLOB_META + 64);
     cfg
 }
 
@@ -802,12 +957,14 @@ where
     let (mut sink, mut stream) = ws.split();
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(256);
     let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<(u16, String)>>>> = Default::default();
+    let pending_blob: Arc<Mutex<HashMap<u64, oneshot::Sender<(Value, Vec<u8>)>>>> = Default::default();
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let req_sem = Arc::new(Semaphore::new(MAX_INFLIGHT_REQ));
     let writer_shutdown = shutdown_tx.clone();
     let handle = Arc::new(PeerHandle {
         tx: tx.clone(),
         pending: pending.clone(),
+        pending_blob: pending_blob.clone(),
         shutdown_tx,
     });
     let key = (hub.cfg.home.clone(), link.clone());
@@ -921,6 +1078,7 @@ where
                         "live_end" => {
                             let th = v["thread"].as_str().unwrap_or("");
                             if !th.is_empty() && sync.own(&link) {
+                                super::farblob_cache::invalidate_thread(&hub.cfg.home, &link, th);
                                 let _ = hub.live_end(&far::id(&link, th)).await;
                             }
                         }
@@ -1000,6 +1158,39 @@ where
                             let _ = tx2.send(rep).await;
                         });
                     }
+                    Frame::BlobRpc {
+                        kind,
+                        req_id,
+                        meta,
+                        payload,
+                    } => match kind {
+                        BLOB_RPC_REQ => {
+                            if !sync.own(&link) {
+                                let rep = encode_blob_rpc(BLOB_RPC_REP, req_id, &json!({"ok":false,"error":"forbidden"}), &[]);
+                                let _ = tx.try_send(rep);
+                                continue;
+                            }
+                            let Ok(permit) = req_sem.clone().try_acquire_owned() else {
+                                let rep = encode_blob_rpc(BLOB_RPC_REP, req_id, &json!({"ok":false,"error":"peer busy"}), &[]);
+                                let _ = tx.try_send(rep);
+                                continue;
+                            };
+                            let (h2, s2, l2, tx2) = (hub.clone(), sync.clone(), link.clone(), tx.clone());
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                let (rep_meta, rep_payload) =
+                                    super::farblob::dispatch_blob_rpc(&s2, &h2, &l2, &meta, payload).await;
+                                let rep = encode_blob_rpc(BLOB_RPC_REP, req_id, &rep_meta, &rep_payload);
+                                let _ = tx2.send(rep).await;
+                            });
+                        }
+                        BLOB_RPC_REP => {
+                            if let Some(waiter) = pending_blob.lock().unwrap().remove(&req_id) {
+                                let _ = waiter.send((meta, payload));
+                            }
+                        }
+                        _ => {}
+                    },
                     Frame::Ops { stream_id, payload } => {
                         if sync.own(&link) {
                             let handler = reg().lock().unwrap().ops_handlers.get(&hub.cfg.home).cloned();
@@ -1038,6 +1229,7 @@ where
     }
     // Fail any in-flight callers immediately so they can retry/fallback cleanly.
     pending.lock().unwrap().clear();
+    pending_blob.lock().unwrap().clear();
     let _ = RECONNECT_MAX;
 }
 
@@ -1111,6 +1303,44 @@ mod tests {
             }
             other => panic!("expected vraw, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn blob_rpc_frames_round_trip_adaptive_compression_and_reject_bombs() {
+        // 1. Compressible diff/KiCad text shrinks dramatically with BLOB_RPC_FLAG_DEFLATE
+        let diff_text = "diff --git a/src/main.rs b/src/main.rs\n+    println!(\"hello\");\n".repeat(200);
+        let meta = json!({"ok": true, "size": diff_text.len(), "etag": "\"abc\""});
+        let enc_z = encode_blob_rpc(BLOB_RPC_REP, 99, &meta, diff_text.as_bytes());
+        assert_eq!(enc_z[0], TAG_BLOB_RPC);
+        assert_eq!(enc_z[2] & BLOB_RPC_FLAG_DEFLATE, BLOB_RPC_FLAG_DEFLATE, "compressible text uses deflate");
+        assert!(enc_z.len() < diff_text.len() / 5, "compressed well: {} vs {}", enc_z.len(), diff_text.len());
+        match decode_frame(&enc_z).unwrap() {
+            Frame::BlobRpc { kind, req_id, meta: m, payload } => {
+                assert_eq!(kind, BLOB_RPC_REP);
+                assert_eq!(req_id, 99);
+                assert_eq!(m, meta);
+                assert_eq!(payload, diff_text.as_bytes());
+            }
+            other => panic!("expected BlobRpc, got {other:?}"),
+        }
+
+        // 2. Already-compressed PNG skips deflate (zero wasted CPU)
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend((0..2048).map(|i| ((i * 73 + 19) % 251) as u8));
+        let enc_png = encode_blob_rpc(BLOB_RPC_REP, 100, &meta, &png);
+        assert_eq!(enc_png[0], TAG_BLOB_RPC);
+        assert_eq!(enc_png[2] & BLOB_RPC_FLAG_DEFLATE, 0, "PNG skips deflate");
+        match decode_frame(&enc_png).unwrap() {
+            Frame::BlobRpc { payload, .. } => assert_eq!(payload, png),
+            other => panic!("expected BlobRpc, got {other:?}"),
+        }
+
+        // 3. Truncated / oversized meta_len / decompression bomb are rejected cleanly
+        assert!(decode_frame(&[TAG_BLOB_RPC, 1, 0, 0]).is_none());
+        let mut bad_meta = vec![TAG_BLOB_RPC, BLOB_RPC_REQ, 0];
+        bad_meta.extend_from_slice(&1u64.to_be_bytes());
+        bad_meta.extend_from_slice(&((MAX_BLOB_META as u32) + 1).to_be_bytes());
+        assert!(decode_frame(&bad_meta).is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]

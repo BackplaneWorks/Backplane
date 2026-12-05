@@ -19,6 +19,7 @@ pub mod homemove;
 pub mod home;
 pub mod presence;
 pub mod farblob;
+pub mod farblob_cache;
 pub mod farfiles;
 pub mod farwatch;
 pub mod devices;

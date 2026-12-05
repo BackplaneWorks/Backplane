@@ -14,6 +14,8 @@ use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex, OnceLock, Weak}, ti
 
 /// The largest file another machine is given to show (an image, a PDF, a note).
 pub const GET_MAX: u64 = 24 << 20;
+/// Binary chunk size for `TAG_BLOB_RPC` `files.get` (zero base64, stays well below `MAX_DECODED`).
+const BIN_CHUNK: u64 = 4 << 20;
 const FRESH: Duration = Duration::from_secs(3);
 const KEEP: usize = 64;
 
@@ -48,31 +50,311 @@ fn seen(map: &'static LazyLock<Mutex<HashMap<Key, Seen>>>, thread: &str, what: &
     let mut g = map.lock().unwrap();
     if g.len() >= KEEP && !g.contains_key(&key) { if let Some(old) = g.iter().filter(|(_, s)| !s.asking).min_by_key(|(_, s)| s.at).map(|(k, _)| k.clone()) { g.remove(&old); } }
     let e = g.entry(key.clone()).or_insert(Seen { at: Instant::now(), got: None, asking: false });
-    // a file's copy is fetched once; a folder is asked again when what was drawn is older than FRESH
-    let stale = e.got.is_none() || (m != "files.get" && e.at.elapsed() > FRESH);
+    // Both folders and file copies revalidate after FRESH (file copies use lightweight `if_etag` over TAG_BLOB_RPC).
+    let stale = e.got.is_none() || e.at.elapsed() > FRESH;
     if stale && !e.asking {
         if let Some((hub, sync)) = BOUND.get().and_then(|(h, s)| h.upgrade().map(|h| (h, s.clone()))) {
             e.asking = true;
-            p["thread"] = json!(local);
-            let body = json!({"id": 0, "m": m, "p": p}).to_string();
-            tokio::spawn(async move {
-                let (code, text) = super::rpc::post(&sync, &hub, &link, &body).await;
-                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                let why = || v["error"].as_str().or_else(|| v["result"]["fmError"].as_str()).filter(|e| !e.is_empty()).map_or_else(|| "That machine did not answer.".to_string(), str::to_string);
-                let got = if code == 0 { Err("That machine is away.".to_string()) } else if code != 200 || v["ok"] != true { Err(why()) }
-                    else if m == "viewer.documents" { Ok(v["result"].to_string()) }
-                    else if m == "files.dir" {
-                        match v["result"]["fmEntries"].as_str() {
-                            Some(entries) if v["result"]["fmError"].as_str().unwrap_or("").is_empty() => Ok(entries.to_string()),
-                            _ => Err(why()),
+            if m == "files.get" {
+                let rel = what.to_string();
+                tokio::spawn(async move {
+                    let got = match fetch_file_bytes(&hub, &sync, &link, &local, &rel).await {
+                        Ok((bytes, _etag)) => write_copy_async(&hub.cfg.home, &key.0, &rel, bytes).await,
+                        Err(e) => Err(e),
+                    };
+                    let changed = {
+                        let mut g = map.lock().unwrap();
+                        match g.get_mut(&key) {
+                            Some(e) => {
+                                let ch = e.got.as_ref() != Some(&got);
+                                e.got = Some(got);
+                                e.at = Instant::now();
+                                e.asking = false;
+                                ch
+                            }
+                            None => false,
                         }
-                    } else { keep_copy(&hub.cfg.home, &key.0, &key.1, &v["result"]) };
-                let changed = { let mut g = map.lock().unwrap(); match g.get_mut(&key) { Some(e) => { let ch = e.got.as_ref() != Some(&got); e.got = Some(got); e.at = Instant::now(); e.asking = false; ch } None => false } };
-                if changed { hub.bump_views(); }
-            });
+                    };
+                    if changed { hub.bump_views(); }
+                });
+            } else {
+                p["thread"] = json!(local);
+                let body = json!({"id": 0, "m": m, "p": p}).to_string();
+                tokio::spawn(async move {
+                    let (code, text) = super::rpc::post(&sync, &hub, &link, &body).await;
+                    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                    let why = || v["error"].as_str().or_else(|| v["result"]["fmError"].as_str()).filter(|e| !e.is_empty()).map_or_else(|| "That machine did not answer.".to_string(), str::to_string);
+                    let got = if code == 0 { Err("That machine is away.".to_string()) } else if code != 200 || v["ok"] != true { Err(why()) }
+                        else if m == "viewer.documents" { Ok(v["result"].to_string()) }
+                        else {
+                            match v["result"]["fmEntries"].as_str() {
+                                Some(entries) if v["result"]["fmError"].as_str().unwrap_or("").is_empty() => Ok(entries.to_string()),
+                                _ => Err(why()),
+                            }
+                        };
+                    let changed = { let mut g = map.lock().unwrap(); match g.get_mut(&key) { Some(e) => { let ch = e.got.as_ref() != Some(&got); e.got = Some(got); e.at = Instant::now(); e.asking = false; ch } None => false } };
+                    if changed { hub.bump_views(); }
+                });
+            }
         }
     }
     e.got.clone()
+}
+
+/// Fetch a remote project file's bytes using content-addressed local cache + binary `TAG_BLOB_RPC` (`files.get`),
+/// with `if_etag` revalidation and transparent fallback to legacy JSON `files.get` for older peers.
+pub async fn fetch_file_bytes(
+    hub: &Arc<Hub>,
+    sync: &super::farsync::FarSync,
+    link: &str,
+    local: &str,
+    rel: &str,
+) -> Result<(Arc<Vec<u8>>, String), String> {
+    if !crate::files::fm::files_safe(rel) || rel.is_empty() {
+        return Err("not a file of the project".into());
+    }
+    let cached = super::farblob_cache::get_path(&hub.cfg.home, link, local, rel);
+    if let Some(ref c) = cached {
+        if c.checked_at.elapsed() <= FRESH {
+            if let Some(bytes) = super::farblob_cache::get_sha(&hub.cfg.home, &c.sha256, Some(c.size)).await {
+                return Ok((bytes, c.etag.clone()));
+            }
+        }
+    }
+    if super::peerws::supports_blob_rpc(&hub.cfg.home, link) {
+        let mut q = json!({"thread": local, "path": rel, "at": 0, "len": BIN_CHUNK});
+        if let Some(ref c) = cached {
+            if !c.etag.is_empty() {
+                q["if_etag"] = json!(c.etag);
+            }
+        }
+        if let Some(res) = super::peerws::call_blob_rpc(&hub.cfg.home, link, "files.get", &q, &[]).await {
+            let (meta, chunk0) = res?;
+            let size = meta["size"].as_u64().unwrap_or(chunk0.len() as u64);
+            let tag = meta["etag"].as_str().unwrap_or("").to_string();
+            if meta["not_modified"] == true {
+                if let Some(ref c) = cached {
+                    if let Some(bytes) = super::farblob_cache::get_sha(&hub.cfg.home, &c.sha256, Some(c.size)).await {
+                        super::farblob_cache::touch_path(&hub.cfg.home, link, local, rel);
+                        return Ok((bytes, c.etag.clone()));
+                    }
+                }
+                // Cache evicted between check and revalidation: re-fetch without `if_etag`.
+                let q_full = json!({"thread": local, "path": rel, "at": 0, "len": BIN_CHUNK});
+                if let Some(Ok((m2, c0))) = super::peerws::call_blob_rpc(&hub.cfg.home, link, "files.get", &q_full, &[]).await {
+                    let s2 = m2["size"].as_u64().unwrap_or(c0.len() as u64);
+                    let t2 = m2["etag"].as_str().unwrap_or("").to_string();
+                    return assemble_and_cache_file(hub, link, local, rel, s2, t2, c0).await;
+                }
+            } else {
+                return assemble_and_cache_file(hub, link, local, rel, size, tag, chunk0).await;
+            }
+        }
+    }
+    // Legacy fallback: base64-in-JSON `files.get` over `/far/rpc`.
+    let body = json!({"id": 0, "m": "files.get", "p": {"thread": local, "path": rel}}).to_string();
+    let (code, text) = super::rpc::post(sync, hub, link, &body).await;
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if code == 0 {
+        return Err("That machine is away.".into());
+    }
+    if code != 200 || v["ok"] != true {
+        return Err(v["error"].as_str().unwrap_or("That machine did not answer.").to_string());
+    }
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(v["result"]["b64"].as_str().unwrap_or(""))
+        .map_err(|_| "the file came back unreadable".to_string())?;
+    let sha = super::farblob::sha256_hex(&bytes);
+    let size = bytes.len() as u64;
+    let arc = Arc::new(bytes);
+    super::farblob_cache::put_sha_bg(&hub.cfg.home, &sha, arc.clone());
+    super::farblob_cache::put_path(&hub.cfg.home, link, local, rel, String::new(), sha, size);
+    Ok((arc, String::new()))
+}
+
+async fn assemble_and_cache_file(
+    hub: &Arc<Hub>,
+    link: &str,
+    local: &str,
+    rel: &str,
+    size: u64,
+    tag: String,
+    chunk0: Vec<u8>,
+) -> Result<(Arc<Vec<u8>>, String), String> {
+    if size > GET_MAX {
+        return Err("too large to show from another machine".into());
+    }
+    let mut out = chunk0;
+    if (out.len() as u64) < size {
+        let mut offsets = Vec::new();
+        let mut at = out.len() as u64;
+        while at < size {
+            offsets.push(at);
+            at += BIN_CHUNK;
+        }
+        for batch in offsets.chunks(4) {
+            let futs = batch.iter().map(|&off| {
+                let q = json!({"thread": local, "path": rel, "at": off, "len": BIN_CHUNK});
+                async move {
+                    super::peerws::call_blob_rpc(&hub.cfg.home, link, "files.get", &q, &[])
+                        .await
+                        .ok_or_else(|| "That machine is away.".to_string())?
+                }
+            });
+            let replies = futures_util::future::try_join_all(futs).await?;
+            for (m, data) in replies {
+                let t = m["etag"].as_str().unwrap_or("");
+                if (!tag.is_empty() && t != tag) || data.is_empty() {
+                    return Err("file changed during sync".into());
+                }
+                out.extend_from_slice(&data);
+            }
+        }
+    }
+    let sha = super::farblob::sha256_hex(&out);
+    let len = out.len() as u64;
+    let arc = Arc::new(out);
+    super::farblob_cache::put_sha_bg(&hub.cfg.home, &sha, arc.clone());
+    super::farblob_cache::put_path(&hub.cfg.home, link, local, rel, tag.clone(), sha, len);
+    Ok((arc, tag))
+}
+
+/// Fetch a remote thread's `git.diff` using the short-TTL cache + binary `TAG_BLOB_RPC` (adaptive DEFLATE, zero double-escaping).
+/// Returns `None` when the peer does not support `binBlob` so callers fall back to JSON `/far/rpc`.
+pub async fn fetch_git_diff(
+    hub: &Arc<Hub>,
+    link: &str,
+    local_thread: &str,
+    from: &str,
+    to: &str,
+) -> Option<Result<Value, String>> {
+    if let Some(hit) = super::farblob_cache::get_diff(&hub.cfg.home, link, local_thread, from, to) {
+        let mut res = json!({"diff": hit.diff, "thread": local_thread});
+        if !hit.nogit.is_empty() {
+            res["nogit"] = json!(hit.nogit);
+        }
+        return Some(Ok(res));
+    }
+    if !super::peerws::supports_blob_rpc(&hub.cfg.home, link) {
+        return None;
+    }
+    let q = json!({"thread": local_thread, "from": from, "to": to});
+    let res = super::peerws::call_blob_rpc(&hub.cfg.home, link, "git.diff", &q, &[]).await?;
+    match res {
+        Ok((meta, payload)) => {
+            let nogit = meta["nogit"].as_str().unwrap_or("").to_string();
+            let diff = String::from_utf8_lossy(&payload).into_owned();
+            super::farblob_cache::put_diff(
+                &hub.cfg.home,
+                link,
+                local_thread,
+                from,
+                to,
+                diff.clone(),
+                nogit.clone(),
+            );
+            let mut v = json!({"diff": diff, "thread": local_thread});
+            if !nogit.is_empty() {
+                v["nogit"] = json!(nogit);
+            }
+            Some(Ok(v))
+        }
+        Err(e) => Some(Err(e)),
+    }
+}
+
+async fn write_copy_async(home: &std::path::Path, thread: &str, rel: &str, bytes: Arc<Vec<u8>>) -> Result<String, String> {
+    if !crate::files::fm::files_safe(rel) || rel.is_empty() {
+        return Err("not a file of the project".into());
+    }
+    let safe = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect::<String>();
+    let p = home.join("far-files").join(safe(thread)).join(rel);
+    let p_ret = p.to_string_lossy().into_owned();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
+        // Atomic write via temp + rename so readers never observe torn copies.
+        let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
+        std::fs::write(&tmp, &*bytes).map_err(|e| e.to_string())?;
+        crate::plat::fs::rename(&tmp, &p).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })?;
+        Ok(p_ret)
+    })
+    .await
+    .map_err(|_| "could not write file copy".to_string())?
+}
+
+/// Binary `TAG_BLOB_RPC` handler for `files.get` (zero base64, supports `if_etag` and chunked reads up to `GET_MAX`).
+pub async fn serve_blob_get(hub: &Arc<Hub>, p: &Value) -> (Value, Vec<u8>) {
+    let fail = |e: &str| (json!({"ok": false, "error": e}), Vec::new());
+    let th = p["thread"].as_str().unwrap_or("");
+    let root = {
+        let m = hub.model().await;
+        m.threads
+            .get(th)
+            .filter(|t| !t.deleted)
+            .map(|t| {
+                if !t.worktree.is_empty() {
+                    t.worktree.clone()
+                } else {
+                    m.projects.get(&t.project).map_or(String::new(), |x| x.root.clone())
+                }
+            })
+            .unwrap_or_default()
+    };
+    if root.is_empty() {
+        return fail("This thread has no project folder.");
+    }
+    let root = std::path::PathBuf::from(root);
+    let rel = p["path"].as_str().unwrap_or("").to_string();
+    if rel.is_empty() || !crate::files::fm::files_safe(&rel) {
+        return fail("not a file of the project");
+    }
+    let if_etag = p["if_etag"].as_str().map(str::to_string);
+    let at = p["at"].as_u64().unwrap_or(0);
+    let len = p["len"].as_u64().unwrap_or(BIN_CHUNK).min(BIN_CHUNK);
+    let read = tokio::task::spawn_blocking(move || -> Result<(u64, String, bool, Vec<u8>), &'static str> {
+        use std::io::{Read, Seek};
+        let fm = crate::files::fm::parent(&rel);
+        let abs = crate::files::fm::contained(&root, &fm)
+            .ok_or("not a file of the project")?
+            .join(crate::files::fm::last(&rel));
+        let md = std::fs::symlink_metadata(&abs).map_err(|_| "no such file")?;
+        if !md.is_file() {
+            return Err("not a file");
+        }
+        let size = md.len();
+        if size > GET_MAX {
+            return Err("too large to show from another machine");
+        }
+        let tag = crate::files::share::etag(&md);
+        if if_etag.as_deref() == Some(tag.as_str()) {
+            return Ok((size, tag, true, Vec::new()));
+        }
+        let n = len.min(size.saturating_sub(at)) as usize;
+        let mut buf = vec![0u8; n];
+        let mut f = std::fs::File::open(&abs).map_err(|_| "could not read it")?;
+        if n > 0 {
+            f.seek(std::io::SeekFrom::Start(at)).map_err(|_| "could not read it")?;
+            f.read_exact(&mut buf).map_err(|_| "file changed during sync")?;
+        }
+        Ok((size, tag, false, buf))
+    })
+    .await;
+    match read {
+        Ok(Ok((size, tag, true, _))) => (
+            json!({"ok": true, "not_modified": true, "size": size, "etag": tag}),
+            Vec::new(),
+        ),
+        Ok(Ok((size, tag, false, bytes))) => (
+            json!({"ok": true, "size": size, "etag": tag, "at": at}),
+            bytes,
+        ),
+        Ok(Err(e)) => fail(e),
+        Err(_) => fail("could not read it"),
+    }
 }
 
 /// The bytes another machine gave, written under `<home>/far-files/<link>/<thread>/<path>` (its folders made safe), returned as that path.

@@ -21,6 +21,7 @@ pub const PEER_FEATURES: &[&str] = &[
     "stagedBlobs",
     "designWatch",
     "sharedSettings",
+    "binBlob",
 ];
 
 /// Supported `/far/ws` wire protocol version range.

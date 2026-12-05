@@ -520,6 +520,92 @@ impl RpcHandler for Piece {
     }
 }
 
+/// Binary `TAG_BLOB_RPC` owning side of `file.piece {thread, path, at, len, if_etag?}` (zero base64).
+/// Enforces the exact same containment and secret-file rules as `Piece::call`.
+pub async fn serve_blob_piece(hub: &Arc<Hub>, p: &Value) -> (Value, Vec<u8>) {
+    let fail = |e: &str| (json!({"ok": false, "error": e}), Vec::new());
+    let th = p["thread"].as_str().unwrap_or("");
+    let Some(root) = crate::files::root_of(hub, th).await else { return fail("This thread has no project folder.") };
+    if !known(&hub.cfg.home) { refresh(hub).await }
+    let asked = p["path"].as_str().unwrap_or("").to_string();
+    let path = if crate::plat::fs::is_abs(&asked) || asked.starts_with("~/") {
+        asked
+    } else if !asked.is_empty() && crate::files::fm::files_safe(&asked) {
+        root.join(&asked).to_string_lossy().into_owned()
+    } else {
+        return fail("not a file of the project");
+    };
+    let (home, roots) = (hub.cfg.home.clone(), roots_at(&hub.cfg.home));
+    let (at, len) = (p["at"].as_u64().unwrap_or(0), p["len"].as_u64().unwrap_or(FAR_PIECE).min(FAR_PIECE));
+    let if_etag = p["if_etag"].as_str().map(str::to_string);
+    let r = tokio::task::spawn_blocking(move || -> Result<(u64, String, bool, Vec<u8>), &'static str> {
+        use std::io::{Read, Seek};
+        let Opened { file: mut f, real, md } = open_checked(Who::Native, &roots, &home, &path)?;
+        let root = crate::plat::fs::canonicalize(&root).map_err(|_| "no such folder")?;
+        if !real.starts_with(&root) { return Err("that file is not in this thread's project") }
+        let tag = etag(&md);
+        let size = md.len();
+        if if_etag.as_deref() == Some(tag.as_str()) {
+            return Ok((size, tag, true, Vec::new()));
+        }
+        let n = len.min(size.saturating_sub(at));
+        let mut b = vec![0u8; n as usize];
+        if n > 0 {
+            f.seek(std::io::SeekFrom::Start(at)).map_err(|_| "cannot read it")?;
+            f.read_exact(&mut b).map_err(|_| "the file changed; ask again")?;
+        }
+        Ok((size, tag, false, b))
+    }).await;
+    match r {
+        Ok(Ok((size, tag, true, _))) => (json!({"ok": true, "not_modified": true, "size": size, "etag": tag}), Vec::new()),
+        Ok(Ok((size, tag, false, bytes))) => (json!({"ok": true, "size": size, "etag": tag, "at": at}), bytes),
+        Ok(Err(e)) => fail(e),
+        Err(_) => fail("cannot read it"),
+    }
+}
+
+struct FarPieceReply {
+    bytes: Vec<u8>,
+    size: u64,
+    etag: String,
+    not_modified: bool,
+}
+
+async fn far_piece_bin(
+    hub: &Arc<Hub>,
+    link: &str,
+    thread: &str,
+    path: &str,
+    at: u64,
+    len: u64,
+    if_etag: Option<&str>,
+) -> Result<FarPieceReply, String> {
+    if crate::net::peerws::supports_blob_rpc(&hub.cfg.home, link) {
+        let mut q = json!({"thread": thread, "path": path, "at": at, "len": len});
+        if let Some(tag) = if_etag {
+            if !tag.is_empty() {
+                q["if_etag"] = json!(tag);
+            }
+        }
+        if let Some(res) = crate::net::peerws::call_blob_rpc(&hub.cfg.home, link, "file.piece", &q, &[]).await {
+            let (meta, bytes) = res?;
+            return Ok(FarPieceReply {
+                bytes,
+                size: meta["size"].as_u64().unwrap_or(0),
+                etag: meta["etag"].as_str().unwrap_or("").to_string(),
+                not_modified: meta["not_modified"] == true,
+            });
+        }
+    }
+    let (bytes, size, etag) = far_piece(hub, link, thread, path, at, len).await?;
+    Ok(FarPieceReply {
+        bytes,
+        size,
+        etag,
+        not_modified: false,
+    })
+}
+
 async fn far_piece(hub: &Arc<Hub>, link: &str, thread: &str, path: &str, at: u64, len: u64) -> Result<(Vec<u8>, u64, String), String> {
     use base64::Engine;
     let body = json!({"id": 0, "m": "file.piece", "p": {"thread": thread, "path": path, "at": at, "len": len}}).to_string();
@@ -530,26 +616,183 @@ async fn far_piece(hub: &Arc<Hub>, link: &str, thread: &str, path: &str, at: u64
     let b = base64::engine::general_purpose::STANDARD.decode(v["result"]["b64"].as_str().unwrap_or("")).map_err(|_| "the file came back unreadable".to_string())?;
     Ok((b, v["result"]["size"].as_u64().unwrap_or(0), v["result"]["etag"].as_str().unwrap_or("").to_string()))
 }
-/// `/file?thread=<link>~<id>&path=`: the first piece says the size and tag; the range asked is then fetched piece by piece and written as it comes.
+
+fn not_modified_bytes(who: Who, tag: &str) -> Vec<u8> {
+    let cache = if who == Who::Native { "private, no-cache" } else { "private, no-store" };
+    format!(
+        "HTTP/1.1 304 Not Modified\r\nETag: {tag}\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes()
+}
+
+fn etag_matches(if_none_match: &str, tag: &str) -> bool {
+    !tag.is_empty()
+        && if_none_match
+            .split(',')
+            .map(str::trim)
+            .any(|v| v == "*" || v == tag || v.strip_prefix("W/") == Some(tag))
+}
+
+async fn write_cached_far<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    who: Who,
+    req: &Req,
+    name: &str,
+    tag: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    if etag_matches(req.header("if-none-match"), tag) {
+        w.write_all(&not_modified_bytes(who, tag)).await?;
+        return w.flush().await;
+    }
+    let size = bytes.len() as u64;
+    let Ok((status, a, b)) = plan(req.header("range"), req.header("if-range"), tag, size) else {
+        return w.write_all(&unsatisfiable(size)).await;
+    };
+    let len = if size == 0 { 0 } else { b - a + 1 };
+    let mut extra = format!("ETag: {tag}\r\n");
+    if status.starts_with("206") {
+        extra.push_str(&format!("Content-Range: bytes {a}-{b}/{size}\r\n"));
+    }
+    extra.push_str(&disposition(name, false));
+    w.write_all(&head_bytes(who, status, ctype(name), len, &extra)).await?;
+    if req.method != "HEAD" && len > 0 {
+        w.write_all(&bytes[a as usize..=(b as usize)]).await?;
+    }
+    w.flush().await
+}
+
+/// Optimistically parse `bytes=a-` or `bytes=a-b` so range requests skip the throwaway probe RTT.
+fn range_start_hint(range: &str) -> Option<(u64, u64)> {
+    let rest = range.trim().strip_prefix("bytes=")?;
+    if rest.contains(',') { return None }
+    let (a, b) = rest.split_once('-')?;
+    let start: u64 = a.trim().parse().ok()?;
+    let len = if b.trim().is_empty() {
+        FAR_PIECE
+    } else {
+        let end: u64 = b.trim().parse().ok()?;
+        if end < start { return None }
+        (end - start + 1).min(FAR_PIECE)
+    };
+    Some((start, len))
+}
+
+/// `/file?thread=<link>~<id>&path=`: served from content-addressed local cache when fresh (0 RTT),
+/// revalidated via lightweight `if_etag` over binary `TAG_BLOB_RPC` when stale (0 payload bytes if unchanged),
+/// or fetched in 1 RTT without a throwaway probe and pipelined for multi-chunk files.
 async fn far_file<W: AsyncWrite + Unpin>(hub: &Arc<Hub>, w: &mut W, who: Who, req: &Req, thread: &str, path: &str) -> std::io::Result<()> {
+    const CACHE_MAX: u64 = 16 << 20;
     let Some((link, local)) = thread.split_once('~').filter(|(l, t)| !l.is_empty() && !t.is_empty()) else { return w.write_all(&refusal("404 Not Found", "no such thread")).await };
-    let first = match far_piece(hub, link, local, path, 0, 1).await { Ok(x) => x, Err(e) => return w.write_all(&refusal("502 Bad Gateway", &e)).await };
-    let (size, tag) = (first.1, first.2);
+    let name = name_of(path);
+
+    // 1. Check local content-addressed cache (0-RTT hot hit when fresh, 0-byte revalidation when stale).
+    let mut prefetched: Option<(u64, FarPieceReply)> = None;
+    if let Some(entry) = crate::net::farblob_cache::get_path(&hub.cfg.home, link, local, path) {
+        if let Some(cached_bytes) = crate::net::farblob_cache::get_sha(&hub.cfg.home, &entry.sha256, Some(entry.size)).await {
+            if entry.checked_at.elapsed() <= crate::net::farblob_cache::FILE_FRESH {
+                return write_cached_far(w, who, req, &name, &entry.etag, &cached_bytes).await;
+            }
+            if crate::net::peerws::supports_blob_rpc(&hub.cfg.home, link) {
+                let want_len = if req.method == "HEAD" { 0 } else { FAR_PIECE };
+                match far_piece_bin(hub, link, local, path, 0, want_len, Some(&entry.etag)).await {
+                    Ok(rep) if rep.not_modified => {
+                        crate::net::farblob_cache::touch_path(&hub.cfg.home, link, local, path);
+                        return write_cached_far(w, who, req, &name, &entry.etag, &cached_bytes).await;
+                    }
+                    Ok(rep) => prefetched = Some((0, rep)),
+                    Err(e) => return w.write_all(&refusal("502 Bad Gateway", &e)).await,
+                }
+            }
+        }
+    }
+
+    // 2. Cold miss (or modified on revalidation): fetch first chunk directly (no 1-byte probe RTT!).
+    let (want_at, first) = match prefetched {
+        Some(p) => p,
+        None => {
+            let (at, len) = if req.method == "HEAD" {
+                (0, 0)
+            } else if let Some(hint) = range_start_hint(req.header("range")) {
+                hint
+            } else {
+                (0, FAR_PIECE)
+            };
+            match far_piece_bin(hub, link, local, path, at, len, None).await {
+                Ok(x) => (at, x),
+                Err(e) => return w.write_all(&refusal("502 Bad Gateway", &e)).await,
+            }
+        }
+    };
+    let (size, tag) = (first.size, first.etag);
+    if etag_matches(req.header("if-none-match"), &tag) {
+        w.write_all(&not_modified_bytes(who, &tag)).await?;
+        return w.flush().await;
+    }
     let Ok((status, a, b)) = plan(req.header("range"), req.header("if-range"), &tag, size) else { return w.write_all(&unsatisfiable(size)).await };
     let len = if size == 0 { 0 } else { b - a + 1 };
-    let name = name_of(path);
     let mut extra = format!("ETag: {tag}\r\n");
     if status.starts_with("206") { extra.push_str(&format!("Content-Range: bytes {a}-{b}/{size}\r\n")) }
     extra.push_str(&disposition(&name, false));
     w.write_all(&head_bytes(who, status, ctype(&name), len, &extra)).await?;
-    if req.method == "HEAD" { return w.flush().await }
-    let mut at = a;
-    while at < a + len {
-        let n = FAR_PIECE.min(a + len - at);
-        match far_piece(hub, link, local, path, at, n).await {
-            Ok((bytes, _, t)) if t == tag && !bytes.is_empty() => { w.write_all(&bytes).await?; at += bytes.len() as u64 }
-            _ => break, // changed or gone: a short body; the client's next range (with If-Range) starts again
+    if req.method == "HEAD" || len == 0 { return w.flush().await }
+
+    // If the single initial fetch already covers the requested range, write immediately and cache if full file.
+    let first_end = want_at.saturating_add(first.bytes.len() as u64);
+    if want_at <= a && first_end >= a + len {
+        let s = (a - want_at) as usize;
+        let e = s + len as usize;
+        w.write_all(&first.bytes[s..e]).await?;
+        if want_at == 0 && first.bytes.len() as u64 == size && size <= CACHE_MAX {
+            let sha = crate::net::farblob::sha256_hex(&first.bytes);
+            crate::net::farblob_cache::put_sha_bg(&hub.cfg.home, &sha, Arc::new(first.bytes));
+            crate::net::farblob_cache::put_path(&hub.cfg.home, link, local, path, tag, sha, size);
         }
+        return w.flush().await;
+    }
+
+    // Multi-chunk transfer: write any matching prefix from `first`, then pipeline remaining chunks (4-way).
+    let cache_whole = a == 0 && len == size && size <= CACHE_MAX;
+    let mut whole: Vec<u8> = if cache_whole { Vec::with_capacity(size as usize) } else { Vec::new() };
+    let mut at = a;
+    if want_at == a && !first.bytes.is_empty() {
+        let take = (first.bytes.len() as u64).min(len) as usize;
+        w.write_all(&first.bytes[..take]).await?;
+        if cache_whole { whole.extend_from_slice(&first.bytes[..take]); }
+        at += take as u64;
+    }
+    let mut offsets: Vec<(u64, u64)> = Vec::new();
+    let mut cur = at;
+    while cur < a + len {
+        let n = FAR_PIECE.min(a + len - cur);
+        offsets.push((cur, n));
+        cur += n;
+    }
+    let mut intact = true;
+    for batch in offsets.chunks(4) {
+        let futs = batch.iter().map(|&(off, n)| far_piece_bin(hub, link, local, path, off, n, None));
+        match futures_util::future::try_join_all(futs).await {
+            Ok(replies) => {
+                for rep in replies {
+                    if rep.etag != tag || rep.bytes.is_empty() {
+                        intact = false;
+                        break;
+                    }
+                    w.write_all(&rep.bytes).await?;
+                    if cache_whole { whole.extend_from_slice(&rep.bytes); }
+                }
+                if !intact { break }
+            }
+            Err(_) => {
+                intact = false;
+                break;
+            }
+        }
+    }
+    if intact && cache_whole && whole.len() as u64 == size {
+        let sha = crate::net::farblob::sha256_hex(&whole);
+        crate::net::farblob_cache::put_sha_bg(&hub.cfg.home, &sha, Arc::new(whole));
+        crate::net::farblob_cache::put_path(&hub.cfg.home, link, local, path, tag, sha, size);
     }
     w.flush().await
 }
